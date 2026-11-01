@@ -16,6 +16,115 @@ impl Vm {
     }
 }
 
+// ------------------------------------------------------------ async generators
+//
+// Each call to next/return/throw queues a request with its own promise.
+// The driver resumes the generator for the request at the front; a
+// `yield` or completion settles that request's promise and the next one
+// is served, while an `await` leaves the request pending until the
+// awaited promise settles (then `async_gen_resume` runs from that job).
+
+impl Vm {
+    fn async_gen(&mut self, g: ObjRef) -> &mut Generator {
+        match &mut self.heap.get_mut(g).kind {
+            Kind::Generator(gen) => gen,
+            _ => unreachable!(),
+        }
+    }
+
+    fn settle_front(&mut self, g: ObjRef, r: Result<(Value, bool), Value>) {
+        let Some((_, _, p)) = self.async_gen(g).queue.pop_front() else {
+            return;
+        };
+        match r {
+            Ok((v, done)) => {
+                let res = self.iter_result(v, done);
+                self.resolve_promise(p, res);
+            }
+            Err(e) => self.reject_promise(p, e),
+        }
+    }
+
+    /// Resume an async generator for the request at the front of its queue.
+    pub fn async_gen_resume(&mut self, g: ObjRef, v: Value, mode: ResumeMode) {
+        self.async_gen(g).awaiting = false;
+        let r = self.resume(g, v, mode);
+        if self.terminating {
+            return;
+        }
+        if matches!(r, Ok((_, false))) && self.async_gen(g).awaiting {
+            return;
+        }
+        self.settle_front(g, r);
+        self.async_gen_drain(g);
+    }
+
+    /// Serve queued requests while the generator isn't running or awaiting.
+    pub fn async_gen_drain(&mut self, g: ObjRef) {
+        loop {
+            let gen = self.async_gen(g);
+            if gen.state == GenState::Running || gen.awaiting {
+                return;
+            }
+            let Some(&(kind, ref val, _)) = gen.queue.front() else {
+                return;
+            };
+            let val = val.clone();
+            let mode = match kind {
+                0 => ResumeMode::Next,
+                1 => ResumeMode::Throw,
+                _ => ResumeMode::Return,
+            };
+            if gen.state == GenState::Start && mode != ResumeMode::Next {
+                gen.state = GenState::Done;
+                gen.frame = None;
+            }
+            if gen.state == GenState::Done {
+                let r = match mode {
+                    ResumeMode::Next => Ok((Value::Undefined, true)),
+                    ResumeMode::Throw => Err(val),
+                    ResumeMode::Return => Ok((val, true)),
+                };
+                self.settle_front(g, r);
+                continue;
+            }
+            return self.async_gen_resume(g, val, mode);
+        }
+    }
+}
+
+fn async_gen_request(vm: &mut Vm, c: &Call, kind: u8) -> JsResult {
+    let p = vm.new_promise();
+    let g = match &c.this {
+        Value::Obj(o) if matches!(&vm.heap.get(*o).kind, Kind::Generator(g) if g.is_async && g.promise.is_none()) => {
+            *o
+        }
+        _ => {
+            let e = vm.error(
+                crate::vm::ErrKind::Type,
+                "AsyncGenerator method called on incompatible receiver",
+            );
+            vm.reject_promise(p, e);
+            return Ok(Value::Obj(p));
+        }
+    };
+    vm.async_gen(g).queue.push_back((kind, c.arg(0), p));
+    vm.async_gen_drain(g);
+    Ok(Value::Obj(p))
+}
+
+fn async_gen_next(vm: &mut Vm, c: &Call) -> JsResult {
+    async_gen_request(vm, c, 0)
+}
+
+fn async_gen_throw(vm: &mut Vm, c: &Call) -> JsResult {
+    async_gen_request(vm, c, 1)
+}
+
+fn async_gen_return(vm: &mut Vm, c: &Call) -> JsResult {
+    async_gen_request(vm, c, 2)
+}
+
 fn return_this(_vm: &mut Vm, c: &Call) -> JsResult {
     Ok(c.this.clone())
 }
@@ -89,4 +198,23 @@ pub fn install(vm: &mut Vm) {
     vm.to_string_tag(gfp, "GeneratorFunction");
     let afp = vm.realm.async_function_proto;
     vm.to_string_tag(afp, "AsyncFunction");
+
+    // %AsyncIteratorPrototype% and async generators
+    let op = vm.realm.object_proto;
+    let aip = vm.new_object_with_proto(Some(op));
+    let ai = vm.sym.async_iterator.clone();
+    vm.method_sym(aip, ai, "[Symbol.asyncIterator]", 0, return_this);
+    let agp = vm.realm.async_generator_proto;
+    vm.heap.get_mut(agp).proto = Some(aip);
+    vm.method(agp, "next", 1, async_gen_next);
+    vm.method(agp, "return", 1, async_gen_return);
+    vm.method(agp, "throw", 1, async_gen_throw);
+    vm.to_string_tag(agp, "AsyncGenerator");
+    let agfp = vm.realm.async_generator_function_proto;
+    let pk = vm.names.prototype.clone();
+    vm.heap
+        .get_mut(agfp)
+        .props
+        .insert(pk, Prop::data(Value::Obj(agp), CONFIGURABLE));
+    vm.to_string_tag(agfp, "AsyncGeneratorFunction");
 }

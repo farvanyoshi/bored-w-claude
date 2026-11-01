@@ -218,6 +218,23 @@ pub enum Op {
     /// async/generator function prologue marker
     GenStart,
 
+    /// `for await` / async `yield*`: [v] → [record] of v's async iterator
+    /// (or its sync iterator when it has no Symbol.asyncIterator).
+    GetAsyncIter,
+    /// for await step 1: [rec] → [rec x]: the promise from an async
+    /// iterator's next(), or a sync iterator's value (jump when done).
+    AsyncForNext(u32),
+    /// for await step 2 (after Await): [rec r] → [rec r.value]; jump
+    /// (popping r) when r.done. A no-op for sync iterators.
+    AsyncForUnwrap(u32),
+    /// async yield*: [rec received] → [rec p] where p is the inner
+    /// next(received) result (an iterator result for sync iterators).
+    AsyncIterSend,
+    /// async yield*: [rec r] → [rec r.value]; jump when r.done.
+    AsyncIterResult(u32),
+    /// Close an async iterator: [rec] → [p] (the return() result, or
+    /// undefined). With 1: ignore errors and push nothing.
+    AsyncIterClose(u8),
     /// At the start of a `catch` handler in a generator: rethrow the
     /// internal marker that `return()` throws through the generator.
     CatchGuard,

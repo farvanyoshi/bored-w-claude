@@ -3,6 +3,8 @@
 //! are self-hosted in `prelude.js`.
 
 pub mod array;
+pub mod collections;
+pub mod date;
 pub mod error;
 pub mod function;
 pub mod global;
@@ -11,6 +13,7 @@ pub mod json;
 pub mod math;
 pub mod number;
 pub mod object;
+pub mod reflect;
 pub mod string;
 pub mod symbol;
 
@@ -184,6 +187,8 @@ pub fn install(vm: &mut Vm) {
     vm.realm.regexp_proto = ord(vm, op);
     vm.realm.date_proto = ord(vm, op);
     vm.realm.arraybuffer_proto = ord(vm, op);
+    vm.realm.weakref_proto = ord(vm, op);
+    vm.realm.finalization_registry_proto = ord(vm, op);
     vm.global = ord(vm, op);
     let g = vm.global;
     vm.hidden(g, "globalThis", Value::Obj(g));
@@ -195,6 +200,10 @@ pub fn install(vm: &mut Vm) {
     iterators::install(vm);
     array::install(vm);
     string::install(vm);
+    crate::regexp::install(vm);
+    collections::install(vm);
+    date::install(vm);
+    reflect::install(vm);
     number::install(vm);
     math::install(vm);
     json::install(vm);

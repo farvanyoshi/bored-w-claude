@@ -27,6 +27,7 @@ pub mod parser;
 pub mod prelude;
 pub mod promise;
 pub mod props;
+pub mod regex;
 pub mod regexp;
 pub mod value;
 pub mod vm;

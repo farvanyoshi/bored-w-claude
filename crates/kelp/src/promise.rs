@@ -224,7 +224,12 @@ impl Vm {
                 } else {
                     crate::vm::ResumeMode::Next
                 };
-                let _ = self.resume(coroutine, arg, mode);
+                let is_async_gen = matches!(&self.heap.get(coroutine).kind, Kind::Generator(g) if g.is_async && g.promise.is_none());
+                if is_async_gen {
+                    self.async_gen_resume(coroutine, arg, mode);
+                } else {
+                    let _ = self.resume(coroutine, arg, mode);
+                }
                 Ok(())
             }
         }

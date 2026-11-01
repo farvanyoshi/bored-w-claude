@@ -122,11 +122,16 @@ Promise combinators…) are self-hosted in `src/prelude.js`.
 
 Supported today: the ES2023 language except modules and `with` — classes
 (fields, private members, static blocks, `super`), destructuring, spread,
-template literals, generators, `async`/`await` with a spec-ordered microtask
-queue, optional chaining, labeled statements, `eval`/`Function` (global
-scope). Builtins: Object, Function, Array, String, Number, Boolean, Symbol,
-Error types, Math, JSON, Promise, URI functions, `console`. Next (M7):
-RegExp, Date, Map/Set/WeakMap, async generators, a test262 runner.
+template literals, generators, async generators and `for await`,
+`async`/`await` with a spec-ordered microtask queue, optional chaining,
+labeled statements, `eval`/`Function` (global scope). Builtins: Object,
+Function, Array, String, Number, Boolean, Symbol, Error types, Math, JSON,
+Promise, Reflect, Map/Set (incl. the ES2025 set methods), WeakMap/WeakSet/
+WeakRef (really weak: the collector treats WeakMap entries as ephemerons),
+Date (ISO and common human formats), URI functions, `console`, and
+**RegExp** on a from-scratch backtracking engine (`src/regex.rs`: lookaround,
+named groups, backreferences, `\p{…}`, the `dgimsuvy` flags, Annex B syntax,
+a step budget against catastrophic backtracking). Next: a test262 runner.
 
 ```bash
 cargo run --release -p kelp                    # REPL

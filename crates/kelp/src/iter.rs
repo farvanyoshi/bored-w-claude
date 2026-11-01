@@ -81,6 +81,91 @@ impl Vm {
         ))
     }
 
+    /// GetIterator(v, async): the async iterator record, or v's sync
+    /// iterator record when it has no Symbol.asyncIterator.
+    pub fn get_async_iterator(&mut self, v: &Value) -> Result<ObjRef, Value> {
+        if v.is_nullish() {
+            let d = self.describe(v);
+            return self.type_error(format!("{d} is not async iterable"));
+        }
+        let ak = PropKey::Sym(self.sym.async_iterator.clone());
+        let m = self.get(v, &ak)?;
+        if m.is_nullish() {
+            return self.get_iterator(v);
+        }
+        if !self.is_callable(&m) {
+            let d = self.describe(v);
+            return self.type_error(format!("{d} is not async iterable"));
+        }
+        let it = self.call(&m, v.clone(), &[])?;
+        if !matches!(it, Value::Obj(_)) {
+            return self.type_error("Result of the Symbol.asyncIterator method is not an object");
+        }
+        let nk = self.names.next.clone();
+        let next = self.get(&it, &nk)?;
+        Ok(self.alloc_iter(
+            IterState::AsyncRecord {
+                iter: it,
+                next,
+                done: false,
+            },
+            None,
+        ))
+    }
+
+    /// (iterator, next) of a live async iterator record.
+    pub fn async_record(&self, rec: ObjRef) -> Option<(Value, Value)> {
+        match &self.heap.get(rec).kind {
+            Kind::Iter(s) => match &**s {
+                IterState::AsyncRecord {
+                    iter,
+                    next,
+                    done: false,
+                } => Some((iter.clone(), next.clone())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn mark_async_done(&mut self, rec: ObjRef) {
+        if let Kind::Iter(s) = &mut self.heap.get_mut(rec).kind {
+            if let IterState::AsyncRecord { done, .. } = &mut **s {
+                *done = true;
+            }
+        }
+    }
+
+    /// (value, done) of an iterator result object.
+    pub fn iter_result_parts(&mut self, r: &Value) -> Result<(Value, bool), Value> {
+        if !matches!(r, Value::Obj(_)) {
+            let d = self.describe(r);
+            return self.type_error(format!("Iterator result {d} is not an object"));
+        }
+        let dk = self.names.done.clone();
+        let vk = self.names.value.clone();
+        let done = truthy(&self.get(r, &dk)?);
+        let v = self.get(r, &vk)?;
+        Ok((v, done))
+    }
+
+    /// AsyncIteratorClose without the await: the result of `return()` (to
+    /// be awaited by the caller), or undefined. Sync records close
+    /// synchronously.
+    pub fn async_iter_close(&mut self, rec: ObjRef) -> Result<Value, Value> {
+        let Some((iter, _)) = self.async_record(rec) else {
+            self.iter_close(rec)?;
+            return Ok(Value::Undefined);
+        };
+        self.mark_async_done(rec);
+        let rk = self.names.return_.clone();
+        let m = self.get(&iter, &rk)?;
+        if m.is_nullish() {
+            return Ok(Value::Undefined);
+        }
+        self.call(&m, iter, &[])
+    }
+
     fn set_iter_state(&mut self, it: ObjRef, st: IterState) {
         if let Kind::Iter(s) = &mut self.heap.get_mut(it).kind {
             **s = st;
@@ -119,9 +204,10 @@ impl Vm {
                     }
                     (4, iter.clone(), 0, None, Some(next.clone()))
                 }
-                IterState::Done | IterState::ForIn { .. } | IterState::RegExpStr { .. } => {
-                    (9, Value::Undefined, 0, None, None)
-                }
+                IterState::Done
+                | IterState::ForIn { .. }
+                | IterState::RegExpStr { .. }
+                | IterState::AsyncRecord { .. } => (9, Value::Undefined, 0, None, None),
             },
             _ => return self.type_error("not an iterator"),
         };

@@ -25,6 +25,7 @@
     arraySpeciesCreate,
     sortDefault,
     describe,
+    classOf,
     call,
   } = internal;
 
@@ -617,6 +618,184 @@
           });
       }
       return promise.then(thenFinally, catchFinally);
+    },
+  });
+
+  // ---------------------------------------------------------------- Map and Set
+
+  const Map_ = Map;
+  const Set_ = Set;
+  const mapEntries = Map.prototype.entries;
+  const mapSet = Map.prototype.set;
+  const mapGet = Map.prototype.get;
+  const setValues = Set.prototype.values;
+  const setAdd = Set.prototype.add;
+  const setHas = Set.prototype.has;
+  const setDelete = Set.prototype.delete;
+  const setSize = getOwnPropertyDescriptor(Set.prototype, "size").get;
+  const iterNext = (it) => it.next();
+
+  function requireClass(o, cls, method) {
+    if (classOf(o) !== cls) throw new TypeError_(`Method ${cls}.prototype.${method} called on incompatible receiver ${describe(o)}`);
+  }
+
+  install(Map_.prototype, {
+    forEach(callbackfn, thisArg = undefined) {
+      requireClass(this, "Map", "forEach");
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const it = call(mapEntries, this);
+      for (let r = iterNext(it); !r.done; r = iterNext(it)) {
+        call(callbackfn, thisArg, r.value[1], r.value[0], this);
+      }
+    },
+  });
+
+  install(Set_.prototype, {
+    forEach(callbackfn, thisArg = undefined) {
+      requireClass(this, "Set", "forEach");
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const it = call(setValues, this);
+      for (let r = iterNext(it); !r.done; r = iterNext(it)) {
+        call(callbackfn, thisArg, r.value, r.value, this);
+      }
+    },
+  });
+
+  install(Map_, {
+    groupBy(items, callbackfn) {
+      if (items === undefined || items === null) throw new TypeError_(`${items} is not iterable`);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const groups = new Map_();
+      let k = 0;
+      for (const v of items) {
+        let key = call(callbackfn, undefined, v, k++);
+        if (key === 0) key = 0; // -0 → +0
+        const g = call(mapGet, groups, key);
+        if (g === undefined) call(mapSet, groups, key, [v]);
+        else g[g.length] = v;
+      }
+      return groups;
+    },
+  });
+
+  // GetSetRecord for the set-algebra methods
+  function getSetRecord(obj) {
+    if (!isObject(obj)) throw new TypeError_(`${describe(obj)} is not an object`);
+    const rawSize = obj.size;
+    const numSize = +rawSize;
+    if (numSize !== numSize) throw new TypeError_("The 'size' property must be a number");
+    const intSize = toIntegerOrInfinity(numSize);
+    if (intSize < 0) throw new RangeError_("The 'size' property must not be negative");
+    const has = obj.has;
+    if (typeof has !== "function") throw new TypeError_("The 'has' property must be a function");
+    const keys = obj.keys;
+    if (typeof keys !== "function") throw new TypeError_("The 'keys' property must be a function");
+    return { set: obj, size: intSize, has, keys };
+  }
+
+  function keysOf(rec) {
+    const it = call(rec.keys, rec.set);
+    if (!isObject(it)) throw new TypeError_("keys() did not return an object");
+    return { it, next: it.next };
+  }
+
+  function copySet(s) {
+    const out = new Set_();
+    const it = call(setValues, s);
+    for (let r = iterNext(it); !r.done; r = iterNext(it)) call(setAdd, out, r.value);
+    return out;
+  }
+
+  function setList(s) {
+    const out = [];
+    const it = call(setValues, s);
+    for (let r = iterNext(it); !r.done; r = iterNext(it)) out[out.length] = r.value;
+    return out;
+  }
+
+  install(Set_.prototype, {
+    union(other) {
+      requireClass(this, "Set", "union");
+      const rec = getSetRecord(other);
+      const out = copySet(this);
+      const k = keysOf(rec);
+      for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) call(setAdd, out, r.value === 0 ? 0 : r.value);
+      return out;
+    },
+    intersection(other) {
+      requireClass(this, "Set", "intersection");
+      const rec = getSetRecord(other);
+      const out = new Set_();
+      if (call(setSize, this) <= rec.size) {
+        for (const v of setList(this)) if (call(rec.has, rec.set, v)) call(setAdd, out, v);
+      } else {
+        const k = keysOf(rec);
+        for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+          const v = r.value === 0 ? 0 : r.value;
+          if (call(setHas, this, v)) call(setAdd, out, v);
+        }
+      }
+      return out;
+    },
+    difference(other) {
+      requireClass(this, "Set", "difference");
+      const rec = getSetRecord(other);
+      const out = copySet(this);
+      if (call(setSize, this) <= rec.size) {
+        for (const v of setList(this)) if (call(rec.has, rec.set, v)) call(setDelete, out, v);
+      } else {
+        const k = keysOf(rec);
+        for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) call(setDelete, out, r.value);
+      }
+      return out;
+    },
+    symmetricDifference(other) {
+      requireClass(this, "Set", "symmetricDifference");
+      const rec = getSetRecord(other);
+      const out = copySet(this);
+      const k = keysOf(rec);
+      for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+        const v = r.value === 0 ? 0 : r.value;
+        if (call(setHas, this, v)) call(setDelete, out, v);
+        else call(setAdd, out, v);
+      }
+      return out;
+    },
+    isSubsetOf(other) {
+      requireClass(this, "Set", "isSubsetOf");
+      const rec = getSetRecord(other);
+      if (call(setSize, this) > rec.size) return false;
+      for (const v of setList(this)) if (!call(rec.has, rec.set, v)) return false;
+      return true;
+    },
+    isSupersetOf(other) {
+      requireClass(this, "Set", "isSupersetOf");
+      const rec = getSetRecord(other);
+      if (call(setSize, this) < rec.size) return false;
+      const k = keysOf(rec);
+      for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+        if (!call(setHas, this, r.value)) {
+          closeIterator(k.it);
+          return false;
+        }
+      }
+      return true;
+    },
+    isDisjointFrom(other) {
+      requireClass(this, "Set", "isDisjointFrom");
+      const rec = getSetRecord(other);
+      if (call(setSize, this) <= rec.size) {
+        for (const v of setList(this)) if (call(rec.has, rec.set, v)) return false;
+      } else {
+        const k = keysOf(rec);
+        for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+          if (call(setHas, this, r.value)) {
+            closeIterator(k.it);
+            return false;
+          }
+        }
+      }
+      return true;
     },
   });
 

@@ -264,6 +264,20 @@ impl OrderedMap {
         self.index.clear();
         self.size = 0;
     }
+    /// Deleted entries leave holes (live iterators index into `entries`).
+    pub fn holes(&self) -> usize {
+        self.entries.len() - self.size
+    }
+    /// Remove the holes. Only valid when no iterator is positioned in it.
+    pub fn compact(&mut self) {
+        self.entries.retain(|e| e.is_some());
+        self.index.clear();
+        for (i, e) in self.entries.iter().enumerate() {
+            if let Some((k, _)) = e {
+                self.index.insert(MapKey::of(k), i);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,6 +323,8 @@ pub enum GenState {
 #[derive(Debug)]
 pub struct Generator {
     pub state: GenState,
+    /// Async generators: suspended at an `await` (not a `yield`).
+    pub awaiting: bool,
     pub frame: Option<SavedFrame>,
     /// Async functions/generators: the promise they settle.
     pub promise: Option<ObjRef>,
@@ -356,6 +372,12 @@ pub enum IterState {
         next: Value,
         done: bool,
     },
+    /// An async iterator record (`for await`, async `yield*`).
+    AsyncRecord {
+        iter: Value,
+        next: Value,
+        done: bool,
+    },
     RegExpStr {
         re: ObjRef,
         s: JsStr,
@@ -399,6 +421,8 @@ pub enum Kind {
     Generator(Box<Generator>),
     Iter(Box<IterState>),
     ArrayBuffer(Vec<u8>),
+    /// WeakRef: the target, cleared when it is collected.
+    WeakRef(Option<ObjRef>),
     Host(Box<dyn HostData>),
 }
 
@@ -431,6 +455,7 @@ impl Kind {
             Kind::Generator(_) => "Generator",
             Kind::Iter(_) => "Iterator",
             Kind::ArrayBuffer(_) => "ArrayBuffer",
+            Kind::WeakRef(_) => "WeakRef",
             Kind::Host(h) => h.class_name(),
         }
     }
@@ -507,7 +532,9 @@ impl Object {
                 e.slots.iter().for_each(|x| v(x, out));
                 out.extend(e.parent);
             }
-            Kind::Map(m) | Kind::Set(m) | Kind::WeakMap(m) | Kind::WeakSet(m) => {
+            // weak containers are handled by Heap::collect (ephemerons)
+            Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_) => {}
+            Kind::Map(m) | Kind::Set(m) => {
                 for (k, val) in m.entries.iter().flatten() {
                     v(k, out);
                     v(val, out);
@@ -549,7 +576,8 @@ impl Object {
                 IterState::Map { obj, .. }
                 | IterState::Set { obj, .. }
                 | IterState::ForIn { obj, .. } => out.push(*obj),
-                IterState::Record { iter, next, .. } => {
+                IterState::Record { iter, next, .. }
+                | IterState::AsyncRecord { iter, next, .. } => {
                     v(iter, out);
                     v(next, out);
                 }
@@ -631,14 +659,119 @@ impl Heap {
         let n = self.slots.len();
         let mut marks = vec![false; n];
         let mut stack = roots;
-        while let Some(r) = stack.pop() {
-            let i = r.0 as usize;
-            if i >= n || marks[i] {
+        // weak containers reached while marking
+        let mut weak: Vec<usize> = Vec::new();
+        loop {
+            while let Some(r) = stack.pop() {
+                let i = r.0 as usize;
+                if i >= n || marks[i] {
+                    continue;
+                }
+                marks[i] = true;
+                if let Some(o) = &self.slots[i] {
+                    o.trace(&mut stack);
+                    if matches!(
+                        o.kind,
+                        Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_)
+                    ) {
+                        weak.push(i);
+                    }
+                }
+            }
+            // ephemerons: a WeakMap value is reachable once its key is
+            for &w in &weak {
+                if let Some(Object {
+                    kind: Kind::WeakMap(m),
+                    ..
+                }) = &self.slots[w]
+                {
+                    for (k, v) in m.entries.iter().flatten() {
+                        let key_live = match k {
+                            Value::Obj(o) => marks.get(o.0 as usize).copied().unwrap_or(false),
+                            _ => true,
+                        };
+                        if key_live {
+                            if let Value::Obj(o) = v {
+                                if !marks.get(o.0 as usize).copied().unwrap_or(true) {
+                                    stack.push(*o);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if stack.is_empty() {
+                break;
+            }
+        }
+        // compact Maps and Sets that no live iterator is walking
+        let mut walked: Vec<usize> = Vec::new();
+        let mut holey: Vec<usize> = Vec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            if !marks[i] {
                 continue;
             }
-            marks[i] = true;
-            if let Some(o) = &self.slots[i] {
-                o.trace(&mut stack);
+            match slot {
+                Some(Object {
+                    kind: Kind::Iter(st),
+                    ..
+                }) => {
+                    if let IterState::Map { obj, .. } | IterState::Set { obj, .. } = &**st {
+                        walked.push(obj.0 as usize);
+                    }
+                }
+                Some(Object {
+                    kind: Kind::Map(m) | Kind::Set(m),
+                    ..
+                }) if m.holes() > 32 && m.holes() > m.size => holey.push(i),
+                _ => {}
+            }
+        }
+        for i in holey {
+            if !walked.contains(&i) {
+                if let Some(Object {
+                    kind: Kind::Map(m) | Kind::Set(m),
+                    ..
+                }) = &mut self.slots[i]
+                {
+                    m.compact();
+                }
+            }
+        }
+        // drop entries whose keys die, before their slots are reused
+        for &w in &weak {
+            let dead = |v: &Value| matches!(v, Value::Obj(o) if !marks.get(o.0 as usize).copied().unwrap_or(false));
+            match &mut self.slots[w] {
+                Some(Object {
+                    kind: Kind::WeakMap(m) | Kind::WeakSet(m),
+                    ..
+                }) => {
+                    let gone: Vec<Value> = m
+                        .entries
+                        .iter()
+                        .flatten()
+                        .filter(|(k, _)| dead(k))
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for k in gone {
+                        m.delete(&k);
+                    }
+                    // weak collections can't be iterated, so always compact
+                    if m.holes() > 16 {
+                        m.compact();
+                    }
+                }
+                Some(Object {
+                    kind: Kind::WeakRef(t),
+                    ..
+                }) => {
+                    if let Some(o) = *t {
+                        if dead(&Value::Obj(o)) {
+                            *t = None;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         let mut freed = 0;

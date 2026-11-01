@@ -169,6 +169,10 @@ intrinsics!(
     fn_call,
     fn_apply,
     intrinsic_call,
+    regexp_ctor,
+    regexp_exec,
+    weakref_proto,
+    finalization_registry_proto,
 );
 
 /// Well-known symbols.
@@ -221,6 +225,8 @@ pub struct Names {
     /// Private key of the marker object `return()` throws through a
     /// generator so that its `finally` blocks run.
     pub gen_return: PropKey,
+    /// Private key holding a WeakRef's symbol target.
+    pub weakref_target: PropKey,
 }
 
 /// How a suspended coroutine is resumed.
@@ -257,6 +263,8 @@ pub struct Host {
     pub now: Box<dyn Fn() -> f64>,
     /// Local time zone offset in minutes for a UTC time (ms), e.g. -60 for UTC+1.
     pub tz_offset: Box<dyn Fn(f64) -> f64>,
+    /// Name of the local time zone at a UTC time, for Date's toString.
+    pub tz_name: Box<dyn Fn(f64) -> String>,
     /// Embedder state, reachable from host native functions.
     pub data: Option<Box<dyn std::any::Any>>,
 }
@@ -278,6 +286,7 @@ impl Default for Host {
                     .unwrap_or(0.0)
             }),
             tz_offset: Box::new(|_| 0.0),
+            tz_name: Box::new(|_| "Coordinated Universal Time".to_string()),
             data: None,
         }
     }
@@ -323,6 +332,8 @@ pub struct Vm {
     pub join_stack: Vec<ObjRef>,
     /// How the coroutine being resumed continues (read by `YieldStar`).
     pub resume_mode: ResumeMode,
+    /// Compiled patterns by (source, flags).
+    pub regex_cache: crate::fxhash::FxHashMap<(JsStr, JsStr), Rc<crate::regex::Regex>>,
 }
 
 fn names() -> Names {
@@ -357,6 +368,7 @@ fn names() -> Names {
         to_json: k("toJSON"),
         errors: k("errors"),
         gen_return: PropKey::Sym(Sym::private(JsStr::new("generator return"))),
+        weakref_target: PropKey::Sym(Sym::private(JsStr::new("weakref target"))),
     }
 }
 
@@ -414,6 +426,7 @@ impl Vm {
             temp_roots: Vec::new(),
             join_stack: Vec::new(),
             resume_mode: ResumeMode::Next,
+            regex_cache: crate::fxhash::map(),
         };
         crate::builtins::install(&mut vm);
         vm
@@ -2279,21 +2292,27 @@ impl Vm {
                         }
                     }
                     Op::GenStart => {
-                        if code.is_gen && !code.is_async {
-                            // create the generator; return it to the caller
+                        if code.is_gen {
+                            // create the (async) generator; return it to the caller
                             let func = self.frames[fi].func.unwrap();
                             let pk = self.names.prototype.clone();
+                            let dflt = if code.is_async {
+                                self.realm.async_generator_proto
+                            } else {
+                                self.realm.generator_proto
+                            };
                             let proto = match tri!(self.get_prop(func, &pk, &Value::Obj(func))) {
                                 Value::Obj(p) => p,
-                                _ => self.realm.generator_proto,
+                                _ => dflt,
                             };
                             let g = self.heap.alloc(Object::new(
                                 Some(proto),
                                 Kind::Generator(Box::new(Generator {
+                                    awaiting: false,
                                     state: GenState::Start,
                                     frame: None,
                                     promise: None,
-                                    is_async: false,
+                                    is_async: code.is_async,
                                     queue: Default::default(),
                                 })),
                             ));
@@ -2312,6 +2331,7 @@ impl Vm {
                             let g = self.heap.alloc(Object::new(
                                 None,
                                 Kind::Generator(Box::new(Generator {
+                                    awaiting: false,
                                     state: GenState::Running,
                                     frame: None,
                                     promise: Some(p),
@@ -2320,8 +2340,6 @@ impl Vm {
                                 })),
                             ));
                             self.frames[fi].gen = Some(g);
-                        } else {
-                            tri!(self.type_error::<()>("async generators are not supported yet"));
                         }
                     }
                     Op::Yield => {
@@ -2382,12 +2400,81 @@ impl Vm {
                         let p = tri!(self.promise_resolve(v));
                         let f = self.suspend_top(pc);
                         self.await_promise(p, g);
-                        let outer = self.async_promise(g).unwrap();
+                        let Some(outer) = self.async_promise(g) else {
+                            // async generator: its driver resumes it when p settles
+                            if let Kind::Generator(gen) = &mut self.heap.get_mut(g).kind {
+                                gen.awaiting = true;
+                            }
+                            debug_assert!(f.stop);
+                            return Ok(Value::Undefined);
+                        };
                         if f.stop {
                             return Ok(Value::Obj(outer));
                         }
                         self.stack.push(Value::Obj(outer));
                         continue 'outer;
+                    }
+                    Op::GetAsyncIter => {
+                        let v = pop!();
+                        let r = tri!(self.get_async_iterator(&v));
+                        self.stack.push(Value::Obj(r));
+                    }
+                    Op::AsyncForNext(t) => {
+                        let rec = top!().as_obj().unwrap();
+                        match self.async_record(rec) {
+                            Some((iter, next)) => {
+                                let p = tri!(self.call(&next, iter, &[]));
+                                self.stack.push(p);
+                            }
+                            None => match tri!(self.iter_step(rec)) {
+                                Some(v) => self.stack.push(v),
+                                None => pc = t as usize,
+                            },
+                        }
+                    }
+                    Op::AsyncForUnwrap(t) => {
+                        let rec = self.stack[self.stack.len() - 2].as_obj().unwrap();
+                        if self.async_record(rec).is_some() {
+                            let r = pop!();
+                            let (v, done) = tri!(self.iter_result_parts(&r));
+                            if done {
+                                self.mark_async_done(rec);
+                                pc = t as usize;
+                            } else {
+                                self.stack.push(v);
+                            }
+                        }
+                    }
+                    Op::AsyncIterSend => {
+                        let recv = pop!();
+                        let rec = top!().as_obj().unwrap();
+                        match self.async_record(rec) {
+                            Some((iter, next)) => {
+                                let p = tri!(self.call(&next, iter, &[recv]));
+                                self.stack.push(p);
+                            }
+                            None => {
+                                let (v, done) = tri!(self.iter_send(rec, recv));
+                                let r = self.iter_result(v, done);
+                                self.stack.push(r);
+                            }
+                        }
+                    }
+                    Op::AsyncIterResult(t) => {
+                        let r = pop!();
+                        let (v, done) = tri!(self.iter_result_parts(&r));
+                        self.stack.push(v);
+                        if done {
+                            pc = t as usize;
+                        }
+                    }
+                    Op::AsyncIterClose(quiet) => {
+                        let rec = pop!().as_obj().unwrap();
+                        let r = self.async_iter_close(rec);
+                        if quiet == 0 {
+                            let v = tri!(r);
+                            self.stack.push(v);
+                        }
                     }
                     Op::CatchGuard => {
                         if self.is_return_marker(top!()) {

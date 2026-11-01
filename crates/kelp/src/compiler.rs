@@ -658,6 +658,7 @@ enum Ctl<'a> {
         continues: Vec<usize>,
         for_of: bool,
         for_in: bool,
+        is_await: bool,
     },
     Breakable {
         labels: Vec<Name>,
@@ -690,6 +691,7 @@ struct Gen<'a> {
     completion: Option<u32>,
     kind: FnKind,
     is_gen: bool,
+    is_async: bool,
     errors: Vec<CompileError>,
 }
 
@@ -725,6 +727,7 @@ impl<'a> Gen<'a> {
             completion: None,
             kind,
             is_gen: false,
+            is_async: false,
             errors: Vec::new(),
         }
     }
@@ -755,6 +758,9 @@ impl<'a> Gen<'a> {
             Op::JumpIfNotUndefKeep(_) => Op::JumpIfNotUndefKeep(t),
             Op::EnterTry(_) => Op::EnterTry(t),
             Op::IterNext(_) => Op::IterNext(t),
+            Op::AsyncForNext(_) => Op::AsyncForNext(t),
+            Op::AsyncForUnwrap(_) => Op::AsyncForUnwrap(t),
+            Op::AsyncIterResult(_) => Op::AsyncIterResult(t),
             Op::ForInNext(_) => Op::ForInNext(t),
             o => o,
         };
@@ -1006,7 +1012,12 @@ impl<'a> Gen<'a> {
             Stmt::Return(e, line) => {
                 self.mark_line(*line);
                 match e {
-                    Some(e) => self.expr(e)?,
+                    Some(e) => {
+                        self.expr(e)?;
+                        if self.is_gen && self.is_async {
+                            self.emit(Op::Await);
+                        }
+                    }
                     None => {
                         self.emit(Op::Undef);
                     }
@@ -1205,6 +1216,7 @@ impl<'a> Gen<'a> {
             continues: Vec::new(),
             for_of: false,
             for_in: false,
+            is_await: false,
         });
         self.stmt(b)?;
         self.emit(Op::Jump(top));
@@ -1221,6 +1233,7 @@ impl<'a> Gen<'a> {
             continues: Vec::new(),
             for_of: false,
             for_in: false,
+            is_await: false,
         });
         self.stmt(b)?;
         let cont = self.here();
@@ -1293,6 +1306,7 @@ impl<'a> Gen<'a> {
             continues: Vec::new(),
             for_of: false,
             for_in: false,
+            is_await: false,
         });
         self.stmt(body)?;
         let cont = self.here();
@@ -1338,6 +1352,7 @@ impl<'a> Gen<'a> {
             continues: Vec::new(),
             for_of: false,
             for_in: true,
+            is_await: false,
         });
         let outer = self.scope;
         self.enter_scope(s);
@@ -1362,20 +1377,28 @@ impl<'a> Gen<'a> {
         is_await: bool,
         labels: Vec<Name>,
     ) -> R<()> {
-        if is_await {
-            self.err("for await is not supported yet");
-        }
         self.expr(right)?;
-        self.emit(Op::GetIter);
+        self.emit(if is_await {
+            Op::GetAsyncIter
+        } else {
+            Op::GetIter
+        });
         let try_at = self.emit(Op::EnterTry(0));
         let top = self.here();
-        let next = self.emit(Op::IterNext(0));
+        let (next, unwrap) = if is_await {
+            let n = self.emit(Op::AsyncForNext(0));
+            self.emit(Op::Await);
+            (n, Some(self.emit(Op::AsyncForUnwrap(0))))
+        } else {
+            (self.emit(Op::IterNext(0)), None)
+        };
         self.ctl.push(Ctl::Loop {
             labels,
             breaks: Vec::new(),
             continues: Vec::new(),
             for_of: true,
             for_in: false,
+            is_await,
         });
         let outer = self.scope;
         self.enter_scope(s);
@@ -1385,13 +1408,20 @@ impl<'a> Gen<'a> {
         self.scope = outer;
         self.emit(Op::Jump(top));
         self.patch(next);
+        if let Some(u) = unwrap {
+            self.patch(u);
+        }
         self.emit(Op::LeaveTry);
         self.emit(Op::IterDrop);
         let done = self.emit(Op::Jump(0));
         // exception inside the loop: close the iterator, rethrow
         self.patch(try_at);
         self.emit(Op::Swap);
-        self.emit(Op::IterClose);
+        if is_await {
+            self.emit(Op::AsyncIterClose(1));
+        } else {
+            self.emit(Op::IterClose);
+        }
         self.emit(Op::Throw);
         self.patch(done);
         self.end_loop(top);
@@ -1533,6 +1563,16 @@ impl<'a> Gen<'a> {
                         self.ctl.extend(saved);
                     }
                 }
+                Ctl::Loop {
+                    for_of: true,
+                    is_await: true,
+                    ..
+                } => {
+                    self.emit(Op::LeaveTry);
+                    self.emit(Op::AsyncIterClose(0));
+                    self.emit(Op::Await);
+                    self.emit(Op::Pop);
+                }
                 Ctl::Loop { for_of: true, .. } => {
                     self.emit(Op::LeaveTry);
                     self.emit(Op::IterClose);
@@ -1566,6 +1606,16 @@ impl<'a> Gen<'a> {
         if !is_continue {
             // leaving the loop itself
             match &self.ctl[t] {
+                Ctl::Loop {
+                    for_of: true,
+                    is_await: true,
+                    ..
+                } => {
+                    self.emit(Op::LeaveTry);
+                    self.emit(Op::AsyncIterClose(0));
+                    self.emit(Op::Await);
+                    self.emit(Op::Pop);
+                }
                 Ctl::Loop { for_of: true, .. } => {
                     self.emit(Op::LeaveTry);
                     self.emit(Op::IterClose);
@@ -2122,11 +2172,28 @@ impl<'a> Gen<'a> {
                         self.emit(Op::Undef);
                     }
                 }
-                if *delegate {
+                if *delegate && self.is_async {
+                    // [rec recv] loop: p = next(recv); r = await p; done? → r.value
+                    self.emit(Op::GetAsyncIter);
+                    self.emit(Op::Undef);
+                    let top = self.here();
+                    self.emit(Op::AsyncIterSend);
+                    self.emit(Op::Await);
+                    let done = self.emit(Op::AsyncIterResult(0));
+                    self.emit(Op::Yield);
+                    self.emit(Op::Jump(top));
+                    self.patch(done);
+                    self.emit(Op::Swap);
+                    self.emit(Op::Pop);
+                } else if *delegate {
                     self.emit(Op::GetIter);
                     self.emit(Op::Undef);
                     self.emit(Op::YieldStar);
                 } else {
+                    if self.is_async {
+                        // in async generators `yield v` is `yield await v`
+                        self.emit(Op::Await);
+                    }
                     self.emit(Op::Yield);
                 }
             }
@@ -2670,6 +2737,7 @@ fn compile_function(
     let fs = f.scope.get() as usize;
     let mut g = Gen::new(r, fs, f.strict, source, file, f.kind);
     g.is_gen = f.is_gen;
+    g.is_async = f.is_async;
     let name = f
         .name
         .as_deref()

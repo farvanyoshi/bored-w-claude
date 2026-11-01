@@ -73,6 +73,14 @@ fn to_property_key(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(vm.to_property_key(&c.arg(0))?.to_value())
 }
 
+/// The internal class of an object ("Map", "Set", …), or undefined.
+fn class_of(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(match c.arg(0) {
+        Value::Obj(o) => Value::str(vm.heap.get(o).kind.name()),
+        _ => Value::Undefined,
+    })
+}
+
 fn describe(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::str(&vm.describe(&c.arg(0))))
 }
@@ -143,7 +151,8 @@ pub fn install(vm: &mut Vm) {
         }
     };
     let h = vm.new_object();
-    let fns: [(&str, u32, crate::vm::NativeFn); 11] = [
+    let fns: [(&str, u32, crate::vm::NativeFn); 12] = [
+        ("classOf", 1, class_of),
         ("toObject", 1, to_object),
         ("toLength", 1, to_length),
         ("toIntegerOrInfinity", 1, to_integer),

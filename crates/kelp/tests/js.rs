@@ -98,5 +98,10 @@ js_tests!(
     iterators,
     async_await,
     builtins,
-    strings_numbers
+    strings_numbers,
+    regexp,
+    collections,
+    date,
+    reflect,
+    async_iteration,
 );

@@ -381,10 +381,46 @@ impl Vm {
                             _ => self.display(v),
                         }
                     }
+                    Kind::Date(t) => {
+                        if t.is_nan() {
+                            "Invalid Date".into()
+                        } else {
+                            crate::builtins::date::iso_string(*t)
+                        }
+                    }
+                    Kind::Map(m) | Kind::Set(m) => {
+                        let is_map = matches!(self.heap.get(o).kind, Kind::Map(_));
+                        let entries: Vec<(Value, Value)> =
+                            m.entries.iter().flatten().cloned().collect();
+                        let n = entries.len();
+                        if depth > 2 {
+                            return format!("[{}]", if is_map { "Map" } else { "Set" });
+                        }
+                        let parts: Vec<String> = entries
+                            .iter()
+                            .take(100)
+                            .map(|(k, val)| {
+                                if is_map {
+                                    format!(
+                                        "{} => {}",
+                                        self.inspect(k, depth + 1),
+                                        self.inspect(val, depth + 1)
+                                    )
+                                } else {
+                                    self.inspect(k, depth + 1)
+                                }
+                            })
+                            .collect();
+                        let name = if is_map { "Map" } else { "Set" };
+                        if parts.is_empty() {
+                            format!("{name}(0) {{}}")
+                        } else {
+                            format!("{name}({n}) {{ {} }}", parts.join(", "))
+                        }
+                    }
                     Kind::Boolean(_)
                     | Kind::Number(_)
                     | Kind::String(_)
-                    | Kind::Date(_)
                     | Kind::RegExp(_)
                     | Kind::Symbol(_) => self.display(v),
                     Kind::Promise(p) => {
@@ -400,31 +436,6 @@ impl Vm {
                             }
                         };
                         format!("Promise {{ {st} }}")
-                    }
-                    Kind::Map(m) | Kind::Set(m) => {
-                        let is_map = matches!(self.heap.get(o).kind, Kind::Map(_));
-                        let entries: Vec<(Value, Value)> =
-                            m.entries.iter().flatten().cloned().collect();
-                        let parts: Vec<String> = entries
-                            .iter()
-                            .map(|(k, val)| {
-                                if is_map {
-                                    format!(
-                                        "{} => {}",
-                                        self.inspect(k, depth + 1),
-                                        self.inspect(val, depth + 1)
-                                    )
-                                } else {
-                                    self.inspect(k, depth + 1)
-                                }
-                            })
-                            .collect();
-                        format!(
-                            "{}({}) {{ {} }}",
-                            if is_map { "Map" } else { "Set" },
-                            parts.len(),
-                            parts.join(", ")
-                        )
                     }
                     _ => {
                         let keys = self.own_keys(o);

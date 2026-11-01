@@ -615,6 +615,34 @@ fn match_(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 fn match_all(vm: &mut Vm, c: &Call) -> JsResult {
+    let r = c.arg(0);
+    if !r.is_nullish() {
+        let is_re = match &r {
+            Value::Obj(o) => {
+                let mk = PropKey::Sym(vm.sym.match_.clone());
+                let m = vm.get(&r, &mk)?;
+                if m.is_undefined() {
+                    matches!(vm.heap.get(*o).kind, Kind::RegExp(_))
+                } else {
+                    crate::vm::truthy(&m)
+                }
+            }
+            _ => false,
+        };
+        if is_re {
+            let f = vm.get_str(&r, "flags")?;
+            if f.is_nullish() {
+                return vm.type_error(
+                    "String.prototype.matchAll called with a non-global RegExp argument",
+                );
+            }
+            if !vm.to_string(&f)?.units().contains(&(b'g' as u16)) {
+                return vm.type_error(
+                    "String.prototype.matchAll called with a non-global RegExp argument",
+                );
+            }
+        }
+    }
     let s = vm.sym.match_all.clone();
     regexp_delegate(vm, c, s, "matchAll", "g")
 }
