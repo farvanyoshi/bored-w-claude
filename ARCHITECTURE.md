@@ -1,8 +1,9 @@
 # cellsurf architecture
 
 cellsurf is a web browser that runs **inside a terminal**. Web pages are drawn
-as real pixels using the terminal's image protocols (**Sixel** or the
-**iTerm2 inline image** protocol, with a Unicode half-block fallback), and the
+as real pixels using the terminal's image protocols (the **Kitty graphics
+protocol**, **Sixel** or the **iTerm2 inline image** protocol, with a Unicode
+half-block fallback), and the
 **mouse works directly**: hover, click, middle-click, wheel, mouse
 back/forward buttons.
 
@@ -14,9 +15,9 @@ It has **two interchangeable page engines** behind one Rust trait:
 | `native` | Our own engine written from scratch: HTML parser, DOM, CSS, layout, paint, fonts, image codecs, HTTP | **kelp**, our own JS engine |
 
 Everything between the engine's pixel buffer and your terminal (tiling,
-change detection, the Sixel encoder, the iTerm2/PNG/DEFLATE encoder, mouse
-and keyboard decoding, the browser UI) is written from scratch and shared by
-both engines.
+change detection, the Kitty and Sixel encoders, the iTerm2/PNG/DEFLATE
+encoder, mouse and keyboard decoding, the browser UI) is written from scratch
+and shared by both engines.
 
 ## How a page reaches the screen
 
@@ -39,6 +40,8 @@ both engines.
                                    │  + shell overlays (hint labels, menus)
                                    ▼
  [cs-term] tile diff (cell-aligned, hashed) → encoders in parallel:
+             Kitty APC G (24-bit RGB, [cs-codec] zlib; one image id per tile;
+                          Unicode placeholders inside tmux)
              Sixel (fixed 256-color palette, ordered dither, RLE)
              iTerm2 OSC 1337 (PNG via [cs-codec] deflate)
              Unicode ▀ half-blocks (24-bit color fallback)
@@ -56,7 +59,9 @@ In words:
    updates the page and repaints the parts that changed into an RGBA frame.
 4. **Output.** `cs-term` splits the frame into tiles aligned to terminal
    cells, re-encodes only tiles whose pixels changed, and writes them to the
-   terminal in one burst, at most 30 times per second.
+   terminal in one burst, at most 30 times per second. The protocol is
+   picked at startup: Kitty if the terminal answers Kitty's graphics query,
+   else iTerm2, Sixel or half-blocks.
 
 ## Crates
 
@@ -66,7 +71,7 @@ In words:
 |---|---|
 | `cs-api` | The `Engine`/`Tab` traits and shared types (`Frame`, `Viewport`, `MouseInput`, `KeyInput`, `TabEvent`, …). |
 | `cs-codec` | base64, CRC-32, Adler-32, DEFLATE encoder + decoder, zlib, gzip, PNG encoder + decoder (later JPEG, GIF, BMP). |
-| `cs-term` | Raw terminal mode, capability probing, input/mouse parsing, Sixel / iTerm2 / half-block encoders, tile diffing, frame pacing. |
+| `cs-term` | Raw terminal mode, capability probing, input/mouse parsing, Kitty / Sixel / iTerm2 / half-block encoders, tmux passthrough, tile diffing, frame pacing; `VirtualScreen`, a model terminal for tests. |
 | `cellsurf` | The executable: browser shell, CLI, config, bookmarks, history, headless dump modes. |
 
 ### CEF engine
@@ -104,6 +109,27 @@ Everything else — compression, PNG, Sixel, the HTML/CSS engine, the JS
 engine, fonts — is implemented in this repository.
 
 ## Terminal protocols in one paragraph each
+
+**Kitty graphics** (kitty, Ghostty, WezTerm, Konsole, …): an image is sent as
+`ESC _ G <keys> ; <base64> ESC \`, split into chunks of at most 4096 bytes
+(`m=1` on all but the last). cellsurf sends each tile as raw RGB (`f=24`),
+zlib-compressed (`o=z`), placed at the cursor (`a=T`) and scaled to the tile's
+cells (`c`, `r`) without moving the cursor (`C=1`). Every tile slot has its
+own image id; re-sending an id replaces that image, so the terminal holds at
+most one image per tile. Kitty draws images on a layer separate from text,
+so tiles use a z-index below INT32_MIN/2, which puts them under any cell with
+a non-default background. cellsurf's menus, dialogs and hint labels all have
+backgrounds, so they cover the page as with Sixel. When one closes, the
+renderer only erases those cells (`CSI n X`) instead of re-sending the
+pixels, because the image is still there underneath. Inside tmux, images are
+created as *virtual placements* (`U=1`) through tmux's passthrough. The
+tiles are then written as text: U+10EEEE cells whose foreground colour holds
+the image id and whose combining diacritics hold the row, column and id high
+byte. tmux stores and redraws that text like any other, and the outer
+terminal shows the image. Support is detected with Kitty's `a=q` query, or
+inside tmux by asking tmux about the attached client. Images are deleted
+when a renderer is replaced and when cellsurf exits (`a=d,d=Z` at our
+z-index, or `d=I` per id for virtual placements).
 
 **Sixel** (DEC, 1980s; supported by xterm, foot, WezTerm, mlterm, contour,
 Windows Terminal, …): an image is sent as `ESC P q … ESC \`. Pixels are

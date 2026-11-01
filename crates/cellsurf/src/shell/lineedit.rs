@@ -25,7 +25,12 @@ pub enum EditResult {
 impl LineEdit {
     pub fn new(s: &str) -> Self {
         let text: Vec<char> = s.chars().collect();
-        LineEdit { cursor: text.len(), text, scroll: 0, select_all: false }
+        LineEdit {
+            cursor: text.len(),
+            text,
+            scroll: 0,
+            select_all: false,
+        }
     }
 
     pub fn value(&self) -> String {
@@ -149,7 +154,12 @@ impl LineEdit {
         if self.cursor < self.scroll {
             self.scroll = self.cursor;
         }
-        while cs_term::width::str_width(&self.text[self.scroll..self.cursor].iter().collect::<String>()) >= width {
+        while cs_term::width::str_width(
+            &self.text[self.scroll..self.cursor]
+                .iter()
+                .collect::<String>(),
+        ) >= width
+        {
             self.scroll += 1;
         }
         let mut out = String::new();
@@ -162,7 +172,11 @@ impl LineEdit {
             out.push(c);
             w += cw;
         }
-        let col = cs_term::width::str_width(&self.text[self.scroll..self.cursor].iter().collect::<String>());
+        let col = cs_term::width::str_width(
+            &self.text[self.scroll..self.cursor]
+                .iter()
+                .collect::<String>(),
+        );
         (out, col)
     }
 

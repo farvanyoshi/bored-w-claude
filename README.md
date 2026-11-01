@@ -1,8 +1,9 @@
 # cellsurf
 
 A **mouse-aware terminal web browser**. Pages are drawn as real pixels with
-**Sixel** or **iTerm2 inline images** (with a Unicode half-block fallback for
-any truecolor terminal), and the mouse works directly on the page: hover,
+the **Kitty graphics protocol**, **Sixel** or **iTerm2 inline images** (with a
+Unicode half-block fallback for any truecolor terminal), and the mouse works
+directly on the page: hover,
 click, double-click, drag, wheel, middle-click, right-click menu, and the
 back/forward mouse buttons.
 
@@ -17,8 +18,8 @@ Two page engines sit behind one interface:
   hooking it up to the native engine's DOM is the next step.
 
 Everything between the engine's pixels and your terminal — tiling and change
-detection, the Sixel encoder, the PNG/DEFLATE encoder for iTerm2, terminal
-probing, keyboard and SGR mouse decoding, the whole browser UI — is written
+detection, the Kitty and Sixel encoders, the PNG/DEFLATE encoder for iTerm2,
+terminal probing, keyboard and SGR mouse decoding, the whole browser UI — is written
 from scratch in this repository. See [ARCHITECTURE.md](ARCHITECTURE.md) for
 the full software stack. Inspired by
 [brow6el](https://codeberg.org/janantos/brow6el).
@@ -27,7 +28,7 @@ the full software stack. Inspired by
 ┌ 1:Example Domain ▏ 2:Hacker News ▏ + ───────────────────────────────┐
 │ ◀  ▶  ⟳  ⌂  🔒example.com/                                    cef  │
 │                                                                     │
-│                 (the page, as Sixel / iTerm2 images)                │
+│             (the page, as Kitty / Sixel / iTerm2 images)            │
 │                                                                     │
 │ NORMAL  https://iana.org/help/example-domains       sixel  1/2      │
 └─────────────────────────────────────────────────────────────────────┘
@@ -57,13 +58,19 @@ A native-engine-only build (no Chromium at all):
 
 | Terminal | Protocol picked | Notes |
 |---|---|---|
+| kitty, Ghostty, WezTerm, Konsole (anything that answers Kitty's graphics query) | Kitty | 24-bit RGB tiles, kept by the terminal; menus and dialogs cover them without re-sending pixels |
 | xterm (`-ti vt340`), foot, mlterm, contour, Windows Terminal, VS Code | Sixel | SGR-Pixels mouse where supported |
-| iTerm2, WezTerm, mintty | iTerm2 | PNG tiles, cell-unit placement |
+| iTerm2, mintty | iTerm2 | PNG tiles, cell-unit placement |
+| tmux 3.3+ inside kitty/Ghostty/WezTerm with `set -g allow-passthrough on` | Kitty (Unicode placeholders) | tmux keeps the placeholder text in place; otherwise tmux gets Sixel (if built with it) or half-blocks |
 | anything else with 24-bit color | half-blocks | `▀` with fg/bg colors |
 
 Detection uses DA1, XTVERSION, `CSI 16 t`, XTSMGRAPHICS and DECRQM probes
-(all answered before a DA1 sentinel). Override with `--protocol` or
-`:protocol sixel|iterm2|blocks` at runtime. For xterm use
+plus Kitty's graphics query (`ESC _ G i=31,…,a=q`), all answered before a DA1
+sentinel. Inside tmux, which keeps such queries to itself, cellsurf asks tmux
+for the attached client's terminal and its `allow-passthrough` setting.
+Override with `--protocol` or `:protocol kitty|sixel|iterm2|blocks` at
+runtime; `CELLSURF_KITTY_PLACEHOLDERS=1` forces Kitty's placeholder mode
+outside tmux. For xterm use
 `xterm -ti vt340 -xrm 'XTerm*numColorRegisters:256'`.
 
 Without an X11/Wayland display (e.g. over SSH) Chromium runs with its headless
@@ -148,7 +155,7 @@ KELP_GC_STRESS=1 cargo run -p kelp -- file.js  # collect after every allocation
 
 ```ini
 engine = cef          # or native
-protocol = sixel      # force a protocol
+protocol = kitty      # force a protocol: kitty, sixel, iterm2 or blocks
 fps = 30
 zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
@@ -159,7 +166,7 @@ dither = true
 ## Command line
 
 ```
-cellsurf [--engine cef|native] [--protocol sixel|iterm2|blocks] [--cell WxH]
+cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
          [--fps N] [--zoom F] [--profile DIR | --temp-profile] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
 cellsurf --dump-layout out.txt URL                               # native fragment tree
@@ -176,5 +183,6 @@ python3 tools/gen_fixtures.py          # regenerate codec fixtures
 ```
 
 The end-to-end tests run the real binary in a pseudo-terminal, answer its
-probes like a Sixel terminal, inject SGR mouse/keyboard bytes and decode the
-emitted Sixel back into a virtual screen.
+probes like a Sixel terminal (xterm) or a Kitty-graphics terminal, inject SGR
+mouse/keyboard bytes and decode the emitted Sixel or Kitty images (including
+Unicode placeholders) back into a virtual screen.

@@ -11,8 +11,9 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use cs_api::{
-    CursorShape, DialogKind, DialogRequest, DialogResponse, Engine, HintKind, HintTarget, Key, KeyInput, LogLevel,
-    Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, Viewport,
+    CursorShape, DialogKind, DialogRequest, DialogResponse, Engine, HintKind, HintTarget, Key,
+    KeyInput, LogLevel, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent,
+    Viewport,
 };
 use cs_term::input::Event;
 use cs_term::mouse::{TermButton, TermMouse, TermMouseKind};
@@ -30,7 +31,9 @@ use store::{Bookmarks, Config, History};
 const TOP_ROWS: u32 = 2;
 const BOTTOM_ROWS: u32 = 1;
 
-const ZOOM_STEPS: &[f32] = &[0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+const ZOOM_STEPS: &[f32] = &[
+    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+];
 
 pub struct ShellOptions {
     pub start_url: Option<String>,
@@ -77,8 +80,15 @@ impl TabEntry {
         if !self.title.trim().is_empty() {
             self.title.trim().to_string()
         } else {
-            let u = self.url.trim_start_matches("https://").trim_start_matches("http://");
-            if u.starts_with("data:") { "start".into() } else { u.to_string() }
+            let u = self
+                .url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://");
+            if u.starts_with("data:") {
+                "start".into()
+            } else {
+                u.to_string()
+            }
         }
     }
 
@@ -217,11 +227,20 @@ fn find_zoom_step(z: f32, dir: i32) -> f32 {
 
 /// The start page shown for new tabs.
 pub fn start_page(bookmarks: &Bookmarks) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
     let mut links = String::new();
     for b in bookmarks.items.iter().take(30) {
         let t = if b.title.is_empty() { &b.url } else { &b.title };
-        links.push_str(&format!("<li><a href=\"{}\">{}</a></li>", esc(&b.url), esc(t)));
+        links.push_str(&format!(
+            "<li><a href=\"{}\">{}</a></li>",
+            esc(&b.url),
+            esc(t)
+        ));
     }
     if links.is_empty() {
         links = "<li>No bookmarks yet — press <kbd>B</kbd> on a page to add one.</li>".into();
@@ -265,6 +284,7 @@ impl Shell {
     ) -> Shell {
         let vp = session.viewport(TOP_ROWS, BOTTOM_ROWS);
         let renderer = Renderer::new(vp.clone());
+        session.set_graphics_teardown(&renderer.teardown_bytes());
         let bookmarks = Bookmarks::load();
         let config = Config::load();
         let default_engine = engine.name().to_string();
@@ -287,7 +307,13 @@ impl Shell {
             hints: None,
             menu: None,
             dialogs: VecDeque::new(),
-            console: Console { open: false, edit: LineEdit::default(), scroll: 0, history: Vec::new(), history_pos: None },
+            console: Console {
+                open: false,
+                edit: LineEdit::default(),
+                scroll: 0,
+                history: Vec::new(),
+                history_pos: None,
+            },
             help: false,
             message: None,
             bookmarks,
@@ -334,7 +360,11 @@ impl Shell {
             .scale_override
             .or_else(|| self.config.num::<f32>("scale"))
             .unwrap_or_else(|| (self.session.cell_h as f32 / 18.0).clamp(1.0, 3.0));
-        Viewport { width: w, height: h, scale }
+        Viewport {
+            width: w,
+            height: h,
+            scale,
+        }
     }
 
     fn engine_index(&mut self, name: &str) -> Result<usize, String> {
@@ -347,7 +377,9 @@ impl Shell {
     }
 
     fn open_tab(&mut self, url: &str, engine: Option<&str>, focus: bool) {
-        let engine = engine.map(str::to_string).unwrap_or_else(|| self.default_engine.clone());
+        let engine = engine
+            .map(str::to_string)
+            .unwrap_or_else(|| self.default_engine.clone());
         let idx = match self.engine_index(&engine) {
             Ok(i) => i,
             Err(e) => {
@@ -360,7 +392,11 @@ impl Shell {
             Ok(mut tab) => {
                 tab.set_zoom(self.default_zoom);
                 let entry = TabEntry::new(tab, url, self.default_zoom);
-                let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
+                let at = if self.tabs.is_empty() {
+                    0
+                } else {
+                    self.active + 1
+                };
                 self.tabs.insert(at, entry);
                 if focus || self.tabs.len() == 1 {
                     self.switch_tab(at);
@@ -387,7 +423,8 @@ impl Shell {
         self.tabs[i].tab.set_active(true);
         self.hints = None;
         self.insert = false;
-        self.damage.push(Rect::new(0, 0, i32::MAX / 2, i32::MAX / 2));
+        self.damage
+            .push(Rect::new(0, 0, i32::MAX / 2, i32::MAX / 2));
         self.renderer.invalidate_all();
         self.chrome_dirty = true;
         self.overlay_dirty = true;
@@ -398,7 +435,8 @@ impl Shell {
             return;
         }
         let mut entry = self.tabs.remove(i);
-        self.closed.push((entry.url.clone(), entry.tab.engine_name()));
+        self.closed
+            .push((entry.url.clone(), entry.tab.engine_name()));
         entry.tab.close();
         drop(entry);
         self.dialogs.retain(|(t, _)| *t != i);
@@ -411,7 +449,11 @@ impl Shell {
             self.quit = true;
             return;
         }
-        let next = if self.active > i || self.active >= self.tabs.len() { self.active.saturating_sub(1) } else { self.active };
+        let next = if self.active > i || self.active >= self.tabs.len() {
+            self.active.saturating_sub(1)
+        } else {
+            self.active
+        };
         self.active = usize::MAX; // force activation
         self.switch_tab(next.min(self.tabs.len() - 1));
     }
@@ -444,14 +486,21 @@ impl Shell {
                 }
             }
             if self.needs_draw() {
-                timeout = timeout.min(self.frame_interval.saturating_sub(self.last_frame.elapsed()));
+                timeout = timeout.min(
+                    self.frame_interval
+                        .saturating_sub(self.last_frame.elapsed()),
+                );
             }
             let events = self.session.poll(Some(timeout));
             let mut last_move: Option<TermMouse> = None;
             for ev in events {
                 match ev {
                     // coalesce pointer motion: only the latest position matters
-                    SessionEvent::Input(Event::Mouse(m)) if matches!(m.kind, TermMouseKind::Motion) => last_move = Some(m),
+                    SessionEvent::Input(Event::Mouse(m))
+                        if matches!(m.kind, TermMouseKind::Motion) =>
+                    {
+                        last_move = Some(m)
+                    }
                     other => {
                         if let Some(m) = last_move.take() {
                             self.on_mouse(m);
@@ -512,8 +561,15 @@ impl Shell {
     }
 
     fn on_resize(&mut self) {
+        // Kitty keeps images until told otherwise: remove the old tiles
+        let old = self.renderer.teardown_bytes();
+        if !old.is_empty() {
+            self.session.write(&old);
+        }
         self.vp = self.session.viewport(TOP_ROWS, BOTTOM_ROWS);
         self.renderer = Renderer::new(self.vp.clone());
+        self.session
+            .set_graphics_teardown(&self.renderer.teardown_bytes());
         let vp = self.viewport();
         for t in self.tabs.iter_mut() {
             t.tab.resize(vp);
@@ -565,7 +621,11 @@ impl Shell {
                 }
             }
             TabEvent::Cursor(c) => self.tabs[i].cursor = c,
-            TabEvent::LoadingState { loading, can_go_back, can_go_forward } => {
+            TabEvent::LoadingState {
+                loading,
+                can_go_back,
+                can_go_forward,
+            } => {
                 let t = &mut self.tabs[i];
                 t.loading = loading;
                 t.can_back = can_go_back;
@@ -588,9 +648,18 @@ impl Shell {
                     self.flash_error(format!("{text} ({code}): {url}"));
                 }
             }
-            TabEvent::Console { level, message, source, line } => {
+            TabEvent::Console {
+                level,
+                message,
+                source,
+                line,
+            } => {
                 let src = source.rsplit('/').next().unwrap_or("").to_string();
-                let msg = if src.is_empty() { message } else { format!("{message}   ({src}:{line})") };
+                let msg = if src.is_empty() {
+                    message
+                } else {
+                    format!("{message}   ({src}:{line})")
+                };
                 self.tabs[i].log(level, msg);
                 if active && self.console.open {
                     self.overlay_dirty = true;
@@ -610,7 +679,13 @@ impl Shell {
                     DialogKind::Prompt { default } => default.clone(),
                     _ => String::new(),
                 };
-                self.dialogs.push_back((i, Dialog { req, edit: LineEdit::new(&default) }));
+                self.dialogs.push_back((
+                    i,
+                    Dialog {
+                        req,
+                        edit: LineEdit::new(&default),
+                    },
+                ));
                 self.overlay_dirty = true;
                 self.chrome_dirty = true;
             }
@@ -629,10 +704,16 @@ impl Shell {
                     }
                 }
             }
-            TabEvent::FindResult { active: a, total, .. } => {
+            TabEvent::FindResult {
+                active: a, total, ..
+            } => {
                 // intermediate updates report ordinal 0: keep the last real one
                 let prev = self.tabs[i].find.map(|f| f.0).unwrap_or(0);
-                let a = if a == 0 && total > 0 { prev.max(1).min(total) } else { a };
+                let a = if a == 0 && total > 0 {
+                    prev.max(1).min(total)
+                } else {
+                    a
+                };
                 self.tabs[i].find = Some((a, total));
                 if active {
                     self.chrome_dirty = true;
@@ -649,7 +730,11 @@ impl Shell {
                 } else if d.canceled {
                     self.flash_error(format!("download canceled: {}", d.url));
                 } else if d.total > 0 {
-                    self.flash(format!("downloading {} — {}%", d.path, d.received * 100 / d.total.max(1)));
+                    self.flash(format!(
+                        "downloading {} — {}%",
+                        d.path,
+                        d.received * 100 / d.total.max(1)
+                    ));
                 }
             }
             TabEvent::CloseRequested => self.close_tab(i),
@@ -754,15 +839,28 @@ impl Shell {
 
     fn scroll(&mut self, dx: i32, dy: i32) {
         let (w, h) = self.vp.viewport_px();
-        let (x, y) = if self.mouse.in_viewport { self.mouse.last_pos } else { (w as f32 / 2.0, h as f32 / 2.0) };
-        let ev = MouseInput { kind: MouseKind::Wheel { dx, dy }, x, y, mods: Modifiers::NONE, click_count: 0, buttons: 0 };
+        let (x, y) = if self.mouse.in_viewport {
+            self.mouse.last_pos
+        } else {
+            (w as f32 / 2.0, h as f32 / 2.0)
+        };
+        let ev = MouseInput {
+            kind: MouseKind::Wheel { dx, dy },
+            x,
+            y,
+            mods: Modifiers::NONE,
+            click_count: 0,
+            buttons: 0,
+        };
         self.tab().tab.mouse(&ev);
     }
 
     fn page_notches(&self, fraction: f32) -> i32 {
         let vp = self.viewport();
         // one wheel notch scrolls ~100 CSS px in Chromium
-        ((vp.css_height() as f32 * fraction) / 100.0).round().max(1.0) as i32
+        ((vp.css_height() as f32 * fraction) / 100.0)
+            .round()
+            .max(1.0) as i32
     }
 
     fn normal_key(&mut self, k: KeyInput) {
@@ -783,7 +881,9 @@ impl Shell {
                     self.tab().tab.navigate(&h);
                 }
                 ("g", 'u') => self.go_up(),
-                ("g", d) if d.is_ascii_digit() && d != '0' => self.switch_tab((d as usize - '1' as usize).min(self.tabs.len() - 1)),
+                ("g", d) if d.is_ascii_digit() && d != '0' => {
+                    self.switch_tab((d as usize - '1' as usize).min(self.tabs.len() - 1))
+                }
                 _ => {}
             }
             self.chrome_dirty = true;
@@ -937,7 +1037,11 @@ impl Shell {
             .items
             .iter()
             .map(|b| {
-                let t = if b.title.is_empty() { b.url.clone() } else { format!("{}  —  {}", b.title, b.url) };
+                let t = if b.title.is_empty() {
+                    b.url.clone()
+                } else {
+                    format!("{}  —  {}", b.title, b.url)
+                };
                 (t, MenuAction::Open(b.url.clone()))
             })
             .collect();
@@ -969,19 +1073,30 @@ impl Shell {
     }
 
     fn start_url_edit(&mut self, new_tab: bool, prefill: bool) {
-        let mut edit = LineEdit::new(if prefill { &self.tabs[self.active].url } else { "" });
+        let mut edit = LineEdit::new(if prefill {
+            &self.tabs[self.active].url
+        } else {
+            ""
+        });
         if prefill && edit.value().starts_with("data:") {
             edit = LineEdit::new("");
         }
         edit.select_all = prefill;
-        self.url_edit = Some(UrlEdit { edit, new_tab, suggestions: Vec::new(), selected: None });
+        self.url_edit = Some(UrlEdit {
+            edit,
+            new_tab,
+            suggestions: Vec::new(),
+            selected: None,
+        });
         self.insert = false;
         self.chrome_dirty = true;
         self.overlay_dirty = true;
     }
 
     fn update_suggestions(&mut self) {
-        let Some(u) = self.url_edit.as_mut() else { return };
+        let Some(u) = self.url_edit.as_mut() else {
+            return;
+        };
         let q = u.edit.value();
         let mut list: Vec<store::Entry> = Vec::new();
         if !q.trim().is_empty() && !u.edit.select_all {
@@ -1034,8 +1149,12 @@ impl Shell {
                 let n = u.suggestions.len();
                 if n > 0 {
                     match k.key {
-                        Key::Down | Key::Tab => u.selected = Some(u.selected.map_or(0, |s| (s + 1) % n)),
-                        Key::Up | Key::BackTab => u.selected = Some(u.selected.map_or(n - 1, |s| (s + n - 1) % n)),
+                        Key::Down | Key::Tab => {
+                            u.selected = Some(u.selected.map_or(0, |s| (s + 1) % n))
+                        }
+                        Key::Up | Key::BackTab => {
+                            u.selected = Some(u.selected.map_or(n - 1, |s| (s + n - 1) % n))
+                        }
                         _ => {}
                     }
                     self.overlay_dirty = true;
@@ -1046,7 +1165,9 @@ impl Shell {
     }
 
     fn prompt_key(&mut self, k: KeyInput) {
-        let Some(p) = self.prompt.as_mut() else { return };
+        let Some(p) = self.prompt.as_mut() else {
+            return;
+        };
         let (edit, is_find) = match p {
             Prompt::Find(e) => (e, true),
             Prompt::Command(e) => (e, false),
@@ -1087,7 +1208,10 @@ impl Shell {
 
     fn run_command(&mut self, cmd: &str) {
         let cmd = cmd.trim();
-        let (name, arg) = cmd.split_once(' ').map(|(a, b)| (a, b.trim())).unwrap_or((cmd, ""));
+        let (name, arg) = cmd
+            .split_once(' ')
+            .map(|(a, b)| (a, b.trim()))
+            .unwrap_or((cmd, ""));
         match name {
             "q" | "quit" | "qa" | "wq" => self.quit = true,
             "o" | "open" => {
@@ -1095,7 +1219,11 @@ impl Shell {
                 self.tab().tab.navigate(&u)
             }
             "t" | "tabopen" | "tabnew" => {
-                let u = if arg.is_empty() { self.home_url() } else { fixup_url(arg) };
+                let u = if arg.is_empty() {
+                    self.home_url()
+                } else {
+                    fixup_url(arg)
+                };
                 self.open_tab(&u, None, true)
             }
             "tabclose" | "close" => self.close_tab(self.active),
@@ -1115,12 +1243,11 @@ impl Shell {
             }
             "protocol" => match cs_term::probe::Protocol::parse(arg) {
                 Some(p) => {
-                    self.session.protocol = p;
-                    self.session.update_geometry();
+                    self.session.set_protocol(p);
                     self.on_resize();
                     self.flash(format!("graphics protocol: {}", p.name()));
                 }
-                None => self.flash_error("usage: :protocol sixel|iterm2|blocks"),
+                None => self.flash_error("usage: :protocol kitty|sixel|iterm2|blocks"),
             },
             "bookmarks" | "bm" => self.show_bookmarks(),
             "stats" => {
@@ -1164,7 +1291,9 @@ impl Shell {
                     _ => None,
                 };
                 self.console.history_pos = pos;
-                let v = pos.map(|p| self.console.history[p].clone()).unwrap_or_default();
+                let v = pos
+                    .map(|p| self.console.history[p].clone())
+                    .unwrap_or_default();
                 self.console.edit.set(&v);
                 self.overlay_dirty = true;
                 return;
@@ -1193,7 +1322,9 @@ impl Shell {
     }
 
     fn dialog_key(&mut self, k: KeyInput) {
-        let Some((_, d)) = self.dialogs.front_mut() else { return };
+        let Some((_, d)) = self.dialogs.front_mut() else {
+            return;
+        };
         let is_prompt = matches!(d.req.kind, DialogKind::Prompt { .. });
         let r = if is_prompt {
             d.edit.key(&k)
@@ -1298,19 +1429,42 @@ impl Shell {
         let t = &self.tabs[self.active];
         let mut items = Vec::new();
         if let Some(link) = t.hover.clone().filter(|h| h.contains("://")) {
-            items.push(("Open link in new tab".to_string(), MenuAction::OpenNewTab(link.clone())));
+            items.push((
+                "Open link in new tab".to_string(),
+                MenuAction::OpenNewTab(link.clone()),
+            ));
             items.push(("Copy link address".to_string(), MenuAction::CopyText(link)));
         }
-        items.push((format!("{}Back", if t.can_back { "" } else { "  " }), MenuAction::Back));
-        items.push((format!("{}Forward", if t.can_forward { "" } else { "  " }), MenuAction::Forward));
+        items.push((
+            format!("{}Back", if t.can_back { "" } else { "  " }),
+            MenuAction::Back,
+        ));
+        items.push((
+            format!("{}Forward", if t.can_forward { "" } else { "  " }),
+            MenuAction::Forward,
+        ));
         items.push(("Reload".into(), MenuAction::Reload));
-        items.push(("Copy page address".into(), MenuAction::CopyText(t.url.clone())));
+        items.push((
+            "Copy page address".into(),
+            MenuAction::CopyText(t.url.clone()),
+        ));
         items.push(("Bookmark this page".into(), MenuAction::BookmarkPage));
         items.push(("View page source".into(), MenuAction::ViewSource));
-        let other = if t.tab.engine_name() == "cef" { "native" } else { "Chromium" };
+        let other = if t.tab.engine_name() == "cef" {
+            "native"
+        } else {
+            "Chromium"
+        };
         items.push((format!("Open in {other} engine"), MenuAction::OtherEngine));
         items.push(("Close menu".into(), MenuAction::Close));
-        self.menu = Some(Menu { title: String::new(), items, selected: 0, anchor: Some((col, row)), is_bookmarks: false, scroll: 0 });
+        self.menu = Some(Menu {
+            title: String::new(),
+            items,
+            selected: 0,
+            anchor: Some((col, row)),
+            is_bookmarks: false,
+            scroll: 0,
+        });
         self.overlay_dirty = true;
         self.chrome_dirty = true;
     }
@@ -1318,7 +1472,12 @@ impl Shell {
     // ------------------------------------------------------------- hints
 
     fn start_hints(&mut self, new_tab: bool) {
-        self.hints = Some(HintState { targets: Vec::new(), typed: String::new(), new_tab, waiting: true });
+        self.hints = Some(HintState {
+            targets: Vec::new(),
+            typed: String::new(),
+            new_tab,
+            waiting: true,
+        });
         self.tab().tab.request_hints();
         self.chrome_dirty = true;
     }
@@ -1346,8 +1505,13 @@ impl Shell {
             }
             Key::Char(c) if !k.mods.ctrl && !k.mods.alt => {
                 h.typed.push(c.to_ascii_lowercase());
-                let matches: Vec<usize> =
-                    h.targets.iter().enumerate().filter(|(_, (l, _))| l.starts_with(&h.typed)).map(|(i, _)| i).collect();
+                let matches: Vec<usize> = h
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (l, _))| l.starts_with(&h.typed))
+                    .map(|(i, _)| i)
+                    .collect();
                 if matches.is_empty() {
                     h.typed.pop();
                 } else if matches.len() == 1 && h.targets[matches[0]].0 == h.typed {
@@ -1373,11 +1537,25 @@ impl Shell {
         }
         let c = t.rect.center();
         let (x, y) = (c.x as f32 + 0.5, c.y as f32 + 0.5);
-        let base = MouseInput { kind: MouseKind::Move, x, y, mods: Modifiers::NONE, click_count: 1, buttons: 0 };
+        let base = MouseInput {
+            kind: MouseKind::Move,
+            x,
+            y,
+            mods: Modifiers::NONE,
+            click_count: 1,
+            buttons: 0,
+        };
         let tab = &mut self.tabs[self.active].tab;
         tab.mouse(&base);
-        tab.mouse(&MouseInput { kind: MouseKind::Down(MouseButton::Left), buttons: 1, ..base });
-        tab.mouse(&MouseInput { kind: MouseKind::Up(MouseButton::Left), ..base });
+        tab.mouse(&MouseInput {
+            kind: MouseKind::Down(MouseButton::Left),
+            buttons: 1,
+            ..base
+        });
+        tab.mouse(&MouseInput {
+            kind: MouseKind::Up(MouseButton::Left),
+            ..base
+        });
         if t.kind == HintKind::Input {
             self.insert = true;
             self.chrome_dirty = true;
@@ -1401,16 +1579,35 @@ impl Shell {
                     .iter()
                     .enumerate()
                     .map(|(i, e)| {
-                        let st = if u.selected == Some(i) { theme::MENU_SEL } else { theme::MENU };
-                        let dim = if u.selected == Some(i) { theme::MENU_SEL } else { theme::MENU_DIM };
+                        let st = if u.selected == Some(i) {
+                            theme::MENU_SEL
+                        } else {
+                            theme::MENU
+                        };
+                        let dim = if u.selected == Some(i) {
+                            theme::MENU_SEL
+                        } else {
+                            theme::MENU_DIM
+                        };
                         Line {
-                            spans: vec![(format!(" {} ", e.title), st), (format!(" {}", e.url), dim)],
+                            spans: vec![
+                                (format!(" {} ", e.title), st),
+                                (format!(" {}", e.url), dim),
+                            ],
                             fill: st,
                             hit: Hit::Suggestion(i),
                         }
                     })
                     .collect::<Vec<_>>();
-                v.push(Overlay { rect: CellRect { col: c0, row: top, w, h: lines.len() as u32 }, lines });
+                v.push(Overlay {
+                    rect: CellRect {
+                        col: c0,
+                        row: top,
+                        w,
+                        h: lines.len() as u32,
+                    },
+                    lines,
+                });
             }
         }
         // hint labels
@@ -1419,7 +1616,9 @@ impl Shell {
                 if !label.starts_with(&h.typed) {
                     continue;
                 }
-                let (col, row) = self.vp.px_to_cell(t.rect.x.max(0) as f32, t.rect.y.max(0) as f32);
+                let (col, row) = self
+                    .vp
+                    .px_to_cell(t.rect.x.max(0) as f32, t.rect.y.max(0) as f32);
                 if row >= top + vrows {
                     continue;
                 }
@@ -1430,7 +1629,10 @@ impl Shell {
                 v.push(Overlay {
                     rect: CellRect { col, row, w, h: 1 },
                     lines: vec![Line {
-                        spans: vec![(typed.to_uppercase(), theme::HINT_TYPED), (rest.to_uppercase(), theme::HINT)],
+                        spans: vec![
+                            (typed.to_uppercase(), theme::HINT_TYPED),
+                            (rest.to_uppercase(), theme::HINT),
+                        ],
                         fill: theme::HINT,
                         hit: Hit::None,
                     }],
@@ -1465,12 +1667,26 @@ impl Shell {
             }
             let (txt, cur) = self.console.edit.view(cols.saturating_sub(4) as usize);
             lines.push(caret_line("› ", &txt, cur, theme::CONSOLE_IN));
-            v.push(Overlay { rect: CellRect { col: 0, row: row0, w: cols, h }, lines });
+            v.push(Overlay {
+                rect: CellRect {
+                    col: 0,
+                    row: row0,
+                    w: cols,
+                    h,
+                },
+                lines,
+            });
         }
         // menu
         if let Some(m) = self.menu.as_mut() {
             let maxw = cols.saturating_sub(4).max(10);
-            let content_w = m.items.iter().map(|(s, _)| str_width(s) as u32 + 4).max().unwrap_or(10).max(str_width(&m.title) as u32 + 2);
+            let content_w = m
+                .items
+                .iter()
+                .map(|(s, _)| str_width(s) as u32 + 4)
+                .max()
+                .unwrap_or(10)
+                .max(str_width(&m.title) as u32 + 2);
             let w = content_w.clamp(20, maxw);
             let max_items = vrows.saturating_sub(3).max(3) as usize;
             if m.selected < m.scroll {
@@ -1482,18 +1698,33 @@ impl Shell {
             let shown = m.items.len().min(max_items);
             let h = shown as u32 + if m.title.is_empty() { 0 } else { 1 };
             let (col, row) = match m.anchor {
-                Some((c, r)) => (c.min(cols.saturating_sub(w)), r.min((top + vrows).saturating_sub(h)).max(top)),
-                None => ((cols.saturating_sub(w)) / 2, top + (vrows.saturating_sub(h)) / 2),
+                Some((c, r)) => (
+                    c.min(cols.saturating_sub(w)),
+                    r.min((top + vrows).saturating_sub(h)).max(top),
+                ),
+                None => (
+                    (cols.saturating_sub(w)) / 2,
+                    top + (vrows.saturating_sub(h)) / 2,
+                ),
             };
             let mut lines = Vec::new();
             if !m.title.is_empty() {
                 lines.push(Line::plain(m.title.clone(), theme::MENU_TITLE).with_hit(Hit::Close));
             }
             for i in m.scroll..m.scroll + shown {
-                let st = if i == m.selected { theme::MENU_SEL } else { theme::MENU };
-                lines.push(Line::plain(format!("  {}", m.items[i].0), st).with_hit(Hit::MenuItem(i)));
+                let st = if i == m.selected {
+                    theme::MENU_SEL
+                } else {
+                    theme::MENU
+                };
+                lines.push(
+                    Line::plain(format!("  {}", m.items[i].0), st).with_hit(Hit::MenuItem(i)),
+                );
             }
-            v.push(Overlay { rect: CellRect { col, row, w, h }, lines });
+            v.push(Overlay {
+                rect: CellRect { col, row, w, h },
+                lines,
+            });
         }
         // help
         if self.help {
@@ -1503,12 +1734,19 @@ impl Shell {
             let h = (help.lines().count() as u32 + 2).min(vrows);
             let col = (cols.saturating_sub(w)) / 2;
             let row = top + (vrows.saturating_sub(h)) / 2;
-            let mut lines = vec![Line::plain(" cellsurf keys — press any key to close", theme::MENU_TITLE).with_hit(Hit::Close)];
+            let mut lines =
+                vec![
+                    Line::plain(" cellsurf keys — press any key to close", theme::MENU_TITLE)
+                        .with_hit(Hit::Close),
+                ];
             for l in help.lines() {
                 lines.push(Line::plain(format!("  {l}"), theme::MENU).with_hit(Hit::Close));
             }
             lines.push(Line::plain("", theme::MENU).with_hit(Hit::Close));
-            v.push(Overlay { rect: CellRect { col, row, w, h }, lines });
+            v.push(Overlay {
+                rect: CellRect { col, row, w, h },
+                lines,
+            });
         }
         // dialog (topmost)
         if let Some((_, d)) = self.dialogs.front_mut() {
@@ -1535,8 +1773,17 @@ impl Shell {
                 DialogKind::Prompt { .. } => "Prompt",
                 DialogKind::BeforeUnload => "Leave page?",
             };
-            let origin = d.req.origin.split('/').take(3).collect::<Vec<_>>().join("/");
-            let mut lines = vec![Line::plain(format!(" {title} — {origin}"), theme::MENU_TITLE), Line::plain("", theme::MENU)];
+            let origin = d
+                .req
+                .origin
+                .split('/')
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("/");
+            let mut lines = vec![
+                Line::plain(format!(" {title} — {origin}"), theme::MENU_TITLE),
+                Line::plain("", theme::MENU),
+            ];
             for b in body {
                 lines.push(Line::plain(format!("  {b}"), theme::MENU));
             }
@@ -1546,14 +1793,20 @@ impl Shell {
                 lines.push(caret_line("  ", &txt, cur, theme::URL_EDIT));
                 lines.push(Line::plain("", theme::MENU));
             }
-            lines.push(Line::plain("   [  OK  ]  (Enter)", theme::MENU_SEL).with_hit(Hit::DialogOk));
+            lines
+                .push(Line::plain("   [  OK  ]  (Enter)", theme::MENU_SEL).with_hit(Hit::DialogOk));
             if !matches!(d.req.kind, DialogKind::Alert) {
-                lines.push(Line::plain("   [Cancel]  (Esc)", theme::MENU).with_hit(Hit::DialogCancel));
+                lines.push(
+                    Line::plain("   [Cancel]  (Esc)", theme::MENU).with_hit(Hit::DialogCancel),
+                );
             }
             let h = lines.len() as u32;
             let col = (cols.saturating_sub(w)) / 2;
             let row = top + (vrows.saturating_sub(h)) / 2;
-            v.push(Overlay { rect: CellRect { col, row, w, h }, lines });
+            v.push(Overlay {
+                rect: CellRect { col, row, w, h },
+                lines,
+            });
         }
         v
     }
@@ -1565,7 +1818,10 @@ impl Shell {
         let (col, row, vx, vy) = self.session.mouse_position(&m, &self.vp);
         let in_viewport = row >= self.vp.origin_row && row < self.vp.origin_row + self.vp.rows;
         // overlays get first dibs on presses/wheel
-        if !matches!(m.kind, TermMouseKind::Motion | TermMouseKind::Drag(_) | TermMouseKind::Release(_)) {
+        if !matches!(
+            m.kind,
+            TermMouseKind::Motion | TermMouseKind::Drag(_) | TermMouseKind::Release(_)
+        ) {
             let overlays = self.current_overlays();
             let hit = overlays.iter().rev().find_map(|o| o.hit(col, row).cloned());
             let modal = !self.dialogs.is_empty() || self.menu.is_some() || self.help;
@@ -1574,7 +1830,11 @@ impl Shell {
                     self.overlay_click(hit, m.mods);
                 } else if let TermMouseKind::Wheel { dy, .. } = m.kind {
                     if self.console.open {
-                        self.console.scroll = if dy < 0 { self.console.scroll + 3 } else { self.console.scroll.saturating_sub(3) };
+                        self.console.scroll = if dy < 0 {
+                            self.console.scroll + 3
+                        } else {
+                            self.console.scroll.saturating_sub(3)
+                        };
                         self.overlay_dirty = true;
                     } else if let Some(menu) = self.menu.as_mut() {
                         let n = menu.items.len();
@@ -1598,7 +1858,14 @@ impl Shell {
         if !in_viewport {
             if self.mouse.in_viewport {
                 self.mouse.in_viewport = false;
-                let ev = MouseInput { kind: MouseKind::Leave, x: vx, y: vy, mods: m.mods, click_count: 0, buttons: 0 };
+                let ev = MouseInput {
+                    kind: MouseKind::Leave,
+                    x: vx,
+                    y: vy,
+                    mods: m.mods,
+                    click_count: 0,
+                    buttons: 0,
+                };
                 self.tab().tab.mouse(&ev);
             }
             if let TermMouseKind::Press(b) = m.kind {
@@ -1637,11 +1904,20 @@ impl Shell {
                 self.context_menu(col, row);
                 return;
             }
-            TermMouseKind::Release(TermButton::Right) if !m.mods.shift && self.mouse.buttons & 4 == 0 => return,
+            TermMouseKind::Release(TermButton::Right)
+                if !m.mods.shift && self.mouse.buttons & 4 == 0 =>
+            {
+                return
+            }
             TermMouseKind::Press(b) => {
                 let now = Instant::now();
                 self.mouse.click_count = match self.mouse.last_press {
-                    Some((t, x, y, lb)) if lb == b && now - t < Duration::from_millis(450) && (x - vx).abs() < 6.0 && (y - vy).abs() < 6.0 => {
+                    Some((t, x, y, lb))
+                        if lb == b
+                            && now - t < Duration::from_millis(450)
+                            && (x - vx).abs() < 6.0
+                            && (y - vy).abs() < 6.0 =>
+                    {
                         (self.mouse.click_count % 3) + 1
                     }
                     _ => 1,
@@ -1657,7 +1933,14 @@ impl Shell {
             TermMouseKind::Motion | TermMouseKind::Drag(_) => MouseKind::Move,
             TermMouseKind::Wheel { dx, dy } => MouseKind::Wheel { dx, dy },
         };
-        let ev = MouseInput { kind, x: vx, y: vy, mods: m.mods, click_count: self.mouse.click_count.max(1), buttons: self.mouse.buttons };
+        let ev = MouseInput {
+            kind,
+            x: vx,
+            y: vy,
+            mods: m.mods,
+            click_count: self.mouse.click_count.max(1),
+            buttons: self.mouse.buttons,
+        };
         self.tab().tab.mouse(&ev);
     }
 
@@ -1694,7 +1977,11 @@ impl Shell {
 
     fn chrome_click(&mut self, col: u32, row: u32, b: TermButton) {
         if row == 0 {
-            if let Some(&(_, _, i)) = self.tab_regions.iter().find(|(a, z, _)| col >= *a && col < *z) {
+            if let Some(&(_, _, i)) = self
+                .tab_regions
+                .iter()
+                .find(|(a, z, _)| col >= *a && col < *z)
+            {
                 match b {
                     TermButton::Middle => self.close_tab(i),
                     _ => self.switch_tab(i),
@@ -1703,7 +1990,11 @@ impl Shell {
                 self.start_url_edit(true, false);
             }
         } else if row == 1 {
-            if let Some(&(_, _, what)) = self.nav_regions.iter().find(|(a, z, _)| col >= *a && col < *z) {
+            if let Some(&(_, _, what)) = self
+                .nav_regions
+                .iter()
+                .find(|(a, z, _)| col >= *a && col < *z)
+            {
                 match what {
                     "back" => self.tab().tab.go_back(),
                     "forward" => self.tab().tab.go_forward(),
@@ -1727,7 +2018,8 @@ impl Shell {
                 }
                 if let Some(u) = self.url_edit.as_mut() {
                     u.edit.select_all = false;
-                    u.edit.click((col - self.url_region.0).saturating_sub(1) as usize);
+                    u.edit
+                        .click((col - self.url_region.0).saturating_sub(1) as usize);
                 }
             }
         }
@@ -1747,10 +2039,15 @@ impl Shell {
             self.renderer.invalidate_all();
             self.chrome_dirty = true;
             self.overlay_dirty = true;
-            self.damage.push(Rect::new(0, 0, i32::MAX / 2, i32::MAX / 2));
+            self.damage
+                .push(Rect::new(0, 0, i32::MAX / 2, i32::MAX / 2));
             self.full_redraw = false;
         }
-        let overlays = if self.overlay_dirty || !self.damage.is_empty() { Some(self.current_overlays()) } else { None };
+        let overlays = if self.overlay_dirty || !self.damage.is_empty() {
+            Some(self.current_overlays())
+        } else {
+            None
+        };
         if self.overlay_dirty {
             for r in std::mem::take(&mut self.prev_overlays) {
                 self.renderer.invalidate_cells(r.col, r.row, r.w, r.h);
@@ -1783,7 +2080,11 @@ impl Shell {
             self.draw_chrome(&mut out);
             self.chrome_dirty = false;
         }
-        let shape = if self.mouse.in_viewport { self.tabs[self.active].cursor } else { CursorShape::Default };
+        let shape = if self.mouse.in_viewport {
+            self.tabs[self.active].cursor
+        } else {
+            CursorShape::Default
+        };
         if shape != self.pointer {
             text::pointer_shape(&mut out, shape.osc22_name());
             self.pointer = shape;
@@ -1807,17 +2108,29 @@ impl Shell {
         let per = (avail / n.max(1)).clamp(8, 32);
         let mut spans: Vec<(String, Style)> = Vec::new();
         let mut c = 0u32;
-        let first = if (self.active as u32 + 1) * per > avail { (self.active as u32 + 1).saturating_sub(avail / per) as usize } else { 0 };
+        let first = if (self.active as u32 + 1) * per > avail {
+            (self.active as u32 + 1).saturating_sub(avail / per) as usize
+        } else {
+            0
+        };
         for (i, t) in self.tabs.iter().enumerate().skip(first) {
             if c + per > avail {
                 break;
             }
             let busy = if t.loading { "◌" } else { "" };
-            let engine = if t.tab.engine_name() == "native" { "ⁿ" } else { "" };
+            let engine = if t.tab.engine_name() == "native" {
+                "ⁿ"
+            } else {
+                ""
+            };
             let label = format!(" {}{}{}:{} ", busy, i + 1, engine, t.label());
             let label = truncate(&label, per as usize - 1);
             let pad = per as usize - str_width(&label);
-            let st = if i == self.active { theme::TAB_ACTIVE } else { theme::TAB };
+            let st = if i == self.active {
+                theme::TAB_ACTIVE
+            } else {
+                theme::TAB
+            };
             spans.push((format!("{label}{}", " ".repeat(pad.saturating_sub(1))), st));
             spans.push(("▏".into(), theme::BAR));
             self.tab_regions.push((c, c + per, i));
@@ -1830,11 +2143,24 @@ impl Shell {
 
         // Row 1: navigation bar
         let t = &self.tabs[self.active];
-        let back = if t.can_back { theme::BUTTON } else { theme::BUTTON_OFF };
-        let fwd = if t.can_forward { theme::BUTTON } else { theme::BUTTON_OFF };
+        let back = if t.can_back {
+            theme::BUTTON
+        } else {
+            theme::BUTTON_OFF
+        };
+        let fwd = if t.can_forward {
+            theme::BUTTON
+        } else {
+            theme::BUTTON_OFF
+        };
         let reload = if t.loading { " ✕ " } else { " ⟳ " };
         let engine_tag = format!(" {} ", t.tab.engine_name());
-        self.nav_regions = vec![(0, 3, "back"), (3, 6, "forward"), (6, 9, "reload"), (9, 12, "home")];
+        self.nav_regions = vec![
+            (0, 3, "back"),
+            (3, 6, "forward"),
+            (6, 9, "reload"),
+            (9, 12, "home"),
+        ];
         let url_start = 12;
         let tag_w = str_width(&engine_tag) as u32;
         let url_end = cols.saturating_sub(tag_w + 1);
@@ -1849,7 +2175,14 @@ impl Shell {
         let field_w = url_end.saturating_sub(url_start) as usize;
         if let Some(u) = self.url_edit.as_mut() {
             let (txt, cur) = u.edit.view(field_w.saturating_sub(2));
-            let st = if u.edit.select_all { Style { reverse: true, ..theme::URL_EDIT } } else { theme::URL_EDIT };
+            let st = if u.edit.select_all {
+                Style {
+                    reverse: true,
+                    ..theme::URL_EDIT
+                }
+            } else {
+                theme::URL_EDIT
+            };
             let chars: Vec<char> = txt.chars().collect();
             let mut before = String::new();
             let mut w = 0;
@@ -1868,8 +2201,16 @@ impl Shell {
             let used = 1 + str_width(&txt).max(cur + 1);
             nav.push((" ".repeat(field_w.saturating_sub(used)), theme::URL_EDIT));
         } else {
-            let shown = if t.url.starts_with("data:") { String::new() } else { t.url.clone() };
-            let (scheme_end, secure) = if shown.starts_with("https://") { (8, true) } else { (0, false) };
+            let shown = if t.url.starts_with("data:") {
+                String::new()
+            } else {
+                t.url.clone()
+            };
+            let (scheme_end, secure) = if shown.starts_with("https://") {
+                (8, true)
+            } else {
+                (0, false)
+            };
             let lock = if secure { "🔒" } else { " " };
             let text = format!("{lock}{}", &shown[scheme_end..]);
             nav.push((" ".into(), theme::URL));
@@ -1890,11 +2231,19 @@ impl Shell {
             "INSERT" => theme::MODE_INSERT,
             _ => theme::MODE_OTHER,
         };
-        let mut st: Vec<(String, Style)> = vec![(format!(" {mode} "), mode_style), (" ".into(), theme::STATUS)];
+        let mut st: Vec<(String, Style)> = vec![
+            (format!(" {mode} "), mode_style),
+            (" ".into(), theme::STATUS),
+        ];
         let mut right = String::new();
         if t.loading {
             let filled = (t.progress.clamp(0.0, 1.0) * 10.0).round() as usize;
-            right.push_str(&format!("{}{} {:>3}%  ", "▰".repeat(filled), "▱".repeat(10 - filled), (t.progress * 100.0) as u32));
+            right.push_str(&format!(
+                "{}{} {:>3}%  ",
+                "▰".repeat(filled),
+                "▱".repeat(10 - filled),
+                (t.progress * 100.0) as u32
+            ));
         }
         if self.show_stats {
             right.push_str(&self.last_stats);
@@ -1905,7 +2254,12 @@ impl Shell {
         if (t.zoom - 1.0).abs() > 0.01 {
             right.push_str(&format!("{}%  ", (t.zoom * 100.0).round()));
         }
-        right.push_str(&format!("{}  {}/{} ", self.session.protocol.name(), self.active + 1, self.tabs.len()));
+        right.push_str(&format!(
+            "{}  {}/{} ",
+            self.session.protocol.name(),
+            self.active + 1,
+            self.tabs.len()
+        ));
         let right_w = str_width(&right) as u32;
         let left_w = cols.saturating_sub(right_w + str_width(mode) as u32 + 3) as usize;
         let (left, left_style): (String, Style) = match &mut self.prompt {
@@ -1913,10 +2267,14 @@ impl Shell {
                 let prefix = if mode == "FIND" { "/" } else { ":" };
                 let (txt, cur) = e.view(left_w.saturating_sub(2));
                 let chars: Vec<char> = txt.chars().collect();
-                let split = chars.iter().scan(0usize, |w, c| {
-                    *w += cs_term::width::char_width(*c);
-                    Some(*w)
-                }).take_while(|&w| w <= cur).count();
+                let split = chars
+                    .iter()
+                    .scan(0usize, |w, c| {
+                        *w += cs_term::width::char_width(*c);
+                        Some(*w)
+                    })
+                    .take_while(|&w| w <= cur)
+                    .count();
                 let before: String = chars[..split].iter().collect();
                 let at = chars.get(split).copied().unwrap_or(' ');
                 let after: String = chars.iter().skip(split + 1).collect();
@@ -1976,7 +2334,11 @@ fn caret_line(prefix: &str, txt: &str, cur: usize, style: Style) -> Line {
     let at = chars.get(idx).copied().unwrap_or(' ');
     let after: String = chars.iter().skip(idx + 1).collect();
     Line {
-        spans: vec![(format!("{prefix}{before}"), style), (at.to_string(), theme::CARET), (after, style)],
+        spans: vec![
+            (format!("{prefix}{before}"), style),
+            (at.to_string(), theme::CARET),
+            (after, style),
+        ],
         fill: style,
         hit: Hit::None,
     }

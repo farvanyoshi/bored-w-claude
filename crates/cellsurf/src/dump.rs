@@ -27,8 +27,12 @@ pub fn dump_png(
                     loaded = !loading;
                     last_change = Instant::now();
                 }
-                TabEvent::LoadError { url, code, text } => eprintln!("load error {code} {text}: {url}"),
-                TabEvent::Console { level, message, .. } if verbose => eprintln!("console[{level:?}] {message}"),
+                TabEvent::LoadError { url, code, text } => {
+                    eprintln!("load error {code} {text}: {url}")
+                }
+                TabEvent::Console { level, message, .. } if verbose => {
+                    eprintln!("console[{level:?}] {message}")
+                }
                 TabEvent::Crashed(m) => return Err(m),
                 _ => {}
             }
@@ -56,7 +60,11 @@ pub fn dump_png(
             f.width,
             f.height,
             &f.pixels,
-            cs_codec::png::EncodeOptions { level: 6, filter: cs_codec::png::FilterStrategy::Adaptive, alpha: false },
+            cs_codec::png::EncodeOptions {
+                level: 6,
+                filter: cs_codec::png::FilterStrategy::Adaptive,
+                alpha: false,
+            },
         )
     };
     std::fs::write(out, png).map_err(|e| format!("{out}: {e}"))?;

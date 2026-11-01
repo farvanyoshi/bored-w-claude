@@ -29,7 +29,15 @@ fn average(frame: &Frame, r: Rect) -> [u8; 3] {
 /// Encode the cells `cols` × `rows` whose pixel area in `frame` is `rect`.
 /// The caller positions the cursor at the first cell; each subsequent row
 /// is reached with an absolute `CUP` to (`row0` + i, `col0`) (1-based).
-pub fn encode(frame: &Frame, rect: Rect, cols: u32, rows: u32, row0: u32, col0: u32, out: &mut Vec<u8>) {
+pub fn encode(
+    frame: &Frame,
+    rect: Rect,
+    cols: u32,
+    rows: u32,
+    row0: u32,
+    col0: u32,
+    out: &mut Vec<u8>,
+) {
     if cols == 0 || rows == 0 {
         return;
     }
@@ -48,12 +56,12 @@ pub fn encode(frame: &Frame, rect: Rect, cols: u32, rows: u32, row0: u32, col0: 
             let bot = average(frame, Rect::new(x0, ym, (x1 - x0).max(1), (y1 - ym).max(1)));
             match last {
                 Some((t, b)) if t == top && b == bot => {}
-                Some((t, _)) if t == top => {
-                    out.extend_from_slice(format!("\x1b[48;2;{};{};{}m", bot[0], bot[1], bot[2]).as_bytes())
-                }
-                Some((_, b)) if b == bot => {
-                    out.extend_from_slice(format!("\x1b[38;2;{};{};{}m", top[0], top[1], top[2]).as_bytes())
-                }
+                Some((t, _)) if t == top => out.extend_from_slice(
+                    format!("\x1b[48;2;{};{};{}m", bot[0], bot[1], bot[2]).as_bytes(),
+                ),
+                Some((_, b)) if b == bot => out.extend_from_slice(
+                    format!("\x1b[38;2;{};{};{}m", top[0], top[1], top[2]).as_bytes(),
+                ),
                 _ => out.extend_from_slice(
                     format!(
                         "\x1b[38;2;{};{};{};48;2;{};{};{}m",

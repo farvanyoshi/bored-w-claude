@@ -84,7 +84,12 @@ impl Palette {
                 colors.push([v, v, v]);
             }
         }
-        Palette { cube, grays, colors, gray_index }
+        Palette {
+            cube,
+            grays,
+            colors,
+            gray_index,
+        }
     }
 
     /// Quantize one pixel; `t` is the dither threshold in [-0.5, 0.5).
@@ -125,7 +130,10 @@ pub struct SixelEncoder {
 
 impl SixelEncoder {
     pub fn new(registers: u32, dither: bool) -> Self {
-        SixelEncoder { palette: Palette::for_registers(registers), dither }
+        SixelEncoder {
+            palette: Palette::for_registers(registers),
+            dither,
+        }
     }
 
     /// Encode `rect` of `frame` as one Sixel image appended to `out`.
@@ -145,7 +153,11 @@ impl SixelEncoder {
             let dst = &mut scratch.idx[y * w..][..w];
             for x in 0..w {
                 let p = &row[x * 4..x * 4 + 4];
-                let t = if self.dither { bayer(rect.x as u32 + x as u32, fy as u32) } else { 0.0 };
+                let t = if self.dither {
+                    bayer(rect.x as u32 + x as u32, fy as u32)
+                } else {
+                    0.0
+                };
                 let c = self.palette.quantize(p[0], p[1], p[2], t);
                 dst[x] = c;
                 used[c as usize] = true;
@@ -156,7 +168,9 @@ impl SixelEncoder {
         for (i, c) in self.palette.colors.iter().enumerate() {
             if used[i] {
                 let pct = |v: u8| (v as u32 * 100 + 127) / 255;
-                out.extend_from_slice(format!("#{i};2;{};{};{}", pct(c[0]), pct(c[1]), pct(c[2])).as_bytes());
+                out.extend_from_slice(
+                    format!("#{i};2;{};{};{}", pct(c[0]), pct(c[1]), pct(c[2])).as_bytes(),
+                );
             }
         }
 
@@ -269,10 +283,16 @@ mod tests {
         assert_eq!(p.colors[p.quantize(255, 0, 0, 0.0) as usize], [255, 0, 0]);
         // exact palette colors are stable under any dither threshold
         for t in [-0.5, -0.2, 0.0, 0.2, 0.49] {
-            assert_eq!(p.colors[p.quantize(51, 102, 204, t) as usize], [51, 102, 204]);
+            assert_eq!(
+                p.colors[p.quantize(51, 102, 204, t) as usize],
+                [51, 102, 204]
+            );
         }
         for regs in [16, 64, 128] {
-            assert!(Palette::for_registers(regs).colors.len() as u32 <= regs, "{regs}");
+            assert!(
+                Palette::for_registers(regs).colors.len() as u32 <= regs,
+                "{regs}"
+            );
         }
     }
 
@@ -302,7 +322,12 @@ mod tests {
                 let want = f.get(x, y);
                 // palette percent rounding: allow +-3
                 for c in 0..3 {
-                    assert!((px[i + c] as i32 - want[c] as i32).abs() <= 3, "({x},{y}) {:?} vs {:?}", &px[i..i + 4], want);
+                    assert!(
+                        (px[i + c] as i32 - want[c] as i32).abs() <= 3,
+                        "({x},{y}) {:?} vs {:?}",
+                        &px[i..i + 4],
+                        want
+                    );
                 }
             }
         }

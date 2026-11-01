@@ -21,13 +21,19 @@ pub enum Response {
     /// `CSI 8 ; rows ; cols t`.
     TextAreaCells { cols: u32, rows: u32 },
     /// XTSMGRAPHICS (`CSI ? Pi ; Ps ; Pv... S`).
-    Graphics { item: u32, status: u32, values: Vec<u32> },
+    Graphics {
+        item: u32,
+        status: u32,
+        values: Vec<u32>,
+    },
     /// DECRPM (`CSI ? mode ; value $ y`): 0 unknown, 1 set, 2 reset, 3/4 permanent.
     Mode { mode: u32, value: u32 },
     /// iTerm2 `OSC 1337 ; ReportCellSize=h;w[;scale] ST` (points).
     ITermCellSize { width: f32, height: f32, scale: f32 },
     /// Cursor position report (`CSI row ; col R`).
     CursorPosition { row: u32, col: u32 },
+    /// Kitty graphics reply (`APC G i=id ; message ST`), "OK" or an error.
+    KittyGraphics { id: u32, message: String },
     /// Anything else (raw sequence).
     Other(Vec<u8>),
 }
@@ -140,8 +146,13 @@ impl InputParser {
             b'\t' => Parsed::Done(1, key(Key::Tab, Modifiers::NONE)),
             0x7f | 0x08 => Parsed::Done(1, key(Key::Backspace, Modifiers::NONE)),
             0x00 => Parsed::Done(1, Some(Event::Key(KeyInput::ctrl(' ')))),
-            0x01..=0x1a => Parsed::Done(1, Some(Event::Key(KeyInput::ctrl((b'a' + c - 1) as char)))),
-            0x1c..=0x1f => Parsed::Done(1, Some(Event::Key(KeyInput::ctrl((b'\\' + c - 0x1c) as char)))),
+            0x01..=0x1a => {
+                Parsed::Done(1, Some(Event::Key(KeyInput::ctrl((b'a' + c - 1) as char))))
+            }
+            0x1c..=0x1f => Parsed::Done(
+                1,
+                Some(Event::Key(KeyInput::ctrl((b'\\' + c - 0x1c) as char))),
+            ),
             _ => match decode_utf8(b) {
                 Some((ch, n)) => Parsed::Done(n, key(Key::Char(ch), Modifiers::NONE)),
                 None if b.len() < utf8_len(c) => Parsed::Incomplete,
@@ -180,19 +191,43 @@ impl InputParser {
             0x1b => Parsed::Done(1, key(Key::Escape, Modifiers::NONE)),
             _ => {
                 // Alt + key
-                let alt = Modifiers { alt: true, ..Modifiers::NONE };
+                let alt = Modifiers {
+                    alt: true,
+                    ..Modifiers::NONE
+                };
                 let rest = &b[1..];
                 let c = rest[0];
                 let k = match c {
-                    b'\r' | b'\n' => Some(KeyInput { key: Key::Enter, mods: alt }),
-                    0x7f | 0x08 => Some(KeyInput { key: Key::Backspace, mods: alt }),
-                    b'\t' => Some(KeyInput { key: Key::Tab, mods: alt }),
+                    b'\r' | b'\n' => Some(KeyInput {
+                        key: Key::Enter,
+                        mods: alt,
+                    }),
+                    0x7f | 0x08 => Some(KeyInput {
+                        key: Key::Backspace,
+                        mods: alt,
+                    }),
+                    b'\t' => Some(KeyInput {
+                        key: Key::Tab,
+                        mods: alt,
+                    }),
                     0x01..=0x1a => Some(KeyInput {
                         key: Key::Char((b'a' + c - 1) as char),
-                        mods: Modifiers { alt: true, ctrl: true, ..Modifiers::NONE },
+                        mods: Modifiers {
+                            alt: true,
+                            ctrl: true,
+                            ..Modifiers::NONE
+                        },
                     }),
                     _ => match decode_utf8(rest) {
-                        Some((ch, n)) => return Parsed::Done(1 + n, Some(Event::Key(KeyInput { key: Key::Char(ch), mods: alt }))),
+                        Some((ch, n)) => {
+                            return Parsed::Done(
+                                1 + n,
+                                Some(Event::Key(KeyInput {
+                                    key: Key::Char(ch),
+                                    mods: alt,
+                                })),
+                            )
+                        }
                         None if rest.len() < utf8_len(c) => return Parsed::Incomplete,
                         None => None,
                     },
@@ -228,7 +263,10 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Length of the longest suffix of `hay` that is a proper prefix of `needle`.
 fn partial_suffix(hay: &[u8], needle: &[u8]) -> usize {
-    (1..needle.len()).rev().find(|&k| hay.len() >= k && hay[hay.len() - k..] == needle[..k]).unwrap_or(0)
+    (1..needle.len())
+        .rev()
+        .find(|&k| hay.len() >= k && hay[hay.len() - k..] == needle[..k])
+        .unwrap_or(0)
 }
 
 fn parse_params(s: &[u8]) -> Vec<u32> {
@@ -239,7 +277,10 @@ fn parse_params(s: &[u8]) -> Vec<u32> {
         .map(|p| {
             // sub-parameters (colon) -> take the first
             let p = p.split(|&c| c == b':').next().unwrap_or(&[]);
-            std::str::from_utf8(p).ok().and_then(|t| t.parse().ok()).unwrap_or(0)
+            std::str::from_utf8(p)
+                .ok()
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(0)
         })
         .collect()
 }
@@ -272,7 +313,11 @@ fn parse_csi(b: &[u8]) -> Parsed {
     };
     let params = parse_params(params_raw);
     let p = |k: usize| params.get(k).copied().unwrap_or(0);
-    let mods = if params.len() >= 2 { Modifiers::from_xterm_param(p(1)) } else { Modifiers::NONE };
+    let mods = if params.len() >= 2 {
+        Modifiers::from_xterm_param(p(1))
+    } else {
+        Modifiers::NONE
+    };
 
     let ev = match (private, inter, fin) {
         (Some(b'<'), [], b'M' | b'm') if params.len() >= 3 => {
@@ -285,11 +330,23 @@ fn parse_csi(b: &[u8]) -> Parsed {
             status: p(1),
             values: params.get(2..).map(|v| v.to_vec()).unwrap_or_default(),
         })),
-        (Some(b'?'), [b'$'], b'y') => Some(Event::Response(Response::Mode { mode: p(0), value: p(1) })),
+        (Some(b'?'), [b'$'], b'y') => Some(Event::Response(Response::Mode {
+            mode: p(0),
+            value: p(1),
+        })),
         (None, [], b't') => match p(0) {
-            4 => Some(Event::Response(Response::WindowSizePx { height: p(1), width: p(2) })),
-            6 => Some(Event::Response(Response::CellSizePx { height: p(1), width: p(2) })),
-            8 => Some(Event::Response(Response::TextAreaCells { rows: p(1), cols: p(2) })),
+            4 => Some(Event::Response(Response::WindowSizePx {
+                height: p(1),
+                width: p(2),
+            })),
+            6 => Some(Event::Response(Response::CellSizePx {
+                height: p(1),
+                width: p(2),
+            })),
+            8 => Some(Event::Response(Response::TextAreaCells {
+                rows: p(1),
+                cols: p(2),
+            })),
             _ => Some(Event::Response(Response::Other(b[..n].to_vec()))),
         },
         (None, [], b'I') if params.is_empty() => Some(Event::FocusIn),
@@ -330,9 +387,15 @@ fn parse_csi(b: &[u8]) -> Parsed {
         }
         (None, [], b'R') => {
             if params.len() == 2 && p(0) == 1 && p(1) > 1 {
-                Some(Event::Key(KeyInput { key: Key::F(3), mods }))
+                Some(Event::Key(KeyInput {
+                    key: Key::F(3),
+                    mods,
+                }))
             } else {
-                Some(Event::Response(Response::CursorPosition { row: p(0), col: p(1) }))
+                Some(Event::Response(Response::CursorPosition {
+                    row: p(0),
+                    col: p(1),
+                }))
             }
         }
         (None, [], b'u') => {
@@ -379,9 +442,9 @@ fn parse_string_seq(b: &[u8]) -> Parsed {
 
 fn string_response(kind: u8, body: &[u8]) -> Option<Event> {
     match kind {
-        b'P' if body.starts_with(b">|") => {
-            Some(Event::Response(Response::Version(String::from_utf8_lossy(&body[2..]).into_owned())))
-        }
+        b'P' if body.starts_with(b">|") => Some(Event::Response(Response::Version(
+            String::from_utf8_lossy(&body[2..]).into_owned(),
+        ))),
         b']' if body.starts_with(b"1337;ReportCellSize=") => {
             let v: Vec<f32> = std::str::from_utf8(&body[20..])
                 .ok()?
@@ -392,6 +455,22 @@ fn string_response(kind: u8, body: &[u8]) -> Option<Event> {
                 height: *v.first()?,
                 width: *v.get(1)?,
                 scale: v.get(2).copied().unwrap_or(1.0),
+            }))
+        }
+        b'_' if body.first() == Some(&b'G') => {
+            let rest = &body[1..];
+            let (keys, msg) = match rest.iter().position(|&b| b == b';') {
+                Some(i) => (&rest[..i], &rest[i + 1..]),
+                None => (rest, &[][..]),
+            };
+            let id = keys
+                .split(|&b| b == b',')
+                .find_map(|kv| kv.strip_prefix(b"i="))
+                .and_then(|v| std::str::from_utf8(v).ok()?.parse().ok())
+                .unwrap_or(0);
+            Some(Event::Response(Response::KittyGraphics {
+                id,
+                message: String::from_utf8_lossy(msg).into_owned(),
             }))
         }
         _ => Some(Event::Response(Response::Other(body.to_vec()))),
@@ -439,10 +518,22 @@ mod tests {
         let mut p = InputParser::new();
         assert!(p.feed(b"\x1b").is_empty());
         assert!(p.has_pending());
-        assert_eq!(p.flush_pending(), vec![Event::Key(KeyInput::new(Key::Escape))]);
+        assert_eq!(
+            p.flush_pending(),
+            vec![Event::Key(KeyInput::new(Key::Escape))]
+        );
         // ESC followed by char = Alt
         let ev = p.feed(b"\x1bx");
-        assert_eq!(ev, vec![Event::Key(KeyInput { key: Key::Char('x'), mods: Modifiers { alt: true, ..Modifiers::NONE } })]);
+        assert_eq!(
+            ev,
+            vec![Event::Key(KeyInput {
+                key: Key::Char('x'),
+                mods: Modifiers {
+                    alt: true,
+                    ..Modifiers::NONE
+                }
+            })]
+        );
     }
 
     #[test]
@@ -457,9 +548,27 @@ mod tests {
             })
             .collect();
         assert_eq!(k[0], KeyInput::new(Key::Up));
-        assert_eq!(k[1], KeyInput { key: Key::Right, mods: Modifiers { ctrl: true, ..Modifiers::NONE } });
+        assert_eq!(
+            k[1],
+            KeyInput {
+                key: Key::Right,
+                mods: Modifiers {
+                    ctrl: true,
+                    ..Modifiers::NONE
+                }
+            }
+        );
         assert_eq!(k[2], KeyInput::new(Key::PageUp));
-        assert_eq!(k[3], KeyInput { key: Key::Delete, mods: Modifiers { shift: true, ..Modifiers::NONE } });
+        assert_eq!(
+            k[3],
+            KeyInput {
+                key: Key::Delete,
+                mods: Modifiers {
+                    shift: true,
+                    ..Modifiers::NONE
+                }
+            }
+        );
         assert_eq!(k[4], KeyInput::new(Key::F(1)));
         assert_eq!(k[5], KeyInput::new(Key::F(5)));
         assert_eq!(k[6], KeyInput::new(Key::BackTab));
@@ -488,12 +597,67 @@ mod tests {
     fn responses() {
         let mut p = InputParser::new();
         let ev = p.feed(b"\x1b[?63;1;2;4;6c\x1bP>|XTerm(390)\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b]1337;ReportCellSize=17.0;8.0;2.0\x07");
-        assert_eq!(ev[0], Event::Response(Response::DeviceAttributes(vec![63, 1, 2, 4, 6])));
-        assert_eq!(ev[1], Event::Response(Response::Version("XTerm(390)".into())));
-        assert_eq!(ev[2], Event::Response(Response::CellSizePx { width: 10, height: 20 }));
-        assert_eq!(ev[3], Event::Response(Response::Graphics { item: 1, status: 0, values: vec![256] }));
-        assert_eq!(ev[4], Event::Response(Response::Mode { mode: 1016, value: 2 }));
-        assert_eq!(ev[5], Event::Response(Response::ITermCellSize { width: 8.0, height: 17.0, scale: 2.0 }));
+        assert_eq!(
+            ev[0],
+            Event::Response(Response::DeviceAttributes(vec![63, 1, 2, 4, 6]))
+        );
+        assert_eq!(
+            ev[1],
+            Event::Response(Response::Version("XTerm(390)".into()))
+        );
+        assert_eq!(
+            ev[2],
+            Event::Response(Response::CellSizePx {
+                width: 10,
+                height: 20
+            })
+        );
+        assert_eq!(
+            ev[3],
+            Event::Response(Response::Graphics {
+                item: 1,
+                status: 0,
+                values: vec![256]
+            })
+        );
+        assert_eq!(
+            ev[4],
+            Event::Response(Response::Mode {
+                mode: 1016,
+                value: 2
+            })
+        );
+        assert_eq!(
+            ev[5],
+            Event::Response(Response::ITermCellSize {
+                width: 8.0,
+                height: 17.0,
+                scale: 2.0
+            })
+        );
+    }
+
+    #[test]
+    fn kitty_graphics_replies() {
+        let mut p = InputParser::new();
+        // split across reads, followed by a key: the reply never becomes input
+        assert!(p.feed(b"\x1b_Gi=31;O").is_empty());
+        let ev = p.feed(b"K\x1b\\\x1b_Gi=7,p=1;ENOENT:no such image\x1b\\x");
+        assert_eq!(
+            ev[0],
+            Event::Response(Response::KittyGraphics {
+                id: 31,
+                message: "OK".into()
+            })
+        );
+        assert_eq!(
+            ev[1],
+            Event::Response(Response::KittyGraphics {
+                id: 7,
+                message: "ENOENT:no such image".into()
+            })
+        );
+        assert_eq!(ev[2], Event::Key(KeyInput::new(Key::Char('x'))));
     }
 
     #[test]
@@ -501,6 +665,12 @@ mod tests {
         let mut p = InputParser::new();
         assert!(p.feed(b"\x1b[200~hello \x1b[2").is_empty());
         let ev = p.feed(b"01~x");
-        assert_eq!(ev, vec![Event::Paste("hello ".into()), Event::Key(KeyInput::new(Key::Char('x')))]);
+        assert_eq!(
+            ev,
+            vec![
+                Event::Paste("hello ".into()),
+                Event::Key(KeyInput::new(Key::Char('x')))
+            ]
+        );
     }
 }

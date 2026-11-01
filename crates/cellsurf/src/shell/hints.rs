@@ -1,6 +1,8 @@
 //! Hint labels for keyboard link following (Vimium style).
 
-const ALPHABET: &[char] = &['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
+const ALPHABET: &[char] = &[
+    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p',
+];
 
 /// `n` distinct prefix-free labels, all of equal length, using the home row first.
 pub fn labels(n: usize) -> Vec<String> {

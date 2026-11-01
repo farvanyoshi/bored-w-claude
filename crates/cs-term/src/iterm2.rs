@@ -19,7 +19,10 @@ pub struct Iterm2Encoder {
 
 impl Default for Iterm2Encoder {
     fn default() -> Self {
-        Iterm2Encoder { level: 1, tmux: false }
+        Iterm2Encoder {
+            level: 1,
+            tmux: false,
+        }
     }
 }
 
@@ -36,7 +39,11 @@ impl Iterm2Encoder {
             tile.width,
             tile.height,
             &tile.pixels,
-            EncodeOptions { level: self.level, filter: FilterStrategy::Fast, alpha: false },
+            EncodeOptions {
+                level: self.level,
+                filter: FilterStrategy::Fast,
+                alpha: false,
+            },
         );
         let mut seq = Vec::with_capacity(png.len() * 4 / 3 + 128);
         seq.extend_from_slice(
@@ -57,16 +64,7 @@ impl Iterm2Encoder {
 }
 
 /// Wrap an escape sequence in tmux's DCS passthrough, doubling ESCs.
-pub fn wrap_tmux(seq: &[u8], out: &mut Vec<u8>) {
-    out.extend_from_slice(b"\x1bPtmux;");
-    for &b in seq {
-        if b == 0x1b {
-            out.push(0x1b);
-        }
-        out.push(b);
-    }
-    out.extend_from_slice(b"\x1b\\");
-}
+pub use crate::tmux::wrap as wrap_tmux;
 
 #[cfg(test)]
 mod tests {

@@ -40,16 +40,29 @@ impl Tty {
     /// Open `/dev/tty` (works even when stdin/stdout are redirected).
     pub fn open() -> io::Result<Tty> {
         let path = c"/dev/tty";
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+        let fd = unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+            )
+        };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Tty { fd, owns_fd: true, orig: None })
+        Ok(Tty {
+            fd,
+            owns_fd: true,
+            orig: None,
+        })
     }
 
     /// Use an existing file descriptor (e.g. a pty in tests).
     pub fn from_fd(fd: RawFd) -> Tty {
-        Tty { fd, owns_fd: false, orig: None }
+        Tty {
+            fd,
+            owns_fd: false,
+            orig: None,
+        }
     }
 
     pub fn fd(&self) -> RawFd {
@@ -68,8 +81,14 @@ impl Tty {
             return Err(io::Error::last_os_error());
         }
         let orig = t;
-        t.c_iflag &= !(libc::IGNBRK | libc::BRKINT | libc::PARMRK | libc::ISTRIP | libc::INLCR | libc::IGNCR
-            | libc::ICRNL | libc::IXON);
+        t.c_iflag &= !(libc::IGNBRK
+            | libc::BRKINT
+            | libc::PARMRK
+            | libc::ISTRIP
+            | libc::INLCR
+            | libc::IGNCR
+            | libc::ICRNL
+            | libc::IXON);
         t.c_oflag &= !libc::OPOST;
         t.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ICANON | libc::ISIG | libc::IEXTEN);
         t.c_cflag &= !(libc::CSIZE | libc::PARENB);
@@ -80,7 +99,11 @@ impl Tty {
             return Err(io::Error::last_os_error());
         }
         self.orig = Some(orig);
-        *RESTORE.lock().unwrap() = Some(RestoreState { fd: self.fd, termios: orig, leave_seq: leave_seq.to_vec() });
+        *RESTORE.lock().unwrap() = Some(RestoreState {
+            fd: self.fd,
+            termios: orig,
+            leave_seq: leave_seq.to_vec(),
+        });
         Ok(())
     }
 
@@ -100,9 +123,19 @@ impl Tty {
     pub fn size(&self) -> WinSize {
         let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
         if unsafe { libc::ioctl(self.fd, libc::TIOCGWINSZ, &mut ws) } != 0 {
-            return WinSize { rows: 24, cols: 80, xpixel: 0, ypixel: 0 };
+            return WinSize {
+                rows: 24,
+                cols: 80,
+                xpixel: 0,
+                ypixel: 0,
+            };
         }
-        WinSize { rows: ws.ws_row, cols: ws.ws_col, xpixel: ws.ws_xpixel, ypixel: ws.ws_ypixel }
+        WinSize {
+            rows: ws.ws_row,
+            cols: ws.ws_col,
+            xpixel: ws.ws_xpixel,
+            ypixel: ws.ws_ypixel,
+        }
     }
 
     pub fn write_all(&self, mut buf: &[u8]) -> io::Result<()> {
@@ -113,7 +146,14 @@ impl Tty {
                 match e.kind() {
                     io::ErrorKind::Interrupted => continue,
                     io::ErrorKind::WouldBlock => {
-                        poll_fds(&mut [libc::pollfd { fd: self.fd, events: libc::POLLOUT, revents: 0 }], Some(Duration::from_millis(50)));
+                        poll_fds(
+                            &mut [libc::pollfd {
+                                fd: self.fd,
+                                events: libc::POLLOUT,
+                                revents: 0,
+                            }],
+                            Some(Duration::from_millis(50)),
+                        );
                         continue;
                     }
                     _ => return Err(e),
@@ -152,7 +192,11 @@ impl Tty {
 
     /// Wait until the tty is readable or the timeout passes.
     pub fn wait_readable(&self, timeout: Option<Duration>) -> bool {
-        let mut fds = [libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 }];
+        let mut fds = [libc::pollfd {
+            fd: self.fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }];
         poll_fds(&mut fds, timeout) > 0 && fds[0].revents & libc::POLLIN != 0
     }
 }
@@ -177,7 +221,11 @@ pub fn restore_terminal() {
     };
     if let Some(state) = guard.take() {
         unsafe {
-            libc::write(state.fd, state.leave_seq.as_ptr().cast(), state.leave_seq.len());
+            libc::write(
+                state.fd,
+                state.leave_seq.as_ptr().cast(),
+                state.leave_seq.len(),
+            );
             libc::tcsetattr(state.fd, libc::TCSADRAIN, &state.termios);
         }
     }
@@ -266,6 +314,9 @@ impl SignalPipe {
     pub fn drain(&self) -> (bool, bool) {
         let mut buf = [0u8; 64];
         while unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
-        (GOT_WINCH.swap(false, Ordering::SeqCst), GOT_TERM.swap(false, Ordering::SeqCst))
+        (
+            GOT_WINCH.swap(false, Ordering::SeqCst),
+            GOT_TERM.swap(false, Ordering::SeqCst),
+        )
     }
 }

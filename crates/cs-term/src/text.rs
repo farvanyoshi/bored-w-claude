@@ -14,7 +14,11 @@ pub struct Style {
 
 impl Style {
     pub fn new(fg: [u8; 3], bg: [u8; 3]) -> Style {
-        Style { fg: Some(fg), bg: Some(bg), ..Style::default() }
+        Style {
+            fg: Some(fg),
+            bg: Some(bg),
+            ..Style::default()
+        }
     }
     pub fn bold(mut self) -> Style {
         self.bold = true;
@@ -60,7 +64,16 @@ pub fn reset(out: &mut Vec<u8>) {
 pub fn write_field(out: &mut Vec<u8>, row: u32, col: u32, width: u32, text: &str, style: Style) {
     move_to(out, row, col);
     set_style(out, style);
-    let clean: String = text.chars().map(|c| if (c as u32) < 0x20 || c == '\u{7f}' { ' ' } else { c }).collect();
+    let clean: String = text
+        .chars()
+        .map(|c| {
+            if (c as u32) < 0x20 || c == '\u{7f}' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
     let t = truncate(&clean, width as usize);
     let used: usize = t.chars().map(char_width).sum();
     out.extend_from_slice(t.as_bytes());
@@ -71,7 +84,14 @@ pub fn write_field(out: &mut Vec<u8>, row: u32, col: u32, width: u32, text: &str
 }
 
 /// A run of styled spans written left to right, padded to `width`.
-pub fn write_spans(out: &mut Vec<u8>, row: u32, col: u32, width: u32, spans: &[(&str, Style)], fill: Style) {
+pub fn write_spans(
+    out: &mut Vec<u8>,
+    row: u32,
+    col: u32,
+    width: u32,
+    spans: &[(&str, Style)],
+    fill: Style,
+) {
     move_to(out, row, col);
     let mut used = 0usize;
     for (text, style) in spans {
@@ -104,6 +124,10 @@ pub fn clipboard(out: &mut Vec<u8>, text: &str) {
 
 /// Set the terminal window title (`OSC 2`).
 pub fn window_title(out: &mut Vec<u8>, title: &str) {
-    let clean: String = title.chars().filter(|&c| c >= ' ' && c != '\u{7f}').take(200).collect();
+    let clean: String = title
+        .chars()
+        .filter(|&c| c >= ' ' && c != '\u{7f}')
+        .take(200)
+        .collect();
     out.extend_from_slice(format!("\x1b]2;{clean}\x1b\\").as_bytes());
 }

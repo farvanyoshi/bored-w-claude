@@ -6,12 +6,16 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("CELLSURF_HOME") {
         return PathBuf::from(d);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
     home.join(".cellsurf")
 }
 
 pub fn download_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
     home.join("Downloads")
 }
 
@@ -67,7 +71,11 @@ pub fn redirect_stdio(log: &std::path::Path) -> Option<std::fs::File> {
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(log).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .ok()?;
     unsafe {
         let orig = libc::dup(2);
         libc::dup2(file.as_raw_fd(), 1);

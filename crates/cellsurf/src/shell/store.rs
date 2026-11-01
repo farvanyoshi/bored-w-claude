@@ -33,7 +33,10 @@ fn read_entries(path: &PathBuf) -> Vec<Entry> {
             if url.is_empty() {
                 None
             } else {
-                Some(Entry { url: url.to_string(), title: title.to_string() })
+                Some(Entry {
+                    url: url.to_string(),
+                    title: title.to_string(),
+                })
             }
         })
         .collect()
@@ -47,12 +50,19 @@ pub struct Bookmarks {
 impl Bookmarks {
     pub fn load() -> Bookmarks {
         let path = data_dir().join("bookmarks");
-        Bookmarks { items: read_entries(&path), path }
+        Bookmarks {
+            items: read_entries(&path),
+            path,
+        }
     }
 
     fn save(&self) {
         let _ = fs::create_dir_all(data_dir());
-        let body: String = self.items.iter().map(|e| format!("{}\t{}\n", clean(&e.url), clean(&e.title))).collect();
+        let body: String = self
+            .items
+            .iter()
+            .map(|e| format!("{}\t{}\n", clean(&e.url), clean(&e.title)))
+            .collect();
         let _ = fs::write(&self.path, body);
     }
 
@@ -60,7 +70,13 @@ impl Bookmarks {
     pub fn add(&mut self, url: &str, title: &str) -> bool {
         let existed = self.items.iter().any(|e| e.url == url);
         self.items.retain(|e| e.url != url);
-        self.items.insert(0, Entry { url: url.into(), title: title.into() });
+        self.items.insert(
+            0,
+            Entry {
+                url: url.into(),
+                title: title.into(),
+            },
+        );
         self.save();
         !existed
     }
@@ -102,21 +118,35 @@ impl History {
                 return;
             }
         }
-        self.items.push(Entry { url: url.into(), title: title.into() });
+        self.items.push(Entry {
+            url: url.into(),
+            title: title.into(),
+        });
         self.append(url, title);
     }
 
     fn append(&self, url: &str, title: &str) {
         let _ = fs::create_dir_all(data_dir());
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&self.path) {
-            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             let _ = writeln!(f, "{ts}\t{}\t{}", clean(url), clean(title));
         }
     }
 
     /// Distinct entries matching all words of `query`, most recent first.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Entry> {
-        let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+        let words: Vec<String> = query
+            .to_lowercase()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for e in self.items.iter().rev() {
@@ -141,7 +171,10 @@ pub struct Config {
 impl Config {
     pub fn load() -> Config {
         let mut values = HashMap::new();
-        for line in fs::read_to_string(data_dir().join("config")).unwrap_or_default().lines() {
+        for line in fs::read_to_string(data_dir().join("config"))
+            .unwrap_or_default()
+            .lines()
+        {
             let line = line.split('#').next().unwrap_or("").trim();
             if let Some((k, v)) = line.split_once('=') {
                 values.insert(k.trim().to_string(), v.trim().to_string());
@@ -151,7 +184,10 @@ impl Config {
     }
 
     pub fn get(&self, k: &str) -> Option<&str> {
-        self.values.get(k).map(String::as_str).filter(|v| !v.is_empty())
+        self.values
+            .get(k)
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
     }
 
     pub fn num<T: std::str::FromStr>(&self, k: &str) -> Option<T> {
@@ -159,6 +195,7 @@ impl Config {
     }
 
     pub fn flag(&self, k: &str) -> Option<bool> {
-        self.get(k).map(|v| matches!(v, "1" | "true" | "yes" | "on"))
+        self.get(k)
+            .map(|v| matches!(v, "1" | "true" | "yes" | "on"))
     }
 }

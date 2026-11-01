@@ -1,6 +1,8 @@
 //! `cellsurf --demo`: exercises the terminal layer without any web engine.
-//! Draws a gradient with a grid and a box that follows the mouse; the
-//! status line shows protocol, cell size and the last input event.
+//! Draws a gradient with a grid and a box that follows the mouse with
+//! whichever graphics protocol was picked (Kitty, Sixel, iTerm2 or
+//! half-blocks); the title shows the protocol and cell size, the status line
+//! the last input event.
 
 use std::time::{Duration, Instant};
 
@@ -20,7 +22,15 @@ fn background(w: u32, h: u32) -> Frame {
             let g = (y * 255 / h.max(1)) as u8;
             let b = 160u8;
             let grid = x % 64 == 0 || y % 64 == 0;
-            f.put(x, y, if grid { [255, 255, 255, 255] } else { [r, g, b, 255] });
+            f.put(
+                x,
+                y,
+                if grid {
+                    [255, 255, 255, 255]
+                } else {
+                    [r, g, b, 255]
+                },
+            );
         }
     }
     f
@@ -29,12 +39,18 @@ fn background(w: u32, h: u32) -> Frame {
 pub fn run(mut s: Session) -> std::io::Result<()> {
     let mut vp = s.viewport(1, 1);
     let mut renderer = Renderer::new(vp.clone());
+    s.set_graphics_teardown(&renderer.teardown_bytes());
     let (w, h) = vp.viewport_px();
     let mut bg = background(w, h);
     let mut frame = bg.clone();
     let mut mouse = (w as f32 / 2.0, h as f32 / 2.0);
     let mut color = 0usize;
-    let colors = [[255, 64, 64, 255], [64, 200, 64, 255], [255, 220, 0, 255], [30, 30, 30, 255]];
+    let colors = [
+        [255, 64, 64, 255],
+        [64, 200, 64, 255],
+        [255, 220, 0, 255],
+        [30, 30, 30, 255],
+    ];
     let mut last_event = String::from("move the mouse, click, scroll; q quits");
     let mut damage = vec![frame.bounds()];
     let mut box_rect = Rect::default();
@@ -50,7 +66,10 @@ pub fn run(mut s: Session) -> std::io::Result<()> {
                 frame.blit(&bg.crop(box_rect), box_rect.x.max(0), box_rect.y.max(0));
                 damage.push(box_rect);
                 frame.fill_rect(new_box, colors[color]);
-                frame.fill_rect(new_box.intersect(&Rect::new(new_box.x + 8, new_box.y + 8, 64, 44)), [255, 255, 255, 255]);
+                frame.fill_rect(
+                    new_box.intersect(&Rect::new(new_box.x + 8, new_box.y + 8, 64, 44)),
+                    [255, 255, 255, 255],
+                );
                 damage.push(new_box);
                 box_rect = new_box;
             }
@@ -76,11 +95,29 @@ pub fn run(mut s: Session) -> std::io::Result<()> {
                     s.cell_h,
                     s.cols,
                     s.rows,
-                    if s.pixel_mouse { "SGR-Pixels" } else { "SGR cells" }
+                    if s.pixel_mouse {
+                        "SGR-Pixels"
+                    } else {
+                        "SGR cells"
+                    }
                 );
-                text::write_field(&mut out, 0, 0, s.cols, &title, Style::new([255, 255, 255], [40, 60, 120]).bold());
+                text::write_field(
+                    &mut out,
+                    0,
+                    0,
+                    s.cols,
+                    &title,
+                    Style::new([255, 255, 255], [40, 60, 120]).bold(),
+                );
                 let status = format!(" {last_event}  |  {last_stats}");
-                text::write_field(&mut out, s.rows - 1, 0, s.cols, &status, Style::new([0, 0, 0], [220, 220, 220]));
+                text::write_field(
+                    &mut out,
+                    s.rows - 1,
+                    0,
+                    s.cols,
+                    &status,
+                    Style::new([0, 0, 0], [220, 220, 220]),
+                );
                 dirty_text = false;
             }
             out.extend_from_slice(b"\x1b[?2026l");
@@ -96,8 +133,10 @@ pub fn run(mut s: Session) -> std::io::Result<()> {
             match ev {
                 SessionEvent::Terminate => break 'outer,
                 SessionEvent::Resized => {
+                    s.write(&renderer.teardown_bytes());
                     vp = s.viewport(1, 1);
                     renderer = Renderer::new(vp.clone());
+                    s.set_graphics_teardown(&renderer.teardown_bytes());
                     let (w, h) = vp.viewport_px();
                     bg = background(w, h);
                     frame = bg.clone();
@@ -108,7 +147,10 @@ pub fn run(mut s: Session) -> std::io::Result<()> {
                 }
                 SessionEvent::Wake => {}
                 SessionEvent::Input(Event::Key(k)) => {
-                    if k.is_char('q') || k.key == Key::Escape || (k.mods.ctrl && k.key == Key::Char('c')) {
+                    if k.is_char('q')
+                        || k.key == Key::Escape
+                        || (k.mods.ctrl && k.key == Key::Char('c'))
+                    {
                         break 'outer;
                     }
                     last_event = format!("key {:?}", k);
@@ -126,7 +168,10 @@ pub fn run(mut s: Session) -> std::io::Result<()> {
                     }
                     last_event = format!("mouse {:?} cell {col},{row} px {vx:.0},{vy:.0}", m.kind);
                     damage.push(Rect::new(0, 0, 0, 0));
-                    box_rect = if matches!(m.kind, TermMouseKind::Press(_) | TermMouseKind::Wheel { .. }) {
+                    box_rect = if matches!(
+                        m.kind,
+                        TermMouseKind::Press(_) | TermMouseKind::Wheel { .. }
+                    ) {
                         // force recolor
                         frame.blit(&bg.crop(box_rect), box_rect.x.max(0), box_rect.y.max(0));
                         damage.push(box_rect);

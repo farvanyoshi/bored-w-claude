@@ -20,7 +20,10 @@ pub enum TermMouseKind {
     /// Movement while a button is held.
     Drag(TermButton),
     /// Wheel notches: dy > 0 scrolls down, dx > 0 scrolls right.
-    Wheel { dx: i32, dy: i32 },
+    Wheel {
+        dx: i32,
+        dy: i32,
+    },
 }
 
 /// A mouse report. `x`/`y` are 0-based cells — or pixels when SGR-Pixels
@@ -35,7 +38,12 @@ pub struct TermMouse {
 
 /// Decode `CSI < b ; x ; y M` (press/motion) or `... m` (release).
 pub fn decode_sgr(b: u32, x: u32, y: u32, press: bool) -> Option<TermMouse> {
-    let mods = Modifiers { shift: b & 4 != 0, alt: b & 8 != 0, ctrl: b & 16 != 0, meta: false };
+    let mods = Modifiers {
+        shift: b & 4 != 0,
+        alt: b & 8 != 0,
+        ctrl: b & 16 != 0,
+        meta: false,
+    };
     let low = b & 3;
     let motion = b & 32 != 0;
     let kind = if b & 64 != 0 {
@@ -76,5 +84,10 @@ pub fn decode_sgr(b: u32, x: u32, y: u32, press: bool) -> Option<TermMouse> {
             TermMouseKind::Release(button)
         }
     };
-    Some(TermMouse { kind, x: x.saturating_sub(1), y: y.saturating_sub(1), mods })
+    Some(TermMouse {
+        kind,
+        x: x.saturating_sub(1),
+        y: y.saturating_sub(1),
+        mods,
+    })
 }

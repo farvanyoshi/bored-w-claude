@@ -29,8 +29,9 @@ cellsurf — a mouse-aware terminal web browser
 usage: cellsurf [OPTIONS] [URL]
 
   --engine cef|native        page engine (default: cef if built in)
-  --protocol sixel|iterm2|blocks
-                             force the graphics protocol (default: detect)
+  --protocol kitty|sixel|iterm2|blocks
+                             force the graphics protocol (default: detect;
+                             Kitty is preferred when the terminal supports it)
   --cell WxH                 force the terminal cell size in pixels
   --no-dither                disable Sixel ordered dithering
   --fps N                    maximum frames per second (default 30)
@@ -81,18 +82,37 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--engine" => a.engine = Some(val("--engine")?),
             "--protocol" => {
                 let v = val("--protocol")?;
-                a.protocol = Some(Protocol::parse(&v).ok_or_else(|| format!("unknown protocol {v}"))?)
+                a.protocol =
+                    Some(Protocol::parse(&v).ok_or_else(|| format!("unknown protocol {v}"))?)
             }
             "--cell" => a.cell = Some(pair(&val("--cell")?).ok_or("--cell expects WxH")?),
             "--no-dither" => a.dither = false,
-            "--fps" => a.fps = val("--fps")?.parse().map_err(|_| "--fps expects a number")?,
-            "--zoom" => a.zoom = Some(val("--zoom")?.parse().map_err(|_| "--zoom expects a number")?),
+            "--fps" => {
+                a.fps = val("--fps")?
+                    .parse()
+                    .map_err(|_| "--fps expects a number")?
+            }
+            "--zoom" => {
+                a.zoom = Some(
+                    val("--zoom")?
+                        .parse()
+                        .map_err(|_| "--zoom expects a number")?,
+                )
+            }
             "--demo" => a.demo = true,
             "--dump-png" => a.dump_png = Some(val("--dump-png")?),
             "--dump-layout" => a.dump_layout = Some(val("--dump-layout")?),
             "--size" => a.size = pair(&val("--size")?).ok_or("--size expects WxH")?,
-            "--scale" => a.scale = val("--scale")?.parse().map_err(|_| "--scale expects a number")?,
-            "--wait" => a.wait_ms = val("--wait")?.parse().map_err(|_| "--wait expects milliseconds")?,
+            "--scale" => {
+                a.scale = val("--scale")?
+                    .parse()
+                    .map_err(|_| "--scale expects a number")?
+            }
+            "--wait" => {
+                a.wait_ms = val("--wait")?
+                    .parse()
+                    .map_err(|_| "--wait expects milliseconds")?
+            }
             "--temp-profile" => a.temp_profile = true,
             "--profile" => a.profile = Some(val("--profile")?),
             "--headless" => a.headless = Some(true),
@@ -118,7 +138,16 @@ pub fn fixup_url(input: &str) -> String {
         return "about:blank".into();
     }
     let lower = s.to_ascii_lowercase();
-    for scheme in ["http://", "https://", "file://", "about:", "data:", "chrome:", "view-source:", "javascript:"] {
+    for scheme in [
+        "http://",
+        "https://",
+        "file://",
+        "about:",
+        "data:",
+        "chrome:",
+        "view-source:",
+        "javascript:",
+    ] {
         if lower.starts_with(scheme) {
             return s.to_string();
         }
@@ -127,7 +156,9 @@ pub fn fixup_url(input: &str) -> String {
         let path = if let Some(rest) = s.strip_prefix("~/") {
             format!("{}/{}", std::env::var("HOME").unwrap_or_default(), rest)
         } else if s.starts_with("./") {
-            std::env::current_dir().map(|d| d.join(&s[2..]).to_string_lossy().into_owned()).unwrap_or(s.into())
+            std::env::current_dir()
+                .map(|d| d.join(&s[2..]).to_string_lossy().into_owned())
+                .unwrap_or(s.into())
         } else {
             s.to_string()
         };
@@ -143,7 +174,9 @@ pub fn fixup_url(input: &str) -> String {
     let mut q = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => q.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                q.push(b as char)
+            }
             b' ' => q.push('+'),
             _ => q.push_str(&format!("%{b:02X}")),
         }
@@ -159,7 +192,10 @@ mod tests {
         assert_eq!(fixup_url("example.com"), "https://example.com");
         assert_eq!(fixup_url("localhost:8000/x"), "http://localhost:8000/x");
         assert_eq!(fixup_url("http://a.b"), "http://a.b");
-        assert_eq!(fixup_url("rust lang"), "https://duckduckgo.com/html/?q=rust+lang");
+        assert_eq!(
+            fixup_url("rust lang"),
+            "https://duckduckgo.com/html/?q=rust+lang"
+        );
         assert_eq!(fixup_url("/tmp/a.html"), "file:///tmp/a.html");
     }
 }

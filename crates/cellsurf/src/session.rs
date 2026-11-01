@@ -116,7 +116,22 @@ impl Session {
             color_registers: self.caps.color_registers.unwrap_or(256),
             threads: 0,
             tmux: self.caps.in_tmux,
+            kitty_placeholders: self.protocol == Protocol::Kitty && self.caps.kitty_placeholders(),
         }
+    }
+
+    /// Escapes to run before the terminal is restored (on exit, signals
+    /// and panics): the current renderer's Kitty image teardown.
+    pub fn set_graphics_teardown(&self, teardown: &[u8]) {
+        let mut seq = teardown.to_vec();
+        seq.extend_from_slice(&leave_sequence(self.pixel_mouse));
+        self.tty.set_leave_sequence(&seq);
+    }
+
+    /// Switch the graphics protocol (callers then rebuild their renderer).
+    pub fn set_protocol(&mut self, p: Protocol) {
+        self.protocol = p;
+        self.update_geometry();
     }
 
     pub fn write(&self, data: &[u8]) {
@@ -141,7 +156,11 @@ impl Session {
 
     /// Wait for input, a signal, or the timeout. Returns decoded events.
     pub fn poll(&mut self, timeout: Option<Duration>) -> Vec<SessionEvent> {
-        let mut out: Vec<SessionEvent> = self.early_events.drain(..).map(SessionEvent::Input).collect();
+        let mut out: Vec<SessionEvent> = self
+            .early_events
+            .drain(..)
+            .map(SessionEvent::Input)
+            .collect();
         if !out.is_empty() {
             return out;
         }
@@ -151,8 +170,16 @@ impl Session {
             timeout = Some(timeout.map_or(left, |t| t.min(left)));
         }
         let mut fds = [
-            libc::pollfd { fd: self.tty.fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: self.sig.read_fd, events: libc::POLLIN, revents: 0 },
+            libc::pollfd {
+                fd: self.tty.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: self.sig.read_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         tty::poll_fds(&mut fds, timeout);
         if fds[1].revents & libc::POLLIN != 0 {

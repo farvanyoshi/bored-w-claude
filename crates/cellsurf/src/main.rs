@@ -43,7 +43,11 @@ fn main() {
 
     if let Some(out) = &args.dump_layout {
         let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
-        let vp = Viewport { width: args.size.0, height: args.size.1, scale: args.scale };
+        let vp = Viewport {
+            width: args.size.0,
+            height: args.size.1,
+            scale: args.scale,
+        };
         match cs_native::dump_layout(&url, vp, Duration::from_secs(30)) {
             Ok(s) => {
                 if let Err(e) = std::fs::write(out, s) {
@@ -68,8 +72,19 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let vp = Viewport { width: args.size.0, height: args.size.1, scale: args.scale };
-        let r = dump::dump_png(engine.as_mut(), &url, vp, out, Duration::from_millis(args.wait_ms), args.verbose);
+        let vp = Viewport {
+            width: args.size.0,
+            height: args.size.1,
+            scale: args.scale,
+        };
+        let r = dump::dump_png(
+            engine.as_mut(),
+            &url,
+            vp,
+            out,
+            Duration::from_millis(args.wait_ms),
+            args.verbose,
+        );
         engine.shutdown();
         if let Err(e) = r {
             eprintln!("cellsurf: {e}");
@@ -89,7 +104,9 @@ fn main() {
         args.engine = config.get("engine").map(String::from);
     }
     if args.protocol.is_none() {
-        args.protocol = config.get("protocol").and_then(cs_term::probe::Protocol::parse);
+        args.protocol = config
+            .get("protocol")
+            .and_then(cs_term::probe::Protocol::parse);
     }
     if let Some(f) = config.num::<u32>("fps") {
         args.fps = f;
@@ -125,7 +142,11 @@ fn main() {
 }
 
 fn start_session(args: &args::Args) -> Session {
-    match Session::start(SessionOptions { protocol: args.protocol, cell_size: args.cell, dither: args.dither }) {
+    match Session::start(SessionOptions {
+        protocol: args.protocol,
+        cell_size: args.cell,
+        dither: args.dither,
+    }) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("cellsurf: cannot open terminal: {e}");
@@ -136,12 +157,19 @@ fn start_session(args: &args::Args) -> Session {
 
 /// Create the engine selected on the command line.
 fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine>, String> {
-    let which = args.engine.clone().unwrap_or_else(|| if cfg!(feature = "cef") { "cef".into() } else { "native".into() });
+    let which = args.engine.clone().unwrap_or_else(|| {
+        if cfg!(feature = "cef") {
+            "cef".into()
+        } else {
+            "native".into()
+        }
+    });
     match which.as_str() {
         #[cfg(feature = "cef")]
         "cef" => {
             let headless = args.headless.unwrap_or_else(|| {
-                std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+                std::env::var_os("DISPLAY").is_none()
+                    && std::env::var_os("WAYLAND_DISPLAY").is_none()
             });
             let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile);
             let opts = cs_cef::CefOptions {
@@ -156,9 +184,14 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
             Ok(Box::new(cs_cef::CefEngine::new(opts, waker)?))
         }
         "native" => {
-            let opts = cs_native::NativeOptions { download_dir: paths::download_dir(), user_agent: None };
+            let opts = cs_native::NativeOptions {
+                download_dir: paths::download_dir(),
+                user_agent: None,
+            };
             Ok(Box::new(cs_native::NativeEngine::new(opts, waker)))
         }
-        other => Err(format!("engine '{other}' is not available in this build (try 'native')")),
+        other => Err(format!(
+            "engine '{other}' is not available in this build (try 'native')"
+        )),
     }
 }
