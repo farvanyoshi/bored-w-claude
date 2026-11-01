@@ -344,6 +344,8 @@ pub struct ComputedStyle {
     pub pointer_events: bool,
     /// Native form-control look (`appearance: auto`).
     pub appearance: bool,
+    /// Has a CSS mask (not rendered: the masked background is skipped).
+    pub has_mask: bool,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub justify_content: Justify,
@@ -422,6 +424,7 @@ impl Default for ComputedStyle {
             cursor: "auto".into(),
             pointer_events: true,
             appearance: false,
+            has_mask: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
             justify_content: Justify::Normal,
@@ -834,6 +837,7 @@ impl ComputedStyle {
             "list-style" | "list-style-type" => self.list_style_type = src.list_style_type.clone(),
             "cursor" => self.cursor = src.cursor.clone(),
             "appearance" | "-webkit-appearance" | "-moz-appearance" => self.appearance = src.appearance,
+            "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" => self.has_mask = src.has_mask,
             "overflow" => {
                 self.overflow_x = src.overflow_x;
                 self.overflow_y = src.overflow_y;
@@ -1421,6 +1425,10 @@ impl ComputedStyle {
             }
             "appearance" | "-webkit-appearance" | "-moz-appearance" => {
                 self.appearance = k0.is_some() && k0 != Some("none");
+                true
+            }
+            "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" | "-webkit-mask-box-image" => {
+                self.has_mask = k0 != Some("none");
                 true
             }
             "flex-direction" | "-webkit-flex-direction" => set!(match k0 {

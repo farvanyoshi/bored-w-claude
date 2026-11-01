@@ -776,7 +776,8 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 match p.kind {
                     PieceKind::Open { item } => self.open.push(item),
                     PieceKind::Close { item } => {
-                        if let Some(pos) = self.open.iter().rposition(|&o| o == item) {
+                        let b = self.box_of(item);
+                        if let Some(pos) = self.open.iter().rposition(|&o| std::ptr::eq(self.box_of(o), b)) {
                             self.open.remove(pos);
                         }
                     }
@@ -960,12 +961,13 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     stack.push(OpenBox { item, frag: f, shift: shifts[k], font: fi });
                 }
                 PieceKind::Close { item } => {
-                    let Some(pos) = stack.iter().rposition(|o| o.item == item) else { continue };
+                    let closing = self.box_of(item);
+                    let Some(pos) = stack.iter().rposition(|o| std::ptr::eq(self.box_of(o.item), closing)) else { continue };
                     // close anything opened after it (mis-nesting can't happen, but be safe)
                     while stack.len() > pos {
                         let mut o = stack.pop().unwrap();
                         let b = self.box_of(o.item);
-                        let end = if o.item == item {
+                        let end = if std::ptr::eq(b, closing) {
                             let mr = b.style.margin[1].resolve(self.cw).unwrap_or(0.0);
                             p.x + p.w - mr
                         } else {

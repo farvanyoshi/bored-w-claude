@@ -307,9 +307,19 @@ impl Page {
         }
     }
 
-    pub fn on_fetch(&mut self, (id, result): FetchResult, fetcher: &Fetcher, decoder: &Decoder) -> bool {
-        let Some(res) = self.reqs.remove(&id) else { return false };
+    /// Handle a finished subresource request; returns a console warning
+    /// when it failed.
+    pub fn on_fetch(&mut self, (id, result): FetchResult, fetcher: &Fetcher, decoder: &Decoder) -> Option<String> {
+        let res = self.reqs.remove(&id)?;
         self.done += 1;
+        let warn = match &result {
+            Ok(r) if !r.ok() => Some(format!("Failed to load resource: the server responded with a status of {} ({}) {}", r.status, r.status_text, r.url)),
+            Err(e) => Some(format!("Failed to load resource: {} ({})", e.message, match &res {
+                Res::Sheet(i) => self.sheets.get(*i).map(|s| s.base.to_string()).unwrap_or_default(),
+                Res::Image(u) => u.clone(),
+            })),
+            _ => None,
+        };
         match res {
             Res::Sheet(i) => {
                 let css = match result {
@@ -337,19 +347,21 @@ impl Page {
                 }
             },
         }
-        true
+        warn
     }
 
-    pub fn on_decoded(&mut self, id: u64, result: Result<cs_codec::RgbaImage, String>) -> bool {
-        let Some(url) = self.decodes.remove(&id) else { return false };
+    /// Handle a decoded image; returns a console warning when decoding failed.
+    pub fn on_decoded(&mut self, id: u64, result: Result<cs_codec::RgbaImage, String>) -> Option<String> {
+        let url = self.decodes.remove(&id)?;
         self.done += 1;
-        let entry = match result {
-            Ok(img) if img.width > 0 && img.height > 0 => Img::Loaded(Arc::new(Raster { width: img.width, height: img.height, rgba: img.data })),
-            _ => Img::Failed,
+        let (entry, warn) = match result {
+            Ok(img) if img.width > 0 && img.height > 0 => (Img::Loaded(Arc::new(Raster { width: img.width, height: img.height, rgba: img.data })), None),
+            Ok(_) => (Img::Failed, Some(format!("Empty image: {url}"))),
+            Err(e) => (Img::Failed, Some(format!("Cannot decode image ({e}): {url}"))),
         };
         self.images.insert(url, entry);
         self.layout_dirty = true;
-        true
+        warn
     }
 
     fn sheet_order(&self) -> Vec<usize> {

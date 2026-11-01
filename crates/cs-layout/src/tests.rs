@@ -230,3 +230,50 @@ fn list_markers_and_document_height() {
     assert_eq!(markers, vec!["3.", "4.", "•"]);
     assert!(r.height > 50.0);
 }
+
+#[test]
+fn inline_boxes_close_on_their_line() {
+    if !has_fonts() {
+        return;
+    }
+    let words = "word ".repeat(60);
+    let (d, r) = lay(&format!("<body style='margin:0'><p id=p style='width:300px;margin:0;line-height:20px'>a<sup id=s>1</sup> {words}</p>"), 800.0);
+    let s = d.get_element_by_id("s").unwrap();
+    let mut sups = 0;
+    r.walk(&mut |f| {
+        if f.node == Some(s) && matches!(f.kind, FragKind::InlineBox) {
+            sups += 1;
+        }
+    });
+    assert_eq!(sups, 1, "the <sup> box must not continue onto later lines");
+    let p = frag(&d, &r, "p").rect;
+    // only the first line may grow (a raised <sup> with a 20px line-height
+    // pokes out of the strut, as in every browser)
+    let lines = (p.h / 20.0).floor();
+    assert!(p.h - lines * 20.0 < 6.0, "later lines keep their 20px height: {}", p.h);
+}
+
+#[test]
+fn percentage_columns_leave_room_for_others() {
+    let (d, r) = lay(
+        "<body style='margin:0'><table id=t style='width:500px;border-spacing:0'><tr>\
+         <td id=a style='padding:0'><div style='width:60px;height:10px'></div></td>\
+         <td id=b style='width:100%;padding:0'>x</td></tr></table>",
+        800.0,
+    );
+    let t = frag(&d, &r, "t").rect;
+    let a = frag(&d, &r, "a").rect;
+    let b = frag(&d, &r, "b").rect;
+    assert!(near(a.w, 60.0), "{a:?}");
+    assert!(near(b.x, 60.0) && near(b.right(), t.right()), "the 100% column takes the rest: {b:?} in {t:?}");
+}
+
+#[test]
+fn hit_test_finds_absolutely_positioned_links() {
+    let (d, r) = lay("<body style='margin:0;font:20px sans-serif'><div style='position:absolute;left:0;top:0;width:300px;height:100px;background:red'></div><a id=l href=/two style='position:absolute;left:0;top:150px'>go to page two</a>", 800.0);
+    let a = d.get_element_by_id("l").unwrap();
+    let b = boxes(&d, &r, "l");
+    assert!(b.y >= 149.0 && b.h > 10.0, "link box {b:?}");
+    let hit = r.hit_test(10.0, 160.0, 0.0);
+    assert!(hit == Some(a) || hit.map(|h| d.is_ancestor(a, h)).unwrap_or(false), "hit {hit:?}, link {a:?}");
+}

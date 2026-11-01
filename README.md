@@ -11,7 +11,9 @@ Two page engines sit behind one interface:
 * **cef** — Chromium via CEF (Chromium Embedded Framework) in off-screen
   rendering mode: the full modern web, V8 JavaScript.
 * **native** — a from-scratch engine (HTML, CSS, layout, fonts, image codecs,
-  HTTP) with **kelp**, a from-scratch JavaScript engine *(in progress)*.
+  HTTP). It renders and navigates real pages today (see
+  [Native engine status](#native-engine-status)); **kelp**, its from-scratch
+  JavaScript engine, is in progress.
 
 Everything between the engine's pixels and your terminal — tiling and change
 detection, the Sixel encoder, the PNG/DEFLATE encoder for iTerm2, terminal
@@ -97,6 +99,18 @@ links in a new tab; right-click opens cellsurf's menu (Shift+right-click
 sends it to the page); click tabs to switch (middle-click closes), the `+`
 for a new tab, toolbar buttons, and the URL to edit it.
 
+## Native engine status
+
+`--engine native` (or `E` on any page) uses the from-scratch stack. Working
+now: HTML parsing per the WHATWG tree-construction rules; CSS cascade with
+`@media`/`@supports`/`@import`, `var()`, `calc()`, nesting; block, inline,
+float, flexbox, table and absolute/fixed layout; PNG/JPEG/GIF/BMP images,
+gradients, borders, text decorations, form controls; links, history,
+hover/cursor/status, typing into forms and GET/POST submission,
+find-in-page, hint mode. Not yet: JavaScript (kelp), CSS grid, SVG,
+WebP, transforms and inner scrolling. Pages that need these work in the
+Chromium engine — press `E` to compare.
+
 ## Files
 
 `~/.cellsurf/` (or `$CELLSURF_HOME`): `config`, `bookmarks`, `history`,
@@ -118,6 +132,7 @@ dither = true
 cellsurf [--engine cef|native] [--protocol sixel|iterm2|blocks] [--cell WxH]
          [--fps N] [--zoom F] [--profile DIR | --temp-profile] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
+cellsurf --dump-layout out.txt URL                               # native fragment tree
 cellsurf --demo                                                  # terminal self-test
 ```
 

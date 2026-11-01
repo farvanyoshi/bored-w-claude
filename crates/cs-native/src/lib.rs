@@ -147,3 +147,26 @@ impl Engine for NativeEngine {
         self.tabs.clear();
     }
 }
+
+/// Load `url` headlessly and return a text dump of its fragment tree
+/// (`cellsurf --dump-layout`), for debugging layout.
+pub fn dump_layout(url: &str, viewport: Viewport, timeout: std::time::Duration) -> Result<String, String> {
+    let waker: Waker = Arc::new(|| {});
+    let mut engine = NativeEngine::new(NativeOptions::default(), waker);
+    let core = Rc::new(RefCell::new(tab::TabCore::new(engine.shared.clone(), viewport)));
+    engine.tabs.push(Rc::downgrade(&core));
+    let mut t = NativeTab::new(core.clone());
+    t.navigate(url);
+    let start = Instant::now();
+    loop {
+        engine.pump();
+        let _ = t.poll_events();
+        let done = core.borrow().is_settled();
+        if done || start.elapsed() > timeout {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let out = core.borrow().layout_dump();
+    Ok(out)
+}

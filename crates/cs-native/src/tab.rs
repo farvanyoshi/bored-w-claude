@@ -374,17 +374,21 @@ impl TabCore {
         if self.closed {
             return;
         }
+        let mut warnings = Vec::new();
         for r in self.fetcher.take_results() {
             if self.nav.as_ref().map(|n| n.id) == Some(r.0) {
                 self.finish_nav(r);
             } else if let Some(p) = self.page.as_mut() {
-                p.on_fetch(r, &self.fetcher, &self.decoder);
+                warnings.extend(p.on_fetch(r, &self.fetcher, &self.decoder));
             }
         }
         for (id, res) in self.decoder.take() {
             if let Some(p) = self.page.as_mut() {
-                p.on_decoded(id, res);
+                warnings.extend(p.on_decoded(id, res));
             }
+        }
+        for message in warnings {
+            self.events.push(TabEvent::Console { level: cs_api::LogLevel::Warn, message, source: String::new(), line: 0 });
         }
         if let Some(t) = self.restyle_at {
             if Instant::now() >= t {
@@ -447,12 +451,21 @@ impl TabCore {
         let fonts = self.shared.fonts.clone();
         let throttled = p.rendered && needs_layout && p.loading() && self.last_render.elapsed() < RELAYOUT_THROTTLE;
         let page = self.page.as_mut().unwrap();
+        let timing = std::env::var_os("CELLSURF_TIMING").is_some();
         if !throttled {
             if page.style_dirty || page.sheets_dirty {
+                let t = Instant::now();
                 page.restyle(&state, &media, &self.fetcher);
+                if timing {
+                    eprintln!("[native] restyle {:?} ({} nodes)", t.elapsed(), page.doc.nodes.len());
+                }
             }
             if page.layout_dirty {
+                let t = Instant::now();
                 page.relayout(&fonts, vw, vh);
+                if timing {
+                    eprintln!("[native] layout {:?}", t.elapsed());
+                }
                 self.last_render = Instant::now();
             }
         }
@@ -472,7 +485,11 @@ impl TabCore {
             }
             let current = self.find_matches.get(self.find_index).copied();
             let caret = if self.editable { Some(self.caret) } else { None };
+            let t = Instant::now();
             page.paint(&mut self.frame, &fonts, scale, self.focus, caret, &self.find_matches, current);
+            if timing {
+                eprintln!("[native] paint {:?}", t.elapsed());
+            }
             self.damage = vec![self.frame.bounds()];
         }
     }
@@ -1382,6 +1399,54 @@ impl TabCore {
             self.events.push(TabEvent::JsResult { id, result: Err("JavaScript isn't available in the native engine yet (the kelp engine arrives in a later milestone). Press E to switch to Chromium.".into()) });
         }
         id
+    }
+
+    /// Loaded, rendered and idle (for headless dumps).
+    pub fn is_settled(&self) -> bool {
+        self.nav.is_none() && self.page.as_ref().map(|p| p.rendered && !p.loading() && !p.layout_dirty && !p.style_dirty).unwrap_or(false)
+    }
+
+    /// Text dump of the fragment tree.
+    pub fn layout_dump(&self) -> String {
+        let Some(p) = self.page.as_ref() else { return "(no page)\n".into() };
+        let mut out = String::new();
+        fn label(d: &cs_dom::Document, n: Option<NodeId>) -> String {
+            let Some(n) = n else { return "(anon)".into() };
+            let Some(e) = d.element(n) else { return "#text".into() };
+            let mut s = e.name.clone();
+            if let Some(id) = e.attr("id") {
+                s.push('#');
+                s.push_str(id);
+            }
+            for c in e.classes.iter().take(2) {
+                s.push('.');
+                s.push_str(c);
+            }
+            s
+        }
+        fn rec(f: &Fragment, d: &cs_dom::Document, depth: usize, out: &mut String) {
+            use std::fmt::Write;
+            let r = f.rect;
+            let kind = match &f.kind {
+                FragKind::Box => "Box".to_string(),
+                FragKind::InlineBox => "Inline".to_string(),
+                FragKind::Text { text, baseline, .. } => format!("Text {:?} bl={:.1}", text.chars().take(40).collect::<String>(), baseline),
+                FragKind::Image { .. } => "Image".to_string(),
+                FragKind::Control(c) => format!("Control {c:?}"),
+                FragKind::Embed => "Embed".to_string(),
+                FragKind::Marker { text, .. } => format!("Marker {text:?}"),
+                FragKind::Placeholder(i) => format!("Placeholder {i}"),
+            };
+            let flags = format!("{}{}{}", if f.positioned { " pos" } else { "" }, if f.fixed { " fixed" } else { "" }, if f.clip { " clip" } else { "" });
+            let _ = writeln!(out, "{:indent$}{} {} [{:.1},{:.1} {:.1}x{:.1}]{}", "", kind, label(d, f.node), r.x, r.y, r.w, r.h, flags, indent = depth * 2);
+            for c in &f.children {
+                rec(c, d, depth + 1, out);
+            }
+        }
+        if let Some(r) = &p.layout.root {
+            rec(r, &p.doc, 0, &mut out);
+        }
+        out
     }
 
     fn relayout_all(&mut self) {

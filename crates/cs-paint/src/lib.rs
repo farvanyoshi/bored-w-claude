@@ -313,7 +313,8 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
         let radii = self.radii(f);
         let rounded = radii.iter().any(|v| *v > 0.5);
-        let skip_bg = f.node.is_some() && f.node == self.bg_node && matches!(f.kind, FragKind::Box);
+        // masked elements (icon sprites) would paint as solid boxes
+        let skip_bg = (f.node.is_some() && f.node == self.bg_node && matches!(f.kind, FragKind::Box)) || s.has_mask;
         let bg = s.resolve(s.background_color);
         let bg_c = col(bg, st.alpha);
         // native-looking controls: laid out with 2px borders, painted with a

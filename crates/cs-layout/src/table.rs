@@ -240,12 +240,17 @@ fn distribute(cols: &[Col], width: f32) -> Vec<f32> {
         return Vec::new();
     }
     let mut w = vec![0.0f32; n];
-    // percentage columns first
+    // percentage columns first, but never squeezing the other columns
+    // below their min-content widths
+    let auto_min: f32 = cols.iter().filter(|c| c.pct.is_none()).map(|c| c.min).sum();
+    let pct_room = (width - auto_min).max(0.0);
+    let pct_want: f32 = cols.iter().filter_map(|c| c.pct.map(|p| c.min.max(width * p / 100.0))).sum();
+    let k = if pct_want > pct_room && pct_want > 0.0 { pct_room / pct_want } else { 1.0 };
     let mut rest = width;
     let mut auto_cols = Vec::new();
     for (i, c) in cols.iter().enumerate() {
         if let Some(p) = c.pct {
-            w[i] = c.min.max(width * p / 100.0);
+            w[i] = c.min.max(width * p / 100.0 * k);
             rest -= w[i];
         } else {
             auto_cols.push(i);

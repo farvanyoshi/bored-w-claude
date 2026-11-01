@@ -41,6 +41,24 @@ fn main() {
         return;
     }
 
+    if let Some(out) = &args.dump_layout {
+        let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
+        let vp = Viewport { width: args.size.0, height: args.size.1, scale: args.scale };
+        match cs_native::dump_layout(&url, vp, Duration::from_secs(30)) {
+            Ok(s) => {
+                if let Err(e) = std::fs::write(out, s) {
+                    eprintln!("cellsurf: {out}: {e}");
+                    std::process::exit(1);
+                }
+            }
+            Err(e) => {
+                eprintln!("cellsurf: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if let Some(out) = &args.dump_png {
         let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
         let mut engine = match make_engine(&args, Arc::new(|| {})) {

@@ -239,3 +239,53 @@ fn chromium_engine_clicks_dialogs_and_navigation() {
     t.send(b"q");
     assert!(t.wait_exit(Duration::from_secs(20)), "cellsurf did not exit");
 }
+
+#[test]
+fn native_engine_renders_hovers_types_and_navigates() {
+    let page1 = r#"<!doctype html><title>native e2e</title>
+<body style="margin:0;font:20px sans-serif">
+<div style="position:absolute;left:0;top:0;width:300px;height:100px;background:rgb(255,0,0)"></div>
+<a href="/two" style="position:absolute;left:0;top:150px">go to page two</a>
+<form action="/search" style="position:absolute;left:0;top:250px"><input name=q style="width:300px;font-size:20px"></form>
+</body>"#;
+    let two = "<!doctype html><title>page two</title><h1>Two</h1>".to_string();
+    let searched = "<!doctype html><title>searched abc</title><p>results".to_string();
+    let port = serve(vec![("/", page1.to_string()), ("/two", two), ("/search?q=abc", searched)]);
+    let home = temp_home("native");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(&["--engine", "native", "--fps", "30", "--scale", "1", &url], &home);
+    let tab = |s: &VirtualScreen, want: &str| s.row_text(0).contains(want);
+    t.wait_for("page title in the tab strip", Duration::from_secs(20), |s| tab(s, "native e2e"));
+    // The shell renders at cell_h/18 device px per CSS px; the viewport
+    // starts at row 2 (40px). Map CSS px to screen pixels:
+    let sc = CH as f32 / 18.0;
+    let at = |x: f32, y: f32| ((x * sc) as u32, (40.0 + y * sc) as u32);
+    // the red box was drawn with Sixel graphics
+    t.wait_for("red box painted", Duration::from_secs(10), |s| {
+        let p = s.pixel(150, 90);
+        p[0] > 200 && p[1] < 80 && p[2] < 80
+    });
+    // hovering the link shows its URL in the status line
+    let (lx, ly) = at(50.0, 162.0);
+    t.mouse(35, lx, ly, true);
+    t.wait_for("link URL in the status line", Duration::from_secs(10), |s| s.row_text(ROWS as usize - 1).contains("/two"));
+    // click the text field (enters INSERT mode), type, submit with Enter
+    let (ix, iy) = at(100.0, 265.0);
+    t.click(ix, iy);
+    t.wait_for("insert mode", Duration::from_secs(10), |s| s.row_text(ROWS as usize - 1).contains("INSERT"));
+    t.send(b"abc");
+    t.pump(Duration::from_millis(300));
+    t.send(b"\r");
+    t.wait_for("form submitted (GET)", Duration::from_secs(15), |s| tab(s, "searched abc"));
+    // back, then follow the link through hint mode
+    t.send(b"\x1b");
+    t.pump(Duration::from_millis(200));
+    t.send(b"H");
+    t.wait_for("back on page one", Duration::from_secs(15), |s| tab(s, "native e2e"));
+    t.send(b"f");
+    t.wait_for("hint labels", Duration::from_secs(10), |s| s.row_text(ROWS as usize - 1).contains("hint"));
+    t.send(b"a");
+    t.wait_for("navigated to page two", Duration::from_secs(15), |s| tab(s, "page two"));
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(10)), "cellsurf did not exit");
+}

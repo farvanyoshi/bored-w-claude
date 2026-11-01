@@ -13,6 +13,7 @@ pub struct Args {
     pub zoom: Option<f32>,
     pub demo: bool,
     pub dump_png: Option<String>,
+    pub dump_layout: Option<String>,
     pub size: (u32, u32),
     pub scale: f32,
     pub wait_ms: u64,
@@ -38,6 +39,7 @@ usage: cellsurf [OPTIONS] [URL]
   --temp-profile             throw-away profile (deleted on exit)
   --headless / --no-headless force/forbid Chromium's headless display mode
   --dump-png FILE            render URL headlessly to a PNG and exit
+  --dump-layout FILE         write the native engine's fragment tree for URL
   --size WxH                 viewport for --dump-png (default 1280x800)
   --scale F                  device pixel ratio for --dump-png (default 1)
   --wait MS                  extra settle time for --dump-png (default 500)
@@ -63,6 +65,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         zoom: None,
         demo: false,
         dump_png: None,
+        dump_layout: None,
         size: (1280, 800),
         scale: 1.0,
         wait_ms: 500,
@@ -86,6 +89,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--zoom" => a.zoom = Some(val("--zoom")?.parse().map_err(|_| "--zoom expects a number")?),
             "--demo" => a.demo = true,
             "--dump-png" => a.dump_png = Some(val("--dump-png")?),
+            "--dump-layout" => a.dump_layout = Some(val("--dump-layout")?),
             "--size" => a.size = pair(&val("--size")?).ok_or("--size expects WxH")?,
             "--scale" => a.scale = val("--scale")?.parse().map_err(|_| "--scale expects a number")?,
             "--wait" => a.wait_ms = val("--wait")?.parse().map_err(|_| "--wait expects milliseconds")?,
