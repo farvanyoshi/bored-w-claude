@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+default-members = ["crates/cellsurf"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/farvanyoshi/bored-w-claude"
+
+[workspace.dependencies]
+cs-api = { path = "crates/cs-api" }
+cs-codec = { path = "crates/cs-codec" }
+cs-term = { path = "crates/cs-term" }
+cs-cef = { path = "crates/cs-cef" }
+libc = "0.2"
+
+[profile.dev]
+opt-level = 1
+
+# Encoders, codecs and (later) the JS VM are far too slow unoptimized.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+debug = 1

@@ -1,0 +1,11 @@
+[package]
+name = "cellsurf"
+description = "A mouse-aware terminal web browser (Sixel / iTerm2 / half-blocks) with CEF and native engines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-api.workspace = true
+cs-codec.workspace = true
+cs-term.workspace = true

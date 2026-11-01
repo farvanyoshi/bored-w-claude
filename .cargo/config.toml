@@ -1,0 +1,6 @@
+# Where the CEF (Chromium Embedded Framework) binaries live. The `cef-dll-sys`
+# build script downloads CEF here on first build if it is missing (or run
+# tools/fetch-cef.sh, which uses curl and therefore honours system CA bundles
+# and HTTPS_PROXY). Override by exporting CEF_PATH yourself.
+[env]
+CEF_PATH = { value = ".cache/cef", relative = true }

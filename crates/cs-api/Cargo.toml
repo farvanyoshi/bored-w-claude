@@ -1,0 +1,8 @@
+[package]
+name = "cs-api"
+description = "Engine/Tab traits and shared types between the cellsurf shell and its page engines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

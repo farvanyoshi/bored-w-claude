@@ -1,0 +1,245 @@
+//! # cs-api — the contract between the cellsurf shell and a page engine
+//!
+//! cellsurf has two interchangeable page engines:
+//!
+//! * `cs-cef`   — Chromium (CEF) in off-screen-rendering mode, full modern web.
+//! * `cs-native` — our own from-scratch engine with the `kelp` JS engine.
+//!
+//! The shell (URL bar, tabs, modes, terminal I/O, image protocols) only ever
+//! talks to an engine through the [`Engine`] and [`Tab`] traits defined here.
+//! An engine renders a tab into an RGBA [`Frame`] the size of the terminal's
+//! graphics viewport, reports which rectangles changed, and emits
+//! [`TabEvent`]s (URL changed, hovered link, cursor shape, JS dialog, ...).
+//! The shell feeds it [`MouseInput`]/[`KeyInput`] in viewport pixel space.
+
+use std::time::Instant;
+
+pub mod geom;
+pub mod frame;
+pub mod input;
+
+pub use frame::Frame;
+pub use geom::{Point, Rect, Size};
+pub use input::{Key, KeyInput, Modifiers, MouseButton, MouseInput, MouseKind};
+
+/// Size of the graphics viewport in *device* (terminal) pixels plus the
+/// device-pixel ratio: how many terminal pixels one CSS pixel covers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+    /// Device pixels per CSS pixel (like `window.devicePixelRatio`).
+    pub scale: f32,
+}
+
+impl Viewport {
+    pub fn css_width(&self) -> u32 {
+        ((self.width as f32) / self.scale).round().max(1.0) as u32
+    }
+    pub fn css_height(&self) -> u32 {
+        ((self.height as f32) / self.scale).round().max(1.0) as u32
+    }
+}
+
+/// Mouse pointer shape requested by the page (mapped to OSC 22 by the shell).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CursorShape {
+    #[default]
+    Default,
+    Pointer,
+    Text,
+    Crosshair,
+    Move,
+    Wait,
+    Progress,
+    NotAllowed,
+    Help,
+    ResizeEW,
+    ResizeNS,
+    ResizeNESW,
+    ResizeNWSE,
+    Grab,
+    Grabbing,
+    ZoomIn,
+    ZoomOut,
+    None,
+}
+
+impl CursorShape {
+    /// The X11 cursor-font / CSS name used by `OSC 22`.
+    pub fn osc22_name(self) -> &'static str {
+        match self {
+            CursorShape::Default => "default",
+            CursorShape::Pointer => "pointer",
+            CursorShape::Text => "text",
+            CursorShape::Crosshair => "crosshair",
+            CursorShape::Move => "move",
+            CursorShape::Wait => "wait",
+            CursorShape::Progress => "progress",
+            CursorShape::NotAllowed => "not-allowed",
+            CursorShape::Help => "help",
+            CursorShape::ResizeEW => "ew-resize",
+            CursorShape::ResizeNS => "ns-resize",
+            CursorShape::ResizeNESW => "nesw-resize",
+            CursorShape::ResizeNWSE => "nwse-resize",
+            CursorShape::Grab => "grab",
+            CursorShape::Grabbing => "grabbing",
+            CursorShape::ZoomIn => "zoom-in",
+            CursorShape::ZoomOut => "zoom-out",
+            CursorShape::None => "default",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+/// A JavaScript `alert()` / `confirm()` / `prompt()` / `beforeunload` dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    Prompt { default: String },
+    BeforeUnload,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DialogRequest {
+    pub id: u64,
+    pub kind: DialogKind,
+    pub message: String,
+    pub origin: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DialogResponse {
+    /// OK pressed; for prompts carries the entered text.
+    Accept(Option<String>),
+    Cancel,
+}
+
+/// What a hint-mode target is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HintKind {
+    Link,
+    Input,
+    Button,
+    Other,
+}
+
+/// A clickable element for keyboard hint mode, in viewport device pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HintTarget {
+    pub rect: Rect,
+    pub kind: HintKind,
+    pub url: Option<String>,
+    pub text: String,
+}
+
+/// Download progress notification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadInfo {
+    pub id: u32,
+    pub url: String,
+    pub path: String,
+    pub received: i64,
+    pub total: i64,
+    pub complete: bool,
+    pub canceled: bool,
+}
+
+/// Things a tab tells the shell. Drained with [`Tab::poll_events`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum TabEvent {
+    UrlChanged(String),
+    TitleChanged(String),
+    /// Hovered-link / status text (None clears it).
+    StatusText(Option<String>),
+    Cursor(CursorShape),
+    LoadingState { loading: bool, can_go_back: bool, can_go_forward: bool },
+    /// Load progress 0.0..=1.0.
+    Progress(f32),
+    LoadError { url: String, code: i32, text: String },
+    Console { level: LogLevel, message: String, source: String, line: u32 },
+    /// Result of [`Tab::eval_js`]: Ok(stringified value) or Err(exception text).
+    JsResult { id: u64, result: Result<String, String> },
+    Dialog(DialogRequest),
+    /// The page wants a new tab (`target=_blank`, `window.open`, middle click).
+    OpenTab { url: String, background: bool },
+    /// An editable element gained (true) or lost (false) focus.
+    EditableFocus(bool),
+    FindResult { active: u32, total: u32, final_update: bool },
+    HintTargets(Vec<HintTarget>),
+    Download(DownloadInfo),
+    /// The page asked to close itself (`window.close()`).
+    CloseRequested,
+    /// The renderer died.
+    Crashed(String),
+}
+
+/// One page/tab inside an engine.
+pub trait Tab {
+    /// Short engine name, e.g. `"cef"` or `"native"`.
+    fn engine_name(&self) -> &'static str;
+    fn url(&self) -> String;
+    fn title(&self) -> String;
+
+    fn navigate(&mut self, url: &str);
+    fn go_back(&mut self);
+    fn go_forward(&mut self);
+    fn reload(&mut self, ignore_cache: bool);
+    fn stop(&mut self);
+
+    /// Terminal resized or zoom density changed.
+    fn resize(&mut self, viewport: Viewport);
+    /// Active tabs get focus and render; inactive tabs may throttle.
+    fn set_active(&mut self, active: bool);
+
+    fn mouse(&mut self, ev: &MouseInput);
+    fn key(&mut self, ev: &KeyInput);
+    /// Bracketed paste / IME commit: insert text into the focused element.
+    fn insert_text(&mut self, text: &str);
+
+    /// Page zoom, 1.0 = 100%.
+    fn set_zoom(&mut self, zoom: f32);
+    fn zoom(&self) -> f32;
+
+    fn find(&mut self, query: &str, forward: bool, find_next: bool);
+    fn stop_find(&mut self, clear_selection: bool);
+
+    /// Evaluate JavaScript in the page; the result arrives as
+    /// [`TabEvent::JsResult`] with the returned id.
+    fn eval_js(&mut self, code: &str) -> u64;
+    /// Ask for clickable elements; arrives as [`TabEvent::HintTargets`].
+    fn request_hints(&mut self);
+    fn respond_dialog(&mut self, id: u64, response: DialogResponse);
+
+    /// The current rendering of the viewport (device pixels, RGBA).
+    fn frame(&self) -> &Frame;
+    /// Rectangles of [`Tab::frame`] that changed since the last call.
+    fn take_damage(&mut self) -> Vec<Rect>;
+    fn poll_events(&mut self) -> Vec<TabEvent>;
+
+    /// Begin closing; the tab must not be used afterwards.
+    fn close(&mut self);
+}
+
+/// Wakes the shell's event loop from any thread.
+pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// A page engine (owns global state such as a Chromium instance).
+pub trait Engine {
+    fn name(&self) -> &'static str;
+    fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String>;
+    /// Do pending work (run the engine's message loop / tasks / timers).
+    fn pump(&mut self);
+    /// When the engine next needs [`Engine::pump`] to be called, if ever.
+    fn next_wakeup(&self) -> Option<Instant>;
+    /// Shut the engine down; no tabs may be used afterwards.
+    fn shutdown(&mut self);
+}

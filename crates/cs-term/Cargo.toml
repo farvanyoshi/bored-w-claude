@@ -1,0 +1,11 @@
+[package]
+name = "cs-term"
+description = "Terminal layer: raw mode, capability probing, input/mouse parsing, Sixel/iTerm2/half-block encoders"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-api.workspace = true
+cs-codec.workspace = true
+libc.workspace = true

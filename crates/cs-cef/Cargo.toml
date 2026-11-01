@@ -1,0 +1,9 @@
+[package]
+name = "cs-cef"
+description = "Chromium (CEF) off-screen-rendering page engine for cellsurf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-api.workspace = true
