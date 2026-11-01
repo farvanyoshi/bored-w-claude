@@ -630,6 +630,9 @@ impl Shell {
                 }
             }
             TabEvent::FindResult { active: a, total, .. } => {
+                // intermediate updates report ordinal 0: keep the last real one
+                let prev = self.tabs[i].find.map(|f| f.0).unwrap_or(0);
+                let a = if a == 0 && total > 0 { prev.max(1).min(total) } else { a };
                 self.tabs[i].find = Some((a, total));
                 if active {
                     self.chrome_dirty = true;

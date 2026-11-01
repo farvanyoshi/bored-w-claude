@@ -1,38 +1,134 @@
 # cellsurf
 
-A **mouse-aware terminal web browser** that draws pages as pixels using
-**Sixel** or **iTerm2 inline images** (with a half-block fallback), with two
-page engines:
+A **mouse-aware terminal web browser**. Pages are drawn as real pixels with
+**Sixel** or **iTerm2 inline images** (with a Unicode half-block fallback for
+any truecolor terminal), and the mouse works directly on the page: hover,
+click, double-click, drag, wheel, middle-click, right-click menu, and the
+back/forward mouse buttons.
 
-* **cef** — Chromium via CEF, for the full modern web (V8 JavaScript).
-* **native** — a from-scratch engine (HTML, CSS, layout, fonts, codecs, HTTP)
-  with **kelp**, a from-scratch JavaScript engine.
+Two page engines sit behind one interface:
 
-Inspired by [brow6el](https://codeberg.org/janantos/brow6el). See
-[ARCHITECTURE.md](ARCHITECTURE.md) for the full software stack.
+* **cef** — Chromium via CEF (Chromium Embedded Framework) in off-screen
+  rendering mode: the full modern web, V8 JavaScript.
+* **native** — a from-scratch engine (HTML, CSS, layout, fonts, image codecs,
+  HTTP) with **kelp**, a from-scratch JavaScript engine *(in progress)*.
 
-> Status: under active development. Milestones land in order: codecs →
-> terminal layer → CEF engine + browser shell → native engine → kelp.
+Everything between the engine's pixels and your terminal — tiling and change
+detection, the Sixel encoder, the PNG/DEFLATE encoder for iTerm2, terminal
+probing, keyboard and SGR mouse decoding, the whole browser UI — is written
+from scratch in this repository. See [ARCHITECTURE.md](ARCHITECTURE.md) for
+the full software stack. Inspired by
+[brow6el](https://codeberg.org/janantos/brow6el).
+
+```
+┌ 1:Example Domain ▏ 2:Hacker News ▏ + ───────────────────────────────┐
+│ ◀  ▶  ⟳  ⌂  🔒example.com/                                    cef  │
+│                                                                     │
+│                 (the page, as Sixel / iTerm2 images)                │
+│                                                                     │
+│ NORMAL  https://iana.org/help/example-domains       sixel  1/2      │
+└─────────────────────────────────────────────────────────────────────┘
+```
 
 ## Building
 
-Requirements: Rust (stable), a C/C++ toolchain, `cmake` and `ninja` (for the
-CEF wrapper), and on Linux the usual Chromium runtime libraries (NSS, GTK/ATK,
-libgbm, libxkbcommon, ALSA, CUPS…).
+Requirements: Rust (stable), a C/C++ toolchain, `cmake` and `ninja` (used by
+the CEF build script), and on Linux the usual Chromium runtime libraries
+(NSS, ATK, libgbm, libxkbcommon, ALSA, CUPS…).
 
 ```bash
-# Optional: fetch CEF with curl (works behind TLS-intercepting proxies)
-./tools/fetch-cef.sh
+./tools/fetch-cef.sh      # optional: fetch CEF 156 with curl (works behind TLS proxies)
 cargo build --release
+./target/release/cellsurf https://example.com
 ```
 
 `CEF_PATH` defaults to `.cache/cef` inside the repository (see
-`.cargo/config.toml`). Without running the script, the build downloads CEF
-by itself on first build (~330 MB).
+`.cargo/config.toml`). Without the script, the first build downloads CEF
+(~330 MB) by itself. The CEF runtime files are copied next to the binary and
+found through an `$ORIGIN` rpath.
+
+A native-engine-only build (no Chromium at all):
+`cargo build --release --no-default-features`.
+
+## Terminals
+
+| Terminal | Protocol picked | Notes |
+|---|---|---|
+| xterm (`-ti vt340`), foot, mlterm, contour, Windows Terminal, VS Code | Sixel | SGR-Pixels mouse where supported |
+| iTerm2, WezTerm, mintty | iTerm2 | PNG tiles, cell-unit placement |
+| anything else with 24-bit color | half-blocks | `▀` with fg/bg colors |
+
+Detection uses DA1, XTVERSION, `CSI 16 t`, XTSMGRAPHICS and DECRQM probes
+(all answered before a DA1 sentinel). Override with `--protocol` or
+`:protocol sixel|iterm2|blocks` at runtime. For xterm use
+`xterm -ti vt340 -xrm 'XTerm*numColorRegisters:256'`.
+
+Without an X11/Wayland display (e.g. over SSH) Chromium runs with its headless
+Ozone platform automatically (`--headless` / `--no-headless` to force).
+
+## Keys (NORMAL mode)
+
+| Keys | Action |
+|---|---|
+| `o` / `O`, `t` | open URL here / in a new tab (`ge` edits the current URL) |
+| `f` / `F` | follow a link by hint label (here / new background tab) |
+| `j` `k` `h` `l`, arrows | scroll |
+| `d` / `u`, `Space` / `PgDn` / `PgUp` | half page / page |
+| `gg` / `G` | top / bottom |
+| `H` / `L` | back / forward |
+| `r` / `R` | reload / reload ignoring cache |
+| `J` `K`, `gt` `gT`, `g1`…`g9` | switch tabs |
+| `x` / `X` | close tab / reopen closed tab |
+| `/`, `n` / `N` | find in page, next / previous match |
+| `+` `-` `0` | zoom in / out / reset |
+| `B` / `b` | bookmark page / bookmarks list |
+| `y` | copy URL (OSC 52) |
+| `c` | JavaScript console (evaluate in the page) |
+| `E` | open the page in the other engine |
+| `i` / `Esc` | INSERT mode (keys go to the page) / back to NORMAL |
+| `:` | command: `open URL`, `tabopen URL`, `engine NAME`, `zoom N`, `protocol P`, `js CODE`, `stats`, `q` |
+| `?` | help, `q` / `Ctrl-Q` quit |
+
+Unbound keys (Enter, Tab, …) go to the page. Clicking a text field switches
+to INSERT mode automatically.
+
+**Mouse:** everything in the viewport goes to the page; middle-click opens
+links in a new tab; right-click opens cellsurf's menu (Shift+right-click
+sends it to the page); click tabs to switch (middle-click closes), the `+`
+for a new tab, toolbar buttons, and the URL to edit it.
+
+## Files
+
+`~/.cellsurf/` (or `$CELLSURF_HOME`): `config`, `bookmarks`, `history`,
+`cellsurf.log`, `cef.log`, `cef-profile/`. Example `config`:
+
+```ini
+engine = cef          # or native
+protocol = sixel      # force a protocol
+fps = 30
+zoom = 1.25
+scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
+homepage = https://news.ycombinator.com
+dither = true
+```
+
+## Command line
+
+```
+cellsurf [--engine cef|native] [--protocol sixel|iterm2|blocks] [--cell WxH]
+         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [URL]
+cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
+cellsurf --demo                                                  # terminal self-test
+```
 
 ## Tests
 
 ```bash
-cargo test --workspace
-python3 tools/gen_fixtures.py   # regenerates codec fixtures (stdlib only)
+cargo test --workspace                 # unit + pty end-to-end tests
+CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the Chromium e2e test
+python3 tools/gen_fixtures.py          # regenerate codec fixtures
 ```
+
+The end-to-end tests run the real binary in a pseudo-terminal, answer its
+probes like a Sixel terminal, inject SGR mouse/keyboard bytes and decode the
+emitted Sixel back into a virtual screen.
