@@ -1,0 +1,358 @@
+//! Font discovery and matching (no fontconfig): scans font directories,
+//! reads just the metadata tables, maps CSS family lists (including the
+//! generic families) to faces, finds fallback faces for missing
+//! characters, and caches parsed fonts and rasterized glyphs.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::raster;
+use crate::ttf::Font;
+
+#[derive(Clone, Debug)]
+pub struct FaceInfo {
+    pub path: PathBuf,
+    pub index: u32,
+    pub family: String,
+    pub weight: u16,
+    pub italic: bool,
+    pub monospace: bool,
+}
+
+/// An anti-aliased glyph image. `left`/`top` position the bitmap relative
+/// to the pen position on the baseline (top = pixels above the baseline).
+#[derive(Clone, Debug)]
+pub struct GlyphBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub left: i32,
+    pub top: i32,
+    pub coverage: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Synthesis {
+    pub bold: bool,
+    pub italic: bool,
+}
+
+type GlyphKey = (usize, u16, u32, u8, Synthesis);
+
+pub struct FontDb {
+    pub faces: Vec<FaceInfo>,
+    loaded: Mutex<HashMap<usize, Option<Arc<Font>>>>,
+    glyphs: Mutex<HashMap<GlyphKey, Arc<GlyphBitmap>>>,
+    fallback: Mutex<HashMap<(char, bool), Option<usize>>>,
+}
+
+fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
+    f.seek(SeekFrom::Start(off)).ok()?;
+    let mut v = vec![0; len];
+    f.read_exact(&mut v).ok()?;
+    Some(v)
+}
+
+fn be16(d: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))
+}
+fn be32(d: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_be_bytes([*d.get(o)?, *d.get(o + 1)?, *d.get(o + 2)?, *d.get(o + 3)?]))
+}
+
+/// Read only the metadata tables of one face (cheap: a few small reads).
+fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceInfo> {
+    let hdr = read_at(f, offset, 12)?;
+    let n = be16(&hdr, 4)? as usize;
+    let dir = read_at(f, offset + 12, 16 * n)?;
+    let mut tables: HashMap<[u8; 4], (u64, usize)> = HashMap::new();
+    for i in 0..n {
+        let tag: [u8; 4] = dir.get(16 * i..16 * i + 4)?.try_into().ok()?;
+        tables.insert(tag, (be32(&dir, 16 * i + 8)? as u64, be32(&dir, 16 * i + 12)? as usize));
+    }
+    if !tables.contains_key(b"glyf") || !tables.contains_key(b"cmap") {
+        return None; // CFF / bitmap-only fonts are not supported
+    }
+    let mut weight = 400;
+    let mut italic = false;
+    let mut monospace = false;
+    if let Some(&(o, l)) = tables.get(b"OS/2") {
+        let os2 = read_at(f, o, l.min(100))?;
+        weight = be16(&os2, 4).unwrap_or(400);
+        let sel = be16(&os2, 62).unwrap_or(0);
+        italic = sel & 1 != 0 || sel & 0x200 != 0;
+        monospace = os2.get(32) == Some(&2) && os2.get(35) == Some(&9);
+    }
+    if let Some(&(o, _)) = tables.get(b"post") {
+        if let Some(post) = read_at(f, o, 16) {
+            monospace |= be32(&post, 12).unwrap_or(0) != 0;
+        }
+    }
+    let (o, l) = *tables.get(b"name")?;
+    let name = read_at(f, o, l.min(256 * 1024))?;
+    let count = be16(&name, 2)? as usize;
+    let storage = be16(&name, 4)? as usize;
+    let mut best: Option<(u8, String)> = None;
+    for i in 0..count {
+        let r = 6 + 12 * i;
+        let (pid, eid, lang, nid) = (be16(&name, r)?, be16(&name, r + 2)?, be16(&name, r + 4)?, be16(&name, r + 6)?);
+        if nid != 1 && nid != 16 {
+            continue;
+        }
+        let (len, off) = (be16(&name, r + 8)? as usize, be16(&name, r + 10)? as usize);
+        let Some(bytes) = name.get(storage + off..storage + off + len) else { continue };
+        let s = match (pid, eid) {
+            (3, 1) | (3, 10) | (0, _) => {
+                let u: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                String::from_utf16_lossy(&u)
+            }
+            (1, 0) => bytes.iter().map(|&b| b as char).collect(),
+            _ => continue,
+        };
+        // typographic family (16) beats legacy family (1); English beats others
+        let score = (if nid == 16 { 4 } else { 0 }) + if lang == 0x409 || pid == 1 { 2 } else { 1 };
+        if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+            best = Some((score, s));
+        }
+    }
+    let family = best?.1;
+    Some(FaceInfo { path: path.to_path_buf(), index, family, weight, italic, monospace })
+}
+
+fn scan_file(path: &Path, out: &mut Vec<FaceInfo>) {
+    let Ok(mut f) = File::open(path) else { return };
+    let Some(magic) = read_at(&mut f, 0, 12) else { return };
+    if &magic[0..4] == b"ttcf" {
+        let n = be32(&magic, 8).unwrap_or(0).min(64);
+        let Some(offs) = read_at(&mut f, 12, 4 * n as usize) else { return };
+        for i in 0..n {
+            if let Some(o) = be32(&offs, 4 * i as usize) {
+                if let Some(fi) = scan_face(&mut f, path, i, o as u64) {
+                    out.push(fi);
+                }
+            }
+        }
+    } else if let Some(fi) = scan_face(&mut f, path, 0, 0) {
+        out.push(fi);
+    }
+}
+
+fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk(&p, depth + 1, out);
+        } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+            if matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "ttc" | "otf" | "otc") {
+                out.push(p);
+            }
+        }
+    }
+}
+
+/// Default font directories for this platform.
+pub fn system_font_dirs() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Ok(extra) = std::env::var("CELLSURF_FONT_DIRS") {
+        v.extend(extra.split(':').filter(|s| !s.is_empty()).map(PathBuf::from));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    for d in ["/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts", "/Library/Fonts"] {
+        v.push(PathBuf::from(d));
+    }
+    v.push(home.join(".fonts"));
+    v.push(home.join(".local/share/fonts"));
+    v.push(home.join("Library/Fonts"));
+    v
+}
+
+/// Concrete families tried for each CSS generic family, in order.
+pub fn generic_candidates(name: &str) -> &'static [&'static str] {
+    match name {
+        "serif" | "ui-serif" => &["DejaVu Serif", "Liberation Serif", "Noto Serif", "Times New Roman", "Tinos", "FreeSerif", "Georgia", "Times"],
+        "monospace" | "ui-monospace" => &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "JetBrains Mono", "Cousine", "FreeMono", "Menlo", "Courier New", "Courier"],
+        "cursive" | "fantasy" | "sans-serif" | "system-ui" | "ui-sans-serif" | "-apple-system" | "blinkmacsystemfont" | "emoji" | "math" | "fangsong" | "ui-rounded" => {
+            &["DejaVu Sans", "Liberation Sans", "Noto Sans", "Arimo", "Arial", "Helvetica", "FreeSans", "Verdana", "Carlito"]
+        }
+        _ => &[],
+    }
+}
+
+/// Map common proprietary names to metric-compatible free families.
+fn alias(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "arial" | "helvetica" | "helvetica neue" | "segoe ui" | "roboto" | "open sans" | "inter" | "lato" => "Liberation Sans",
+        "times new roman" | "times" | "georgia" | "cambria" => "Liberation Serif",
+        "courier new" | "courier" | "consolas" | "monaco" | "menlo" | "sf mono" => "Liberation Mono",
+        "calibri" => "Carlito",
+        _ => return None,
+    })
+}
+
+impl FontDb {
+    /// Scan the system font directories.
+    pub fn system() -> FontDb {
+        FontDb::from_dirs(&system_font_dirs())
+    }
+
+    pub fn from_dirs(dirs: &[PathBuf]) -> FontDb {
+        let mut files = Vec::new();
+        for d in dirs {
+            walk(d, 0, &mut files);
+        }
+        files.sort();
+        files.dedup();
+        let mut faces = Vec::new();
+        for f in &files {
+            scan_file(f, &mut faces);
+        }
+        FontDb {
+            faces,
+            loaded: Mutex::new(HashMap::new()),
+            glyphs: Mutex::new(HashMap::new()),
+            fallback: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn font(&self, face: usize) -> Option<Arc<Font>> {
+        let mut loaded = self.loaded.lock().unwrap();
+        if let Some(f) = loaded.get(&face) {
+            return f.clone();
+        }
+        let info = self.faces.get(face)?;
+        let font = std::fs::read(&info.path).ok().and_then(|d| Font::parse(Arc::from(d.into_boxed_slice()), info.index)).map(Arc::new);
+        loaded.insert(face, font.clone());
+        font
+    }
+
+    fn best_in_family(&self, family: &str, weight: u16, italic: bool) -> Option<usize> {
+        let fam = family.to_lowercase();
+        self.faces
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.family.to_lowercase() == fam)
+            .min_by_key(|(_, f)| {
+                let w = (f.weight as i32 - weight as i32).abs()
+                    // CSS rule: for bold requests prefer heavier, for light prefer lighter
+                    + if (weight >= 600) != (f.weight >= 600) { 300 } else { 0 };
+                w + if f.italic != italic { 1000 } else { 0 }
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// Resolve a CSS font-family list to a face.
+    pub fn query(&self, families: &[String], weight: u16, italic: bool) -> Option<usize> {
+        for fam in families {
+            let f = fam.trim().trim_matches(['"', '\'']).to_lowercase();
+            let gen = generic_candidates(&f);
+            if !gen.is_empty() {
+                for c in gen {
+                    if let Some(i) = self.best_in_family(c, weight, italic) {
+                        return Some(i);
+                    }
+                }
+                continue;
+            }
+            if let Some(i) = self.best_in_family(&f, weight, italic) {
+                return Some(i);
+            }
+            if let Some(a) = alias(&f) {
+                if let Some(i) = self.best_in_family(a, weight, italic) {
+                    return Some(i);
+                }
+            }
+        }
+        for c in generic_candidates("sans-serif") {
+            if let Some(i) = self.best_in_family(c, weight, italic) {
+                return Some(i);
+            }
+        }
+        if self.faces.is_empty() {
+            None
+        } else {
+            Some(0)
+        }
+    }
+
+    /// A face containing `c`, for when the primary face lacks it.
+    pub fn fallback_for(&self, c: char, mono: bool) -> Option<usize> {
+        if let Some(r) = self.fallback.lock().unwrap().get(&(c, mono)) {
+            return *r;
+        }
+        let mut order: Vec<usize> = (0..self.faces.len()).collect();
+        // prefer regular-weight upright faces of common families
+        order.sort_by_key(|&i| {
+            let f = &self.faces[i];
+            let fam = f.family.to_lowercase();
+            let pref = if fam.starts_with("dejavu sans") { 0 } else if fam.starts_with("noto") { 1 } else if fam.contains("liberation") { 2 } else { 5 };
+            (pref, f.italic as u8, (f.weight as i32 - 400).abs(), (f.monospace != mono) as u8)
+        });
+        let mut found = None;
+        for i in order {
+            if let Some(font) = self.font(i) {
+                if font.has_glyph(c) {
+                    found = Some(i);
+                    break;
+                }
+            }
+        }
+        self.fallback.lock().unwrap().insert((c, mono), found);
+        found
+    }
+
+    /// Rasterize glyph `gid` of `face` at `px` pixels per em, with a
+    /// horizontal sub-pixel offset quantized to quarters.
+    pub fn glyph(&self, face: usize, gid: u16, px: f32, subpixel: f32, synth: Synthesis) -> Option<Arc<GlyphBitmap>> {
+        let q = ((subpixel.fract() * 4.0).round() as u8) % 4;
+        let key = (face, gid, (px * 64.0).round() as u32, q, synth);
+        if let Some(g) = self.glyphs.lock().unwrap().get(&key) {
+            return Some(g.clone());
+        }
+        let font = self.font(face)?;
+        let outline = font.outline(gid)?;
+        let scale = px / font.units_per_em as f32;
+        let skew = if synth.italic { 0.2 } else { 0.0 };
+        let bold_extra = if synth.bold { (px / 24.0).max(1.0).ceil() } else { 0.0 };
+        let bmp = if outline.contours.is_empty() {
+            GlyphBitmap { width: 0, height: 0, left: 0, top: 0, coverage: Vec::new() }
+        } else {
+            let xmin = outline.x_min * scale + outline.y_min.min(0.0) * scale * skew;
+            let xmax = outline.x_max * scale + outline.y_max.max(0.0) * scale * skew + bold_extra;
+            let left = (xmin + q as f32 * 0.25).floor() as i32 - 1;
+            let top = (outline.y_max * scale).ceil() as i32 + 1;
+            let w = ((xmax + q as f32 * 0.25).ceil() as i32 - left + 2).max(1) as usize;
+            let h = (top - (outline.y_min * scale).floor() as i32 + 2).max(1) as usize;
+            let mut cov = raster::rasterize(&outline, scale, -left as f32 + q as f32 * 0.25, top as f32, w, h, skew);
+            if bold_extra > 0.0 {
+                // synthetic bold: dilate horizontally
+                let shift = bold_extra as usize;
+                for y in 0..h {
+                    let row = &mut cov[y * w..(y + 1) * w];
+                    for x in (0..w).rev() {
+                        let mut m = row[x];
+                        for s in 1..=shift {
+                            if x >= s {
+                                m = m.max(row[x - s]);
+                            }
+                        }
+                        row[x] = m;
+                    }
+                }
+            }
+            GlyphBitmap { width: w as u32, height: h as u32, left, top, coverage: cov }
+        };
+        let g = Arc::new(bmp);
+        let mut cache = self.glyphs.lock().unwrap();
+        if cache.len() > 20_000 {
+            cache.clear();
+        }
+        cache.insert(key, g.clone());
+        Some(g)
+    }
+}

@@ -144,3 +144,72 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def pil_fixtures():
+    """JPEG / GIF / BMP fixtures written by Pillow, with Pillow's own decoded
+    pixels as the expected output (JPEG is compared with a tolerance)."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        print("Pillow not installed: skipping JPEG/GIF/BMP fixtures")
+        return
+    import random
+    random.seed(7)
+    W2, H2 = 61, 37
+    img = Image.new("RGB", (W2, H2))
+    px = img.load()
+    for y in range(H2):
+        for x in range(W2):
+            px[x, y] = ((x * 4) % 256, (y * 6) % 256, ((x + y) * 3) % 256)
+    d = ImageDraw.Draw(img)
+    d.ellipse((10, 5, 40, 30), fill=(250, 220, 30))
+    d.rectangle((44, 8, 58, 30), fill=(20, 40, 200))
+    d.line((0, 36, 60, 0), fill=(255, 255, 255), width=2)
+
+    def expect(name, im):
+        rgba = im.convert("RGBA")
+        write_expected(f"{OUT}/{name}.rgba", rgba.width, rgba.height, list(rgba.getdata()))
+
+    for name, kw in (("jpeg420", dict(quality=90, subsampling=2)),
+                     ("jpeg422", dict(quality=90, subsampling=1)),
+                     ("jpeg444", dict(quality=95, subsampling=0)),
+                     ("jpegprog", dict(quality=85, progressive=True, subsampling=2)),
+                     ("jpegprog444", dict(quality=90, progressive=True, subsampling=0))):
+        path = f"{OUT}/{name}.jpg"
+        img.save(path, "JPEG", **kw)
+        expect(name, Image.open(path))
+    gray = img.convert("L")
+    gray.save(f"{OUT}/jpeggray.jpg", "JPEG", quality=90)
+    expect("jpeggray", Image.open(f"{OUT}/jpeggray.jpg"))
+    try:
+        img.save(f"{OUT}/jpegrst.jpg", "JPEG", quality=90, restart_marker_blocks=3)
+        expect("jpegrst", Image.open(f"{OUT}/jpegrst.jpg"))
+    except TypeError:
+        pass
+    # GIF: palette with transparency (Pillow writes interlaced GIFs by default)
+    pal = img.quantize(colors=64)
+    pal.info["transparency"] = 0
+    pal.save(f"{OUT}/gif_trans.gif", transparency=0)
+    expect("gif_trans", Image.open(f"{OUT}/gif_trans.gif"))
+    pal.save(f"{OUT}/gif_plain.gif", interlace=False)
+    expect("gif_plain", Image.open(f"{OUT}/gif_plain.gif"))
+    frames = [Image.new("P", (20, 10), i) for i in range(3)]
+    for i, f in enumerate(frames):
+        f.putpalette([255, 0, 0, 0, 255, 0, 0, 0, 255] + [0] * 759)
+    frames[0].save(f"{OUT}/gif_anim.gif", save_all=True, append_images=frames[1:], duration=[100, 200, 300], loop=0)
+    # BMP variants
+    img.save(f"{OUT}/bmp24.bmp")
+    expect("bmp24", Image.open(f"{OUT}/bmp24.bmp"))
+    rgba = img.convert("RGBA")
+    rgba.putpixel((0, 0), (10, 20, 30, 128))
+    rgba.save(f"{OUT}/bmp32.bmp")
+    expect("bmp32", Image.open(f"{OUT}/bmp32.bmp"))
+    img.quantize(colors=200).save(f"{OUT}/bmp8.bmp")
+    expect("bmp8", Image.open(f"{OUT}/bmp8.bmp"))
+    img.convert("1").save(f"{OUT}/bmp1.bmp")
+    expect("bmp1", Image.open(f"{OUT}/bmp1.bmp"))
+
+
+if __name__ == "__main__":
+    pil_fixtures()

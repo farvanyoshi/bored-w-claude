@@ -287,6 +287,26 @@ name = "cs-codec"
 version = "0.1.0"
 
 [[package]]
+name = "cs-font"
+version = "0.1.0"
+
+[[package]]
+name = "cs-gfx"
+version = "0.1.0"
+dependencies = [
+ "cs-api",
+ "cs-font",
+]
+
+[[package]]
+name = "cs-net"
+version = "0.1.0"
+dependencies = [
+ "cs-codec",
+ "rustls",
+]
+
+[[package]]
 name = "cs-term"
 version = "0.1.0"
 dependencies = [
