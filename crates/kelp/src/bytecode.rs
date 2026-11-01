@@ -1,0 +1,316 @@
+//! Bytecode for the stack VM.
+
+use std::rc::Rc;
+
+use crate::ast::FnKind;
+use crate::value::{JsStr, Value};
+
+/// Instructions. Operands are indices into the code's constant pool
+/// (`c`), function table (`f`), local slots or jump targets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    // constants and stack shuffling
+    Undef,
+    Null,
+    True,
+    False,
+    Int(i32),
+    Const(u32),
+    Pop,
+    Dup,
+    /// a b → a b a b
+    Dup2,
+    Swap,
+    /// a b → a b a
+    Over,
+    /// a b c → c a b
+    Rot3,
+    /// a b c d → d a b c
+    Rot4,
+
+    // variables
+    GetLocal(u32),
+    SetLocal(u32),
+    GetEnv(u16, u16),
+    SetEnv(u16, u16),
+    /// Read a global (lexical record, then global object); ReferenceError if missing.
+    GetGlobal(u32),
+    /// typeof-safe global read (undefined if missing).
+    GetGlobalOrUndef(u32),
+    /// Assign a global (strict: ReferenceError if undeclared).
+    SetGlobal(u32),
+    /// Declare a top-level `var` (property of the global object).
+    DeclareVar(u32),
+    /// Declare a top-level let/const/class (u8: 1 = const).
+    DeclareLex(u32, u8),
+    /// Initialize a top-level lexical binding.
+    InitLex(u32),
+    DeleteGlobal(u32),
+    PushEnv(u16),
+    PopEnv,
+    /// Replace the current env with a copy (per-iteration bindings).
+    CopyEnv,
+
+    // function-level values
+    This,
+    NewTarget,
+    Callee,
+    CreateArguments,
+    /// Array of the arguments from index n on.
+    RestArgs(u32),
+    /// Run the class field initializer of the current constructor.
+    InitFields,
+
+    // objects and arrays
+    NewObject,
+    NewArray(u32),
+    /// arr v → arr
+    ArrayPush,
+    /// arr iterable → arr
+    ArraySpread,
+    /// arr → arr (append a hole)
+    ArrayHole,
+    /// obj → value
+    GetProp(u32),
+    /// obj → obj value
+    GetPropKeep(u32),
+    /// obj val → val
+    SetProp(u32),
+    /// obj key → value
+    GetElem,
+    /// obj key → obj value
+    GetElemKeep,
+    /// obj key val → val
+    SetElem,
+    DeleteProp(u32),
+    DeleteElem,
+    /// obj val → obj (enumerable data property, for literals)
+    DefineProp(u32),
+    /// obj key val → obj
+    DefineElem,
+    /// obj fn → obj: method (u8: 1 = enumerable (object literal), 0 = class)
+    DefineMethod(u32, u8),
+    /// obj key fn → obj
+    DefineMethodElem(u8),
+    /// obj fn → obj (u8: 1 = enumerable)
+    DefineGetter(u32, u8),
+    DefineSetter(u32, u8),
+    /// obj key fn → obj
+    DefineGetterElem(u8),
+    DefineSetterElem(u8),
+    /// obj src → obj (object spread)
+    CopyDataProps,
+    /// obj proto → obj (`__proto__: x` in a literal)
+    SetProtoLit,
+    /// src k1..kn → rest-object (object rest in destructuring)
+    ObjectRest(u32),
+    /// value → value; TypeError if null/undefined (destructuring)
+    RequireObjectCoercible,
+    ToPropKey,
+    ToStr,
+    ToNumeric,
+    TemplateObject(u32),
+    RegExp(u32, u32),
+
+    // functions and calls
+    Closure(u32),
+    /// f this a1..an → result
+    Call(u16),
+    /// f this argsArray → result
+    CallSpread,
+    /// f placeholder a1..an → object
+    New(u16),
+    NewSpread,
+    SuperCall(u16),
+    SuperCallSpread,
+    /// key → value (super[key])
+    SuperGetElem,
+    SuperGet(u32),
+    /// key val → val
+    SuperSetElem,
+    Return,
+
+    // classes
+    /// [super] → ctor proto (u8: 1 = has heritage)
+    Class(u32, u8),
+    /// ctor proto fieldsFn → ctor proto
+    SetFields,
+    /// ctor proto fn → ctor proto (calls fn with this = ctor)
+    RunStaticInit,
+    /// → symbol (private name)
+    NewPrivate(u32),
+
+    // operators
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Exp,
+    Neg,
+    Plus,
+    Not,
+    BitNot,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    UShr,
+    Eq,
+    Ne,
+    StrictEq,
+    StrictNe,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    In,
+    InstanceOf,
+    Typeof,
+    Inc,
+    Dec,
+
+    // control flow
+    Jump(u32),
+    JumpIfFalse(u32),
+    JumpIfTrue(u32),
+    /// keep the value when jumping, pop otherwise
+    JumpIfFalseKeep(u32),
+    JumpIfTrueKeep(u32),
+    /// `??`: jump keeping the value if it is not nullish
+    JumpIfNotNullishKeep(u32),
+    /// optional chaining: if top is nullish, pop it and n more, push undefined, jump
+    JumpIfNullishPop(u32, u16),
+    /// default values: if top is undefined pop it and fall through, else jump keeping it
+    JumpIfNotUndefKeep(u32),
+    Throw,
+    /// throw a ReferenceError / TypeError naming constant c
+    ThrowRef(u32),
+    ThrowConst(u32),
+    ThrowTypeError(u32),
+    EnterTry(u32),
+    LeaveTry,
+
+    // iteration
+    /// obj → iteratorRecord
+    GetIter,
+    /// rec → rec value, or jump (keeping rec) when done
+    IterNext(u32),
+    /// rec → rec value (undefined once done)
+    IterValue,
+    /// rec → rec array
+    IterRest,
+    /// rec → (closes the iterator unless it is done)
+    IterClose,
+    /// rec → (no close)
+    IterDrop,
+    /// obj → forInIterator
+    ForInInit,
+    /// it → it key, or jump when done
+    ForInNext(u32),
+
+    // coroutines
+    Yield,
+    /// rec value → (delegating yield*): pushes the final result
+    YieldStar,
+    Await,
+    /// async/generator function prologue marker
+    GenStart,
+
+    /// At the start of a `catch` handler in a generator: rethrow the
+    /// internal marker that `return()` throws through the generator.
+    CatchGuard,
+    Debugger,
+    Nop,
+}
+
+/// A template site: cooked strings, raw strings.
+#[derive(Debug, Clone)]
+pub struct TemplateSite {
+    pub cooked: Vec<Option<JsStr>>,
+    pub raw: Vec<JsStr>,
+}
+
+/// A compiled function (or script).
+#[derive(Debug)]
+pub struct Code {
+    pub name: JsStr,
+    pub ops: Vec<Op>,
+    pub consts: Vec<Value>,
+    pub funcs: Vec<Rc<Code>>,
+    pub templates: Vec<TemplateSite>,
+    /// (pc, line) pairs, increasing pc.
+    pub lines: Vec<(u32, u32)>,
+    /// Formal parameters occupying locals 0..nparams.
+    pub nparams: u32,
+    /// Function.length.
+    pub length: u32,
+    pub nlocals: u32,
+    pub kind: FnKind,
+    pub is_async: bool,
+    pub is_gen: bool,
+    pub strict: bool,
+    /// Keep all arguments (arguments object / rest parameter).
+    pub needs_args: bool,
+    pub is_script: bool,
+    /// Source text and span for Function.prototype.toString.
+    pub source: Option<(Rc<str>, usize, usize)>,
+    pub file: Rc<str>,
+    /// Inline cache for global variable access, one entry per constant
+    /// (all sites naming the same global share it). See `Vm::global_ic`.
+    pub gcache: Vec<std::cell::Cell<u64>>,
+}
+
+impl Code {
+    pub fn line_at(&self, pc: usize) -> u32 {
+        let mut line = 0;
+        for &(p, l) in &self.lines {
+            if p as usize > pc {
+                break;
+            }
+            line = l;
+        }
+        line
+    }
+
+    pub fn is_constructor(&self) -> bool {
+        !self.is_async
+            && !self.is_gen
+            && matches!(
+                self.kind,
+                FnKind::Normal | FnKind::ClassCtor | FnKind::DerivedCtor
+            )
+            && !self.is_script
+    }
+
+    pub fn disassemble(&self) -> String {
+        let mut out = format!(
+            "== {} (params {}, locals {}{}) ==\n",
+            self.name,
+            self.nparams,
+            self.nlocals,
+            if self.strict { ", strict" } else { "" }
+        );
+        for (i, op) in self.ops.iter().enumerate() {
+            let extra = match op {
+                Op::Const(c)
+                | Op::GetProp(c)
+                | Op::SetProp(c)
+                | Op::GetPropKeep(c)
+                | Op::GetGlobal(c)
+                | Op::SetGlobal(c)
+                | Op::GetGlobalOrUndef(c) => {
+                    format!("  ; {:?}", self.consts.get(*c as usize))
+                }
+                _ => String::new(),
+            };
+            out.push_str(&format!("{i:5}  {op:?}{extra}\n"));
+        }
+        for f in &self.funcs {
+            out.push('\n');
+            out.push_str(&f.disassemble());
+        }
+        out
+    }
+}

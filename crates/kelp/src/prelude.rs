@@ -1,0 +1,169 @@
+//! The self-hosted part of the standard library (`prelude.js`).
+//!
+//! Builtins that call back into JavaScript (`map`, `sort`, `Array.from`,
+//! the Promise combinators…) are written in JavaScript. Running them as
+//! bytecode keeps the interpreter loop flat (no Rust recursion per
+//! callback) and lets the garbage collector run inside the callbacks.
+//!
+//! The prelude script evaluates to a function that receives an object of
+//! private helper natives, so nothing internal leaks into the global scope.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::bytecode::Code;
+use crate::object::*;
+use crate::value::*;
+use crate::vm::{Call, JsResult, Vm};
+
+pub const FILE: &str = "<prelude>";
+const SOURCE: &str = include_str!("prelude.js");
+
+thread_local! {
+    /// Compiled once per thread and shared by every Vm on it.
+    static CODE: RefCell<Option<Rc<Code>>> = const { RefCell::new(None) };
+}
+
+fn compiled() -> Rc<Code> {
+    CODE.with(|c| {
+        c.borrow_mut()
+            .get_or_insert_with(|| {
+                let prog = crate::parser::parse(SOURCE)
+                    .unwrap_or_else(|e| panic!("kelp prelude: {}:{}: {}", e.line, e.col, e.msg));
+                crate::compiler::compile_program(&prog, FILE, true)
+                    .unwrap_or_else(|e| panic!("kelp prelude: line {}: {}", e.line, e.msg))
+            })
+            .clone()
+    })
+}
+
+fn to_object(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Obj(vm.to_object(&c.arg(0))?))
+}
+
+fn to_length(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Num(vm.length_of(&c.arg(0))? as f64))
+}
+
+fn to_integer(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Num(vm.to_integer(&c.arg(0))?))
+}
+
+fn is_constructor(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Bool(vm.is_constructor(&c.arg(0))))
+}
+
+fn is_promise(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Bool(vm.is_promise(&c.arg(0)).is_some()))
+}
+
+/// CreateDataPropertyOrThrow(o, key, value).
+fn create_data_property(vm: &mut Vm, c: &Call) -> JsResult {
+    let Value::Obj(o) = c.arg(0) else {
+        return vm.type_error("CreateDataProperty called on non-object");
+    };
+    let k = vm.to_property_key(&c.arg(1))?;
+    if !vm.define_own(o, k.clone(), Prop::data(c.arg(2), WEC)) {
+        vm.throw_frozen(&k)?;
+    }
+    Ok(Value::Bool(true))
+}
+
+fn to_property_key(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(vm.to_property_key(&c.arg(0))?.to_value())
+}
+
+fn describe(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::str(&vm.describe(&c.arg(0))))
+}
+
+/// Sort an array of values (no undefined) by their string values: the
+/// default `sort` order, done natively since it calls no user callbacks
+/// except `toString` conversions.
+fn sort_default(vm: &mut Vm, c: &Call) -> JsResult {
+    let items = vm.array_items(&c.arg(0));
+    let mut keyed = Vec::with_capacity(items.len());
+    for v in items {
+        let k = vm.to_string(&v)?;
+        keyed.push((k, v));
+    }
+    keyed.sort_by(|a, b| a.0.units().cmp(b.0.units()));
+    let out: Vec<Value> = keyed.into_iter().map(|(_, v)| v).collect();
+    Ok(Value::Obj(vm.new_array(out)))
+}
+
+/// The intrinsic Call(f, this, ...args). The interpreter turns calls to
+/// this function into direct calls of `f`; this body is only reached
+/// from Rust.
+pub fn intrinsic_call(vm: &mut Vm, c: &Call) -> JsResult {
+    let args = c.args.get(2..).unwrap_or(&[]);
+    vm.call(&c.arg(0), c.arg(1), args)
+}
+
+/// ArraySpeciesCreate(original, length).
+fn array_species_create(vm: &mut Vm, c: &Call) -> JsResult {
+    let orig = c.arg(0);
+    let n = vm.to_integer(&c.arg(1))?.max(0.0);
+    let plain = |vm: &mut Vm| -> JsResult {
+        if n > 50_000_000.0 {
+            return vm.throw(crate::vm::ErrKind::Range, "Invalid array length");
+        }
+        Ok(Value::Obj(vm.new_array(vec![Value::Empty; n as usize])))
+    };
+    if !vm.is_array(&orig) {
+        return plain(vm);
+    }
+    let ck = vm.names.constructor.clone();
+    let mut ctor = vm.get(&orig, &ck)?;
+    if let Value::Obj(co) = &ctor {
+        if *co == vm.realm.array_ctor {
+            return plain(vm);
+        }
+        let sk = PropKey::Sym(vm.sym.species.clone());
+        ctor = vm.get(&ctor, &sk)?;
+        if ctor.is_nullish() {
+            ctor = Value::Undefined;
+        }
+    }
+    match &ctor {
+        Value::Undefined => plain(vm),
+        _ if vm.is_constructor(&ctor) => vm.construct(&ctor, &[Value::Num(n)], None),
+        _ => vm.type_error("object.constructor[Symbol.species] is not a constructor"),
+    }
+}
+
+/// Run the prelude: called last by `builtins::install`.
+pub fn install(vm: &mut Vm) {
+    let code = compiled();
+    let f = match vm.run_code(code) {
+        Ok(f) => f,
+        Err(e) => {
+            let t = vm.error_text(&e);
+            panic!("kelp prelude failed: {t}");
+        }
+    };
+    let h = vm.new_object();
+    let fns: [(&str, u32, crate::vm::NativeFn); 11] = [
+        ("toObject", 1, to_object),
+        ("toLength", 1, to_length),
+        ("toIntegerOrInfinity", 1, to_integer),
+        ("toPropertyKey", 1, to_property_key),
+        ("sortDefault", 1, sort_default),
+        ("describe", 1, describe),
+        ("isConstructor", 1, is_constructor),
+        ("isPromise", 1, is_promise),
+        ("createDataProperty", 3, create_data_property),
+        ("arraySpeciesCreate", 2, array_species_create),
+        ("call", 2, intrinsic_call),
+    ];
+    for (n, l, nf) in fns {
+        let m = vm.method(h, n, l, nf);
+        if n == "call" {
+            vm.realm.intrinsic_call = m;
+        }
+    }
+    if let Err(e) = vm.call(&f, Value::Undefined, &[Value::Obj(h)]) {
+        let t = vm.error_text(&e);
+        panic!("kelp prelude failed: {t}");
+    }
+}

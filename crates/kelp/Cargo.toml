@@ -1,0 +1,10 @@
+[package]
+name = "kelp"
+description = "A from-scratch JavaScript engine: parser, bytecode compiler, VM, garbage collector, builtins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kelp"
+path = "src/bin/kelp.rs"

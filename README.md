@@ -12,8 +12,9 @@ Two page engines sit behind one interface:
   rendering mode: the full modern web, V8 JavaScript.
 * **native** — a from-scratch engine (HTML, CSS, layout, fonts, image codecs,
   HTTP). It renders and navigates real pages today (see
-  [Native engine status](#native-engine-status)); **kelp**, its from-scratch
-  JavaScript engine, is in progress.
+  [Native engine status](#native-engine-status)). Its JavaScript engine,
+  **kelp**, is also written from scratch (see [kelp](#kelp-javascript-engine));
+  hooking it up to the native engine's DOM is the next step.
 
 Everything between the engine's pixels and your terminal — tiling and change
 detection, the Sixel encoder, the PNG/DEFLATE encoder for iTerm2, terminal
@@ -111,6 +112,30 @@ find-in-page, hint mode. Not yet: JavaScript (kelp), CSS grid, SVG,
 WebP, transforms and inner scrolling. Pages that need these work in the
 Chromium engine — press `E` to compare.
 
+## kelp (JavaScript engine)
+
+`crates/kelp` is a JavaScript engine written from scratch in safe Rust
+(`#![forbid(unsafe_code)]`): lexer → parser → scope analysis and bytecode
+compiler → stack VM with heap-allocated frames → mark-and-sweep garbage
+collector. Builtins that take callbacks (`map`, `sort`, `Array.from`, the
+Promise combinators…) are self-hosted in `src/prelude.js`.
+
+Supported today: the ES2023 language except modules and `with` — classes
+(fields, private members, static blocks, `super`), destructuring, spread,
+template literals, generators, `async`/`await` with a spec-ordered microtask
+queue, optional chaining, labeled statements, `eval`/`Function` (global
+scope). Builtins: Object, Function, Array, String, Number, Boolean, Symbol,
+Error types, Math, JSON, Promise, URI functions, `console`. Next (M7):
+RegExp, Date, Map/Set/WeakMap, async generators, a test262 runner.
+
+```bash
+cargo run --release -p kelp                    # REPL
+cargo run --release -p kelp -- file.js         # run a script
+cargo run --release -p kelp -- -e '[3,1,2].sort()'
+cargo run --release -p kelp -- --dump-bytecode file.js
+KELP_GC_STRESS=1 cargo run -p kelp -- file.js  # collect after every allocation
+```
+
 ## Files
 
 `~/.cellsurf/` (or `$CELLSURF_HOME`): `config`, `bookmarks`, `history`,
@@ -140,6 +165,7 @@ cellsurf --demo                                                  # terminal self
 
 ```bash
 cargo test --workspace                 # unit + pty end-to-end tests
+cargo test -p kelp                     # JS engine: tests/js/*.js (also under GC stress)
 CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the Chromium e2e test
 python3 tools/gen_fixtures.py          # regenerate codec fixtures
 ```

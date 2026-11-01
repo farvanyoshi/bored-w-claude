@@ -23,6 +23,7 @@ cs-css = { path = "crates/cs-css" }
 cs-layout = { path = "crates/cs-layout" }
 cs-paint = { path = "crates/cs-paint" }
 cs-native = { path = "crates/cs-native" }
+kelp = { path = "crates/kelp" }
 libc = "0.2"
 
 [profile.dev]
@@ -46,6 +47,8 @@ opt-level = 3
 [profile.dev.package.cs-layout]
 opt-level = 3
 [profile.dev.package.cs-paint]
+opt-level = 3
+[profile.dev.package.kelp]
 opt-level = 3
 
 [profile.release]

@@ -1,0 +1,509 @@
+//! Array constructor and the native Array.prototype methods (methods that
+//! take callbacks are self-hosted in the prelude).
+
+use crate::object::*;
+use crate::value::*;
+use crate::vm::{truthy, Call, ErrKind, JsResult, Vm};
+
+fn array_ctor(vm: &mut Vm, c: &Call) -> JsResult {
+    let ap = vm.realm.array_proto;
+    let proto = match c.new_target {
+        Some(nt) => vm.proto_from_ctor(nt, ap)?,
+        None => ap,
+    };
+    let items = if c.args.len() == 1 {
+        if let Value::Num(n) = c.args[0] {
+            if n < 0.0 || n.fract() != 0.0 || n > u32::MAX as f64 {
+                return vm.throw(ErrKind::Range, "Invalid array length");
+            }
+            if n > 50_000_000.0 {
+                return vm.throw(ErrKind::Range, "Invalid array length");
+            }
+            vec![Value::Empty; n as usize]
+        } else {
+            vec![c.args[0].clone()]
+        }
+    } else {
+        c.args.to_vec()
+    };
+    Ok(Value::Obj(
+        vm.alloc(Object::new(Some(proto), Kind::Array(items))),
+    ))
+}
+
+fn is_array(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Bool(vm.is_array(&c.arg(0))))
+}
+
+fn of(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Obj(vm.new_array(c.args.to_vec())))
+}
+
+/// A dense, writable, extensible array we can edit directly.
+fn fast(vm: &Vm, v: &Value) -> Option<ObjRef> {
+    let o = v.as_obj()?;
+    let ob = vm.heap.get(o);
+    (matches!(ob.kind, Kind::Array(_)) && ob.elem_flags == WEC && ob.extensible).then_some(o)
+}
+
+fn elems(vm: &mut Vm, o: ObjRef) -> &mut Vec<Value> {
+    match &mut vm.heap.get_mut(o).kind {
+        Kind::Array(el) => el,
+        _ => unreachable!(),
+    }
+}
+
+fn set_len(vm: &mut Vm, o: &Value, n: usize) -> Result<(), Value> {
+    let lk = vm.names.length.clone();
+    vm.put(o, lk, Value::Num(n as f64), true)
+}
+
+fn idx(i: usize) -> Value {
+    Value::Num(i as f64)
+}
+
+fn push(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Some(o) = fast(vm, &c.this) {
+        let el = elems(vm, o);
+        el.extend_from_slice(c.args);
+        return Ok(Value::Num(el.len() as f64));
+    }
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let mut n = vm.length_of(&o)?;
+    for a in c.args {
+        vm.set_elem(&o, &idx(n), a.clone(), true)?;
+        n += 1;
+    }
+    set_len(vm, &o, n)?;
+    Ok(Value::Num(n as f64))
+}
+
+fn pop(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Some(o) = fast(vm, &c.this) {
+        let v = elems(vm, o).pop();
+        return Ok(match v {
+            Some(Value::Empty) | None => Value::Undefined,
+            Some(v) => v,
+        });
+    }
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    if n == 0 {
+        set_len(vm, &o, 0)?;
+        return Ok(Value::Undefined);
+    }
+    let v = vm.get_elem(&o, &idx(n - 1))?;
+    let k = PropKey::index((n - 1) as u32);
+    vm.delete_value(&o, &k, true)?;
+    set_len(vm, &o, n - 1)?;
+    Ok(v)
+}
+
+fn shift(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Some(o) = fast(vm, &c.this) {
+        let el = elems(vm, o);
+        if el.is_empty() {
+            return Ok(Value::Undefined);
+        }
+        return Ok(match el.remove(0) {
+            Value::Empty => Value::Undefined,
+            v => v,
+        });
+    }
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    if n == 0 {
+        set_len(vm, &o, 0)?;
+        return Ok(Value::Undefined);
+    }
+    let first = vm.get_elem(&o, &idx(0))?;
+    for i in 1..n {
+        let v = vm.get_elem(&o, &idx(i))?;
+        vm.set_elem(&o, &idx(i - 1), v, true)?;
+    }
+    let k = PropKey::index((n - 1) as u32);
+    vm.delete_value(&o, &k, true)?;
+    set_len(vm, &o, n - 1)?;
+    Ok(first)
+}
+
+fn unshift(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Some(o) = fast(vm, &c.this) {
+        let el = elems(vm, o);
+        let tail: Vec<Value> = el.drain(..).collect();
+        el.extend_from_slice(c.args);
+        el.extend(tail);
+        return Ok(Value::Num(el.len() as f64));
+    }
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    let k = c.args.len();
+    for i in (0..n).rev() {
+        let v = vm.get_elem(&o, &idx(i))?;
+        vm.set_elem(&o, &idx(i + k), v, true)?;
+    }
+    for (j, a) in c.args.iter().enumerate() {
+        vm.set_elem(&o, &idx(j), a.clone(), true)?;
+    }
+    set_len(vm, &o, n + k)?;
+    Ok(Value::Num((n + k) as f64))
+}
+
+fn slice(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    let s = vm.relative_index(&c.arg(0), n, 0)?;
+    let e = vm.relative_index(&c.arg(1), n, n)?;
+    if let Some(a) = o.as_obj() {
+        if let Kind::Array(el) = &vm.heap.get(a).kind {
+            let v = if s < e {
+                el[s.min(el.len())..e.min(el.len())].to_vec()
+            } else {
+                Vec::new()
+            };
+            return Ok(Value::Obj(vm.new_array(v)));
+        }
+    }
+    let mut out = Vec::new();
+    for i in s..e.max(s) {
+        let k = PropKey::index(i as u32);
+        let has = vm.has_property(o.as_obj().unwrap(), &k);
+        out.push(if has {
+            vm.get_elem(&o, &idx(i))?
+        } else {
+            Value::Empty
+        });
+    }
+    Ok(Value::Obj(vm.new_array(out)))
+}
+
+fn splice(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    let start = vm.relative_index(&c.arg(0), n, 0)?;
+    let del = match c.args.len() {
+        0 => 0,
+        1 => n - start,
+        _ => (vm.to_integer(&c.arg(1))?.max(0.0) as usize).min(n - start),
+    };
+    let items: Vec<Value> = c.args.iter().skip(2).cloned().collect();
+    if let Some(a) = fast(vm, &o) {
+        let el = elems(vm, a);
+        let removed: Vec<Value> = el.splice(start..start + del, items).collect();
+        return Ok(Value::Obj(vm.new_array(removed)));
+    }
+    let mut removed = Vec::new();
+    for i in 0..del {
+        removed.push(vm.get_elem(&o, &idx(start + i))?);
+    }
+    let rest: Vec<Value> = {
+        let mut v = Vec::new();
+        for i in start + del..n {
+            v.push(vm.get_elem(&o, &idx(i))?);
+        }
+        v
+    };
+    let mut pos = start;
+    for v in items.into_iter().chain(rest) {
+        vm.set_elem(&o, &idx(pos), v, true)?;
+        pos += 1;
+    }
+    for i in pos..n {
+        let k = PropKey::index(i as u32);
+        vm.delete_value(&o, &k, true)?;
+    }
+    set_len(vm, &o, pos)?;
+    Ok(Value::Obj(vm.new_array(removed)))
+}
+
+fn is_spreadable(vm: &mut Vm, v: &Value) -> Result<bool, Value> {
+    if let Value::Obj(o) = v {
+        let k = PropKey::Sym(vm.sym.is_concat_spreadable.clone());
+        let s = vm.get_prop(*o, &k, v)?;
+        if !s.is_undefined() {
+            return Ok(truthy(&s));
+        }
+        return Ok(vm.is_array(v));
+    }
+    Ok(false)
+}
+
+fn concat(vm: &mut Vm, c: &Call) -> JsResult {
+    let this = Value::Obj(vm.to_object(&c.this)?);
+    let mut out: Vec<Value> = Vec::new();
+    for item in std::iter::once(&this).chain(c.args.iter()) {
+        if is_spreadable(vm, item)? {
+            let o = item.as_obj().unwrap();
+            if let Kind::Array(el) = &vm.heap.get(o).kind {
+                out.extend(el.iter().cloned());
+                continue;
+            }
+            let n = vm.length_of(item)?;
+            for i in 0..n {
+                out.push(vm.get_elem(item, &idx(i))?);
+            }
+        } else {
+            out.push(item.clone());
+        }
+    }
+    Ok(Value::Obj(vm.new_array(out)))
+}
+
+fn join(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = vm.to_object(&c.this)?;
+    let ov = Value::Obj(o);
+    let sep = match c.arg(0) {
+        Value::Undefined => JsStr::new(","),
+        v => vm.to_string(&v)?,
+    };
+    if vm.join_stack.contains(&o) {
+        return Ok(Value::str(""));
+    }
+    vm.join_stack.push(o);
+    let n = match vm.length_of(&ov) {
+        Ok(n) => n,
+        Err(e) => {
+            vm.join_stack.pop();
+            return Err(e);
+        }
+    };
+    let mut out: Vec<u16> = Vec::new();
+    let r = (|| -> Result<(), Value> {
+        for i in 0..n {
+            if i > 0 {
+                out.extend_from_slice(sep.units());
+            }
+            let v = vm.get_elem(&ov, &idx(i))?;
+            if !v.is_nullish() {
+                let s = vm.to_string(&v)?;
+                out.extend_from_slice(s.units());
+            }
+        }
+        Ok(())
+    })();
+    vm.join_stack.pop();
+    r?;
+    Ok(Value::Str(JsStr::from_units(out)))
+}
+
+fn to_string(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = vm.to_object(&c.this)?;
+    let jk = PropKey::Str(JsStr::new("join"));
+    let j = vm.get_prop(o, &jk, &Value::Obj(o))?;
+    if vm.is_callable(&j) {
+        return vm.call(&j, Value::Obj(o), &[]);
+    }
+    super::object::object_to_string(vm, c)
+}
+
+fn to_locale_string(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    let mut parts = Vec::new();
+    for i in 0..n {
+        let v = vm.get_elem(&o, &idx(i))?;
+        if v.is_nullish() {
+            parts.push(String::new());
+        } else {
+            let f = vm.get_str(&v, "toLocaleString")?;
+            let s = vm.call(&f, v, &[])?;
+            parts.push(vm.to_string(&s)?.to_rust());
+        }
+    }
+    Ok(Value::str(&parts.join(",")))
+}
+
+fn reverse(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Some(o) = fast(vm, &c.this) {
+        elems(vm, o).reverse();
+        return Ok(c.this.clone());
+    }
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    for i in 0..n / 2 {
+        let a = vm.get_elem(&o, &idx(i))?;
+        let b = vm.get_elem(&o, &idx(n - 1 - i))?;
+        vm.set_elem(&o, &idx(i), b, true)?;
+        vm.set_elem(&o, &idx(n - 1 - i), a, true)?;
+    }
+    Ok(o)
+}
+
+fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    let x = c.arg(0);
+    let mut from = if c.args.len() > 1 {
+        vm.to_integer(&c.arg(1))?
+    } else {
+        0.0
+    };
+    if from < 0.0 {
+        from = (n as f64 + from).max(0.0);
+    }
+    let a = o.as_obj().unwrap();
+    for i in from as usize..n {
+        let v = match &vm.heap.get(a).kind {
+            Kind::Array(el) => el.get(i).cloned().unwrap_or(Value::Empty),
+            _ => {
+                let k = PropKey::index(i as u32);
+                if !vm.has_property(a, &k) {
+                    continue;
+                }
+                vm.get_elem(&o, &idx(i))?
+            }
+        };
+        if !matches!(v, Value::Empty) && v.strict_eq(&x) {
+            return Ok(Value::Num(i as f64));
+        }
+    }
+    Ok(Value::Num(-1.0))
+}
+
+fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)? as i64;
+    let x = c.arg(0);
+    let mut from = if c.args.len() > 1 {
+        vm.to_integer(&c.arg(1))? as i64
+    } else {
+        n - 1
+    };
+    if from < 0 {
+        from += n;
+    }
+    let mut i = from.min(n - 1);
+    while i >= 0 {
+        let k = PropKey::index(i as u32);
+        if vm.has_property(o.as_obj().unwrap(), &k) {
+            let v = vm.get_elem(&o, &idx(i as usize))?;
+            if v.strict_eq(&x) {
+                return Ok(Value::Num(i as f64));
+            }
+        }
+        i -= 1;
+    }
+    Ok(Value::Num(-1.0))
+}
+
+fn includes(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    let x = c.arg(0);
+    let mut from = if c.args.len() > 1 {
+        vm.to_integer(&c.arg(1))?
+    } else {
+        0.0
+    };
+    if from < 0.0 {
+        from = (n as f64 + from).max(0.0);
+    }
+    for i in from as usize..n {
+        let v = vm.get_elem(&o, &idx(i))?;
+        if v.same_value_zero(&x) {
+            return Ok(Value::Bool(true));
+        }
+    }
+    Ok(Value::Bool(false))
+}
+
+fn fill(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    let s = vm.relative_index(&c.arg(1), n, 0)?;
+    let e = vm.relative_index(&c.arg(2), n, n)?;
+    for i in s..e {
+        vm.set_elem(&o, &idx(i), c.arg(0), true)?;
+    }
+    Ok(o)
+}
+
+fn at(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)? as f64;
+    let mut i = vm.to_integer(&c.arg(0))?;
+    if i < 0.0 {
+        i += n;
+    }
+    if i < 0.0 || i >= n {
+        return Ok(Value::Undefined);
+    }
+    vm.get_elem(&o, &Value::Num(i))
+}
+
+fn copy_within(vm: &mut Vm, c: &Call) -> JsResult {
+    let o = Value::Obj(vm.to_object(&c.this)?);
+    let n = vm.length_of(&o)?;
+    let t = vm.relative_index(&c.arg(0), n, 0)?;
+    let s = vm.relative_index(&c.arg(1), n, 0)?;
+    let e = vm.relative_index(&c.arg(2), n, n)?;
+    let count = e.saturating_sub(s).min(n - t);
+    let vals: Vec<Value> = (0..count)
+        .map(|k| vm.get_elem(&o, &idx(s + k)))
+        .collect::<Result<_, _>>()?;
+    for (k, v) in vals.into_iter().enumerate() {
+        vm.set_elem(&o, &idx(t + k), v, true)?;
+    }
+    Ok(o)
+}
+
+fn iter_of(vm: &mut Vm, c: &Call, kind: IterKind) -> JsResult {
+    let o = vm.to_object(&c.this)?;
+    let p = vm.realm.array_iter_proto;
+    Ok(Value::Obj(vm.new_iterator(
+        IterState::Array {
+            obj: Value::Obj(o),
+            idx: 0,
+            kind,
+        },
+        p,
+    )))
+}
+
+fn keys(vm: &mut Vm, c: &Call) -> JsResult {
+    iter_of(vm, c, IterKind::Keys)
+}
+
+fn values(vm: &mut Vm, c: &Call) -> JsResult {
+    iter_of(vm, c, IterKind::Values)
+}
+
+fn entries(vm: &mut Vm, c: &Call) -> JsResult {
+    iter_of(vm, c, IterKind::Entries)
+}
+
+pub fn install(vm: &mut Vm) {
+    let ap = vm.realm.array_proto;
+    let ctor = vm.make_ctor("Array", 1, array_ctor, ap);
+    vm.realm.array_ctor = ctor;
+    vm.method(ctor, "isArray", 1, is_array);
+    vm.method(ctor, "of", 0, of);
+    vm.method(ap, "push", 1, push);
+    vm.method(ap, "pop", 0, pop);
+    vm.method(ap, "shift", 0, shift);
+    vm.method(ap, "unshift", 1, unshift);
+    vm.method(ap, "slice", 2, slice);
+    vm.method(ap, "splice", 2, splice);
+    vm.method(ap, "concat", 1, concat);
+    vm.method(ap, "join", 1, join);
+    vm.method(ap, "toString", 0, to_string);
+    vm.method(ap, "toLocaleString", 0, to_locale_string);
+    vm.method(ap, "reverse", 0, reverse);
+    vm.method(ap, "indexOf", 1, index_of);
+    vm.method(ap, "lastIndexOf", 1, last_index_of);
+    vm.method(ap, "includes", 1, includes);
+    vm.method(ap, "fill", 1, fill);
+    vm.method(ap, "at", 1, at);
+    vm.method(ap, "copyWithin", 2, copy_within);
+    vm.method(ap, "keys", 0, keys);
+    vm.method(ap, "entries", 0, entries);
+    let v = vm.method(ap, "values", 0, values);
+    vm.realm.array_values = v;
+    let ik = PropKey::Sym(vm.sym.iterator.clone());
+    vm.heap
+        .get_mut(ap)
+        .props
+        .insert(ik, Prop::data(Value::Obj(v), WC));
+    let g = vm.global;
+    vm.hidden(g, "Array", Value::Obj(ctor));
+}

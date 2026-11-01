@@ -1,0 +1,162 @@
+//! Function constructor and Function.prototype.
+
+use crate::object::*;
+use crate::value::*;
+use crate::vm::{Call, JsResult, Vm};
+
+fn function_ctor(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = c.args.len();
+    let mut params = Vec::new();
+    for a in c.args.iter().take(n.saturating_sub(1)) {
+        params.push(vm.to_string(a)?.to_rust());
+    }
+    let body = if n > 0 {
+        vm.to_string(&c.args[n - 1])?.to_rust()
+    } else {
+        String::new()
+    };
+    let src = format!(
+        "(function anonymous({}\n) {{\n{}\n}})",
+        params.join(","),
+        body
+    );
+    vm.eval_script(&src, "Function", true)
+}
+
+fn this_callable(vm: &mut Vm, c: &Call, what: &str) -> Result<(), Value> {
+    if !vm.is_callable(&c.this) {
+        let d = vm.describe(&c.this);
+        return vm.type_error(format!(
+            "Function.prototype.{what} called on {d}, which is not a function"
+        ));
+    }
+    Ok(())
+}
+
+fn call(vm: &mut Vm, c: &Call) -> JsResult {
+    this_callable(vm, c, "call")?;
+    let this = c.arg(0);
+    let args = if c.args.len() > 1 { &c.args[1..] } else { &[] };
+    vm.call(&c.this, this, args)
+}
+
+/// CreateListFromArrayLike.
+pub fn list_from_array_like(vm: &mut Vm, v: &Value) -> Result<Vec<Value>, Value> {
+    match v {
+        Value::Undefined | Value::Null => Ok(Vec::new()),
+        Value::Obj(o) => {
+            if let Kind::Array(el) = &vm.heap.get(*o).kind {
+                if !el.iter().any(|x| matches!(x, Value::Empty)) {
+                    return Ok(el.clone());
+                }
+            }
+            let n = vm.length_of(v)?;
+            let mut out = Vec::with_capacity(n.min(1 << 16));
+            for i in 0..n {
+                out.push(vm.get_elem(v, &Value::Num(i as f64))?);
+            }
+            Ok(out)
+        }
+        _ => vm.type_error("CreateListFromArrayLike called on non-object"),
+    }
+}
+
+fn apply(vm: &mut Vm, c: &Call) -> JsResult {
+    this_callable(vm, c, "apply")?;
+    let args = list_from_array_like(vm, &c.arg(1))?;
+    vm.call(&c.this, c.arg(0), &args)
+}
+
+fn bind(vm: &mut Vm, c: &Call) -> JsResult {
+    this_callable(vm, c, "bind")?;
+    let target = c.this.as_obj().unwrap();
+    let bound_args: Vec<Value> = c.args.iter().skip(1).cloned().collect();
+    let proto = vm.heap.get(target).proto;
+    let nk = vm.names.name.clone();
+    let lk = vm.names.length.clone();
+    let tname = match vm.get_prop(target, &nk, &c.this)? {
+        Value::Str(s) => s.to_rust(),
+        _ => String::new(),
+    };
+    let tlen = match vm.get_prop(target, &lk, &c.this)? {
+        Value::Num(n) => n,
+        _ => 0.0,
+    };
+    let len = (tlen - bound_args.len() as f64).max(0.0);
+    let o = vm.alloc(Object::new(
+        proto,
+        Kind::Bound(Box::new(Bound {
+            target,
+            this: c.arg(0),
+            args: bound_args,
+        })),
+    ));
+    let ob = vm.heap.get_mut(o);
+    ob.props
+        .insert(lk, Prop::data(Value::Num(len), CONFIGURABLE));
+    ob.props.insert(
+        nk,
+        Prop::data(Value::str(&format!("bound {tname}")), CONFIGURABLE),
+    );
+    Ok(Value::Obj(o))
+}
+
+fn to_string(vm: &mut Vm, c: &Call) -> JsResult {
+    let Value::Obj(o) = &c.this else {
+        return vm.type_error("Function.prototype.toString requires that 'this' be a Function");
+    };
+    let s = match &vm.heap.get(*o).kind {
+        Kind::Closure(cl) => match &cl.code.source {
+            Some((src, a, b)) if &*cl.code.file != crate::prelude::FILE => {
+                src.chars().skip(*a).take(b - a).collect::<String>()
+            }
+            _ => format!("function {}() {{ [native code] }}", cl.code.name),
+        },
+        Kind::Native(_) | Kind::Bound(_) => {
+            let nk = vm.names.name.clone();
+            let n = match vm.get_prop(*o, &nk, &c.this)? {
+                Value::Str(s) => s.to_rust(),
+                _ => String::new(),
+            };
+            format!("function {n}() {{ [native code] }}")
+        }
+        _ => {
+            return vm.type_error("Function.prototype.toString requires that 'this' be a Function")
+        }
+    };
+    Ok(Value::str(&s))
+}
+
+fn has_instance(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Bool(vm.ordinary_has_instance(&c.this, &c.arg(0))?))
+}
+
+fn throw_type_error(vm: &mut Vm, _c: &Call) -> JsResult {
+    vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions")
+}
+
+pub fn install(vm: &mut Vm) {
+    let fp = vm.realm.function_proto;
+    {
+        let (lk, nk) = (vm.names.length.clone(), vm.names.name.clone());
+        let f = vm.heap.get_mut(fp);
+        f.props
+            .insert(lk, Prop::data(Value::Num(0.0), CONFIGURABLE));
+        f.props.insert(nk, Prop::data(Value::str(""), CONFIGURABLE));
+    }
+    let ctor = vm.make_ctor("Function", 1, function_ctor, fp);
+    vm.realm.function_ctor = ctor;
+    vm.realm.fn_call = vm.method(fp, "call", 1, call);
+    vm.realm.fn_apply = vm.method(fp, "apply", 2, apply);
+    vm.method(fp, "bind", 1, bind);
+    vm.method(fp, "toString", 0, to_string);
+    let hi = vm.sym.has_instance.clone();
+    let m = vm.method_sym(fp, hi.clone(), "[Symbol.hasInstance]", 1, has_instance);
+    if let Some(p) = vm.heap.get_mut(fp).props.get_mut(&PropKey::Sym(hi)) {
+        p.flags = 0;
+    }
+    let _ = m;
+    vm.realm.throw_type_error = vm.native("", 0, throw_type_error);
+    let g = vm.global;
+    vm.hidden(g, "Function", Value::Obj(ctor));
+}
