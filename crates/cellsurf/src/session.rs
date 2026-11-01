@@ -4,9 +4,8 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use cs_api::{MouseButton, MouseInput, MouseKind};
 use cs_term::input::{Event, InputParser};
-use cs_term::mouse::{TermButton, TermMouse, TermMouseKind};
+use cs_term::mouse::TermMouse;
 use cs_term::probe::{self, Caps, Protocol};
 use cs_term::render::RenderConfig;
 use cs_term::tty::{self, SignalPipe, Tty};
@@ -212,22 +211,4 @@ pub fn leave_sequence(pixel_mouse: bool) -> Vec<u8> {
     v.extend_from_slice(b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l");
     v.extend_from_slice(b"\x1b]22;default\x1b\\\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l");
     v
-}
-
-/// Map a terminal mouse report to an engine mouse event (viewport pixels).
-pub fn to_mouse_input(m: &TermMouse, x: f32, y: f32, buttons: u8, click_count: u32) -> MouseInput {
-    let btn = |b: TermButton| match b {
-        TermButton::Left => MouseButton::Left,
-        TermButton::Middle => MouseButton::Middle,
-        TermButton::Right => MouseButton::Right,
-        TermButton::Back => MouseButton::Back,
-        TermButton::Forward => MouseButton::Forward,
-    };
-    let kind = match m.kind {
-        TermMouseKind::Press(b) => MouseKind::Down(btn(b)),
-        TermMouseKind::Release(b) => MouseKind::Up(btn(b)),
-        TermMouseKind::Motion | TermMouseKind::Drag(_) => MouseKind::Move,
-        TermMouseKind::Wheel { dx, dy } => MouseKind::Wheel { dx, dy },
-    };
-    MouseInput { kind, x, y, mods: m.mods, click_count, buttons }
 }

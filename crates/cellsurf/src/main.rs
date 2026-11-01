@@ -1,56 +1,142 @@
 //! cellsurf — a mouse-aware terminal web browser.
 
+mod args;
 mod demo;
+mod dump;
+mod paths;
 mod session;
+mod shell;
 
-use cs_term::probe::Protocol;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cs_api::{Engine, Viewport};
 use session::{Session, SessionOptions};
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: cellsurf [OPTIONS] [URL]\n\n\
-         --demo                     terminal self-test (gradient + mouse box)\n\
-         --protocol sixel|iterm2|blocks   force a graphics protocol\n\
-         --cell WxH                 force the cell size in pixels\n\
-         --no-dither                disable Sixel ordered dithering\n\
-         -h, --help                 this help"
-    );
-    std::process::exit(2)
+fn main() {
+    // Chromium re-executes this binary for its renderer/GPU/utility
+    // processes; those must not run any of our code.
+    #[cfg(feature = "cef")]
+    if let Some(code) = cs_cef::run_subprocess_if_needed() {
+        std::process::exit(code);
+    }
+
+    let args = match args::parse(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("cellsurf: {e}\n");
+            }
+            eprint!("{}", args::USAGE);
+            std::process::exit(if e.is_empty() { 0 } else { 2 });
+        }
+    };
+
+    if args.demo {
+        let session = start_session(&args);
+        if let Err(e) = demo::run(session) {
+            eprintln!("cellsurf: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if let Some(out) = &args.dump_png {
+        let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
+        let mut engine = match make_engine(&args, Arc::new(|| {})) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("cellsurf: {e}");
+                std::process::exit(1);
+            }
+        };
+        let vp = Viewport { width: args.size.0, height: args.size.1, scale: args.scale };
+        let r = dump::dump_png(engine.as_mut(), &url, vp, out, Duration::from_millis(args.wait_ms), args.verbose);
+        engine.shutdown();
+        if let Err(e) = r {
+            eprintln!("cellsurf: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    // Interactive browsing. Chromium and its subprocesses write diagnostics
+    // to stdout/stderr; send those to a log file so they can never draw over
+    // the screen (our UI talks to /dev/tty directly).
+    let log = paths::data_dir().join("cellsurf.log");
+    let real_stderr = paths::redirect_stdio(&log);
+    let config = shell::store::Config::load();
+    let mut args = args;
+    if args.engine.is_none() {
+        args.engine = config.get("engine").map(String::from);
+    }
+    if args.protocol.is_none() {
+        args.protocol = config.get("protocol").and_then(cs_term::probe::Protocol::parse);
+    }
+    if let Some(f) = config.num::<u32>("fps") {
+        args.fps = f;
+    }
+    if config.flag("dither") == Some(false) {
+        args.dither = false;
+    }
+    let session = start_session(&args);
+    let waker: cs_api::Waker = Arc::new(cs_term::tty::wake);
+    let engine = match make_engine(&args, waker.clone()) {
+        Ok(e) => e,
+        Err(e) => {
+            drop(session);
+            paths::report(&real_stderr, &format!("cellsurf: {e}"));
+            std::process::exit(1);
+        }
+    };
+    let opts = shell::ShellOptions {
+        start_url: args.url.as_deref().map(args::fixup_url),
+        fps: args.fps,
+        zoom: args.zoom.or(config.num("zoom")).unwrap_or(1.0),
+        scale: (args.scale != 1.0).then_some(args.scale),
+        homepage: config.get("homepage").unwrap_or("start").to_string(),
+    };
+    let args2 = args.clone();
+    let make = Box::new(move |name: &str| {
+        let mut a = args2.clone();
+        a.engine = Some(name.to_string());
+        make_engine(&a, waker.clone())
+    });
+    shell::Shell::new(session, engine, make, opts).run();
+    paths::cleanup_temp_profile();
 }
 
-fn main() {
-    let mut args = std::env::args().skip(1);
-    let mut demo = false;
-    let mut opts = SessionOptions { protocol: None, cell_size: None, dither: true };
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--demo" => demo = true,
-            "--protocol" => {
-                opts.protocol = Some(args.next().and_then(|p| Protocol::parse(&p)).unwrap_or_else(|| usage()))
-            }
-            "--cell" => {
-                let v = args.next().unwrap_or_else(|| usage());
-                let (w, h) = v.split_once('x').unwrap_or_else(|| usage());
-                opts.cell_size = Some((w.parse().unwrap_or_else(|_| usage()), h.parse().unwrap_or_else(|_| usage())));
-            }
-            "--no-dither" => opts.dither = false,
-            "-h" | "--help" => usage(),
-            _ => {}
-        }
-    }
-    if !demo {
-        eprintln!("cellsurf: browser mode arrives in the next milestone; try --demo");
-        std::process::exit(1);
-    }
-    let session = match Session::start(opts) {
+fn start_session(args: &args::Args) -> Session {
+    match Session::start(SessionOptions { protocol: args.protocol, cell_size: args.cell, dither: args.dither }) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("cellsurf: cannot open terminal: {e}");
             std::process::exit(1);
         }
-    };
-    if let Err(e) = demo::run(session) {
-        eprintln!("cellsurf: {e}");
-        std::process::exit(1);
+    }
+}
+
+/// Create the engine selected on the command line.
+fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine>, String> {
+    let which = args.engine.clone().unwrap_or_else(|| if cfg!(feature = "cef") { "cef".into() } else { "native".into() });
+    match which.as_str() {
+        #[cfg(feature = "cef")]
+        "cef" => {
+            let headless = args.headless.unwrap_or_else(|| {
+                std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            });
+            let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile);
+            let opts = cs_cef::CefOptions {
+                profile_dir: profile,
+                log_file: paths::data_dir().join("cef.log"),
+                fps: args.fps,
+                headless,
+                extra_switches: Vec::new(),
+                download_dir: paths::download_dir(),
+                user_agent: None,
+            };
+            Ok(Box::new(cs_cef::CefEngine::new(opts, waker)?))
+        }
+        other => Err(format!("engine '{other}' is not available in this build")),
     }
 }

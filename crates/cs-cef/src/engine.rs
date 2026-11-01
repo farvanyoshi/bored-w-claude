@@ -1,0 +1,189 @@
+//! [`CefEngine`]: CEF initialization, the external message pump, tab
+//! creation and orderly shutdown.
+
+use std::path::PathBuf;
+use std::rc::Weak;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use cef::*;
+use cs_api::{Engine, Tab, Viewport, Waker};
+
+use crate::app::{make_app, AppConfig, PumpState};
+use crate::client::{make_client, TabShared};
+use crate::tab::{new_shared, CefTab};
+
+/// Engine configuration.
+#[derive(Clone)]
+pub struct CefOptions {
+    /// Chromium profile directory (cookies, cache, local storage).
+    pub profile_dir: PathBuf,
+    /// Chromium's own log file.
+    pub log_file: PathBuf,
+    /// Maximum frames per second Chromium renders at.
+    pub fps: u32,
+    /// Use the headless Ozone platform (no X11/Wayland display needed).
+    pub headless: bool,
+    pub extra_switches: Vec<(String, Option<String>)>,
+    pub download_dir: PathBuf,
+    pub user_agent: Option<String>,
+}
+
+pub struct CefEngine {
+    pump: Arc<PumpState>,
+    last_pump: Instant,
+    tabs: Vec<Weak<std::cell::RefCell<TabShared>>>,
+    token: String,
+    fps: u32,
+    download_dir: PathBuf,
+    shut_down: bool,
+}
+
+/// Longest time between message-loop iterations even if CEF schedules
+/// nothing (CEF recommends a periodic call as a safety net).
+const MAX_PUMP_INTERVAL: Duration = Duration::from_millis(50);
+
+impl CefEngine {
+    /// Initialize CEF. Must be called once, in the browser process, after
+    /// [`crate::run_subprocess_if_needed`] returned `None`.
+    pub fn new(opts: CefOptions, waker: Waker) -> Result<CefEngine, String> {
+        let _ = std::fs::create_dir_all(&opts.profile_dir);
+        if let Some(parent) = opts.log_file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let pump = Arc::new(PumpState { next: Mutex::new(Some(Instant::now())), waker: Some(waker) });
+        let mut app = make_app(
+            AppConfig { headless: opts.headless, extra_switches: opts.extra_switches.clone() },
+            Some(pump.clone()),
+        );
+        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let profile = opts.profile_dir.to_string_lossy().into_owned();
+        let log = opts.log_file.to_string_lossy().into_owned();
+        let settings = Settings {
+            no_sandbox: 1,
+            browser_subprocess_path: CefString::from(exe.as_str()),
+            multi_threaded_message_loop: 0,
+            external_message_pump: 1,
+            windowless_rendering_enabled: 1,
+            command_line_args_disabled: 1,
+            root_cache_path: CefString::from(profile.as_str()),
+            cache_path: CefString::from(profile.as_str()),
+            persist_session_cookies: 1,
+            log_file: CefString::from(log.as_str()),
+            log_severity: LogSeverity::WARNING,
+            disable_signal_handlers: 1,
+            background_color: 0xFFFF_FFFF,
+            user_agent: CefString::from(opts.user_agent.as_deref().unwrap_or("")),
+            ..Default::default()
+        };
+        let args = cef::args::Args::new();
+        let ok = cef::initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut());
+        if ok != 1 {
+            return Err(format!("CEF failed to initialize (see {log})"));
+        }
+        let token = format!("\u{1}cellsurf-{:x}-{:x}", std::process::id(), Instant::now().elapsed().as_nanos() ^ 0x5eed_cafe);
+        Ok(CefEngine {
+            pump,
+            last_pump: Instant::now() - MAX_PUMP_INTERVAL,
+            tabs: Vec::new(),
+            token,
+            fps: opts.fps.clamp(1, 60),
+            download_dir: opts.download_dir,
+            shut_down: false,
+        })
+    }
+
+    fn live_tabs(&mut self) -> Vec<std::rc::Rc<std::cell::RefCell<TabShared>>> {
+        self.tabs.retain(|w| w.upgrade().map(|s| !s.borrow().closed).unwrap_or(false));
+        self.tabs.iter().filter_map(|w| w.upgrade()).collect()
+    }
+}
+
+impl Engine for CefEngine {
+    fn name(&self) -> &'static str {
+        "cef"
+    }
+
+    fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String> {
+        let shared = new_shared(viewport, url, self.token.clone(), self.download_dir.clone());
+        let mut client = make_client(&shared);
+        let window_info = WindowInfo { windowless_rendering_enabled: 1, ..Default::default() };
+        let settings = BrowserSettings {
+            windowless_frame_rate: self.fps as i32,
+            background_color: 0xFFFF_FFFF,
+            ..Default::default()
+        };
+        let url = if url.is_empty() { "about:blank" } else { url };
+        let ok = cef::browser_host_create_browser(
+            Some(&window_info),
+            Some(&mut client),
+            Some(&CefString::from(url)),
+            Some(&settings),
+            None,
+            None,
+        );
+        if ok != 1 {
+            return Err("CEF refused to create a browser".into());
+        }
+        self.tabs.push(std::rc::Rc::downgrade(&shared));
+        let mut tab = CefTab::new(shared);
+        tab.flush_pending();
+        Ok(Box::new(tab))
+    }
+
+    fn pump(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        let now = Instant::now();
+        let due = {
+            let mut next = self.pump.next.lock().unwrap();
+            let due = next.map(|t| t <= now).unwrap_or(false) || now.duration_since(self.last_pump) >= MAX_PUMP_INTERVAL;
+            if due {
+                *next = None;
+            }
+            due
+        };
+        if due {
+            self.last_pump = now;
+            cef::do_message_loop_work();
+        }
+    }
+
+    fn next_wakeup(&self) -> Option<Instant> {
+        if self.shut_down {
+            return None;
+        }
+        let safety = self.last_pump + MAX_PUMP_INTERVAL;
+        let scheduled = *self.pump.next.lock().unwrap();
+        Some(scheduled.map_or(safety, |s| s.min(safety)))
+    }
+
+    fn shutdown(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        for t in self.live_tabs() {
+            let host = t.borrow().browser.as_ref().and_then(|b| b.host());
+            if let Some(h) = host {
+                h.close_browser(1);
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !self.live_tabs().is_empty() && Instant::now() < deadline {
+            cef::do_message_loop_work();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..10 {
+            cef::do_message_loop_work();
+        }
+        self.shut_down = true;
+        cef::shutdown();
+    }
+}
+
+impl Drop for CefEngine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}

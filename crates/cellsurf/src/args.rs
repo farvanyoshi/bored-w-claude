@@ -1,0 +1,161 @@
+//! Command-line parsing (hand-written; no dependencies).
+
+use cs_term::probe::Protocol;
+
+#[derive(Clone, Debug)]
+pub struct Args {
+    pub url: Option<String>,
+    pub engine: Option<String>,
+    pub protocol: Option<Protocol>,
+    pub cell: Option<(u32, u32)>,
+    pub dither: bool,
+    pub fps: u32,
+    pub zoom: Option<f32>,
+    pub demo: bool,
+    pub dump_png: Option<String>,
+    pub size: (u32, u32),
+    pub scale: f32,
+    pub wait_ms: u64,
+    pub temp_profile: bool,
+    pub profile: Option<String>,
+    pub headless: Option<bool>,
+    pub verbose: bool,
+}
+
+pub const USAGE: &str = "\
+cellsurf — a mouse-aware terminal web browser
+
+usage: cellsurf [OPTIONS] [URL]
+
+  --engine cef|native        page engine (default: cef if built in)
+  --protocol sixel|iterm2|blocks
+                             force the graphics protocol (default: detect)
+  --cell WxH                 force the terminal cell size in pixels
+  --no-dither                disable Sixel ordered dithering
+  --fps N                    maximum frames per second (default 30)
+  --zoom F                   initial page zoom (default 1.0)
+  --profile DIR              Chromium profile directory
+  --temp-profile             throw-away profile (deleted on exit)
+  --headless / --no-headless force/forbid Chromium's headless display mode
+  --dump-png FILE            render URL headlessly to a PNG and exit
+  --size WxH                 viewport for --dump-png (default 1280x800)
+  --scale F                  device pixel ratio for --dump-png (default 1)
+  --wait MS                  extra settle time for --dump-png (default 500)
+  --demo                     terminal self-test (no web engine)
+  -v, --verbose              print page console messages (dump mode)
+  -h, --help                 show this help
+  --version                  show the version
+";
+
+fn pair(v: &str) -> Option<(u32, u32)> {
+    let (a, b) = v.split_once('x')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut a = Args {
+        url: None,
+        engine: None,
+        protocol: None,
+        cell: None,
+        dither: true,
+        fps: 30,
+        zoom: None,
+        demo: false,
+        dump_png: None,
+        size: (1280, 800),
+        scale: 1.0,
+        wait_ms: 500,
+        temp_profile: false,
+        profile: None,
+        headless: None,
+        verbose: false,
+    };
+    let mut it = argv.peekable();
+    while let Some(arg) = it.next() {
+        let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
+        match arg.as_str() {
+            "--engine" => a.engine = Some(val("--engine")?),
+            "--protocol" => {
+                let v = val("--protocol")?;
+                a.protocol = Some(Protocol::parse(&v).ok_or_else(|| format!("unknown protocol {v}"))?)
+            }
+            "--cell" => a.cell = Some(pair(&val("--cell")?).ok_or("--cell expects WxH")?),
+            "--no-dither" => a.dither = false,
+            "--fps" => a.fps = val("--fps")?.parse().map_err(|_| "--fps expects a number")?,
+            "--zoom" => a.zoom = Some(val("--zoom")?.parse().map_err(|_| "--zoom expects a number")?),
+            "--demo" => a.demo = true,
+            "--dump-png" => a.dump_png = Some(val("--dump-png")?),
+            "--size" => a.size = pair(&val("--size")?).ok_or("--size expects WxH")?,
+            "--scale" => a.scale = val("--scale")?.parse().map_err(|_| "--scale expects a number")?,
+            "--wait" => a.wait_ms = val("--wait")?.parse().map_err(|_| "--wait expects milliseconds")?,
+            "--temp-profile" => a.temp_profile = true,
+            "--profile" => a.profile = Some(val("--profile")?),
+            "--headless" => a.headless = Some(true),
+            "--no-headless" => a.headless = Some(false),
+            "-v" | "--verbose" => a.verbose = true,
+            "-h" | "--help" => return Err(String::new()),
+            "--version" => {
+                println!("cellsurf {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            s if s.starts_with('-') => return Err(format!("unknown option {s}")),
+            s => a.url = Some(s.to_string()),
+        }
+    }
+    Ok(a)
+}
+
+/// Turn what the user typed into a URL: keep explicit schemes, add
+/// https:// to things that look like hosts, search everything else.
+pub fn fixup_url(input: &str) -> String {
+    let s = input.trim();
+    if s.is_empty() {
+        return "about:blank".into();
+    }
+    let lower = s.to_ascii_lowercase();
+    for scheme in ["http://", "https://", "file://", "about:", "data:", "chrome:", "view-source:", "javascript:"] {
+        if lower.starts_with(scheme) {
+            return s.to_string();
+        }
+    }
+    if s.starts_with('/') || s.starts_with("./") || s.starts_with("~/") {
+        let path = if let Some(rest) = s.strip_prefix("~/") {
+            format!("{}/{}", std::env::var("HOME").unwrap_or_default(), rest)
+        } else if s.starts_with("./") {
+            std::env::current_dir().map(|d| d.join(&s[2..]).to_string_lossy().into_owned()).unwrap_or(s.into())
+        } else {
+            s.to_string()
+        };
+        return format!("file://{path}");
+    }
+    let looks_like_host = !s.contains(' ')
+        && (s.contains('.') || s.starts_with("localhost") || s.contains(':'))
+        && !s.ends_with('.');
+    if looks_like_host {
+        let local = s.starts_with("localhost") || s.starts_with("127.") || s.starts_with("[::1]");
+        return format!("{}://{s}", if local { "http" } else { "https" });
+    }
+    let mut q = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => q.push(b as char),
+            b' ' => q.push('+'),
+            _ => q.push_str(&format!("%{b:02X}")),
+        }
+    }
+    format!("https://duckduckgo.com/html/?q={q}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fixups() {
+        assert_eq!(fixup_url("example.com"), "https://example.com");
+        assert_eq!(fixup_url("localhost:8000/x"), "http://localhost:8000/x");
+        assert_eq!(fixup_url("http://a.b"), "http://a.b");
+        assert_eq!(fixup_url("rust lang"), "https://duckduckgo.com/html/?q=rust+lang");
+        assert_eq!(fixup_url("/tmp/a.html"), "file:///tmp/a.html");
+    }
+}
