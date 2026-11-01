@@ -215,6 +215,14 @@ pub trait Tab {
     /// Evaluate JavaScript in the page; the result arrives as
     /// [`TabEvent::JsResult`] with the returned id.
     fn eval_js(&mut self, code: &str) -> u64;
+    /// Scroll to the top (`bottom = false`) or the bottom of the page.
+    fn scroll_to_edge(&mut self, bottom: bool) {
+        if bottom {
+            self.eval_js("window.scrollTo(0,Math.max(document.body?document.body.scrollHeight:0,document.documentElement.scrollHeight));void 0");
+        } else {
+            self.eval_js("window.scrollTo(0,0);void 0");
+        }
+    }
     /// Ask for clickable elements; arrives as [`TabEvent::HintTargets`].
     fn request_hints(&mut self);
     fn respond_dialog(&mut self, id: u64, response: DialogResponse);

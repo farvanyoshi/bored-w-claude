@@ -175,10 +175,10 @@ pub fn system_font_dirs() -> Vec<PathBuf> {
 /// Concrete families tried for each CSS generic family, in order.
 pub fn generic_candidates(name: &str) -> &'static [&'static str] {
     match name {
-        "serif" | "ui-serif" => &["DejaVu Serif", "Liberation Serif", "Noto Serif", "Times New Roman", "Tinos", "FreeSerif", "Georgia", "Times"],
+        "serif" | "ui-serif" => &["Liberation Serif", "Tinos", "Times New Roman", "DejaVu Serif", "Noto Serif", "FreeSerif", "Georgia", "Times"],
         "monospace" | "ui-monospace" => &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "JetBrains Mono", "Cousine", "FreeMono", "Menlo", "Courier New", "Courier"],
         "cursive" | "fantasy" | "sans-serif" | "system-ui" | "ui-sans-serif" | "-apple-system" | "blinkmacsystemfont" | "emoji" | "math" | "fangsong" | "ui-rounded" => {
-            &["DejaVu Sans", "Liberation Sans", "Noto Sans", "Arimo", "Arial", "Helvetica", "FreeSans", "Verdana", "Carlito"]
+            &["Liberation Sans", "Arimo", "Arial", "Helvetica", "DejaVu Sans", "Noto Sans", "FreeSans", "Verdana", "Carlito"]
         }
         _ => &[],
     }

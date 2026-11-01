@@ -416,6 +416,25 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draw a run shaped at `spec.size` in layout units, scaled by `scale`
+    /// into device pixels; (x, baseline) are device coordinates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_run_scaled(&mut self, db: &FontDb, run: &ShapedRun, spec: &FontSpec, x: f32, baseline: f32, scale: f32, c: Color) {
+        let by = baseline.round() as i32;
+        let size = spec.size * scale;
+        let clip = self.clip();
+        for g in &run.glyphs {
+            let pen = x + g.x * scale;
+            if pen > clip.right() as f32 + size || pen + g.advance * scale < clip.x as f32 - size {
+                continue;
+            }
+            let ix = pen.floor();
+            if let Some(bmp) = db.glyph(g.face, g.gid, size, pen - ix, g.synth) {
+                self.draw_glyph(&bmp, ix as i32, by, c);
+            }
+        }
+    }
+
     /// Convenience: shape and draw `text`. Returns the advance width.
     pub fn draw_text(&mut self, db: &FontDb, text: &str, spec: &FontSpec, x: f32, baseline: f32, c: Color) -> f32 {
         let run = db.shape(text, spec);

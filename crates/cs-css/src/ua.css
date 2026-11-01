@@ -1,0 +1,78 @@
+/* cellsurf user-agent stylesheet (after the HTML Standard, §15 Rendering) */
+html { display: block; color: canvastext; font-family: serif; }
+address, blockquote, center, dialog, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p,
+plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, details, summary,
+dir, dd, dl, dt, menu, ol, ul, fieldset, optgroup, frameset, frame, body { display: block; }
+li { display: list-item; }
+head, link, meta, script, style, template, title, base, area, datalist, noembed, noframes, param, rp, source, track,
+[hidden]:not([hidden=until-found]), input[type=hidden], dialog:not([open]) { display: none; }
+img, video, canvas, iframe, embed, object, audio[controls] { display: inline; }
+iframe { border: 2px inset; width: 300px; height: 150px; }
+video, canvas { width: 300px; height: 150px; }
+body { margin: 8px; }
+p, dl, multicol { margin-top: 1em; margin-bottom: 1em; }
+blockquote, figure { margin: 1em 40px; }
+dd { margin-left: 40px; }
+address, i, cite, em, var, dfn { font-style: italic; }
+b, strong, th { font-weight: bold; }
+h1 { font-size: 2em; margin: 0.67em 0; font-weight: bold; }
+h2 { font-size: 1.5em; margin: 0.83em 0; font-weight: bold; }
+h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold; }
+h4 { font-size: 1em; margin: 1.33em 0; font-weight: bold; }
+h5 { font-size: 0.83em; margin: 1.67em 0; font-weight: bold; }
+h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold; }
+:is(article, aside, nav, section) h1 { font-size: 1.5em; margin: 0.83em 0; }
+pre, listing, xmp, plaintext { white-space: pre; margin: 1em 0; }
+pre, code, kbd, samp, tt, listing, xmp, plaintext { font-family: monospace; font-size: 0.8125em; }
+pre code, pre kbd, pre samp, pre tt { font-size: 1em; }
+ol, ul, menu, dir { margin-top: 1em; margin-bottom: 1em; padding-left: 40px; }
+:is(ol, ul, menu, dir) :is(ol, ul, menu, dir) { margin-top: 0; margin-bottom: 0; }
+ol { list-style-type: decimal; }
+ul, menu, dir { list-style-type: disc; }
+:is(ol, ul, menu, dir) :is(ul, menu, dir) { list-style-type: circle; }
+:is(ol, ul, menu, dir) :is(ol, ul, menu, dir) :is(ul, menu, dir) { list-style-type: square; }
+a:link, a:visited { color: linktext; text-decoration: underline; cursor: pointer; }
+a:link:active { color: activetext; }
+u, ins, abbr[title], acronym[title] { text-decoration: underline; }
+s, strike, del { text-decoration: line-through; }
+small { font-size: smaller; }
+big { font-size: larger; }
+sub { vertical-align: sub; font-size: smaller; }
+sup { vertical-align: super; font-size: smaller; }
+center { text-align: center; }
+mark { background-color: mark; color: marktext; }
+q::before { content: "\201C"; }
+q::after { content: "\201D"; }
+hr { color: gray; border-style: inset; border-width: 1px; margin: 0.5em auto; overflow: hidden; }
+table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0; }
+caption { display: table-caption; text-align: center; }
+colgroup { display: table-column-group; }
+col { display: table-column; }
+thead { display: table-header-group; vertical-align: middle; }
+tbody { display: table-row-group; vertical-align: middle; }
+tfoot { display: table-footer-group; vertical-align: middle; }
+tr { display: table-row; vertical-align: inherit; }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
+th { text-align: center; }
+fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove threedface; }
+legend { padding: 0 2px; }
+input, select, textarea, button { display: inline-block; font: 13.33px sans-serif; color: fieldtext; letter-spacing: normal; text-align: start; }
+input, textarea { background-color: field; border: 2px solid #767676; padding: 1px 2px; appearance: auto; }
+input { width: 12em; }
+input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; border: 1px solid #767676; border-radius: 2px; appearance: none; }
+input[type=radio] { border-radius: 50%; }
+input[type=submit], input[type=button], input[type=reset], button { width: auto; background-color: #efefef; color: buttontext; border: 2px solid #767676; padding: 1px 6px; text-align: center; cursor: default; appearance: auto; }
+input[type=image] { width: auto; border: none; padding: 0; appearance: none; }
+input[type=range] { width: 129px; }
+input[type=color] { width: 50px; }
+input[type=file] { width: auto; border: none; background: none; appearance: none; }
+select { background-color: field; border: 1px solid #767676; border-radius: 3px; padding: 1px 4px; }
+textarea { white-space: pre-wrap; font-family: monospace; width: 20em; height: 3.6em; }
+button, input[type=submit], input[type=button], input[type=reset], summary, label[for], select { cursor: default; }
+input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=password], input[type=tel], input[type=number], textarea { cursor: text; }
+summary { display: block; }
+details:not([open]) > :not(summary) { display: none; }
+ruby { display: inline; }
+rt { font-size: 50%; }
+abbr[title] { text-decoration: underline dotted; }
+img { cursor: auto; }

@@ -1,0 +1,1549 @@
+//! A native-engine tab: navigation and history, mouse and keyboard input
+//! (hover, links, focus, form editing and submission), find-in-page, hint
+//! targets, and frame production.
+
+use std::cell::{Ref, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cs_api::{
+    CursorShape, DialogResponse, DownloadInfo, Frame, FrameGuard, HintKind, HintTarget, Key, KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent,
+    Viewport,
+};
+use cs_css::{ElementState, MediaContext};
+use cs_dom::NodeId;
+use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
+use cs_net::fetch::{FetchResult, Fetcher};
+use cs_net::http::Request;
+use cs_net::url::Url;
+
+use crate::page::Page;
+use crate::{Decoder, Shared};
+
+const NOTCH: f32 = 100.0;
+const RELAYOUT_THROTTLE: Duration = Duration::from_millis(150);
+const HOVER_RESTYLE_DELAY: Duration = Duration::from_millis(40);
+
+struct HistEntry {
+    url: String,
+    scroll_y: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum NavKind {
+    Push,
+    Replace,
+    History(usize),
+}
+
+struct PendingNav {
+    id: u64,
+    url: Url,
+    kind: NavKind,
+    restore: Option<f32>,
+}
+
+pub(crate) struct TabCore {
+    shared: Arc<Shared>,
+    fetcher: Fetcher,
+    decoder: Decoder,
+    viewport: Viewport,
+    zoom: f32,
+    frame: Frame,
+    damage: Vec<Rect>,
+    events: Vec<TabEvent>,
+    history: Vec<HistEntry>,
+    index: usize,
+    nav: Option<PendingNav>,
+    page: Option<Page>,
+    url: String,
+    title: String,
+    loading: bool,
+    last_progress: f32,
+    hover: Option<NodeId>,
+    hover_link: Option<String>,
+    cursor: CursorShape,
+    focus: Option<NodeId>,
+    editable: bool,
+    caret: usize,
+    pressed: Option<NodeId>,
+    find_query: String,
+    find_matches: Vec<LRect>,
+    find_index: usize,
+    next_js: u64,
+    last_render: Instant,
+    restyle_at: Option<Instant>,
+    closed: bool,
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn error_page(url: &str, msg: &str) -> String {
+    format!(
+        "<!doctype html><title>Can’t open page</title><body style=\"font-family:sans-serif;margin:3em;color:#333;line-height:1.5\">\
+         <h1 style=\"font-size:1.5em\">This page couldn’t be loaded</h1><p><code>{}</code></p><p style=\"color:#a00\">{}</p>\
+         <p style=\"color:#666\">cellsurf native engine — press <b>r</b> to retry, or <b>E</b> to open the page in Chromium.</p>",
+        esc(url),
+        esc(msg)
+    )
+}
+
+fn is_text_input_type(t: &str) -> bool {
+    matches!(t, "text" | "search" | "email" | "url" | "password" | "tel" | "number" | "date" | "time" | "datetime-local" | "month" | "week" | "color" | "range" | "")
+}
+
+impl TabCore {
+    pub fn new(shared: Arc<Shared>, viewport: Viewport) -> TabCore {
+        let fetcher = Fetcher::new(shared.client.clone(), 6, shared.waker.clone());
+        let decoder = Decoder::new(2, shared.waker.clone());
+        TabCore {
+            shared,
+            fetcher,
+            decoder,
+            viewport,
+            zoom: 1.0,
+            frame: Frame::new(viewport.width.max(1), viewport.height.max(1)),
+            damage: Vec::new(),
+            events: Vec::new(),
+            history: Vec::new(),
+            index: 0,
+            nav: None,
+            page: None,
+            url: String::new(),
+            title: String::new(),
+            loading: false,
+            last_progress: -1.0,
+            hover: None,
+            hover_link: None,
+            cursor: CursorShape::Default,
+            focus: None,
+            editable: false,
+            caret: 0,
+            pressed: None,
+            find_query: String::new(),
+            find_matches: Vec::new(),
+            find_index: 0,
+            next_js: 1,
+            last_render: Instant::now() - Duration::from_secs(1),
+            restyle_at: None,
+            closed: false,
+        }
+    }
+
+    fn scale(&self) -> f32 {
+        (self.viewport.scale * self.zoom).max(0.1)
+    }
+
+    /// Viewport size in CSS px.
+    fn css_size(&self) -> (f32, f32) {
+        let s = self.scale();
+        (self.viewport.width as f32 / s, self.viewport.height as f32 / s)
+    }
+
+    fn media(&self) -> MediaContext {
+        let (w, h) = self.css_size();
+        MediaContext { width: w, height: h, dpr: self.scale(), dark: false }
+    }
+
+    fn element_state(&self) -> ElementState {
+        let mut st = ElementState::default();
+        let Some(p) = &self.page else { return st };
+        let chain = |n: NodeId, set: &mut HashSet<NodeId>| {
+            let mut c = Some(n);
+            while let Some(x) = c {
+                set.insert(x);
+                c = p.doc.parent(x);
+            }
+        };
+        if let Some(h) = self.hover {
+            chain(h, &mut st.hover);
+        }
+        if let Some(a) = self.pressed {
+            chain(a, &mut st.active);
+        }
+        st.focus = self.focus;
+        if let Some(f) = self.focus {
+            chain(f, &mut st.focus_within);
+        }
+        st.target = p.target;
+        st
+    }
+
+    fn can_back(&self) -> bool {
+        self.index > 0
+    }
+
+    fn can_forward(&self) -> bool {
+        self.index + 1 < self.history.len()
+    }
+
+    fn loading_event(&mut self) {
+        let ev = TabEvent::LoadingState { loading: self.loading, can_go_back: self.can_back(), can_go_forward: self.can_forward() };
+        self.events.push(ev);
+    }
+
+    // ------------------------------------------------------------ navigation
+
+    fn start_nav(&mut self, url: &str, post: Option<(Vec<u8>, String)>, kind: NavKind, restore: Option<f32>) {
+        let url = url.trim();
+        let parsed = match &self.page {
+            Some(p) => p.base.join(url).or_else(|_| Url::parse(url)),
+            None => Url::parse(url),
+        };
+        let Ok(u) = parsed else {
+            self.events.push(TabEvent::StatusText(Some(format!("invalid URL: {url}"))));
+            return;
+        };
+        match u.scheme.as_str() {
+            "javascript" => {
+                self.events.push(TabEvent::StatusText(Some("javascript: links need the JS engine (press E for Chromium)".into())));
+                return;
+            }
+            "mailto" | "tel" | "sms" => {
+                self.events.push(TabEvent::StatusText(Some(format!("can't open {} links", u.scheme))));
+                return;
+            }
+            _ => {}
+        }
+        // same-document fragment navigation
+        if post.is_none() && kind == NavKind::Push {
+            if let Some(p) = &self.page {
+                if p.url.without_fragment().to_string() == u.without_fragment().to_string() && u.fragment.is_some() {
+                    self.scroll_to_fragment(&u);
+                    if let Some(e) = self.history.get_mut(self.index) {
+                        e.scroll_y = self.page.as_ref().map(|p| p.scroll_y).unwrap_or(0.0);
+                    }
+                    self.history.truncate(self.index + 1);
+                    self.history.push(HistEntry { url: u.to_string(), scroll_y: 0.0 });
+                    self.index = self.history.len() - 1;
+                    self.url = u.to_string();
+                    self.events.push(TabEvent::UrlChanged(self.url.clone()));
+                    self.loading_event();
+                    return;
+                }
+            }
+        }
+        // remember where we were
+        if let (Some(p), Some(e)) = (&self.page, self.history.get_mut(self.index)) {
+            e.scroll_y = p.scroll_y;
+        }
+        let mut req = Request::get(u.clone());
+        if let Some((body, ctype)) = post {
+            req.method = "POST".into();
+            req.headers.set("Content-Type", &ctype);
+            req.body = body;
+        }
+        if let Some(p) = &self.page {
+            if p.url.scheme == u.scheme || u.scheme == "https" {
+                req.headers.set("Referer", &p.url.without_fragment().to_string());
+            }
+        }
+        let id = self.fetcher.submit(req);
+        self.nav = Some(PendingNav { id, url: u.clone(), kind, restore });
+        self.url = u.to_string();
+        self.loading = true;
+        self.events.push(TabEvent::UrlChanged(self.url.clone()));
+        self.loading_event();
+        self.events.push(TabEvent::Progress(0.05));
+    }
+
+    fn scroll_to_fragment(&mut self, u: &Url) {
+        let (vw, vh) = self.css_size();
+        let Some(p) = self.page.as_mut() else { return };
+        let frag = u.fragment.clone().unwrap_or_default();
+        p.target = p.anchor(&frag);
+        if frag.is_empty() || frag.eq_ignore_ascii_case("top") {
+            p.scroll_y = 0.0;
+        } else if let Some(r) = p.target.and_then(|n| p.element_rect(n)) {
+            p.scroll_y = r.y;
+        }
+        p.clamp_scroll(vw, vh);
+        p.style_dirty = true;
+        p.paint_dirty = true;
+    }
+
+    fn download(&mut self, r: &cs_net::http::Response) -> String {
+        let dir = self.shared.opts.download_dir.clone();
+        let mut name = r.url.file_name();
+        if name.is_empty() {
+            name = "download".into();
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        let mut path = dir.join(&name);
+        let mut k = 1;
+        while path.exists() && k < 1000 {
+            path = dir.join(format!("{k}-{name}"));
+            k += 1;
+        }
+        let ok = std::fs::write(&path, &r.body).is_ok();
+        let path_s = path.display().to_string();
+        self.events.push(TabEvent::Download(DownloadInfo {
+            id: 1,
+            url: r.url.to_string(),
+            path: path_s.clone(),
+            received: r.body.len() as i64,
+            total: r.body.len() as i64,
+            complete: ok,
+            canceled: !ok,
+        }));
+        path_s
+    }
+
+    fn finish_nav(&mut self, (_, res): FetchResult) {
+        let Some(nav) = self.nav.take() else { return };
+        let (final_url, html) = match res {
+            Ok(r) => {
+                let mime = r.mime();
+                let url = r.url.clone();
+                let html = if mime.is_empty() || mime == "text/html" || mime == "application/xhtml+xml" {
+                    r.text()
+                } else if mime.starts_with("image/") {
+                    format!("<!doctype html><title>{}</title><body style=\"margin:0;background:#1e1e1e;text-align:center\"><img src=\"{}\" style=\"max-width:100%\">", esc(&url.file_name()), esc(&url.to_string()))
+                } else if mime.starts_with("text/") || mime.ends_with("json") || mime.ends_with("javascript") || mime.ends_with("xml") {
+                    format!("<!doctype html><pre style=\"white-space:pre-wrap;word-wrap:break-word;margin:8px\">{}</pre>", esc(&r.text()))
+                } else {
+                    let path = self.download(&r);
+                    format!("<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>Saved <code>{}</code> ({} bytes, {}) to <code>{}</code>.</p>", esc(&url.to_string()), r.body.len(), esc(&mime), esc(&path))
+                };
+                (url, html)
+            }
+            Err(e) => {
+                self.events.push(TabEvent::LoadError { url: nav.url.to_string(), code: -2, text: e.message.clone() });
+                (nav.url.clone(), error_page(&nav.url.to_string(), &e.message))
+            }
+        };
+        let dpr = self.scale();
+        let mut page = Page::new(final_url.clone(), &html, &self.fetcher, dpr);
+        let entry = HistEntry { url: final_url.to_string(), scroll_y: 0.0 };
+        match nav.kind {
+            NavKind::Push => {
+                if !self.history.is_empty() {
+                    self.history.truncate(self.index + 1);
+                }
+                self.history.push(entry);
+                self.index = self.history.len() - 1;
+            }
+            NavKind::Replace => {
+                if self.history.is_empty() {
+                    self.history.push(entry);
+                    self.index = 0;
+                } else {
+                    self.history[self.index] = entry;
+                }
+            }
+            NavKind::History(i) => {
+                self.index = i.min(self.history.len().saturating_sub(1));
+                if let Some(e) = self.history.get_mut(self.index) {
+                    e.url = final_url.to_string();
+                }
+            }
+        }
+        page.restore_scroll = nav.restore;
+        if let Some(f) = &final_url.fragment {
+            page.target = page.anchor(f);
+        }
+        self.title = page.title();
+        self.page = Some(page);
+        self.hover = None;
+        self.pressed = None;
+        self.restyle_at = None;
+        if self.focus.take().is_some() && self.editable {
+            self.editable = false;
+            self.events.push(TabEvent::EditableFocus(false));
+        }
+        if self.hover_link.take().is_some() {
+            self.events.push(TabEvent::StatusText(None));
+        }
+        self.find_matches.clear();
+        self.find_query.clear();
+        self.url = final_url.to_string();
+        self.events.push(TabEvent::UrlChanged(self.url.clone()));
+        let t = if self.title.is_empty() { self.url.clone() } else { self.title.clone() };
+        self.events.push(TabEvent::TitleChanged(t));
+        self.loading_event();
+        self.events.push(TabEvent::Progress(0.3));
+    }
+
+    // ------------------------------------------------------------ the loop
+
+    pub fn process(&mut self) {
+        if self.closed {
+            return;
+        }
+        for r in self.fetcher.take_results() {
+            if self.nav.as_ref().map(|n| n.id) == Some(r.0) {
+                self.finish_nav(r);
+            } else if let Some(p) = self.page.as_mut() {
+                p.on_fetch(r, &self.fetcher, &self.decoder);
+            }
+        }
+        for (id, res) in self.decoder.take() {
+            if let Some(p) = self.page.as_mut() {
+                p.on_decoded(id, res);
+            }
+        }
+        if let Some(t) = self.restyle_at {
+            if Instant::now() >= t {
+                self.restyle_at = None;
+                if let Some(p) = self.page.as_mut() {
+                    p.style_dirty = true;
+                }
+            }
+        }
+        self.render();
+        self.update_loading();
+    }
+
+    pub fn next_wakeup(&self) -> Option<Instant> {
+        let p = self.page.as_ref()?;
+        let mut t = self.restyle_at;
+        if p.rendered && (p.layout_dirty || p.style_dirty) {
+            let at = self.last_render + RELAYOUT_THROTTLE;
+            t = Some(t.map_or(at, |x| x.min(at)));
+        }
+        if !p.rendered {
+            t = Some(Instant::now() + Duration::from_millis(50));
+        }
+        t
+    }
+
+    fn update_loading(&mut self) {
+        let page_loading = self.page.as_ref().map(|p| p.loading() || !p.rendered).unwrap_or(false);
+        let loading = self.nav.is_some() || page_loading;
+        if let Some(p) = &self.page {
+            if self.nav.is_none() {
+                let prog = 0.3 + 0.7 * p.progress();
+                if (prog - self.last_progress).abs() >= 0.05 || (prog >= 1.0 && self.last_progress < 1.0) {
+                    self.last_progress = prog;
+                    self.events.push(TabEvent::Progress(prog));
+                }
+            }
+        }
+        if loading != self.loading {
+            self.loading = loading;
+            self.loading_event();
+        }
+    }
+
+    fn render(&mut self) {
+        let Some(p) = self.page.as_ref() else { return };
+        if !p.rendered && p.render_blocked() {
+            return;
+        }
+        let needs_layout = p.style_dirty || p.layout_dirty || p.sheets_dirty;
+        if p.rendered && needs_layout && p.loading() && self.last_render.elapsed() < RELAYOUT_THROTTLE {
+            if !p.paint_dirty {
+                return;
+            }
+        }
+        let state = self.element_state();
+        let media = self.media();
+        let (vw, vh) = self.css_size();
+        let scale = self.scale();
+        let fonts = self.shared.fonts.clone();
+        let throttled = p.rendered && needs_layout && p.loading() && self.last_render.elapsed() < RELAYOUT_THROTTLE;
+        let page = self.page.as_mut().unwrap();
+        if !throttled {
+            if page.style_dirty || page.sheets_dirty {
+                page.restyle(&state, &media, &self.fetcher);
+            }
+            if page.layout_dirty {
+                page.relayout(&fonts, vw, vh);
+                self.last_render = Instant::now();
+            }
+        }
+        if !page.rendered && page.styles.is_some() {
+            page.rendered = true;
+            if let Some(y) = page.restore_scroll.take() {
+                page.scroll_y = y;
+            } else if let Some(r) = page.target.and_then(|n| page.element_rect(n)) {
+                page.scroll_y = r.y;
+            }
+            page.clamp_scroll(vw, vh);
+            page.paint_dirty = true;
+        }
+        if page.paint_dirty && page.rendered {
+            if self.frame.width != self.viewport.width.max(1) || self.frame.height != self.viewport.height.max(1) {
+                self.frame = Frame::new(self.viewport.width.max(1), self.viewport.height.max(1));
+            }
+            let current = self.find_matches.get(self.find_index).copied();
+            let caret = if self.editable { Some(self.caret) } else { None };
+            page.paint(&mut self.frame, &fonts, scale, self.focus, caret, &self.find_matches, current);
+            self.damage = vec![self.frame.bounds()];
+        }
+    }
+
+    fn mark_paint(&mut self) {
+        if let Some(p) = self.page.as_mut() {
+            p.paint_dirty = true;
+        }
+    }
+
+    // ------------------------------------------------------------ queries
+
+    fn doc_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let s = self.scale();
+        let (sx, sy) = self.page.as_ref().map(|p| (p.scroll_x, p.scroll_y)).unwrap_or((0.0, 0.0));
+        (x / s + sx, y / s + sy)
+    }
+
+    fn hit(&self, x: f32, y: f32) -> Option<NodeId> {
+        let p = self.page.as_ref()?;
+        let (dx, dy) = self.doc_point(x, y);
+        p.layout.hit_test(dx, dy, p.scroll_y)
+    }
+
+    fn link_for(&self, n: NodeId) -> Option<String> {
+        let p = self.page.as_ref()?;
+        let mut c = Some(n);
+        while let Some(x) = c {
+            if p.doc.is(x, "a") || p.doc.is(x, "area") {
+                if let Some(h) = p.doc.attr(x, "href") {
+                    let h = h.trim();
+                    return Some(p.base.join(h).map(|u| u.to_string()).unwrap_or_else(|_| h.to_string()));
+                }
+            }
+            c = p.doc.parent(x);
+        }
+        None
+    }
+
+    fn link_element(&self, n: NodeId) -> Option<NodeId> {
+        let p = self.page.as_ref()?;
+        let mut c = Some(n);
+        while let Some(x) = c {
+            if (p.doc.is(x, "a") || p.doc.is(x, "area")) && p.doc.attr(x, "href").is_some() {
+                return Some(x);
+            }
+            c = p.doc.parent(x);
+        }
+        None
+    }
+
+    fn input_type(&self, n: NodeId) -> String {
+        self.page.as_ref().and_then(|p| p.doc.attr(n, "type")).unwrap_or("text").to_ascii_lowercase()
+    }
+
+    fn is_text_control(&self, n: NodeId) -> bool {
+        let Some(p) = self.page.as_ref() else { return false };
+        if p.doc.attr(n, "disabled").is_some() || p.doc.attr(n, "readonly").is_some() {
+            return false;
+        }
+        p.doc.is(n, "textarea") || (p.doc.is(n, "input") && is_text_input_type(&self.input_type(n)))
+    }
+
+    fn is_focusable(&self, n: NodeId) -> bool {
+        let Some(p) = self.page.as_ref() else { return false };
+        let d = &p.doc;
+        if d.attr(n, "disabled").is_some() {
+            return false;
+        }
+        match d.tag(n).unwrap_or("") {
+            "input" => self.input_type(n) != "hidden",
+            "textarea" | "select" | "button" | "summary" => true,
+            "a" | "area" => d.attr(n, "href").is_some(),
+            _ => d.attr(n, "tabindex").map(|t| t.trim().parse::<i32>().map(|v| v >= 0).unwrap_or(false)).unwrap_or(false),
+        }
+    }
+
+    fn focusable_ancestor(&self, n: NodeId) -> Option<NodeId> {
+        let p = self.page.as_ref()?;
+        let mut c = Some(n);
+        while let Some(x) = c {
+            if self.is_focusable(x) {
+                return Some(x);
+            }
+            c = p.doc.parent(x);
+        }
+        None
+    }
+
+    fn value_of(&self, n: NodeId) -> String {
+        let Some(p) = self.page.as_ref() else { return String::new() };
+        if let Some(v) = p.doc.values.get(&n) {
+            return v.clone();
+        }
+        if p.doc.is(n, "textarea") {
+            return p.doc.text_content(n);
+        }
+        p.doc.attr(n, "value").unwrap_or("").to_string()
+    }
+
+    fn checked_of(&self, n: NodeId) -> bool {
+        let Some(p) = self.page.as_ref() else { return false };
+        p.doc.checked.get(&n).copied().unwrap_or(p.doc.attr(n, "checked").is_some())
+    }
+
+    fn cursor_for(&self, hit: Option<NodeId>) -> CursorShape {
+        let Some(n) = hit else { return CursorShape::Default };
+        let Some(p) = self.page.as_ref() else { return CursorShape::Default };
+        let cur = p.styles.as_ref().and_then(|s| s.get(n)).map(|s| s.cursor.clone()).unwrap_or_default();
+        match cur.as_str() {
+            "pointer" => CursorShape::Pointer,
+            "text" | "vertical-text" => CursorShape::Text,
+            "move" | "all-scroll" => CursorShape::Move,
+            "wait" => CursorShape::Wait,
+            "progress" => CursorShape::Progress,
+            "help" => CursorShape::Help,
+            "not-allowed" | "no-drop" => CursorShape::NotAllowed,
+            "crosshair" | "cell" => CursorShape::Crosshair,
+            "grab" => CursorShape::Grab,
+            "grabbing" => CursorShape::Grabbing,
+            "zoom-in" => CursorShape::ZoomIn,
+            "zoom-out" => CursorShape::ZoomOut,
+            "ew-resize" | "col-resize" | "e-resize" | "w-resize" => CursorShape::ResizeEW,
+            "ns-resize" | "row-resize" | "n-resize" | "s-resize" => CursorShape::ResizeNS,
+            "nesw-resize" | "ne-resize" | "sw-resize" => CursorShape::ResizeNESW,
+            "nwse-resize" | "nw-resize" | "se-resize" => CursorShape::ResizeNWSE,
+            "default" => CursorShape::Default,
+            "none" => CursorShape::None,
+            _ => {
+                if self.link_element(n).is_some() {
+                    CursorShape::Pointer
+                } else if self.is_text_control(n) {
+                    CursorShape::Text
+                } else {
+                    CursorShape::Default
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ input
+
+    fn set_hover(&mut self, hit: Option<NodeId>) {
+        if hit == self.hover {
+            return;
+        }
+        self.hover = hit;
+        let link = hit.and_then(|n| self.link_for(n));
+        if link != self.hover_link {
+            self.hover_link = link.clone();
+            self.events.push(TabEvent::StatusText(link));
+        }
+        let c = self.cursor_for(hit);
+        if c != self.cursor {
+            self.cursor = c;
+            self.events.push(TabEvent::Cursor(c));
+        }
+        if self.page.as_ref().map(|p| p.has_hover_rules).unwrap_or(false) {
+            self.restyle_at = Some(Instant::now() + HOVER_RESTYLE_DELAY);
+        }
+    }
+
+    fn set_focus(&mut self, n: Option<NodeId>) {
+        if n == self.focus {
+            return;
+        }
+        self.focus = n;
+        let editable = n.map(|n| self.is_text_control(n)).unwrap_or(false);
+        if let Some(f) = n {
+            self.caret = self.value_of(f).len();
+        }
+        if editable != self.editable {
+            self.editable = editable;
+            self.events.push(TabEvent::EditableFocus(editable));
+        }
+        if let Some(p) = self.page.as_mut() {
+            p.style_dirty = true;
+            p.paint_dirty = true;
+        }
+    }
+
+    pub fn mouse(&mut self, ev: &MouseInput) {
+        if self.page.is_none() {
+            return;
+        }
+        match ev.kind {
+            MouseKind::Move => {
+                let h = self.hit(ev.x, ev.y);
+                self.set_hover(h);
+            }
+            MouseKind::Leave => self.set_hover(None),
+            MouseKind::Down(MouseButton::Left) => {
+                let h = self.hit(ev.x, ev.y);
+                self.pressed = h;
+                let f = h.and_then(|n| self.focusable_ancestor(n));
+                self.set_focus(f);
+                if let (Some(f), true) = (f, self.editable) {
+                    self.place_caret(f, ev.x);
+                }
+            }
+            MouseKind::Up(MouseButton::Left) => {
+                let h = self.hit(ev.x, ev.y);
+                let pressed = self.pressed.take();
+                if let (Some(h), Some(p)) = (h, pressed) {
+                    let same = h == p || self.link_element(h).is_some() && self.link_element(h) == self.link_element(p) || self.focusable_ancestor(h) == self.focusable_ancestor(p);
+                    if same {
+                        self.activate(h, ev.mods);
+                    }
+                }
+                if let Some(p) = self.page.as_mut() {
+                    if p.has_hover_rules {
+                        p.style_dirty = true;
+                    }
+                }
+            }
+            MouseKind::Up(MouseButton::Middle) => {
+                if let Some(url) = self.hit(ev.x, ev.y).and_then(|n| self.link_for(n)) {
+                    self.events.push(TabEvent::OpenTab { url, background: true });
+                }
+            }
+            MouseKind::Down(MouseButton::Back) => self.go(-1),
+            MouseKind::Down(MouseButton::Forward) => self.go(1),
+            MouseKind::Wheel { dx, dy } => {
+                let (fx, fy) = if ev.mods.shift { (dy, dx) } else { (dx, dy) };
+                self.scroll_by(fx as f32 * NOTCH, fy as f32 * NOTCH);
+            }
+            _ => {}
+        }
+    }
+
+    /// Put the caret of a text control under device x.
+    fn place_caret(&mut self, n: NodeId, x: f32) {
+        let s = self.scale();
+        let v = self.value_of(n);
+        let Some(p) = self.page.as_ref() else { return };
+        let Some(style) = p.styles.as_ref().and_then(|st| st.get(n)).cloned() else { return };
+        let mut left = None;
+        p.layout.walk(&mut |f| {
+            if f.node == Some(n) && left.is_none() {
+                left = Some(f.rect.x + f.border[3] + f.padding[3]);
+            }
+        });
+        let Some(left) = left else { return };
+        let target = x / s + p.scroll_x - left;
+        let spec = cs_font::FontSpec { families: (*style.font_family).clone(), size: style.font_size, weight: style.font_weight, italic: style.italic };
+        let mut best = v.len();
+        for (i, _) in v.char_indices().chain(std::iter::once((v.len(), ' '))) {
+            if self.shared.fonts.measure(&v[..i], &spec) > target {
+                best = i;
+                let prev = v[..i].char_indices().last().map(|(j, _)| j).unwrap_or(0);
+                let wp = self.shared.fonts.measure(&v[..prev], &spec);
+                let wi = self.shared.fonts.measure(&v[..i], &spec);
+                if target - wp < wi - target {
+                    best = prev;
+                }
+                break;
+            }
+        }
+        self.caret = best;
+        self.mark_paint();
+    }
+
+    fn scroll_by(&mut self, dx: f32, dy: f32) {
+        let (vw, vh) = self.css_size();
+        let Some(p) = self.page.as_mut() else { return };
+        let (ox, oy) = (p.scroll_x, p.scroll_y);
+        p.scroll_x += dx;
+        p.scroll_y += dy;
+        p.clamp_scroll(vw, vh);
+        if p.scroll_x != ox || p.scroll_y != oy {
+            p.paint_dirty = true;
+            // the element under the pointer changes as content moves
+            self.hover = None;
+        }
+    }
+
+    fn scroll_into_view(&mut self, n: NodeId) {
+        let (vw, vh) = self.css_size();
+        let Some(p) = self.page.as_mut() else { return };
+        let Some(r) = p.element_rect(n) else { return };
+        if r.y < p.scroll_y || r.bottom() > p.scroll_y + vh {
+            p.scroll_y = r.y - vh / 3.0;
+            p.clamp_scroll(vw, vh);
+            p.paint_dirty = true;
+        }
+    }
+
+    fn follow(&mut self, link: NodeId, mods: Modifiers) {
+        let Some(url) = self.link_for(link) else { return };
+        let blank = self.page.as_ref().and_then(|p| p.doc.attr(link, "target")).map(|t| t.eq_ignore_ascii_case("_blank")).unwrap_or(false);
+        if mods.ctrl || mods.meta {
+            self.events.push(TabEvent::OpenTab { url, background: true });
+        } else if blank || mods.shift {
+            self.events.push(TabEvent::OpenTab { url, background: false });
+        } else {
+            self.start_nav(&url, None, NavKind::Push, None);
+        }
+    }
+
+    fn activate(&mut self, n: NodeId, mods: Modifiers) {
+        let Some(p) = self.page.as_ref() else { return };
+        let chain: Vec<NodeId> = {
+            let mut v = Vec::new();
+            let mut c = Some(n);
+            while let Some(x) = c {
+                v.push(x);
+                c = p.doc.parent(x);
+            }
+            v
+        };
+        for x in chain {
+            let tag = self.page.as_ref().unwrap().doc.tag(x).unwrap_or("").to_string();
+            match tag.as_str() {
+                "a" | "area" if self.link_element(x) == Some(x) => {
+                    self.follow(x, mods);
+                    return;
+                }
+                "label" => {
+                    let p = self.page.as_ref().unwrap();
+                    let ctl = match p.doc.attr(x, "for") {
+                        Some(id) => p.doc.get_element_by_id(id),
+                        None => p.doc.descendants(x).find(|&d| matches!(p.doc.tag(d), Some("input" | "select" | "textarea" | "button"))),
+                    };
+                    if let Some(c) = ctl {
+                        if c != n {
+                            self.set_focus(Some(c));
+                            self.activate_control(c);
+                        }
+                    }
+                    return;
+                }
+                "input" | "button" | "select" => {
+                    self.activate_control(x);
+                    return;
+                }
+                "summary" => {
+                    let p = self.page.as_mut().unwrap();
+                    if let Some(d) = p.doc.parent(x).filter(|&d| p.doc.is(d, "details")) {
+                        if p.doc.attr(d, "open").is_some() {
+                            p.doc.remove_attr(d, "open");
+                        } else {
+                            p.doc.set_attr(d, "open", "");
+                        }
+                        p.style_dirty = true;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn form_of(&self, n: NodeId) -> Option<NodeId> {
+        let p = self.page.as_ref()?;
+        if let Some(id) = p.doc.attr(n, "form") {
+            if let Some(f) = p.doc.get_element_by_id(id) {
+                return Some(f);
+            }
+        }
+        p.doc.ancestors(n).find(|&a| p.doc.is(a, "form"))
+    }
+
+    fn activate_control(&mut self, n: NodeId) {
+        let Some(p) = self.page.as_ref() else { return };
+        if p.doc.attr(n, "disabled").is_some() {
+            return;
+        }
+        let tag = p.doc.tag(n).unwrap_or("").to_string();
+        match tag.as_str() {
+            "input" => match self.input_type(n).as_str() {
+                "checkbox" => {
+                    let v = !self.checked_of(n);
+                    let p = self.page.as_mut().unwrap();
+                    p.doc.checked.insert(n, v);
+                    p.layout_dirty = true;
+                    p.style_dirty = true;
+                }
+                "radio" => {
+                    let name = p.doc.attr(n, "name").unwrap_or("").to_string();
+                    let form = self.form_of(n);
+                    let p = self.page.as_ref().unwrap();
+                    let group: Vec<NodeId> = p
+                        .doc
+                        .descendants(cs_dom::ROOT)
+                        .filter(|&r| p.doc.is(r, "input") && p.doc.attr(r, "type").map(|t| t.eq_ignore_ascii_case("radio")).unwrap_or(false) && p.doc.attr(r, "name").unwrap_or("") == name)
+                        .collect();
+                    let group: Vec<NodeId> = group.into_iter().filter(|&r| name.is_empty() && r == n || self.form_of(r) == form).collect();
+                    let p = self.page.as_mut().unwrap();
+                    for r in group {
+                        p.doc.checked.insert(r, r == n);
+                    }
+                    p.layout_dirty = true;
+                    p.style_dirty = true;
+                }
+                "submit" | "image" => {
+                    let f = self.form_of(n);
+                    self.submit_form(f, Some(n));
+                }
+                "reset" => {
+                    if let Some(f) = self.form_of(n) {
+                        self.reset_form(f);
+                    }
+                }
+                _ => {}
+            },
+            "button" => {
+                let ty = p.doc.attr(n, "type").unwrap_or("submit").to_ascii_lowercase();
+                match ty.as_str() {
+                    "reset" => {
+                        if let Some(f) = self.form_of(n) {
+                            self.reset_form(f);
+                        }
+                    }
+                    "button" => {}
+                    _ => {
+                        let f = self.form_of(n);
+                        self.submit_form(f, Some(n));
+                    }
+                }
+            }
+            "select" => {
+                // no popup yet: cycle through the options
+                let opts: Vec<NodeId> = p.doc.descendants(n).filter(|&o| p.doc.is(o, "option") && p.doc.attr(o, "disabled").is_none()).collect();
+                let all: Vec<NodeId> = p.doc.descendants(n).filter(|&o| p.doc.is(o, "option")).collect();
+                if opts.is_empty() {
+                    return;
+                }
+                let cur = self.selected_index(n);
+                let cur_node = all.get(cur).copied();
+                let pos = cur_node.and_then(|c| opts.iter().position(|&o| o == c)).unwrap_or(0);
+                let next = opts[(pos + 1) % opts.len()];
+                let idx = all.iter().position(|&o| o == next).unwrap_or(0);
+                let label = p.doc.text_content(next).split_whitespace().collect::<Vec<_>>().join(" ");
+                let p = self.page.as_mut().unwrap();
+                p.doc.values.insert(n, idx.to_string());
+                p.layout_dirty = true;
+                self.events.push(TabEvent::StatusText(Some(format!("selected: {label}"))));
+            }
+            _ => {}
+        }
+    }
+
+    fn selected_index(&self, sel: NodeId) -> usize {
+        let Some(p) = self.page.as_ref() else { return 0 };
+        let all: Vec<NodeId> = p.doc.descendants(sel).filter(|&o| p.doc.is(o, "option")).collect();
+        if let Some(i) = p.doc.values.get(&sel).and_then(|v| v.parse::<usize>().ok()) {
+            return i.min(all.len().saturating_sub(1));
+        }
+        all.iter().position(|&o| p.doc.attr(o, "selected").is_some()).unwrap_or(0)
+    }
+
+    fn reset_form(&mut self, form: NodeId) {
+        let Some(p) = self.page.as_mut() else { return };
+        let ds: Vec<NodeId> = p.doc.descendants(form).collect();
+        for d in ds {
+            p.doc.values.remove(&d);
+            p.doc.checked.remove(&d);
+        }
+        p.layout_dirty = true;
+    }
+
+    fn submit_form(&mut self, form: Option<NodeId>, submitter: Option<NodeId>) {
+        let Some(form) = form else { return };
+        let Some(p) = self.page.as_ref() else { return };
+        let d = &p.doc;
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let controls: Vec<NodeId> = d.descendants(form).collect();
+        for n in controls {
+            let Some(tag) = d.tag(n) else { continue };
+            if !matches!(tag, "input" | "select" | "textarea" | "button") || d.attr(n, "disabled").is_some() {
+                continue;
+            }
+            let name = d.attr(n, "name").unwrap_or("").to_string();
+            match tag {
+                "input" => {
+                    let ty = self.input_type(n);
+                    match ty.as_str() {
+                        "submit" | "button" | "reset" => {
+                            if Some(n) == submitter && ty == "submit" && !name.is_empty() {
+                                pairs.push((name, d.attr(n, "value").unwrap_or("Submit").to_string()));
+                            }
+                        }
+                        "image" => {
+                            if Some(n) == submitter {
+                                let pre = if name.is_empty() { String::new() } else { format!("{name}.") };
+                                pairs.push((format!("{pre}x"), "0".into()));
+                                pairs.push((format!("{pre}y"), "0".into()));
+                            }
+                        }
+                        "checkbox" | "radio" => {
+                            if !name.is_empty() && self.checked_of(n) {
+                                pairs.push((name, d.attr(n, "value").unwrap_or("on").to_string()));
+                            }
+                        }
+                        "file" => {
+                            if !name.is_empty() {
+                                pairs.push((name, String::new()));
+                            }
+                        }
+                        _ => {
+                            if !name.is_empty() {
+                                pairs.push((name, self.value_of(n)));
+                            }
+                        }
+                    }
+                }
+                "textarea" => {
+                    if !name.is_empty() {
+                        pairs.push((name, self.value_of(n).replace("\r\n", "\n").replace('\n', "\r\n")));
+                    }
+                }
+                "select" => {
+                    if !name.is_empty() {
+                        let all: Vec<NodeId> = d.descendants(n).filter(|&o| d.is(o, "option")).collect();
+                        if let Some(&o) = all.get(self.selected_index(n)) {
+                            let v = d.attr(o, "value").map(str::to_string).unwrap_or_else(|| d.text_content(o).split_whitespace().collect::<Vec<_>>().join(" "));
+                            pairs.push((name, v));
+                        }
+                    }
+                }
+                "button" => {
+                    if Some(n) == submitter && !name.is_empty() {
+                        pairs.push((name, d.attr(n, "value").unwrap_or("").to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let attr = |k: &str| submitter.and_then(|s| d.attr(s, &format!("form{k}"))).or_else(|| d.attr(form, k)).map(str::to_string);
+        let action = attr("action").filter(|a| !a.trim().is_empty());
+        let target = match action {
+            Some(a) => p.base.join(a.trim()),
+            None => Ok(p.url.clone()),
+        };
+        let Ok(mut target) = target else { return };
+        let method = attr("method").unwrap_or_default().to_ascii_lowercase();
+        let blank = attr("target").map(|t| t.eq_ignore_ascii_case("_blank")).unwrap_or(false);
+        let body = pairs.iter().map(|(k, v)| format!("{}={}", cs_net::url::form_encode(k), cs_net::url::form_encode(v))).collect::<Vec<_>>().join("&");
+        if method == "post" {
+            if blank {
+                self.events.push(TabEvent::StatusText(Some("POST into a new tab isn't supported; submitting here".into())));
+            }
+            self.start_nav(&target.to_string(), Some((body.into_bytes(), "application/x-www-form-urlencoded".into())), NavKind::Push, None);
+        } else {
+            target.query = Some(body);
+            target.fragment = None;
+            if blank {
+                self.events.push(TabEvent::OpenTab { url: target.to_string(), background: false });
+            } else {
+                self.start_nav(&target.to_string(), None, NavKind::Push, None);
+            }
+        }
+    }
+
+    fn focus_step(&mut self, forward: bool) {
+        let Some(p) = self.page.as_ref() else { return };
+        let boxes = p.layout.element_boxes();
+        let order: Vec<NodeId> = p.doc.descendants(cs_dom::ROOT).filter(|&n| boxes.contains_key(&n) && self.is_focusable(n)).collect();
+        if order.is_empty() {
+            return;
+        }
+        let pos = self.focus.and_then(|f| order.iter().position(|&o| o == f));
+        let next = match (pos, forward) {
+            (Some(i), true) => order[(i + 1) % order.len()],
+            (Some(i), false) => order[(i + order.len() - 1) % order.len()],
+            (None, true) => order[0],
+            (None, false) => order[order.len() - 1],
+        };
+        self.set_focus(Some(next));
+        self.scroll_into_view(next);
+        if let Some(l) = self.link_for(next) {
+            self.events.push(TabEvent::StatusText(Some(l)));
+        }
+    }
+
+    /// Update a text control's value without a full relayout.
+    fn set_value(&mut self, n: NodeId, v: String) {
+        let placeholder = self.page.as_ref().and_then(|p| p.doc.attr(n, "placeholder")).unwrap_or("").to_string();
+        let password = self.input_type(n) == "password";
+        let Some(p) = self.page.as_mut() else { return };
+        p.doc.values.insert(n, v.clone());
+        fn patch(f: &mut Fragment, n: NodeId, v: &str, ph: &str, pw: bool) -> bool {
+            if f.node == Some(n) {
+                if let FragKind::Control(c) = &mut f.kind {
+                    *c = match c {
+                        Control::TextArea(_) => Control::TextArea(v.to_string()),
+                        _ if v.is_empty() => Control::Text { value: ph.to_string(), placeholder: true, password: pw },
+                        _ => Control::Text { value: v.to_string(), placeholder: false, password: pw },
+                    };
+                    return true;
+                }
+            }
+            f.children.iter_mut().any(|c| patch(c, n, v, ph, pw))
+        }
+        let patched = match p.layout.root.as_mut() {
+            Some(r) => patch(r, n, &v, &placeholder, password),
+            None => false,
+        };
+        if !patched {
+            p.layout_dirty = true;
+        }
+        p.paint_dirty = true;
+    }
+
+    fn edit_key(&mut self, k: &KeyInput) -> bool {
+        let Some(f) = self.focus else { return false };
+        if !self.is_text_control(f) {
+            return false;
+        }
+        let textarea = self.page.as_ref().map(|p| p.doc.is(f, "textarea")).unwrap_or(false);
+        let mut v = self.value_of(f);
+        let mut c = self.caret.min(v.len());
+        while !v.is_char_boundary(c) {
+            c -= 1;
+        }
+        let prev = |s: &str, i: usize| s[..i].char_indices().last().map(|(j, _)| j).unwrap_or(0);
+        let next = |s: &str, i: usize| s[i..].chars().next().map(|ch| i + ch.len_utf8()).unwrap_or(i);
+        let ctrl = k.mods.ctrl;
+        match k.key {
+            Key::Char(ch) if !ctrl && !k.mods.alt && !k.mods.meta => {
+                let max = self.page.as_ref().and_then(|p| p.doc.attr(f, "maxlength")).and_then(|m| m.parse::<usize>().ok());
+                if max.map(|m| v.chars().count() >= m).unwrap_or(false) {
+                    return true;
+                }
+                v.insert(c, ch);
+                c += ch.len_utf8();
+            }
+            Key::Char('a') if ctrl => c = 0,
+            Key::Char('e') if ctrl => c = v.len(),
+            Key::Char('u') if ctrl => {
+                v.replace_range(..c, "");
+                c = 0;
+            }
+            Key::Char('k') if ctrl => v.truncate(c),
+            Key::Char('w') if ctrl => {
+                let t = v[..c].trim_end();
+                let start = t.rfind(|ch: char| ch.is_whitespace()).map(|i| i + 1).unwrap_or(0);
+                v.replace_range(start..c, "");
+                c = start;
+            }
+            Key::Backspace => {
+                if c > 0 {
+                    let p = prev(&v, c);
+                    v.replace_range(p..c, "");
+                    c = p;
+                }
+            }
+            Key::Delete => {
+                if c < v.len() {
+                    let nx = next(&v, c);
+                    v.replace_range(c..nx, "");
+                }
+            }
+            Key::Left => c = prev(&v, c),
+            Key::Right => c = next(&v, c),
+            Key::Home => c = 0,
+            Key::End => c = v.len(),
+            Key::Enter => {
+                if textarea {
+                    v.insert(c, '\n');
+                    c += 1;
+                } else {
+                    let form = self.form_of(f);
+                    self.submit_form(form, None);
+                    return true;
+                }
+            }
+            Key::Tab => {
+                self.focus_step(true);
+                return true;
+            }
+            Key::BackTab => {
+                self.focus_step(false);
+                return true;
+            }
+            _ => return false,
+        }
+        self.caret = c;
+        self.set_value(f, v);
+        true
+    }
+
+    pub fn key(&mut self, k: &KeyInput) {
+        if self.page.is_none() || self.edit_key(k) {
+            return;
+        }
+        let (_, vh) = self.css_size();
+        match k.key {
+            Key::Up => self.scroll_by(0.0, -40.0),
+            Key::Down => self.scroll_by(0.0, 40.0),
+            Key::Left => self.scroll_by(-40.0, 0.0),
+            Key::Right => self.scroll_by(40.0, 0.0),
+            Key::PageUp => self.scroll_by(0.0, -vh * 0.9),
+            Key::PageDown => self.scroll_by(0.0, vh * 0.9),
+            Key::Home => self.scroll_edge(false),
+            Key::End => self.scroll_edge(true),
+            Key::Tab => self.focus_step(true),
+            Key::BackTab => self.focus_step(false),
+            Key::Escape => self.set_focus(None),
+            Key::Enter => {
+                if let Some(f) = self.focus {
+                    self.activate(f, k.mods);
+                }
+            }
+            Key::Char(' ') if !k.mods.ctrl => {
+                let control = self.focus.filter(|&f| self.page.as_ref().map(|p| p.doc.is(f, "button") || p.doc.is(f, "input") || p.doc.is(f, "select") || p.doc.is(f, "summary")).unwrap_or(false));
+                match control {
+                    Some(f) => self.activate(f, k.mods),
+                    None => self.scroll_by(0.0, if k.mods.shift { -vh * 0.9 } else { vh * 0.9 }),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn insert_text(&mut self, text: &str) {
+        let Some(f) = self.focus else { return };
+        if !self.is_text_control(f) {
+            return;
+        }
+        let textarea = self.page.as_ref().map(|p| p.doc.is(f, "textarea")).unwrap_or(false);
+        let text: String = if textarea { text.replace("\r\n", "\n") } else { text.replace(['\r', '\n'], " ") };
+        let mut v = self.value_of(f);
+        let mut c = self.caret.min(v.len());
+        while !v.is_char_boundary(c) {
+            c -= 1;
+        }
+        v.insert_str(c, &text);
+        self.caret = c + text.len();
+        self.set_value(f, v);
+    }
+
+    fn scroll_edge(&mut self, bottom: bool) {
+        let (vw, vh) = self.css_size();
+        if let Some(p) = self.page.as_mut() {
+            p.scroll_y = if bottom { p.max_scroll(vw, vh).1 } else { 0.0 };
+            p.paint_dirty = true;
+        }
+    }
+
+    fn go(&mut self, delta: i32) {
+        let i = self.index as i64 + delta as i64;
+        if i < 0 || i as usize >= self.history.len() {
+            return;
+        }
+        let i = i as usize;
+        let url = self.history[i].url.clone();
+        let restore = self.history[i].scroll_y;
+        if let (Some(p), Some(e)) = (&self.page, self.history.get_mut(self.index)) {
+            e.scroll_y = p.scroll_y;
+        }
+        // fragment-only history steps stay in the document
+        if let (Some(p), Ok(u)) = (&self.page, Url::parse(&url)) {
+            if p.url.without_fragment().to_string() == u.without_fragment().to_string() && self.nav.is_none() {
+                self.index = i;
+                let (vw, vh) = self.css_size();
+                let p = self.page.as_mut().unwrap();
+                p.target = u.fragment.as_deref().and_then(|f| p.anchor(f));
+                p.scroll_y = restore;
+                p.clamp_scroll(vw, vh);
+                p.paint_dirty = true;
+                p.style_dirty = true;
+                self.url = url;
+                self.events.push(TabEvent::UrlChanged(self.url.clone()));
+                self.loading_event();
+                return;
+            }
+        }
+        self.start_nav(&url, None, NavKind::History(i), Some(restore));
+    }
+
+    // ------------------------------------------------------------ find, hints
+
+    fn compute_matches(&self, query: &str) -> Vec<LRect> {
+        let mut out = Vec::new();
+        let Some(p) = self.page.as_ref() else { return out };
+        let q = query.to_lowercase();
+        if q.is_empty() {
+            return out;
+        }
+        fn rec(f: &Fragment, fixed: bool, q: &str, out: &mut Vec<LRect>) {
+            let fixed = fixed || f.fixed;
+            if let FragKind::Text { run, text, .. } = &f.kind {
+                if !fixed && f.style.visible {
+                    let lower = text.to_lowercase();
+                    if lower.len() == text.len() {
+                        let base = run.glyphs.first().map(|g| g.cluster).unwrap_or(0);
+                        let x_at = |i: usize| -> f32 {
+                            run.glyphs.iter().find(|g| g.cluster - base >= i).map(|g| g.x).unwrap_or(run.width)
+                        };
+                        let mut start = 0;
+                        while let Some(pos) = lower[start..].find(q) {
+                            let a = start + pos;
+                            let b = a + q.len();
+                            let (x0, x1) = (x_at(a), x_at(b));
+                            out.push(LRect::new(f.rect.x + x0, f.rect.y, (x1 - x0).max(1.0), f.rect.h));
+                            start = b;
+                        }
+                    }
+                }
+            }
+            for c in &f.children {
+                rec(c, fixed, q, out);
+            }
+        }
+        if let Some(r) = &p.layout.root {
+            rec(r, false, &q, &mut out);
+        }
+        out.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    }
+
+    pub fn find(&mut self, query: &str, forward: bool, find_next: bool) {
+        if query.is_empty() {
+            self.stop_find();
+            return;
+        }
+        if query != self.find_query || !find_next || self.find_matches.is_empty() {
+            self.find_query = query.to_string();
+            self.find_matches = self.compute_matches(query);
+            // start at the first match below the current scroll position
+            let sy = self.page.as_ref().map(|p| p.scroll_y).unwrap_or(0.0);
+            self.find_index = self.find_matches.iter().position(|r| r.y >= sy).unwrap_or(0);
+            if !forward && !self.find_matches.is_empty() {
+                self.find_index = (self.find_index + self.find_matches.len() - 1) % self.find_matches.len();
+            }
+        } else if !self.find_matches.is_empty() {
+            let n = self.find_matches.len();
+            self.find_index = if forward { (self.find_index + 1) % n } else { (self.find_index + n - 1) % n };
+        }
+        let total = self.find_matches.len() as u32;
+        if let Some(r) = self.find_matches.get(self.find_index).copied() {
+            let (vw, vh) = self.css_size();
+            if let Some(p) = self.page.as_mut() {
+                if r.y < p.scroll_y || r.bottom() > p.scroll_y + vh {
+                    p.scroll_y = r.y - vh / 3.0;
+                    p.clamp_scroll(vw, vh);
+                }
+            }
+        }
+        self.mark_paint();
+        let active = if total > 0 { self.find_index as u32 + 1 } else { 0 };
+        self.events.push(TabEvent::FindResult { active, total, final_update: true });
+    }
+
+    pub fn stop_find(&mut self) {
+        self.find_query.clear();
+        self.find_matches.clear();
+        self.mark_paint();
+    }
+
+    pub fn hints(&mut self) {
+        let mut out = Vec::new();
+        let s = self.scale();
+        let (fw, fh) = (self.viewport.width as f32, self.viewport.height as f32);
+        if let Some(p) = self.page.as_ref() {
+            let boxes = p.layout.element_boxes();
+            for (&n, &(r, fixed)) in &boxes {
+                let d = &p.doc;
+                let Some(tag) = d.tag(n) else { continue };
+                let kind = match tag {
+                    "a" | "area" if d.attr(n, "href").is_some() => HintKind::Link,
+                    "input" => match self.input_type(n).as_str() {
+                        "hidden" => continue,
+                        "submit" | "button" | "reset" | "image" | "checkbox" | "radio" | "file" => HintKind::Button,
+                        _ => HintKind::Input,
+                    },
+                    "textarea" | "select" => HintKind::Input,
+                    "button" => HintKind::Button,
+                    "summary" => HintKind::Other,
+                    "label" if d.attr(n, "for").is_some() => HintKind::Other,
+                    _ if d.attr(n, "onclick").is_some() || d.attr(n, "tabindex").is_some() || matches!(d.attr(n, "role"), Some("button" | "link" | "tab" | "menuitem" | "checkbox")) => HintKind::Other,
+                    _ => continue,
+                };
+                if d.attr(n, "disabled").is_some() {
+                    continue;
+                }
+                let (sx, sy) = if fixed { (0.0, 0.0) } else { (p.scroll_x, p.scroll_y) };
+                let x0 = ((r.x - sx) * s).max(0.0);
+                let y0 = ((r.y - sy) * s).max(0.0);
+                let x1 = ((r.right() - sx) * s).min(fw);
+                let y1 = ((r.bottom() - sy) * s).min(fh);
+                if x1 - x0 < 2.0 || y1 - y0 < 2.0 {
+                    continue;
+                }
+                let text: String = d.text_content(n).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+                let url = if kind == HintKind::Link { self.link_for(n) } else { None };
+                out.push(HintTarget { rect: Rect::new(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32), kind, url, text });
+            }
+        }
+        out.sort_by_key(|h| (h.rect.y, h.rect.x));
+        self.events.push(TabEvent::HintTargets(out));
+    }
+
+    fn eval(&mut self, code: &str) -> u64 {
+        let id = self.next_js;
+        self.next_js += 1;
+        let c = code.trim();
+        // the shell's own scroll helpers work without a JS engine
+        if c.starts_with("window.scrollTo(0,0)") {
+            self.scroll_edge(false);
+            self.events.push(TabEvent::JsResult { id, result: Ok("undefined".into()) });
+        } else if c.starts_with("window.scrollTo(0,Math.max(") {
+            self.scroll_edge(true);
+            self.events.push(TabEvent::JsResult { id, result: Ok("undefined".into()) });
+        } else {
+            self.events.push(TabEvent::JsResult { id, result: Err("JavaScript isn't available in the native engine yet (the kelp engine arrives in a later milestone). Press E to switch to Chromium.".into()) });
+        }
+        id
+    }
+
+    fn relayout_all(&mut self) {
+        if let Some(p) = self.page.as_mut() {
+            p.sheets_dirty = true;
+            p.style_dirty = true;
+            p.layout_dirty = true;
+            p.paint_dirty = true;
+        }
+        self.last_render = Instant::now() - RELAYOUT_THROTTLE;
+    }
+}
+
+/// The [`Tab`] handed to the shell.
+pub struct NativeTab {
+    core: Rc<RefCell<TabCore>>,
+}
+
+impl NativeTab {
+    pub(crate) fn new(core: Rc<RefCell<TabCore>>) -> NativeTab {
+        NativeTab { core }
+    }
+}
+
+impl Tab for NativeTab {
+    fn engine_name(&self) -> &'static str {
+        "native"
+    }
+
+    fn url(&self) -> String {
+        self.core.borrow().url.clone()
+    }
+
+    fn title(&self) -> String {
+        let c = self.core.borrow();
+        if c.title.is_empty() {
+            c.url.clone()
+        } else {
+            c.title.clone()
+        }
+    }
+
+    fn navigate(&mut self, url: &str) {
+        self.core.borrow_mut().start_nav(url, None, NavKind::Push, None);
+    }
+
+    fn go_back(&mut self) {
+        self.core.borrow_mut().go(-1);
+    }
+
+    fn go_forward(&mut self) {
+        self.core.borrow_mut().go(1);
+    }
+
+    fn reload(&mut self, _ignore_cache: bool) {
+        let mut c = self.core.borrow_mut();
+        let url = c.history.get(c.index).map(|e| e.url.clone()).unwrap_or_else(|| c.url.clone());
+        if url.is_empty() {
+            return;
+        }
+        let y = c.page.as_ref().map(|p| p.scroll_y);
+        c.start_nav(&url, None, NavKind::Replace, y);
+    }
+
+    fn stop(&mut self) {
+        let mut c = self.core.borrow_mut();
+        if c.nav.take().is_some() {
+            c.url = c.history.get(c.index).map(|e| e.url.clone()).unwrap_or_default();
+            let u = c.url.clone();
+            c.events.push(TabEvent::UrlChanged(u));
+        }
+        if let Some(p) = c.page.as_mut() {
+            p.reqs.clear();
+            p.decodes.clear();
+            p.done = p.total;
+        }
+        c.update_loading();
+    }
+
+    fn resize(&mut self, viewport: Viewport) {
+        let mut c = self.core.borrow_mut();
+        if c.viewport == viewport {
+            return;
+        }
+        c.viewport = viewport;
+        c.frame = Frame::new(viewport.width.max(1), viewport.height.max(1));
+        c.relayout_all();
+    }
+
+    fn set_active(&mut self, active: bool) {
+        if active {
+            self.core.borrow_mut().mark_paint();
+        }
+    }
+
+    fn mouse(&mut self, ev: &MouseInput) {
+        self.core.borrow_mut().mouse(ev);
+    }
+
+    fn key(&mut self, ev: &KeyInput) {
+        self.core.borrow_mut().key(ev);
+    }
+
+    fn insert_text(&mut self, text: &str) {
+        self.core.borrow_mut().insert_text(text);
+    }
+
+    fn set_zoom(&mut self, zoom: f32) {
+        let mut c = self.core.borrow_mut();
+        let z = zoom.clamp(0.25, 5.0);
+        if (c.zoom - z).abs() > 0.001 {
+            c.zoom = z;
+            c.relayout_all();
+        }
+    }
+
+    fn zoom(&self) -> f32 {
+        self.core.borrow().zoom
+    }
+
+    fn find(&mut self, query: &str, forward: bool, find_next: bool) {
+        self.core.borrow_mut().find(query, forward, find_next);
+    }
+
+    fn stop_find(&mut self, _clear_selection: bool) {
+        self.core.borrow_mut().stop_find();
+    }
+
+    fn eval_js(&mut self, code: &str) -> u64 {
+        self.core.borrow_mut().eval(code)
+    }
+
+    fn scroll_to_edge(&mut self, bottom: bool) {
+        self.core.borrow_mut().scroll_edge(bottom);
+    }
+
+    fn request_hints(&mut self) {
+        self.core.borrow_mut().hints();
+    }
+
+    fn respond_dialog(&mut self, _id: u64, _response: DialogResponse) {}
+
+    fn frame(&self) -> FrameGuard<'_> {
+        Box::new(Ref::map(self.core.borrow(), |c| &c.frame))
+    }
+
+    fn take_damage(&mut self) -> Vec<Rect> {
+        let mut c = self.core.borrow_mut();
+        c.process();
+        std::mem::take(&mut c.damage)
+    }
+
+    fn poll_events(&mut self) -> Vec<TabEvent> {
+        let mut c = self.core.borrow_mut();
+        c.process();
+        std::mem::take(&mut c.events)
+    }
+
+    fn close(&mut self) {
+        let mut c = self.core.borrow_mut();
+        c.closed = true;
+        c.page = None;
+        c.nav = None;
+    }
+}

@@ -137,6 +137,10 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
             };
             Ok(Box::new(cs_cef::CefEngine::new(opts, waker)?))
         }
-        other => Err(format!("engine '{other}' is not available in this build")),
+        "native" => {
+            let opts = cs_native::NativeOptions { download_dir: paths::download_dir(), user_agent: None };
+            Ok(Box::new(cs_native::NativeEngine::new(opts, waker)))
+        }
+        other => Err(format!("engine '{other}' is not available in this build (try 'native')")),
     }
 }

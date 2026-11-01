@@ -774,9 +774,7 @@ impl Shell {
                 _ => '\0',
             };
             match (chord.as_str(), c) {
-                ("g", 'g') => {
-                    self.tab().tab.eval_js("window.scrollTo(0,0);void 0");
-                }
+                ("g", 'g') => self.tab().tab.scroll_to_edge(false),
                 ("g", 't') => self.next_tab(1),
                 ("g", 'T') => self.next_tab(-1),
                 ("g", 'e') => self.start_url_edit(false, true),
@@ -820,11 +818,7 @@ impl Shell {
                 let n = self.page_notches(0.85);
                 self.scroll(0, -n)
             }
-            Key::Char('G') if !k.mods.ctrl => {
-                self.tab().tab.eval_js(
-                    "window.scrollTo(0,Math.max(document.body?document.body.scrollHeight:0,document.documentElement.scrollHeight));void 0",
-                );
-            }
+            Key::Char('G') if !k.mods.ctrl => self.tab().tab.scroll_to_edge(true),
             Key::Char('H') => self.tab().tab.go_back(),
             Key::Char('L') => self.tab().tab.go_forward(),
             Key::Char('r') if plain('r') => self.tab().tab.reload(false),

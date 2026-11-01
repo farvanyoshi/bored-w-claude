@@ -1,0 +1,18 @@
+[package]
+name = "cs-native"
+description = "cellsurf's from-scratch page engine (HTML, CSS, layout, paint; no Chromium)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-api.workspace = true
+cs-codec.workspace = true
+cs-css.workspace = true
+cs-dom.workspace = true
+cs-font.workspace = true
+cs-gfx.workspace = true
+cs-html.workspace = true
+cs-layout.workspace = true
+cs-net.workspace = true
+cs-paint.workspace = true

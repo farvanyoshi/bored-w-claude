@@ -16,4 +16,5 @@ cs-api.workspace = true
 cs-codec.workspace = true
 cs-term.workspace = true
 cs-cef = { workspace = true, optional = true }
+cs-native.workspace = true
 libc.workspace = true

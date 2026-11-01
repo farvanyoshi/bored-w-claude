@@ -154,6 +154,7 @@ dependencies = [
  "cs-api",
  "cs-cef",
  "cs-codec",
+ "cs-native",
  "cs-term",
  "libc",
 ]
@@ -287,6 +288,17 @@ name = "cs-codec"
 version = "0.1.0"
 
 [[package]]
+name = "cs-css"
+version = "0.1.0"
+dependencies = [
+ "cs-dom",
+]
+
+[[package]]
+name = "cs-dom"
+version = "0.1.0"
+
+[[package]]
 name = "cs-font"
 version = "0.1.0"
 
@@ -299,11 +311,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-html"
+version = "0.1.0"
+dependencies = [
+ "cs-dom",
+]
+
+[[package]]
+name = "cs-layout"
+version = "0.1.0"
+dependencies = [
+ "cs-css",
+ "cs-dom",
+ "cs-font",
+ "cs-html",
+]
+
+[[package]]
+name = "cs-native"
+version = "0.1.0"
+dependencies = [
+ "cs-api",
+ "cs-codec",
+ "cs-css",
+ "cs-dom",
+ "cs-font",
+ "cs-gfx",
+ "cs-html",
+ "cs-layout",
+ "cs-net",
+ "cs-paint",
+]
+
+[[package]]
 name = "cs-net"
 version = "0.1.0"
 dependencies = [
  "cs-codec",
  "rustls",
+]
+
+[[package]]
+name = "cs-paint"
+version = "0.1.0"
+dependencies = [
+ "cs-api",
+ "cs-css",
+ "cs-dom",
+ "cs-font",
+ "cs-gfx",
+ "cs-html",
+ "cs-layout",
 ]
 
 [[package]]

@@ -1,0 +1,495 @@
+//! # cs-dom — the document tree
+//!
+//! Nodes live in a `Vec` and refer to each other by [`NodeId`]; removed
+//! nodes stay allocated (they may still be referenced from JavaScript) but
+//! are detached. Every mutation bumps [`Document::version`] so the engine
+//! knows when to restyle and relayout.
+
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(pub u32);
+
+impl NodeId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Namespace {
+    Html,
+    Svg,
+    MathMl,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attr {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ElementData {
+    /// Lower-case local name for HTML; case-preserved for SVG.
+    pub name: String,
+    pub ns: Namespace,
+    pub attrs: Vec<Attr>,
+    pub classes: Vec<String>,
+}
+
+impl ElementData {
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|a| a.name == name).map(|a| a.value.as_str())
+    }
+    pub fn has_class(&self, c: &str) -> bool {
+        self.classes.iter().any(|x| x == c)
+    }
+    pub fn id(&self) -> Option<&str> {
+        self.attr("id")
+    }
+    pub fn is(&self, name: &str) -> bool {
+        self.ns == Namespace::Html && self.name == name
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum NodeData {
+    Document,
+    Doctype { name: String },
+    Element(ElementData),
+    Text(String),
+    Comment(String),
+    Fragment,
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub parent: Option<NodeId>,
+    pub first_child: Option<NodeId>,
+    pub last_child: Option<NodeId>,
+    pub prev_sibling: Option<NodeId>,
+    pub next_sibling: Option<NodeId>,
+    pub data: NodeData,
+}
+
+pub struct Document {
+    pub nodes: Vec<Node>,
+    /// Incremented on every mutation.
+    pub version: u64,
+    pub quirks: bool,
+    /// Form control state that is not reflected in attributes.
+    pub values: HashMap<NodeId, String>,
+    pub checked: HashMap<NodeId, bool>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub const ROOT: NodeId = NodeId(0);
+
+impl Document {
+    pub fn new() -> Document {
+        Document {
+            nodes: vec![Node {
+                parent: None,
+                first_child: None,
+                last_child: None,
+                prev_sibling: None,
+                next_sibling: None,
+                data: NodeData::Document,
+            }],
+            version: 0,
+            quirks: false,
+            values: HashMap::new(),
+            checked: HashMap::new(),
+        }
+    }
+
+    pub fn root(&self) -> NodeId {
+        ROOT
+    }
+
+    pub fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id.index()]
+    }
+
+    fn alloc(&mut self, data: NodeData) -> NodeId {
+        let id = NodeId(self.nodes.len() as u32);
+        self.nodes.push(Node { parent: None, first_child: None, last_child: None, prev_sibling: None, next_sibling: None, data });
+        id
+    }
+
+    pub fn create_element(&mut self, name: &str, ns: Namespace, attrs: Vec<Attr>) -> NodeId {
+        let classes = attrs
+            .iter()
+            .find(|a| a.name == "class")
+            .map(|a| a.value.split_ascii_whitespace().map(String::from).collect())
+            .unwrap_or_default();
+        self.alloc(NodeData::Element(ElementData { name: name.to_string(), ns, attrs, classes }))
+    }
+
+    pub fn create_text(&mut self, text: &str) -> NodeId {
+        self.alloc(NodeData::Text(text.to_string()))
+    }
+
+    pub fn create_comment(&mut self, text: &str) -> NodeId {
+        self.alloc(NodeData::Comment(text.to_string()))
+    }
+
+    pub fn create_fragment(&mut self) -> NodeId {
+        self.alloc(NodeData::Fragment)
+    }
+
+    pub fn create_doctype(&mut self, name: &str) -> NodeId {
+        self.alloc(NodeData::Doctype { name: name.to_string() })
+    }
+
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).parent
+    }
+
+    pub fn element(&self, id: NodeId) -> Option<&ElementData> {
+        match &self.node(id).data {
+            NodeData::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
+        match &mut self.nodes[id.index()].data {
+            NodeData::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn is_element(&self, id: NodeId) -> bool {
+        matches!(self.node(id).data, NodeData::Element(_))
+    }
+
+    /// Is `id` an HTML element named `name`?
+    pub fn is(&self, id: NodeId, name: &str) -> bool {
+        self.element(id).map(|e| e.is(name)).unwrap_or(false)
+    }
+
+    pub fn tag(&self, id: NodeId) -> Option<&str> {
+        self.element(id).map(|e| e.name.as_str())
+    }
+
+    pub fn attr(&self, id: NodeId, name: &str) -> Option<&str> {
+        self.element(id).and_then(|e| e.attr(name))
+    }
+
+    pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
+        if let Some(e) = self.element_mut(id) {
+            match e.attrs.iter_mut().find(|a| a.name == name) {
+                Some(a) => a.value = value.to_string(),
+                None => e.attrs.push(Attr { name: name.to_string(), value: value.to_string() }),
+            }
+            if name == "class" {
+                e.classes = value.split_ascii_whitespace().map(String::from).collect();
+            }
+            self.version += 1;
+        }
+    }
+
+    pub fn remove_attr(&mut self, id: NodeId, name: &str) {
+        if let Some(e) = self.element_mut(id) {
+            e.attrs.retain(|a| a.name != name);
+            if name == "class" {
+                e.classes.clear();
+            }
+            self.version += 1;
+        }
+    }
+
+    pub fn text(&self, id: NodeId) -> Option<&str> {
+        match &self.node(id).data {
+            NodeData::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn set_text(&mut self, id: NodeId, text: &str) {
+        if let NodeData::Text(t) | NodeData::Comment(t) = &mut self.nodes[id.index()].data {
+            *t = text.to_string();
+            self.version += 1;
+        }
+    }
+
+    /// Append to an existing text node's data.
+    pub fn append_text(&mut self, id: NodeId, text: &str) {
+        if let NodeData::Text(t) = &mut self.nodes[id.index()].data {
+            t.push_str(text);
+            self.version += 1;
+        }
+    }
+
+    /// Detach `id` from its parent (no-op if detached).
+    pub fn detach(&mut self, id: NodeId) {
+        let (parent, prev, next) = {
+            let n = self.node(id);
+            (n.parent, n.prev_sibling, n.next_sibling)
+        };
+        let Some(p) = parent else { return };
+        match prev {
+            Some(pv) => self.nodes[pv.index()].next_sibling = next,
+            None => self.nodes[p.index()].first_child = next,
+        }
+        match next {
+            Some(nx) => self.nodes[nx.index()].prev_sibling = prev,
+            None => self.nodes[p.index()].last_child = prev,
+        }
+        let n = &mut self.nodes[id.index()];
+        n.parent = None;
+        n.prev_sibling = None;
+        n.next_sibling = None;
+        self.version += 1;
+    }
+
+    /// Insert `child` into `parent` before `reference` (append if None).
+    /// Fragments insert their children.
+    pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) {
+        if matches!(self.node(child).data, NodeData::Fragment) {
+            let kids: Vec<NodeId> = self.children(child).collect();
+            for k in kids {
+                self.insert_before(parent, k, reference);
+            }
+            return;
+        }
+        if child == parent || self.is_ancestor(child, parent) {
+            return; // would create a cycle
+        }
+        self.detach(child);
+        let reference = reference.filter(|r| self.node(*r).parent == Some(parent));
+        match reference {
+            None => {
+                let last = self.node(parent).last_child;
+                {
+                    let c = &mut self.nodes[child.index()];
+                    c.parent = Some(parent);
+                    c.prev_sibling = last;
+                    c.next_sibling = None;
+                }
+                match last {
+                    Some(l) => self.nodes[l.index()].next_sibling = Some(child),
+                    None => self.nodes[parent.index()].first_child = Some(child),
+                }
+                self.nodes[parent.index()].last_child = Some(child);
+            }
+            Some(r) => {
+                let prev = self.node(r).prev_sibling;
+                {
+                    let c = &mut self.nodes[child.index()];
+                    c.parent = Some(parent);
+                    c.prev_sibling = prev;
+                    c.next_sibling = Some(r);
+                }
+                self.nodes[r.index()].prev_sibling = Some(child);
+                match prev {
+                    Some(p) => self.nodes[p.index()].next_sibling = Some(child),
+                    None => self.nodes[parent.index()].first_child = Some(child),
+                }
+            }
+        }
+        self.version += 1;
+    }
+
+    pub fn append_child(&mut self, parent: NodeId, child: NodeId) {
+        self.insert_before(parent, child, None);
+    }
+
+    /// Is `a` an ancestor of `b`?
+    pub fn is_ancestor(&self, a: NodeId, b: NodeId) -> bool {
+        let mut cur = self.node(b).parent;
+        while let Some(c) = cur {
+            if c == a {
+                return true;
+            }
+            cur = self.node(c).parent;
+        }
+        false
+    }
+
+    pub fn children(&self, id: NodeId) -> Children<'_> {
+        Children { doc: self, next: self.node(id).first_child }
+    }
+
+    pub fn element_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.children(id).filter(move |&c| self.is_element(c))
+    }
+
+    /// Pre-order traversal of `id`'s subtree (including `id`).
+    pub fn descendants(&self, id: NodeId) -> Descendants<'_> {
+        Descendants { doc: self, root: id, next: Some(id) }
+    }
+
+    pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut cur = self.node(id).parent;
+        std::iter::from_fn(move || {
+            let c = cur?;
+            cur = self.node(c).parent;
+            Some(c)
+        })
+    }
+
+    /// Concatenated text of all descendant text nodes.
+    pub fn text_content(&self, id: NodeId) -> String {
+        let mut s = String::new();
+        for d in self.descendants(id) {
+            if let NodeData::Text(t) = &self.node(d).data {
+                s.push_str(t);
+            }
+        }
+        s
+    }
+
+    /// Replace all children with a single text node.
+    pub fn set_text_content(&mut self, id: NodeId, text: &str) {
+        let kids: Vec<NodeId> = self.children(id).collect();
+        for k in kids {
+            self.detach(k);
+        }
+        if !text.is_empty() {
+            let t = self.create_text(text);
+            self.append_child(id, t);
+        }
+    }
+
+    pub fn document_element(&self) -> Option<NodeId> {
+        self.element_children(ROOT).next()
+    }
+
+    fn find_child(&self, parent: Option<NodeId>, name: &str) -> Option<NodeId> {
+        parent.and_then(|p| self.element_children(p).find(|&c| self.is(c, name)))
+    }
+
+    pub fn head(&self) -> Option<NodeId> {
+        self.find_child(self.document_element(), "head")
+    }
+
+    pub fn body(&self) -> Option<NodeId> {
+        self.find_child(self.document_element(), "body")
+    }
+
+    pub fn get_element_by_id(&self, id: &str) -> Option<NodeId> {
+        self.descendants(ROOT).find(|&n| self.element(n).and_then(|e| e.id()) == Some(id))
+    }
+
+    pub fn elements_by_tag(&self, root: NodeId, tag: &str) -> Vec<NodeId> {
+        self.descendants(root).filter(|&n| n != root && self.is(n, tag)).collect()
+    }
+
+    pub fn title(&self) -> String {
+        let t = self.descendants(ROOT).find(|&n| self.is(n, "title")).map(|n| self.text_content(n)).unwrap_or_default();
+        t.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Index of `id` among its element siblings, plus the count.
+    pub fn element_index(&self, id: NodeId) -> (usize, usize) {
+        let Some(p) = self.parent(id) else { return (0, 1) };
+        let mut idx = 0;
+        let mut n = 0;
+        for c in self.element_children(p) {
+            if c == id {
+                idx = n;
+            }
+            n += 1;
+        }
+        (idx, n)
+    }
+
+    pub fn deep_clone(&mut self, id: NodeId) -> NodeId {
+        let data = self.node(id).data.clone();
+        let copy = self.alloc(data);
+        let kids: Vec<NodeId> = self.children(id).collect();
+        for k in kids {
+            let kc = self.deep_clone(k);
+            self.append_child(copy, kc);
+        }
+        copy
+    }
+}
+
+pub struct Children<'a> {
+    doc: &'a Document,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Children<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        let n = self.next?;
+        self.next = self.doc.node(n).next_sibling;
+        Some(n)
+    }
+}
+
+pub struct Descendants<'a> {
+    doc: &'a Document,
+    root: NodeId,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Descendants<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        let cur = self.next?;
+        let node = self.doc.node(cur);
+        self.next = if let Some(c) = node.first_child {
+            Some(c)
+        } else {
+            let mut n = cur;
+            loop {
+                if n == self.root {
+                    break None;
+                }
+                let nd = self.doc.node(n);
+                if let Some(s) = nd.next_sibling {
+                    break Some(s);
+                }
+                match nd.parent {
+                    Some(p) => n = p,
+                    None => break None,
+                }
+            }
+        };
+        Some(cur)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tree_ops() {
+        let mut d = Document::new();
+        let html = d.create_element("html", Namespace::Html, vec![]);
+        d.append_child(ROOT, html);
+        let body = d.create_element("body", Namespace::Html, vec![]);
+        d.append_child(html, body);
+        let a = d.create_text("a");
+        let b = d.create_element("b", Namespace::Html, vec![Attr { name: "class".into(), value: "x y".into() }]);
+        let c = d.create_text("c");
+        d.append_child(body, a);
+        d.append_child(body, c);
+        d.insert_before(body, b, Some(c));
+        let t = d.create_text("B");
+        d.append_child(b, t);
+        assert_eq!(d.text_content(body), "aBc");
+        assert_eq!(d.children(body).count(), 3);
+        assert!(d.element(b).unwrap().has_class("y"));
+        d.detach(b);
+        assert_eq!(d.text_content(body), "ac");
+        assert_eq!(d.body(), Some(body));
+        d.append_child(body, b);
+        assert_eq!(d.text_content(body), "acB");
+        // no cycles
+        d.append_child(b, body);
+        assert_eq!(d.parent(body), Some(html));
+        assert_eq!(d.descendants(ROOT).count(), 7);
+    }
+}

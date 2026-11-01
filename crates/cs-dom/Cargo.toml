@@ -1,0 +1,8 @@
+[package]
+name = "cs-dom"
+description = "Arena-allocated DOM tree for the cellsurf native engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

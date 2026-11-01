@@ -1,0 +1,291 @@
+//! # cs-layout — CSS layout from scratch
+//!
+//! Turns a DOM plus computed styles into a tree of positioned
+//! [`Fragment`]s in CSS px:
+//!
+//! * [`boxes`]: the box tree (anonymous boxes, `display: contents`,
+//!   generated content, replaced elements, list markers)
+//! * `block`: block formatting contexts — width/height resolution, margin
+//!   collapsing, floats and clearance, relative/absolute/fixed positioning
+//! * `inline`: inline formatting contexts — white-space processing, line
+//!   breaking, line boxes, `vertical-align`, `text-align` (incl. justify)
+//! * `flex`: flexbox (direction, wrap, grow/shrink with freezing,
+//!   justify/align, auto margins, gaps, order)
+//! * `table`: tables (auto column widths from min/max content, colspan,
+//!   rowspan, border-spacing, a simple collapsed-border model)
+//! * `intrinsic`: min-content / max-content widths
+//!
+//! Layout runs in two phases. Normal flow produces fragments in coordinates
+//! relative to their parent fragment; absolutely positioned boxes leave a
+//! placeholder at their static position. After converting to document
+//! coordinates, each absolutely positioned box is laid out against its
+//! containing block and swapped in for its placeholder.
+
+pub mod boxes;
+pub mod fragment;
+
+mod block;
+mod flex;
+mod inline;
+mod intrinsic;
+mod table;
+
+use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use cs_css::{Color, ComputedStyle, StyleMap};
+use cs_dom::{Document, NodeId};
+use cs_font::{FontDb, FontSpec, LineMetrics, ShapedRun};
+
+pub use boxes::{ImageState, LBox};
+pub use fragment::{Control, Decoration, FragKind, Fragment, Rect};
+
+/// The result of laying out a document.
+#[derive(Clone, Debug)]
+pub struct LayoutResult {
+    /// The root element's fragment (document coordinates, CSS px).
+    pub root: Option<Fragment>,
+    /// Scrollable size of the document.
+    pub width: f32,
+    pub height: f32,
+    /// Background of the canvas (propagated from the root or `<body>`).
+    pub canvas_background: Color,
+    /// The element whose background became the canvas background (its own
+    /// background is not painted again).
+    pub background_node: Option<NodeId>,
+}
+
+impl LayoutResult {
+    pub fn empty() -> LayoutResult {
+        LayoutResult { root: None, width: 0.0, height: 0.0, canvas_background: Color::WHITE, background_node: None }
+    }
+
+    /// The deepest node at document position (x, y).
+    pub fn hit_test(&self, x: f32, y: f32, scroll_y: f32) -> Option<NodeId> {
+        self.root.as_ref().and_then(|r| r.hit_test(x, y, scroll_y))
+    }
+
+    /// Visit every fragment.
+    pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Fragment)) {
+        if let Some(r) = &self.root {
+            r.walk(f);
+        }
+    }
+
+    /// Bounding boxes of every element that produced fragments (text
+    /// counts toward its parent element). The flag is true for boxes inside
+    /// `position: fixed` (viewport coordinates).
+    pub fn element_boxes(&self) -> HashMap<NodeId, (Rect, bool)> {
+        let mut m: HashMap<NodeId, (Rect, bool)> = HashMap::new();
+        fn rec(f: &Fragment, fixed: bool, m: &mut HashMap<NodeId, (Rect, bool)>) {
+            let fixed = fixed || f.fixed;
+            if let Some(n) = f.node {
+                if !matches!(f.kind, FragKind::Marker { .. }) {
+                    m.entry(n).and_modify(|e| e.0 = e.0.union(&f.rect)).or_insert((f.rect, fixed));
+                }
+            }
+            for c in &f.children {
+                rec(c, fixed, m);
+            }
+        }
+        if let Some(r) = &self.root {
+            rec(r, false, &mut m);
+        }
+        m
+    }
+}
+
+/// Font information for one computed style.
+#[derive(Clone)]
+pub(crate) struct FontInfo {
+    pub key: u64,
+    pub spec: Arc<FontSpec>,
+    pub m: LineMetrics,
+}
+
+pub(crate) struct AbsBox<'a> {
+    pub b: &'a LBox,
+    pub id: u32,
+    /// Containing block element (None: initial containing block / viewport).
+    pub cb: Option<NodeId>,
+}
+
+pub(crate) struct Ctx<'a> {
+    pub doc: &'a Document,
+    pub fonts: &'a FontDb,
+    pub vw: f32,
+    pub vh: f32,
+    font_cache: RefCell<HashMap<u64, FontInfo>>,
+    shape_cache: RefCell<HashMap<(u64, String), Arc<ShapedRun>>>,
+    pub abs: RefCell<Vec<AbsBox<'a>>>,
+    /// Positioned ancestors of the box being laid out.
+    pub positioned: RefCell<Vec<NodeId>>,
+    /// Text decorations in effect (propagated from decorating ancestors).
+    pub deco: RefCell<Vec<Decoration>>,
+    next_id: Cell<u32>,
+}
+
+impl<'a> Ctx<'a> {
+    pub fn font(&self, s: &ComputedStyle) -> FontInfo {
+        let mut h = DefaultHasher::new();
+        s.font_family.hash(&mut h);
+        s.font_size.to_bits().hash(&mut h);
+        s.font_weight.hash(&mut h);
+        s.italic.hash(&mut h);
+        let key = h.finish();
+        if let Some(f) = self.font_cache.borrow().get(&key) {
+            return f.clone();
+        }
+        let spec = FontSpec { families: (*s.font_family).clone(), size: s.font_size, weight: s.font_weight, italic: s.italic };
+        let m = self.fonts.metrics(&spec);
+        let f = FontInfo { key, spec: Arc::new(spec), m };
+        self.font_cache.borrow_mut().insert(key, f.clone());
+        f
+    }
+
+    pub fn shape(&self, f: &FontInfo, text: &str) -> Arc<ShapedRun> {
+        let k = (f.key, text.to_string());
+        if let Some(r) = self.shape_cache.borrow().get(&k) {
+            return r.clone();
+        }
+        let r = Arc::new(self.fonts.shape(text, &f.spec));
+        self.shape_cache.borrow_mut().insert(k, r.clone());
+        r
+    }
+
+    /// Register an absolutely positioned box; returns its placeholder.
+    pub fn defer_abs(&self, b: &'a LBox, cb: Option<NodeId>, x: f32, y: f32) -> Fragment {
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+        let cb = if b.style.position == cs_css::style::Position::Fixed { None } else { cb };
+        self.abs.borrow_mut().push(AbsBox { b, id, cb });
+        Fragment::new(b.node, b.style.clone(), FragKind::Placeholder(id), Rect::new(x, y, 0.0, 0.0))
+    }
+
+    pub fn nearest_positioned(&self) -> Option<NodeId> {
+        self.positioned.borrow().last().copied()
+    }
+}
+
+/// Lay out `doc` for a viewport of `vw`×`vh` CSS px. `images` reports the
+/// state of each `<img>`.
+pub fn layout(doc: &Document, styles: &StyleMap, fonts: &FontDb, images: &dyn Fn(NodeId) -> ImageState, vw: f32, vh: f32) -> LayoutResult {
+    let builder = boxes::Builder { doc, styles, images };
+    let Some(root_box) = builder.build_root() else { return LayoutResult::empty() };
+    let ctx = Ctx {
+        doc,
+        fonts,
+        vw,
+        vh,
+        font_cache: RefCell::new(HashMap::new()),
+        shape_cache: RefCell::new(HashMap::new()),
+        abs: RefCell::new(Vec::new()),
+        positioned: RefCell::new(Vec::new()),
+        deco: RefCell::new(Vec::new()),
+        next_id: Cell::new(0),
+    };
+    let mut root = block::layout_root(&ctx, &root_box);
+    absolutize(&mut root, 0.0, 0.0);
+    resolve_abs(&ctx, &mut root);
+
+    // canvas background: root, else <body> (HTML)
+    let mut canvas_background = Color::WHITE;
+    let mut background_node = None;
+    let root_bg = root.style.resolve(root.style.background_color);
+    if !root_bg.is_transparent() {
+        canvas_background = root_bg;
+        background_node = root.node;
+    } else if let Some(body) = doc.body() {
+        if let Some(bs) = styles.get(body) {
+            let c = bs.resolve(bs.background_color);
+            if !c.is_transparent() {
+                canvas_background = c;
+                background_node = Some(body);
+            }
+        }
+    }
+    let o = root.overflow_rect();
+    LayoutResult {
+        width: o.right().max(vw),
+        height: o.bottom().max(0.0),
+        root: Some(root),
+        canvas_background,
+        background_node,
+    }
+}
+
+/// Convert parent-relative coordinates into document coordinates.
+pub(crate) fn absolutize(f: &mut Fragment, ox: f32, oy: f32) {
+    f.rect.x += ox;
+    f.rect.y += oy;
+    if let FragKind::Text { baseline, .. } | FragKind::Marker { baseline, .. } = &mut f.kind {
+        *baseline += oy;
+    }
+    let (x, y) = (f.rect.x, f.rect.y);
+    for c in &mut f.children {
+        absolutize(c, x, y);
+    }
+}
+
+/// Second phase: lay out absolutely positioned boxes against their
+/// containing blocks and replace their placeholders.
+fn resolve_abs(ctx: &Ctx, root: &mut Fragment) {
+    for _round in 0..64 {
+        let pending: Vec<AbsBox> = std::mem::take(&mut *ctx.abs.borrow_mut());
+        if pending.is_empty() {
+            return;
+        }
+        // containing blocks (padding boxes) and static positions
+        let mut cbs: HashMap<NodeId, Rect> = HashMap::new();
+        let mut statics: HashMap<u32, (f32, f32, bool)> = HashMap::new();
+        fn scan(f: &Fragment, fixed: bool, cbs: &mut HashMap<NodeId, Rect>, statics: &mut HashMap<u32, (f32, f32, bool)>) {
+            let fixed = fixed || f.fixed;
+            if let FragKind::Placeholder(id) = f.kind {
+                statics.insert(id, (f.rect.x, f.rect.y, fixed));
+            }
+            if f.positioned {
+                if let Some(n) = f.node {
+                    let pb = match f.kind {
+                        FragKind::InlineBox => f.rect,
+                        _ => f.padding_box(),
+                    };
+                    cbs.entry(n).and_modify(|r| *r = r.union(&pb)).or_insert(pb);
+                }
+            }
+            for c in &f.children {
+                scan(c, fixed, cbs, statics);
+            }
+        }
+        scan(root, false, &mut cbs, &mut statics);
+        let mut done: HashMap<u32, Fragment> = HashMap::new();
+        for ab in &pending {
+            let (sx, sy, in_fixed) = statics.get(&ab.id).copied().unwrap_or((0.0, 0.0, false));
+            let fixed = ab.b.style.position == cs_css::style::Position::Fixed;
+            let cb = match ab.cb.and_then(|n| cbs.get(&n)) {
+                Some(r) => *r,
+                None => Rect::new(0.0, 0.0, ctx.vw, ctx.vh),
+            };
+            let mut f = block::layout_abs(ctx, ab.b, cb, (sx, sy));
+            f.fixed = fixed && !in_fixed;
+            done.insert(ab.id, f);
+        }
+        fn replace(f: &mut Fragment, done: &mut HashMap<u32, Fragment>) {
+            for c in f.children.iter_mut() {
+                if let FragKind::Placeholder(id) = c.kind {
+                    if let Some(n) = done.remove(&id) {
+                        *c = n;
+                        continue;
+                    }
+                }
+                replace(c, done);
+            }
+        }
+        replace(root, &mut done);
+    }
+}
+
+#[cfg(test)]
+mod tests;

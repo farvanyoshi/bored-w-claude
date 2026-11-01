@@ -16,6 +16,7 @@ pub fn download_dir() -> PathBuf {
 }
 
 /// Is the Chromium profile at `dir` locked by a running process?
+#[cfg_attr(not(feature = "cef"), allow(dead_code))]
 fn profile_in_use(dir: &std::path::Path) -> bool {
     // Chromium's SingletonLock is a symlink to "<hostname>-<pid>".
     match std::fs::read_link(dir.join("SingletonLock")) {
@@ -32,6 +33,7 @@ fn profile_in_use(dir: &std::path::Path) -> bool {
 
 /// The Chromium profile to use. A persistent profile is shared between
 /// runs; if another cellsurf is using it, fall back to a temporary one.
+#[cfg_attr(not(feature = "cef"), allow(dead_code))]
 pub fn cef_profile(explicit: Option<&str>, temp: bool) -> PathBuf {
     if let Some(p) = explicit {
         return PathBuf::from(p);
