@@ -9,6 +9,7 @@ dependencies = [
  "cs-api",
  "cs-codec",
  "cs-term",
+ "libc",
 ]
 
 [[package]]
