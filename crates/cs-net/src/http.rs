@@ -85,6 +85,9 @@ pub struct Request {
     pub follow_redirects: bool,
     /// Send/accept cookies (credentials: "include"/"same-origin").
     pub with_cookies: bool,
+    /// With `with_cookies`: only while the URL (after redirects) has this
+    /// origin (fetch's `credentials: "same-origin"`).
+    pub cookie_origin: Option<String>,
 }
 
 impl Request {
@@ -96,7 +99,13 @@ impl Request {
             body: Vec::new(),
             follow_redirects: true,
             with_cookies: true,
+            cookie_origin: None,
         }
+    }
+
+    /// Are cookies sent and stored for the request's current URL?
+    pub fn cookies_allowed(&self) -> bool {
+        self.with_cookies && self.cookie_origin.as_ref().is_none_or(|o| *o == self.url.origin())
     }
 }
 
@@ -428,7 +437,7 @@ impl Client {
         add("Accept-Language", "en-US,en;q=0.9");
         add("Accept-Encoding", "gzip, deflate");
         add("Connection", "keep-alive");
-        if req.with_cookies {
+        if req.cookies_allowed() {
             if let Some(c) = self.cookies.lock().unwrap().header_for(url, false) {
                 add("Cookie", &c);
             }
@@ -511,7 +520,7 @@ impl Client {
             }
             break (status, reason, version == "HTTP/1.1", headers);
         };
-        if req.with_cookies {
+        if req.cookies_allowed() {
             let mut jar = self.cookies.lock().unwrap();
             for sc in headers.get_all("set-cookie") {
                 jar.set_from_header(&req.url, sc, false);

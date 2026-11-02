@@ -2339,6 +2339,8 @@ impl Tab for NativeTab {
         c.frame = Frame::new(viewport.width.max(1), viewport.height.max(1));
         c.relayout_all();
         if c.js_on() {
+            // TODO(handoff) step D: re-evaluate matchMedia lists here and
+            // fire `change` on the ones that flipped.
             c.js_task(|js| js.simple(None, "resize", false, false));
         }
     }

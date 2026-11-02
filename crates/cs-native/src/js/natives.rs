@@ -586,6 +586,8 @@ fn run_inserted_scripts(vm: &mut Vm, roots: &[NodeId]) {
                 p.base.clone(),
             )
         };
+        // TODO(handoff) step B: script-inserted module scripts and import
+        // maps: queue an Action for the tab (they run async).
         if kind != ScriptKind::Classic {
             continue;
         }
@@ -1807,6 +1809,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("close", 0, n_close),
         ("log", 2, n_log),
         ("now", 0, n_now),
+        ("resolveModule", 2, super::modules::n_resolve_module),
         ("setTimer", 3, n_set_timer),
         ("clearTimer", 1, n_clear_timer),
         ("raf", 1, n_raf),

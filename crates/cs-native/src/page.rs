@@ -28,6 +28,10 @@ const BLOCKING_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_SHEETS: usize = 120;
 const MAX_IMAGES: usize = 400;
 
+// TODO(handoff) step B: add `Module(url, kind)` (submitted by a new
+// Page::fetch_module through cors::module_request, answered in on_fetch
+// through cors::module_response into a `module_src` list). Step C adds
+// `JsFetch(id)` for fetch()/XHR the same way.
 pub(crate) enum Res {
     Sheet(usize),
     Image(String),
@@ -86,6 +90,8 @@ pub(crate) enum ScriptKind {
     Other,
 }
 
+// TODO(handoff) step B: add ScriptKind::ImportMap (type=importmap) and
+// return Other for classic scripts with a `nomodule` attribute.
 pub(crate) fn script_kind(doc: &Document, n: NodeId) -> ScriptKind {
     if doc
         .element(n)

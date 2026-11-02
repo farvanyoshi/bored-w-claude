@@ -34,6 +34,10 @@ the full software stack. Inspired by
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
+> **Continuing development?** [`HANDOFF.md`](HANDOFF.md) has the project's
+> current state, how to set up an identical environment, and a step-by-step
+> plan for everything left to do.
+
 ## Building
 
 Requirements: Rust (stable), a C/C++ toolchain, `cmake` and `ninja` (used by

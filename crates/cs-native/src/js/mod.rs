@@ -16,6 +16,10 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
+// TODO(handoff): the module loader is written but not wired into the tab
+// yet (see HANDOFF.md, step B); drop this allow then.
+#[allow(dead_code)]
+mod modules;
 mod natives;
 
 use std::cell::RefCell;
@@ -130,6 +134,8 @@ pub(crate) struct HostState {
     /// Event types somebody listens for (from `addEventListener` and `on*`).
     pub wanted: HashMap<String, usize>,
     pub console: Rc<RefCell<Vec<(LogLevel, String)>>>,
+    /// Module scripts, the import map and pending `import()`s.
+    pub modules: modules::ModState,
 }
 
 /// Functions exported by `dom.js` that the tab calls.
@@ -252,6 +258,7 @@ impl Js {
             origin: Instant::now(),
             wanted: HashMap::new(),
             console: console.clone(),
+            modules: modules::ModState::default(),
         }));
         let n = natives::install(&mut vm);
         // only a Rust local holds the primitives while dom.js runs: root them
@@ -270,6 +277,10 @@ impl Js {
                 _ => Err(format!("dom.js: missing hook {name}")),
             }
         };
+        // TODO(handoff) step B: also take dom.js's `importMeta` hook into
+        // host(vm).modules.meta_hook and install vm.host.dynamic_import /
+        // vm.host.import_meta (modules::dynamic_import_hook /
+        // import_meta_hook) once the tab pumps module graphs.
         let hooks = Hooks {
             mouse: get("mouse")?,
             key: get("key")?,
@@ -346,6 +357,8 @@ impl Js {
     }
 
     /// Run microtasks (promise jobs) after a task.
+    // TODO(handoff) step D: after run_jobs, report vm.unhandled rejections
+    // ("Uncaught (in promise) …") and deliver MutationObserver records.
     fn end_task(&mut self) {
         self.vm.run_jobs();
         let f = Value::Obj(self.hooks.end_task);

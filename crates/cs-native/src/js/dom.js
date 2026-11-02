@@ -2821,6 +2821,9 @@
   }
   const screen = Object.create(Screen.prototype);
 
+  // TODO(handoff) step D: localStorage persisted per origin through
+  // natives (shared by tabs, 5 MB quota, storage events); sessionStorage
+  // per tab. Today both are in-memory Maps.
   class Storage {
     constructor() { illegal(); }
     get length() { return this[I].size; }
@@ -2871,6 +2874,8 @@
     return [x === undefined ? cur[0] : +x, y === undefined ? cur[1] : +y];
   };
 
+  // TODO(handoff) step D: `change` events (and addListener) when the
+  // result flips on resize/zoom.
   class MediaQueryList extends EventTarget {
     constructor() { super(); illegal(); }
     get media() { return this[I].q; }
@@ -2880,6 +2885,8 @@
   }
   defineHandlers(MediaQueryList.prototype, ["change"]);
 
+  // TODO(handoff) step D: real records from the mutation natives,
+  // delivered after each task's microtasks.
   class MutationObserver {
     constructor(cb) {
       if (typeof cb !== "function") throw new TypeError("Failed to construct 'MutationObserver': parameter 1 is not of type 'MutationCallback'.");
@@ -3230,6 +3237,8 @@
     reportError,
     atob,
     btoa,
+    // TODO(handoff) step C: fetch, XMLHttpRequest, Headers, Request,
+    // Response, FormData, Blob/File go on the window here.
     structuredClone: (v) => structuredClone(v),
   };
   for (const [k, f] of Object.entries(methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
@@ -3328,6 +3337,16 @@
     },
     endTask() {
       if (touchedDatasets.size) flushDatasets();
+    },
+    // import.meta for a module: its URL and resolve() through the import map
+    importMeta(meta, url, base) {
+      Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });
+      Object.defineProperty(meta, "resolve", {
+        value: function resolve(specifier) {
+          return N.resolveModule(String(specifier), base);
+        },
+        writable: true, enumerable: true, configurable: true,
+      });
     },
   };
 });

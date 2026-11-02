@@ -8,6 +8,10 @@
 //! kelp engine ([`js`]): one VM per document, a DOM self-hosted in
 //! `js/dom.js`, terminal input dispatched as DOM events.
 
+// TODO(handoff): used by module scripts and fetch/XHR once they are wired
+// up (see HANDOFF.md, steps B and C); drop this allow then.
+#[allow(dead_code)]
+mod cors;
 mod js;
 mod page;
 mod tab;
@@ -35,6 +39,8 @@ pub struct NativeOptions {
     /// Override the User-Agent (default: cs_net's honest native-engine UA).
     pub user_agent: Option<String>,
     /// Don't run page scripts (`--no-js`).
+    // TODO(handoff) step D: `storage_dir: Option<PathBuf>` for
+    // localStorage (None = in memory, e.g. --temp-profile).
     pub disable_javascript: bool,
 }
 

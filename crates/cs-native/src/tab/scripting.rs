@@ -300,6 +300,8 @@ impl TabCore {
         let Some(p) = self.page.as_ref() else { return };
         match script_kind(&p.doc, n) {
             ScriptKind::Classic => {}
+            // TODO(handoff) step B: prepare the module script here instead of
+            // warning (Js::prepare_module_script, then deferred/async queue).
             ScriptKind::Module => {
                 if !self.module_warned {
                     self.module_warned = true;
@@ -366,6 +368,10 @@ impl TabCore {
         }
     }
 
+    // TODO(handoff) step B: a queued node is ready when its classic source
+    // arrived OR its module graph settled (Js::module_script_settled); run
+    // modules with Js::run_module. Also add pump_modules() and call it from
+    // pump_scripts() and js_wakeup().
     fn run_ready_scripts(&mut self) {
         loop {
             let Some(p) = self.page.as_mut() else { return };
