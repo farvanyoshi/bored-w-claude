@@ -1,8 +1,13 @@
 # cellsurf architecture
 
+> Each crate's own `README.md` has a file map (start at
+> [`crates/README.md`](crates/README.md)). The plan for the remaining work
+> and the development setup are in [`HANDOFF.md`](HANDOFF.md).
+
 cellsurf is a web browser that runs **inside a terminal**. Web pages are drawn
-as real pixels using the terminal's image protocols (**Sixel** or the
-**iTerm2 inline image** protocol, with a Unicode half-block fallback), and the
+as real pixels using the terminal's image protocols (the **Kitty graphics
+protocol**, **Sixel** or the **iTerm2 inline image** protocol, with a Unicode
+half-block fallback), and the
 **mouse works directly**: hover, click, middle-click, wheel, mouse
 back/forward buttons.
 
@@ -14,9 +19,9 @@ It has **two interchangeable page engines** behind one Rust trait:
 | `native` | Our own engine written from scratch: HTML parser, DOM, CSS, layout, paint, fonts, image codecs, HTTP | **kelp**, our own JS engine |
 
 Everything between the engine's pixel buffer and your terminal (tiling,
-change detection, the Sixel encoder, the iTerm2/PNG/DEFLATE encoder, mouse
-and keyboard decoding, the browser UI) is written from scratch and shared by
-both engines.
+change detection, the Kitty and Sixel encoders, the iTerm2/PNG/DEFLATE
+encoder, mouse and keyboard decoding, the browser UI) is written from scratch
+and shared by both engines.
 
 ## How a page reaches the screen
 
@@ -39,6 +44,8 @@ both engines.
                                    │  + shell overlays (hint labels, menus)
                                    ▼
  [cs-term] tile diff (cell-aligned, hashed) → encoders in parallel:
+             Kitty APC G (24-bit RGB, [cs-codec] zlib; one image id per tile;
+                          Unicode placeholders inside tmux)
              Sixel (fixed 256-color palette, ordered dither, RLE)
              iTerm2 OSC 1337 (PNG via [cs-codec] deflate)
              Unicode ▀ half-blocks (24-bit color fallback)
@@ -56,7 +63,9 @@ In words:
    updates the page and repaints the parts that changed into an RGBA frame.
 4. **Output.** `cs-term` splits the frame into tiles aligned to terminal
    cells, re-encodes only tiles whose pixels changed, and writes them to the
-   terminal in one burst, at most 30 times per second.
+   terminal in one burst, at most 30 times per second. The protocol is
+   picked at startup: Kitty if the terminal answers Kitty's graphics query,
+   else iTerm2, Sixel or half-blocks.
 
 ## Crates
 
@@ -66,7 +75,7 @@ In words:
 |---|---|
 | `cs-api` | The `Engine`/`Tab` traits and shared types (`Frame`, `Viewport`, `MouseInput`, `KeyInput`, `TabEvent`, …). |
 | `cs-codec` | base64, CRC-32, Adler-32, DEFLATE encoder + decoder, zlib, gzip, PNG encoder + decoder (later JPEG, GIF, BMP). |
-| `cs-term` | Raw terminal mode, capability probing, input/mouse parsing, Sixel / iTerm2 / half-block encoders, tile diffing, frame pacing. |
+| `cs-term` | Raw terminal mode, capability probing, input/mouse parsing, Kitty / Sixel / iTerm2 / half-block encoders, tmux passthrough, tile diffing, frame pacing; `VirtualScreen`, a model terminal for tests. |
 | `cellsurf` | The executable: browser shell, CLI, config, bookmarks, history, headless dump modes. |
 
 ### CEF engine
@@ -79,16 +88,106 @@ In words:
 
 | Crate | Role |
 |---|---|
-| `kelp` | JavaScript engine: lexer, parser, compiler to bytecode, VM, garbage collector, built-ins, regex engine. |
+| `kelp` | JavaScript engine: lexer, parser, compiler to bytecode, VM, garbage collector, built-ins, regex engine, ES modules. Its `test262` binary runs the official conformance suite in crash-isolated worker processes and publishes per-directory pass rates (`crates/kelp/test262/RESULTS.md`) and a regression baseline (`baseline.tsv`). |
 | `cs-net` | URL parsing, HTTP/1.1 client, cookies, gzip, proxies; TLS via `rustls`. |
 | `cs-html` | HTML tokenizer + tree builder. |
 | `cs-dom` | Arena-allocated DOM tree. |
-| `cs-css` | CSS parser, selector matching, cascade, computed values. |
+| `cs-css` | CSS Syntax 3 parser (with nesting), selectors, `@media`/`@supports`, cascade, `var()`/`calc()`, computed values, UA stylesheet. |
 | `cs-layout` | Box tree; block, inline, flex, table, float and positioned layout; hit testing. |
-| `cs-paint` | Display lists and rasterization into the frame. |
+| `cs-paint` | Paints fragment trees in CSS painting order (stacking contexts, floats, positioned layers) with `cs-gfx`. |
 | `cs-font` | TrueType parser and anti-aliased glyph rasterizer. |
 | `cs-gfx` | 2D drawing primitives (blending, clipping, scaling). |
-| `cs-native` | Glue: the page, Web APIs exposed to kelp, event loop. |
+| `cs-native` | The `Engine`/`Tab` implementation: page loading (render-blocking stylesheets, images decoded on worker threads, incremental parsing around scripts), history, input as DOM events, forms, find, hints, and the Web APIs exposed to kelp (`js/`: a VM per document, the DOM self-hosted in `dom.js`). |
+
+## ES modules in kelp
+
+kelp compiles a module body as a function (an async one when it uses
+top-level `await`) whose top-level bindings all live in one heap
+environment, the same kind of `Env` closures use for captured variables.
+An export is therefore just a slot `(module, index)` in that environment.
+
+- **Parse** (`parser.rs`, `parse_module`): always strict. It collects the
+  module's import entries, export entries and requested specifiers, and
+  reports the module's early errors (duplicate exports, exporting an
+  undeclared name, import attributes other than `type: "json"`).
+- **Load** (`module.rs`): the host supplies a loader,
+  `(specifier, referrer) → (url, source)`, and kelp keeps a module map keyed
+  by URL, so each module is compiled once. A JSON module becomes a
+  synthetic record with a single `default` slot.
+- **Link:** every import is resolved to a slot of the exporting module, or
+  to a namespace object, following re-exports and `export *`. A name
+  exported by two different stars is ambiguous and dropped, and `default`
+  never travels through a star. A missing or ambiguous name is a
+  `SyntaxError`, as the spec wants. Resolution is iterative or
+  stack-guarded, so cyclic graphs terminate.
+- **Live bindings:** an imported name compiles to `GetImport(i)`, which
+  reads the current value of the exporter's slot at every access, so
+  `count++` in one module is visible in another. Assigning to an import is
+  a `TypeError`. A namespace object (`import * as ns`) is a special object
+  kind with a null prototype, sorted keys and `@@toStringTag "Module"`;
+  its property reads go to the same slots, and writes fail.
+- **Evaluate:** a post-order walk of the graph (cycles allowed: a module
+  already evaluating is skipped) produces the list of module bodies. A
+  small self-hosted async driver runs them in order and awaits the ones
+  that return a promise, so top-level `await` reuses the existing async
+  machinery. The result is a promise. Errors are cached on the failing
+  record, so importing a broken module again rejects with the same error.
+- **`import()` and `import.meta`:** `import()` works in scripts and
+  modules. It loads, links and evaluates through the same path and settles
+  its promise with the namespace. An embedder that fetches asynchronously
+  (the browser) takes the request through a host hook and calls
+  `finish_dynamic_import` later. `import.meta` is a null-prototype object
+  with `url`, which the host can extend (`resolve` in the browser).
+
+## JavaScript in the native engine
+
+Each document gets its own kelp VM (`crates/cs-native/src/js`).
+
+**Lending.** kelp's native functions only receive `&mut Vm`. So for every
+entry into JavaScript (a script, an event, a timer callback) the tab moves
+its `Page` (document, styles, layout) into the VM's host data, then takes it
+back when the call returns. Natives therefore read and change the document
+directly. Things beyond the page, such as navigation, focus, dialogs, new
+tabs and script fetches, are queued as actions that the tab applies
+afterwards.
+
+**Wrappers.** Each DOM node gets exactly one JavaScript object, a kelp host
+object holding the node id. Its prototype comes from the class `dom.js`
+registered for that node type or tag (`HTMLInputElement`, `Text`, …).
+Wrappers stay rooted for the page's lifetime, so expando properties and
+listeners survive.
+
+**The DOM in JavaScript.** The DOM itself is written in JavaScript
+(`dom.js`), like kelp's own `prelude.js`. It receives about 80 primitives
+(`parent`, `attr`, `insert`, `query`, `rects`, …) as an argument, so pages
+can't reach them. Listeners live in JavaScript too, which makes GC rooting
+free, and event dispatch is the DOM spec's capture → target → bubble walk.
+
+**Input.** The tab turns terminal input into events (`mousedown`, `click`,
+`keydown`, `input`, …). It runs the default action (follow a link, submit a
+form, edit text) only when no listener prevented it. Clicks go through the
+same `dom.js` path as `el.click()`, so activation works the same either way:
+checkbox toggling, label forwarding, implicit submission.
+
+**Scripts and parsing.** The HTML parser pauses at every `</script>`.
+Parser-blocking scripts are fetched while the parser waits; `defer` scripts
+run after parsing, `async` ones whenever they load. `document.write`
+inserts into the parser at the current position. `DOMContentLoaded` and
+`load` fire once their conditions hold.
+
+**Containment.** A hostile or broken page must not take the browser down:
+- **Deadline:** each task is stopped after 3 s.
+- **Stack guard:** the parser, compiler, RegExp engine and recursive
+  builtins check the remaining native stack (`kelp::stack`, which compares
+  the address of a local with one recorded at the outermost entry). Deep
+  nesting becomes a JavaScript error, not an abort.
+- **Panics:** every entry runs under `catch_unwind`. A kelp panic turns
+  JavaScript off for that page, and cs-term's panic hook leaves the
+  terminal alone for such contained panics.
+- **Tree depth:** the HTML parser flattens nesting past 512 elements, as
+  Chromium does. The cascade gives no style to anything deeper that a
+  script builds, so the recursive layout and paint stay bounded. Cloning
+  and serializing are iterative.
 
 ## Third-party code
 
@@ -104,6 +203,27 @@ Everything else — compression, PNG, Sixel, the HTML/CSS engine, the JS
 engine, fonts — is implemented in this repository.
 
 ## Terminal protocols in one paragraph each
+
+**Kitty graphics** (kitty, Ghostty, WezTerm, Konsole, …): an image is sent as
+`ESC _ G <keys> ; <base64> ESC \`, split into chunks of at most 4096 bytes
+(`m=1` on all but the last). cellsurf sends each tile as raw RGB (`f=24`),
+zlib-compressed (`o=z`), placed at the cursor (`a=T`) and scaled to the tile's
+cells (`c`, `r`) without moving the cursor (`C=1`). Every tile slot has its
+own image id; re-sending an id replaces that image, so the terminal holds at
+most one image per tile. Kitty draws images on a layer separate from text,
+so tiles use a z-index below INT32_MIN/2, which puts them under any cell with
+a non-default background. cellsurf's menus, dialogs and hint labels all have
+backgrounds, so they cover the page as with Sixel. When one closes, the
+renderer only erases those cells (`CSI n X`) instead of re-sending the
+pixels, because the image is still there underneath. Inside tmux, images are
+created as *virtual placements* (`U=1`) through tmux's passthrough. The
+tiles are then written as text: U+10EEEE cells whose foreground colour holds
+the image id and whose combining diacritics hold the row, column and id high
+byte. tmux stores and redraws that text like any other, and the outer
+terminal shows the image. Support is detected with Kitty's `a=q` query, or
+inside tmux by asking tmux about the attached client. Images are deleted
+when a renderer is replaced and when cellsurf exits (`a=d,d=Z` at our
+z-index, or `d=I` per id for virtual placements).
 
 **Sixel** (DEC, 1980s; supported by xterm, foot, WezTerm, mlterm, contour,
 Windows Terminal, …): an image is sent as `ESC P q … ESC \`. Pixels are

@@ -1,0 +1,9 @@
+[package]
+name = "cs-html"
+description = "From-scratch HTML tokenizer, tree builder and serializer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-dom.workspace = true

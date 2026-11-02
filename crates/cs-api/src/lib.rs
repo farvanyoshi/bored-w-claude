@@ -215,12 +215,21 @@ pub trait Tab {
     /// Evaluate JavaScript in the page; the result arrives as
     /// [`TabEvent::JsResult`] with the returned id.
     fn eval_js(&mut self, code: &str) -> u64;
+    /// Scroll to the top (`bottom = false`) or the bottom of the page.
+    fn scroll_to_edge(&mut self, bottom: bool) {
+        if bottom {
+            self.eval_js("window.scrollTo(0,Math.max(document.body?document.body.scrollHeight:0,document.documentElement.scrollHeight));void 0");
+        } else {
+            self.eval_js("window.scrollTo(0,0);void 0");
+        }
+    }
     /// Ask for clickable elements; arrives as [`TabEvent::HintTargets`].
     fn request_hints(&mut self);
     fn respond_dialog(&mut self, id: u64, response: DialogResponse);
 
-    /// The current rendering of the viewport (device pixels, RGBA).
-    fn frame(&self) -> &Frame;
+    /// The current rendering of the viewport (device pixels, RGBA). The
+    /// guard must be dropped before the engine is pumped again.
+    fn frame(&self) -> FrameGuard<'_>;
     /// Rectangles of [`Tab::frame`] that changed since the last call.
     fn take_damage(&mut self) -> Vec<Rect>;
     fn poll_events(&mut self) -> Vec<TabEvent>;
@@ -228,6 +237,9 @@ pub trait Tab {
     /// Begin closing; the tab must not be used afterwards.
     fn close(&mut self);
 }
+
+/// Read access to a tab's frame (a plain reference or a `RefCell` guard).
+pub type FrameGuard<'a> = Box<dyn std::ops::Deref<Target = Frame> + 'a>;
 
 /// Wakes the shell's event loop from any thread.
 pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;

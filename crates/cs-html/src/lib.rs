@@ -1,0 +1,193 @@
+//! # cs-html — HTML parsing from scratch
+//!
+//! * [`tokenizer`]: the HTML tokenizer (tags, attributes, comments,
+//!   doctypes, raw text, character references from [`entities`])
+//! * [`builder`]: tree construction into a [`cs_dom::Document`]; resumable
+//!   at every `</script>` so a JS engine can run scripts (and
+//!   `document.write`) during parsing
+//! * [`serialize`]: `innerHTML` / `outerHTML` and a debug dump
+
+pub mod builder;
+pub mod entities;
+pub mod serialize;
+pub mod tokenizer;
+
+pub use builder::{Parser, Step};
+use cs_dom::{Document, NodeId};
+
+/// Parse a whole document, ignoring scripts.
+pub fn parse_document(html: &str, scripting: bool) -> Document {
+    let mut doc = Document::new();
+    let mut p = Parser::new(html, scripting);
+    while let Step::Script(_) = p.run(&mut doc) {}
+    doc
+}
+
+/// Parse `html` in the context of element `context` (for `innerHTML`).
+/// Returns the new (detached) top-level nodes.
+pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
+    Parser::parse_fragment(doc, context, html, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cs_dom::ROOT;
+
+    fn body_dump(html: &str) -> String {
+        let doc = parse_document(html, false);
+        let body = doc.body().expect("body");
+        let mut out = String::new();
+        for c in doc.children(body) {
+            out.push_str(&serialize::outer_html(&doc, c));
+        }
+        out
+    }
+
+    #[test]
+    fn implied_structure() {
+        let doc = parse_document("<title>T</title><p>x", false);
+        let d = serialize::dump(&doc, ROOT);
+        assert_eq!(d, "| <html>\n|   <head>\n|     <title>\n|       \"T\"\n|   <body>\n|     <p>\n|       \"x\"\n");
+        assert_eq!(doc.title(), "T");
+    }
+
+    #[test]
+    fn implied_end_tags() {
+        assert_eq!(body_dump("<p>One<p>Two"), "<p>One</p><p>Two</p>");
+        assert_eq!(
+            body_dump("<ul><li>a<li>b</ul>"),
+            "<ul><li>a</li><li>b</li></ul>"
+        );
+        assert_eq!(
+            body_dump("<dl><dt>t<dd>d<dt>u</dl>"),
+            "<dl><dt>t</dt><dd>d</dd><dt>u</dt></dl>"
+        );
+        assert_eq!(body_dump("<p>a<div>b</div>"), "<p>a</p><div>b</div>");
+        assert_eq!(body_dump("x</p>y"), "x<p></p>y");
+        assert_eq!(body_dump("<h1>a<h2>b"), "<h1>a</h1><h2>b</h2>");
+        assert_eq!(
+            body_dump("<select><option>a<option>b</select>"),
+            "<select><option>a</option><option>b</option></select>"
+        );
+    }
+
+    #[test]
+    fn tables() {
+        assert_eq!(
+            body_dump("<table><tr><td>1<td>2</tr></table>"),
+            "<table><tbody><tr><td>1</td><td>2</td></tr></tbody></table>"
+        );
+        // text directly in a table is foster-parented before it
+        assert_eq!(
+            body_dump("<table>foo<tr><td>x</td></tr></table>"),
+            "foo<table><tbody><tr><td>x</td></tr></tbody></table>"
+        );
+        assert_eq!(
+            body_dump("<table><thead><tr><th>h</th></tr><tbody><tr><td>c</td></tr></table>"),
+            "<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>c</td></tr></tbody></table>"
+        );
+    }
+
+    #[test]
+    fn formatting_reconstruction() {
+        assert_eq!(
+            body_dump("<p><b>x</p><p>y"),
+            "<p><b>x</b></p><p><b>y</b></p>"
+        );
+        assert_eq!(
+            body_dump("<a href=1>a<a href=2>b"),
+            "<a href=\"1\">a</a><a href=\"2\">b</a>"
+        );
+    }
+
+    #[test]
+    fn raw_text_and_entities() {
+        assert_eq!(
+            body_dump("<p title=\"a&amp;b\">&lt;x&gt; &copy;</p>"),
+            "<p title=\"a&amp;b\">&lt;x&gt; ©</p>"
+        );
+        assert_eq!(
+            body_dump("<textarea>\n<b>a</b></textarea>"),
+            "<textarea>&lt;b&gt;a&lt;/b&gt;</textarea>"
+        );
+        assert_eq!(body_dump("<pre>\nline</pre>"), "<pre>line</pre>");
+        let doc = parse_document("<style>p > a { }</style><body>", false);
+        assert!(serialize::inner_html(&doc, doc.head().unwrap()).contains("p > a"));
+    }
+
+    #[test]
+    fn scripts_pause_parsing_and_document_write() {
+        let mut doc = Document::new();
+        let mut p = Parser::new("<script>w()</script><p>after</p>", true);
+        match p.run(&mut doc) {
+            Step::Script(s) => {
+                assert_eq!(doc.text_content(s), "w()");
+                p.write("<b>written</b>");
+                p.write("<i>in order</i>");
+            }
+            Step::Done => panic!("expected a script"),
+        }
+        assert_eq!(p.run(&mut doc), Step::Done);
+        let body = doc.body().unwrap();
+        assert_eq!(
+            serialize::inner_html(&doc, body),
+            "<b>written</b><i>in order</i><p>after</p>"
+        );
+    }
+
+    #[test]
+    fn nesting_is_capped() {
+        // 100k unclosed divs: parsed in linear time, at most MAX_TREE_DEPTH deep
+        let html = "<div>".repeat(100_000) + "x";
+        let start = std::time::Instant::now();
+        let doc = parse_document(&html, false);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        let depth = doc
+            .descendants(ROOT)
+            .map(|n| doc.ancestors(n).count())
+            .max()
+            .unwrap();
+        assert!(depth <= builder::MAX_TREE_DEPTH + 2, "{depth}");
+        assert_eq!(
+            doc.descendants(ROOT).filter(|&n| doc.is(n, "div")).count(),
+            100_000
+        );
+        // serializing a deep tree doesn't recurse
+        let mut d = Document::new();
+        let mut cur = ROOT;
+        for _ in 0..200_000 {
+            let e = d.create_element("b", cs_dom::Namespace::Html, vec![]);
+            d.append_child(cur, e);
+            cur = e;
+        }
+        assert_eq!(
+            serialize::outer_html(&d, d.node(ROOT).first_child.unwrap()).len(),
+            7 * 200_000
+        );
+        let copy = d.deep_clone(ROOT);
+        assert_eq!(d.descendants(copy).count(), 200_001);
+    }
+
+    #[test]
+    fn fragments() {
+        let mut doc = parse_document("<ul id=l></ul>", false);
+        let ul = doc.get_element_by_id("l").unwrap();
+        let kids = parse_fragment(&mut doc, ul, "<li>a<li>b <i>c</i>");
+        for k in kids {
+            doc.append_child(ul, k);
+        }
+        assert_eq!(
+            serialize::inner_html(&doc, ul),
+            "<li>a</li><li>b <i>c</i></li>"
+        );
+    }
+
+    #[test]
+    fn svg_and_comments() {
+        assert_eq!(
+            body_dump("<svg viewBox=\"0 0 1 1\"><circle r=1 /></svg><!--c--><p>x"),
+            "<svg viewBox=\"0 0 1 1\"><circle r=\"1\"></circle></svg><!--c--><p>x</p>"
+        );
+    }
+}

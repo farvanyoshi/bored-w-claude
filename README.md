@@ -1,38 +1,312 @@
 # cellsurf
 
-A **mouse-aware terminal web browser** that draws pages as pixels using
-**Sixel** or **iTerm2 inline images** (with a half-block fallback), with two
-page engines:
+A **mouse-aware terminal web browser**. Pages are drawn as real pixels with
+the **Kitty graphics protocol**, **Sixel** or **iTerm2 inline images** (with a
+Unicode half-block fallback for any truecolor terminal), and the mouse works
+directly on the page: hover,
+click, double-click, drag, wheel, middle-click, right-click menu, and the
+back/forward mouse buttons.
 
-* **cef** — Chromium via CEF, for the full modern web (V8 JavaScript).
-* **native** — a from-scratch engine (HTML, CSS, layout, fonts, codecs, HTTP)
-  with **kelp**, a from-scratch JavaScript engine.
+Two page engines sit behind one interface:
 
-Inspired by [brow6el](https://codeberg.org/janantos/brow6el). See
-[ARCHITECTURE.md](ARCHITECTURE.md) for the full software stack.
+* **cef** — Chromium via CEF (Chromium Embedded Framework) in off-screen
+  rendering mode: the full modern web, V8 JavaScript.
+* **native** — a from-scratch engine (HTML, CSS, layout, fonts, image codecs,
+  HTTP). It renders and navigates real pages today (see
+  [Native engine status](#native-engine-status)). Its JavaScript engine,
+  **kelp**, is also written from scratch (see [kelp](#kelp-javascript-engine));
+  hooking it up to the native engine's DOM is the next step.
 
-> Status: under active development. Milestones land in order: codecs →
-> terminal layer → CEF engine + browser shell → native engine → kelp.
+Everything between the engine's pixels and your terminal — tiling and change
+detection, the Kitty and Sixel encoders, the PNG/DEFLATE encoder for iTerm2,
+terminal probing, keyboard and SGR mouse decoding, the whole browser UI — is written
+from scratch in this repository. See [ARCHITECTURE.md](ARCHITECTURE.md) for
+the full software stack. Inspired by
+[brow6el](https://codeberg.org/janantos/brow6el).
+
+```
+┌ 1:Example Domain ▏ 2:Hacker News ▏ + ───────────────────────────────┐
+│ ◀  ▶  ⟳  ⌂  🔒example.com/                                    cef  │
+│                                                                     │
+│             (the page, as Kitty / Sixel / iTerm2 images)            │
+│                                                                     │
+│ NORMAL  https://iana.org/help/example-domains       sixel  1/2      │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+> **Continuing development?** [`HANDOFF.md`](HANDOFF.md) has the project's
+> current state, how to set up an identical environment, and a step-by-step
+> plan for everything left to do.
 
 ## Building
 
-Requirements: Rust (stable), a C/C++ toolchain, `cmake` and `ninja` (for the
-CEF wrapper), and on Linux the usual Chromium runtime libraries (NSS, GTK/ATK,
-libgbm, libxkbcommon, ALSA, CUPS…).
+Requirements: Rust (stable), a C/C++ toolchain, `cmake` and `ninja` (used by
+the CEF build script), and on Linux the usual Chromium runtime libraries
+(NSS, ATK, libgbm, libxkbcommon, ALSA, CUPS…).
 
 ```bash
-# Optional: fetch CEF with curl (works behind TLS-intercepting proxies)
-./tools/fetch-cef.sh
+./tools/fetch-cef.sh      # optional: fetch CEF 156 with curl (works behind TLS proxies)
 cargo build --release
+./target/release/cellsurf https://example.com
 ```
 
 `CEF_PATH` defaults to `.cache/cef` inside the repository (see
-`.cargo/config.toml`). Without running the script, the build downloads CEF
-by itself on first build (~330 MB).
+`.cargo/config.toml`). Without the script, the first build downloads CEF
+(~330 MB) by itself. The CEF runtime files are copied next to the binary and
+found through an `$ORIGIN` rpath.
+
+A native-engine-only build (no Chromium at all):
+`cargo build --release --no-default-features`.
+
+## Terminals
+
+| Terminal | Protocol picked | Notes |
+|---|---|---|
+| kitty, Ghostty, WezTerm, Konsole (anything that answers Kitty's graphics query) | Kitty | 24-bit RGB tiles, kept by the terminal; menus and dialogs cover them without re-sending pixels |
+| xterm (`-ti vt340`), foot, mlterm, contour, Windows Terminal, VS Code | Sixel | SGR-Pixels mouse where supported |
+| iTerm2, mintty | iTerm2 | PNG tiles, cell-unit placement |
+| tmux 3.3+ inside kitty/Ghostty/WezTerm with `set -g allow-passthrough on` | Kitty (Unicode placeholders) | tmux keeps the placeholder text in place; otherwise tmux gets Sixel (if built with it) or half-blocks |
+| anything else with 24-bit color | half-blocks | `▀` with fg/bg colors |
+
+Detection uses DA1, XTVERSION, `CSI 16 t`, XTSMGRAPHICS and DECRQM probes
+plus Kitty's graphics query (`ESC _ G i=31,…,a=q`), all answered before a DA1
+sentinel. Inside tmux, which keeps such queries to itself, cellsurf asks tmux
+for the attached client's terminal and its `allow-passthrough` setting.
+Override with `--protocol` or `:protocol kitty|sixel|iterm2|blocks` at
+runtime; `CELLSURF_KITTY_PLACEHOLDERS=1` forces Kitty's placeholder mode
+outside tmux. For xterm use
+`xterm -ti vt340 -xrm 'XTerm*numColorRegisters:256'`.
+
+Without an X11/Wayland display (e.g. over SSH) Chromium runs with its headless
+Ozone platform automatically (`--headless` / `--no-headless` to force).
+
+## Keys (NORMAL mode)
+
+| Keys | Action |
+|---|---|
+| `o` / `O`, `t` | open URL here / in a new tab (`ge` edits the current URL) |
+| `f` / `F` | follow a link by hint label (here / new background tab) |
+| `j` `k` `h` `l`, arrows | scroll |
+| `d` / `u`, `Space` / `PgDn` / `PgUp` | half page / page |
+| `gg` / `G` | top / bottom |
+| `H` / `L` | back / forward |
+| `r` / `R` | reload / reload ignoring cache |
+| `J` `K`, `gt` `gT`, `g1`…`g9` | switch tabs |
+| `x` / `X` | close tab / reopen closed tab |
+| `/`, `n` / `N` | find in page, next / previous match |
+| `+` `-` `0` | zoom in / out / reset |
+| `B` / `b` | bookmark page / bookmarks list |
+| `y` | copy URL (OSC 52) |
+| `c` | JavaScript console (evaluate in the page) |
+| `E` | open the page in the other engine |
+| `i` / `Esc` | INSERT mode (keys go to the page) / back to NORMAL |
+| `:` | command: `open URL`, `tabopen URL`, `engine NAME`, `zoom N`, `protocol P`, `js CODE`, `stats`, `q` |
+| `?` | help, `q` / `Ctrl-Q` quit |
+
+Unbound keys (Enter, Tab, …) go to the page. Clicking a text field switches
+to INSERT mode automatically.
+
+**Mouse:** everything in the viewport goes to the page; middle-click opens
+links in a new tab; right-click opens cellsurf's menu (Shift+right-click
+sends it to the page); click tabs to switch (middle-click closes), the `+`
+for a new tab, toolbar buttons, and the URL to edit it.
+
+## Native engine status
+
+`--engine native` (or `E` on any page) uses the from-scratch stack. Working
+now: HTML parsing per the WHATWG tree-construction rules; CSS cascade with
+`@media`/`@supports`/`@import`, `var()`, `calc()`, nesting; block, inline,
+float, flexbox, table and absolute/fixed layout; PNG/JPEG/GIF/BMP images,
+gradients, borders, text decorations, form controls; links, history,
+hover/cursor/status, typing into forms and GET/POST submission,
+find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
+Not yet: CSS grid, SVG, WebP, transforms and inner scrolling. Pages that
+need these work in the Chromium engine — press `E` to compare.
+
+### JavaScript in the native engine
+
+Each page gets its own kelp VM. Scripts run in document order:
+- inline scripts, and external ones (the parser waits for them);
+- `defer` and `async` scripts;
+- scripts that other scripts insert;
+- `document.write` while the page is parsing.
+
+The DOM is written in JavaScript (`crates/cs-native/src/js/dom.js`), on top
+of about 80 primitives in Rust. It covers:
+- **Document tree:** nodes, elements and their HTML subclasses, text,
+  fragments; queries with CSS selectors; `innerHTML`; `classList`,
+  `dataset` and inline `style`.
+- **Forms:** values, checkboxes, selects, submission.
+- **Layout and style:** layout queries (`getBoundingClientRect`, `offset*`,
+  `client*`, scrolling) and `getComputedStyle`.
+- **Events:** capture and bubbling, `preventDefault`, inline `on…`
+  handlers.
+- **Timers:** `setTimeout`, `setInterval`, `requestAnimationFrame`.
+- **Window:** `location`, `history.pushState`, URL/URLSearchParams,
+  `DOMParser`, `atob`/`btoa`, (in-memory) `localStorage`.
+
+**Terminal input becomes DOM events:**
+- the mouse gives `mousedown`/`mouseup`/`click`, hover gives
+  `mouseover`/`mouseenter`, plus the matching pointer events;
+- keys give `keydown`/`keypress`/`keyup`, typing gives `input`/`change`;
+- also `focus`/`blur`, `submit`, `wheel`, `scroll` and `resize`.
+
+Following a link, submitting a form or editing text happens only if no
+listener cancelled it. The `c` console evaluates in the page and shows its
+`console.log` output.
+
+**Not yet** (planned next):
+- `fetch`/XMLHttpRequest;
+- persistent storage;
+- MutationObserver callbacks;
+- modules (`type=module` scripts are skipped, `nomodule` ones run);
+- Proxy-based APIs: new `dataset` keys are written back at the end of each
+  task.
+
+`confirm()` returns false and `prompt()` returns null: there's no nested
+event loop for blocking dialogs. `alert()` shows a non-blocking dialog.
+
+**Hostile pages can't take cellsurf down:**
+- each task (a script, an event, a timer) is stopped after 3 s;
+- deeply nested code or data raises a JavaScript error instead of
+  overflowing the stack;
+- a crash inside the engine only turns JavaScript off for that page;
+- trees nested deeper than 512 elements are flattened by the parser, and
+  anything deeper that scripts build isn't rendered.
+
+`--no-js` (or `javascript = false` in the config) turns scripts off.
+
+## kelp (JavaScript engine)
+
+`crates/kelp` is a JavaScript engine written from scratch in safe Rust
+(`#![forbid(unsafe_code)]`): lexer → parser → scope analysis and bytecode
+compiler → stack VM with heap-allocated frames → mark-and-sweep garbage
+collector. Builtins that take callbacks (`map`, `sort`, `Array.from`, the
+Promise combinators…) are self-hosted in `src/prelude.js`.
+
+Supported today: the ES2023 language except `with` — classes (fields,
+private members, static blocks, `super`), destructuring, spread, template
+literals, generators, async generators and `for await`, `async`/`await`
+with a spec-ordered microtask queue, optional chaining, labeled
+statements, `eval`/`Function` (global scope), and **ES modules**:
+`import`/`export` in all their forms, live bindings, cyclic graphs,
+`export *` and `export * as ns`, namespace objects, top-level `await`,
+`import()` (from scripts too), `import.meta` and JSON modules
+(`with { type: "json" }`). Builtins: Object,
+Function, Array, String, Number, Boolean, Symbol, Error types, Math, JSON,
+Promise, Reflect, Map/Set (incl. the ES2025 set methods), WeakMap/WeakSet/
+WeakRef (really weak: the collector treats WeakMap entries as ephemerons),
+Date (ISO and common human formats), URI functions, `console`, and
+**RegExp** on a from-scratch backtracking engine (`src/regex.rs`: lookaround,
+named groups, backreferences, `\p{…}`, the `dgimsuvy` flags, Annex B syntax,
+a step budget against catastrophic backtracking).
+
+```bash
+cargo run --release -p kelp                    # REPL
+cargo run --release -p kelp -- file.js         # run a script
+cargo run --release -p kelp -- main.mjs        # run a module graph (.mjs, or --module FILE)
+cargo run --release -p kelp -- -e '[3,1,2].sort()'
+cargo run --release -p kelp -- --dump-bytecode file.js
+KELP_GC_STRESS=1 cargo run -p kelp -- file.js  # collect after every allocation
+```
+
+### Conformance: test262
+
+The `test262` binary (`crates/kelp/src/bin/test262.rs`) runs
+[test262](https://github.com/tc39/test262), the official ECMAScript
+conformance suite, against kelp. It runs the `harness`, `built-ins`,
+`language` and `annexB` directories:
+- each file in sloppy and strict mode, as the suite's rules prescribe;
+- each run in a fresh VM;
+- each test in a worker process, so a crash costs only that test.
+
+Latest results ([`crates/kelp/test262/RESULTS.md`](crates/kelp/test262/RESULTS.md),
+with a per-directory table):
+
+| | files run | pass |
+|---|---|---|
+| `built-ins` | 13,782 | 88.6% |
+| `language` | 22,672 | 79.9% |
+| `annexB` | 1,022 | 54.9% |
+| `harness` (the suite checking its own helpers) | 111 | 95.5% |
+| **total** | **37,587** | **82.5%** |
+
+Module tests run too: `language/module-code` passes 87.7%, top-level
+`await` 97.6%, dynamic `import()` 91.2%.
+
+**Skipped:** 11,295 more files use features kelp doesn't have yet: Proxy,
+BigInt, ArrayBuffer and typed arrays, Atomics, Temporal, Intl, iterator
+helpers, ShadowRealm, decorators, `import defer`, source-phase imports and
+so on.
+
+**No test crashes or hangs.** The biggest groups of failures are:
+- missing early errors (code that should be a SyntaxError compiles);
+- Unicode escapes in identifiers;
+- some private-name syntax;
+- `Symbol.species`;
+- the documented deviations (`with`, direct `eval` treated as indirect).
+
+```bash
+git clone --depth 1 https://github.com/tc39/test262 ~/test262
+cargo run --release -p kelp --bin test262 -- --root ~/test262                  # everything (~20 s on 4 cores)
+cargo run --release -p kelp --bin test262 -- --root ~/test262 built-ins/Array/ # a subset: path substrings
+cargo run --release -p kelp --bin test262 -- --root ~/test262 -v language/statements/class/subclass/  # print each run's error
+cargo run --release -p kelp --bin test262 -- --root ~/test262 --baseline crates/kelp/test262/baseline.tsv  # exit 1 if any directory lost passes
+cargo run --release -p kelp --bin test262 -- --root ~/test262 --summary crates/kelp/test262/RESULTS.md \
+    --write-baseline crates/kelp/test262/baseline.tsv                             # refresh the published results
+```
+
+`KELP_TEST262=DIR` can stand in for `--root`. `--json FILE` writes every
+result, and `--jobs N` and `--timeout SECS` tune the workers.
+
+## Files
+
+`~/.cellsurf/` (or `$CELLSURF_HOME`): `config`, `bookmarks`, `history`,
+`cellsurf.log`, `cef.log`, `cef-profile/`. Example `config`:
+
+```ini
+engine = cef          # or native
+protocol = kitty      # force a protocol: kitty, sixel, iterm2 or blocks
+javascript = false    # native engine: don't run page scripts
+fps = 30
+zoom = 1.25
+scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
+homepage = https://news.ycombinator.com
+dither = true
+```
+
+## Command line
+
+```
+cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
+         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [URL]
+cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
+cellsurf --dump-layout out.txt URL                               # native fragment tree
+cellsurf --demo                                                  # terminal self-test
+```
 
 ## Tests
 
 ```bash
-cargo test --workspace
-python3 tools/gen_fixtures.py   # regenerates codec fixtures (stdlib only)
+cargo test --workspace                 # unit + pty end-to-end tests
+cargo test -p kelp                     # JS engine: tests/js/*.js and the tests/modules graph (also under GC stress) + the test262 runner's own tests
+CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the Chromium e2e test
+python3 tools/gen_fixtures.py          # regenerate codec fixtures
 ```
+
+The end-to-end tests run the real binary in a pseudo-terminal, answer its
+probes like a Sixel terminal (xterm) or a Kitty-graphics terminal, inject SGR
+mouse/keyboard bytes and decode the emitted Sixel or Kitty images (including
+Unicode placeholders) back into a virtual screen.
+
+## Documentation map
+
+| File | For |
+|---|---|
+| [`README.md`](README.md) | using cellsurf (this file) |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | how the pieces fit together: the pipeline, crates, kelp's module model, JS in the native engine, terminal protocols |
+| [`HANDOFF.md`](HANDOFF.md) | continuing development: current state, rebuilding the environment, the rules, the step-by-step plan |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rules in short |
+| [`crates/README.md`](crates/README.md) | an index of the crates; each crate has its own `README.md` with a file map |
+| [`crates/kelp/test262/`](crates/kelp/test262/) | JavaScript conformance results and how to run the suite |
+| [`tools/README.md`](tools/README.md), [`tests/README.md`](tests/README.md) | helper scripts and shared test data |

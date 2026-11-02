@@ -1,0 +1,3062 @@
+//! AST → bytecode.
+//!
+//! Pass 1 (`Resolver`) builds the scope tree, declares every binding
+//! (hoisting `var`s and functions) and resolves references to find the
+//! variables captured by inner functions. Captured variables live in heap
+//! environments (`PushEnv`/`GetEnv`); the rest live in frame slots.
+//! Top-level script bindings are globals, accessed by name.
+//!
+//! Pass 2 (`Gen`) emits code. A control stack tracks loops, labels, `try`
+//! blocks, scopes with environments and iterators, so `break`, `continue`
+//! and `return` emit the right cleanup: popping environments, closing
+//! iterators and running `finally` blocks (which are inlined at each exit).
+
+use std::rc::Rc;
+
+use crate::ast::*;
+use crate::bytecode::{Code, Op, TemplateSite};
+use crate::value::{JsStr, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeclKind {
+    Var,
+    Let,
+    Const,
+    Function,
+    Param,
+    Class,
+    Catch,
+    FnSelf,
+    Arguments,
+    Private,
+    /// An import binding (immutable, read through the module record).
+    Import,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Loc {
+    Unassigned,
+    Local(u32),
+    Env(u16),
+    Global,
+    /// Import binding `i` of the module.
+    Import(u32),
+}
+
+#[derive(Debug)]
+struct Var {
+    kind: DeclKind,
+    captured: bool,
+    loc: Loc,
+    param_index: Option<u32>,
+    import_index: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScopeKind {
+    Script,
+    Function,
+    Block,
+}
+
+#[derive(Debug)]
+struct Scope {
+    kind: ScopeKind,
+    parent: Option<usize>,
+    func: usize,
+    vars: Vec<Var>,
+    names: crate::fxhash::FxHashMap<Name, usize>,
+    needs_env: bool,
+    env_size: u16,
+    is_arrow: bool,
+    /// Function scopes: number of locals.
+    nlocals: u32,
+    nparams: u32,
+    /// A module body: every top-level binding lives in the environment so
+    /// other modules can import it (live).
+    is_module: bool,
+}
+
+pub struct CompileError {
+    pub msg: String,
+    pub line: u32,
+}
+
+struct Resolver {
+    scopes: Vec<Scope>,
+    refs: Vec<(usize, Name)>,
+    strict_stack: Vec<bool>,
+    /// The program nests deeper than the stack guard allows.
+    too_deep: bool,
+    /// Compiling module `id` (stamped on every `Code`).
+    module: Option<u32>,
+}
+
+pub(crate) fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
+    match p {
+        Pattern::Ident(n, _) => out.push(n.clone()),
+        Pattern::Member(_) => {}
+        Pattern::Object { props, rest } => {
+            for pp in props {
+                pattern_names(&pp.target, out);
+            }
+            if let Some(r) = rest {
+                pattern_names(r, out);
+            }
+        }
+        Pattern::Array { elems, rest } => {
+            for e in elems.iter().flatten() {
+                pattern_names(&e.target, out);
+            }
+            if let Some(r) = rest {
+                pattern_names(r, out);
+            }
+        }
+    }
+}
+
+impl Resolver {
+    fn new_scope(&mut self, kind: ScopeKind, parent: Option<usize>, is_arrow: bool) -> usize {
+        let id = self.scopes.len();
+        let func = match kind {
+            ScopeKind::Script | ScopeKind::Function => id,
+            ScopeKind::Block => self.scopes[parent.unwrap()].func,
+        };
+        self.scopes.push(Scope {
+            kind,
+            parent,
+            func,
+            vars: Vec::new(),
+            names: crate::fxhash::map(),
+            needs_env: false,
+            env_size: 0,
+            is_arrow,
+            nlocals: 0,
+            nparams: 0,
+            is_module: false,
+        });
+        id
+    }
+
+    fn declare(&mut self, s: usize, name: &Name, kind: DeclKind) -> usize {
+        if let Some(&i) = self.scopes[s].names.get(name) {
+            // redeclaration: functions win over vars
+            let v = &mut self.scopes[s].vars[i];
+            if kind == DeclKind::Function && v.kind == DeclKind::Var {
+                v.kind = DeclKind::Function;
+            }
+            return i;
+        }
+        let sc = &mut self.scopes[s];
+        sc.vars.push(Var {
+            kind,
+            captured: false,
+            loc: Loc::Unassigned,
+            param_index: None,
+            import_index: None,
+        });
+        sc.names.insert(name.clone(), sc.vars.len() - 1);
+        sc.vars.len() - 1
+    }
+
+    fn reference(&mut self, s: usize, name: &Name) {
+        self.refs.push((s, name.clone()));
+    }
+
+    fn strict(&self) -> bool {
+        *self.strict_stack.last().unwrap_or(&false)
+    }
+
+    /// Declare the lexical (block-scoped) declarations of a statement list.
+    fn declare_lexical(&mut self, s: usize, body: &[Stmt], func_level: bool) {
+        for st in body {
+            let st = unlabel(st);
+            match st {
+                Stmt::Var(k, decls, _) if *k != VarKind::Var => {
+                    let kind = if *k == VarKind::Const {
+                        DeclKind::Const
+                    } else {
+                        DeclKind::Let
+                    };
+                    for d in decls {
+                        let mut names = Vec::new();
+                        pattern_names(&d.target, &mut names);
+                        for n in names {
+                            self.declare(s, &n, kind);
+                        }
+                    }
+                }
+                Stmt::Class(c) => {
+                    if let Some(n) = &c.name {
+                        self.declare(s, n, DeclKind::Class);
+                    }
+                }
+                Stmt::Function(f) => {
+                    if let Some(n) = &f.name {
+                        if func_level {
+                            self.declare(s, n, DeclKind::Function);
+                        } else if self.strict() {
+                            self.declare(s, n, DeclKind::Let);
+                        } else {
+                            // sloppy-mode block function: var in the function scope
+                            let fs = self.scopes[s].func;
+                            self.declare(fs, n, DeclKind::Var);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn module(&mut self, m: &Module) {
+        self.strict_stack.push(true);
+        let g = self.new_scope(ScopeKind::Script, None, false);
+        let f = &m.func;
+        let fs = self.new_scope(ScopeKind::Function, Some(g), false);
+        f.scope.set(fs as u32);
+        self.scopes[fs].is_module = true;
+        for (i, imp) in m.imports.iter().enumerate() {
+            let vi = self.declare(fs, &imp.local, DeclKind::Import);
+            self.scopes[fs].vars[vi].import_index = Some(i as u32);
+        }
+        if m.exports
+            .iter()
+            .any(|e| matches!(e, ExportEntry::Local { local, .. } if &**local == "*default*"))
+        {
+            self.declare(fs, &"*default*".into(), DeclKind::Let);
+        }
+        self.declare_lexical(fs, &f.body, true);
+        for st in &f.body {
+            self.stmt(st, fs);
+        }
+        // exported locals are read by other modules: keep them in the env
+        for e in &m.exports {
+            if let ExportEntry::Local { local, .. } = e {
+                self.reference(fs, local);
+            }
+        }
+        self.strict_stack.pop();
+    }
+
+    fn program(&mut self, p: &Program) {
+        self.strict_stack.push(p.strict);
+        let s = self.new_scope(ScopeKind::Script, None, false);
+        p.scope.set(s as u32);
+        self.declare_lexical(s, &p.body, true);
+        for st in &p.body {
+            self.stmt(st, s);
+        }
+        self.strict_stack.pop();
+    }
+
+    fn block(&mut self, b: &Block, parent: usize) {
+        let s = self.new_scope(ScopeKind::Block, Some(parent), false);
+        b.scope.set(s as u32);
+        self.declare_lexical(s, &b.body, false);
+        for st in &b.body {
+            self.stmt(st, s);
+        }
+    }
+
+    fn var_decl(&mut self, kind: VarKind, decls: &[Declarator], s: usize) {
+        for d in decls {
+            if kind == VarKind::Var {
+                let mut names = Vec::new();
+                pattern_names(&d.target, &mut names);
+                let fs = self.scopes[s].func;
+                for n in names {
+                    self.declare(fs, &n, DeclKind::Var);
+                }
+            }
+            self.pattern(&d.target, s, false);
+            if let Some(i) = &d.init {
+                self.expr(i, s);
+            }
+        }
+    }
+
+    /// Visit expressions inside a pattern; `assign` records assignment targets.
+    fn pattern(&mut self, p: &Pattern, s: usize, assign: bool) {
+        if !crate::stack::ok() {
+            self.too_deep = true;
+            return;
+        }
+        match p {
+            Pattern::Ident(n, _) => {
+                if assign {
+                    self.reference(s, n);
+                }
+            }
+            Pattern::Member(e) => self.expr(e, s),
+            Pattern::Object { props, rest } => {
+                for pp in props {
+                    if let PropName::Computed(e) = &pp.key {
+                        self.expr(e, s);
+                    }
+                    self.pattern(&pp.target, s, assign);
+                    if let Some(d) = &pp.default {
+                        self.expr(d, s);
+                    }
+                }
+                if let Some(r) = rest {
+                    self.pattern(r, s, assign);
+                }
+            }
+            Pattern::Array { elems, rest } => {
+                for e in elems.iter().flatten() {
+                    self.pattern(&e.target, s, assign);
+                    if let Some(d) = &e.default {
+                        self.expr(d, s);
+                    }
+                }
+                if let Some(r) = rest {
+                    self.pattern(r, s, assign);
+                }
+            }
+        }
+    }
+
+    fn stmt(&mut self, st: &Stmt, s: usize) {
+        if !crate::stack::ok() {
+            self.too_deep = true;
+            return;
+        }
+        match st {
+            Stmt::Expr(e, _) | Stmt::Throw(e, _) => self.expr(e, s),
+            Stmt::Var(k, decls, _) => self.var_decl(*k, decls, s),
+            Stmt::Function(f) => self.function(f, s),
+            Stmt::Class(c) => self.class(c, s),
+            Stmt::Return(e, _) => {
+                if let Some(e) = e {
+                    self.expr(e, s);
+                }
+            }
+            Stmt::If(t, a, b) => {
+                self.expr(t, s);
+                self.stmt(a, s);
+                if let Some(b) = b {
+                    self.stmt(b, s);
+                }
+            }
+            Stmt::Block(b) => self.block(b, s),
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+                scope,
+            } => {
+                let ls = self.new_scope(ScopeKind::Block, Some(s), false);
+                scope.set(ls as u32);
+                match init {
+                    Some(ForInit::Var(k, decls)) => {
+                        if *k != VarKind::Var {
+                            let kind = if *k == VarKind::Const {
+                                DeclKind::Const
+                            } else {
+                                DeclKind::Let
+                            };
+                            for d in decls {
+                                let mut names = Vec::new();
+                                pattern_names(&d.target, &mut names);
+                                for n in names {
+                                    self.declare(ls, &n, kind);
+                                }
+                            }
+                        }
+                        self.var_decl(*k, decls, ls);
+                    }
+                    Some(ForInit::Expr(e)) => self.expr(e, ls),
+                    None => {}
+                }
+                if let Some(t) = test {
+                    self.expr(t, ls);
+                }
+                if let Some(u) = update {
+                    self.expr(u, ls);
+                }
+                self.stmt(body, ls);
+            }
+            Stmt::ForIn {
+                left,
+                right,
+                body,
+                scope,
+            }
+            | Stmt::ForOf {
+                left,
+                right,
+                body,
+                scope,
+                ..
+            } => {
+                self.expr(right, s);
+                let ls = self.new_scope(ScopeKind::Block, Some(s), false);
+                scope.set(ls as u32);
+                match left {
+                    ForLeft::Decl(k, p) => {
+                        let mut names = Vec::new();
+                        pattern_names(p, &mut names);
+                        for n in names {
+                            match k {
+                                VarKind::Var => {
+                                    let fs = self.scopes[s].func;
+                                    self.declare(fs, &n, DeclKind::Var);
+                                }
+                                VarKind::Let => {
+                                    self.declare(ls, &n, DeclKind::Let);
+                                }
+                                VarKind::Const => {
+                                    self.declare(ls, &n, DeclKind::Const);
+                                }
+                            }
+                        }
+                        self.pattern(p, ls, false);
+                    }
+                    ForLeft::Target(p) => self.pattern(p, ls, true),
+                }
+                self.stmt(body, ls);
+            }
+            Stmt::While(t, b) | Stmt::DoWhile(b, t) => {
+                self.expr(t, s);
+                self.stmt(b, s);
+            }
+            Stmt::Try {
+                block,
+                param,
+                handler,
+                finalizer,
+                catch_scope,
+            } => {
+                self.block(block, s);
+                if let Some(h) = handler {
+                    let cs = self.new_scope(ScopeKind::Block, Some(s), false);
+                    catch_scope.set(cs as u32);
+                    if let Some(p) = param {
+                        let mut names = Vec::new();
+                        pattern_names(p, &mut names);
+                        for n in names {
+                            self.declare(cs, &n, DeclKind::Catch);
+                        }
+                        self.pattern(p, cs, false);
+                    }
+                    self.block(h, cs);
+                }
+                if let Some(f) = finalizer {
+                    self.block(f, s);
+                }
+            }
+            Stmt::Switch { disc, cases, scope } => {
+                self.expr(disc, s);
+                let ss = self.new_scope(ScopeKind::Block, Some(s), false);
+                scope.set(ss as u32);
+                for c in cases {
+                    self.declare_lexical(ss, &c.body, false);
+                }
+                for c in cases {
+                    if let Some(t) = &c.test {
+                        self.expr(t, ss);
+                    }
+                    for st in &c.body {
+                        self.stmt(st, ss);
+                    }
+                }
+            }
+            Stmt::Labeled(_, b) => self.stmt(b, s),
+            Stmt::Field(k, v, _) => {
+                if let PropName::Computed(e) = k {
+                    self.expr(e, s);
+                }
+                if let PropName::Private(n) = k {
+                    self.reference(s, &format!("#{n}").into());
+                }
+                if let Some(v) = v {
+                    self.expr(v, s);
+                }
+            }
+            Stmt::Break(..) | Stmt::Continue(..) | Stmt::Empty | Stmt::Debugger => {}
+        }
+    }
+
+    fn function(&mut self, f: &Function, parent: usize) {
+        self.strict_stack.push(f.strict);
+        let fs = self.new_scope(ScopeKind::Function, Some(parent), f.is_arrow());
+        f.scope.set(fs as u32);
+        self.scopes[fs].nparams = f.params.len() as u32;
+        for (i, p) in f.params.iter().enumerate() {
+            let mut names = Vec::new();
+            pattern_names(&p.target, &mut names);
+            let simple = p.default.is_none() && matches!(p.target, Pattern::Ident(..));
+            for n in names {
+                let vi = self.declare(fs, &n, DeclKind::Param);
+                if simple {
+                    self.scopes[fs].vars[vi].param_index = Some(i as u32);
+                }
+            }
+        }
+        if let Some(r) = &f.rest {
+            let mut names = Vec::new();
+            pattern_names(r, &mut names);
+            for n in names {
+                self.declare(fs, &n, DeclKind::Param);
+            }
+        }
+        self.declare_lexical(fs, &f.body, true);
+        // parameter expressions
+        for p in &f.params {
+            self.pattern(&p.target, fs, false);
+            if let Some(d) = &p.default {
+                self.expr(d, fs);
+            }
+        }
+        if let Some(r) = &f.rest {
+            self.pattern(r, fs, false);
+        }
+        for st in &f.body {
+            self.stmt(st, fs);
+        }
+        if f.named_expr {
+            if let Some(n) = &f.name {
+                if !self.scopes[fs].names.contains_key(n) {
+                    self.declare(fs, n, DeclKind::FnSelf);
+                }
+            }
+        }
+        self.strict_stack.pop();
+    }
+
+    fn class(&mut self, c: &Class, parent: usize) {
+        self.strict_stack.push(true);
+        let cs = self.new_scope(ScopeKind::Block, Some(parent), false);
+        c.scope.set(cs as u32);
+        if let Some(n) = &c.name {
+            self.declare(cs, n, DeclKind::Const);
+        }
+        for p in &c.privates {
+            self.declare(cs, &format!("#{p}").into(), DeclKind::Private);
+        }
+        for k in &c.field_keys {
+            self.declare(cs, &k.name, DeclKind::Const);
+        }
+        if let Some(e) = &c.extends {
+            self.expr(e, cs);
+        }
+        for k in &c.field_keys {
+            self.expr(&k.expr, cs);
+        }
+        self.function(&c.ctor, cs);
+        // The field initializer's closure is created in the class scope (it
+        // must not see the constructor's parameters or locals).
+        if let Some(fi) = &c.ctor.fields {
+            self.function(fi, cs);
+        }
+        for m in &c.members {
+            if let PropName::Computed(e) = &m.key {
+                self.expr(e, cs);
+            }
+            if let PropName::Private(n) = &m.key {
+                self.reference(cs, &format!("#{n}").into());
+            }
+            self.function(&m.func, cs);
+        }
+        if let Some(si) = &c.static_init {
+            self.function(si, cs);
+        }
+        self.strict_stack.pop();
+    }
+
+    fn member_prop(&mut self, p: &MemberProp, s: usize) {
+        match p {
+            MemberProp::Name(_) => {}
+            MemberProp::Computed(e) => self.expr(e, s),
+            MemberProp::Private(n) => self.reference(s, &format!("#{n}").into()),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr, s: usize) {
+        if !crate::stack::ok() {
+            self.too_deep = true;
+            return;
+        }
+        match e {
+            Expr::Num(_)
+            | Expr::Str(_)
+            | Expr::Regex(..)
+            | Expr::This(_)
+            | Expr::Null
+            | Expr::Bool(_)
+            | Expr::NewTarget
+            | Expr::ImportMeta => {}
+            Expr::Import(a, b) => {
+                self.expr(a, s);
+                if let Some(b) = b {
+                    self.expr(b, s);
+                }
+            }
+            Expr::Template { exprs, .. } => exprs.iter().for_each(|x| self.expr(x, s)),
+            Expr::Tagged { tag, exprs, .. } => {
+                self.expr(tag, s);
+                exprs.iter().for_each(|x| self.expr(x, s));
+            }
+            Expr::Ident(n, _) => self.reference(s, n),
+            Expr::Array(v) => v.iter().flatten().for_each(|x| self.expr(&x.expr, s)),
+            Expr::Object(props) => {
+                for p in props {
+                    if let PropName::Computed(k) = &p.key {
+                        self.expr(k, s);
+                    }
+                    self.expr(&p.value, s);
+                }
+            }
+            Expr::Function(f) => self.function(f, s),
+            Expr::Class(c) => self.class(c, s),
+            Expr::Unary(_, x) | Expr::Await(x) | Expr::Paren(x) | Expr::OptChain(x) => {
+                self.expr(x, s)
+            }
+            Expr::Update { target, .. } => self.expr(target, s),
+            Expr::Binary(_, a, b) | Expr::Logical(_, a, b) => {
+                self.expr(a, s);
+                self.expr(b, s);
+            }
+            Expr::Assign { target, value, .. } => {
+                self.pattern(target, s, true);
+                self.expr(value, s);
+            }
+            Expr::Cond(a, b, c) => {
+                self.expr(a, s);
+                self.expr(b, s);
+                self.expr(c, s);
+            }
+            Expr::Call { callee, args, .. } | Expr::New { callee, args, .. } => {
+                self.expr(callee, s);
+                args.iter().for_each(|a| self.expr(&a.expr, s));
+            }
+            Expr::Member { obj, prop, .. } => {
+                self.expr(obj, s);
+                self.member_prop(prop, s);
+            }
+            Expr::SuperMember(p) => self.member_prop(p, s),
+            Expr::SuperCall(args, _) => args.iter().for_each(|a| self.expr(&a.expr, s)),
+            Expr::Seq(v) => v.iter().for_each(|x| self.expr(x, s)),
+            Expr::Yield { arg, .. } => {
+                if let Some(a) = arg {
+                    self.expr(a, s);
+                }
+            }
+            Expr::PrivateIn(n, x) => {
+                self.reference(s, &format!("#{n}").into());
+                self.expr(x, s);
+            }
+            Expr::CoverInit(_, d, _) => self.expr(d, s),
+        }
+    }
+
+    /// Resolve references, marking captured variables, then assign slots.
+    fn finish(&mut self) {
+        let refs = std::mem::take(&mut self.refs);
+        for (s, name) in refs {
+            let ref_func = self.scopes[s].func;
+            let mut cur = Some(s);
+            while let Some(c) = cur {
+                if let Some(&vi) = self.scopes[c].names.get(&name) {
+                    if self.scopes[c].func != ref_func {
+                        self.scopes[c].vars[vi].captured = true;
+                    }
+                    break;
+                }
+                if &*name == "arguments"
+                    && self.scopes[c].kind == ScopeKind::Function
+                    && !self.scopes[c].is_arrow
+                    && !self.scopes[c].is_module
+                {
+                    let vi = self.declare(c, &name, DeclKind::Arguments);
+                    if self.scopes[c].func != ref_func {
+                        self.scopes[c].vars[vi].captured = true;
+                    }
+                    break;
+                }
+                cur = self.scopes[c].parent;
+            }
+        }
+        // slots
+        for s in 0..self.scopes.len() {
+            let fs = self.scopes[s].func;
+            let global = self.scopes[s].kind == ScopeKind::Script;
+            if s == fs {
+                let np = self.scopes[s].nparams;
+                self.scopes[s].nlocals = self.scopes[s].nlocals.max(np);
+            }
+            let module = self.scopes[s].is_module;
+            for vi in 0..self.scopes[s].vars.len() {
+                let loc = if global {
+                    Loc::Global
+                } else if let Some(i) = self.scopes[s].vars[vi].import_index {
+                    Loc::Import(i)
+                } else if self.scopes[s].vars[vi].captured || module {
+                    let k = self.scopes[s].env_size;
+                    self.scopes[s].env_size += 1;
+                    self.scopes[s].needs_env = true;
+                    Loc::Env(k)
+                } else if let Some(pi) = self.scopes[s].vars[vi].param_index {
+                    Loc::Local(pi)
+                } else {
+                    let l = self.scopes[fs].nlocals;
+                    self.scopes[fs].nlocals += 1;
+                    Loc::Local(l)
+                };
+                self.scopes[s].vars[vi].loc = loc;
+            }
+        }
+    }
+}
+
+fn unlabel(s: &Stmt) -> &Stmt {
+    match s {
+        Stmt::Labeled(_, b) => unlabel(b),
+        s => s,
+    }
+}
+
+// ---------------------------------------------------------------- codegen
+
+#[derive(Hash, PartialEq, Eq)]
+enum ConstKey {
+    Num(u64),
+    Str(JsStr),
+}
+
+enum Ctl<'a> {
+    Loop {
+        labels: Vec<Name>,
+        breaks: Vec<usize>,
+        continues: Vec<usize>,
+        for_of: bool,
+        for_in: bool,
+        is_await: bool,
+    },
+    Breakable {
+        labels: Vec<Name>,
+        breaks: Vec<usize>,
+        switch: bool,
+    },
+    Try {
+        finalizer: Option<&'a Block>,
+    },
+    Env,
+}
+
+struct Gen<'a> {
+    r: &'a Resolver,
+    ops: Vec<Op>,
+    consts: Vec<Value>,
+    const_map: crate::fxhash::FxHashMap<ConstKey, u32>,
+    funcs: Vec<Rc<Code>>,
+    templates: Vec<TemplateSite>,
+    lines: Vec<(u32, u32)>,
+    scope: usize,
+    func_scope: usize,
+    nlocals: u32,
+    ctl: Vec<Ctl<'a>>,
+    opt_end: Option<Vec<usize>>,
+    strict: bool,
+    source: Rc<str>,
+    file: Rc<str>,
+    line: u32,
+    completion: Option<u32>,
+    kind: FnKind,
+    is_gen: bool,
+    is_async: bool,
+    errors: Vec<CompileError>,
+}
+
+type R<T> = Result<T, CompileError>;
+
+impl<'a> Gen<'a> {
+    fn new(
+        r: &'a Resolver,
+        scope: usize,
+        strict: bool,
+        source: Rc<str>,
+        file: Rc<str>,
+        kind: FnKind,
+    ) -> Gen<'a> {
+        let nlocals = r.scopes[scope].nlocals;
+        Gen {
+            r,
+            ops: Vec::new(),
+            consts: Vec::new(),
+            const_map: crate::fxhash::map(),
+            funcs: Vec::new(),
+            templates: Vec::new(),
+            lines: Vec::new(),
+            scope,
+            func_scope: scope,
+            nlocals,
+            ctl: Vec::new(),
+            opt_end: None,
+            strict,
+            source,
+            file,
+            line: 0,
+            completion: None,
+            kind,
+            is_gen: false,
+            is_async: false,
+            errors: Vec::new(),
+        }
+    }
+
+    fn emit(&mut self, op: Op) -> usize {
+        self.ops.push(op);
+        self.ops.len() - 1
+    }
+
+    fn here(&self) -> u32 {
+        self.ops.len() as u32
+    }
+
+    fn patch(&mut self, at: usize) {
+        let t = self.here();
+        self.patch_to(at, t);
+    }
+
+    fn patch_to(&mut self, at: usize, t: u32) {
+        self.ops[at] = match self.ops[at] {
+            Op::Jump(_) => Op::Jump(t),
+            Op::JumpIfFalse(_) => Op::JumpIfFalse(t),
+            Op::JumpIfTrue(_) => Op::JumpIfTrue(t),
+            Op::JumpIfFalseKeep(_) => Op::JumpIfFalseKeep(t),
+            Op::JumpIfTrueKeep(_) => Op::JumpIfTrueKeep(t),
+            Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
+            Op::JumpIfNullishPop(_, n) => Op::JumpIfNullishPop(t, n),
+            Op::JumpIfNotUndefKeep(_) => Op::JumpIfNotUndefKeep(t),
+            Op::EnterTry(_) => Op::EnterTry(t),
+            Op::IterNext(_) => Op::IterNext(t),
+            Op::AsyncForNext(_) => Op::AsyncForNext(t),
+            Op::AsyncForUnwrap(_) => Op::AsyncForUnwrap(t),
+            Op::AsyncIterResult(_) => Op::AsyncIterResult(t),
+            Op::ForInNext(_) => Op::ForInNext(t),
+            o => o,
+        };
+    }
+
+    fn mark_line(&mut self, line: u32) {
+        if line != 0 && line != self.line {
+            self.line = line;
+            self.lines.push((self.here(), line));
+        }
+    }
+
+    fn konst(&mut self, v: Value) -> u32 {
+        let key = match &v {
+            Value::Num(n) => Some(ConstKey::Num(n.to_bits())),
+            Value::Str(s) => Some(ConstKey::Str(s.clone())),
+            _ => None,
+        };
+        if let Some(k) = key {
+            if let Some(&i) = self.const_map.get(&k) {
+                return i;
+            }
+            let i = self.consts.len() as u32;
+            self.consts.push(v);
+            self.const_map.insert(k, i);
+            return i;
+        }
+        self.consts.push(v);
+        self.consts.len() as u32 - 1
+    }
+
+    fn name_const(&mut self, n: &str) -> u32 {
+        self.konst(Value::Str(JsStr::new(n)))
+    }
+
+    fn str_const(&mut self, s: &Str16) -> u32 {
+        self.konst(Value::Str(JsStr::from_rc(s.clone())))
+    }
+
+    fn num(&mut self, n: f64) {
+        if n.fract() == 0.0 && n.abs() < 1e9 && !(n == 0.0 && n.is_sign_negative()) {
+            self.emit(Op::Int(n as i32));
+        } else {
+            let c = self.konst(Value::Num(n));
+            self.emit(Op::Const(c));
+        }
+    }
+
+    fn temp(&mut self) -> u32 {
+        let t = self.nlocals;
+        self.nlocals += 1;
+        t
+    }
+
+    fn err(&mut self, msg: &str) {
+        self.errors.push(CompileError {
+            msg: msg.into(),
+            line: self.line,
+        });
+    }
+
+    // -------------------------------------------------------- scopes & vars
+
+    fn lookup(&self, name: &str) -> Option<(usize, &Var)> {
+        let mut cur = Some(self.scope);
+        while let Some(c) = cur {
+            if let Some(&vi) = self.r.scopes[c].names.get(name) {
+                return Some((c, &self.r.scopes[c].vars[vi]));
+            }
+            cur = self.r.scopes[c].parent;
+        }
+        None
+    }
+
+    /// Number of environments between the current scope and `target`.
+    fn env_depth(&self, target: usize) -> u16 {
+        let mut d = 0;
+        let mut cur = Some(self.scope);
+        while let Some(c) = cur {
+            if c == target {
+                break;
+            }
+            if self.r.scopes[c].needs_env {
+                d += 1;
+            }
+            cur = self.r.scopes[c].parent;
+        }
+        d
+    }
+
+    fn get_var(&mut self, name: &Name) {
+        match self.lookup(name).map(|(s, v)| (s, v.loc)) {
+            Some((s, Loc::Local(i))) => {
+                let _ = s;
+                self.emit(Op::GetLocal(i));
+            }
+            Some((s, Loc::Env(k))) => {
+                let d = self.env_depth(s);
+                self.emit(Op::GetEnv(d, k));
+            }
+            Some((_, Loc::Import(i))) => {
+                self.emit(Op::GetImport(i));
+            }
+            _ => {
+                if &**name == "undefined" {
+                    self.emit(Op::Undef);
+                } else {
+                    let c = self.name_const(name);
+                    self.emit(Op::GetGlobal(c));
+                }
+            }
+        }
+    }
+
+    /// Store the stack top into `name` (consumes it). `init`: declaration.
+    fn store_var(&mut self, name: &Name, init: bool) {
+        let found = self.lookup(name).map(|(s, v)| (s, v.loc, v.kind));
+        match found {
+            Some((_, _, DeclKind::Const | DeclKind::Import)) if !init => {
+                self.emit(Op::Pop);
+                let c = self.name_const(name);
+                self.emit(Op::ThrowConst(c));
+            }
+            Some((_, _, DeclKind::FnSelf)) if !init => {
+                if self.strict {
+                    self.emit(Op::Pop);
+                    let c = self.name_const(name);
+                    self.emit(Op::ThrowConst(c));
+                } else {
+                    self.emit(Op::Pop);
+                }
+            }
+            Some((_, Loc::Local(i), _)) => {
+                self.emit(Op::SetLocal(i));
+            }
+            Some((s, Loc::Env(k), _)) => {
+                let d = self.env_depth(s);
+                self.emit(Op::SetEnv(d, k));
+            }
+            Some((_, Loc::Global, kind))
+                if init && matches!(kind, DeclKind::Let | DeclKind::Const | DeclKind::Class) =>
+            {
+                let c = self.name_const(name);
+                self.emit(Op::InitLex(c));
+            }
+            _ => {
+                let c = self.name_const(name);
+                self.emit(Op::SetGlobal(c));
+            }
+        }
+    }
+
+    fn enter_scope(&mut self, s: usize) {
+        self.scope = s;
+        if self.r.scopes[s].needs_env {
+            self.emit(Op::PushEnv(self.r.scopes[s].env_size));
+            self.ctl.push(Ctl::Env);
+        }
+    }
+
+    fn exit_scope(&mut self, s: usize) {
+        if self.r.scopes[s].needs_env {
+            self.emit(Op::PopEnv);
+            self.ctl.pop();
+        }
+        self.scope = self.r.scopes[s].parent.unwrap_or(s);
+    }
+
+    /// Initialize block-level function declarations at block entry.
+    fn hoist_functions(&mut self, body: &'a [Stmt]) -> R<()> {
+        for st in body {
+            if let Stmt::Function(f) = unlabel(st) {
+                if let Some(n) = &f.name {
+                    let idx = self.compile_fn(f, None)?;
+                    self.emit(Op::Closure(idx));
+                    self.store_var(n, true);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn compile_fn(&mut self, f: &Function, name_hint: Option<&str>) -> R<u32> {
+        let code = compile_function(self.r, f, self.source.clone(), self.file.clone(), name_hint)?;
+        self.funcs.push(code);
+        Ok(self.funcs.len() as u32 - 1)
+    }
+
+    // -------------------------------------------------------- statements
+
+    fn stmts(&mut self, body: &'a [Stmt]) -> R<()> {
+        for s in body {
+            self.stmt(s)?;
+        }
+        Ok(())
+    }
+
+    fn block(&mut self, b: &'a Block) -> R<()> {
+        let s = b.scope.get() as usize;
+        let outer = self.scope;
+        self.enter_scope(s);
+        self.lexical_tdz(s);
+        self.hoist_functions(&b.body)?;
+        self.stmts(&b.body)?;
+        self.exit_scope(s);
+        self.scope = outer;
+        Ok(())
+    }
+
+    /// Re-initialize let/const locals of a scope to undefined (loops reuse slots).
+    fn lexical_tdz(&mut self, _s: usize) {}
+
+    fn stmt(&mut self, st: &'a Stmt) -> R<()> {
+        if !crate::stack::ok() {
+            return Err(CompileError {
+                msg: crate::stack::MESSAGE.into(),
+                line: self.line,
+            });
+        }
+        match st {
+            Stmt::Expr(e, line) => {
+                self.mark_line(*line);
+                self.expr(e)?;
+                match self.completion {
+                    Some(t) => {
+                        self.emit(Op::SetLocal(t));
+                    }
+                    None => {
+                        self.emit(Op::Pop);
+                    }
+                }
+            }
+            Stmt::Var(kind, decls, line) => {
+                self.mark_line(*line);
+                for d in decls {
+                    match &d.init {
+                        Some(init) => {
+                            match &d.target {
+                                Pattern::Ident(n, _) => self.expr_named(init, n)?,
+                                _ => self.expr(init)?,
+                            }
+                            self.bind(&d.target, *kind != VarKind::Var)?;
+                        }
+                        None => {
+                            if *kind != VarKind::Var {
+                                self.emit(Op::Undef);
+                                self.bind(&d.target, true)?;
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Function(_) => {} // hoisted
+            Stmt::Class(c) => {
+                self.class(c, None)?;
+                self.store_var(c.name.as_ref().unwrap(), true);
+            }
+            Stmt::Return(e, line) => {
+                self.mark_line(*line);
+                match e {
+                    Some(e) => {
+                        self.expr(e)?;
+                        if self.is_gen && self.is_async {
+                            self.emit(Op::Await);
+                        }
+                    }
+                    None => {
+                        self.emit(Op::Undef);
+                    }
+                }
+                self.emit_return()?;
+            }
+            Stmt::If(t, a, b) => {
+                self.expr(t)?;
+                let j = self.emit(Op::JumpIfFalse(0));
+                self.stmt(a)?;
+                if let Some(b) = b {
+                    let j2 = self.emit(Op::Jump(0));
+                    self.patch(j);
+                    self.stmt(b)?;
+                    self.patch(j2);
+                } else {
+                    self.patch(j);
+                }
+            }
+            Stmt::Block(b) => self.block(b)?,
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+                scope,
+            } => self.for_loop(init, test, update, body, scope.get() as usize, Vec::new())?,
+            Stmt::ForIn {
+                left,
+                right,
+                body,
+                scope,
+            } => self.for_in(left, right, body, scope.get() as usize, Vec::new())?,
+            Stmt::ForOf {
+                left,
+                right,
+                body,
+                scope,
+                is_await,
+            } => self.for_of(
+                left,
+                right,
+                body,
+                scope.get() as usize,
+                *is_await,
+                Vec::new(),
+            )?,
+            Stmt::While(t, b) => self.while_loop(t, b, Vec::new())?,
+            Stmt::DoWhile(b, t) => self.do_while(b, t, Vec::new())?,
+            Stmt::Break(l, line) => {
+                self.mark_line(*line);
+                self.emit_jump_out(l.as_ref(), false)?;
+            }
+            Stmt::Continue(l, line) => {
+                self.mark_line(*line);
+                self.emit_jump_out(l.as_ref(), true)?;
+            }
+            Stmt::Throw(e, line) => {
+                self.mark_line(*line);
+                self.expr(e)?;
+                self.emit(Op::Throw);
+            }
+            Stmt::Try {
+                block,
+                param,
+                handler,
+                finalizer,
+                catch_scope,
+            } => self.try_stmt(
+                block,
+                param.as_ref(),
+                handler.as_ref(),
+                finalizer.as_ref(),
+                catch_scope.get() as usize,
+            )?,
+            Stmt::Switch { disc, cases, scope } => {
+                self.switch(disc, cases, scope.get() as usize, Vec::new())?
+            }
+            Stmt::Labeled(..) => self.labeled(st)?,
+            Stmt::Field(key, value, line) => {
+                self.mark_line(*line);
+                self.emit(Op::This);
+                match key {
+                    PropName::Computed(k) => {
+                        self.expr(k)?;
+                        self.emit(Op::ToPropKey);
+                        self.value_or_undef(value.as_ref(), None)?;
+                        self.emit(Op::DefineElem);
+                    }
+                    PropName::Private(n) => {
+                        self.get_var(&format!("#{n}").into());
+                        self.value_or_undef(value.as_ref(), Some(&format!("#{n}")))?;
+                        self.emit(Op::DefineElem);
+                    }
+                    k => {
+                        let name = static_key(k);
+                        self.value_or_undef(value.as_ref(), Some(&name))?;
+                        let c = self.name_const(&name);
+                        self.emit(Op::DefineProp(c));
+                    }
+                }
+                self.emit(Op::Pop);
+            }
+            Stmt::Empty => {}
+            Stmt::Debugger => {
+                self.emit(Op::Debugger);
+            }
+        }
+        Ok(())
+    }
+
+    fn value_or_undef(&mut self, v: Option<&'a Expr>, name: Option<&str>) -> R<()> {
+        match v {
+            Some(e) => match name {
+                Some(n) => self.expr_named(e, &n.into()),
+                None => self.expr(e),
+            },
+            None => {
+                self.emit(Op::Undef);
+                Ok(())
+            }
+        }
+    }
+
+    fn labeled(&mut self, st: &'a Stmt) -> R<()> {
+        let mut labels = Vec::new();
+        let mut cur = st;
+        while let Stmt::Labeled(l, b) = cur {
+            labels.push(l.clone());
+            cur = b;
+        }
+        match cur {
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+                scope,
+            } => self.for_loop(init, test, update, body, scope.get() as usize, labels),
+            Stmt::ForIn {
+                left,
+                right,
+                body,
+                scope,
+            } => self.for_in(left, right, body, scope.get() as usize, labels),
+            Stmt::ForOf {
+                left,
+                right,
+                body,
+                scope,
+                is_await,
+            } => self.for_of(left, right, body, scope.get() as usize, *is_await, labels),
+            Stmt::While(t, b) => self.while_loop(t, b, labels),
+            Stmt::DoWhile(b, t) => self.do_while(b, t, labels),
+            Stmt::Switch { disc, cases, scope } => {
+                self.switch(disc, cases, scope.get() as usize, labels)
+            }
+            other => {
+                self.ctl.push(Ctl::Breakable {
+                    labels,
+                    breaks: Vec::new(),
+                    switch: false,
+                });
+                self.stmt(other)?;
+                if let Some(Ctl::Breakable { breaks, .. }) = self.ctl.pop() {
+                    for b in breaks {
+                        self.patch(b);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn end_loop(&mut self, cont_target: u32) {
+        if let Some(Ctl::Loop {
+            breaks, continues, ..
+        }) = self.ctl.pop()
+        {
+            for c in continues {
+                self.patch_to(c, cont_target);
+            }
+            for b in breaks {
+                self.patch(b);
+            }
+        }
+    }
+
+    fn while_loop(&mut self, t: &'a Expr, b: &'a Stmt, labels: Vec<Name>) -> R<()> {
+        let top = self.here();
+        self.expr(t)?;
+        let exit = self.emit(Op::JumpIfFalse(0));
+        self.ctl.push(Ctl::Loop {
+            labels,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            for_of: false,
+            for_in: false,
+            is_await: false,
+        });
+        self.stmt(b)?;
+        self.emit(Op::Jump(top));
+        self.patch(exit);
+        self.end_loop(top);
+        Ok(())
+    }
+
+    fn do_while(&mut self, b: &'a Stmt, t: &'a Expr, labels: Vec<Name>) -> R<()> {
+        let top = self.here();
+        self.ctl.push(Ctl::Loop {
+            labels,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            for_of: false,
+            for_in: false,
+            is_await: false,
+        });
+        self.stmt(b)?;
+        let cont = self.here();
+        // patch continues to the condition
+        if let Some(Ctl::Loop { continues, .. }) = self.ctl.last_mut() {
+            let cs = std::mem::take(continues);
+            for c in cs {
+                self.patch_to(c, cont);
+            }
+        }
+        self.expr(t)?;
+        self.emit(Op::JumpIfTrue(top));
+        self.end_loop(cont);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn for_loop(
+        &mut self,
+        init: &'a Option<ForInit>,
+        test: &'a Option<Expr>,
+        update: &'a Option<Expr>,
+        body: &'a Stmt,
+        s: usize,
+        labels: Vec<Name>,
+    ) -> R<()> {
+        let outer = self.scope;
+        self.enter_scope(s);
+        let per_iter = self.r.scopes[s].needs_env
+            && matches!(init, Some(ForInit::Var(k, _)) if *k != VarKind::Var);
+        match init {
+            Some(ForInit::Var(k, decls)) => {
+                for d in decls {
+                    match &d.init {
+                        Some(i) => {
+                            match &d.target {
+                                Pattern::Ident(n, _) => self.expr_named(i, n)?,
+                                _ => self.expr(i)?,
+                            }
+                            self.bind(&d.target, *k != VarKind::Var)?;
+                        }
+                        None if *k != VarKind::Var => {
+                            self.emit(Op::Undef);
+                            self.bind(&d.target, true)?;
+                        }
+                        None => {}
+                    }
+                }
+            }
+            Some(ForInit::Expr(e)) => {
+                self.expr(e)?;
+                self.emit(Op::Pop);
+            }
+            None => {}
+        }
+        if per_iter {
+            self.emit(Op::CopyEnv);
+        }
+        let top = self.here();
+        let exit = match test {
+            Some(t) => {
+                self.expr(t)?;
+                Some(self.emit(Op::JumpIfFalse(0)))
+            }
+            None => None,
+        };
+        self.ctl.push(Ctl::Loop {
+            labels,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            for_of: false,
+            for_in: false,
+            is_await: false,
+        });
+        self.stmt(body)?;
+        let cont = self.here();
+        if per_iter {
+            self.emit(Op::CopyEnv);
+        }
+        if let Some(u) = update {
+            self.expr(u)?;
+            self.emit(Op::Pop);
+        }
+        self.emit(Op::Jump(top));
+        if let Some(e) = exit {
+            self.patch(e);
+        }
+        self.end_loop(cont);
+        self.exit_scope(s);
+        self.scope = outer;
+        Ok(())
+    }
+
+    fn for_left_assign(&mut self, left: &'a ForLeft) -> R<()> {
+        match left {
+            ForLeft::Decl(k, p) => self.bind(p, *k != VarKind::Var),
+            ForLeft::Target(p) => self.destructure(p, false),
+        }
+    }
+
+    fn for_in(
+        &mut self,
+        left: &'a ForLeft,
+        right: &'a Expr,
+        body: &'a Stmt,
+        s: usize,
+        labels: Vec<Name>,
+    ) -> R<()> {
+        self.expr(right)?;
+        self.emit(Op::ForInInit);
+        let top = self.here();
+        let next = self.emit(Op::ForInNext(0));
+        self.ctl.push(Ctl::Loop {
+            labels,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            for_of: false,
+            for_in: true,
+            is_await: false,
+        });
+        let outer = self.scope;
+        self.enter_scope(s);
+        self.for_left_assign(left)?;
+        self.stmt(body)?;
+        self.exit_scope(s);
+        self.scope = outer;
+        self.emit(Op::Jump(top));
+        self.patch(next);
+        self.emit(Op::Pop);
+        // breaks land after the pop (they pop the iterator themselves)
+        self.end_loop(top);
+        Ok(())
+    }
+
+    fn for_of(
+        &mut self,
+        left: &'a ForLeft,
+        right: &'a Expr,
+        body: &'a Stmt,
+        s: usize,
+        is_await: bool,
+        labels: Vec<Name>,
+    ) -> R<()> {
+        self.expr(right)?;
+        self.emit(if is_await {
+            Op::GetAsyncIter
+        } else {
+            Op::GetIter
+        });
+        let try_at = self.emit(Op::EnterTry(0));
+        let top = self.here();
+        let (next, unwrap) = if is_await {
+            let n = self.emit(Op::AsyncForNext(0));
+            self.emit(Op::Await);
+            (n, Some(self.emit(Op::AsyncForUnwrap(0))))
+        } else {
+            (self.emit(Op::IterNext(0)), None)
+        };
+        self.ctl.push(Ctl::Loop {
+            labels,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            for_of: true,
+            for_in: false,
+            is_await,
+        });
+        let outer = self.scope;
+        self.enter_scope(s);
+        self.for_left_assign(left)?;
+        self.stmt(body)?;
+        self.exit_scope(s);
+        self.scope = outer;
+        self.emit(Op::Jump(top));
+        self.patch(next);
+        if let Some(u) = unwrap {
+            self.patch(u);
+        }
+        self.emit(Op::LeaveTry);
+        self.emit(Op::IterDrop);
+        let done = self.emit(Op::Jump(0));
+        // exception inside the loop: close the iterator, rethrow
+        self.patch(try_at);
+        self.emit(Op::Swap);
+        if is_await {
+            self.emit(Op::AsyncIterClose(1));
+        } else {
+            self.emit(Op::IterClose);
+        }
+        self.emit(Op::Throw);
+        self.patch(done);
+        self.end_loop(top);
+        Ok(())
+    }
+
+    fn switch(&mut self, disc: &'a Expr, cases: &'a [Case], s: usize, labels: Vec<Name>) -> R<()> {
+        self.expr(disc)?;
+        let t = self.temp();
+        self.emit(Op::SetLocal(t));
+        let outer = self.scope;
+        self.enter_scope(s);
+        for c in cases {
+            self.hoist_functions(&c.body)?;
+        }
+        let mut jumps = Vec::new();
+        for c in cases {
+            if let Some(test) = &c.test {
+                self.emit(Op::GetLocal(t));
+                self.expr(test)?;
+                self.emit(Op::StrictEq);
+                jumps.push(Some(self.emit(Op::JumpIfTrue(0))));
+            } else {
+                jumps.push(None);
+            }
+        }
+        let to_default = self.emit(Op::Jump(0));
+        self.ctl.push(Ctl::Breakable {
+            labels,
+            breaks: Vec::new(),
+            switch: true,
+        });
+        let mut default_at = None;
+        for (i, c) in cases.iter().enumerate() {
+            match jumps[i] {
+                Some(j) => self.patch(j),
+                None => default_at = Some(self.here()),
+            }
+            self.stmts(&c.body)?;
+        }
+        let end = self.here();
+        self.patch_to(to_default, default_at.unwrap_or(end));
+        if let Some(Ctl::Breakable { breaks, .. }) = self.ctl.pop() {
+            for b in breaks {
+                self.patch(b);
+            }
+        }
+        self.exit_scope(s);
+        self.scope = outer;
+        Ok(())
+    }
+
+    fn try_stmt(
+        &mut self,
+        block: &'a Block,
+        param: Option<&'a Pattern>,
+        handler: Option<&'a Block>,
+        finalizer: Option<&'a Block>,
+        cs: usize,
+    ) -> R<()> {
+        let catch_at = self.emit(Op::EnterTry(0));
+        self.ctl.push(Ctl::Try { finalizer });
+        self.block(block)?;
+        self.ctl.pop();
+        self.emit(Op::LeaveTry);
+        if let Some(f) = finalizer {
+            self.block(f)?;
+        }
+        let mut ends = vec![self.emit(Op::Jump(0))];
+        self.patch(catch_at);
+        // exception on the stack
+        match handler {
+            Some(h) => {
+                let fin_at = finalizer.map(|_| self.emit(Op::EnterTry(0)));
+                if finalizer.is_some() {
+                    self.ctl.push(Ctl::Try { finalizer });
+                }
+                if self.is_gen {
+                    self.emit(Op::CatchGuard);
+                }
+                let outer = self.scope;
+                self.enter_scope(cs);
+                match param {
+                    Some(p) => self.bind(p, true)?,
+                    None => {
+                        self.emit(Op::Pop);
+                    }
+                }
+                self.block(h)?;
+                self.exit_scope(cs);
+                self.scope = outer;
+                if let (Some(f), Some(fa)) = (finalizer, fin_at) {
+                    self.ctl.pop();
+                    self.emit(Op::LeaveTry);
+                    self.block(f)?;
+                    ends.push(self.emit(Op::Jump(0)));
+                    self.patch(fa);
+                    let t = self.temp();
+                    self.emit(Op::SetLocal(t));
+                    self.block(f)?;
+                    self.emit(Op::GetLocal(t));
+                    self.emit(Op::Throw);
+                }
+            }
+            None => {
+                let t = self.temp();
+                self.emit(Op::SetLocal(t));
+                if let Some(f) = finalizer {
+                    self.block(f)?;
+                }
+                self.emit(Op::GetLocal(t));
+                self.emit(Op::Throw);
+            }
+        }
+        for e in ends {
+            self.patch(e);
+        }
+        Ok(())
+    }
+
+    /// Cleanup for leaving control entries above `upto` (exclusive).
+    fn unwind_to(&mut self, upto: usize) -> R<()> {
+        let mut i = self.ctl.len();
+        while i > upto {
+            i -= 1;
+            match &self.ctl[i] {
+                Ctl::Env => {
+                    self.emit(Op::PopEnv);
+                }
+                Ctl::Try { finalizer } => {
+                    let fin = *finalizer;
+                    self.emit(Op::LeaveTry);
+                    if let Some(f) = fin {
+                        // run the finally block with the control stack as it was outside it
+                        let saved: Vec<Ctl<'a>> = self.ctl.drain(i..).collect();
+                        let save_scope = self.scope;
+                        self.block(f)?;
+                        self.scope = save_scope;
+                        self.ctl.extend(saved);
+                    }
+                }
+                Ctl::Loop {
+                    for_of: true,
+                    is_await: true,
+                    ..
+                } => {
+                    self.emit(Op::LeaveTry);
+                    self.emit(Op::AsyncIterClose(0));
+                    self.emit(Op::Await);
+                    self.emit(Op::Pop);
+                }
+                Ctl::Loop { for_of: true, .. } => {
+                    self.emit(Op::LeaveTry);
+                    self.emit(Op::IterClose);
+                }
+                Ctl::Loop { for_in: true, .. } => {
+                    self.emit(Op::Pop);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_jump_out(&mut self, label: Option<&Name>, is_continue: bool) -> R<()> {
+        let target = (0..self.ctl.len()).rev().find(|&i| match &self.ctl[i] {
+            Ctl::Loop { labels, .. } => label.map(|l| labels.contains(l)).unwrap_or(true),
+            Ctl::Breakable { labels, switch, .. } => {
+                !is_continue && label.map(|l| labels.contains(l)).unwrap_or(*switch)
+            }
+            _ => false,
+        });
+        let Some(t) = target else {
+            self.err(if is_continue {
+                "Illegal continue statement"
+            } else {
+                "Illegal break statement"
+            });
+            return Ok(());
+        };
+        self.unwind_to(t + 1)?;
+        if !is_continue {
+            // leaving the loop itself
+            match &self.ctl[t] {
+                Ctl::Loop {
+                    for_of: true,
+                    is_await: true,
+                    ..
+                } => {
+                    self.emit(Op::LeaveTry);
+                    self.emit(Op::AsyncIterClose(0));
+                    self.emit(Op::Await);
+                    self.emit(Op::Pop);
+                }
+                Ctl::Loop { for_of: true, .. } => {
+                    self.emit(Op::LeaveTry);
+                    self.emit(Op::IterClose);
+                }
+                Ctl::Loop { for_in: true, .. } => {
+                    self.emit(Op::Pop);
+                }
+                _ => {}
+            }
+        }
+        let j = self.emit(Op::Jump(0));
+        match &mut self.ctl[t] {
+            Ctl::Loop {
+                breaks, continues, ..
+            } => {
+                if is_continue {
+                    continues.push(j)
+                } else {
+                    breaks.push(j)
+                }
+            }
+            Ctl::Breakable { breaks, .. } => breaks.push(j),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn emit_return(&mut self) -> R<()> {
+        let needs = self.ctl.iter().any(|c| {
+            matches!(
+                c,
+                Ctl::Try { .. } | Ctl::Loop { for_of: true, .. } | Ctl::Loop { for_in: true, .. }
+            )
+        });
+        if needs {
+            let t = self.temp();
+            self.emit(Op::SetLocal(t));
+            self.unwind_to(0)?;
+            self.emit(Op::GetLocal(t));
+        }
+        self.emit(Op::Return);
+        Ok(())
+    }
+
+    // -------------------------------------------------------- patterns
+
+    /// Bind a declaration pattern from the stack top.
+    fn bind(&mut self, p: &'a Pattern, init: bool) -> R<()> {
+        self.destructure(p, init)
+    }
+
+    fn destructure(&mut self, p: &'a Pattern, init: bool) -> R<()> {
+        match p {
+            Pattern::Ident(n, _) => self.store_var(n, init),
+            Pattern::Member(e) => {
+                // [v] → target ← v
+                match &**e {
+                    Expr::Member { obj, prop, .. } => {
+                        self.expr(obj)?;
+                        match prop {
+                            MemberProp::Name(n) => {
+                                self.emit(Op::Swap);
+                                let c = self.name_const(n);
+                                self.emit(Op::SetProp(c));
+                            }
+                            MemberProp::Computed(k) => {
+                                // [v obj key] → [obj key v]
+                                self.expr(k)?;
+                                self.emit(Op::ToPropKey);
+                                self.emit(Op::Rot3);
+                                self.emit(Op::Rot3);
+                                self.emit(Op::SetElem);
+                            }
+                            MemberProp::Private(n) => {
+                                self.get_var(&format!("#{n}").into());
+                                self.emit(Op::Rot3);
+                                self.emit(Op::Rot3);
+                                self.emit(Op::SetElem);
+                            }
+                        }
+                        self.emit(Op::Pop);
+                    }
+                    Expr::SuperMember(prop) => {
+                        match prop {
+                            MemberProp::Name(n) => {
+                                let c = self.name_const(n);
+                                self.emit(Op::Const(c));
+                            }
+                            MemberProp::Computed(k) => self.expr(k)?,
+                            MemberProp::Private(_) => self.err("invalid super access"),
+                        }
+                        self.emit(Op::Swap);
+                        self.emit(Op::SuperSetElem);
+                        self.emit(Op::Pop);
+                    }
+                    _ => self.err("Invalid destructuring target"),
+                }
+            }
+            Pattern::Object { props, rest } => {
+                self.emit(Op::RequireObjectCoercible);
+                let mut key_temps: Vec<u32> = Vec::new();
+                for pp in props {
+                    self.emit(Op::Dup);
+                    match &pp.key {
+                        PropName::Computed(k) => {
+                            self.expr(k)?;
+                            self.emit(Op::ToPropKey);
+                            if rest.is_some() {
+                                let t = self.temp();
+                                self.emit(Op::Dup);
+                                self.emit(Op::SetLocal(t));
+                                key_temps.push(t);
+                            }
+                            self.emit(Op::GetElem);
+                        }
+                        k => {
+                            let c = self.name_const(&static_key(k));
+                            self.emit(Op::GetProp(c));
+                        }
+                    }
+                    if let Some(d) = &pp.default {
+                        let j = self.emit(Op::JumpIfNotUndefKeep(0));
+                        match &pp.target {
+                            Pattern::Ident(n, _) => self.expr_named(d, n)?,
+                            _ => self.expr(d)?,
+                        }
+                        self.patch(j);
+                    }
+                    self.destructure(&pp.target, init)?;
+                }
+                if let Some(r) = rest {
+                    let mut n = 0;
+                    let mut ti = 0;
+                    for pp in props {
+                        match &pp.key {
+                            PropName::Computed(_) => {
+                                self.emit(Op::GetLocal(key_temps[ti]));
+                                ti += 1;
+                            }
+                            k => {
+                                let c = self.name_const(&static_key(k));
+                                self.emit(Op::Const(c));
+                            }
+                        }
+                        n += 1;
+                    }
+                    self.emit(Op::ObjectRest(n));
+                    self.destructure(r, init)?;
+                } else {
+                    self.emit(Op::Pop);
+                }
+            }
+            Pattern::Array { elems, rest } => {
+                self.emit(Op::GetIter);
+                for el in elems {
+                    self.emit(Op::IterValue);
+                    match el {
+                        None => {
+                            self.emit(Op::Pop);
+                        }
+                        Some(pe) => {
+                            if let Some(d) = &pe.default {
+                                let j = self.emit(Op::JumpIfNotUndefKeep(0));
+                                match &pe.target {
+                                    Pattern::Ident(n, _) => self.expr_named(d, n)?,
+                                    _ => self.expr(d)?,
+                                }
+                                self.patch(j);
+                            }
+                            self.destructure(&pe.target, init)?;
+                        }
+                    }
+                }
+                if let Some(r) = rest {
+                    self.emit(Op::IterRest);
+                    self.destructure(r, init)?;
+                }
+                self.emit(Op::IterClose);
+            }
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------- expressions
+
+    /// Compile `e`, naming it `name` if it is an anonymous function/class.
+    fn expr_named(&mut self, e: &'a Expr, name: &Name) -> R<()> {
+        let default: Name = "default".into();
+        let name = if &**name == "*default*" {
+            &default
+        } else {
+            name
+        };
+        match e {
+            Expr::Function(f) if f.name.is_none() => {
+                let idx = self.compile_fn(f, Some(name))?;
+                self.emit(Op::Closure(idx));
+                Ok(())
+            }
+            Expr::Class(c) if c.name.is_none() => self.class(c, Some(name)),
+            Expr::Paren(inner) => self.expr_named(inner, name),
+            _ => self.expr(e),
+        }
+    }
+
+    fn args(&mut self, args: &'a [ArrElem]) -> R<Option<u16>> {
+        if args.iter().any(|a| a.spread) {
+            self.emit(Op::NewArray(args.len() as u32));
+            for a in args {
+                self.expr(&a.expr)?;
+                self.emit(if a.spread {
+                    Op::ArraySpread
+                } else {
+                    Op::ArrayPush
+                });
+            }
+            Ok(None)
+        } else {
+            for a in args {
+                self.expr(&a.expr)?;
+            }
+            Ok(Some(args.len() as u16))
+        }
+    }
+
+    fn opt_jump(&mut self, extra: u16) {
+        let j = self.emit(Op::JumpIfNullishPop(0, extra));
+        match &mut self.opt_end {
+            Some(v) => v.push(j),
+            None => self.err("optional chain outside of chain"),
+        }
+    }
+
+    fn member_get(&mut self, prop: &'a MemberProp, keep: bool) -> R<()> {
+        match prop {
+            MemberProp::Name(n) => {
+                let c = self.name_const(n);
+                self.emit(if keep {
+                    Op::GetPropKeep(c)
+                } else {
+                    Op::GetProp(c)
+                });
+            }
+            MemberProp::Computed(k) => {
+                self.expr(k)?;
+                self.emit(if keep { Op::GetElemKeep } else { Op::GetElem });
+            }
+            MemberProp::Private(n) => {
+                self.get_var(&format!("#{n}").into());
+                self.emit(if keep { Op::GetElemKeep } else { Op::GetElem });
+            }
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, callee: &'a Expr, args: &'a [ArrElem], optional: bool) -> R<()> {
+        let callee = match callee {
+            Expr::Paren(inner) if matches!(**inner, Expr::Member { .. }) => &**inner,
+            c => c,
+        };
+        match callee {
+            Expr::Member {
+                obj,
+                prop,
+                optional: mopt,
+            } => {
+                self.expr(obj)?;
+                if *mopt {
+                    self.opt_jump(0);
+                }
+                self.member_get(prop, true)?;
+                if optional {
+                    self.opt_jump(1);
+                }
+                self.emit(Op::Swap);
+            }
+            Expr::SuperMember(prop) => {
+                self.super_get(prop)?;
+                self.emit(Op::This);
+            }
+            _ => {
+                self.expr(callee)?;
+                if optional {
+                    self.opt_jump(0);
+                }
+                self.emit(Op::Undef);
+            }
+        }
+        match self.args(args)? {
+            Some(n) => self.emit(Op::Call(n)),
+            None => self.emit(Op::CallSpread),
+        };
+        Ok(())
+    }
+
+    fn super_get(&mut self, prop: &'a MemberProp) -> R<()> {
+        match prop {
+            MemberProp::Name(n) => {
+                let c = self.name_const(n);
+                self.emit(Op::SuperGet(c));
+            }
+            MemberProp::Computed(k) => {
+                self.expr(k)?;
+                self.emit(Op::SuperGetElem);
+            }
+            MemberProp::Private(_) => self.err("Unexpected private name after super"),
+        }
+        Ok(())
+    }
+
+    fn binop(&mut self, op: BinOp) {
+        self.emit(match op {
+            BinOp::Add => Op::Add,
+            BinOp::Sub => Op::Sub,
+            BinOp::Mul => Op::Mul,
+            BinOp::Div => Op::Div,
+            BinOp::Mod => Op::Mod,
+            BinOp::Exp => Op::Exp,
+            BinOp::Shl => Op::Shl,
+            BinOp::Shr => Op::Shr,
+            BinOp::UShr => Op::UShr,
+            BinOp::BitAnd => Op::BitAnd,
+            BinOp::BitOr => Op::BitOr,
+            BinOp::BitXor => Op::BitXor,
+            BinOp::Eq => Op::Eq,
+            BinOp::Ne => Op::Ne,
+            BinOp::StrictEq => Op::StrictEq,
+            BinOp::StrictNe => Op::StrictNe,
+            BinOp::Lt => Op::Lt,
+            BinOp::Le => Op::Le,
+            BinOp::Gt => Op::Gt,
+            BinOp::Ge => Op::Ge,
+            BinOp::In => Op::In,
+            BinOp::InstanceOf => Op::InstanceOf,
+        });
+    }
+
+    fn logical_jump(&mut self, op: LogOp) -> usize {
+        self.emit(match op {
+            LogOp::And => Op::JumpIfFalseKeep(0),
+            LogOp::Or => Op::JumpIfTrueKeep(0),
+            LogOp::Nullish => Op::JumpIfNotNullishKeep(0),
+        })
+    }
+
+    fn expr(&mut self, e: &'a Expr) -> R<()> {
+        if !crate::stack::ok() {
+            return Err(CompileError {
+                msg: crate::stack::MESSAGE.into(),
+                line: self.line,
+            });
+        }
+        match e {
+            Expr::Num(n) => self.num(*n),
+            Expr::Str(s) => {
+                let c = self.str_const(s);
+                self.emit(Op::Const(c));
+            }
+            Expr::Template { quasis, exprs } => {
+                let c = self.str_const(&quasis[0]);
+                self.emit(Op::Const(c));
+                for (i, x) in exprs.iter().enumerate() {
+                    self.expr(x)?;
+                    self.emit(Op::ToStr);
+                    self.emit(Op::Add);
+                    if !quasis[i + 1].is_empty() {
+                        let c = self.str_const(&quasis[i + 1]);
+                        self.emit(Op::Const(c));
+                        self.emit(Op::Add);
+                    }
+                }
+            }
+            Expr::Tagged {
+                tag,
+                cooked,
+                raw,
+                exprs,
+                ..
+            } => {
+                match &**tag {
+                    Expr::Member { obj, prop, .. } => {
+                        self.expr(obj)?;
+                        self.member_get(prop, true)?;
+                        self.emit(Op::Swap);
+                    }
+                    t => {
+                        self.expr(t)?;
+                        self.emit(Op::Undef);
+                    }
+                }
+                self.templates.push(TemplateSite {
+                    cooked: cooked
+                        .iter()
+                        .map(|c| c.as_ref().map(|s| JsStr::from_rc(s.clone())))
+                        .collect(),
+                    raw: raw.iter().map(|r| JsStr::new(r)).collect(),
+                });
+                self.emit(Op::TemplateObject(self.templates.len() as u32 - 1));
+                for x in exprs {
+                    self.expr(x)?;
+                }
+                self.emit(Op::Call(1 + exprs.len() as u16));
+            }
+            Expr::Regex(b, f) => {
+                let bc = self.name_const(b);
+                let fc = self.name_const(f);
+                self.emit(Op::RegExp(bc, fc));
+            }
+            Expr::Ident(n, _) => self.get_var(n),
+            Expr::This(_) => {
+                self.emit(Op::This);
+            }
+            Expr::Null => {
+                self.emit(Op::Null);
+            }
+            Expr::Bool(b) => {
+                self.emit(if *b { Op::True } else { Op::False });
+            }
+            Expr::Array(elems) => {
+                self.emit(Op::NewArray(elems.len() as u32));
+                for el in elems {
+                    match el {
+                        None => {
+                            self.emit(Op::ArrayHole);
+                        }
+                        Some(a) => {
+                            self.expr(&a.expr)?;
+                            self.emit(if a.spread {
+                                Op::ArraySpread
+                            } else {
+                                Op::ArrayPush
+                            });
+                        }
+                    }
+                }
+            }
+            Expr::Object(props) => self.object(props)?,
+            Expr::Function(f) => {
+                let idx = self.compile_fn(f, None)?;
+                self.emit(Op::Closure(idx));
+            }
+            Expr::Class(c) => self.class(c, None)?,
+            Expr::Unary(op, x) => match op {
+                UnOp::Typeof => {
+                    if let Expr::Ident(n, _) = &**x {
+                        if self.lookup(n).is_none() && &**n != "undefined" {
+                            let c = self.name_const(n);
+                            self.emit(Op::GetGlobalOrUndef(c));
+                            self.emit(Op::Typeof);
+                            return Ok(());
+                        }
+                    }
+                    self.expr(x)?;
+                    self.emit(Op::Typeof);
+                }
+                UnOp::Delete => self.delete(x)?,
+                UnOp::Void => {
+                    self.expr(x)?;
+                    self.emit(Op::Pop);
+                    self.emit(Op::Undef);
+                }
+                UnOp::Neg => {
+                    if let Expr::Num(n) = &**x {
+                        self.num(-*n);
+                    } else {
+                        self.expr(x)?;
+                        self.emit(Op::Neg);
+                    }
+                }
+                UnOp::Plus => {
+                    self.expr(x)?;
+                    self.emit(Op::Plus);
+                }
+                UnOp::Not => {
+                    self.expr(x)?;
+                    self.emit(Op::Not);
+                }
+                UnOp::BitNot => {
+                    self.expr(x)?;
+                    self.emit(Op::BitNot);
+                }
+            },
+            Expr::Update {
+                inc,
+                prefix,
+                target,
+            } => self.update(*inc, *prefix, target)?,
+            Expr::Binary(op, a, b) => {
+                self.expr(a)?;
+                self.expr(b)?;
+                self.binop(*op);
+            }
+            Expr::Logical(op, a, b) => {
+                self.expr(a)?;
+                let j = self.logical_jump(*op);
+                self.expr(b)?;
+                self.patch(j);
+            }
+            Expr::Assign { op, target, value } => self.assign(*op, target, value)?,
+            Expr::Cond(t, a, b) => {
+                self.expr(t)?;
+                let j = self.emit(Op::JumpIfFalse(0));
+                self.expr(a)?;
+                let j2 = self.emit(Op::Jump(0));
+                self.patch(j);
+                self.expr(b)?;
+                self.patch(j2);
+            }
+            Expr::Call {
+                callee,
+                args,
+                optional,
+                line,
+            } => {
+                self.mark_line(*line);
+                self.call(callee, args, *optional)?;
+            }
+            Expr::New { callee, args, line } => {
+                self.mark_line(*line);
+                self.expr(callee)?;
+                self.emit(Op::Undef);
+                match self.args(args)? {
+                    Some(n) => self.emit(Op::New(n)),
+                    None => self.emit(Op::NewSpread),
+                };
+            }
+            Expr::Member {
+                obj,
+                prop,
+                optional,
+            } => {
+                self.expr(obj)?;
+                if *optional {
+                    self.opt_jump(0);
+                }
+                self.member_get(prop, false)?;
+            }
+            Expr::OptChain(inner) => {
+                let save = self.opt_end.replace(Vec::new());
+                self.expr(inner)?;
+                let jumps = std::mem::replace(&mut self.opt_end, save).unwrap_or_default();
+                for j in jumps {
+                    self.patch(j);
+                }
+            }
+            Expr::SuperMember(p) => self.super_get(p)?,
+            Expr::SuperCall(args, line) => {
+                self.mark_line(*line);
+                match self.args(args)? {
+                    Some(n) => self.emit(Op::SuperCall(n)),
+                    None => self.emit(Op::SuperCallSpread),
+                };
+            }
+            Expr::Seq(v) => {
+                for (i, x) in v.iter().enumerate() {
+                    self.expr(x)?;
+                    if i + 1 < v.len() {
+                        self.emit(Op::Pop);
+                    }
+                }
+            }
+            Expr::Yield { arg, delegate } => {
+                match arg {
+                    Some(a) => self.expr(a)?,
+                    None => {
+                        self.emit(Op::Undef);
+                    }
+                }
+                if *delegate && self.is_async {
+                    // [rec recv] loop: p = next(recv); r = await p; done? → r.value
+                    self.emit(Op::GetAsyncIter);
+                    self.emit(Op::Undef);
+                    let top = self.here();
+                    self.emit(Op::AsyncIterSend);
+                    self.emit(Op::Await);
+                    let done = self.emit(Op::AsyncIterResult(0));
+                    self.emit(Op::Yield);
+                    self.emit(Op::Jump(top));
+                    self.patch(done);
+                    self.emit(Op::Swap);
+                    self.emit(Op::Pop);
+                } else if *delegate {
+                    self.emit(Op::GetIter);
+                    self.emit(Op::Undef);
+                    self.emit(Op::YieldStar);
+                } else {
+                    if self.is_async {
+                        // in async generators `yield v` is `yield await v`
+                        self.emit(Op::Await);
+                    }
+                    self.emit(Op::Yield);
+                }
+            }
+            Expr::Await(x) => {
+                self.expr(x)?;
+                self.emit(Op::Await);
+            }
+            Expr::ImportMeta => {
+                self.emit(Op::ImportMeta);
+            }
+            Expr::Import(spec, opts) => {
+                self.expr(spec)?;
+                if let Some(o) = opts {
+                    self.expr(o)?;
+                    self.emit(Op::Pop);
+                }
+                self.emit(Op::DynamicImport);
+            }
+            Expr::NewTarget => {
+                self.emit(Op::NewTarget);
+            }
+            Expr::Paren(x) => self.expr(x)?,
+            Expr::PrivateIn(n, rhs) => {
+                self.get_var(&format!("#{n}").into());
+                self.expr(rhs)?;
+                self.emit(Op::In);
+            }
+            Expr::CoverInit(..) => self.err("Invalid shorthand property initializer"),
+        }
+        Ok(())
+    }
+
+    fn delete(&mut self, x: &'a Expr) -> R<()> {
+        match x {
+            Expr::Member { obj, prop, .. } => {
+                self.expr(obj)?;
+                match prop {
+                    MemberProp::Name(n) => {
+                        let c = self.name_const(n);
+                        self.emit(Op::DeleteProp(c));
+                    }
+                    MemberProp::Computed(k) => {
+                        self.expr(k)?;
+                        self.emit(Op::DeleteElem);
+                    }
+                    MemberProp::Private(_) => self.err("Private fields can not be deleted"),
+                }
+            }
+            Expr::Ident(n, _) => {
+                if self
+                    .lookup(n)
+                    .map(|(_, v)| v.loc != Loc::Global)
+                    .unwrap_or(false)
+                {
+                    self.emit(Op::False);
+                } else {
+                    let c = self.name_const(n);
+                    self.emit(Op::DeleteGlobal(c));
+                }
+            }
+            Expr::Paren(inner) => self.delete(inner)?,
+            Expr::OptChain(inner) => {
+                let save = self.opt_end.replace(Vec::new());
+                self.delete(inner)?;
+                let jumps = std::mem::replace(&mut self.opt_end, save).unwrap_or_default();
+                if !jumps.is_empty() {
+                    let j = self.emit(Op::Jump(0));
+                    for x in jumps {
+                        self.patch(x);
+                    }
+                    self.emit(Op::Pop);
+                    self.emit(Op::True);
+                    self.patch(j);
+                }
+            }
+            other => {
+                self.expr(other)?;
+                self.emit(Op::Pop);
+                self.emit(Op::True);
+            }
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, inc: bool, prefix: bool, target: &'a Expr) -> R<()> {
+        let step = if inc { Op::Inc } else { Op::Dec };
+        match target {
+            Expr::Ident(n, _) => {
+                self.get_var(n);
+                self.emit(Op::ToNumeric);
+                if prefix {
+                    self.emit(step);
+                    self.emit(Op::Dup);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(step);
+                }
+                self.store_var(n, false);
+            }
+            Expr::Member { obj, prop, .. } => {
+                self.expr(obj)?;
+                match prop {
+                    MemberProp::Name(n) => {
+                        let c = self.name_const(n);
+                        self.emit(Op::Dup);
+                        self.emit(Op::GetProp(c));
+                        self.emit(Op::ToNumeric);
+                        if prefix {
+                            self.emit(step);
+                            self.emit(Op::SetProp(c));
+                        } else {
+                            // obj old → old obj new
+                            self.emit(Op::Dup);
+                            self.emit(Op::Rot3);
+                            self.emit(step);
+                            self.emit(Op::SetProp(c));
+                            self.emit(Op::Pop);
+                        }
+                    }
+                    MemberProp::Computed(_) | MemberProp::Private(_) => {
+                        match prop {
+                            MemberProp::Computed(k) => {
+                                self.expr(k)?;
+                                self.emit(Op::ToPropKey);
+                            }
+                            MemberProp::Private(n) => self.get_var(&format!("#{n}").into()),
+                            _ => unreachable!(),
+                        }
+                        self.emit(Op::Dup2);
+                        self.emit(Op::GetElem);
+                        self.emit(Op::ToNumeric);
+                        if prefix {
+                            self.emit(step);
+                            self.emit(Op::SetElem);
+                        } else {
+                            // obj key old → old obj key new
+                            let t = self.temp();
+                            self.emit(Op::Dup);
+                            self.emit(Op::SetLocal(t));
+                            self.emit(step);
+                            self.emit(Op::SetElem);
+                            self.emit(Op::Pop);
+                            self.emit(Op::GetLocal(t));
+                        }
+                    }
+                }
+            }
+            Expr::Paren(inner) => self.update(inc, prefix, inner)?,
+            Expr::SuperMember(prop) => {
+                // super.x++ : read, compute, write
+                self.super_get(prop)?;
+                self.emit(Op::ToNumeric);
+                let t = self.temp();
+                if prefix {
+                    self.emit(step);
+                    self.emit(Op::Dup);
+                    self.emit(Op::SetLocal(t));
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(Op::SetLocal(t));
+                    self.emit(step);
+                }
+                let v = self.temp();
+                self.emit(Op::SetLocal(v));
+                match prop {
+                    MemberProp::Name(n) => {
+                        let c = self.name_const(n);
+                        self.emit(Op::Const(c));
+                    }
+                    MemberProp::Computed(k) => self.expr(k)?,
+                    MemberProp::Private(_) => {}
+                }
+                self.emit(Op::GetLocal(v));
+                self.emit(Op::SuperSetElem);
+                self.emit(Op::Pop);
+                self.emit(Op::GetLocal(t));
+            }
+            _ => self.err("Invalid left-hand side expression in update operation"),
+        }
+        Ok(())
+    }
+
+    fn assign(&mut self, op: AssignOp, target: &'a Pattern, value: &'a Expr) -> R<()> {
+        match (op, target) {
+            (AssignOp::Assign, Pattern::Ident(n, _)) => {
+                self.expr_named(value, n)?;
+                self.emit(Op::Dup);
+                self.store_var(n, false);
+            }
+            (AssignOp::Assign, Pattern::Member(m)) => match &**m {
+                Expr::Member { obj, prop, .. } => {
+                    self.expr(obj)?;
+                    match prop {
+                        MemberProp::Name(n) => {
+                            self.expr(value)?;
+                            let c = self.name_const(n);
+                            self.emit(Op::SetProp(c));
+                        }
+                        MemberProp::Computed(k) => {
+                            self.expr(k)?;
+                            self.emit(Op::ToPropKey);
+                            self.expr(value)?;
+                            self.emit(Op::SetElem);
+                        }
+                        MemberProp::Private(n) => {
+                            self.get_var(&format!("#{n}").into());
+                            self.expr(value)?;
+                            self.emit(Op::SetElem);
+                        }
+                    }
+                }
+                Expr::SuperMember(prop) => {
+                    match prop {
+                        MemberProp::Name(n) => {
+                            let c = self.name_const(n);
+                            self.emit(Op::Const(c));
+                        }
+                        MemberProp::Computed(k) => self.expr(k)?,
+                        MemberProp::Private(_) => self.err("invalid super access"),
+                    }
+                    self.expr(value)?;
+                    self.emit(Op::SuperSetElem);
+                }
+                _ => self.err("Invalid assignment target"),
+            },
+            (AssignOp::Assign, pat) => {
+                self.expr(value)?;
+                self.emit(Op::Dup);
+                self.destructure(pat, false)?;
+            }
+            (AssignOp::Op(b), Pattern::Ident(n, _)) => {
+                self.get_var(n);
+                self.expr(value)?;
+                self.binop(b);
+                self.emit(Op::Dup);
+                self.store_var(n, false);
+            }
+            (AssignOp::Op(b), Pattern::Member(m)) => match &**m {
+                Expr::Member { obj, prop, .. } => {
+                    self.expr(obj)?;
+                    match prop {
+                        MemberProp::Name(n) => {
+                            let c = self.name_const(n);
+                            self.emit(Op::Dup);
+                            self.emit(Op::GetProp(c));
+                            self.expr(value)?;
+                            self.binop(b);
+                            self.emit(Op::SetProp(c));
+                        }
+                        MemberProp::Computed(_) | MemberProp::Private(_) => {
+                            match prop {
+                                MemberProp::Computed(k) => {
+                                    self.expr(k)?;
+                                    self.emit(Op::ToPropKey);
+                                }
+                                MemberProp::Private(n) => self.get_var(&format!("#{n}").into()),
+                                _ => unreachable!(),
+                            }
+                            self.emit(Op::Dup2);
+                            self.emit(Op::GetElem);
+                            self.expr(value)?;
+                            self.binop(b);
+                            self.emit(Op::SetElem);
+                        }
+                    }
+                }
+                Expr::SuperMember(prop) => {
+                    self.super_get(prop)?;
+                    self.expr(value)?;
+                    self.binop(b);
+                    let v = self.temp();
+                    self.emit(Op::SetLocal(v));
+                    match prop {
+                        MemberProp::Name(n) => {
+                            let c = self.name_const(n);
+                            self.emit(Op::Const(c));
+                        }
+                        MemberProp::Computed(k) => self.expr(k)?,
+                        MemberProp::Private(_) => {}
+                    }
+                    self.emit(Op::GetLocal(v));
+                    self.emit(Op::SuperSetElem);
+                }
+                _ => self.err("Invalid assignment target"),
+            },
+            (AssignOp::Logical(l), Pattern::Ident(n, _)) => {
+                self.get_var(n);
+                let j = self.logical_jump(l);
+                self.expr_named(value, n)?;
+                self.emit(Op::Dup);
+                self.store_var(n, false);
+                self.patch(j);
+            }
+            (AssignOp::Logical(l), Pattern::Member(m)) => {
+                let Expr::Member { obj, prop, .. } = &**m else {
+                    self.err("Invalid assignment target");
+                    return Ok(());
+                };
+                self.expr(obj)?;
+                match prop {
+                    MemberProp::Name(n) => {
+                        let c = self.name_const(n);
+                        self.emit(Op::Dup);
+                        self.emit(Op::GetProp(c));
+                        let skip = self.logical_jump(l);
+                        self.expr(value)?;
+                        self.emit(Op::SetProp(c));
+                        let end = self.emit(Op::Jump(0));
+                        self.patch(skip);
+                        self.emit(Op::Swap);
+                        self.emit(Op::Pop);
+                        self.patch(end);
+                    }
+                    _ => {
+                        match prop {
+                            MemberProp::Computed(k) => {
+                                self.expr(k)?;
+                                self.emit(Op::ToPropKey);
+                            }
+                            MemberProp::Private(n) => self.get_var(&format!("#{n}").into()),
+                            _ => unreachable!(),
+                        }
+                        self.emit(Op::Dup2);
+                        self.emit(Op::GetElem);
+                        let skip = self.logical_jump(l);
+                        self.expr(value)?;
+                        self.emit(Op::SetElem);
+                        let end = self.emit(Op::Jump(0));
+                        self.patch(skip);
+                        // obj key val → val
+                        self.emit(Op::Rot3);
+                        self.emit(Op::Pop);
+                        self.emit(Op::Pop);
+                        self.patch(end);
+                    }
+                }
+            }
+            _ => self.err("Invalid assignment target"),
+        }
+        Ok(())
+    }
+
+    fn object(&mut self, props: &'a [ObjProp]) -> R<()> {
+        self.emit(Op::NewObject);
+        for p in props {
+            match p.kind {
+                PropKind::Spread => {
+                    self.expr(&p.value)?;
+                    self.emit(Op::CopyDataProps);
+                }
+                PropKind::Init | PropKind::Shorthand => match &p.key {
+                    PropName::Computed(k) => {
+                        self.expr(k)?;
+                        self.emit(Op::ToPropKey);
+                        self.expr(&p.value)?;
+                        self.emit(Op::DefineElem);
+                    }
+                    k => {
+                        let name = static_key(k);
+                        if name == "__proto__" && p.kind == PropKind::Init {
+                            self.expr(&p.value)?;
+                            self.emit(Op::SetProtoLit);
+                        } else {
+                            self.expr_named(&p.value, &name.as_str().into())?;
+                            let c = self.name_const(&name);
+                            self.emit(Op::DefineProp(c));
+                        }
+                    }
+                },
+                PropKind::Method | PropKind::Get | PropKind::Set => {
+                    let Expr::Function(f) = &p.value else {
+                        continue;
+                    };
+                    match &p.key {
+                        PropName::Computed(k) => {
+                            self.expr(k)?;
+                            self.emit(Op::ToPropKey);
+                            let idx = self.compile_fn(f, None)?;
+                            self.emit(Op::Closure(idx));
+                            self.emit(match p.kind {
+                                PropKind::Get => Op::DefineGetterElem(1),
+                                PropKind::Set => Op::DefineSetterElem(1),
+                                _ => Op::DefineMethodElem(1),
+                            });
+                        }
+                        k => {
+                            let name = static_key(k);
+                            let idx = self.compile_fn(f, Some(&name))?;
+                            self.emit(Op::Closure(idx));
+                            let c = self.name_const(&name);
+                            self.emit(match p.kind {
+                                PropKind::Get => Op::DefineGetter(c, 1),
+                                PropKind::Set => Op::DefineSetter(c, 1),
+                                _ => Op::DefineMethod(c, 1),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluate a computed field key into its class-scope binding.
+    fn field_key(&mut self, k: &'a FieldKey) -> R<()> {
+        self.expr(&k.expr)?;
+        self.emit(Op::ToPropKey);
+        self.store_var(&k.name, true);
+        Ok(())
+    }
+
+    fn class(&mut self, c: &'a Class, name_hint: Option<&Name>) -> R<()> {
+        let cs = c.scope.get() as usize;
+        let outer = self.scope;
+        self.enter_scope(cs);
+        for p in &c.privates {
+            let pn: Name = format!("#{p}").into();
+            let k = self.name_const(&pn);
+            self.emit(Op::NewPrivate(k));
+            self.store_var(&pn, true);
+        }
+        if let Some(e) = &c.extends {
+            self.expr(e)?;
+        }
+        let cname = c
+            .name
+            .clone()
+            .or_else(|| name_hint.cloned())
+            .unwrap_or_else(|| "".into());
+        let ctor = compile_function(
+            self.r,
+            &c.ctor,
+            self.source.clone(),
+            self.file.clone(),
+            Some(&cname),
+        )?;
+        self.funcs.push(ctor);
+        let ci = self.funcs.len() as u32 - 1;
+        self.emit(Op::Class(ci, c.extends.is_some() as u8));
+        if let Some(n) = &c.name {
+            self.emit(Op::Over);
+            self.store_var(n, true);
+        }
+        if let Some(fi) = &c.ctor.fields {
+            let idx = self.compile_fn(fi, Some("<fields>"))?;
+            self.emit(Op::Closure(idx));
+            self.emit(Op::SetFields);
+        }
+        let mut keys = c.field_keys.iter().peekable();
+        for (i, m) in c.members.iter().enumerate() {
+            while let Some(k) = keys.next_if(|k| k.before == i) {
+                self.field_key(k)?;
+            }
+            self.emit(if m.is_static { Op::Over } else { Op::Dup });
+            match &m.key {
+                PropName::Computed(k) => {
+                    self.expr(k)?;
+                    self.emit(Op::ToPropKey);
+                    let idx = self.compile_fn(&m.func, None)?;
+                    self.emit(Op::Closure(idx));
+                    self.emit(match m.kind {
+                        MemberKind::Method => Op::DefineMethodElem(0),
+                        MemberKind::Getter => Op::DefineGetterElem(0),
+                        MemberKind::Setter => Op::DefineSetterElem(0),
+                    });
+                }
+                PropName::Private(n) => {
+                    self.get_var(&format!("#{n}").into());
+                    let idx = self.compile_fn(&m.func, Some(&format!("#{n}")))?;
+                    self.emit(Op::Closure(idx));
+                    self.emit(match m.kind {
+                        MemberKind::Method => Op::DefineMethodElem(0),
+                        MemberKind::Getter => Op::DefineGetterElem(0),
+                        MemberKind::Setter => Op::DefineSetterElem(0),
+                    });
+                }
+                k => {
+                    let name = static_key(k);
+                    let idx = self.compile_fn(&m.func, Some(&name))?;
+                    self.emit(Op::Closure(idx));
+                    let kc = self.name_const(&name);
+                    self.emit(match m.kind {
+                        MemberKind::Method => Op::DefineMethod(kc, 0),
+                        MemberKind::Getter => Op::DefineGetter(kc, 0),
+                        MemberKind::Setter => Op::DefineSetter(kc, 0),
+                    });
+                }
+            }
+            self.emit(Op::Pop);
+        }
+        for k in keys {
+            self.field_key(k)?;
+        }
+        if let Some(si) = &c.static_init {
+            let idx = self.compile_fn(si, Some("<static>"))?;
+            self.emit(Op::Closure(idx));
+            self.emit(Op::RunStaticInit);
+        }
+        self.emit(Op::Pop);
+        self.exit_scope(cs);
+        self.scope = outer;
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        name: JsStr,
+        f: Option<&Function>,
+        nparams: u32,
+        length: u32,
+        needs_args: bool,
+        is_script: bool,
+    ) -> R<Rc<Code>> {
+        if let Some(e) = self.errors.into_iter().next() {
+            return Err(e);
+        }
+        let (kind, is_async, is_gen, source) = match f {
+            Some(f) => (
+                f.kind,
+                f.is_async,
+                f.is_gen,
+                Some((self.source.clone(), f.span.0, f.span.1)),
+            ),
+            None => (FnKind::Normal, false, false, None),
+        };
+        let nconsts = self.consts.len();
+        Ok(Rc::new(Code {
+            name,
+            ops: self.ops,
+            consts: self.consts,
+            funcs: self.funcs,
+            templates: self.templates,
+            lines: self.lines,
+            nparams,
+            length,
+            nlocals: self.nlocals,
+            kind: if is_script { FnKind::Normal } else { kind },
+            is_async,
+            is_gen,
+            strict: self.strict,
+            needs_args,
+            is_script,
+            source,
+            file: self.file,
+            gcache: (0..nconsts).map(|_| std::cell::Cell::new(0)).collect(),
+            module: self.r.module,
+        }))
+    }
+}
+
+fn static_key(k: &PropName) -> String {
+    match k {
+        PropName::Ident(n) => n.to_string(),
+        PropName::Str(s) => String::from_utf16_lossy(s),
+        PropName::Num(n) => crate::numfmt::to_js_string(*n),
+        PropName::Private(n) => format!("#{n}"),
+        PropName::Computed(_) => String::new(),
+    }
+}
+
+fn compile_function(
+    r: &Resolver,
+    f: &Function,
+    source: Rc<str>,
+    file: Rc<str>,
+    name_hint: Option<&str>,
+) -> R<Rc<Code>> {
+    let fs = f.scope.get() as usize;
+    let mut g = Gen::new(r, fs, f.strict, source, file, f.kind);
+    g.is_gen = f.is_gen;
+    g.is_async = f.is_async;
+    let name = f
+        .name
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .or(name_hint)
+        .unwrap_or("");
+    let name = if name == "*default*" { "default" } else { name };
+    g.mark_line(f.line);
+    // environment for captured variables
+    if r.scopes[fs].needs_env {
+        g.emit(Op::PushEnv(r.scopes[fs].env_size));
+    }
+    if r.scopes[fs].is_module {
+        g.emit(Op::BindModule);
+    }
+    if f.is_gen || f.is_async {
+        g.emit(Op::GenStart);
+    }
+    // parameters
+    let simple = f.simple_params();
+    for (i, p) in f.params.iter().enumerate() {
+        match (&p.target, &p.default) {
+            (Pattern::Ident(n, _), None) => {
+                if let Some((s, v)) = g.lookup(n) {
+                    if let Loc::Env(k) = v.loc {
+                        let d = g.env_depth(s);
+                        g.emit(Op::GetLocal(i as u32));
+                        g.emit(Op::SetEnv(d, k));
+                    } else if let (Loc::Local(l), None) = (v.loc, v.param_index) {
+                        // duplicate/shadowed param
+                        g.emit(Op::GetLocal(i as u32));
+                        g.emit(Op::SetLocal(l));
+                    }
+                }
+            }
+            (target, default) => {
+                g.emit(Op::GetLocal(i as u32));
+                if let Some(d) = default {
+                    let j = g.emit(Op::JumpIfNotUndefKeep(0));
+                    match target {
+                        Pattern::Ident(n, _) => g.expr_named(d, n)?,
+                        _ => g.expr(d)?,
+                    }
+                    g.patch(j);
+                }
+                g.bind(target, true)?;
+            }
+        }
+    }
+    let nparams = f.params.len() as u32;
+    if let Some(r) = &f.rest {
+        g.emit(Op::RestArgs(nparams));
+        g.bind(r, true)?;
+    }
+    // arguments / own name
+    let mut needs_args = f.rest.is_some();
+    if let Some(&vi) = r.scopes[fs].names.get("arguments") {
+        if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
+            needs_args = true;
+            g.emit(Op::CreateArguments);
+            g.store_var(&"arguments".into(), true);
+        }
+    }
+    if f.named_expr {
+        if let Some(n) = &f.name {
+            if let Some(&vi) = r.scopes[fs].names.get(n) {
+                if r.scopes[fs].vars[vi].kind == DeclKind::FnSelf {
+                    g.emit(Op::Callee);
+                    g.store_var(n, true);
+                }
+            }
+        }
+    }
+    g.hoist_functions(&f.body)?;
+    if f.kind == FnKind::ClassCtor {
+        g.emit(Op::InitFields);
+    }
+    g.stmts(&f.body)?;
+    g.emit(Op::Undef);
+    g.emit(Op::Return);
+    let length = f.params.iter().take_while(|p| p.default.is_none()).count() as u32;
+    let _ = simple;
+    g.finish(
+        JsStr::new(name),
+        Some(f),
+        nparams,
+        length,
+        needs_args,
+        false,
+    )
+}
+
+/// Compile a script. `completion`: the script returns the value of its
+/// last expression statement (eval / REPL).
+pub fn compile_program(
+    p: &Program,
+    file: &str,
+    completion: bool,
+) -> Result<Rc<Code>, CompileError> {
+    let _entry = crate::stack::Entry::new();
+    let mut r = Resolver {
+        scopes: Vec::new(),
+        refs: Vec::new(),
+        strict_stack: Vec::new(),
+        too_deep: false,
+        module: None,
+    };
+    r.program(p);
+    if r.too_deep {
+        return Err(CompileError {
+            msg: crate::stack::MESSAGE.into(),
+            line: 0,
+        });
+    }
+    r.finish();
+    let s = p.scope.get() as usize;
+    let mut g = Gen::new(
+        &r,
+        s,
+        p.strict,
+        p.source.clone(),
+        file.into(),
+        FnKind::Normal,
+    );
+    if completion {
+        let t = g.temp();
+        g.completion = Some(t);
+    }
+    // global declarations
+    let sc = &r.scopes[s];
+    let mut decls: Vec<(Name, DeclKind)> = sc
+        .names
+        .iter()
+        .map(|(n, &i)| (n.clone(), sc.vars[i].kind))
+        .collect();
+    decls.sort_by(|a, b| a.0.cmp(&b.0));
+    for (n, k) in decls {
+        let c = g.name_const(&n);
+        match k {
+            DeclKind::Var | DeclKind::Function => {
+                g.emit(Op::DeclareVar(c));
+            }
+            DeclKind::Let | DeclKind::Class => {
+                g.emit(Op::DeclareLex(c, 0));
+            }
+            DeclKind::Const => {
+                g.emit(Op::DeclareLex(c, 1));
+            }
+            _ => {}
+        }
+    }
+    g.hoist_functions(&p.body)?;
+    g.stmts(&p.body)?;
+    match g.completion {
+        Some(t) => {
+            g.emit(Op::GetLocal(t));
+        }
+        None => {
+            g.emit(Op::Undef);
+        }
+    }
+    g.emit(Op::Return);
+    g.finish(JsStr::new(""), None, 0, 0, false, true)
+}
+
+/// Compile module `id`: its body becomes a function (async with top-level
+/// `await`) whose environment holds every top-level binding. Returns the
+/// code and the environment slot of each top-level binding.
+pub fn compile_module(
+    m: &Module,
+    file: &str,
+    id: u32,
+) -> Result<(Rc<Code>, std::collections::HashMap<String, u16>), CompileError> {
+    let _entry = crate::stack::Entry::new();
+    let mut r = Resolver {
+        scopes: Vec::new(),
+        refs: Vec::new(),
+        strict_stack: Vec::new(),
+        too_deep: false,
+        module: Some(id),
+    };
+    r.module(m);
+    if r.too_deep {
+        return Err(CompileError {
+            msg: crate::stack::MESSAGE.into(),
+            line: 0,
+        });
+    }
+    r.finish();
+    let fs = m.func.scope.get() as usize;
+    let mut slots = std::collections::HashMap::new();
+    for (name, &vi) in r.scopes[fs].names.iter() {
+        if let Loc::Env(k) = r.scopes[fs].vars[vi].loc {
+            slots.insert(name.to_string(), k);
+        }
+    }
+    let code = compile_function(&r, &m.func, m.source.clone(), file.into(), Some(file))?;
+    Ok((code, slots))
+}

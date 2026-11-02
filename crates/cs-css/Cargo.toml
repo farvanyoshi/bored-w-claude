@@ -1,0 +1,9 @@
+[package]
+name = "cs-css"
+description = "From-scratch CSS: tokenizer, parser, selectors, values, media queries, cascade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-dom.workspace = true

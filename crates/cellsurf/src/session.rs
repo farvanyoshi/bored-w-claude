@@ -1,0 +1,243 @@
+//! A terminal session: owns the tty, knows the terminal's capabilities and
+//! geometry, and turns raw input into higher-level events.
+
+use std::io;
+use std::time::{Duration, Instant};
+
+use cs_term::input::{Event, InputParser};
+use cs_term::mouse::TermMouse;
+use cs_term::probe::{self, Caps, Protocol};
+use cs_term::render::RenderConfig;
+use cs_term::tty::{self, SignalPipe, Tty};
+
+/// Things the main loop reacts to.
+#[derive(Debug)]
+pub enum SessionEvent {
+    Input(Event),
+    Resized,
+    Terminate,
+    /// Woken by another thread (engine work available).
+    Wake,
+}
+
+pub struct SessionOptions {
+    pub protocol: Option<Protocol>,
+    pub cell_size: Option<(u32, u32)>,
+    pub dither: bool,
+}
+
+pub struct Session {
+    pub tty: Tty,
+    pub parser: InputParser,
+    pub caps: Caps,
+    pub protocol: Protocol,
+    pub cell_w: u32,
+    pub cell_h: u32,
+    pub cols: u32,
+    pub rows: u32,
+    pub pixel_mouse: bool,
+    pub dither: bool,
+    sig: SignalPipe,
+    pending_since: Option<Instant>,
+    forced_cell: Option<(u32, u32)>,
+    early_events: Vec<Event>,
+}
+
+const ESC_TIMEOUT: Duration = Duration::from_millis(30);
+
+impl Session {
+    pub fn start(opts: SessionOptions) -> io::Result<Session> {
+        tty::install_panic_hook();
+        // kelp panics inside page scripts are caught by the native engine
+        tty::set_contained_panic_check(cs_native::in_js_task);
+        let sig = tty::install_signal_pipe()?;
+        let mut t = Tty::open()?;
+        t.enable_raw(&leave_sequence(false))?;
+        let mut parser = InputParser::new();
+        let (caps, early) = probe::probe(&t, &mut parser, Duration::from_millis(700));
+        let protocol = opts.protocol.unwrap_or_else(|| caps.best_protocol());
+        let pixel_mouse = caps.sgr_pixels;
+        t.set_leave_sequence(&leave_sequence(pixel_mouse));
+        let mut s = Session {
+            tty: t,
+            parser,
+            caps,
+            protocol,
+            cell_w: 10,
+            cell_h: 20,
+            cols: 80,
+            rows: 24,
+            pixel_mouse,
+            dither: opts.dither,
+            sig,
+            pending_since: None,
+            forced_cell: opts.cell_size,
+            early_events: early,
+        };
+        s.update_geometry();
+        let mut enter = Vec::new();
+        enter.extend_from_slice(b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J");
+        enter.extend_from_slice(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+        if s.pixel_mouse {
+            enter.extend_from_slice(b"\x1b[?1016h");
+        }
+        enter.extend_from_slice(b"\x1b[?2004h\x1b[?1004h");
+        s.write(&enter);
+        Ok(s)
+    }
+
+    /// Re-read the terminal size (after SIGWINCH).
+    pub fn update_geometry(&mut self) {
+        let ws = self.tty.size();
+        self.caps.winsize = ws;
+        self.cols = ws.cols.max(10) as u32;
+        self.rows = ws.rows.max(4) as u32;
+        let (cw, ch) = self
+            .forced_cell
+            .or_else(|| self.caps.cell_size())
+            .unwrap_or(match self.protocol {
+                Protocol::Blocks => (8, 16),
+                _ => (10, 20),
+            });
+        self.cell_w = cw.clamp(2, 128);
+        self.cell_h = ch.clamp(4, 256);
+    }
+
+    /// Render configuration for a viewport occupying rows
+    /// `top..rows-bottom` (full width).
+    pub fn viewport(&self, top: u32, bottom: u32) -> RenderConfig {
+        RenderConfig {
+            protocol: self.protocol,
+            cell_w: self.cell_w,
+            cell_h: self.cell_h,
+            origin_col: 0,
+            origin_row: top,
+            cols: self.cols,
+            rows: self.rows.saturating_sub(top + bottom).max(1),
+            dither: self.dither,
+            color_registers: self.caps.color_registers.unwrap_or(256),
+            threads: 0,
+            tmux: self.caps.in_tmux,
+            kitty_placeholders: self.protocol == Protocol::Kitty && self.caps.kitty_placeholders(),
+        }
+    }
+
+    /// Escapes to run before the terminal is restored (on exit, signals
+    /// and panics): the current renderer's Kitty image teardown.
+    pub fn set_graphics_teardown(&self, teardown: &[u8]) {
+        let mut seq = teardown.to_vec();
+        seq.extend_from_slice(&leave_sequence(self.pixel_mouse));
+        self.tty.set_leave_sequence(&seq);
+    }
+
+    /// Switch the graphics protocol (callers then rebuild their renderer).
+    pub fn set_protocol(&mut self, p: Protocol) {
+        self.protocol = p;
+        self.update_geometry();
+    }
+
+    pub fn write(&self, data: &[u8]) {
+        let _ = self.tty.write_all(data);
+    }
+
+    /// Absolute terminal pixel → (0-based cell, pixel within viewport).
+    pub fn mouse_position(&self, m: &TermMouse, vp: &RenderConfig) -> (u32, u32, f32, f32) {
+        if self.pixel_mouse {
+            let (x, y) = (m.x as f32, m.y as f32);
+            let col = m.x / self.cell_w.max(1);
+            let row = m.y / self.cell_h.max(1);
+            let vx = x - (vp.origin_col * self.cell_w) as f32;
+            let vy = y - (vp.origin_row * self.cell_h) as f32;
+            (col, row, vx, vy)
+        } else {
+            let vx = ((m.x as f32 - vp.origin_col as f32) + 0.5) * self.cell_w as f32;
+            let vy = ((m.y as f32 - vp.origin_row as f32) + 0.5) * self.cell_h as f32;
+            (m.x, m.y, vx, vy)
+        }
+    }
+
+    /// Wait for input, a signal, or the timeout. Returns decoded events.
+    pub fn poll(&mut self, timeout: Option<Duration>) -> Vec<SessionEvent> {
+        let mut out: Vec<SessionEvent> = self
+            .early_events
+            .drain(..)
+            .map(SessionEvent::Input)
+            .collect();
+        if !out.is_empty() {
+            return out;
+        }
+        let mut timeout = timeout;
+        if let Some(since) = self.pending_since {
+            let left = ESC_TIMEOUT.saturating_sub(since.elapsed());
+            timeout = Some(timeout.map_or(left, |t| t.min(left)));
+        }
+        let mut fds = [
+            libc::pollfd {
+                fd: self.tty.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: self.sig.read_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        tty::poll_fds(&mut fds, timeout);
+        if fds[1].revents & libc::POLLIN != 0 {
+            let (resized, term) = self.sig.drain();
+            if resized {
+                self.update_geometry();
+                out.push(SessionEvent::Resized);
+            }
+            if term {
+                out.push(SessionEvent::Terminate);
+            }
+            if !resized && !term {
+                out.push(SessionEvent::Wake);
+            }
+        }
+        if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+            let mut buf = Vec::new();
+            match self.tty.read_available(&mut buf) {
+                Ok(0) if fds[0].revents & libc::POLLHUP != 0 => out.push(SessionEvent::Terminate),
+                Ok(_) => {
+                    for ev in self.parser.feed(&buf) {
+                        out.push(SessionEvent::Input(ev));
+                    }
+                }
+                Err(_) => out.push(SessionEvent::Terminate),
+            }
+        }
+        if self.parser.has_pending() {
+            match self.pending_since {
+                None => self.pending_since = Some(Instant::now()),
+                Some(t) if t.elapsed() >= ESC_TIMEOUT => {
+                    for ev in self.parser.flush_pending() {
+                        out.push(SessionEvent::Input(ev));
+                    }
+                    self.pending_since = None;
+                }
+                _ => {}
+            }
+        } else {
+            self.pending_since = None;
+        }
+        out
+    }
+
+    pub fn finish(&mut self) {
+        self.tty.restore();
+    }
+}
+
+/// Escape sequence that undoes everything we enabled.
+pub fn leave_sequence(pixel_mouse: bool) -> Vec<u8> {
+    let mut v = Vec::new();
+    if pixel_mouse {
+        v.extend_from_slice(b"\x1b[?1016l");
+    }
+    v.extend_from_slice(b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l");
+    v.extend_from_slice(b"\x1b]22;default\x1b\\\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l");
+    v
+}

@@ -1,0 +1,244 @@
+//! Layout output: a tree of positioned fragments in document coordinates
+//! (CSS px), plus hit testing.
+
+use std::sync::Arc;
+
+use cs_css::{Color, ComputedStyle};
+use cs_dom::NodeId;
+use cs_font::{FontSpec, ShapedRun};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+    pub fn union(&self, o: &Rect) -> Rect {
+        if self.w <= 0.0 && self.h <= 0.0 {
+            return *o;
+        }
+        if o.w <= 0.0 && o.h <= 0.0 {
+            return *self;
+        }
+        let x = self.x.min(o.x);
+        let y = self.y.min(o.y);
+        Rect::new(
+            x,
+            y,
+            self.right().max(o.right()) - x,
+            self.bottom().max(o.bottom()) - y,
+        )
+    }
+    pub fn intersects(&self, o: &Rect) -> bool {
+        self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
+    }
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        self.x += dx;
+        self.y += dy;
+    }
+}
+
+/// Which kind of form control a replaced fragment draws.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Control {
+    Text {
+        value: String,
+        placeholder: bool,
+        password: bool,
+    },
+    Button(String),
+    Checkbox(bool),
+    Radio(bool),
+    Select(String),
+    TextArea(String),
+}
+
+/// Text decoration lines (propagated from decorating ancestors).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Decoration {
+    pub underline: Option<Color>,
+    pub overline: Option<Color>,
+    pub line_through: Option<Color>,
+}
+
+impl Decoration {
+    pub fn is_none(&self) -> bool {
+        self.underline.is_none() && self.overline.is_none() && self.line_through.is_none()
+    }
+    /// Add the decorations `s` declares on top of these.
+    pub fn with(mut self, s: &ComputedStyle) -> Decoration {
+        let d = &s.text_decoration;
+        let c = s.resolve(d.color);
+        if d.underline {
+            self.underline = Some(c);
+        }
+        if d.overline {
+            self.overline = Some(c);
+        }
+        if d.line_through {
+            self.line_through = Some(c);
+        }
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum FragKind {
+    /// A block-level or atomic box (backgrounds, borders, children).
+    Box,
+    /// A piece of an inline element on one line (backgrounds/borders).
+    InlineBox,
+    /// Shaped text (glyph x positions relative to `rect.x`); `baseline` is
+    /// in the same coordinate space as `rect.y`.
+    Text {
+        run: ShapedRun,
+        font: Arc<FontSpec>,
+        baseline: f32,
+        text: String,
+        deco: Decoration,
+        text_node: Option<NodeId>,
+    },
+    Image {
+        node: NodeId,
+    },
+    Control(Control),
+    /// iframe/video/canvas/svg/object: an empty replaced box.
+    Embed,
+    /// A list-item marker (bullet or number).
+    Marker {
+        text: String,
+        font: Arc<FontSpec>,
+        baseline: f32,
+        bullet: Option<char>,
+    },
+    /// Internal: where an absolutely positioned box goes (replaced before
+    /// layout returns).
+    Placeholder(u32),
+}
+
+#[derive(Clone, Debug)]
+pub struct Fragment {
+    pub node: Option<NodeId>,
+    pub style: Arc<ComputedStyle>,
+    pub kind: FragKind,
+    /// Border box.
+    pub rect: Rect,
+    pub border: [f32; 4],
+    pub padding: [f32; 4],
+    pub children: Vec<Fragment>,
+    /// Clips descendants to the padding box (overflow != visible).
+    pub clip: bool,
+    /// position: fixed (stays put while the page scrolls).
+    pub fixed: bool,
+    /// Positioned (relative/absolute/fixed/sticky): painted in a later layer.
+    pub positioned: bool,
+}
+
+impl Fragment {
+    pub fn new(
+        node: Option<NodeId>,
+        style: Arc<ComputedStyle>,
+        kind: FragKind,
+        rect: Rect,
+    ) -> Fragment {
+        Fragment {
+            node,
+            style,
+            kind,
+            rect,
+            border: [0.0; 4],
+            padding: [0.0; 4],
+            children: Vec::new(),
+            clip: false,
+            fixed: false,
+            positioned: false,
+        }
+    }
+
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        self.rect.translate(dx, dy);
+        match &mut self.kind {
+            FragKind::Text { baseline, .. } | FragKind::Marker { baseline, .. } => *baseline += dy,
+            _ => {}
+        }
+        for c in &mut self.children {
+            c.translate(dx, dy);
+        }
+    }
+
+    pub fn padding_box(&self) -> Rect {
+        Rect::new(
+            self.rect.x + self.border[3],
+            self.rect.y + self.border[0],
+            (self.rect.w - self.border[1] - self.border[3]).max(0.0),
+            (self.rect.h - self.border[0] - self.border[2]).max(0.0),
+        )
+    }
+
+    /// Bounding box of this fragment and all descendants (that aren't clipped away).
+    pub fn overflow_rect(&self) -> Rect {
+        let mut r = self.rect;
+        if !self.clip {
+            for c in &self.children {
+                if !c.fixed {
+                    r = r.union(&c.overflow_rect());
+                }
+            }
+        }
+        r
+    }
+
+    /// The deepest node under (x, y) in document coordinates; `scroll_y`
+    /// is used for fixed fragments.
+    pub fn hit_test(&self, x: f32, y: f32, scroll_y: f32) -> Option<NodeId> {
+        let (px, py) = if self.fixed {
+            (x, y - scroll_y)
+        } else {
+            (x, y)
+        };
+        if self.clip && !self.padding_box().contains(px, py) && !self.rect.contains(px, py) {
+            return None;
+        }
+        // positioned children paint on top: test them first, then the rest, in reverse order
+        for pass in [true, false] {
+            for c in self.children.iter().rev() {
+                if c.positioned == pass {
+                    let cx = if c.fixed { x } else { px };
+                    let cy = if c.fixed { y } else { py };
+                    if let Some(n) = c.hit_test(cx, cy, scroll_y) {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+        if self.rect.contains(px, py) && self.style.pointer_events && self.style.visible {
+            if !matches!(self.kind, FragKind::Placeholder(_)) {
+                return self.node;
+            }
+        }
+        None
+    }
+
+    /// Visit every fragment (pre-order).
+    pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Fragment)) {
+        f(self);
+        for c in &self.children {
+            c.walk(f);
+        }
+    }
+}

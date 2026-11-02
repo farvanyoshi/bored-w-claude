@@ -1,0 +1,1533 @@
+//! HTML tree construction (WHATWG §13.2.6, simplified): insertion modes
+//! for head/body/table/select, element scopes, implied end tags, foster
+//! parenting and reconstruction of active formatting elements. It never
+//! fails: any input produces a tree.
+
+use cs_dom::{Attr, Document, Namespace, NodeId, ROOT};
+
+use crate::tokenizer::{RawKind, Token, Tokenizer};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Initial,
+    BeforeHtml,
+    BeforeHead,
+    InHead,
+    AfterHead,
+    InBody,
+    InTable,
+    InCaption,
+    InColumnGroup,
+    InTableBody,
+    InRow,
+    InCell,
+    InSelect,
+    AfterBody,
+}
+
+/// What the parser stopped for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A `<script>` element was completed; run it, then call `run` again.
+    Script(NodeId),
+    Done,
+}
+
+/// Deepest element nesting the parser builds (Chromium uses 512 too).
+pub const MAX_TREE_DEPTH: usize = 512;
+
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr", "keygen", "basefont", "bgsound", "frame",
+];
+const FORMATTING: &[&str] = &[
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+];
+const SPECIAL: &[&str] = &[
+    "address",
+    "applet",
+    "area",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "bgsound",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "embed",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "iframe",
+    "img",
+    "input",
+    "keygen",
+    "li",
+    "link",
+    "listing",
+    "main",
+    "marquee",
+    "menu",
+    "meta",
+    "nav",
+    "noembed",
+    "noframes",
+    "noscript",
+    "object",
+    "ol",
+    "p",
+    "param",
+    "plaintext",
+    "pre",
+    "script",
+    "search",
+    "section",
+    "select",
+    "source",
+    "style",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "template",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+    "ul",
+    "wbr",
+    "xmp",
+];
+const CLOSES_P: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "center",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "hgroup",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "search",
+    "section",
+    "summary",
+    "ul",
+];
+const IMPLIED_END: &[&str] = &[
+    "dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc",
+];
+const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
+
+/// Restore the camel-case of SVG/MathML attributes that the HTML
+/// tokenizer lower-cased (WHATWG "adjust SVG attributes").
+fn adjust_foreign_attr(name: &str) -> &str {
+    const TABLE: &[&str] = &[
+        "attributeName",
+        "attributeType",
+        "baseFrequency",
+        "baseProfile",
+        "calcMode",
+        "clipPathUnits",
+        "diffuseConstant",
+        "edgeMode",
+        "filterUnits",
+        "glyphRef",
+        "gradientTransform",
+        "gradientUnits",
+        "kernelMatrix",
+        "kernelUnitLength",
+        "keyPoints",
+        "keySplines",
+        "keyTimes",
+        "lengthAdjust",
+        "limitingConeAngle",
+        "markerHeight",
+        "markerUnits",
+        "markerWidth",
+        "maskContentUnits",
+        "maskUnits",
+        "numOctaves",
+        "pathLength",
+        "patternContentUnits",
+        "patternTransform",
+        "patternUnits",
+        "pointsAtX",
+        "pointsAtY",
+        "pointsAtZ",
+        "preserveAlpha",
+        "preserveAspectRatio",
+        "primitiveUnits",
+        "refX",
+        "refY",
+        "repeatCount",
+        "repeatDur",
+        "requiredExtensions",
+        "requiredFeatures",
+        "specularConstant",
+        "specularExponent",
+        "spreadMethod",
+        "startOffset",
+        "stdDeviation",
+        "stitchTiles",
+        "surfaceScale",
+        "systemLanguage",
+        "tableValues",
+        "targetX",
+        "targetY",
+        "textLength",
+        "viewBox",
+        "viewTarget",
+        "xChannelSelector",
+        "yChannelSelector",
+        "zoomAndPan",
+        "definitionURL",
+    ];
+    TABLE
+        .iter()
+        .find(|t| t.eq_ignore_ascii_case(name))
+        .copied()
+        .unwrap_or(name)
+}
+
+fn is_ws_text(s: &str) -> bool {
+    s.chars()
+        .all(|c| matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r'))
+}
+
+/// Entry in the list of active formatting elements (None = marker).
+type FmtEntry = Option<(NodeId, String, Vec<Attr>)>;
+
+pub struct Parser {
+    pub tokenizer: Tokenizer,
+    mode: Mode,
+    original_mode: Mode,
+    open: Vec<NodeId>,
+    formatting: Vec<FmtEntry>,
+    head: Option<NodeId>,
+    form: Option<NodeId>,
+    pending_script: Option<NodeId>,
+    reprocess: Option<Token>,
+    pub scripting: bool,
+    done: bool,
+    /// Fragment parsing context element.
+    context: Option<NodeId>,
+    foster: bool,
+    /// Inside a raw-text element (script/style/title/textarea...).
+    mode_raw: bool,
+    /// `head` was pushed back onto the stack for a head element seen
+    /// after `</head>`; remove it once that element is closed.
+    head_pushed: bool,
+    /// Where the next `document.write` goes while a script runs (after
+    /// the previous write, so several writes keep their order).
+    write_point: Option<usize>,
+}
+
+impl Parser {
+    pub fn new(html: &str, scripting: bool) -> Parser {
+        Parser {
+            tokenizer: Tokenizer::new(html),
+            mode: Mode::Initial,
+            original_mode: Mode::InBody,
+            open: Vec::new(),
+            formatting: Vec::new(),
+            head: None,
+            form: None,
+            pending_script: None,
+            reprocess: None,
+            scripting,
+            done: false,
+            context: None,
+            foster: false,
+            mode_raw: false,
+            head_pushed: false,
+            write_point: None,
+        }
+    }
+
+    /// Parse until a script completes or the input ends.
+    pub fn run(&mut self, doc: &mut Document) -> Step {
+        self.write_point = None;
+        if self.done {
+            return Step::Done;
+        }
+        loop {
+            let tok = match self.reprocess.take() {
+                Some(t) => t,
+                None => self.tokenizer.next_token(),
+            };
+            if tok == Token::Eof {
+                self.done = true;
+                return Step::Done;
+            }
+            self.process(doc, tok);
+            if let Some(s) = self.pending_script.take() {
+                return Step::Script(s);
+            }
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// `document.write`: insert markup at the current position (after
+    /// earlier writes of the same script).
+    pub fn write(&mut self, s: &str) {
+        let at = self
+            .write_point
+            .unwrap_or_else(|| self.tokenizer.position());
+        self.write_point = Some(self.tokenizer.insert_at(at, s));
+        self.done = false;
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn current(&self) -> NodeId {
+        *self.open.last().unwrap_or(&ROOT)
+    }
+
+    fn cur_is(&self, doc: &Document, name: &str) -> bool {
+        self.open.last().map(|&n| doc.is(n, name)).unwrap_or(false)
+    }
+
+    fn cur_in(&self, doc: &Document, names: &[&str]) -> bool {
+        self.open
+            .last()
+            .and_then(|&n| doc.tag(n))
+            .map(|t| names.contains(&t))
+            .unwrap_or(false)
+    }
+
+    fn insertion_parent(&self, doc: &Document) -> (NodeId, Option<NodeId>) {
+        let cur = self.current();
+        if self.foster
+            && doc
+                .tag(cur)
+                .map(|t| matches!(t, "table" | "tbody" | "tfoot" | "thead" | "tr"))
+                .unwrap_or(false)
+        {
+            // insert before the last table in the stack
+            if let Some(&table) = self.open.iter().rev().find(|&&n| doc.is(n, "table")) {
+                if let Some(p) = doc.parent(table) {
+                    return (p, Some(table));
+                }
+                let idx = self.open.iter().position(|&n| n == table).unwrap_or(1);
+                return (self.open[idx.saturating_sub(1)], None);
+            }
+        }
+        (cur, None)
+    }
+
+    fn insert_text(&mut self, doc: &mut Document, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        let (parent, before) = self.insertion_parent(doc);
+        if parent == ROOT {
+            return;
+        }
+        // merge with a preceding text node
+        let prev = match before {
+            Some(b) => doc.node(b).prev_sibling,
+            None => doc.node(parent).last_child,
+        };
+        if let Some(p) = prev {
+            if doc.text(p).is_some() {
+                doc.append_text(p, s);
+                return;
+            }
+        }
+        let t = doc.create_text(s);
+        doc.insert_before(parent, t, before);
+    }
+
+    fn insert_element(
+        &mut self,
+        doc: &mut Document,
+        name: &str,
+        attrs: Vec<Attr>,
+        ns: Namespace,
+    ) -> NodeId {
+        let el = doc.create_element(name, ns, attrs);
+        let (mut parent, mut before) = self.insertion_parent(doc);
+        // like browsers, cap the tree depth: past the limit a new element
+        // becomes a sibling of the deepest one and takes its place on the
+        // stack (an unbounded stack would make scope checks quadratic)
+        if self.open.len() >= MAX_TREE_DEPTH {
+            if let Some(gp) = doc.parent(parent) {
+                parent = gp;
+                before = None;
+                self.open.pop();
+            }
+        }
+        doc.insert_before(parent, el, before);
+        self.open.push(el);
+        el
+    }
+
+    fn insert_void(&mut self, doc: &mut Document, name: &str, attrs: Vec<Attr>) -> NodeId {
+        let el = self.insert_element(doc, name, attrs, Namespace::Html);
+        self.open.pop();
+        el
+    }
+
+    fn insert_comment(&mut self, doc: &mut Document, s: &str) {
+        let c = doc.create_comment(s);
+        let (parent, before) = self.insertion_parent(doc);
+        doc.insert_before(parent, c, before);
+    }
+
+    fn pop_until(&mut self, doc: &Document, names: &[&str]) {
+        while let Some(n) = self.open.pop() {
+            if doc.tag(n).map(|t| names.contains(&t)).unwrap_or(false) {
+                break;
+            }
+        }
+    }
+
+    fn in_scope_with(&self, doc: &Document, name: &str, extra: &[&str]) -> bool {
+        const BASE: &[&str] = &[
+            "applet",
+            "caption",
+            "html",
+            "table",
+            "td",
+            "th",
+            "marquee",
+            "object",
+            "template",
+            "foreignObject",
+        ];
+        for &n in self.open.iter().rev() {
+            let t = doc.tag(n).unwrap_or("");
+            if t == name {
+                return true;
+            }
+            if BASE.contains(&t) || extra.contains(&t) {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn in_scope(&self, doc: &Document, name: &str) -> bool {
+        self.in_scope_with(doc, name, &[])
+    }
+
+    fn in_button_scope(&self, doc: &Document, name: &str) -> bool {
+        self.in_scope_with(doc, name, &["button"])
+    }
+
+    fn in_table_scope(&self, doc: &Document, name: &str) -> bool {
+        for &n in self.open.iter().rev() {
+            let t = doc.tag(n).unwrap_or("");
+            if t == name {
+                return true;
+            }
+            if matches!(t, "html" | "table" | "template") {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn generate_implied_end_tags(&mut self, doc: &Document, except: &str) {
+        while let Some(&n) = self.open.last() {
+            let t = doc.tag(n).unwrap_or("");
+            if t != except && IMPLIED_END.contains(&t) {
+                self.open.pop();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn close_p(&mut self, doc: &mut Document) {
+        if self.in_button_scope(doc, "p") {
+            self.generate_implied_end_tags(doc, "p");
+            self.pop_until(doc, &["p"]);
+        }
+    }
+
+    fn reconstruct_formatting(&mut self, doc: &mut Document) {
+        if self.formatting.is_empty() {
+            return;
+        }
+        // find the first entry after the last marker / open element
+        let mut i = self.formatting.len();
+        while i > 0 {
+            match &self.formatting[i - 1] {
+                None => break,
+                Some((n, _, _)) if self.open.contains(n) => break,
+                _ => i -= 1,
+            }
+        }
+        while i < self.formatting.len() {
+            if let Some((_, name, attrs)) = self.formatting[i].clone() {
+                let el = self.insert_element(doc, &name, attrs.clone(), Namespace::Html);
+                self.formatting[i] = Some((el, name, attrs));
+            }
+            i += 1;
+        }
+    }
+
+    fn clear_formatting_to_marker(&mut self) {
+        while let Some(e) = self.formatting.pop() {
+            if e.is_none() {
+                break;
+            }
+        }
+    }
+
+    fn reset_mode(&mut self, doc: &Document) {
+        for (i, &n) in self.open.iter().enumerate().rev() {
+            let last = i == 0;
+            let node = if last { self.context.unwrap_or(n) } else { n };
+            let t = doc.tag(node).unwrap_or("");
+            self.mode = match t {
+                "select" => Mode::InSelect,
+                "td" | "th" if !last => Mode::InCell,
+                "tr" => Mode::InRow,
+                "tbody" | "thead" | "tfoot" => Mode::InTableBody,
+                "caption" => Mode::InCaption,
+                "colgroup" => Mode::InColumnGroup,
+                "table" => Mode::InTable,
+                "head" if !last => Mode::InHead,
+                "body" => Mode::InBody,
+                "html" => {
+                    if self.head.is_none() {
+                        Mode::BeforeHead
+                    } else {
+                        Mode::AfterHead
+                    }
+                }
+                _ if last => Mode::InBody,
+                _ => continue,
+            };
+            return;
+        }
+        self.mode = Mode::InBody;
+    }
+
+    fn start_raw(&mut self, doc: &mut Document, name: &str, attrs: Vec<Attr>, kind: RawKind) {
+        self.insert_element(doc, name, attrs, Namespace::Html);
+        self.tokenizer.set_raw(name, kind);
+        self.original_mode = self.mode;
+        self.mode_raw = true;
+    }
+
+    // ----------------------------------------------------------- dispatch
+
+    fn process(&mut self, doc: &mut Document, tok: Token) {
+        if self.head_pushed && !self.mode_raw {
+            if let Some(h) = self.head {
+                if let Some(p) = self.open.iter().position(|&n| n == h) {
+                    self.open.remove(p);
+                }
+            }
+            self.head_pushed = false;
+        }
+        if self.mode_raw {
+            // text inside a raw-text element, then its end tag
+            match tok {
+                Token::Text(t) => {
+                    let cur = self.current();
+                    if doc.text(doc.node(cur).last_child.unwrap_or(cur)).is_some()
+                        && doc.node(cur).last_child.is_some()
+                    {
+                        doc.append_text(doc.node(cur).last_child.unwrap(), &t);
+                    } else {
+                        let tn = doc.create_text(&t);
+                        doc.append_child(cur, tn);
+                    }
+                }
+                Token::EndTag { .. } => {
+                    let el = self.open.pop();
+                    self.mode_raw = false;
+                    self.mode = self.original_mode;
+                    if let Some(e) = el {
+                        if doc.is(e, "script") {
+                            self.pending_script = Some(e);
+                        }
+                    }
+                }
+                other => {
+                    self.mode_raw = false;
+                    self.open.pop();
+                    self.mode = self.original_mode;
+                    self.reprocess = Some(other);
+                }
+            }
+            return;
+        }
+        // foreign content (svg/math): keep it simple
+        if let Some(&cur) = self.open.last() {
+            if let Some(e) = doc.element(cur) {
+                if e.ns != Namespace::Html {
+                    match &tok {
+                        Token::StartTag {
+                            name,
+                            attrs,
+                            self_closing,
+                        } => {
+                            let breakout = matches!(
+                                name.to_ascii_lowercase().as_str(),
+                                "b" | "big"
+                                    | "blockquote"
+                                    | "body"
+                                    | "br"
+                                    | "center"
+                                    | "code"
+                                    | "dd"
+                                    | "div"
+                                    | "dl"
+                                    | "dt"
+                                    | "em"
+                                    | "embed"
+                                    | "h1"
+                                    | "h2"
+                                    | "h3"
+                                    | "h4"
+                                    | "h5"
+                                    | "h6"
+                                    | "head"
+                                    | "hr"
+                                    | "i"
+                                    | "img"
+                                    | "li"
+                                    | "listing"
+                                    | "menu"
+                                    | "meta"
+                                    | "nobr"
+                                    | "ol"
+                                    | "p"
+                                    | "pre"
+                                    | "ruby"
+                                    | "s"
+                                    | "small"
+                                    | "span"
+                                    | "strong"
+                                    | "strike"
+                                    | "sub"
+                                    | "sup"
+                                    | "table"
+                                    | "tt"
+                                    | "u"
+                                    | "ul"
+                                    | "var"
+                            );
+                            if !breakout {
+                                let ns = e.ns;
+                                self.insert_element(doc, name, attrs.clone(), ns);
+                                if *self_closing {
+                                    self.open.pop();
+                                }
+                                return;
+                            }
+                            // pop out of foreign content
+                            while self
+                                .open
+                                .last()
+                                .and_then(|&n| doc.element(n))
+                                .map(|e| e.ns != Namespace::Html)
+                                .unwrap_or(false)
+                            {
+                                self.open.pop();
+                            }
+                            self.tokenizer.foreign = false;
+                        }
+                        Token::EndTag { name } => {
+                            let lname = name.to_ascii_lowercase();
+                            if let Some(pos) = self.open.iter().rposition(|&n| {
+                                doc.tag(n)
+                                    .map(|t| t.eq_ignore_ascii_case(&lname))
+                                    .unwrap_or(false)
+                            }) {
+                                if doc
+                                    .element(self.open[pos])
+                                    .map(|e| e.ns != Namespace::Html)
+                                    .unwrap_or(false)
+                                {
+                                    self.open.truncate(pos);
+                                    self.tokenizer.foreign = self
+                                        .open
+                                        .last()
+                                        .and_then(|&n| doc.element(n))
+                                        .map(|e| e.ns != Namespace::Html)
+                                        .unwrap_or(false);
+                                    return;
+                                }
+                            }
+                        }
+                        Token::Text(t) => {
+                            let t = t.clone();
+                            self.insert_text(doc, &t);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        match self.mode {
+            Mode::Initial => match tok {
+                Token::Doctype { name } => {
+                    let d = doc.create_doctype(&name);
+                    doc.append_child(ROOT, d);
+                    doc.quirks = name != "html";
+                    self.mode = Mode::BeforeHtml;
+                }
+                Token::Text(t) if is_ws_text(&t) => {}
+                Token::Comment(c) => {
+                    let n = doc.create_comment(&c);
+                    doc.append_child(ROOT, n);
+                }
+                other => {
+                    doc.quirks = true;
+                    self.mode = Mode::BeforeHtml;
+                    self.reprocess = Some(other);
+                }
+            },
+            Mode::BeforeHtml => match tok {
+                Token::Doctype { .. } => {}
+                Token::Comment(c) => {
+                    let n = doc.create_comment(&c);
+                    doc.append_child(ROOT, n);
+                }
+                Token::Text(t) if is_ws_text(&t) => {}
+                Token::StartTag { name, attrs, .. } if name == "html" => {
+                    self.insert_element(doc, "html", attrs, Namespace::Html);
+                    self.mode = Mode::BeforeHead;
+                }
+                other => {
+                    self.insert_element(doc, "html", Vec::new(), Namespace::Html);
+                    self.mode = Mode::BeforeHead;
+                    self.reprocess = Some(other);
+                }
+            },
+            Mode::BeforeHead => match tok {
+                Token::Text(t) if is_ws_text(&t) => {}
+                Token::Comment(c) => self.insert_comment(doc, &c),
+                Token::StartTag {
+                    ref name,
+                    ref attrs,
+                    ..
+                } if name == "html" => self.merge_attrs(doc, 0, attrs.clone()),
+                Token::StartTag { name, attrs, .. } if name == "head" => {
+                    let h = self.insert_element(doc, "head", attrs, Namespace::Html);
+                    self.head = Some(h);
+                    self.mode = Mode::InHead;
+                }
+                Token::EndTag { ref name }
+                    if !matches!(name.as_str(), "head" | "body" | "html" | "br") => {}
+                other => {
+                    let h = self.insert_element(doc, "head", Vec::new(), Namespace::Html);
+                    self.head = Some(h);
+                    self.mode = Mode::InHead;
+                    self.reprocess = Some(other);
+                }
+            },
+            Mode::InHead => self.in_head(doc, tok),
+            Mode::AfterHead => match tok {
+                Token::Text(t) if is_ws_text(&t) => self.insert_text(doc, &t),
+                Token::Comment(c) => self.insert_comment(doc, &c),
+                Token::StartTag { name, attrs, .. } if name == "body" || name == "frameset" => {
+                    self.insert_element(doc, "body", attrs, Namespace::Html);
+                    self.mode = Mode::InBody;
+                }
+                Token::StartTag { ref name, .. }
+                    if matches!(
+                        name.as_str(),
+                        "base"
+                            | "basefont"
+                            | "bgsound"
+                            | "link"
+                            | "meta"
+                            | "noframes"
+                            | "script"
+                            | "style"
+                            | "template"
+                            | "title"
+                    ) =>
+                {
+                    if let Some(h) = self.head {
+                        self.open.push(h);
+                        let depth = self.open.len();
+                        self.in_head(doc, tok);
+                        // remove head from the stack (raw elements remove it on close)
+                        if let Some(p) = self.open.iter().position(|&n| n == h) {
+                            if self.open.len() == depth {
+                                self.open.remove(p);
+                            } else if !self.mode_raw {
+                                self.open.remove(p);
+                            } else {
+                                self.head_pushed = true;
+                            }
+                        }
+                    }
+                }
+                Token::EndTag { ref name } if !matches!(name.as_str(), "body" | "html" | "br") => {}
+                other => {
+                    self.insert_element(doc, "body", Vec::new(), Namespace::Html);
+                    self.mode = Mode::InBody;
+                    self.reprocess = Some(other);
+                }
+            },
+            Mode::InBody => self.in_body(doc, tok),
+            Mode::InTable
+            | Mode::InTableBody
+            | Mode::InRow
+            | Mode::InCaption
+            | Mode::InColumnGroup => self.in_table(doc, tok),
+            Mode::InCell => self.in_cell(doc, tok),
+            Mode::InSelect => self.in_select(doc, tok),
+            Mode::AfterBody => match tok {
+                Token::Text(t) if is_ws_text(&t) => self.in_body(doc, Token::Text(t)),
+                Token::Comment(c) => {
+                    if let Some(html) = doc.document_element() {
+                        let n = doc.create_comment(&c);
+                        doc.append_child(html, n);
+                    }
+                }
+                Token::EndTag { ref name } if name == "html" => {}
+                other => {
+                    self.mode = Mode::InBody;
+                    self.reprocess = Some(other);
+                }
+            },
+        }
+    }
+
+    fn merge_attrs(&mut self, doc: &mut Document, stack_index: usize, attrs: Vec<Attr>) {
+        if let Some(&n) = self.open.get(stack_index) {
+            for a in attrs {
+                if doc.attr(n, &a.name).is_none() {
+                    doc.set_attr(n, &a.name, &a.value);
+                }
+            }
+        }
+    }
+
+    fn in_head(&mut self, doc: &mut Document, tok: Token) {
+        match tok {
+            Token::Text(t) => {
+                let ws_len = t.len() - t.trim_start_matches([' ', '\t', '\n', '\x0C', '\r']).len();
+                if ws_len > 0 {
+                    self.insert_text(doc, &t[..ws_len]);
+                }
+                if ws_len < t.len() {
+                    self.leave_head();
+                    self.reprocess = Some(Token::Text(t[ws_len..].to_string()));
+                }
+            }
+            Token::Comment(c) => self.insert_comment(doc, &c),
+            Token::Doctype { .. } => {}
+            Token::StartTag { name, attrs, .. } => match name.as_str() {
+                "html" => self.merge_attrs(doc, 0, attrs),
+                "base" | "basefont" | "bgsound" | "link" | "meta" => {
+                    self.insert_void(doc, &name, attrs);
+                }
+                "title" => self.start_raw(doc, "title", attrs, RawKind::RcData),
+                "noscript" if self.scripting => {
+                    self.start_raw(doc, "noscript", attrs, RawKind::RawText)
+                }
+                "noframes" | "style" => self.start_raw(doc, &name, attrs, RawKind::RawText),
+                "script" => self.start_raw(doc, "script", attrs, RawKind::RawText),
+                "noscript" => {
+                    // scripting disabled: noscript content in head is head
+                    // content; anything else ends up in the body.
+                    self.insert_element(doc, "noscript", attrs, Namespace::Html);
+                }
+                "template" => {
+                    self.insert_element(doc, "template", attrs, Namespace::Html);
+                }
+                "head" => {}
+                _ => {
+                    self.leave_head();
+                    self.reprocess = Some(Token::StartTag {
+                        name,
+                        attrs,
+                        self_closing: false,
+                    });
+                }
+            },
+            Token::EndTag { name } => match name.as_str() {
+                "head" => {
+                    self.pop_until(doc, &["head"]);
+                    self.mode = Mode::AfterHead;
+                }
+                "noscript" | "template" => {
+                    self.pop_until(doc, &[name.as_str()]);
+                }
+                "body" | "html" | "br" => {
+                    self.leave_head();
+                    self.reprocess = Some(Token::EndTag { name });
+                }
+                _ => {}
+            },
+            Token::Eof => {}
+        }
+    }
+
+    fn leave_head(&mut self) {
+        // pop everything up to and including head
+        if let Some(h) = self.head {
+            if let Some(p) = self.open.iter().position(|&n| n == h) {
+                self.open.truncate(p);
+            }
+        }
+        self.mode = Mode::AfterHead;
+    }
+
+    fn in_body(&mut self, doc: &mut Document, tok: Token) {
+        match tok {
+            Token::Text(t) => {
+                if !is_ws_text(&t) {
+                    self.reconstruct_formatting(doc);
+                }
+                self.insert_text(doc, &t);
+            }
+            Token::Comment(c) => self.insert_comment(doc, &c),
+            Token::Doctype { .. } | Token::Eof => {}
+            Token::StartTag {
+                name,
+                attrs,
+                self_closing,
+            } => self.body_start(doc, name, attrs, self_closing),
+            Token::EndTag { name } => self.body_end(doc, &name),
+        }
+    }
+
+    fn body_start(
+        &mut self,
+        doc: &mut Document,
+        name: String,
+        attrs: Vec<Attr>,
+        self_closing: bool,
+    ) {
+        let n = name.as_str();
+        match n {
+            "html" => self.merge_attrs(doc, 0, attrs),
+            "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style"
+            | "template" | "title" => self.in_head(
+                doc,
+                Token::StartTag {
+                    name,
+                    attrs,
+                    self_closing,
+                },
+            ),
+            "body" => self.merge_attrs(doc, 1, attrs),
+            "frameset" => {}
+            _ if CLOSES_P.contains(&n) => {
+                self.close_p(doc);
+                self.insert_element(doc, n, attrs, Namespace::Html);
+            }
+            _ if HEADINGS.contains(&n) => {
+                self.close_p(doc);
+                if self.cur_in(doc, HEADINGS) {
+                    self.open.pop();
+                }
+                self.insert_element(doc, n, attrs, Namespace::Html);
+            }
+            "pre" | "listing" => {
+                self.close_p(doc);
+                self.insert_element(doc, n, attrs, Namespace::Html);
+                self.tokenizer.skip_newline();
+            }
+            "form" => {
+                if self.form.is_some() && !self.open.iter().any(|&o| doc.is(o, "template")) {
+                    return;
+                }
+                self.close_p(doc);
+                let f = self.insert_element(doc, "form", attrs, Namespace::Html);
+                self.form = Some(f);
+            }
+            "li" | "dd" | "dt" => {
+                let closers: &[&str] = if n == "li" { &["li"] } else { &["dd", "dt"] };
+                for i in (0..self.open.len()).rev() {
+                    let t = doc.tag(self.open[i]).unwrap_or("").to_string();
+                    if closers.contains(&t.as_str()) {
+                        self.generate_implied_end_tags(doc, &t);
+                        self.open.truncate(i);
+                        break;
+                    }
+                    if SPECIAL.contains(&t.as_str())
+                        && !matches!(t.as_str(), "address" | "div" | "p")
+                    {
+                        break;
+                    }
+                }
+                self.close_p(doc);
+                self.insert_element(doc, n, attrs, Namespace::Html);
+            }
+            "plaintext" => {
+                self.close_p(doc);
+                self.insert_element(doc, n, attrs, Namespace::Html);
+                self.tokenizer.set_raw("plaintext", RawKind::PlainText);
+            }
+            "button" => {
+                if self.in_scope(doc, "button") {
+                    self.generate_implied_end_tags(doc, "");
+                    self.pop_until(doc, &["button"]);
+                }
+                self.reconstruct_formatting(doc);
+                self.insert_element(doc, n, attrs, Namespace::Html);
+            }
+            "a" => {
+                // an open <a> in the formatting list is closed first
+                let after_marker = self
+                    .formatting
+                    .iter()
+                    .rev()
+                    .take_while(|e| e.is_some())
+                    .any(|e| e.as_ref().map(|x| x.1 == "a").unwrap_or(false));
+                if after_marker {
+                    self.body_end(doc, "a");
+                }
+                self.reconstruct_formatting(doc);
+                let el = self.insert_element(doc, n, attrs.clone(), Namespace::Html);
+                self.formatting.push(Some((el, name.clone(), attrs)));
+            }
+            _ if FORMATTING.contains(&n) => {
+                self.reconstruct_formatting(doc);
+                let el = self.insert_element(doc, n, attrs.clone(), Namespace::Html);
+                self.formatting.push(Some((el, name.clone(), attrs)));
+            }
+            "applet" | "marquee" | "object" => {
+                self.reconstruct_formatting(doc);
+                self.insert_element(doc, n, attrs, Namespace::Html);
+                self.formatting.push(None);
+            }
+            "table" => {
+                if !doc.quirks {
+                    self.close_p(doc);
+                }
+                self.insert_element(doc, n, attrs, Namespace::Html);
+                self.mode = Mode::InTable;
+            }
+            "area" | "br" | "embed" | "img" | "keygen" | "wbr" | "input" => {
+                self.reconstruct_formatting(doc);
+                self.insert_void(doc, n, attrs);
+            }
+            "image" => self.body_start(doc, "img".into(), attrs, self_closing),
+            "param" | "source" | "track" => {
+                self.insert_void(doc, n, attrs);
+            }
+            "hr" => {
+                self.close_p(doc);
+                self.insert_void(doc, n, attrs);
+            }
+            "textarea" => {
+                self.start_raw(doc, n, attrs, RawKind::RcData);
+                self.tokenizer.skip_newline();
+            }
+            "xmp" => {
+                self.close_p(doc);
+                self.reconstruct_formatting(doc);
+                self.start_raw(doc, n, attrs, RawKind::RawText);
+            }
+            "iframe" | "noembed" => self.start_raw(doc, n, attrs, RawKind::RawText),
+            "noscript" if self.scripting => self.start_raw(doc, n, attrs, RawKind::RawText),
+            "select" => {
+                self.reconstruct_formatting(doc);
+                self.insert_element(doc, n, attrs, Namespace::Html);
+                self.mode = Mode::InSelect;
+            }
+            "optgroup" | "option" => {
+                if self.cur_is(doc, "option") {
+                    self.open.pop();
+                }
+                self.reconstruct_formatting(doc);
+                self.insert_element(doc, n, attrs, Namespace::Html);
+            }
+            "rb" | "rtc" | "rp" | "rt" => {
+                self.insert_element(doc, n, attrs, Namespace::Html);
+            }
+            "math" | "svg" => {
+                self.reconstruct_formatting(doc);
+                let ns = if n == "svg" {
+                    Namespace::Svg
+                } else {
+                    Namespace::MathMl
+                };
+                // the <svg>/<math> tag itself was tokenized in HTML mode
+                let attrs = attrs
+                    .into_iter()
+                    .map(|a| Attr {
+                        name: adjust_foreign_attr(&a.name).to_string(),
+                        value: a.value,
+                    })
+                    .collect();
+                self.insert_element(doc, n, attrs, ns);
+                if self_closing {
+                    self.open.pop();
+                } else {
+                    self.tokenizer.foreign = true;
+                }
+            }
+            "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td" | "tfoot" | "th"
+            | "thead" | "tr" => {}
+            _ => {
+                self.reconstruct_formatting(doc);
+                self.insert_element(doc, n, attrs, Namespace::Html);
+                if self_closing && VOID.contains(&n) {
+                    self.open.pop();
+                }
+            }
+        }
+    }
+
+    fn body_end(&mut self, doc: &mut Document, name: &str) {
+        match name {
+            "body" | "html" => {
+                if self.in_scope(doc, "body") {
+                    self.mode = Mode::AfterBody;
+                }
+            }
+            _ if CLOSES_P.contains(&name) && name != "p"
+                || matches!(name, "button" | "listing" | "pre") =>
+            {
+                if self.in_scope(doc, name) {
+                    self.generate_implied_end_tags(doc, "");
+                    self.pop_until(doc, &[name]);
+                }
+            }
+            "form" => {
+                self.form = None;
+                if self.in_scope(doc, "form") {
+                    self.generate_implied_end_tags(doc, "");
+                    self.pop_until(doc, &["form"]);
+                }
+            }
+            "p" => {
+                if !self.in_button_scope(doc, "p") {
+                    self.insert_void(doc, "p", Vec::new());
+                } else {
+                    self.generate_implied_end_tags(doc, "p");
+                    self.pop_until(doc, &["p"]);
+                }
+            }
+            "li" => {
+                if self.in_scope_with(doc, "li", &["ol", "ul"]) {
+                    self.generate_implied_end_tags(doc, "li");
+                    self.pop_until(doc, &["li"]);
+                }
+            }
+            "dd" | "dt" => {
+                if self.in_scope(doc, name) {
+                    self.generate_implied_end_tags(doc, name);
+                    self.pop_until(doc, &[name]);
+                }
+            }
+            _ if HEADINGS.contains(&name) => {
+                if HEADINGS.iter().any(|h| self.in_scope(doc, h)) {
+                    self.generate_implied_end_tags(doc, "");
+                    self.pop_until(doc, HEADINGS);
+                }
+            }
+            _ if FORMATTING.contains(&name) => {
+                // simplified adoption agency: close the element if open,
+                // then let reconstruction re-open interrupted ones
+                let fi = self
+                    .formatting
+                    .iter()
+                    .rposition(|e| e.as_ref().map(|x| x.1 == name).unwrap_or(false));
+                if let Some(fi) = fi {
+                    let el = self.formatting[fi].as_ref().unwrap().0;
+                    self.formatting.remove(fi);
+                    if let Some(pos) = self.open.iter().rposition(|&n| n == el) {
+                        // formatting elements above it get re-opened later
+                        self.open.truncate(pos);
+                    }
+                } else {
+                    self.any_other_end(doc, name);
+                }
+            }
+            "applet" | "marquee" | "object" => {
+                if self.in_scope(doc, name) {
+                    self.generate_implied_end_tags(doc, "");
+                    self.pop_until(doc, &[name]);
+                    self.clear_formatting_to_marker();
+                }
+            }
+            "br" => {
+                self.reconstruct_formatting(doc);
+                self.insert_void(doc, "br", Vec::new());
+            }
+            _ => self.any_other_end(doc, name),
+        }
+    }
+
+    fn any_other_end(&mut self, doc: &mut Document, name: &str) {
+        for i in (0..self.open.len()).rev() {
+            let t = doc.tag(self.open[i]).unwrap_or("").to_string();
+            if t == name {
+                self.generate_implied_end_tags(doc, name);
+                self.open.truncate(i);
+                return;
+            }
+            if SPECIAL.contains(&t.as_str()) {
+                return;
+            }
+        }
+    }
+
+    fn clear_to(&mut self, doc: &Document, names: &[&str]) {
+        while let Some(&n) = self.open.last() {
+            let t = doc.tag(n).unwrap_or("html");
+            if names.contains(&t) || t == "html" || t == "template" {
+                break;
+            }
+            self.open.pop();
+        }
+    }
+
+    fn in_table(&mut self, doc: &mut Document, tok: Token) {
+        match tok {
+            Token::Text(ref t) if self.cur_in(doc, &["table", "tbody", "tfoot", "thead", "tr"]) => {
+                if is_ws_text(t) {
+                    self.insert_text(doc, t);
+                } else {
+                    self.foster = true;
+                    self.in_body(doc, tok);
+                    self.foster = false;
+                }
+            }
+            Token::Comment(c) => self.insert_comment(doc, &c),
+            Token::StartTag {
+                ref name,
+                ref attrs,
+                ..
+            } => {
+                let n = name.as_str();
+                match n {
+                    "caption" => {
+                        self.clear_to(doc, &["table"]);
+                        self.formatting.push(None);
+                        self.insert_element(doc, n, attrs.clone(), Namespace::Html);
+                        self.mode = Mode::InCaption;
+                    }
+                    "colgroup" => {
+                        self.clear_to(doc, &["table"]);
+                        self.insert_element(doc, n, attrs.clone(), Namespace::Html);
+                        self.mode = Mode::InColumnGroup;
+                    }
+                    "col" => {
+                        if !self.cur_is(doc, "colgroup") {
+                            self.clear_to(doc, &["table"]);
+                            self.insert_element(doc, "colgroup", Vec::new(), Namespace::Html);
+                        }
+                        self.insert_void(doc, n, attrs.clone());
+                        self.mode = Mode::InColumnGroup;
+                    }
+                    "tbody" | "tfoot" | "thead" => {
+                        self.clear_to(doc, &["table"]);
+                        self.insert_element(doc, n, attrs.clone(), Namespace::Html);
+                        self.mode = Mode::InTableBody;
+                    }
+                    "tr" => {
+                        if !self.cur_in(doc, &["tbody", "thead", "tfoot"]) {
+                            self.clear_to(doc, &["table", "tbody", "thead", "tfoot"]);
+                            if !self.cur_in(doc, &["tbody", "thead", "tfoot"]) {
+                                self.insert_element(doc, "tbody", Vec::new(), Namespace::Html);
+                            }
+                        }
+                        self.insert_element(doc, n, attrs.clone(), Namespace::Html);
+                        self.mode = Mode::InRow;
+                    }
+                    "td" | "th" => {
+                        if !self.cur_is(doc, "tr") {
+                            self.clear_to(doc, &["table", "tbody", "thead", "tfoot", "tr"]);
+                            if !self.cur_in(doc, &["tbody", "thead", "tfoot", "tr"]) {
+                                self.insert_element(doc, "tbody", Vec::new(), Namespace::Html);
+                            }
+                            if !self.cur_is(doc, "tr") {
+                                self.insert_element(doc, "tr", Vec::new(), Namespace::Html);
+                            }
+                        }
+                        self.insert_element(doc, n, attrs.clone(), Namespace::Html);
+                        self.formatting.push(None);
+                        self.mode = Mode::InCell;
+                    }
+                    "table" => {
+                        if self.in_table_scope(doc, "table") {
+                            self.pop_until(doc, &["table"]);
+                            self.reset_mode(doc);
+                            self.reprocess = Some(tok);
+                        }
+                    }
+                    "style" | "script" | "template" => self.in_head(doc, tok),
+                    "input"
+                        if attrs.iter().any(|a| {
+                            a.name == "type" && a.value.eq_ignore_ascii_case("hidden")
+                        }) =>
+                    {
+                        self.insert_void(doc, n, attrs.clone());
+                    }
+                    _ => {
+                        if self.mode == Mode::InCaption {
+                            return self.in_body(doc, tok);
+                        }
+                        self.foster = true;
+                        self.in_body(doc, tok);
+                        self.foster = false;
+                    }
+                }
+            }
+            Token::EndTag { ref name } => match name.as_str() {
+                "table" => {
+                    if self.in_table_scope(doc, "table") {
+                        self.pop_until(doc, &["table"]);
+                        self.reset_mode(doc);
+                    }
+                }
+                "caption" => {
+                    if self.in_table_scope(doc, "caption") {
+                        self.generate_implied_end_tags(doc, "");
+                        self.pop_until(doc, &["caption"]);
+                        self.clear_formatting_to_marker();
+                        self.mode = Mode::InTable;
+                    }
+                }
+                "colgroup" => {
+                    if self.cur_is(doc, "colgroup") {
+                        self.open.pop();
+                        self.mode = Mode::InTable;
+                    }
+                }
+                "tbody" | "tfoot" | "thead" => {
+                    if self.in_table_scope(doc, name) {
+                        self.clear_to(doc, &["tbody", "tfoot", "thead"]);
+                        self.open.pop();
+                        self.mode = Mode::InTable;
+                    }
+                }
+                "tr" => {
+                    if self.in_table_scope(doc, "tr") {
+                        self.clear_to(doc, &["tr"]);
+                        self.open.pop();
+                        self.mode = Mode::InTableBody;
+                    }
+                }
+                "body" | "col" | "html" | "td" | "th" => {}
+                _ => {
+                    self.foster = true;
+                    self.in_body(doc, tok);
+                    self.foster = false;
+                }
+            },
+            other => {
+                if self.mode == Mode::InCaption {
+                    return self.in_body(doc, other);
+                }
+                self.foster = true;
+                self.in_body(doc, other);
+                self.foster = false;
+            }
+        }
+    }
+
+    fn close_cell(&mut self, doc: &mut Document) {
+        self.generate_implied_end_tags(doc, "");
+        self.pop_until(doc, &["td", "th"]);
+        self.clear_formatting_to_marker();
+        self.mode = Mode::InRow;
+    }
+
+    fn in_cell(&mut self, doc: &mut Document, tok: Token) {
+        match &tok {
+            Token::EndTag { name } if name == "td" || name == "th" => {
+                if self.in_table_scope(doc, name) {
+                    self.close_cell(doc);
+                }
+            }
+            Token::StartTag { name, .. }
+                if matches!(
+                    name.as_str(),
+                    "caption"
+                        | "col"
+                        | "colgroup"
+                        | "tbody"
+                        | "td"
+                        | "tfoot"
+                        | "th"
+                        | "thead"
+                        | "tr"
+                ) =>
+            {
+                if self.in_table_scope(doc, "td") || self.in_table_scope(doc, "th") {
+                    self.close_cell(doc);
+                    self.reprocess = Some(tok);
+                }
+            }
+            Token::EndTag { name }
+                if matches!(name.as_str(), "table" | "tbody" | "tfoot" | "thead" | "tr") =>
+            {
+                if self.in_table_scope(doc, name) {
+                    self.close_cell(doc);
+                    self.reprocess = Some(tok);
+                }
+            }
+            _ => self.in_body(doc, tok),
+        }
+    }
+
+    fn in_select(&mut self, doc: &mut Document, tok: Token) {
+        match tok {
+            Token::Text(t) => self.insert_text(doc, &t),
+            Token::Comment(c) => self.insert_comment(doc, &c),
+            Token::StartTag { name, attrs, .. } => match name.as_str() {
+                "option" => {
+                    if self.cur_is(doc, "option") {
+                        self.open.pop();
+                    }
+                    self.insert_element(doc, "option", attrs, Namespace::Html);
+                }
+                "optgroup" => {
+                    if self.cur_is(doc, "option") {
+                        self.open.pop();
+                    }
+                    if self.cur_is(doc, "optgroup") {
+                        self.open.pop();
+                    }
+                    self.insert_element(doc, "optgroup", attrs, Namespace::Html);
+                }
+                "hr" => {
+                    self.insert_void(doc, "hr", attrs);
+                }
+                "select" | "input" | "keygen" | "textarea" => {
+                    self.pop_until(doc, &["select"]);
+                    self.reset_mode(doc);
+                    if name != "select" {
+                        self.reprocess = Some(Token::StartTag {
+                            name,
+                            attrs,
+                            self_closing: false,
+                        });
+                    }
+                }
+                "script" | "template" => self.in_head(
+                    doc,
+                    Token::StartTag {
+                        name,
+                        attrs,
+                        self_closing: false,
+                    },
+                ),
+                _ => {}
+            },
+            Token::EndTag { name } => match name.as_str() {
+                "option" => {
+                    if self.cur_is(doc, "option") {
+                        self.open.pop();
+                    }
+                }
+                "optgroup" => {
+                    if self.cur_is(doc, "option") {
+                        self.open.pop();
+                    }
+                    if self.cur_is(doc, "optgroup") {
+                        self.open.pop();
+                    }
+                }
+                "select" => {
+                    self.pop_until(doc, &["select"]);
+                    self.reset_mode(doc);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+// raw-text bookkeeping lives outside the main struct literal for clarity
+impl Parser {
+    /// Parse `html` as the children of `context` (innerHTML).
+    pub fn parse_fragment(
+        doc: &mut Document,
+        context: NodeId,
+        html: &str,
+        scripting: bool,
+    ) -> Vec<NodeId> {
+        let holder = doc.create_element("html", Namespace::Html, Vec::new());
+        let mut p = Parser::new(html, scripting);
+        p.open.push(holder);
+        p.context = Some(context);
+        p.head = Some(holder);
+        let ctx_tag = doc.tag(context).unwrap_or("div").to_string();
+        match ctx_tag.as_str() {
+            "title" | "textarea" => p.tokenizer.set_raw(&ctx_tag, RawKind::RcData),
+            "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script" => {
+                p.tokenizer.set_raw(&ctx_tag, RawKind::RawText)
+            }
+            _ => {}
+        }
+        p.reset_mode(doc);
+        if p.mode == Mode::AfterHead || p.mode == Mode::BeforeHead {
+            p.mode = Mode::InBody;
+        }
+        if matches!(
+            ctx_tag.as_str(),
+            "title" | "textarea" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script"
+        ) {
+            // raw context: the whole input is text
+            let t = doc.create_text(&crate::tokenizer::preprocess(html));
+            return vec![t];
+        }
+        loop {
+            match p.run(doc) {
+                Step::Script(_) => continue, // scripts in innerHTML don't run
+                Step::Done => break,
+            }
+        }
+        let kids: Vec<NodeId> = doc.children(holder).collect();
+        for &k in &kids {
+            doc.detach(k);
+        }
+        kids
+    }
+}

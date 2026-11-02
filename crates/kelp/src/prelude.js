@@ -1,0 +1,815 @@
+// kelp prelude: the self-hosted part of the standard library.
+//
+// Builtins that call back into user code live here so that they run as
+// ordinary bytecode. The script evaluates to a function; the engine calls
+// it once per realm with an object of private helper natives.
+//
+// Rules for this file:
+//  * capture every global builtin in a const before use, so user code that
+//    replaces globals later cannot change how builtins behave;
+//  * call user functions with `call(f, thisArg, ...args)` (the interpreter
+//    turns it into a direct call), never with `f.call(...)`;
+//  * keep `length` right: parameters after the first default or rest
+//    parameter don't count, so optional ones are written `x = undefined`.
+(function (internal) {
+  "use strict";
+
+  const {
+    toObject,
+    toLength,
+    toIntegerOrInfinity,
+    toPropertyKey,
+    isConstructor,
+    isPromise,
+    createDataProperty,
+    arraySpeciesCreate,
+    sortDefault,
+    describe,
+    classOf,
+    call,
+  } = internal;
+
+  const Array_ = Array;
+  const Object_ = Object;
+  const Promise_ = Promise;
+  const TypeError_ = TypeError;
+  const RangeError_ = RangeError;
+  const AggregateError_ = AggregateError;
+  const isArray = Array.isArray;
+  const defineProperty = Object.defineProperty;
+  const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+  const createObject = Object.create;
+  const iteratorSymbol = Symbol.iterator;
+  const speciesSymbol = Symbol.species;
+  const MAX_SAFE_INTEGER = 9007199254740991;
+  const MAX_ARRAY_LENGTH = 4294967295;
+
+  function install(target, methods) {
+    for (const k in methods) {
+      defineProperty(target, k, { value: methods[k], writable: true, enumerable: false, configurable: true });
+    }
+  }
+
+  function notCallable(f) {
+    return new TypeError_(`${describe(f)} is not a function`);
+  }
+
+  function isObject(v) {
+    return v !== null && (typeof v === "object" || typeof v === "function");
+  }
+
+  function closeIterator(iter) {
+    try {
+      const ret = iter.return;
+      if (ret !== undefined && ret !== null) call(ret, iter);
+    } catch (_) {
+      // the original error wins
+    }
+  }
+
+  function min(a, b) {
+    return a < b ? a : b;
+  }
+
+  function max(a, b) {
+    return a > b ? a : b;
+  }
+
+  // ---------------------------------------------------------------- sorting
+
+  // Stable bottom-up merge sort with insertion-sorted runs. Uses only
+  // `cmp(earlier, later) > 0` so boolean comparators still sort.
+  function mergeSort(a, cmp) {
+    const n = a.length;
+    const RUN = 8;
+    for (let lo = 0; lo < n; lo += RUN) {
+      const hi = min(lo + RUN, n);
+      for (let i = lo + 1; i < hi; i++) {
+        const x = a[i];
+        let j = i - 1;
+        while (j >= lo && call(cmp, undefined, a[j], x) > 0) {
+          a[j + 1] = a[j];
+          j--;
+        }
+        a[j + 1] = x;
+      }
+    }
+    if (n <= RUN) return a;
+    let src = a;
+    let dst = new Array_(n);
+    for (let w = RUN; w < n; w *= 2) {
+      for (let lo = 0; lo < n; lo += 2 * w) {
+        const mid = min(lo + w, n);
+        const hi = min(lo + 2 * w, n);
+        let i = lo;
+        let j = mid;
+        let k = lo;
+        while (i < mid && j < hi) {
+          if (call(cmp, undefined, src[i], src[j]) > 0) dst[k++] = src[j++];
+          else dst[k++] = src[i++];
+        }
+        while (i < mid) dst[k++] = src[i++];
+        while (j < hi) dst[k++] = src[j++];
+      }
+      const t = src;
+      src = dst;
+      dst = t;
+    }
+    return src;
+  }
+
+  // SortIndexedProperties on a list: undefined values go last.
+  function sortList(list, comparefn) {
+    const vals = [];
+    let n = 0;
+    let undefs = 0;
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i];
+      if (v === undefined) undefs++;
+      else vals[n++] = v;
+    }
+    const out = comparefn === undefined ? sortDefault(vals) : mergeSort(vals, comparefn);
+    for (let i = 0; i < undefs; i++) out[n++] = undefined;
+    return out;
+  }
+
+  function checkComparator(comparefn) {
+    if (comparefn !== undefined && typeof comparefn !== "function") {
+      throw new TypeError_("The comparison function must be either a function or undefined");
+    }
+  }
+
+  // ---------------------------------------------------------------- arrays
+
+  function flattenIntoArray(target, source, sourceLen, start, depth, mapper, thisArg) {
+    let targetIndex = start;
+    for (let sourceIndex = 0; sourceIndex < sourceLen; sourceIndex++) {
+      if (!(sourceIndex in source)) continue;
+      let element = source[sourceIndex];
+      if (mapper !== undefined) element = call(mapper, thisArg, element, sourceIndex, source);
+      if (depth > 0 && isArray(element)) {
+        targetIndex = flattenIntoArray(target, element, toLength(element), targetIndex, depth - 1);
+      } else {
+        if (targetIndex >= MAX_SAFE_INTEGER) throw new TypeError_("array too long");
+        createDataProperty(target, targetIndex, element);
+        targetIndex++;
+      }
+    }
+    return targetIndex;
+  }
+
+  function checkCopyLength(len) {
+    if (len > MAX_ARRAY_LENGTH) throw new RangeError_("Invalid array length");
+  }
+
+  install(Array_.prototype, {
+    forEach(callbackfn, thisArg = undefined) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      for (let k = 0; k < len; k++) {
+        if (k in O) call(callbackfn, thisArg, O[k], k, O);
+      }
+    },
+
+    map(callbackfn, thisArg = undefined) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const A = arraySpeciesCreate(O, len);
+      for (let k = 0; k < len; k++) {
+        if (k in O) createDataProperty(A, k, call(callbackfn, thisArg, O[k], k, O));
+      }
+      return A;
+    },
+
+    filter(callbackfn, thisArg = undefined) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const A = arraySpeciesCreate(O, 0);
+      let to = 0;
+      for (let k = 0; k < len; k++) {
+        if (k in O) {
+          const v = O[k];
+          if (call(callbackfn, thisArg, v, k, O)) createDataProperty(A, to++, v);
+        }
+      }
+      return A;
+    },
+
+    reduce(callbackfn, ...initial) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      let k = 0;
+      let acc;
+      if (initial.length > 0) {
+        acc = initial[0];
+      } else {
+        while (k < len && !(k in O)) k++;
+        if (k >= len) throw new TypeError_("Reduce of empty array with no initial value");
+        acc = O[k++];
+      }
+      for (; k < len; k++) {
+        if (k in O) acc = call(callbackfn, undefined, acc, O[k], k, O);
+      }
+      return acc;
+    },
+
+    reduceRight(callbackfn, ...initial) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      let k = len - 1;
+      let acc;
+      if (initial.length > 0) {
+        acc = initial[0];
+      } else {
+        while (k >= 0 && !(k in O)) k--;
+        if (k < 0) throw new TypeError_("Reduce of empty array with no initial value");
+        acc = O[k--];
+      }
+      for (; k >= 0; k--) {
+        if (k in O) acc = call(callbackfn, undefined, acc, O[k], k, O);
+      }
+      return acc;
+    },
+
+    some(callbackfn, thisArg = undefined) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      for (let k = 0; k < len; k++) {
+        if (k in O && call(callbackfn, thisArg, O[k], k, O)) return true;
+      }
+      return false;
+    },
+
+    every(callbackfn, thisArg = undefined) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      for (let k = 0; k < len; k++) {
+        if (k in O && !call(callbackfn, thisArg, O[k], k, O)) return false;
+      }
+      return true;
+    },
+
+    find(predicate, thisArg = undefined) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof predicate !== "function") throw notCallable(predicate);
+      for (let k = 0; k < len; k++) {
+        const v = O[k];
+        if (call(predicate, thisArg, v, k, O)) return v;
+      }
+      return undefined;
+    },
+
+    findIndex(predicate, thisArg = undefined) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof predicate !== "function") throw notCallable(predicate);
+      for (let k = 0; k < len; k++) {
+        if (call(predicate, thisArg, O[k], k, O)) return k;
+      }
+      return -1;
+    },
+
+    findLast(predicate, thisArg = undefined) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof predicate !== "function") throw notCallable(predicate);
+      for (let k = len - 1; k >= 0; k--) {
+        const v = O[k];
+        if (call(predicate, thisArg, v, k, O)) return v;
+      }
+      return undefined;
+    },
+
+    findLastIndex(predicate, thisArg = undefined) {
+      const O = toObject(this);
+      const len = toLength(O);
+      if (typeof predicate !== "function") throw notCallable(predicate);
+      for (let k = len - 1; k >= 0; k--) {
+        if (call(predicate, thisArg, O[k], k, O)) return k;
+      }
+      return -1;
+    },
+
+    flat(depth = undefined) {
+      const O = toObject(this);
+      const sourceLen = toLength(O);
+      let d = 1;
+      if (depth !== undefined) {
+        d = toIntegerOrInfinity(depth);
+        if (d < 0) d = 0;
+      }
+      const A = arraySpeciesCreate(O, 0);
+      flattenIntoArray(A, O, sourceLen, 0, d);
+      return A;
+    },
+
+    flatMap(mapper, thisArg = undefined) {
+      const O = toObject(this);
+      const sourceLen = toLength(O);
+      if (typeof mapper !== "function") throw notCallable(mapper);
+      const A = arraySpeciesCreate(O, 0);
+      flattenIntoArray(A, O, sourceLen, 0, 1, mapper, thisArg);
+      return A;
+    },
+
+    sort(comparefn) {
+      checkComparator(comparefn);
+      const O = toObject(this);
+      const len = toLength(O);
+      const items = [];
+      let n = 0;
+      for (let k = 0; k < len; k++) {
+        if (k in O) items[n++] = O[k];
+      }
+      const sorted = sortList(items, comparefn);
+      let k = 0;
+      for (; k < n; k++) O[k] = sorted[k];
+      // the holes move to the end
+      for (; k < len; k++) {
+        if (k in O) delete O[k];
+      }
+      return O;
+    },
+
+    toSorted(comparefn) {
+      checkComparator(comparefn);
+      const O = toObject(this);
+      const len = toLength(O);
+      checkCopyLength(len);
+      const items = new Array_(len);
+      for (let k = 0; k < len; k++) items[k] = O[k];
+      return sortList(items, comparefn);
+    },
+
+    toReversed() {
+      const O = toObject(this);
+      const len = toLength(O);
+      checkCopyLength(len);
+      const A = new Array_(len);
+      for (let k = 0; k < len; k++) A[k] = O[len - 1 - k];
+      return A;
+    },
+
+    toSpliced(start, skipCount, ...items) {
+      const O = toObject(this);
+      const len = toLength(O);
+      const rs = toIntegerOrInfinity(start);
+      const actualStart = rs < 0 ? max(len + rs, 0) : min(rs, len);
+      let skip;
+      if (arguments.length === 0) skip = 0;
+      else if (arguments.length === 1) skip = len - actualStart;
+      else skip = min(max(toIntegerOrInfinity(skipCount), 0), len - actualStart);
+      const newLen = len + items.length - skip;
+      if (newLen > MAX_SAFE_INTEGER) throw new TypeError_("Invalid array length");
+      checkCopyLength(newLen);
+      const A = new Array_(newLen);
+      let i = 0;
+      let r = actualStart + skip;
+      for (; i < actualStart; i++) A[i] = O[i];
+      for (let j = 0; j < items.length; j++) A[i++] = items[j];
+      for (; i < newLen; i++, r++) A[i] = O[r];
+      return A;
+    },
+
+    with(index, value) {
+      const O = toObject(this);
+      const len = toLength(O);
+      const rel = toIntegerOrInfinity(index);
+      const actual = rel >= 0 ? rel : len + rel;
+      if (actual >= len || actual < 0) throw new RangeError_(`Invalid index : ${rel}`);
+      checkCopyLength(len);
+      const A = new Array_(len);
+      for (let k = 0; k < len; k++) A[k] = k === actual ? value : O[k];
+      return A;
+    },
+  });
+
+  install(Array_, {
+    from(items, mapfn = undefined, thisArg = undefined) {
+      const C = this;
+      const mapping = mapfn !== undefined;
+      if (mapping && typeof mapfn !== "function") throw notCallable(mapfn);
+      if (items === undefined || items === null) {
+        throw new TypeError_(`${items} is not iterable (cannot read property Symbol(Symbol.iterator))`);
+      }
+      const usingIterator = items[iteratorSymbol];
+      if (usingIterator !== undefined && usingIterator !== null) {
+        if (typeof usingIterator !== "function") throw new TypeError_(`${describe(items)} is not iterable`);
+        const A = isConstructor(C) ? new C() : [];
+        const iter = call(usingIterator, items);
+        if (!isObject(iter)) throw new TypeError_("Result of the Symbol.iterator method is not an object");
+        const next = iter.next;
+        let k = 0;
+        for (;;) {
+          const r = call(next, iter);
+          if (!isObject(r)) throw new TypeError_(`Iterator result ${describe(r)} is not an object`);
+          if (r.done) {
+            A.length = k;
+            return A;
+          }
+          const v = r.value;
+          try {
+            createDataProperty(A, k, mapping ? call(mapfn, thisArg, v, k) : v);
+          } catch (e) {
+            closeIterator(iter);
+            throw e;
+          }
+          k++;
+        }
+      }
+      const arrayLike = toObject(items);
+      const len = toLength(arrayLike);
+      const A = isConstructor(C) ? new C(len) : new Array_(len);
+      for (let k = 0; k < len; k++) {
+        const v = arrayLike[k];
+        createDataProperty(A, k, mapping ? call(mapfn, thisArg, v, k) : v);
+      }
+      A.length = len;
+      return A;
+    },
+  });
+
+  install(Object_, {
+    groupBy(items, callbackfn) {
+      if (items === undefined || items === null) throw new TypeError_(`${items} is not iterable`);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const groups = createObject(null);
+      let k = 0;
+      for (const v of items) {
+        const key = toPropertyKey(call(callbackfn, undefined, v, k++));
+        const g = groups[key];
+        if (g === undefined) groups[key] = [v];
+        else g[g.length] = v;
+      }
+      return groups;
+    },
+  });
+
+  // ---------------------------------------------------------------- promises
+
+  function newPromiseCapability(C) {
+    if (!isConstructor(C)) throw new TypeError_(`${describe(C)} is not a constructor`);
+    let resolve;
+    let reject;
+    const promise = new C((res, rej) => {
+      if (resolve !== undefined || reject !== undefined) {
+        throw new TypeError_("Promise executor has already been invoked with non-undefined arguments");
+      }
+      resolve = res;
+      reject = rej;
+    });
+    if (typeof resolve !== "function" || typeof reject !== "function") {
+      throw new TypeError_("Promise resolve or reject function is not callable");
+    }
+    return { promise, resolve, reject };
+  }
+
+  function getPromiseResolve(C) {
+    const r = C.resolve;
+    if (typeof r !== "function") throw new TypeError_("Promise resolve or reject function is not callable");
+    return r;
+  }
+
+  function promiseResolve(C, x) {
+    if (isPromise(x) && x.constructor === C) return x;
+    const cap = newPromiseCapability(C);
+    call(cap.resolve, undefined, x);
+    return cap.promise;
+  }
+
+  function speciesConstructor(O, dflt) {
+    const C = O.constructor;
+    if (C === undefined) return dflt;
+    if (!isObject(C)) throw new TypeError_("object.constructor is not an object");
+    const S = C[speciesSymbol];
+    if (S === undefined || S === null) return dflt;
+    if (isConstructor(S)) return S;
+    throw new TypeError_("object.constructor[Symbol.species] is not a constructor");
+  }
+
+  install(Promise_, {
+    all(iterable) {
+      const C = this;
+      const cap = newPromiseCapability(C);
+      try {
+        const resolveFn = getPromiseResolve(C);
+        const values = [];
+        let remaining = 1;
+        let index = 0;
+        for (const next of iterable) {
+          const i = index++;
+          values[i] = undefined;
+          const p = call(resolveFn, C, next);
+          let called = false;
+          remaining++;
+          p.then((x) => {
+            if (called) return;
+            called = true;
+            values[i] = x;
+            if (--remaining === 0) call(cap.resolve, undefined, values);
+          }, cap.reject);
+        }
+        if (--remaining === 0) call(cap.resolve, undefined, values);
+      } catch (e) {
+        call(cap.reject, undefined, e);
+      }
+      return cap.promise;
+    },
+
+    allSettled(iterable) {
+      const C = this;
+      const cap = newPromiseCapability(C);
+      try {
+        const resolveFn = getPromiseResolve(C);
+        const values = [];
+        let remaining = 1;
+        let index = 0;
+        for (const next of iterable) {
+          const i = index++;
+          values[i] = undefined;
+          const p = call(resolveFn, C, next);
+          let called = false;
+          remaining++;
+          p.then(
+            (x) => {
+              if (called) return;
+              called = true;
+              values[i] = { status: "fulfilled", value: x };
+              if (--remaining === 0) call(cap.resolve, undefined, values);
+            },
+            (e) => {
+              if (called) return;
+              called = true;
+              values[i] = { status: "rejected", reason: e };
+              if (--remaining === 0) call(cap.resolve, undefined, values);
+            },
+          );
+        }
+        if (--remaining === 0) call(cap.resolve, undefined, values);
+      } catch (e) {
+        call(cap.reject, undefined, e);
+      }
+      return cap.promise;
+    },
+
+    any(iterable) {
+      const C = this;
+      const cap = newPromiseCapability(C);
+      try {
+        const resolveFn = getPromiseResolve(C);
+        const errors = [];
+        let remaining = 1;
+        let index = 0;
+        for (const next of iterable) {
+          const i = index++;
+          errors[i] = undefined;
+          const p = call(resolveFn, C, next);
+          let called = false;
+          remaining++;
+          p.then(cap.resolve, (e) => {
+            if (called) return;
+            called = true;
+            errors[i] = e;
+            if (--remaining === 0) call(cap.reject, undefined, new AggregateError_(errors, "All promises were rejected"));
+          });
+        }
+        if (--remaining === 0) call(cap.reject, undefined, new AggregateError_(errors, "All promises were rejected"));
+      } catch (e) {
+        call(cap.reject, undefined, e);
+      }
+      return cap.promise;
+    },
+
+    race(iterable) {
+      const C = this;
+      const cap = newPromiseCapability(C);
+      try {
+        const resolveFn = getPromiseResolve(C);
+        for (const next of iterable) {
+          call(resolveFn, C, next).then(cap.resolve, cap.reject);
+        }
+      } catch (e) {
+        call(cap.reject, undefined, e);
+      }
+      return cap.promise;
+    },
+  });
+
+  install(Promise_.prototype, {
+    finally(onFinally) {
+      const promise = this;
+      if (!isObject(promise)) throw new TypeError_("Promise.prototype.finally called on a non-object");
+      const C = speciesConstructor(promise, Promise_);
+      let thenFinally = onFinally;
+      let catchFinally = onFinally;
+      if (typeof onFinally === "function") {
+        thenFinally = (value) => promiseResolve(C, call(onFinally, undefined)).then(() => value);
+        catchFinally = (reason) =>
+          promiseResolve(C, call(onFinally, undefined)).then(() => {
+            throw reason;
+          });
+      }
+      return promise.then(thenFinally, catchFinally);
+    },
+  });
+
+  // ---------------------------------------------------------------- Map and Set
+
+  const Map_ = Map;
+  const Set_ = Set;
+  const mapEntries = Map.prototype.entries;
+  const mapSet = Map.prototype.set;
+  const mapGet = Map.prototype.get;
+  const setValues = Set.prototype.values;
+  const setAdd = Set.prototype.add;
+  const setHas = Set.prototype.has;
+  const setDelete = Set.prototype.delete;
+  const setSize = getOwnPropertyDescriptor(Set.prototype, "size").get;
+  const iterNext = (it) => it.next();
+
+  function requireClass(o, cls, method) {
+    if (classOf(o) !== cls) throw new TypeError_(`Method ${cls}.prototype.${method} called on incompatible receiver ${describe(o)}`);
+  }
+
+  install(Map_.prototype, {
+    forEach(callbackfn, thisArg = undefined) {
+      requireClass(this, "Map", "forEach");
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const it = call(mapEntries, this);
+      for (let r = iterNext(it); !r.done; r = iterNext(it)) {
+        call(callbackfn, thisArg, r.value[1], r.value[0], this);
+      }
+    },
+  });
+
+  install(Set_.prototype, {
+    forEach(callbackfn, thisArg = undefined) {
+      requireClass(this, "Set", "forEach");
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const it = call(setValues, this);
+      for (let r = iterNext(it); !r.done; r = iterNext(it)) {
+        call(callbackfn, thisArg, r.value, r.value, this);
+      }
+    },
+  });
+
+  install(Map_, {
+    groupBy(items, callbackfn) {
+      if (items === undefined || items === null) throw new TypeError_(`${items} is not iterable`);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const groups = new Map_();
+      let k = 0;
+      for (const v of items) {
+        let key = call(callbackfn, undefined, v, k++);
+        if (key === 0) key = 0; // -0 → +0
+        const g = call(mapGet, groups, key);
+        if (g === undefined) call(mapSet, groups, key, [v]);
+        else g[g.length] = v;
+      }
+      return groups;
+    },
+  });
+
+  // GetSetRecord for the set-algebra methods
+  function getSetRecord(obj) {
+    if (!isObject(obj)) throw new TypeError_(`${describe(obj)} is not an object`);
+    const rawSize = obj.size;
+    const numSize = +rawSize;
+    if (numSize !== numSize) throw new TypeError_("The 'size' property must be a number");
+    const intSize = toIntegerOrInfinity(numSize);
+    if (intSize < 0) throw new RangeError_("The 'size' property must not be negative");
+    const has = obj.has;
+    if (typeof has !== "function") throw new TypeError_("The 'has' property must be a function");
+    const keys = obj.keys;
+    if (typeof keys !== "function") throw new TypeError_("The 'keys' property must be a function");
+    return { set: obj, size: intSize, has, keys };
+  }
+
+  function keysOf(rec) {
+    const it = call(rec.keys, rec.set);
+    if (!isObject(it)) throw new TypeError_("keys() did not return an object");
+    return { it, next: it.next };
+  }
+
+  function copySet(s) {
+    const out = new Set_();
+    const it = call(setValues, s);
+    for (let r = iterNext(it); !r.done; r = iterNext(it)) call(setAdd, out, r.value);
+    return out;
+  }
+
+  function setList(s) {
+    const out = [];
+    const it = call(setValues, s);
+    for (let r = iterNext(it); !r.done; r = iterNext(it)) out[out.length] = r.value;
+    return out;
+  }
+
+  install(Set_.prototype, {
+    union(other) {
+      requireClass(this, "Set", "union");
+      const rec = getSetRecord(other);
+      const out = copySet(this);
+      const k = keysOf(rec);
+      for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) call(setAdd, out, r.value === 0 ? 0 : r.value);
+      return out;
+    },
+    intersection(other) {
+      requireClass(this, "Set", "intersection");
+      const rec = getSetRecord(other);
+      const out = new Set_();
+      if (call(setSize, this) <= rec.size) {
+        for (const v of setList(this)) if (call(rec.has, rec.set, v)) call(setAdd, out, v);
+      } else {
+        const k = keysOf(rec);
+        for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+          const v = r.value === 0 ? 0 : r.value;
+          if (call(setHas, this, v)) call(setAdd, out, v);
+        }
+      }
+      return out;
+    },
+    difference(other) {
+      requireClass(this, "Set", "difference");
+      const rec = getSetRecord(other);
+      const out = copySet(this);
+      if (call(setSize, this) <= rec.size) {
+        for (const v of setList(this)) if (call(rec.has, rec.set, v)) call(setDelete, out, v);
+      } else {
+        const k = keysOf(rec);
+        for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) call(setDelete, out, r.value);
+      }
+      return out;
+    },
+    symmetricDifference(other) {
+      requireClass(this, "Set", "symmetricDifference");
+      const rec = getSetRecord(other);
+      const out = copySet(this);
+      const k = keysOf(rec);
+      for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+        const v = r.value === 0 ? 0 : r.value;
+        if (call(setHas, this, v)) call(setDelete, out, v);
+        else call(setAdd, out, v);
+      }
+      return out;
+    },
+    isSubsetOf(other) {
+      requireClass(this, "Set", "isSubsetOf");
+      const rec = getSetRecord(other);
+      if (call(setSize, this) > rec.size) return false;
+      for (const v of setList(this)) if (!call(rec.has, rec.set, v)) return false;
+      return true;
+    },
+    isSupersetOf(other) {
+      requireClass(this, "Set", "isSupersetOf");
+      const rec = getSetRecord(other);
+      if (call(setSize, this) < rec.size) return false;
+      const k = keysOf(rec);
+      for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+        if (!call(setHas, this, r.value)) {
+          closeIterator(k.it);
+          return false;
+        }
+      }
+      return true;
+    },
+    isDisjointFrom(other) {
+      requireClass(this, "Set", "isDisjointFrom");
+      const rec = getSetRecord(other);
+      if (call(setSize, this) <= rec.size) {
+        for (const v of setList(this)) if (call(rec.has, rec.set, v)) return false;
+      } else {
+        const k = keysOf(rec);
+        for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+          if (call(setHas, this, r.value)) {
+            closeIterator(k.it);
+            return false;
+          }
+        }
+      }
+      return true;
+    },
+  });
+
+  // ---------------------------------------------------------------- species
+
+  const speciesGetter = getOwnPropertyDescriptor(
+    {
+      get [speciesSymbol]() {
+        return this;
+      },
+    },
+    speciesSymbol,
+  ).get;
+  for (const C of [Array_, Promise_]) {
+    defineProperty(C, speciesSymbol, { get: speciesGetter, enumerable: false, configurable: true });
+  }
+});

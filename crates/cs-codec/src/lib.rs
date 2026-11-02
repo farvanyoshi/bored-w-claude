@@ -6,17 +6,23 @@
 //! * [`deflate`] — RFC 1951 encoder: LZ77 hash chains + dynamic Huffman
 //! * [`zlib`], [`gzip`] — RFC 1950 / RFC 1952 container formats
 //! * [`png`] — PNG decoder (all color types, bit depths, Adam7) and encoder
+//! * [`jpeg`] — baseline + progressive JPEG decoder
+//! * [`gif`] — GIF decoder (LZW, transparency, interlace, animation)
+//! * [`bmp`] — BMP decoder
 //!
 //! No external crates are used.
 
 pub mod adler32;
 pub mod base64;
 pub mod bits;
+pub mod bmp;
 pub mod crc32;
 pub mod deflate;
+pub mod gif;
 pub mod gzip;
 pub mod huffman;
 pub mod inflate;
+pub mod jpeg;
 pub mod png;
 pub mod zlib;
 
@@ -55,3 +61,58 @@ impl std::fmt::Display for CodecError {
 impl std::error::Error for CodecError {}
 
 pub type Result<T> = std::result::Result<T, CodecError>;
+
+/// Image formats we can decode, sniffed from magic bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Bmp,
+    Webp,
+    Svg,
+    Unknown,
+}
+
+pub fn sniff_image(data: &[u8]) -> ImageFormat {
+    if png::is_png(data) {
+        ImageFormat::Png
+    } else if jpeg::is_jpeg(data) {
+        ImageFormat::Jpeg
+    } else if gif::is_gif(data) {
+        ImageFormat::Gif
+    } else if bmp::is_bmp(data) {
+        ImageFormat::Bmp
+    } else if data.len() > 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        ImageFormat::Webp
+    } else if data.iter().take(512).skip_while(|b| b.is_ascii_whitespace()).take(5).copied().collect::<Vec<u8>>().starts_with(b"<svg")
+        || String::from_utf8_lossy(&data[..data.len().min(512)]).contains("<svg")
+    {
+        ImageFormat::Svg
+    } else {
+        ImageFormat::Unknown
+    }
+}
+
+/// Decode any supported image to RGBA.
+pub fn decode_image(data: &[u8]) -> Result<RgbaImage> {
+    match sniff_image(data) {
+        ImageFormat::Png => png::decode(data),
+        ImageFormat::Jpeg => jpeg::decode(data),
+        ImageFormat::Gif => gif::decode(data),
+        ImageFormat::Bmp => bmp::decode(data),
+        ImageFormat::Webp => Err(CodecError::Unsupported("WebP")),
+        ImageFormat::Svg => Err(CodecError::Unsupported("SVG")),
+        ImageFormat::Unknown => Err(CodecError::Invalid("unknown image format")),
+    }
+}
+
+/// Intrinsic size without decoding (when the format allows it cheaply).
+pub fn image_dimensions(data: &[u8]) -> Result<(u32, u32)> {
+    match sniff_image(data) {
+        ImageFormat::Png => png::dimensions(data),
+        ImageFormat::Jpeg => jpeg::dimensions(data),
+        ImageFormat::Gif => gif::dimensions(data),
+        _ => decode_image(data).map(|i| (i.width, i.height)),
+    }
+}

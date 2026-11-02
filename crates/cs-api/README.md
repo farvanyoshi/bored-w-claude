@@ -1,0 +1,14 @@
+# cs-api: the shell ⇄ engine contract
+
+The traits and types shared by the shell (`cellsurf`) and the two page
+engines (`cs-cef`, `cs-native`). Nothing here does I/O.
+
+| File | Contents |
+|---|---|
+| `src/lib.rs` | `Engine` (create tabs, `pump`, `next_wakeup`, shutdown) and `Tab` (navigate, input, `poll_events`, `eval_js`, find, zoom, hints, frame access); `TabEvent` (URL/title/progress/console/dialog/cursor/… events); `Viewport`, `HintTarget`/`HintKind`, `DialogRequest`/`DialogResponse`, `DownloadInfo`, `CursorShape`, `LogLevel`, `Waker` |
+| `src/frame.rs` | `Frame`: the RGBA8 framebuffer with damage rects, shared by engines, shell and encoders |
+| `src/geom.rs` | integer `Point`, `Size`, `Rect` in device pixels |
+| `src/input.rs` | decoded `KeyInput`/`Key`, `MouseInput`/`MouseKind`/`MouseButton`, `Modifiers` |
+
+Change these carefully: both engines and the shell implement or consume
+them. `cargo test -p cs-api`.

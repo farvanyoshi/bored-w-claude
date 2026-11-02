@@ -1,0 +1,71 @@
+# kelp: a JavaScript engine from scratch
+
+Safe Rust (`#![forbid(unsafe_code)]`). The pipeline:
+
+```
+source → lexer → parser (AST) → compiler (scope analysis → stack bytecode) → VM (heap frames, GC'd arena)
+```
+
+Builtins that take callbacks are self-hosted in `src/prelude.js`.
+
+```rust
+let mut vm = kelp::Vm::new();
+let v = vm.eval_script("[1, 2, 3].map(x => x * 2).join()", "example", true).unwrap();
+assert_eq!(vm.display(&v), "2,4,6");
+```
+
+## Files
+
+| File | Contents |
+|---|---|
+| `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | tokens (regex vs division, ASI), recursive-descent/Pratt parser, early errors; `parse` (scripts) and `parse_module` |
+| `src/compiler.rs`, `src/bytecode.rs` | resolver (scopes, captured variables → heap `Env`s, module bindings, imports) and code generator; `compile_program`, `compile_module` |
+| `src/vm.rs` | the VM: ops, calls (no Rust recursion for JS→JS), exceptions, generators/async, the `Host` hooks (console, time, modules, embedder data), GC roots |
+| `src/object.rs`, `src/value.rs`, `src/props.rs` | the heap and objects (`Kind`), values and UTF-16 strings (ropes), property access semantics |
+| `src/conv.rs`, `src/numfmt.rs`, `src/iter.rs` | conversions and operators, exact number ↔ string, iteration protocol |
+| `src/promise.rs` | promises, microtask jobs, `await` support |
+| `src/module.rs` | ES modules: records, loading through a host loader, linking (`export *` rules), namespaces, evaluation driver (TLA), `import()`, `import.meta`, `file_loader`, `run_module_file` |
+| `src/regex.rs`, `src/regexp.rs` | the backtracking RegExp engine (explicit stack, step budget) and the RegExp/String protocol |
+| `src/builtins/*.rs` | Object, Function, Array, String, Number, Boolean, Symbol, errors, Math, JSON, Date, Map/Set/Weak*, Reflect, iterators, globals |
+| `src/prelude.rs`, `src/prelude.js` | the self-hosted standard library |
+| `src/stack.rs` | native stack guard: deep nesting becomes "Maximum call stack size exceeded", never an abort |
+| `src/fxhash.rs` | fast hasher for internal maps |
+| `src/bin/kelp.rs` | CLI: REPL, `file.js`, `main.mjs` / `--module`, `-e`, `--dump-ast`, `--dump-bytecode` |
+| `src/bin/test262.rs` | the test262 runner (see [`test262/`](test262/)) |
+| `tests/js.rs` + `tests/js/*.js` | the JS test suite; each file runs normally and under GC stress (see [`tests/`](tests/)) |
+| `tests/modules.rs` + `tests/modules/` | a module graph covering every import/export form, also under GC stress |
+
+## Language and deviations
+
+**Supported:** ES2023 including classes, generators, async/await, async
+iteration, destructuring, optional chaining, RegExp, Map/Set/WeakRef,
+Date, Reflect and **ES modules**.
+
+**Documented deviations:**
+- no `with`;
+- direct `eval` behaves as indirect `eval`;
+- no TDZ errors: `let` read early gives `undefined`;
+- BigInt literals become Numbers;
+- no Proxy, typed arrays, Intl or Temporal.
+
+**Conformance:** 82.5% of runnable test262 files; see
+[`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered
+by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
+
+## Embedding rules
+
+- **Entry points:** `eval_script`, `run_code`, `call`, `construct`,
+  `run_jobs`, and the module API (table in HANDOFF.md §3.2).
+- **GC:** collection only happens at safepoints with
+  `native_depth <= 1`. Rust holding `ObjRef`s across calls at depth 0
+  must root them (`persist`/`unpersist`, `temp_roots`).
+- **Limits:** `vm.deadline` stops runaway code. Raise
+  `kelp::stack::set_limit` on big-stack threads.
+
+## Tests
+
+```bash
+cargo test --release -p kelp
+KELP_GC_STRESS=1 cargo run -p kelp -- file.js
+cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 --baseline crates/kelp/test262/baseline.tsv
+```

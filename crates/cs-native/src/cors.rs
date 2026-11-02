@@ -1,0 +1,284 @@
+//! The same-origin policy for requests that pages make themselves (module
+//! scripts, and `fetch`/`XMLHttpRequest`): which URLs a page may request,
+//! which responses it may read, and which headers it may set or see.
+//!
+//! The rules follow the Fetch standard closely enough to protect users the
+//! way browsers do:
+//! * an https page can't load http resources (mixed content), except from
+//!   loopback hosts;
+//! * a `file:` page may read `file:` URLs in its own directory tree only,
+//!   and no other page may read `file:` URLs at all;
+//! * a cross-origin response is readable only when its
+//!   `Access-Control-Allow-Origin` names the page's origin (or `*` when no
+//!   credentials were sent), checked on the final URL after redirects;
+//! * cookies go only to the page's own origin unless the script asked for
+//!   credentials (`Request::cookie_origin` keeps that true across
+//!   redirects).
+//!
+//! **Status:** module scripts and fetch/XHR will use this; until then it
+//! is only exercised by its unit tests (`HANDOFF.md` §4.B and §4.C).
+
+use cs_net::http::{Request, Response};
+use cs_net::url::Url;
+
+/// Loopback hosts and secure schemes (a secure context may load them).
+pub(crate) fn potentially_trustworthy(u: &Url) -> bool {
+    if matches!(
+        u.scheme.as_str(),
+        "https" | "wss" | "file" | "data" | "about"
+    ) {
+        return true;
+    }
+    let h = u.host_str();
+    matches!(h, "localhost" | "[::1]") || h.ends_with(".localhost") || h.starts_with("127.")
+}
+
+/// Is `target` in the directory tree of the `file:` page `page`?
+fn within_dir(page: &Url, target: &Url) -> bool {
+    let dir = match page.path.rfind('/') {
+        Some(i) => &page.path[..=i],
+        None => return false,
+    };
+    // joined URLs have their dot segments removed, so a prefix test is exact
+    target.path.starts_with(dir)
+        && !target.path[dir.len()..]
+            .split('/')
+            .any(|s| s == ".." || s == "%2e%2e")
+}
+
+/// May a page at `page` send a request to `target` at all?
+pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
+    match target.scheme.as_str() {
+        "http" | "https" => {
+            if page.scheme == "https" && !potentially_trustworthy(target) {
+                return Err(format!(
+                    "Mixed Content: the page at '{page}' was loaded over HTTPS, but requested an insecure resource '{target}'. This request has been blocked."
+                ));
+            }
+            Ok(())
+        }
+        "data" => Ok(()),
+        "file" if page.scheme == "file" && within_dir(page, target) => Ok(()),
+        "file" => Err(format!("Not allowed to load local resource: {target}")),
+        other => Err(format!("URL scheme \"{other}\" is not supported.")),
+    }
+}
+
+/// Do responses from `target` count as the page's own (no CORS check)?
+pub(crate) fn same_origin(page: &Url, target: &Url) -> bool {
+    match target.scheme.as_str() {
+        // data: responses are readable (as in Fetch); file: is checked by may_request
+        "data" | "about" => true,
+        "file" => page.scheme == "file",
+        _ => {
+            let o = page.origin();
+            o != "null" && o == target.origin()
+        }
+    }
+}
+
+/// The CORS check on a cross-origin response.
+pub(crate) fn cors_check(resp: &Response, origin: &str, credentials: bool) -> Result<(), String> {
+    let blocked = format!(
+        "Access to '{}' from origin '{origin}' has been blocked by CORS policy",
+        resp.url
+    );
+    match resp.headers.get("access-control-allow-origin").map(str::trim) {
+        None => Err(format!(
+            "{blocked}: No 'Access-Control-Allow-Origin' header is present on the requested resource."
+        )),
+        Some("*") if credentials => Err(format!(
+            "{blocked}: The value of the 'Access-Control-Allow-Origin' header must not be the wildcard '*' when the request's credentials mode is 'include'."
+        )),
+        Some("*") => Ok(()),
+        Some(v) if v == origin => {
+            let creds = resp
+                .headers
+                .get("access-control-allow-credentials")
+                .map(str::trim)
+                == Some("true");
+            if credentials && !creds {
+                Err(format!(
+                    "{blocked}: The value of the 'Access-Control-Allow-Credentials' header is '' which must be 'true' when the request's credentials mode is 'include'."
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        Some(v) => Err(format!(
+            "{blocked}: The 'Access-Control-Allow-Origin' header has a value '{v}' that is not equal to the supplied origin."
+        )),
+    }
+}
+
+fn is_js_mime(m: &str) -> bool {
+    matches!(
+        m,
+        "text/javascript"
+            | "application/javascript"
+            | "application/x-javascript"
+            | "application/ecmascript"
+            | "application/x-ecmascript"
+            | "text/ecmascript"
+            | "text/x-javascript"
+            | "text/x-ecmascript"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+    )
+}
+
+fn is_json_mime(m: &str) -> bool {
+    m == "application/json" || m == "text/json" || m.ends_with("+json")
+}
+
+/// The request for a module script (CORS mode, credentials same-origin).
+pub(crate) fn module_request(page: &Url, url: &Url, kind: &str) -> Result<Request, String> {
+    may_request(page, url)?;
+    let mut r = Request::get(url.clone());
+    r.headers.set(
+        "Accept",
+        if kind == "json" {
+            "application/json,*/*;q=0.5"
+        } else {
+            "*/*"
+        },
+    );
+    r.cookie_origin = Some(page.origin());
+    if !same_origin(page, url) {
+        r.headers.set("Origin", &page.origin());
+    }
+    Ok(r)
+}
+
+/// Check a module script response and return its text (always UTF-8).
+pub(crate) fn module_response(page: &Url, resp: &Response, kind: &str) -> Result<String, String> {
+    may_request(page, &resp.url)?;
+    if !same_origin(page, &resp.url) {
+        cors_check(resp, &page.origin(), false)?;
+    }
+    if !resp.ok() {
+        return Err(format!("HTTP {} {}", resp.status, resp.status_text));
+    }
+    if resp.url.scheme != "file" {
+        let mime = resp.mime();
+        if kind == "json" && !is_json_mime(&mime) {
+            return Err(format!(
+                "Expected a JSON module script but the server responded with a MIME type of \"{mime}\""
+            ));
+        }
+        if kind != "json" && !is_js_mime(&mime) {
+            return Err(format!(
+                "Expected a JavaScript module script but the server responded with a MIME type of \"{mime}\". Strict MIME type checking is enforced for module scripts per HTML spec."
+            ));
+        }
+    }
+    Ok(cs_net::charset::decode(
+        &resp.body,
+        cs_net::charset::Encoding::Utf8,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cs_net::http::Headers;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    fn resp(url: &str, headers: &[(&str, &str)]) -> Response {
+        Response {
+            url: u(url),
+            status: 200,
+            status_text: "OK".into(),
+            headers: Headers(
+                headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            ),
+            body: b"export default 1".to_vec(),
+            redirected: false,
+        }
+    }
+
+    #[test]
+    fn mixed_content_and_files() {
+        let https = u("https://a.example/x/page.html");
+        assert!(may_request(&https, &u("http://b.example/m.js")).is_err());
+        assert!(may_request(&https, &u("http://localhost:8000/m.js")).is_ok());
+        assert!(may_request(&https, &u("https://b.example/m.js")).is_ok());
+        assert!(may_request(&https, &u("file:///etc/passwd")).is_err());
+        let file = u("file:///home/me/site/index.html");
+        assert!(may_request(&file, &u("file:///home/me/site/js/a.mjs")).is_ok());
+        assert!(may_request(&file, &file.join("../secret.txt").unwrap()).is_err());
+        assert!(may_request(&file, &u("file:///etc/passwd")).is_err());
+        assert!(may_request(&file, &u("data:text/javascript,1")).is_ok());
+    }
+
+    #[test]
+    fn cors_rules() {
+        let o = "https://a.example";
+        let none = resp("https://b.example/m.js", &[]);
+        assert!(cors_check(&none, o, false).is_err());
+        let star = resp(
+            "https://b.example/m.js",
+            &[("Access-Control-Allow-Origin", "*")],
+        );
+        assert!(cors_check(&star, o, false).is_ok());
+        assert!(cors_check(&star, o, true).is_err());
+        let exact = resp(
+            "https://b.example/m.js",
+            &[("access-control-allow-origin", o)],
+        );
+        assert!(cors_check(&exact, o, false).is_ok());
+        assert!(cors_check(&exact, o, true).is_err());
+        let creds = resp(
+            "https://b.example/m.js",
+            &[
+                ("access-control-allow-origin", o),
+                ("access-control-allow-credentials", "true"),
+            ],
+        );
+        assert!(cors_check(&creds, o, true).is_ok());
+        let other = resp(
+            "https://b.example/m.js",
+            &[("access-control-allow-origin", "https://c.example")],
+        );
+        assert!(cors_check(&other, o, false).is_err());
+    }
+
+    #[test]
+    fn module_requests_and_responses() {
+        let page = u("https://a.example/index.html");
+        let same = module_request(&page, &u("https://a.example/m.js"), "").unwrap();
+        assert!(!same.headers.has("origin"));
+        assert!(same.cookies_allowed());
+        let cross = module_request(&page, &u("https://b.example/m.js"), "").unwrap();
+        assert_eq!(cross.headers.get("origin"), Some("https://a.example"));
+        assert!(!cross.cookies_allowed());
+        // MIME type is enforced, CORS on the final URL
+        let js = resp(
+            "https://a.example/m.js",
+            &[("content-type", "text/javascript")],
+        );
+        assert!(module_response(&page, &js, "").is_ok());
+        assert!(module_response(&page, &js, "json").is_err());
+        let txt = resp("https://a.example/m.js", &[("content-type", "text/plain")]);
+        assert!(module_response(&page, &txt, "")
+            .unwrap_err()
+            .contains("MIME type"));
+        let x = resp(
+            "https://b.example/m.js",
+            &[("content-type", "text/javascript")],
+        );
+        assert!(module_response(&page, &x, "").unwrap_err().contains("CORS"));
+    }
+}

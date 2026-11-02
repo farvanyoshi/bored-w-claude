@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>cellsurf interactive test</title>
+<style>
+  body { font: 18px/1.4 sans-serif; margin: 24px; background: #fafafa; }
+  button { font-size: 18px; padding: 6px 14px; margin: 4px; }
+  #count { font-weight: bold; color: #0a58ca; }
+  #spinner { width: 60px; height: 60px; background: linear-gradient(45deg, #e33, #33e); display: inline-block; }
+  input { font-size: 18px; padding: 4px; width: 280px; }
+  #log { font-family: monospace; white-space: pre; background: #eee; padding: 8px; min-height: 3em; }
+</style>
+</head>
+<body>
+  <h1>Interactive test page</h1>
+  <p>Clicks: <span id="count">0</span>
+     <button id="inc" onclick="inc()">Click me</button>
+     <button id="alert" onclick="alert('Hello from JavaScript!')">alert()</button>
+     <button id="confirm" onclick="log('confirm → ' + confirm('Proceed?'))">confirm()</button>
+     <button id="prompt" onclick="log('prompt → ' + prompt('Your name?', 'cellsurf'))">prompt()</button></p>
+  <p><a id="blank" href="https://example.com/" target="_blank">target=_blank link</a> ·
+     <a id="same" href="#section2">same-page anchor</a></p>
+  <p><input id="text" placeholder="type here" oninput="log('input: ' + this.value)"></p>
+  <p><span id="spinner"></span> requestAnimationFrame: <span id="fps">0</span> frames</p>
+  <div id="log"></div>
+  <h2 id="section2" style="margin-top: 900px">Section 2</h2>
+<script>
+  var n = 0;
+  function inc() { n++; document.getElementById('count').textContent = n; console.log('clicked', n); }
+  function log(s) { var l = document.getElementById('log'); l.textContent = (s + '\n' + l.textContent).slice(0, 400); console.log(s); }
+  var frames = 0, angle = 0;
+  function tick() { frames++; angle = (angle + 3) % 360;
+    document.getElementById('spinner').style.transform = 'rotate(' + angle + 'deg)';
+    if (frames % 10 == 0) document.getElementById('fps').textContent = frames;
+    requestAnimationFrame(tick); }
+  requestAnimationFrame(tick);
+  document.addEventListener('keydown', function (e) { if (e.target.id !== 'text') log('keydown ' + e.key); });
+  console.warn('page loaded');
+</script>
+</body>
+</html>

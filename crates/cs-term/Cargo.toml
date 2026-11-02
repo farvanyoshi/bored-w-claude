@@ -1,6 +1,6 @@
 [package]
 name = "cs-term"
-description = "Terminal layer: raw mode, capability probing, input/mouse parsing, Sixel/iTerm2/half-block encoders"
+description = "Terminal layer: raw mode, capability probing, input/mouse parsing, Kitty/Sixel/iTerm2/half-block encoders"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,11 +1,20 @@
 [package]
 name = "cellsurf"
-description = "A mouse-aware terminal web browser (Sixel / iTerm2 / half-blocks) with CEF and native engines"
+description = "A mouse-aware terminal web browser (Kitty / Sixel / iTerm2 / half-blocks) with CEF and native engines"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
+
+[features]
+default = ["cef"]
+# The Chromium engine. Disable with --no-default-features for a native-only build.
+cef = ["dep:cs-cef"]
 
 [dependencies]
 cs-api.workspace = true
 cs-codec.workspace = true
 cs-term.workspace = true
+cs-cef = { workspace = true, optional = true }
+cs-native.workspace = true
+libc.workspace = true

@@ -1,0 +1,21 @@
+# cs-paint: painting fragment trees
+
+A single file, `src/lib.rs`. `paint(layout, frame, &PaintOptions)` draws a
+`cs_layout::LayoutResult` into an RGBA `Frame` at a device scale and scroll
+offset.
+
+It follows the CSS 2 painting order (Appendix E) in simplified form, per
+stacking context:
+1. backgrounds and borders;
+2. negative z-index children;
+3. in-flow blocks;
+4. floats;
+5. inline content;
+6. positioned descendants by z-index.
+
+It draws backgrounds (colours, gradients, images), borders and radii,
+text with decorations, images (`Raster`), and clipping. All
+drawing goes through `cs-gfx`.
+
+**Next:** transformed layers and scrolled containers (HANDOFF.md §4.6).
+`cargo test -p cs-paint`.

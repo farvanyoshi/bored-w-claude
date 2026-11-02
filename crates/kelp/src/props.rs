@@ -1,0 +1,742 @@
+//! Property access: [[GetOwnProperty]], [[Get]], [[Set]],
+//! [[DefineOwnProperty]], [[Delete]], [[HasProperty]] and
+//! [[OwnPropertyKeys]], including array, string and (lazy) function
+//! exotics.
+
+use crate::object::*;
+use crate::value::*;
+use crate::vm::{ErrKind, JsResult, Vm};
+
+/// Largest index kept in an array's dense element vector.
+const MAX_DENSE: usize = 50_000_000;
+
+impl Vm {
+    fn is_lazy_key(key: &PropKey) -> bool {
+        matches!(key, PropKey::Str(s) if s.eq_str("name") || s.eq_str("length") || s.eq_str("prototype"))
+    }
+
+    pub fn get_own(&mut self, o: ObjRef, key: &PropKey) -> Option<Prop> {
+        if self.heap.get(o).lazy && Self::is_lazy_key(key) {
+            self.materialize(o);
+        }
+        let obj = self.heap.get(o);
+        match &obj.kind {
+            Kind::Array(el) => {
+                if let Some(i) = key.as_index() {
+                    if let Some(v) = el.get(i as usize) {
+                        if !matches!(v, Value::Empty) {
+                            return Some(Prop::data(v.clone(), obj.elem_flags));
+                        }
+                    }
+                } else if *key == self.names.length {
+                    let w = if obj.elem_flags & WRITABLE != 0 {
+                        WRITABLE
+                    } else {
+                        0
+                    };
+                    return Some(Prop::data(Value::Num(el.len() as f64), w));
+                }
+            }
+            Kind::String(s) => {
+                if let Some(i) = key.as_index() {
+                    if (i as usize) < s.len() {
+                        return Some(Prop::data(
+                            Value::Str(s.slice(i as usize, i as usize + 1)),
+                            ENUMERABLE,
+                        ));
+                    }
+                } else if *key == self.names.length {
+                    return Some(Prop::data(Value::Num(s.len() as f64), 0));
+                }
+            }
+            Kind::Namespace(m) => {
+                let m = *m;
+                if let PropKey::Str(k) = key {
+                    if obj.props.get(key).is_some() {
+                        let v = self.namespace_value(m, k).unwrap_or(Value::Undefined);
+                        return Some(Prop::data(v, WRITABLE | ENUMERABLE));
+                    }
+                }
+            }
+            _ => {}
+        }
+        obj.props.get(key).cloned()
+    }
+
+    /// [[Get]] on an object with `receiver` for accessors.
+    pub fn get_prop(&mut self, o: ObjRef, key: &PropKey, receiver: &Value) -> JsResult {
+        let mut cur = Some(o);
+        let mut depth = 0;
+        while let Some(c) = cur {
+            // fast path: ordinary own data property
+            {
+                let obj = self.heap.get(c);
+                if !obj.lazy
+                    && matches!(
+                        obj.kind,
+                        Kind::Ordinary | Kind::Closure(_) | Kind::Native(_) | Kind::Error
+                    )
+                {
+                    if let Some(p) = obj.props.get(key) {
+                        return match &p.slot {
+                            Slot::Data(v) => Ok(v.clone()),
+                            Slot::Accessor(Some(g), _) => {
+                                let g = *g;
+                                self.call(&Value::Obj(g), receiver.clone(), &[])
+                            }
+                            Slot::Accessor(None, _) => Ok(Value::Undefined),
+                        };
+                    }
+                    cur = obj.proto;
+                    depth += 1;
+                    if depth > 10_000 {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if let Some(p) = self.get_own(c, key) {
+                return match p.slot {
+                    Slot::Data(v) => Ok(v),
+                    Slot::Accessor(Some(g), _) => self.call(&Value::Obj(g), receiver.clone(), &[]),
+                    Slot::Accessor(None, _) => Ok(Value::Undefined),
+                };
+            }
+            cur = self.heap.get(c).proto;
+            depth += 1;
+            if depth > 10_000 {
+                break;
+            }
+        }
+        if let PropKey::Sym(s) = key {
+            if s.is_private() {
+                let d = s.desc().map(|d| d.to_rust()).unwrap_or_default();
+                return self.type_error(format!(
+                    "Cannot read private member {d} from an object whose class did not declare it"
+                ));
+            }
+        }
+        Ok(Value::Undefined)
+    }
+
+    pub fn proto_of_primitive(&self, v: &Value) -> Option<ObjRef> {
+        match v {
+            Value::Str(_) => Some(self.realm.string_proto),
+            Value::Num(_) => Some(self.realm.number_proto),
+            Value::Bool(_) => Some(self.realm.boolean_proto),
+            Value::Sym(_) => Some(self.realm.symbol_proto),
+            _ => None,
+        }
+    }
+
+    fn key_desc(key: &PropKey) -> String {
+        match key {
+            PropKey::Str(s) => s.to_rust(),
+            PropKey::Sym(s) => format!(
+                "Symbol({})",
+                s.desc().map(|d| d.to_rust()).unwrap_or_default()
+            ),
+        }
+    }
+
+    /// [[Get]] on any value.
+    pub fn get(&mut self, v: &Value, key: &PropKey) -> JsResult {
+        match v {
+            Value::Obj(o) => self.get_prop(*o, key, v),
+            Value::Str(s) => {
+                if *key == self.names.length {
+                    return Ok(Value::Num(s.len() as f64));
+                }
+                if let Some(i) = key.as_index() {
+                    if (i as usize) < s.len() {
+                        return Ok(Value::Str(s.slice(i as usize, i as usize + 1)));
+                    }
+                }
+                let p = self.realm.string_proto;
+                self.get_prop(p, key, v)
+            }
+            Value::Num(_) | Value::Bool(_) | Value::Sym(_) => {
+                let p = self.proto_of_primitive(v).unwrap();
+                self.get_prop(p, key, v)
+            }
+            Value::Undefined | Value::Null | Value::Empty => {
+                let what = if let Value::Null = v {
+                    "null"
+                } else {
+                    "undefined"
+                };
+                self.type_error(format!(
+                    "Cannot read properties of {what} (reading '{}')",
+                    Self::key_desc(key)
+                ))
+            }
+        }
+    }
+
+    pub fn get_str(&mut self, v: &Value, key: &str) -> JsResult {
+        self.get(v, &PropKey::Str(JsStr::new(key)))
+    }
+
+    /// `obj[key]` with fast paths for arrays and strings.
+    pub fn get_elem(&mut self, v: &Value, k: &Value) -> JsResult {
+        if let Value::Num(n) = k {
+            let i = *n as usize;
+            if i as f64 == *n {
+                match v {
+                    Value::Obj(o) => {
+                        if let Kind::Array(el) = &self.heap.get(*o).kind {
+                            if let Some(x) = el.get(i) {
+                                if !matches!(x, Value::Empty) {
+                                    return Ok(x.clone());
+                                }
+                            }
+                        }
+                    }
+                    Value::Str(s) => {
+                        if i < s.len() {
+                            return Ok(Value::Str(s.slice(i, i + 1)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if v.is_nullish() || matches!(v, Value::Empty) {
+            let kd = match k {
+                Value::Str(s) => s.to_rust(),
+                other => self.describe(other),
+            };
+            let what = if let Value::Null = v {
+                "null"
+            } else {
+                "undefined"
+            };
+            return self.type_error(format!("Cannot read properties of {what} (reading '{kd}')"));
+        }
+        let pk = self.to_property_key(k)?;
+        self.get(v, &pk)
+    }
+
+    /// OrdinarySet. Ok(false) when the assignment is refused.
+    pub fn set_prop(
+        &mut self,
+        o: ObjRef,
+        key: PropKey,
+        val: Value,
+        receiver: &Value,
+    ) -> Result<bool, Value> {
+        if matches!(self.heap.get(o).kind, Kind::Namespace(_)) {
+            // module namespaces are read-only views
+            return Ok(false);
+        }
+        let recv = receiver.as_obj();
+        let private = matches!(&key, PropKey::Sym(s) if s.is_private());
+        let mut val = val;
+        let mut cur = Some(o);
+        let mut depth = 0;
+        while let Some(c) = cur {
+            if let Some(p) = self.get_own(c, &key) {
+                match p.slot {
+                    Slot::Data(_) => {
+                        if private && Some(c) != recv {
+                            return self.type_error("Private method is not writable");
+                        }
+                        if !p.writable() {
+                            return Ok(false);
+                        }
+                        if Some(c) == recv {
+                            if key == self.names.length
+                                && matches!(self.heap.get(c).kind, Kind::Array(_))
+                            {
+                                val = Value::Num(self.array_length_value(&val)?);
+                            }
+                            return Ok(self.define_own(
+                                c,
+                                key,
+                                Prop {
+                                    slot: Slot::Data(val),
+                                    flags: p.flags,
+                                },
+                            ));
+                        }
+                        break;
+                    }
+                    Slot::Accessor(_, Some(s)) => {
+                        self.call(&Value::Obj(s), receiver.clone(), &[val])?;
+                        return Ok(true);
+                    }
+                    Slot::Accessor(_, None) => return Ok(false),
+                }
+            }
+            cur = self.heap.get(c).proto;
+            depth += 1;
+            if depth > 10_000 {
+                break;
+            }
+        }
+        if private {
+            let d = match &key {
+                PropKey::Sym(s) => s.desc().map(|d| d.to_rust()).unwrap_or_default(),
+                _ => String::new(),
+            };
+            return self.type_error(format!(
+                "Cannot write private member {d} to an object whose class did not declare it"
+            ));
+        }
+        let Some(r) = recv else { return Ok(false) };
+        if let Some(p) = self.get_own(r, &key) {
+            return match p.slot {
+                Slot::Accessor(..) => Ok(false),
+                Slot::Data(_) => {
+                    if !p.writable() {
+                        return Ok(false);
+                    }
+                    Ok(self.define_own(
+                        r,
+                        key,
+                        Prop {
+                            slot: Slot::Data(val),
+                            flags: p.flags,
+                        },
+                    ))
+                }
+            };
+        }
+        if !self.heap.get(r).extensible {
+            return Ok(false);
+        }
+        Ok(self.define_own(r, key, Prop::data(val, WEC)))
+    }
+
+    /// The new length for `array.length = v` (RangeError unless a uint32).
+    pub fn array_length_value(&mut self, v: &Value) -> Result<f64, Value> {
+        let n = self.to_number(v)?;
+        if n < 0.0 || n.fract() != 0.0 || n > u32::MAX as f64 || n.is_nan() {
+            return self.throw(ErrKind::Range, "Invalid array length");
+        }
+        Ok(n)
+    }
+
+    /// `v.key = val` (PutValue).
+    pub fn put(&mut self, v: &Value, key: PropKey, val: Value, strict: bool) -> Result<(), Value> {
+        let ok = match v {
+            Value::Obj(o) => self.set_prop(*o, key.clone(), val, v)?,
+            Value::Undefined | Value::Null | Value::Empty => {
+                let what = if let Value::Null = v {
+                    "null"
+                } else {
+                    "undefined"
+                };
+                return self.type_error(format!(
+                    "Cannot set properties of {what} (setting '{}')",
+                    Self::key_desc(&key)
+                ));
+            }
+            prim => {
+                let p = self.proto_of_primitive(prim).unwrap();
+                self.set_prop(p, key.clone(), val, v)?
+            }
+        };
+        if !ok && strict {
+            let d = self.describe(v);
+            return self.type_error(format!(
+                "Cannot assign to read only property '{}' of {d}",
+                Self::key_desc(&key)
+            ));
+        }
+        Ok(())
+    }
+
+    /// `obj[key] = val` with a fast path for dense arrays.
+    pub fn set_elem(
+        &mut self,
+        v: &Value,
+        k: &Value,
+        val: Value,
+        strict: bool,
+    ) -> Result<(), Value> {
+        if let (Value::Obj(o), Value::Num(n)) = (v, k) {
+            let i = *n as usize;
+            if i as f64 == *n {
+                let obj = self.heap.get_mut(*o);
+                if obj.elem_flags == WEC {
+                    let ext = obj.extensible;
+                    if let Kind::Array(el) = &mut obj.kind {
+                        if i < el.len() && !matches!(el[i], Value::Empty) {
+                            el[i] = val;
+                            return Ok(());
+                        }
+                        if i == el.len() && ext {
+                            el.push(val);
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        let pk = self.to_property_key(k)?;
+        self.put(v, pk, val, strict)
+    }
+
+    /// [[DefineOwnProperty]] (descriptor already complete).
+    pub fn define_own(&mut self, o: ObjRef, key: PropKey, p: Prop) -> bool {
+        if self.heap.get(o).lazy && Self::is_lazy_key(&key) {
+            self.materialize(o);
+        }
+        let is_length = key == self.names.length;
+        let obj = self.heap.get_mut(o);
+        let ext = obj.extensible;
+        let elem_flags = obj.elem_flags;
+        if let Kind::Array(el) = &mut obj.kind {
+            if let Some(i) = key.as_index() {
+                let i = i as usize;
+                if i < MAX_DENSE {
+                    if i >= el.len() && !ext {
+                        return false;
+                    }
+                    match p.slot {
+                        Slot::Data(v) if p.flags == elem_flags && !obj.props.contains(&key) => {
+                            if elem_flags & WRITABLE == 0
+                                && i < el.len()
+                                && !matches!(el[i], Value::Empty)
+                            {
+                                return false;
+                            }
+                            if i >= el.len() {
+                                el.resize(i, Value::Empty);
+                                el.push(v);
+                            } else {
+                                el[i] = v;
+                            }
+                            return true;
+                        }
+                        slot => {
+                            // an element with its own attributes lives in props
+                            if i >= el.len() {
+                                el.resize(i + 1, Value::Empty);
+                            } else {
+                                el[i] = Value::Empty;
+                            }
+                            obj.props.insert(
+                                key,
+                                Prop {
+                                    slot,
+                                    flags: p.flags,
+                                },
+                            );
+                            return true;
+                        }
+                    }
+                }
+            } else if is_length {
+                if let Slot::Data(Value::Num(n)) = &p.slot {
+                    let n = *n;
+                    if n >= 0.0 && n.fract() == 0.0 && n <= u32::MAX as f64 {
+                        if elem_flags & WRITABLE == 0 && n as usize != el.len() {
+                            return false;
+                        }
+                        let n = n as usize;
+                        if n < el.len() {
+                            el.truncate(n);
+                            let stale: Vec<PropKey> = obj
+                                .props
+                                .keys()
+                                .iter()
+                                .filter(|k| k.as_index().map(|i| i as usize >= n).unwrap_or(false))
+                                .cloned()
+                                .collect();
+                            for k in stale {
+                                obj.props.remove(&k);
+                            }
+                        } else if n <= MAX_DENSE {
+                            el.resize(n, Value::Empty);
+                        }
+                        if p.flags & WRITABLE == 0 {
+                            obj.elem_flags &= !WRITABLE;
+                        }
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+        if let Kind::String(s) = &obj.kind {
+            if key
+                .as_index()
+                .map(|i| (i as usize) < s.len())
+                .unwrap_or(false)
+                || is_length
+            {
+                return false;
+            }
+        }
+        if let Some(existing) = obj.props.get_mut(&key) {
+            if !existing.configurable() {
+                return match (&existing.slot, &p.slot) {
+                    (Slot::Data(_), Slot::Data(_)) if existing.writable() => {
+                        existing.slot = p.slot;
+                        existing.flags = (existing.flags & !WRITABLE) | (p.flags & WRITABLE);
+                        true
+                    }
+                    (Slot::Data(a), Slot::Data(b)) => a.same_value(b) && p.flags & WRITABLE == 0,
+                    _ => false,
+                };
+            }
+            *existing = p;
+            return true;
+        }
+        if !ext {
+            return false;
+        }
+        obj.props.insert(key, p);
+        true
+    }
+
+    pub fn define_data(&mut self, o: ObjRef, key: PropKey, v: Value) -> bool {
+        self.define_own(o, key, Prop::data(v, WEC))
+    }
+
+    /// Add a getter or setter, keeping the other half of an accessor.
+    pub fn define_accessor(
+        &mut self,
+        o: ObjRef,
+        key: PropKey,
+        f: Option<ObjRef>,
+        is_get: bool,
+        enumerable: bool,
+    ) {
+        let existing = self.get_own(o, &key);
+        let (mut g, mut s) = match existing.map(|p| p.slot) {
+            Some(Slot::Accessor(g, s)) => (g, s),
+            _ => (None, None),
+        };
+        if is_get {
+            g = f;
+        } else {
+            s = f;
+        }
+        let flags = CONFIGURABLE | if enumerable { ENUMERABLE } else { 0 };
+        if let Some(p) = self.heap.get_mut(o).props.get_mut(&key) {
+            *p = Prop {
+                slot: Slot::Accessor(g, s),
+                flags,
+            };
+            return;
+        }
+        self.define_own(
+            o,
+            key,
+            Prop {
+                slot: Slot::Accessor(g, s),
+                flags,
+            },
+        );
+    }
+
+    /// [[Delete]].
+    pub fn delete_prop(&mut self, o: ObjRef, key: &PropKey) -> bool {
+        if self.heap.get(o).lazy && Self::is_lazy_key(key) {
+            self.materialize(o);
+        }
+        let is_length = *key == self.names.length;
+        let obj = self.heap.get_mut(o);
+        let ef = obj.elem_flags;
+        match &mut obj.kind {
+            Kind::Array(el) => {
+                if let Some(i) = key.as_index() {
+                    if (i as usize) < el.len() && !matches!(el[i as usize], Value::Empty) {
+                        if ef & CONFIGURABLE == 0 {
+                            return false;
+                        }
+                        el[i as usize] = Value::Empty;
+                        return true;
+                    }
+                } else if is_length {
+                    return false;
+                }
+            }
+            Kind::String(s) => {
+                if key
+                    .as_index()
+                    .map(|i| (i as usize) < s.len())
+                    .unwrap_or(false)
+                    || is_length
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        match obj.props.get(key) {
+            Some(p) if !p.configurable() => false,
+            Some(_) => {
+                obj.props.remove(key);
+                true
+            }
+            None => true,
+        }
+    }
+
+    pub fn delete_value(&mut self, v: &Value, key: &PropKey, strict: bool) -> Result<bool, Value> {
+        match v {
+            Value::Obj(o) => {
+                let r = self.delete_prop(*o, key);
+                if !r && strict {
+                    let d = self.describe(v);
+                    return self.type_error(format!(
+                        "Cannot delete property '{}' of {d}",
+                        Self::key_desc(key)
+                    ));
+                }
+                Ok(r)
+            }
+            Value::Undefined | Value::Null | Value::Empty => {
+                self.type_error("Cannot convert undefined or null to object")
+            }
+            Value::Str(s) => Ok(!(key
+                .as_index()
+                .map(|i| (i as usize) < s.len())
+                .unwrap_or(false)
+                || *key == self.names.length)),
+            _ => Ok(true),
+        }
+    }
+
+    pub fn has_own(&mut self, o: ObjRef, key: &PropKey) -> bool {
+        self.get_own(o, key).is_some()
+    }
+
+    /// [[HasProperty]].
+    pub fn has_property(&mut self, o: ObjRef, key: &PropKey) -> bool {
+        let mut cur = Some(o);
+        let mut depth = 0;
+        while let Some(c) = cur {
+            if self.get_own(c, key).is_some() {
+                return true;
+            }
+            cur = self.heap.get(c).proto;
+            depth += 1;
+            if depth > 10_000 {
+                break;
+            }
+        }
+        false
+    }
+
+    /// [[OwnPropertyKeys]]: integer keys ascending, then strings, then
+    /// symbols, each in insertion order. Private names are hidden.
+    pub fn own_keys(&mut self, o: ObjRef) -> Vec<PropKey> {
+        if self.heap.get(o).lazy {
+            self.materialize(o);
+        }
+        let obj = self.heap.get(o);
+        let mut idx: Vec<u32> = Vec::new();
+        let mut strs: Vec<PropKey> = Vec::new();
+        let mut syms: Vec<PropKey> = Vec::new();
+        match &obj.kind {
+            Kind::Array(el) => {
+                for (i, v) in el.iter().enumerate() {
+                    if !matches!(v, Value::Empty) {
+                        idx.push(i as u32);
+                    }
+                }
+                strs.push(self.names.length.clone());
+            }
+            Kind::String(s) => {
+                idx.extend(0..s.len() as u32);
+                strs.push(self.names.length.clone());
+            }
+            _ => {}
+        }
+        for k in obj.props.keys() {
+            match k {
+                PropKey::Str(s) => match s.as_index() {
+                    Some(i) => idx.push(i),
+                    None => strs.push(k.clone()),
+                },
+                PropKey::Sym(s) => {
+                    if !s.is_private() {
+                        syms.push(k.clone());
+                    }
+                }
+            }
+        }
+        idx.sort_unstable();
+        idx.dedup();
+        let mut out: Vec<PropKey> = idx.into_iter().map(PropKey::index).collect();
+        out.extend(strs);
+        out.extend(syms);
+        out
+    }
+
+    /// Copy own enumerable properties of `src` onto `target` (object spread).
+    pub fn copy_data_props(
+        &mut self,
+        target: ObjRef,
+        src: &Value,
+        excluded: &[PropKey],
+    ) -> Result<(), Value> {
+        match src {
+            Value::Obj(s) => {
+                let s = *s;
+                // fast path: plain arrays
+                for k in self.own_keys(s) {
+                    if excluded.contains(&k) {
+                        continue;
+                    }
+                    let Some(p) = self.get_own(s, &k) else {
+                        continue;
+                    };
+                    if !p.enumerable() {
+                        continue;
+                    }
+                    let v = match p.slot {
+                        Slot::Data(v) => v,
+                        Slot::Accessor(Some(g), _) => {
+                            self.call(&Value::Obj(g), src.clone(), &[])?
+                        }
+                        Slot::Accessor(None, _) => Value::Undefined,
+                    };
+                    self.define_data(target, k, v);
+                }
+            }
+            Value::Str(st) => {
+                for i in 0..st.len() {
+                    let k = PropKey::index(i as u32);
+                    if !excluded.contains(&k) {
+                        self.define_data(target, k, Value::Str(st.slice(i, i + 1)));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Length of an array-like (`ToLength(obj.length)`).
+    pub fn length_of(&mut self, v: &Value) -> Result<usize, Value> {
+        if let Value::Obj(o) = v {
+            if let Kind::Array(el) = &self.heap.get(*o).kind {
+                return Ok(el.len());
+            }
+        }
+        let lk = self.names.length.clone();
+        let l = self.get(v, &lk)?;
+        Ok(self.to_length(&l)? as usize)
+    }
+
+    /// Convenience: define a non-enumerable data property by name.
+    pub fn hidden(&mut self, o: ObjRef, key: &str, v: Value) {
+        self.define_own(o, PropKey::Str(JsStr::new(key)), Prop::data(v, WC));
+    }
+
+    pub fn throw_frozen(&mut self, key: &PropKey) -> Result<(), Value> {
+        self.throw(
+            ErrKind::Type,
+            format!(
+                "Cannot assign to read only property '{}'",
+                Self::key_desc(key)
+            ),
+        )
+    }
+}

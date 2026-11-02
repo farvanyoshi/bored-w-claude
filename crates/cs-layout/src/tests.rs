@@ -1,0 +1,342 @@
+use std::sync::OnceLock;
+
+use cs_css::{Cascade, ElementState, MediaContext};
+use cs_dom::{Document, ROOT};
+use cs_font::FontDb;
+
+use crate::*;
+
+fn db() -> &'static FontDb {
+    static DB: OnceLock<FontDb> = OnceLock::new();
+    DB.get_or_init(FontDb::system)
+}
+
+fn has_fonts() -> bool {
+    !db().faces.is_empty()
+}
+
+fn lay(html: &str, w: f32) -> (Document, LayoutResult) {
+    let doc = cs_html::parse_document(html, false);
+    let mut c = Cascade::new();
+    let ctx = MediaContext {
+        width: w,
+        height: 600.0,
+        dpr: 1.0,
+        dark: false,
+    };
+    for st in doc.elements_by_tag(ROOT, "style") {
+        c.add_author_sheet(&doc.text_content(st), &|u| u.to_string(), &ctx);
+    }
+    let styles = c.compute(&doc, &ctx, &ElementState::default());
+    let r = layout(
+        &doc,
+        &styles,
+        db(),
+        &|_| ImageState::Loaded(100.0, 50.0),
+        w,
+        600.0,
+    );
+    (doc, r)
+}
+
+fn boxes(doc: &Document, r: &LayoutResult, id: &str) -> Rect {
+    let n = doc
+        .get_element_by_id(id)
+        .unwrap_or_else(|| panic!("no #{id}"));
+    r.element_boxes()
+        .get(&n)
+        .unwrap_or_else(|| panic!("#{id} has no box"))
+        .0
+}
+
+/// The element's own block fragment (not unioned with descendants).
+fn frag(doc: &Document, r: &LayoutResult, id: &str) -> Fragment {
+    let n = doc.get_element_by_id(id).unwrap();
+    let mut found = None;
+    r.walk(&mut |f| {
+        if found.is_none()
+            && f.node == Some(n)
+            && matches!(
+                f.kind,
+                FragKind::Box | FragKind::Image { .. } | FragKind::Control(_) | FragKind::Embed
+            )
+        {
+            found = Some(f.clone());
+        }
+    });
+    found.unwrap_or_else(|| panic!("#{id} has no fragment"))
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.6
+}
+
+#[test]
+fn margins_collapse_between_siblings_and_through_parents() {
+    let (d, r) = lay(
+        "<body style='margin:0'>\
+         <div id=a style='margin:10px 0; height:20px'></div>\
+         <div id=b style='margin:30px 0 0; height:20px'></div>\
+         <div id=p style='margin-top:10px'><div id=c style='margin-top:25px;height:5px'></div></div>\
+         <div id=e style='margin:15px 0'></div>\
+         <div id=f style='margin-top:5px;height:10px'></div></body>",
+        800.0,
+    );
+    let a = frag(&d, &r, "a").rect;
+    let b = frag(&d, &r, "b").rect;
+    assert!(near(a.y, 10.0), "a.y={}", a.y);
+    assert!(near(b.y, 60.0), "b.y={} (10+20+max(10,30))", b.y);
+    let p = frag(&d, &r, "p").rect;
+    let c = frag(&d, &r, "c").rect;
+    assert!(
+        near(p.y, 80.0 + 25.0),
+        "parent takes the child's larger margin: {}",
+        p.y
+    );
+    assert!(near(c.y, p.y), "child sits at the parent's top");
+    // the empty div's margins collapse with c's/p's bottom and f's top
+    let f = frag(&d, &r, "f").rect;
+    assert!(
+        near(f.y, c.bottom() + 15.0),
+        "f.y={} c.bottom={}",
+        f.y,
+        c.bottom()
+    );
+}
+
+#[test]
+fn auto_margins_center_with_max_width() {
+    let (d, r) = lay("<body style='margin:0'><div id=a style='max-width:200px;margin:0 auto;height:10px'></div><div id=b style='width:50%;margin-left:auto;height:1px'></div>", 800.0);
+    let a = frag(&d, &r, "a").rect;
+    assert!(near(a.x, 300.0) && near(a.w, 200.0), "{a:?}");
+    let b = frag(&d, &r, "b").rect;
+    assert!(near(b.x, 400.0) && near(b.w, 400.0), "{b:?}");
+}
+
+#[test]
+fn floats_and_clearance() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div style='width:300px'>\
+         <div id=f style='float:left;width:100px;height:50px'></div>\
+         <div id=g style='float:right;width:80px;height:30px'></div>\
+         <div id=bfc style='overflow:hidden;height:10px'></div>\
+         <div id=cl style='clear:both;height:5px'></div></div>",
+        800.0,
+    );
+    let f = frag(&d, &r, "f").rect;
+    let g = frag(&d, &r, "g").rect;
+    assert!(near(f.x, 0.0) && near(f.y, 0.0));
+    assert!(near(g.x, 220.0) && near(g.y, 0.0), "{g:?}");
+    let bfc = frag(&d, &r, "bfc").rect;
+    assert!(
+        near(bfc.x, 100.0) && near(bfc.w, 120.0),
+        "a BFC avoids floats: {bfc:?}"
+    );
+    let cl = frag(&d, &r, "cl").rect;
+    assert!(near(cl.y, 50.0), "cleared below both floats: {cl:?}");
+}
+
+#[test]
+fn text_wraps_and_flows_around_floats() {
+    if !has_fonts() {
+        return;
+    }
+    let words = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore ".repeat(4);
+    let (d, r) = lay(&format!("<body style='margin:0;font-size:16px'><div id=w style='width:200px'><div style='float:left;width:60px;height:40px'></div>{words}</div>"), 800.0);
+    let w = frag(&d, &r, "w");
+    let mut lines = std::collections::BTreeMap::new();
+    let mut max_right = 0.0f32;
+    r.walk(&mut |f| {
+        if let FragKind::Text { baseline, .. } = f.kind {
+            lines.entry((baseline * 10.0) as i32).or_insert(f.rect.x);
+            let e = lines.get_mut(&((baseline * 10.0) as i32)).unwrap();
+            *e = e.min(f.rect.x);
+            max_right = max_right.max(f.rect.right());
+        }
+    });
+    assert!(lines.len() >= 5, "wrapped into {} lines", lines.len());
+    assert!(max_right <= 200.5, "text stays inside the box: {max_right}");
+    let first_x = *lines.values().next().unwrap();
+    let last_x = *lines.values().last().unwrap();
+    assert!(
+        first_x >= 60.0,
+        "first line starts after the float: {first_x}"
+    );
+    assert!(
+        near(last_x, 0.0),
+        "later lines use the full width: {last_x}"
+    );
+    assert!(w.rect.h >= lines.len() as f32 * 16.0);
+}
+
+#[test]
+fn text_align_and_inline_boxes() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay("<body style='margin:0'><p id=p style='text-align:center;width:400px;margin:0'>Hi <a id=l href=#x style='padding:0 5px;background:red'>there</a></p>", 800.0);
+    let l = boxes(&d, &r, "l");
+    let p = frag(&d, &r, "p").rect;
+    assert!(l.x > 150.0 && l.right() < 250.0 + 40.0, "centered: {l:?}");
+    assert!(near(p.h, l.h.max(p.h)));
+    // hit-test the link text
+    let hit = r.hit_test(l.x + l.w / 2.0, l.y + l.h / 2.0, 0.0).unwrap();
+    let a = d.get_element_by_id("l").unwrap();
+    assert!(hit == a || d.is_ancestor(a, hit), "hit {hit:?}");
+}
+
+#[test]
+fn absolute_and_fixed_positioning() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div id=c style='position:relative;width:400px;height:300px;margin-top:50px'>\
+         <div id=a style='position:absolute;right:10px;bottom:20px;width:50px;height:40px'></div>\
+         <div id=s style='position:absolute;height:5px;width:5px'></div></div>\
+         <div id=fx style='position:fixed;top:0;left:0;right:0;height:30px'></div>\
+         <div id=m style='position:absolute;left:0;right:0;width:100px;margin:auto;top:0;bottom:0;height:100px'></div>",
+        800.0,
+    );
+    let a = frag(&d, &r, "a").rect;
+    assert!(near(a.x, 340.0) && near(a.y, 50.0 + 240.0), "{a:?}");
+    let s = frag(&d, &r, "s").rect;
+    assert!(near(s.x, 0.0) && near(s.y, 50.0), "static position: {s:?}");
+    let fx = frag(&d, &r, "fx");
+    assert!(fx.fixed && near(fx.rect.w, 800.0));
+    let m = frag(&d, &r, "m").rect;
+    assert!(
+        near(m.x, 350.0) && near(m.y, 250.0),
+        "centered with auto margins: {m:?}"
+    );
+}
+
+#[test]
+fn flexbox_row_and_column() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div id=f style='display:flex;width:300px;align-items:center'>\
+         <div id=a style='flex:1;height:10px'></div><div id=b style='width:100px;height:30px'></div></div>\
+         <div style='display:flex;justify-content:space-between;width:300px'><div id=c style='width:50px;height:5px'></div><div id=e style='width:50px;height:5px'></div></div>\
+         <div style='display:flex;flex-direction:column;height:100px'><div id=g style='flex:1'></div><div id=h style='height:20px'></div></div>\
+         <div style='display:flex;flex-wrap:wrap;width:100px'><div id=w1 style='width:60px;height:10px'></div><div id=w2 style='width:60px;height:10px'></div></div>",
+        800.0,
+    );
+    let a = frag(&d, &r, "a").rect;
+    let b = frag(&d, &r, "b").rect;
+    assert!(near(a.w, 200.0) && near(b.x, 200.0), "{a:?} {b:?}");
+    assert!(near(a.y, 10.0), "centered on the cross axis: {a:?}");
+    let e = frag(&d, &r, "e").rect;
+    assert!(near(e.x, 250.0), "space-between: {e:?}");
+    let g = frag(&d, &r, "g").rect;
+    let h = frag(&d, &r, "h").rect;
+    assert!(
+        near(g.h, 80.0) && near(h.y - g.y, 80.0),
+        "column grow: {g:?} {h:?}"
+    );
+    let w1 = frag(&d, &r, "w1").rect;
+    let w2 = frag(&d, &r, "w2").rect;
+    assert!(
+        near(w2.x, w1.x) && near(w2.y, w1.y + 10.0),
+        "wrapped: {w1:?} {w2:?}"
+    );
+}
+
+#[test]
+fn tables() {
+    let (d, r) = lay(
+        "<body style='margin:0'><table style='border-spacing:0'>\
+         <tr><td id=a style='width:100px;padding:0;height:20px'></td><td id=b style='width:50px;padding:0'></td></tr>\
+         <tr><td id=c colspan=2 style='padding:0;height:10px'></td></tr></table>",
+        800.0,
+    );
+    let a = frag(&d, &r, "a").rect;
+    let b = frag(&d, &r, "b").rect;
+    let c = frag(&d, &r, "c").rect;
+    assert!(
+        near(a.w, 100.0) && near(b.x - a.x, 100.0) && near(b.w, 50.0),
+        "{a:?} {b:?}"
+    );
+    assert!(near(b.h, 20.0), "cells stretch to the row height: {b:?}");
+    assert!(near(c.w, 150.0) && near(c.y - a.y, 20.0), "{c:?}");
+}
+
+#[test]
+fn replaced_images() {
+    let (d, r) = lay("<body style='margin:0'><img id=i src=x><img id=j src=x width=50><div style='width:40px'><img id=k src=x style='max-width:100%'></div>", 800.0);
+    let i = frag(&d, &r, "i").rect;
+    let j = frag(&d, &r, "j").rect;
+    let k = frag(&d, &r, "k").rect;
+    assert!(near(i.w, 100.0) && near(i.h, 50.0));
+    assert!(near(j.w, 50.0) && near(j.h, 25.0), "ratio kept: {j:?}");
+    assert!(near(k.w, 40.0) && near(k.h, 20.0), "max-width: {k:?}");
+}
+
+#[test]
+fn list_markers_and_document_height() {
+    if !has_fonts() {
+        return;
+    }
+    let (_d, r) = lay("<ol start=3><li>one<li>two</ol><ul><li>x</ul>", 800.0);
+    let mut markers = Vec::new();
+    r.walk(&mut |f| {
+        if let FragKind::Marker { text, .. } = &f.kind {
+            markers.push(text.clone());
+        }
+    });
+    assert_eq!(markers, vec!["3.", "4.", "•"]);
+    assert!(r.height > 50.0);
+}
+
+#[test]
+fn inline_boxes_close_on_their_line() {
+    if !has_fonts() {
+        return;
+    }
+    let words = "word ".repeat(60);
+    let (d, r) = lay(&format!("<body style='margin:0'><p id=p style='width:300px;margin:0;line-height:20px'>a<sup id=s>1</sup> {words}</p>"), 800.0);
+    let s = d.get_element_by_id("s").unwrap();
+    let mut sups = 0;
+    r.walk(&mut |f| {
+        if f.node == Some(s) && matches!(f.kind, FragKind::InlineBox) {
+            sups += 1;
+        }
+    });
+    assert_eq!(sups, 1, "the <sup> box must not continue onto later lines");
+    let p = frag(&d, &r, "p").rect;
+    // only the first line may grow (a raised <sup> with a 20px line-height
+    // pokes out of the strut, as in every browser)
+    let lines = (p.h / 20.0).floor();
+    assert!(
+        p.h - lines * 20.0 < 6.0,
+        "later lines keep their 20px height: {}",
+        p.h
+    );
+}
+
+#[test]
+fn percentage_columns_leave_room_for_others() {
+    let (d, r) = lay(
+        "<body style='margin:0'><table id=t style='width:500px;border-spacing:0'><tr>\
+         <td id=a style='padding:0'><div style='width:60px;height:10px'></div></td>\
+         <td id=b style='width:100%;padding:0'>x</td></tr></table>",
+        800.0,
+    );
+    let t = frag(&d, &r, "t").rect;
+    let a = frag(&d, &r, "a").rect;
+    let b = frag(&d, &r, "b").rect;
+    assert!(near(a.w, 60.0), "{a:?}");
+    assert!(
+        near(b.x, 60.0) && near(b.right(), t.right()),
+        "the 100% column takes the rest: {b:?} in {t:?}"
+    );
+}
+
+#[test]
+fn hit_test_finds_absolutely_positioned_links() {
+    let (d, r) = lay("<body style='margin:0;font:20px sans-serif'><div style='position:absolute;left:0;top:0;width:300px;height:100px;background:red'></div><a id=l href=/two style='position:absolute;left:0;top:150px'>go to page two</a>", 800.0);
+    let a = d.get_element_by_id("l").unwrap();
+    let b = boxes(&d, &r, "l");
+    assert!(b.y >= 149.0 && b.h > 10.0, "link box {b:?}");
+    let hit = r.hit_test(10.0, 160.0, 0.0);
+    assert!(
+        hit == Some(a) || hit.map(|h| d.is_ancestor(a, h)).unwrap_or(false),
+        "hit {hit:?}, link {a:?}"
+    );
+}

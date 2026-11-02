@@ -1,0 +1,680 @@
+//! URL parsing and serialization, following the WHATWG URL Standard closely
+//! enough for real-world web content: special schemes, relative
+//! resolution, dot-segment removal, percent-encode sets, IPv6 hosts and
+//! IDNA (punycode) for internationalized host names.
+
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Url {
+    /// Lower-case scheme without the colon.
+    pub scheme: String,
+    pub username: String,
+    pub password: String,
+    /// ASCII host (lower-case, punycode); IPv6 in brackets. None for
+    /// URLs without an authority (data:, about:, mailto:).
+    pub host: Option<String>,
+    /// Port if not the scheme's default.
+    pub port: Option<u16>,
+    /// Path (percent-encoded). Starts with `/` for hierarchical URLs.
+    pub path: String,
+    pub query: Option<String>,
+    pub fragment: Option<String>,
+    /// "Cannot be a base" URL (data:, javascript:, mailto:, about:blank).
+    pub opaque: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UrlError {
+    Empty,
+    RelativeWithoutBase,
+    InvalidHost,
+    InvalidPort,
+}
+
+impl fmt::Display for UrlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            UrlError::Empty => "empty URL",
+            UrlError::RelativeWithoutBase => "relative URL without a base",
+            UrlError::InvalidHost => "invalid host",
+            UrlError::InvalidPort => "invalid port",
+        };
+        f.write_str(s)
+    }
+}
+
+impl std::error::Error for UrlError {}
+
+pub fn default_port(scheme: &str) -> Option<u16> {
+    match scheme {
+        "http" | "ws" => Some(80),
+        "https" | "wss" => Some(443),
+        "ftp" => Some(21),
+        _ => None,
+    }
+}
+
+pub fn is_special(scheme: &str) -> bool {
+    matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp" | "file")
+}
+
+// Percent-encode sets (WHATWG §1.3).
+fn in_c0(b: u8) -> bool {
+    b < 0x20 || b > 0x7E
+}
+fn in_fragment(b: u8) -> bool {
+    in_c0(b) || matches!(b, b' ' | b'"' | b'<' | b'>' | b'`')
+}
+fn in_query(b: u8) -> bool {
+    in_c0(b) || matches!(b, b' ' | b'"' | b'#' | b'<' | b'>')
+}
+fn in_special_query(b: u8) -> bool {
+    in_query(b) || b == b'\''
+}
+fn in_path(b: u8) -> bool {
+    in_query(b) || matches!(b, b'?' | b'`' | b'{' | b'}')
+}
+fn in_userinfo(b: u8) -> bool {
+    in_path(b) || matches!(b, b'/' | b':' | b';' | b'=' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|')
+}
+/// `application/x-www-form-urlencoded` / `encodeURIComponent`-like set.
+pub fn in_component(b: u8) -> bool {
+    in_userinfo(b) || matches!(b, b'$' | b'%' | b'&' | b'+' | b',')
+}
+
+pub fn percent_encode(s: &str, set: fn(u8) -> bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if set(b) {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+/// Percent-decode to bytes (invalid escapes are kept literally).
+pub fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let h = |c: u8| (c as char).to_digit(16);
+            if let (Some(a), Some(c)) = (h(b[i + 1]), h(b[i + 2])) {
+                out.push((a * 16 + c) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+pub fn percent_decode_str(s: &str) -> String {
+    String::from_utf8_lossy(&percent_decode(s)).into_owned()
+}
+
+/// application/x-www-form-urlencoded serialization of one name or value.
+pub fn form_encode(s: &str) -> String {
+    let mut out = String::new();
+    for &b in s.as_bytes() {
+        match b {
+            b' ' => out.push('+'),
+            b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Parse an application/x-www-form-urlencoded string into pairs.
+pub fn form_decode(s: &str) -> Vec<(String, String)> {
+    s.split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            let d = |x: &str| percent_decode_str(&x.replace('+', " "));
+            (d(k), d(v))
+        })
+        .collect()
+}
+
+// ---- IDNA / punycode (RFC 3492) ----
+
+fn punycode_encode(input: &[char]) -> Option<String> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    const SKEW: u32 = 38;
+    const DAMP: u32 = 700;
+    let adapt = |mut delta: u32, num: u32, first: bool| {
+        delta = if first { delta / DAMP } else { delta / 2 };
+        delta += delta / num;
+        let mut k = 0;
+        while delta > ((BASE - TMIN) * TMAX) / 2 {
+            delta /= BASE - TMIN;
+            k += BASE;
+        }
+        k + (((BASE - TMIN + 1) * delta) / (delta + SKEW))
+    };
+    let digit = |d: u32| -> char { if d < 26 { (b'a' + d as u8) as char } else { (b'0' + (d - 26) as u8) as char } };
+    let mut out: String = input.iter().filter(|c| c.is_ascii()).collect();
+    let b = out.len() as u32;
+    let mut h = b;
+    if b > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias) = (128u32, 0u32, 72u32);
+    let total = input.len() as u32;
+    while h < total {
+        let m = input.iter().map(|&c| c as u32).filter(|&c| c >= n).min()?;
+        delta = delta.checked_add((m - n).checked_mul(h + 1)?)?;
+        n = m;
+        for &c in input {
+            let c = c as u32;
+            if c < n {
+                delta = delta.checked_add(1)?;
+            }
+            if c == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let t = if k <= bias { TMIN } else if k >= bias + TMAX { TMAX } else { k - bias };
+                    if q < t {
+                        break;
+                    }
+                    out.push(digit(t + (q - t) % (BASE - t)));
+                    q = (q - t) / (BASE - t);
+                    k += BASE;
+                }
+                out.push(digit(q));
+                bias = adapt(delta, h + 1, h == b);
+                delta = 0;
+                h += 1;
+            }
+        }
+        delta += 1;
+        n += 1;
+    }
+    Some(out)
+}
+
+fn host_to_ascii(host: &str) -> Result<String, UrlError> {
+    let mut labels = Vec::new();
+    for label in host.split(['.', '。', '．', '｡']) {
+        let lower: String = label.chars().flat_map(|c| c.to_lowercase()).collect();
+        if lower.is_ascii() {
+            labels.push(lower);
+        } else {
+            let chars: Vec<char> = lower.chars().collect();
+            labels.push(format!("xn--{}", punycode_encode(&chars).ok_or(UrlError::InvalidHost)?));
+        }
+    }
+    Ok(labels.join("."))
+}
+
+fn parse_host(input: &str, special: bool) -> Result<String, UrlError> {
+    if input.starts_with('[') {
+        if !input.ends_with(']') {
+            return Err(UrlError::InvalidHost);
+        }
+        let inner = &input[1..input.len() - 1];
+        if inner.is_empty() || !inner.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+            return Err(UrlError::InvalidHost);
+        }
+        return Ok(format!("[{}]", inner.to_ascii_lowercase()));
+    }
+    if !special {
+        return Ok(percent_encode(input, in_c0));
+    }
+    let decoded = percent_decode_str(input);
+    let ascii = host_to_ascii(&decoded)?;
+    if ascii.is_empty()
+        || ascii.bytes().any(|b| {
+            matches!(b, 0 | b'\t' | b'\n' | b'\r' | b' ' | b'#' | b'/' | b':' | b'<' | b'>' | b'?' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|' | b'%')
+        })
+    {
+        return Err(UrlError::InvalidHost);
+    }
+    Ok(ascii)
+}
+
+/// Remove `.` and `..` segments (also their percent-encoded forms).
+fn normalize_path(segments: &[&str], special: bool) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let n = segments.len();
+    for (i, seg) in segments.iter().enumerate() {
+        let last = i + 1 == n;
+        let lower = seg.to_ascii_lowercase();
+        let single = lower == "." || lower == "%2e";
+        let double = matches!(lower.as_str(), ".." | ".%2e" | "%2e." | "%2e%2e");
+        if double {
+            out.pop();
+            if last {
+                out.push(String::new());
+            }
+        } else if single {
+            if last {
+                out.push(String::new());
+            }
+        } else {
+            out.push(percent_encode(seg, in_path));
+        }
+    }
+    let _ = special;
+    let mut s = String::new();
+    for seg in &out {
+        s.push('/');
+        s.push_str(seg);
+    }
+    if s.is_empty() {
+        s.push('/');
+    }
+    s
+}
+
+impl Url {
+    /// Parse an absolute URL.
+    pub fn parse(input: &str) -> Result<Url, UrlError> {
+        Url::parse_with_base(input, None)
+    }
+
+    /// Resolve `input` against this URL (like `new URL(input, base)`).
+    pub fn join(&self, input: &str) -> Result<Url, UrlError> {
+        Url::parse_with_base(input, Some(self))
+    }
+
+    pub fn parse_with_base(input: &str, base: Option<&Url>) -> Result<Url, UrlError> {
+        let trimmed = input.trim_matches(|c: char| c <= ' ');
+        let cleaned: String = trimmed.chars().filter(|&c| c != '\t' && c != '\n' && c != '\r').collect();
+        let s = cleaned.as_str();
+        // scheme?
+        let scheme_end = s.find(':').filter(|&i| {
+            i > 0
+                && s.as_bytes()[0].is_ascii_alphabetic()
+                && s[..i].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        });
+        if let Some(i) = scheme_end {
+            let scheme = s[..i].to_ascii_lowercase();
+            let rest = &s[i + 1..];
+            let special = is_special(&scheme);
+            if special {
+                if let Some(b) = base.filter(|b| b.scheme == scheme && !rest.starts_with('/') && !rest.starts_with('\\')) {
+                    return Url::relative(rest, b);
+                }
+                if scheme == "file" {
+                    return Url::parse_file(rest, base);
+                }
+                let after = rest.trim_start_matches(['/', '\\']);
+                return Url::parse_authority_and_rest(&scheme, after);
+            }
+            if let Some(after) = rest.strip_prefix("//") {
+                return Url::parse_authority_and_rest(&scheme, after);
+            }
+            if rest.starts_with('/') {
+                let (path, query, fragment) = split_pqf(rest);
+                let segments: Vec<&str> = path[1..].split('/').collect();
+                return Ok(Url {
+                    scheme,
+                    username: String::new(),
+                    password: String::new(),
+                    host: None,
+                    port: None,
+                    path: normalize_path(&segments, false),
+                    query: query.map(|q| percent_encode(q, in_query)),
+                    fragment: fragment.map(|f| percent_encode(f, in_fragment)),
+                    opaque: false,
+                });
+            }
+            // opaque path (cannot-be-a-base)
+            let (path, query, fragment) = split_pqf(rest);
+            return Ok(Url {
+                scheme,
+                username: String::new(),
+                password: String::new(),
+                host: None,
+                port: None,
+                path: percent_encode(path, in_c0),
+                query: query.map(|q| percent_encode(q, in_query)),
+                fragment: fragment.map(|f| percent_encode(f, in_fragment)),
+                opaque: true,
+            });
+        }
+        let base = base.ok_or(if s.is_empty() { UrlError::Empty } else { UrlError::RelativeWithoutBase })?;
+        if base.opaque {
+            if let Some(f) = s.strip_prefix('#') {
+                let mut u = base.clone();
+                u.fragment = Some(percent_encode(f, in_fragment));
+                return Ok(u);
+            }
+            return Err(UrlError::RelativeWithoutBase);
+        }
+        Url::relative(s, base)
+    }
+
+    fn parse_file(rest: &str, base: Option<&Url>) -> Result<Url, UrlError> {
+        let (host, path_part) = if let Some(after) = rest.strip_prefix("//").or_else(|| rest.strip_prefix("\\\\")) {
+            let end = after.find(['/', '\\', '?', '#']).unwrap_or(after.len());
+            let h = &after[..end];
+            let h = if h.eq_ignore_ascii_case("localhost") { "" } else { h };
+            (h.to_string(), &after[end..])
+        } else if rest.starts_with('/') {
+            (String::new(), rest)
+        } else if let Some(b) = base.filter(|b| b.scheme == "file") {
+            return Url::relative(rest, b);
+        } else {
+            (String::new(), rest)
+        };
+        let (path, query, fragment) = split_pqf(path_part);
+        let p = path.replace('\\', "/");
+        let p = p.trim_start_matches('/');
+        let segments: Vec<&str> = p.split('/').collect();
+        Ok(Url {
+            scheme: "file".into(),
+            username: String::new(),
+            password: String::new(),
+            host: Some(if host.is_empty() { String::new() } else { parse_host(&host, true)? }),
+            port: None,
+            path: normalize_path(&segments, true),
+            query: query.map(|q| percent_encode(q, in_query)),
+            fragment: fragment.map(|f| percent_encode(f, in_fragment)),
+            opaque: false,
+        })
+    }
+
+    fn parse_authority_and_rest(scheme: &str, after: &str) -> Result<Url, UrlError> {
+        let special = is_special(scheme);
+        let end = after
+            .find(|c: char| c == '/' || c == '?' || c == '#' || (special && c == '\\'))
+            .unwrap_or(after.len());
+        let authority = &after[..end];
+        let rest = &after[end..];
+        let (userinfo, hostport) = match authority.rfind('@') {
+            Some(i) => (Some(&authority[..i]), &authority[i + 1..]),
+            None => (None, authority),
+        };
+        let (username, password) = match userinfo {
+            Some(ui) => {
+                let (u, p) = ui.split_once(':').unwrap_or((ui, ""));
+                (percent_encode(u, in_userinfo), percent_encode(p, in_userinfo))
+            }
+            None => (String::new(), String::new()),
+        };
+        // port: after the last ':' that is not inside brackets
+        let (host_str, port_str) = if hostport.starts_with('[') {
+            match hostport.find(']') {
+                Some(i) => {
+                    let (h, r) = hostport.split_at(i + 1);
+                    (h, r.strip_prefix(':'))
+                }
+                None => return Err(UrlError::InvalidHost),
+            }
+        } else {
+            match hostport.rfind(':') {
+                Some(i) => (&hostport[..i], Some(&hostport[i + 1..])),
+                None => (hostport, None),
+            }
+        };
+        if host_str.is_empty() && special {
+            return Err(UrlError::InvalidHost);
+        }
+        let host = parse_host(host_str, special)?;
+        let port = match port_str {
+            None | Some("") => None,
+            Some(p) => {
+                let v: u32 = p.parse().map_err(|_| UrlError::InvalidPort)?;
+                if v > 65535 {
+                    return Err(UrlError::InvalidPort);
+                }
+                Some(v as u16)
+            }
+        };
+        let port = if port == default_port(scheme) { None } else { port };
+        let (path, query, fragment) = split_pqf(rest);
+        let path = if path.is_empty() {
+            if special { "/".to_string() } else { String::new() }
+        } else {
+            let p = if special { path.replace('\\', "/") } else { path.to_string() };
+            let segments: Vec<&str> = p[1..].split('/').collect();
+            normalize_path(&segments, special)
+        };
+        let qset = if special { in_special_query } else { in_query };
+        Ok(Url {
+            scheme: scheme.to_string(),
+            username,
+            password,
+            host: Some(host),
+            port,
+            path,
+            query: query.map(|q| percent_encode(q, qset)),
+            fragment: fragment.map(|f| percent_encode(f, in_fragment)),
+            opaque: false,
+        })
+    }
+
+    fn relative(s: &str, base: &Url) -> Result<Url, UrlError> {
+        let special = is_special(&base.scheme);
+        let is_slash = |c: char| c == '/' || (special && c == '\\');
+        let mut chars = s.chars();
+        let first = chars.next();
+        let second = chars.next();
+        if first.map(is_slash).unwrap_or(false) && second.map(is_slash).unwrap_or(false) {
+            // scheme-relative: //host/path
+            if base.scheme == "file" {
+                return Url::parse_file(s, None);
+            }
+            return Url::parse_authority_and_rest(&base.scheme, &s[2..]);
+        }
+        let qset = if special { in_special_query } else { in_query };
+        let mut u = base.clone();
+        u.fragment = None;
+        if s.is_empty() {
+            return Ok(u);
+        }
+        if let Some(f) = s.strip_prefix('#') {
+            u.fragment = Some(percent_encode(f, in_fragment));
+            return Ok(u);
+        }
+        let (path, query, fragment) = split_pqf(s);
+        u.fragment = fragment.map(|f| percent_encode(f, in_fragment));
+        if path.is_empty() {
+            // only query changes
+            u.query = query.map(|q| percent_encode(q, qset));
+            return Ok(u);
+        }
+        u.query = query.map(|q| percent_encode(q, qset));
+        let path = if special { path.replace('\\', "/") } else { path.to_string() };
+        let merged = if path.starts_with('/') {
+            path
+        } else {
+            let dir = match base.path.rfind('/') {
+                Some(i) => &base.path[..=i],
+                None => "/",
+            };
+            format!("{dir}{path}")
+        };
+        let segments: Vec<&str> = merged[1..].split('/').collect();
+        u.path = normalize_path(&segments, special);
+        Ok(u)
+    }
+
+    pub fn is_special(&self) -> bool {
+        is_special(&self.scheme)
+    }
+
+    pub fn host_str(&self) -> &str {
+        self.host.as_deref().unwrap_or("")
+    }
+
+    /// Port, falling back to the scheme default.
+    pub fn port_or_default(&self) -> Option<u16> {
+        self.port.or_else(|| default_port(&self.scheme))
+    }
+
+    /// `/path?query` for an HTTP request line.
+    pub fn path_and_query(&self) -> String {
+        let mut s = if self.path.is_empty() { "/".to_string() } else { self.path.clone() };
+        if let Some(q) = &self.query {
+            s.push('?');
+            s.push_str(q);
+        }
+        s
+    }
+
+    /// `scheme://host[:port]` (or "null" for opaque origins).
+    pub fn origin(&self) -> String {
+        match (&self.host, self.is_special() && self.scheme != "file") {
+            (Some(h), true) => match self.port {
+                Some(p) => format!("{}://{}:{}", self.scheme, h, p),
+                None => format!("{}://{}", self.scheme, h),
+            },
+            _ => "null".into(),
+        }
+    }
+
+    pub fn without_fragment(&self) -> Url {
+        let mut u = self.clone();
+        u.fragment = None;
+        u
+    }
+
+    /// The decoded file-system path of a file: URL.
+    pub fn to_file_path(&self) -> Option<std::path::PathBuf> {
+        if self.scheme != "file" {
+            return None;
+        }
+        Some(std::path::PathBuf::from(percent_decode_str(&self.path)))
+    }
+
+    /// The last path segment, decoded.
+    pub fn file_name(&self) -> String {
+        percent_decode_str(self.path.rsplit('/').next().unwrap_or(""))
+    }
+
+    pub fn query_pairs(&self) -> Vec<(String, String)> {
+        self.query.as_deref().map(form_decode).unwrap_or_default()
+    }
+}
+
+fn split_pqf(s: &str) -> (&str, Option<&str>, Option<&str>) {
+    let (before_frag, fragment) = match s.find('#') {
+        Some(i) => (&s[..i], Some(&s[i + 1..])),
+        None => (s, None),
+    };
+    let (path, query) = match before_frag.find('?') {
+        Some(i) => (&before_frag[..i], Some(&before_frag[i + 1..])),
+        None => (before_frag, None),
+    };
+    (path, query, fragment)
+}
+
+impl fmt::Display for Url {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:", self.scheme)?;
+        if let Some(h) = &self.host {
+            f.write_str("//")?;
+            if !self.username.is_empty() || !self.password.is_empty() {
+                f.write_str(&self.username)?;
+                if !self.password.is_empty() {
+                    write!(f, ":{}", self.password)?;
+                }
+                f.write_str("@")?;
+            }
+            f.write_str(h)?;
+            if let Some(p) = self.port {
+                write!(f, ":{p}")?;
+            }
+        } else if !self.opaque && self.path.starts_with("//") {
+            f.write_str("/.")?;
+        }
+        f.write_str(&self.path)?;
+        if let Some(q) = &self.query {
+            write!(f, "?{q}")?;
+        }
+        if let Some(fr) = &self.fragment {
+            write!(f, "#{fr}")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(base: &str, rel: &str) -> String {
+        Url::parse(base).unwrap().join(rel).unwrap().to_string()
+    }
+
+    #[test]
+    fn absolute_urls() {
+        let u = Url::parse("HTTPS://User:Pw@Example.COM:443/a/./b/../c?x=1 2#frag ment").unwrap();
+        assert_eq!(u.scheme, "https");
+        assert_eq!(u.host_str(), "example.com");
+        assert_eq!(u.port, None);
+        assert_eq!(u.to_string(), "https://User:Pw@example.com/a/c?x=1%202#frag%20ment");
+        assert_eq!(Url::parse("http://example.com").unwrap().to_string(), "http://example.com/");
+        assert_eq!(Url::parse("http://example.com:8080/").unwrap().port, Some(8080));
+        assert_eq!(Url::parse("http://[::1]:3000/x").unwrap().host_str(), "[::1]");
+        assert_eq!(Url::parse("data:text/html,<b>hi</b>").unwrap().path, "text/html,<b>hi</b>");
+        assert!(Url::parse("data:x").unwrap().opaque);
+        assert_eq!(Url::parse("file:///tmp/a%20b.html").unwrap().to_file_path().unwrap().to_str(), Some("/tmp/a b.html"));
+        assert_eq!(Url::parse("about:blank").unwrap().to_string(), "about:blank");
+        assert!(Url::parse("http://exa mple.com/").is_err());
+        assert!(Url::parse("http://example.com:99999/").is_err());
+    }
+
+    #[test]
+    fn rfc3986_resolution() {
+        // RFC 3986 §5.4 normal and abnormal examples
+        let b = "http://a/b/c/d;p?q";
+        for (rel, want) in [
+            ("g", "http://a/b/c/g"),
+            ("./g", "http://a/b/c/g"),
+            ("g/", "http://a/b/c/g/"),
+            ("/g", "http://a/g"),
+            ("//g", "http://g/"),
+            ("?y", "http://a/b/c/d;p?y"),
+            ("g?y", "http://a/b/c/g?y"),
+            ("#s", "http://a/b/c/d;p?q#s"),
+            ("g#s", "http://a/b/c/g#s"),
+            (";x", "http://a/b/c/;x"),
+            ("", "http://a/b/c/d;p?q"),
+            (".", "http://a/b/c/"),
+            ("./", "http://a/b/c/"),
+            ("..", "http://a/b/"),
+            ("../", "http://a/b/"),
+            ("../g", "http://a/b/g"),
+            ("../..", "http://a/"),
+            ("../../g", "http://a/g"),
+            ("../../../g", "http://a/g"),
+            ("/./g", "http://a/g"),
+            ("/../g", "http://a/g"),
+            ("g.", "http://a/b/c/g."),
+            ("..g", "http://a/b/c/..g"),
+            ("./../g", "http://a/b/g"),
+            ("g;x=1/../y", "http://a/b/c/y"),
+            ("http:g", "http://a/b/c/g"),
+            ("https://other/x", "https://other/x"),
+        ] {
+            assert_eq!(r(b, rel), want, "resolving {rel:?}");
+        }
+    }
+
+    #[test]
+    fn idna_and_encoding() {
+        let u = Url::parse("https://bücher.example/ü?q=ä").unwrap();
+        assert_eq!(u.host_str(), "xn--bcher-kva.example");
+        assert_eq!(u.path, "/%C3%BC");
+        assert_eq!(u.query.as_deref(), Some("q=%C3%A4"));
+        assert_eq!(Url::parse("https://münchen.de/").unwrap().host_str(), "xn--mnchen-3ya.de");
+        assert_eq!(form_encode("a b&c=ü"), "a+b%26c%3D%C3%BC");
+        assert_eq!(form_decode("a+b=c%26d&x"), vec![("a b".into(), "c&d".into()), ("x".into(), "".into())]);
+        assert_eq!(Url::parse("https://a.com:443/").unwrap().origin(), "https://a.com");
+    }
+}

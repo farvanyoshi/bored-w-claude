@@ -1,0 +1,10 @@
+[package]
+name = "cs-net"
+description = "From-scratch networking for the native engine: URLs, HTTP/1.1, cookies, proxies, charsets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-codec.workspace = true
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }

@@ -1,0 +1,10 @@
+[package]
+name = "cs-gfx"
+description = "From-scratch 2D drawing on RGBA frames: fills, clipping, rounded rects, borders, gradients, images, text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-api.workspace = true
+cs-font.workspace = true

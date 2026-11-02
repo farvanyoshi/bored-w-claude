@@ -14,6 +14,16 @@ cs-api = { path = "crates/cs-api" }
 cs-codec = { path = "crates/cs-codec" }
 cs-term = { path = "crates/cs-term" }
 cs-cef = { path = "crates/cs-cef" }
+cs-net = { path = "crates/cs-net" }
+cs-font = { path = "crates/cs-font" }
+cs-gfx = { path = "crates/cs-gfx" }
+cs-dom = { path = "crates/cs-dom" }
+cs-html = { path = "crates/cs-html" }
+cs-css = { path = "crates/cs-css" }
+cs-layout = { path = "crates/cs-layout" }
+cs-paint = { path = "crates/cs-paint" }
+cs-native = { path = "crates/cs-native" }
+kelp = { path = "crates/kelp" }
 libc = "0.2"
 
 [profile.dev]
@@ -21,6 +31,24 @@ opt-level = 1
 
 # Encoders, codecs and (later) the JS VM are far too slow unoptimized.
 [profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.cs-codec]
+opt-level = 3
+[profile.dev.package.cs-term]
+opt-level = 3
+[profile.dev.package.cs-font]
+opt-level = 3
+[profile.dev.package.cs-gfx]
+opt-level = 3
+[profile.dev.package.cs-html]
+opt-level = 3
+[profile.dev.package.cs-css]
+opt-level = 3
+[profile.dev.package.cs-layout]
+opt-level = 3
+[profile.dev.package.cs-paint]
+opt-level = 3
+[profile.dev.package.kelp]
 opt-level = 3
 
 [profile.release]

@@ -1,0 +1,17 @@
+[package]
+name = "cs-paint"
+description = "Paints cs-layout fragment trees in CSS stacking order with cs-gfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-api.workspace = true
+cs-css.workspace = true
+cs-dom.workspace = true
+cs-font.workspace = true
+cs-gfx.workspace = true
+cs-layout.workspace = true
+
+[dev-dependencies]
+cs-html.workspace = true
