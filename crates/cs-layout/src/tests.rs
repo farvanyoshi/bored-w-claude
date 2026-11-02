@@ -18,18 +18,35 @@ fn has_fonts() -> bool {
 fn lay(html: &str, w: f32) -> (Document, LayoutResult) {
     let doc = cs_html::parse_document(html, false);
     let mut c = Cascade::new();
-    let ctx = MediaContext { width: w, height: 600.0, dpr: 1.0, dark: false };
+    let ctx = MediaContext {
+        width: w,
+        height: 600.0,
+        dpr: 1.0,
+        dark: false,
+    };
     for st in doc.elements_by_tag(ROOT, "style") {
         c.add_author_sheet(&doc.text_content(st), &|u| u.to_string(), &ctx);
     }
     let styles = c.compute(&doc, &ctx, &ElementState::default());
-    let r = layout(&doc, &styles, db(), &|_| ImageState::Loaded(100.0, 50.0), w, 600.0);
+    let r = layout(
+        &doc,
+        &styles,
+        db(),
+        &|_| ImageState::Loaded(100.0, 50.0),
+        w,
+        600.0,
+    );
     (doc, r)
 }
 
 fn boxes(doc: &Document, r: &LayoutResult, id: &str) -> Rect {
-    let n = doc.get_element_by_id(id).unwrap_or_else(|| panic!("no #{id}"));
-    r.element_boxes().get(&n).unwrap_or_else(|| panic!("#{id} has no box")).0
+    let n = doc
+        .get_element_by_id(id)
+        .unwrap_or_else(|| panic!("no #{id}"));
+    r.element_boxes()
+        .get(&n)
+        .unwrap_or_else(|| panic!("#{id} has no box"))
+        .0
 }
 
 /// The element's own block fragment (not unioned with descendants).
@@ -37,7 +54,13 @@ fn frag(doc: &Document, r: &LayoutResult, id: &str) -> Fragment {
     let n = doc.get_element_by_id(id).unwrap();
     let mut found = None;
     r.walk(&mut |f| {
-        if found.is_none() && f.node == Some(n) && matches!(f.kind, FragKind::Box | FragKind::Image { .. } | FragKind::Control(_) | FragKind::Embed) {
+        if found.is_none()
+            && f.node == Some(n)
+            && matches!(
+                f.kind,
+                FragKind::Box | FragKind::Image { .. } | FragKind::Control(_) | FragKind::Embed
+            )
+        {
             found = Some(f.clone());
         }
     });
@@ -65,11 +88,20 @@ fn margins_collapse_between_siblings_and_through_parents() {
     assert!(near(b.y, 60.0), "b.y={} (10+20+max(10,30))", b.y);
     let p = frag(&d, &r, "p").rect;
     let c = frag(&d, &r, "c").rect;
-    assert!(near(p.y, 80.0 + 25.0), "parent takes the child's larger margin: {}", p.y);
+    assert!(
+        near(p.y, 80.0 + 25.0),
+        "parent takes the child's larger margin: {}",
+        p.y
+    );
     assert!(near(c.y, p.y), "child sits at the parent's top");
     // the empty div's margins collapse with c's/p's bottom and f's top
     let f = frag(&d, &r, "f").rect;
-    assert!(near(f.y, c.bottom() + 15.0), "f.y={} c.bottom={}", f.y, c.bottom());
+    assert!(
+        near(f.y, c.bottom() + 15.0),
+        "f.y={} c.bottom={}",
+        f.y,
+        c.bottom()
+    );
 }
 
 #[test]
@@ -96,7 +128,10 @@ fn floats_and_clearance() {
     assert!(near(f.x, 0.0) && near(f.y, 0.0));
     assert!(near(g.x, 220.0) && near(g.y, 0.0), "{g:?}");
     let bfc = frag(&d, &r, "bfc").rect;
-    assert!(near(bfc.x, 100.0) && near(bfc.w, 120.0), "a BFC avoids floats: {bfc:?}");
+    assert!(
+        near(bfc.x, 100.0) && near(bfc.w, 120.0),
+        "a BFC avoids floats: {bfc:?}"
+    );
     let cl = frag(&d, &r, "cl").rect;
     assert!(near(cl.y, 50.0), "cleared below both floats: {cl:?}");
 }
@@ -123,8 +158,14 @@ fn text_wraps_and_flows_around_floats() {
     assert!(max_right <= 200.5, "text stays inside the box: {max_right}");
     let first_x = *lines.values().next().unwrap();
     let last_x = *lines.values().last().unwrap();
-    assert!(first_x >= 60.0, "first line starts after the float: {first_x}");
-    assert!(near(last_x, 0.0), "later lines use the full width: {last_x}");
+    assert!(
+        first_x >= 60.0,
+        "first line starts after the float: {first_x}"
+    );
+    assert!(
+        near(last_x, 0.0),
+        "later lines use the full width: {last_x}"
+    );
     assert!(w.rect.h >= lines.len() as f32 * 16.0);
 }
 
@@ -161,7 +202,10 @@ fn absolute_and_fixed_positioning() {
     let fx = frag(&d, &r, "fx");
     assert!(fx.fixed && near(fx.rect.w, 800.0));
     let m = frag(&d, &r, "m").rect;
-    assert!(near(m.x, 350.0) && near(m.y, 250.0), "centered with auto margins: {m:?}");
+    assert!(
+        near(m.x, 350.0) && near(m.y, 250.0),
+        "centered with auto margins: {m:?}"
+    );
 }
 
 #[test]
@@ -182,10 +226,16 @@ fn flexbox_row_and_column() {
     assert!(near(e.x, 250.0), "space-between: {e:?}");
     let g = frag(&d, &r, "g").rect;
     let h = frag(&d, &r, "h").rect;
-    assert!(near(g.h, 80.0) && near(h.y - g.y, 80.0), "column grow: {g:?} {h:?}");
+    assert!(
+        near(g.h, 80.0) && near(h.y - g.y, 80.0),
+        "column grow: {g:?} {h:?}"
+    );
     let w1 = frag(&d, &r, "w1").rect;
     let w2 = frag(&d, &r, "w2").rect;
-    assert!(near(w2.x, w1.x) && near(w2.y, w1.y + 10.0), "wrapped: {w1:?} {w2:?}");
+    assert!(
+        near(w2.x, w1.x) && near(w2.y, w1.y + 10.0),
+        "wrapped: {w1:?} {w2:?}"
+    );
 }
 
 #[test]
@@ -199,7 +249,10 @@ fn tables() {
     let a = frag(&d, &r, "a").rect;
     let b = frag(&d, &r, "b").rect;
     let c = frag(&d, &r, "c").rect;
-    assert!(near(a.w, 100.0) && near(b.x - a.x, 100.0) && near(b.w, 50.0), "{a:?} {b:?}");
+    assert!(
+        near(a.w, 100.0) && near(b.x - a.x, 100.0) && near(b.w, 50.0),
+        "{a:?} {b:?}"
+    );
     assert!(near(b.h, 20.0), "cells stretch to the row height: {b:?}");
     assert!(near(c.w, 150.0) && near(c.y - a.y, 20.0), "{c:?}");
 }
@@ -250,7 +303,11 @@ fn inline_boxes_close_on_their_line() {
     // only the first line may grow (a raised <sup> with a 20px line-height
     // pokes out of the strut, as in every browser)
     let lines = (p.h / 20.0).floor();
-    assert!(p.h - lines * 20.0 < 6.0, "later lines keep their 20px height: {}", p.h);
+    assert!(
+        p.h - lines * 20.0 < 6.0,
+        "later lines keep their 20px height: {}",
+        p.h
+    );
 }
 
 #[test]
@@ -265,7 +322,10 @@ fn percentage_columns_leave_room_for_others() {
     let a = frag(&d, &r, "a").rect;
     let b = frag(&d, &r, "b").rect;
     assert!(near(a.w, 60.0), "{a:?}");
-    assert!(near(b.x, 60.0) && near(b.right(), t.right()), "the 100% column takes the rest: {b:?} in {t:?}");
+    assert!(
+        near(b.x, 60.0) && near(b.right(), t.right()),
+        "the 100% column takes the rest: {b:?} in {t:?}"
+    );
 }
 
 #[test]
@@ -275,5 +335,8 @@ fn hit_test_finds_absolutely_positioned_links() {
     let b = boxes(&d, &r, "l");
     assert!(b.y >= 149.0 && b.h > 10.0, "link box {b:?}");
     let hit = r.hit_test(10.0, 160.0, 0.0);
-    assert!(hit == Some(a) || hit.map(|h| d.is_ancestor(a, h)).unwrap_or(false), "hit {hit:?}, link {a:?}");
+    assert!(
+        hit == Some(a) || hit.map(|h| d.is_ancestor(a, h)).unwrap_or(false),
+        "hit {hit:?}, link {a:?}"
+    );
 }

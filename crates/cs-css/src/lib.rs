@@ -37,23 +37,42 @@ mod tests {
         doc.append_child(html, body);
         for (tag, id, class, style) in html_body.split(';').filter(|s| !s.is_empty()).map(|s| {
             let p: Vec<&str> = s.split(',').collect();
-            (p[0], p.get(1).copied().unwrap_or(""), p.get(2).copied().unwrap_or(""), p.get(3).copied().unwrap_or(""))
+            (
+                p[0],
+                p.get(1).copied().unwrap_or(""),
+                p.get(2).copied().unwrap_or(""),
+                p.get(3).copied().unwrap_or(""),
+            )
         }) {
             let mut attrs = vec![];
             if !id.is_empty() {
-                attrs.push(cs_dom::Attr { name: "id".into(), value: id.into() });
+                attrs.push(cs_dom::Attr {
+                    name: "id".into(),
+                    value: id.into(),
+                });
             }
             if !class.is_empty() {
-                attrs.push(cs_dom::Attr { name: "class".into(), value: class.into() });
+                attrs.push(cs_dom::Attr {
+                    name: "class".into(),
+                    value: class.into(),
+                });
             }
             if !style.is_empty() {
-                attrs.push(cs_dom::Attr { name: "style".into(), value: style.into() });
+                attrs.push(cs_dom::Attr {
+                    name: "style".into(),
+                    value: style.into(),
+                });
             }
             let e = doc.create_element(tag, cs_dom::Namespace::Html, attrs);
             doc.append_child(body, e);
         }
         let mut c = Cascade::new();
-        let ctx = MediaContext { width: 800.0, height: 600.0, dpr: 1.0, dark: false };
+        let ctx = MediaContext {
+            width: 800.0,
+            height: 600.0,
+            dpr: 1.0,
+            dark: false,
+        };
         c.add_author_sheet(css, &|u| u.to_string(), &ctx);
         let m = c.compute(&doc, &ctx, &ElementState::default());
         (doc, m)
@@ -75,16 +94,32 @@ mod tests {
         assert_eq!(s.font_size, 20.0);
         assert_eq!(s.line_height, LineHeight::Number(1.5));
         assert_eq!(s.display, Display::Block);
-        assert_eq!(s.font_family.as_slice(), &["Arial".to_string(), "sans-serif".to_string()], "inherited from body");
-        assert_eq!(s.margin[0], LpAuto::Lp(Lp::Px(20.0)), "UA p margin 1em at 20px");
+        assert_eq!(
+            s.font_family.as_slice(),
+            &["Arial".to_string(), "sans-serif".to_string()],
+            "inherited from body"
+        );
+        assert_eq!(
+            s.margin[0],
+            LpAuto::Lp(Lp::Px(20.0)),
+            "UA p margin 1em at 20px"
+        );
         let before = m.before.get(&p).expect("::before");
         assert_eq!(before.color, Color::rgb(128, 128, 128));
         let div = doc.get_element_by_id("b").unwrap();
-        assert_eq!(m.get(div).unwrap().color, Color::rgb(0, 128, 0), "inline !important beats author !important");
+        assert_eq!(
+            m.get(div).unwrap().color,
+            Color::rgb(0, 128, 0),
+            "inline !important beats author !important"
+        );
         let h1 = doc.elements_by_tag(cs_dom::ROOT, "h1")[0];
         let hs = m.get(h1).unwrap();
         assert_eq!(hs.font_size, 32.0);
-        assert_eq!(hs.margin[0], LpAuto::Lp(Lp::Px(96.0)), "var() with em at 32px");
+        assert_eq!(
+            hs.margin[0],
+            LpAuto::Lp(Lp::Px(96.0)),
+            "var() with em at 32px"
+        );
         assert_eq!(hs.padding[0], Lp::Px(7.0), "var() fallback");
         assert_eq!(hs.font_weight, 700);
     }
@@ -106,7 +141,10 @@ mod tests {
         assert!(a.italic && a.font_weight == 700 && a.font_size == 12.0);
         assert_eq!(a.line_height, LineHeight::Px(30.0));
         let b = m.get(doc.get_element_by_id("b").unwrap()).unwrap();
-        assert_eq!((b.flex_grow, b.flex_basis.clone()), (1.0, LpAuto::Lp(Lp::Pct(0.0))));
+        assert_eq!(
+            (b.flex_grow, b.flex_basis.clone()),
+            (1.0, LpAuto::Lp(Lp::Pct(0.0)))
+        );
         assert_eq!(b.float, Float::Left);
         assert_eq!(b.display, Display::Block, "floats are blockified");
         assert_eq!(b.border_width[0], 1.0);

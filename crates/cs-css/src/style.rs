@@ -36,7 +36,14 @@ pub enum Display {
 
 impl Display {
     pub fn is_inline_level(self) -> bool {
-        matches!(self, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
+        matches!(
+            self,
+            Display::Inline
+                | Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid
+                | Display::InlineTable
+        )
     }
     /// The block-level equivalent (for floats, absolute positioning, flex items).
     pub fn blockify(self) -> Display {
@@ -110,13 +117,22 @@ pub enum WhiteSpace {
 
 impl WhiteSpace {
     pub fn collapses_spaces(self) -> bool {
-        matches!(self, WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine)
+        matches!(
+            self,
+            WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine
+        )
     }
     pub fn preserves_newlines(self) -> bool {
-        matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine)
+        matches!(
+            self,
+            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine
+        )
     }
     pub fn wraps(self) -> bool {
-        matches!(self, WhiteSpace::Normal | WhiteSpace::PreWrap | WhiteSpace::PreLine)
+        matches!(
+            self,
+            WhiteSpace::Normal | WhiteSpace::PreWrap | WhiteSpace::PreLine
+        )
     }
 }
 
@@ -384,7 +400,12 @@ impl Default for ComputedStyle {
             min_height: LpAuto::Auto,
             max_width: None,
             max_height: None,
-            margin: [LpAuto::Lp(Lp::ZERO), LpAuto::Lp(Lp::ZERO), LpAuto::Lp(Lp::ZERO), LpAuto::Lp(Lp::ZERO)],
+            margin: [
+                LpAuto::Lp(Lp::ZERO),
+                LpAuto::Lp(Lp::ZERO),
+                LpAuto::Lp(Lp::ZERO),
+                LpAuto::Lp(Lp::ZERO),
+            ],
             padding: [Lp::ZERO, Lp::ZERO, Lp::ZERO, Lp::ZERO],
             border_width: [3.0; 4],
             border_style: [BorderStyle::None; 4],
@@ -409,7 +430,12 @@ impl Default for ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             text_align_last_end: false,
-            text_decoration: TextDecoration { underline: false, overline: false, line_through: false, color: CColor::Current },
+            text_decoration: TextDecoration {
+                underline: false,
+                overline: false,
+                line_through: false,
+                color: CColor::Current,
+            },
             text_transform: TextTransform::None,
             text_indent: Lp::ZERO,
             white_space: WhiteSpace::Normal,
@@ -451,10 +477,35 @@ impl Default for ComputedStyle {
 }
 
 const INHERITED: &[&str] = &[
-    "color", "font-family", "font-size", "font-weight", "font-style", "font-variant", "font", "line-height", "text-align",
-    "text-transform", "text-indent", "white-space", "letter-spacing", "word-spacing", "visibility", "list-style-type",
-    "list-style-position", "list-style", "cursor", "pointer-events", "border-collapse", "border-spacing", "caption-side",
-    "direction", "overflow-wrap", "word-wrap", "word-break", "text-align-last", "quotes",
+    "color",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "font-variant",
+    "font",
+    "line-height",
+    "text-align",
+    "text-transform",
+    "text-indent",
+    "white-space",
+    "letter-spacing",
+    "word-spacing",
+    "visibility",
+    "list-style-type",
+    "list-style-position",
+    "list-style",
+    "cursor",
+    "pointer-events",
+    "border-collapse",
+    "border-spacing",
+    "caption-side",
+    "direction",
+    "overflow-wrap",
+    "word-wrap",
+    "word-break",
+    "text-align-last",
+    "quotes",
 ];
 
 fn kw(cv: &Cv) -> Option<String> {
@@ -573,10 +624,24 @@ fn font_weight(cv: &Cv, parent: u16) -> Option<u16> {
     match kw(cv).as_deref() {
         Some("normal") => Some(400),
         Some("bold") => Some(700),
-        Some("bolder") => Some(if parent < 350 { 400 } else if parent < 550 { 700 } else { 900 }),
-        Some("lighter") => Some(if parent < 550 { 100 } else if parent < 750 { 400 } else { 700 }),
+        Some("bolder") => Some(if parent < 350 {
+            400
+        } else if parent < 550 {
+            700
+        } else {
+            900
+        }),
+        Some("lighter") => Some(if parent < 550 {
+            100
+        } else if parent < 750 {
+            400
+        } else {
+            700
+        }),
         Some(_) => None,
-        None => parse_number(cv).filter(|v| (1.0..=1000.0).contains(v)).map(|v| v as u16),
+        None => parse_number(cv)
+            .filter(|v| (1.0..=1000.0).contains(v))
+            .map(|v| v as u16),
     }
 }
 
@@ -639,7 +704,9 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
     let mut stops = Vec::new();
     for p in &parts[first..] {
         let s = significant(p);
-        let Some(c) = s.first().and_then(|c| parse_color(c)) else { continue };
+        let Some(c) = s.first().and_then(|c| parse_color(c)) else {
+            continue;
+        };
         let color = match c {
             CColor::Rgba(c) => c,
             CColor::Current => Color::BLACK,
@@ -656,24 +723,44 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
     if stops.len() == 1 {
         stops.push(stops[0]);
     }
-    Some(Gradient { angle, stops, repeating })
+    Some(Gradient {
+        angle,
+        stops,
+        repeating,
+    })
 }
 
 fn bg_image(cv: &Cv) -> Option<BgImage> {
     match cv {
         Cv::Tok(Token::Url(u)) => Some(BgImage::Url(u.clone())),
-        Cv::Func(f, args) if f == "url" => {
-            args.iter().find_map(|a| if let Cv::Tok(Token::Str(s)) = a { Some(BgImage::Url(s.clone())) } else { None })
+        Cv::Func(f, args) if f == "url" => args.iter().find_map(|a| {
+            if let Cv::Tok(Token::Str(s)) = a {
+                Some(BgImage::Url(s.clone()))
+            } else {
+                None
+            }
+        }),
+        Cv::Func(f, args) if f.ends_with("linear-gradient") => {
+            parse_gradient(f, args).map(|g| BgImage::Linear(Arc::new(g)))
         }
-        Cv::Func(f, args) if f.ends_with("linear-gradient") => parse_gradient(f, args).map(|g| BgImage::Linear(Arc::new(g))),
         Cv::Func(f, args) if f.ends_with("radial-gradient") || f.ends_with("conic-gradient") => {
             // approximate with a vertical gradient of the same colors
             let parts = split_commas(args);
-            let skip = parts.first().map(|p| significant(p).first().and_then(|c| parse_color(c)).is_none()).unwrap_or(false) as usize;
+            let skip = parts
+                .first()
+                .map(|p| {
+                    significant(p)
+                        .first()
+                        .and_then(|c| parse_color(c))
+                        .is_none()
+                })
+                .unwrap_or(false) as usize;
             let rebuilt: Vec<Cv> = parts[skip..].join(&Cv::Tok(Token::Comma));
             parse_gradient("linear-gradient", &rebuilt).map(|g| BgImage::Linear(Arc::new(g)))
         }
-        Cv::Func(f, args) if f == "image-set" || f == "-webkit-image-set" => args.iter().find_map(bg_image),
+        Cv::Func(f, args) if f == "image-set" || f == "-webkit-image-set" => {
+            args.iter().find_map(bg_image)
+        }
         Cv::Tok(Token::Ident(i)) if i.eq_ignore_ascii_case("none") => Some(BgImage::None),
         _ => None,
     }
@@ -692,17 +779,28 @@ fn bg_position_component(cv: &Cv, u: &UnitCtx) -> Option<(Lp, Option<bool>)> {
 }
 
 fn bg_position(items: &[&Cv], u: &UnitCtx) -> Option<(Lp, Lp)> {
-    let comps: Vec<(Lp, Option<bool>)> = items.iter().filter_map(|c| bg_position_component(c, u)).collect();
+    let comps: Vec<(Lp, Option<bool>)> = items
+        .iter()
+        .filter_map(|c| bg_position_component(c, u))
+        .collect();
     match comps.len() {
         0 => None,
         1 => {
             let (v, axis) = comps[0].clone();
-            Some(if axis == Some(false) { (Lp::Pct(50.0), v) } else { (v, Lp::Pct(50.0)) })
+            Some(if axis == Some(false) {
+                (Lp::Pct(50.0), v)
+            } else {
+                (v, Lp::Pct(50.0))
+            })
         }
         _ => {
             let (a, ax) = comps[0].clone();
             let (b, bx) = comps[1].clone();
-            Some(if ax == Some(false) || bx == Some(true) { (b, a) } else { (a, b) })
+            Some(if ax == Some(false) || bx == Some(true) {
+                (b, a)
+            } else {
+                (a, b)
+            })
         }
     }
 }
@@ -826,7 +924,9 @@ impl ComputedStyle {
             "font-style" => self.italic = src.italic,
             "line-height" => self.line_height = src.line_height,
             "text-align" => self.text_align = src.text_align,
-            "text-decoration" | "text-decoration-line" => self.text_decoration = src.text_decoration.clone(),
+            "text-decoration" | "text-decoration-line" => {
+                self.text_decoration = src.text_decoration.clone()
+            }
             "text-transform" => self.text_transform = src.text_transform,
             "text-indent" => self.text_indent = src.text_indent.clone(),
             "white-space" => self.white_space = src.white_space,
@@ -836,8 +936,12 @@ impl ComputedStyle {
             "opacity" => self.opacity = src.opacity,
             "list-style" | "list-style-type" => self.list_style_type = src.list_style_type.clone(),
             "cursor" => self.cursor = src.cursor.clone(),
-            "appearance" | "-webkit-appearance" | "-moz-appearance" => self.appearance = src.appearance,
-            "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" => self.has_mask = src.has_mask,
+            "appearance" | "-webkit-appearance" | "-moz-appearance" => {
+                self.appearance = src.appearance
+            }
+            "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" => {
+                self.has_mask = src.has_mask
+            }
             "overflow" => {
                 self.overflow_x = src.overflow_x;
                 self.overflow_y = src.overflow_y;
@@ -911,9 +1015,18 @@ impl ComputedStyle {
                     ["block"] | ["block", "flow"] => Display::Block,
                     ["inline"] | ["inline", "flow"] => Display::Inline,
                     ["inline-block"] | ["inline", "flow-root"] => Display::InlineBlock,
-                    ["list-item"] | ["block", "list-item"] | ["list-item", "block"] => Display::ListItem,
-                    ["flex"] | ["block", "flex"] | ["-webkit-box"] | ["-webkit-flex"] | ["-ms-flexbox"] => Display::Flex,
-                    ["inline-flex"] | ["inline", "flex"] | ["-webkit-inline-box"] | ["-webkit-inline-flex"] => Display::InlineFlex,
+                    ["list-item"] | ["block", "list-item"] | ["list-item", "block"] => {
+                        Display::ListItem
+                    }
+                    ["flex"]
+                    | ["block", "flex"]
+                    | ["-webkit-box"]
+                    | ["-webkit-flex"]
+                    | ["-ms-flexbox"] => Display::Flex,
+                    ["inline-flex"]
+                    | ["inline", "flex"]
+                    | ["-webkit-inline-box"]
+                    | ["-webkit-inline-flex"] => Display::InlineFlex,
                     ["grid"] | ["block", "grid"] => Display::Grid,
                     ["inline-grid"] | ["inline", "grid"] => Display::InlineGrid,
                     ["flow-root"] | ["block", "flow-root"] => Display::FlowRoot,
@@ -959,7 +1072,8 @@ impl ComputedStyle {
                 Some("content-box") => Some(self.border_box = false),
                 _ => None,
             }),
-            "top" | "right" | "bottom" | "left" | "inset-block-start" | "inset-inline-end" | "inset-block-end" | "inset-inline-start" => {
+            "top" | "right" | "bottom" | "left" | "inset-block-start" | "inset-inline-end"
+            | "inset-block-end" | "inset-inline-start" => {
                 let i = match name {
                     "top" | "inset-block-start" => 0,
                     "right" | "inset-inline-end" => 1,
@@ -972,11 +1086,20 @@ impl ComputedStyle {
                 let v: Option<Vec<LpAuto>> = items.iter().map(|c| parse_lp_auto(c, u)).collect();
                 set!(v.and_then(box4).map(|b| self.inset = b))
             }
-            "width" | "height" | "min-width" | "min-height" | "inline-size" | "block-size" | "min-inline-size" | "min-block-size" => {
+            "width" | "height" | "min-width" | "min-height" | "inline-size" | "block-size"
+            | "min-inline-size" | "min-block-size" => {
                 let v = match k0 {
-                    Some("min-content" | "max-content" | "fit-content" | "-webkit-fill-available" | "-moz-available" | "stretch" | "-webkit-min-content" | "-webkit-max-content" | "-moz-fit-content") => {
-                        Some(LpAuto::Auto)
-                    }
+                    Some(
+                        "min-content"
+                        | "max-content"
+                        | "fit-content"
+                        | "-webkit-fill-available"
+                        | "-moz-available"
+                        | "stretch"
+                        | "-webkit-min-content"
+                        | "-webkit-max-content"
+                        | "-moz-fit-content",
+                    ) => Some(LpAuto::Auto),
                     _ => match first {
                         Cv::Func(f, _) if f == "fit-content" => Some(LpAuto::Auto),
                         _ => parse_lp_auto(first, u),
@@ -998,7 +1121,13 @@ impl ComputedStyle {
             }
             "max-width" | "max-height" | "max-inline-size" | "max-block-size" => {
                 let v = match k0 {
-                    Some("none" | "max-content" | "fit-content" | "min-content" | "-webkit-fill-available") => None,
+                    Some(
+                        "none"
+                        | "max-content"
+                        | "fit-content"
+                        | "min-content"
+                        | "-webkit-fill-available",
+                    ) => None,
                     _ => Some(parse_lp(first, u)),
                 };
                 let v = match v {
@@ -1017,8 +1146,14 @@ impl ComputedStyle {
                 let v: Option<Vec<LpAuto>> = items.iter().map(|c| parse_lp_auto(c, u)).collect();
                 set!(v.and_then(box4).map(|b| self.margin = b))
             }
-            "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "margin-block-start" | "margin-block-end"
-            | "margin-inline-start" | "margin-inline-end" => {
+            "margin-top"
+            | "margin-right"
+            | "margin-bottom"
+            | "margin-left"
+            | "margin-block-start"
+            | "margin-block-end"
+            | "margin-inline-start"
+            | "margin-inline-end" => {
                 let i = match name {
                     "margin-top" | "margin-block-start" => 0,
                     "margin-right" | "margin-inline-end" => 1,
@@ -1044,8 +1179,14 @@ impl ComputedStyle {
                 let v: Option<Vec<Lp>> = items.iter().map(|c| parse_lp(c, u)).collect();
                 set!(v.and_then(box4).map(|b| self.padding = b))
             }
-            "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "padding-block-start" | "padding-block-end"
-            | "padding-inline-start" | "padding-inline-end" => {
+            "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "padding-block-start"
+            | "padding-block-end"
+            | "padding-inline-start"
+            | "padding-inline-end" => {
                 let i = match name {
                     "padding-top" | "padding-block-start" => 0,
                     "padding-right" | "padding-inline-end" => 1,
@@ -1067,8 +1208,17 @@ impl ComputedStyle {
                 }
                 true
             }
-            "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-block" | "border-inline"
-            | "border-block-start" | "border-block-end" | "border-inline-start" | "border-inline-end" => {
+            "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-block"
+            | "border-inline"
+            | "border-block-start"
+            | "border-block-end"
+            | "border-inline-start"
+            | "border-inline-end" => {
                 let (mut w, mut s, mut c) = (3.0, BorderStyle::None, CColor::Current);
                 for it in &items {
                     if let Some(st) = kw(it).and_then(|k| border_style(&k)) {
@@ -1102,14 +1252,21 @@ impl ComputedStyle {
                 set!(v.and_then(box4).map(|b| self.border_width = b))
             }
             "border-style" => {
-                let v: Option<Vec<BorderStyle>> = items.iter().map(|c| kw(c).and_then(|k| border_style(&k))).collect();
+                let v: Option<Vec<BorderStyle>> = items
+                    .iter()
+                    .map(|c| kw(c).and_then(|k| border_style(&k)))
+                    .collect();
                 set!(v.and_then(box4).map(|b| self.border_style = b))
             }
             "border-color" => {
                 let v: Option<Vec<CColor>> = items.iter().map(|c| parse_color(c)).collect();
                 set!(v.and_then(box4).map(|b| self.border_color = b))
             }
-            _ if name.starts_with("border-") && (name.ends_with("-width") || name.ends_with("-style") || name.ends_with("-color")) => {
+            _ if name.starts_with("border-")
+                && (name.ends_with("-width")
+                    || name.ends_with("-style")
+                    || name.ends_with("-color")) =>
+            {
                 let side = &name[7..name.len() - 6];
                 let i = match side {
                     "top" | "block-start" => 0,
@@ -1127,11 +1284,18 @@ impl ComputedStyle {
                 }
             }
             "border-radius" => {
-                let before_slash: Vec<&Cv> = items.iter().take_while(|c| !matches!(c, Cv::Tok(Token::Delim('/')))).copied().collect();
+                let before_slash: Vec<&Cv> = items
+                    .iter()
+                    .take_while(|c| !matches!(c, Cv::Tok(Token::Delim('/'))))
+                    .copied()
+                    .collect();
                 let v: Option<Vec<Lp>> = before_slash.iter().map(|c| parse_lp(c, u)).collect();
                 set!(v.and_then(box4).map(|b| self.border_radius = b))
             }
-            "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" => {
+            "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius" => {
                 let i = match name {
                     "border-top-left-radius" => 0,
                     "border-top-right-radius" => 1,
@@ -1147,7 +1311,11 @@ impl ComputedStyle {
             }),
             "overflow" => {
                 let a = k0.and_then(overflow);
-                let b = items.get(1).and_then(|c| kw(c)).and_then(|k| overflow(&k)).or(a);
+                let b = items
+                    .get(1)
+                    .and_then(|c| kw(c))
+                    .and_then(|k| overflow(&k))
+                    .or(a);
                 match (a, b) {
                     (Some(a), Some(b)) => {
                         self.overflow_x = a;
@@ -1157,15 +1325,20 @@ impl ComputedStyle {
                     _ => false,
                 }
             }
-            "overflow-x" | "overflow-inline" => set!(k0.and_then(overflow).map(|o| self.overflow_x = o)),
-            "overflow-y" | "overflow-block" => set!(k0.and_then(overflow).map(|o| self.overflow_y = o)),
+            "overflow-x" | "overflow-inline" => {
+                set!(k0.and_then(overflow).map(|o| self.overflow_x = o))
+            }
+            "overflow-y" | "overflow-block" => {
+                set!(k0.and_then(overflow).map(|o| self.overflow_y = o))
+            }
             "visibility" => set!(match k0 {
                 Some("visible") => Some(self.visible = true),
                 Some("hidden") | Some("collapse") => Some(self.visible = false),
                 _ => None,
             }),
             "opacity" => set!(match first {
-                Cv::Tok(Token::Percentage(p)) => Some(self.opacity = (*p as f32 / 100.0).clamp(0.0, 1.0)),
+                Cv::Tok(Token::Percentage(p)) =>
+                    Some(self.opacity = (*p as f32 / 100.0).clamp(0.0, 1.0)),
                 c => parse_number(c).map(|v| self.opacity = v.clamp(0.0, 1.0)),
             }),
             "color" => set!(parse_color(first).map(|c| self.color = match c {
@@ -1175,20 +1348,26 @@ impl ComputedStyle {
             "background-color" => set!(parse_color(first).map(|c| self.background_color = c)),
             "background-image" => set!(bg_image(first).map(|b| self.background_image = b)),
             "background-repeat" => set!(match k0 {
-                Some("repeat") | Some("round") | Some("space") => Some(self.background_repeat = BgRepeat::Repeat),
+                Some("repeat") | Some("round") | Some("space") =>
+                    Some(self.background_repeat = BgRepeat::Repeat),
                 Some("repeat-x") => Some(self.background_repeat = BgRepeat::RepeatX),
                 Some("repeat-y") => Some(self.background_repeat = BgRepeat::RepeatY),
                 Some("no-repeat") => Some(self.background_repeat = BgRepeat::NoRepeat),
                 _ => None,
             }),
-            "background-position" => set!(bg_position(&items, u).map(|p| self.background_position = p)),
+            "background-position" => {
+                set!(bg_position(&items, u).map(|p| self.background_position = p))
+            }
             "background-size" => {
                 let v = match k0 {
                     Some("cover") => Some(BgSize::Cover),
                     Some("contain") => Some(BgSize::Contain),
                     _ => {
                         let a = parse_lp_auto(first, u);
-                        let b = items.get(1).and_then(|c| parse_lp_auto(c, u)).or(Some(LpAuto::Auto));
+                        let b = items
+                            .get(1)
+                            .and_then(|c| parse_lp_auto(c, u))
+                            .or(Some(LpAuto::Auto));
                         match (a, b) {
                             (Some(LpAuto::Auto), Some(LpAuto::Auto)) => Some(BgSize::Auto),
                             (Some(a), Some(b)) => Some(BgSize::Explicit(a, b)),
@@ -1216,7 +1395,13 @@ impl ComputedStyle {
                             if image == BgImage::None {
                                 image = b;
                             }
-                        } else if last && parse_color(c).is_some() && !matches!(kw(c).as_deref(), Some("left" | "right" | "top" | "bottom" | "center")) {
+                        } else if last
+                            && parse_color(c).is_some()
+                            && !matches!(
+                                kw(c).as_deref(),
+                                Some("left" | "right" | "top" | "bottom" | "center")
+                            )
+                        {
                             color = parse_color(c).unwrap();
                         } else if let Some(k) = kw(c) {
                             match k.as_str() {
@@ -1266,14 +1451,19 @@ impl ComputedStyle {
             }
             "font-family" => set!(family_list(value).map(|f| self.font_family = Arc::new(f))),
             "font-size" => {
-                let pu = UnitCtx { font_size: parent.font_size, ..*u };
+                let pu = UnitCtx {
+                    font_size: parent.font_size,
+                    ..*u
+                };
                 let v = match k0.and_then(|k| font_size_kw(k, parent.font_size)) {
                     Some(v) => Some(v),
                     None => parse_lp(first, &pu).map(|l| l.resolve(parent.font_size)),
                 };
                 set!(v.filter(|v| *v >= 0.0).map(|v| self.font_size = v))
             }
-            "font-weight" => set!(font_weight(first, parent.font_weight).map(|w| self.font_weight = w)),
+            "font-weight" => {
+                set!(font_weight(first, parent.font_weight).map(|w| self.font_weight = w))
+            }
             "font-style" => set!(match k0 {
                 Some("normal") => Some(self.italic = false),
                 Some("italic") | Some("oblique") => Some(self.italic = true),
@@ -1285,29 +1475,52 @@ impl ComputedStyle {
             }
             "font" => self.apply_font(&items, value, parent, u),
             "line-height" => set!(match first {
-                Cv::Tok(Token::Number(v, _)) => Some(self.line_height = LineHeight::Number(*v as f32)),
-                Cv::Tok(Token::Percentage(p)) => Some(self.line_height = LineHeight::Px(self.font_size * *p as f32 / 100.0)),
+                Cv::Tok(Token::Number(v, _)) =>
+                    Some(self.line_height = LineHeight::Number(*v as f32)),
+                Cv::Tok(Token::Percentage(p)) =>
+                    Some(self.line_height = LineHeight::Px(self.font_size * *p as f32 / 100.0)),
                 _ if k0 == Some("normal") => Some(self.line_height = LineHeight::Normal),
-                c => parse_lp(c, u).and_then(|l| l.fixed()).map(|px| self.line_height = LineHeight::Px(px)),
+                c => parse_lp(c, u)
+                    .and_then(|l| l.fixed())
+                    .map(|px| self.line_height = LineHeight::Px(px)),
             }),
             "text-align" => set!(match k0 {
                 Some("left") | Some("-webkit-left") => Some(self.text_align = TextAlign::Left),
-                Some("start") => Some(self.text_align = if self.rtl { TextAlign::Right } else { TextAlign::Left }),
+                Some("start") => Some(
+                    self.text_align = if self.rtl {
+                        TextAlign::Right
+                    } else {
+                        TextAlign::Left
+                    }
+                ),
                 Some("right") | Some("-webkit-right") => Some(self.text_align = TextAlign::Right),
-                Some("end") => Some(self.text_align = if self.rtl { TextAlign::Left } else { TextAlign::Right }),
-                Some("center") | Some("-webkit-center") | Some("-moz-center") => Some(self.text_align = TextAlign::Center),
+                Some("end") => Some(
+                    self.text_align = if self.rtl {
+                        TextAlign::Left
+                    } else {
+                        TextAlign::Right
+                    }
+                ),
+                Some("center") | Some("-webkit-center") | Some("-moz-center") =>
+                    Some(self.text_align = TextAlign::Center),
                 Some("justify") | Some("justify-all") => Some(self.text_align = TextAlign::Justify),
                 Some("match-parent") => Some(self.text_align = parent.text_align),
                 _ => None,
             }),
             "text-decoration" | "text-decoration-line" | "-webkit-text-decoration" => {
-                let mut td = TextDecoration { underline: false, overline: false, line_through: false, color: self.text_decoration.color };
+                let mut td = TextDecoration {
+                    underline: false,
+                    overline: false,
+                    line_through: false,
+                    color: self.text_decoration.color,
+                };
                 for it in &items {
                     match kw(it).as_deref() {
                         Some("underline") => td.underline = true,
                         Some("overline") => td.overline = true,
                         Some("line-through") => td.line_through = true,
-                        Some("none") | Some("solid") | Some("double") | Some("dotted") | Some("dashed") | Some("wavy") | Some("blink") => {}
+                        Some("none") | Some("solid") | Some("double") | Some("dotted")
+                        | Some("dashed") | Some("wavy") | Some("blink") => {}
                         _ => {
                             if let Some(c) = parse_color(it) {
                                 td.color = c;
@@ -1320,7 +1533,9 @@ impl ComputedStyle {
                 self.text_decoration = td;
                 true
             }
-            "text-decoration-color" => set!(parse_color(first).map(|c| self.text_decoration.color = c)),
+            "text-decoration-color" => {
+                set!(parse_color(first).map(|c| self.text_decoration.color = c))
+            }
             "text-transform" => set!(match k0 {
                 Some("none") => Some(self.text_transform = TextTransform::None),
                 Some("uppercase") => Some(self.text_transform = TextTransform::Uppercase),
@@ -1331,11 +1546,18 @@ impl ComputedStyle {
             "text-indent" => set!(parse_lp(first, u).map(|l| self.text_indent = l)),
             "white-space" => {
                 let words: Vec<String> = items.iter().filter_map(|c| kw(c)).collect();
-                let ws = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                let ws = match words
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                {
                     ["normal"] => WhiteSpace::Normal,
                     ["nowrap"] | ["collapse", "nowrap"] => WhiteSpace::Nowrap,
                     ["pre"] | ["preserve", "nowrap"] => WhiteSpace::Pre,
-                    ["pre-wrap"] | ["break-spaces"] | ["preserve"] | ["preserve", "wrap"] => WhiteSpace::PreWrap,
+                    ["pre-wrap"] | ["break-spaces"] | ["preserve"] | ["preserve", "wrap"] => {
+                        WhiteSpace::PreWrap
+                    }
                     ["pre-line"] | ["preserve-breaks"] => WhiteSpace::PreLine,
                     _ => return false,
                 };
@@ -1354,12 +1576,16 @@ impl ComputedStyle {
             "letter-spacing" => set!(if k0 == Some("normal") {
                 Some(self.letter_spacing = 0.0)
             } else {
-                parse_lp(first, u).and_then(|l| l.fixed()).map(|v| self.letter_spacing = v)
+                parse_lp(first, u)
+                    .and_then(|l| l.fixed())
+                    .map(|v| self.letter_spacing = v)
             }),
             "word-spacing" => set!(if k0 == Some("normal") {
                 Some(self.word_spacing = 0.0)
             } else {
-                parse_lp(first, u).and_then(|l| l.fixed()).map(|v| self.word_spacing = v)
+                parse_lp(first, u)
+                    .and_then(|l| l.fixed())
+                    .map(|v| self.word_spacing = v)
             }),
             "vertical-align" => set!(match k0 {
                 Some("baseline") => Some(VerticalAlign::Baseline),
@@ -1427,7 +1653,11 @@ impl ComputedStyle {
                 self.appearance = k0.is_some() && k0 != Some("none");
                 true
             }
-            "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" | "-webkit-mask-box-image" => {
+            "mask"
+            | "-webkit-mask"
+            | "mask-image"
+            | "-webkit-mask-image"
+            | "-webkit-mask-box-image" => {
                 self.has_mask = k0 != Some("none");
                 true
             }
@@ -1452,7 +1682,9 @@ impl ComputedStyle {
                         Some("row") => self.flex_direction = FlexDirection::Row,
                         Some("row-reverse") => self.flex_direction = FlexDirection::RowReverse,
                         Some("column") => self.flex_direction = FlexDirection::Column,
-                        Some("column-reverse") => self.flex_direction = FlexDirection::ColumnReverse,
+                        Some("column-reverse") => {
+                            self.flex_direction = FlexDirection::ColumnReverse
+                        }
                         Some("nowrap") => self.flex_wrap = FlexWrap::NoWrap,
                         Some("wrap") => self.flex_wrap = FlexWrap::Wrap,
                         Some("wrap-reverse") => self.flex_wrap = FlexWrap::WrapReverse,
@@ -1462,31 +1694,54 @@ impl ComputedStyle {
                 true
             }
             "justify-content" | "-webkit-justify-content" => {
-                let k = items.iter().filter_map(|c| kw(c)).rfind(|k| k != "safe" && k != "unsafe");
-                set!(k.and_then(|k| justify(&k)).map(|j| self.justify_content = j))
+                let k = items
+                    .iter()
+                    .filter_map(|c| kw(c))
+                    .rfind(|k| k != "safe" && k != "unsafe");
+                set!(k
+                    .and_then(|k| justify(&k))
+                    .map(|j| self.justify_content = j))
             }
             "align-content" => {
-                let k = items.iter().filter_map(|c| kw(c)).rfind(|k| k != "safe" && k != "unsafe");
+                let k = items
+                    .iter()
+                    .filter_map(|c| kw(c))
+                    .rfind(|k| k != "safe" && k != "unsafe");
                 set!(k.and_then(|k| justify(&k)).map(|j| self.align_content = j))
             }
             "align-items" | "-webkit-align-items" => {
-                let k = items.iter().filter_map(|c| kw(c)).rfind(|k| k != "safe" && k != "unsafe");
+                let k = items
+                    .iter()
+                    .filter_map(|c| kw(c))
+                    .rfind(|k| k != "safe" && k != "unsafe");
                 set!(k.and_then(|k| align(&k)).map(|a| self.align_items = a))
             }
             "align-self" => {
-                let k = items.iter().filter_map(|c| kw(c)).rfind(|k| k != "safe" && k != "unsafe");
+                let k = items
+                    .iter()
+                    .filter_map(|c| kw(c))
+                    .rfind(|k| k != "safe" && k != "unsafe");
                 set!(k.and_then(|k| align(&k)).map(|a| self.align_self = a))
             }
             "place-items" => set!(k0.and_then(align).map(|a| self.align_items = a)),
             "place-content" => set!(k0.and_then(justify).map(|j| {
                 self.align_content = j;
-                self.justify_content = items.get(1).and_then(|c| kw(c)).and_then(|k| justify(&k)).unwrap_or(j);
+                self.justify_content = items
+                    .get(1)
+                    .and_then(|c| kw(c))
+                    .and_then(|k| justify(&k))
+                    .unwrap_or(j);
             })),
             "place-self" => set!(k0.and_then(align).map(|a| self.align_self = a)),
-            "flex-grow" | "-webkit-flex-grow" => set!(parse_number(first).map(|v| self.flex_grow = v.max(0.0))),
-            "flex-shrink" | "-webkit-flex-shrink" => set!(parse_number(first).map(|v| self.flex_shrink = v.max(0.0))),
+            "flex-grow" | "-webkit-flex-grow" => {
+                set!(parse_number(first).map(|v| self.flex_grow = v.max(0.0)))
+            }
+            "flex-shrink" | "-webkit-flex-shrink" => {
+                set!(parse_number(first).map(|v| self.flex_shrink = v.max(0.0)))
+            }
             "flex-basis" | "-webkit-flex-basis" => set!(match k0 {
-                Some("content" | "max-content" | "min-content" | "fit-content") => Some(LpAuto::Auto),
+                Some("content" | "max-content" | "min-content" | "fit-content") =>
+                    Some(LpAuto::Auto),
                 _ => parse_lp_auto(first, u),
             }
             .map(|b| self.flex_basis = b)),
@@ -1526,7 +1781,11 @@ impl ComputedStyle {
             }
             "order" => set!(parse_number(first).map(|v| self.order = v as i32)),
             "gap" | "grid-gap" => {
-                let a = if k0 == Some("normal") { Some(Lp::ZERO) } else { parse_lp(first, u) };
+                let a = if k0 == Some("normal") {
+                    Some(Lp::ZERO)
+                } else {
+                    parse_lp(first, u)
+                };
                 let b = items.get(1).and_then(|c| parse_lp(c, u)).or(a.clone());
                 match (a, b) {
                     (Some(a), Some(b)) => {
@@ -1537,15 +1796,29 @@ impl ComputedStyle {
                     _ => false,
                 }
             }
-            "row-gap" | "grid-row-gap" => set!(if k0 == Some("normal") { Some(Lp::ZERO) } else { parse_lp(first, u) }.map(|g| self.row_gap = g)),
-            "column-gap" | "grid-column-gap" => set!(if k0 == Some("normal") { Some(Lp::ZERO) } else { parse_lp(first, u) }.map(|g| self.column_gap = g)),
+            "row-gap" | "grid-row-gap" => set!(if k0 == Some("normal") {
+                Some(Lp::ZERO)
+            } else {
+                parse_lp(first, u)
+            }
+            .map(|g| self.row_gap = g)),
+            "column-gap" | "grid-column-gap" => set!(if k0 == Some("normal") {
+                Some(Lp::ZERO)
+            } else {
+                parse_lp(first, u)
+            }
+            .map(|g| self.column_gap = g)),
             "border-collapse" => {
                 self.border_collapse = k0 == Some("collapse");
                 true
             }
             "border-spacing" => {
                 let a = parse_lp(first, u).and_then(|l| l.fixed());
-                let b = items.get(1).and_then(|c| parse_lp(c, u)).and_then(|l| l.fixed()).or(a);
+                let b = items
+                    .get(1)
+                    .and_then(|c| parse_lp(c, u))
+                    .and_then(|l| l.fixed())
+                    .or(a);
                 set!(a.zip(b).map(|v| self.border_spacing = v))
             }
             "table-layout" => {
@@ -1577,8 +1850,18 @@ impl ComputedStyle {
                         }
                         Cv::Func(f, args) if f == "counter" => {
                             let p = split_commas(args);
-                            let name = p.first().and_then(|x| x.first()).and_then(|c| c.ident()).unwrap_or("").to_string();
-                            let style = p.get(1).and_then(|x| x.first()).and_then(|c| kw(c)).and_then(|k| list_style_type(&k)).unwrap_or(ListStyleType::Decimal);
+                            let name = p
+                                .first()
+                                .and_then(|x| x.first())
+                                .and_then(|c| c.ident())
+                                .unwrap_or("")
+                                .to_string();
+                            let style = p
+                                .get(1)
+                                .and_then(|x| x.first())
+                                .and_then(|c| kw(c))
+                                .and_then(|k| list_style_type(&k))
+                                .unwrap_or(ListStyleType::Decimal);
                             v.push(ContentItem::Counter(name, style));
                         }
                         Cv::Tok(Token::Delim('/')) => break, // alt text follows
@@ -1619,16 +1902,38 @@ impl ComputedStyle {
         }
     }
 
-    fn apply_font(&mut self, items: &[&Cv], value: &[Cv], parent: &ComputedStyle, u: &UnitCtx) -> bool {
+    fn apply_font(
+        &mut self,
+        items: &[&Cv],
+        value: &[Cv],
+        parent: &ComputedStyle,
+        u: &UnitCtx,
+    ) -> bool {
         // system fonts: keep inherited values
-        if items.len() == 1 && matches!(kw(items[0]).as_deref(), Some("caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar" | "-webkit-small-control")) {
+        if items.len() == 1
+            && matches!(
+                kw(items[0]).as_deref(),
+                Some(
+                    "caption"
+                        | "icon"
+                        | "menu"
+                        | "message-box"
+                        | "small-caption"
+                        | "status-bar"
+                        | "-webkit-small-control"
+                )
+            )
+        {
             return true;
         }
         let mut weight = 400;
         let mut italic = false;
         let mut small_caps = false;
         let mut i = 0;
-        let pu = UnitCtx { font_size: parent.font_size, ..*u };
+        let pu = UnitCtx {
+            font_size: parent.font_size,
+            ..*u
+        };
         let size;
         loop {
             let Some(c) = items.get(i) else { return false };
@@ -1636,7 +1941,9 @@ impl ComputedStyle {
                 Some("normal") => {}
                 Some("italic") | Some("oblique") => italic = true,
                 Some("small-caps") => small_caps = true,
-                Some("bold" | "bolder" | "lighter") => weight = font_weight(c, parent.font_weight).unwrap_or(700),
+                Some("bold" | "bolder" | "lighter") => {
+                    weight = font_weight(c, parent.font_weight).unwrap_or(700)
+                }
                 Some(k) if font_size_kw(k, parent.font_size).is_some() => {
                     size = font_size_kw(k, parent.font_size).unwrap();
                     i += 1;
@@ -1644,7 +1951,9 @@ impl ComputedStyle {
                 }
                 Some(k) if k.ends_with("condensed") || k.ends_with("expanded") => {}
                 _ => match c {
-                    Cv::Tok(Token::Number(v, _)) if (1.0..=1000.0).contains(v) => weight = *v as u16,
+                    Cv::Tok(Token::Number(v, _)) if (1.0..=1000.0).contains(v) => {
+                        weight = *v as u16
+                    }
                     _ => match parse_lp(c, &pu) {
                         Some(l) => {
                             size = l.resolve(parent.font_size);
@@ -1661,10 +1970,15 @@ impl ComputedStyle {
         if matches!(items.get(i), Some(Cv::Tok(Token::Delim('/')))) {
             match items.get(i + 1) {
                 Some(Cv::Tok(Token::Number(v, _))) => line_height = LineHeight::Number(*v as f32),
-                Some(Cv::Tok(Token::Percentage(p))) => line_height = LineHeight::Px(size * *p as f32 / 100.0),
+                Some(Cv::Tok(Token::Percentage(p))) => {
+                    line_height = LineHeight::Px(size * *p as f32 / 100.0)
+                }
                 Some(c) if kw(c).as_deref() == Some("normal") => {}
                 Some(c) => {
-                    let su = UnitCtx { font_size: size, ..*u };
+                    let su = UnitCtx {
+                        font_size: size,
+                        ..*u
+                    };
                     match parse_lp(c, &su).and_then(|l| l.fixed()) {
                         Some(px) => line_height = LineHeight::Px(px),
                         None => return false,
@@ -1692,7 +2006,9 @@ impl ComputedStyle {
             }
             out
         };
-        let Some(families) = family_list(&rest) else { return false };
+        let Some(families) = family_list(&rest) else {
+            return false;
+        };
         self.font_size = size;
         self.font_weight = weight;
         self.italic = italic;
@@ -1720,7 +2036,9 @@ impl ComputedStyle {
             self.text_decoration.color = CColor::Rgba(self.color);
         }
         // floats and absolutely positioned boxes are block-level
-        if self.float != Float::None || matches!(self.position, Position::Absolute | Position::Fixed) {
+        if self.float != Float::None
+            || matches!(self.position, Position::Absolute | Position::Fixed)
+        {
             if self.display != Display::None && self.display != Display::Contents {
                 self.display = self.display.blockify();
             }

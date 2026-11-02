@@ -3,10 +3,18 @@
 use cs_dom::{Document, NodeData, NodeId};
 
 const VOID: &[&str] = &[
-    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link", "meta", "param",
-    "source", "track", "wbr",
+    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
+    "keygen", "link", "meta", "param", "source", "track", "wbr",
 ];
-const RAW: &[&str] = &["style", "script", "xmp", "iframe", "noembed", "noframes", "plaintext"];
+const RAW: &[&str] = &[
+    "style",
+    "script",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "plaintext",
+];
 
 fn escape(s: &str, attr: bool, out: &mut String) {
     for c in s.chars() {
@@ -45,7 +53,11 @@ fn write_node(doc: &Document, id: NodeId, out: &mut String) {
             out.push('>');
         }
         NodeData::Text(t) => {
-            let raw = doc.parent(id).and_then(|p| doc.tag(p)).map(|t| RAW.contains(&t)).unwrap_or(false);
+            let raw = doc
+                .parent(id)
+                .and_then(|p| doc.tag(p))
+                .map(|t| RAW.contains(&t))
+                .unwrap_or(false);
             if raw {
                 out.push_str(t);
             } else {

@@ -47,7 +47,11 @@ enum Src<'a> {
 
 fn span_attr(ctx: &Ctx, b: &LBox, name: &str, default: usize) -> usize {
     let Some(n) = b.node else { return default };
-    match ctx.doc.attr(n, name).and_then(|v| v.trim().parse::<usize>().ok()) {
+    match ctx
+        .doc
+        .attr(n, name)
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
         Some(v) => v,
         None => default,
     }
@@ -76,7 +80,13 @@ fn build<'a>(ctx: &Ctx<'a>, t: &'a LBox) -> Grid<'a> {
             }
         }
     }
-    let mut g = Grid { rows: Vec::new(), groups: Vec::new(), cells: Vec::new(), ncols: 0, captions };
+    let mut g = Grid {
+        rows: Vec::new(),
+        groups: Vec::new(),
+        cells: Vec::new(),
+        ncols: 0,
+        captions,
+    };
     let mut occupied: Vec<Vec<bool>> = Vec::new();
     for src in heads.into_iter().chain(bodies).chain(foots) {
         let (gb, rows): (Option<&LBox>, Vec<&LBox>) = match src {
@@ -88,7 +98,9 @@ fn build<'a>(ctx: &Ctx<'a>, t: &'a LBox) -> Grid<'a> {
         let mut row_list: Vec<(Option<&LBox>, Vec<&LBox>)> = Vec::new();
         for r in rows {
             match r.kind {
-                BoxKind::Block(BlockKind::Row) => row_list.push((Some(r), r.children.iter().collect())),
+                BoxKind::Block(BlockKind::Row) => {
+                    row_list.push((Some(r), r.children.iter().collect()))
+                }
                 _ => {
                     if let Some((None, v)) = row_list.last_mut() {
                         v.push(r);
@@ -107,15 +119,25 @@ fn build<'a>(ctx: &Ctx<'a>, t: &'a LBox) -> Grid<'a> {
             }
             let mut col = 0;
             for c in cells {
-                if c.is_collapsible_ws() || matches!(c.kind, BoxKind::Text(..)) && c.is_collapsible_ws() {
+                if c.is_collapsible_ws()
+                    || matches!(c.kind, BoxKind::Text(..)) && c.is_collapsible_ws()
+                {
                     continue;
                 }
                 while occupied[r].get(col).copied().unwrap_or(false) {
                     col += 1;
                 }
                 let is_cell = matches!(c.kind, BoxKind::Block(BlockKind::Cell));
-                let colspan = if is_cell { span_attr(ctx, c, "colspan", 1).clamp(1, 1000) } else { 1 };
-                let mut rowspan = if is_cell { span_attr(ctx, c, "rowspan", 1) } else { 1 };
+                let colspan = if is_cell {
+                    span_attr(ctx, c, "colspan", 1).clamp(1, 1000)
+                } else {
+                    1
+                };
+                let mut rowspan = if is_cell {
+                    span_attr(ctx, c, "rowspan", 1)
+                } else {
+                    1
+                };
                 let remaining = group_rows - ri;
                 if rowspan == 0 || rowspan > remaining {
                     rowspan = remaining;
@@ -133,12 +155,22 @@ fn build<'a>(ctx: &Ctx<'a>, t: &'a LBox) -> Grid<'a> {
                         row[cc] = true;
                     }
                 }
-                g.cells.push(Cell { b: c, row: r, col, rowspan, colspan });
+                g.cells.push(Cell {
+                    b: c,
+                    row: r,
+                    col,
+                    rowspan,
+                    colspan,
+                });
                 col += colspan;
                 g.ncols = g.ncols.max(col);
             }
         }
-        g.groups.push(Group { b: gb, start, end: g.rows.len() });
+        g.groups.push(Group {
+            b: gb,
+            start,
+            end: g.rows.len(),
+        });
     }
     for o in &occupied {
         g.ncols = g.ncols.max(o.len());
@@ -190,14 +222,22 @@ fn columns<'a>(ctx: &Ctx<'a>, g: &Grid<'a>, hs: f32) -> Vec<Col> {
             let extra = mn - cur_min;
             let wsum: f32 = cols[span.clone()].iter().map(|c| c.max).sum();
             for col in &mut cols[span.clone()] {
-                col.min += if wsum > 0.0 { extra * col.max / wsum } else { extra / n };
+                col.min += if wsum > 0.0 {
+                    extra * col.max / wsum
+                } else {
+                    extra / n
+                };
             }
         }
         if mx > cur_max {
             let extra = mx - cur_max;
             let wsum: f32 = cols[span.clone()].iter().map(|c| c.max).sum();
             for col in &mut cols[span.clone()] {
-                col.max += if wsum > 0.0 { extra * col.max / wsum } else { extra / n };
+                col.max += if wsum > 0.0 {
+                    extra * col.max / wsum
+                } else {
+                    extra / n
+                };
             }
         }
     }
@@ -222,7 +262,11 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, t: &'a LBox) -> (f32, f32) {
     let g = build(ctx, t);
     let (hs, _) = spacing(&t.style);
     let cols = columns(ctx, &g, hs);
-    let edges = if g.ncols > 0 { hs * (g.ncols + 1) as f32 } else { 0.0 };
+    let edges = if g.ncols > 0 {
+        hs * (g.ncols + 1) as f32
+    } else {
+        0.0
+    };
     let mut mn = cols.iter().map(|c| c.min).sum::<f32>() + edges;
     let mut mx = cols.iter().map(|c| c.max).sum::<f32>() + edges;
     for cap in &g.captions {
@@ -244,8 +288,15 @@ fn distribute(cols: &[Col], width: f32) -> Vec<f32> {
     // below their min-content widths
     let auto_min: f32 = cols.iter().filter(|c| c.pct.is_none()).map(|c| c.min).sum();
     let pct_room = (width - auto_min).max(0.0);
-    let pct_want: f32 = cols.iter().filter_map(|c| c.pct.map(|p| c.min.max(width * p / 100.0))).sum();
-    let k = if pct_want > pct_room && pct_want > 0.0 { pct_room / pct_want } else { 1.0 };
+    let pct_want: f32 = cols
+        .iter()
+        .filter_map(|c| c.pct.map(|p| c.min.max(width * p / 100.0)))
+        .sum();
+    let k = if pct_want > pct_room && pct_want > 0.0 {
+        pct_room / pct_want
+    } else {
+        1.0
+    };
     let mut rest = width;
     let mut auto_cols = Vec::new();
     for (i, c) in cols.iter().enumerate() {
@@ -271,7 +322,12 @@ fn distribute(cols: &[Col], width: f32) -> Vec<f32> {
     if rest >= sum_max {
         let extra = rest - sum_max;
         for &i in &auto_cols {
-            w[i] = cols[i].max + if sum_max > 0.0 { extra * cols[i].max / sum_max } else { extra / auto_cols.len() as f32 };
+            w[i] = cols[i].max
+                + if sum_max > 0.0 {
+                    extra * cols[i].max / sum_max
+                } else {
+                    extra / auto_cols.len() as f32
+                };
         }
     } else if rest > sum_min {
         let t = (rest - sum_min) / (sum_max - sum_min).max(0.001);
@@ -303,7 +359,10 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -
         x += widths[i] + hs;
     }
     col_x[nc] = x;
-    let mut out = ContentOut { empty: nc == 0 && g.captions.is_empty(), ..Default::default() };
+    let mut out = ContentOut {
+        empty: nc == 0 && g.captions.is_empty(),
+        ..Default::default()
+    };
 
     // captions above
     let mut y = 0.0f32;
@@ -343,7 +402,15 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -
             }
         }
     }
-    let is_baseline = |s: &ComputedStyle| matches!(s.vertical_align, VerticalAlign::Baseline | VerticalAlign::Sub | VerticalAlign::Super | VerticalAlign::Length(_));
+    let is_baseline = |s: &ComputedStyle| {
+        matches!(
+            s.vertical_align,
+            VerticalAlign::Baseline
+                | VerticalAlign::Sub
+                | VerticalAlign::Super
+                | VerticalAlign::Length(_)
+        )
+    };
     let mut above = vec![0.0f32; nr];
     let mut below = vec![0.0f32; nr];
     for (i, c) in g.cells.iter().enumerate() {
@@ -365,14 +432,16 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -
         if c.rowspan > 1 {
             let h = laid[i].as_ref().unwrap().frag.rect.h;
             let end = (c.row + c.rowspan).min(nr);
-            let total: f32 = heights[c.row..end].iter().sum::<f32>() + vs * (end - c.row - 1) as f32;
+            let total: f32 =
+                heights[c.row..end].iter().sum::<f32>() + vs * (end - c.row - 1) as f32;
             if h > total {
                 heights[end - 1] += h - total;
             }
         }
     }
     // a taller specified table height grows the rows evenly
-    let natural: f32 = heights.iter().sum::<f32>() + if nr > 0 { vs * (nr + 1) as f32 } else { 0.0 };
+    let natural: f32 =
+        heights.iter().sum::<f32>() + if nr > 0 { vs * (nr + 1) as f32 } else { 0.0 };
     if let Some(h) = ch {
         if h - grid_top > natural && nr > 0 {
             let add = (h - grid_top - natural) / nr as f32;
@@ -397,7 +466,12 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -
     for grp in &g.groups {
         if let Some(gb) = grp.b {
             if grp.end > grp.start {
-                let r = Rect::new(gx, row_y[grp.start], gw, row_y[grp.end] - vs - row_y[grp.start]);
+                let r = Rect::new(
+                    gx,
+                    row_y[grp.start],
+                    gw,
+                    row_y[grp.end] - vs - row_y[grp.start],
+                );
                 let mut f = Fragment::new(gb.node, gb.style.clone(), FragKind::Box, r);
                 f.border = gb.style.border_width;
                 out.children.push(f);

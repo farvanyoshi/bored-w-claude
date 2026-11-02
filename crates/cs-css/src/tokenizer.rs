@@ -43,7 +43,10 @@ pub struct Tokenizer<'a> {
 }
 
 pub fn tokenize(input: &str) -> Vec<Token> {
-    let chars: Vec<char> = input.chars().map(|c| if c == '\0' { '\u{FFFD}' } else { c }).collect();
+    let chars: Vec<char> = input
+        .chars()
+        .map(|c| if c == '\0' { '\u{FFFD}' } else { c })
+        .collect();
     let mut t = Tokenizer { s: &chars, i: 0 };
     let mut out = Vec::new();
     while let Some(tok) = t.next() {
@@ -58,12 +61,19 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn valid_escape(&self, k: usize) -> bool {
-        self.peek(k) == Some('\\') && !matches!(self.peek(k + 1), None | Some('\n') | Some('\r') | Some('\x0C'))
+        self.peek(k) == Some('\\')
+            && !matches!(
+                self.peek(k + 1),
+                None | Some('\n') | Some('\r') | Some('\x0C')
+            )
     }
 
     fn starts_ident(&self, k: usize) -> bool {
         match self.peek(k) {
-            Some('-') => matches!(self.peek(k + 1), Some(c) if is_name_start(c) || c == '-') || self.valid_escape(k + 1),
+            Some('-') => {
+                matches!(self.peek(k + 1), Some(c) if is_name_start(c) || c == '-')
+                    || self.valid_escape(k + 1)
+            }
             Some('\\') => self.valid_escape(k),
             Some(c) => is_name_start(c),
             None => false,
@@ -74,7 +84,8 @@ impl<'a> Tokenizer<'a> {
         match self.peek(0) {
             Some('+') | Some('-') => {
                 matches!(self.peek(1), Some(c) if c.is_ascii_digit())
-                    || (self.peek(1) == Some('.') && matches!(self.peek(2), Some(c) if c.is_ascii_digit()))
+                    || (self.peek(1) == Some('.')
+                        && matches!(self.peek(2), Some(c) if c.is_ascii_digit()))
             }
             Some('.') => matches!(self.peek(1), Some(c) if c.is_ascii_digit()),
             Some(c) => c.is_ascii_digit(),
@@ -99,7 +110,11 @@ impl<'a> Tokenizer<'a> {
                 self.i += 1;
             }
             let v = u32::from_str_radix(&hex, 16).unwrap_or(0xFFFD);
-            return if v == 0 || v > 0x10FFFF || (0xD800..=0xDFFF).contains(&v) { '\u{FFFD}' } else { char::from_u32(v).unwrap_or('\u{FFFD}') };
+            return if v == 0 || v > 0x10FFFF || (0xD800..=0xDFFF).contains(&v) {
+                '\u{FFFD}'
+            } else {
+                char::from_u32(v).unwrap_or('\u{FFFD}')
+            };
         }
         match self.peek(0) {
             Some(c) => {
@@ -144,7 +159,11 @@ impl<'a> Tokenizer<'a> {
             }
         }
         if matches!(self.peek(0), Some('e' | 'E')) {
-            let k = if matches!(self.peek(1), Some('+' | '-')) { 2 } else { 1 };
+            let k = if matches!(self.peek(1), Some('+' | '-')) {
+                2
+            } else {
+                1
+            };
             if matches!(self.peek(k), Some(c) if c.is_ascii_digit()) {
                 int = false;
                 self.i += k;
@@ -181,16 +200,14 @@ impl<'a> Tokenizer<'a> {
                     return Token::Str(s);
                 }
                 Some('\n') => return Token::BadString,
-                Some('\\') => {
-                    match self.peek(1) {
-                        None => self.i += 1,
-                        Some('\n') => self.i += 2,
-                        _ => {
-                            self.i += 1;
-                            s.push(self.escape());
-                        }
+                Some('\\') => match self.peek(1) {
+                    None => self.i += 1,
+                    Some('\n') => self.i += 2,
+                    _ => {
+                        self.i += 1;
+                        s.push(self.escape());
                     }
-                }
+                },
                 Some(c) => {
                     s.push(c);
                     self.i += 1;
@@ -203,10 +220,16 @@ impl<'a> Tokenizer<'a> {
         let name = self.name();
         if name.eq_ignore_ascii_case("url") && self.peek(0) == Some('(') {
             self.i += 1;
-            while matches!(self.peek(0), Some(c) if c.is_whitespace()) && matches!(self.peek(1), Some(c) if c.is_whitespace()) {
+            while matches!(self.peek(0), Some(c) if c.is_whitespace())
+                && matches!(self.peek(1), Some(c) if c.is_whitespace())
+            {
                 self.i += 1;
             }
-            let k = if matches!(self.peek(0), Some(c) if c.is_whitespace()) { 1 } else { 0 };
+            let k = if matches!(self.peek(0), Some(c) if c.is_whitespace()) {
+                1
+            } else {
+                0
+            };
             if matches!(self.peek(k), Some('"' | '\'')) {
                 return Token::Function(name.to_ascii_lowercase());
             }
@@ -280,7 +303,8 @@ impl<'a> Tokenizer<'a> {
         // comments
         if c == '/' && self.peek(1) == Some('*') {
             self.i += 2;
-            while self.i < self.s.len() && !(self.peek(0) == Some('*') && self.peek(1) == Some('/')) {
+            while self.i < self.s.len() && !(self.peek(0) == Some('*') && self.peek(1) == Some('/'))
+            {
                 self.i += 1;
             }
             self.i = (self.i + 2).min(self.s.len());
@@ -354,7 +378,10 @@ impl<'a> Tokenizer<'a> {
                     Token::Delim('-')
                 }
             }
-            '<' if self.peek(1) == Some('!') && self.peek(2) == Some('-') && self.peek(3) == Some('-') => {
+            '<' if self.peek(1) == Some('!')
+                && self.peek(2) == Some('-')
+                && self.peek(3) == Some('-') =>
+            {
                 self.i += 4;
                 Token::Cdo
             }

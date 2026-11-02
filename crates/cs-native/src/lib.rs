@@ -68,7 +68,11 @@ impl Decoder {
                 })
                 .expect("spawn decoder");
         }
-        Decoder { tx: Mutex::new(Some(tx)), results, next: Mutex::new(1) }
+        Decoder {
+            tx: Mutex::new(Some(tx)),
+            results,
+            next: Mutex::new(1),
+        }
     }
 
     pub fn submit(&self, bytes: Vec<u8>) -> u64 {
@@ -107,7 +111,15 @@ impl NativeEngine {
             client.user_agent = ua.clone();
         }
         let fonts = Arc::new(FontDb::system());
-        NativeEngine { shared: Arc::new(Shared { client: Arc::new(client), fonts, waker, opts }), tabs: Vec::new() }
+        NativeEngine {
+            shared: Arc::new(Shared {
+                client: Arc::new(client),
+                fonts,
+                waker,
+                opts,
+            }),
+            tabs: Vec::new(),
+        }
     }
 
     fn live(&mut self) -> Vec<Rc<RefCell<tab::TabCore>>> {
@@ -122,7 +134,10 @@ impl Engine for NativeEngine {
     }
 
     fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String> {
-        let core = Rc::new(RefCell::new(tab::TabCore::new(self.shared.clone(), viewport)));
+        let core = Rc::new(RefCell::new(tab::TabCore::new(
+            self.shared.clone(),
+            viewport,
+        )));
         self.tabs.push(Rc::downgrade(&core));
         let mut t = NativeTab::new(core);
         if !url.is_empty() {
@@ -140,7 +155,11 @@ impl Engine for NativeEngine {
     }
 
     fn next_wakeup(&self) -> Option<Instant> {
-        self.tabs.iter().filter_map(|w| w.upgrade()).filter_map(|t| t.try_borrow().ok().and_then(|c| c.next_wakeup())).min()
+        self.tabs
+            .iter()
+            .filter_map(|w| w.upgrade())
+            .filter_map(|t| t.try_borrow().ok().and_then(|c| c.next_wakeup()))
+            .min()
     }
 
     fn shutdown(&mut self) {
@@ -150,10 +169,17 @@ impl Engine for NativeEngine {
 
 /// Load `url` headlessly and return a text dump of its fragment tree
 /// (`cellsurf --dump-layout`), for debugging layout.
-pub fn dump_layout(url: &str, viewport: Viewport, timeout: std::time::Duration) -> Result<String, String> {
+pub fn dump_layout(
+    url: &str,
+    viewport: Viewport,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
     let waker: Waker = Arc::new(|| {});
     let mut engine = NativeEngine::new(NativeOptions::default(), waker);
-    let core = Rc::new(RefCell::new(tab::TabCore::new(engine.shared.clone(), viewport)));
+    let core = Rc::new(RefCell::new(tab::TabCore::new(
+        engine.shared.clone(),
+        viewport,
+    )));
     engine.tabs.push(Rc::downgrade(&core));
     let mut t = NativeTab::new(core.clone());
     t.navigate(url);

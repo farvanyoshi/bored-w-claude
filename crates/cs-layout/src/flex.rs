@@ -6,7 +6,10 @@
 use cs_css::style::{Align, FlexDirection, FlexWrap, Justify, Overflow};
 use cs_css::{ComputedStyle, LpAuto};
 
-use crate::block::{self, hsum, layout_box, margins, padding, rel_offset, spec_height, spec_width, vsum, Constraints, ContentOut, Laid, WidthMode};
+use crate::block::{
+    self, hsum, layout_box, margins, padding, rel_offset, spec_height, spec_width, vsum,
+    Constraints, ContentOut, Laid, WidthMode,
+};
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::Fragment;
 use crate::{intrinsic, Ctx};
@@ -49,7 +52,11 @@ impl<'a> Item<'a> {
 }
 
 fn align_of(container: &ComputedStyle, item: &ComputedStyle) -> Align {
-    let a = if item.align_self == Align::Auto { container.align_items } else { item.align_self };
+    let a = if item.align_self == Align::Auto {
+        container.align_items
+    } else {
+        item.align_self
+    };
     match a {
         Align::Auto | Align::Normal => Align::Stretch,
         a => a,
@@ -58,7 +65,10 @@ fn align_of(container: &ComputedStyle, item: &ComputedStyle) -> Align {
 
 /// Does a box's layout depend on its own (stretched) height?
 fn height_sensitive(b: &LBox) -> bool {
-    matches!(b.kind, BoxKind::Block(BlockKind::Flex | BlockKind::Table)) || b.children.iter().any(|c| matches!(&c.style.height, LpAuto::Lp(l) if l.is_pct()))
+    matches!(b.kind, BoxKind::Block(BlockKind::Flex | BlockKind::Table))
+        || b.children
+            .iter()
+            .any(|c| matches!(&c.style.height, LpAuto::Lp(l) if l.is_pct()))
 }
 
 /// Resolve flexible lengths of one line (§9.7). `avail` excludes gaps.
@@ -71,21 +81,38 @@ fn resolve(items: &mut [Item], avail: f32, row: bool) {
         let factor = if grow { it.grow } else { it.shrink };
         it.frozen = factor == 0.0 || (grow && it.base > it.hypo) || (!grow && it.base < it.hypo);
     }
-    let initial_free = avail - items.iter().map(|it| if it.frozen { it.target } else { it.base }).sum::<f32>() - margins;
+    let initial_free = avail
+        - items
+            .iter()
+            .map(|it| if it.frozen { it.target } else { it.base })
+            .sum::<f32>()
+        - margins;
     for _ in 0..items.len() + 2 {
         if items.iter().all(|it| it.frozen) {
             break;
         }
-        let used: f32 = items.iter().map(|it| if it.frozen { it.target } else { it.base }).sum::<f32>() + margins;
+        let used: f32 = items
+            .iter()
+            .map(|it| if it.frozen { it.target } else { it.base })
+            .sum::<f32>()
+            + margins;
         let mut free = avail - used;
-        let sum_factor: f32 = items.iter().filter(|it| !it.frozen).map(|it| if grow { it.grow } else { it.shrink }).sum();
+        let sum_factor: f32 = items
+            .iter()
+            .filter(|it| !it.frozen)
+            .map(|it| if grow { it.grow } else { it.shrink })
+            .sum();
         if sum_factor < 1.0 {
             let scaled = initial_free * sum_factor;
             if scaled.abs() < free.abs() {
                 free = scaled;
             }
         }
-        let sum_scaled: f32 = items.iter().filter(|it| !it.frozen).map(|it| if grow { it.grow } else { it.shrink * it.base }).sum();
+        let sum_scaled: f32 = items
+            .iter()
+            .filter(|it| !it.frozen)
+            .map(|it| if grow { it.grow } else { it.shrink * it.base })
+            .sum();
         for it in items.iter_mut().filter(|it| !it.frozen) {
             it.target = if sum_scaled > 0.0 {
                 if grow {
@@ -105,7 +132,10 @@ fn resolve(items: &mut [Item], avail: f32, row: bool) {
             it.target = c;
         }
         for it in items.iter_mut().filter(|it| !it.frozen) {
-            if total.abs() < 0.001 || (total > 0.0 && it.viol > 0.0) || (total < 0.0 && it.viol < 0.0) {
+            if total.abs() < 0.001
+                || (total > 0.0 && it.viol > 0.0)
+                || (total < 0.0 && it.viol < 0.0)
+            {
                 it.frozen = true;
             }
         }
@@ -126,7 +156,13 @@ fn justify(j: Justify, free: f32, n: usize) -> (f32, f32) {
     }
 }
 
-fn collect_lines(items: &[Item], avail: f32, gap: f32, wrap: bool, row: bool) -> Vec<std::ops::Range<usize>> {
+fn collect_lines(
+    items: &[Item],
+    avail: f32,
+    gap: f32,
+    wrap: bool,
+    row: bool,
+) -> Vec<std::ops::Range<usize>> {
     let n = items.len();
     if !wrap || n == 0 {
         return vec![0..n];
@@ -150,31 +186,56 @@ fn collect_lines(items: &[Item], avail: f32, gap: f32, wrap: bool, row: bool) ->
 
 pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> ContentOut {
     let s = &b.style;
-    let mut out = ContentOut { empty: true, ..Default::default() };
+    let mut out = ContentOut {
+        empty: true,
+        ..Default::default()
+    };
     let mut kids: Vec<&'a LBox> = Vec::new();
     for c in &b.children {
         if c.is_abs() {
-            out.children.push(ctx.defer_abs(c, ctx.nearest_positioned(), 0.0, 0.0));
+            out.children
+                .push(ctx.defer_abs(c, ctx.nearest_positioned(), 0.0, 0.0));
         } else if !matches!(c.kind, BoxKind::Text(..) | BoxKind::LineBreak) {
             kids.push(c);
         }
     }
     kids.sort_by_key(|c| c.style.order);
-    let row = matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
-    let reverse = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
+    let row = matches!(
+        s.flex_direction,
+        FlexDirection::Row | FlexDirection::RowReverse
+    );
+    let reverse = matches!(
+        s.flex_direction,
+        FlexDirection::RowReverse | FlexDirection::ColumnReverse
+    );
     let wrap = s.flex_wrap != FlexWrap::NoWrap;
     let col_gap = s.column_gap.resolve(cw);
     let row_gap = s.row_gap.resolve(ch.unwrap_or(0.0));
     if row {
-        layout_row(ctx, b, kids, cw, ch, col_gap, row_gap, reverse, wrap, &mut out);
+        layout_row(
+            ctx, b, kids, cw, ch, col_gap, row_gap, reverse, wrap, &mut out,
+        );
     } else {
-        layout_column(ctx, b, kids, cw, ch, row_gap, col_gap, reverse, wrap, &mut out);
+        layout_column(
+            ctx, b, kids, cw, ch, row_gap, col_gap, reverse, wrap, &mut out,
+        );
     }
     out
 }
 
 #[allow(clippy::too_many_arguments)]
-fn layout_row<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, ch: Option<f32>, gap: f32, cross_gap: f32, reverse: bool, wrap: bool, out: &mut ContentOut) {
+fn layout_row<'a>(
+    ctx: &Ctx<'a>,
+    b: &'a LBox,
+    kids: Vec<&'a LBox>,
+    cw: f32,
+    ch: Option<f32>,
+    gap: f32,
+    cross_gap: f32,
+    reverse: bool,
+    wrap: bool,
+    out: &mut ContentOut,
+) {
     let s = &b.style;
     let mut items: Vec<Item> = kids
         .into_iter()
@@ -187,7 +248,11 @@ fn layout_row<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, ch: 
             let basis = match &cs.flex_basis {
                 LpAuto::Lp(l) => {
                     let v = l.resolve(cw);
-                    Some(if cs.border_box { (v - pbh).max(0.0) } else { v.max(0.0) })
+                    Some(if cs.border_box {
+                        (v - pbh).max(0.0)
+                    } else {
+                        v.max(0.0)
+                    })
                 }
                 LpAuto::Auto => spec_width(cs, Some(cw), pbh),
             };
@@ -200,7 +265,11 @@ fn layout_row<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, ch: 
                 if cs.overflow_x != Overflow::Visible {
                     pbh
                 } else {
-                    let mut v = if replaced { block::replaced_size(ctx, c, Some(cw), ch).0 } else { intrinsic::content_sizes(ctx, c).0 };
+                    let mut v = if replaced {
+                        block::replaced_size(ctx, c, Some(cw), ch).0
+                    } else {
+                        intrinsic::content_sizes(ctx, c).0
+                    };
                     if let Some(w) = spec_width(cs, Some(cw), pbh) {
                         v = v.min(w);
                     }
@@ -217,10 +286,29 @@ fn layout_row<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, ch: 
                     v + pbh
                 }
             };
-            let max_main = cs.max_width.as_ref().map(|l| l.resolve(cw)).map(|v| if cs.border_box { v } else { v + pbh }).unwrap_or(INF);
+            let max_main = cs
+                .max_width
+                .as_ref()
+                .map(|l| l.resolve(cw))
+                .map(|v| if cs.border_box { v } else { v + pbh })
+                .unwrap_or(INF);
             let base = base_content + pbh;
             let hypo = base.clamp(min_main, max_main.max(min_main));
-            Item { b: c, m, base, hypo, min_main, max_main, target: hypo, frozen: false, viol: 0.0, grow: cs.flex_grow, shrink: cs.flex_shrink, laid: None, cross: 0.0 }
+            Item {
+                b: c,
+                m,
+                base,
+                hypo,
+                min_main,
+                max_main,
+                target: hypo,
+                frozen: false,
+                viol: 0.0,
+                grow: cs.flex_grow,
+                shrink: cs.flex_shrink,
+                laid: None,
+                cross: 0.0,
+            }
         })
         .collect();
     if items.is_empty() {
@@ -230,7 +318,11 @@ fn layout_row<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, ch: 
     let lines = collect_lines(&items, cw, gap, wrap, true);
     for r in &lines {
         let n = r.len();
-        resolve(&mut items[r.clone()], cw - gap * (n.saturating_sub(1)) as f32, true);
+        resolve(
+            &mut items[r.clone()],
+            cw - gap * (n.saturating_sub(1)) as f32,
+            true,
+        );
     }
     // cross sizes
     for it in items.iter_mut() {
@@ -287,7 +379,11 @@ fn layout_row<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, ch: 
     for (li, r) in lines.iter().enumerate() {
         for it in &mut items[r.clone()] {
             let cs = &it.b.style;
-            if align_of(s, cs) == Align::Stretch && cs.height.is_auto() && it.m[0].is_some() && it.m[2].is_some() {
+            if align_of(s, cs) == Align::Stretch
+                && cs.height.is_auto()
+                && it.m[0].is_some()
+                && it.m[2].is_some()
+            {
                 let pbv = vsum(&padding(cs, cw)) + vsum(&cs.border_width);
                 let mut target = (line_cross[li] - it.cross_margins(true)).max(0.0);
                 target = block::clamp_height(cs, (target - pbv).max(0.0), ch, pbv) + pbv;
@@ -310,19 +406,42 @@ fn layout_row<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, ch: 
     let mut placed: Vec<Fragment> = Vec::with_capacity(items.len());
     for (li, r) in lines.iter().enumerate() {
         let n = r.len();
-        let used: f32 = items[r.clone()].iter().map(|it| it.target + it.main_margins(true)).sum::<f32>() + gap * (n.saturating_sub(1)) as f32;
+        let used: f32 = items[r.clone()]
+            .iter()
+            .map(|it| it.target + it.main_margins(true))
+            .sum::<f32>()
+            + gap * (n.saturating_sub(1)) as f32;
         let free = cw - used;
-        let autos: usize = items[r.clone()].iter().map(|it| it.m[1].is_none() as usize + it.m[3].is_none() as usize).sum();
-        let (start, between) = if autos > 0 && free > 0.0 { (0.0, 0.0) } else { justify(s.justify_content, free, n) };
-        let auto_each = if autos > 0 && free > 0.0 { free / autos as f32 } else { 0.0 };
+        let autos: usize = items[r.clone()]
+            .iter()
+            .map(|it| it.m[1].is_none() as usize + it.m[3].is_none() as usize)
+            .sum();
+        let (start, between) = if autos > 0 && free > 0.0 {
+            (0.0, 0.0)
+        } else {
+            justify(s.justify_content, free, n)
+        };
+        let auto_each = if autos > 0 && free > 0.0 {
+            free / autos as f32
+        } else {
+            0.0
+        };
         let mut pos = start;
         let lc = line_cross[li];
-        let order: Vec<usize> = if reverse { r.clone().rev().collect() } else { r.clone().collect() };
+        let order: Vec<usize> = if reverse {
+            r.clone().rev().collect()
+        } else {
+            r.clone().collect()
+        };
         for i in order {
             let it = &mut items[i];
             let ml = it.m[3].unwrap_or(auto_each);
             let mr = it.m[1].unwrap_or(auto_each);
-            let x = if reverse { cw - pos - mr - it.target } else { pos + ml };
+            let x = if reverse {
+                cw - pos - mr - it.target
+            } else {
+                pos + ml
+            };
             pos += ml + it.target + mr + gap + between;
             let al = align_of(s, &it.b.style);
             let y_in = match (it.m[0], it.m[2]) {
@@ -356,7 +475,18 @@ fn layout_row<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, ch: 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn layout_column<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, ch: Option<f32>, gap: f32, cross_gap: f32, reverse: bool, wrap: bool, out: &mut ContentOut) {
+fn layout_column<'a>(
+    ctx: &Ctx<'a>,
+    b: &'a LBox,
+    kids: Vec<&'a LBox>,
+    cw: f32,
+    ch: Option<f32>,
+    gap: f32,
+    cross_gap: f32,
+    reverse: bool,
+    wrap: bool,
+    out: &mut ContentOut,
+) {
     let s = &b.style;
     let mut items: Vec<Item> = Vec::with_capacity(kids.len());
     for c in kids {
@@ -367,7 +497,12 @@ fn layout_column<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, c
         let m = margins(cs, cw);
         let al = align_of(s, cs);
         let avail = (cw - m[1].unwrap_or(0.0) - m[3].unwrap_or(0.0)).max(0.0);
-        let mode = if al == Align::Stretch && cs.width.is_auto() && m[1].is_some() && m[3].is_some() && !c.is_replaced() {
+        let mode = if al == Align::Stretch
+            && cs.width.is_auto()
+            && m[1].is_some()
+            && m[3].is_some()
+            && !c.is_replaced()
+        {
             WidthMode::Exact(block::clamp_width(cs, (avail - pbh).max(0.0), Some(cw), pbh) + pbh)
         } else {
             WidthMode::Shrink(avail + m[1].unwrap_or(0.0) + m[3].unwrap_or(0.0))
@@ -414,7 +549,21 @@ fn layout_column<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, c
             .unwrap_or(INF);
         let hypo = base.clamp(min_main, max_main.max(min_main));
         let cross = laid.frag.rect.w;
-        items.push(Item { b: c, m, base, hypo, min_main, max_main, target: hypo, frozen: false, viol: 0.0, grow: cs.flex_grow, shrink: cs.flex_shrink, laid: Some(laid), cross });
+        items.push(Item {
+            b: c,
+            m,
+            base,
+            hypo,
+            min_main,
+            max_main,
+            target: hypo,
+            frozen: false,
+            viol: 0.0,
+            grow: cs.flex_grow,
+            shrink: cs.flex_shrink,
+            laid: Some(laid),
+            cross,
+        });
     }
     if items.is_empty() {
         out.height = ch.unwrap_or(0.0);
@@ -427,7 +576,11 @@ fn layout_column<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, c
     if let Some(h) = ch {
         for r in &lines {
             let n = r.len();
-            resolve(&mut items[r.clone()], h - gap * (n.saturating_sub(1)) as f32, false);
+            resolve(
+                &mut items[r.clone()],
+                h - gap * (n.saturating_sub(1)) as f32,
+                false,
+            );
         }
     }
     // apply main sizes
@@ -446,7 +599,15 @@ fn layout_column<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, c
         }
     }
     // line cross sizes (widths)
-    let mut line_cross: Vec<f32> = lines.iter().map(|r| items[r.clone()].iter().map(|it| it.cross + it.cross_margins(false)).fold(0.0, f32::max)).collect();
+    let mut line_cross: Vec<f32> = lines
+        .iter()
+        .map(|r| {
+            items[r.clone()]
+                .iter()
+                .map(|it| it.cross + it.cross_margins(false))
+                .fold(0.0, f32::max)
+        })
+        .collect();
     if lines.len() == 1 {
         line_cross[0] = cw;
     }
@@ -456,21 +617,44 @@ fn layout_column<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, c
     let mut max_used = 0.0f32;
     for (li, r) in lines.iter().enumerate() {
         let n = r.len();
-        let used: f32 = items[r.clone()].iter().map(|it| it.target + it.main_margins(false)).sum::<f32>() + gap * (n.saturating_sub(1)) as f32;
+        let used: f32 = items[r.clone()]
+            .iter()
+            .map(|it| it.target + it.main_margins(false))
+            .sum::<f32>()
+            + gap * (n.saturating_sub(1)) as f32;
         max_used = max_used.max(used);
         let free = ch.map(|h| h - used).unwrap_or(0.0);
-        let autos: usize = items[r.clone()].iter().map(|it| it.m[0].is_none() as usize + it.m[2].is_none() as usize).sum();
-        let (start, between) = if autos > 0 && free > 0.0 { (0.0, 0.0) } else { justify(s.justify_content, free, n) };
-        let auto_each = if autos > 0 && free > 0.0 { free / autos as f32 } else { 0.0 };
+        let autos: usize = items[r.clone()]
+            .iter()
+            .map(|it| it.m[0].is_none() as usize + it.m[2].is_none() as usize)
+            .sum();
+        let (start, between) = if autos > 0 && free > 0.0 {
+            (0.0, 0.0)
+        } else {
+            justify(s.justify_content, free, n)
+        };
+        let auto_each = if autos > 0 && free > 0.0 {
+            free / autos as f32
+        } else {
+            0.0
+        };
         let mut pos = start;
         let lc = line_cross[li];
-        let order: Vec<usize> = if reverse { r.clone().rev().collect() } else { r.clone().collect() };
+        let order: Vec<usize> = if reverse {
+            r.clone().rev().collect()
+        } else {
+            r.clone().collect()
+        };
         let total_h = ch.unwrap_or(used);
         for i in order {
             let it = &mut items[i];
             let mt = it.m[0].unwrap_or(auto_each);
             let mb = it.m[2].unwrap_or(auto_each);
-            let y = if reverse { total_h - pos - mb - it.target } else { pos + mt };
+            let y = if reverse {
+                total_h - pos - mb - it.target
+            } else {
+                pos + mt
+            };
             pos += mt + it.target + mb + gap + between;
             let laid = it.laid.take().unwrap();
             let w = laid.frag.rect.w;
@@ -506,7 +690,10 @@ fn layout_column<'a>(ctx: &Ctx<'a>, b: &'a LBox, kids: Vec<&'a LBox>, cw: f32, c
 /// (min-content, max-content) content width of a flex container.
 pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let s = &b.style;
-    let row = matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
+    let row = matches!(
+        s.flex_direction,
+        FlexDirection::Row | FlexDirection::RowReverse
+    );
     let wrap = s.flex_wrap != FlexWrap::NoWrap;
     let gap = s.column_gap.fixed().unwrap_or(0.0);
     let (mut mn, mut mx, mut sum_min) = (0.0f32, 0.0f32, 0.0f32);

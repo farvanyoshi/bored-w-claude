@@ -60,7 +60,13 @@ pub struct LayoutResult {
 
 impl LayoutResult {
     pub fn empty() -> LayoutResult {
-        LayoutResult { root: None, width: 0.0, height: 0.0, canvas_background: Color::WHITE, background_node: None }
+        LayoutResult {
+            root: None,
+            width: 0.0,
+            height: 0.0,
+            canvas_background: Color::WHITE,
+            background_node: None,
+        }
     }
 
     /// The deepest node at document position (x, y).
@@ -84,7 +90,9 @@ impl LayoutResult {
             let fixed = fixed || f.fixed;
             if let Some(n) = f.node {
                 if !matches!(f.kind, FragKind::Marker { .. }) {
-                    m.entry(n).and_modify(|e| e.0 = e.0.union(&f.rect)).or_insert((f.rect, fixed));
+                    m.entry(n)
+                        .and_modify(|e| e.0 = e.0.union(&f.rect))
+                        .or_insert((f.rect, fixed));
                 }
             }
             for c in &f.children {
@@ -139,9 +147,18 @@ impl<'a> Ctx<'a> {
         if let Some(f) = self.font_cache.borrow().get(&key) {
             return f.clone();
         }
-        let spec = FontSpec { families: (*s.font_family).clone(), size: s.font_size, weight: s.font_weight, italic: s.italic };
+        let spec = FontSpec {
+            families: (*s.font_family).clone(),
+            size: s.font_size,
+            weight: s.font_weight,
+            italic: s.italic,
+        };
         let m = self.fonts.metrics(&spec);
-        let f = FontInfo { key, spec: Arc::new(spec), m };
+        let f = FontInfo {
+            key,
+            spec: Arc::new(spec),
+            m,
+        };
         self.font_cache.borrow_mut().insert(key, f.clone());
         f
     }
@@ -160,9 +177,18 @@ impl<'a> Ctx<'a> {
     pub fn defer_abs(&self, b: &'a LBox, cb: Option<NodeId>, x: f32, y: f32) -> Fragment {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
-        let cb = if b.style.position == cs_css::style::Position::Fixed { None } else { cb };
+        let cb = if b.style.position == cs_css::style::Position::Fixed {
+            None
+        } else {
+            cb
+        };
         self.abs.borrow_mut().push(AbsBox { b, id, cb });
-        Fragment::new(b.node, b.style.clone(), FragKind::Placeholder(id), Rect::new(x, y, 0.0, 0.0))
+        Fragment::new(
+            b.node,
+            b.style.clone(),
+            FragKind::Placeholder(id),
+            Rect::new(x, y, 0.0, 0.0),
+        )
     }
 
     pub fn nearest_positioned(&self) -> Option<NodeId> {
@@ -172,9 +198,22 @@ impl<'a> Ctx<'a> {
 
 /// Lay out `doc` for a viewport of `vw`×`vh` CSS px. `images` reports the
 /// state of each `<img>`.
-pub fn layout(doc: &Document, styles: &StyleMap, fonts: &FontDb, images: &dyn Fn(NodeId) -> ImageState, vw: f32, vh: f32) -> LayoutResult {
-    let builder = boxes::Builder { doc, styles, images };
-    let Some(root_box) = builder.build_root() else { return LayoutResult::empty() };
+pub fn layout(
+    doc: &Document,
+    styles: &StyleMap,
+    fonts: &FontDb,
+    images: &dyn Fn(NodeId) -> ImageState,
+    vw: f32,
+    vh: f32,
+) -> LayoutResult {
+    let builder = boxes::Builder {
+        doc,
+        styles,
+        images,
+    };
+    let Some(root_box) = builder.build_root() else {
+        return LayoutResult::empty();
+    };
     let ctx = Ctx {
         doc,
         fonts,
@@ -241,7 +280,12 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) {
         // containing blocks (padding boxes) and static positions
         let mut cbs: HashMap<NodeId, Rect> = HashMap::new();
         let mut statics: HashMap<u32, (f32, f32, bool)> = HashMap::new();
-        fn scan(f: &Fragment, fixed: bool, cbs: &mut HashMap<NodeId, Rect>, statics: &mut HashMap<u32, (f32, f32, bool)>) {
+        fn scan(
+            f: &Fragment,
+            fixed: bool,
+            cbs: &mut HashMap<NodeId, Rect>,
+            statics: &mut HashMap<u32, (f32, f32, bool)>,
+        ) {
             let fixed = fixed || f.fixed;
             if let FragKind::Placeholder(id) = f.kind {
                 statics.insert(id, (f.rect.x, f.rect.y, fixed));

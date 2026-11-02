@@ -7,9 +7,17 @@ use cs_dom::Attr;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
-    Doctype { name: String },
-    StartTag { name: String, attrs: Vec<Attr>, self_closing: bool },
-    EndTag { name: String },
+    Doctype {
+        name: String,
+    },
+    StartTag {
+        name: String,
+        attrs: Vec<Attr>,
+        self_closing: bool,
+    },
+    EndTag {
+        name: String,
+    },
     Text(String),
     Comment(String),
     Eof,
@@ -91,9 +99,19 @@ pub fn decode_entities(s: &str, in_attr: bool) -> String {
 fn decode_one(s: &str, in_attr: bool) -> Option<(String, usize)> {
     let b = s.as_bytes();
     if b.first() == Some(&b'#') {
-        let (hex, start) = if matches!(b.get(1), Some(b'x' | b'X')) { (true, 2) } else { (false, 1) };
+        let (hex, start) = if matches!(b.get(1), Some(b'x' | b'X')) {
+            (true, 2)
+        } else {
+            (false, 1)
+        };
         let mut end = start;
-        while end < b.len() && (if hex { b[end].is_ascii_hexdigit() } else { b[end].is_ascii_digit() }) {
+        while end < b.len()
+            && (if hex {
+                b[end].is_ascii_hexdigit()
+            } else {
+                b[end].is_ascii_digit()
+            })
+        {
             end += 1;
         }
         if end == start {
@@ -103,15 +121,23 @@ fn decode_one(s: &str, in_attr: bool) -> Option<(String, usize)> {
         let mut v = u32::from_str_radix(digits, if hex { 16 } else { 10 }).unwrap_or(0x110000);
         // Windows-1252 remapping for C1 controls, per the spec
         const C1: [u32; 32] = [
-            0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D,
-            0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A,
-            0x0153, 0x9D, 0x017E, 0x0178,
+            0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+            0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+            0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
         ];
         if (0x80..0xA0).contains(&v) {
             v = C1[(v - 0x80) as usize];
         }
-        let c = if v == 0 || v > 0x10FFFF || (0xD800..=0xDFFF).contains(&v) { '\u{FFFD}' } else { char::from_u32(v).unwrap_or('\u{FFFD}') };
-        let used = if b.get(end) == Some(&b';') { end + 1 } else { end };
+        let c = if v == 0 || v > 0x10FFFF || (0xD800..=0xDFFF).contains(&v) {
+            '\u{FFFD}'
+        } else {
+            char::from_u32(v).unwrap_or('\u{FFFD}')
+        };
+        let used = if b.get(end) == Some(&b';') {
+            end + 1
+        } else {
+            end
+        };
         return Some((c.to_string(), used));
     }
     // named: longest match among alphanumerics
@@ -124,7 +150,10 @@ fn decode_one(s: &str, in_attr: bool) -> Option<(String, usize)> {
     }
     if b.get(end) == Some(&b';') {
         if let Some((cp, _)) = crate::entities::lookup(&s[..end]) {
-            return Some((char::from_u32(cp).unwrap_or('\u{FFFD}').to_string(), end + 1));
+            return Some((
+                char::from_u32(cp).unwrap_or('\u{FFFD}').to_string(),
+                end + 1,
+            ));
         }
     }
     // legacy references without ';' (longest prefix)
@@ -148,7 +177,13 @@ fn decode_one(s: &str, in_attr: bool) -> Option<(String, usize)> {
 
 impl Tokenizer {
     pub fn new(input: &str) -> Tokenizer {
-        Tokenizer { input: preprocess(input), pos: 0, raw: None, pending: Vec::new(), foreign: false }
+        Tokenizer {
+            input: preprocess(input),
+            pos: 0,
+            raw: None,
+            pending: Vec::new(),
+            foreign: false,
+        }
     }
 
     /// Switch to raw-text mode until `</name>`.
@@ -227,7 +262,10 @@ impl Tokenizer {
             let after = j + 2;
             if rest.len() >= after + lower_name.len()
                 && rest[after..after + lower_name.len()].eq_ignore_ascii_case(&lower_name)
-                && matches!(bytes.get(after + lower_name.len()), None | Some(b' ' | b'\t' | b'\n' | b'\x0C' | b'/' | b'>'))
+                && matches!(
+                    bytes.get(after + lower_name.len()),
+                    None | Some(b' ' | b'\t' | b'\n' | b'\x0C' | b'/' | b'>')
+                )
             {
                 end = j;
                 break;
@@ -235,12 +273,19 @@ impl Tokenizer {
             i = j + 2;
         }
         let text = &rest[..end];
-        let t = if kind == RawKind::RcData { decode_entities(text, false) } else { text.to_string() };
+        let t = if kind == RawKind::RcData {
+            decode_entities(text, false)
+        } else {
+            text.to_string()
+        };
         self.pos += end;
         self.raw = None;
         if end < rest.len() {
             // consume the end tag
-            let close = self.input[self.pos..].find('>').map(|p| self.pos + p + 1).unwrap_or(self.input.len());
+            let close = self.input[self.pos..]
+                .find('>')
+                .map(|p| self.pos + p + 1)
+                .unwrap_or(self.input.len());
             self.pos = close;
             self.pending.push(Token::EndTag { name: lower_name });
         } else {
@@ -286,7 +331,10 @@ impl Tokenizer {
                 }
                 let end = body.find("-->").or_else(|| body.find("--!>"));
                 let (text, used) = match end {
-                    Some(e) => (body[..e].to_string(), e + if body[e..].starts_with("--!>") { 4 } else { 3 }),
+                    Some(e) => (
+                        body[..e].to_string(),
+                        e + if body[e..].starts_with("--!>") { 4 } else { 3 },
+                    ),
                     None => (body.to_string(), body.len()),
                 };
                 self.pos = body_start + used;
@@ -294,7 +342,11 @@ impl Tokenizer {
             }
             if rest.len() >= 9 && rest[2..9].eq_ignore_ascii_case("doctype") {
                 let end = rest.find('>').unwrap_or(rest.len());
-                let name = rest[9..end].split_ascii_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                let name = rest[9..end]
+                    .split_ascii_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
                 self.pos += (end + 1).min(rest.len());
                 return Some(Token::Doctype { name });
             }
@@ -326,9 +378,15 @@ impl Tokenizer {
 
     fn end_tag(&mut self) -> Token {
         let rest = self.rest();
-        let name_end = rest[2..].find(|c: char| is_ws(c) || c == '/' || c == '>').map(|p| p + 2).unwrap_or(rest.len());
+        let name_end = rest[2..]
+            .find(|c: char| is_ws(c) || c == '/' || c == '>')
+            .map(|p| p + 2)
+            .unwrap_or(rest.len());
         let name = rest[2..name_end].to_ascii_lowercase();
-        let close = rest[name_end..].find('>').map(|p| name_end + p + 1).unwrap_or(rest.len());
+        let close = rest[name_end..]
+            .find('>')
+            .map(|p| name_end + p + 1)
+            .unwrap_or(rest.len());
         self.pos += close;
         Token::EndTag { name }
     }
@@ -344,7 +402,11 @@ impl Tokenizer {
             }
             i += c.len_utf8();
         }
-        let name = if self.foreign { s[start..i].to_string() } else { s[start..i].to_ascii_lowercase() };
+        let name = if self.foreign {
+            s[start..i].to_string()
+        } else {
+            s[start..i].to_ascii_lowercase()
+        };
         let mut attrs: Vec<Attr> = Vec::new();
         let mut self_closing = false;
         loop {
@@ -380,7 +442,11 @@ impl Tokenizer {
                 i += ch.len_utf8();
             }
             let raw_name = &s[an_start..i];
-            let aname = if self.foreign { raw_name.to_string() } else { raw_name.to_ascii_lowercase() };
+            let aname = if self.foreign {
+                raw_name.to_string()
+            } else {
+                raw_name.to_ascii_lowercase()
+            };
             while i < s.len() && is_ws(s.as_bytes()[i] as char) {
                 i += 1;
             }
@@ -393,7 +459,10 @@ impl Tokenizer {
                 match s.as_bytes().get(i) {
                     Some(&q @ (b'"' | b'\'')) => {
                         let vstart = i + 1;
-                        let vend = s[vstart..].find(q as char).map(|p| vstart + p).unwrap_or(s.len());
+                        let vend = s[vstart..]
+                            .find(q as char)
+                            .map(|p| vstart + p)
+                            .unwrap_or(s.len());
                         value = decode_entities(&s[vstart..vend], true);
                         i = (vend + 1).min(s.len());
                     }
@@ -416,7 +485,11 @@ impl Tokenizer {
             }
         }
         self.pos = i;
-        Token::StartTag { name, attrs, self_closing }
+        Token::StartTag {
+            name,
+            attrs,
+            self_closing,
+        }
     }
 }
 
@@ -466,12 +539,34 @@ mod tests {
     #[test]
     fn raw_text_and_comments() {
         let v = all("<script>if (a < b && c) { x = '</div>'; }</script><!-- hi --><title>A &amp; B</title><!DOCTYPE html>");
-        assert_eq!(v[1], Token::Text("if (a < b && c) { x = '</div>'; }".into()));
-        assert_eq!(v[2], Token::EndTag { name: "script".into() });
+        assert_eq!(
+            v[1],
+            Token::Text("if (a < b && c) { x = '</div>'; }".into())
+        );
+        assert_eq!(
+            v[2],
+            Token::EndTag {
+                name: "script".into()
+            }
+        );
         assert_eq!(v[3], Token::Comment(" hi ".into()));
         assert_eq!(v[5], Token::Text("A & B".into()));
-        assert_eq!(v[7], Token::Doctype { name: "html".into() });
+        assert_eq!(
+            v[7],
+            Token::Doctype {
+                name: "html".into()
+            }
+        );
         let v = all("a < b <3");
-        assert_eq!(v.iter().map(|t| if let Token::Text(s) = t { s.as_str() } else { "" }).collect::<String>(), "a < b <3");
+        assert_eq!(
+            v.iter()
+                .map(|t| if let Token::Text(s) = t {
+                    s.as_str()
+                } else {
+                    ""
+                })
+                .collect::<String>(),
+            "a < b <3"
+        );
     }
 }

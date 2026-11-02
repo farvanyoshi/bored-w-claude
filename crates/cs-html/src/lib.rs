@@ -55,12 +55,21 @@ mod tests {
     #[test]
     fn implied_end_tags() {
         assert_eq!(body_dump("<p>One<p>Two"), "<p>One</p><p>Two</p>");
-        assert_eq!(body_dump("<ul><li>a<li>b</ul>"), "<ul><li>a</li><li>b</li></ul>");
-        assert_eq!(body_dump("<dl><dt>t<dd>d<dt>u</dl>"), "<dl><dt>t</dt><dd>d</dd><dt>u</dt></dl>");
+        assert_eq!(
+            body_dump("<ul><li>a<li>b</ul>"),
+            "<ul><li>a</li><li>b</li></ul>"
+        );
+        assert_eq!(
+            body_dump("<dl><dt>t<dd>d<dt>u</dl>"),
+            "<dl><dt>t</dt><dd>d</dd><dt>u</dt></dl>"
+        );
         assert_eq!(body_dump("<p>a<div>b</div>"), "<p>a</p><div>b</div>");
         assert_eq!(body_dump("x</p>y"), "x<p></p>y");
         assert_eq!(body_dump("<h1>a<h2>b"), "<h1>a</h1><h2>b</h2>");
-        assert_eq!(body_dump("<select><option>a<option>b</select>"), "<select><option>a</option><option>b</option></select>");
+        assert_eq!(
+            body_dump("<select><option>a<option>b</select>"),
+            "<select><option>a</option><option>b</option></select>"
+        );
     }
 
     #[test]
@@ -82,14 +91,26 @@ mod tests {
 
     #[test]
     fn formatting_reconstruction() {
-        assert_eq!(body_dump("<p><b>x</p><p>y"), "<p><b>x</b></p><p><b>y</b></p>");
-        assert_eq!(body_dump("<a href=1>a<a href=2>b"), "<a href=\"1\">a</a><a href=\"2\">b</a>");
+        assert_eq!(
+            body_dump("<p><b>x</p><p>y"),
+            "<p><b>x</b></p><p><b>y</b></p>"
+        );
+        assert_eq!(
+            body_dump("<a href=1>a<a href=2>b"),
+            "<a href=\"1\">a</a><a href=\"2\">b</a>"
+        );
     }
 
     #[test]
     fn raw_text_and_entities() {
-        assert_eq!(body_dump("<p title=\"a&amp;b\">&lt;x&gt; &copy;</p>"), "<p title=\"a&amp;b\">&lt;x&gt; ©</p>");
-        assert_eq!(body_dump("<textarea>\n<b>a</b></textarea>"), "<textarea>&lt;b&gt;a&lt;/b&gt;</textarea>");
+        assert_eq!(
+            body_dump("<p title=\"a&amp;b\">&lt;x&gt; &copy;</p>"),
+            "<p title=\"a&amp;b\">&lt;x&gt; ©</p>"
+        );
+        assert_eq!(
+            body_dump("<textarea>\n<b>a</b></textarea>"),
+            "<textarea>&lt;b&gt;a&lt;/b&gt;</textarea>"
+        );
         assert_eq!(body_dump("<pre>\nline</pre>"), "<pre>line</pre>");
         let doc = parse_document("<style>p > a { }</style><body>", false);
         assert!(serialize::inner_html(&doc, doc.head().unwrap()).contains("p > a"));
@@ -108,7 +129,10 @@ mod tests {
         }
         assert_eq!(p.run(&mut doc), Step::Done);
         let body = doc.body().unwrap();
-        assert_eq!(serialize::inner_html(&doc, body), "<b>written</b><p>after</p>");
+        assert_eq!(
+            serialize::inner_html(&doc, body),
+            "<b>written</b><p>after</p>"
+        );
     }
 
     #[test]
@@ -119,7 +143,10 @@ mod tests {
         for k in kids {
             doc.append_child(ul, k);
         }
-        assert_eq!(serialize::inner_html(&doc, ul), "<li>a</li><li>b <i>c</i></li>");
+        assert_eq!(
+            serialize::inner_html(&doc, ul),
+            "<li>a</li><li>b <i>c</i></li>"
+        );
     }
 
     #[test]

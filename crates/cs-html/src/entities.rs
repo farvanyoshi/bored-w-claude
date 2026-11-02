@@ -397,5 +397,8 @@ pub static ENTITIES: &[(&str, u32, bool)] = &[
 
 /// Look up an entity name (without '&' and ';').
 pub fn lookup(name: &str) -> Option<(u32, bool)> {
-    ENTITIES.binary_search_by(|(n, _, _)| (*n).cmp(name)).ok().map(|i| (ENTITIES[i].1, ENTITIES[i].2))
+    ENTITIES
+        .binary_search_by(|(n, _, _)| (*n).cmp(name))
+        .ok()
+        .map(|i| (ENTITIES[i].1, ENTITIES[i].2))
 }

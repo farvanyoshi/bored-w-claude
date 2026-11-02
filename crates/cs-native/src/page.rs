@@ -99,7 +99,10 @@ fn css_request(url: Url) -> Request {
 fn image_request(url: Url) -> Request {
     let mut r = Request::get(url);
     // only formats cs-codec decodes, so content negotiation avoids WebP/AVIF
-    r.headers.set("Accept", "image/png,image/jpeg,image/gif,image/bmp;q=0.9,*/*;q=0.5");
+    r.headers.set(
+        "Accept",
+        "image/png,image/jpeg,image/gif,image/bmp;q=0.9,*/*;q=0.5",
+    );
     r
 }
 
@@ -139,7 +142,11 @@ impl Page {
     pub fn new(url: Url, html: &str, fetcher: &Fetcher, dpr: f32) -> Page {
         let doc = cs_html::parse_document(html, false);
         let mut base = url.clone();
-        if let Some(b) = doc.elements_by_tag(ROOT, "base").into_iter().find_map(|b| doc.attr(b, "href").map(str::to_string)) {
+        if let Some(b) = doc
+            .elements_by_tag(ROOT, "base")
+            .into_iter()
+            .find_map(|b| doc.attr(b, "href").map(str::to_string))
+        {
             if let Ok(u) = url.join(&b) {
                 base = u;
             }
@@ -176,7 +183,11 @@ impl Page {
     }
 
     pub fn title(&self) -> String {
-        self.doc.title().split_whitespace().collect::<Vec<_>>().join(" ")
+        self.doc
+            .title()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn submit(&mut self, fetcher: &Fetcher, req: Request, res: Res) {
@@ -188,31 +199,58 @@ impl Page {
     fn discover(&mut self, fetcher: &Fetcher, dpr: f32) {
         let nodes: Vec<NodeId> = self.doc.descendants(ROOT).collect();
         for n in nodes {
-            let Some(tag) = self.doc.tag(n).map(str::to_string) else { continue };
+            let Some(tag) = self.doc.tag(n).map(str::to_string) else {
+                continue;
+            };
             match tag.as_str() {
                 "style" => {
-                    if self.doc.ancestors(n).any(|a| self.doc.is(a, "template") || self.doc.is(a, "svg")) {
+                    if self
+                        .doc
+                        .ancestors(n)
+                        .any(|a| self.doc.is(a, "template") || self.doc.is(a, "svg"))
+                    {
                         continue;
                     }
                     let css = self.doc.text_content(n);
                     let media = self.doc.attr(n, "media").map(str::to_string);
-                    self.sheets.push(Sheet { base: self.base.clone(), css: Some(css), media, pending: false, imports: Vec::new(), is_import: false });
+                    self.sheets.push(Sheet {
+                        base: self.base.clone(),
+                        css: Some(css),
+                        media,
+                        pending: false,
+                        imports: Vec::new(),
+                        is_import: false,
+                    });
                     let i = self.sheets.len() - 1;
                     self.scan_imports(i, fetcher);
                 }
                 "link" => {
                     let rel = self.doc.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
                     let rels: Vec<&str> = rel.split_whitespace().collect();
-                    if !rels.contains(&"stylesheet") || rels.contains(&"alternate") || self.doc.attr(n, "disabled").is_some() {
+                    if !rels.contains(&"stylesheet")
+                        || rels.contains(&"alternate")
+                        || self.doc.attr(n, "disabled").is_some()
+                    {
                         continue;
                     }
-                    let Some(href) = self.doc.attr(n, "href") else { continue };
-                    let Ok(u) = self.base.join(href.trim()) else { continue };
+                    let Some(href) = self.doc.attr(n, "href") else {
+                        continue;
+                    };
+                    let Ok(u) = self.base.join(href.trim()) else {
+                        continue;
+                    };
                     if self.sheets.len() >= MAX_SHEETS {
                         continue;
                     }
                     let media = self.doc.attr(n, "media").map(str::to_string);
-                    self.sheets.push(Sheet { base: u.clone(), css: None, media, pending: true, imports: Vec::new(), is_import: false });
+                    self.sheets.push(Sheet {
+                        base: u.clone(),
+                        css: None,
+                        media,
+                        pending: true,
+                        imports: Vec::new(),
+                        is_import: false,
+                    });
                     let i = self.sheets.len() - 1;
                     self.submit(fetcher, css_request(u), Res::Sheet(i));
                 }
@@ -222,7 +260,12 @@ impl Page {
                     }
                 }
                 "input" => {
-                    if self.doc.attr(n, "type").map(|t| t.eq_ignore_ascii_case("image")).unwrap_or(false) {
+                    if self
+                        .doc
+                        .attr(n, "type")
+                        .map(|t| t.eq_ignore_ascii_case("image"))
+                        .unwrap_or(false)
+                    {
                         if let Some(src) = self.doc.attr(n, "src").map(str::to_string) {
                             self.want_image(n, &src, 1.0, fetcher);
                         }
@@ -257,14 +300,19 @@ impl Page {
         };
         let key = u.to_string();
         self.bg_urls.insert(raw.to_string(), key.clone());
-        if !self.images.contains_key(&key) && self.images.len() < MAX_IMAGES && matches!(u.scheme.as_str(), "http" | "https" | "data" | "file") {
+        if !self.images.contains_key(&key)
+            && self.images.len() < MAX_IMAGES
+            && matches!(u.scheme.as_str(), "http" | "https" | "data" | "file")
+        {
             self.images.insert(key.clone(), Img::Pending);
             self.submit(fetcher, image_request(u), Res::Image(key));
         }
     }
 
     fn scan_imports(&mut self, i: usize, fetcher: &Fetcher) {
-        let Some(css) = self.sheets[i].css.as_ref() else { return };
+        let Some(css) = self.sheets[i].css.as_ref() else {
+            return;
+        };
         if !css.contains("@import") && !css.contains("@IMPORT") {
             return;
         }
@@ -283,7 +331,14 @@ impl Page {
                 break;
             }
             let media = (!media.trim().is_empty()).then_some(media);
-            self.sheets.push(Sheet { base: u.clone(), css: None, media, pending: true, imports: Vec::new(), is_import: true });
+            self.sheets.push(Sheet {
+                base: u.clone(),
+                css: None,
+                media,
+                pending: true,
+                imports: Vec::new(),
+                is_import: true,
+            });
             let j = self.sheets.len() - 1;
             self.sheets[i].imports.push(j);
             self.submit(fetcher, css_request(u), Res::Sheet(j));
@@ -309,21 +364,40 @@ impl Page {
 
     /// Handle a finished subresource request; returns a console warning
     /// when it failed.
-    pub fn on_fetch(&mut self, (id, result): FetchResult, fetcher: &Fetcher, decoder: &Decoder) -> Option<String> {
+    pub fn on_fetch(
+        &mut self,
+        (id, result): FetchResult,
+        fetcher: &Fetcher,
+        decoder: &Decoder,
+    ) -> Option<String> {
         let res = self.reqs.remove(&id)?;
         self.done += 1;
         let warn = match &result {
-            Ok(r) if !r.ok() => Some(format!("Failed to load resource: the server responded with a status of {} ({}) {}", r.status, r.status_text, r.url)),
-            Err(e) => Some(format!("Failed to load resource: {} ({})", e.message, match &res {
-                Res::Sheet(i) => self.sheets.get(*i).map(|s| s.base.to_string()).unwrap_or_default(),
-                Res::Image(u) => u.clone(),
-            })),
+            Ok(r) if !r.ok() => Some(format!(
+                "Failed to load resource: the server responded with a status of {} ({}) {}",
+                r.status, r.status_text, r.url
+            )),
+            Err(e) => Some(format!(
+                "Failed to load resource: {} ({})",
+                e.message,
+                match &res {
+                    Res::Sheet(i) => self
+                        .sheets
+                        .get(*i)
+                        .map(|s| s.base.to_string())
+                        .unwrap_or_default(),
+                    Res::Image(u) => u.clone(),
+                }
+            )),
             _ => None,
         };
         match res {
             Res::Sheet(i) => {
                 let css = match result {
-                    Ok(r) if r.ok() => Some(cs_net::charset::decode(&r.body, cs_net::charset::Encoding::Utf8)),
+                    Ok(r) if r.ok() => Some(cs_net::charset::decode(
+                        &r.body,
+                        cs_net::charset::Encoding::Utf8,
+                    )),
                     _ => None,
                 };
                 if let Some(s) = self.sheets.get_mut(i) {
@@ -351,13 +425,27 @@ impl Page {
     }
 
     /// Handle a decoded image; returns a console warning when decoding failed.
-    pub fn on_decoded(&mut self, id: u64, result: Result<cs_codec::RgbaImage, String>) -> Option<String> {
+    pub fn on_decoded(
+        &mut self,
+        id: u64,
+        result: Result<cs_codec::RgbaImage, String>,
+    ) -> Option<String> {
         let url = self.decodes.remove(&id)?;
         self.done += 1;
         let (entry, warn) = match result {
-            Ok(img) if img.width > 0 && img.height > 0 => (Img::Loaded(Arc::new(Raster { width: img.width, height: img.height, rgba: img.data })), None),
+            Ok(img) if img.width > 0 && img.height > 0 => (
+                Img::Loaded(Arc::new(Raster {
+                    width: img.width,
+                    height: img.height,
+                    rgba: img.data,
+                })),
+                None,
+            ),
             Ok(_) => (Img::Failed, Some(format!("Empty image: {url}"))),
-            Err(e) => (Img::Failed, Some(format!("Cannot decode image ({e}): {url}"))),
+            Err(e) => (
+                Img::Failed,
+                Some(format!("Cannot decode image ({e}): {url}")),
+            ),
         };
         self.images.insert(url, entry);
         self.layout_dirty = true;
@@ -395,7 +483,15 @@ impl Page {
             }
             hover |= css.contains(":hover");
             let base = s.base.clone();
-            self.cascade.add_author_sheet(css, &|u: &str| base.join(u).map(|x| x.to_string()).unwrap_or_else(|_| u.to_string()), media);
+            self.cascade.add_author_sheet(
+                css,
+                &|u: &str| {
+                    base.join(u)
+                        .map(|x| x.to_string())
+                        .unwrap_or_else(|_| u.to_string())
+                },
+                media,
+            );
         }
         self.has_hover_rules = hover;
     }
@@ -408,7 +504,13 @@ impl Page {
         }
         let styles = self.cascade.compute(&self.doc, media, state);
         let mut bgs: Vec<String> = Vec::new();
-        for s in styles.styles.iter().flatten().chain(styles.before.values()).chain(styles.after.values()) {
+        for s in styles
+            .styles
+            .iter()
+            .flatten()
+            .chain(styles.before.values())
+            .chain(styles.after.values())
+        {
             if let BgImage::Url(u) = &s.background_image {
                 if !self.bg_urls.contains_key(u.as_str()) {
                     bgs.push(u.clone());
@@ -430,7 +532,9 @@ impl Page {
         let state = |n: NodeId| -> ImageState {
             match nodes.get(&n) {
                 Some((u, d)) => match images.get(u) {
-                    Some(Img::Loaded(r)) => ImageState::Loaded(r.width as f32 / d, r.height as f32 / d),
+                    Some(Img::Loaded(r)) => {
+                        ImageState::Loaded(r.width as f32 / d, r.height as f32 / d)
+                    }
                     Some(Img::Failed) => ImageState::Broken,
                     _ => ImageState::Loading,
                 },
@@ -444,7 +548,10 @@ impl Page {
     }
 
     pub fn max_scroll(&self, vw: f32, vh: f32) -> (f32, f32) {
-        ((self.layout.width - vw).max(0.0), (self.layout.height - vh).max(0.0))
+        (
+            (self.layout.width - vw).max(0.0),
+            (self.layout.height - vh).max(0.0),
+        )
     }
 
     pub fn clamp_scroll(&mut self, vw: f32, vh: f32) {
@@ -454,7 +561,16 @@ impl Page {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn paint(&mut self, frame: &mut Frame, fonts: &FontDb, scale: f32, focus: Option<NodeId>, caret: Option<usize>, highlights: &[Rect], current: Option<Rect>) {
+    pub fn paint(
+        &mut self,
+        frame: &mut Frame,
+        fonts: &FontDb,
+        scale: f32,
+        focus: Option<NodeId>,
+        caret: Option<usize>,
+        highlights: &[Rect],
+        current: Option<Rect>,
+    ) {
         let images = &self.images;
         let nodes = &self.img_nodes;
         let bg_urls = &self.bg_urls;
@@ -494,7 +610,11 @@ impl Page {
         if frag.is_empty() {
             return None;
         }
-        self.doc.get_element_by_id(&frag).or_else(|| self.doc.descendants(ROOT).find(|&n| self.doc.is(n, "a") && self.doc.attr(n, "name") == Some(frag.as_str())))
+        self.doc.get_element_by_id(&frag).or_else(|| {
+            self.doc
+                .descendants(ROOT)
+                .find(|&n| self.doc.is(n, "a") && self.doc.attr(n, "name") == Some(frag.as_str()))
+        })
     }
 
     /// Document rect of an element (union of its fragments).

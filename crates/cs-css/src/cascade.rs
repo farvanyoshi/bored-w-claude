@@ -106,7 +106,9 @@ fn resolve_rule_urls(rules: &mut [Rule], resolve: &dyn Fn(&str) -> String) {
                     resolve_urls(&mut d.value, resolve);
                 }
             }
-            Rule::Media { rules, .. } | Rule::Supports { rules, .. } | Rule::Group { rules } => resolve_rule_urls(rules, resolve),
+            Rule::Media { rules, .. } | Rule::Supports { rules, .. } | Rule::Group { rules } => {
+                resolve_rule_urls(rules, resolve)
+            }
             Rule::Import { url, .. } => *url = resolve(url),
             Rule::Other => {}
         }
@@ -120,10 +122,25 @@ fn accepts(name: &str, value: &[Cv]) -> bool {
     }
     let mut s = ComputedStyle::default();
     let p = ComputedStyle::default();
-    let u = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 1000.0, vh: 800.0 };
+    let u = UnitCtx {
+        font_size: 16.0,
+        root_font_size: 16.0,
+        vw: 1000.0,
+        vh: 800.0,
+    };
     // properties we parse but treat as no-ops are still "supported"
-    matches!(name, "transform" | "transition" | "animation" | "box-shadow" | "filter" | "backdrop-filter" | "outline" | "will-change" | "contain")
-        || s.apply(name, value, &p, &u)
+    matches!(
+        name,
+        "transform"
+            | "transition"
+            | "animation"
+            | "box-shadow"
+            | "filter"
+            | "backdrop-filter"
+            | "outline"
+            | "will-change"
+            | "contain"
+    ) || s.apply(name, value, &p, &u)
 }
 
 fn substitute(value: &[Cv], custom: &HashMap<String, Vec<Cv>>, depth: u32) -> Option<Vec<Cv>> {
@@ -143,7 +160,9 @@ fn substitute(value: &[Cv], custom: &HashMap<String, Vec<Cv>>, depth: u32) -> Op
                             return None;
                         }
                         // fallback = everything after the first comma
-                        let comma = args.iter().position(|c| matches!(c, Cv::Tok(Token::Comma)))?;
+                        let comma = args
+                            .iter()
+                            .position(|c| matches!(c, Cv::Tok(Token::Comma)))?;
                         out.extend(substitute(&args[comma + 1..], custom, depth + 1)?);
                     }
                 }
@@ -166,20 +185,32 @@ fn has_var(v: &[Cv]) -> bool {
 
 /// HTML presentational attributes mapped to CSS (WHATWG rendering §15).
 fn presentational_hints(doc: &Document, el: NodeId) -> String {
-    let Some(e) = doc.element(el) else { return String::new() };
+    let Some(e) = doc.element(el) else {
+        return String::new();
+    };
     let mut css = String::new();
     let a = |n: &str| e.attr(n);
     let len = |v: &str| -> Option<String> {
         let v = v.trim();
-        let num: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let num: String = v
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
         if num.is_empty() {
             return None;
         }
-        Some(if v[num.len()..].starts_with('%') { format!("{num}%") } else { format!("{num}px") })
+        Some(if v[num.len()..].starts_with('%') {
+            format!("{num}%")
+        } else {
+            format!("{num}px")
+        })
     };
     let tag = e.name.as_str();
     if let Some(c) = a("bgcolor").and_then(parse_legacy_color) {
-        if matches!(tag, "body" | "table" | "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "marquee") {
+        if matches!(
+            tag,
+            "body" | "table" | "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "marquee"
+        ) {
             css.push_str(&format!("background-color: rgb({},{},{});", c.r, c.g, c.b));
         }
     }
@@ -188,20 +219,56 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
             css.push_str(&format!("color: rgb({},{},{});", c.r, c.g, c.b));
         }
         if let Some(b) = a("background") {
-            css.push_str(&format!("background-image: url(\"{}\");", b.replace('"', "%22")));
+            css.push_str(&format!(
+                "background-image: url(\"{}\");",
+                b.replace('"', "%22")
+            ));
         }
-        for (attr, prop) in [("marginwidth", "margin-left"), ("leftmargin", "margin-left"), ("topmargin", "margin-top"), ("marginheight", "margin-top")] {
+        for (attr, prop) in [
+            ("marginwidth", "margin-left"),
+            ("leftmargin", "margin-left"),
+            ("topmargin", "margin-top"),
+            ("marginheight", "margin-top"),
+        ] {
             if let Some(v) = a(attr).and_then(len) {
                 css.push_str(&format!("{prop}: {v};"));
             }
         }
     }
-    if matches!(tag, "table" | "td" | "th" | "col" | "img" | "iframe" | "embed" | "object" | "video" | "canvas" | "hr" | "pre" | "image") {
+    if matches!(
+        tag,
+        "table"
+            | "td"
+            | "th"
+            | "col"
+            | "img"
+            | "iframe"
+            | "embed"
+            | "object"
+            | "video"
+            | "canvas"
+            | "hr"
+            | "pre"
+            | "image"
+    ) {
         if let Some(w) = a("width").and_then(len) {
             css.push_str(&format!("width: {w};"));
         }
     }
-    if matches!(tag, "table" | "td" | "th" | "tr" | "img" | "iframe" | "embed" | "object" | "video" | "canvas" | "image") {
+    if matches!(
+        tag,
+        "table"
+            | "td"
+            | "th"
+            | "tr"
+            | "img"
+            | "iframe"
+            | "embed"
+            | "object"
+            | "video"
+            | "canvas"
+            | "image"
+    ) {
         if let Some(h) = a("height").and_then(len) {
             css.push_str(&format!("height: {h};"));
         }
@@ -210,13 +277,17 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
         css.push_str("white-space: nowrap;");
     }
     if let Some(v) = a("valign") {
-        if matches!(tag, "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "col") {
+        if matches!(
+            tag,
+            "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "col"
+        ) {
             css.push_str(&format!("vertical-align: {};", v.to_ascii_lowercase()));
         }
     }
     if let Some(al) = a("align").map(|s| s.to_ascii_lowercase()) {
         match tag {
-            "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "caption" | "legend" => {
+            "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th" | "tr"
+            | "tbody" | "thead" | "tfoot" | "caption" | "legend" => {
                 let v = match al.as_str() {
                     "center" | "middle" => "-webkit-center",
                     "left" => "-webkit-left",
@@ -263,7 +334,11 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
     }
     if tag == "table" {
         if let Some(b) = a("border") {
-            let w = if b.trim().is_empty() { "1px".to_string() } else { len(b).unwrap_or("1px".into()) };
+            let w = if b.trim().is_empty() {
+                "1px".to_string()
+            } else {
+                len(b).unwrap_or("1px".into())
+            };
             if w != "0px" {
                 css.push_str(&format!("border: {w} outset gray;"));
             }
@@ -290,7 +365,13 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
             css.push_str(&format!("color: rgb({},{},{});", c.r, c.g, c.b));
         }
         if let Some(f) = a("face") {
-            css.push_str(&format!("font-family: {};", f.split(',').map(|x| format!("\"{}\"", x.trim().replace('"', ""))).collect::<Vec<_>>().join(",")));
+            css.push_str(&format!(
+                "font-family: {};",
+                f.split(',')
+                    .map(|x| format!("\"{}\"", x.trim().replace('"', "")))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
         }
         if let Some(s) = a("size") {
             let s = s.trim();
@@ -315,7 +396,10 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
     }
     if tag == "hr" {
         if let Some(c) = a("color").and_then(parse_legacy_color) {
-            css.push_str(&format!("border-color: rgb({0},{1},{2}); background-color: rgb({0},{1},{2});", c.r, c.g, c.b));
+            css.push_str(&format!(
+                "border-color: rgb({0},{1},{2}); background-color: rgb({0},{1},{2});",
+                c.r, c.g, c.b
+            ));
         }
         if a("noshade").is_some() {
             css.push_str("border-style: solid; background-color: gray;");
@@ -342,7 +426,10 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
     }
     if tag == "input" {
         if let Some(sz) = a("size").and_then(|s| s.trim().parse::<f32>().ok()) {
-            if matches!(a("type").map(|t| t.to_ascii_lowercase()).as_deref(), None | Some("text" | "search" | "email" | "url" | "password" | "tel" | "number")) {
+            if matches!(
+                a("type").map(|t| t.to_ascii_lowercase()).as_deref(),
+                None | Some("text" | "search" | "email" | "url" | "password" | "tel" | "number")
+            ) {
                 css.push_str(&format!("width: {}em;", (sz * 0.55).max(1.0)));
             }
         }
@@ -364,7 +451,10 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
 impl Cascade {
     pub fn new() -> Cascade {
         Cascade {
-            sheets: vec![Sheet { rules: parse_stylesheet(UA_CSS), origin: Origin::UserAgent }],
+            sheets: vec![Sheet {
+                rules: parse_stylesheet(UA_CSS),
+                origin: Origin::UserAgent,
+            }],
             compiled: None,
             inline_cache: HashMap::new(),
         }
@@ -373,7 +463,12 @@ impl Cascade {
     /// Add an author stylesheet. Relative URLs are resolved with
     /// `resolve`. Returns the absolute URLs of `@import`ed sheets whose
     /// media query matches (the caller fetches and adds them).
-    pub fn add_author_sheet(&mut self, css: &str, resolve: &dyn Fn(&str) -> String, ctx: &MediaContext) -> Vec<String> {
+    pub fn add_author_sheet(
+        &mut self,
+        css: &str,
+        resolve: &dyn Fn(&str) -> String,
+        ctx: &MediaContext,
+    ) -> Vec<String> {
         let mut rules = parse_stylesheet(css);
         resolve_rule_urls(&mut rules, resolve);
         let imports = rules
@@ -383,7 +478,10 @@ impl Cascade {
                 _ => None,
             })
             .collect();
-        self.sheets.push(Sheet { rules, origin: Origin::Author });
+        self.sheets.push(Sheet {
+            rules,
+            origin: Origin::Author,
+        });
         self.compiled = None;
         imports
     }
@@ -395,7 +493,10 @@ impl Cascade {
     }
 
     pub fn author_sheet_count(&self) -> usize {
-        self.sheets.iter().filter(|s| s.origin == Origin::Author).count()
+        self.sheets
+            .iter()
+            .filter(|s| s.origin == Origin::Author)
+            .count()
     }
 
     fn compile(&mut self, ctx: &MediaContext) {
@@ -404,11 +505,19 @@ impl Cascade {
         }
         let mut c = Compiled::default();
         let mut order = 0u32;
-        fn walk(rules: &[Rule], origin: Origin, ctx: &MediaContext, c: &mut Compiled, order: &mut u32) {
+        fn walk(
+            rules: &[Rule],
+            origin: Origin,
+            ctx: &MediaContext,
+            c: &mut Compiled,
+            order: &mut u32,
+        ) {
             for r in rules {
                 match r {
                     Rule::Style { prelude, decls } => {
-                        let Some(sels) = parse_selector_list(prelude) else { continue };
+                        let Some(sels) = parse_selector_list(prelude) else {
+                            continue;
+                        };
                         if decls.is_empty() {
                             continue;
                         }
@@ -425,7 +534,12 @@ impl Cascade {
                             } else {
                                 c.universal.push(idx);
                             }
-                            c.rules.push(CompiledRule { selector: s, decls: decls.clone(), origin, order: *order });
+                            c.rules.push(CompiledRule {
+                                selector: s,
+                                decls: decls.clone(),
+                                origin,
+                                order: *order,
+                            });
                             *order += 1;
                         }
                     }
@@ -451,16 +565,27 @@ impl Cascade {
     }
 
     /// Compute styles for every element of `doc`.
-    pub fn compute(&mut self, doc: &Document, ctx: &MediaContext, state: &ElementState) -> StyleMap {
+    pub fn compute(
+        &mut self,
+        doc: &Document,
+        ctx: &MediaContext,
+        state: &ElementState,
+    ) -> StyleMap {
         self.compile(ctx);
-        let mut map = StyleMap { styles: vec![None; doc.nodes.len()], ..Default::default() };
-        let Some(root) = doc.document_element() else { return map };
+        let mut map = StyleMap {
+            styles: vec![None; doc.nodes.len()],
+            ..Default::default()
+        };
+        let Some(root) = doc.document_element() else {
+            return map;
+        };
         let initial = ComputedStyle::default();
         // pre-order traversal with an explicit stack of (node, parent style)
         let mut stack: Vec<(NodeId, Arc<ComputedStyle>)> = vec![(root, Arc::new(initial))];
         let mut root_font = 16.0;
         while let Some((el, parent)) = stack.pop() {
-            let (style, before, after) = self.compute_element(doc, el, &parent, root_font, ctx, state);
+            let (style, before, after) =
+                self.compute_element(doc, el, &parent, root_font, ctx, state);
             if el == root {
                 root_font = style.font_size;
             }
@@ -505,7 +630,9 @@ impl Cascade {
         ctx: &MediaContext,
         state: &ElementState,
     ) -> (ComputedStyle, Option<ComputedStyle>, Option<ComputedStyle>) {
-        let Some(e) = doc.element(el) else { return (ComputedStyle::inherit_from(parent), None, None) };
+        let Some(e) = doc.element(el) else {
+            return (ComputedStyle::inherit_from(parent), None, None);
+        };
         let compiled = &self.compiled.as_ref().unwrap().1;
         // candidate rules
         let mut cands: Vec<u32> = compiled.universal.clone();
@@ -525,13 +652,25 @@ impl Cascade {
         cands.sort_unstable();
         cands.dedup();
         // (rank, specificity, order, decls, pseudo)
-        type M = (u8, (u32, u32, u32), u32, Arc<Vec<Declaration>>, Option<PseudoElement>);
+        type M = (
+            u8,
+            (u32, u32, u32),
+            u32,
+            Arc<Vec<Declaration>>,
+            Option<PseudoElement>,
+        );
         let mut matched: Vec<M> = Vec::new();
         for &i in &cands {
             let r = &compiled.rules[i as usize];
             if matches(&r.selector, doc, el, state) {
                 let normal_rank = if r.origin == Origin::UserAgent { 0 } else { 2 };
-                matched.push((normal_rank, r.selector.specificity, r.order, r.decls.clone(), r.selector.pseudo_element));
+                matched.push((
+                    normal_rank,
+                    r.selector.specificity,
+                    r.order,
+                    r.decls.clone(),
+                    r.selector.pseudo_element,
+                ));
             }
         }
         let hints = presentational_hints(doc, el);
@@ -543,7 +682,14 @@ impl Cascade {
             matched.push((3, (0, 0, 0), u32::MAX, d, None));
         }
         // expand to individual declarations with importance ranks
-        let mut decls: Vec<(u8, (u32, u32, u32), u32, usize, &Declaration, Option<PseudoElement>)> = Vec::new();
+        let mut decls: Vec<(
+            u8,
+            (u32, u32, u32),
+            u32,
+            usize,
+            &Declaration,
+            Option<PseudoElement>,
+        )> = Vec::new();
         for (mi, m) in matched.iter().enumerate() {
             for d in m.3.iter() {
                 let rank = if d.important {
@@ -561,16 +707,32 @@ impl Cascade {
         decls.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
 
         let mut style = ComputedStyle::inherit_from(parent);
-        self.apply_decls(&mut style, parent, decls.iter().filter(|d| d.5.is_none()).map(|d| d.4), root_font, ctx);
+        self.apply_decls(
+            &mut style,
+            parent,
+            decls.iter().filter(|d| d.5.is_none()).map(|d| d.4),
+            root_font,
+            ctx,
+        );
         // generated content
-        let pseudo = |which: PseudoElement, base: &ComputedStyle, this: &mut Self| -> Option<ComputedStyle> {
+        let pseudo = |which: PseudoElement,
+                      base: &ComputedStyle,
+                      this: &mut Self|
+         -> Option<ComputedStyle> {
             if !decls.iter().any(|d| d.5 == Some(which)) {
                 return None;
             }
             let mut ps = ComputedStyle::inherit_from(base);
-            this.apply_decls(&mut ps, base, decls.iter().filter(|d| d.5 == Some(which)).map(|d| d.4), root_font, ctx);
+            this.apply_decls(
+                &mut ps,
+                base,
+                decls.iter().filter(|d| d.5 == Some(which)).map(|d| d.4),
+                root_font,
+                ctx,
+            );
             match &ps.content {
-                crate::style::Content::Items(v) if !v.is_empty() || ps.display != Display::Inline => {}
+                crate::style::Content::Items(v)
+                    if !v.is_empty() || ps.display != Display::Inline => {}
                 _ => return None,
             }
             if ps.display == Display::None {
@@ -581,7 +743,10 @@ impl Cascade {
         let before = pseudo(PseudoElement::Before, &style, self);
         let after = pseudo(PseudoElement::After, &style, self);
         // replaced elements and others never generate content
-        if matches!(e.name.as_str(), "img" | "input" | "br" | "hr" | "textarea" | "select" | "iframe" | "video" | "canvas") {
+        if matches!(
+            e.name.as_str(),
+            "img" | "input" | "br" | "hr" | "textarea" | "select" | "iframe" | "video" | "canvas"
+        ) {
             return (style, None, None);
         }
         (style, before, after)
@@ -596,7 +761,8 @@ impl Cascade {
         ctx: &MediaContext,
     ) {
         // 1. custom properties
-        let customs: Vec<&Declaration> = decls.clone().filter(|d| d.name.starts_with("--")).collect();
+        let customs: Vec<&Declaration> =
+            decls.clone().filter(|d| d.name.starts_with("--")).collect();
         if !customs.is_empty() {
             let mut map = (*parent.custom).clone();
             for d in &customs {
@@ -627,8 +793,16 @@ impl Cascade {
             }
         };
         // 2. font-size first (em units in other properties depend on it)
-        let u0 = UnitCtx { font_size: parent.font_size, root_font_size: root_font, vw: ctx.width, vh: ctx.height };
-        let fs_decls: Vec<&Declaration> = decls.clone().filter(|d| d.name == "font-size" || d.name == "font").collect();
+        let u0 = UnitCtx {
+            font_size: parent.font_size,
+            root_font_size: root_font,
+            vw: ctx.width,
+            vh: ctx.height,
+        };
+        let fs_decls: Vec<&Declaration> = decls
+            .clone()
+            .filter(|d| d.name == "font-size" || d.name == "font")
+            .collect();
         for d in fs_decls.iter().rev() {
             let mut scratch = style.clone();
             if let Some(v) = value_of(d) {
@@ -639,7 +813,10 @@ impl Cascade {
             }
         }
         // 3. everything in cascade order
-        let u = UnitCtx { font_size: style.font_size, ..u0 };
+        let u = UnitCtx {
+            font_size: style.font_size,
+            ..u0
+        };
         for d in decls {
             if d.name.starts_with("--") {
                 continue;
@@ -654,11 +831,18 @@ impl Cascade {
 
 /// Is `n` rendered? (Has a style and isn't display:none.)
 pub fn is_rendered(styles: &StyleMap, n: NodeId) -> bool {
-    styles.get(n).map(|s| s.display != Display::None).unwrap_or(false)
+    styles
+        .get(n)
+        .map(|s| s.display != Display::None)
+        .unwrap_or(false)
 }
 
 /// Convenience: style of a text node = its parent element's style.
-pub fn text_style<'a>(doc: &Document, styles: &'a StyleMap, text: NodeId) -> Option<&'a Arc<ComputedStyle>> {
+pub fn text_style<'a>(
+    doc: &Document,
+    styles: &'a StyleMap,
+    text: NodeId,
+) -> Option<&'a Arc<ComputedStyle>> {
     match doc.node(text).data {
         NodeData::Text(_) => doc.parent(text).and_then(|p| styles.get(p)),
         _ => styles.get(text),

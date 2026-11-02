@@ -54,7 +54,11 @@ pub(crate) fn outer_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let (mut mn, mut mx) = if b.is_replaced() {
         content_sizes(ctx, b)
     } else if let Some(w) = block::spec_width(s, None, pb) {
-        let w = if matches!(b.kind, BoxKind::Block(BlockKind::Table)) { w.max(content_sizes(ctx, b).0) } else { w };
+        let w = if matches!(b.kind, BoxKind::Block(BlockKind::Table)) {
+            w.max(content_sizes(ctx, b).0)
+        } else {
+            w
+        };
         (w, w)
     } else {
         content_sizes(ctx, b)

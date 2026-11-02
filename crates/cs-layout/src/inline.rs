@@ -6,7 +6,10 @@
 
 use std::sync::Arc;
 
-use cs_css::style::{BorderStyle, LineHeight, Overflow, Position, TextAlign, TextTransform, VerticalAlign, WhiteSpace};
+use cs_css::style::{
+    BorderStyle, LineHeight, Overflow, Position, TextAlign, TextTransform, VerticalAlign,
+    WhiteSpace,
+};
 use cs_css::ComputedStyle;
 use cs_dom::NodeId;
 use cs_font::ShapedRun;
@@ -82,7 +85,32 @@ fn is_cjk(c: char) -> bool {
 }
 
 fn no_break_before(c: char) -> bool {
-    matches!(c, '、' | '。' | '，' | '．' | '）' | '」' | '』' | '】' | '〕' | '！' | '？' | '：' | '；' | 'ー' | '々' | ')' | ']' | '}' | ',' | '.' | '!' | '?' | ':' | ';')
+    matches!(
+        c,
+        '、' | '。'
+            | '，'
+            | '．'
+            | '）'
+            | '」'
+            | '』'
+            | '】'
+            | '〕'
+            | '！'
+            | '？'
+            | '：'
+            | '；'
+            | 'ー'
+            | '々'
+            | ')'
+            | ']'
+            | '}'
+            | ','
+            | '.'
+            | '!'
+            | '?'
+            | ':'
+            | ';'
+    )
 }
 
 fn no_break_after(c: char) -> bool {
@@ -103,12 +131,17 @@ fn compute_breaks(text: &str, s: &ComputedStyle) -> Vec<usize> {
         let brk = match c {
             ' ' => next != Some(' '),
             '\u{200B}' => true,
-            '-' | '\u{2010}' | '\u{2013}' => prev.is_some_and(|p| p.is_alphanumeric()) && next.is_some_and(|n| n.is_alphabetic()),
+            '-' | '\u{2010}' | '\u{2013}' => {
+                prev.is_some_and(|p| p.is_alphanumeric()) && next.is_some_and(|n| n.is_alphabetic())
+            }
             _ => match next {
                 None => false,
                 Some(n) => {
                     (s.break_all && !n.is_whitespace() && !c.is_whitespace())
-                        || ((is_cjk(c) || is_cjk(n)) && n != ' ' && !no_break_before(n) && !no_break_after(c))
+                        || ((is_cjk(c) || is_cjk(n))
+                            && n != ' '
+                            && !no_break_before(n)
+                            && !no_break_after(c))
                 }
             },
         };
@@ -206,7 +239,11 @@ impl<'a> Collector<'a> {
 
     fn collapse(&mut self, line: &str, out: &mut String) {
         for ch in line.chars() {
-            let ch = if matches!(ch, '\n' | '\r' | '\t' | '\x0C') { ' ' } else { ch };
+            let ch = if matches!(ch, '\n' | '\r' | '\t' | '\x0C') {
+                ' '
+            } else {
+                ch
+            };
             if ch == ' ' {
                 if self.prev_space {
                     continue;
@@ -305,7 +342,12 @@ impl<'a> Collector<'a> {
 /// Collect the inline items of the block container `b`.
 pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
     let deco = ctx.deco.borrow().last().copied().unwrap_or_default();
-    let mut c = Collector { raw: Vec::new(), prev_space: true, word_start: true, col: 0 };
+    let mut c = Collector {
+        raw: Vec::new(),
+        prev_space: true,
+        word_start: true,
+        col: 0,
+    };
     c.walk(b, deco);
     c.trim_last_space();
     c.raw
@@ -320,10 +362,23 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
                 let font = ctx.font(s);
                 let mut run = ctx.shape(&font, &t.text);
                 if s.letter_spacing != 0.0 || s.word_spacing != 0.0 {
-                    run = Arc::new(apply_spacing(&run, &t.text, s.letter_spacing, s.word_spacing));
+                    run = Arc::new(apply_spacing(
+                        &run,
+                        &t.text,
+                        s.letter_spacing,
+                        s.word_spacing,
+                    ));
                 }
                 let breaks = compute_breaks(&t.text, s);
-                Some(Item::Text(TextItem { b: t.b, text: t.text, font, run, breaks, deco: t.deco, dom: t.dom }))
+                Some(Item::Text(TextItem {
+                    b: t.b,
+                    text: t.text,
+                    font,
+                    run,
+                    breaks,
+                    deco: t.deco,
+                    dom: t.dom,
+                }))
             }
         })
         .collect()
@@ -441,7 +496,12 @@ struct Piece {
 
 impl Piece {
     fn new(kind: PieceKind, w: f32) -> Piece {
-        Piece { kind, w, x: 0.0, justify: 0.0 }
+        Piece {
+            kind,
+            w,
+            x: 0.0,
+            justify: 0.0,
+        }
     }
 }
 
@@ -489,7 +549,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         if self.started {
             return;
         }
-        let (l, r) = self.floats.band(self.by + self.y, self.strut_h, self.bx, self.bx + self.cw);
+        let (l, r) = self
+            .floats
+            .band(self.by + self.y, self.strut_h, self.bx, self.bx + self.cw);
         self.left = l - self.bx;
         self.right = r - self.bx;
         self.started = true;
@@ -501,7 +563,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
 
     fn line_has_content(&self) -> bool {
         self.line.iter().any(|p| match p.kind {
-            PieceKind::Text { .. } | PieceKind::Atomic { .. } | PieceKind::Break => p.w > 0.0 || matches!(p.kind, PieceKind::Atomic { .. } | PieceKind::Break),
+            PieceKind::Text { .. } | PieceKind::Atomic { .. } | PieceKind::Break => {
+                p.w > 0.0 || matches!(p.kind, PieceKind::Atomic { .. } | PieceKind::Break)
+            }
             _ => p.w > 0.0,
         })
     }
@@ -519,7 +583,12 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
 
     fn box_of(&self, item: usize) -> &'a LBox {
         match self.items[item] {
-            Item::Open(b) | Item::Close(b) | Item::Atomic(b) | Item::Break(b) | Item::Float(b) | Item::Abs(b) => b,
+            Item::Open(b)
+            | Item::Close(b)
+            | Item::Atomic(b)
+            | Item::Break(b)
+            | Item::Float(b)
+            | Item::Abs(b) => b,
             Item::Text(ref t) => t.b,
         }
     }
@@ -537,7 +606,13 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         }
         // an empty line next to floats: move down until the segment fits
         let mut guard = 0;
-        while !self.line_has_content() && need > self.avail() + 0.01 && self.floats.intrudes(self.by + self.y, self.strut_h, self.bx, self.bx + self.cw) && guard < 100 {
+        while !self.line_has_content()
+            && need > self.avail() + 0.01
+            && self
+                .floats
+                .intrudes(self.by + self.y, self.strut_h, self.bx, self.bx + self.cw)
+            && guard < 100
+        {
             guard += 1;
             match self.floats.next_bottom(self.by + self.y) {
                 Some(ny) => {
@@ -585,7 +660,14 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                             }
                         }
                         let w = t.width(start, end);
-                        self.line.push(Piece::new(PieceKind::Text { item, a: start, b: end }, w));
+                        self.line.push(Piece::new(
+                            PieceKind::Text {
+                                item,
+                                a: start,
+                                b: end,
+                            },
+                            w,
+                        ));
                         self.line_w += w;
                         start = end;
                         if start < b {
@@ -627,7 +709,14 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                         let t = self.text(i);
                         let w = t.width(pos, bp);
                         let trail = w - t.width(pos, t.trim_end(pos, bp));
-                        self.push_seg(Piece::new(PieceKind::Text { item: i, a: pos, b: bp }, w));
+                        self.push_seg(Piece::new(
+                            PieceKind::Text {
+                                item: i,
+                                a: pos,
+                                b: bp,
+                            },
+                            w,
+                        ));
                         self.seg_trail = trail;
                         if is_break {
                             self.commit();
@@ -685,7 +774,16 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         let est = mx.min(self.cw).max(mn);
         let used = self.line_w + self.seg_w;
         if used == 0.0 || used + est <= self.avail() + 0.01 {
-            let f = block::place_float(self.ctx, b, self.cw, self.ch, self.floats, self.bx, self.by, self.y);
+            let f = block::place_float(
+                self.ctx,
+                b,
+                self.cw,
+                self.ch,
+                self.floats,
+                self.bx,
+                self.by,
+                self.y,
+            );
             self.out.children.push(f);
             self.started = false;
             self.start_line();
@@ -697,7 +795,16 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
     fn place_pending_floats(&mut self) {
         for i in std::mem::take(&mut self.pending_floats) {
             let b = self.box_of(i);
-            let f = block::place_float(self.ctx, b, self.cw, self.ch, self.floats, self.bx, self.by, self.y);
+            let f = block::place_float(
+                self.ctx,
+                b,
+                self.cw,
+                self.ch,
+                self.floats,
+                self.bx,
+                self.by,
+                self.y,
+            );
             self.out.children.push(f);
         }
     }
@@ -728,10 +835,21 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     None
                 }
             }
-            BoxKind::Control(c) if !matches!(c, crate::Control::Checkbox(_) | crate::Control::Radio(_)) => {
+            BoxKind::Control(c)
+                if !matches!(c, crate::Control::Checkbox(_) | crate::Control::Radio(_)) =>
+            {
                 let fi = self.ctx.font(s);
-                let inner = laid.frag.rect.h - laid.frag.border[0] - laid.frag.border[2] - laid.frag.padding[0] - laid.frag.padding[2];
-                Some(laid.frag.border[0] + laid.frag.padding[0] + (inner - (fi.m.ascent + fi.m.descent)) / 2.0 + fi.m.ascent)
+                let inner = laid.frag.rect.h
+                    - laid.frag.border[0]
+                    - laid.frag.border[2]
+                    - laid.frag.padding[0]
+                    - laid.frag.padding[2];
+                Some(
+                    laid.frag.border[0]
+                        + laid.frag.padding[0]
+                        + (inner - (fi.m.ascent + fi.m.descent)) / 2.0
+                        + fi.m.ascent,
+                )
             }
             _ => None,
         };
@@ -777,13 +895,19 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     PieceKind::Open { item } => self.open.push(item),
                     PieceKind::Close { item } => {
                         let b = self.box_of(item);
-                        if let Some(pos) = self.open.iter().rposition(|&o| std::ptr::eq(self.box_of(o), b)) {
+                        if let Some(pos) = self
+                            .open
+                            .iter()
+                            .rposition(|&o| std::ptr::eq(self.box_of(o), b))
+                        {
                             self.open.remove(pos);
                         }
                     }
                     PieceKind::Abs { item } => {
                         let cb = self.positioned_cb(&[]);
-                        let ph = self.ctx.defer_abs(self.box_of(item), cb, self.left + indent, self.y);
+                        let ph =
+                            self.ctx
+                                .defer_abs(self.box_of(item), cb, self.left + indent, self.y);
                         self.out.children.push(ph);
                     }
                     _ => {}
@@ -800,7 +924,11 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         let s = &self.root.style;
         let mut align = s.text_align;
         if align == TextAlign::Justify && last {
-            align = if s.text_align_last_end { TextAlign::Right } else { TextAlign::Left };
+            align = if s.text_align_last_end {
+                TextAlign::Right
+            } else {
+                TextAlign::Left
+            };
         }
         let free = avail - used;
         let mut x = self.left + indent;
@@ -811,7 +939,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 let count: usize = pieces
                     .iter()
                     .map(|p| match p.kind {
-                        PieceKind::Text { item, a, b } => self.text(item).text[a..b].matches(' ').count(),
+                        PieceKind::Text { item, a, b } => {
+                            self.text(item).text[a..b].matches(' ').count()
+                        }
                         _ => 0,
                     })
                     .sum();
@@ -849,14 +979,20 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         for &item in &replay {
             let b = self.box_of(item);
             let fi = self.ctx.font(&b.style);
-            let (ps, pf) = stack.last().map(|(_, s, f)| (*s, f.clone())).unwrap_or((0.0, rf.clone()));
+            let (ps, pf) = stack
+                .last()
+                .map(|(_, s, f)| (*s, f.clone()))
+                .unwrap_or((0.0, rf.clone()));
             stack.push((item, ps + Self::va_shift(&b.style, &fi, &pf), fi));
         }
         let mut tops: Vec<f32> = vec![0.0; pieces.len()];
         let mut shifts: Vec<f32> = vec![0.0; pieces.len()];
         let mut deferred: Vec<(usize, bool, f32)> = Vec::new();
         for (k, p) in pieces.iter().enumerate() {
-            let (ps, pf) = stack.last().map(|(_, s, f)| (*s, f.clone())).unwrap_or((0.0, rf.clone()));
+            let (ps, pf) = stack
+                .last()
+                .map(|(_, s, f)| (*s, f.clone()))
+                .unwrap_or((0.0, rf.clone()));
             match p.kind {
                 PieceKind::Open { item } => {
                     let b = self.box_of(item);
@@ -889,7 +1025,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 }
                 PieceKind::Atomic { item } => {
                     let b = self.box_of(item);
-                    let Some(laid) = self.atomics[item].as_ref() else { continue };
+                    let Some(laid) = self.atomics[item].as_ref() else {
+                        continue;
+                    };
                     let hgt = laid.outer_h();
                     let bl = self.atomic_baseline(b, laid);
                     let t = match &b.style.vertical_align {
@@ -906,7 +1044,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                         VerticalAlign::TextBottom => ps + pf.m.descent - hgt,
                         VerticalAlign::Sub => ps + pf.spec.size * 0.2 - bl,
                         VerticalAlign::Super => ps - pf.spec.size * 0.34 - bl,
-                        VerticalAlign::Length(l) => ps - l.resolve(line_height(&b.style, &self.ctx.font(&b.style))) - bl,
+                        VerticalAlign::Length(l) => {
+                            ps - l.resolve(line_height(&b.style, &self.ctx.font(&b.style))) - bl
+                        }
                         VerticalAlign::Baseline => ps - bl,
                     };
                     tops[k] = t;
@@ -935,12 +1075,20 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         for &item in &replay {
             let b = self.box_of(item);
             let fi = self.ctx.font(&b.style);
-            let (ps, pf) = stack.last().map(|o| (o.shift, o.font.clone())).unwrap_or((0.0, rf.clone()));
+            let (ps, pf) = stack
+                .last()
+                .map(|o| (o.shift, o.font.clone()))
+                .unwrap_or((0.0, rf.clone()));
             let sh = ps + Self::va_shift(&b.style, &fi, &pf);
             let mut f = self.inline_frag(b, &fi, self.left + indent, baseline + sh);
             f.border[3] = 0.0;
             f.padding[3] = 0.0;
-            stack.push(OpenBox { item, frag: f, shift: sh, font: fi });
+            stack.push(OpenBox {
+                item,
+                frag: f,
+                shift: sh,
+                font: fi,
+            });
         }
         fn add(stack: &mut [OpenBox], line_frags: &mut Vec<Fragment>, mut f: Fragment) {
             if let Some(top) = stack.last_mut() {
@@ -958,11 +1106,21 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     let fi = self.ctx.font(&b.style);
                     let ml = b.style.margin[3].resolve(self.cw).unwrap_or(0.0);
                     let f = self.inline_frag(b, &fi, p.x + ml, baseline + shifts[k]);
-                    stack.push(OpenBox { item, frag: f, shift: shifts[k], font: fi });
+                    stack.push(OpenBox {
+                        item,
+                        frag: f,
+                        shift: shifts[k],
+                        font: fi,
+                    });
                 }
                 PieceKind::Close { item } => {
                     let closing = self.box_of(item);
-                    let Some(pos) = stack.iter().rposition(|o| std::ptr::eq(self.box_of(o.item), closing)) else { continue };
+                    let Some(pos) = stack
+                        .iter()
+                        .rposition(|o| std::ptr::eq(self.box_of(o.item), closing))
+                    else {
+                        continue;
+                    };
                     // close anything opened after it (mis-nesting can't happen, but be safe)
                     while stack.len() > pos {
                         let mut o = stack.pop().unwrap();
@@ -988,7 +1146,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 }
                 PieceKind::Atomic { item } => {
                     let b = self.box_of(item);
-                    let Some(laid) = self.atomics[item].take() else { continue };
+                    let Some(laid) = self.atomics[item].take() else {
+                        continue;
+                    };
                     let mut f = laid.frag;
                     let (dx, dy) = block::rel_offset(&b.style, self.cw, self.ch);
                     f.rect.x = p.x + laid.margin[3] + dx;
@@ -1057,7 +1217,12 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         let bor = s.border_width;
         let y = baseline - fi.m.ascent - pad[0] - bor[0];
         let h = fi.m.ascent + fi.m.descent + pad[0] + pad[2] + bor[0] + bor[2];
-        let mut f = Fragment::new(b.node, s.clone(), FragKind::InlineBox, Rect::new(x, y, 0.0, h));
+        let mut f = Fragment::new(
+            b.node,
+            s.clone(),
+            FragKind::InlineBox,
+            Rect::new(x, y, 0.0, h),
+        );
         f.border = bor;
         f.padding = pad;
         f.positioned = s.position != Position::Static;
@@ -1087,7 +1252,14 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         Fragment::new(
             t.b.node,
             t.b.style.clone(),
-            FragKind::Text { run, font: fi.spec.clone(), baseline, text: t.text[a..b].to_string(), deco: t.deco, text_node: t.dom },
+            FragKind::Text {
+                run,
+                font: fi.spec.clone(),
+                baseline,
+                text: t.text[a..b].to_string(),
+                deco: t.deco,
+                text_node: t.dom,
+            },
             rect,
         )
     }
@@ -1095,9 +1267,20 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
 
 /// Lay out the inline content of `b` in a content box `cw` wide whose
 /// origin is at (`bx`, `by`) in the BFC.
-pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>, floats: &mut Floats, bx: f32, by: f32) -> ContentOut {
+pub(crate) fn layout<'a>(
+    ctx: &Ctx<'a>,
+    b: &'a LBox,
+    cw: f32,
+    ch: Option<f32>,
+    floats: &mut Floats,
+    bx: f32,
+    by: f32,
+) -> ContentOut {
     let items = collect(ctx, b);
-    let mut out = ContentOut { empty: true, ..Default::default() };
+    let mut out = ContentOut {
+        empty: true,
+        ..Default::default()
+    };
     if items.is_empty() {
         return out;
     }

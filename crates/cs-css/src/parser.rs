@@ -35,12 +35,26 @@ pub struct Declaration {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rule {
-    Style { prelude: Vec<Cv>, decls: Vec<Declaration> },
-    Media { query: Vec<Cv>, rules: Vec<Rule> },
-    Supports { condition: Vec<Cv>, rules: Vec<Rule> },
-    Import { url: String, media: Vec<Cv> },
+    Style {
+        prelude: Vec<Cv>,
+        decls: Vec<Declaration>,
+    },
+    Media {
+        query: Vec<Cv>,
+        rules: Vec<Rule>,
+    },
+    Supports {
+        condition: Vec<Cv>,
+        rules: Vec<Rule>,
+    },
+    Import {
+        url: String,
+        media: Vec<Cv>,
+    },
     /// @layer / @container / @scope …: rules applied unconditionally.
-    Group { rules: Vec<Rule> },
+    Group {
+        rules: Vec<Rule>,
+    },
     /// Ignored (@font-face, @keyframes, @page, unknown).
     Other,
 }
@@ -132,7 +146,10 @@ fn parse_rule_list(cvs: &[Cv], top: bool) -> Vec<Rule> {
                 }
                 if let Some(b) = block {
                     let (decls, nested) = parse_block_contents(&b);
-                    rules.push(Rule::Style { prelude: trim(prelude.clone()), decls });
+                    rules.push(Rule::Style {
+                        prelude: trim(prelude.clone()),
+                        decls,
+                    });
                     for n in nested {
                         rules.extend(flatten_nested(&prelude, n));
                     }
@@ -156,23 +173,43 @@ fn trim(mut v: Vec<Cv>) -> Vec<Cv> {
 fn at_rule(name: &str, prelude: Vec<Cv>, block: Option<Vec<Cv>>) -> Rule {
     let prelude = trim(prelude);
     match (name, block) {
-        ("media", Some(b)) => Rule::Media { query: prelude, rules: parse_rule_list(&b, false) },
-        ("supports", Some(b)) => Rule::Supports { condition: prelude, rules: parse_rule_list(&b, false) },
-        ("layer" | "container" | "scope" | "document" | "-moz-document" | "starting-style", Some(b)) => {
-            Rule::Group { rules: parse_rule_list(&b, false) }
-        }
+        ("media", Some(b)) => Rule::Media {
+            query: prelude,
+            rules: parse_rule_list(&b, false),
+        },
+        ("supports", Some(b)) => Rule::Supports {
+            condition: prelude,
+            rules: parse_rule_list(&b, false),
+        },
+        (
+            "layer" | "container" | "scope" | "document" | "-moz-document" | "starting-style",
+            Some(b),
+        ) => Rule::Group {
+            rules: parse_rule_list(&b, false),
+        },
         ("import", None) => {
             let mut it = prelude.into_iter();
             let url = match it.next() {
                 Some(Cv::Tok(Token::Url(u))) | Some(Cv::Tok(Token::Str(u))) => u,
                 Some(Cv::Func(f, args)) if f == "url" => args
                     .into_iter()
-                    .find_map(|a| if let Cv::Tok(Token::Str(s)) = a { Some(s) } else { None })
+                    .find_map(|a| {
+                        if let Cv::Tok(Token::Str(s)) = a {
+                            Some(s)
+                        } else {
+                            None
+                        }
+                    })
                     .unwrap_or_default(),
                 _ => return Rule::Other,
             };
-            let media: Vec<Cv> = it.filter(|c| !matches!(c, Cv::Func(f, _) if f == "layer" || f == "supports")).collect();
-            Rule::Import { url, media: trim(media) }
+            let media: Vec<Cv> = it
+                .filter(|c| !matches!(c, Cv::Func(f, _) if f == "layer" || f == "supports"))
+                .collect();
+            Rule::Import {
+                url,
+                media: trim(media),
+            }
         }
         _ => Rule::Other,
     }
@@ -211,11 +248,20 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                 // nested @media inside a style rule: its contents are declarations
                 if let Some(b) = block {
                     let (d, n) = parse_block_contents(&b);
-                    let mut inner = vec![Rule::Style { prelude: vec![Cv::Tok(Token::Delim('&'))], decls: d }];
+                    let mut inner = vec![Rule::Style {
+                        prelude: vec![Cv::Tok(Token::Delim('&'))],
+                        decls: d,
+                    }];
                     inner.extend(n);
                     nested.push(match name.as_str() {
-                        "media" => Rule::Media { query: trim(prelude), rules: inner },
-                        "supports" => Rule::Supports { condition: trim(prelude), rules: inner },
+                        "media" => Rule::Media {
+                            query: trim(prelude),
+                            rules: inner,
+                        },
+                        "supports" => Rule::Supports {
+                            condition: trim(prelude),
+                            rules: inner,
+                        },
                         _ => Rule::Group { rules: inner },
                     });
                 }
@@ -256,7 +302,10 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                 if let Some(b) = block {
                     let (d, n) = parse_block_contents(&b);
                     let pre = trim(prelude);
-                    nested.push(Rule::Style { prelude: pre.clone(), decls: d });
+                    nested.push(Rule::Style {
+                        prelude: pre.clone(),
+                        decls: d,
+                    });
                     for r in n {
                         nested.extend(flatten_nested(&pre, r));
                     }
@@ -310,15 +359,35 @@ fn flatten_nested(parent: &[Cv], rule: Rule) -> Vec<Rule> {
                 }
                 out.extend(sel);
             }
-            vec![Rule::Style { prelude: out, decls }]
+            vec![Rule::Style {
+                prelude: out,
+                decls,
+            }]
         }
         Rule::Media { query, rules } => {
-            vec![Rule::Media { query, rules: rules.into_iter().flat_map(|r| flatten_nested(parent, r)).collect() }]
+            vec![Rule::Media {
+                query,
+                rules: rules
+                    .into_iter()
+                    .flat_map(|r| flatten_nested(parent, r))
+                    .collect(),
+            }]
         }
         Rule::Supports { condition, rules } => {
-            vec![Rule::Supports { condition, rules: rules.into_iter().flat_map(|r| flatten_nested(parent, r)).collect() }]
+            vec![Rule::Supports {
+                condition,
+                rules: rules
+                    .into_iter()
+                    .flat_map(|r| flatten_nested(parent, r))
+                    .collect(),
+            }]
         }
-        Rule::Group { rules } => vec![Rule::Group { rules: rules.into_iter().flat_map(|r| flatten_nested(parent, r)).collect() }],
+        Rule::Group { rules } => vec![Rule::Group {
+            rules: rules
+                .into_iter()
+                .flat_map(|r| flatten_nested(parent, r))
+                .collect(),
+        }],
         other => vec![other],
     }
 }
@@ -342,20 +411,40 @@ fn parse_declaration(cvs: &[Cv]) -> Option<Declaration> {
         Cv::Tok(Token::Ident(n)) => n.clone(),
         _ => return None,
     };
-    let colon = cvs.iter().position(|c| matches!(c, Cv::Tok(Token::Colon)))?;
+    let colon = cvs
+        .iter()
+        .position(|c| matches!(c, Cv::Tok(Token::Colon)))?;
     let mut value: Vec<Cv> = cvs[colon + 1..].to_vec();
     // !important
     let mut important = false;
-    let non_ws: Vec<usize> = value.iter().enumerate().filter(|(_, c)| !c.is_ws()).map(|(i, _)| i).collect();
+    let non_ws: Vec<usize> = value
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.is_ws())
+        .map(|(i, _)| i)
+        .collect();
     if non_ws.len() >= 2 {
         let (a, b) = (non_ws[non_ws.len() - 2], non_ws[non_ws.len() - 1]);
-        if matches!(&value[a], Cv::Tok(Token::Delim('!'))) && value[b].ident().map(|s| s.eq_ignore_ascii_case("important")).unwrap_or(false) {
+        if matches!(&value[a], Cv::Tok(Token::Delim('!')))
+            && value[b]
+                .ident()
+                .map(|s| s.eq_ignore_ascii_case("important"))
+                .unwrap_or(false)
+        {
             important = true;
             value.truncate(a);
         }
     }
     let custom = name.starts_with("--");
-    Some(Declaration { name: if custom { name } else { name.to_ascii_lowercase() }, value: trim(value), important })
+    Some(Declaration {
+        name: if custom {
+            name
+        } else {
+            name.to_ascii_lowercase()
+        },
+        value: trim(value),
+        important,
+    })
 }
 
 /// Parse a `style="..."` attribute.

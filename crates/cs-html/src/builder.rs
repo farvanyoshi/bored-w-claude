@@ -33,42 +33,204 @@ pub enum Step {
     Done,
 }
 
-const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr", "keygen", "basefont", "bgsound", "frame"];
-const FORMATTING: &[&str] = &["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"];
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr", "keygen", "basefont", "bgsound", "frame",
+];
+const FORMATTING: &[&str] = &[
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+];
 const SPECIAL: &[&str] = &[
-    "address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote", "body", "br", "button", "caption",
-    "center", "col", "colgroup", "dd", "details", "dir", "div", "dl", "dt", "embed", "fieldset", "figcaption", "figure", "footer",
-    "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe", "img",
-    "input", "keygen", "li", "link", "listing", "main", "marquee", "menu", "meta", "nav", "noembed", "noframes", "noscript", "object",
-    "ol", "p", "param", "plaintext", "pre", "script", "search", "section", "select", "source", "style", "summary", "table", "tbody",
-    "td", "template", "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp",
+    "address",
+    "applet",
+    "area",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "bgsound",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "embed",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "iframe",
+    "img",
+    "input",
+    "keygen",
+    "li",
+    "link",
+    "listing",
+    "main",
+    "marquee",
+    "menu",
+    "meta",
+    "nav",
+    "noembed",
+    "noframes",
+    "noscript",
+    "object",
+    "ol",
+    "p",
+    "param",
+    "plaintext",
+    "pre",
+    "script",
+    "search",
+    "section",
+    "select",
+    "source",
+    "style",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "template",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+    "ul",
+    "wbr",
+    "xmp",
 ];
 const CLOSES_P: &[&str] = &[
-    "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption", "figure",
-    "footer", "header", "hgroup", "main", "menu", "nav", "ol", "p", "search", "section", "summary", "ul",
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "center",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "hgroup",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "search",
+    "section",
+    "summary",
+    "ul",
 ];
-const IMPLIED_END: &[&str] = &["dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc"];
+const IMPLIED_END: &[&str] = &[
+    "dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc",
+];
 const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
 
 /// Restore the camel-case of SVG/MathML attributes that the HTML
 /// tokenizer lower-cased (WHATWG "adjust SVG attributes").
 fn adjust_foreign_attr(name: &str) -> &str {
     const TABLE: &[&str] = &[
-        "attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits", "diffuseConstant",
-        "edgeMode", "filterUnits", "glyphRef", "gradientTransform", "gradientUnits", "kernelMatrix", "kernelUnitLength",
-        "keyPoints", "keySplines", "keyTimes", "lengthAdjust", "limitingConeAngle", "markerHeight", "markerUnits",
-        "markerWidth", "maskContentUnits", "maskUnits", "numOctaves", "pathLength", "patternContentUnits",
-        "patternTransform", "patternUnits", "pointsAtX", "pointsAtY", "pointsAtZ", "preserveAlpha", "preserveAspectRatio",
-        "primitiveUnits", "refX", "refY", "repeatCount", "repeatDur", "requiredExtensions", "requiredFeatures",
-        "specularConstant", "specularExponent", "spreadMethod", "startOffset", "stdDeviation", "stitchTiles",
-        "surfaceScale", "systemLanguage", "tableValues", "targetX", "targetY", "textLength", "viewBox", "viewTarget",
-        "xChannelSelector", "yChannelSelector", "zoomAndPan", "definitionURL",
+        "attributeName",
+        "attributeType",
+        "baseFrequency",
+        "baseProfile",
+        "calcMode",
+        "clipPathUnits",
+        "diffuseConstant",
+        "edgeMode",
+        "filterUnits",
+        "glyphRef",
+        "gradientTransform",
+        "gradientUnits",
+        "kernelMatrix",
+        "kernelUnitLength",
+        "keyPoints",
+        "keySplines",
+        "keyTimes",
+        "lengthAdjust",
+        "limitingConeAngle",
+        "markerHeight",
+        "markerUnits",
+        "markerWidth",
+        "maskContentUnits",
+        "maskUnits",
+        "numOctaves",
+        "pathLength",
+        "patternContentUnits",
+        "patternTransform",
+        "patternUnits",
+        "pointsAtX",
+        "pointsAtY",
+        "pointsAtZ",
+        "preserveAlpha",
+        "preserveAspectRatio",
+        "primitiveUnits",
+        "refX",
+        "refY",
+        "repeatCount",
+        "repeatDur",
+        "requiredExtensions",
+        "requiredFeatures",
+        "specularConstant",
+        "specularExponent",
+        "spreadMethod",
+        "startOffset",
+        "stdDeviation",
+        "stitchTiles",
+        "surfaceScale",
+        "systemLanguage",
+        "tableValues",
+        "targetX",
+        "targetY",
+        "textLength",
+        "viewBox",
+        "viewTarget",
+        "xChannelSelector",
+        "yChannelSelector",
+        "zoomAndPan",
+        "definitionURL",
     ];
-    TABLE.iter().find(|t| t.eq_ignore_ascii_case(name)).copied().unwrap_or(name)
+    TABLE
+        .iter()
+        .find(|t| t.eq_ignore_ascii_case(name))
+        .copied()
+        .unwrap_or(name)
 }
 
 fn is_ws_text(s: &str) -> bool {
-    s.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r'))
+    s.chars()
+        .all(|c| matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r'))
 }
 
 /// Entry in the list of active formatting elements (None = marker).
@@ -159,12 +321,21 @@ impl Parser {
     }
 
     fn cur_in(&self, doc: &Document, names: &[&str]) -> bool {
-        self.open.last().and_then(|&n| doc.tag(n)).map(|t| names.contains(&t)).unwrap_or(false)
+        self.open
+            .last()
+            .and_then(|&n| doc.tag(n))
+            .map(|t| names.contains(&t))
+            .unwrap_or(false)
     }
 
     fn insertion_parent(&self, doc: &Document) -> (NodeId, Option<NodeId>) {
         let cur = self.current();
-        if self.foster && doc.tag(cur).map(|t| matches!(t, "table" | "tbody" | "tfoot" | "thead" | "tr")).unwrap_or(false) {
+        if self.foster
+            && doc
+                .tag(cur)
+                .map(|t| matches!(t, "table" | "tbody" | "tfoot" | "thead" | "tr"))
+                .unwrap_or(false)
+        {
             // insert before the last table in the stack
             if let Some(&table) = self.open.iter().rev().find(|&&n| doc.is(n, "table")) {
                 if let Some(p) = doc.parent(table) {
@@ -200,7 +371,13 @@ impl Parser {
         doc.insert_before(parent, t, before);
     }
 
-    fn insert_element(&mut self, doc: &mut Document, name: &str, attrs: Vec<Attr>, ns: Namespace) -> NodeId {
+    fn insert_element(
+        &mut self,
+        doc: &mut Document,
+        name: &str,
+        attrs: Vec<Attr>,
+        ns: Namespace,
+    ) -> NodeId {
         let el = doc.create_element(name, ns, attrs);
         let (parent, before) = self.insertion_parent(doc);
         doc.insert_before(parent, el, before);
@@ -229,7 +406,18 @@ impl Parser {
     }
 
     fn in_scope_with(&self, doc: &Document, name: &str, extra: &[&str]) -> bool {
-        const BASE: &[&str] = &["applet", "caption", "html", "table", "td", "th", "marquee", "object", "template", "foreignObject"];
+        const BASE: &[&str] = &[
+            "applet",
+            "caption",
+            "html",
+            "table",
+            "td",
+            "th",
+            "marquee",
+            "object",
+            "template",
+            "foreignObject",
+        ];
         for &n in self.open.iter().rev() {
             let t = doc.tag(n).unwrap_or("");
             if t == name {
@@ -364,7 +552,9 @@ impl Parser {
             match tok {
                 Token::Text(t) => {
                     let cur = self.current();
-                    if doc.text(doc.node(cur).last_child.unwrap_or(cur)).is_some() && doc.node(cur).last_child.is_some() {
+                    if doc.text(doc.node(cur).last_child.unwrap_or(cur)).is_some()
+                        && doc.node(cur).last_child.is_some()
+                    {
                         doc.append_text(doc.node(cur).last_child.unwrap(), &t);
                     } else {
                         let tn = doc.create_text(&t);
@@ -395,13 +585,56 @@ impl Parser {
             if let Some(e) = doc.element(cur) {
                 if e.ns != Namespace::Html {
                     match &tok {
-                        Token::StartTag { name, attrs, self_closing } => {
+                        Token::StartTag {
+                            name,
+                            attrs,
+                            self_closing,
+                        } => {
                             let breakout = matches!(
                                 name.to_ascii_lowercase().as_str(),
-                                "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt" | "em"
-                                    | "embed" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li"
-                                    | "listing" | "menu" | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small" | "span"
-                                    | "strong" | "strike" | "sub" | "sup" | "table" | "tt" | "u" | "ul" | "var"
+                                "b" | "big"
+                                    | "blockquote"
+                                    | "body"
+                                    | "br"
+                                    | "center"
+                                    | "code"
+                                    | "dd"
+                                    | "div"
+                                    | "dl"
+                                    | "dt"
+                                    | "em"
+                                    | "embed"
+                                    | "h1"
+                                    | "h2"
+                                    | "h3"
+                                    | "h4"
+                                    | "h5"
+                                    | "h6"
+                                    | "head"
+                                    | "hr"
+                                    | "i"
+                                    | "img"
+                                    | "li"
+                                    | "listing"
+                                    | "menu"
+                                    | "meta"
+                                    | "nobr"
+                                    | "ol"
+                                    | "p"
+                                    | "pre"
+                                    | "ruby"
+                                    | "s"
+                                    | "small"
+                                    | "span"
+                                    | "strong"
+                                    | "strike"
+                                    | "sub"
+                                    | "sup"
+                                    | "table"
+                                    | "tt"
+                                    | "u"
+                                    | "ul"
+                                    | "var"
                             );
                             if !breakout {
                                 let ns = e.ns;
@@ -412,17 +645,36 @@ impl Parser {
                                 return;
                             }
                             // pop out of foreign content
-                            while self.open.last().and_then(|&n| doc.element(n)).map(|e| e.ns != Namespace::Html).unwrap_or(false) {
+                            while self
+                                .open
+                                .last()
+                                .and_then(|&n| doc.element(n))
+                                .map(|e| e.ns != Namespace::Html)
+                                .unwrap_or(false)
+                            {
                                 self.open.pop();
                             }
                             self.tokenizer.foreign = false;
                         }
                         Token::EndTag { name } => {
                             let lname = name.to_ascii_lowercase();
-                            if let Some(pos) = self.open.iter().rposition(|&n| doc.tag(n).map(|t| t.eq_ignore_ascii_case(&lname)).unwrap_or(false)) {
-                                if doc.element(self.open[pos]).map(|e| e.ns != Namespace::Html).unwrap_or(false) {
+                            if let Some(pos) = self.open.iter().rposition(|&n| {
+                                doc.tag(n)
+                                    .map(|t| t.eq_ignore_ascii_case(&lname))
+                                    .unwrap_or(false)
+                            }) {
+                                if doc
+                                    .element(self.open[pos])
+                                    .map(|e| e.ns != Namespace::Html)
+                                    .unwrap_or(false)
+                                {
                                     self.open.truncate(pos);
-                                    self.tokenizer.foreign = self.open.last().and_then(|&n| doc.element(n)).map(|e| e.ns != Namespace::Html).unwrap_or(false);
+                                    self.tokenizer.foreign = self
+                                        .open
+                                        .last()
+                                        .and_then(|&n| doc.element(n))
+                                        .map(|e| e.ns != Namespace::Html)
+                                        .unwrap_or(false);
                                     return;
                                 }
                             }
@@ -476,13 +728,18 @@ impl Parser {
             Mode::BeforeHead => match tok {
                 Token::Text(t) if is_ws_text(&t) => {}
                 Token::Comment(c) => self.insert_comment(doc, &c),
-                Token::StartTag { ref name, ref attrs, .. } if name == "html" => self.merge_attrs(doc, 0, attrs.clone()),
+                Token::StartTag {
+                    ref name,
+                    ref attrs,
+                    ..
+                } if name == "html" => self.merge_attrs(doc, 0, attrs.clone()),
                 Token::StartTag { name, attrs, .. } if name == "head" => {
                     let h = self.insert_element(doc, "head", attrs, Namespace::Html);
                     self.head = Some(h);
                     self.mode = Mode::InHead;
                 }
-                Token::EndTag { ref name } if !matches!(name.as_str(), "head" | "body" | "html" | "br") => {}
+                Token::EndTag { ref name }
+                    if !matches!(name.as_str(), "head" | "body" | "html" | "br") => {}
                 other => {
                     let h = self.insert_element(doc, "head", Vec::new(), Namespace::Html);
                     self.head = Some(h);
@@ -499,7 +756,19 @@ impl Parser {
                     self.mode = Mode::InBody;
                 }
                 Token::StartTag { ref name, .. }
-                    if matches!(name.as_str(), "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template" | "title") =>
+                    if matches!(
+                        name.as_str(),
+                        "base"
+                            | "basefont"
+                            | "bgsound"
+                            | "link"
+                            | "meta"
+                            | "noframes"
+                            | "script"
+                            | "style"
+                            | "template"
+                            | "title"
+                    ) =>
                 {
                     if let Some(h) = self.head {
                         self.open.push(h);
@@ -525,7 +794,11 @@ impl Parser {
                 }
             },
             Mode::InBody => self.in_body(doc, tok),
-            Mode::InTable | Mode::InTableBody | Mode::InRow | Mode::InCaption | Mode::InColumnGroup => self.in_table(doc, tok),
+            Mode::InTable
+            | Mode::InTableBody
+            | Mode::InRow
+            | Mode::InCaption
+            | Mode::InColumnGroup => self.in_table(doc, tok),
             Mode::InCell => self.in_cell(doc, tok),
             Mode::InSelect => self.in_select(doc, tok),
             Mode::AfterBody => match tok {
@@ -575,7 +848,9 @@ impl Parser {
                     self.insert_void(doc, &name, attrs);
                 }
                 "title" => self.start_raw(doc, "title", attrs, RawKind::RcData),
-                "noscript" if self.scripting => self.start_raw(doc, "noscript", attrs, RawKind::RawText),
+                "noscript" if self.scripting => {
+                    self.start_raw(doc, "noscript", attrs, RawKind::RawText)
+                }
                 "noframes" | "style" => self.start_raw(doc, &name, attrs, RawKind::RawText),
                 "script" => self.start_raw(doc, "script", attrs, RawKind::RawText),
                 "noscript" => {
@@ -589,7 +864,11 @@ impl Parser {
                 "head" => {}
                 _ => {
                     self.leave_head();
-                    self.reprocess = Some(Token::StartTag { name, attrs, self_closing: false });
+                    self.reprocess = Some(Token::StartTag {
+                        name,
+                        attrs,
+                        self_closing: false,
+                    });
                 }
             },
             Token::EndTag { name } => match name.as_str() {
@@ -630,18 +909,34 @@ impl Parser {
             }
             Token::Comment(c) => self.insert_comment(doc, &c),
             Token::Doctype { .. } | Token::Eof => {}
-            Token::StartTag { name, attrs, self_closing } => self.body_start(doc, name, attrs, self_closing),
+            Token::StartTag {
+                name,
+                attrs,
+                self_closing,
+            } => self.body_start(doc, name, attrs, self_closing),
             Token::EndTag { name } => self.body_end(doc, &name),
         }
     }
 
-    fn body_start(&mut self, doc: &mut Document, name: String, attrs: Vec<Attr>, self_closing: bool) {
+    fn body_start(
+        &mut self,
+        doc: &mut Document,
+        name: String,
+        attrs: Vec<Attr>,
+        self_closing: bool,
+    ) {
         let n = name.as_str();
         match n {
             "html" => self.merge_attrs(doc, 0, attrs),
-            "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template" | "title" => {
-                self.in_head(doc, Token::StartTag { name, attrs, self_closing })
-            }
+            "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style"
+            | "template" | "title" => self.in_head(
+                doc,
+                Token::StartTag {
+                    name,
+                    attrs,
+                    self_closing,
+                },
+            ),
             "body" => self.merge_attrs(doc, 1, attrs),
             "frameset" => {}
             _ if CLOSES_P.contains(&n) => {
@@ -677,7 +972,9 @@ impl Parser {
                         self.open.truncate(i);
                         break;
                     }
-                    if SPECIAL.contains(&t.as_str()) && !matches!(t.as_str(), "address" | "div" | "p") {
+                    if SPECIAL.contains(&t.as_str())
+                        && !matches!(t.as_str(), "address" | "div" | "p")
+                    {
                         break;
                     }
                 }
@@ -699,7 +996,12 @@ impl Parser {
             }
             "a" => {
                 // an open <a> in the formatting list is closed first
-                let after_marker = self.formatting.iter().rev().take_while(|e| e.is_some()).any(|e| e.as_ref().map(|x| x.1 == "a").unwrap_or(false));
+                let after_marker = self
+                    .formatting
+                    .iter()
+                    .rev()
+                    .take_while(|e| e.is_some())
+                    .any(|e| e.as_ref().map(|x| x.1 == "a").unwrap_or(false));
                 if after_marker {
                     self.body_end(doc, "a");
                 }
@@ -764,9 +1066,19 @@ impl Parser {
             }
             "math" | "svg" => {
                 self.reconstruct_formatting(doc);
-                let ns = if n == "svg" { Namespace::Svg } else { Namespace::MathMl };
+                let ns = if n == "svg" {
+                    Namespace::Svg
+                } else {
+                    Namespace::MathMl
+                };
                 // the <svg>/<math> tag itself was tokenized in HTML mode
-                let attrs = attrs.into_iter().map(|a| Attr { name: adjust_foreign_attr(&a.name).to_string(), value: a.value }).collect();
+                let attrs = attrs
+                    .into_iter()
+                    .map(|a| Attr {
+                        name: adjust_foreign_attr(&a.name).to_string(),
+                        value: a.value,
+                    })
+                    .collect();
                 self.insert_element(doc, n, attrs, ns);
                 if self_closing {
                     self.open.pop();
@@ -774,7 +1086,8 @@ impl Parser {
                     self.tokenizer.foreign = true;
                 }
             }
-            "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" => {}
+            "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td" | "tfoot" | "th"
+            | "thead" | "tr" => {}
             _ => {
                 self.reconstruct_formatting(doc);
                 self.insert_element(doc, n, attrs, Namespace::Html);
@@ -792,7 +1105,9 @@ impl Parser {
                     self.mode = Mode::AfterBody;
                 }
             }
-            _ if CLOSES_P.contains(&name) && name != "p" || matches!(name, "button" | "listing" | "pre") => {
+            _ if CLOSES_P.contains(&name) && name != "p"
+                || matches!(name, "button" | "listing" | "pre") =>
+            {
                 if self.in_scope(doc, name) {
                     self.generate_implied_end_tags(doc, "");
                     self.pop_until(doc, &[name]);
@@ -834,7 +1149,10 @@ impl Parser {
             _ if FORMATTING.contains(&name) => {
                 // simplified adoption agency: close the element if open,
                 // then let reconstruction re-open interrupted ones
-                let fi = self.formatting.iter().rposition(|e| e.as_ref().map(|x| x.1 == name).unwrap_or(false));
+                let fi = self
+                    .formatting
+                    .iter()
+                    .rposition(|e| e.as_ref().map(|x| x.1 == name).unwrap_or(false));
                 if let Some(fi) = fi {
                     let el = self.formatting[fi].as_ref().unwrap().0;
                     self.formatting.remove(fi);
@@ -897,7 +1215,11 @@ impl Parser {
                 }
             }
             Token::Comment(c) => self.insert_comment(doc, &c),
-            Token::StartTag { ref name, ref attrs, .. } => {
+            Token::StartTag {
+                ref name,
+                ref attrs,
+                ..
+            } => {
                 let n = name.as_str();
                 match n {
                     "caption" => {
@@ -956,7 +1278,11 @@ impl Parser {
                         }
                     }
                     "style" | "script" | "template" => self.in_head(doc, tok),
-                    "input" if attrs.iter().any(|a| a.name == "type" && a.value.eq_ignore_ascii_case("hidden")) => {
+                    "input"
+                        if attrs.iter().any(|a| {
+                            a.name == "type" && a.value.eq_ignore_ascii_case("hidden")
+                        }) =>
+                    {
                         self.insert_void(doc, n, attrs.clone());
                     }
                     _ => {
@@ -1037,14 +1363,27 @@ impl Parser {
                 }
             }
             Token::StartTag { name, .. }
-                if matches!(name.as_str(), "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr") =>
+                if matches!(
+                    name.as_str(),
+                    "caption"
+                        | "col"
+                        | "colgroup"
+                        | "tbody"
+                        | "td"
+                        | "tfoot"
+                        | "th"
+                        | "thead"
+                        | "tr"
+                ) =>
             {
                 if self.in_table_scope(doc, "td") || self.in_table_scope(doc, "th") {
                     self.close_cell(doc);
                     self.reprocess = Some(tok);
                 }
             }
-            Token::EndTag { name } if matches!(name.as_str(), "table" | "tbody" | "tfoot" | "thead" | "tr") => {
+            Token::EndTag { name }
+                if matches!(name.as_str(), "table" | "tbody" | "tfoot" | "thead" | "tr") =>
+            {
                 if self.in_table_scope(doc, name) {
                     self.close_cell(doc);
                     self.reprocess = Some(tok);
@@ -1081,10 +1420,21 @@ impl Parser {
                     self.pop_until(doc, &["select"]);
                     self.reset_mode(doc);
                     if name != "select" {
-                        self.reprocess = Some(Token::StartTag { name, attrs, self_closing: false });
+                        self.reprocess = Some(Token::StartTag {
+                            name,
+                            attrs,
+                            self_closing: false,
+                        });
                     }
                 }
-                "script" | "template" => self.in_head(doc, Token::StartTag { name, attrs, self_closing: false }),
+                "script" | "template" => self.in_head(
+                    doc,
+                    Token::StartTag {
+                        name,
+                        attrs,
+                        self_closing: false,
+                    },
+                ),
                 _ => {}
             },
             Token::EndTag { name } => match name.as_str() {
@@ -1115,7 +1465,12 @@ impl Parser {
 // raw-text bookkeeping lives outside the main struct literal for clarity
 impl Parser {
     /// Parse `html` as the children of `context` (innerHTML).
-    pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str, scripting: bool) -> Vec<NodeId> {
+    pub fn parse_fragment(
+        doc: &mut Document,
+        context: NodeId,
+        html: &str,
+        scripting: bool,
+    ) -> Vec<NodeId> {
         let holder = doc.create_element("html", Namespace::Html, Vec::new());
         let mut p = Parser::new(html, scripting);
         p.open.push(holder);
@@ -1124,14 +1479,19 @@ impl Parser {
         let ctx_tag = doc.tag(context).unwrap_or("div").to_string();
         match ctx_tag.as_str() {
             "title" | "textarea" => p.tokenizer.set_raw(&ctx_tag, RawKind::RcData),
-            "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script" => p.tokenizer.set_raw(&ctx_tag, RawKind::RawText),
+            "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script" => {
+                p.tokenizer.set_raw(&ctx_tag, RawKind::RawText)
+            }
             _ => {}
         }
         p.reset_mode(doc);
         if p.mode == Mode::AfterHead || p.mode == Mode::BeforeHead {
             p.mode = Mode::InBody;
         }
-        if matches!(ctx_tag.as_str(), "title" | "textarea" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script") {
+        if matches!(
+            ctx_tag.as_str(),
+            "title" | "textarea" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script"
+        ) {
             // raw context: the whole input is text
             let t = doc.create_text(&crate::tokenizer::preprocess(html));
             return vec![t];

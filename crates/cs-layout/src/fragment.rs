@@ -37,7 +37,12 @@ impl Rect {
         }
         let x = self.x.min(o.x);
         let y = self.y.min(o.y);
-        Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
+        Rect::new(
+            x,
+            y,
+            self.right().max(o.right()) - x,
+            self.bottom().max(o.bottom()) - y,
+        )
     }
     pub fn intersects(&self, o: &Rect) -> bool {
         self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
@@ -51,7 +56,11 @@ impl Rect {
 /// Which kind of form control a replaced fragment draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Control {
-    Text { value: String, placeholder: bool, password: bool },
+    Text {
+        value: String,
+        placeholder: bool,
+        password: bool,
+    },
     Button(String),
     Checkbox(bool),
     Radio(bool),
@@ -96,13 +105,27 @@ pub enum FragKind {
     InlineBox,
     /// Shaped text (glyph x positions relative to `rect.x`); `baseline` is
     /// in the same coordinate space as `rect.y`.
-    Text { run: ShapedRun, font: Arc<FontSpec>, baseline: f32, text: String, deco: Decoration, text_node: Option<NodeId> },
-    Image { node: NodeId },
+    Text {
+        run: ShapedRun,
+        font: Arc<FontSpec>,
+        baseline: f32,
+        text: String,
+        deco: Decoration,
+        text_node: Option<NodeId>,
+    },
+    Image {
+        node: NodeId,
+    },
     Control(Control),
     /// iframe/video/canvas/svg/object: an empty replaced box.
     Embed,
     /// A list-item marker (bullet or number).
-    Marker { text: String, font: Arc<FontSpec>, baseline: f32, bullet: Option<char> },
+    Marker {
+        text: String,
+        font: Arc<FontSpec>,
+        baseline: f32,
+        bullet: Option<char>,
+    },
     /// Internal: where an absolutely positioned box goes (replaced before
     /// layout returns).
     Placeholder(u32),
@@ -127,7 +150,12 @@ pub struct Fragment {
 }
 
 impl Fragment {
-    pub fn new(node: Option<NodeId>, style: Arc<ComputedStyle>, kind: FragKind, rect: Rect) -> Fragment {
+    pub fn new(
+        node: Option<NodeId>,
+        style: Arc<ComputedStyle>,
+        kind: FragKind,
+        rect: Rect,
+    ) -> Fragment {
         Fragment {
             node,
             style,
@@ -178,7 +206,11 @@ impl Fragment {
     /// The deepest node under (x, y) in document coordinates; `scroll_y`
     /// is used for fixed fragments.
     pub fn hit_test(&self, x: f32, y: f32, scroll_y: f32) -> Option<NodeId> {
-        let (px, py) = if self.fixed { (x, y - scroll_y) } else { (x, y) };
+        let (px, py) = if self.fixed {
+            (x, y - scroll_y)
+        } else {
+            (x, y)
+        };
         if self.clip && !self.padding_box().contains(px, py) && !self.rect.contains(px, py) {
             return None;
         }

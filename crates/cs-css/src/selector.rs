@@ -129,11 +129,24 @@ pub fn parse_selector_list(cvs: &[Cv]) -> Option<Vec<Selector>> {
 
 /// Forgiving list (used by :is/:where): invalid entries are skipped.
 fn parse_forgiving(cvs: &[Cv]) -> Vec<Selector> {
-    split_commas(cvs).iter().filter_map(|p| if p.is_empty() { None } else { parse_selector(p) }).collect()
+    split_commas(cvs)
+        .iter()
+        .filter_map(|p| {
+            if p.is_empty() {
+                None
+            } else {
+                parse_selector(p)
+            }
+        })
+        .collect()
 }
 
 fn parse_nth(cvs: &[Cv]) -> Option<(i32, i32)> {
-    let s: String = to_css(cvs).chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    let s: String = to_css(cvs)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
     match s.as_str() {
         "odd" => return Some((2, 1)),
         "even" => return Some((2, 0)),
@@ -147,7 +160,11 @@ fn parse_nth(cvs: &[Cv]) -> Option<(i32, i32)> {
             x => x.parse().ok()?,
         };
         let b_str = &s[npos + 1..];
-        let b = if b_str.is_empty() { 0 } else { b_str.trim_start_matches('+').parse().ok()? };
+        let b = if b_str.is_empty() {
+            0
+        } else {
+            b_str.trim_start_matches('+').parse().ok()?
+        };
         Some((a, b))
     } else {
         Some((0, s.trim_start_matches('+').parse().ok()?))
@@ -155,14 +172,21 @@ fn parse_nth(cvs: &[Cv]) -> Option<(i32, i32)> {
 }
 
 fn split_of(cvs: &[Cv]) -> (Vec<Cv>, Option<Vec<Cv>>) {
-    match cvs.iter().position(|c| c.ident().map(|s| s.eq_ignore_ascii_case("of")).unwrap_or(false)) {
+    match cvs.iter().position(|c| {
+        c.ident()
+            .map(|s| s.eq_ignore_ascii_case("of"))
+            .unwrap_or(false)
+    }) {
         Some(i) => (cvs[..i].to_vec(), Some(cvs[i + 1..].to_vec())),
         None => (cvs.to_vec(), None),
     }
 }
 
 fn max_spec(list: &[Selector]) -> (u32, u32, u32) {
-    list.iter().map(|s| s.specificity).max().unwrap_or((0, 0, 0))
+    list.iter()
+        .map(|s| s.specificity)
+        .max()
+        .unwrap_or((0, 0, 0))
 }
 
 fn add(a: (u32, u32, u32), b: (u32, u32, u32)) -> (u32, u32, u32) {
@@ -177,9 +201,10 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
     let mut spec = (0u32, 0u32, 0u32);
     let mut pseudo_element = None;
     let mut i = 0;
-    let push_compound = |compounds: &mut Vec<(Compound, Combinator)>, cur: &mut Compound, comb: Combinator| {
-        compounds.push((std::mem::take(cur), comb));
-    };
+    let push_compound =
+        |compounds: &mut Vec<(Compound, Combinator)>, cur: &mut Compound, comb: Combinator| {
+            compounds.push((std::mem::take(cur), comb));
+        };
     let mut comb_for_cur = Combinator::Descendant;
     while i < cvs.len() {
         let cv = &cvs[i];
@@ -320,10 +345,10 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                                 "target" => PseudoClass::Target,
                                 "defined" => PseudoClass::Defined,
                                 "scope" => PseudoClass::Root,
-                                "indeterminate" | "default" | "valid" | "invalid" | "in-range" | "out-of-range" | "autofill"
-                                | "user-invalid" | "user-valid" | "playing" | "paused" | "fullscreen" | "modal" | "popover-open" => {
-                                    PseudoClass::Never
-                                }
+                                "indeterminate" | "default" | "valid" | "invalid" | "in-range"
+                                | "out-of-range" | "autofill" | "user-invalid" | "user-valid"
+                                | "playing" | "paused" | "fullscreen" | "modal"
+                                | "popover-open" => PseudoClass::Never,
                                 _ => return None,
                             };
                             spec.1 += 1;
@@ -384,7 +409,9 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                             }
                             "lang" => {
                                 spec.1 += 1;
-                                PseudoClass::Lang(to_css(args).trim().trim_matches('"').to_ascii_lowercase())
+                                PseudoClass::Lang(
+                                    to_css(args).trim().trim_matches('"').to_ascii_lowercase(),
+                                )
                             }
                             "dir" | "state" | "host" | "host-context" => {
                                 spec.1 += 1;
@@ -410,10 +437,18 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
     let n = compounds.len();
     let mut parts = Vec::with_capacity(n);
     for k in (0..n).rev() {
-        let comb = if k > 0 { compounds[k].1 } else { Combinator::Descendant };
+        let comb = if k > 0 {
+            compounds[k].1
+        } else {
+            Combinator::Descendant
+        };
         parts.push((compounds[k].0.clone(), comb));
     }
-    Some(Selector { parts, specificity: spec, pseudo_element })
+    Some(Selector {
+        parts,
+        specificity: spec,
+        pseudo_element,
+    })
 }
 
 fn parse_attr(cvs: &[Cv]) -> Option<AttrSel> {
@@ -429,7 +464,12 @@ fn parse_attr(cvs: &[Cv]) -> Option<AttrSel> {
     };
     i += 1;
     if i >= toks.len() {
-        return Some(AttrSel { name, op: AttrOp::Exists, value: String::new(), case_insensitive: false });
+        return Some(AttrSel {
+            name,
+            op: AttrOp::Exists,
+            value: String::new(),
+            case_insensitive: false,
+        });
     }
     let op = match toks[i] {
         Cv::Tok(Token::Delim('=')) => {
@@ -457,8 +497,17 @@ fn parse_attr(cvs: &[Cv]) -> Option<AttrSel> {
         _ => return None,
     };
     i += 1;
-    let ci = toks.get(i).and_then(|c| c.ident()).map(|f| f.eq_ignore_ascii_case("i")).unwrap_or(false);
-    Some(AttrSel { name, op, value, case_insensitive: ci })
+    let ci = toks
+        .get(i)
+        .and_then(|c| c.ident())
+        .map(|f| f.eq_ignore_ascii_case("i"))
+        .unwrap_or(false);
+    Some(AttrSel {
+        name,
+        op,
+        value,
+        case_insensitive: ci,
+    })
 }
 
 /// Dynamic element state for :hover, :focus, ...
@@ -516,7 +565,13 @@ pub fn matches_any(list: &[Selector], doc: &Document, el: NodeId, st: &ElementSt
     list.iter().any(|s| matches(s, doc, el, st))
 }
 
-fn match_from(parts: &[(Compound, Combinator)], idx: usize, doc: &Document, el: NodeId, st: &ElementState) -> bool {
+fn match_from(
+    parts: &[(Compound, Combinator)],
+    idx: usize,
+    doc: &Document,
+    el: NodeId,
+    st: &ElementState,
+) -> bool {
     let (compound, comb) = &parts[idx];
     if !match_compound(compound, doc, el, st) {
         return false;
@@ -535,8 +590,12 @@ fn match_from(parts: &[(Compound, Combinator)], idx: usize, doc: &Document, el: 
             }
             false
         }
-        Combinator::Child => parent_element(doc, el).map(|p| match_from(parts, idx + 1, doc, p, st)).unwrap_or(false),
-        Combinator::NextSibling => prev_element(doc, el).map(|p| match_from(parts, idx + 1, doc, p, st)).unwrap_or(false),
+        Combinator::Child => parent_element(doc, el)
+            .map(|p| match_from(parts, idx + 1, doc, p, st))
+            .unwrap_or(false),
+        Combinator::NextSibling => prev_element(doc, el)
+            .map(|p| match_from(parts, idx + 1, doc, p, st))
+            .unwrap_or(false),
         Combinator::SubsequentSibling => {
             let mut cur = prev_element(doc, el);
             while let Some(p) = cur {
@@ -551,13 +610,22 @@ fn match_from(parts: &[(Compound, Combinator)], idx: usize, doc: &Document, el: 
 }
 
 fn is_form_control(doc: &Document, el: NodeId) -> bool {
-    matches!(doc.tag(el), Some("input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset"))
+    matches!(
+        doc.tag(el),
+        Some("input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset")
+    )
 }
 
 fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -> bool {
-    let Some(e) = doc.element(el) else { return false };
+    let Some(e) = doc.element(el) else {
+        return false;
+    };
     if let Some(t) = &c.tag {
-        let ok = if e.ns == Namespace::Html { e.name == *t } else { e.name.eq_ignore_ascii_case(t) };
+        let ok = if e.ns == Namespace::Html {
+            e.name == *t
+        } else {
+            e.name.eq_ignore_ascii_case(t)
+        };
         if !ok {
             return false;
         }
@@ -573,9 +641,15 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
         }
     }
     for a in &c.attrs {
-        let Some(v) = e.attr(&a.name) else { return false };
+        let Some(v) = e.attr(&a.name) else {
+            return false;
+        };
         let ci = a.case_insensitive || a.name == "type";
-        let (v, want) = if ci { (v.to_ascii_lowercase(), a.value.to_ascii_lowercase()) } else { (v.to_string(), a.value.clone()) };
+        let (v, want) = if ci {
+            (v.to_ascii_lowercase(), a.value.to_ascii_lowercase())
+        } else {
+            (v.to_string(), a.value.clone())
+        };
         let ok = match a.op {
             AttrOp::Exists => true,
             AttrOp::Equals => v == want,
@@ -599,8 +673,14 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
             }),
             PseudoClass::FirstChild => prev_element(doc, el).is_none(),
             PseudoClass::LastChild => next_element(doc, el).is_none(),
-            PseudoClass::OnlyChild => prev_element(doc, el).is_none() && next_element(doc, el).is_none(),
-            PseudoClass::FirstOfType | PseudoClass::LastOfType | PseudoClass::OnlyOfType | PseudoClass::NthOfType(..) | PseudoClass::NthLastOfType(..) => {
+            PseudoClass::OnlyChild => {
+                prev_element(doc, el).is_none() && next_element(doc, el).is_none()
+            }
+            PseudoClass::FirstOfType
+            | PseudoClass::LastOfType
+            | PseudoClass::OnlyOfType
+            | PseudoClass::NthOfType(..)
+            | PseudoClass::NthLastOfType(..) => {
                 let name = &e.name;
                 let same = |n: NodeId| doc.tag(n) == Some(name.as_str());
                 let mut before = 0;
@@ -634,40 +714,67 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
                         return false;
                     }
                 }
-                let counts = |n: NodeId| of.as_ref().map(|l| matches_any(l, doc, n, st)).unwrap_or(true);
+                let counts = |n: NodeId| {
+                    of.as_ref()
+                        .map(|l| matches_any(l, doc, n, st))
+                        .unwrap_or(true)
+                };
                 let last = matches!(p, PseudoClass::NthLastChild(..));
                 let mut idx = 1;
-                let mut cur = if last { next_element(doc, el) } else { prev_element(doc, el) };
+                let mut cur = if last {
+                    next_element(doc, el)
+                } else {
+                    prev_element(doc, el)
+                };
                 while let Some(s) = cur {
                     if counts(s) {
                         idx += 1;
                     }
-                    cur = if last { next_element(doc, s) } else { prev_element(doc, s) };
+                    cur = if last {
+                        next_element(doc, s)
+                    } else {
+                        prev_element(doc, s)
+                    };
                 }
                 nth_matches(*a, *b, idx)
             }
             PseudoClass::Not(list) => !matches_any(list, doc, el, st),
             PseudoClass::Is(list) | PseudoClass::Where(list) => matches_any(list, doc, el, st),
-            PseudoClass::Link => matches!(e.name.as_str(), "a" | "area") && e.attr("href").is_some(),
+            PseudoClass::Link => {
+                matches!(e.name.as_str(), "a" | "area") && e.attr("href").is_some()
+            }
             PseudoClass::Visited => false,
             PseudoClass::Hover => st.hover.contains(&el),
             PseudoClass::Active => st.active.contains(&el),
             PseudoClass::Focus | PseudoClass::FocusVisible => st.focus == Some(el),
             PseudoClass::FocusWithin => st.focus_within.contains(&el),
             PseudoClass::Checked => {
-                (e.name == "input" && (doc.checked.get(&el).copied().unwrap_or(e.attr("checked").is_some())))
+                (e.name == "input"
+                    && (doc
+                        .checked
+                        .get(&el)
+                        .copied()
+                        .unwrap_or(e.attr("checked").is_some())))
                     || (e.name == "option" && e.attr("selected").is_some())
             }
             PseudoClass::Disabled => is_form_control(doc, el) && e.attr("disabled").is_some(),
             PseudoClass::Enabled => is_form_control(doc, el) && e.attr("disabled").is_none(),
             PseudoClass::Required => is_form_control(doc, el) && e.attr("required").is_some(),
             PseudoClass::Optional => is_form_control(doc, el) && e.attr("required").is_none(),
-            PseudoClass::ReadOnly => !(matches!(e.name.as_str(), "input" | "textarea") && e.attr("readonly").is_none()),
-            PseudoClass::ReadWrite => matches!(e.name.as_str(), "input" | "textarea") && e.attr("readonly").is_none(),
+            PseudoClass::ReadOnly => {
+                !(matches!(e.name.as_str(), "input" | "textarea") && e.attr("readonly").is_none())
+            }
+            PseudoClass::ReadWrite => {
+                matches!(e.name.as_str(), "input" | "textarea") && e.attr("readonly").is_none()
+            }
             PseudoClass::PlaceholderShown => {
                 matches!(e.name.as_str(), "input" | "textarea")
                     && e.attr("placeholder").is_some()
-                    && doc.values.get(&el).map(|v| v.is_empty()).unwrap_or(e.attr("value").map(|v| v.is_empty()).unwrap_or(true))
+                    && doc
+                        .values
+                        .get(&el)
+                        .map(|v| v.is_empty())
+                        .unwrap_or(e.attr("value").map(|v| v.is_empty()).unwrap_or(true))
             }
             PseudoClass::Target => st.target == Some(el),
             PseudoClass::Lang(l) => {
@@ -680,7 +787,8 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
                     }
                     cur = doc.parent(n);
                 }
-                lang.map(|v| v == *l || v.starts_with(&format!("{l}-"))).unwrap_or(false)
+                lang.map(|v| v == *l || v.starts_with(&format!("{l}-")))
+                    .unwrap_or(false)
             }
             PseudoClass::Defined => true,
             PseudoClass::Never => false,
@@ -705,7 +813,10 @@ mod tests {
     fn specificity() {
         assert_eq!(sel("a")[0].specificity, (0, 0, 1));
         assert_eq!(sel("#x .y > a:hover")[0].specificity, (1, 2, 1));
-        assert_eq!(sel("ul li:nth-child(2n+1)::before")[0].specificity, (0, 1, 3));
+        assert_eq!(
+            sel("ul li:nth-child(2n+1)::before")[0].specificity,
+            (0, 1, 3)
+        );
         assert_eq!(sel(":not(#a, .b) p")[0].specificity, (1, 0, 1));
         assert_eq!(sel(":where(#a) p")[0].specificity, (0, 0, 1));
         assert!(parse_selector_list(&parse_component_values("a::-webkit-scrollbar")).is_none());

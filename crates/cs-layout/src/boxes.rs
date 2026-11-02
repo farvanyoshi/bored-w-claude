@@ -38,7 +38,10 @@ pub enum BoxKind {
     Inline,
     /// Text and the DOM text node it came from.
     Text(String, Option<NodeId>),
-    Image { node: NodeId, natural: Option<(f32, f32)> },
+    Image {
+        node: NodeId,
+        natural: Option<(f32, f32)>,
+    },
     Control(Control),
     /// iframe/video/canvas/embed placeholder.
     Embed,
@@ -60,14 +63,24 @@ pub struct LBox {
 
 impl LBox {
     pub fn new(kind: BoxKind, node: Option<NodeId>, style: Arc<ComputedStyle>) -> LBox {
-        LBox { kind, node, style, children: Vec::new(), atomic: false, marker: None, intrinsic: Cell::new(None) }
+        LBox {
+            kind,
+            node,
+            style,
+            children: Vec::new(),
+            atomic: false,
+            marker: None,
+            intrinsic: Cell::new(None),
+        }
     }
 
     /// Block-level (in or out of flow).
     pub fn is_block_level(&self) -> bool {
         match self.kind {
             BoxKind::Block(_) => !self.atomic,
-            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed => !self.style.display.is_inline_level() && self.style.display != Display::Inline,
+            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed => {
+                !self.style.display.is_inline_level() && self.style.display != Display::Inline
+            }
             _ => false,
         }
     }
@@ -78,7 +91,8 @@ impl LBox {
     }
 
     pub fn is_abs(&self) -> bool {
-        !matches!(self.kind, BoxKind::Text(..)) && matches!(self.style.position, Position::Absolute | Position::Fixed)
+        !matches!(self.kind, BoxKind::Text(..))
+            && matches!(self.style.position, Position::Absolute | Position::Fixed)
     }
 
     pub fn is_float(&self) -> bool {
@@ -97,17 +111,27 @@ impl LBox {
     /// Text that is only collapsible whitespace?
     pub fn is_collapsible_ws(&self) -> bool {
         match &self.kind {
-            BoxKind::Text(t, _) => self.style.white_space.collapses_spaces() && t.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')),
+            BoxKind::Text(t, _) => {
+                self.style.white_space.collapses_spaces()
+                    && t.chars()
+                        .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C'))
+            }
             _ => false,
         }
     }
 
     pub fn is_table_part(&self) -> bool {
-        matches!(self.kind, BoxKind::Block(BlockKind::RowGroup | BlockKind::Row | BlockKind::Cell))
+        matches!(
+            self.kind,
+            BoxKind::Block(BlockKind::RowGroup | BlockKind::Row | BlockKind::Cell)
+        )
     }
 
     pub fn is_replaced(&self) -> bool {
-        matches!(self.kind, BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed)
+        matches!(
+            self.kind,
+            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed
+        )
     }
 }
 
@@ -118,7 +142,21 @@ pub struct Builder<'a> {
 }
 
 fn roman(mut n: u32, upper: bool) -> String {
-    const T: &[(u32, &str)] = &[(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")];
+    const T: &[(u32, &str)] = &[
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
     let mut s = String::new();
     for &(v, r) in T {
         while n >= v {
@@ -134,7 +172,13 @@ fn roman(mut n: u32, upper: bool) -> String {
 }
 
 fn alpha(n: u32, upper: bool, greek: bool) -> String {
-    let (base, count) = if greek { ('α' as u32, 24) } else if upper { ('A' as u32, 26) } else { ('a' as u32, 26) };
+    let (base, count) = if greek {
+        ('α' as u32, 24)
+    } else if upper {
+        ('A' as u32, 26)
+    } else {
+        ('a' as u32, 26)
+    };
     let mut n = n.max(1);
     let mut s = Vec::new();
     while n > 0 {
@@ -189,7 +233,9 @@ impl<'a> Builder<'a> {
     }
 
     fn generated(&self, el: NodeId, style: &Arc<ComputedStyle>) -> Option<LBox> {
-        let Content::Items(items) = &style.content else { return None };
+        let Content::Items(items) = &style.content else {
+            return None;
+        };
         let mut text = String::new();
         for it in items {
             match it {
@@ -202,12 +248,24 @@ impl<'a> Builder<'a> {
         }
         let mut b = LBox::new(BoxKind::Inline, Some(el), style.clone());
         if !text.is_empty() {
-            b.children.push(LBox::new(BoxKind::Text(text, None), Some(el), style.clone()));
+            b.children.push(LBox::new(
+                BoxKind::Text(text, None),
+                Some(el),
+                style.clone(),
+            ));
         }
         match style.display {
             Display::Inline => Some(b),
             d => {
-                let mut blk = LBox::new(BoxKind::Block(if matches!(d, Display::Flex | Display::InlineFlex) { BlockKind::Flex } else { BlockKind::Flow }), Some(el), style.clone());
+                let mut blk = LBox::new(
+                    BoxKind::Block(if matches!(d, Display::Flex | Display::InlineFlex) {
+                        BlockKind::Flex
+                    } else {
+                        BlockKind::Flow
+                    }),
+                    Some(el),
+                    style.clone(),
+                );
                 blk.atomic = d.is_inline_level();
                 blk.children = b.children;
                 Some(blk)
@@ -220,11 +278,23 @@ impl<'a> Builder<'a> {
         let tag = self.doc.tag(el).unwrap_or("");
         let reversed = tag == "ol" && self.doc.attr(el, "reversed").is_some();
         let item_count = if reversed {
-            self.doc.element_children(el).filter(|&c| self.styles.get(c).map(|s| s.display == Display::ListItem).unwrap_or(false)).count() as i32
+            self.doc
+                .element_children(el)
+                .filter(|&c| {
+                    self.styles
+                        .get(c)
+                        .map(|s| s.display == Display::ListItem)
+                        .unwrap_or(false)
+                })
+                .count() as i32
         } else {
             0
         };
-        let mut counter: i32 = match self.doc.attr(el, "start").and_then(|s| s.trim().parse::<i32>().ok()) {
+        let mut counter: i32 = match self
+            .doc
+            .attr(el, "start")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
             Some(s) => s - if reversed { -1 } else { 1 },
             None => {
                 if reversed {
@@ -236,16 +306,26 @@ impl<'a> Builder<'a> {
         };
         for c in self.doc.children(el) {
             match &self.doc.node(c).data {
-                NodeData::Text(t) => out.push(LBox::new(BoxKind::Text(t.clone(), Some(c)), Some(el), parent_style.clone())),
+                NodeData::Text(t) => out.push(LBox::new(
+                    BoxKind::Text(t.clone(), Some(c)),
+                    Some(el),
+                    parent_style.clone(),
+                )),
                 NodeData::Element(_) => {
-                    let Some(style) = self.styles.get(c).cloned() else { continue };
+                    let Some(style) = self.styles.get(c).cloned() else {
+                        continue;
+                    };
                     match style.display {
                         Display::None => {}
                         Display::Contents => self.children_of(c, &style, out),
                         _ => {
                             let li = style.display == Display::ListItem;
                             if li {
-                                if let Some(v) = self.doc.attr(c, "value").and_then(|s| s.trim().parse::<i32>().ok()) {
+                                if let Some(v) = self
+                                    .doc
+                                    .attr(c, "value")
+                                    .and_then(|s| s.trim().parse::<i32>().ok())
+                                {
                                     counter = v;
                                 } else if reversed {
                                     counter -= 1;
@@ -285,61 +365,131 @@ impl<'a> Builder<'a> {
                         let alt = attr("alt").unwrap_or("").to_string();
                         if !alt.is_empty() && style.width.is_auto() {
                             let mut b = LBox::new(BoxKind::Inline, Some(el), style.clone());
-                            b.children.push(LBox::new(BoxKind::Text(alt, None), Some(el), style));
+                            b.children
+                                .push(LBox::new(BoxKind::Text(alt, None), Some(el), style));
                             return Some(b);
                         }
                         None
                     }
                     ImageState::Loading => None,
                 };
-                return Some(LBox::new(BoxKind::Image { node: el, natural }, Some(el), style));
+                return Some(LBox::new(
+                    BoxKind::Image { node: el, natural },
+                    Some(el),
+                    style,
+                ));
             }
             "input" => {
                 let ty = attr("type").unwrap_or("text").to_ascii_lowercase();
-                let value = self.doc.values.get(&el).cloned().unwrap_or_else(|| attr("value").unwrap_or("").to_string());
-                let checked = self.doc.checked.get(&el).copied().unwrap_or(attr("checked").is_some());
+                let value = self
+                    .doc
+                    .values
+                    .get(&el)
+                    .cloned()
+                    .unwrap_or_else(|| attr("value").unwrap_or("").to_string());
+                let checked = self
+                    .doc
+                    .checked
+                    .get(&el)
+                    .copied()
+                    .unwrap_or(attr("checked").is_some());
                 let control = match ty.as_str() {
                     "hidden" => return None,
                     "checkbox" => Control::Checkbox(checked),
                     "radio" => Control::Radio(checked),
-                    "submit" => Control::Button(if attr("value").is_some() { value } else { "Submit".into() }),
-                    "reset" => Control::Button(if attr("value").is_some() { value } else { "Reset".into() }),
+                    "submit" => Control::Button(if attr("value").is_some() {
+                        value
+                    } else {
+                        "Submit".into()
+                    }),
+                    "reset" => Control::Button(if attr("value").is_some() {
+                        value
+                    } else {
+                        "Reset".into()
+                    }),
                     "button" => Control::Button(value),
                     "image" => {
                         let natural = match (self.images)(el) {
                             ImageState::Loaded(w, h) => Some((w, h)),
                             _ => None,
                         };
-                        return Some(LBox::new(BoxKind::Image { node: el, natural }, Some(el), style));
+                        return Some(LBox::new(
+                            BoxKind::Image { node: el, natural },
+                            Some(el),
+                            style,
+                        ));
                     }
                     "file" => Control::Button("Choose file…".into()),
-                    "color" | "range" | "date" | "time" | "datetime-local" | "month" | "week" => Control::Text { value, placeholder: false, password: false },
+                    "color" | "range" | "date" | "time" | "datetime-local" | "month" | "week" => {
+                        Control::Text {
+                            value,
+                            placeholder: false,
+                            password: false,
+                        }
+                    }
                     _ => {
                         if value.is_empty() {
-                            Control::Text { value: attr("placeholder").unwrap_or("").to_string(), placeholder: true, password: false }
+                            Control::Text {
+                                value: attr("placeholder").unwrap_or("").to_string(),
+                                placeholder: true,
+                                password: false,
+                            }
                         } else {
-                            Control::Text { value, placeholder: false, password: ty == "password" }
+                            Control::Text {
+                                value,
+                                placeholder: false,
+                                password: ty == "password",
+                            }
                         }
                     }
                 };
                 return Some(LBox::new(BoxKind::Control(control), Some(el), style));
             }
             "textarea" => {
-                let v = self.doc.values.get(&el).cloned().unwrap_or_else(|| self.doc.text_content(el));
-                return Some(LBox::new(BoxKind::Control(Control::TextArea(v)), Some(el), style));
+                let v = self
+                    .doc
+                    .values
+                    .get(&el)
+                    .cloned()
+                    .unwrap_or_else(|| self.doc.text_content(el));
+                return Some(LBox::new(
+                    BoxKind::Control(Control::TextArea(v)),
+                    Some(el),
+                    style,
+                ));
             }
             "select" => {
-                let opts: Vec<NodeId> = self.doc.descendants(el).filter(|&n| self.doc.is(n, "option")).collect();
+                let opts: Vec<NodeId> = self
+                    .doc
+                    .descendants(el)
+                    .filter(|&n| self.doc.is(n, "option"))
+                    .collect();
                 let sel = self
                     .doc
                     .values
                     .get(&el)
                     .and_then(|v| v.parse::<usize>().ok())
                     .and_then(|i| opts.get(i).copied())
-                    .or_else(|| opts.iter().copied().find(|&o| self.doc.attr(o, "selected").is_some()))
+                    .or_else(|| {
+                        opts.iter()
+                            .copied()
+                            .find(|&o| self.doc.attr(o, "selected").is_some())
+                    })
                     .or_else(|| opts.first().copied());
-                let label = sel.map(|o| self.doc.text_content(o).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-                return Some(LBox::new(BoxKind::Control(Control::Select(label)), Some(el), style));
+                let label = sel
+                    .map(|o| {
+                        self.doc
+                            .text_content(o)
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                return Some(LBox::new(
+                    BoxKind::Control(Control::Select(label)),
+                    Some(el),
+                    style,
+                ));
             }
             "iframe" | "video" | "canvas" | "embed" | "object" | "audio" => {
                 if tag == "audio" && attr("controls").is_none() {
@@ -357,7 +507,9 @@ impl<'a> Builder<'a> {
             Display::Inline => BoxKind::Inline,
             Display::Flex | Display::InlineFlex => BoxKind::Block(BlockKind::Flex),
             Display::Table | Display::InlineTable => BoxKind::Block(BlockKind::Table),
-            Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => BoxKind::Block(BlockKind::RowGroup),
+            Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
+                BoxKind::Block(BlockKind::RowGroup)
+            }
             Display::TableRow => BoxKind::Block(BlockKind::Row),
             Display::TableCell => BoxKind::Block(BlockKind::Cell),
             Display::TableCaption => BoxKind::Block(BlockKind::Caption),
@@ -366,16 +518,29 @@ impl<'a> Builder<'a> {
             _ => BoxKind::Block(BlockKind::Flow),
         };
         let mut b = LBox::new(kind, Some(el), style.clone());
-        b.atomic = matches!(d, Display::InlineBlock | Display::InlineFlex | Display::InlineTable | Display::InlineGrid) || (tag == "button" && d == Display::Inline);
+        b.atomic = matches!(
+            d,
+            Display::InlineBlock | Display::InlineFlex | Display::InlineTable | Display::InlineGrid
+        ) || (tag == "button" && d == Display::Inline);
         if tag == "button" && d == Display::Inline {
             b.kind = BoxKind::Block(BlockKind::Flow);
         }
         // children, with generated content
-        if let Some(before) = self.styles.before.get(&el).and_then(|s| self.generated(el, s)) {
+        if let Some(before) = self
+            .styles
+            .before
+            .get(&el)
+            .and_then(|s| self.generated(el, s))
+        {
             b.children.push(before);
         }
         self.children_of(el, &style, &mut b.children);
-        if let Some(after) = self.styles.after.get(&el).and_then(|s| self.generated(el, s)) {
+        if let Some(after) = self
+            .styles
+            .after
+            .get(&el)
+            .and_then(|s| self.generated(el, s))
+        {
             b.children.push(after);
         }
         fixup(&mut b);
@@ -383,7 +548,12 @@ impl<'a> Builder<'a> {
     }
 }
 
-fn anon_block(parent: &ComputedStyle, kind: BlockKind, display: Display, children: Vec<LBox>) -> LBox {
+fn anon_block(
+    parent: &ComputedStyle,
+    kind: BlockKind,
+    display: Display,
+    children: Vec<LBox>,
+) -> LBox {
     let mut a = LBox::new(BoxKind::Block(kind), None, anon(parent, display));
     a.children = children;
     a
@@ -414,7 +584,12 @@ pub fn fixup(b: &mut LBox) {
                     BoxKind::LineBreak => {}
                     _ => {
                         if !run.iter().all(|r| r.is_collapsible_ws()) {
-                            b.children.push(anon_block(&parent, BlockKind::Flow, Display::Block, std::mem::take(&mut run)));
+                            b.children.push(anon_block(
+                                &parent,
+                                BlockKind::Flow,
+                                Display::Block,
+                                std::mem::take(&mut run),
+                            ));
                         }
                         run.clear();
                         if matches!(c.kind, BoxKind::Inline) {
@@ -434,7 +609,8 @@ pub fn fixup(b: &mut LBox) {
                 }
             }
             if !run.iter().all(|r| r.is_collapsible_ws()) {
-                b.children.push(anon_block(&parent, BlockKind::Flow, Display::Block, run));
+                b.children
+                    .push(anon_block(&parent, BlockKind::Flow, Display::Block, run));
             }
         }
         BlockKind::Table | BlockKind::RowGroup | BlockKind::Row => {
@@ -452,38 +628,61 @@ pub fn fixup(b: &mut LBox) {
                     } else {
                         if !run.is_empty() {
                             run.retain(|r| !r.is_collapsible_ws());
-                            b.children.push(anon_block(&parent, BlockKind::Table, Display::Table, std::mem::take(&mut run)));
+                            b.children.push(anon_block(
+                                &parent,
+                                BlockKind::Table,
+                                Display::Table,
+                                std::mem::take(&mut run),
+                            ));
                         }
                         b.children.push(c);
                     }
                 }
                 if !run.is_empty() {
                     run.retain(|r| !r.is_collapsible_ws());
-                    b.children.push(anon_block(&parent, BlockKind::Table, Display::Table, run));
+                    b.children
+                        .push(anon_block(&parent, BlockKind::Table, Display::Table, run));
                 }
             }
             let has_block = b.children.iter().any(|c| c.is_in_flow_block());
-            let has_inline = b.children.iter().any(|c| c.is_inline_level() && !c.is_collapsible_ws() && !c.is_out_of_flow());
+            let has_inline = b
+                .children
+                .iter()
+                .any(|c| c.is_inline_level() && !c.is_collapsible_ws() && !c.is_out_of_flow());
             if has_block && has_inline {
                 let kids = std::mem::take(&mut b.children);
                 let mut run: Vec<LBox> = Vec::new();
                 for c in kids {
                     if c.is_in_flow_block() {
-                        if run.iter().any(|r| !r.is_collapsible_ws() && !r.is_out_of_flow()) {
-                            b.children.push(anon_block(&parent, BlockKind::Flow, Display::Block, std::mem::take(&mut run)));
+                        if run
+                            .iter()
+                            .any(|r| !r.is_collapsible_ws() && !r.is_out_of_flow())
+                        {
+                            b.children.push(anon_block(
+                                &parent,
+                                BlockKind::Flow,
+                                Display::Block,
+                                std::mem::take(&mut run),
+                            ));
                         } else {
                             // keep floats/abspos from a whitespace-only run
-                            b.children.extend(run.drain(..).filter(|r| r.is_out_of_flow()));
+                            b.children
+                                .extend(run.drain(..).filter(|r| r.is_out_of_flow()));
                         }
                         b.children.push(c);
                     } else {
                         run.push(c);
                     }
                 }
-                if run.iter().any(|r| !r.is_collapsible_ws() && !r.is_out_of_flow()) {
-                    b.children.push(anon_block(&parent, BlockKind::Flow, Display::Block, run));
+                if run
+                    .iter()
+                    .any(|r| !r.is_collapsible_ws() && !r.is_out_of_flow())
+                {
+                    b.children
+                        .push(anon_block(&parent, BlockKind::Flow, Display::Block, run));
                 } else {
-                    b.children.extend(run.into_iter().filter(|r| r.is_out_of_flow()));
+                    b.children
+                        .extend(run.into_iter().filter(|r| r.is_out_of_flow()));
                 }
             } else if has_block {
                 b.children.retain(|c| !c.is_collapsible_ws());

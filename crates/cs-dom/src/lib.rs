@@ -40,7 +40,10 @@ pub struct ElementData {
 
 impl ElementData {
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.iter().find(|a| a.name == name).map(|a| a.value.as_str())
+        self.attrs
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.value.as_str())
     }
     pub fn has_class(&self, c: &str) -> bool {
         self.classes.iter().any(|x| x == c)
@@ -119,7 +122,14 @@ impl Document {
 
     fn alloc(&mut self, data: NodeData) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
-        self.nodes.push(Node { parent: None, first_child: None, last_child: None, prev_sibling: None, next_sibling: None, data });
+        self.nodes.push(Node {
+            parent: None,
+            first_child: None,
+            last_child: None,
+            prev_sibling: None,
+            next_sibling: None,
+            data,
+        });
         id
     }
 
@@ -129,7 +139,12 @@ impl Document {
             .find(|a| a.name == "class")
             .map(|a| a.value.split_ascii_whitespace().map(String::from).collect())
             .unwrap_or_default();
-        self.alloc(NodeData::Element(ElementData { name: name.to_string(), ns, attrs, classes }))
+        self.alloc(NodeData::Element(ElementData {
+            name: name.to_string(),
+            ns,
+            attrs,
+            classes,
+        }))
     }
 
     pub fn create_text(&mut self, text: &str) -> NodeId {
@@ -145,7 +160,9 @@ impl Document {
     }
 
     pub fn create_doctype(&mut self, name: &str) -> NodeId {
-        self.alloc(NodeData::Doctype { name: name.to_string() })
+        self.alloc(NodeData::Doctype {
+            name: name.to_string(),
+        })
     }
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
@@ -187,7 +204,10 @@ impl Document {
         if let Some(e) = self.element_mut(id) {
             match e.attrs.iter_mut().find(|a| a.name == name) {
                 Some(a) => a.value = value.to_string(),
-                None => e.attrs.push(Attr { name: name.to_string(), value: value.to_string() }),
+                None => e.attrs.push(Attr {
+                    name: name.to_string(),
+                    value: value.to_string(),
+                }),
             }
             if name == "class" {
                 e.classes = value.split_ascii_whitespace().map(String::from).collect();
@@ -315,7 +335,10 @@ impl Document {
     }
 
     pub fn children(&self, id: NodeId) -> Children<'_> {
-        Children { doc: self, next: self.node(id).first_child }
+        Children {
+            doc: self,
+            next: self.node(id).first_child,
+        }
     }
 
     pub fn element_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
@@ -324,7 +347,11 @@ impl Document {
 
     /// Pre-order traversal of `id`'s subtree (including `id`).
     pub fn descendants(&self, id: NodeId) -> Descendants<'_> {
-        Descendants { doc: self, root: id, next: Some(id) }
+        Descendants {
+            doc: self,
+            root: id,
+            next: Some(id),
+        }
     }
 
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
@@ -376,21 +403,30 @@ impl Document {
     }
 
     pub fn get_element_by_id(&self, id: &str) -> Option<NodeId> {
-        self.descendants(ROOT).find(|&n| self.element(n).and_then(|e| e.id()) == Some(id))
+        self.descendants(ROOT)
+            .find(|&n| self.element(n).and_then(|e| e.id()) == Some(id))
     }
 
     pub fn elements_by_tag(&self, root: NodeId, tag: &str) -> Vec<NodeId> {
-        self.descendants(root).filter(|&n| n != root && self.is(n, tag)).collect()
+        self.descendants(root)
+            .filter(|&n| n != root && self.is(n, tag))
+            .collect()
     }
 
     pub fn title(&self) -> String {
-        let t = self.descendants(ROOT).find(|&n| self.is(n, "title")).map(|n| self.text_content(n)).unwrap_or_default();
+        let t = self
+            .descendants(ROOT)
+            .find(|&n| self.is(n, "title"))
+            .map(|n| self.text_content(n))
+            .unwrap_or_default();
         t.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     /// Index of `id` among its element siblings, plus the count.
     pub fn element_index(&self, id: NodeId) -> (usize, usize) {
-        let Some(p) = self.parent(id) else { return (0, 1) };
+        let Some(p) = self.parent(id) else {
+            return (0, 1);
+        };
         let mut idx = 0;
         let mut n = 0;
         for c in self.element_children(p) {
@@ -472,7 +508,14 @@ mod tests {
         let body = d.create_element("body", Namespace::Html, vec![]);
         d.append_child(html, body);
         let a = d.create_text("a");
-        let b = d.create_element("b", Namespace::Html, vec![Attr { name: "class".into(), value: "x y".into() }]);
+        let b = d.create_element(
+            "b",
+            Namespace::Html,
+            vec![Attr {
+                name: "class".into(),
+                value: "x y".into(),
+            }],
+        );
         let c = d.create_text("c");
         d.append_child(body, a);
         d.append_child(body, c);

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cs_api::{
-    CursorShape, DialogResponse, DownloadInfo, Frame, FrameGuard, HintKind, HintTarget, Key, KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent,
-    Viewport,
+    CursorShape, DialogResponse, DownloadInfo, Frame, FrameGuard, HintKind, HintTarget, Key,
+    KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, Viewport,
 };
 use cs_css::{ElementState, MediaContext};
 use cs_dom::NodeId;
@@ -79,7 +79,10 @@ pub(crate) struct TabCore {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn error_page(url: &str, msg: &str) -> String {
@@ -93,7 +96,24 @@ fn error_page(url: &str, msg: &str) -> String {
 }
 
 fn is_text_input_type(t: &str) -> bool {
-    matches!(t, "text" | "search" | "email" | "url" | "password" | "tel" | "number" | "date" | "time" | "datetime-local" | "month" | "week" | "color" | "range" | "")
+    matches!(
+        t,
+        "text"
+            | "search"
+            | "email"
+            | "url"
+            | "password"
+            | "tel"
+            | "number"
+            | "date"
+            | "time"
+            | "datetime-local"
+            | "month"
+            | "week"
+            | "color"
+            | "range"
+            | ""
+    )
 }
 
 impl TabCore {
@@ -141,12 +161,20 @@ impl TabCore {
     /// Viewport size in CSS px.
     fn css_size(&self) -> (f32, f32) {
         let s = self.scale();
-        (self.viewport.width as f32 / s, self.viewport.height as f32 / s)
+        (
+            self.viewport.width as f32 / s,
+            self.viewport.height as f32 / s,
+        )
     }
 
     fn media(&self) -> MediaContext {
         let (w, h) = self.css_size();
-        MediaContext { width: w, height: h, dpr: self.scale(), dark: false }
+        MediaContext {
+            width: w,
+            height: h,
+            dpr: self.scale(),
+            dark: false,
+        }
     }
 
     fn element_state(&self) -> ElementState {
@@ -182,29 +210,45 @@ impl TabCore {
     }
 
     fn loading_event(&mut self) {
-        let ev = TabEvent::LoadingState { loading: self.loading, can_go_back: self.can_back(), can_go_forward: self.can_forward() };
+        let ev = TabEvent::LoadingState {
+            loading: self.loading,
+            can_go_back: self.can_back(),
+            can_go_forward: self.can_forward(),
+        };
         self.events.push(ev);
     }
 
     // ------------------------------------------------------------ navigation
 
-    fn start_nav(&mut self, url: &str, post: Option<(Vec<u8>, String)>, kind: NavKind, restore: Option<f32>) {
+    fn start_nav(
+        &mut self,
+        url: &str,
+        post: Option<(Vec<u8>, String)>,
+        kind: NavKind,
+        restore: Option<f32>,
+    ) {
         let url = url.trim();
         let parsed = match &self.page {
             Some(p) => p.base.join(url).or_else(|_| Url::parse(url)),
             None => Url::parse(url),
         };
         let Ok(u) = parsed else {
-            self.events.push(TabEvent::StatusText(Some(format!("invalid URL: {url}"))));
+            self.events
+                .push(TabEvent::StatusText(Some(format!("invalid URL: {url}"))));
             return;
         };
         match u.scheme.as_str() {
             "javascript" => {
-                self.events.push(TabEvent::StatusText(Some("javascript: links need the JS engine (press E for Chromium)".into())));
+                self.events.push(TabEvent::StatusText(Some(
+                    "javascript: links need the JS engine (press E for Chromium)".into(),
+                )));
                 return;
             }
             "mailto" | "tel" | "sms" => {
-                self.events.push(TabEvent::StatusText(Some(format!("can't open {} links", u.scheme))));
+                self.events.push(TabEvent::StatusText(Some(format!(
+                    "can't open {} links",
+                    u.scheme
+                ))));
                 return;
             }
             _ => {}
@@ -212,13 +256,18 @@ impl TabCore {
         // same-document fragment navigation
         if post.is_none() && kind == NavKind::Push {
             if let Some(p) = &self.page {
-                if p.url.without_fragment().to_string() == u.without_fragment().to_string() && u.fragment.is_some() {
+                if p.url.without_fragment().to_string() == u.without_fragment().to_string()
+                    && u.fragment.is_some()
+                {
                     self.scroll_to_fragment(&u);
                     if let Some(e) = self.history.get_mut(self.index) {
                         e.scroll_y = self.page.as_ref().map(|p| p.scroll_y).unwrap_or(0.0);
                     }
                     self.history.truncate(self.index + 1);
-                    self.history.push(HistEntry { url: u.to_string(), scroll_y: 0.0 });
+                    self.history.push(HistEntry {
+                        url: u.to_string(),
+                        scroll_y: 0.0,
+                    });
                     self.index = self.history.len() - 1;
                     self.url = u.to_string();
                     self.events.push(TabEvent::UrlChanged(self.url.clone()));
@@ -239,11 +288,17 @@ impl TabCore {
         }
         if let Some(p) = &self.page {
             if p.url.scheme == u.scheme || u.scheme == "https" {
-                req.headers.set("Referer", &p.url.without_fragment().to_string());
+                req.headers
+                    .set("Referer", &p.url.without_fragment().to_string());
             }
         }
         let id = self.fetcher.submit(req);
-        self.nav = Some(PendingNav { id, url: u.clone(), kind, restore });
+        self.nav = Some(PendingNav {
+            id,
+            url: u.clone(),
+            kind,
+            restore,
+        });
         self.url = u.to_string();
         self.loading = true;
         self.events.push(TabEvent::UrlChanged(self.url.clone()));
@@ -299,11 +354,18 @@ impl TabCore {
             Ok(r) => {
                 let mime = r.mime();
                 let url = r.url.clone();
-                let html = if mime.is_empty() || mime == "text/html" || mime == "application/xhtml+xml" {
+                let html = if mime.is_empty()
+                    || mime == "text/html"
+                    || mime == "application/xhtml+xml"
+                {
                     r.text()
                 } else if mime.starts_with("image/") {
                     format!("<!doctype html><title>{}</title><body style=\"margin:0;background:#1e1e1e;text-align:center\"><img src=\"{}\" style=\"max-width:100%\">", esc(&url.file_name()), esc(&url.to_string()))
-                } else if mime.starts_with("text/") || mime.ends_with("json") || mime.ends_with("javascript") || mime.ends_with("xml") {
+                } else if mime.starts_with("text/")
+                    || mime.ends_with("json")
+                    || mime.ends_with("javascript")
+                    || mime.ends_with("xml")
+                {
                     format!("<!doctype html><pre style=\"white-space:pre-wrap;word-wrap:break-word;margin:8px\">{}</pre>", esc(&r.text()))
                 } else {
                     let path = self.download(&r);
@@ -312,13 +374,23 @@ impl TabCore {
                 (url, html)
             }
             Err(e) => {
-                self.events.push(TabEvent::LoadError { url: nav.url.to_string(), code: -2, text: e.message.clone() });
-                (nav.url.clone(), error_page(&nav.url.to_string(), &e.message))
+                self.events.push(TabEvent::LoadError {
+                    url: nav.url.to_string(),
+                    code: -2,
+                    text: e.message.clone(),
+                });
+                (
+                    nav.url.clone(),
+                    error_page(&nav.url.to_string(), &e.message),
+                )
             }
         };
         let dpr = self.scale();
         let mut page = Page::new(final_url.clone(), &html, &self.fetcher, dpr);
-        let entry = HistEntry { url: final_url.to_string(), scroll_y: 0.0 };
+        let entry = HistEntry {
+            url: final_url.to_string(),
+            scroll_y: 0.0,
+        };
         match nav.kind {
             NavKind::Push => {
                 if !self.history.is_empty() {
@@ -362,7 +434,11 @@ impl TabCore {
         self.find_query.clear();
         self.url = final_url.to_string();
         self.events.push(TabEvent::UrlChanged(self.url.clone()));
-        let t = if self.title.is_empty() { self.url.clone() } else { self.title.clone() };
+        let t = if self.title.is_empty() {
+            self.url.clone()
+        } else {
+            self.title.clone()
+        };
         self.events.push(TabEvent::TitleChanged(t));
         self.loading_event();
         self.events.push(TabEvent::Progress(0.3));
@@ -388,7 +464,12 @@ impl TabCore {
             }
         }
         for message in warnings {
-            self.events.push(TabEvent::Console { level: cs_api::LogLevel::Warn, message, source: String::new(), line: 0 });
+            self.events.push(TabEvent::Console {
+                level: cs_api::LogLevel::Warn,
+                message,
+                source: String::new(),
+                line: 0,
+            });
         }
         if let Some(t) = self.restyle_at {
             if Instant::now() >= t {
@@ -416,12 +497,18 @@ impl TabCore {
     }
 
     fn update_loading(&mut self) {
-        let page_loading = self.page.as_ref().map(|p| p.loading() || !p.rendered).unwrap_or(false);
+        let page_loading = self
+            .page
+            .as_ref()
+            .map(|p| p.loading() || !p.rendered)
+            .unwrap_or(false);
         let loading = self.nav.is_some() || page_loading;
         if let Some(p) = &self.page {
             if self.nav.is_none() {
                 let prog = 0.3 + 0.7 * p.progress();
-                if (prog - self.last_progress).abs() >= 0.05 || (prog >= 1.0 && self.last_progress < 1.0) {
+                if (prog - self.last_progress).abs() >= 0.05
+                    || (prog >= 1.0 && self.last_progress < 1.0)
+                {
                     self.last_progress = prog;
                     self.events.push(TabEvent::Progress(prog));
                 }
@@ -439,7 +526,11 @@ impl TabCore {
             return;
         }
         let needs_layout = p.style_dirty || p.layout_dirty || p.sheets_dirty;
-        if p.rendered && needs_layout && p.loading() && self.last_render.elapsed() < RELAYOUT_THROTTLE {
+        if p.rendered
+            && needs_layout
+            && p.loading()
+            && self.last_render.elapsed() < RELAYOUT_THROTTLE
+        {
             if !p.paint_dirty {
                 return;
             }
@@ -449,7 +540,10 @@ impl TabCore {
         let (vw, vh) = self.css_size();
         let scale = self.scale();
         let fonts = self.shared.fonts.clone();
-        let throttled = p.rendered && needs_layout && p.loading() && self.last_render.elapsed() < RELAYOUT_THROTTLE;
+        let throttled = p.rendered
+            && needs_layout
+            && p.loading()
+            && self.last_render.elapsed() < RELAYOUT_THROTTLE;
         let page = self.page.as_mut().unwrap();
         let timing = std::env::var_os("CELLSURF_TIMING").is_some();
         if !throttled {
@@ -457,7 +551,11 @@ impl TabCore {
                 let t = Instant::now();
                 page.restyle(&state, &media, &self.fetcher);
                 if timing {
-                    eprintln!("[native] restyle {:?} ({} nodes)", t.elapsed(), page.doc.nodes.len());
+                    eprintln!(
+                        "[native] restyle {:?} ({} nodes)",
+                        t.elapsed(),
+                        page.doc.nodes.len()
+                    );
                 }
             }
             if page.layout_dirty {
@@ -480,13 +578,27 @@ impl TabCore {
             page.paint_dirty = true;
         }
         if page.paint_dirty && page.rendered {
-            if self.frame.width != self.viewport.width.max(1) || self.frame.height != self.viewport.height.max(1) {
+            if self.frame.width != self.viewport.width.max(1)
+                || self.frame.height != self.viewport.height.max(1)
+            {
                 self.frame = Frame::new(self.viewport.width.max(1), self.viewport.height.max(1));
             }
             let current = self.find_matches.get(self.find_index).copied();
-            let caret = if self.editable { Some(self.caret) } else { None };
+            let caret = if self.editable {
+                Some(self.caret)
+            } else {
+                None
+            };
             let t = Instant::now();
-            page.paint(&mut self.frame, &fonts, scale, self.focus, caret, &self.find_matches, current);
+            page.paint(
+                &mut self.frame,
+                &fonts,
+                scale,
+                self.focus,
+                caret,
+                &self.find_matches,
+                current,
+            );
             if timing {
                 eprintln!("[native] paint {:?}", t.elapsed());
             }
@@ -504,7 +616,11 @@ impl TabCore {
 
     fn doc_point(&self, x: f32, y: f32) -> (f32, f32) {
         let s = self.scale();
-        let (sx, sy) = self.page.as_ref().map(|p| (p.scroll_x, p.scroll_y)).unwrap_or((0.0, 0.0));
+        let (sx, sy) = self
+            .page
+            .as_ref()
+            .map(|p| (p.scroll_x, p.scroll_y))
+            .unwrap_or((0.0, 0.0));
         (x / s + sx, y / s + sy)
     }
 
@@ -521,7 +637,12 @@ impl TabCore {
             if p.doc.is(x, "a") || p.doc.is(x, "area") {
                 if let Some(h) = p.doc.attr(x, "href") {
                     let h = h.trim();
-                    return Some(p.base.join(h).map(|u| u.to_string()).unwrap_or_else(|_| h.to_string()));
+                    return Some(
+                        p.base
+                            .join(h)
+                            .map(|u| u.to_string())
+                            .unwrap_or_else(|_| h.to_string()),
+                    );
                 }
             }
             c = p.doc.parent(x);
@@ -542,11 +663,17 @@ impl TabCore {
     }
 
     fn input_type(&self, n: NodeId) -> String {
-        self.page.as_ref().and_then(|p| p.doc.attr(n, "type")).unwrap_or("text").to_ascii_lowercase()
+        self.page
+            .as_ref()
+            .and_then(|p| p.doc.attr(n, "type"))
+            .unwrap_or("text")
+            .to_ascii_lowercase()
     }
 
     fn is_text_control(&self, n: NodeId) -> bool {
-        let Some(p) = self.page.as_ref() else { return false };
+        let Some(p) = self.page.as_ref() else {
+            return false;
+        };
         if p.doc.attr(n, "disabled").is_some() || p.doc.attr(n, "readonly").is_some() {
             return false;
         }
@@ -554,7 +681,9 @@ impl TabCore {
     }
 
     fn is_focusable(&self, n: NodeId) -> bool {
-        let Some(p) = self.page.as_ref() else { return false };
+        let Some(p) = self.page.as_ref() else {
+            return false;
+        };
         let d = &p.doc;
         if d.attr(n, "disabled").is_some() {
             return false;
@@ -563,7 +692,10 @@ impl TabCore {
             "input" => self.input_type(n) != "hidden",
             "textarea" | "select" | "button" | "summary" => true,
             "a" | "area" => d.attr(n, "href").is_some(),
-            _ => d.attr(n, "tabindex").map(|t| t.trim().parse::<i32>().map(|v| v >= 0).unwrap_or(false)).unwrap_or(false),
+            _ => d
+                .attr(n, "tabindex")
+                .map(|t| t.trim().parse::<i32>().map(|v| v >= 0).unwrap_or(false))
+                .unwrap_or(false),
         }
     }
 
@@ -580,7 +712,9 @@ impl TabCore {
     }
 
     fn value_of(&self, n: NodeId) -> String {
-        let Some(p) = self.page.as_ref() else { return String::new() };
+        let Some(p) = self.page.as_ref() else {
+            return String::new();
+        };
         if let Some(v) = p.doc.values.get(&n) {
             return v.clone();
         }
@@ -591,14 +725,29 @@ impl TabCore {
     }
 
     fn checked_of(&self, n: NodeId) -> bool {
-        let Some(p) = self.page.as_ref() else { return false };
-        p.doc.checked.get(&n).copied().unwrap_or(p.doc.attr(n, "checked").is_some())
+        let Some(p) = self.page.as_ref() else {
+            return false;
+        };
+        p.doc
+            .checked
+            .get(&n)
+            .copied()
+            .unwrap_or(p.doc.attr(n, "checked").is_some())
     }
 
     fn cursor_for(&self, hit: Option<NodeId>) -> CursorShape {
-        let Some(n) = hit else { return CursorShape::Default };
-        let Some(p) = self.page.as_ref() else { return CursorShape::Default };
-        let cur = p.styles.as_ref().and_then(|s| s.get(n)).map(|s| s.cursor.clone()).unwrap_or_default();
+        let Some(n) = hit else {
+            return CursorShape::Default;
+        };
+        let Some(p) = self.page.as_ref() else {
+            return CursorShape::Default;
+        };
+        let cur = p
+            .styles
+            .as_ref()
+            .and_then(|s| s.get(n))
+            .map(|s| s.cursor.clone())
+            .unwrap_or_default();
         match cur.as_str() {
             "pointer" => CursorShape::Pointer,
             "text" | "vertical-text" => CursorShape::Text,
@@ -647,7 +796,12 @@ impl TabCore {
             self.cursor = c;
             self.events.push(TabEvent::Cursor(c));
         }
-        if self.page.as_ref().map(|p| p.has_hover_rules).unwrap_or(false) {
+        if self
+            .page
+            .as_ref()
+            .map(|p| p.has_hover_rules)
+            .unwrap_or(false)
+        {
             self.restyle_at = Some(Instant::now() + HOVER_RESTYLE_DELAY);
         }
     }
@@ -694,7 +848,10 @@ impl TabCore {
                 let h = self.hit(ev.x, ev.y);
                 let pressed = self.pressed.take();
                 if let (Some(h), Some(p)) = (h, pressed) {
-                    let same = h == p || self.link_element(h).is_some() && self.link_element(h) == self.link_element(p) || self.focusable_ancestor(h) == self.focusable_ancestor(p);
+                    let same = h == p
+                        || self.link_element(h).is_some()
+                            && self.link_element(h) == self.link_element(p)
+                        || self.focusable_ancestor(h) == self.focusable_ancestor(p);
                     if same {
                         self.activate(h, ev.mods);
                     }
@@ -707,7 +864,10 @@ impl TabCore {
             }
             MouseKind::Up(MouseButton::Middle) => {
                 if let Some(url) = self.hit(ev.x, ev.y).and_then(|n| self.link_for(n)) {
-                    self.events.push(TabEvent::OpenTab { url, background: true });
+                    self.events.push(TabEvent::OpenTab {
+                        url,
+                        background: true,
+                    });
                 }
             }
             MouseKind::Down(MouseButton::Back) => self.go(-1),
@@ -725,7 +885,9 @@ impl TabCore {
         let s = self.scale();
         let v = self.value_of(n);
         let Some(p) = self.page.as_ref() else { return };
-        let Some(style) = p.styles.as_ref().and_then(|st| st.get(n)).cloned() else { return };
+        let Some(style) = p.styles.as_ref().and_then(|st| st.get(n)).cloned() else {
+            return;
+        };
         let mut left = None;
         p.layout.walk(&mut |f| {
             if f.node == Some(n) && left.is_none() {
@@ -734,7 +896,12 @@ impl TabCore {
         });
         let Some(left) = left else { return };
         let target = x / s + p.scroll_x - left;
-        let spec = cs_font::FontSpec { families: (*style.font_family).clone(), size: style.font_size, weight: style.font_weight, italic: style.italic };
+        let spec = cs_font::FontSpec {
+            families: (*style.font_family).clone(),
+            size: style.font_size,
+            weight: style.font_weight,
+            italic: style.italic,
+        };
         let mut best = v.len();
         for (i, _) in v.char_indices().chain(std::iter::once((v.len(), ' '))) {
             if self.shared.fonts.measure(&v[..i], &spec) > target {
@@ -778,12 +945,25 @@ impl TabCore {
     }
 
     fn follow(&mut self, link: NodeId, mods: Modifiers) {
-        let Some(url) = self.link_for(link) else { return };
-        let blank = self.page.as_ref().and_then(|p| p.doc.attr(link, "target")).map(|t| t.eq_ignore_ascii_case("_blank")).unwrap_or(false);
+        let Some(url) = self.link_for(link) else {
+            return;
+        };
+        let blank = self
+            .page
+            .as_ref()
+            .and_then(|p| p.doc.attr(link, "target"))
+            .map(|t| t.eq_ignore_ascii_case("_blank"))
+            .unwrap_or(false);
         if mods.ctrl || mods.meta {
-            self.events.push(TabEvent::OpenTab { url, background: true });
+            self.events.push(TabEvent::OpenTab {
+                url,
+                background: true,
+            });
         } else if blank || mods.shift {
-            self.events.push(TabEvent::OpenTab { url, background: false });
+            self.events.push(TabEvent::OpenTab {
+                url,
+                background: false,
+            });
         } else {
             self.start_nav(&url, None, NavKind::Push, None);
         }
@@ -801,7 +981,14 @@ impl TabCore {
             v
         };
         for x in chain {
-            let tag = self.page.as_ref().unwrap().doc.tag(x).unwrap_or("").to_string();
+            let tag = self
+                .page
+                .as_ref()
+                .unwrap()
+                .doc
+                .tag(x)
+                .unwrap_or("")
+                .to_string();
             match tag.as_str() {
                 "a" | "area" if self.link_element(x) == Some(x) => {
                     self.follow(x, mods);
@@ -811,7 +998,12 @@ impl TabCore {
                     let p = self.page.as_ref().unwrap();
                     let ctl = match p.doc.attr(x, "for") {
                         Some(id) => p.doc.get_element_by_id(id),
-                        None => p.doc.descendants(x).find(|&d| matches!(p.doc.tag(d), Some("input" | "select" | "textarea" | "button"))),
+                        None => p.doc.descendants(x).find(|&d| {
+                            matches!(
+                                p.doc.tag(d),
+                                Some("input" | "select" | "textarea" | "button")
+                            )
+                        }),
                     };
                     if let Some(c) = ctl {
                         if c != n {
@@ -874,9 +1066,19 @@ impl TabCore {
                     let group: Vec<NodeId> = p
                         .doc
                         .descendants(cs_dom::ROOT)
-                        .filter(|&r| p.doc.is(r, "input") && p.doc.attr(r, "type").map(|t| t.eq_ignore_ascii_case("radio")).unwrap_or(false) && p.doc.attr(r, "name").unwrap_or("") == name)
+                        .filter(|&r| {
+                            p.doc.is(r, "input")
+                                && p.doc
+                                    .attr(r, "type")
+                                    .map(|t| t.eq_ignore_ascii_case("radio"))
+                                    .unwrap_or(false)
+                                && p.doc.attr(r, "name").unwrap_or("") == name
+                        })
                         .collect();
-                    let group: Vec<NodeId> = group.into_iter().filter(|&r| name.is_empty() && r == n || self.form_of(r) == form).collect();
+                    let group: Vec<NodeId> = group
+                        .into_iter()
+                        .filter(|&r| name.is_empty() && r == n || self.form_of(r) == form)
+                        .collect();
                     let p = self.page.as_mut().unwrap();
                     for r in group {
                         p.doc.checked.insert(r, r == n);
@@ -896,7 +1098,11 @@ impl TabCore {
                 _ => {}
             },
             "button" => {
-                let ty = p.doc.attr(n, "type").unwrap_or("submit").to_ascii_lowercase();
+                let ty = p
+                    .doc
+                    .attr(n, "type")
+                    .unwrap_or("submit")
+                    .to_ascii_lowercase();
                 match ty.as_str() {
                     "reset" => {
                         if let Some(f) = self.form_of(n) {
@@ -912,33 +1118,57 @@ impl TabCore {
             }
             "select" => {
                 // no popup yet: cycle through the options
-                let opts: Vec<NodeId> = p.doc.descendants(n).filter(|&o| p.doc.is(o, "option") && p.doc.attr(o, "disabled").is_none()).collect();
-                let all: Vec<NodeId> = p.doc.descendants(n).filter(|&o| p.doc.is(o, "option")).collect();
+                let opts: Vec<NodeId> = p
+                    .doc
+                    .descendants(n)
+                    .filter(|&o| p.doc.is(o, "option") && p.doc.attr(o, "disabled").is_none())
+                    .collect();
+                let all: Vec<NodeId> = p
+                    .doc
+                    .descendants(n)
+                    .filter(|&o| p.doc.is(o, "option"))
+                    .collect();
                 if opts.is_empty() {
                     return;
                 }
                 let cur = self.selected_index(n);
                 let cur_node = all.get(cur).copied();
-                let pos = cur_node.and_then(|c| opts.iter().position(|&o| o == c)).unwrap_or(0);
+                let pos = cur_node
+                    .and_then(|c| opts.iter().position(|&o| o == c))
+                    .unwrap_or(0);
                 let next = opts[(pos + 1) % opts.len()];
                 let idx = all.iter().position(|&o| o == next).unwrap_or(0);
-                let label = p.doc.text_content(next).split_whitespace().collect::<Vec<_>>().join(" ");
+                let label = p
+                    .doc
+                    .text_content(next)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let p = self.page.as_mut().unwrap();
                 p.doc.values.insert(n, idx.to_string());
                 p.layout_dirty = true;
-                self.events.push(TabEvent::StatusText(Some(format!("selected: {label}"))));
+                self.events
+                    .push(TabEvent::StatusText(Some(format!("selected: {label}"))));
             }
             _ => {}
         }
     }
 
     fn selected_index(&self, sel: NodeId) -> usize {
-        let Some(p) = self.page.as_ref() else { return 0 };
-        let all: Vec<NodeId> = p.doc.descendants(sel).filter(|&o| p.doc.is(o, "option")).collect();
+        let Some(p) = self.page.as_ref() else {
+            return 0;
+        };
+        let all: Vec<NodeId> = p
+            .doc
+            .descendants(sel)
+            .filter(|&o| p.doc.is(o, "option"))
+            .collect();
         if let Some(i) = p.doc.values.get(&sel).and_then(|v| v.parse::<usize>().ok()) {
             return i.min(all.len().saturating_sub(1));
         }
-        all.iter().position(|&o| p.doc.attr(o, "selected").is_some()).unwrap_or(0)
+        all.iter()
+            .position(|&o| p.doc.attr(o, "selected").is_some())
+            .unwrap_or(0)
     }
 
     fn reset_form(&mut self, form: NodeId) {
@@ -959,7 +1189,9 @@ impl TabCore {
         let controls: Vec<NodeId> = d.descendants(form).collect();
         for n in controls {
             let Some(tag) = d.tag(n) else { continue };
-            if !matches!(tag, "input" | "select" | "textarea" | "button") || d.attr(n, "disabled").is_some() {
+            if !matches!(tag, "input" | "select" | "textarea" | "button")
+                || d.attr(n, "disabled").is_some()
+            {
                 continue;
             }
             let name = d.attr(n, "name").unwrap_or("").to_string();
@@ -969,12 +1201,19 @@ impl TabCore {
                     match ty.as_str() {
                         "submit" | "button" | "reset" => {
                             if Some(n) == submitter && ty == "submit" && !name.is_empty() {
-                                pairs.push((name, d.attr(n, "value").unwrap_or("Submit").to_string()));
+                                pairs.push((
+                                    name,
+                                    d.attr(n, "value").unwrap_or("Submit").to_string(),
+                                ));
                             }
                         }
                         "image" => {
                             if Some(n) == submitter {
-                                let pre = if name.is_empty() { String::new() } else { format!("{name}.") };
+                                let pre = if name.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("{name}.")
+                                };
                                 pairs.push((format!("{pre}x"), "0".into()));
                                 pairs.push((format!("{pre}y"), "0".into()));
                             }
@@ -998,14 +1237,23 @@ impl TabCore {
                 }
                 "textarea" => {
                     if !name.is_empty() {
-                        pairs.push((name, self.value_of(n).replace("\r\n", "\n").replace('\n', "\r\n")));
+                        pairs.push((
+                            name,
+                            self.value_of(n).replace("\r\n", "\n").replace('\n', "\r\n"),
+                        ));
                     }
                 }
                 "select" => {
                     if !name.is_empty() {
-                        let all: Vec<NodeId> = d.descendants(n).filter(|&o| d.is(o, "option")).collect();
+                        let all: Vec<NodeId> =
+                            d.descendants(n).filter(|&o| d.is(o, "option")).collect();
                         if let Some(&o) = all.get(self.selected_index(n)) {
-                            let v = d.attr(o, "value").map(str::to_string).unwrap_or_else(|| d.text_content(o).split_whitespace().collect::<Vec<_>>().join(" "));
+                            let v = d.attr(o, "value").map(str::to_string).unwrap_or_else(|| {
+                                d.text_content(o)
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            });
                             pairs.push((name, v));
                         }
                     }
@@ -1018,7 +1266,12 @@ impl TabCore {
                 _ => {}
             }
         }
-        let attr = |k: &str| submitter.and_then(|s| d.attr(s, &format!("form{k}"))).or_else(|| d.attr(form, k)).map(str::to_string);
+        let attr = |k: &str| {
+            submitter
+                .and_then(|s| d.attr(s, &format!("form{k}")))
+                .or_else(|| d.attr(form, k))
+                .map(str::to_string)
+        };
         let action = attr("action").filter(|a| !a.trim().is_empty());
         let target = match action {
             Some(a) => p.base.join(a.trim()),
@@ -1026,18 +1279,43 @@ impl TabCore {
         };
         let Ok(mut target) = target else { return };
         let method = attr("method").unwrap_or_default().to_ascii_lowercase();
-        let blank = attr("target").map(|t| t.eq_ignore_ascii_case("_blank")).unwrap_or(false);
-        let body = pairs.iter().map(|(k, v)| format!("{}={}", cs_net::url::form_encode(k), cs_net::url::form_encode(v))).collect::<Vec<_>>().join("&");
+        let blank = attr("target")
+            .map(|t| t.eq_ignore_ascii_case("_blank"))
+            .unwrap_or(false);
+        let body = pairs
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    "{}={}",
+                    cs_net::url::form_encode(k),
+                    cs_net::url::form_encode(v)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("&");
         if method == "post" {
             if blank {
-                self.events.push(TabEvent::StatusText(Some("POST into a new tab isn't supported; submitting here".into())));
+                self.events.push(TabEvent::StatusText(Some(
+                    "POST into a new tab isn't supported; submitting here".into(),
+                )));
             }
-            self.start_nav(&target.to_string(), Some((body.into_bytes(), "application/x-www-form-urlencoded".into())), NavKind::Push, None);
+            self.start_nav(
+                &target.to_string(),
+                Some((
+                    body.into_bytes(),
+                    "application/x-www-form-urlencoded".into(),
+                )),
+                NavKind::Push,
+                None,
+            );
         } else {
             target.query = Some(body);
             target.fragment = None;
             if blank {
-                self.events.push(TabEvent::OpenTab { url: target.to_string(), background: false });
+                self.events.push(TabEvent::OpenTab {
+                    url: target.to_string(),
+                    background: false,
+                });
             } else {
                 self.start_nav(&target.to_string(), None, NavKind::Push, None);
             }
@@ -1047,7 +1325,11 @@ impl TabCore {
     fn focus_step(&mut self, forward: bool) {
         let Some(p) = self.page.as_ref() else { return };
         let boxes = p.layout.element_boxes();
-        let order: Vec<NodeId> = p.doc.descendants(cs_dom::ROOT).filter(|&n| boxes.contains_key(&n) && self.is_focusable(n)).collect();
+        let order: Vec<NodeId> = p
+            .doc
+            .descendants(cs_dom::ROOT)
+            .filter(|&n| boxes.contains_key(&n) && self.is_focusable(n))
+            .collect();
         if order.is_empty() {
             return;
         }
@@ -1067,7 +1349,12 @@ impl TabCore {
 
     /// Update a text control's value without a full relayout.
     fn set_value(&mut self, n: NodeId, v: String) {
-        let placeholder = self.page.as_ref().and_then(|p| p.doc.attr(n, "placeholder")).unwrap_or("").to_string();
+        let placeholder = self
+            .page
+            .as_ref()
+            .and_then(|p| p.doc.attr(n, "placeholder"))
+            .unwrap_or("")
+            .to_string();
         let password = self.input_type(n) == "password";
         let Some(p) = self.page.as_mut() else { return };
         p.doc.values.insert(n, v.clone());
@@ -1076,8 +1363,16 @@ impl TabCore {
                 if let FragKind::Control(c) = &mut f.kind {
                     *c = match c {
                         Control::TextArea(_) => Control::TextArea(v.to_string()),
-                        _ if v.is_empty() => Control::Text { value: ph.to_string(), placeholder: true, password: pw },
-                        _ => Control::Text { value: v.to_string(), placeholder: false, password: pw },
+                        _ if v.is_empty() => Control::Text {
+                            value: ph.to_string(),
+                            placeholder: true,
+                            password: pw,
+                        },
+                        _ => Control::Text {
+                            value: v.to_string(),
+                            placeholder: false,
+                            password: pw,
+                        },
                     };
                     return true;
                 }
@@ -1099,18 +1394,32 @@ impl TabCore {
         if !self.is_text_control(f) {
             return false;
         }
-        let textarea = self.page.as_ref().map(|p| p.doc.is(f, "textarea")).unwrap_or(false);
+        let textarea = self
+            .page
+            .as_ref()
+            .map(|p| p.doc.is(f, "textarea"))
+            .unwrap_or(false);
         let mut v = self.value_of(f);
         let mut c = self.caret.min(v.len());
         while !v.is_char_boundary(c) {
             c -= 1;
         }
         let prev = |s: &str, i: usize| s[..i].char_indices().last().map(|(j, _)| j).unwrap_or(0);
-        let next = |s: &str, i: usize| s[i..].chars().next().map(|ch| i + ch.len_utf8()).unwrap_or(i);
+        let next = |s: &str, i: usize| {
+            s[i..]
+                .chars()
+                .next()
+                .map(|ch| i + ch.len_utf8())
+                .unwrap_or(i)
+        };
         let ctrl = k.mods.ctrl;
         match k.key {
             Key::Char(ch) if !ctrl && !k.mods.alt && !k.mods.meta => {
-                let max = self.page.as_ref().and_then(|p| p.doc.attr(f, "maxlength")).and_then(|m| m.parse::<usize>().ok());
+                let max = self
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.doc.attr(f, "maxlength"))
+                    .and_then(|m| m.parse::<usize>().ok());
                 if max.map(|m| v.chars().count() >= m).unwrap_or(false) {
                     return true;
                 }
@@ -1126,7 +1435,10 @@ impl TabCore {
             Key::Char('k') if ctrl => v.truncate(c),
             Key::Char('w') if ctrl => {
                 let t = v[..c].trim_end();
-                let start = t.rfind(|ch: char| ch.is_whitespace()).map(|i| i + 1).unwrap_or(0);
+                let start = t
+                    .rfind(|ch: char| ch.is_whitespace())
+                    .map(|i| i + 1)
+                    .unwrap_or(0);
                 v.replace_range(start..c, "");
                 c = start;
             }
@@ -1195,7 +1507,17 @@ impl TabCore {
                 }
             }
             Key::Char(' ') if !k.mods.ctrl => {
-                let control = self.focus.filter(|&f| self.page.as_ref().map(|p| p.doc.is(f, "button") || p.doc.is(f, "input") || p.doc.is(f, "select") || p.doc.is(f, "summary")).unwrap_or(false));
+                let control = self.focus.filter(|&f| {
+                    self.page
+                        .as_ref()
+                        .map(|p| {
+                            p.doc.is(f, "button")
+                                || p.doc.is(f, "input")
+                                || p.doc.is(f, "select")
+                                || p.doc.is(f, "summary")
+                        })
+                        .unwrap_or(false)
+                });
                 match control {
                     Some(f) => self.activate(f, k.mods),
                     None => self.scroll_by(0.0, if k.mods.shift { -vh * 0.9 } else { vh * 0.9 }),
@@ -1210,8 +1532,16 @@ impl TabCore {
         if !self.is_text_control(f) {
             return;
         }
-        let textarea = self.page.as_ref().map(|p| p.doc.is(f, "textarea")).unwrap_or(false);
-        let text: String = if textarea { text.replace("\r\n", "\n") } else { text.replace(['\r', '\n'], " ") };
+        let textarea = self
+            .page
+            .as_ref()
+            .map(|p| p.doc.is(f, "textarea"))
+            .unwrap_or(false);
+        let text: String = if textarea {
+            text.replace("\r\n", "\n")
+        } else {
+            text.replace(['\r', '\n'], " ")
+        };
         let mut v = self.value_of(f);
         let mut c = self.caret.min(v.len());
         while !v.is_char_boundary(c) {
@@ -1243,7 +1573,9 @@ impl TabCore {
         }
         // fragment-only history steps stay in the document
         if let (Some(p), Ok(u)) = (&self.page, Url::parse(&url)) {
-            if p.url.without_fragment().to_string() == u.without_fragment().to_string() && self.nav.is_none() {
+            if p.url.without_fragment().to_string() == u.without_fragment().to_string()
+                && self.nav.is_none()
+            {
                 self.index = i;
                 let (vw, vh) = self.css_size();
                 let p = self.page.as_mut().unwrap();
@@ -1265,7 +1597,9 @@ impl TabCore {
 
     fn compute_matches(&self, query: &str) -> Vec<LRect> {
         let mut out = Vec::new();
-        let Some(p) = self.page.as_ref() else { return out };
+        let Some(p) = self.page.as_ref() else {
+            return out;
+        };
         let q = query.to_lowercase();
         if q.is_empty() {
             return out;
@@ -1278,14 +1612,23 @@ impl TabCore {
                     if lower.len() == text.len() {
                         let base = run.glyphs.first().map(|g| g.cluster).unwrap_or(0);
                         let x_at = |i: usize| -> f32 {
-                            run.glyphs.iter().find(|g| g.cluster - base >= i).map(|g| g.x).unwrap_or(run.width)
+                            run.glyphs
+                                .iter()
+                                .find(|g| g.cluster - base >= i)
+                                .map(|g| g.x)
+                                .unwrap_or(run.width)
                         };
                         let mut start = 0;
                         while let Some(pos) = lower[start..].find(q) {
                             let a = start + pos;
                             let b = a + q.len();
                             let (x0, x1) = (x_at(a), x_at(b));
-                            out.push(LRect::new(f.rect.x + x0, f.rect.y, (x1 - x0).max(1.0), f.rect.h));
+                            out.push(LRect::new(
+                                f.rect.x + x0,
+                                f.rect.y,
+                                (x1 - x0).max(1.0),
+                                f.rect.h,
+                            ));
                             start = b;
                         }
                     }
@@ -1298,7 +1641,11 @@ impl TabCore {
         if let Some(r) = &p.layout.root {
             rec(r, false, &q, &mut out);
         }
-        out.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap_or(std::cmp::Ordering::Equal));
+        out.sort_by(|a, b| {
+            (a.y, a.x)
+                .partial_cmp(&(b.y, b.x))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         out
     }
 
@@ -1312,13 +1659,22 @@ impl TabCore {
             self.find_matches = self.compute_matches(query);
             // start at the first match below the current scroll position
             let sy = self.page.as_ref().map(|p| p.scroll_y).unwrap_or(0.0);
-            self.find_index = self.find_matches.iter().position(|r| r.y >= sy).unwrap_or(0);
+            self.find_index = self
+                .find_matches
+                .iter()
+                .position(|r| r.y >= sy)
+                .unwrap_or(0);
             if !forward && !self.find_matches.is_empty() {
-                self.find_index = (self.find_index + self.find_matches.len() - 1) % self.find_matches.len();
+                self.find_index =
+                    (self.find_index + self.find_matches.len() - 1) % self.find_matches.len();
             }
         } else if !self.find_matches.is_empty() {
             let n = self.find_matches.len();
-            self.find_index = if forward { (self.find_index + 1) % n } else { (self.find_index + n - 1) % n };
+            self.find_index = if forward {
+                (self.find_index + 1) % n
+            } else {
+                (self.find_index + n - 1) % n
+            };
         }
         let total = self.find_matches.len() as u32;
         if let Some(r) = self.find_matches.get(self.find_index).copied() {
@@ -1331,8 +1687,16 @@ impl TabCore {
             }
         }
         self.mark_paint();
-        let active = if total > 0 { self.find_index as u32 + 1 } else { 0 };
-        self.events.push(TabEvent::FindResult { active, total, final_update: true });
+        let active = if total > 0 {
+            self.find_index as u32 + 1
+        } else {
+            0
+        };
+        self.events.push(TabEvent::FindResult {
+            active,
+            total,
+            final_update: true,
+        });
     }
 
     pub fn stop_find(&mut self) {
@@ -1354,20 +1718,34 @@ impl TabCore {
                     "a" | "area" if d.attr(n, "href").is_some() => HintKind::Link,
                     "input" => match self.input_type(n).as_str() {
                         "hidden" => continue,
-                        "submit" | "button" | "reset" | "image" | "checkbox" | "radio" | "file" => HintKind::Button,
+                        "submit" | "button" | "reset" | "image" | "checkbox" | "radio" | "file" => {
+                            HintKind::Button
+                        }
                         _ => HintKind::Input,
                     },
                     "textarea" | "select" => HintKind::Input,
                     "button" => HintKind::Button,
                     "summary" => HintKind::Other,
                     "label" if d.attr(n, "for").is_some() => HintKind::Other,
-                    _ if d.attr(n, "onclick").is_some() || d.attr(n, "tabindex").is_some() || matches!(d.attr(n, "role"), Some("button" | "link" | "tab" | "menuitem" | "checkbox")) => HintKind::Other,
+                    _ if d.attr(n, "onclick").is_some()
+                        || d.attr(n, "tabindex").is_some()
+                        || matches!(
+                            d.attr(n, "role"),
+                            Some("button" | "link" | "tab" | "menuitem" | "checkbox")
+                        ) =>
+                    {
+                        HintKind::Other
+                    }
                     _ => continue,
                 };
                 if d.attr(n, "disabled").is_some() {
                     continue;
                 }
-                let (sx, sy) = if fixed { (0.0, 0.0) } else { (p.scroll_x, p.scroll_y) };
+                let (sx, sy) = if fixed {
+                    (0.0, 0.0)
+                } else {
+                    (p.scroll_x, p.scroll_y)
+                };
                 let x0 = ((r.x - sx) * s).max(0.0);
                 let y0 = ((r.y - sy) * s).max(0.0);
                 let x1 = ((r.right() - sx) * s).min(fw);
@@ -1375,9 +1753,25 @@ impl TabCore {
                 if x1 - x0 < 2.0 || y1 - y0 < 2.0 {
                     continue;
                 }
-                let text: String = d.text_content(n).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
-                let url = if kind == HintKind::Link { self.link_for(n) } else { None };
-                out.push(HintTarget { rect: Rect::new(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32), kind, url, text });
+                let text: String = d
+                    .text_content(n)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(60)
+                    .collect();
+                let url = if kind == HintKind::Link {
+                    self.link_for(n)
+                } else {
+                    None
+                };
+                out.push(HintTarget {
+                    rect: Rect::new(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32),
+                    kind,
+                    url,
+                    text,
+                });
             }
         }
         out.sort_by_key(|h| (h.rect.y, h.rect.x));
@@ -1391,10 +1785,16 @@ impl TabCore {
         // the shell's own scroll helpers work without a JS engine
         if c.starts_with("window.scrollTo(0,0)") {
             self.scroll_edge(false);
-            self.events.push(TabEvent::JsResult { id, result: Ok("undefined".into()) });
+            self.events.push(TabEvent::JsResult {
+                id,
+                result: Ok("undefined".into()),
+            });
         } else if c.starts_with("window.scrollTo(0,Math.max(") {
             self.scroll_edge(true);
-            self.events.push(TabEvent::JsResult { id, result: Ok("undefined".into()) });
+            self.events.push(TabEvent::JsResult {
+                id,
+                result: Ok("undefined".into()),
+            });
         } else {
             self.events.push(TabEvent::JsResult { id, result: Err("JavaScript isn't available in the native engine yet (the kelp engine arrives in a later milestone). Press E to switch to Chromium.".into()) });
         }
@@ -1403,16 +1803,25 @@ impl TabCore {
 
     /// Loaded, rendered and idle (for headless dumps).
     pub fn is_settled(&self) -> bool {
-        self.nav.is_none() && self.page.as_ref().map(|p| p.rendered && !p.loading() && !p.layout_dirty && !p.style_dirty).unwrap_or(false)
+        self.nav.is_none()
+            && self
+                .page
+                .as_ref()
+                .map(|p| p.rendered && !p.loading() && !p.layout_dirty && !p.style_dirty)
+                .unwrap_or(false)
     }
 
     /// Text dump of the fragment tree.
     pub fn layout_dump(&self) -> String {
-        let Some(p) = self.page.as_ref() else { return "(no page)\n".into() };
+        let Some(p) = self.page.as_ref() else {
+            return "(no page)\n".into();
+        };
         let mut out = String::new();
         fn label(d: &cs_dom::Document, n: Option<NodeId>) -> String {
             let Some(n) = n else { return "(anon)".into() };
-            let Some(e) = d.element(n) else { return "#text".into() };
+            let Some(e) = d.element(n) else {
+                return "#text".into();
+            };
             let mut s = e.name.clone();
             if let Some(id) = e.attr("id") {
                 s.push('#');
@@ -1430,15 +1839,36 @@ impl TabCore {
             let kind = match &f.kind {
                 FragKind::Box => "Box".to_string(),
                 FragKind::InlineBox => "Inline".to_string(),
-                FragKind::Text { text, baseline, .. } => format!("Text {:?} bl={:.1}", text.chars().take(40).collect::<String>(), baseline),
+                FragKind::Text { text, baseline, .. } => format!(
+                    "Text {:?} bl={:.1}",
+                    text.chars().take(40).collect::<String>(),
+                    baseline
+                ),
                 FragKind::Image { .. } => "Image".to_string(),
                 FragKind::Control(c) => format!("Control {c:?}"),
                 FragKind::Embed => "Embed".to_string(),
                 FragKind::Marker { text, .. } => format!("Marker {text:?}"),
                 FragKind::Placeholder(i) => format!("Placeholder {i}"),
             };
-            let flags = format!("{}{}{}", if f.positioned { " pos" } else { "" }, if f.fixed { " fixed" } else { "" }, if f.clip { " clip" } else { "" });
-            let _ = writeln!(out, "{:indent$}{} {} [{:.1},{:.1} {:.1}x{:.1}]{}", "", kind, label(d, f.node), r.x, r.y, r.w, r.h, flags, indent = depth * 2);
+            let flags = format!(
+                "{}{}{}",
+                if f.positioned { " pos" } else { "" },
+                if f.fixed { " fixed" } else { "" },
+                if f.clip { " clip" } else { "" }
+            );
+            let _ = writeln!(
+                out,
+                "{:indent$}{} {} [{:.1},{:.1} {:.1}x{:.1}]{}",
+                "",
+                kind,
+                label(d, f.node),
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                flags,
+                indent = depth * 2
+            );
             for c in &f.children {
                 rec(c, d, depth + 1, out);
             }
@@ -1490,7 +1920,9 @@ impl Tab for NativeTab {
     }
 
     fn navigate(&mut self, url: &str) {
-        self.core.borrow_mut().start_nav(url, None, NavKind::Push, None);
+        self.core
+            .borrow_mut()
+            .start_nav(url, None, NavKind::Push, None);
     }
 
     fn go_back(&mut self) {
@@ -1503,7 +1935,11 @@ impl Tab for NativeTab {
 
     fn reload(&mut self, _ignore_cache: bool) {
         let mut c = self.core.borrow_mut();
-        let url = c.history.get(c.index).map(|e| e.url.clone()).unwrap_or_else(|| c.url.clone());
+        let url = c
+            .history
+            .get(c.index)
+            .map(|e| e.url.clone())
+            .unwrap_or_else(|| c.url.clone());
         if url.is_empty() {
             return;
         }
@@ -1514,7 +1950,11 @@ impl Tab for NativeTab {
     fn stop(&mut self) {
         let mut c = self.core.borrow_mut();
         if c.nav.take().is_some() {
-            c.url = c.history.get(c.index).map(|e| e.url.clone()).unwrap_or_default();
+            c.url = c
+                .history
+                .get(c.index)
+                .map(|e| e.url.clone())
+                .unwrap_or_default();
             let u = c.url.clone();
             c.events.push(TabEvent::UrlChanged(u));
         }
