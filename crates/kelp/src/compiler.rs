@@ -29,6 +29,8 @@ enum DeclKind {
     FnSelf,
     Arguments,
     Private,
+    /// An import binding (immutable, read through the module record).
+    Import,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +39,8 @@ enum Loc {
     Local(u32),
     Env(u16),
     Global,
+    /// Import binding `i` of the module.
+    Import(u32),
 }
 
 #[derive(Debug)]
@@ -45,6 +49,7 @@ struct Var {
     captured: bool,
     loc: Loc,
     param_index: Option<u32>,
+    import_index: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +72,9 @@ struct Scope {
     /// Function scopes: number of locals.
     nlocals: u32,
     nparams: u32,
+    /// A module body: every top-level binding lives in the environment so
+    /// other modules can import it (live).
+    is_module: bool,
 }
 
 pub struct CompileError {
@@ -80,9 +88,11 @@ struct Resolver {
     strict_stack: Vec<bool>,
     /// The program nests deeper than the stack guard allows.
     too_deep: bool,
+    /// Compiling module `id` (stamped on every `Code`).
+    module: Option<u32>,
 }
 
-fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
+pub(crate) fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
     match p {
         Pattern::Ident(n, _) => out.push(n.clone()),
         Pattern::Member(_) => {}
@@ -123,6 +133,7 @@ impl Resolver {
             is_arrow,
             nlocals: 0,
             nparams: 0,
+            is_module: false,
         });
         id
     }
@@ -142,6 +153,7 @@ impl Resolver {
             captured: false,
             loc: Loc::Unassigned,
             param_index: None,
+            import_index: None,
         });
         sc.names.insert(name.clone(), sc.vars.len() - 1);
         sc.vars.len() - 1
@@ -195,6 +207,36 @@ impl Resolver {
                 _ => {}
             }
         }
+    }
+
+    fn module(&mut self, m: &Module) {
+        self.strict_stack.push(true);
+        let g = self.new_scope(ScopeKind::Script, None, false);
+        let f = &m.func;
+        let fs = self.new_scope(ScopeKind::Function, Some(g), false);
+        f.scope.set(fs as u32);
+        self.scopes[fs].is_module = true;
+        for (i, imp) in m.imports.iter().enumerate() {
+            let vi = self.declare(fs, &imp.local, DeclKind::Import);
+            self.scopes[fs].vars[vi].import_index = Some(i as u32);
+        }
+        if m.exports
+            .iter()
+            .any(|e| matches!(e, ExportEntry::Local { local, .. } if &**local == "*default*"))
+        {
+            self.declare(fs, &"*default*".into(), DeclKind::Let);
+        }
+        self.declare_lexical(fs, &f.body, true);
+        for st in &f.body {
+            self.stmt(st, fs);
+        }
+        // exported locals are read by other modules: keep them in the env
+        for e in &m.exports {
+            if let ExportEntry::Local { local, .. } = e {
+                self.reference(fs, local);
+            }
+        }
+        self.strict_stack.pop();
     }
 
     fn program(&mut self, p: &Program) {
@@ -544,7 +586,14 @@ impl Resolver {
             | Expr::This(_)
             | Expr::Null
             | Expr::Bool(_)
-            | Expr::NewTarget => {}
+            | Expr::NewTarget
+            | Expr::ImportMeta => {}
+            Expr::Import(a, b) => {
+                self.expr(a, s);
+                if let Some(b) = b {
+                    self.expr(b, s);
+                }
+            }
             Expr::Template { exprs, .. } => exprs.iter().for_each(|x| self.expr(x, s)),
             Expr::Tagged { tag, exprs, .. } => {
                 self.expr(tag, s);
@@ -619,6 +668,7 @@ impl Resolver {
                 if &*name == "arguments"
                     && self.scopes[c].kind == ScopeKind::Function
                     && !self.scopes[c].is_arrow
+                    && !self.scopes[c].is_module
                 {
                     let vi = self.declare(c, &name, DeclKind::Arguments);
                     if self.scopes[c].func != ref_func {
@@ -637,10 +687,13 @@ impl Resolver {
                 let np = self.scopes[s].nparams;
                 self.scopes[s].nlocals = self.scopes[s].nlocals.max(np);
             }
+            let module = self.scopes[s].is_module;
             for vi in 0..self.scopes[s].vars.len() {
                 let loc = if global {
                     Loc::Global
-                } else if self.scopes[s].vars[vi].captured {
+                } else if let Some(i) = self.scopes[s].vars[vi].import_index {
+                    Loc::Import(i)
+                } else if self.scopes[s].vars[vi].captured || module {
                     let k = self.scopes[s].env_size;
                     self.scopes[s].env_size += 1;
                     self.scopes[s].needs_env = true;
@@ -883,6 +936,9 @@ impl<'a> Gen<'a> {
                 let d = self.env_depth(s);
                 self.emit(Op::GetEnv(d, k));
             }
+            Some((_, Loc::Import(i))) => {
+                self.emit(Op::GetImport(i));
+            }
             _ => {
                 if &**name == "undefined" {
                     self.emit(Op::Undef);
@@ -898,7 +954,7 @@ impl<'a> Gen<'a> {
     fn store_var(&mut self, name: &Name, init: bool) {
         let found = self.lookup(name).map(|(s, v)| (s, v.loc, v.kind));
         match found {
-            Some((_, _, DeclKind::Const)) if !init => {
+            Some((_, _, DeclKind::Const | DeclKind::Import)) if !init => {
                 self.emit(Op::Pop);
                 let c = self.name_const(name);
                 self.emit(Op::ThrowConst(c));
@@ -1831,6 +1887,12 @@ impl<'a> Gen<'a> {
 
     /// Compile `e`, naming it `name` if it is an anonymous function/class.
     fn expr_named(&mut self, e: &'a Expr, name: &Name) -> R<()> {
+        let default: Name = "default".into();
+        let name = if &**name == "*default*" {
+            &default
+        } else {
+            name
+        };
         match e {
             Expr::Function(f) if f.name.is_none() => {
                 let idx = self.compile_fn(f, Some(name))?;
@@ -2234,6 +2296,17 @@ impl<'a> Gen<'a> {
             Expr::Await(x) => {
                 self.expr(x)?;
                 self.emit(Op::Await);
+            }
+            Expr::ImportMeta => {
+                self.emit(Op::ImportMeta);
+            }
+            Expr::Import(spec, opts) => {
+                self.expr(spec)?;
+                if let Some(o) = opts {
+                    self.expr(o)?;
+                    self.emit(Op::Pop);
+                }
+                self.emit(Op::DynamicImport);
             }
             Expr::NewTarget => {
                 self.emit(Op::NewTarget);
@@ -2762,6 +2835,7 @@ impl<'a> Gen<'a> {
             source,
             file: self.file,
             gcache: (0..nconsts).map(|_| std::cell::Cell::new(0)).collect(),
+            module: self.r.module,
         }))
     }
 }
@@ -2793,10 +2867,14 @@ fn compile_function(
         .filter(|n| !n.is_empty())
         .or(name_hint)
         .unwrap_or("");
+    let name = if name == "*default*" { "default" } else { name };
     g.mark_line(f.line);
     // environment for captured variables
     if r.scopes[fs].needs_env {
         g.emit(Op::PushEnv(r.scopes[fs].env_size));
+    }
+    if r.scopes[fs].is_module {
+        g.emit(Op::BindModule);
     }
     if f.is_gen || f.is_async {
         g.emit(Op::GenStart);
@@ -2888,6 +2966,7 @@ pub fn compile_program(
         refs: Vec::new(),
         strict_stack: Vec::new(),
         too_deep: false,
+        module: None,
     };
     r.program(p);
     if r.too_deep {
@@ -2945,4 +3024,39 @@ pub fn compile_program(
     }
     g.emit(Op::Return);
     g.finish(JsStr::new(""), None, 0, 0, false, true)
+}
+
+/// Compile module `id`: its body becomes a function (async with top-level
+/// `await`) whose environment holds every top-level binding. Returns the
+/// code and the environment slot of each top-level binding.
+pub fn compile_module(
+    m: &Module,
+    file: &str,
+    id: u32,
+) -> Result<(Rc<Code>, std::collections::HashMap<String, u16>), CompileError> {
+    let _entry = crate::stack::Entry::new();
+    let mut r = Resolver {
+        scopes: Vec::new(),
+        refs: Vec::new(),
+        strict_stack: Vec::new(),
+        too_deep: false,
+        module: Some(id),
+    };
+    r.module(m);
+    if r.too_deep {
+        return Err(CompileError {
+            msg: crate::stack::MESSAGE.into(),
+            line: 0,
+        });
+    }
+    r.finish();
+    let fs = m.func.scope.get() as usize;
+    let mut slots = std::collections::HashMap::new();
+    for (name, &vi) in r.scopes[fs].names.iter() {
+        if let Loc::Env(k) = r.scopes[fs].vars[vi].loc {
+            slots.insert(name.to_string(), k);
+        }
+    }
+    let code = compile_function(&r, &m.func, m.source.clone(), file.into(), Some(file))?;
+    Ok((code, slots))
 }

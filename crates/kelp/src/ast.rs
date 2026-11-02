@@ -282,6 +282,10 @@ pub enum Expr {
     },
     Await(Box<Expr>),
     NewTarget,
+    /// `import(specifier, options)`.
+    Import(Box<Expr>, Option<Box<Expr>>),
+    /// `import.meta`.
+    ImportMeta,
     Paren(Box<Expr>),
     /// `#x in obj`
     PrivateIn(Name, Box<Expr>),
@@ -382,5 +386,52 @@ pub struct Program {
     pub body: Vec<Stmt>,
     pub strict: bool,
     pub scope: ScopeCell,
+    pub source: Rc<str>,
+}
+
+/// What an import binds: an export by name, or the module namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ImportName {
+    Name(String),
+    Namespace,
+}
+
+/// `import x from "m"`, `import {a as b} from "m"`, `import * as ns from "m"`.
+#[derive(Debug, Clone)]
+pub struct ImportEntry {
+    pub specifier: String,
+    pub name: ImportName,
+    pub local: Name,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExportEntry {
+    /// A binding of this module exported as `exported`.
+    Local { local: Name, exported: String },
+    /// `export {a as b} from "m"`, `export * as ns from "m"`.
+    Indirect {
+        specifier: String,
+        name: ImportName,
+        exported: String,
+    },
+    /// `export * from "m"`.
+    Star { specifier: String },
+}
+
+/// A module request: the specifier and its `type` import attribute ("" or "json").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleRequest {
+    pub specifier: String,
+    pub kind: String,
+}
+
+/// A parsed ES module: its body runs as a function (async when it uses
+/// top-level `await`).
+#[derive(Debug)]
+pub struct Module {
+    pub func: Rc<Function>,
+    pub imports: Vec<ImportEntry>,
+    pub exports: Vec<ExportEntry>,
+    pub requests: Vec<ModuleRequest>,
     pub source: Rc<str>,
 }

@@ -3,6 +3,7 @@
 //! ```text
 //! kelp FILE.js [ARGS…]       run a script (then its promise jobs)
 //! kelp -e CODE               evaluate CODE and print the result
+//! kelp --module FILE         run FILE as an ES module (also any `.mjs`)
 //! kelp                       interactive REPL
 //! kelp --dump-ast FILE       print the syntax tree
 //! kelp --dump-bytecode FILE  print the compiled bytecode
@@ -65,7 +66,13 @@ fn run_file(path: &str, args: &[String]) -> ExitCode {
     let arr = vm.new_array(argv);
     let g = vm.global;
     vm.hidden(g, "scriptArgs", kelp::Value::Obj(arr));
-    let r = vm.eval_script(&src, path, false);
+    vm.host.load_module = Some(kelp::module::file_loader());
+    let module = path.ends_with(".mjs") || std::env::var_os("KELP_MODULE").is_some();
+    let r = if module {
+        vm.run_module_file(path)
+    } else {
+        vm.eval_script(&src, path, false)
+    };
     let mut failed = false;
     if let Err(e) = r {
         let t = vm.error_text(&e);
@@ -209,6 +216,13 @@ fn main() -> ExitCode {
                     ExitCode::from(1)
                 }
             }
+        }
+        Some("--module" | "-m") => {
+            let Some(path) = args.get(1) else {
+                return usage();
+            };
+            std::env::set_var("KELP_MODULE", "1");
+            run_file(path, &args[2..])
         }
         Some(f) if f.starts_with('-') => usage(),
         Some(path) => run_file(path, &args[1..]),

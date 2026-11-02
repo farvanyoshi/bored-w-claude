@@ -21,6 +21,7 @@ pub mod conv;
 pub mod fxhash;
 pub mod iter;
 pub mod lexer;
+pub mod module;
 pub mod numfmt;
 pub mod object;
 pub mod parser;

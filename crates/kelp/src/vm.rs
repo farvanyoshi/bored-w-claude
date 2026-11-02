@@ -267,6 +267,15 @@ pub struct Host {
     pub tz_name: Box<dyn Fn(f64) -> String>,
     /// Embedder state, reachable from host native functions.
     pub data: Option<Box<dyn std::any::Any>>,
+    /// Synchronous module source loader `(specifier, referrer url) ->
+    /// source` (used by `import()` without `dynamic_import`, and by
+    /// `Vm::load_module_graph`).
+    pub load_module: Option<crate::module::ModuleLoader>,
+    /// Asynchronous `import()`: `(specifier, referrer url, promise)`; the
+    /// host loads the graph and calls `Vm::finish_dynamic_import`.
+    pub dynamic_import: Option<fn(&mut Vm, &str, &str, ObjRef)>,
+    /// Adds host properties to `import.meta` objects `(meta, url)`.
+    pub import_meta: Option<fn(&mut Vm, ObjRef, &str)>,
 }
 
 impl Default for Host {
@@ -288,6 +297,9 @@ impl Default for Host {
             tz_offset: Box::new(|_| 0.0),
             tz_name: Box::new(|_| "Coordinated Universal Time".to_string()),
             data: None,
+            load_module: None,
+            dynamic_import: None,
+            import_meta: None,
         }
     }
 }
@@ -334,6 +346,10 @@ pub struct Vm {
     pub resume_mode: ResumeMode,
     /// Compiled patterns by (source, flags).
     pub regex_cache: crate::fxhash::FxHashMap<(JsStr, JsStr), Rc<crate::regex::Regex>>,
+    /// Module records (`crate::module`) and the URL → id map.
+    pub modules: Vec<crate::module::ModuleRecord>,
+    pub module_map: HashMap<String, crate::module::ModuleId>,
+    pub(crate) module_driver: Option<ObjRef>,
 }
 
 fn names() -> Names {
@@ -427,6 +443,9 @@ impl Vm {
             join_stack: Vec::new(),
             resume_mode: ResumeMode::Next,
             regex_cache: crate::fxhash::map(),
+            modules: Vec::new(),
+            module_map: HashMap::new(),
+            module_driver: None,
         };
         crate::builtins::install(&mut vm);
         vm
@@ -596,6 +615,7 @@ impl Vm {
         }
         roots.extend(self.templates.values().copied());
         roots.extend(self.unhandled.iter().copied());
+        self.module_roots(&mut roots);
         for j in &self.jobs {
             let mut push = |v: &Value| {
                 if let Value::Obj(o) = v {
@@ -1549,6 +1569,34 @@ impl Vm {
                             tri!(self.throw::<()>(ErrKind::Reference, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor"));
                         }
                         self.stack.push(t);
+                    }
+                    Op::BindModule => {
+                        if let Some(m) = code.module {
+                            self.modules[m as usize].env = self.frames[fi].env;
+                        }
+                    }
+                    Op::GetImport(i) => {
+                        let v = match code.module {
+                            Some(m) => self.import_value(m, i),
+                            None => Value::Undefined,
+                        };
+                        self.stack.push(v);
+                    }
+                    Op::ImportMeta => {
+                        let v = match code.module {
+                            Some(m) => Value::Obj(self.module_meta(m)),
+                            None => Value::Undefined,
+                        };
+                        self.stack.push(v);
+                    }
+                    Op::DynamicImport => {
+                        let spec = pop!();
+                        let referrer = match code.module {
+                            Some(m) => self.modules[m as usize].url.clone(),
+                            None => code.file.to_string(),
+                        };
+                        let p = self.dynamic_import(spec, referrer);
+                        self.stack.push(Value::Obj(p));
                     }
                     Op::NewTarget => {
                         let v = self.frames[fi]

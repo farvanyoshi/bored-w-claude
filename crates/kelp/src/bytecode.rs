@@ -54,6 +54,13 @@ pub enum Op {
     // function-level values
     This,
     NewTarget,
+    /// Module body start: publish the frame's environment as the module's.
+    BindModule,
+    /// Read import binding `i` of the current module (live).
+    GetImport(u32),
+    ImportMeta,
+    /// `import(specifier)`: pops the specifier, pushes a promise.
+    DynamicImport,
     Callee,
     CreateArguments,
     /// Array of the arguments from index n on.
@@ -277,6 +284,8 @@ pub struct Code {
     /// Inline cache for global variable access, one entry per constant
     /// (all sites naming the same global share it). See `Vm::global_ic`.
     pub gcache: Vec<std::cell::Cell<u64>>,
+    /// The module this code belongs to (`Vm::modules` index).
+    pub module: Option<u32>,
 }
 
 impl Code {

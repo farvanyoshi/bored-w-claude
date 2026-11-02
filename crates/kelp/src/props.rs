@@ -49,6 +49,15 @@ impl Vm {
                     return Some(Prop::data(Value::Num(s.len() as f64), 0));
                 }
             }
+            Kind::Namespace(m) => {
+                let m = *m;
+                if let PropKey::Str(k) = key {
+                    if obj.props.get(key).is_some() {
+                        let v = self.namespace_value(m, k).unwrap_or(Value::Undefined);
+                        return Some(Prop::data(v, WRITABLE | ENUMERABLE));
+                    }
+                }
+            }
             _ => {}
         }
         obj.props.get(key).cloned()
@@ -216,6 +225,10 @@ impl Vm {
         val: Value,
         receiver: &Value,
     ) -> Result<bool, Value> {
+        if matches!(self.heap.get(o).kind, Kind::Namespace(_)) {
+            // module namespaces are read-only views
+            return Ok(false);
+        }
         let recv = receiver.as_obj();
         let private = matches!(&key, PropKey::Sym(s) if s.is_private());
         let mut val = val;

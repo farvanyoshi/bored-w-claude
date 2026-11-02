@@ -113,19 +113,12 @@ const UNSUPPORTED_FEATURES: &[&str] = &[
     "tail-call-optimization",
     "canonical-tz",
     // modules
-    "dynamic-import",
-    "import.meta",
-    "import-attributes",
-    "json-modules",
-    "top-level-await",
     "source-phase-imports",
     "source-phase-imports-module-source",
     "import-defer",
     "export-defer",
     "import-text",
     "import-bytes",
-    "arbitrary-module-namespace-names",
-    "export-star-as-namespace-from-module",
     // host hooks we don't provide
     "cross-realm",
     "IsHTMLDDA",
@@ -237,9 +230,6 @@ fn parse_meta(src: &str) -> Meta {
 
 /// Why a test is not run, if it isn't.
 fn skip_reason(meta: &Meta) -> Option<String> {
-    if meta.flag("module") {
-        return Some("module".into());
-    }
     if meta.flag("CanBlockIsTrue") {
         return Some("CanBlockIsTrue".into());
     }
@@ -256,6 +246,7 @@ enum Mode {
     Sloppy,
     Strict,
     Raw,
+    Module,
 }
 
 impl Mode {
@@ -264,12 +255,15 @@ impl Mode {
             Mode::Sloppy => "sloppy",
             Mode::Strict => "strict",
             Mode::Raw => "raw",
+            Mode::Module => "module",
         }
     }
 }
 
 fn modes(meta: &Meta) -> Vec<Mode> {
-    if meta.flag("raw") {
+    if meta.flag("module") {
+        vec![Mode::Module]
+    } else if meta.flag("raw") {
         vec![Mode::Raw]
     } else if meta.flag("onlyStrict") {
         vec![Mode::Strict]
@@ -417,6 +411,17 @@ fn run_one(
         }
     });
     vm.deadline = Some(Instant::now() + timeout);
+    // modules and import(): files relative to the importing file
+    let base = root.to_path_buf();
+    let mut files = kelp::module::file_loader();
+    vm.host.load_module = Some(Box::new(move |spec: &str, referrer: &str| {
+        let r = if std::path::Path::new(referrer).is_absolute() {
+            referrer.to_string()
+        } else {
+            base.join(referrer).to_string_lossy().into_owned()
+        };
+        files(spec, &r)
+    }));
     let is_async = meta.flag("async");
     if mode != Mode::Raw {
         install_262(&mut vm);
@@ -442,15 +447,49 @@ fn run_one(
             }
         }
     }
+    let neg = meta
+        .negative
+        .as_ref()
+        .map(|(p, t)| (p.as_str(), t.as_str()));
+    if mode == Mode::Module {
+        let path = std::fs::canonicalize(root.join(rel))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| rel.to_string());
+        let id = match vm.module_compile(src, &path) {
+            Ok(id) => id,
+            Err(e) => {
+                let name = error_name(&mut vm, &e);
+                let text = first_line(&vm.error_text(&e));
+                return match neg {
+                    Some(("parse", ty)) if name == ty => Outcome::pass(),
+                    _ => Outcome::fail(format!("unexpected {text}")),
+                };
+            }
+        };
+        let linked = vm
+            .load_module_graph(&path, "")
+            .and_then(|_| vm.module_link(id));
+        if let Err(e) = linked {
+            let name = error_name(&mut vm, &e);
+            let text = first_line(&vm.error_text(&e));
+            return match neg {
+                Some(("resolution", ty)) if name == ty => Outcome::pass(),
+                _ => Outcome::fail(format!("unexpected {text}")),
+            };
+        }
+        if let Some((phase @ ("parse" | "resolution"), ty)) = neg {
+            return Outcome::fail(format!(
+                "expected {ty} in the {phase} phase, but the module linked"
+            ));
+        }
+        let result = vm.module_evaluate(id, Value::Undefined);
+        return finish_run(&mut vm, result, neg, is_async, &out, true);
+    }
     let source = if mode == Mode::Strict {
         format!("\"use strict\";\n{src}")
     } else {
         src.to_string()
     };
-    let neg = meta
-        .negative
-        .as_ref()
-        .map(|(p, t)| (p.as_str(), t.as_str()));
     let code = match compile(&source, rel) {
         Ok(c) => c,
         Err(msg) => {
@@ -467,15 +506,50 @@ fn run_one(
         ));
     }
     let result = vm.run_code(code);
+    finish_run(&mut vm, result, neg, is_async, &out, false)
+}
+
+/// After the test's code ran: negative runtime expectations, promise
+/// jobs, the async `$DONE` protocol, and (for modules) the evaluation
+/// promise.
+fn finish_run(
+    vm: &mut Vm,
+    result: JsResult,
+    neg: Option<(&str, &str)>,
+    is_async: bool,
+    out: &Rc<RefCell<String>>,
+    module: bool,
+) -> Outcome {
     if vm.terminating {
         return Outcome {
             status: Status::Timeout,
             message: "deadline".into(),
         };
     }
+    let result = match result {
+        Ok(Value::Obj(p)) if module => {
+            vm.run_jobs();
+            if vm.terminating {
+                return Outcome {
+                    status: Status::Timeout,
+                    message: "deadline (jobs)".into(),
+                };
+            }
+            match vm.promise_result(p) {
+                Some(Err(e)) => {
+                    vm.unhandled.retain(|&u| u != p);
+                    Err(e)
+                }
+                Some(Ok(v)) => Ok(v),
+                None if is_async => Ok(Value::Undefined),
+                None => return Outcome::fail("module evaluation never finished"),
+            }
+        }
+        r => r,
+    };
     match result {
         Err(e) => {
-            let name = error_name(&mut vm, &e);
+            let name = error_name(vm, &e);
             let text = first_line(&vm.error_text(&e));
             match neg {
                 Some((_, ty)) if name == ty => Outcome::pass(),
@@ -1023,7 +1097,7 @@ fn markdown(rep: &Report, root: &Path, elapsed: Duration) -> String {
         rep.jobs
     ));
     s.push_str("A file passes when every mode it runs in passes: sloppy and strict, unless it is flagged `onlyStrict`, `noStrict` or `raw`. ");
-    s.push_str("Skipped files are module tests or use features kelp doesn't implement (listed at the end). They are left out of the pass rate.\n\n");
+    s.push_str("Skipped files use features kelp doesn't implement (listed at the end). They are left out of the pass rate.\n\n");
     let head = "| | files | pass | fail | timeout | crash | skipped | pass rate |\n|---|---|---|---|---|---|---|---|\n";
     s.push_str(head);
     for (g, c) in rep.by_area() {
@@ -1404,7 +1478,8 @@ mod tests {
         m.features = vec!["generators".into()];
         assert_eq!(skip_reason(&m), None);
         m.flags = vec!["module".into()];
-        assert_eq!(skip_reason(&m).as_deref(), Some("module"));
+        assert_eq!(skip_reason(&m), None);
+        assert_eq!(modes(&m), vec![Mode::Module]);
     }
 
     /// A throw-away test262-like tree with a minimal harness.
@@ -1450,6 +1525,10 @@ mod tests {
             ("raw.js", "/*---\nflags: [raw]\n---*/\nif (typeof assert !== 'undefined') throw 1;"),
             ("loop.js", "/*---\nflags: [noStrict]\n---*/\nwhile (true) {}"),
             ("gc.js", "/*---\n---*/\n$262.gc(); assert.sameValue($262.global, this); assert.sameValue($262.evalScript('1 + 2'), 3);"),
+            ("mod.js", "/*---\nflags: [module]\n---*/\nimport { v } from './dep_FIXTURE.js';\nassert.sameValue(v, 7);\nassert.sameValue(this, undefined);"),
+            ("dep_FIXTURE.js", "export const v = 7;"),
+            ("mod-missing.js", "/*---\nflags: [module]\nnegative:\n  phase: resolution\n  type: SyntaxError\n---*/\nimport { nope } from './dep_FIXTURE.js';"),
+            ("dyn.js", "/*---\nflags: [async]\n---*/\nimport('./dep_FIXTURE.js').then(ns => assert.sameValue(ns.v, 7)).then($DONE, $DONE);"),
         ]);
         use Mode::*;
         use Status::*;
@@ -1494,6 +1573,12 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(5));
         assert_eq!(
             statuses(&root, "gc.js"),
+            vec![(Sloppy, Pass), (Strict, Pass)]
+        );
+        assert_eq!(statuses(&root, "mod.js"), vec![(Module, Pass)]);
+        assert_eq!(statuses(&root, "mod-missing.js"), vec![(Module, Pass)]);
+        assert_eq!(
+            statuses(&root, "dyn.js"),
             vec![(Sloppy, Pass), (Strict, Pass)]
         );
         let _ = std::fs::remove_dir_all(&root);

@@ -26,6 +26,12 @@ pub struct Parser {
     no_in: bool,
     sites: u32,
     source: Rc<str>,
+    /// Parsing a module (import/export allowed, top-level await).
+    module: bool,
+    has_tla: bool,
+    imports: Vec<ImportEntry>,
+    exports: Vec<ExportEntry>,
+    requests: Vec<ModuleRequest>,
 }
 
 type R<T> = Result<T, SyntaxError>;
@@ -119,6 +125,11 @@ impl Parser {
             no_in: false,
             sites: 0,
             source: src.into(),
+            module: false,
+            has_tla: false,
+            imports: Vec::new(),
+            exports: Vec::new(),
+            requests: Vec::new(),
         })
     }
 
@@ -498,7 +509,7 @@ impl Parser {
             T::Kw("import") => {
                 let p = self.peek()?;
                 if matches!(p.t, T::P("(") | T::P(".")) {
-                    Err(self.err("import() and import.meta are not supported"))
+                    self.expr_stmt(line)
                 } else {
                     Err(self.err("Cannot use import statement outside a module"))
                 }
@@ -541,6 +552,9 @@ impl Parser {
     fn for_stmt(&mut self) -> R<Stmt> {
         self.bump()?;
         let is_await = if self.is_name("await") && self.ctx.in_async {
+            if self.module && !self.ctx.in_func {
+                self.has_tla = true;
+            }
             self.bump()?;
             true
         } else {
@@ -1560,6 +1574,9 @@ impl Parser {
             });
         }
         if self.ctx.in_async && self.is_name("await") {
+            if self.module && !self.ctx.in_func {
+                self.has_tla = true;
+            }
             self.bump()?;
             let e = self.unary()?;
             return Ok(Expr::Await(Box::new(e)));
@@ -1854,6 +1871,31 @@ impl Parser {
                 )))
             }
             T::Kw("class") => Ok(Expr::Class(self.class(false)?)),
+            T::Kw("import") => {
+                self.bump()?;
+                if self.eat(".")? {
+                    if !self.is_name("meta") || self.tok.escaped {
+                        return Err(self.unexpected());
+                    }
+                    if !self.module {
+                        return Err(self.err("Cannot use 'import.meta' outside a module"));
+                    }
+                    self.bump()?;
+                    return Ok(Expr::ImportMeta);
+                }
+                self.expect("(")?;
+                if self.is(")") {
+                    return Err(self.unexpected());
+                }
+                let spec = self.with_in(|p| p.assignment())?;
+                let mut opts = None;
+                if self.eat(",")? && !self.is(")") {
+                    opts = Some(Box::new(self.with_in(|p| p.assignment())?));
+                    self.eat(",")?;
+                }
+                self.expect(")")?;
+                Ok(Expr::Import(Box::new(spec), opts))
+            }
             T::Ident(ref n) if &**n == "async" && !t.escaped => {
                 let p = self.peek()?;
                 if matches!(p.t, T::Kw("function")) && !p.nl {
@@ -2053,6 +2095,480 @@ fn prop_display_name(k: &PropName) -> Option<Name> {
 }
 
 /// Parse a whole script.
+/// Parse an ES module (always strict; `import`/`export`, top-level `await`).
+pub fn parse_module(src: &str) -> Result<Module, SyntaxError> {
+    let _entry = crate::stack::Entry::new();
+    let mut p = Parser::new(src)?;
+    p.module = true;
+    p.strict = true;
+    p.ctx.in_async = true;
+    let line = p.tok.line;
+    let mut body = Vec::new();
+    while p.tok.t != T::Eof {
+        let is_import = p.is_kw("import") && !matches!(p.peek()?.t, T::P("(") | T::P("."));
+        let st = if is_import {
+            p.import_decl()?
+        } else if p.is_kw("export") {
+            p.export_decl()?
+        } else {
+            p.statement_list_item()?
+        };
+        body.push(st);
+    }
+    p.check_module(&body)?;
+    let func = Function {
+        name: None,
+        params: Vec::new(),
+        rest: None,
+        body,
+        kind: FnKind::Normal,
+        is_async: p.has_tla,
+        is_gen: false,
+        strict: true,
+        scope: Cell::new(0),
+        span: (0, src.chars().count()),
+        line,
+        named_expr: false,
+        fields: None,
+    };
+    Ok(Module {
+        func: Rc::new(func),
+        imports: p.imports,
+        exports: p.exports,
+        requests: p.requests,
+        source: p.source,
+    })
+}
+
+impl Parser {
+    fn request(&mut self, specifier: &str, kind: &str) {
+        let r = ModuleRequest {
+            specifier: specifier.to_string(),
+            kind: kind.to_string(),
+        };
+        if !self.requests.contains(&r) {
+            self.requests.push(r);
+        }
+    }
+
+    /// The `from "x"` string and an optional `with { type: "json" }`.
+    fn module_specifier(&mut self) -> R<(String, String)> {
+        let T::Str(s) = &self.tok.t else {
+            return Err(self.unexpected());
+        };
+        let spec = String::from_utf16_lossy(s);
+        self.bump()?;
+        let mut kind = String::new();
+        if (self.is_kw("with") || (self.is_name("assert") && !self.tok.nl)) && !self.tok.escaped {
+            self.bump()?;
+            self.expect("{")?;
+            let mut seen: Vec<String> = Vec::new();
+            while !self.eat("}")? {
+                let key = match &self.tok.t {
+                    T::Str(s) => {
+                        let k = String::from_utf16_lossy(s);
+                        self.bump()?;
+                        k
+                    }
+                    _ => self.ident_name()?.to_string(),
+                };
+                if seen.contains(&key) {
+                    return Err(self.err(&format!("Import attribute has duplicate key '{key}'")));
+                }
+                seen.push(key.clone());
+                self.expect(":")?;
+                let T::Str(v) = &self.tok.t else {
+                    return Err(self.unexpected());
+                };
+                let v = String::from_utf16_lossy(v);
+                self.bump()?;
+                if key == "type" {
+                    if v != "json" {
+                        return Err(self.err(&format!("Unsupported module type '{v}'")));
+                    }
+                    kind = v;
+                }
+                if !self.eat(",")? {
+                    self.expect("}")?;
+                    break;
+                }
+            }
+        }
+        Ok((spec, kind))
+    }
+
+    /// An export/import name: an identifier name or a string.
+    fn module_export_name(&mut self) -> R<(String, bool)> {
+        match &self.tok.t {
+            T::Str(s) => {
+                let units = s.clone();
+                let n = String::from_utf16(&units)
+                    .map_err(|_| self.err("An export name cannot include a lone surrogate"))?;
+                self.bump()?;
+                Ok((n, true))
+            }
+            _ => Ok((self.ident_name()?.to_string(), false)),
+        }
+    }
+
+    fn import_decl(&mut self) -> R<Stmt> {
+        self.bump()?;
+        if let T::Str(_) = self.tok.t {
+            let (spec, kind) = self.module_specifier()?;
+            self.semi()?;
+            self.request(&spec, &kind);
+            return Ok(Stmt::Empty);
+        }
+        let mut found: Vec<(ImportName, Name)> = Vec::new();
+        if matches!(self.tok.t, T::Ident(_)) {
+            let local = self.binding_ident()?;
+            found.push((ImportName::Name("default".into()), local));
+            if !self.eat(",")? {
+                return self.import_from(found);
+            }
+        }
+        if self.eat("*")? {
+            if !self.is_name("as") {
+                return Err(self.unexpected());
+            }
+            self.bump()?;
+            let local = self.binding_ident()?;
+            found.push((ImportName::Namespace, local));
+        } else if self.eat("{")? {
+            while !self.eat("}")? {
+                let start = self.tok.clone();
+                let (imported, is_str) = self.module_export_name()?;
+                let local = if self.is_name("as") {
+                    self.bump()?;
+                    self.binding_ident()?
+                } else {
+                    if is_str
+                        || matches!(start.t, T::Kw(_))
+                        || matches!(&start.t, T::Ident(n) if matches!(&**n, "eval" | "arguments" | "await"))
+                    {
+                        return Err(self.err_at(&start, "Unexpected token"));
+                    }
+                    imported.as_str().into()
+                };
+                found.push((ImportName::Name(imported), local));
+                if !self.eat(",")? {
+                    self.expect("}")?;
+                    break;
+                }
+            }
+        } else if found.is_empty() {
+            return Err(self.unexpected());
+        }
+        self.import_from(found)
+    }
+
+    fn import_from(&mut self, found: Vec<(ImportName, Name)>) -> R<Stmt> {
+        if !self.is_name("from") {
+            return Err(self.unexpected());
+        }
+        self.bump()?;
+        let (spec, kind) = self.module_specifier()?;
+        self.semi()?;
+        self.request(&spec, &kind);
+        for (name, local) in found {
+            self.imports.push(ImportEntry {
+                specifier: spec.clone(),
+                name,
+                local,
+            });
+        }
+        Ok(Stmt::Empty)
+    }
+
+    fn export_decl(&mut self) -> R<Stmt> {
+        let line = self.tok.line;
+        self.bump()?;
+        if self.eat("*")? {
+            let ns = if self.is_name("as") {
+                self.bump()?;
+                Some(self.module_export_name()?.0)
+            } else {
+                None
+            };
+            if !self.is_name("from") {
+                return Err(self.unexpected());
+            }
+            self.bump()?;
+            let (spec, kind) = self.module_specifier()?;
+            self.semi()?;
+            self.request(&spec, &kind);
+            self.exports.push(match ns {
+                Some(exported) => ExportEntry::Indirect {
+                    specifier: spec,
+                    name: ImportName::Namespace,
+                    exported,
+                },
+                None => ExportEntry::Star { specifier: spec },
+            });
+            return Ok(Stmt::Empty);
+        }
+        if self.is_kw("default") {
+            self.bump()?;
+            let start = self.tok.start;
+            let fline = self.tok.line;
+            let is_async_fn = self.is_name("async") && !self.tok.escaped && {
+                let p = self.peek()?;
+                matches!(p.t, T::Kw("function")) && !p.nl
+            };
+            if self.is_kw("function") || is_async_fn {
+                if is_async_fn {
+                    self.bump()?;
+                }
+                self.bump()?;
+                let mut f = self.function(is_async_fn, start, fline, false)?;
+                f.named_expr = false;
+                let local: Name = f.name.clone().unwrap_or_else(|| "*default*".into());
+                f.name = Some(local.clone());
+                self.exports.push(ExportEntry::Local {
+                    local,
+                    exported: "default".into(),
+                });
+                return Ok(Stmt::Function(Rc::new(f)));
+            }
+            if self.is_kw("class") {
+                let c = self.class(false)?;
+                return Ok(match c.name.clone() {
+                    Some(n) => {
+                        self.exports.push(ExportEntry::Local {
+                            local: n,
+                            exported: "default".into(),
+                        });
+                        Stmt::Class(c)
+                    }
+                    None => {
+                        self.exports.push(ExportEntry::Local {
+                            local: "*default*".into(),
+                            exported: "default".into(),
+                        });
+                        Stmt::Var(
+                            VarKind::Let,
+                            vec![Declarator {
+                                target: Pattern::Ident("*default*".into(), line),
+                                init: Some(Expr::Class(c)),
+                            }],
+                            line,
+                        )
+                    }
+                });
+            }
+            let e = self.with_in(|p| p.assignment())?;
+            self.semi()?;
+            self.exports.push(ExportEntry::Local {
+                local: "*default*".into(),
+                exported: "default".into(),
+            });
+            return Ok(Stmt::Var(
+                VarKind::Let,
+                vec![Declarator {
+                    target: Pattern::Ident("*default*".into(), line),
+                    init: Some(e),
+                }],
+                line,
+            ));
+        }
+        if self.eat("{")? {
+            let mut specs: Vec<((String, bool, Token), String)> = Vec::new();
+            while !self.eat("}")? {
+                let t = self.tok.clone();
+                let (local, is_str) = self.module_export_name()?;
+                let exported = if self.is_name("as") {
+                    self.bump()?;
+                    self.module_export_name()?.0
+                } else {
+                    local.clone()
+                };
+                specs.push(((local, is_str, t), exported));
+                if !self.eat(",")? {
+                    self.expect("}")?;
+                    break;
+                }
+            }
+            if self.is_name("from") && !self.tok.escaped {
+                self.bump()?;
+                let (spec, kind) = self.module_specifier()?;
+                self.semi()?;
+                self.request(&spec, &kind);
+                for ((local, _, _), exported) in specs {
+                    self.exports.push(ExportEntry::Indirect {
+                        specifier: spec.clone(),
+                        name: ImportName::Name(local),
+                        exported,
+                    });
+                }
+            } else {
+                self.semi()?;
+                for ((local, is_str, t), exported) in specs {
+                    if is_str || matches!(t.t, T::Kw(_)) {
+                        return Err(self.err_at(&t, "Unexpected token in local export"));
+                    }
+                    self.exports.push(ExportEntry::Local {
+                        local: local.as_str().into(),
+                        exported,
+                    });
+                }
+            }
+            return Ok(Stmt::Empty);
+        }
+        // export var/let/const/function/class
+        let decl_start = self.tok.clone();
+        let st = match &self.tok.t {
+            T::Kw("var") | T::Kw("const") | T::Kw("function") | T::Kw("class") => {
+                self.statement_list_item()?
+            }
+            T::Ident(n) if (&**n == "let" || &**n == "async") && !self.tok.escaped => {
+                self.statement_list_item()?
+            }
+            _ => return Err(self.unexpected()),
+        };
+        let mut names: Vec<Name> = Vec::new();
+        match &st {
+            Stmt::Var(_, decls, _) => {
+                for d in decls {
+                    crate::compiler::pattern_names(&d.target, &mut names);
+                }
+            }
+            Stmt::Function(f) => names.extend(f.name.clone()),
+            Stmt::Class(c) => names.extend(c.name.clone()),
+            _ => return Err(self.err_at(&decl_start, "Unexpected export")),
+        }
+        for n in names {
+            self.exports.push(ExportEntry::Local {
+                local: n.clone(),
+                exported: n.to_string(),
+            });
+        }
+        Ok(st)
+    }
+
+    /// Early errors: duplicate exports, exports of undeclared names,
+    /// imports clashing with declarations.
+    fn check_module(&self, body: &[Stmt]) -> R<()> {
+        let mut declared: std::collections::HashSet<Name> = std::collections::HashSet::new();
+        let mut lexical: std::collections::HashSet<Name> = std::collections::HashSet::new();
+        fn vars(s: &Stmt, out: &mut Vec<Name>) {
+            match s {
+                Stmt::Var(VarKind::Var, decls, _) => {
+                    for d in decls {
+                        crate::compiler::pattern_names(&d.target, out);
+                    }
+                }
+                Stmt::If(_, a, b) => {
+                    vars(a, out);
+                    if let Some(b) = b {
+                        vars(b, out);
+                    }
+                }
+                Stmt::Block(b) => b.body.iter().for_each(|x| vars(x, out)),
+                Stmt::For {
+                    init: Some(ForInit::Var(VarKind::Var, decls)),
+                    body,
+                    ..
+                } => {
+                    for d in decls {
+                        crate::compiler::pattern_names(&d.target, out);
+                    }
+                    vars(body, out);
+                }
+                Stmt::For { body, .. }
+                | Stmt::While(_, body)
+                | Stmt::DoWhile(body, _)
+                | Stmt::Labeled(_, body) => vars(body, out),
+                Stmt::ForIn { left, body, .. } | Stmt::ForOf { left, body, .. } => {
+                    if let ForLeft::Decl(VarKind::Var, p) = left {
+                        crate::compiler::pattern_names(p, out);
+                    }
+                    vars(body, out);
+                }
+                Stmt::Try {
+                    block,
+                    handler,
+                    finalizer,
+                    ..
+                } => {
+                    block.body.iter().for_each(|x| vars(x, out));
+                    if let Some(h) = handler {
+                        h.body.iter().for_each(|x| vars(x, out));
+                    }
+                    if let Some(f) = finalizer {
+                        f.body.iter().for_each(|x| vars(x, out));
+                    }
+                }
+                Stmt::Switch { cases, .. } => cases
+                    .iter()
+                    .for_each(|c| c.body.iter().for_each(|x| vars(x, out))),
+                _ => {}
+            }
+        }
+        for st in body {
+            let mut lex: Vec<Name> = Vec::new();
+            match st {
+                Stmt::Var(VarKind::Let | VarKind::Const, decls, _) => decls
+                    .iter()
+                    .for_each(|d| crate::compiler::pattern_names(&d.target, &mut lex)),
+                Stmt::Function(f) => lex.extend(f.name.clone()),
+                Stmt::Class(c) => lex.extend(c.name.clone()),
+                other => {
+                    let mut v = Vec::new();
+                    vars(other, &mut v);
+                    declared.extend(v);
+                }
+            }
+            for n in lex {
+                if !lexical.insert(n.clone()) {
+                    return Err(self.err(&format!("Identifier '{n}' has already been declared")));
+                }
+                declared.insert(n);
+            }
+        }
+        for v in declared.iter() {
+            if lexical.contains(v) {
+                // a var and a lexical declaration of the same name
+                let mut var_names = Vec::new();
+                for st in body {
+                    vars(st, &mut var_names);
+                }
+                if var_names.contains(v) {
+                    return Err(self.err(&format!("Identifier '{v}' has already been declared")));
+                }
+            }
+        }
+        let mut imported: std::collections::HashSet<Name> = std::collections::HashSet::new();
+        for i in &self.imports {
+            if !imported.insert(i.local.clone()) || declared.contains(&i.local) {
+                return Err(self.err(&format!(
+                    "Identifier '{}' has already been declared",
+                    i.local
+                )));
+            }
+        }
+        let mut names: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for e in &self.exports {
+            let exported = match e {
+                ExportEntry::Local { local, exported } => {
+                    if &**local != "*default*"
+                        && !declared.contains(local)
+                        && !imported.contains(local)
+                    {
+                        return Err(self.err(&format!("Export '{local}' is not defined in module")));
+                    }
+                    exported
+                }
+                ExportEntry::Indirect { exported, .. } => exported,
+                ExportEntry::Star { .. } => continue,
+            };
+            if !names.insert(exported.as_str()) {
+                return Err(self.err(&format!("Duplicate export of '{exported}'")));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn parse(src: &str) -> Result<Program, SyntaxError> {
     let _entry = crate::stack::Entry::new();
     Parser::new(src)?.parse_program()

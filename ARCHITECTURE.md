@@ -84,7 +84,7 @@ In words:
 
 | Crate | Role |
 |---|---|
-| `kelp` | JavaScript engine: lexer, parser, compiler to bytecode, VM, garbage collector, built-ins, regex engine. Its `test262` binary runs the official conformance suite in crash-isolated worker processes and publishes per-directory pass rates (`crates/kelp/test262/RESULTS.md`) and a regression baseline (`baseline.tsv`). |
+| `kelp` | JavaScript engine: lexer, parser, compiler to bytecode, VM, garbage collector, built-ins, regex engine, ES modules. Its `test262` binary runs the official conformance suite in crash-isolated worker processes and publishes per-directory pass rates (`crates/kelp/test262/RESULTS.md`) and a regression baseline (`baseline.tsv`). |
 | `cs-net` | URL parsing, HTTP/1.1 client, cookies, gzip, proxies; TLS via `rustls`. |
 | `cs-html` | HTML tokenizer + tree builder. |
 | `cs-dom` | Arena-allocated DOM tree. |
@@ -94,6 +94,46 @@ In words:
 | `cs-font` | TrueType parser and anti-aliased glyph rasterizer. |
 | `cs-gfx` | 2D drawing primitives (blending, clipping, scaling). |
 | `cs-native` | The `Engine`/`Tab` implementation: page loading (render-blocking stylesheets, images decoded on worker threads, incremental parsing around scripts), history, input as DOM events, forms, find, hints, and the Web APIs exposed to kelp (`js/`: a VM per document, the DOM self-hosted in `dom.js`). |
+
+## ES modules in kelp
+
+kelp compiles a module body as a function (an async one when it uses
+top-level `await`) whose top-level bindings all live in one heap
+environment, the same kind of `Env` closures use for captured variables.
+An export is therefore just a slot `(module, index)` in that environment.
+
+- **Parse** (`parser.rs`, `parse_module`): always strict. It collects the
+  module's import entries, export entries and requested specifiers, and
+  reports the module's early errors (duplicate exports, exporting an
+  undeclared name, import attributes other than `type: "json"`).
+- **Load** (`module.rs`): the host supplies a loader,
+  `(specifier, referrer) → (url, source)`, and kelp keeps a module map keyed
+  by URL, so each module is compiled once. A JSON module becomes a
+  synthetic record with a single `default` slot.
+- **Link:** every import is resolved to a slot of the exporting module, or
+  to a namespace object, following re-exports and `export *`. A name
+  exported by two different stars is ambiguous and dropped, and `default`
+  never travels through a star. A missing or ambiguous name is a
+  `SyntaxError`, as the spec wants. Resolution is iterative or
+  stack-guarded, so cyclic graphs terminate.
+- **Live bindings:** an imported name compiles to `GetImport(i)`, which
+  reads the current value of the exporter's slot at every access, so
+  `count++` in one module is visible in another. Assigning to an import is
+  a `TypeError`. A namespace object (`import * as ns`) is a special object
+  kind with a null prototype, sorted keys and `@@toStringTag "Module"`;
+  its property reads go to the same slots, and writes fail.
+- **Evaluate:** a post-order walk of the graph (cycles allowed: a module
+  already evaluating is skipped) produces the list of module bodies. A
+  small self-hosted async driver runs them in order and awaits the ones
+  that return a promise, so top-level `await` reuses the existing async
+  machinery. The result is a promise. Errors are cached on the failing
+  record, so importing a broken module again rejects with the same error.
+- **`import()` and `import.meta`:** `import()` works in scripts and
+  modules. It loads, links and evaluates through the same path and settles
+  its promise with the namespace. An embedder that fetches asynchronously
+  (the browser) takes the request through a host hook and calls
+  `finish_dynamic_import` later. `import.meta` is a null-prototype object
+  with `url`, which the host can extend (`resolve` in the browser).
 
 ## JavaScript in the native engine
 

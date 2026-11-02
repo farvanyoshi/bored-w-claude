@@ -180,11 +180,15 @@ compiler → stack VM with heap-allocated frames → mark-and-sweep garbage
 collector. Builtins that take callbacks (`map`, `sort`, `Array.from`, the
 Promise combinators…) are self-hosted in `src/prelude.js`.
 
-Supported today: the ES2023 language except modules and `with` — classes
-(fields, private members, static blocks, `super`), destructuring, spread,
-template literals, generators, async generators and `for await`,
-`async`/`await` with a spec-ordered microtask queue, optional chaining,
-labeled statements, `eval`/`Function` (global scope). Builtins: Object,
+Supported today: the ES2023 language except `with` — classes (fields,
+private members, static blocks, `super`), destructuring, spread, template
+literals, generators, async generators and `for await`, `async`/`await`
+with a spec-ordered microtask queue, optional chaining, labeled
+statements, `eval`/`Function` (global scope), and **ES modules**:
+`import`/`export` in all their forms, live bindings, cyclic graphs,
+`export *` and `export * as ns`, namespace objects, top-level `await`,
+`import()` (from scripts too), `import.meta` and JSON modules
+(`with { type: "json" }`). Builtins: Object,
 Function, Array, String, Number, Boolean, Symbol, Error types, Math, JSON,
 Promise, Reflect, Map/Set (incl. the ES2025 set methods), WeakMap/WeakSet/
 WeakRef (really weak: the collector treats WeakMap entries as ephemerons),
@@ -196,6 +200,7 @@ a step budget against catastrophic backtracking).
 ```bash
 cargo run --release -p kelp                    # REPL
 cargo run --release -p kelp -- file.js         # run a script
+cargo run --release -p kelp -- main.mjs        # run a module graph (.mjs, or --module FILE)
 cargo run --release -p kelp -- -e '[3,1,2].sort()'
 cargo run --release -p kelp -- --dump-bytecode file.js
 KELP_GC_STRESS=1 cargo run -p kelp -- file.js  # collect after every allocation
@@ -217,14 +222,18 @@ with a per-directory table):
 | | files run | pass |
 |---|---|---|
 | `built-ins` | 13,782 | 88.6% |
-| `language` | 21,399 | 79.2% |
+| `language` | 22,672 | 79.9% |
 | `annexB` | 1,022 | 54.9% |
 | `harness` (the suite checking its own helpers) | 111 | 95.5% |
-| **total** | **36,314** | **82.1%** |
+| **total** | **37,587** | **82.5%** |
 
-**Skipped:** 12,568 more files are module tests or use features kelp doesn't
-have yet: Proxy, BigInt, ArrayBuffer and typed arrays, Atomics, Temporal,
-Intl, iterator helpers, ShadowRealm, decorators and so on.
+Module tests run too: `language/module-code` passes 87.7%, top-level
+`await` 97.6%, dynamic `import()` 91.2%.
+
+**Skipped:** 11,295 more files use features kelp doesn't have yet: Proxy,
+BigInt, ArrayBuffer and typed arrays, Atomics, Temporal, Intl, iterator
+helpers, ShadowRealm, decorators, `import defer`, source-phase imports and
+so on.
 
 **No test crashes or hangs.** The biggest groups of failures are:
 - missing early errors (code that should be a SyntaxError compiles);
@@ -276,7 +285,7 @@ cellsurf --demo                                                  # terminal self
 
 ```bash
 cargo test --workspace                 # unit + pty end-to-end tests
-cargo test -p kelp                     # JS engine: tests/js/*.js (also under GC stress) + the test262 runner's own tests
+cargo test -p kelp                     # JS engine: tests/js/*.js and the tests/modules graph (also under GC stress) + the test262 runner's own tests
 CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the Chromium e2e test
 python3 tools/gen_fixtures.py          # regenerate codec fixtures
 ```

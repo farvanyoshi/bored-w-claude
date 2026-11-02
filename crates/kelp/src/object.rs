@@ -424,6 +424,8 @@ pub enum Kind {
     /// WeakRef: the target, cleared when it is collected.
     WeakRef(Option<ObjRef>),
     Host(Box<dyn HostData>),
+    /// A module namespace object (exports read live from the module).
+    Namespace(u32),
 }
 
 impl std::fmt::Debug for Kind {
@@ -457,6 +459,7 @@ impl Kind {
             Kind::ArrayBuffer(_) => "ArrayBuffer",
             Kind::WeakRef(_) => "WeakRef",
             Kind::Host(h) => h.class_name(),
+            Kind::Namespace(_) => "Module",
         }
     }
 }
