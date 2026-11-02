@@ -138,7 +138,7 @@ WeakRef (really weak: the collector treats WeakMap entries as ephemerons),
 Date (ISO and common human formats), URI functions, `console`, and
 **RegExp** on a from-scratch backtracking engine (`src/regex.rs`: lookaround,
 named groups, backreferences, `\p{…}`, the `dgimsuvy` flags, Annex B syntax,
-a step budget against catastrophic backtracking). Next: a test262 runner.
+a step budget against catastrophic backtracking).
 
 ```bash
 cargo run --release -p kelp                    # REPL
@@ -147,6 +147,51 @@ cargo run --release -p kelp -- -e '[3,1,2].sort()'
 cargo run --release -p kelp -- --dump-bytecode file.js
 KELP_GC_STRESS=1 cargo run -p kelp -- file.js  # collect after every allocation
 ```
+
+### Conformance: test262
+
+The `test262` binary (`crates/kelp/src/bin/test262.rs`) runs
+[test262](https://github.com/tc39/test262), the official ECMAScript
+conformance suite, against kelp. It runs the `harness`, `built-ins`,
+`language` and `annexB` directories:
+- each file in sloppy and strict mode, as the suite's rules prescribe;
+- each run in a fresh VM;
+- each test in a worker process, so a crash costs only that test.
+
+Latest results ([`crates/kelp/test262/RESULTS.md`](crates/kelp/test262/RESULTS.md),
+with a per-directory table):
+
+| | files run | pass |
+|---|---|---|
+| `built-ins` | 13,782 | 88.6% |
+| `language` | 21,399 | 79.2% |
+| `annexB` | 1,022 | 54.9% |
+| `harness` (the suite checking its own helpers) | 111 | 95.5% |
+| **total** | **36,314** | **82.1%** |
+
+**Skipped:** 12,568 more files are module tests or use features kelp doesn't
+have yet: Proxy, BigInt, ArrayBuffer and typed arrays, Atomics, Temporal,
+Intl, iterator helpers, ShadowRealm, decorators and so on.
+
+**No test crashes or hangs.** The biggest groups of failures are:
+- missing early errors (code that should be a SyntaxError compiles);
+- Unicode escapes in identifiers;
+- some private-name syntax;
+- `Symbol.species`;
+- the documented deviations (`with`, direct `eval` treated as indirect).
+
+```bash
+git clone --depth 1 https://github.com/tc39/test262 ~/test262
+cargo run --release -p kelp --bin test262 -- --root ~/test262                  # everything (~20 s on 4 cores)
+cargo run --release -p kelp --bin test262 -- --root ~/test262 built-ins/Array/ # a subset: path substrings
+cargo run --release -p kelp --bin test262 -- --root ~/test262 -v language/statements/class/subclass/  # print each run's error
+cargo run --release -p kelp --bin test262 -- --root ~/test262 --baseline crates/kelp/test262/baseline.tsv  # exit 1 if any directory lost passes
+cargo run --release -p kelp --bin test262 -- --root ~/test262 --summary crates/kelp/test262/RESULTS.md \
+    --write-baseline crates/kelp/test262/baseline.tsv                             # refresh the published results
+```
+
+`KELP_TEST262=DIR` can stand in for `--root`. `--json FILE` writes every
+result, and `--jobs N` and `--timeout SECS` tune the workers.
 
 ## Files
 
@@ -177,7 +222,7 @@ cellsurf --demo                                                  # terminal self
 
 ```bash
 cargo test --workspace                 # unit + pty end-to-end tests
-cargo test -p kelp                     # JS engine: tests/js/*.js (also under GC stress)
+cargo test -p kelp                     # JS engine: tests/js/*.js (also under GC stress) + the test262 runner's own tests
 CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the Chromium e2e test
 python3 tools/gen_fixtures.py          # regenerate codec fixtures
 ```

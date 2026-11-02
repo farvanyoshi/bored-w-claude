@@ -84,7 +84,7 @@ In words:
 
 | Crate | Role |
 |---|---|
-| `kelp` | JavaScript engine: lexer, parser, compiler to bytecode, VM, garbage collector, built-ins, regex engine. |
+| `kelp` | JavaScript engine: lexer, parser, compiler to bytecode, VM, garbage collector, built-ins, regex engine. Its `test262` binary runs the official conformance suite in crash-isolated worker processes and publishes per-directory pass rates (`crates/kelp/test262/RESULTS.md`) and a regression baseline (`baseline.tsv`). |
 | `cs-net` | URL parsing, HTTP/1.1 client, cookies, gzip, proxies; TLS via `rustls`. |
 | `cs-html` | HTML tokenizer + tree builder. |
 | `cs-dom` | Arena-allocated DOM tree. |
