@@ -29,55 +29,70 @@ fn escape(s: &str, attr: bool, out: &mut String) {
     }
 }
 
+/// Serialize `id` (iteratively: script-built trees can be arbitrarily deep).
 fn write_node(doc: &Document, id: NodeId, out: &mut String) {
-    match &doc.node(id).data {
-        NodeData::Element(e) => {
-            out.push('<');
-            out.push_str(&e.name);
-            for a in &e.attrs {
-                out.push(' ');
-                out.push_str(&a.name);
-                out.push_str("=\"");
-                escape(&a.value, true, out);
-                out.push('"');
+    enum Step {
+        Open(NodeId),
+        Close(NodeId),
+    }
+    let mut stack = vec![Step::Open(id)];
+    while let Some(step) = stack.pop() {
+        let id = match step {
+            Step::Close(id) => {
+                if let Some(e) = doc.element(id) {
+                    out.push_str("</");
+                    out.push_str(&e.name);
+                    out.push('>');
+                }
+                continue;
             }
-            out.push('>');
-            if VOID.contains(&e.name.as_str()) {
-                return;
+            Step::Open(id) => id,
+        };
+        let push_children = |stack: &mut Vec<Step>| {
+            let kids: Vec<NodeId> = doc.children(id).collect();
+            stack.extend(kids.into_iter().rev().map(Step::Open));
+        };
+        match &doc.node(id).data {
+            NodeData::Element(e) => {
+                out.push('<');
+                out.push_str(&e.name);
+                for a in &e.attrs {
+                    out.push(' ');
+                    out.push_str(&a.name);
+                    out.push_str("=\"");
+                    escape(&a.value, true, out);
+                    out.push('"');
+                }
+                out.push('>');
+                if VOID.contains(&e.name.as_str()) {
+                    continue;
+                }
+                stack.push(Step::Close(id));
+                push_children(&mut stack);
             }
-            for c in doc.children(id) {
-                write_node(doc, c, out);
+            NodeData::Text(t) => {
+                let raw = doc
+                    .parent(id)
+                    .and_then(|p| doc.tag(p))
+                    .map(|t| RAW.contains(&t))
+                    .unwrap_or(false);
+                if raw {
+                    out.push_str(t);
+                } else {
+                    escape(t, false, out);
+                }
             }
-            out.push_str("</");
-            out.push_str(&e.name);
-            out.push('>');
-        }
-        NodeData::Text(t) => {
-            let raw = doc
-                .parent(id)
-                .and_then(|p| doc.tag(p))
-                .map(|t| RAW.contains(&t))
-                .unwrap_or(false);
-            if raw {
-                out.push_str(t);
-            } else {
-                escape(t, false, out);
+            NodeData::Comment(c) => {
+                out.push_str("<!--");
+                out.push_str(c);
+                out.push_str("-->");
             }
-        }
-        NodeData::Comment(c) => {
-            out.push_str("<!--");
-            out.push_str(c);
-            out.push_str("-->");
-        }
-        NodeData::Doctype { name } => {
-            out.push_str("<!DOCTYPE ");
-            out.push_str(name);
-            out.push('>');
-        }
-        NodeData::Document | NodeData::Fragment => {
-            for c in doc.children(id) {
-                write_node(doc, c, out);
+            NodeData::Doctype { name } => {
+                out.push_str("<!DOCTYPE ");
+                out.push_str(name);
+                out.push('>');
             }
+            NodeData::Document | NodeData::Fragment => push_children(&mut stack),
         }
     }
 }

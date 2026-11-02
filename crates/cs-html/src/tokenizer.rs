@@ -193,8 +193,21 @@ impl Tokenizer {
 
     /// Insert text at the current position (document.write).
     pub fn insert(&mut self, s: &str) {
+        self.insert_at(self.pos, s);
+    }
+
+    /// Insert `s` at byte offset `at` (≥ the read position); returns the
+    /// offset just after it.
+    pub fn insert_at(&mut self, at: usize, s: &str) -> usize {
         let s = preprocess(s);
-        self.input.insert_str(self.pos, &s);
+        let at = at.clamp(self.pos, self.input.len());
+        self.input.insert_str(at, &s);
+        at + s.len()
+    }
+
+    /// Byte offset of the next character to read.
+    pub fn position(&self) -> usize {
+        self.pos
     }
 
     pub fn at_eof(&self) -> bool {

@@ -59,6 +59,9 @@ pub struct LBox {
     /// List marker text ("1.", "•").
     pub marker: Option<String>,
     pub intrinsic: Cell<Option<(f32, f32)>>,
+    /// Memo of "an empty block that margins collapse through" (a subtree
+    /// walk; margin collapsing asks for it at every level).
+    pub empty: Cell<Option<bool>>,
 }
 
 impl LBox {
@@ -71,6 +74,7 @@ impl LBox {
             atomic: false,
             marker: None,
             intrinsic: Cell::new(None),
+            empty: Cell::new(None),
         }
     }
 

@@ -114,6 +114,9 @@ fn main() {
     if config.flag("dither") == Some(false) {
         args.dither = false;
     }
+    if config.flag("javascript") == Some(false) {
+        args.no_js = true;
+    }
     let session = start_session(&args);
     let waker: cs_api::Waker = Arc::new(cs_term::tty::wake);
     let engine = match make_engine(&args, waker.clone()) {
@@ -187,6 +190,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
             let opts = cs_native::NativeOptions {
                 download_dir: paths::download_dir(),
                 user_agent: None,
+                disable_javascript: args.no_js,
             };
             Ok(Box::new(cs_native::NativeEngine::new(opts, waker)))
         }

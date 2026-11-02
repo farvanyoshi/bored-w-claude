@@ -45,6 +45,9 @@ struct Compiled {
 }
 
 /// Styles for a document.
+/// Elements nested deeper than this are not rendered (see [`Cascade::compute`]).
+pub const MAX_RENDER_DEPTH: usize = 512;
+
 #[derive(Default)]
 pub struct StyleMap {
     /// Indexed by `NodeId::index()`; None for non-elements and elements
@@ -580,10 +583,13 @@ impl Cascade {
             return map;
         };
         let initial = ComputedStyle::default();
-        // pre-order traversal with an explicit stack of (node, parent style)
-        let mut stack: Vec<(NodeId, Arc<ComputedStyle>)> = vec![(root, Arc::new(initial))];
+        // pre-order traversal with an explicit stack of (node, parent style,
+        // depth); elements nested deeper than MAX_RENDER_DEPTH get no style,
+        // so layout and paint (which recurse) stay bounded
+        let mut stack: Vec<(NodeId, Arc<ComputedStyle>, usize)> =
+            vec![(root, Arc::new(initial), 1)];
         let mut root_font = 16.0;
-        while let Some((el, parent)) = stack.pop() {
+        while let Some((el, parent, depth)) = stack.pop() {
             let (style, before, after) =
                 self.compute_element(doc, el, &parent, root_font, ctx, state);
             if el == root {
@@ -597,12 +603,12 @@ impl Cascade {
                 map.after.insert(el, Arc::new(a));
             }
             map.styles[el.index()] = Some(style.clone());
-            if style.display == Display::None {
+            if style.display == Display::None || depth >= MAX_RENDER_DEPTH {
                 continue;
             }
             let kids: Vec<NodeId> = doc.element_children(el).collect();
             for k in kids.into_iter().rev() {
-                stack.push((k, style.clone()));
+                stack.push((k, style.clone(), depth + 1));
             }
         }
         map

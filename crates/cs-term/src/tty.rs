@@ -231,11 +231,21 @@ pub fn restore_terminal() {
     }
 }
 
+static CONTAINED: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+/// Tell the panic hook how to recognise panics that will be caught (e.g.
+/// inside a page's JavaScript): those leave the terminal alone.
+pub fn set_contained_panic_check(f: fn() -> bool) {
+    let _ = CONTAINED.set(f);
+}
+
 /// Install a panic hook that restores the terminal before printing.
 pub fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        restore_terminal();
+        if !CONTAINED.get().is_some_and(|f| f()) {
+            restore_terminal();
+        }
         prev(info);
     }));
 }

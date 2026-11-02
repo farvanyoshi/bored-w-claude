@@ -16,3 +16,4 @@ cs-html.workspace = true
 cs-layout.workspace = true
 cs-net.workspace = true
 cs-paint.workspace = true
+kelp.workspace = true

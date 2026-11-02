@@ -115,9 +115,62 @@ now: HTML parsing per the WHATWG tree-construction rules; CSS cascade with
 float, flexbox, table and absolute/fixed layout; PNG/JPEG/GIF/BMP images,
 gradients, borders, text decorations, form controls; links, history,
 hover/cursor/status, typing into forms and GET/POST submission,
-find-in-page, hint mode. Not yet: JavaScript (kelp), CSS grid, SVG,
-WebP, transforms and inner scrolling. Pages that need these work in the
-Chromium engine — press `E` to compare.
+find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
+Not yet: CSS grid, SVG, WebP, transforms and inner scrolling. Pages that
+need these work in the Chromium engine — press `E` to compare.
+
+### JavaScript in the native engine
+
+Each page gets its own kelp VM. Scripts run in document order:
+- inline scripts, and external ones (the parser waits for them);
+- `defer` and `async` scripts;
+- scripts that other scripts insert;
+- `document.write` while the page is parsing.
+
+The DOM is written in JavaScript (`crates/cs-native/src/js/dom.js`), on top
+of about 80 primitives in Rust. It covers:
+- **Document tree:** nodes, elements and their HTML subclasses, text,
+  fragments; queries with CSS selectors; `innerHTML`; `classList`,
+  `dataset` and inline `style`.
+- **Forms:** values, checkboxes, selects, submission.
+- **Layout and style:** layout queries (`getBoundingClientRect`, `offset*`,
+  `client*`, scrolling) and `getComputedStyle`.
+- **Events:** capture and bubbling, `preventDefault`, inline `on…`
+  handlers.
+- **Timers:** `setTimeout`, `setInterval`, `requestAnimationFrame`.
+- **Window:** `location`, `history.pushState`, URL/URLSearchParams,
+  `DOMParser`, `atob`/`btoa`, (in-memory) `localStorage`.
+
+**Terminal input becomes DOM events:**
+- the mouse gives `mousedown`/`mouseup`/`click`, hover gives
+  `mouseover`/`mouseenter`, plus the matching pointer events;
+- keys give `keydown`/`keypress`/`keyup`, typing gives `input`/`change`;
+- also `focus`/`blur`, `submit`, `wheel`, `scroll` and `resize`.
+
+Following a link, submitting a form or editing text happens only if no
+listener cancelled it. The `c` console evaluates in the page and shows its
+`console.log` output.
+
+**Not yet** (planned next):
+- `fetch`/XMLHttpRequest;
+- persistent storage;
+- MutationObserver callbacks;
+- modules (`type=module` scripts are skipped, `nomodule` ones run);
+- Proxy-based APIs: new `dataset` keys are written back at the end of each
+  task.
+
+`confirm()` returns false and `prompt()` returns null: there's no nested
+event loop for blocking dialogs. `alert()` shows a non-blocking dialog.
+
+**Hostile pages can't take cellsurf down:**
+- each task (a script, an event, a timer) is stopped after 3 s;
+- deeply nested code or data raises a JavaScript error instead of
+  overflowing the stack;
+- a crash inside the engine only turns JavaScript off for that page;
+- trees nested deeper than 512 elements are flattened by the parser, and
+  anything deeper that scripts build isn't rendered.
+
+`--no-js` (or `javascript = false` in the config) turns scripts off.
 
 ## kelp (JavaScript engine)
 
@@ -201,6 +254,7 @@ result, and `--jobs N` and `--timeout SECS` tune the workers.
 ```ini
 engine = cef          # or native
 protocol = kitty      # force a protocol: kitty, sixel, iterm2 or blocks
+javascript = false    # native engine: don't run page scripts
 fps = 30
 zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
@@ -212,7 +266,7 @@ dither = true
 
 ```
 cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
-         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [URL]
+         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
 cellsurf --dump-layout out.txt URL                               # native fragment tree
 cellsurf --demo                                                  # terminal self-test

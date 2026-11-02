@@ -4,11 +4,15 @@
 //! from-scratch stack: `cs-net` fetches, `cs-html` parses into a `cs-dom`
 //! document, `cs-css` computes styles, `cs-layout` builds fragments and
 //! `cs-paint` rasterizes them with `cs-gfx`/`cs-font`; images are decoded
-//! by `cs-codec` on a worker pool. JavaScript (the kelp engine) arrives in
-//! a later milestone.
+//! by `cs-codec` on a worker pool. Pages run their JavaScript on our own
+//! kelp engine ([`js`]): one VM per document, a DOM self-hosted in
+//! `js/dom.js`, terminal input dispatched as DOM events.
 
+mod js;
 mod page;
 mod tab;
+#[cfg(test)]
+mod tests;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -21,7 +25,7 @@ use cs_api::{Engine, Tab, Viewport, Waker};
 use cs_font::FontDb;
 use cs_net::http::Client;
 
-pub use tab::NativeTab;
+pub use tab::{in_js_task, NativeTab};
 
 /// Options for the native engine.
 #[derive(Clone, Debug, Default)]
@@ -30,6 +34,8 @@ pub struct NativeOptions {
     pub download_dir: PathBuf,
     /// Override the User-Agent (default: cs_net's honest native-engine UA).
     pub user_agent: Option<String>,
+    /// Don't run page scripts (`--no-js`).
+    pub disable_javascript: bool,
 }
 
 pub(crate) struct Shared {

@@ -21,6 +21,7 @@ pub struct Args {
     pub profile: Option<String>,
     pub headless: Option<bool>,
     pub verbose: bool,
+    pub no_js: bool,
 }
 
 pub const USAGE: &str = "\
@@ -38,6 +39,7 @@ usage: cellsurf [OPTIONS] [URL]
   --zoom F                   initial page zoom (default 1.0)
   --profile DIR              Chromium profile directory
   --temp-profile             throw-away profile (deleted on exit)
+  --no-js                    don't run page JavaScript (native engine)
   --headless / --no-headless force/forbid Chromium's headless display mode
   --dump-png FILE            render URL headlessly to a PNG and exit
   --dump-layout FILE         write the native engine's fragment tree for URL
@@ -74,6 +76,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         profile: None,
         headless: None,
         verbose: false,
+        no_js: false,
     };
     let mut it = argv.peekable();
     while let Some(arg) = it.next() {
@@ -114,6 +117,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                     .map_err(|_| "--wait expects milliseconds")?
             }
             "--temp-profile" => a.temp_profile = true,
+            "--no-js" => a.no_js = true,
             "--profile" => a.profile = Some(val("--profile")?),
             "--headless" => a.headless = Some(true),
             "--no-headless" => a.headless = Some(false),

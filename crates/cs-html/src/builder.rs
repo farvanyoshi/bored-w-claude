@@ -33,6 +33,9 @@ pub enum Step {
     Done,
 }
 
+/// Deepest element nesting the parser builds (Chromium uses 512 too).
+pub const MAX_TREE_DEPTH: usize = 512;
+
 const VOID: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
     "track", "wbr", "keygen", "basefont", "bgsound", "frame",
@@ -256,6 +259,9 @@ pub struct Parser {
     /// `head` was pushed back onto the stack for a head element seen
     /// after `</head>`; remove it once that element is closed.
     head_pushed: bool,
+    /// Where the next `document.write` goes while a script runs (after
+    /// the previous write, so several writes keep their order).
+    write_point: Option<usize>,
 }
 
 impl Parser {
@@ -276,11 +282,13 @@ impl Parser {
             foster: false,
             mode_raw: false,
             head_pushed: false,
+            write_point: None,
         }
     }
 
     /// Parse until a script completes or the input ends.
     pub fn run(&mut self, doc: &mut Document) -> Step {
+        self.write_point = None;
         if self.done {
             return Step::Done;
         }
@@ -304,9 +312,13 @@ impl Parser {
         self.done
     }
 
-    /// `document.write`: insert markup at the current position.
+    /// `document.write`: insert markup at the current position (after
+    /// earlier writes of the same script).
     pub fn write(&mut self, s: &str) {
-        self.tokenizer.insert(s);
+        let at = self
+            .write_point
+            .unwrap_or_else(|| self.tokenizer.position());
+        self.write_point = Some(self.tokenizer.insert_at(at, s));
         self.done = false;
     }
 
@@ -379,7 +391,17 @@ impl Parser {
         ns: Namespace,
     ) -> NodeId {
         let el = doc.create_element(name, ns, attrs);
-        let (parent, before) = self.insertion_parent(doc);
+        let (mut parent, mut before) = self.insertion_parent(doc);
+        // like browsers, cap the tree depth: past the limit a new element
+        // becomes a sibling of the deepest one and takes its place on the
+        // stack (an unbounded stack would make scope checks quadratic)
+        if self.open.len() >= MAX_TREE_DEPTH {
+            if let Some(gp) = doc.parent(parent) {
+                parent = gp;
+                before = None;
+                self.open.pop();
+            }
+        }
         doc.insert_before(parent, el, before);
         self.open.push(el);
         el

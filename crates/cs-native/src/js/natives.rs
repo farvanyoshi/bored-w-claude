@@ -1,0 +1,1830 @@
+//! The native primitives `dom.js` builds the DOM on. They take node
+//! wrappers, never raw ids, and reach the document through the page lent
+//! to the VM ([`super::HostState::page`]).
+
+use std::any::Any;
+use std::collections::HashMap;
+
+use cs_css::style::{ComputedStyle, LineHeight};
+use cs_css::values::{CColor, Color, Lp, LpAuto};
+use cs_dom::{Document, Namespace, NodeData, NodeId, ROOT};
+use cs_net::url::Url;
+use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
+
+use super::{host, Action};
+use crate::page::{self, Page, ScriptKind};
+
+/// The host data of a node wrapper.
+pub(crate) struct NodeRef(pub NodeId);
+
+impl HostData for NodeRef {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn class_name(&self) -> &'static str {
+        "Node"
+    }
+}
+
+/// Prototypes for wrappers, registered by `dom.js`.
+pub(crate) struct Protos {
+    element: ObjRef,
+    foreign: ObjRef,
+    text: ObjRef,
+    comment: ObjRef,
+    document: ObjRef,
+    fragment: ObjRef,
+    doctype: ObjRef,
+    tags: HashMap<String, ObjRef>,
+    /// `(name, message) -> DOMException`
+    dom_error: ObjRef,
+}
+
+// ------------------------------------------------------------ helpers
+
+fn page_mut(vm: &mut Vm) -> &mut Page {
+    host(vm).page.as_mut().expect("page lent to the VM")
+}
+
+fn doc(vm: &mut Vm) -> &mut Document {
+    &mut page_mut(vm).doc
+}
+
+pub(crate) fn node_of(vm: &Vm, v: &Value) -> Option<NodeId> {
+    let Value::Obj(o) = v else { return None };
+    match &vm.heap.get(*o).kind {
+        Kind::Host(h) => h.as_any().downcast_ref::<NodeRef>().map(|n| n.0),
+        _ => None,
+    }
+}
+
+fn arg_node(vm: &mut Vm, c: &Call, i: usize) -> Result<NodeId, Value> {
+    match node_of(vm, &c.arg(i)) {
+        Some(n) => Ok(n),
+        None => vm.type_error("parameter is not of type 'Node'"),
+    }
+}
+
+fn opt_node(vm: &Vm, v: &Value) -> Option<NodeId> {
+    node_of(vm, v)
+}
+
+fn arg_str(vm: &mut Vm, c: &Call, i: usize) -> Result<String, Value> {
+    let v = c.arg(i);
+    Ok(vm.to_string(&v)?.to_rust())
+}
+
+fn arg_num(vm: &mut Vm, c: &Call, i: usize) -> Result<f64, Value> {
+    let v = c.arg(i);
+    vm.to_number(&v)
+}
+
+fn truthy(v: &Value) -> bool {
+    kelp::vm::truthy(v)
+}
+
+fn s(v: &str) -> Value {
+    Value::str(v)
+}
+
+fn opt_s(v: Option<&str>) -> Value {
+    v.map(Value::str).unwrap_or(Value::Null)
+}
+
+/// Keep `o` alive until [`release`]; returns the handle.
+pub(crate) fn retain(vm: &mut Vm, o: ObjRef) -> u32 {
+    vm.persist(Value::Obj(o))
+}
+
+pub(crate) fn release(vm: &mut Vm, pid: u32) {
+    vm.unpersist(pid);
+}
+
+/// The wrapper of node `id` (created on first use).
+pub(crate) fn wrap(vm: &mut Vm, id: NodeId) -> Value {
+    let proto = {
+        let st = host(vm);
+        if let Some(&o) = st.wrappers.get(&id) {
+            return Value::Obj(o);
+        }
+        let (Some(p), Some(page)) = (st.protos.as_ref(), st.page.as_ref()) else {
+            return Value::Null;
+        };
+        if id.index() >= page.doc.nodes.len() {
+            return Value::Null;
+        }
+        match &page.doc.node(id).data {
+            NodeData::Document => p.document,
+            NodeData::Element(e) if e.ns == Namespace::Html => {
+                p.tags.get(&e.name).copied().unwrap_or(p.element)
+            }
+            NodeData::Element(_) => p.foreign,
+            NodeData::Text(_) => p.text,
+            NodeData::Comment(_) => p.comment,
+            NodeData::Fragment => p.fragment,
+            NodeData::Doctype { .. } => p.doctype,
+        }
+    };
+    let o = vm.alloc(Object::new(Some(proto), Kind::Host(Box::new(NodeRef(id)))));
+    vm.persist(Value::Obj(o));
+    host(vm).wrappers.insert(id, o);
+    Value::Obj(o)
+}
+
+fn wrap_opt(vm: &mut Vm, id: Option<NodeId>) -> Value {
+    match id {
+        Some(n) => wrap(vm, n),
+        None => Value::Null,
+    }
+}
+
+fn wrap_all(vm: &mut Vm, ids: Vec<NodeId>) -> Value {
+    let v: Vec<Value> = ids.into_iter().map(|n| wrap(vm, n)).collect();
+    Value::Obj(vm.new_array(v))
+}
+
+/// A DOMException with `name`.
+fn dom_err(vm: &mut Vm, name: &str, msg: &str) -> Value {
+    let f = host(vm).protos.as_ref().map(|p| p.dom_error);
+    match f {
+        Some(f) => match vm.call(&Value::Obj(f), Value::Undefined, &[s(name), s(msg)]) {
+            Ok(e) | Err(e) => e,
+        },
+        None => vm.error(kelp::ErrKind::Error, format!("{name}: {msg}")),
+    }
+}
+
+fn array_of(vm: &mut Vm, v: Vec<Value>) -> Value {
+    Value::Obj(vm.new_array(v))
+}
+
+fn nums(vm: &mut Vm, v: &[f64]) -> Value {
+    let v: Vec<Value> = v.iter().map(|&x| Value::Num(x)).collect();
+    array_of(vm, v)
+}
+
+fn push_action(vm: &mut Vm, a: Action) {
+    host(vm).actions.push(a);
+}
+
+fn log(vm: &mut Vm, level: cs_api::LogLevel, msg: String) {
+    host(vm).console.borrow_mut().push((level, msg));
+}
+
+/// Style and layout up to date (for geometry and computed style).
+fn flush(vm: &mut Vm) {
+    let st = host(vm);
+    let (Some(page), Some(env)) = (st.page.as_mut(), st.env.as_ref()) else {
+        return;
+    };
+    page.note_dom_changes();
+    if page.style_dirty || page.sheets_dirty || page.styles.is_none() {
+        page.restyle(&env.state, &env.media, &env.fetcher);
+    }
+    if page.layout_dirty {
+        page.relayout(&env.fonts, env.vw, env.vh);
+    }
+}
+
+// ------------------------------------------------------------ registration
+
+fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
+    let obj = |i: usize| -> Option<ObjRef> { c.args.get(i).and_then(|v| v.as_obj()) };
+    let (
+        Some(element),
+        Some(foreign),
+        Some(text),
+        Some(comment),
+        Some(document),
+        Some(fragment),
+        Some(doctype),
+        Some(dom_error),
+    ) = (
+        obj(0),
+        obj(1),
+        obj(2),
+        obj(3),
+        obj(4),
+        obj(5),
+        obj(6),
+        obj(8),
+    )
+    else {
+        return vm.type_error("registerProtos: bad arguments");
+    };
+    let mut tags = HashMap::new();
+    let pairs = c.arg(7);
+    let n = vm.length_of(&pairs)?;
+    for i in 0..n {
+        let pair = vm.get_elem(&pairs, &Value::Num(i as f64))?;
+        let name = vm.get_elem(&pair, &Value::Num(0.0))?;
+        let proto = vm.get_elem(&pair, &Value::Num(1.0))?;
+        if let (Value::Str(name), Value::Obj(p)) = (name, proto) {
+            tags.insert(name.to_rust(), p);
+        }
+    }
+    for o in [
+        element, foreign, text, comment, document, fragment, doctype, dom_error,
+    ]
+    .into_iter()
+    .chain(tags.values().copied())
+    {
+        vm.persist(Value::Obj(o));
+    }
+    host(vm).protos = Some(Protos {
+        element,
+        foreign,
+        text,
+        comment,
+        document,
+        fragment,
+        doctype,
+        tags,
+        dom_error,
+    });
+    Ok(Value::Undefined)
+}
+
+// ------------------------------------------------------------ tree
+
+fn n_document(vm: &mut Vm, _c: &Call) -> JsResult {
+    Ok(wrap(vm, ROOT))
+}
+
+fn n_type(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(Value::Num(match &doc(vm).node(n).data {
+        NodeData::Element(_) => 1.0,
+        NodeData::Text(_) => 3.0,
+        NodeData::Comment(_) => 8.0,
+        NodeData::Document => 9.0,
+        NodeData::Doctype { .. } => 10.0,
+        NodeData::Fragment => 11.0,
+    }))
+}
+
+fn n_name(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(s(&match &doc(vm).node(n).data {
+        NodeData::Element(e) if e.ns == Namespace::Html => e.name.to_ascii_uppercase(),
+        NodeData::Element(e) => e.name.clone(),
+        NodeData::Text(_) => "#text".into(),
+        NodeData::Comment(_) => "#comment".into(),
+        NodeData::Document => "#document".into(),
+        NodeData::Doctype { name } => name.clone(),
+        NodeData::Fragment => "#document-fragment".into(),
+    }))
+}
+
+fn n_local(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(opt_s(doc(vm).element(n).map(|e| e.name.as_str())))
+}
+
+fn n_ns(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(match doc(vm).element(n).map(|e| e.ns) {
+        Some(Namespace::Html) => s("http://www.w3.org/1999/xhtml"),
+        Some(Namespace::Svg) => s("http://www.w3.org/2000/svg"),
+        Some(Namespace::MathMl) => s("http://www.w3.org/1998/Math/MathML"),
+        None => Value::Null,
+    })
+}
+
+fn rel(vm: &mut Vm, c: &Call, f: fn(&cs_dom::Node) -> Option<NodeId>) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let r = f(doc(vm).node(n));
+    Ok(wrap_opt(vm, r))
+}
+
+fn n_parent(vm: &mut Vm, c: &Call) -> JsResult {
+    rel(vm, c, |n| n.parent)
+}
+fn n_first(vm: &mut Vm, c: &Call) -> JsResult {
+    rel(vm, c, |n| n.first_child)
+}
+fn n_last(vm: &mut Vm, c: &Call) -> JsResult {
+    rel(vm, c, |n| n.last_child)
+}
+fn n_next(vm: &mut Vm, c: &Call) -> JsResult {
+    rel(vm, c, |n| n.next_sibling)
+}
+fn n_prev(vm: &mut Vm, c: &Call) -> JsResult {
+    rel(vm, c, |n| n.prev_sibling)
+}
+
+fn n_kids(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let elements_only = truthy(&c.arg(1));
+    let d = doc(vm);
+    let kids: Vec<NodeId> = if elements_only {
+        d.element_children(n).collect()
+    } else {
+        d.children(n).collect()
+    };
+    Ok(wrap_all(vm, kids))
+}
+
+fn n_text(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let d = doc(vm);
+    Ok(match &d.node(n).data {
+        NodeData::Text(t) | NodeData::Comment(t) => s(t),
+        NodeData::Element(_) | NodeData::Fragment => s(&d.text_content(n)),
+        _ => Value::Null,
+    })
+}
+
+fn n_set_text(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let t = if c.arg(1).is_nullish() {
+        String::new()
+    } else {
+        arg_str(vm, c, 1)?
+    };
+    let d = doc(vm);
+    match &d.node(n).data {
+        NodeData::Text(_) | NodeData::Comment(_) => d.set_text(n, &t),
+        NodeData::Element(_) | NodeData::Fragment => d.set_text_content(n, &t),
+        _ => {}
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_contains(vm: &mut Vm, c: &Call) -> JsResult {
+    let a = arg_node(vm, c, 0)?;
+    let Some(b) = opt_node(vm, &c.arg(1)) else {
+        return Ok(Value::Bool(false));
+    };
+    Ok(Value::Bool(a == b || doc(vm).is_ancestor(a, b)))
+}
+
+fn n_connected(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let d = doc(vm);
+    Ok(Value::Bool(n == ROOT || d.is_ancestor(ROOT, n)))
+}
+
+fn n_root(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let r = doc(vm).ancestors(n).last().unwrap_or(n);
+    Ok(wrap(vm, r))
+}
+
+/// Pre-order index comparison for compareDocumentPosition: -1, 0, 1, or
+/// NaN when the nodes are in different trees.
+fn n_order(vm: &mut Vm, c: &Call) -> JsResult {
+    let a = arg_node(vm, c, 0)?;
+    let b = arg_node(vm, c, 1)?;
+    let d = doc(vm);
+    let root_a = d.ancestors(a).last().unwrap_or(a);
+    let root_b = d.ancestors(b).last().unwrap_or(b);
+    if root_a != root_b {
+        return Ok(Value::Num(f64::NAN));
+    }
+    for x in d.descendants(root_a) {
+        if x == a {
+            return Ok(Value::Num(if a == b { 0.0 } else { -1.0 }));
+        }
+        if x == b {
+            return Ok(Value::Num(1.0));
+        }
+    }
+    Ok(Value::Num(f64::NAN))
+}
+
+// ------------------------------------------------------------ attributes
+
+fn attr_name(vm: &mut Vm, n: NodeId, name: String) -> String {
+    match doc(vm).element(n) {
+        Some(e) if e.ns == Namespace::Html => name.to_ascii_lowercase(),
+        _ => name,
+    }
+}
+
+fn n_attr(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let name = arg_str(vm, c, 1)?;
+    let name = attr_name(vm, n, name);
+    Ok(opt_s(doc(vm).attr(n, &name)))
+}
+
+fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let name = arg_str(vm, c, 1)?;
+    let value = arg_str(vm, c, 2)?;
+    if name.is_empty()
+        || name
+            .contains(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '>' | '/' | '='))
+    {
+        return Err(dom_err(
+            vm,
+            "InvalidCharacterError",
+            &format!("'{name}' is not a valid attribute name"),
+        ));
+    }
+    let name = attr_name(vm, n, name);
+    if let Some(ev) = name.strip_prefix("on") {
+        if doc(vm).attr(n, &name).is_none() {
+            *host(vm).wanted.entry(ev.to_string()).or_default() += 1;
+        }
+    }
+    doc(vm).set_attr(n, &name, &value);
+    Ok(Value::Undefined)
+}
+
+fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let name = arg_str(vm, c, 1)?;
+    let name = attr_name(vm, n, name);
+    if doc(vm).attr(n, &name).is_some() {
+        doc(vm).remove_attr(n, &name);
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_attrs(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let pairs: Vec<(String, String)> = doc(vm)
+        .element(n)
+        .map(|e| {
+            e.attrs
+                .iter()
+                .map(|a| (a.name.clone(), a.value.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (k, v) in pairs {
+        let p = array_of(vm, vec![s(&k), s(&v)]);
+        out.push(p);
+    }
+    Ok(array_of(vm, out))
+}
+
+// ------------------------------------------------------------ creation
+
+fn n_create(vm: &mut Vm, c: &Call) -> JsResult {
+    let tag = arg_str(vm, c, 0)?;
+    if tag.is_empty()
+        || tag.contains(|ch: char| {
+            ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\'' | '/' | '=')
+        })
+    {
+        return Err(dom_err(
+            vm,
+            "InvalidCharacterError",
+            &format!("'{tag}' is not a valid tag name"),
+        ));
+    }
+    let n = doc(vm).create_element(&tag.to_ascii_lowercase(), Namespace::Html, Vec::new());
+    Ok(wrap(vm, n))
+}
+
+fn n_create_ns(vm: &mut Vm, c: &Call) -> JsResult {
+    let ns = if c.arg(0).is_nullish() {
+        String::new()
+    } else {
+        arg_str(vm, c, 0)?
+    };
+    let q = arg_str(vm, c, 1)?;
+    let local = q.rsplit(':').next().unwrap_or(&q).to_string();
+    let (ns, name) = match ns.as_str() {
+        "http://www.w3.org/1999/xhtml" => (Namespace::Html, local.to_ascii_lowercase()),
+        "http://www.w3.org/1998/Math/MathML" => (Namespace::MathMl, local),
+        _ => (Namespace::Svg, local),
+    };
+    let n = doc(vm).create_element(&name, ns, Vec::new());
+    Ok(wrap(vm, n))
+}
+
+fn n_create_text(vm: &mut Vm, c: &Call) -> JsResult {
+    let t = arg_str(vm, c, 0)?;
+    let n = doc(vm).create_text(&t);
+    Ok(wrap(vm, n))
+}
+
+fn n_create_comment(vm: &mut Vm, c: &Call) -> JsResult {
+    let t = arg_str(vm, c, 0)?;
+    let n = doc(vm).create_comment(&t);
+    Ok(wrap(vm, n))
+}
+
+fn n_create_fragment(vm: &mut Vm, _c: &Call) -> JsResult {
+    let n = doc(vm).create_fragment();
+    Ok(wrap(vm, n))
+}
+
+/// A detached document node (never rendered; its scripts never run).
+fn n_create_document(vm: &mut Vm, _c: &Call) -> JsResult {
+    let n = doc(vm).create_document_node();
+    Ok(wrap(vm, n))
+}
+
+/// `DOMParser`: parse a whole HTML document into a detached document.
+fn n_parse_document(vm: &mut Vm, c: &Call) -> JsResult {
+    let html = arg_str(vm, c, 0)?;
+    let parsed = cs_html::parse_document(&html, false);
+    let root = doc(vm).import(&parsed, ROOT);
+    mark_scripts(vm, &[root]);
+    Ok(wrap(vm, root))
+}
+
+fn n_create_doctype(vm: &mut Vm, c: &Call) -> JsResult {
+    let name = arg_str(vm, c, 0)?;
+    let n = doc(vm).create_doctype(&name);
+    Ok(wrap(vm, n))
+}
+
+// ------------------------------------------------------------ mutation
+
+/// Mark scripts in the subtrees as started without running them
+/// (innerHTML-inserted scripts never run).
+fn mark_scripts(vm: &mut Vm, roots: &[NodeId]) {
+    let d = doc(vm);
+    let scripts: Vec<NodeId> = roots
+        .iter()
+        .flat_map(|&r| {
+            d.descendants(r)
+                .filter(|&x| d.is(x, "script"))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    host(vm).started.extend(scripts);
+}
+
+/// Run scripts that just became connected (inline at once, external
+/// after loading), as browsers do for scripts inserted by JS.
+fn run_inserted_scripts(vm: &mut Vm, roots: &[NodeId]) {
+    let found: Vec<NodeId> = {
+        let st = host(vm);
+        let Some(page) = st.page.as_ref() else { return };
+        let d = &page.doc;
+        let mut v = Vec::new();
+        for &r in roots {
+            if !(r == ROOT || d.is_ancestor(ROOT, r)) {
+                continue;
+            }
+            for x in d.descendants(r) {
+                if d.is(x, "script") && !st.started.contains(&x) {
+                    v.push(x);
+                }
+            }
+        }
+        v
+    };
+    for sc in found {
+        let (kind, src, text, base) = {
+            let p = page_mut(vm);
+            (
+                page::script_kind(&p.doc, sc),
+                p.doc.attr(sc, "src").map(str::to_string),
+                p.doc.text_content(sc),
+                p.base.clone(),
+            )
+        };
+        if kind != ScriptKind::Classic {
+            continue;
+        }
+        if src.is_none() && text.trim().is_empty() {
+            continue; // an empty script stays unstarted until it gets content
+        }
+        host(vm).started.insert(sc);
+        match src {
+            Some(src) => {
+                if let Ok(u) = base.join(src.trim()) {
+                    push_action(vm, Action::LoadScript(sc, u.to_string()));
+                }
+            }
+            None => {
+                let prev = host(vm).current_script.replace(sc);
+                let file = format!("{}#inline", page_mut(vm).url);
+                if let Err(e) = vm.eval_script(&text, &file, false) {
+                    if !vm.terminating {
+                        let t = vm.error_text(&e);
+                        log(vm, cs_api::LogLevel::Error, format!("Uncaught {t}"));
+                    }
+                }
+                host(vm).current_script = prev;
+            }
+        }
+    }
+}
+
+fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
+    let parent = arg_node(vm, c, 0)?;
+    let child = arg_node(vm, c, 1)?;
+    let reference = opt_node(vm, &c.arg(2));
+    let err = {
+        let d = doc(vm);
+        let parent_ok = matches!(
+            d.node(parent).data,
+            NodeData::Document | NodeData::Element(_) | NodeData::Fragment
+        );
+        if !parent_ok
+            || matches!(d.node(child).data, NodeData::Document)
+            || child == parent
+            || d.is_ancestor(child, parent)
+        {
+            Some((
+                "HierarchyRequestError",
+                "The new child element contains the parent.",
+            ))
+        } else if reference.is_some_and(|r| d.parent(r) != Some(parent)) {
+            Some((
+                "NotFoundError",
+                "The node before which the new node is to be inserted is not a child of this node.",
+            ))
+        } else {
+            None
+        }
+    };
+    if let Some((name, msg)) = err {
+        return Err(dom_err(vm, name, msg));
+    }
+    let moved: Vec<NodeId> = {
+        let d = doc(vm);
+        if matches!(d.node(child).data, NodeData::Fragment) {
+            d.children(child).collect()
+        } else {
+            vec![child]
+        }
+    };
+    if reference == Some(child) {
+        return Ok(c.arg(1));
+    }
+    doc(vm).insert_before(parent, child, reference);
+    run_inserted_scripts(vm, &moved);
+    Ok(c.arg(1))
+}
+
+fn n_remove(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    doc(vm).detach(n);
+    Ok(Value::Undefined)
+}
+
+fn n_clone(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let deep = truthy(&c.arg(1));
+    let d = doc(vm);
+    let copy = if deep {
+        d.deep_clone(n)
+    } else {
+        match d.node(n).data.clone() {
+            NodeData::Element(e) => d.create_element(&e.name, e.ns, e.attrs),
+            NodeData::Text(t) => d.create_text(&t),
+            NodeData::Comment(t) => d.create_comment(&t),
+            NodeData::Fragment => d.create_fragment(),
+            NodeData::Doctype { name } => d.create_doctype(&name),
+            NodeData::Document => d.create_fragment(),
+        }
+    };
+    if let (Some(v), true) = (d.values.get(&n).cloned(), true) {
+        d.values.insert(copy, v);
+    }
+    if let Some(v) = d.checked.get(&n).copied() {
+        d.checked.insert(copy, v);
+    }
+    let started: Vec<NodeId> = {
+        let st = host(vm);
+        if st.started.contains(&n) {
+            vec![copy]
+        } else {
+            vec![]
+        }
+    };
+    host(vm).started.extend(started);
+    Ok(wrap(vm, copy))
+}
+
+// ------------------------------------------------------------ HTML
+
+fn n_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(s(&cs_html::serialize::inner_html(doc(vm), n)))
+}
+
+fn n_outer_html(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(s(&cs_html::serialize::outer_html(doc(vm), n)))
+}
+
+fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let html = arg_str(vm, c, 1)?;
+    let d = doc(vm);
+    let kids: Vec<NodeId> = d.children(n).collect();
+    for k in kids {
+        d.detach(k);
+    }
+    let context = if matches!(d.node(n).data, NodeData::Element(_)) {
+        n
+    } else {
+        d.body().unwrap_or(n)
+    };
+    let nodes = cs_html::parse_fragment(d, context, &html);
+    for &k in &nodes {
+        d.append_child(n, k);
+    }
+    mark_scripts(vm, &nodes);
+    Ok(Value::Undefined)
+}
+
+/// Parse `html` as if inside `context`; returns a DocumentFragment.
+fn n_fragment_html(vm: &mut Vm, c: &Call) -> JsResult {
+    let context = arg_node(vm, c, 0)?;
+    let html = arg_str(vm, c, 1)?;
+    let d = doc(vm);
+    let context = if matches!(d.node(context).data, NodeData::Element(_)) {
+        context
+    } else {
+        d.body().unwrap_or(context)
+    };
+    let nodes = cs_html::parse_fragment(d, context, &html);
+    let f = d.create_fragment();
+    for &k in &nodes {
+        d.append_child(f, k);
+    }
+    mark_scripts(vm, &nodes);
+    Ok(wrap(vm, f))
+}
+
+// ------------------------------------------------------------ queries
+
+fn selectors(vm: &mut Vm, sel: &str) -> Result<Vec<cs_css::selector::Selector>, Value> {
+    match cs_css::selector::parse_selector_list(&cs_css::parser::parse_component_values(sel)) {
+        Some(l) => Ok(l),
+        None => Err(dom_err(
+            vm,
+            "SyntaxError",
+            &format!("'{sel}' is not a valid selector"),
+        )),
+    }
+}
+
+fn state(vm: &mut Vm) -> cs_css::ElementState {
+    host(vm)
+        .env
+        .as_ref()
+        .map(|e| e.state.clone())
+        .unwrap_or_default()
+}
+
+fn n_query(vm: &mut Vm, c: &Call) -> JsResult {
+    let root = arg_node(vm, c, 0)?;
+    let sel = arg_str(vm, c, 1)?;
+    let all = truthy(&c.arg(2));
+    let list = selectors(vm, &sel)?;
+    let st = state(vm);
+    let d = doc(vm);
+    let mut found = Vec::new();
+    for n in d.descendants(root).skip(1) {
+        if d.is_element(n) && cs_css::selector::matches_any(&list, d, n, &st) {
+            found.push(n);
+            if !all {
+                break;
+            }
+        }
+    }
+    if all {
+        Ok(wrap_all(vm, found))
+    } else {
+        let f = found.first().copied();
+        Ok(wrap_opt(vm, f))
+    }
+}
+
+fn n_matches(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let sel = arg_str(vm, c, 1)?;
+    let list = selectors(vm, &sel)?;
+    let st = state(vm);
+    let d = doc(vm);
+    Ok(Value::Bool(
+        d.is_element(n) && cs_css::selector::matches_any(&list, d, n, &st),
+    ))
+}
+
+fn n_closest(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let sel = arg_str(vm, c, 1)?;
+    let list = selectors(vm, &sel)?;
+    let st = state(vm);
+    let d = doc(vm);
+    let found = std::iter::once(n)
+        .chain(d.ancestors(n))
+        .find(|&x| d.is_element(x) && cs_css::selector::matches_any(&list, d, x, &st));
+    Ok(wrap_opt(vm, found))
+}
+
+fn n_by_id(vm: &mut Vm, c: &Call) -> JsResult {
+    let id = arg_str(vm, c, 0)?;
+    let root = opt_node(vm, &c.arg(1)).unwrap_or(ROOT);
+    let d = doc(vm);
+    let found = d
+        .descendants(root)
+        .skip(1)
+        .find(|&n| d.element(n).and_then(|e| e.id()) == Some(id.as_str()));
+    Ok(wrap_opt(vm, found))
+}
+
+fn n_by_tag(vm: &mut Vm, c: &Call) -> JsResult {
+    let root = arg_node(vm, c, 0)?;
+    let tag = arg_str(vm, c, 1)?;
+    let lower = tag.to_ascii_lowercase();
+    let d = doc(vm);
+    let found: Vec<NodeId> = d
+        .descendants(root)
+        .skip(1)
+        .filter(|&n| match d.element(n) {
+            Some(e) => {
+                tag == "*"
+                    || (e.ns == Namespace::Html && e.name == lower)
+                    || (e.ns != Namespace::Html && e.name == tag)
+            }
+            None => false,
+        })
+        .collect();
+    Ok(wrap_all(vm, found))
+}
+
+fn n_by_class(vm: &mut Vm, c: &Call) -> JsResult {
+    let root = arg_node(vm, c, 0)?;
+    let names = arg_str(vm, c, 1)?;
+    let want: Vec<&str> = names.split_ascii_whitespace().collect();
+    if want.is_empty() {
+        return Ok(array_of(vm, Vec::new()));
+    }
+    let d = doc(vm);
+    let found: Vec<NodeId> = d
+        .descendants(root)
+        .skip(1)
+        .filter(|&n| {
+            d.element(n)
+                .map(|e| want.iter().all(|w| e.has_class(w)))
+                .unwrap_or(false)
+        })
+        .collect();
+    Ok(wrap_all(vm, found))
+}
+
+fn n_by_name(vm: &mut Vm, c: &Call) -> JsResult {
+    let name = arg_str(vm, c, 0)?;
+    let d = doc(vm);
+    let found: Vec<NodeId> = d
+        .descendants(ROOT)
+        .filter(|&n| d.attr(n, "name") == Some(name.as_str()))
+        .collect();
+    Ok(wrap_all(vm, found))
+}
+
+// ------------------------------------------------------------ forms
+
+fn n_value(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(s(&page::value_of(doc(vm), n)))
+}
+
+fn n_set_value(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let v = if c.arg(1).is_nullish() {
+        String::new()
+    } else {
+        arg_str(vm, c, 1)?
+    };
+    let p = page_mut(vm);
+    if p.doc.is(n, "select") {
+        let opts: Vec<NodeId> = p
+            .doc
+            .descendants(n)
+            .filter(|&o| p.doc.is(o, "option"))
+            .collect();
+        let idx = opts.iter().position(|&o| page::value_of(&p.doc, o) == v);
+        p.doc
+            .values
+            .insert(n, idx.map(|i| i.to_string()).unwrap_or_else(|| "-1".into()));
+    } else {
+        p.doc.values.insert(n, v);
+    }
+    p.layout_dirty = true;
+    p.paint_dirty = true;
+    Ok(Value::Undefined)
+}
+
+fn n_checked(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(Value::Bool(page::checked_of(doc(vm), n)))
+}
+
+fn n_set_checked(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let on = truthy(&c.arg(1));
+    let p = page_mut(vm);
+    if on
+        && p.doc
+            .attr(n, "type")
+            .map(|t| t.eq_ignore_ascii_case("radio"))
+            .unwrap_or(false)
+    {
+        for r in page::radio_group(&p.doc, n) {
+            p.doc.checked.insert(r, false);
+        }
+    }
+    p.doc.checked.insert(n, on);
+    p.style_dirty = true;
+    p.layout_dirty = true;
+    Ok(Value::Undefined)
+}
+
+fn n_sel_index(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(Value::Num(page::selected_index(doc(vm), n) as f64))
+}
+
+fn n_set_sel_index(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let i = arg_num(vm, c, 1)?;
+    let p = page_mut(vm);
+    p.doc.values.insert(
+        n,
+        if i >= 0.0 {
+            (i as i64).to_string()
+        } else {
+            "-1".into()
+        },
+    );
+    p.layout_dirty = true;
+    Ok(Value::Undefined)
+}
+
+// ------------------------------------------------------------ layout
+
+/// Viewport-relative rects of `n`'s fragments.
+fn fragment_rects(page: &Page, n: NodeId) -> Vec<[f64; 4]> {
+    let mut out = Vec::new();
+    fn rec(
+        f: &cs_layout::Fragment,
+        n: NodeId,
+        fixed: bool,
+        sx: f32,
+        sy: f32,
+        out: &mut Vec<[f64; 4]>,
+    ) {
+        let fixed = fixed || f.fixed;
+        if f.node == Some(n) && !matches!(f.kind, cs_layout::FragKind::Marker { .. }) {
+            let (dx, dy) = if fixed { (0.0, 0.0) } else { (sx, sy) };
+            out.push([
+                (f.rect.x - dx) as f64,
+                (f.rect.y - dy) as f64,
+                f.rect.w as f64,
+                f.rect.h as f64,
+            ]);
+        }
+        for c in &f.children {
+            rec(c, n, fixed, sx, sy, out);
+        }
+    }
+    if let Some(r) = &page.layout.root {
+        rec(r, n, false, page.scroll_x, page.scroll_y, &mut out);
+    }
+    out
+}
+
+fn n_rects(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    flush(vm);
+    let rects = fragment_rects(page_mut(vm), n);
+    let mut out = Vec::new();
+    for r in rects {
+        let v = nums(vm, &r);
+        out.push(v);
+    }
+    Ok(array_of(vm, out))
+}
+
+/// `[docX, docY, w, h, clientW, clientH, scrollW, scrollH, borderL, borderT]`
+/// of the first fragment, or null.
+fn n_box(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    flush(vm);
+    let p = page_mut(vm);
+    let mut found: Option<[f64; 10]> = None;
+    p.layout.walk(&mut |f| {
+        if found.is_none() && f.node == Some(n) {
+            let pb = f.padding_box();
+            let ov = f.overflow_rect();
+            found = Some([
+                f.rect.x as f64,
+                f.rect.y as f64,
+                f.rect.w as f64,
+                f.rect.h as f64,
+                pb.w as f64,
+                pb.h as f64,
+                ov.w.max(pb.w) as f64,
+                ov.h.max(pb.h) as f64,
+                f.border[3] as f64,
+                f.border[0] as f64,
+            ]);
+        }
+    });
+    Ok(match found {
+        Some(b) => nums(vm, &b),
+        None => Value::Null,
+    })
+}
+
+/// `[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY, docW, docH]`
+fn n_viewport(vm: &mut Vm, _c: &Call) -> JsResult {
+    flush(vm);
+    let st = host(vm);
+    let (vw, vh, dpr) = st
+        .env
+        .as_ref()
+        .map(|e| (e.vw, e.vh, e.scale))
+        .unwrap_or((800.0, 600.0, 1.0));
+    let p = st.page.as_ref().expect("page");
+    let v = [
+        vw as f64,
+        vh as f64,
+        dpr as f64,
+        p.scroll_x as f64,
+        p.scroll_y as f64,
+        p.layout.width.max(vw) as f64,
+        p.layout.height.max(vh) as f64,
+    ];
+    Ok(nums(vm, &v))
+}
+
+fn n_scroll_to(vm: &mut Vm, c: &Call) -> JsResult {
+    let x = arg_num(vm, c, 0)?;
+    let y = arg_num(vm, c, 1)?;
+    flush(vm);
+    let st = host(vm);
+    let (vw, vh) = st
+        .env
+        .as_ref()
+        .map(|e| (e.vw, e.vh))
+        .unwrap_or((800.0, 600.0));
+    let p = st.page.as_mut().expect("page");
+    if x.is_finite() {
+        p.scroll_x = x as f32;
+    }
+    if y.is_finite() {
+        p.scroll_y = y as f32;
+    }
+    p.clamp_scroll(vw, vh);
+    p.paint_dirty = true;
+    Ok(Value::Undefined)
+}
+
+fn n_hit(vm: &mut Vm, c: &Call) -> JsResult {
+    let x = arg_num(vm, c, 0)? as f32;
+    let y = arg_num(vm, c, 1)? as f32;
+    flush(vm);
+    let p = page_mut(vm);
+    let hit = p
+        .layout
+        .hit_test(x + p.scroll_x, y + p.scroll_y, p.scroll_y);
+    let hit = hit.map(|h| {
+        if p.doc.is_element(h) {
+            h
+        } else {
+            p.doc.parent(h).unwrap_or(h)
+        }
+    });
+    Ok(wrap_opt(vm, hit))
+}
+
+fn kebab(v: impl std::fmt::Debug) -> String {
+    let d = format!("{v:?}");
+    let mut out = String::new();
+    for (i, ch) in d.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn rgb(c: Color) -> String {
+    if c.a == 255 {
+        format!("rgb({}, {}, {})", c.r, c.g, c.b)
+    } else {
+        let a = (c.a as f32 / 255.0 * 1000.0).round() / 1000.0;
+        format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b)
+    }
+}
+
+fn ccolor(c: &CColor, cur: Color) -> String {
+    match c {
+        CColor::Current => rgb(cur),
+        CColor::Rgba(c) => rgb(*c),
+    }
+}
+
+fn px(v: f32) -> String {
+    let r = (v * 100.0).round() / 100.0;
+    if r.fract() == 0.0 {
+        format!("{}px", r as i64)
+    } else {
+        format!("{r}px")
+    }
+}
+
+fn lp(v: &Lp) -> String {
+    match v {
+        Lp::Px(p) => px(*p),
+        Lp::Pct(p) => format!("{p}%"),
+        Lp::Calc(_) => "auto".into(),
+    }
+}
+
+fn lp_auto(v: &LpAuto) -> String {
+    match v {
+        LpAuto::Auto => "auto".into(),
+        LpAuto::Lp(l) => lp(l),
+    }
+}
+
+/// A computed value as CSS text (`used` = the element's border box and
+/// borders/padding from layout, for width/height).
+fn computed_value(
+    cs: &ComputedStyle,
+    used: Option<([f32; 4], [f32; 4], [f32; 4])>,
+    prop: &str,
+) -> String {
+    let sides = ["top", "right", "bottom", "left"];
+    let side = |p: &str, pre: &str, post: &str| -> Option<usize> {
+        p.strip_prefix(pre)
+            .and_then(|r| r.strip_suffix(post))
+            .and_then(|s| sides.iter().position(|x| *x == s))
+    };
+    match prop {
+        "display" => kebab(cs.display),
+        "position" => kebab(cs.position),
+        "float" => kebab(cs.float),
+        "clear" => kebab(cs.clear),
+        "visibility" => if cs.visible { "visible" } else { "hidden" }.into(),
+        "opacity" => format!("{}", cs.opacity),
+        "color" => rgb(cs.color),
+        "background-color" => ccolor(&cs.background_color, cs.color),
+        "font-size" => px(cs.font_size),
+        "font-family" => cs
+            .font_family
+            .iter()
+            .map(|f| {
+                if f.contains(' ') {
+                    format!("\"{f}\"")
+                } else {
+                    f.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        "font-weight" => cs.font_weight.to_string(),
+        "font-style" => if cs.italic { "italic" } else { "normal" }.into(),
+        "line-height" => match cs.line_height {
+            LineHeight::Normal => "normal".into(),
+            LineHeight::Number(n) => px(n * cs.font_size),
+            LineHeight::Px(p) => px(p),
+        },
+        "text-align" => kebab(cs.text_align),
+        "white-space" => kebab(cs.white_space),
+        "text-transform" => kebab(cs.text_transform),
+        "z-index" => cs
+            .z_index
+            .map(|z| z.to_string())
+            .unwrap_or_else(|| "auto".into()),
+        "overflow" | "overflow-x" => kebab(cs.overflow_x),
+        "overflow-y" => kebab(cs.overflow_y),
+        "cursor" => {
+            if cs.cursor.is_empty() {
+                "auto".into()
+            } else {
+                cs.cursor.clone()
+            }
+        }
+        "pointer-events" => if cs.pointer_events { "auto" } else { "none" }.into(),
+        "box-sizing" => if cs.border_box {
+            "border-box"
+        } else {
+            "content-box"
+        }
+        .into(),
+        "flex-direction" => kebab(cs.flex_direction),
+        "flex-wrap" => kebab(cs.flex_wrap),
+        "justify-content" => kebab(cs.justify_content),
+        "align-items" => kebab(cs.align_items),
+        "flex-grow" => format!("{}", cs.flex_grow),
+        "flex-shrink" => format!("{}", cs.flex_shrink),
+        "order" => cs.order.to_string(),
+        "letter-spacing" => {
+            if cs.letter_spacing == 0.0 {
+                "normal".into()
+            } else {
+                px(cs.letter_spacing)
+            }
+        }
+        "width" | "height" => {
+            let i = if prop == "width" { 0 } else { 1 };
+            match used {
+                Some((rect, border, pad)) => {
+                    let (a, b) = if i == 0 { (3, 1) } else { (0, 2) };
+                    let full = if i == 0 { rect[2] } else { rect[3] };
+                    let v = if cs.border_box {
+                        full
+                    } else {
+                        full - border[a] - border[b] - pad[a] - pad[b]
+                    };
+                    px(v.max(0.0))
+                }
+                None => lp_auto(if i == 0 { &cs.width } else { &cs.height }),
+            }
+        }
+        "top" | "right" | "bottom" | "left" => {
+            lp_auto(&cs.inset[sides.iter().position(|x| *x == prop).unwrap()])
+        }
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+            lp_auto(&cs.margin[side(prop, "margin-", "").unwrap()])
+        }
+        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+            lp(&cs.padding[side(prop, "padding-", "").unwrap()])
+        }
+        p if side(p, "border-", "-width").is_some() => {
+            px(cs.border_width[side(p, "border-", "-width").unwrap()])
+        }
+        p if side(p, "border-", "-color").is_some() => ccolor(
+            &cs.border_color[side(p, "border-", "-color").unwrap()],
+            cs.color,
+        ),
+        p if side(p, "border-", "-style").is_some() => {
+            kebab(cs.border_style[side(p, "border-", "-style").unwrap()])
+        }
+        "margin" => cs.margin.iter().map(lp_auto).collect::<Vec<_>>().join(" "),
+        "padding" => cs.padding.iter().map(lp).collect::<Vec<_>>().join(" "),
+        _ => String::new(),
+    }
+}
+
+fn n_computed(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let prop = arg_str(vm, c, 1)?;
+    let pseudo = if c.arg(2).is_nullish() {
+        String::new()
+    } else {
+        arg_str(vm, c, 2)?
+    };
+    flush(vm);
+    let p = page_mut(vm);
+    let Some(styles) = p.styles.as_ref() else {
+        return Ok(s(""));
+    };
+    let cs = match pseudo.trim_start_matches(':') {
+        "before" => styles.before.get(&n),
+        "after" => styles.after.get(&n),
+        _ => styles.get(n),
+    };
+    let Some(cs) = cs.cloned() else {
+        // not rendered (display: none or detached)
+        return Ok(s(if prop == "display" && p.doc.is_element(n) {
+            "none"
+        } else {
+            ""
+        }));
+    };
+    let mut used = None;
+    if pseudo.is_empty() {
+        p.layout.walk(&mut |f| {
+            if used.is_none() && f.node == Some(n) {
+                used = Some((
+                    [f.rect.x, f.rect.y, f.rect.w, f.rect.h],
+                    f.border,
+                    f.padding,
+                ));
+            }
+        });
+    }
+    Ok(s(&computed_value(&cs, used, &prop)))
+}
+
+// ------------------------------------------------------------ document & window
+
+fn n_title(vm: &mut Vm, _c: &Call) -> JsResult {
+    Ok(s(&page_mut(vm).title()))
+}
+
+fn n_set_title(vm: &mut Vm, c: &Call) -> JsResult {
+    let t = arg_str(vm, c, 0)?;
+    let d = doc(vm);
+    let existing = d.descendants(ROOT).find(|&n| d.is(n, "title"));
+    let el = match existing {
+        Some(e) => e,
+        None => {
+            let Some(head) = d.head() else {
+                return Ok(Value::Undefined);
+            };
+            let e = d.create_element("title", Namespace::Html, Vec::new());
+            d.append_child(head, e);
+            e
+        }
+    };
+    d.set_text_content(el, &t);
+    Ok(Value::Undefined)
+}
+
+fn n_url(vm: &mut Vm, _c: &Call) -> JsResult {
+    Ok(s(&page_mut(vm).url.to_string()))
+}
+
+fn n_base(vm: &mut Vm, _c: &Call) -> JsResult {
+    Ok(s(&page_mut(vm).base.to_string()))
+}
+
+/// Resolve against the document base; the input when it doesn't parse.
+fn n_resolve(vm: &mut Vm, c: &Call) -> JsResult {
+    let u = arg_str(vm, c, 0)?;
+    let p = page_mut(vm);
+    Ok(s(&p
+        .base
+        .join(u.trim())
+        .map(|x| x.to_string())
+        .unwrap_or(u)))
+}
+
+fn n_referrer(vm: &mut Vm, _c: &Call) -> JsResult {
+    let r = host(vm)
+        .env
+        .as_ref()
+        .map(|e| e.referrer.clone())
+        .unwrap_or_default();
+    Ok(s(&r))
+}
+
+fn n_ready_state(vm: &mut Vm, _c: &Call) -> JsResult {
+    Ok(s(page_mut(vm).ready.name()))
+}
+
+fn n_write(vm: &mut Vm, c: &Call) -> JsResult {
+    let text = arg_str(vm, c, 0)?;
+    let p = page_mut(vm);
+    match p.parser.as_mut() {
+        Some(parser) if !parser.is_done() || p.ready == page::Ready::Loading => parser.write(&text),
+        _ => log(
+            vm,
+            cs_api::LogLevel::Warn,
+            "document.write() after the page has loaded is ignored by the native engine".into(),
+        ),
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_navigate(vm: &mut Vm, c: &Call) -> JsResult {
+    let u = arg_str(vm, c, 0)?;
+    let replace = truthy(&c.arg(1));
+    let target = page_mut(vm).base.join(u.trim()).map(|x| x.to_string());
+    match target {
+        Ok(url) => push_action(vm, Action::Navigate { url, replace }),
+        Err(_) => {
+            return Err(dom_err(
+                vm,
+                "SyntaxError",
+                &format!("'{u}' is not a valid URL"),
+            ))
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_reload(vm: &mut Vm, _c: &Call) -> JsResult {
+    push_action(vm, Action::Reload);
+    Ok(Value::Undefined)
+}
+
+fn n_history_go(vm: &mut Vm, c: &Call) -> JsResult {
+    let d = arg_num(vm, c, 0)?;
+    push_action(
+        vm,
+        Action::HistoryGo(if d.is_finite() { d as i32 } else { 0 }),
+    );
+    Ok(Value::Undefined)
+}
+
+fn n_history_length(vm: &mut Vm, _c: &Call) -> JsResult {
+    Ok(Value::Num(
+        host(vm)
+            .env
+            .as_ref()
+            .map(|e| e.history_len.max(1))
+            .unwrap_or(1) as f64,
+    ))
+}
+
+/// `pushState`/`replaceState` URL change (same origin only).
+fn n_push_state(vm: &mut Vm, c: &Call) -> JsResult {
+    let replace = truthy(&c.arg(1));
+    let cur = page_mut(vm).url.clone();
+    let target = if c.arg(0).is_nullish() {
+        cur.clone()
+    } else {
+        let u = arg_str(vm, c, 0)?;
+        match page_mut(vm).base.join(u.trim()) {
+            Ok(t) => t,
+            Err(_) => {
+                return Err(dom_err(
+                    vm,
+                    "SecurityError",
+                    &format!("'{u}' is not a valid URL"),
+                ))
+            }
+        }
+    };
+    if target.origin() != cur.origin() {
+        return Err(dom_err(
+            vm,
+            "SecurityError",
+            "A history state object with a different origin cannot be created",
+        ));
+    }
+    page_mut(vm).url = target.clone();
+    push_action(
+        vm,
+        Action::PushState {
+            url: target.to_string(),
+            replace,
+        },
+    );
+    Ok(Value::Undefined)
+}
+
+fn n_focus(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = opt_node(vm, &c.arg(0));
+    if let Some(n) = n {
+        if !page::is_focusable(doc(vm), n) {
+            return Ok(Value::Bool(false));
+        }
+    }
+    if let Some(e) = host(vm).env.as_mut() {
+        e.focus = n;
+    }
+    push_action(vm, Action::Focus(n));
+    Ok(Value::Bool(true))
+}
+
+fn n_active(vm: &mut Vm, _c: &Call) -> JsResult {
+    let f = host(vm).env.as_ref().and_then(|e| e.focus);
+    Ok(wrap_opt(vm, f))
+}
+
+fn n_focusable(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    Ok(Value::Bool(page::is_focusable(doc(vm), n)))
+}
+
+fn n_alert(vm: &mut Vm, c: &Call) -> JsResult {
+    let m = if c.args.is_empty() {
+        String::new()
+    } else {
+        arg_str(vm, c, 0)?
+    };
+    push_action(vm, Action::Alert(m));
+    Ok(Value::Undefined)
+}
+
+fn n_open(vm: &mut Vm, c: &Call) -> JsResult {
+    let u = arg_str(vm, c, 0)?;
+    if let Ok(t) = page_mut(vm).base.join(u.trim()) {
+        push_action(vm, Action::OpenTab(t.to_string()));
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_close(vm: &mut Vm, _c: &Call) -> JsResult {
+    push_action(vm, Action::Close);
+    Ok(Value::Undefined)
+}
+
+fn n_log(vm: &mut Vm, c: &Call) -> JsResult {
+    let level = arg_str(vm, c, 0)?;
+    let msg = arg_str(vm, c, 1)?;
+    log(vm, super::level_of(&level), msg);
+    Ok(Value::Undefined)
+}
+
+fn n_now(vm: &mut Vm, _c: &Call) -> JsResult {
+    Ok(Value::Num(host(vm).origin.elapsed().as_secs_f64() * 1000.0))
+}
+
+fn n_set_timer(vm: &mut Vm, c: &Call) -> JsResult {
+    let Some(f) = c.arg(0).as_obj().filter(|_| vm.is_callable(&c.arg(0))) else {
+        return vm.type_error("timer callback is not a function");
+    };
+    let ms = arg_num(vm, c, 1)?;
+    let ms = if ms.is_finite() {
+        ms.clamp(0.0, 2_147_483_647.0)
+    } else {
+        0.0
+    };
+    let repeat = truthy(&c.arg(2));
+    let pid = retain(vm, f);
+    let st = host(vm);
+    let id = st.next_timer;
+    st.next_timer += 1;
+    let delay = std::time::Duration::from_secs_f64(ms / 1000.0);
+    let interval = repeat.then(|| delay.max(std::time::Duration::from_millis(10)));
+    st.timers.push(super::Timer {
+        id,
+        due: std::time::Instant::now() + delay,
+        interval,
+        func: f,
+        pid,
+    });
+    Ok(Value::Num(id as f64))
+}
+
+fn n_clear_timer(vm: &mut Vm, c: &Call) -> JsResult {
+    let id = arg_num(vm, c, 0)?;
+    let st = host(vm);
+    if let Some(i) = st.timers.iter().position(|t| t.id as f64 == id) {
+        let t = st.timers.remove(i);
+        release(vm, t.pid);
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_raf(vm: &mut Vm, c: &Call) -> JsResult {
+    let Some(f) = c.arg(0).as_obj().filter(|_| vm.is_callable(&c.arg(0))) else {
+        return vm.type_error("requestAnimationFrame callback is not a function");
+    };
+    let pid = retain(vm, f);
+    let st = host(vm);
+    let id = st.next_timer;
+    st.next_timer += 1;
+    st.rafs.push((id, f, pid));
+    Ok(Value::Num(id as f64))
+}
+
+fn n_cancel_raf(vm: &mut Vm, c: &Call) -> JsResult {
+    let id = arg_num(vm, c, 0)?;
+    let st = host(vm);
+    if let Some(i) = st.rafs.iter().position(|r| r.0 as f64 == id) {
+        let (_, _, pid) = st.rafs.remove(i);
+        release(vm, pid);
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_want(vm: &mut Vm, c: &Call) -> JsResult {
+    let ty = arg_str(vm, c, 0)?;
+    let delta = arg_num(vm, c, 1)?;
+    let e = host(vm).wanted.entry(ty).or_default();
+    *e = (*e as f64 + delta).max(0.0) as usize;
+    Ok(Value::Undefined)
+}
+
+fn n_ua(vm: &mut Vm, _c: &Call) -> JsResult {
+    let ua = host(vm)
+        .env
+        .as_ref()
+        .map(|e| e.client.user_agent.clone())
+        .unwrap_or_default();
+    Ok(s(&ua))
+}
+
+fn n_current_script(vm: &mut Vm, _c: &Call) -> JsResult {
+    let n = host(vm).current_script;
+    Ok(wrap_opt(vm, n))
+}
+
+fn n_activate(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let bits = arg_num(vm, c, 1).unwrap_or(0.0);
+    push_action(
+        vm,
+        Action::Activate(n, if bits.is_finite() { bits as u8 } else { 0 }),
+    );
+    Ok(Value::Undefined)
+}
+
+fn n_submit(vm: &mut Vm, c: &Call) -> JsResult {
+    let form = arg_node(vm, c, 0)?;
+    let submitter = opt_node(vm, &c.arg(1));
+    push_action(vm, Action::Submit { form, submitter });
+    Ok(Value::Undefined)
+}
+
+fn n_reset(vm: &mut Vm, c: &Call) -> JsResult {
+    let form = arg_node(vm, c, 0)?;
+    push_action(vm, Action::Reset(form));
+    Ok(Value::Undefined)
+}
+
+fn n_media(vm: &mut Vm, c: &Call) -> JsResult {
+    let q = arg_str(vm, c, 0)?;
+    let ctx = host(vm).env.as_ref().map(|e| e.media);
+    Ok(Value::Bool(match ctx {
+        Some(ctx) => page::media_matches(&Some(q), &ctx),
+        None => false,
+    }))
+}
+
+/// `[href, protocol, username, password, host, hostname, port, pathname,
+/// search, hash, origin]`, or null when `href` doesn't parse.
+fn n_url_parse(vm: &mut Vm, c: &Call) -> JsResult {
+    let href = arg_str(vm, c, 0)?;
+    let base = if c.arg(1).is_nullish() {
+        None
+    } else {
+        let b = arg_str(vm, c, 1)?;
+        match Url::parse(&b) {
+            Ok(u) => Some(u),
+            Err(_) => return Ok(Value::Null),
+        }
+    };
+    let Ok(u) = Url::parse_with_base(href.trim(), base.as_ref()) else {
+        return Ok(Value::Null);
+    };
+    let host_s = u.host.clone().unwrap_or_default();
+    let port = u.port.map(|p| p.to_string()).unwrap_or_default();
+    let host_port = if port.is_empty() {
+        host_s.clone()
+    } else {
+        format!("{host_s}:{port}")
+    };
+    let parts = [
+        u.to_string(),
+        format!("{}:", u.scheme),
+        u.username.clone(),
+        u.password.clone(),
+        host_port,
+        host_s,
+        port,
+        u.path.clone(),
+        u.query
+            .as_ref()
+            .filter(|q| !q.is_empty())
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default(),
+        u.fragment
+            .as_ref()
+            .filter(|f| !f.is_empty())
+            .map(|f| format!("#{f}"))
+            .unwrap_or_default(),
+        u.origin(),
+    ];
+    let v: Vec<Value> = parts.iter().map(|p| s(p)).collect();
+    Ok(array_of(vm, v))
+}
+
+fn n_cookie(vm: &mut Vm, _c: &Call) -> JsResult {
+    let url = page_mut(vm).url.clone();
+    let v = host(vm)
+        .env
+        .as_ref()
+        .and_then(|e| {
+            e.client
+                .cookies
+                .lock()
+                .ok()
+                .and_then(|j| j.header_for(&url, true))
+        })
+        .unwrap_or_default();
+    Ok(s(&v))
+}
+
+fn n_set_cookie(vm: &mut Vm, c: &Call) -> JsResult {
+    let v = arg_str(vm, c, 0)?;
+    let url = page_mut(vm).url.clone();
+    if let Some(e) = host(vm).env.as_ref() {
+        if let Ok(mut j) = e.client.cookies.lock() {
+            j.set_from_header(&url, &v, true);
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_natural(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let p = page_mut(vm);
+    let size = p
+        .img_nodes
+        .get(&n)
+        .and_then(|(u, _)| match p.images.get(u) {
+            Some(crate::page::Img::Loaded(r)) => Some([r.width as f64, r.height as f64, 1.0]),
+            Some(crate::page::Img::Failed) => Some([0.0, 0.0, 1.0]),
+            _ => None,
+        });
+    let v = size.unwrap_or([0.0, 0.0, 0.0]);
+    Ok(nums(vm, &v))
+}
+
+/// Install the primitives on a fresh object (passed to `dom.js`).
+pub(crate) fn install(vm: &mut Vm) -> ObjRef {
+    let o = vm.new_object();
+    let fns: &[(&str, u32, kelp::NativeFn)] = &[
+        ("registerProtos", 9, n_register),
+        ("document", 0, n_document),
+        ("type", 1, n_type),
+        ("name", 1, n_name),
+        ("local", 1, n_local),
+        ("ns", 1, n_ns),
+        ("parent", 1, n_parent),
+        ("first", 1, n_first),
+        ("last", 1, n_last),
+        ("next", 1, n_next),
+        ("prev", 1, n_prev),
+        ("kids", 2, n_kids),
+        ("text", 1, n_text),
+        ("setText", 2, n_set_text),
+        ("contains", 2, n_contains),
+        ("connected", 1, n_connected),
+        ("root", 1, n_root),
+        ("order", 2, n_order),
+        ("attr", 2, n_attr),
+        ("setAttr", 3, n_set_attr),
+        ("removeAttr", 2, n_remove_attr),
+        ("attrs", 1, n_attrs),
+        ("create", 1, n_create),
+        ("createNS", 2, n_create_ns),
+        ("createText", 1, n_create_text),
+        ("createComment", 1, n_create_comment),
+        ("createFragment", 0, n_create_fragment),
+        ("createDocument", 0, n_create_document),
+        ("parseDocument", 1, n_parse_document),
+        ("createDoctype", 1, n_create_doctype),
+        ("insert", 3, n_insert),
+        ("remove", 1, n_remove),
+        ("clone", 2, n_clone),
+        ("innerHTML", 1, n_inner_html),
+        ("outerHTML", 1, n_outer_html),
+        ("setInnerHTML", 2, n_set_inner_html),
+        ("fragmentHTML", 2, n_fragment_html),
+        ("query", 3, n_query),
+        ("matches", 2, n_matches),
+        ("closest", 2, n_closest),
+        ("byId", 2, n_by_id),
+        ("byTag", 2, n_by_tag),
+        ("byClass", 2, n_by_class),
+        ("byName", 1, n_by_name),
+        ("value", 1, n_value),
+        ("setValue", 2, n_set_value),
+        ("checked", 1, n_checked),
+        ("setChecked", 2, n_set_checked),
+        ("selIndex", 1, n_sel_index),
+        ("setSelIndex", 2, n_set_sel_index),
+        ("rects", 1, n_rects),
+        ("box", 1, n_box),
+        ("viewport", 0, n_viewport),
+        ("scrollTo", 2, n_scroll_to),
+        ("hit", 2, n_hit),
+        ("computed", 3, n_computed),
+        ("title", 0, n_title),
+        ("setTitle", 1, n_set_title),
+        ("url", 0, n_url),
+        ("base", 0, n_base),
+        ("resolve", 1, n_resolve),
+        ("referrer", 0, n_referrer),
+        ("readyState", 0, n_ready_state),
+        ("write", 1, n_write),
+        ("navigate", 2, n_navigate),
+        ("reload", 0, n_reload),
+        ("historyGo", 1, n_history_go),
+        ("historyLength", 0, n_history_length),
+        ("pushState", 2, n_push_state),
+        ("focus", 1, n_focus),
+        ("active", 0, n_active),
+        ("focusable", 1, n_focusable),
+        ("alert", 1, n_alert),
+        ("open", 1, n_open),
+        ("close", 0, n_close),
+        ("log", 2, n_log),
+        ("now", 0, n_now),
+        ("setTimer", 3, n_set_timer),
+        ("clearTimer", 1, n_clear_timer),
+        ("raf", 1, n_raf),
+        ("cancelRaf", 1, n_cancel_raf),
+        ("want", 2, n_want),
+        ("ua", 0, n_ua),
+        ("currentScript", 0, n_current_script),
+        ("activate", 2, n_activate),
+        ("submit", 2, n_submit),
+        ("reset", 1, n_reset),
+        ("media", 1, n_media),
+        ("urlParse", 2, n_url_parse),
+        ("cookie", 0, n_cookie),
+        ("setCookie", 1, n_set_cookie),
+        ("natural", 1, n_natural),
+    ];
+    for &(name, len, f) in fns {
+        vm.method(o, name, len, f);
+    }
+    o
+}

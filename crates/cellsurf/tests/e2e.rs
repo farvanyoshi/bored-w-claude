@@ -432,6 +432,71 @@ fn chromium_engine_clicks_dialogs_and_navigation() {
 }
 
 #[test]
+fn native_engine_runs_page_javascript() {
+    let page = r#"<!doctype html><title>js counter</title>
+<body style="margin:0;font:20px sans-serif">
+<button id=b style="position:absolute;left:0;top:0;width:300px;height:100px;background:rgb(0,0,255);color:white;border:0">count</button>
+<div id=out style="position:absolute;left:0;top:150px;width:300px;height:100px;background:rgb(255,0,0)"></div>
+<script>
+var n = 0;
+document.getElementById('b').addEventListener('click', function () {
+  n++;
+  console.log('clicked ' + n);
+  document.getElementById('out').style.background = 'rgb(0,255,0)';
+  document.title = 'count ' + n;
+});
+</script>"#;
+    let port = serve(vec![("/", page.to_string())]);
+    let home = temp_home("native-js");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(
+        &["--engine", "native", "--fps", "30", "--scale", "1", &url],
+        &home,
+    );
+    let tab = |s: &VirtualScreen, want: &str| s.row_text(0).contains(want);
+    t.wait_for("page title", Duration::from_secs(20), |s| {
+        tab(s, "js counter")
+    });
+    let sc = CH as f32 / 18.0;
+    let at = |x: f32, y: f32| ((x * sc) as u32, (40.0 + y * sc) as u32);
+    let (ox, oy) = at(150.0, 200.0);
+    t.wait_for("red box painted", Duration::from_secs(10), |s| {
+        let p = s.pixel(ox as usize, oy as usize);
+        p[0] > 200 && p[1] < 80 && p[2] < 80
+    });
+    // a terminal click becomes a DOM click event
+    let (bx, by) = at(150.0, 50.0);
+    t.click(bx, by);
+    t.wait_for(
+        "title set by the click listener",
+        Duration::from_secs(10),
+        |s| tab(s, "count 1"),
+    );
+    t.wait_for("box recoloured by script", Duration::from_secs(10), |s| {
+        let p = s.pixel(ox as usize, oy as usize);
+        p[1] > 200 && p[0] < 80 && p[2] < 80
+    });
+    // the JS console shows the page's console.log and evaluates in the page
+    t.send(b"c");
+    t.wait_for(
+        "console.log in the console panel",
+        Duration::from_secs(10),
+        |s| (0..ROWS as usize).any(|r| s.row_text(r).contains("clicked 1")),
+    );
+    t.send(b"n * 10 + 7\r");
+    t.wait_for("console result", Duration::from_secs(10), |s| {
+        (0..ROWS as usize).any(|r| s.row_text(r).contains("17"))
+    });
+    t.send(b"\x1b");
+    t.pump(Duration::from_millis(200));
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(10)),
+        "cellsurf did not exit"
+    );
+}
+
+#[test]
 fn native_engine_renders_hovers_types_and_navigates() {
     let page1 = r#"<!doctype html><title>native e2e</title>
 <body style="margin:0;font:20px sans-serif">

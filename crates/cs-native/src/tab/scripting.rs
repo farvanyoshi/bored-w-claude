@@ -1,0 +1,517 @@
+//! The JavaScript side of a tab: lending the page to the VM (with panics
+//! contained), driving the incremental parser through parser-inserted,
+//! `defer`, `async` and script-inserted scripts, firing
+//! `DOMContentLoaded`/`load`, timers and animation frames, and applying
+//! what scripts asked for (navigation, focus, dialogs, …).
+
+use std::cell::Cell;
+use std::panic::AssertUnwindSafe;
+use std::time::{Duration, Instant};
+
+use cs_api::{DialogKind, DialogRequest, LogLevel, Modifiers, TabEvent};
+use cs_dom::{NodeId, ROOT};
+use cs_html::Step;
+use cs_net::url::Url;
+
+use super::{HistEntry, NavKind, TabCore};
+use crate::js::{Action, Env, Js, FRAME};
+use crate::page::{script_kind, ParseState, Ready, ScriptKind};
+
+/// How long the parser waits for a blocking script before skipping it.
+pub(super) const SCRIPT_TIMEOUT: Duration = Duration::from_secs(15);
+
+thread_local! {
+    static IN_JS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Is JavaScript running on this thread? A panic raised meanwhile is
+/// contained (the page loses JavaScript), so a panic hook can skip
+/// crash handling for it.
+pub fn in_js_task() -> bool {
+    IN_JS.with(|c| c.get())
+}
+
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into())
+}
+
+impl TabCore {
+    fn log(&mut self, level: LogLevel, message: String) {
+        self.events.push(TabEvent::Console {
+            level,
+            message,
+            source: String::new(),
+            line: 0,
+        });
+    }
+
+    pub(super) fn js_env(&self) -> Env {
+        let (vw, vh) = self.css_size();
+        Env {
+            vw,
+            vh,
+            scale: self.scale(),
+            fonts: self.shared.fonts.clone(),
+            fetcher: self.fetcher.clone(),
+            client: self.shared.client.clone(),
+            state: self.element_state(),
+            media: self.media(),
+            focus: self.focus,
+            referrer: self.referrer.clone(),
+            history_len: self.history.len(),
+        }
+    }
+
+    /// Run `f` with the page lent to the VM, then apply what scripts asked
+    /// for. None when JavaScript is off (or just failed).
+    pub(super) fn js_task<R>(&mut self, f: impl FnOnce(&mut Js) -> R) -> Option<R> {
+        if self.js.is_none() || self.page.is_none() {
+            return None;
+        }
+        let env = self.js_env();
+        let page = self.page.take().unwrap();
+        let js = self.js.as_mut().unwrap();
+        js.lend(page, env);
+        IN_JS.with(|c| c.set(true));
+        let r = std::panic::catch_unwind(AssertUnwindSafe(|| f(js)));
+        IN_JS.with(|c| c.set(false));
+        let (page, actions) = js.reclaim();
+        let console = js.take_console();
+        self.page = page;
+        for (level, message) in console {
+            self.log(level, message);
+        }
+        let out = match r {
+            Ok(v) => {
+                if let Some(js) = self.js.as_mut() {
+                    js.refresh_schedule();
+                }
+                Some(v)
+            }
+            Err(p) => {
+                let msg = panic_text(p.as_ref());
+                self.log(
+                    LogLevel::Error,
+                    format!("The JavaScript engine failed ({msg}); scripts are off for this page."),
+                );
+                self.js = None;
+                None
+            }
+        };
+        self.after_js(actions);
+        out
+    }
+
+    fn after_js(&mut self, actions: Vec<Action>) {
+        let dpr = self.scale();
+        if let Some(p) = self.page.as_mut() {
+            p.note_dom_changes();
+            p.sync_resources(&self.fetcher, dpr);
+            let t = p.title();
+            let shown = if t.is_empty() {
+                self.url.clone()
+            } else {
+                t.clone()
+            };
+            if t != self.title {
+                self.title = t;
+                self.events.push(TabEvent::TitleChanged(shown));
+            }
+        }
+        for a in actions {
+            self.apply_action(a);
+        }
+    }
+
+    fn apply_action(&mut self, a: Action) {
+        match a {
+            Action::Navigate { url, replace } => {
+                let kind = if replace {
+                    NavKind::Replace
+                } else {
+                    NavKind::Push
+                };
+                self.start_nav(&url, None, kind, None);
+            }
+            Action::Reload | Action::HistoryGo(0) => {
+                let url = self
+                    .history
+                    .get(self.index)
+                    .map(|e| e.url.clone())
+                    .unwrap_or_else(|| self.url.clone());
+                let y = self.page.as_ref().map(|p| p.scroll_y);
+                self.start_nav(&url, None, NavKind::Replace, y);
+            }
+            Action::HistoryGo(n) => self.go(n),
+            Action::PushState { url, replace } => {
+                let doc = self.doc_seq;
+                let y = self.page.as_ref().map(|p| p.scroll_y).unwrap_or(0.0);
+                if replace || self.history.is_empty() {
+                    match self.history.get_mut(self.index) {
+                        Some(e) => {
+                            e.url = url.clone();
+                            e.doc = doc;
+                        }
+                        None => self.history.push(HistEntry {
+                            url: url.clone(),
+                            scroll_y: y,
+                            doc,
+                        }),
+                    }
+                } else {
+                    if let Some(e) = self.history.get_mut(self.index) {
+                        e.scroll_y = y;
+                    }
+                    self.history.truncate(self.index + 1);
+                    self.history.push(HistEntry {
+                        url: url.clone(),
+                        scroll_y: y,
+                        doc,
+                    });
+                    self.index = self.history.len() - 1;
+                }
+                self.url = url;
+                self.events.push(TabEvent::UrlChanged(self.url.clone()));
+                self.loading_event();
+            }
+            Action::Focus(n) => self.focus_quietly(n),
+            Action::Activate(n, bits) => {
+                let mods = Modifiers {
+                    shift: bits & 1 != 0,
+                    ctrl: bits & 2 != 0,
+                    alt: bits & 4 != 0,
+                    meta: bits & 8 != 0,
+                };
+                let tag = self
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.doc.tag(n))
+                    .unwrap_or("")
+                    .to_string();
+                match tag.as_str() {
+                    "a" | "area" => self.follow(n, mods),
+                    "select" => {
+                        self.activate_control(n);
+                        self.js_task(|js| {
+                            js.input(n, None, "insertReplacementText");
+                            js.simple(Some(n), "change", true, false);
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            Action::Submit { form, submitter } => self.submit_form(Some(form), submitter),
+            Action::Reset(f) => self.reset_form(f),
+            Action::Alert(message) => {
+                self.next_dialog += 1;
+                let origin = self
+                    .page
+                    .as_ref()
+                    .map(|p| p.url.origin())
+                    .unwrap_or_default();
+                self.events.push(TabEvent::Dialog(DialogRequest {
+                    id: self.next_dialog,
+                    kind: DialogKind::Alert,
+                    message,
+                    origin,
+                }));
+            }
+            Action::OpenTab(url) => self.events.push(TabEvent::OpenTab {
+                url,
+                background: false,
+            }),
+            Action::Close => self.events.push(TabEvent::CloseRequested),
+            Action::LoadScript(n, url) => {
+                if let (Some(p), Ok(u)) = (self.page.as_mut(), Url::parse(&url)) {
+                    p.fetch_script(&self.fetcher, n, u);
+                    p.async_scripts.push(n);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ scripts
+
+    /// Parse as far as possible, running scripts on the way; then run
+    /// loaded async/deferred scripts and fire readiness events.
+    pub(super) fn pump_scripts(&mut self) {
+        let dpr = self.scale();
+        for _ in 0..100_000 {
+            let Some(p) = self.page.as_mut() else { return };
+            match p.parse {
+                ParseState::Done => break,
+                ParseState::Blocked(n, since) => {
+                    if let Some(res) = p.script_src.remove(&n) {
+                        p.parse = ParseState::Parsing;
+                        self.exec_external(n, res);
+                    } else if since.elapsed() > SCRIPT_TIMEOUT {
+                        p.parse = ParseState::Parsing;
+                        let src = p.doc.attr(n, "src").unwrap_or("").to_string();
+                        self.log(
+                            LogLevel::Warn,
+                            format!(
+                                "Script {src} didn't load in {} s; parsing went on without it",
+                                SCRIPT_TIMEOUT.as_secs()
+                            ),
+                        );
+                    } else {
+                        break;
+                    }
+                }
+                ParseState::Parsing => {
+                    let step = {
+                        let crate::page::Page { parser, doc, .. } = &mut *p;
+                        match parser.as_mut() {
+                            Some(parser) => parser.run(doc),
+                            None => Step::Done,
+                        }
+                    };
+                    p.sync_resources(&self.fetcher, dpr);
+                    match step {
+                        Step::Script(n) => self.parser_script(n),
+                        Step::Done => {
+                            p.parse = ParseState::Done;
+                            p.parser = None;
+                            if p.title() != self.title {
+                                self.title = p.title();
+                                let t = if self.title.is_empty() {
+                                    self.url.clone()
+                                } else {
+                                    self.title.clone()
+                                };
+                                self.events.push(TabEvent::TitleChanged(t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.run_ready_scripts();
+        self.check_ready_states();
+    }
+
+    fn parser_script(&mut self, n: NodeId) {
+        if self.js.is_none() {
+            return;
+        }
+        let Some(p) = self.page.as_ref() else { return };
+        match script_kind(&p.doc, n) {
+            ScriptKind::Classic => {}
+            ScriptKind::Module => {
+                if !self.module_warned {
+                    self.module_warned = true;
+                    self.log(LogLevel::Warn, "This page uses JavaScript modules (<script type=module>), which the native engine doesn't run yet".into());
+                }
+                return;
+            }
+            ScriptKind::Other => return,
+        }
+        if !self.js.as_mut().is_some_and(|j| j.mark_started(n)) {
+            return;
+        }
+        let src = p.doc.attr(n, "src").map(str::to_string);
+        let is_async = p.doc.attr(n, "async").is_some();
+        let defer = p.doc.attr(n, "defer").is_some();
+        match src {
+            None => {
+                let text = p.doc.text_content(n);
+                let file = format!("{}#inline", p.url.without_fragment());
+                self.js_task(|js| js.run_script(&text, &file, Some(n)));
+            }
+            Some(src) => {
+                let Ok(u) = p.base.join(src.trim()) else {
+                    self.log(LogLevel::Warn, format!("Bad script URL: {src}"));
+                    return;
+                };
+                let p = self.page.as_mut().unwrap();
+                p.fetch_script(&self.fetcher, n, u);
+                if is_async {
+                    p.async_scripts.push(n);
+                } else if defer {
+                    p.deferred.push_back(n);
+                } else {
+                    p.parse = ParseState::Blocked(n, Instant::now());
+                }
+            }
+        }
+    }
+
+    fn exec_external(&mut self, n: NodeId, res: Result<String, String>) {
+        let url = self
+            .page
+            .as_ref()
+            .and_then(|p| {
+                p.doc.attr(n, "src").map(|s| {
+                    p.base
+                        .join(s.trim())
+                        .map(|u| u.to_string())
+                        .unwrap_or_else(|_| s.to_string())
+                })
+            })
+            .unwrap_or_default();
+        match res {
+            Ok(text) => {
+                self.js_task(|js| {
+                    js.run_script(&text, &url, Some(n));
+                    js.simple(Some(n), "load", false, false);
+                });
+            }
+            Err(e) => {
+                self.log(LogLevel::Warn, format!("Failed to load script {url}: {e}"));
+                self.js_task(|js| js.simple(Some(n), "error", false, false));
+            }
+        }
+    }
+
+    fn run_ready_scripts(&mut self) {
+        loop {
+            let Some(p) = self.page.as_mut() else { return };
+            let Some(i) = p
+                .async_scripts
+                .iter()
+                .position(|n| p.script_src.contains_key(n))
+            else {
+                break;
+            };
+            let n = p.async_scripts.remove(i);
+            let res = p.script_src.remove(&n).unwrap();
+            self.exec_external(n, res);
+        }
+        loop {
+            let Some(p) = self.page.as_mut() else { return };
+            if p.parse != ParseState::Done {
+                break;
+            }
+            let Some(&n) = p.deferred.front() else { break };
+            let Some(res) = p.script_src.remove(&n) else {
+                break;
+            };
+            p.deferred.pop_front();
+            self.exec_external(n, res);
+        }
+    }
+
+    fn check_ready_states(&mut self) {
+        let Some(p) = self.page.as_mut() else { return };
+        if p.parse == ParseState::Done && p.deferred.is_empty() && !p.dcl_fired {
+            p.dcl_fired = true;
+            p.ready = Ready::Interactive;
+            self.js_task(|js| {
+                js.simple(Some(ROOT), "readystatechange", false, false);
+                js.simple(Some(ROOT), "DOMContentLoaded", true, false);
+            });
+        }
+        let Some(p) = self.page.as_mut() else { return };
+        if p.dcl_fired && !p.load_fired && !p.loading() && p.async_scripts.is_empty() {
+            p.load_fired = true;
+            p.ready = Ready::Complete;
+            self.js_task(|js| {
+                js.simple(Some(ROOT), "readystatechange", false, false);
+                js.simple(None, "load", false, false);
+                js.simple(None, "pageshow", false, false);
+            });
+        }
+    }
+
+    /// The parser is waiting for a script (for `next_wakeup`).
+    pub(super) fn script_deadline(&self) -> Option<Instant> {
+        match self.page.as_ref()?.parse {
+            ParseState::Blocked(_, since) => Some(since + SCRIPT_TIMEOUT),
+            _ => None,
+        }
+    }
+
+    // ------------------------------------------------------------ timers
+
+    pub(super) fn pump_timers(&mut self) {
+        let now = Instant::now();
+        if self
+            .js
+            .as_ref()
+            .and_then(|j| j.next_due)
+            .is_some_and(|t| t <= now)
+        {
+            self.js_task(|js| js.fire_timers(now));
+        }
+    }
+
+    pub(super) fn pump_frames(&mut self) {
+        if self
+            .js
+            .as_ref()
+            .is_some_and(|j| j.frames_pending && j.last_frame.elapsed() >= FRAME)
+        {
+            self.js_task(|js| js.run_frames());
+        }
+    }
+
+    /// When timers or animation frames need the tab next.
+    pub(super) fn js_wakeup(&self) -> Option<Instant> {
+        let js = self.js.as_ref()?;
+        let frame = js.frames_pending.then(|| js.last_frame + FRAME);
+        [js.next_due, frame, self.script_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    // ------------------------------------------------------------ helpers for input
+
+    /// Is JavaScript running on this page?
+    pub(super) fn js_on(&self) -> bool {
+        self.js.is_some() && self.page.is_some()
+    }
+
+    /// Does something listen for `ty` (a listener, a handler property or an
+    /// inline `on…` attribute)?
+    pub(super) fn js_wants(&mut self, ty: &str) -> bool {
+        if !self.js_on() {
+            return false;
+        }
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.inline_handlers.contains(ty))
+        {
+            return true;
+        }
+        self.js.as_mut().is_some_and(|j| j.wants(ty))
+    }
+
+    /// The element for an event target (text nodes dispatch on their parent).
+    pub(super) fn event_target(&self, n: Option<NodeId>) -> Option<NodeId> {
+        let p = self.page.as_ref()?;
+        let n = n?;
+        if p.doc.is_element(n) {
+            Some(n)
+        } else {
+            p.doc.parent(n).filter(|&x| p.doc.is_element(x))
+        }
+    }
+
+    /// Change focus without firing events (JavaScript already did).
+    pub(super) fn focus_quietly(&mut self, n: Option<NodeId>) {
+        let saved = self.js.take();
+        self.set_focus(n);
+        self.js = saved;
+        if n.is_some() {
+            self.focus_value = n.map(|f| self.value_of(f));
+        }
+    }
+
+    /// Run a `javascript:` URL in the page.
+    pub(super) fn run_js_url(&mut self, url: &str) -> bool {
+        if !self.js_on() {
+            return false;
+        }
+        let code = cs_net::url::percent_decode_str(
+            url.trim_start_matches(|c: char| c != ':')
+                .trim_start_matches(':'),
+        );
+        self.js_task(|js| js.run_js_url(&code));
+        true
+    }
+}

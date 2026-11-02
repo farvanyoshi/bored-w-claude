@@ -48,6 +48,8 @@ const ESC_TIMEOUT: Duration = Duration::from_millis(30);
 impl Session {
     pub fn start(opts: SessionOptions) -> io::Result<Session> {
         tty::install_panic_hook();
+        // kelp panics inside page scripts are caught by the native engine
+        tty::set_contained_panic_check(cs_native::in_js_task);
         let sig = tty::install_signal_pipe()?;
         let mut t = Tty::open()?;
         t.enable_raw(&leave_sequence(false))?;

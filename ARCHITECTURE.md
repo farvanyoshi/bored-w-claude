@@ -93,7 +93,57 @@ In words:
 | `cs-paint` | Paints fragment trees in CSS painting order (stacking contexts, floats, positioned layers) with `cs-gfx`. |
 | `cs-font` | TrueType parser and anti-aliased glyph rasterizer. |
 | `cs-gfx` | 2D drawing primitives (blending, clipping, scaling). |
-| `cs-native` | The `Engine`/`Tab` implementation: page loading (render-blocking stylesheets, images decoded on worker threads), history, input, forms, find, hints; later the Web APIs exposed to kelp. |
+| `cs-native` | The `Engine`/`Tab` implementation: page loading (render-blocking stylesheets, images decoded on worker threads, incremental parsing around scripts), history, input as DOM events, forms, find, hints, and the Web APIs exposed to kelp (`js/`: a VM per document, the DOM self-hosted in `dom.js`). |
+
+## JavaScript in the native engine
+
+Each document gets its own kelp VM (`crates/cs-native/src/js`).
+
+**Lending.** kelp's native functions only receive `&mut Vm`. So for every
+entry into JavaScript (a script, an event, a timer callback) the tab moves
+its `Page` (document, styles, layout) into the VM's host data, then takes it
+back when the call returns. Natives therefore read and change the document
+directly. Things beyond the page, such as navigation, focus, dialogs, new
+tabs and script fetches, are queued as actions that the tab applies
+afterwards.
+
+**Wrappers.** Each DOM node gets exactly one JavaScript object, a kelp host
+object holding the node id. Its prototype comes from the class `dom.js`
+registered for that node type or tag (`HTMLInputElement`, `Text`, …).
+Wrappers stay rooted for the page's lifetime, so expando properties and
+listeners survive.
+
+**The DOM in JavaScript.** The DOM itself is written in JavaScript
+(`dom.js`), like kelp's own `prelude.js`. It receives about 80 primitives
+(`parent`, `attr`, `insert`, `query`, `rects`, …) as an argument, so pages
+can't reach them. Listeners live in JavaScript too, which makes GC rooting
+free, and event dispatch is the DOM spec's capture → target → bubble walk.
+
+**Input.** The tab turns terminal input into events (`mousedown`, `click`,
+`keydown`, `input`, …). It runs the default action (follow a link, submit a
+form, edit text) only when no listener prevented it. Clicks go through the
+same `dom.js` path as `el.click()`, so activation works the same either way:
+checkbox toggling, label forwarding, implicit submission.
+
+**Scripts and parsing.** The HTML parser pauses at every `</script>`.
+Parser-blocking scripts are fetched while the parser waits; `defer` scripts
+run after parsing, `async` ones whenever they load. `document.write`
+inserts into the parser at the current position. `DOMContentLoaded` and
+`load` fire once their conditions hold.
+
+**Containment.** A hostile or broken page must not take the browser down:
+- **Deadline:** each task is stopped after 3 s.
+- **Stack guard:** the parser, compiler, RegExp engine and recursive
+  builtins check the remaining native stack (`kelp::stack`, which compares
+  the address of a local with one recorded at the outermost entry). Deep
+  nesting becomes a JavaScript error, not an abort.
+- **Panics:** every entry runs under `catch_unwind`. A kelp panic turns
+  JavaScript off for that page, and cs-term's panic hook leaves the
+  terminal alone for such contained panics.
+- **Tree depth:** the HTML parser flattens nesting past 512 elements, as
+  Chromium does. The cascade gives no style to anything deeper that a
+  script builds, so the recursive layout and paint stay bounded. Cloning
+  and serializing are iterative.
 
 ## Third-party code
 

@@ -1,8 +1,11 @@
 //! One loaded document and its subresources: stylesheets (with
-//! `@import`), images and background images; the cascade → layout → paint
-//! pipeline with dirty flags.
+//! `@import`), images and background images, scripts; the cascade → layout
+//! → paint pipeline with dirty flags. With JavaScript on, the document is
+//! parsed incrementally (the parser pauses at each `<script>`), and
+//! [`Page::sync_resources`] picks up stylesheets and images that parsing
+//! or scripts add later.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,7 +13,7 @@ use cs_api::Frame;
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::BgImage;
 use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
-use cs_dom::{Document, NodeId, ROOT};
+use cs_dom::{Document, Namespace, NodeId, ROOT};
 use cs_font::FontDb;
 use cs_layout::{ImageState, LayoutResult, Rect};
 use cs_net::fetch::{FetchResult, Fetcher};
@@ -28,6 +31,7 @@ const MAX_IMAGES: usize = 400;
 pub(crate) enum Res {
     Sheet(usize),
     Image(String),
+    Script(NodeId),
 }
 
 pub(crate) struct Sheet {
@@ -39,8 +43,214 @@ pub(crate) struct Sheet {
     pub pending: bool,
     pub imports: Vec<usize>,
     pub is_import: bool,
+    /// The `<style>`/`<link>` element (None for `@import`ed sheets).
+    pub node: Option<NodeId>,
+    /// Inline text or link URL, to notice changes.
+    pub source: String,
+    /// Replaced or removed from the document.
+    pub disabled: bool,
 }
 
+/// `document.readyState`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ready {
+    Loading,
+    Interactive,
+    Complete,
+}
+
+impl Ready {
+    pub fn name(self) -> &'static str {
+        match self {
+            Ready::Loading => "loading",
+            Ready::Interactive => "interactive",
+            Ready::Complete => "complete",
+        }
+    }
+}
+
+/// Where incremental parsing is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ParseState {
+    Parsing,
+    /// Waiting for an external parser-blocking script (since when).
+    Blocked(NodeId, Instant),
+    Done,
+}
+
+/// What a `<script>` element is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptKind {
+    Classic,
+    Module,
+    Other,
+}
+
+pub(crate) fn script_kind(doc: &Document, n: NodeId) -> ScriptKind {
+    if doc
+        .element(n)
+        .map(|e| e.ns != Namespace::Html)
+        .unwrap_or(true)
+    {
+        return ScriptKind::Other;
+    }
+    match doc.attr(n, "type").map(|t| t.trim().to_ascii_lowercase()) {
+        None => match doc
+            .attr(n, "language")
+            .map(|l| l.trim().to_ascii_lowercase())
+        {
+            None => ScriptKind::Classic,
+            Some(l)
+                if l.is_empty()
+                    || l.starts_with("javascript")
+                    || matches!(l.as_str(), "jscript" | "livescript" | "ecmascript") =>
+            {
+                ScriptKind::Classic
+            }
+            Some(_) => ScriptKind::Other,
+        },
+        Some(t) if t.is_empty() => ScriptKind::Classic,
+        Some(t) if t == "module" => ScriptKind::Module,
+        Some(t) => {
+            let t = t.split(';').next().unwrap_or("").trim();
+            let js = matches!(
+                t,
+                "text/javascript"
+                    | "application/javascript"
+                    | "text/ecmascript"
+                    | "application/ecmascript"
+                    | "application/x-javascript"
+                    | "application/x-ecmascript"
+                    | "text/x-javascript"
+                    | "text/x-ecmascript"
+                    | "text/jscript"
+                    | "text/livescript"
+            ) || t
+                .strip_prefix("text/javascript1.")
+                .is_some_and(|v| v.len() == 1);
+            if js {
+                ScriptKind::Classic
+            } else {
+                ScriptKind::Other
+            }
+        }
+    }
+}
+
+/// The current value of a form control (or option).
+pub(crate) fn value_of(doc: &Document, n: NodeId) -> String {
+    if doc.is(n, "select") {
+        let opts: Vec<NodeId> = doc
+            .descendants(n)
+            .filter(|&o| doc.is(o, "option"))
+            .collect();
+        let i = selected_index(doc, n);
+        return if i >= 0 {
+            opts.get(i as usize)
+                .map(|&o| value_of(doc, o))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+    }
+    if doc.is(n, "option") {
+        return doc.attr(n, "value").map(str::to_string).unwrap_or_else(|| {
+            doc.text_content(n)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+    }
+    if let Some(v) = doc.values.get(&n) {
+        return v.clone();
+    }
+    if doc.is(n, "textarea") {
+        return doc.text_content(n);
+    }
+    doc.attr(n, "value").unwrap_or("").to_string()
+}
+
+pub(crate) fn checked_of(doc: &Document, n: NodeId) -> bool {
+    doc.checked
+        .get(&n)
+        .copied()
+        .unwrap_or(doc.attr(n, "checked").is_some())
+}
+
+/// Index of the selected option (-1 when there are none).
+pub(crate) fn selected_index(doc: &Document, sel: NodeId) -> i64 {
+    let all: Vec<NodeId> = doc
+        .descendants(sel)
+        .filter(|&o| doc.is(o, "option"))
+        .collect();
+    if all.is_empty() {
+        return -1;
+    }
+    if let Some(i) = doc.values.get(&sel).and_then(|v| v.parse::<i64>().ok()) {
+        return i.min(all.len() as i64 - 1);
+    }
+    all.iter()
+        .position(|&o| doc.attr(o, "selected").is_some())
+        .unwrap_or(0) as i64
+}
+
+fn form_owner(doc: &Document, n: NodeId) -> Option<NodeId> {
+    if let Some(id) = doc.attr(n, "form") {
+        if let Some(f) = doc.get_element_by_id(id) {
+            return Some(f);
+        }
+    }
+    doc.ancestors(n).find(|&a| doc.is(a, "form"))
+}
+
+/// The radio buttons that share `n`'s group (including `n`).
+pub(crate) fn radio_group(doc: &Document, n: NodeId) -> Vec<NodeId> {
+    let name = doc.attr(n, "name").unwrap_or("");
+    if name.is_empty() {
+        return vec![n];
+    }
+    let form = form_owner(doc, n);
+    doc.descendants(ROOT)
+        .filter(|&r| {
+            doc.is(r, "input")
+                && doc
+                    .attr(r, "type")
+                    .map(|t| t.eq_ignore_ascii_case("radio"))
+                    .unwrap_or(false)
+                && doc.attr(r, "name") == Some(name)
+                && form_owner(doc, r) == form
+        })
+        .collect()
+}
+
+pub(crate) fn is_focusable(doc: &Document, n: NodeId) -> bool {
+    let Some(e) = doc.element(n) else {
+        return false;
+    };
+    if e.attr("disabled").is_some() {
+        return false;
+    }
+    let tabindex = e
+        .attr("tabindex")
+        .map(|t| t.trim().parse::<i32>().is_ok())
+        .unwrap_or(false);
+    match (e.ns, e.name.as_str()) {
+        (Namespace::Html, "input") => e
+            .attr("type")
+            .map(|t| !t.eq_ignore_ascii_case("hidden"))
+            .unwrap_or(true),
+        (Namespace::Html, "textarea" | "select" | "button" | "summary" | "iframe") => true,
+        (Namespace::Html, "a" | "area") => e.attr("href").is_some() || tabindex,
+        _ => {
+            tabindex
+                || e.attr("contenteditable")
+                    .map(|v| !v.eq_ignore_ascii_case("false"))
+                    .unwrap_or(false)
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) enum Img {
     Pending,
     Decoding,
@@ -76,9 +286,28 @@ pub(crate) struct Page {
     /// applied after the first render.
     pub restore_scroll: Option<f32>,
     pub target: Option<NodeId>,
+    /// Incremental parser while the document is loading with scripts.
+    pub parser: Option<cs_html::Parser>,
+    pub parse: ParseState,
+    pub ready: Ready,
+    /// `doc.version` when styles were last computed / resources synced.
+    pub styled_version: u64,
+    pub synced_version: u64,
+    /// Fetched external scripts: source text or the failure.
+    pub script_src: HashMap<NodeId, Result<String, String>>,
+    /// `defer` scripts in order, run after parsing.
+    pub deferred: VecDeque<NodeId>,
+    /// `async` and script-inserted external scripts, run when loaded.
+    pub async_scripts: Vec<NodeId>,
+    pub dcl_fired: bool,
+    pub load_fired: bool,
+    /// Event types with inline `on…` attributes in the document.
+    pub inline_handlers: HashSet<String>,
+    /// The `<base href>` has been applied.
+    base_set: bool,
 }
 
-fn media_matches(media: &Option<String>, ctx: &MediaContext) -> bool {
+pub(crate) fn media_matches(media: &Option<String>, ctx: &MediaContext) -> bool {
     let Some(m) = media else { return true };
     let m = m.trim();
     if m.is_empty() || m.eq_ignore_ascii_case("all") || m.eq_ignore_ascii_case("screen") {
@@ -139,18 +368,15 @@ fn pick_src(doc: &Document, n: NodeId, dpr: f32) -> Option<(String, f32)> {
 }
 
 impl Page {
-    pub fn new(url: Url, html: &str, fetcher: &Fetcher, dpr: f32) -> Page {
-        let doc = cs_html::parse_document(html, false);
-        let mut base = url.clone();
-        if let Some(b) = doc
-            .elements_by_tag(ROOT, "base")
-            .into_iter()
-            .find_map(|b| doc.attr(b, "href").map(str::to_string))
-        {
-            if let Ok(u) = url.join(&b) {
-                base = u;
-            }
-        }
+    /// A page for `html`. With `scripting` the document starts empty and
+    /// the tab drives [`Page::parser`]; otherwise it is parsed at once.
+    pub fn new(url: Url, html: &str, fetcher: &Fetcher, dpr: f32, scripting: bool) -> Page {
+        let (doc, parser) = if scripting {
+            (Document::new(), Some(cs_html::Parser::new(html, true)))
+        } else {
+            (cs_html::parse_document(html, false), None)
+        };
+        let base = url.clone();
         let mut p = Page {
             url,
             base,
@@ -177,9 +403,43 @@ impl Page {
             has_hover_rules: false,
             restore_scroll: None,
             target: None,
+            parse: if scripting {
+                ParseState::Parsing
+            } else {
+                ParseState::Done
+            },
+            parser,
+            ready: if scripting {
+                Ready::Loading
+            } else {
+                Ready::Complete
+            },
+            styled_version: 0,
+            synced_version: u64::MAX,
+            script_src: HashMap::new(),
+            deferred: VecDeque::new(),
+            async_scripts: Vec::new(),
+            dcl_fired: !scripting,
+            load_fired: !scripting,
+            inline_handlers: HashSet::new(),
+            base_set: false,
         };
-        p.discover(fetcher, dpr);
+        p.sync_resources(fetcher, dpr);
         p
+    }
+
+    /// The document changed since styles were computed: restyle.
+    pub fn note_dom_changes(&mut self) {
+        if self.doc.version != self.styled_version {
+            self.style_dirty = true;
+        }
+    }
+
+    /// Fetch a script for element `n` (counted in the load progress).
+    pub fn fetch_script(&mut self, fetcher: &Fetcher, n: NodeId, url: Url) {
+        let mut r = Request::get(url);
+        r.headers.set("Accept", "*/*");
+        self.submit(fetcher, r, Res::Script(n));
     }
 
     pub fn title(&self) -> String {
@@ -196,13 +456,41 @@ impl Page {
         self.total += 1;
     }
 
-    fn discover(&mut self, fetcher: &Fetcher, dpr: f32) {
+    /// Bring stylesheets, images and the base URL in line with the
+    /// document (after parsing steps and scripts). Cheap when nothing
+    /// changed.
+    pub fn sync_resources(&mut self, fetcher: &Fetcher, dpr: f32) {
+        if self.synced_version == self.doc.version {
+            return;
+        }
+        self.synced_version = self.doc.version;
         let nodes: Vec<NodeId> = self.doc.descendants(ROOT).collect();
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut changed = false;
         for n in nodes {
-            let Some(tag) = self.doc.tag(n).map(str::to_string) else {
+            let Some(e) = self.doc.element(n) else {
                 continue;
             };
+            for a in &e.attrs {
+                if let Some(ev) = a.name.strip_prefix("on") {
+                    if !self.inline_handlers.contains(ev) {
+                        self.inline_handlers.insert(ev.to_string());
+                    }
+                }
+            }
+            if e.ns != Namespace::Html {
+                continue;
+            }
+            let tag = e.name.clone();
             match tag.as_str() {
+                "base" if !self.base_set => {
+                    if let Some(href) = self.doc.attr(n, "href") {
+                        if let Ok(u) = self.url.join(href.trim()) {
+                            self.base = u;
+                        }
+                        self.base_set = true;
+                    }
+                }
                 "style" => {
                     if self
                         .doc
@@ -213,16 +501,34 @@ impl Page {
                     }
                     let css = self.doc.text_content(n);
                     let media = self.doc.attr(n, "media").map(str::to_string);
-                    self.sheets.push(Sheet {
-                        base: self.base.clone(),
-                        css: Some(css),
-                        media,
-                        pending: false,
-                        imports: Vec::new(),
-                        is_import: false,
-                    });
-                    let i = self.sheets.len() - 1;
-                    self.scan_imports(i, fetcher);
+                    seen.insert(n);
+                    match self
+                        .sheets
+                        .iter()
+                        .position(|s| s.node == Some(n) && !s.disabled)
+                    {
+                        Some(i)
+                            if self.sheets[i].source == css && self.sheets[i].media == media => {}
+                        old => {
+                            if let Some(i) = old {
+                                self.sheets[i].disabled = true;
+                            }
+                            self.sheets.push(Sheet {
+                                base: self.base.clone(),
+                                css: Some(css.clone()),
+                                media,
+                                pending: false,
+                                imports: Vec::new(),
+                                is_import: false,
+                                node: Some(n),
+                                source: css,
+                                disabled: false,
+                            });
+                            let i = self.sheets.len() - 1;
+                            self.scan_imports(i, fetcher);
+                            changed = true;
+                        }
+                    }
                 }
                 "link" => {
                     let rel = self.doc.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
@@ -239,20 +545,39 @@ impl Page {
                     let Ok(u) = self.base.join(href.trim()) else {
                         continue;
                     };
-                    if self.sheets.len() >= MAX_SHEETS {
-                        continue;
-                    }
                     let media = self.doc.attr(n, "media").map(str::to_string);
-                    self.sheets.push(Sheet {
-                        base: u.clone(),
-                        css: None,
-                        media,
-                        pending: true,
-                        imports: Vec::new(),
-                        is_import: false,
-                    });
-                    let i = self.sheets.len() - 1;
-                    self.submit(fetcher, css_request(u), Res::Sheet(i));
+                    let key = u.to_string();
+                    seen.insert(n);
+                    match self
+                        .sheets
+                        .iter()
+                        .position(|s| s.node == Some(n) && !s.disabled)
+                    {
+                        Some(i)
+                            if self.sheets[i].source == key && self.sheets[i].media == media => {}
+                        old => {
+                            if let Some(i) = old {
+                                self.sheets[i].disabled = true;
+                            }
+                            if self.sheets.len() >= MAX_SHEETS {
+                                continue;
+                            }
+                            self.sheets.push(Sheet {
+                                base: u.clone(),
+                                css: None,
+                                media,
+                                pending: true,
+                                imports: Vec::new(),
+                                is_import: false,
+                                node: Some(n),
+                                source: key,
+                                disabled: false,
+                            });
+                            let i = self.sheets.len() - 1;
+                            self.submit(fetcher, css_request(u), Res::Sheet(i));
+                            changed = true;
+                        }
+                    }
                 }
                 "img" => {
                     if let Some((src, density)) = pick_src(&self.doc, n, dpr) {
@@ -274,12 +599,32 @@ impl Page {
                 _ => {}
             }
         }
+        for sh in self.sheets.iter_mut() {
+            if let Some(n) = sh.node {
+                if !sh.disabled && !seen.contains(&n) {
+                    sh.disabled = true;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.sheets_dirty = true;
+            self.style_dirty = true;
+        }
     }
 
     fn want_image(&mut self, n: NodeId, src: &str, density: f32, fetcher: &Fetcher) {
         let Ok(u) = self.base.join(src) else { return };
         let key = u.to_string();
+        if self
+            .img_nodes
+            .get(&n)
+            .is_some_and(|(k, d)| *k == key && *d == density)
+        {
+            return;
+        }
         self.img_nodes.insert(n, (key.clone(), density));
+        self.layout_dirty = true;
         if !self.images.contains_key(&key) {
             if self.images.len() >= MAX_IMAGES {
                 self.images.insert(key, Img::Failed);
@@ -338,6 +683,9 @@ impl Page {
                 pending: true,
                 imports: Vec::new(),
                 is_import: true,
+                node: None,
+                source: String::new(),
+                disabled: false,
             });
             let j = self.sheets.len() - 1;
             self.sheets[i].imports.push(j);
@@ -347,7 +695,8 @@ impl Page {
 
     /// Stylesheets still loading that should delay the first render.
     pub fn render_blocked(&self) -> bool {
-        self.created.elapsed() < BLOCKING_TIMEOUT && self.sheets.iter().any(|s| s.pending)
+        self.created.elapsed() < BLOCKING_TIMEOUT
+            && self.sheets.iter().any(|s| s.pending && !s.disabled)
     }
 
     pub fn loading(&self) -> bool {
@@ -387,11 +736,20 @@ impl Page {
                         .map(|s| s.base.to_string())
                         .unwrap_or_default(),
                     Res::Image(u) => u.clone(),
+                    Res::Script(n) => self.doc.attr(*n, "src").unwrap_or("").to_string(),
                 }
             )),
             _ => None,
         };
         match res {
+            Res::Script(n) => {
+                let r = match result {
+                    Ok(r) if r.ok() => Ok(r.text()),
+                    Ok(r) => Err(format!("HTTP {} {}", r.status, r.status_text)),
+                    Err(e) => Err(e.message),
+                };
+                self.script_src.insert(n, r);
+            }
             Res::Sheet(i) => {
                 let css = match result {
                     Ok(r) if r.ok() => Some(cs_net::charset::decode(
@@ -462,12 +820,30 @@ impl Page {
             }
             out.push(i);
         }
+        // top-level sheets in document order
+        let pos: HashMap<NodeId, usize> = self
+            .doc
+            .descendants(ROOT)
+            .enumerate()
+            .map(|(i, n)| (n, i))
+            .collect();
+        let mut top: Vec<(usize, usize)> = (0..self.sheets.len())
+            .filter(|&i| !self.sheets[i].is_import && !self.sheets[i].disabled)
+            .map(|i| {
+                (
+                    self.sheets[i]
+                        .node
+                        .and_then(|n| pos.get(&n).copied())
+                        .unwrap_or(usize::MAX),
+                    i,
+                )
+            })
+            .collect();
+        top.sort();
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        for i in 0..self.sheets.len() {
-            if !self.sheets[i].is_import {
-                visit(self, i, &mut out, &mut seen);
-            }
+        for (_, i) in top {
+            visit(self, i, &mut out, &mut seen);
         }
         out
     }
@@ -502,6 +878,7 @@ impl Page {
             self.rebuild_cascade(media);
             self.sheets_dirty = false;
         }
+        self.styled_version = self.doc.version;
         let styles = self.cascade.compute(&self.doc, media, state);
         let mut bgs: Vec<String> = Vec::new();
         for s in styles

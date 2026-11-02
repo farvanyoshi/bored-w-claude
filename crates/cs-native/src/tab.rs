@@ -1,6 +1,12 @@
 //! A native-engine tab: navigation and history, mouse and keyboard input
 //! (hover, links, focus, form editing and submission), find-in-page, hint
-//! targets, and frame production.
+//! targets, and frame production. With JavaScript on, input becomes DOM
+//! events first and the default actions run only when they aren't
+//! prevented; [`scripting`] runs the page's scripts.
+
+mod scripting;
+
+pub use scripting::in_js_task;
 
 use std::cell::{Ref, RefCell};
 use std::collections::HashSet;
@@ -19,6 +25,7 @@ use cs_net::fetch::{FetchResult, Fetcher};
 use cs_net::http::Request;
 use cs_net::url::Url;
 
+use crate::js::{mods_bits, Js};
 use crate::page::Page;
 use crate::{Decoder, Shared};
 
@@ -29,6 +36,9 @@ const HOVER_RESTYLE_DELAY: Duration = Duration::from_millis(40);
 struct HistEntry {
     url: String,
     scroll_y: f32,
+    /// The document the entry belongs to (`pushState` and fragment entries
+    /// share their document's id, so moving between them doesn't reload).
+    doc: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,7 +57,7 @@ struct PendingNav {
 
 pub(crate) struct TabCore {
     shared: Arc<Shared>,
-    fetcher: Fetcher,
+    fetcher: Rc<Fetcher>,
     decoder: Decoder,
     viewport: Viewport,
     zoom: f32,
@@ -76,6 +86,16 @@ pub(crate) struct TabCore {
     last_render: Instant,
     restyle_at: Option<Instant>,
     closed: bool,
+    /// The page's JavaScript (None when off, or after the engine failed).
+    js: Option<Js>,
+    /// URL of the previous document (`document.referrer`).
+    referrer: String,
+    /// The focused control's value when it got focus (for `change`).
+    focus_value: Option<String>,
+    /// Id of the current document (see [`HistEntry::doc`]).
+    doc_seq: u64,
+    next_dialog: u64,
+    module_warned: bool,
 }
 
 fn esc(s: &str) -> String {
@@ -118,7 +138,7 @@ fn is_text_input_type(t: &str) -> bool {
 
 impl TabCore {
     pub fn new(shared: Arc<Shared>, viewport: Viewport) -> TabCore {
-        let fetcher = Fetcher::new(shared.client.clone(), 6, shared.waker.clone());
+        let fetcher = Rc::new(Fetcher::new(shared.client.clone(), 6, shared.waker.clone()));
         let decoder = Decoder::new(2, shared.waker.clone());
         TabCore {
             shared,
@@ -151,7 +171,17 @@ impl TabCore {
             last_render: Instant::now() - Duration::from_secs(1),
             restyle_at: None,
             closed: false,
+            js: None,
+            referrer: String::new(),
+            focus_value: None,
+            doc_seq: 0,
+            next_dialog: 0,
+            module_warned: false,
         }
+    }
+
+    fn javascript_enabled(&self) -> bool {
+        !self.shared.opts.disable_javascript
     }
 
     fn scale(&self) -> f32 {
@@ -239,9 +269,9 @@ impl TabCore {
         };
         match u.scheme.as_str() {
             "javascript" => {
-                self.events.push(TabEvent::StatusText(Some(
-                    "javascript: links need the JS engine (press E for Chromium)".into(),
-                )));
+                if !self.run_js_url(url) {
+                    self.events.push(TabEvent::StatusText(Some("javascript: links need JavaScript, which is off for this page (press E for Chromium)".into())));
+                }
                 return;
             }
             "mailto" | "tel" | "sms" => {
@@ -267,11 +297,16 @@ impl TabCore {
                     self.history.push(HistEntry {
                         url: u.to_string(),
                         scroll_y: 0.0,
+                        doc: self.doc_seq,
                     });
                     self.index = self.history.len() - 1;
                     self.url = u.to_string();
+                    if let Some(p) = self.page.as_mut() {
+                        p.url = u.clone();
+                    }
                     self.events.push(TabEvent::UrlChanged(self.url.clone()));
                     self.loading_event();
+                    self.js_task(|js| js.popstate(true));
                     return;
                 }
             }
@@ -386,10 +421,31 @@ impl TabCore {
             }
         };
         let dpr = self.scale();
-        let mut page = Page::new(final_url.clone(), &html, &self.fetcher, dpr);
+        self.referrer = self
+            .page
+            .as_ref()
+            .map(|p| p.url.without_fragment().to_string())
+            .unwrap_or_default();
+        // a fresh VM per document
+        self.js = None;
+        if self.javascript_enabled() {
+            match Js::new() {
+                Ok(js) => self.js = Some(js),
+                Err(e) => self.events.push(TabEvent::Console {
+                    level: cs_api::LogLevel::Error,
+                    message: format!("JavaScript failed to start: {e}"),
+                    source: String::new(),
+                    line: 0,
+                }),
+            }
+        }
+        let scripting = self.js.is_some();
+        let mut page = Page::new(final_url.clone(), &html, &self.fetcher, dpr, scripting);
+        self.doc_seq += 1;
         let entry = HistEntry {
             url: final_url.to_string(),
             scroll_y: 0.0,
+            doc: self.doc_seq,
         };
         match nav.kind {
             NavKind::Push => {
@@ -411,6 +467,7 @@ impl TabCore {
                 self.index = i.min(self.history.len().saturating_sub(1));
                 if let Some(e) = self.history.get_mut(self.index) {
                     e.url = final_url.to_string();
+                    e.doc = self.doc_seq;
                 }
             }
         }
@@ -420,6 +477,7 @@ impl TabCore {
         }
         self.title = page.title();
         self.page = Some(page);
+        self.focus_value = None;
         self.hover = None;
         self.pressed = None;
         self.restyle_at = None;
@@ -471,6 +529,8 @@ impl TabCore {
                 line: 0,
             });
         }
+        self.pump_scripts();
+        self.pump_timers();
         if let Some(t) = self.restyle_at {
             if Instant::now() >= t {
                 self.restyle_at = None;
@@ -479,6 +539,7 @@ impl TabCore {
                 }
             }
         }
+        self.pump_frames();
         self.render();
         self.update_loading();
     }
@@ -492,6 +553,9 @@ impl TabCore {
         }
         if !p.rendered {
             t = Some(Instant::now() + Duration::from_millis(50));
+        }
+        if let Some(j) = self.js_wakeup() {
+            t = Some(t.map_or(j, |x| x.min(j)));
         }
         t
     }
@@ -685,18 +749,18 @@ impl TabCore {
             return false;
         };
         let d = &p.doc;
-        if d.attr(n, "disabled").is_some() {
+        // tabindex="-1" elements are focusable by script but not by Tab/click
+        if d.attr(n, "tabindex")
+            .and_then(|t| t.trim().parse::<i32>().ok())
+            .is_some_and(|v| v < 0)
+            && !matches!(
+                d.tag(n),
+                Some("input" | "textarea" | "select" | "button" | "a")
+            )
+        {
             return false;
         }
-        match d.tag(n).unwrap_or("") {
-            "input" => self.input_type(n) != "hidden",
-            "textarea" | "select" | "button" | "summary" => true,
-            "a" | "area" => d.attr(n, "href").is_some(),
-            _ => d
-                .attr(n, "tabindex")
-                .map(|t| t.trim().parse::<i32>().map(|v| v >= 0).unwrap_or(false))
-                .unwrap_or(false),
-        }
+        crate::page::is_focusable(d, n)
     }
 
     fn focusable_ancestor(&self, n: NodeId) -> Option<NodeId> {
@@ -712,27 +776,17 @@ impl TabCore {
     }
 
     fn value_of(&self, n: NodeId) -> String {
-        let Some(p) = self.page.as_ref() else {
-            return String::new();
-        };
-        if let Some(v) = p.doc.values.get(&n) {
-            return v.clone();
-        }
-        if p.doc.is(n, "textarea") {
-            return p.doc.text_content(n);
-        }
-        p.doc.attr(n, "value").unwrap_or("").to_string()
+        self.page
+            .as_ref()
+            .map(|p| crate::page::value_of(&p.doc, n))
+            .unwrap_or_default()
     }
 
     fn checked_of(&self, n: NodeId) -> bool {
-        let Some(p) = self.page.as_ref() else {
-            return false;
-        };
-        p.doc
-            .checked
-            .get(&n)
-            .copied()
-            .unwrap_or(p.doc.attr(n, "checked").is_some())
+        self.page
+            .as_ref()
+            .map(|p| crate::page::checked_of(&p.doc, n))
+            .unwrap_or(false)
     }
 
     fn cursor_for(&self, hit: Option<NodeId>) -> CursorShape {
@@ -810,7 +864,13 @@ impl TabCore {
         if n == self.focus {
             return;
         }
+        let old = self.focus;
+        let changed = match (old, self.focus_value.take()) {
+            (Some(o), Some(v)) => self.is_text_control(o) && v != self.value_of(o),
+            _ => false,
+        };
         self.focus = n;
+        self.focus_value = n.map(|f| self.value_of(f));
         let editable = n.map(|n| self.is_text_control(n)).unwrap_or(false);
         if let Some(f) = n {
             self.caret = self.value_of(f).len();
@@ -823,10 +883,225 @@ impl TabCore {
             p.style_dirty = true;
             p.paint_dirty = true;
         }
+        if self.js_on() {
+            self.js_task(|js| {
+                if let Some(o) = old {
+                    if changed {
+                        js.simple(Some(o), "change", true, false);
+                    }
+                    js.focus_event(o, "blur", n);
+                    js.focus_event(o, "focusout", n);
+                }
+                if let Some(f) = n {
+                    js.focus_event(f, "focus", old);
+                    js.focus_event(f, "focusin", old);
+                }
+            });
+        }
+    }
+
+    /// Submit a form: with JavaScript the `submit` event comes first and
+    /// may cancel it.
+    fn request_submit(&mut self, form: Option<NodeId>, submitter: Option<NodeId>) {
+        let Some(f) = form else { return };
+        if self.js_on() {
+            // dom.js fires `submit` and, unless prevented, queues the submission
+            self.js_task(|js| js.submit(f, submitter));
+        } else {
+            self.submit_form(Some(f), submitter);
+        }
+    }
+
+    /// The pointer as a DOM event in CSS px.
+    fn mouse_js(&mut self, ev: &MouseInput) {
+        let s = self.scale();
+        let (cx, cy) = (ev.x / s, ev.y / s);
+        let mods = mods_bits(&ev.mods);
+        // DOM `buttons`: 1 left, 2 right, 4 middle
+        let buttons = ((ev.buttons & 1) | ((ev.buttons & 2) << 1) | ((ev.buttons & 4) >> 1)) as i32;
+        let dom_button = |b: MouseButton| match b {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+            MouseButton::Back => 3,
+            MouseButton::Forward => 4,
+        };
+        match ev.kind {
+            MouseKind::Move | MouseKind::Leave => {
+                let h = if ev.kind == MouseKind::Leave {
+                    None
+                } else {
+                    self.hit(ev.x, ev.y)
+                };
+                let old_t = self.event_target(self.hover);
+                let new_t = self.event_target(h);
+                self.set_hover(h);
+                let hover_types = [
+                    "mouseover",
+                    "mouseout",
+                    "mouseenter",
+                    "mouseleave",
+                    "pointerover",
+                    "pointerout",
+                    "pointerenter",
+                    "pointerleave",
+                ];
+                if old_t != new_t && hover_types.iter().any(|t| self.js_wants(t)) {
+                    self.js_task(|js| js.hover(old_t, new_t, cx, cy, mods));
+                }
+                if let Some(t) = new_t {
+                    if ev.kind == MouseKind::Move
+                        && (self.js_wants("mousemove") || self.js_wants("pointermove"))
+                    {
+                        self.js_task(|js| {
+                            js.mouse(t, "mousemove", cx, cy, 0, buttons, mods, 0, None)
+                        });
+                    }
+                }
+            }
+            MouseKind::Down(b) => {
+                if b == MouseButton::Back || b == MouseButton::Forward {
+                    self.go(if b == MouseButton::Back { -1 } else { 1 });
+                    return;
+                }
+                let h = self.hit(ev.x, ev.y);
+                let t = self.event_target(h);
+                let detail = ev.click_count.max(1) as i32;
+                let ok = match t {
+                    Some(t) => self
+                        .js_task(|js| {
+                            js.mouse(
+                                t,
+                                "mousedown",
+                                cx,
+                                cy,
+                                dom_button(b),
+                                buttons,
+                                mods,
+                                detail,
+                                None,
+                            )
+                        })
+                        .unwrap_or(true),
+                    None => true,
+                };
+                if b == MouseButton::Left {
+                    self.pressed = h;
+                    if ok {
+                        let f = h.and_then(|n| self.focusable_ancestor(n));
+                        self.set_focus(f);
+                        if let (Some(f), true) = (f, self.editable) {
+                            self.place_caret(f, ev.x);
+                        }
+                    }
+                }
+            }
+            MouseKind::Up(b) => {
+                if b == MouseButton::Back || b == MouseButton::Forward {
+                    return;
+                }
+                let h = self.hit(ev.x, ev.y);
+                let t = self.event_target(h);
+                let detail = ev.click_count.max(1) as i32;
+                if let Some(t) = t {
+                    self.js_task(|js| {
+                        js.mouse(
+                            t,
+                            "mouseup",
+                            cx,
+                            cy,
+                            dom_button(b),
+                            buttons,
+                            mods,
+                            detail,
+                            None,
+                        )
+                    });
+                }
+                match b {
+                    MouseButton::Left => {
+                        let pressed = self.pressed.take();
+                        if let (Some(h), Some(p), Some(t)) = (h, pressed, t) {
+                            let same = h == p
+                                || self.link_element(h).is_some()
+                                    && self.link_element(h) == self.link_element(p)
+                                || self.focusable_ancestor(h) == self.focusable_ancestor(p);
+                            if same {
+                                // the click hook also runs the default action
+                                self.js_task(|js| {
+                                    js.mouse(t, "click", cx, cy, 0, buttons, mods, detail, None)
+                                });
+                                if ev.click_count == 2 {
+                                    self.js_task(|js| {
+                                        js.mouse(t, "dblclick", cx, cy, 0, buttons, mods, 2, None)
+                                    });
+                                }
+                            }
+                        }
+                        if let Some(p) = self.page.as_mut() {
+                            if p.has_hover_rules {
+                                p.style_dirty = true;
+                            }
+                        }
+                    }
+                    MouseButton::Middle => {
+                        if let Some(t) = t {
+                            let ok = self
+                                .js_task(|js| {
+                                    js.mouse(t, "auxclick", cx, cy, 1, buttons, mods, 1, None)
+                                })
+                                .unwrap_or(true);
+                            if ok {
+                                if let Some(url) = self.link_for(t) {
+                                    self.events.push(TabEvent::OpenTab {
+                                        url,
+                                        background: true,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    MouseButton::Right => {
+                        if let Some(t) = t {
+                            self.js_task(|js| {
+                                js.mouse(t, "contextmenu", cx, cy, 2, buttons, mods, 1, None)
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            MouseKind::Wheel { dx, dy } => {
+                let (fx, fy) = if ev.mods.shift { (dy, dx) } else { (dx, dy) };
+                let t = self.event_target(self.hit(ev.x, ev.y));
+                let ok = match t {
+                    Some(t) if self.js_wants("wheel") => self
+                        .js_task(|js| {
+                            js.wheel(
+                                t,
+                                fx as f64 * NOTCH as f64,
+                                fy as f64 * NOTCH as f64,
+                                cx,
+                                cy,
+                                mods,
+                            )
+                        })
+                        .unwrap_or(true),
+                    _ => true,
+                };
+                if ok {
+                    self.scroll_by(fx as f32 * NOTCH, fy as f32 * NOTCH);
+                }
+            }
+        }
     }
 
     pub fn mouse(&mut self, ev: &MouseInput) {
         if self.page.is_none() {
+            return;
+        }
+        if self.js_on() {
+            self.mouse_js(ev);
             return;
         }
         match ev.kind {
@@ -930,6 +1205,13 @@ impl TabCore {
             p.paint_dirty = true;
             // the element under the pointer changes as content moves
             self.hover = None;
+            self.fire_scroll();
+        }
+    }
+
+    fn fire_scroll(&mut self) {
+        if self.js_wants("scroll") {
+            self.js_task(|js| js.simple(Some(cs_dom::ROOT), "scroll", true, false));
         }
     }
 
@@ -970,6 +1252,14 @@ impl TabCore {
     }
 
     fn activate(&mut self, n: NodeId, mods: Modifiers) {
+        if self.js_on() {
+            // a click event; dom.js runs the activation behaviour
+            if let Some(t) = self.event_target(Some(n)) {
+                let m = mods_bits(&mods);
+                self.js_task(|js| js.mouse(t, "click", 0.0, 0.0, 0, 0, m, 0, None));
+            }
+            return;
+        }
         let Some(p) = self.page.as_ref() else { return };
         let chain: Vec<NodeId> = {
             let mut v = Vec::new();
@@ -1088,7 +1378,7 @@ impl TabCore {
                 }
                 "submit" | "image" => {
                     let f = self.form_of(n);
-                    self.submit_form(f, Some(n));
+                    self.request_submit(f, Some(n));
                 }
                 "reset" => {
                     if let Some(f) = self.form_of(n) {
@@ -1112,7 +1402,7 @@ impl TabCore {
                     "button" => {}
                     _ => {
                         let f = self.form_of(n);
-                        self.submit_form(f, Some(n));
+                        self.request_submit(f, Some(n));
                     }
                 }
             }
@@ -1155,19 +1445,9 @@ impl TabCore {
     }
 
     fn selected_index(&self, sel: NodeId) -> usize {
-        let Some(p) = self.page.as_ref() else {
-            return 0;
-        };
-        let all: Vec<NodeId> = p
-            .doc
-            .descendants(sel)
-            .filter(|&o| p.doc.is(o, "option"))
-            .collect();
-        if let Some(i) = p.doc.values.get(&sel).and_then(|v| v.parse::<usize>().ok()) {
-            return i.min(all.len().saturating_sub(1));
-        }
-        all.iter()
-            .position(|&o| p.doc.attr(o, "selected").is_some())
+        self.page
+            .as_ref()
+            .map(|p| crate::page::selected_index(&p.doc, sel).max(0) as usize)
             .unwrap_or(0)
     }
 
@@ -1465,7 +1745,7 @@ impl TabCore {
                     c += 1;
                 } else {
                     let form = self.form_of(f);
-                    self.submit_form(form, None);
+                    self.request_submit(form, None);
                     return true;
                 }
             }
@@ -1485,7 +1765,49 @@ impl TabCore {
     }
 
     pub fn key(&mut self, k: &KeyInput) {
-        if self.page.is_none() || self.edit_key(k) {
+        if self.page.is_none() {
+            return;
+        }
+        if !self.js_on() {
+            self.key_default(k);
+            return;
+        }
+        let target = self.focus;
+        let (key, code) = key_names(k);
+        let mods = mods_bits(&k.mods);
+        let ok = self
+            .js_task(|js| js.key(target, "keydown", &key, &code, mods))
+            .unwrap_or(true);
+        let printable =
+            matches!(k.key, Key::Char(_)) && !k.mods.ctrl && !k.mods.alt && !k.mods.meta
+                || k.key == Key::Enter;
+        let ok = ok
+            && (!printable
+                || self
+                    .js_task(|js| js.key(target, "keypress", &key, &code, mods))
+                    .unwrap_or(true));
+        if ok {
+            let edited = self.focus.filter(|&f| self.is_text_control(f));
+            let before = edited.map(|f| self.value_of(f));
+            self.key_default(k);
+            if let (Some(f), Some(before)) = (edited, before) {
+                if self.page.is_some() && self.value_of(f) != before {
+                    let (data, ty) = match k.key {
+                        Key::Char(c) if printable => (Some(c.to_string()), "insertText"),
+                        Key::Enter => (None, "insertLineBreak"),
+                        Key::Backspace => (None, "deleteContentBackward"),
+                        Key::Delete => (None, "deleteContentForward"),
+                        _ => (None, "insertText"),
+                    };
+                    self.js_task(|js| js.input(f, data.as_deref(), ty));
+                }
+            }
+        }
+        self.js_task(|js| js.key(target, "keyup", &key, &code, mods));
+    }
+
+    fn key_default(&mut self, k: &KeyInput) {
+        if self.edit_key(k) {
             return;
         }
         let (_, vh) = self.css_size();
@@ -1503,7 +1825,15 @@ impl TabCore {
             Key::Escape => self.set_focus(None),
             Key::Enter => {
                 if let Some(f) = self.focus {
-                    self.activate(f, k.mods);
+                    // Enter on a checkbox or radio submits its form; Space toggles it
+                    let checkable = self.page.as_ref().is_some_and(|p| p.doc.is(f, "input"))
+                        && matches!(self.input_type(f).as_str(), "checkbox" | "radio");
+                    if checkable {
+                        let form = self.form_of(f);
+                        self.request_submit(form, None);
+                    } else {
+                        self.activate(f, k.mods);
+                    }
                 }
             }
             Key::Char(' ') if !k.mods.ctrl => {
@@ -1550,6 +1880,9 @@ impl TabCore {
         v.insert_str(c, &text);
         self.caret = c + text.len();
         self.set_value(f, v);
+        if self.js_on() {
+            self.js_task(|js| js.input(f, Some(&text), "insertFromPaste"));
+        }
     }
 
     fn scroll_edge(&mut self, bottom: bool) {
@@ -1571,15 +1904,17 @@ impl TabCore {
         if let (Some(p), Some(e)) = (&self.page, self.history.get_mut(self.index)) {
             e.scroll_y = p.scroll_y;
         }
-        // fragment-only history steps stay in the document
-        if let (Some(p), Ok(u)) = (&self.page, Url::parse(&url)) {
-            if p.url.without_fragment().to_string() == u.without_fragment().to_string()
-                && self.nav.is_none()
-            {
+        // entries of the current document (fragments, pushState) don't reload
+        if let (Some(_), Ok(u)) = (&self.page, Url::parse(&url)) {
+            if self.history[i].doc == self.doc_seq && self.nav.is_none() {
                 self.index = i;
                 let (vw, vh) = self.css_size();
                 let p = self.page.as_mut().unwrap();
+                let hash_changed = p.url.without_fragment().to_string()
+                    == u.without_fragment().to_string()
+                    && p.url.fragment != u.fragment;
                 p.target = u.fragment.as_deref().and_then(|f| p.anchor(f));
+                p.url = u;
                 p.scroll_y = restore;
                 p.clamp_scroll(vw, vh);
                 p.paint_dirty = true;
@@ -1587,6 +1922,7 @@ impl TabCore {
                 self.url = url;
                 self.events.push(TabEvent::UrlChanged(self.url.clone()));
                 self.loading_event();
+                self.js_task(|js| js.popstate(hash_changed));
                 return;
             }
         }
@@ -1781,6 +2117,13 @@ impl TabCore {
     fn eval(&mut self, code: &str) -> u64 {
         let id = self.next_js;
         self.next_js += 1;
+        if self.js_on() {
+            let result = self.js_task(|js| js.eval_repl(code)).unwrap_or_else(|| {
+                Err("the JavaScript engine failed; scripts are off for this page".into())
+            });
+            self.events.push(TabEvent::JsResult { id, result });
+            return id;
+        }
         let c = code.trim();
         // the shell's own scroll helpers work without a JS engine
         if c.starts_with("window.scrollTo(0,0)") {
@@ -1796,9 +2139,23 @@ impl TabCore {
                 result: Ok("undefined".into()),
             });
         } else {
-            self.events.push(TabEvent::JsResult { id, result: Err("JavaScript isn't available in the native engine yet (the kelp engine arrives in a later milestone). Press E to switch to Chromium.".into()) });
+            let why = if self.javascript_enabled() {
+                "JavaScript failed on this page"
+            } else {
+                "JavaScript is turned off (--no-js)"
+            };
+            self.events.push(TabEvent::JsResult {
+                id,
+                result: Err(format!("{why}; press E to switch to Chromium.")),
+            });
         }
         id
+    }
+
+    /// The `load` event has fired.
+    #[cfg(test)]
+    pub fn load_fired(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.load_fired)
     }
 
     /// Loaded, rendered and idle (for headless dumps).
@@ -1807,7 +2164,14 @@ impl TabCore {
             && self
                 .page
                 .as_ref()
-                .map(|p| p.rendered && !p.loading() && !p.layout_dirty && !p.style_dirty)
+                .map(|p| {
+                    p.rendered
+                        && !p.loading()
+                        && !p.layout_dirty
+                        && !p.style_dirty
+                        && p.parse == crate::page::ParseState::Done
+                        && p.dcl_fired
+                })
                 .unwrap_or(false)
     }
 
@@ -1974,6 +2338,9 @@ impl Tab for NativeTab {
         c.viewport = viewport;
         c.frame = Frame::new(viewport.width.max(1), viewport.height.max(1));
         c.relayout_all();
+        if c.js_on() {
+            c.js_task(|js| js.simple(None, "resize", false, false));
+        }
     }
 
     fn set_active(&mut self, active: bool) {
@@ -2050,5 +2417,52 @@ impl Tab for NativeTab {
         c.closed = true;
         c.page = None;
         c.nav = None;
+    }
+}
+
+/// DOM `key` and `code` for a terminal key.
+fn key_names(k: &KeyInput) -> (String, String) {
+    let named = |s: &str| (s.to_string(), s.to_string());
+    match k.key {
+        Key::Char(' ') => (" ".into(), "Space".into()),
+        Key::Char(c) => {
+            let code = if c.is_ascii_alphabetic() {
+                format!("Key{}", c.to_ascii_uppercase())
+            } else if c.is_ascii_digit() {
+                format!("Digit{c}")
+            } else {
+                match c {
+                    '-' => "Minus",
+                    '=' => "Equal",
+                    '[' => "BracketLeft",
+                    ']' => "BracketRight",
+                    '\\' => "Backslash",
+                    ';' => "Semicolon",
+                    '\'' => "Quote",
+                    ',' => "Comma",
+                    '.' => "Period",
+                    '/' => "Slash",
+                    '`' => "Backquote",
+                    _ => "",
+                }
+                .to_string()
+            };
+            (c.to_string(), code)
+        }
+        Key::Enter => named("Enter"),
+        Key::Tab | Key::BackTab => named("Tab"),
+        Key::Backspace => named("Backspace"),
+        Key::Escape => named("Escape"),
+        Key::Up => named("ArrowUp"),
+        Key::Down => named("ArrowDown"),
+        Key::Left => named("ArrowLeft"),
+        Key::Right => named("ArrowRight"),
+        Key::Home => named("Home"),
+        Key::End => named("End"),
+        Key::PageUp => named("PageUp"),
+        Key::PageDown => named("PageDown"),
+        Key::Insert => named("Insert"),
+        Key::Delete => named("Delete"),
+        Key::F(n) => named(&format!("F{n}")),
     }
 }

@@ -180,8 +180,17 @@ fn lp_zero(l: &cs_css::Lp) -> bool {
 }
 
 /// An in-flow block with no content whose top and bottom margins collapse
-/// through it (judged from the box tree, before layout).
+/// through it (judged from the box tree, before layout; memoized).
 fn is_empty_block(b: &LBox) -> bool {
+    if let Some(v) = b.empty.get() {
+        return v;
+    }
+    let v = empty_block_uncached(b);
+    b.empty.set(Some(v));
+    v
+}
+
+fn empty_block_uncached(b: &LBox) -> bool {
     if !b.is_in_flow_block() || is_bfc_root(b) || !is_flow_container(b) {
         return false;
     }

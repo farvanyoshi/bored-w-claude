@@ -341,6 +341,7 @@ dependencies = [
  "cs-layout",
  "cs-net",
  "cs-paint",
+ "kelp",
 ]
 
 [[package]]

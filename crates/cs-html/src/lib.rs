@@ -124,6 +124,7 @@ mod tests {
             Step::Script(s) => {
                 assert_eq!(doc.text_content(s), "w()");
                 p.write("<b>written</b>");
+                p.write("<i>in order</i>");
             }
             Step::Done => panic!("expected a script"),
         }
@@ -131,8 +132,41 @@ mod tests {
         let body = doc.body().unwrap();
         assert_eq!(
             serialize::inner_html(&doc, body),
-            "<b>written</b><p>after</p>"
+            "<b>written</b><i>in order</i><p>after</p>"
         );
+    }
+
+    #[test]
+    fn nesting_is_capped() {
+        // 100k unclosed divs: parsed in linear time, at most MAX_TREE_DEPTH deep
+        let html = "<div>".repeat(100_000) + "x";
+        let start = std::time::Instant::now();
+        let doc = parse_document(&html, false);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        let depth = doc
+            .descendants(ROOT)
+            .map(|n| doc.ancestors(n).count())
+            .max()
+            .unwrap();
+        assert!(depth <= builder::MAX_TREE_DEPTH + 2, "{depth}");
+        assert_eq!(
+            doc.descendants(ROOT).filter(|&n| doc.is(n, "div")).count(),
+            100_000
+        );
+        // serializing a deep tree doesn't recurse
+        let mut d = Document::new();
+        let mut cur = ROOT;
+        for _ in 0..200_000 {
+            let e = d.create_element("b", cs_dom::Namespace::Html, vec![]);
+            d.append_child(cur, e);
+            cur = e;
+        }
+        assert_eq!(
+            serialize::outer_html(&d, d.node(ROOT).first_child.unwrap()).len(),
+            7 * 200_000
+        );
+        let copy = d.deep_clone(ROOT);
+        assert_eq!(d.descendants(copy).count(), 200_001);
     }
 
     #[test]

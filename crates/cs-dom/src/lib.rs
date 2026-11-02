@@ -280,8 +280,12 @@ impl Document {
             }
             return;
         }
-        if child == parent || self.is_ancestor(child, parent) {
-            return; // would create a cycle
+        // a cycle needs `child` to contain `parent`; a leaf can't (and the
+        // ancestor walk would make building deep trees quadratic)
+        if child == parent
+            || (self.node(child).first_child.is_some() && self.is_ancestor(child, parent))
+        {
+            return;
         }
         self.detach(child);
         let reference = reference.filter(|r| self.node(*r).parent == Some(parent));
@@ -438,15 +442,39 @@ impl Document {
         (idx, n)
     }
 
+    /// Copy `id` and its subtree (iteratively: trees can be deep).
     pub fn deep_clone(&mut self, id: NodeId) -> NodeId {
-        let data = self.node(id).data.clone();
-        let copy = self.alloc(data);
-        let kids: Vec<NodeId> = self.children(id).collect();
-        for k in kids {
-            let kc = self.deep_clone(k);
-            self.append_child(copy, kc);
+        let root = self.alloc(self.node(id).data.clone());
+        let mut stack = vec![(id, root)];
+        while let Some((src, dst)) = stack.pop() {
+            let kids: Vec<NodeId> = self.children(src).collect();
+            for k in kids {
+                let c = self.alloc(self.node(k).data.clone());
+                self.append_child(dst, c);
+                stack.push((k, c));
+            }
         }
-        copy
+        root
+    }
+
+    /// A detached document node (`document.implementation.createHTMLDocument`,
+    /// `DOMParser`): its subtree lives in this arena but is never rendered.
+    pub fn create_document_node(&mut self) -> NodeId {
+        self.alloc(NodeData::Document)
+    }
+
+    /// Copy `id`'s subtree from another document into this one (detached).
+    pub fn import(&mut self, src: &Document, id: NodeId) -> NodeId {
+        let root = self.alloc(src.node(id).data.clone());
+        let mut stack = vec![(id, root)];
+        while let Some((s, d)) = stack.pop() {
+            for k in src.children(s) {
+                let c = self.alloc(src.node(k).data.clone());
+                self.append_child(d, c);
+                stack.push((k, c));
+            }
+        }
+        root
     }
 }
 
