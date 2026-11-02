@@ -141,6 +141,8 @@ fn repl() -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // the main thread has an 8 MiB stack; keep a margin for the CLI
+    kelp::stack::set_limit(6 << 20);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         None => repl(),

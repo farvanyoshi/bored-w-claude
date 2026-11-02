@@ -307,6 +307,9 @@ impl Parser {
     }
 
     fn statement_list_item(&mut self) -> R<Stmt> {
+        if !crate::stack::ok() {
+            return Err(self.err(crate::stack::MESSAGE));
+        }
         match &self.tok.t {
             T::Kw("function") => {
                 let start = self.tok.start;
@@ -390,6 +393,9 @@ impl Parser {
     }
 
     fn statement(&mut self) -> R<Stmt> {
+        if !crate::stack::ok() {
+            return Err(self.err(crate::stack::MESSAGE));
+        }
         let line = self.tok.line;
         match self.tok.t.clone() {
             T::P("{") => Ok(Stmt::Block(self.block()?)),
@@ -738,6 +744,9 @@ impl Parser {
     // ------------------------------------------------------------ patterns
 
     fn binding_target(&mut self) -> R<Pattern> {
+        if !crate::stack::ok() {
+            return Err(self.err(crate::stack::MESSAGE));
+        }
         if self.is("[") {
             self.array_binding()
         } else if self.is("{") {
@@ -1417,6 +1426,9 @@ impl Parser {
     }
 
     pub fn assignment(&mut self) -> R<Expr> {
+        if !crate::stack::ok() {
+            return Err(self.err(crate::stack::MESSAGE));
+        }
         if let Some(f) = self.try_arrow()? {
             return Ok(Expr::Function(Rc::new(f)));
         }
@@ -1493,6 +1505,9 @@ impl Parser {
     }
 
     fn binary(&mut self, min: u8) -> R<Expr> {
+        if !crate::stack::ok() {
+            return Err(self.err(crate::stack::MESSAGE));
+        }
         let mut left = self.unary()?;
         loop {
             let Some((op, prec, right_assoc)) = bin_op(&self.tok.t, self.no_in) else {
@@ -1512,6 +1527,9 @@ impl Parser {
     }
 
     fn unary(&mut self) -> R<Expr> {
+        if !crate::stack::ok() {
+            return Err(self.err(crate::stack::MESSAGE));
+        }
         let op = match &self.tok.t {
             T::P("!") => Some(UnOp::Not),
             T::P("~") => Some(UnOp::BitNot),
@@ -1613,6 +1631,9 @@ impl Parser {
     }
 
     fn new_expr(&mut self) -> R<Expr> {
+        if !crate::stack::ok() {
+            return Err(self.err(crate::stack::MESSAGE));
+        }
         let line = self.tok.line;
         self.bump()?;
         if self.eat(".")? {
@@ -2033,6 +2054,7 @@ fn prop_display_name(k: &PropName) -> Option<Name> {
 
 /// Parse a whole script.
 pub fn parse(src: &str) -> Result<Program, SyntaxError> {
+    let _entry = crate::stack::Entry::new();
     Parser::new(src)?.parse_program()
 }
 

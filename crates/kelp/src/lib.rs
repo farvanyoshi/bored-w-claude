@@ -29,6 +29,7 @@ pub mod promise;
 pub mod props;
 pub mod regex;
 pub mod regexp;
+pub mod stack;
 pub mod value;
 pub mod vm;
 

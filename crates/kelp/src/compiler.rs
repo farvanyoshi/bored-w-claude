@@ -78,6 +78,8 @@ struct Resolver {
     scopes: Vec<Scope>,
     refs: Vec<(usize, Name)>,
     strict_stack: Vec<bool>,
+    /// The program nests deeper than the stack guard allows.
+    too_deep: bool,
 }
 
 fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
@@ -234,6 +236,10 @@ impl Resolver {
 
     /// Visit expressions inside a pattern; `assign` records assignment targets.
     fn pattern(&mut self, p: &Pattern, s: usize, assign: bool) {
+        if !crate::stack::ok() {
+            self.too_deep = true;
+            return;
+        }
         match p {
             Pattern::Ident(n, _) => {
                 if assign {
@@ -270,6 +276,10 @@ impl Resolver {
     }
 
     fn stmt(&mut self, st: &Stmt, s: usize) {
+        if !crate::stack::ok() {
+            self.too_deep = true;
+            return;
+        }
         match st {
             Stmt::Expr(e, _) | Stmt::Throw(e, _) => self.expr(e, s),
             Stmt::Var(k, decls, _) => self.var_decl(*k, decls, s),
@@ -523,6 +533,10 @@ impl Resolver {
     }
 
     fn expr(&mut self, e: &Expr, s: usize) {
+        if !crate::stack::ok() {
+            self.too_deep = true;
+            return;
+        }
         match e {
             Expr::Num(_)
             | Expr::Str(_)
@@ -979,6 +993,12 @@ impl<'a> Gen<'a> {
     fn lexical_tdz(&mut self, _s: usize) {}
 
     fn stmt(&mut self, st: &'a Stmt) -> R<()> {
+        if !crate::stack::ok() {
+            return Err(CompileError {
+                msg: crate::stack::MESSAGE.into(),
+                line: self.line,
+            });
+        }
         match st {
             Stmt::Expr(e, line) => {
                 self.mark_line(*line);
@@ -1964,6 +1984,12 @@ impl<'a> Gen<'a> {
     }
 
     fn expr(&mut self, e: &'a Expr) -> R<()> {
+        if !crate::stack::ok() {
+            return Err(CompileError {
+                msg: crate::stack::MESSAGE.into(),
+                line: self.line,
+            });
+        }
         match e {
             Expr::Num(n) => self.num(*n),
             Expr::Str(s) => {
@@ -2856,12 +2882,20 @@ pub fn compile_program(
     file: &str,
     completion: bool,
 ) -> Result<Rc<Code>, CompileError> {
+    let _entry = crate::stack::Entry::new();
     let mut r = Resolver {
         scopes: Vec::new(),
         refs: Vec::new(),
         strict_stack: Vec::new(),
+        too_deep: false,
     };
     r.program(p);
+    if r.too_deep {
+        return Err(CompileError {
+            msg: crate::stack::MESSAGE.into(),
+            line: 0,
+        });
+    }
     r.finish();
     let s = p.scope.get() as usize;
     let mut g = Gen::new(

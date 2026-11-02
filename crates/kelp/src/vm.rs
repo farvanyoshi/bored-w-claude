@@ -797,6 +797,7 @@ impl Vm {
 
     /// Call `f` from Rust.
     pub fn call(&mut self, f: &Value, this: Value, args: &[Value]) -> JsResult {
+        let _entry = crate::stack::Entry::new();
         let Value::Obj(fo) = f else {
             let d = self.describe(f);
             return self.type_error(format!("{d} is not a function"));
@@ -804,7 +805,7 @@ impl Vm {
         let fo = *fo;
         match &self.heap.get(fo).kind {
             Kind::Closure(_) => {
-                if self.native_depth > MAX_NATIVE_DEPTH {
+                if self.native_depth > MAX_NATIVE_DEPTH || !crate::stack::ok() {
                     return self.throw(ErrKind::Range, "Maximum call stack size exceeded");
                 }
                 let fpos = self.stack.len();
@@ -834,6 +835,7 @@ impl Vm {
 
     /// `new f(...args)` from Rust.
     pub fn construct(&mut self, f: &Value, args: &[Value], new_target: Option<ObjRef>) -> JsResult {
+        let _entry = crate::stack::Entry::new();
         if !self.is_constructor(f) {
             let d = self.describe(f);
             return self.type_error(format!("{d} is not a constructor"));
@@ -849,7 +851,7 @@ impl Vm {
                     let p = self.proto_from_ctor(nt, self.realm.object_proto)?;
                     Value::Obj(self.new_object_with_proto(Some(p)))
                 };
-                if self.native_depth > MAX_NATIVE_DEPTH {
+                if self.native_depth > MAX_NATIVE_DEPTH || !crate::stack::ok() {
                     return self.throw(ErrKind::Range, "Maximum call stack size exceeded");
                 }
                 let fpos = self.stack.len();
@@ -898,7 +900,7 @@ impl Vm {
             Kind::Native(n) => n.f,
             _ => unreachable!(),
         };
-        if self.native_depth > MAX_NATIVE_DEPTH {
+        if self.native_depth > MAX_NATIVE_DEPTH || !crate::stack::ok() {
             return self.throw(ErrKind::Range, "Maximum call stack size exceeded");
         }
         self.native_depth += 1;
@@ -2800,7 +2802,8 @@ impl Vm {
 
     /// Run compiled top-level code.
     pub fn run_code(&mut self, code: Rc<Code>) -> JsResult {
-        if self.native_depth > MAX_NATIVE_DEPTH {
+        let _entry = crate::stack::Entry::new();
+        if self.native_depth > MAX_NATIVE_DEPTH || !crate::stack::ok() {
             return self.throw(ErrKind::Range, "Maximum call stack size exceeded");
         }
         let top = self.native_depth == 0;

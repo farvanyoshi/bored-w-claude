@@ -606,6 +606,7 @@ fn worker(root: PathBuf, timeout: Duration) {
     let t = std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
+            kelp::stack::set_limit(192 << 20);
             let stdin = std::io::stdin();
             let mut stdout = std::io::stdout().lock();
             for line in stdin.lock().lines() {
@@ -1222,6 +1223,7 @@ fn main() -> ExitCode {
     }
     if o.verbose {
         quiet_panics();
+        kelp::stack::set_limit(6 << 20);
         let mut ok = true;
         for rel in &tests {
             for (m, out) in run_file(&root, rel, o.timeout) {

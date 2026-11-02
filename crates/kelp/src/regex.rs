@@ -330,6 +330,9 @@ impl<'a> Parser<'a> {
     }
 
     fn disjunction(&mut self) -> PResult<Node> {
+        if !crate::stack::ok() {
+            return Err(crate::stack::MESSAGE.into());
+        }
         let mut alts = vec![self.alternative()?];
         while self.eat('|') {
             alts.push(self.alternative()?);
@@ -888,6 +891,9 @@ impl<'a> Parser<'a> {
 
     /// Body of `[...]` after the `[`: (set, negated).
     fn class_body(&mut self) -> PResult<(CharSet, bool)> {
+        if !crate::stack::ok() {
+            return Err(crate::stack::MESSAGE.into());
+        }
         let negated = self.eat('^');
         let mut set = CharSet::default();
         loop {
@@ -1450,6 +1456,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn node(&mut self, s: usize, n: &Node) -> PResult<()> {
+        if !crate::stack::ok() {
+            return Err(crate::stack::MESSAGE.into());
+        }
         let backward = self.subs[s].backward;
         match n {
             Node::Empty => {}
@@ -1706,6 +1715,7 @@ impl Regex {
     /// Compile `pattern` (UTF-16) with `flags`. Errors are SyntaxError
     /// messages.
     pub fn new(pattern: &[u16], flags: Flags) -> Result<Regex, String> {
+        let _entry = crate::stack::Entry::new();
         let u = flags.full_unicode();
         let chars: Vec<u32> = pattern.iter().map(|&x| x as u32).collect();
         let mut p = Parser {

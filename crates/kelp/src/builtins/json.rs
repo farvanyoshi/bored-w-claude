@@ -291,6 +291,9 @@ fn serialize(
     key: PropKey,
     out: &mut Vec<u16>,
 ) -> Result<bool, Value> {
+    if !crate::stack::ok() {
+        return vm.throw(ErrKind::Range, crate::stack::MESSAGE);
+    }
     let mut v = vm.get_prop(holder, &key, &Value::Obj(holder))?;
     if let Value::Obj(_) = v {
         let tj = vm.names.to_json.clone();

@@ -90,6 +90,7 @@ macro_rules! js_tests {
 
 js_tests!(
     basics,
+    limits,
     functions,
     objects,
     classes,
