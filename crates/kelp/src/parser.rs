@@ -1173,6 +1173,7 @@ impl Parser {
         let mut inst_fields = Vec::new();
         let mut static_stmts = Vec::new();
         let mut privates: Vec<Name> = Vec::new();
+        let mut field_keys: Vec<FieldKey> = Vec::new();
         while !self.eat("}")? {
             if self.eat(";")? {
                 continue;
@@ -1277,6 +1278,20 @@ impl Parser {
                     None
                 };
                 self.semi()?;
+                // A computed key is evaluated once, when the class is
+                // defined; the initializer reads the stored key.
+                let key = match key {
+                    PropName::Computed(expr) => {
+                        let name: Name = format!("%fieldkey{}", field_keys.len()).into();
+                        field_keys.push(FieldKey {
+                            before: members.len(),
+                            name: name.clone(),
+                            expr,
+                        });
+                        PropName::Computed(Rc::new(Expr::Ident(name, mline)))
+                    }
+                    k => k,
+                };
                 let st = Stmt::Field(key, value, mline);
                 if is_static {
                     static_stmts.push(st);
@@ -1345,6 +1360,7 @@ impl Parser {
             members,
             static_init,
             privates,
+            field_keys,
             scope: Cell::new(0),
             span: (start, end),
         }))

@@ -485,7 +485,6 @@ fn parse_date(vm: &Vm, s: &str) -> f64 {
 
 // ------------------------------------------------------------ formatting
 
-
 fn year_str(y: i64) -> String {
     if y < 0 {
         format!("-{:06}", -y)

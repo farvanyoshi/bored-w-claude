@@ -8,3 +8,7 @@ license.workspace = true
 [[bin]]
 name = "kelp"
 path = "src/bin/kelp.rs"
+
+[[bin]]
+name = "test262"
+path = "src/bin/test262.rs"

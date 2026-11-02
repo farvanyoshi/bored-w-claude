@@ -62,6 +62,44 @@ fn idx(i: usize) -> Value {
     Value::Num(i as f64)
 }
 
+/// Largest array length (2^32 - 1).
+const MAX_ARRAY_LEN: usize = u32::MAX as usize;
+/// Largest array-like length (2^53 - 1).
+const MAX_SAFE_LEN: usize = (1 << 53) - 1;
+
+/// Property key of integer index `i` (any size up to 2^53).
+fn key(i: usize) -> PropKey {
+    PropKey::Str(JsStr::new(&i.to_string()))
+}
+
+/// `O[to] = O[from]`, or `delete O[to]` when `O` has no `from` (the move
+/// step of `splice`/`unshift`, which keeps holes as holes).
+fn move_elem(vm: &mut Vm, o: &Value, from: usize, to: usize) -> Result<(), Value> {
+    let ob = o.as_obj().expect("object");
+    if vm.has_property(ob, &key(from)) {
+        let v = vm.get_elem(o, &idx(from))?;
+        vm.set_elem(o, &idx(to), v, true)
+    } else {
+        vm.delete_value(o, &key(to), true).map(|_| ())
+    }
+}
+
+/// A new array of `n` elements must fit an array length (ArrayCreate).
+fn check_array_len(vm: &mut Vm, n: usize) -> Result<(), Value> {
+    if n > MAX_ARRAY_LEN {
+        return vm.throw(ErrKind::Range, "Invalid array length");
+    }
+    Ok(())
+}
+
+/// An array-like may not grow past 2^53 - 1 elements.
+fn check_safe_len(vm: &mut Vm, n: usize) -> Result<(), Value> {
+    if n > MAX_SAFE_LEN {
+        return vm.type_error("Array length would exceed 2^53 - 1");
+    }
+    Ok(())
+}
+
 fn push(vm: &mut Vm, c: &Call) -> JsResult {
     if let Some(o) = fast(vm, &c.this) {
         let el = elems(vm, o);
@@ -93,8 +131,7 @@ fn pop(vm: &mut Vm, c: &Call) -> JsResult {
         return Ok(Value::Undefined);
     }
     let v = vm.get_elem(&o, &idx(n - 1))?;
-    let k = PropKey::index((n - 1) as u32);
-    vm.delete_value(&o, &k, true)?;
+    vm.delete_value(&o, &key(n - 1), true)?;
     set_len(vm, &o, n - 1)?;
     Ok(v)
 }
@@ -121,8 +158,7 @@ fn shift(vm: &mut Vm, c: &Call) -> JsResult {
         let v = vm.get_elem(&o, &idx(i))?;
         vm.set_elem(&o, &idx(i - 1), v, true)?;
     }
-    let k = PropKey::index((n - 1) as u32);
-    vm.delete_value(&o, &k, true)?;
+    vm.delete_value(&o, &key(n - 1), true)?;
     set_len(vm, &o, n - 1)?;
     Ok(first)
 }
@@ -130,23 +166,25 @@ fn shift(vm: &mut Vm, c: &Call) -> JsResult {
 fn unshift(vm: &mut Vm, c: &Call) -> JsResult {
     if let Some(o) = fast(vm, &c.this) {
         let el = elems(vm, o);
-        let tail: Vec<Value> = el.drain(..).collect();
+        let tail = std::mem::take(el);
         el.extend_from_slice(c.args);
         el.extend(tail);
         return Ok(Value::Num(el.len() as f64));
     }
     let o = Value::Obj(vm.to_object(&c.this)?);
     let n = vm.length_of(&o)?;
-    let k = c.args.len();
-    for i in (0..n).rev() {
-        let v = vm.get_elem(&o, &idx(i))?;
-        vm.set_elem(&o, &idx(i + k), v, true)?;
+    let count = c.args.len();
+    if count > 0 {
+        check_safe_len(vm, n + count)?;
+        for k in (0..n).rev() {
+            move_elem(vm, &o, k, k + count)?;
+        }
+        for (j, a) in c.args.iter().enumerate() {
+            vm.set_elem(&o, &idx(j), a.clone(), true)?;
+        }
     }
-    for (j, a) in c.args.iter().enumerate() {
-        vm.set_elem(&o, &idx(j), a.clone(), true)?;
-    }
-    set_len(vm, &o, n + k)?;
-    Ok(Value::Num((n + k) as f64))
+    set_len(vm, &o, n + count)?;
+    Ok(Value::Num((n + count) as f64))
 }
 
 fn slice(vm: &mut Vm, c: &Call) -> JsResult {
@@ -164,10 +202,11 @@ fn slice(vm: &mut Vm, c: &Call) -> JsResult {
             return Ok(Value::Obj(vm.new_array(v)));
         }
     }
-    let mut out = Vec::new();
-    for i in s..e.max(s) {
-        let k = PropKey::index(i as u32);
-        let has = vm.has_property(o.as_obj().unwrap(), &k);
+    let count = e.saturating_sub(s);
+    check_array_len(vm, count)?;
+    let mut out = Vec::with_capacity(count.min(1 << 16));
+    for i in s..s + count {
+        let has = vm.has_property(o.as_obj().unwrap(), &key(i));
         out.push(if has {
             vm.get_elem(&o, &idx(i))?
         } else {
@@ -184,35 +223,44 @@ fn splice(vm: &mut Vm, c: &Call) -> JsResult {
     let del = match c.args.len() {
         0 => 0,
         1 => n - start,
-        _ => (vm.to_integer(&c.arg(1))?.max(0.0) as usize).min(n - start),
+        _ => vm.to_integer(&c.arg(1))?.clamp(0.0, (n - start) as f64) as usize,
     };
     let items: Vec<Value> = c.args.iter().skip(2).cloned().collect();
+    let count = items.len();
+    check_safe_len(vm, n + count - del)?;
+    check_array_len(vm, del)?;
     if let Some(a) = fast(vm, &o) {
         let el = elems(vm, a);
         let removed: Vec<Value> = el.splice(start..start + del, items).collect();
         return Ok(Value::Obj(vm.new_array(removed)));
     }
-    let mut removed = Vec::new();
-    for i in 0..del {
-        removed.push(vm.get_elem(&o, &idx(start + i))?);
+    // the spec's algorithm: copy out the deleted run, then move the tail
+    // only as far as needed (nothing moves when count == del)
+    let ob = o.as_obj().unwrap();
+    let mut removed = Vec::with_capacity(del.min(1 << 16));
+    for k in start..start + del {
+        removed.push(if vm.has_property(ob, &key(k)) {
+            vm.get_elem(&o, &idx(k))?
+        } else {
+            Value::Empty
+        });
     }
-    let rest: Vec<Value> = {
-        let mut v = Vec::new();
-        for i in start + del..n {
-            v.push(vm.get_elem(&o, &idx(i))?);
+    if count < del {
+        for k in start..n - del {
+            move_elem(vm, &o, k + del, k + count)?;
         }
-        v
-    };
-    let mut pos = start;
-    for v in items.into_iter().chain(rest) {
-        vm.set_elem(&o, &idx(pos), v, true)?;
-        pos += 1;
+        for k in (n - del + count..n).rev() {
+            vm.delete_value(&o, &key(k), true)?;
+        }
+    } else if count > del {
+        for k in (start..n - del).rev() {
+            move_elem(vm, &o, k + del, k + count)?;
+        }
     }
-    for i in pos..n {
-        let k = PropKey::index(i as u32);
-        vm.delete_value(&o, &k, true)?;
+    for (j, v) in items.into_iter().enumerate() {
+        vm.set_elem(&o, &idx(start + j), v, true)?;
     }
-    set_len(vm, &o, pos)?;
+    set_len(vm, &o, n - del + count)?;
     Ok(Value::Obj(vm.new_array(removed)))
 }
 
@@ -346,8 +394,7 @@ fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
         let v = match &vm.heap.get(a).kind {
             Kind::Array(el) => el.get(i).cloned().unwrap_or(Value::Empty),
             _ => {
-                let k = PropKey::index(i as u32);
-                if !vm.has_property(a, &k) {
+                if !vm.has_property(a, &key(i)) {
                     continue;
                 }
                 vm.get_elem(&o, &idx(i))?
@@ -374,8 +421,7 @@ fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let mut i = from.min(n - 1);
     while i >= 0 {
-        let k = PropKey::index(i as u32);
-        if vm.has_property(o.as_obj().unwrap(), &k) {
+        if vm.has_property(o.as_obj().unwrap(), &key(i as usize)) {
             let v = vm.get_elem(&o, &idx(i as usize))?;
             if v.strict_eq(&x) {
                 return Ok(Value::Num(i as f64));

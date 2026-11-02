@@ -244,3 +244,69 @@ test("super in object literals", () => {
   };
   eq(der.hi(), "der+base");
 });
+
+test("computed field keys are evaluated once, in member order", () => {
+  // (test262: cpn-class-*-fields-computed-property-name-from-yield-expression)
+  const log = [];
+  const k = (name) => (log.push(name), name);
+  let n = 0;
+  class A {
+    [k("m1")]() {}
+    [k("f1")] = ++n;
+    static [k("s1")] = "static";
+    [k("m2")]() {}
+    [k("f2")] = ++n;
+  }
+  log.push("defined");
+  const a = new A();
+  const b = new A();
+  eq(log, ["m1", "f1", "s1", "m2", "f2", "defined"]);
+  eq([a.f1, a.f2, b.f1, b.f2, A.s1], [1, 2, 3, 4, "static"]);
+  // yield in a key suspends the enclosing generator (used to panic)
+  function* g() {
+    class C {
+      [yield "key"] = "v";
+      static [yield "skey"] = "s";
+    }
+    return C;
+  }
+  const it = g();
+  eq([it.next().value, it.next("x").value], ["key", "skey"]);
+  const r = it.next("y");
+  eq([r.done, new r.value().x, r.value.y], [true, "v", "s"]);
+  // `this` in a key is the enclosing `this`, not the instance
+  const o = {
+    name: "outer",
+    m() {
+      class E {
+        [this.name] = 1;
+      }
+      return Object.keys(new E());
+    },
+  };
+  eq(o.m(), ["outer"]);
+});
+
+test("field initializers don't see constructor parameters", () => {
+  // the initializer closure lives in the class scope (used to panic with
+  // "missing environment")
+  const b = 1;
+  class Z {
+    a = b;
+    constructor(b) {
+      this.c = b;
+    }
+  }
+  const z = new Z(2);
+  eq([z.a, z.c], [1, 2]);
+});
+
+test("await in a computed field key", async () => {
+  async function f() {
+    class D {
+      [await Promise.resolve("ak")] = 1;
+    }
+    return new D().ak;
+  }
+  eq(await f(), 1);
+});

@@ -471,9 +471,6 @@ impl Resolver {
                 }
             }
         }
-        if let Some(fi) = &f.fields {
-            self.function(fi, fs);
-        }
         self.strict_stack.pop();
     }
 
@@ -487,10 +484,21 @@ impl Resolver {
         for p in &c.privates {
             self.declare(cs, &format!("#{p}").into(), DeclKind::Private);
         }
+        for k in &c.field_keys {
+            self.declare(cs, &k.name, DeclKind::Const);
+        }
         if let Some(e) = &c.extends {
             self.expr(e, cs);
         }
+        for k in &c.field_keys {
+            self.expr(&k.expr, cs);
+        }
         self.function(&c.ctor, cs);
+        // The field initializer's closure is created in the class scope (it
+        // must not see the constructor's parameters or locals).
+        if let Some(fi) = &c.ctor.fields {
+            self.function(fi, cs);
+        }
         for m in &c.members {
             if let PropName::Computed(e) = &m.key {
                 self.expr(e, cs);
@@ -2586,6 +2594,14 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
+    /// Evaluate a computed field key into its class-scope binding.
+    fn field_key(&mut self, k: &'a FieldKey) -> R<()> {
+        self.expr(&k.expr)?;
+        self.emit(Op::ToPropKey);
+        self.store_var(&k.name, true);
+        Ok(())
+    }
+
     fn class(&mut self, c: &'a Class, name_hint: Option<&Name>) -> R<()> {
         let cs = c.scope.get() as usize;
         let outer = self.scope;
@@ -2623,7 +2639,11 @@ impl<'a> Gen<'a> {
             self.emit(Op::Closure(idx));
             self.emit(Op::SetFields);
         }
-        for m in &c.members {
+        let mut keys = c.field_keys.iter().peekable();
+        for (i, m) in c.members.iter().enumerate() {
+            while let Some(k) = keys.next_if(|k| k.before == i) {
+                self.field_key(k)?;
+            }
             self.emit(if m.is_static { Op::Over } else { Op::Dup });
             match &m.key {
                 PropName::Computed(k) => {
@@ -2660,6 +2680,9 @@ impl<'a> Gen<'a> {
                 }
             }
             self.emit(Op::Pop);
+        }
+        for k in keys {
+            self.field_key(k)?;
         }
         if let Some(si) = &c.static_init {
             let idx = self.compile_fn(si, Some("<static>"))?;

@@ -100,6 +100,37 @@ test("generic array methods", () => {
   eq(al.length, 3);
 });
 
+test("generic array methods near the length limits", () => {
+  // (test262: Array/prototype/{slice,splice,unshift,lastIndexOf}, which
+  // used to exhaust memory or loop over 2^53 indices)
+  const max = 2 ** 53 - 1;
+  const al = { length: max };
+  Array.prototype.splice.call(al);
+  eq(al.length, max);
+  Array.prototype.unshift.call(al);
+  eq(al.length, max);
+  al.length = Infinity;
+  Array.prototype.splice.call(al);
+  eq(al.length, max);
+  throws(TypeError, () => Array.prototype.splice.call({ length: max }, 0, 0, null));
+  throws(TypeError, () => Array.prototype.unshift.call({ length: max }, null));
+  throws(RangeError, () => Array.prototype.slice.call({ length: 2 ** 32 }));
+  throws(RangeError, () => Array.prototype.splice.call({ length: 2 ** 32 }, 0));
+  const big = { length: max };
+  big[max - 3] = "el";
+  eq(Array.prototype.lastIndexOf.call(big, "el", max - 1), max - 3);
+  eq(Array.prototype.indexOf.call({ length: 2 ** 32 + 2, [2 ** 32 + 1]: "x" }, "x", 2 ** 32), 2 ** 32 + 1);
+  // splice and unshift keep holes as holes
+  const h = { length: 4, 0: "a", 2: "c", 3: "d" };
+  eq(Array.prototype.splice.call(h, 0, 1), ["a"]);
+  eq([h.length, 0 in h, h[1], h[2], 3 in h], [3, false, "c", "d", false]);
+  const u = { length: 2, 1: "b" };
+  Array.prototype.unshift.call(u, "z");
+  eq([u.length, u[0], 1 in u, u[2]], [3, "z", false, "b"]);
+  const r = Array.prototype.splice.call({ length: 3, 0: 1, 2: 3 }, 0, 3);
+  eq([r.length, 1 in r], [3, false]);
+});
+
 test("Math", () => {
   eq([Math.round(2.5), Math.round(-2.5), Math.round(0.49999999999999994), Math.trunc(-4.7), Math.sign(-3)], [3, -2, 0, -4, -1]);
   eq([Math.hypot(3, 4), Math.cbrt(27), Math.floor(-1.5), Math.ceil(1.2), Math.abs(-2)], [5, 3, -2, 2, 2]);

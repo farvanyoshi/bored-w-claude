@@ -360,8 +360,21 @@ pub struct Class {
     pub static_init: Option<Rc<Function>>,
     /// Private names declared by the class body.
     pub privates: Vec<Name>,
+    /// Computed field keys, evaluated once at class definition time (in
+    /// source order with the members) into hidden class-scope bindings that
+    /// the field initializers read.
+    pub field_keys: Vec<FieldKey>,
     pub scope: ScopeCell,
     pub span: (usize, usize),
+}
+
+/// `[expr] = …` in a class body: `expr` runs before member `before`
+/// (an index into `Class::members`) and is stored in binding `name`.
+#[derive(Debug)]
+pub struct FieldKey {
+    pub before: usize,
+    pub name: Name,
+    pub expr: Rc<Expr>,
 }
 
 #[derive(Debug)]
