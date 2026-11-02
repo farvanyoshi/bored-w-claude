@@ -1,0 +1,17 @@
+# cs-dom: the document tree
+
+A single file, `src/lib.rs`.
+- Nodes live in a `Vec` and refer to each other by `NodeId(u32)`; the
+  document is `ROOT`.
+- Removed nodes stay allocated but detached, because JavaScript may still
+  hold them.
+- Every mutation bumps `Document::version`, so the engine knows when to
+  restyle and relayout.
+- It provides tree navigation (`children`, `descendants`, ancestors),
+  mutation (insert, remove), attributes, text content, iterative
+  `deep_clone`, and cross-document `import`.
+
+It's used by cs-html (building), cs-css (matching), cs-layout, and
+cs-native's JS natives.
+
+`cargo test -p cs-dom`

@@ -1,5 +1,9 @@
 # cellsurf architecture
 
+> Each crate's own `README.md` has a file map (start at
+> [`crates/README.md`](crates/README.md)). The plan for the remaining work
+> and the development setup are in [`HANDOFF.md`](HANDOFF.md).
+
 cellsurf is a web browser that runs **inside a terminal**. Web pages are drawn
 as real pixels using the terminal's image protocols (the **Kitty graphics
 protocol**, **Sixel** or the **iTerm2 inline image** protocol, with a Unicode

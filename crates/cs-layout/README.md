@@ -1,0 +1,29 @@
+# cs-layout: CSS layout from scratch
+
+`layout(...)` turns a DOM and its `StyleMap` into a `LayoutResult`: a tree
+of positioned `Fragment`s in CSS px.
+
+| File | Contents |
+|---|---|
+| `src/boxes.rs` | box tree: anonymous boxes, `display: contents`, generated content, replaced elements (images; SVG/iframe/canvas are empty boxes for now), list markers |
+| `src/block.rs` | block formatting: widths/heights, margin collapsing, floats and clearance, relative/absolute/fixed positioning, the empty-block memo |
+| `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
+| `src/flex.rs` | flexbox |
+| `src/table.rs` | tables |
+| `src/intrinsic.rs` | min-/max-content widths |
+| `src/fragment.rs` | `Fragment` (incl. clipping for `overflow != visible`) and `hit_test` |
+| `src/tests.rs` | layout tests with numeric assertions |
+
+**Two phases:**
+1. Normal flow produces fragments relative to their parent; absolutely
+   positioned boxes leave a placeholder.
+2. Positioned boxes are then laid out against their containing block and
+   swapped in for their placeholders.
+
+**Missing (M9; plan in HANDOFF.md §4.6):**
+- inner scrolling: overflow containers clip but can't scroll;
+- grid: laid out as block today;
+- transforms;
+- SVG.
+
+`cargo test -p cs-layout`

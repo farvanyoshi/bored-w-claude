@@ -9,6 +9,9 @@
 //! A graph is complete when every module reachable from its root is
 //! compiled; then a module script waits for its turn (deferred or async
 //! order, decided by the tab) and a dynamic import is evaluated at once.
+//!
+//! **Status:** written and compiled but not yet called by the tab; see
+//! `HANDOFF.md` §4.B for the wiring steps (`TODO(handoff)` markers).
 
 use std::collections::{HashMap, HashSet};
 

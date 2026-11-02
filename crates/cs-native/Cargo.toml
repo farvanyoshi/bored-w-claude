@@ -1,6 +1,6 @@
 [package]
 name = "cs-native"
-description = "cellsurf's from-scratch page engine (HTML, CSS, layout, paint; no Chromium)"
+description = "cellsurf's from-scratch page engine (HTML, CSS, layout, paint, JavaScript on kelp; no Chromium)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

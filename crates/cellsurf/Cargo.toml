@@ -1,6 +1,6 @@
 [package]
 name = "cellsurf"
-description = "A mouse-aware terminal web browser (Sixel / iTerm2 / half-blocks) with CEF and native engines"
+description = "A mouse-aware terminal web browser (Kitty / Sixel / iTerm2 / half-blocks) with CEF and native engines"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

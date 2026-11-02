@@ -1,0 +1,54 @@
+# crates/
+
+The Cargo workspace. Each crate has its own `README.md` with a file map,
+its status and how to test it.
+
+**The big picture:** see [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
+**Continuing the work** (environment setup, rules, plan): see
+[`../HANDOFF.md`](../HANDOFF.md).
+
+```
+terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chromium)
+                                                      ⇄ cs-native  (from scratch:
+                                                           cs-net → cs-html → cs-dom ⇄ kelp
+                                                           cs-css → cs-layout → cs-paint
+                                                           cs-font, cs-gfx, cs-codec)
+```
+
+## Shared
+
+| Crate | What it is |
+|---|---|
+| [`cellsurf`](cellsurf/) | the binary: browser shell (tabs, URL bar, modes, overlays), CLI, config, headless dumps, `--demo`, pty e2e tests |
+| [`cs-api`](cs-api/) | the `Engine`/`Tab` traits and shared types (frames, input, events) |
+| [`cs-term`](cs-term/) | terminal I/O: raw mode, capability probing, input/mouse parsing, Kitty/Sixel/iTerm2/half-block encoders, tile diffing |
+| [`cs-codec`](cs-codec/) | base64, checksums, DEFLATE, zlib/gzip, PNG, JPEG, GIF, BMP |
+
+## Engines
+
+| Crate | What it is |
+|---|---|
+| [`cs-cef`](cs-cef/) | the Chromium engine (CEF 156, off-screen rendering); cargo feature `cef` |
+| [`cs-native`](cs-native/) | our own engine: page loading, scripts, input → DOM events, the Web APIs for kelp |
+
+## Native engine stack
+
+| Crate | What it is |
+|---|---|
+| [`kelp`](kelp/) | the JavaScript engine (parser, bytecode compiler, VM, GC, builtins, RegExp, ES modules) and its test262 runner |
+| [`cs-net`](cs-net/) | URLs, HTTP/1.1, TLS (rustls), cookies, proxies, charsets, fetch worker pool |
+| [`cs-html`](cs-html/) | HTML tokenizer, tree builder (resumable at `</script>`), serializer |
+| [`cs-dom`](cs-dom/) | the arena DOM |
+| [`cs-css`](cs-css/) | CSS tokenizer, parser, selectors, values, media queries, cascade |
+| [`cs-layout`](cs-layout/) | block, inline, float, positioning, flex, table layout → fragments |
+| [`cs-paint`](cs-paint/) | paints fragments in stacking order |
+| [`cs-font`](cs-font/) | TrueType parsing, glyph rasterizing, font discovery |
+| [`cs-gfx`](cs-gfx/) | 2D drawing on RGBA frames |
+
+**Dependency rule:** only `libc`, `rustls` and `cef` come from outside.
+Everything else is in these crates.
+
+**Formatting:** these crates are rustfmt-formatted: kelp, cs-native,
+cs-dom, cs-html, cs-css, cs-layout, cs-paint, cs-term and cellsurf. cs-net,
+cs-codec, cs-font, cs-gfx and cs-api are not; don't reformat them as a side
+effect.

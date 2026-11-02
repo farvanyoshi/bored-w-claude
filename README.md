@@ -298,3 +298,15 @@ The end-to-end tests run the real binary in a pseudo-terminal, answer its
 probes like a Sixel terminal (xterm) or a Kitty-graphics terminal, inject SGR
 mouse/keyboard bytes and decode the emitted Sixel or Kitty images (including
 Unicode placeholders) back into a virtual screen.
+
+## Documentation map
+
+| File | For |
+|---|---|
+| [`README.md`](README.md) | using cellsurf (this file) |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | how the pieces fit together: the pipeline, crates, kelp's module model, JS in the native engine, terminal protocols |
+| [`HANDOFF.md`](HANDOFF.md) | continuing development: current state, rebuilding the environment, the rules, the step-by-step plan |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rules in short |
+| [`crates/README.md`](crates/README.md) | an index of the crates; each crate has its own `README.md` with a file map |
+| [`crates/kelp/test262/`](crates/kelp/test262/) | JavaScript conformance results and how to run the suite |
+| [`tools/README.md`](tools/README.md), [`tests/README.md`](tests/README.md) | helper scripts and shared test data |

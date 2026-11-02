@@ -1,0 +1,7 @@
+# tools/
+
+| Script | What it does |
+|---|---|
+| `fetch-cef.sh` | downloads CEF 156 (Chromium Embedded Framework, ~330 MB) into `.cache/cef` with curl, which honours `HTTPS_PROXY` and the system CA store; cef-dll-sys's own downloader fails behind TLS-intercepting proxies. Overrides: `CEF_VERSION`, `CEF_PATH`, `CEF_DOWNLOAD_URL` |
+| `gen_fixtures.py` | regenerates `tests/fixtures/codec/` (PNG/BMP/… plus raw RGBA references) with PIL, for cs-codec's fixture tests |
+| `xdrive.py` | drives an X server through XTest (move, click, wheel, keys, typing, screenshots) to check cellsurf in a real terminal under Xvfb. Needs python-xlib and ImageMagick; setup in HANDOFF.md §1.7 |

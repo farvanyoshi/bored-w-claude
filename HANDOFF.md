@@ -14,6 +14,11 @@ Companion documents:
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): how the pieces fit together.
 - [`crates/kelp/test262/RESULTS.md`](crates/kelp/test262/RESULTS.md):
   JavaScript conformance numbers.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): the rules in short.
+- [`crates/README.md`](crates/README.md): an index of the crates. **Every
+  crate has its own `README.md`** with a file map, its status and how to
+  test it, and so do `tools/`, `tests/`, `crates/kelp/tests/` and
+  `crates/kelp/test262/`.
 
 Places in the code where the next steps plug in are marked
 **`TODO(handoff)`**. Find them all with `grep -rn "TODO(handoff)" crates`.
