@@ -10,14 +10,24 @@ pub struct Modifiers {
 }
 
 impl Modifiers {
-    pub const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false, meta: false };
+    pub const NONE: Modifiers = Modifiers {
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+    };
     pub fn is_empty(&self) -> bool {
         !(self.shift || self.ctrl || self.alt || self.meta)
     }
     /// Decode the xterm modifier parameter (`CSI 1;<m>A`): m = 1 + bits.
     pub fn from_xterm_param(m: u32) -> Modifiers {
         let bits = m.saturating_sub(1);
-        Modifiers { shift: bits & 1 != 0, alt: bits & 2 != 0, ctrl: bits & 4 != 0, meta: bits & 8 != 0 }
+        Modifiers {
+            shift: bits & 1 != 0,
+            alt: bits & 2 != 0,
+            ctrl: bits & 4 != 0,
+            meta: bits & 8 != 0,
+        }
     }
 }
 
@@ -36,7 +46,10 @@ pub enum MouseKind {
     Down(MouseButton),
     Up(MouseButton),
     /// Wheel deltas in "notches": positive dy = scroll down, dx = right.
-    Wheel { dx: i32, dy: i32 },
+    Wheel {
+        dx: i32,
+        dy: i32,
+    },
     /// Pointer left the viewport.
     Leave,
 }
@@ -83,10 +96,19 @@ pub struct KeyInput {
 
 impl KeyInput {
     pub fn new(key: Key) -> Self {
-        KeyInput { key, mods: Modifiers::NONE }
+        KeyInput {
+            key,
+            mods: Modifiers::NONE,
+        }
     }
     pub fn ctrl(c: char) -> Self {
-        KeyInput { key: Key::Char(c), mods: Modifiers { ctrl: true, ..Modifiers::NONE } }
+        KeyInput {
+            key: Key::Char(c),
+            mods: Modifiers {
+                ctrl: true,
+                ..Modifiers::NONE
+            },
+        }
     }
     pub fn is_char(&self, c: char) -> bool {
         self.key == Key::Char(c) && !self.mods.ctrl && !self.mods.alt && !self.mods.meta

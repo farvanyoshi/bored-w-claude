@@ -17,15 +17,29 @@ pub fn dimensions(data: &[u8]) -> Result<(u32, u32)> {
     if !is_gif(data) || data.len() < 10 {
         return Err(CodecError::Invalid("not a GIF"));
     }
-    Ok((u16::from_le_bytes([data[6], data[7]]) as u32, u16::from_le_bytes([data[8], data[9]]) as u32))
+    Ok((
+        u16::from_le_bytes([data[6], data[7]]) as u32,
+        u16::from_le_bytes([data[8], data[9]]) as u32,
+    ))
 }
 
 /// Decode the first frame.
 pub fn decode(data: &[u8]) -> Result<RgbaImage> {
-    decode_frames(data, 1)?.into_iter().next().map(|f| f.image).ok_or(CodecError::Invalid("GIF without frames"))
+    decode_frames(data, 1)?
+        .into_iter()
+        .next()
+        .map(|f| f.image)
+        .ok_or(CodecError::Invalid("GIF without frames"))
 }
 
-fn emit(c: u32, prefix: &[u16], suffix: &[u8], len: &[u16], stack: &mut Vec<u8>, out: &mut Vec<u8>) {
+fn emit(
+    c: u32,
+    prefix: &[u16],
+    suffix: &[u8],
+    len: &[u16],
+    stack: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) {
     let mut c = c as usize;
     stack.clear();
     loop {
@@ -86,7 +100,11 @@ fn lzw_decode(data: &[u8], min_size: u8, npixels: usize) -> Vec<u8> {
                 emit(code, &prefix, &suffix, &len, &mut stack, &mut out);
             }
             Some(p) => {
-                let new_first = if code < next { first[code as usize] } else { first[p as usize] };
+                let new_first = if code < next {
+                    first[code as usize]
+                } else {
+                    first[p as usize]
+                };
                 if next < 4096 {
                     prefix[next as usize] = p as u16;
                     suffix[next as usize] = new_first;
@@ -124,7 +142,11 @@ pub fn decode_frames(data: &[u8], max_frames: usize) -> Result<Vec<Frame>> {
         *pos += 3 * n;
         Ok(bytes.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
     };
-    let global = if flags & 0x80 != 0 { Some(read_table(&mut pos, 2 << (flags & 7))?) } else { None };
+    let global = if flags & 0x80 != 0 {
+        Some(read_table(&mut pos, 2 << (flags & 7))?)
+    } else {
+        None
+    };
     let mut canvas = vec![0u8; (sw * sh * 4) as usize];
     let mut frames = Vec::new();
     let (mut transparent, mut delay, mut disposal): (Option<u8>, u32, u8) = (None, 100, 0);
@@ -159,8 +181,15 @@ pub fn decode_frames(data: &[u8], max_frames: usize) -> Result<Vec<Frame>> {
                 let fh = u16::from_le_bytes([d[6], d[7]]) as u32;
                 let fflags = d[8];
                 pos += 10;
-                let local = if fflags & 0x80 != 0 { Some(read_table(&mut pos, 2 << (fflags & 7))?) } else { None };
-                let palette = local.as_ref().or(global.as_ref()).ok_or(CodecError::Invalid("GIF without palette"))?;
+                let local = if fflags & 0x80 != 0 {
+                    Some(read_table(&mut pos, 2 << (fflags & 7))?)
+                } else {
+                    None
+                };
+                let palette = local
+                    .as_ref()
+                    .or(global.as_ref())
+                    .ok_or(CodecError::Invalid("GIF without palette"))?;
                 let min_size = *data.get(pos).ok_or(CodecError::Truncated)?;
                 pos += 1;
                 let mut lzw = Vec::new();
@@ -170,12 +199,19 @@ pub fn decode_frames(data: &[u8], max_frames: usize) -> Result<Vec<Frame>> {
                     if n == 0 {
                         break;
                     }
-                    lzw.extend_from_slice(data.get(pos..pos + n).unwrap_or(&data[pos.min(data.len())..]));
+                    lzw.extend_from_slice(
+                        data.get(pos..pos + n)
+                            .unwrap_or(&data[pos.min(data.len())..]),
+                    );
                     pos += n;
                 }
                 let npx = (fw * fh) as usize;
                 let indices = lzw_decode(&lzw, min_size, npx);
-                let before = if disposal == 3 { Some(canvas.clone()) } else { None };
+                let before = if disposal == 3 {
+                    Some(canvas.clone())
+                } else {
+                    None
+                };
                 // row order for interlaced images
                 let rows: Vec<u32> = if fflags & 0x40 != 0 {
                     let mut r = Vec::with_capacity(fh as usize);
@@ -192,7 +228,9 @@ pub fn decode_frames(data: &[u8], max_frames: usize) -> Result<Vec<Frame>> {
                 };
                 for (i, &ry) in rows.iter().enumerate() {
                     for x in 0..fw {
-                        let Some(&idx) = indices.get(i * fw as usize + x as usize) else { break };
+                        let Some(&idx) = indices.get(i * fw as usize + x as usize) else {
+                            break;
+                        };
                         if Some(idx) == transparent {
                             continue;
                         }
@@ -205,7 +243,14 @@ pub fn decode_frames(data: &[u8], max_frames: usize) -> Result<Vec<Frame>> {
                         canvas[o..o + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
                     }
                 }
-                frames.push(Frame { image: RgbaImage { width: sw, height: sh, data: canvas.clone() }, delay_ms: delay });
+                frames.push(Frame {
+                    image: RgbaImage {
+                        width: sw,
+                        height: sh,
+                        data: canvas.clone(),
+                    },
+                    delay_ms: delay,
+                });
                 match disposal {
                     2 => {
                         for y in fy..(fy + fh).min(sh) {

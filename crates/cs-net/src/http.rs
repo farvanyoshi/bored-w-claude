@@ -36,7 +36,10 @@ pub struct NetError {
 
 impl NetError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> NetError {
-        NetError { kind, message: message.into() }
+        NetError {
+            kind,
+            message: message.into(),
+        }
     }
 }
 
@@ -61,10 +64,16 @@ pub struct Headers(pub Vec<(String, String)>);
 
 impl Headers {
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.0.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.0
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
     pub fn get_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.0.iter().filter(move |(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.0
+            .iter()
+            .filter(move |(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
     pub fn set(&mut self, name: &str, value: &str) {
         self.0.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
@@ -105,7 +114,11 @@ impl Request {
 
     /// Are cookies sent and stored for the request's current URL?
     pub fn cookies_allowed(&self) -> bool {
-        self.with_cookies && self.cookie_origin.as_ref().is_none_or(|o| *o == self.url.origin())
+        self.with_cookies
+            && self
+                .cookie_origin
+                .as_ref()
+                .is_none_or(|o| *o == self.url.origin())
     }
 }
 
@@ -129,7 +142,13 @@ impl Response {
     }
     /// MIME type without parameters, lower-case.
     pub fn mime(&self) -> String {
-        self.content_type().unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+        self.content_type()
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
     }
     /// Decode the body as text using its charset (BOM / header / meta / UTF-8).
     pub fn text(&self) -> String {
@@ -182,7 +201,11 @@ struct Conn {
 
 impl Conn {
     fn new(stream: Stream) -> Conn {
-        Conn { stream, buf: Vec::with_capacity(16 * 1024), pos: 0 }
+        Conn {
+            stream,
+            buf: Vec::with_capacity(16 * 1024),
+            pos: 0,
+        }
     }
 
     fn fill(&mut self) -> Result<usize, NetError> {
@@ -199,16 +222,25 @@ impl Conn {
     /// Read up to and including CRLF CRLF (the response head).
     fn read_head(&mut self) -> Result<Vec<u8>, NetError> {
         loop {
-            if let Some(i) = self.buf[self.pos..].windows(4).position(|w| w == b"\r\n\r\n") {
+            if let Some(i) = self.buf[self.pos..]
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+            {
                 let head = self.buf[self.pos..self.pos + i + 4].to_vec();
                 self.pos += i + 4;
                 return Ok(head);
             }
             if self.buf.len() - self.pos > 128 * 1024 {
-                return Err(NetError::new(ErrorKind::Protocol, "response head too large"));
+                return Err(NetError::new(
+                    ErrorKind::Protocol,
+                    "response head too large",
+                ));
             }
             if self.fill()? == 0 {
-                return Err(NetError::new(ErrorKind::Protocol, "connection closed before response"));
+                return Err(NetError::new(
+                    ErrorKind::Protocol,
+                    "connection closed before response",
+                ));
             }
         }
     }
@@ -221,7 +253,10 @@ impl Conn {
                 return Ok(line);
             }
             if self.fill()? == 0 {
-                return Err(NetError::new(ErrorKind::Protocol, "unexpected end of chunked body"));
+                return Err(NetError::new(
+                    ErrorKind::Protocol,
+                    "unexpected end of chunked body",
+                ));
             }
         }
     }
@@ -302,15 +337,22 @@ impl Client {
             let location = resp.headers.get("location").map(str::to_string);
             if req.follow_redirects && matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
                 if let Some(loc) = location {
-                    let next = req.url.join(&loc).map_err(|e| NetError::new(ErrorKind::Protocol, format!("bad redirect: {e}")))?;
+                    let next = req.url.join(&loc).map_err(|e| {
+                        NetError::new(ErrorKind::Protocol, format!("bad redirect: {e}"))
+                    })?;
                     let keep_method = matches!(resp.status, 307 | 308) || (req.method == "HEAD");
                     if !keep_method {
                         req.method = "GET".into();
                         req.body.clear();
-                        req.headers.0.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type") && !k.eq_ignore_ascii_case("content-length"));
+                        req.headers.0.retain(|(k, _)| {
+                            !k.eq_ignore_ascii_case("content-type")
+                                && !k.eq_ignore_ascii_case("content-length")
+                        });
                     }
                     if next.origin() != req.url.origin() {
-                        req.headers.0.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                        req.headers
+                            .0
+                            .retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
                     }
                     req.url = next;
                     redirected = true;
@@ -319,7 +361,10 @@ impl Client {
             }
             return Ok(resp);
         }
-        Err(NetError::new(ErrorKind::TooManyRedirects, req.url.to_string()))
+        Err(NetError::new(
+            ErrorKind::TooManyRedirects,
+            req.url.to_string(),
+        ))
     }
 
     fn send_once(&self, req: &Request) -> Result<Response, NetError> {
@@ -331,11 +376,17 @@ impl Client {
                 url: req.url.clone(),
                 status: 200,
                 status_text: "OK".into(),
-                headers: Headers(vec![("content-type".into(), "text/html; charset=utf-8".into())]),
+                headers: Headers(vec![(
+                    "content-type".into(),
+                    "text/html; charset=utf-8".into(),
+                )]),
                 body: Vec::new(),
                 redirected: false,
             }),
-            other => Err(NetError::new(ErrorKind::Unsupported, format!("unsupported scheme {other}:"))),
+            other => Err(NetError::new(
+                ErrorKind::Unsupported,
+                format!("unsupported scheme {other}:"),
+            )),
         }
     }
 
@@ -349,8 +400,9 @@ impl Client {
             None => self.tcp(&host, port)?,
         };
         if url.scheme == "https" {
-            let name = rustls::pki_types::ServerName::try_from(host.clone())
-                .map_err(|_| NetError::new(ErrorKind::Tls, format!("invalid TLS server name {host}")))?;
+            let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| {
+                NetError::new(ErrorKind::Tls, format!("invalid TLS server name {host}"))
+            })?;
             let conn = rustls::ClientConnection::new(crate::tls::client_config(), name)
                 .map_err(|e| NetError::new(ErrorKind::Tls, e.to_string()))?;
             let mut s = rustls::StreamOwned::new(conn, tcp);
@@ -372,7 +424,10 @@ impl Client {
             .map_err(|e| NetError::new(ErrorKind::Dns, format!("{host}: {e}")))?
             .collect();
         if addrs.is_empty() {
-            return Err(NetError::new(ErrorKind::Dns, format!("{host}: no addresses")));
+            return Err(NetError::new(
+                ErrorKind::Dns,
+                format!("{host}: no addresses"),
+            ));
         }
         let mut last = None;
         for a in addrs {
@@ -386,16 +441,29 @@ impl Client {
                 Err(e) => last = Some(e),
             }
         }
-        Err(NetError::new(ErrorKind::Connect, format!("{host}:{port}: {}", last.map(|e| e.to_string()).unwrap_or_default())))
+        Err(NetError::new(
+            ErrorKind::Connect,
+            format!(
+                "{host}:{port}: {}",
+                last.map(|e| e.to_string()).unwrap_or_default()
+            ),
+        ))
     }
 
     /// Open a CONNECT tunnel through an HTTP proxy.
     fn tunnel(&self, p: &ProxyAddr, host: &str, port: u16) -> Result<TcpStream, NetError> {
         let mut s = self.tcp(&p.host, p.port)?;
-        let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+        let target = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
         let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
         if let Some(auth) = &p.auth {
-            req.push_str(&format!("Proxy-Authorization: Basic {}\r\n", cs_codec::base64::encode(auth.as_bytes())));
+            req.push_str(&format!(
+                "Proxy-Authorization: Basic {}\r\n",
+                cs_codec::base64::encode(auth.as_bytes())
+            ));
         }
         req.push_str("\r\n");
         s.write_all(req.as_bytes()).map_err(io_err)?;
@@ -405,28 +473,51 @@ impl Client {
         while !head.ends_with(b"\r\n\r\n") {
             let n = s.read(&mut b).map_err(io_err)?;
             if n == 0 || head.len() > 16 * 1024 {
-                return Err(NetError::new(ErrorKind::Proxy, "proxy closed the connection"));
+                return Err(NetError::new(
+                    ErrorKind::Proxy,
+                    "proxy closed the connection",
+                ));
             }
             head.push(b[0]);
         }
         let line = String::from_utf8_lossy(&head);
         let status = line.split_whitespace().nth(1).unwrap_or("");
         if status != "200" {
-            return Err(NetError::new(ErrorKind::Proxy, format!("proxy refused CONNECT {target}: {}", line.lines().next().unwrap_or(""))));
+            return Err(NetError::new(
+                ErrorKind::Proxy,
+                format!(
+                    "proxy refused CONNECT {target}: {}",
+                    line.lines().next().unwrap_or("")
+                ),
+            ));
         }
         Ok(s)
     }
 
     fn http(&self, req: &Request) -> Result<Response, NetError> {
         let url = &req.url;
-        let key = PoolKey { scheme: url.scheme.clone(), host: url.host_str().to_string(), port: url.port_or_default().unwrap_or(0) };
-        let proxy_direct = matches!(self.proxy.for_url(&url.scheme, url.host_str()), Some((_, false)));
-        let target = if proxy_direct { url.without_fragment().to_string() } else { url.path_and_query() };
+        let key = PoolKey {
+            scheme: url.scheme.clone(),
+            host: url.host_str().to_string(),
+            port: url.port_or_default().unwrap_or(0),
+        };
+        let proxy_direct = matches!(
+            self.proxy.for_url(&url.scheme, url.host_str()),
+            Some((_, false))
+        );
+        let target = if proxy_direct {
+            url.without_fragment().to_string()
+        } else {
+            url.path_and_query()
+        };
         let host_header = match url.port {
             Some(p) => format!("{}:{p}", url.host_str()),
             None => url.host_str().to_string(),
         };
-        let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", req.method, target, host_header);
+        let mut head = format!(
+            "{} {} HTTP/1.1\r\nHost: {}\r\n",
+            req.method, target, host_header
+        );
         let mut add = |k: &str, v: &str| {
             if !req.headers.has(k) {
                 head.push_str(&format!("{k}: {v}\r\n"));
@@ -454,7 +545,15 @@ impl Client {
         for attempt in 0..2 {
             let reused;
             let mut conn = {
-                let pooled = if attempt == 0 { self.pool.lock().unwrap().get_mut(&key).and_then(|v| v.pop()) } else { None };
+                let pooled = if attempt == 0 {
+                    self.pool
+                        .lock()
+                        .unwrap()
+                        .get_mut(&key)
+                        .and_then(|v| v.pop())
+                } else {
+                    None
+                };
                 match pooled {
                     Some(c) => {
                         reused = true;
@@ -505,9 +604,15 @@ impl Client {
             let mut parts = status_line.splitn(3, ' ');
             let version = parts.next().unwrap_or("");
             if !version.starts_with("HTTP/") {
-                return Err(NetError::new(ErrorKind::Protocol, format!("bad status line: {status_line}")));
+                return Err(NetError::new(
+                    ErrorKind::Protocol,
+                    format!("bad status line: {status_line}"),
+                ));
             }
-            let status: u16 = parts.next().and_then(|s| s.parse().ok()).ok_or_else(|| NetError::new(ErrorKind::Protocol, "bad status code"))?;
+            let status: u16 = parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| NetError::new(ErrorKind::Protocol, "bad status code"))?;
             let reason = parts.next().unwrap_or("").to_string();
             let mut headers = Headers::default();
             for l in lines {
@@ -526,18 +631,25 @@ impl Client {
                 jar.set_from_header(&req.url, sc, false);
             }
         }
-        let conn_close = headers.get("connection").map(|v| v.to_ascii_lowercase().contains("close")).unwrap_or(!version11);
+        let conn_close = headers
+            .get("connection")
+            .map(|v| v.to_ascii_lowercase().contains("close"))
+            .unwrap_or(!version11);
         let mut body = Vec::new();
         let mut keep = !conn_close;
         let no_body = req.method == "HEAD" || status == 204 || status == 304;
         if !no_body {
-            let chunked = headers.get("transfer-encoding").map(|v| v.to_ascii_lowercase().contains("chunked")).unwrap_or(false);
+            let chunked = headers
+                .get("transfer-encoding")
+                .map(|v| v.to_ascii_lowercase().contains("chunked"))
+                .unwrap_or(false);
             if chunked {
                 loop {
                     let line = conn.read_line()?;
                     let size_str = line.split(';').next().unwrap_or("").trim();
-                    let size = usize::from_str_radix(size_str, 16)
-                        .map_err(|_| NetError::new(ErrorKind::Protocol, format!("bad chunk size {size_str:?}")))?;
+                    let size = usize::from_str_radix(size_str, 16).map_err(|_| {
+                        NetError::new(ErrorKind::Protocol, format!("bad chunk size {size_str:?}"))
+                    })?;
                     if size == 0 {
                         // trailers
                         while !conn.read_line()?.is_empty() {}
@@ -549,7 +661,10 @@ impl Client {
                     conn.read_exact_into(size, &mut body)?;
                     conn.read_line()?;
                 }
-            } else if let Some(len) = headers.get("content-length").and_then(|v| v.trim().parse::<usize>().ok()) {
+            } else if let Some(len) = headers
+                .get("content-length")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+            {
                 if len > self.max_body {
                     return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
                 }
@@ -559,20 +674,33 @@ impl Client {
                 keep = false;
             }
         }
-        let body = match headers.get("content-encoding").map(|v| v.trim().to_ascii_lowercase()) {
-            Some(ref e) if e == "gzip" || e == "x-gzip" => cs_codec::gzip::decompress_limit(&body, self.max_body)
-                .map_err(|e| NetError::new(ErrorKind::Protocol, format!("gzip: {e}")))?,
-            Some(ref e) if e == "deflate" => {
-                if cs_codec::zlib::looks_like_zlib(&body) {
-                    cs_codec::zlib::decompress_limit(&body, self.max_body)
-                } else {
-                    cs_codec::inflate::decompress_partial(&body, self.max_body).map(|(v, _)| v)
-                }
-                .map_err(|e| NetError::new(ErrorKind::Protocol, format!("deflate: {e}")))?
+        let body = match headers
+            .get("content-encoding")
+            .map(|v| v.trim().to_ascii_lowercase())
+        {
+            Some(ref e) if e == "gzip" || e == "x-gzip" => {
+                cs_codec::gzip::decompress_limit(&body, self.max_body)
+                    .map_err(|e| NetError::new(ErrorKind::Protocol, format!("gzip: {e}")))?
             }
+            Some(ref e) if e == "deflate" => if cs_codec::zlib::looks_like_zlib(&body) {
+                cs_codec::zlib::decompress_limit(&body, self.max_body)
+            } else {
+                cs_codec::inflate::decompress_partial(&body, self.max_body).map(|(v, _)| v)
+            }
+            .map_err(|e| NetError::new(ErrorKind::Protocol, format!("deflate: {e}")))?,
             _ => body,
         };
-        Ok((Response { url: req.url.clone(), status, status_text, headers, body, redirected: false }, keep))
+        Ok((
+            Response {
+                url: req.url.clone(),
+                status,
+                status_text,
+                headers,
+                body,
+                redirected: false,
+            },
+            keep,
+        ))
     }
 }
 
@@ -598,7 +726,9 @@ pub fn mime_from_path(path: &str) -> &'static str {
 }
 
 fn load_file(url: &Url) -> Result<Response, NetError> {
-    let path = url.to_file_path().ok_or_else(|| NetError::new(ErrorKind::NotFound, url.to_string()))?;
+    let path = url
+        .to_file_path()
+        .ok_or_else(|| NetError::new(ErrorKind::NotFound, url.to_string()))?;
     if path.is_dir() {
         // a simple directory listing
         let mut entries: Vec<String> = std::fs::read_dir(&path)
@@ -614,27 +744,41 @@ fn load_file(url: &Url) -> Result<Response, NetError> {
             .collect();
         entries.sort();
         let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
-        let mut html = format!("<!doctype html><title>Index of {0}</title><h1>Index of {0}</h1><ul>", esc(&path.to_string_lossy()));
+        let mut html = format!(
+            "<!doctype html><title>Index of {0}</title><h1>Index of {0}</h1><ul>",
+            esc(&path.to_string_lossy())
+        );
         html.push_str("<li><a href=\"../\">../</a></li>");
         for e in entries {
-            html.push_str(&format!("<li><a href=\"{}\">{}</a></li>", crate::url::percent_encode(&e, crate::url::in_component).replace("%2F", "/"), esc(&e)));
+            html.push_str(&format!(
+                "<li><a href=\"{}\">{}</a></li>",
+                crate::url::percent_encode(&e, crate::url::in_component).replace("%2F", "/"),
+                esc(&e)
+            ));
         }
         html.push_str("</ul>");
         return Ok(Response {
             url: url.clone(),
             status: 200,
             status_text: "OK".into(),
-            headers: Headers(vec![("content-type".into(), "text/html; charset=utf-8".into())]),
+            headers: Headers(vec![(
+                "content-type".into(),
+                "text/html; charset=utf-8".into(),
+            )]),
             body: html.into_bytes(),
             redirected: false,
         });
     }
-    let body = std::fs::read(&path).map_err(|e| NetError::new(ErrorKind::NotFound, format!("{}: {e}", path.display())))?;
+    let body = std::fs::read(&path)
+        .map_err(|e| NetError::new(ErrorKind::NotFound, format!("{}: {e}", path.display())))?;
     Ok(Response {
         url: url.clone(),
         status: 200,
         status_text: "OK".into(),
-        headers: Headers(vec![("content-type".into(), mime_from_path(&path.to_string_lossy()).into())]),
+        headers: Headers(vec![(
+            "content-type".into(),
+            mime_from_path(&path.to_string_lossy()).into(),
+        )]),
         body,
         redirected: false,
     })

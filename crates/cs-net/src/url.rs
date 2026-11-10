@@ -76,7 +76,11 @@ fn in_path(b: u8) -> bool {
     in_query(b) || matches!(b, b'?' | b'`' | b'{' | b'}')
 }
 fn in_userinfo(b: u8) -> bool {
-    in_path(b) || matches!(b, b'/' | b':' | b';' | b'=' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|')
+    in_path(b)
+        || matches!(
+            b,
+            b'/' | b':' | b';' | b'=' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|'
+        )
 }
 /// `application/x-www-form-urlencoded` / `encodeURIComponent`-like set.
 pub fn in_component(b: u8) -> bool {
@@ -125,7 +129,9 @@ pub fn form_encode(s: &str) -> String {
     for &b in s.as_bytes() {
         match b {
             b' ' => out.push('+'),
-            b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => out.push(b as char),
+            b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -162,7 +168,13 @@ fn punycode_encode(input: &[char]) -> Option<String> {
         }
         k + (((BASE - TMIN + 1) * delta) / (delta + SKEW))
     };
-    let digit = |d: u32| -> char { if d < 26 { (b'a' + d as u8) as char } else { (b'0' + (d - 26) as u8) as char } };
+    let digit = |d: u32| -> char {
+        if d < 26 {
+            (b'a' + d as u8) as char
+        } else {
+            (b'0' + (d - 26) as u8) as char
+        }
+    };
     let mut out: String = input.iter().filter(|c| c.is_ascii()).collect();
     let b = out.len() as u32;
     let mut h = b;
@@ -184,7 +196,13 @@ fn punycode_encode(input: &[char]) -> Option<String> {
                 let mut q = delta;
                 let mut k = BASE;
                 loop {
-                    let t = if k <= bias { TMIN } else if k >= bias + TMAX { TMAX } else { k - bias };
+                    let t = if k <= bias {
+                        TMIN
+                    } else if k >= bias + TMAX {
+                        TMAX
+                    } else {
+                        k - bias
+                    };
                     if q < t {
                         break;
                     }
@@ -212,7 +230,10 @@ fn host_to_ascii(host: &str) -> Result<String, UrlError> {
             labels.push(lower);
         } else {
             let chars: Vec<char> = lower.chars().collect();
-            labels.push(format!("xn--{}", punycode_encode(&chars).ok_or(UrlError::InvalidHost)?));
+            labels.push(format!(
+                "xn--{}",
+                punycode_encode(&chars).ok_or(UrlError::InvalidHost)?
+            ));
         }
     }
     Ok(labels.join("."))
@@ -224,7 +245,11 @@ fn parse_host(input: &str, special: bool) -> Result<String, UrlError> {
             return Err(UrlError::InvalidHost);
         }
         let inner = &input[1..input.len() - 1];
-        if inner.is_empty() || !inner.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+        if inner.is_empty()
+            || !inner
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+        {
             return Err(UrlError::InvalidHost);
         }
         return Ok(format!("[{}]", inner.to_ascii_lowercase()));
@@ -236,7 +261,26 @@ fn parse_host(input: &str, special: bool) -> Result<String, UrlError> {
     let ascii = host_to_ascii(&decoded)?;
     if ascii.is_empty()
         || ascii.bytes().any(|b| {
-            matches!(b, 0 | b'\t' | b'\n' | b'\r' | b' ' | b'#' | b'/' | b':' | b'<' | b'>' | b'?' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|' | b'%')
+            matches!(
+                b,
+                0 | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b' '
+                    | b'#'
+                    | b'/'
+                    | b':'
+                    | b'<'
+                    | b'>'
+                    | b'?'
+                    | b'@'
+                    | b'['
+                    | b'\\'
+                    | b']'
+                    | b'^'
+                    | b'|'
+                    | b'%'
+            )
         })
     {
         return Err(UrlError::InvalidHost);
@@ -291,20 +335,27 @@ impl Url {
 
     pub fn parse_with_base(input: &str, base: Option<&Url>) -> Result<Url, UrlError> {
         let trimmed = input.trim_matches(|c: char| c <= ' ');
-        let cleaned: String = trimmed.chars().filter(|&c| c != '\t' && c != '\n' && c != '\r').collect();
+        let cleaned: String = trimmed
+            .chars()
+            .filter(|&c| c != '\t' && c != '\n' && c != '\r')
+            .collect();
         let s = cleaned.as_str();
         // scheme?
         let scheme_end = s.find(':').filter(|&i| {
             i > 0
                 && s.as_bytes()[0].is_ascii_alphabetic()
-                && s[..i].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+                && s[..i]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
         });
         if let Some(i) = scheme_end {
             let scheme = s[..i].to_ascii_lowercase();
             let rest = &s[i + 1..];
             let special = is_special(&scheme);
             if special {
-                if let Some(b) = base.filter(|b| b.scheme == scheme && !rest.starts_with('/') && !rest.starts_with('\\')) {
+                if let Some(b) = base.filter(|b| {
+                    b.scheme == scheme && !rest.starts_with('/') && !rest.starts_with('\\')
+                }) {
                     return Url::relative(rest, b);
                 }
                 if scheme == "file" {
@@ -345,7 +396,11 @@ impl Url {
                 opaque: true,
             });
         }
-        let base = base.ok_or(if s.is_empty() { UrlError::Empty } else { UrlError::RelativeWithoutBase })?;
+        let base = base.ok_or(if s.is_empty() {
+            UrlError::Empty
+        } else {
+            UrlError::RelativeWithoutBase
+        })?;
         if base.opaque {
             if let Some(f) = s.strip_prefix('#') {
                 let mut u = base.clone();
@@ -358,10 +413,17 @@ impl Url {
     }
 
     fn parse_file(rest: &str, base: Option<&Url>) -> Result<Url, UrlError> {
-        let (host, path_part) = if let Some(after) = rest.strip_prefix("//").or_else(|| rest.strip_prefix("\\\\")) {
+        let (host, path_part) = if let Some(after) = rest
+            .strip_prefix("//")
+            .or_else(|| rest.strip_prefix("\\\\"))
+        {
             let end = after.find(['/', '\\', '?', '#']).unwrap_or(after.len());
             let h = &after[..end];
-            let h = if h.eq_ignore_ascii_case("localhost") { "" } else { h };
+            let h = if h.eq_ignore_ascii_case("localhost") {
+                ""
+            } else {
+                h
+            };
             (h.to_string(), &after[end..])
         } else if rest.starts_with('/') {
             (String::new(), rest)
@@ -378,7 +440,11 @@ impl Url {
             scheme: "file".into(),
             username: String::new(),
             password: String::new(),
-            host: Some(if host.is_empty() { String::new() } else { parse_host(&host, true)? }),
+            host: Some(if host.is_empty() {
+                String::new()
+            } else {
+                parse_host(&host, true)?
+            }),
             port: None,
             path: normalize_path(&segments, true),
             query: query.map(|q| percent_encode(q, in_query)),
@@ -401,7 +467,10 @@ impl Url {
         let (username, password) = match userinfo {
             Some(ui) => {
                 let (u, p) = ui.split_once(':').unwrap_or((ui, ""));
-                (percent_encode(u, in_userinfo), percent_encode(p, in_userinfo))
+                (
+                    percent_encode(u, in_userinfo),
+                    percent_encode(p, in_userinfo),
+                )
             }
             None => (String::new(), String::new()),
         };
@@ -434,12 +503,24 @@ impl Url {
                 Some(v as u16)
             }
         };
-        let port = if port == default_port(scheme) { None } else { port };
+        let port = if port == default_port(scheme) {
+            None
+        } else {
+            port
+        };
         let (path, query, fragment) = split_pqf(rest);
         let path = if path.is_empty() {
-            if special { "/".to_string() } else { String::new() }
+            if special {
+                "/".to_string()
+            } else {
+                String::new()
+            }
         } else {
-            let p = if special { path.replace('\\', "/") } else { path.to_string() };
+            let p = if special {
+                path.replace('\\', "/")
+            } else {
+                path.to_string()
+            };
             let segments: Vec<&str> = p[1..].split('/').collect();
             normalize_path(&segments, special)
         };
@@ -488,7 +569,11 @@ impl Url {
             return Ok(u);
         }
         u.query = query.map(|q| percent_encode(q, qset));
-        let path = if special { path.replace('\\', "/") } else { path.to_string() };
+        let path = if special {
+            path.replace('\\', "/")
+        } else {
+            path.to_string()
+        };
         let merged = if path.starts_with('/') {
             path
         } else {
@@ -518,7 +603,11 @@ impl Url {
 
     /// `/path?query` for an HTTP request line.
     pub fn path_and_query(&self) -> String {
-        let mut s = if self.path.is_empty() { "/".to_string() } else { self.path.clone() };
+        let mut s = if self.path.is_empty() {
+            "/".to_string()
+        } else {
+            self.path.clone()
+        };
         if let Some(q) = &self.query {
             s.push('?');
             s.push_str(q);
@@ -617,14 +706,39 @@ mod tests {
         assert_eq!(u.scheme, "https");
         assert_eq!(u.host_str(), "example.com");
         assert_eq!(u.port, None);
-        assert_eq!(u.to_string(), "https://User:Pw@example.com/a/c?x=1%202#frag%20ment");
-        assert_eq!(Url::parse("http://example.com").unwrap().to_string(), "http://example.com/");
-        assert_eq!(Url::parse("http://example.com:8080/").unwrap().port, Some(8080));
-        assert_eq!(Url::parse("http://[::1]:3000/x").unwrap().host_str(), "[::1]");
-        assert_eq!(Url::parse("data:text/html,<b>hi</b>").unwrap().path, "text/html,<b>hi</b>");
+        assert_eq!(
+            u.to_string(),
+            "https://User:Pw@example.com/a/c?x=1%202#frag%20ment"
+        );
+        assert_eq!(
+            Url::parse("http://example.com").unwrap().to_string(),
+            "http://example.com/"
+        );
+        assert_eq!(
+            Url::parse("http://example.com:8080/").unwrap().port,
+            Some(8080)
+        );
+        assert_eq!(
+            Url::parse("http://[::1]:3000/x").unwrap().host_str(),
+            "[::1]"
+        );
+        assert_eq!(
+            Url::parse("data:text/html,<b>hi</b>").unwrap().path,
+            "text/html,<b>hi</b>"
+        );
         assert!(Url::parse("data:x").unwrap().opaque);
-        assert_eq!(Url::parse("file:///tmp/a%20b.html").unwrap().to_file_path().unwrap().to_str(), Some("/tmp/a b.html"));
-        assert_eq!(Url::parse("about:blank").unwrap().to_string(), "about:blank");
+        assert_eq!(
+            Url::parse("file:///tmp/a%20b.html")
+                .unwrap()
+                .to_file_path()
+                .unwrap()
+                .to_str(),
+            Some("/tmp/a b.html")
+        );
+        assert_eq!(
+            Url::parse("about:blank").unwrap().to_string(),
+            "about:blank"
+        );
         assert!(Url::parse("http://exa mple.com/").is_err());
         assert!(Url::parse("http://example.com:99999/").is_err());
     }
@@ -672,9 +786,18 @@ mod tests {
         assert_eq!(u.host_str(), "xn--bcher-kva.example");
         assert_eq!(u.path, "/%C3%BC");
         assert_eq!(u.query.as_deref(), Some("q=%C3%A4"));
-        assert_eq!(Url::parse("https://münchen.de/").unwrap().host_str(), "xn--mnchen-3ya.de");
+        assert_eq!(
+            Url::parse("https://münchen.de/").unwrap().host_str(),
+            "xn--mnchen-3ya.de"
+        );
         assert_eq!(form_encode("a b&c=ü"), "a+b%26c%3D%C3%BC");
-        assert_eq!(form_decode("a+b=c%26d&x"), vec![("a b".into(), "c&d".into()), ("x".into(), "".into())]);
-        assert_eq!(Url::parse("https://a.com:443/").unwrap().origin(), "https://a.com");
+        assert_eq!(
+            form_decode("a+b=c%26d&x"),
+            vec![("a b".into(), "c&d".into()), ("x".into(), "".into())]
+        );
+        assert_eq!(
+            Url::parse("https://a.com:443/").unwrap().origin(),
+            "https://a.com"
+        );
     }
 }

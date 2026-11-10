@@ -10,7 +10,18 @@ const FNAME: u8 = 8;
 const FCOMMENT: u8 = 16;
 
 pub fn compress(data: &[u8], level: u8) -> Vec<u8> {
-    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, if level >= 9 { 2 } else { 0 }, 255];
+    let mut out = vec![
+        0x1f,
+        0x8b,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        if level >= 9 { 2 } else { 0 },
+        255,
+    ];
     out.extend_from_slice(&deflate::compress(data, level));
     out.extend_from_slice(&crc32(data).to_le_bytes());
     out.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -59,7 +70,8 @@ pub fn decompress_limit(data: &[u8], limit: usize) -> Result<Vec<u8>> {
         if p > rest.len() {
             return Err(CodecError::Truncated);
         }
-        let (member, used) = inflate::decompress_partial(&rest[p..], limit.saturating_sub(out.len()))?;
+        let (member, used) =
+            inflate::decompress_partial(&rest[p..], limit.saturating_sub(out.len()))?;
         let t = p + used;
         if rest.len() >= t + 8 {
             let crc = u32::from_le_bytes([rest[t], rest[t + 1], rest[t + 2], rest[t + 3]]);

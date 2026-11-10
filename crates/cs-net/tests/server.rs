@@ -105,10 +105,16 @@ fn live_https_through_proxy() {
         return;
     }
     let c = Client::new();
-    let r = c.fetch(Request::get(Url::parse("https://example.com/").unwrap())).expect("fetch example.com");
+    let r = c
+        .fetch(Request::get(Url::parse("https://example.com/").unwrap()))
+        .expect("fetch example.com");
     assert_eq!(r.status, 200);
     assert!(r.text().contains("Example Domain"));
-    let r = c.fetch(Request::get(Url::parse("https://en.wikipedia.org/wiki/Sixel").unwrap())).expect("fetch wikipedia");
+    let r = c
+        .fetch(Request::get(
+            Url::parse("https://en.wikipedia.org/wiki/Sixel").unwrap(),
+        ))
+        .expect("fetch wikipedia");
     assert_eq!(r.status, 200);
     assert!(r.text().contains("Sixel"));
 }

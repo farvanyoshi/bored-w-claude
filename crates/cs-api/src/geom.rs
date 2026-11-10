@@ -68,7 +68,10 @@ impl Rect {
         Rect::new(self.x + dx, self.y + dy, self.w, self.h)
     }
     pub fn center(&self) -> Point {
-        Point { x: self.x + self.w / 2, y: self.y + self.h / 2 }
+        Point {
+            x: self.x + self.w / 2,
+            y: self.y + self.h / 2,
+        }
     }
 }
 

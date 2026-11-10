@@ -10,7 +10,9 @@ pub fn load_data_url(url: &Url) -> Result<Response, NetError> {
         s.push('?');
         s.push_str(q);
     }
-    let comma = s.find(',').ok_or_else(|| NetError::new(ErrorKind::Protocol, "data: URL without a comma"))?;
+    let comma = s
+        .find(',')
+        .ok_or_else(|| NetError::new(ErrorKind::Protocol, "data: URL without a comma"))?;
     let (meta, payload) = (&s[..comma], &s[comma + 1..]);
     let meta_dec = String::from_utf8_lossy(&percent_decode(meta)).into_owned();
     let mut mime = meta_dec.trim().to_string();
@@ -20,10 +22,15 @@ pub fn load_data_url(url: &Url) -> Result<Response, NetError> {
         mime.truncate(l);
     }
     let mime = mime.trim().to_string();
-    let mime = if mime.is_empty() || mime.starts_with(';') { format!("text/plain{mime};charset=US-ASCII").replace(";;", ";") } else { mime };
+    let mime = if mime.is_empty() || mime.starts_with(';') {
+        format!("text/plain{mime};charset=US-ASCII").replace(";;", ";")
+    } else {
+        mime
+    };
     let raw = percent_decode(payload);
     let body = if base64 {
-        cs_codec::base64::decode(&raw).ok_or_else(|| NetError::new(ErrorKind::Protocol, "invalid base64 in data: URL"))?
+        cs_codec::base64::decode(&raw)
+            .ok_or_else(|| NetError::new(ErrorKind::Protocol, "invalid base64 in data: URL"))?
     } else {
         raw
     };
@@ -42,7 +49,9 @@ mod tests {
     use super::*;
     #[test]
     fn data_urls() {
-        let r = load_data_url(&Url::parse("data:text/html;charset=utf-8,%3Cb%3Ehi%3C%2Fb%3E").unwrap()).unwrap();
+        let r =
+            load_data_url(&Url::parse("data:text/html;charset=utf-8,%3Cb%3Ehi%3C%2Fb%3E").unwrap())
+                .unwrap();
         assert_eq!(r.body, b"<b>hi</b>");
         assert_eq!(r.mime(), "text/html");
         let r = load_data_url(&Url::parse("data:image/png;base64,iVBORw0KGgo=").unwrap()).unwrap();

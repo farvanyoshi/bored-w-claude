@@ -12,11 +12,19 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(width: u32, height: u32) -> Self {
-        Frame { width, height, pixels: vec![255; (width as usize) * (height as usize) * 4] }
+        Frame {
+            width,
+            height,
+            pixels: vec![255; (width as usize) * (height as usize) * 4],
+        }
     }
 
     pub fn filled(width: u32, height: u32, rgba: [u8; 4]) -> Self {
-        let mut f = Frame { width, height, pixels: vec![0; (width as usize) * (height as usize) * 4] };
+        let mut f = Frame {
+            width,
+            height,
+            pixels: vec![0; (width as usize) * (height as usize) * 4],
+        };
         f.fill(rgba);
         f
     }
@@ -82,7 +90,12 @@ impl Frame {
     #[inline]
     pub fn get(&self, x: u32, y: u32) -> [u8; 4] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
-        [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2], self.pixels[i + 3]]
+        [
+            self.pixels[i],
+            self.pixels[i + 1],
+            self.pixels[i + 2],
+            self.pixels[i + 3],
+        ]
     }
 
     #[inline]
@@ -93,7 +106,8 @@ impl Frame {
 
     /// Copy `src` into self with its top-left at (dx, dy), clipped.
     pub fn blit(&mut self, src: &Frame, dx: i32, dy: i32) {
-        let dst_r = Rect::new(dx, dy, src.width as i32, src.height as i32).intersect(&self.bounds());
+        let dst_r =
+            Rect::new(dx, dy, src.width as i32, src.height as i32).intersect(&self.bounds());
         if dst_r.is_empty() {
             return;
         }
@@ -110,12 +124,18 @@ impl Frame {
     /// Copy a sub-rectangle of this frame into a new frame.
     pub fn crop(&self, r: Rect) -> Frame {
         let r = r.intersect(&self.bounds());
-        let mut out = Frame { width: r.w.max(0) as u32, height: r.h.max(0) as u32, pixels: Vec::new() };
-        out.pixels.reserve(out.width as usize * out.height as usize * 4);
+        let mut out = Frame {
+            width: r.w.max(0) as u32,
+            height: r.h.max(0) as u32,
+            pixels: Vec::new(),
+        };
+        out.pixels
+            .reserve(out.width as usize * out.height as usize * 4);
         let stride = self.stride();
         for y in r.y..r.bottom() {
-            out.pixels
-                .extend_from_slice(&self.pixels[y as usize * stride + r.x as usize * 4..][..r.w as usize * 4]);
+            out.pixels.extend_from_slice(
+                &self.pixels[y as usize * stride + r.x as usize * 4..][..r.w as usize * 4],
+            );
         }
         out
     }

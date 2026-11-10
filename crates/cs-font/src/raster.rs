@@ -15,14 +15,22 @@ pub struct Rasterizer {
 
 impl Rasterizer {
     pub fn new(w: usize, h: usize) -> Rasterizer {
-        Rasterizer { w, h, acc: vec![0.0; w * h + 4] }
+        Rasterizer {
+            w,
+            h,
+            acc: vec![0.0; w * h + 4],
+        }
     }
 
     pub fn line(&mut self, p0: (f32, f32), p1: (f32, f32)) {
         if (p0.1 - p1.1).abs() <= f32::EPSILON {
             return;
         }
-        let (dir, p0, p1) = if p0.1 < p1.1 { (1.0, p0, p1) } else { (-1.0, p1, p0) };
+        let (dir, p0, p1) = if p0.1 < p1.1 {
+            (1.0, p0, p1)
+        } else {
+            (-1.0, p1, p0)
+        };
         let dxdy = (p1.0 - p0.0) / (p1.1 - p0.1);
         let mut x = p0.0;
         let y0 = p0.1.max(0.0) as usize;
@@ -114,9 +122,22 @@ impl Rasterizer {
 
 /// Rasterize an outline transformed by `scale` (font units → pixels),
 /// with the pixel origin at (`ox`, `oy`) and y pointing down.
-pub fn rasterize(outline: &Outline, scale: f32, ox: f32, oy: f32, w: usize, h: usize, synthetic_skew: f32) -> Vec<u8> {
+pub fn rasterize(
+    outline: &Outline,
+    scale: f32,
+    ox: f32,
+    oy: f32,
+    w: usize,
+    h: usize,
+    synthetic_skew: f32,
+) -> Vec<u8> {
     let mut r = Rasterizer::new(w, h);
-    let tf = |p: &Point| (p.x * scale + ox + p.y * scale * synthetic_skew, oy - p.y * scale);
+    let tf = |p: &Point| {
+        (
+            p.x * scale + ox + p.y * scale * synthetic_skew,
+            oy - p.y * scale,
+        )
+    };
     for c in &outline.contours {
         let n = c.len();
         if n < 2 {
@@ -125,7 +146,10 @@ pub fn rasterize(outline: &Outline, scale: f32, ox: f32, oy: f32, w: usize, h: u
         // Start at an on-curve point (or the midpoint of two off-curve ones).
         let start_idx = c.iter().position(|p| p.on);
         let (start, rotated): ((f32, f32), Vec<Point>) = match start_idx {
-            Some(i) => (tf(&c[i]), c[i..].iter().chain(c[..i].iter()).copied().collect()),
+            Some(i) => (
+                tf(&c[i]),
+                c[i..].iter().chain(c[..i].iter()).copied().collect(),
+            ),
             None => {
                 let a = tf(&c[0]);
                 let b = tf(&c[n - 1]);
@@ -134,9 +158,21 @@ pub fn rasterize(outline: &Outline, scale: f32, ox: f32, oy: f32, w: usize, h: u
         };
         let mut cur = start;
         let mut ctrl: Option<(f32, f32)> = None;
-        let pts: Vec<Point> = if start_idx.is_some() { rotated[1..].to_vec() } else { rotated };
-        for p in pts.iter().chain(std::iter::once(&Point { x: f32::NAN, y: f32::NAN, on: true })) {
-            let (q, on) = if p.x.is_nan() { (start, true) } else { (tf(p), p.on) };
+        let pts: Vec<Point> = if start_idx.is_some() {
+            rotated[1..].to_vec()
+        } else {
+            rotated
+        };
+        for p in pts.iter().chain(std::iter::once(&Point {
+            x: f32::NAN,
+            y: f32::NAN,
+            on: true,
+        })) {
+            let (q, on) = if p.x.is_nan() {
+                (start, true)
+            } else {
+                (tf(p), p.on)
+            };
             match (ctrl, on) {
                 (None, true) => {
                     r.line(cur, q);

@@ -7,7 +7,11 @@ const fn make_tables() -> [[u32; 256]; 8] {
         let mut c = i as u32;
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
             k += 1;
         }
         t[0][i] = c;
@@ -90,7 +94,11 @@ mod tests {
         for &b in &long {
             slow ^= b as u32;
             for _ in 0..8 {
-                slow = if slow & 1 != 0 { 0xEDB8_8320 ^ (slow >> 1) } else { slow >> 1 };
+                slow = if slow & 1 != 0 {
+                    0xEDB8_8320 ^ (slow >> 1)
+                } else {
+                    slow >> 1
+                };
             }
         }
         assert_eq!(super::crc32(&long), !slow);

@@ -6,9 +6,9 @@
 use crate::{CodecError, Result, RgbaImage};
 
 const ZIGZAG: [usize; 64] = [
-    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21,
-    28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61,
-    54, 47, 55, 62, 63,
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
 const MAX_PIXELS: u64 = 1 << 28;
@@ -25,7 +25,13 @@ struct Huffman {
 
 impl Huffman {
     fn new(counts: &[u8; 16], values: Vec<u8>) -> Result<Huffman> {
-        let mut h = Huffman { fast: vec![(0, 0); 512], maxcode: [-1; 18], valptr: [0; 17], mincode: [0; 17], values };
+        let mut h = Huffman {
+            fast: vec![(0, 0); 512],
+            maxcode: [-1; 18],
+            valptr: [0; 17],
+            mincode: [0; 17],
+            values,
+        };
         let mut code: i32 = 0;
         let mut k: i32 = 0;
         for len in 1..=16 {
@@ -37,7 +43,10 @@ impl Huffman {
                     if len <= 9 {
                         let c = (code + i) << (9 - len);
                         let span = 1 << (9 - len);
-                        let sym = *h.values.get((k + i) as usize).ok_or(CodecError::Invalid("huffman table"))?;
+                        let sym = *h
+                            .values
+                            .get((k + i) as usize)
+                            .ok_or(CodecError::Invalid("huffman table"))?;
                         for j in 0..span {
                             h.fast[(c + j) as usize] = (len as u8, sym);
                         }
@@ -65,7 +74,13 @@ struct Bits<'a> {
 
 impl<'a> Bits<'a> {
     fn new(data: &'a [u8], pos: usize) -> Self {
-        Bits { data, pos, acc: 0, n: 0, marker: false }
+        Bits {
+            data,
+            pos,
+            acc: 0,
+            n: 0,
+            marker: false,
+        }
     }
 
     fn fill(&mut self) {
@@ -136,7 +151,11 @@ impl<'a> Bits<'a> {
             code = (code << 1) | self.bits(1) as i32;
             if code <= h.maxcode[len] {
                 let idx = h.valptr[len] + code - h.mincode[len];
-                return h.values.get(idx as usize).copied().ok_or(CodecError::Invalid("huffman code"));
+                return h
+                    .values
+                    .get(idx as usize)
+                    .copied()
+                    .ok_or(CodecError::Invalid("huffman code"));
             }
         }
         Err(CodecError::Invalid("bad huffman code"))
@@ -152,7 +171,10 @@ impl<'a> Bits<'a> {
                 self.pos += 2;
                 return;
             }
-            if self.data[self.pos] == 0xFF && self.data[self.pos + 1] != 0 && self.data[self.pos + 1] != 0xFF {
+            if self.data[self.pos] == 0xFF
+                && self.data[self.pos + 1] != 0
+                && self.data[self.pos + 1] != 0xFF
+            {
                 return; // some other marker: let the caller see it
             }
             self.pos += 1;
@@ -185,7 +207,10 @@ struct Frame {
 }
 
 fn be16(d: &[u8], o: usize) -> Result<usize> {
-    Ok(u16::from_be_bytes([*d.get(o).ok_or(CodecError::Truncated)?, *d.get(o + 1).ok_or(CodecError::Truncated)?]) as usize)
+    Ok(u16::from_be_bytes([
+        *d.get(o).ok_or(CodecError::Truncated)?,
+        *d.get(o + 1).ok_or(CodecError::Truncated)?,
+    ]) as usize)
 }
 
 /// Image dimensions from the frame header.
@@ -272,7 +297,10 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
                     let mut counts = [0u8; 16];
                     counts.copy_from_slice(&seg[p + 1..p + 17]);
                     let total: usize = counts.iter().map(|&c| c as usize).sum();
-                    let values = seg.get(p + 17..p + 17 + total).ok_or(CodecError::Truncated)?.to_vec();
+                    let values = seg
+                        .get(p + 17..p + 17 + total)
+                        .ok_or(CodecError::Truncated)?
+                        .to_vec();
                     let h = Huffman::new(&counts, values)?;
                     if tc == 0 {
                         dc_tables[th] = Some(h);
@@ -309,7 +337,16 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
                     if !(1..=4).contains(&h) || !(1..=4).contains(&v) {
                         return Err(CodecError::Invalid("sampling factors"));
                     }
-                    comps.push(Component { id: c[0], h, v, tq: (c[2] & 3) as usize, bw: 0, bh: 0, coefs: Vec::new(), dc_pred: 0 });
+                    comps.push(Component {
+                        id: c[0],
+                        h,
+                        v,
+                        tq: (c[2] & 3) as usize,
+                        bw: 0,
+                        bh: 0,
+                        coefs: Vec::new(),
+                        dc_pred: 0,
+                    });
                 }
                 let hmax = comps.iter().map(|c| c.h).max().unwrap();
                 let vmax = comps.iter().map(|c| c.v).max().unwrap();
@@ -320,19 +357,36 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
                     c.bh = mcuy * c.v;
                     c.coefs = vec![0; c.bw * c.bh * 64];
                 }
-                frame = Some(Frame { width, height, progressive: marker == 0xC2, comps, hmax, vmax, mcux, mcuy });
+                frame = Some(Frame {
+                    width,
+                    height,
+                    progressive: marker == 0xC2,
+                    comps,
+                    hmax,
+                    vmax,
+                    mcux,
+                    mcuy,
+                });
             }
             0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
-                return Err(CodecError::Unsupported("lossless/hierarchical/arithmetic JPEG"));
+                return Err(CodecError::Unsupported(
+                    "lossless/hierarchical/arithmetic JPEG",
+                ));
             }
             0xDA => {
-                let f = frame.as_mut().ok_or(CodecError::Invalid("scan before frame"))?;
+                let f = frame
+                    .as_mut()
+                    .ok_or(CodecError::Invalid("scan before frame"))?;
                 let ns = *seg.first().ok_or(CodecError::Truncated)? as usize;
                 let mut scomps = Vec::new();
                 for i in 0..ns {
                     let cid = *seg.get(1 + 2 * i).ok_or(CodecError::Truncated)?;
                     let t = *seg.get(2 + 2 * i).ok_or(CodecError::Truncated)?;
-                    let ci = f.comps.iter().position(|c| c.id == cid).ok_or(CodecError::Invalid("scan component"))?;
+                    let ci = f
+                        .comps
+                        .iter()
+                        .position(|c| c.id == cid)
+                        .ok_or(CodecError::Invalid("scan component"))?;
                     scomps.push((ci, (t >> 4) as usize & 3, (t & 15) as usize & 3));
                 }
                 let p = 1 + 2 * ns;
@@ -341,7 +395,19 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
                 let a = *seg.get(p + 2).ok_or(CodecError::Truncated)?;
                 let (ah, al) = ((a >> 4) as u32, (a & 15) as u32);
                 let scan_start = pos + len;
-                let end = decode_scan(f, data, scan_start, &scomps, ss, se.min(63), ah, al, restart_interval, &dc_tables, &ac_tables)?;
+                let end = decode_scan(
+                    f,
+                    data,
+                    scan_start,
+                    &scomps,
+                    ss,
+                    se.min(63),
+                    ah,
+                    al,
+                    restart_interval,
+                    &dc_tables,
+                    &ac_tables,
+                )?;
                 pos = end;
                 continue;
             }
@@ -374,11 +440,21 @@ fn decode_scan(
     }
     let mut eobrun: u32 = 0;
     let progressive = f.progressive;
-    let decode_block = |bits: &mut Bits, comp: &mut Component, blk: usize, dct: usize, act: usize, eobrun: &mut u32| -> Result<()> {
+    let decode_block = |bits: &mut Bits,
+                        comp: &mut Component,
+                        blk: usize,
+                        dct: usize,
+                        act: usize,
+                        eobrun: &mut u32|
+     -> Result<()> {
         let coefs = &mut comp.coefs[blk * 64..blk * 64 + 64];
         if !progressive {
-            let dc = dc_tables[dct].as_ref().ok_or(CodecError::Invalid("missing DC table"))?;
-            let ac = ac_tables[act].as_ref().ok_or(CodecError::Invalid("missing AC table"))?;
+            let dc = dc_tables[dct]
+                .as_ref()
+                .ok_or(CodecError::Invalid("missing DC table"))?;
+            let ac = ac_tables[act]
+                .as_ref()
+                .ok_or(CodecError::Invalid("missing AC table"))?;
             let t = bits.decode(dc)? as u32;
             comp.dc_pred += bits.receive_extend(t);
             coefs[0] = comp.dc_pred as i16;
@@ -405,7 +481,9 @@ fn decode_scan(
         if ss == 0 {
             // DC scan
             if ah == 0 {
-                let dc = dc_tables[dct].as_ref().ok_or(CodecError::Invalid("missing DC table"))?;
+                let dc = dc_tables[dct]
+                    .as_ref()
+                    .ok_or(CodecError::Invalid("missing DC table"))?;
                 let t = bits.decode(dc)? as u32;
                 comp.dc_pred += bits.receive_extend(t);
                 coefs[0] = (comp.dc_pred << al) as i16;
@@ -414,7 +492,9 @@ fn decode_scan(
             }
             return Ok(());
         }
-        let ac = ac_tables[act].as_ref().ok_or(CodecError::Invalid("missing AC table"))?;
+        let ac = ac_tables[act]
+            .as_ref()
+            .ok_or(CodecError::Invalid("missing AC table"))?;
         if ah == 0 {
             if *eobrun > 0 {
                 *eobrun -= 1;
@@ -545,7 +625,9 @@ fn decode_scan(
     }
     // position after the entropy-coded data (at the next marker)
     let mut p = bits.pos;
-    while p + 1 < data.len() && !(data[p] == 0xFF && data[p + 1] != 0 && !(0xD0..=0xD7).contains(&data[p + 1])) {
+    while p + 1 < data.len()
+        && !(data[p] == 0xFF && data[p + 1] != 0 && !(0xD0..=0xD7).contains(&data[p + 1]))
+    {
         p += 1;
     }
     Ok(p)
@@ -559,8 +641,13 @@ fn idct_plane(c: &Component, q: &[u16; 64]) -> Vec<u8> {
         let mut t = [[0f32; 8]; 8];
         for (x, row) in t.iter_mut().enumerate() {
             for (u, v) in row.iter_mut().enumerate() {
-                let cu = if u == 0 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
-                *v = cu * (((2 * x + 1) as f32 * u as f32 * std::f32::consts::PI) / 16.0).cos() / 2.0;
+                let cu = if u == 0 {
+                    std::f32::consts::FRAC_1_SQRT_2
+                } else {
+                    1.0
+                };
+                *v = cu * (((2 * x + 1) as f32 * u as f32 * std::f32::consts::PI) / 16.0).cos()
+                    / 2.0;
             }
         }
         t
@@ -620,7 +707,8 @@ fn color_convert(f: &Frame, planes: &[Vec<u8>], adobe: Option<u8>, jfif: bool) -
         let (x1, y1) = ((x0 + 1).min(pw - 1), (y0 + 1).min(ph - 1));
         let (tx, ty) = (sx - x0 as f32, sy - y0 as f32);
         let p = |xx: usize, yy: usize| plane[yy * pw + xx] as f32;
-        (p(x0, y0) * (1.0 - tx) + p(x1, y0) * tx) * (1.0 - ty) + (p(x0, y1) * (1.0 - tx) + p(x1, y1) * tx) * ty
+        (p(x0, y0) * (1.0 - tx) + p(x1, y0) * tx) * (1.0 - ty)
+            + (p(x0, y1) * (1.0 - tx) + p(x1, y1) * tx) * ty
     };
     let n = f.comps.len();
     // 3 components are YCbCr unless an Adobe marker says RGB (transform 0)
@@ -644,7 +732,12 @@ fn color_convert(f: &Frame, planes: &[Vec<u8>], adobe: Option<u8>, jfif: bool) -
                     }
                 }
                 _ => {
-                    let (mut c, mut m, mut yy, k) = (sample(0, x, y), sample(1, x, y), sample(2, x, y), sample(3, x, y));
+                    let (mut c, mut m, mut yy, k) = (
+                        sample(0, x, y),
+                        sample(1, x, y),
+                        sample(2, x, y),
+                        sample(3, x, y),
+                    );
                     if adobe == Some(2) {
                         let rgb = ycc_to_rgb(c, m, yy);
                         c = rgb[0] as f32;
@@ -659,7 +752,11 @@ fn color_convert(f: &Frame, planes: &[Vec<u8>], adobe: Option<u8>, jfif: bool) -
             out[o..o + 3].copy_from_slice(&px);
         }
     }
-    RgbaImage { width: w as u32, height: h as u32, data: out }
+    RgbaImage {
+        width: w as u32,
+        height: h as u32,
+        data: out,
+    }
 }
 
 fn ycc_to_rgb(y: f32, cb: f32, cr: f32) -> [u8; 3] {
@@ -668,5 +765,9 @@ fn ycc_to_rgb(y: f32, cb: f32, cr: f32) -> [u8; 3] {
     let r = y + 1.402 * cr;
     let g = y - 0.344_136 * cb - 0.714_136 * cr;
     let b = y + 1.772 * cb;
-    [r.round().clamp(0.0, 255.0) as u8, g.round().clamp(0.0, 255.0) as u8, b.round().clamp(0.0, 255.0) as u8]
+    [
+        r.round().clamp(0.0, 255.0) as u8,
+        g.round().clamp(0.0, 255.0) as u8,
+        b.round().clamp(0.0, 255.0) as u8,
+    ]
 }
