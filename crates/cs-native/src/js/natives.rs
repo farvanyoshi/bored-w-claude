@@ -586,15 +586,19 @@ fn run_inserted_scripts(vm: &mut Vm, roots: &[NodeId]) {
                 p.base.clone(),
             )
         };
-        // TODO(handoff) step B: script-inserted module scripts and import
-        // maps: queue an Action for the tab (they run async).
-        if kind != ScriptKind::Classic {
+        if kind == ScriptKind::Other {
             continue;
         }
         if src.is_none() && text.trim().is_empty() {
             continue; // an empty script stays unstarted until it gets content
         }
         host(vm).started.insert(sc);
+        if kind != ScriptKind::Classic {
+            // module scripts and import maps: the tab prepares them after
+            // this task (inserted modules run like `async` ones)
+            push_action(vm, Action::PrepareScript(sc));
+            continue;
+        }
         match src {
             Some(src) => {
                 if let Ok(u) = base.join(src.trim()) {

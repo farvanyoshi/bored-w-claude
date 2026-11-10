@@ -20,9 +20,9 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/mod.rs` | `Js`: the VM per document, `HostState` (what natives can reach), `Env` (tab facts), `Action` (effects outside the page), task budget, event hooks into dom.js |
 | `src/js/natives.rs` | ~80 Rust primitives that dom.js builds the DOM on (tree, attributes, mutation, queries, layout queries, forms, URL, cookies, timers, …) |
 | `src/js/dom.js` | the DOM and window, self-hosted: Node/Element/Document classes, events and dispatch, forms, `location`/`history`, `URL`, storage (in-memory today), observers (stubs), …; returns the hooks the tab calls |
-| `src/js/modules.rs` | **in progress (written, not wired)**: import maps, module graphs, `import()` / `import.meta` hooks, module script evaluation |
-| `src/cors.rs` | **in progress (written, not wired)**: mixed content, the `file:` rule, same-origin, the CORS check, module request/response helpers |
-| `src/tests.rs` | headless tests: fixture pages in a temp dir, a harness `H` (open, `js`, `click`, `key`, `console`, `wait`) |
+| `src/js/modules.rs` | module scripts: import maps, module graphs, `import()` / `import.meta` hooks, module script evaluation |
+| `src/cors.rs` | the network policy for requests pages make themselves: mixed content, the `file:` rule, same-origin, the CORS check, module request/response helpers |
+| `src/tests.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 
 How it works: ARCHITECTURE.md, "JavaScript in the native engine". The
 headline ideas are lending, wrappers, the self-hosted DOM and
@@ -35,11 +35,12 @@ containment.
 - block, inline, float, flex, table and positioned layout;
 - images, forms, links, history, find, hints;
 - scripts in document order, the DOM, events from the terminal, timers,
-  `location`/`history`, cookies.
+  `location`/`history`, cookies;
+- module scripts, import maps, `import()` and `import.meta`, with CORS for
+  cross-origin modules.
 
 **Next (M8 part 2), planned step by step in
 [HANDOFF.md §4](../../HANDOFF.md):**
-- module scripts (wiring the files above);
 - `fetch`/XHR with CORS;
 - persistent `localStorage`/`sessionStorage`;
 - MutationObserver;

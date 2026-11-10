@@ -16,10 +16,7 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
-// TODO(handoff): the module loader is written but not wired into the tab
-// yet (see HANDOFF.md, step B); drop this allow then.
-#[allow(dead_code)]
-mod modules;
+pub(crate) mod modules;
 mod natives;
 
 use std::cell::RefCell;
@@ -106,6 +103,8 @@ pub(crate) enum Action {
     Close,
     /// A script element inserted by JS with a `src` to fetch.
     LoadScript(NodeId, String),
+    /// A module script or import map inserted by JS.
+    PrepareScript(NodeId),
 }
 
 pub(crate) struct Timer {
@@ -181,6 +180,9 @@ pub(crate) struct Js {
     /// after each task for `next_wakeup`).
     pub next_due: Option<Instant>,
     pub frames_pending: bool,
+    /// Module graphs were added (an `import()`, a module script) and need
+    /// the tab's `pump_modules`.
+    pub modules_pending: bool,
 }
 
 // `dom.js` compiled once per thread (the code is shared by every VM).
@@ -277,10 +279,7 @@ impl Js {
                 _ => Err(format!("dom.js: missing hook {name}")),
             }
         };
-        // TODO(handoff) step B: also take dom.js's `importMeta` hook into
-        // host(vm).modules.meta_hook and install vm.host.dynamic_import /
-        // vm.host.import_meta (modules::dynamic_import_hook /
-        // import_meta_hook) once the tab pumps module graphs.
+        let meta_hook = get("importMeta")?;
         let hooks = Hooks {
             mouse: get("mouse")?,
             key: get("key")?,
@@ -294,6 +293,10 @@ impl Js {
             hover: get("hover")?,
             end_task: get("endTask")?,
         };
+        // modules: the tab fetches, kelp links and evaluates
+        host(&mut vm).modules.meta_hook = Some(meta_hook);
+        vm.host.dynamic_import = Some(modules::dynamic_import_hook);
+        vm.host.import_meta = Some(modules::import_meta_hook);
         vm.run_jobs();
         Ok(Js {
             vm,
@@ -302,6 +305,7 @@ impl Js {
             last_frame: Instant::now(),
             next_due: None,
             frames_pending: false,
+            modules_pending: false,
         })
     }
 
@@ -310,6 +314,7 @@ impl Js {
         let st = host(&mut self.vm);
         self.next_due = st.timers.iter().map(|t| t.due).min();
         self.frames_pending = !st.rafs.is_empty();
+        self.modules_pending = st.modules.is_dirty();
     }
 
     /// Lend `page` (and the tab facts) to the VM.

@@ -8,9 +8,6 @@
 //! kelp engine ([`js`]): one VM per document, a DOM self-hosted in
 //! `js/dom.js`, terminal input dispatched as DOM events.
 
-// TODO(handoff): used by module scripts and fetch/XHR once they are wired
-// up (see HANDOFF.md, steps B and C); drop this allow then.
-#[allow(dead_code)]
 mod cors;
 mod js;
 mod page;

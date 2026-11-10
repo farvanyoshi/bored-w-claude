@@ -10,8 +10,8 @@
 //! compiled; then a module script waits for its turn (deferred or async
 //! order, decided by the tab) and a dynamic import is evaluated at once.
 //!
-//! **Status:** written and compiled but not yet called by the tab; see
-//! `HANDOFF.md` §4.B for the wiring steps (`TODO(handoff)` markers).
+//! The tab's side is `TabCore::pump_modules` and `prepare_script` in
+//! `tab/scripting.rs`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,8 +29,8 @@ pub(crate) const INLINE: &str = "#inline-module-";
 /// Why a module graph can't run.
 #[derive(Clone, Debug)]
 pub(crate) enum ModError {
-    /// A file failed to load (URL, reason); the reason was logged already.
-    Fetch(String, String),
+    /// A file failed to load (its URL); the reason was logged already.
+    Fetch(String),
     /// A module failed to parse (the error text).
     Syntax(String),
     /// A specifier didn't resolve (the message).
@@ -220,6 +220,11 @@ pub(crate) fn import_meta_hook(vm: &mut Vm, meta: ObjRef, key: &str) {
 // ------------------------------------------------------------ the loader
 
 impl ModState {
+    /// Graphs were added since the last pump.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
     fn request(&mut self, url: &str, kind: &str) {
         if self.in_flight.insert(url.to_string()) {
             self.to_fetch.push((url.to_string(), kind.to_string()));
@@ -229,7 +234,7 @@ impl ModState {
 
 fn error_message(e: &ModError) -> (ErrKind, String) {
     match e {
-        ModError::Fetch(url, _) => (
+        ModError::Fetch(url) => (
             ErrKind::Type,
             format!("Failed to fetch dynamically imported module: {url}"),
         ),
@@ -363,11 +368,6 @@ impl Js {
         });
     }
 
-    /// Graphs need another pass (new graphs or imports).
-    pub fn modules_dirty(&mut self) -> bool {
-        host(&mut self.vm).modules.dirty
-    }
-
     /// Module files the graphs need, for the tab to fetch.
     pub fn take_module_fetches(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut host(&mut self.vm).modules.to_fetch)
@@ -454,7 +454,7 @@ impl Js {
                     };
                     c.err().map(|e| ModError::Syntax(self.vm.error_text(&e)))
                 }
-                Err(why) => Some(ModError::Fetch(url.clone(), why)),
+                Err(_) => Some(ModError::Fetch(url.clone())),
             };
             if let Some(e) = err {
                 host(&mut self.vm).modules.failed.insert(url, e);

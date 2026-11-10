@@ -14,6 +14,7 @@ use cs_html::Step;
 use cs_net::url::Url;
 
 use super::{HistEntry, NavKind, TabCore};
+use crate::js::modules::{GraphState, ModError};
 use crate::js::{Action, Env, Js, FRAME};
 use crate::page::{script_kind, ParseState, Ready, ScriptKind};
 
@@ -224,6 +225,7 @@ impl TabCore {
                 background: false,
             }),
             Action::Close => self.events.push(TabEvent::CloseRequested),
+            Action::PrepareScript(n) => self.prepare_script(n, false),
             Action::LoadScript(n, url) => {
                 if let (Some(p), Ok(u)) = (self.page.as_mut(), Url::parse(&url)) {
                     p.fetch_script(&self.fetcher, n, u);
@@ -289,6 +291,7 @@ impl TabCore {
                 }
             }
         }
+        self.pump_modules();
         self.run_ready_scripts();
         self.check_ready_states();
     }
@@ -300,12 +303,9 @@ impl TabCore {
         let Some(p) = self.page.as_ref() else { return };
         match script_kind(&p.doc, n) {
             ScriptKind::Classic => {}
-            // TODO(handoff) step B: prepare the module script here instead of
-            // warning (Js::prepare_module_script, then deferred/async queue).
-            ScriptKind::Module => {
-                if !self.module_warned {
-                    self.module_warned = true;
-                    self.log(LogLevel::Warn, "This page uses JavaScript modules (<script type=module>), which the native engine doesn't run yet".into());
+            ScriptKind::Module | ScriptKind::ImportMap => {
+                if self.js.as_mut().is_some_and(|j| j.mark_started(n)) {
+                    self.prepare_script(n, true);
                 }
                 return;
             }
@@ -368,35 +368,165 @@ impl TabCore {
         }
     }
 
-    // TODO(handoff) step B: a queued node is ready when its classic source
-    // arrived OR its module graph settled (Js::module_script_settled); run
-    // modules with Js::run_module. Also add pump_modules() and call it from
-    // pump_scripts() and js_wakeup().
+    /// A module script or an import map, found by the parser or inserted
+    /// by a script (already marked as started). Module scripts never block
+    /// the parser: they join the deferred queue, or the async one with
+    /// `async` or when a script inserted them.
+    fn prepare_script(&mut self, n: NodeId, parser_inserted: bool) {
+        let Some(p) = self.page.as_ref() else { return };
+        let kind = script_kind(&p.doc, n);
+        let src = p.doc.attr(n, "src").map(str::to_string);
+        let text = p.doc.text_content(n);
+        let base = p.base.clone();
+        let is_async = !parser_inserted || p.doc.attr(n, "async").is_some();
+        match kind {
+            ScriptKind::ImportMap => {
+                if src.is_some() {
+                    self.log(
+                        LogLevel::Error,
+                        "External import maps are not supported: <script type=importmap> must be inline".into(),
+                    );
+                    self.js_task(|js| js.simple(Some(n), "error", false, false));
+                    return;
+                }
+                self.js_task(|js| js.add_import_map(&text, &base));
+            }
+            ScriptKind::Module => {
+                let url = match &src {
+                    None => None,
+                    Some(s) => match base.join(s.trim()) {
+                        Ok(u) => Some(u),
+                        Err(_) => {
+                            self.log(LogLevel::Warn, format!("Bad script URL: {s}"));
+                            self.js_task(|js| js.simple(Some(n), "error", false, false));
+                            return;
+                        }
+                    },
+                };
+                self.js_task(|js| js.prepare_module_script(n, url.as_ref(), &text, &base));
+                let Some(p) = self.page.as_mut() else { return };
+                if is_async {
+                    p.async_scripts.push(n);
+                } else {
+                    p.deferred.push_back(n);
+                }
+                // start fetching the graph now, while parsing goes on
+                self.pump_modules();
+            }
+            ScriptKind::Classic | ScriptKind::Other => {}
+        }
+    }
+
+    /// Move module loading forward: hand module files that arrived to the
+    /// VM (which compiles them and finds what else each graph needs) and
+    /// fetch what it asks for. Graphs that are complete become runnable
+    /// module scripts or settle their `import()` promise.
+    pub(super) fn pump_modules(&mut self) {
+        for _ in 0..16 {
+            let arrived = self
+                .page
+                .as_mut()
+                .map(|p| std::mem::take(&mut p.module_src))
+                .unwrap_or_default();
+            let dirty = self.js.as_ref().is_some_and(|j| j.modules_pending);
+            if arrived.is_empty() && !dirty {
+                return;
+            }
+            if self.js_task(|js| js.modules_pump(arrived)).is_none() {
+                return;
+            }
+            let want = self
+                .js
+                .as_mut()
+                .map(|j| j.take_module_fetches())
+                .unwrap_or_default();
+            for (url, kind) in want {
+                let warn = self
+                    .page
+                    .as_mut()
+                    .and_then(|p| p.fetch_module(&self.fetcher, url, kind));
+                if let Some(w) = warn {
+                    self.log(LogLevel::Warn, w);
+                }
+            }
+        }
+    }
+
+    /// Can the queued script `n` run: did its classic source arrive, or
+    /// its module graph settle?
+    fn script_ready(&mut self, n: NodeId) -> bool {
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.script_src.contains_key(&n))
+        {
+            return true;
+        }
+        match self.js.as_mut() {
+            Some(j) => j.module_script_settled(n),
+            // JavaScript failed meanwhile: nothing will run, don't hold the page
+            None => true,
+        }
+    }
+
+    fn run_queued_script(&mut self, n: NodeId) {
+        if let Some(res) = self.page.as_mut().and_then(|p| p.script_src.remove(&n)) {
+            return self.exec_external(n, res);
+        }
+        let external = self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.doc.attr(n, "src").is_some());
+        match self.js.as_mut().and_then(|j| j.take_module_script(n)) {
+            Some(GraphState::Ready(id)) => {
+                self.js_task(|js| {
+                    js.run_module(id, "module script");
+                    if external {
+                        js.simple(Some(n), "load", false, false);
+                    }
+                });
+            }
+            // a file of the graph didn't load (logged when it failed)
+            Some(GraphState::Failed(ModError::Fetch(..))) => {
+                self.js_task(|js| js.simple(Some(n), "error", false, false));
+            }
+            Some(GraphState::Failed(ModError::Syntax(text))) => {
+                self.log(LogLevel::Error, format!("Uncaught {text}"));
+            }
+            Some(GraphState::Failed(ModError::Resolve(msg))) => {
+                self.log(LogLevel::Error, format!("Uncaught TypeError: {msg}"));
+            }
+            None => {}
+        }
+    }
+
     fn run_ready_scripts(&mut self) {
         loop {
-            let Some(p) = self.page.as_mut() else { return };
-            let Some(i) = p
-                .async_scripts
-                .iter()
-                .position(|n| p.script_src.contains_key(n))
-            else {
+            let queued = match self.page.as_ref() {
+                Some(p) => p.async_scripts.clone(),
+                None => return,
+            };
+            let Some(n) = queued.into_iter().find(|&n| self.script_ready(n)) else {
                 break;
             };
-            let n = p.async_scripts.remove(i);
-            let res = p.script_src.remove(&n).unwrap();
-            self.exec_external(n, res);
+            if let Some(p) = self.page.as_mut() {
+                p.async_scripts.retain(|&x| x != n);
+            }
+            self.run_queued_script(n);
         }
         loop {
-            let Some(p) = self.page.as_mut() else { return };
+            let Some(p) = self.page.as_ref() else { return };
             if p.parse != ParseState::Done {
                 break;
             }
             let Some(&n) = p.deferred.front() else { break };
-            let Some(res) = p.script_src.remove(&n) else {
+            if !self.script_ready(n) {
                 break;
-            };
-            p.deferred.pop_front();
-            self.exec_external(n, res);
+            }
+            if let Some(p) = self.page.as_mut() {
+                p.deferred.pop_front();
+            }
+            self.run_queued_script(n);
         }
     }
 
@@ -457,6 +587,10 @@ impl TabCore {
     /// When timers or animation frames need the tab next.
     pub(super) fn js_wakeup(&self) -> Option<Instant> {
         let js = self.js.as_ref()?;
+        if js.modules_pending {
+            // an `import()` is waiting for pump_modules
+            return Some(Instant::now());
+        }
         let frame = js.frames_pending.then(|| js.last_frame + FRAME);
         [js.next_due, frame, self.script_deadline()]
             .into_iter()

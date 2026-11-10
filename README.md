@@ -129,7 +129,14 @@ Each page gets its own kelp VM. Scripts run in document order:
 - inline scripts, and external ones (the parser waits for them);
 - `defer` and `async` scripts;
 - scripts that other scripts insert;
-- `document.write` while the page is parsing.
+- `document.write` while the page is parsing;
+- **module scripts** (`<script type=module>`): they run after parsing, in
+  order, with their imports fetched first. Import maps
+  (`<script type=importmap>`), `import()` and `import.meta` work, and
+  `nomodule` fallback scripts are skipped.
+
+Modules from another site load only if that site allows it (CORS), and a
+local `file:` page can import only from its own folder.
 
 The DOM is written in JavaScript (`crates/cs-native/src/js/dom.js`), on top
 of about 80 primitives in Rust. It covers:
@@ -159,7 +166,6 @@ listener cancelled it. The `c` console evaluates in the page and shows its
 - `fetch`/XMLHttpRequest;
 - persistent storage;
 - MutationObserver callbacks;
-- modules (`type=module` scripts are skipped, `nomodule` ones run);
 - Proxy-based APIs: new `dataset` keys are written back at the end of each
   task.
 

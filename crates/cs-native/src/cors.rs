@@ -14,9 +14,6 @@
 //! * cookies go only to the page's own origin unless the script asked for
 //!   credentials (`Request::cookie_origin` keeps that true across
 //!   redirects).
-//!
-//! **Status:** module scripts and fetch/XHR will use this; until then it
-//! is only exercised by its unit tests (`HANDOFF.md` §4.B and §4.C).
 
 use cs_net::http::{Request, Response};
 use cs_net::url::Url;

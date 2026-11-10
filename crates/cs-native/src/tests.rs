@@ -31,9 +31,56 @@ fn fixture(files: &[(&str, &str)]) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for (name, body) in files {
-        std::fs::write(dir.join(name), body).unwrap();
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
     }
     dir
+}
+
+/// What a test server saw: "METHOD path" and the raw request headers.
+type Seen = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+/// One response of a test server: path, content type, extra header lines
+/// (each ending in `\r\n`), body.
+type Route = (&'static str, &'static str, &'static str, String);
+
+/// A tiny HTTP server on a loopback port. Two of them are two origins.
+fn serve(routes: Vec<Route>) -> (u16, Seen) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut s = stream;
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut chunk) {
+                    Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let req = String::from_utf8_lossy(&buf).into_owned();
+            let mut first = req.lines().next().unwrap_or("").split_whitespace();
+            let method = first.next().unwrap_or("").to_string();
+            let path = first.next().unwrap_or("/").to_string();
+            log.lock()
+                .unwrap()
+                .push((format!("{method} {path}"), req.to_ascii_lowercase()));
+            let resp = match routes.iter().find(|r| r.0 == path) {
+                Some((_, ty, extra, body)) => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            };
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    (port, seen)
 }
 
 impl H {
@@ -43,6 +90,12 @@ impl H {
 
     fn open_with(files: &[(&str, &str)], opts: NativeOptions) -> H {
         let dir = fixture(files);
+        let url = format!("file://{}/{}", dir.display(), files[0].0);
+        Self::open_url(&url, dir, opts)
+    }
+
+    /// Load `url` (e.g. from a test server); `dir` is removed on drop.
+    fn open_url(url: &str, dir: PathBuf, opts: NativeOptions) -> H {
         let waker: Waker = Arc::new(|| {});
         let mut engine = NativeEngine::new(opts, waker);
         let vp = Viewport {
@@ -53,7 +106,7 @@ impl H {
         let core = Rc::new(RefCell::new(TabCore::new(engine.shared.clone(), vp)));
         engine.tabs.push(Rc::downgrade(&core));
         let mut tab = NativeTab::new(core.clone());
-        tab.navigate(&format!("file://{}/{}", dir.display(), files[0].0));
+        tab.navigate(url);
         let mut h = H {
             engine,
             core,
@@ -118,6 +171,23 @@ impl H {
     fn js(&mut self, code: &str) -> String {
         self.eval(code)
             .unwrap_or_else(|e| panic!("{code}: {e}\nconsole: {:?}", self.console()))
+    }
+
+    /// Pump until the JavaScript expression `code` evaluates to `want`.
+    fn wait_js(&mut self, code: &str, want: &str) {
+        let start = Instant::now();
+        loop {
+            let got = self.js(code);
+            if got == want {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{code}: wanted {want}, still {got}; console: {:?}",
+                self.console()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn console(&self) -> Vec<String> {
@@ -210,7 +280,7 @@ window.addEventListener('load', () => log.push('load ' + document.readyState));
     h.wait("load", |h| h.core.borrow().load_fired());
     assert_eq!(
         h.js("log.join(' | ')"),
-        "inline loading | a.js a.js | after a: number | deferred sees 3 paragraphs | DOMContentLoaded interactive | load complete"
+        "inline loading | a.js a.js | after a: number | deferred sees 3 paragraphs | module ran | DOMContentLoaded interactive | load complete"
     );
     assert_eq!(
         h.js("document.getElementById('w').textContent"),
@@ -223,11 +293,6 @@ window.addEventListener('load', () => log.push('load ' + document.readyState));
     assert_eq!(
         h.js("JSON.parse(document.getElementById('data').textContent).x"),
         "1"
-    );
-    assert!(
-        h.console().iter().any(|m| m.contains("modules")),
-        "{:?}",
-        h.console()
     );
 }
 
@@ -543,4 +608,159 @@ fn detached_documents_and_deep_trees() {
     assert_eq!(r, "55004,leaf,0,true");
     h.run_for(Duration::from_millis(30));
     assert!(h.core.borrow().layout_dump().contains("\"main\""));
+}
+
+#[test]
+fn module_scripts_order_and_import_maps() {
+    let mut h = H::open(&[
+        (
+            "index.html",
+            r#"<!doctype html><title>modules</title>
+<script>window.order = [];</script>
+<script type=importmap>{"imports": {"lib": "./lib/index.js", "lib/": "./lib/"}}</script>
+<script type=module src="a.js"></script>
+<script type=module>
+import { name } from 'lib';
+import { twice } from 'lib/util.js';
+import data from './data.json' with { type: 'json' };
+order.push('inline module ' + name + ' ' + data.n + ' ' + twice(4));
+window.facts = [typeof this, String(document.currentScript), import.meta.url.split('/').pop(), import.meta.resolve('lib').split('/').slice(-2).join('/')].join(' ');
+</script>
+<script defer src="d.js"></script>
+<script nomodule>order.push('nomodule fallback');</script>
+<script type=module async src="b.js"></script>
+<script>
+order.push('classic inline');
+document.addEventListener('DOMContentLoaded', () => order.push('DOMContentLoaded'));
+</script>
+<p>end</p>"#,
+        ),
+        (
+            "a.js",
+            "import { name } from './lib/index.js'; order.push('a.js sees ' + name);",
+        ),
+        ("b.js", "window.asyncModule = 'ran';"),
+        ("d.js", "order.push('deferred classic');"),
+        ("data.json", r#"{"n": 7}"#),
+        (
+            "lib/index.js",
+            "order.push('lib evaluated once'); export const name = 'LIB';",
+        ),
+        ("lib/util.js", "export const twice = (x) => x * 2;"),
+    ]);
+    h.wait("load", |h| h.core.borrow().load_fired());
+    // modules are deferred: after parsing, in document order with `defer`
+    // scripts, before DOMContentLoaded; a shared dependency runs once
+    assert_eq!(
+        h.js("order.join(' | ')"),
+        "classic inline | lib evaluated once | a.js sees LIB | inline module LIB 7 8 | deferred classic | DOMContentLoaded"
+    );
+    assert_eq!(h.js("facts"), "undefined null index.html lib/index.js");
+    assert_eq!(h.js("asyncModule"), "ran");
+    assert_eq!(h.console(), Vec::<String>::new());
+}
+
+#[test]
+fn dynamic_import_and_inserted_modules() {
+    let mut h = H::open(&[
+        (
+            "index.html",
+            r#"<!doctype html><button id=b style="width:200px;height:50px">go</button>
+<script>
+window.log = [];
+document.getElementById('b').onclick = () => {
+  import('./m.js').then((ns) => log.push('ok ' + ns.default + ' ' + Object.keys(ns).join()));
+  import('bare').catch((e) => log.push('bare ' + e.name));
+  import('./missing.js').catch((e) => log.push('missing ' + e.name));
+  import('./throws.js').catch((e) => log.push('throws ' + e.message));
+  import('./syntax.js').catch((e) => log.push('syntax ' + e.name));
+  import('../outside.js').catch((e) => log.push('outside ' + e.name));
+};
+</script>"#,
+        ),
+        ("m.js", "export default 'M'; export const x = 1;"),
+        ("throws.js", "throw new Error('boom');"),
+        ("syntax.js", "export const = ;"),
+    ]);
+    h.click("#b");
+    h.wait_js("log.length", "6");
+    assert_eq!(
+        h.js("log.sort().join(' | ')"),
+        "bare TypeError | missing TypeError | ok M default,x | outside TypeError | syntax SyntaxError | throws boom"
+    );
+    // a file: page can't import from outside its own directory
+    assert!(
+        h.console()
+            .iter()
+            .any(|m| m.contains("outside.js") && m.contains("Not allowed to load local resource")),
+        "{:?}",
+        h.console()
+    );
+    // from the console, and the same module record is reused
+    h.js("import('./m.js').then((ns) => { window.again = ns.x; }), 0");
+    h.wait_js("window.again", "1");
+    // a module script inserted by a script runs too
+    h.js("const s = document.createElement('script'); s.setAttribute('type', 'module'); s.textContent = \"import d from './m.js'; window.inserted = d;\"; document.head.appendChild(s); 0");
+    h.wait_js("window.inserted", "M");
+}
+
+#[test]
+fn cross_origin_modules_need_cors() {
+    let js = "text/javascript";
+    let (other, other_seen) = serve(vec![
+        (
+            "/open.js",
+            js,
+            "Access-Control-Allow-Origin: *\r\n",
+            "log.push('open ran');".to_string(),
+        ),
+        ("/closed.js", js, "", "log.push('closed ran');".to_string()),
+    ]);
+    let page = format!(
+        r#"<!doctype html><script>window.log = [];</script>
+<script type=module src="http://127.0.0.1:{other}/open.js"></script>
+<script type=module src="http://127.0.0.1:{other}/closed.js" onerror="log.push('closed blocked')"></script>
+<script type=module src="/plain.js" onerror="log.push('plain blocked')"></script>
+<script type=module src="/own.js"></script>"#
+    );
+    let (port, seen) = serve(vec![
+        ("/", "text/html", "Set-Cookie: sid=1\r\n", page),
+        (
+            "/plain.js",
+            "text/plain",
+            "",
+            "log.push('plain ran');".to_string(),
+        ),
+        ("/own.js", js, "", "log.push('own ran');".to_string()),
+    ]);
+    let mut h = H::open_url(
+        &format!("http://127.0.0.1:{port}/"),
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.wait("load", |h| h.core.borrow().load_fired());
+    assert_eq!(
+        h.js("log.join(' | ')"),
+        "open ran | closed blocked | plain blocked | own ran"
+    );
+    let console = h.console().join("\n");
+    assert!(console.contains("blocked by CORS policy"), "{console}");
+    assert!(console.contains("MIME type"), "{console}");
+    // the other origin was told who asks, and got no cookies; our own did
+    let headers_of = |seen: &Seen, what: &str| {
+        let s = seen.lock().unwrap();
+        s.iter()
+            .find(|(line, _)| line == what)
+            .map(|(_, h)| h.clone())
+            .unwrap_or_else(|| panic!("no request {what}: {s:?}"))
+    };
+    let cross = headers_of(&other_seen, "GET /open.js");
+    assert!(
+        cross.contains(&format!("origin: http://127.0.0.1:{port}\r\n")),
+        "{cross}"
+    );
+    assert!(!cross.contains("cookie:"), "{cross}");
+    let own = headers_of(&seen, "GET /own.js");
+    assert!(own.contains("cookie: sid=1"), "{own}");
+    assert!(!own.contains("origin:"), "{own}");
 }
