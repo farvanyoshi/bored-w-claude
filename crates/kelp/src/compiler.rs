@@ -755,7 +755,6 @@ struct Gen<'a> {
     templates: Vec<TemplateSite>,
     lines: Vec<(u32, u32)>,
     scope: usize,
-    func_scope: usize,
     nlocals: u32,
     ctl: Vec<Ctl<'a>>,
     opt_end: Option<Vec<usize>>,
@@ -764,7 +763,6 @@ struct Gen<'a> {
     file: Rc<str>,
     line: u32,
     completion: Option<u32>,
-    kind: FnKind,
     is_gen: bool,
     is_async: bool,
     errors: Vec<CompileError>,
@@ -779,7 +777,7 @@ impl<'a> Gen<'a> {
         strict: bool,
         source: Rc<str>,
         file: Rc<str>,
-        kind: FnKind,
+        _kind: FnKind,
     ) -> Gen<'a> {
         let nlocals = r.scopes[scope].nlocals;
         Gen {
@@ -791,7 +789,6 @@ impl<'a> Gen<'a> {
             templates: Vec::new(),
             lines: Vec::new(),
             scope,
-            func_scope: scope,
             nlocals,
             ctl: Vec::new(),
             opt_end: None,
@@ -800,7 +797,6 @@ impl<'a> Gen<'a> {
             file,
             line: 0,
             completion: None,
-            kind,
             is_gen: false,
             is_async: false,
             errors: Vec::new(),

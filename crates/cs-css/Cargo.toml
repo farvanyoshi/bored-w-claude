@@ -7,3 +7,6 @@ license.workspace = true
 
 [dependencies]
 cs-dom.workspace = true
+
+[lints]
+workspace = true

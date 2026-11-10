@@ -25,7 +25,12 @@ pub struct FontSpec {
 
 impl FontSpec {
     pub fn new(family: &str, size: f32) -> FontSpec {
-        FontSpec { families: vec![family.to_string()], size, weight: 400, italic: false }
+        FontSpec {
+            families: vec![family.to_string()],
+            size,
+            weight: 400,
+            italic: false,
+        }
     }
 }
 
@@ -88,10 +93,17 @@ impl FontDb {
     /// face come from a fallback face.
     pub fn shape(&self, text: &str, spec: &FontSpec) -> ShapedRun {
         let mut run = ShapedRun::default();
-        let Some(primary) = self.primary_face(spec) else { return run };
-        let Some(pfont) = self.font(primary) else { return run };
+        let Some(primary) = self.primary_face(spec) else {
+            return run;
+        };
+        let Some(pfont) = self.font(primary) else {
+            return run;
+        };
         let info = &self.faces[primary];
-        let synth = Synthesis { bold: spec.weight >= 600 && info.weight < 550, italic: spec.italic && !info.italic };
+        let synth = Synthesis {
+            bold: spec.weight >= 600 && info.weight < 550,
+            italic: spec.italic && !info.italic,
+        };
         let mono = info.monospace;
         let mut x = 0.0f32;
         let mut prev: Option<(usize, u16)> = None;
@@ -121,8 +133,20 @@ impl FontDb {
                     }
                 }
             }
-            let adv = font.advance(gid) as f32 * scale + if synth.bold { (spec.size / 24.0).max(1.0).ceil() * 0.5 } else { 0.0 };
-            run.glyphs.push(ShapedGlyph { face, gid, x, advance: adv, synth, cluster: i });
+            let adv = font.advance(gid) as f32 * scale
+                + if synth.bold {
+                    (spec.size / 24.0).max(1.0).ceil() * 0.5
+                } else {
+                    0.0
+                };
+            run.glyphs.push(ShapedGlyph {
+                face,
+                gid,
+                x,
+                advance: adv,
+                synth,
+                cluster: i,
+            });
             x += adv;
             prev = Some((face, gid));
         }
@@ -159,8 +183,14 @@ mod tests {
         assert!(font.has_glyph('A'));
         let run = db.shape("Hello, World", &spec);
         assert_eq!(run.glyphs.len(), 12);
-        assert!(run.width > 100.0 && run.width < 300.0, "width {}", run.width);
-        let g = db.glyph(face, font.glyph_index('O'), 32.0, 0.0, Synthesis::default()).unwrap();
+        assert!(
+            run.width > 100.0 && run.width < 300.0,
+            "width {}",
+            run.width
+        );
+        let g = db
+            .glyph(face, font.glyph_index('O'), 32.0, 0.0, Synthesis::default())
+            .unwrap();
         assert!(g.width > 10 && g.height > 15);
         // 'O' has a hole in the middle and ink on its left edge
         let mid = (g.height / 2 * g.width + g.width / 2) as usize;
@@ -168,7 +198,10 @@ mod tests {
         let ink: u32 = g.coverage.iter().map(|&c| c as u32).sum();
         assert!(ink > 255 * 50);
         // bold is wider than regular
-        let bold = FontSpec { weight: 700, ..spec.clone() };
+        let bold = FontSpec {
+            weight: 700,
+            ..spec.clone()
+        };
         assert!(db.measure("Hello", &bold) >= db.measure("Hello", &spec));
         let m = db.metrics(&spec);
         assert!(m.ascent > 20.0 && m.descent > 3.0);

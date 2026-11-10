@@ -176,7 +176,7 @@ fn parse_iso(s: &str) -> Option<(f64, bool)> {
             day = num(&mut i, 2)?;
         }
     }
-    if !(1..=12).contains(&month) || day < 1 || day > 31 {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
     let (mut h, mut mi, mut sec, mut ms) = (0, 0, 0, 0.0);
@@ -297,20 +297,19 @@ fn parse_loose(s: &str) -> Option<(f64, bool)> {
                 .iter()
                 .any(|d| w.len() >= 3 && d.to_ascii_lowercase() == w[..3])
             {
-            } else if let Some(o) = match w {
-                "est" => Some(-300),
-                "edt" => Some(-240),
-                "cst" => Some(-360),
-                "cdt" => Some(-300),
-                "mst" => Some(-420),
-                "mdt" => Some(-360),
-                "pst" => Some(-480),
-                "pdt" => Some(-420),
-                _ => None,
-            } {
-                offset = Some(o);
             } else {
-                return None;
+                let o = match w {
+                    "est" => Some(-300),
+                    "edt" => Some(-240),
+                    "cst" => Some(-360),
+                    "cdt" => Some(-300),
+                    "mst" => Some(-420),
+                    "mdt" => Some(-360),
+                    "pst" => Some(-480),
+                    "pdt" => Some(-420),
+                    _ => None,
+                }?;
+                offset = Some(o);
             }
             continue;
         }

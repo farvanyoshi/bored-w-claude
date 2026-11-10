@@ -35,8 +35,9 @@ step-by-step plan for the remaining work.
 - For kelp changes, also run the test262 `--baseline` check (no directory
   may lose passes).
 
-**Formatting:** rustfmt only the crates that are already formatted, and
-keep formatting-only changes in their own commits.
+**Formatting and lints:** `cargo fmt --all` and
+`cargo clippy --workspace --all-targets -- -D warnings` must be clean; CI
+(`.github/workflows/ci.yml`) checks both, the tests, and test262.
 
 **Docs:** update the README, `ARCHITECTURE.md`, the crate READMEs and
 `HANDOFF.md` with the code.

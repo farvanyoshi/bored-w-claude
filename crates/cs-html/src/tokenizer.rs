@@ -363,9 +363,8 @@ impl Tokenizer {
                 self.pos += (end + 1).min(rest.len());
                 return Some(Token::Doctype { name });
             }
-            if rest.starts_with("<![CDATA[") {
+            if let Some(body) = rest.strip_prefix("<![CDATA[") {
                 if self.foreign {
-                    let body = &rest[9..];
                     let end = body.find("]]>").unwrap_or(body.len());
                     let t = body[..end].to_string();
                     self.pos += 9 + (end + 3).min(body.len());

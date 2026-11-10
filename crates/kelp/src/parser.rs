@@ -254,12 +254,9 @@ impl Parser {
                 if self.strict
                     && (RESERVED_STRICT.contains(&&**n) || &**n == "eval" || &**n == "arguments")
                     && &**n != "let"
+                    && (&**n == "eval" || &**n == "arguments" || RESERVED_STRICT.contains(&&**n))
                 {
-                    if &**n == "eval" || &**n == "arguments" || RESERVED_STRICT.contains(&&**n) {
-                        return Err(
-                            self.err(&format!("Unexpected strict mode reserved word '{n}'"))
-                        );
-                    }
+                    return Err(self.err(&format!("Unexpected strict mode reserved word '{n}'")));
                 }
                 if (self.ctx.in_gen && &**n == "yield") || (self.ctx.in_async && &**n == "await") {
                     return Err(self.err(&format!("'{n}' is not a valid identifier here")));
@@ -1909,11 +1906,14 @@ impl Parser {
                 Ok(Expr::Ident(n.clone(), t.line))
             }
             T::Ident(n) => {
-                if self.strict && RESERVED_STRICT.contains(&&*n) && &*n != "let" && &*n != "static"
+                if self.strict
+                    && RESERVED_STRICT.contains(&&*n)
+                    && &*n != "let"
+                    && &*n != "static"
+                    && &*n == "yield"
+                    && !self.ctx.in_gen
                 {
-                    if &*n == "yield" && !self.ctx.in_gen {
-                        return Err(self.err("Unexpected strict mode reserved word"));
-                    }
+                    return Err(self.err("Unexpected strict mode reserved word"));
                 }
                 self.bump()?;
                 Ok(Expr::Ident(n, t.line))

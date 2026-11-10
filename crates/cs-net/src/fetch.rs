@@ -37,7 +37,12 @@ impl Fetcher {
                 })
                 .expect("spawn fetch worker");
         }
-        Fetcher { tx: Mutex::new(Some(tx)), results, next: Mutex::new(1), client }
+        Fetcher {
+            tx: Mutex::new(Some(tx)),
+            results,
+            next: Mutex::new(1),
+            client,
+        }
     }
 
     /// Queue a request; returns its id.

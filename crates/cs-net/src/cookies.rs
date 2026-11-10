@@ -34,15 +34,18 @@ fn domain_match(host: &str, domain: &str) -> bool {
 
 fn path_match(req: &str, cookie: &str) -> bool {
     req == cookie
-        || (req.starts_with(cookie) && (cookie.ends_with('/') || req.as_bytes().get(cookie.len()) == Some(&b'/')))
+        || (req.starts_with(cookie)
+            && (cookie.ends_with('/') || req.as_bytes().get(cookie.len()) == Some(&b'/')))
 }
 
 /// Parse an HTTP date (IMF-fixdate and the common obsolete forms) into a
 /// SystemTime. Only what cookies need.
 pub fn parse_http_date(s: &str) -> Option<SystemTime> {
-    let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let months = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
     let (mut day, mut month, mut year, mut hms) = (None, None, None, None);
-    for tok in s.split(|c: char| c == ' ' || c == ',' || c == '-').filter(|t| !t.is_empty()) {
+    for tok in s.split([' ', ',', '-']).filter(|t| !t.is_empty()) {
         if tok.contains(':') {
             let p: Vec<u32> = tok.split(':').filter_map(|x| x.parse().ok()).collect();
             if p.len() == 3 {
@@ -52,9 +55,18 @@ pub fn parse_http_date(s: &str) -> Option<SystemTime> {
             if day.is_none() && n <= 31 && tok.len() <= 2 {
                 day = Some(n);
             } else if year.is_none() {
-                year = Some(if n < 70 { 2000 + n } else if n < 100 { 1900 + n } else { n });
+                year = Some(if n < 70 {
+                    2000 + n
+                } else if n < 100 {
+                    1900 + n
+                } else {
+                    n
+                });
             }
-        } else if let Some(m) = months.iter().position(|m| tok.to_ascii_lowercase().starts_with(m)) {
+        } else if let Some(m) = months
+            .iter()
+            .position(|m| tok.to_ascii_lowercase().starts_with(m))
+        {
             month = Some(m as u32 + 1);
         }
     }
@@ -103,7 +115,10 @@ impl CookieJar {
         };
         let mut max_age_set = false;
         for attr in parts {
-            let (k, v) = attr.split_once('=').map(|(k, v)| (k.trim(), v.trim())).unwrap_or((attr.trim(), ""));
+            let (k, v) = attr
+                .split_once('=')
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .unwrap_or((attr.trim(), ""));
             match k.to_ascii_lowercase().as_str() {
                 "domain" => {
                     let d = v.trim_start_matches('.').to_ascii_lowercase();
@@ -139,7 +154,8 @@ impl CookieJar {
         if c.secure && url.scheme != "https" {
             return;
         }
-        self.cookies.retain(|o| !(o.name == c.name && o.domain == c.domain && o.path == c.path));
+        self.cookies
+            .retain(|o| !(o.name == c.name && o.domain == c.domain && o.path == c.path));
         if c.expires.map(|e| e > SystemTime::now()).unwrap_or(true) {
             self.cookies.push(c);
         }
@@ -153,8 +169,11 @@ impl CookieJar {
             .cookies
             .iter()
             .filter(|c| {
-                (if c.host_only { host == c.domain } else { domain_match(host, &c.domain) })
-                    && path_match(&url.path, &c.path)
+                (if c.host_only {
+                    host == c.domain
+                } else {
+                    domain_match(host, &c.domain)
+                }) && path_match(&url.path, &c.path)
                     && (!c.secure || url.scheme == "https")
                     && c.expires.map(|e| e > now).unwrap_or(true)
                     && !(from_script && c.http_only)
@@ -167,7 +186,13 @@ impl CookieJar {
         Some(
             matching
                 .iter()
-                .map(|c| if c.name.is_empty() { c.value.clone() } else { format!("{}={}", c.name, c.value) })
+                .map(|c| {
+                    if c.name.is_empty() {
+                        c.value.clone()
+                    } else {
+                        format!("{}={}", c.name, c.value)
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("; "),
         )
@@ -182,17 +207,29 @@ mod tests {
         let u = Url::parse("https://www.example.com/a/b").unwrap();
         let mut j = CookieJar::new();
         j.set_from_header(&u, "sid=1; Path=/; HttpOnly", false);
-        j.set_from_header(&u, "theme=dark; Domain=example.com; Path=/; Max-Age=3600", false);
+        j.set_from_header(
+            &u,
+            "theme=dark; Domain=example.com; Path=/; Max-Age=3600",
+            false,
+        );
         j.set_from_header(&u, "evil=1; Domain=other.com", false);
         j.set_from_header(&u, "local=x", false); // path /a
         let other = Url::parse("https://api.example.com/x").unwrap();
         assert_eq!(j.header_for(&other, false).as_deref(), Some("theme=dark"));
-        let h = j.header_for(&Url::parse("https://www.example.com/a/c").unwrap(), false).unwrap();
+        let h = j
+            .header_for(&Url::parse("https://www.example.com/a/c").unwrap(), false)
+            .unwrap();
         assert!(h.contains("sid=1") && h.contains("theme=dark") && h.contains("local=x"));
-        assert!(!j.header_for(&u, true).unwrap().contains("sid"), "HttpOnly hidden from script");
+        assert!(
+            !j.header_for(&u, true).unwrap().contains("sid"),
+            "HttpOnly hidden from script"
+        );
         j.set_from_header(&u, "theme=; Domain=example.com; Path=/; Max-Age=0", false);
         assert!(j.header_for(&other, false).is_none());
         let t = parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
-        assert_eq!(t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(), 1445412480);
+        assert_eq!(
+            t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
+            1445412480
+        );
     }
 }

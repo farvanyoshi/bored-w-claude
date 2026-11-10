@@ -290,8 +290,8 @@ pub fn apply(caps: &mut Caps, r: Response) {
             status: 0,
             values,
         } if values.len() >= 2 => caps.sixel_max = Some((values[0], values[1])),
-        Response::Mode { mode: 1016, value } => caps.sgr_pixels = matches!(value, 1 | 2 | 3),
-        Response::Mode { mode: 2026, value } => caps.sync_output = matches!(value, 1 | 2 | 3),
+        Response::Mode { mode: 1016, value } => caps.sgr_pixels = matches!(value, 1..=3),
+        Response::Mode { mode: 2026, value } => caps.sync_output = matches!(value, 1..=3),
         Response::KittyGraphics { id: 31, message } => caps.kitty_graphics = message == "OK",
         _ => {}
     }

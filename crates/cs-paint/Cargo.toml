@@ -15,3 +15,6 @@ cs-layout.workspace = true
 
 [dev-dependencies]
 cs-html.workspace = true
+
+[lints]
+workspace = true

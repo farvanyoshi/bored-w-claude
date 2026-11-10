@@ -14,8 +14,8 @@
 
 use std::time::Instant;
 
-pub mod geom;
 pub mod frame;
+pub mod geom;
 pub mod input;
 
 pub use frame::Frame;
@@ -161,19 +161,42 @@ pub enum TabEvent {
     /// Hovered-link / status text (None clears it).
     StatusText(Option<String>),
     Cursor(CursorShape),
-    LoadingState { loading: bool, can_go_back: bool, can_go_forward: bool },
+    LoadingState {
+        loading: bool,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
     /// Load progress 0.0..=1.0.
     Progress(f32),
-    LoadError { url: String, code: i32, text: String },
-    Console { level: LogLevel, message: String, source: String, line: u32 },
+    LoadError {
+        url: String,
+        code: i32,
+        text: String,
+    },
+    Console {
+        level: LogLevel,
+        message: String,
+        source: String,
+        line: u32,
+    },
     /// Result of [`Tab::eval_js`]: Ok(stringified value) or Err(exception text).
-    JsResult { id: u64, result: Result<String, String> },
+    JsResult {
+        id: u64,
+        result: Result<String, String>,
+    },
     Dialog(DialogRequest),
     /// The page wants a new tab (`target=_blank`, `window.open`, middle click).
-    OpenTab { url: String, background: bool },
+    OpenTab {
+        url: String,
+        background: bool,
+    },
     /// An editable element gained (true) or lost (false) focus.
     EditableFocus(bool),
-    FindResult { active: u32, total: u32, final_update: bool },
+    FindResult {
+        active: u32,
+        total: u32,
+        final_update: bool,
+    },
     HintTargets(Vec<HintTarget>),
     Download(DownloadInfo),
     /// The page asked to close itself (`window.close()`).

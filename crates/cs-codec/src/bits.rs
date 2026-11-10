@@ -13,7 +13,12 @@ pub struct BitReader<'a> {
 
 impl<'a> BitReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        BitReader { data, pos: 0, buf: 0, nbits: 0 }
+        BitReader {
+            data,
+            pos: 0,
+            buf: 0,
+            nbits: 0,
+        }
     }
 
     /// Ensure at least 56 bits are buffered (zero-filled past the end).
@@ -29,7 +34,11 @@ impl<'a> BitReader<'a> {
             self.nbits += take * 8;
         } else {
             while self.nbits <= 56 {
-                let byte = if self.pos < self.data.len() { self.data[self.pos] } else { 0 };
+                let byte = if self.pos < self.data.len() {
+                    self.data[self.pos]
+                } else {
+                    0
+                };
                 self.pos += 1; // may run past the end; tracked by `check`
                 self.buf |= (byte as u64) << self.nbits;
                 self.nbits += 8;
@@ -130,7 +139,11 @@ impl BitWriter {
     }
 
     pub fn with_capacity(n: usize) -> Self {
-        BitWriter { out: Vec::with_capacity(n), buf: 0, nbits: 0 }
+        BitWriter {
+            out: Vec::with_capacity(n),
+            buf: 0,
+            nbits: 0,
+        }
     }
 
     /// Write the low `n` (<= 32) bits of `v`.
@@ -178,7 +191,14 @@ mod tests {
     #[test]
     fn roundtrip() {
         let mut w = BitWriter::new();
-        let vals: Vec<(u32, u32)> = (0..500u32).map(|i| (i.wrapping_mul(2654435761u32) >> (32 - (i % 17 + 1)), i % 17 + 1)).collect();
+        let vals: Vec<(u32, u32)> = (0..500u32)
+            .map(|i| {
+                (
+                    i.wrapping_mul(2654435761u32) >> (32 - (i % 17 + 1)),
+                    i % 17 + 1,
+                )
+            })
+            .collect();
         for &(v, n) in &vals {
             w.write(v, n);
         }

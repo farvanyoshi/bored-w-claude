@@ -94,11 +94,14 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
                 if !ok_depth {
                     return Err(CodecError::Invalid("bit depth"));
                 }
-                if h.width == 0 || h.height == 0 || (h.width as u64 * h.height as u64) > MAX_PIXELS {
+                if h.width == 0 || h.height == 0 || (h.width as u64 * h.height as u64) > MAX_PIXELS
+                {
                     return Err(CodecError::TooLarge);
                 }
                 if body[10] != 0 || body[11] != 0 || h.interlace > 1 {
-                    return Err(CodecError::Unsupported("PNG compression/filter/interlace method"));
+                    return Err(CodecError::Unsupported(
+                        "PNG compression/filter/interlace method",
+                    ));
                 }
                 header = Some(h);
             }
@@ -120,13 +123,26 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
     let raw = zlib::decompress_limit(&idat, expected + 1024).or_else(|e| match e {
         // Accept streams whose checksum/trailer is damaged if data is all there.
         CodecError::Truncated | CodecError::Invalid(_) => {
-            crate::inflate::decompress_partial(idat.get(2..).unwrap_or(&[]), expected + 1024).map(|(v, _)| v)
+            crate::inflate::decompress_partial(idat.get(2..).unwrap_or(&[]), expected + 1024)
+                .map(|(v, _)| v)
         }
         other => Err(other),
     })?;
-    let mut out = RgbaImage { width: h.width, height: h.height, data: vec![0; (h.width * h.height * 4) as usize] };
+    let mut out = RgbaImage {
+        width: h.width,
+        height: h.height,
+        data: vec![0; (h.width * h.height * 4) as usize],
+    };
     let passes: &[(u32, u32, u32, u32)] = if h.interlace == 1 {
-        &[(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+        &[
+            (0, 0, 8, 8),
+            (4, 0, 8, 8),
+            (0, 4, 4, 8),
+            (2, 0, 4, 4),
+            (0, 2, 2, 4),
+            (1, 0, 2, 2),
+            (0, 1, 1, 2),
+        ]
     } else {
         &[(0, 0, 1, 1)]
     };
@@ -169,7 +185,15 @@ fn raw_size(h: &Header) -> usize {
         h.height as usize * (1 + (h.width as usize * bpp).div_ceil(8))
     } else {
         let mut total = 0;
-        for &(x0, y0, dx, dy) in &[(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)] {
+        for &(x0, y0, dx, dy) in &[
+            (0, 0, 8, 8),
+            (4, 0, 8, 8),
+            (0, 4, 4, 8),
+            (2, 0, 4, 4),
+            (0, 2, 2, 4),
+            (1, 0, 2, 2),
+            (0, 1, 1, 2),
+        ] {
             if x0 >= h.width || y0 >= h.height {
                 continue;
             }
@@ -216,7 +240,11 @@ fn unfilter(ft: u8, cur: &mut [u8], prev: &[u8], bpp: usize) -> Result<()> {
         }
         4 => {
             for i in 0..cur.len() {
-                let (a, c) = if i >= bpp { (cur[i - bpp], prev[i - bpp]) } else { (0, 0) };
+                let (a, c) = if i >= bpp {
+                    (cur[i - bpp], prev[i - bpp])
+                } else {
+                    (0, 0)
+                };
                 cur[i] = cur[i].wrapping_add(paeth(a, prev[i], c));
             }
         }
@@ -253,11 +281,19 @@ fn pixel(h: &Header, row: &[u8], x: usize, palette: &[[u8; 3]], trns: &[u8]) -> 
         0 => {
             let v = sample(row, x, d);
             let g = to8(v, d);
-            let a = if trns.len() >= 2 && u16::from_be_bytes([trns[0], trns[1]]) == v { 0 } else { 255 };
+            let a = if trns.len() >= 2 && u16::from_be_bytes([trns[0], trns[1]]) == v {
+                0
+            } else {
+                255
+            };
             [g, g, g, a]
         }
         2 => {
-            let (r, g, b) = (sample(row, x * 3, d), sample(row, x * 3 + 1, d), sample(row, x * 3 + 2, d));
+            let (r, g, b) = (
+                sample(row, x * 3, d),
+                sample(row, x * 3 + 1, d),
+                sample(row, x * 3 + 2, d),
+            );
             let a = if trns.len() >= 6
                 && u16::from_be_bytes([trns[0], trns[1]]) == r
                 && u16::from_be_bytes([trns[2], trns[3]]) == g
@@ -307,7 +343,11 @@ pub struct EncodeOptions {
 
 impl Default for EncodeOptions {
     fn default() -> Self {
-        EncodeOptions { level: 6, filter: FilterStrategy::Adaptive, alpha: true }
+        EncodeOptions {
+            level: 6,
+            filter: FilterStrategy::Adaptive,
+            alpha: true,
+        }
     }
 }
 
@@ -323,7 +363,11 @@ fn write_chunk(out: &mut Vec<u8>, ty: &[u8; 4], body: &[u8]) {
 
 /// Encode tightly packed RGBA8 pixels as a PNG file.
 pub fn encode_rgba(width: u32, height: u32, rgba: &[u8], opts: EncodeOptions) -> Vec<u8> {
-    assert_eq!(rgba.len(), width as usize * height as usize * 4, "pixel buffer size");
+    assert_eq!(
+        rgba.len(),
+        width as usize * height as usize * 4,
+        "pixel buffer size"
+    );
     let ch = if opts.alpha { 4 } else { 3 };
     let row_len = width as usize * ch;
     let mut filtered = Vec::with_capacity((row_len + 1) * height as usize);
@@ -398,7 +442,11 @@ fn apply_filter(ft: u8, cur: &[u8], prev: &[u8], bpp: usize, out: &mut [u8]) {
         }
         _ => {
             for i in 0..cur.len() {
-                let (a, c) = if i >= bpp { (cur[i - bpp], prev[i - bpp]) } else { (0, 0) };
+                let (a, c) = if i >= bpp {
+                    (cur[i - bpp], prev[i - bpp])
+                } else {
+                    (0, 0)
+                };
                 out[i] = cur[i].wrapping_sub(paeth(a, prev[i], c));
             }
         }
@@ -413,7 +461,12 @@ mod tests {
         let mut v = Vec::new();
         for y in 0..h {
             for x in 0..w {
-                v.extend_from_slice(&[(x * 255 / w.max(1)) as u8, (y * 255 / h.max(1)) as u8, ((x ^ y) & 255) as u8, 255]);
+                v.extend_from_slice(&[
+                    (x * 255 / w.max(1)) as u8,
+                    (y * 255 / h.max(1)) as u8,
+                    ((x ^ y) & 255) as u8,
+                    255,
+                ]);
             }
         }
         v
@@ -423,9 +476,22 @@ mod tests {
     fn roundtrip_rgb_and_rgba() {
         for (w, h) in [(1, 1), (7, 3), (64, 33), (300, 20)] {
             let px = gradient(w, h);
-            for filter in [FilterStrategy::None, FilterStrategy::Fast, FilterStrategy::Adaptive] {
+            for filter in [
+                FilterStrategy::None,
+                FilterStrategy::Fast,
+                FilterStrategy::Adaptive,
+            ] {
                 for alpha in [false, true] {
-                    let png = encode_rgba(w, h, &px, EncodeOptions { level: 6, filter, alpha });
+                    let png = encode_rgba(
+                        w,
+                        h,
+                        &px,
+                        EncodeOptions {
+                            level: 6,
+                            filter,
+                            alpha,
+                        },
+                    );
                     assert_eq!(dimensions(&png).unwrap(), (w, h));
                     let img = decode(&png).unwrap();
                     assert_eq!(img.data, px);

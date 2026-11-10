@@ -24,7 +24,11 @@ pub struct CefTab {
 
 /// A small HTML page shown when a navigation fails.
 pub fn error_page(url: &str, code: i32, text: &str) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
     let html = format!(
         "<!doctype html><meta charset=utf-8><title>Error</title>\
          <body style='font:16px sans-serif;margin:3em;color:#333'>\
@@ -50,7 +54,14 @@ fn percent_encode(s: &str) -> String {
 
 impl CefTab {
     pub(crate) fn new(shared: Shared) -> CefTab {
-        CefTab { shared, zoom: 1.0, next_eval: 1, buttons: 0, pending_url: None, active: true }
+        CefTab {
+            shared,
+            zoom: 1.0,
+            next_eval: 1,
+            buttons: 0,
+            pending_url: None,
+            active: true,
+        }
     }
 
     fn browser(&self) -> Option<Browser> {
@@ -67,7 +78,11 @@ impl CefTab {
 
     fn run_js(&self, code: &str) {
         if let Some(f) = self.main_frame() {
-            f.execute_java_script(Some(&CefString::from(code)), Some(&CefString::from("cellsurf://bridge")), 1);
+            f.execute_java_script(
+                Some(&CefString::from(code)),
+                Some(&CefString::from("cellsurf://bridge")),
+                1,
+            );
         }
     }
 
@@ -83,7 +98,11 @@ impl CefTab {
         if ev.buttons & 4 != 0 {
             m |= keys::RIGHT_BUTTON;
         }
-        MouseEvent { x: (ev.x / scale).floor() as i32, y: (ev.y / scale).floor() as i32, modifiers: m }
+        MouseEvent {
+            x: (ev.x / scale).floor() as i32,
+            y: (ev.y / scale).floor() as i32,
+            modifiers: m,
+        }
     }
 
     /// Called by the engine once the browser exists.
@@ -191,14 +210,14 @@ impl Tab for CefTab {
             MouseKind::Leave => host.send_mouse_move_event(Some(&me), 1),
             MouseKind::Down(b) => {
                 if let Some(t) = button(b) {
-                    self.buttons |= 1 << (t.get_raw() as u32);
+                    self.buttons |= 1 << t.get_raw();
                     host.set_focus(1);
                     host.send_mouse_click_event(Some(&me), t, 0, ev.click_count.max(1) as i32);
                 }
             }
             MouseKind::Up(b) => {
                 if let Some(t) = button(b) {
-                    self.buttons &= !(1 << (t.get_raw() as u32));
+                    self.buttons &= !(1 << t.get_raw());
                     host.send_mouse_click_event(Some(&me), t, 1, ev.click_count.max(1) as i32);
                 }
             }
@@ -246,7 +265,12 @@ impl Tab for CefTab {
 
     fn find(&mut self, query: &str, forward: bool, find_next: bool) {
         if let Some(h) = self.host() {
-            h.find(Some(&CefString::from(query)), forward as i32, 0, find_next as i32);
+            h.find(
+                Some(&CefString::from(query)),
+                forward as i32,
+                0,
+                find_next as i32,
+            );
         }
     }
 
@@ -310,6 +334,16 @@ impl Drop for CefTab {
 }
 
 /// Create the shared state for a new tab.
-pub(crate) fn new_shared(viewport: Viewport, url: &str, token: String, download_dir: std::path::PathBuf) -> Shared {
-    Rc::new(RefCell::new(TabShared::new(viewport, url, token, download_dir)))
+pub(crate) fn new_shared(
+    viewport: Viewport,
+    url: &str,
+    token: String,
+    download_dir: std::path::PathBuf,
+) -> Shared {
+    Rc::new(RefCell::new(TabShared::new(
+        viewport,
+        url,
+        token,
+        download_dir,
+    )))
 }

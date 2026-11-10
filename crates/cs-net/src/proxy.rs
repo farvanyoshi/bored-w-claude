@@ -28,32 +28,53 @@ fn parse_proxy(v: &str) -> Option<ProxyAddr> {
         None => (None, rest),
     };
     let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if !h.ends_with(']') || hostport.starts_with('[') => (h.trim_matches(['[', ']']).to_string(), p.parse().ok()?),
+        Some((h, p)) if !h.ends_with(']') || hostport.starts_with('[') => {
+            (h.trim_matches(['[', ']']).to_string(), p.parse().ok()?)
+        }
         _ => (hostport.to_string(), 80),
     };
     Some(ProxyAddr { host, port, auth })
 }
 
 fn env(names: &[&str]) -> Option<String> {
-    names.iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()))
+    names
+        .iter()
+        .find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()))
 }
 
 impl ProxyConfig {
     pub fn from_env() -> ProxyConfig {
         let all = env(&["ALL_PROXY", "all_proxy"]).and_then(|v| parse_proxy(&v));
-        let https = env(&["HTTPS_PROXY", "https_proxy"]).and_then(|v| parse_proxy(&v)).or_else(|| all.clone());
-        let http = env(&["HTTP_PROXY", "http_proxy"]).and_then(|v| parse_proxy(&v)).or(all);
+        let https = env(&["HTTPS_PROXY", "https_proxy"])
+            .and_then(|v| parse_proxy(&v))
+            .or_else(|| all.clone());
+        let http = env(&["HTTP_PROXY", "http_proxy"])
+            .and_then(|v| parse_proxy(&v))
+            .or(all);
         let no_proxy = env(&["NO_PROXY", "no_proxy"])
-            .map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect())
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
-        ProxyConfig { https, http, no_proxy }
+        ProxyConfig {
+            https,
+            http,
+            no_proxy,
+        }
     }
 
     fn bypass(&self, host: &str) -> bool {
         let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
         let ip: Option<[u8; 4]> = {
             let p: Vec<u8> = host.split('.').filter_map(|x| x.parse().ok()).collect();
-            if p.len() == 4 && host.split('.').count() == 4 { Some([p[0], p[1], p[2], p[3]]) } else { None }
+            if p.len() == 4 && host.split('.').count() == 4 {
+                Some([p[0], p[1], p[2], p[3]])
+            } else {
+                None
+            }
         };
         self.no_proxy.iter().any(|e| {
             if e == "*" {
@@ -64,7 +85,11 @@ impl ProxyConfig {
                 if let (4, Ok(bits)) = (n.len(), bits.parse::<u32>()) {
                     let a = u32::from_be_bytes(ip);
                     let b = u32::from_be_bytes([n[0], n[1], n[2], n[3]]);
-                    let mask = if bits == 0 { 0 } else { u32::MAX << (32 - bits.min(32)) };
+                    let mask = if bits == 0 {
+                        0
+                    } else {
+                        u32::MAX << (32 - bits.min(32))
+                    };
                     return a & mask == b & mask;
                 }
                 return false;
@@ -97,11 +122,18 @@ mod tests {
     #[test]
     fn parse_and_bypass() {
         let p = parse_proxy("http://user:p%40ss@proxy.local:3128/").unwrap();
-        assert_eq!((p.host.as_str(), p.port, p.auth.as_deref()), ("proxy.local", 3128, Some("user:p@ss")));
+        assert_eq!(
+            (p.host.as_str(), p.port, p.auth.as_deref()),
+            ("proxy.local", 3128, Some("user:p@ss"))
+        );
         let cfg = ProxyConfig {
             https: Some(p.clone()),
             http: None,
-            no_proxy: vec![".internal".into(), "10.0.0.0/8".into(), "example.org".into()],
+            no_proxy: vec![
+                ".internal".into(),
+                "10.0.0.0/8".into(),
+                "example.org".into(),
+            ],
         };
         assert!(cfg.for_url("https", "a.internal").is_none());
         assert!(cfg.for_url("https", "10.1.2.3").is_none());

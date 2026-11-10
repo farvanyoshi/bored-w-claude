@@ -12,8 +12,12 @@ const FAST_BITS: u32 = 10;
 /// gets length 1.
 pub fn build_lengths(freqs: &[u32], max_bits: u32) -> Vec<u8> {
     let mut lengths = vec![0u8; freqs.len()];
-    let mut syms: Vec<(u32, u16)> =
-        freqs.iter().enumerate().filter(|(_, &f)| f > 0).map(|(i, &f)| (f, i as u16)).collect();
+    let mut syms: Vec<(u32, u16)> = freqs
+        .iter()
+        .enumerate()
+        .filter(|(_, &f)| f > 0)
+        .map(|(i, &f)| (f, i as u16))
+        .collect();
     let n = syms.len();
     if n == 0 {
         return lengths;
@@ -180,7 +184,11 @@ impl Decoder {
             }
             code <<= 1;
         }
-        Ok(Decoder { fast, counts, symbols })
+        Ok(Decoder {
+            fast,
+            counts,
+            symbols,
+        })
     }
 
     #[inline]

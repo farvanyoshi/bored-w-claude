@@ -1,0 +1,8 @@
+# The Rust version this project is built, linted and tested with (locally
+# and in CI). Clippy's lint set changes between releases and CI treats
+# warnings as errors, so the version is pinned; bump it deliberately, in
+# its own commit, fixing whatever the newer clippy reports.
+[toolchain]
+channel = "1.97.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

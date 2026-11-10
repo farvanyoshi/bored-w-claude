@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use cef::*;
 use cs_api::{
-    CursorShape, DialogKind, DialogRequest, DownloadInfo, Frame as CsFrame, LogLevel, Rect as CsRect, TabEvent,
-    Viewport,
+    CursorShape, DialogKind, DialogRequest, DownloadInfo, Frame as CsFrame, LogLevel,
+    Rect as CsRect, TabEvent, Viewport,
 };
 
 /// State shared between a tab and its CEF handlers (main thread only).
@@ -38,7 +38,12 @@ pub struct TabShared {
 pub type Shared = Rc<RefCell<TabShared>>;
 
 impl TabShared {
-    pub fn new(viewport: Viewport, url: &str, token: String, download_dir: std::path::PathBuf) -> TabShared {
+    pub fn new(
+        viewport: Viewport,
+        url: &str,
+        token: String,
+        download_dir: std::path::PathBuf,
+    ) -> TabShared {
         TabShared {
             viewport,
             view: CsFrame::new(viewport.width, viewport.height),
@@ -46,7 +51,12 @@ impl TabShared {
             popup_rect: CsRect::default(),
             popup_visible: false,
             popup: CsFrame::default(),
-            damage: vec![CsRect::new(0, 0, viewport.width as i32, viewport.height as i32)],
+            damage: vec![CsRect::new(
+                0,
+                0,
+                viewport.width as i32,
+                viewport.height as i32,
+            )],
             events: Vec::new(),
             browser: None,
             url: url.to_string(),
@@ -94,18 +104,20 @@ fn cursor_shape(t: CursorType) -> CursorShape {
         CursorType::HELP => CursorShape::Help,
         CursorType::MOVE | CursorType::MIDDLEPANNING => CursorShape::Move,
         CursorType::NOTALLOWED | CursorType::NODROP => CursorShape::NotAllowed,
-        CursorType::EASTRESIZE | CursorType::WESTRESIZE | CursorType::EASTWESTRESIZE | CursorType::COLUMNRESIZE => {
-            CursorShape::ResizeEW
-        }
-        CursorType::NORTHRESIZE | CursorType::SOUTHRESIZE | CursorType::NORTHSOUTHRESIZE | CursorType::ROWRESIZE => {
-            CursorShape::ResizeNS
-        }
-        CursorType::NORTHEASTRESIZE | CursorType::SOUTHWESTRESIZE | CursorType::NORTHEASTSOUTHWESTRESIZE => {
-            CursorShape::ResizeNESW
-        }
-        CursorType::NORTHWESTRESIZE | CursorType::SOUTHEASTRESIZE | CursorType::NORTHWESTSOUTHEASTRESIZE => {
-            CursorShape::ResizeNWSE
-        }
+        CursorType::EASTRESIZE
+        | CursorType::WESTRESIZE
+        | CursorType::EASTWESTRESIZE
+        | CursorType::COLUMNRESIZE => CursorShape::ResizeEW,
+        CursorType::NORTHRESIZE
+        | CursorType::SOUTHRESIZE
+        | CursorType::NORTHSOUTHRESIZE
+        | CursorType::ROWRESIZE => CursorShape::ResizeNS,
+        CursorType::NORTHEASTRESIZE
+        | CursorType::SOUTHWESTRESIZE
+        | CursorType::NORTHEASTSOUTHWESTRESIZE => CursorShape::ResizeNESW,
+        CursorType::NORTHWESTRESIZE
+        | CursorType::SOUTHEASTRESIZE
+        | CursorType::NORTHWESTSOUTHEASTRESIZE => CursorShape::ResizeNWSE,
         CursorType::GRAB => CursorShape::Grab,
         CursorType::GRABBING => CursorShape::Grabbing,
         CursorType::ZOOMIN => CursorShape::ZoomIn,
@@ -347,7 +359,7 @@ wrap_load_handler! {
             failed_url: Option<&CefString>
         ) {
             let main = frame.as_ref().map(|f| f.is_main() != 0).unwrap_or(false);
-            let code = error_code.get_raw() as i32;
+            let code = error_code.get_raw();
             // ERR_ABORTED (-3): navigation replaced/cancelled — not an error.
             if !main || code == -3 {
                 return;

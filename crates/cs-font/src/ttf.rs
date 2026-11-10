@@ -16,7 +16,12 @@ fn i16_at(d: &[u8], o: usize) -> Option<i16> {
     u16_at(d, o).map(|v| v as i16)
 }
 fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_be_bytes([*d.get(o)?, *d.get(o + 1)?, *d.get(o + 2)?, *d.get(o + 3)?]))
+    Some(u32::from_be_bytes([
+        *d.get(o)?,
+        *d.get(o + 1)?,
+        *d.get(o + 2)?,
+        *d.get(o + 3)?,
+    ]))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,7 +107,9 @@ impl Font {
                 tables.insert(tag, (off, len));
             }
         }
-        for t in [b"head", b"hhea", b"maxp", b"hmtx", b"loca", b"glyf", b"cmap"] {
+        for t in [
+            b"head", b"hhea", b"maxp", b"hmtx", b"loca", b"glyf", b"cmap",
+        ] {
             if !tables.contains_key(t) {
                 return None;
             }
@@ -305,13 +312,17 @@ impl Font {
 
     /// Horizontal advance in font units.
     pub fn advance(&self, gid: u16) -> u16 {
-        let Some(&(o, _)) = self.tables.get(b"hmtx") else { return 0 };
+        let Some(&(o, _)) = self.tables.get(b"hmtx") else {
+            return 0;
+        };
         let i = (gid.min(self.num_hmetrics.saturating_sub(1))) as usize;
         u16_at(&self.data, o + 4 * i).unwrap_or(0)
     }
 
     pub fn left_side_bearing(&self, gid: u16) -> i16 {
-        let Some(&(o, _)) = self.tables.get(b"hmtx") else { return 0 };
+        let Some(&(o, _)) = self.tables.get(b"hmtx") else {
+            return 0;
+        };
         let nh = self.num_hmetrics as usize;
         let g = gid as usize;
         if g < nh {
@@ -336,13 +347,17 @@ impl Font {
         let n = u16_at(t, 2).unwrap_or(0) as usize;
         let mut off = 4;
         for _ in 0..n {
-            let (Some(len), Some(cov)) = (u16_at(t, off + 2), u16_at(t, off + 4)) else { break };
+            let (Some(len), Some(cov)) = (u16_at(t, off + 2), u16_at(t, off + 4)) else {
+                break;
+            };
             // format 0, horizontal
             if cov >> 8 == 0 && cov & 1 != 0 {
                 let np = u16_at(t, off + 6).unwrap_or(0) as usize;
                 for i in 0..np {
                     let p = off + 14 + i * 6;
-                    if let (Some(l), Some(r), Some(v)) = (u16_at(t, p), u16_at(t, p + 2), i16_at(t, p + 4)) {
+                    if let (Some(l), Some(r), Some(v)) =
+                        (u16_at(t, p), u16_at(t, p + 2), i16_at(t, p + 4))
+                    {
                         pairs.insert((l, r), v);
                     }
                 }
@@ -359,19 +374,33 @@ impl Font {
         let mut best: HashMap<u16, (u8, String)> = HashMap::new();
         for i in 0..count {
             let r = 6 + 12 * i;
-            let (Some(pid), Some(eid), Some(lang), Some(nid), Some(len), Some(off)) =
-                (u16_at(t, r), u16_at(t, r + 2), u16_at(t, r + 4), u16_at(t, r + 6), u16_at(t, r + 8), u16_at(t, r + 10))
-            else {
+            let (Some(pid), Some(eid), Some(lang), Some(nid), Some(len), Some(off)) = (
+                u16_at(t, r),
+                u16_at(t, r + 2),
+                u16_at(t, r + 4),
+                u16_at(t, r + 6),
+                u16_at(t, r + 8),
+                u16_at(t, r + 10),
+            ) else {
                 break;
             };
             if !matches!(nid, 1 | 2 | 16 | 17) {
                 continue;
             }
-            let Some(bytes) = t.get(storage + off as usize..storage + off as usize + len as usize) else { continue };
+            let Some(bytes) = t.get(storage + off as usize..storage + off as usize + len as usize)
+            else {
+                continue;
+            };
             let (score, s) = match (pid, eid) {
                 (3, 1) | (3, 10) | (0, _) => {
-                    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-                    (if lang == 0x409 { 3 } else { 2 }, String::from_utf16_lossy(&units))
+                    let units: Vec<u16> = bytes
+                        .chunks_exact(2)
+                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .collect();
+                    (
+                        if lang == 0x409 { 3 } else { 2 },
+                        String::from_utf16_lossy(&units),
+                    )
                 }
                 (1, 0) => (1, bytes.iter().map(|&b| b as char).collect()),
                 _ => continue,
@@ -393,9 +422,15 @@ impl Font {
         let (glyf, glen) = *self.tables.get(b"glyf")?;
         let d = &self.data[..];
         let (a, b) = if self.long_loca {
-            (u32_at(d, loca + 4 * gid as usize)? as usize, u32_at(d, loca + 4 * gid as usize + 4)? as usize)
+            (
+                u32_at(d, loca + 4 * gid as usize)? as usize,
+                u32_at(d, loca + 4 * gid as usize + 4)? as usize,
+            )
         } else {
-            (u16_at(d, loca + 2 * gid as usize)? as usize * 2, u16_at(d, loca + 2 * gid as usize + 2)? as usize * 2)
+            (
+                u16_at(d, loca + 2 * gid as usize)? as usize * 2,
+                u16_at(d, loca + 2 * gid as usize + 2)? as usize * 2,
+            )
         };
         if b <= a || b > glen {
             return Some((0, 0)); // empty glyph (e.g. space)
@@ -495,7 +530,11 @@ impl Font {
                 let contour: Vec<Point> = (s..=e)
                     .map(|i| {
                         let (x, y) = tf(xs[i] as f32, ys[i] as f32);
-                        Point { x, y, on: flags[i] & 1 != 0 }
+                        Point {
+                            x,
+                            y,
+                            on: flags[i] & 1 != 0,
+                        }
                     })
                     .collect();
                 if contour.len() >= 2 {
@@ -516,7 +555,10 @@ impl Font {
                     p += 4;
                     v
                 } else {
-                    let v = (d.get(p).map(|&b| b as i8 as f32)?, d.get(p + 1).map(|&b| b as i8 as f32)?);
+                    let v = (
+                        d.get(p).map(|&b| b as i8 as f32)?,
+                        d.get(p + 1).map(|&b| b as i8 as f32)?,
+                    );
                     p += 2;
                     v
                 };

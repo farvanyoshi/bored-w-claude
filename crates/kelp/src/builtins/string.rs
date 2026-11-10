@@ -684,7 +684,7 @@ fn normalize(vm: &mut Vm, c: &Call) -> JsResult {
     if !matches!(f.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD") {
         return vm.throw(
             ErrKind::Range,
-            format!("The normalization form should be one of NFC, NFD, NFKC, NFKD."),
+            "The normalization form should be one of NFC, NFD, NFKC, NFKD.",
         );
     }
     Ok(Value::Str(s))

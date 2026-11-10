@@ -28,7 +28,4 @@ our own parser.
   sites' bot checks.
 - Never skip TLS verification.
 
-**Formatting:** this crate is not rustfmt-formatted. Don't run `cargo fmt`
-on it as part of a feature change.
-
 **Tests:** `cargo test -p cs-net`.

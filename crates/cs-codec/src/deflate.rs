@@ -23,15 +23,51 @@ struct LevelParams {
 
 fn params(level: u8) -> LevelParams {
     match level {
-        0 | 1 => LevelParams { max_chain: 4, nice: 16, lazy: false },
-        2 => LevelParams { max_chain: 8, nice: 32, lazy: false },
-        3 => LevelParams { max_chain: 16, nice: 32, lazy: false },
-        4 => LevelParams { max_chain: 16, nice: 64, lazy: true },
-        5 => LevelParams { max_chain: 32, nice: 128, lazy: true },
-        6 => LevelParams { max_chain: 128, nice: 128, lazy: true },
-        7 => LevelParams { max_chain: 256, nice: 258, lazy: true },
-        8 => LevelParams { max_chain: 1024, nice: 258, lazy: true },
-        _ => LevelParams { max_chain: 4096, nice: 258, lazy: true },
+        0 | 1 => LevelParams {
+            max_chain: 4,
+            nice: 16,
+            lazy: false,
+        },
+        2 => LevelParams {
+            max_chain: 8,
+            nice: 32,
+            lazy: false,
+        },
+        3 => LevelParams {
+            max_chain: 16,
+            nice: 32,
+            lazy: false,
+        },
+        4 => LevelParams {
+            max_chain: 16,
+            nice: 64,
+            lazy: true,
+        },
+        5 => LevelParams {
+            max_chain: 32,
+            nice: 128,
+            lazy: true,
+        },
+        6 => LevelParams {
+            max_chain: 128,
+            nice: 128,
+            lazy: true,
+        },
+        7 => LevelParams {
+            max_chain: 256,
+            nice: 258,
+            lazy: true,
+        },
+        8 => LevelParams {
+            max_chain: 1024,
+            nice: 258,
+            lazy: true,
+        },
+        _ => LevelParams {
+            max_chain: 4096,
+            nice: 258,
+            lazy: true,
+        },
     }
 }
 
@@ -243,7 +279,12 @@ fn fixed_tables() -> Tables {
     lit_len[256..280].fill(7);
     lit_len[280..].fill(8);
     let dist_len = vec![5u8; 30];
-    Tables { lit_code: canonical_codes(&lit_len), dist_code: canonical_codes(&dist_len), lit_len, dist_len }
+    Tables {
+        lit_code: canonical_codes(&lit_len),
+        dist_code: canonical_codes(&dist_len),
+        lit_len,
+        dist_len,
+    }
 }
 
 fn data_cost(tokens: &[Token], lit_len: &[u8], dist_len: &[u8]) -> usize {
@@ -323,7 +364,11 @@ fn write_block(w: &mut BitWriter, tokens: &[Token], raw: &[u8], last: bool) {
     // Some decoders dislike trees with a single code: guarantee two.
     let used = |f: &[u32]| f.iter().filter(|&&x| x > 0).count();
     if used(&lf) < 2 {
-        if lf[0] == 0 { lf[0] = 1 } else { lf[1] = 1 }
+        if lf[0] == 0 {
+            lf[0] = 1
+        } else {
+            lf[1] = 1
+        }
     }
     while used(&df) < 2 {
         let z = df.iter().position(|&x| x == 0).unwrap();
@@ -349,8 +394,14 @@ fn write_block(w: &mut BitWriter, tokens: &[Token], raw: &[u8], last: bool) {
         18 => 7,
         _ => 0,
     };
-    let header_bits = 5 + 5 + 4 + 3 * hclen
-        + rle.iter().map(|&(s, _)| cl_len[s as usize] as usize + extra_bits(s)).sum::<usize>();
+    let header_bits = 5
+        + 5
+        + 4
+        + 3 * hclen
+        + rle
+            .iter()
+            .map(|&(s, _)| cl_len[s as usize] as usize + extra_bits(s))
+            .sum::<usize>();
     let dyn_cost = 3 + header_bits + data_cost(tokens, &lit_len, &dist_len);
     let fixed = fixed_tables();
     let fixed_cost = 3 + data_cost(tokens, &fixed.lit_len, &fixed.dist_len);
@@ -382,7 +433,12 @@ fn write_block(w: &mut BitWriter, tokens: &[Token], raw: &[u8], last: bool) {
             w.write(e as u32, eb as u32);
         }
     }
-    let t = Tables { lit_code: canonical_codes(&lit_len), dist_code: canonical_codes(&dist_len), lit_len, dist_len };
+    let t = Tables {
+        lit_code: canonical_codes(&lit_len),
+        dist_code: canonical_codes(&dist_len),
+        lit_len,
+        dist_len,
+    };
     write_tokens(w, tokens, &t);
 }
 
@@ -397,12 +453,18 @@ fn write_tokens(w: &mut BitWriter, tokens: &[Token], t: &Tables) {
             let lc = LEN_CODE[len] as usize;
             w.write(t.lit_code[257 + lc] as u32, t.lit_len[257 + lc] as u32);
             if LENGTH_EXTRA[lc] > 0 {
-                w.write((len - LENGTH_BASE[lc] as usize) as u32, LENGTH_EXTRA[lc] as u32);
+                w.write(
+                    (len - LENGTH_BASE[lc] as usize) as u32,
+                    LENGTH_EXTRA[lc] as u32,
+                );
             }
             let dc = dist_code(dist);
             w.write(t.dist_code[dc] as u32, t.dist_len[dc] as u32);
             if DIST_EXTRA[dc] > 0 {
-                w.write((dist - DIST_BASE[dc] as usize) as u32, DIST_EXTRA[dc] as u32);
+                w.write(
+                    (dist - DIST_BASE[dc] as usize) as u32,
+                    DIST_EXTRA[dc] as u32,
+                );
             }
         }
     }
@@ -424,9 +486,20 @@ mod tests {
         ];
         // pseudo-random bytes (incompressible)
         let mut x = 12345u32;
-        v.push((0..70_000).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as u8 }).collect());
+        v.push(
+            (0..70_000)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x as u8
+                })
+                .collect(),
+        );
         // text-like data with repeats
-        let words = ["the ", "quick ", "brown ", "fox ", "jumps ", "over ", "lazy ", "dog ", "\n"];
+        let words = [
+            "the ", "quick ", "brown ", "fox ", "jumps ", "over ", "lazy ", "dog ", "\n",
+        ];
         let mut s = Vec::new();
         let mut y = 7u32;
         for _ in 0..40_000 {
@@ -451,7 +524,8 @@ mod tests {
         for data in sample_inputs() {
             for level in [0u8, 1, 3, 6, 9] {
                 let c = compress(&data, level);
-                let d = decompress(&c).unwrap_or_else(|e| panic!("level {level} len {}: {e}", data.len()));
+                let d = decompress(&c)
+                    .unwrap_or_else(|e| panic!("level {level} len {}: {e}", data.len()));
                 assert_eq!(d, data, "level {level} len {}", data.len());
             }
         }

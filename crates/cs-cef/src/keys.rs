@@ -99,7 +99,10 @@ fn special_vk(k: Key) -> Option<(i32, u16)> {
 /// inserted with `ime_commit_text` instead.
 pub fn key_events(k: &KeyInput) -> Option<Vec<KeyEvent>> {
     let mut mods = flags(&k.mods);
-    let base = KeyEvent { size: std::mem::size_of::<cef::sys::_cef_key_event_t>(), ..Default::default() };
+    let base = KeyEvent {
+        size: std::mem::size_of::<cef::sys::_cef_key_event_t>(),
+        ..Default::default()
+    };
     let mut evs = Vec::with_capacity(3);
     match k.key {
         Key::Char(c) => {
@@ -129,14 +132,26 @@ pub fn key_events(k: &KeyInput) -> Option<Vec<KeyEvent>> {
                     ..base.clone()
                 });
             }
-            evs.push(KeyEvent { type_: KeyEventType::KEYUP, modifiers: mods, windows_key_code: vk, character: ch, unmodified_character: ch, ..base });
+            evs.push(KeyEvent {
+                type_: KeyEventType::KEYUP,
+                modifiers: mods,
+                windows_key_code: vk,
+                character: ch,
+                unmodified_character: ch,
+                ..base
+            });
         }
         other => {
             let (vk, ch) = special_vk(other)?;
             if other == Key::BackTab {
                 mods |= SHIFT;
             }
-            evs.push(KeyEvent { type_: KeyEventType::RAWKEYDOWN, modifiers: mods, windows_key_code: vk, ..base.clone() });
+            evs.push(KeyEvent {
+                type_: KeyEventType::RAWKEYDOWN,
+                modifiers: mods,
+                windows_key_code: vk,
+                ..base.clone()
+            });
             if ch != 0 && !k.mods.ctrl && !k.mods.alt {
                 evs.push(KeyEvent {
                     type_: KeyEventType::CHAR,
@@ -147,7 +162,12 @@ pub fn key_events(k: &KeyInput) -> Option<Vec<KeyEvent>> {
                     ..base.clone()
                 });
             }
-            evs.push(KeyEvent { type_: KeyEventType::KEYUP, modifiers: mods, windows_key_code: vk, ..base });
+            evs.push(KeyEvent {
+                type_: KeyEventType::KEYUP,
+                modifiers: mods,
+                windows_key_code: vk,
+                ..base
+            });
         }
     }
     Some(evs)

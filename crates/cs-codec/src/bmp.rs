@@ -8,10 +8,18 @@ pub fn is_bmp(data: &[u8]) -> bool {
 }
 
 fn u16le(d: &[u8], o: usize) -> Result<u32> {
-    Ok(u16::from_le_bytes([*d.get(o).ok_or(CodecError::Truncated)?, *d.get(o + 1).ok_or(CodecError::Truncated)?]) as u32)
+    Ok(u16::from_le_bytes([
+        *d.get(o).ok_or(CodecError::Truncated)?,
+        *d.get(o + 1).ok_or(CodecError::Truncated)?,
+    ]) as u32)
 }
 fn u32le(d: &[u8], o: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(d.get(o..o + 4).ok_or(CodecError::Truncated)?.try_into().unwrap()))
+    Ok(u32::from_le_bytes(
+        d.get(o..o + 4)
+            .ok_or(CodecError::Truncated)?
+            .try_into()
+            .unwrap(),
+    ))
 }
 
 pub fn decode(data: &[u8]) -> Result<RgbaImage> {
@@ -39,7 +47,11 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
         masks[0] = u32le(data, 54)?;
         masks[1] = u32le(data, 58)?;
         masks[2] = u32le(data, 62)?;
-        masks[3] = if hdr >= 56 || compression == 6 { u32le(data, 66).unwrap_or(0) } else { 0 };
+        masks[3] = if hdr >= 56 || compression == 6 {
+            u32le(data, 66).unwrap_or(0)
+        } else {
+            0
+        };
     } else if compression != 0 {
         return Err(CodecError::Unsupported("compressed BMP"));
     }
@@ -53,7 +65,11 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
     let pal_off = 14 + hdr;
     let palette: Vec<[u8; 3]> = if bpp <= 8 {
         (0..colors.min(256))
-            .map(|i| data.get(pal_off + 4 * i..pal_off + 4 * i + 3).map(|c| [c[2], c[1], c[0]]).unwrap_or([0, 0, 0]))
+            .map(|i| {
+                data.get(pal_off + 4 * i..pal_off + 4 * i + 3)
+                    .map(|c| [c[2], c[1], c[0]])
+                    .unwrap_or([0, 0, 0])
+            })
             .collect()
     } else {
         Vec::new()
@@ -72,7 +88,9 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
     for row in 0..h {
         let src_row = if top_down { row } else { h - 1 - row };
         let base = px_off + src_row as usize * row_bytes;
-        let line = data.get(base..base + row_bytes).ok_or(CodecError::Truncated)?;
+        let line = data
+            .get(base..base + row_bytes)
+            .ok_or(CodecError::Truncated)?;
         for x in 0..w as usize {
             let rgba = match bpp {
                 1 | 4 | 8 => {
@@ -87,9 +105,19 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
                     let v = if bpp == 16 {
                         u16::from_le_bytes([line[x * 2], line[x * 2 + 1]]) as u32
                     } else {
-                        u32::from_le_bytes([line[x * 4], line[x * 4 + 1], line[x * 4 + 2], line[x * 4 + 3]])
+                        u32::from_le_bytes([
+                            line[x * 4],
+                            line[x * 4 + 1],
+                            line[x * 4 + 2],
+                            line[x * 4 + 3],
+                        ])
                     };
-                    [extract(v, masks[0]), extract(v, masks[1]), extract(v, masks[2]), extract(v, masks[3])]
+                    [
+                        extract(v, masks[0]),
+                        extract(v, masks[1]),
+                        extract(v, masks[2]),
+                        extract(v, masks[3]),
+                    ]
                 }
                 _ => return Err(CodecError::Unsupported("BMP bit depth")),
             };
@@ -97,5 +125,9 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
             out[o..o + 4].copy_from_slice(&rgba);
         }
     }
-    Ok(RgbaImage { width: w, height: h, data: out })
+    Ok(RgbaImage {
+        width: w,
+        height: h,
+        data: out,
+    })
 }

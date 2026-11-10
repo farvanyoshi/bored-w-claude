@@ -85,7 +85,14 @@ pub fn sniff_image(data: &[u8]) -> ImageFormat {
         ImageFormat::Bmp
     } else if data.len() > 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
         ImageFormat::Webp
-    } else if data.iter().take(512).skip_while(|b| b.is_ascii_whitespace()).take(5).copied().collect::<Vec<u8>>().starts_with(b"<svg")
+    } else if data
+        .iter()
+        .take(512)
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(5)
+        .copied()
+        .collect::<Vec<u8>>()
+        .starts_with(b"<svg")
         || String::from_utf8_lossy(&data[..data.len().min(512)]).contains("<svg")
     {
         ImageFormat::Svg

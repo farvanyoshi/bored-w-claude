@@ -19,9 +19,24 @@ pub struct Color {
 }
 
 impl Color {
-    pub const BLACK: Color = Color { r: 0, g: 0, b: 0, a: 255 };
-    pub const WHITE: Color = Color { r: 255, g: 255, b: 255, a: 255 };
-    pub const TRANSPARENT: Color = Color { r: 0, g: 0, b: 0, a: 0 };
+    pub const BLACK: Color = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    pub const WHITE: Color = Color {
+        r: 255,
+        g: 255,
+        b: 255,
+        a: 255,
+    };
+    pub const TRANSPARENT: Color = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
     pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
         Color { r, g, b, a: 255 }
     }
@@ -29,7 +44,10 @@ impl Color {
         Color { r, g, b, a }
     }
     pub fn with_alpha(self, a: f32) -> Color {
-        Color { a: (self.a as f32 * a.clamp(0.0, 1.0)).round() as u8, ..self }
+        Color {
+            a: (self.a as f32 * a.clamp(0.0, 1.0)).round() as u8,
+            ..self
+        }
     }
 }
 
@@ -64,7 +82,12 @@ impl RectF {
         Rect::new(x0, y0, x1 - x0, y1 - y0)
     }
     pub fn inset(&self, t: f32, r: f32, b: f32, l: f32) -> RectF {
-        RectF::new(self.x + l, self.y + t, (self.w - l - r).max(0.0), (self.h - t - b).max(0.0))
+        RectF::new(
+            self.x + l,
+            self.y + t,
+            (self.w - l - r).max(0.0),
+            (self.h - t - b).max(0.0),
+        )
     }
     pub fn intersect(&self, o: &RectF) -> RectF {
         let x0 = self.x.max(o.x);
@@ -118,7 +141,10 @@ pub struct Canvas<'a> {
 impl<'a> Canvas<'a> {
     pub fn new(frame: &'a mut Frame) -> Canvas<'a> {
         let b = frame.bounds();
-        Canvas { frame, clips: vec![b] }
+        Canvas {
+            frame,
+            clips: vec![b],
+        }
     }
 
     pub fn clip(&self) -> Rect {
@@ -153,7 +179,8 @@ impl<'a> Canvas<'a> {
         }
         let stride = self.frame.width as usize * 4;
         // fast path: pixel-aligned opaque rectangle
-        let aligned = r.x.fract() == 0.0 && r.y.fract() == 0.0 && r.w.fract() == 0.0 && r.h.fract() == 0.0;
+        let aligned =
+            r.x.fract() == 0.0 && r.y.fract() == 0.0 && r.w.fract() == 0.0 && r.h.fract() == 0.0;
         for y in ir.y..ir.bottom() {
             let cy = ((y + 1) as f32).min(r.bottom()) - (y as f32).max(r.y);
             let row = &mut self.frame.pixels[y as usize * stride..][..stride];
@@ -190,10 +217,30 @@ impl<'a> Canvas<'a> {
                 let py = y as f32;
                 let in_corner = |sx: f32, sy: f32| -> bool {
                     let checks = [
-                        (r.x + rad[0], r.y + rad[0], rad[0], sx < r.x + rad[0] && sy < r.y + rad[0]),
-                        (r.right() - rad[1], r.y + rad[1], rad[1], sx > r.right() - rad[1] && sy < r.y + rad[1]),
-                        (r.right() - rad[2], r.bottom() - rad[2], rad[2], sx > r.right() - rad[2] && sy > r.bottom() - rad[2]),
-                        (r.x + rad[3], r.bottom() - rad[3], rad[3], sx < r.x + rad[3] && sy > r.bottom() - rad[3]),
+                        (
+                            r.x + rad[0],
+                            r.y + rad[0],
+                            rad[0],
+                            sx < r.x + rad[0] && sy < r.y + rad[0],
+                        ),
+                        (
+                            r.right() - rad[1],
+                            r.y + rad[1],
+                            rad[1],
+                            sx > r.right() - rad[1] && sy < r.y + rad[1],
+                        ),
+                        (
+                            r.right() - rad[2],
+                            r.bottom() - rad[2],
+                            rad[2],
+                            sx > r.right() - rad[2] && sy > r.bottom() - rad[2],
+                        ),
+                        (
+                            r.x + rad[3],
+                            r.bottom() - rad[3],
+                            rad[3],
+                            sx < r.x + rad[3] && sy > r.bottom() - rad[3],
+                        ),
                     ];
                     for (cx, cy, rr, inside) in checks {
                         if inside && rr > 0.0 {
@@ -204,13 +251,16 @@ impl<'a> Canvas<'a> {
                     }
                     sx >= r.x && sx <= r.right() && sy >= r.y && sy <= r.bottom()
                 };
-                let near_corner = (px < r.x + rad[0].max(rad[3]) + 1.0 || px + 1.0 > r.right() - rad[1].max(rad[2]) - 1.0)
-                    && (py < r.y + rad[0].max(rad[1]) + 1.0 || py + 1.0 > r.bottom() - rad[2].max(rad[3]) - 1.0);
+                let near_corner = (px < r.x + rad[0].max(rad[3]) + 1.0
+                    || px + 1.0 > r.right() - rad[1].max(rad[2]) - 1.0)
+                    && (py < r.y + rad[0].max(rad[1]) + 1.0
+                        || py + 1.0 > r.bottom() - rad[2].max(rad[3]) - 1.0);
                 let cov = if near_corner {
                     let mut n = 0;
                     for sy in 0..4 {
                         for sx in 0..4 {
-                            if in_corner(px + (sx as f32 + 0.5) / 4.0, py + (sy as f32 + 0.5) / 4.0) {
+                            if in_corner(px + (sx as f32 + 0.5) / 4.0, py + (sy as f32 + 0.5) / 4.0)
+                            {
                                 n += 1;
                             }
                         }
@@ -231,7 +281,13 @@ impl<'a> Canvas<'a> {
 
     /// Draw CSS-style borders inside `r`: widths and colors for top, right,
     /// bottom, left.
-    pub fn draw_border(&mut self, r: RectF, widths: [f32; 4], colors: [Color; 4], styles: [BorderStyle; 4]) {
+    pub fn draw_border(
+        &mut self,
+        r: RectF,
+        widths: [f32; 4],
+        colors: [Color; 4],
+        styles: [BorderStyle; 4],
+    ) {
         let [t, rt, b, l] = widths;
         let sides = [
             (RectF::new(r.x, r.y, r.w, t), true),
@@ -251,15 +307,25 @@ impl<'a> Canvas<'a> {
                     let third = w / 3.0;
                     if *horizontal {
                         self.fill_rect(RectF::new(side.x, side.y, side.w, third), colors[i]);
-                        self.fill_rect(RectF::new(side.x, side.bottom() - third, side.w, third), colors[i]);
+                        self.fill_rect(
+                            RectF::new(side.x, side.bottom() - third, side.w, third),
+                            colors[i],
+                        );
                     } else {
                         self.fill_rect(RectF::new(side.x, side.y, third, side.h), colors[i]);
-                        self.fill_rect(RectF::new(side.right() - third, side.y, third, side.h), colors[i]);
+                        self.fill_rect(
+                            RectF::new(side.right() - third, side.y, third, side.h),
+                            colors[i],
+                        );
                     }
                 }
                 BorderStyle::Double => self.fill_rect(*side, colors[i]),
                 BorderStyle::Dashed | BorderStyle::Dotted => {
-                    let dash = if styles[i] == BorderStyle::Dotted { w.max(1.0) } else { (w * 3.0).max(3.0) };
+                    let dash = if styles[i] == BorderStyle::Dotted {
+                        w.max(1.0)
+                    } else {
+                        (w * 3.0).max(3.0)
+                    };
                     let len = if *horizontal { side.w } else { side.h };
                     let mut p = 0.0;
                     while p < len {
@@ -293,7 +359,11 @@ impl<'a> Canvas<'a> {
             for x in ir.x..ir.right() {
                 let px = x as f32 + 0.5 - cx;
                 let py = y as f32 + 0.5 - cy;
-                let t = if half_len > 0.0 { ((px * dx + py * dy) / half_len + 1.0) / 2.0 } else { 0.0 };
+                let t = if half_len > 0.0 {
+                    ((px * dx + py * dy) / half_len + 1.0) / 2.0
+                } else {
+                    0.0
+                };
                 let c = sample_stops(stops, t);
                 let i = y as usize * stride + x as usize * 4;
                 blend(&mut self.frame.pixels[i..i + 4], c, 255);
@@ -316,7 +386,12 @@ impl<'a> Canvas<'a> {
         let op = (opacity.clamp(0.0, 1.0) * 255.0) as u32;
         let px = |x: u32, y: u32| -> [u32; 4] {
             let i = ((y.min(img.height - 1) * img.width + x.min(img.width - 1)) * 4) as usize;
-            [img.data[i] as u32, img.data[i + 1] as u32, img.data[i + 2] as u32, img.data[i + 3] as u32]
+            [
+                img.data[i] as u32,
+                img.data[i + 1] as u32,
+                img.data[i + 2] as u32,
+                img.data[i + 3] as u32,
+            ]
         };
         for y in ir.y..ir.bottom() {
             for x in ir.x..ir.right() {
@@ -355,9 +430,19 @@ impl<'a> Canvas<'a> {
                     let fv = (v - 0.5).max(0.0);
                     let (x0, y0) = (fu as u32, fv as u32);
                     let (tx, ty) = (fu - x0 as f32, fv - y0 as f32);
-                    let (p00, p10, p01, p11) = (px(x0, y0), px(x0 + 1, y0), px(x0, y0 + 1), px(x0 + 1, y0 + 1));
+                    let (p00, p10, p01, p11) = (
+                        px(x0, y0),
+                        px(x0 + 1, y0),
+                        px(x0, y0 + 1),
+                        px(x0 + 1, y0 + 1),
+                    );
                     let mut out = [0f32; 4];
-                    let w = [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty];
+                    let w = [
+                        (1.0 - tx) * (1.0 - ty),
+                        tx * (1.0 - ty),
+                        (1.0 - tx) * ty,
+                        tx * ty,
+                    ];
                     let mut asum = 0.0;
                     for (k, p) in [p00, p10, p01, p11].iter().enumerate() {
                         let pa = p[3] as f32 * w[k];
@@ -369,7 +454,12 @@ impl<'a> Canvas<'a> {
                     if asum <= 0.0 {
                         continue;
                     }
-                    Color::rgba((out[0] / asum) as u8, (out[1] / asum) as u8, (out[2] / asum) as u8, asum.round().min(255.0) as u8)
+                    Color::rgba(
+                        (out[0] / asum) as u8,
+                        (out[1] / asum) as u8,
+                        (out[2] / asum) as u8,
+                        asum.round().min(255.0) as u8,
+                    )
                 };
                 let i = y as usize * stride + x as usize * 4;
                 blend(&mut self.frame.pixels[i..i + 4], c, op);
@@ -405,7 +495,15 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draw a shaped run with its start at (x, baseline).
-    pub fn draw_run(&mut self, db: &FontDb, run: &ShapedRun, spec: &FontSpec, x: f32, baseline: f32, c: Color) {
+    pub fn draw_run(
+        &mut self,
+        db: &FontDb,
+        run: &ShapedRun,
+        spec: &FontSpec,
+        x: f32,
+        baseline: f32,
+        c: Color,
+    ) {
         let by = baseline.round() as i32;
         for g in &run.glyphs {
             let pen = x + g.x;
@@ -419,7 +517,16 @@ impl<'a> Canvas<'a> {
     /// Draw a run shaped at `spec.size` in layout units, scaled by `scale`
     /// into device pixels; (x, baseline) are device coordinates.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_run_scaled(&mut self, db: &FontDb, run: &ShapedRun, spec: &FontSpec, x: f32, baseline: f32, scale: f32, c: Color) {
+    pub fn draw_run_scaled(
+        &mut self,
+        db: &FontDb,
+        run: &ShapedRun,
+        spec: &FontSpec,
+        x: f32,
+        baseline: f32,
+        scale: f32,
+        c: Color,
+    ) {
         let by = baseline.round() as i32;
         let size = spec.size * scale;
         let clip = self.clip();
@@ -436,7 +543,15 @@ impl<'a> Canvas<'a> {
     }
 
     /// Convenience: shape and draw `text`. Returns the advance width.
-    pub fn draw_text(&mut self, db: &FontDb, text: &str, spec: &FontSpec, x: f32, baseline: f32, c: Color) -> f32 {
+    pub fn draw_text(
+        &mut self,
+        db: &FontDb,
+        text: &str,
+        spec: &FontSpec,
+        x: f32,
+        baseline: f32,
+        c: Color,
+    ) -> f32 {
         let run = db.shape(text, spec);
         self.draw_run(db, &run, spec, x, baseline, c);
         run.width
@@ -451,9 +566,18 @@ fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
     for w in stops.windows(2) {
         let (a, b) = (w[0], w[1]);
         if t <= b.0 {
-            let f = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 1.0 };
+            let f = if b.0 > a.0 {
+                (t - a.0) / (b.0 - a.0)
+            } else {
+                1.0
+            };
             let lerp = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * f).round() as u8;
-            return Color::rgba(lerp(a.1.r, b.1.r), lerp(a.1.g, b.1.g), lerp(a.1.b, b.1.b), lerp(a.1.a, b.1.a));
+            return Color::rgba(
+                lerp(a.1.r, b.1.r),
+                lerp(a.1.g, b.1.g),
+                lerp(a.1.b, b.1.b),
+                lerp(a.1.a, b.1.a),
+            );
         }
     }
     stops[stops.len() - 1].1
@@ -475,7 +599,15 @@ mod tests {
         assert_eq!(f.get(0, 15)[0], 127, "half-covered pixel");
         let mut g = Frame::filled(4, 1, [0, 0, 0, 255]);
         let img = [255u8, 0, 0, 255];
-        Canvas::new(&mut g).draw_image(&Image { width: 1, height: 1, data: &img }, RectF::new(0.0, 0.0, 4.0, 1.0), 1.0);
+        Canvas::new(&mut g).draw_image(
+            &Image {
+                width: 1,
+                height: 1,
+                data: &img,
+            },
+            RectF::new(0.0, 0.0, 4.0, 1.0),
+            1.0,
+        );
         assert_eq!(g.get(2, 0), [255, 0, 0, 255]);
     }
 }

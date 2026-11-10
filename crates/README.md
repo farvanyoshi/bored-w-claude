@@ -48,7 +48,6 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 **Dependency rule:** only `libc`, `rustls` and `cef` come from outside.
 Everything else is in these crates.
 
-**Formatting:** these crates are rustfmt-formatted: kelp, cs-native,
-cs-dom, cs-html, cs-css, cs-layout, cs-paint, cs-term and cellsurf. cs-net,
-cs-codec, cs-font, cs-gfx and cs-api are not; don't reformat them as a side
-effect.
+**Formatting and lints:** the whole workspace is rustfmt-formatted and
+clippy-clean; CI enforces both. The lint policy is `[workspace.lints.clippy]`
+in the root `Cargo.toml`.
