@@ -433,7 +433,13 @@ fn chromium_engine_clicks_dialogs_and_navigation() {
 
 #[test]
 fn native_engine_runs_page_javascript() {
-    let page = r#"<!doctype html><title>js counter</title>
+    // the title is set by a module script, so the page only gets its
+    // name if modules run
+    let page = r#"<!doctype html><title>loading</title>
+<script type=module>
+const name = await Promise.resolve('js counter');
+document.title = name;
+</script>
 <body style="margin:0;font:20px sans-serif">
 <button id=b style="position:absolute;left:0;top:0;width:300px;height:100px;background:rgb(0,0,255);color:white;border:0">count</button>
 <div id=out style="position:absolute;left:0;top:150px;width:300px;height:100px;background:rgb(255,0,0)"></div>

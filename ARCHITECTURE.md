@@ -175,6 +175,29 @@ run after parsing, `async` ones whenever they load. `document.write`
 inserts into the parser at the current position. `DOMContentLoaded` and
 `load` fire once their conditions hold.
 
+**Module scripts.** kelp compiles, links and evaluates modules; the engine
+only decides what to fetch.
+- Each module script, and each `import()`, is a *graph* that waits until
+  every file reachable from its root has been compiled.
+- The VM lists the files a graph still misses. The tab fetches them through
+  the page, so they count toward `load`, and hands the responses back.
+- Specifiers resolve through the document's import map.
+- A finished module script waits for its turn: after parsing and in
+  document order, or as soon as it's ready when `async` or
+  script-inserted. A finished `import()` is evaluated at once.
+
+**Network policy.** Requests that pages make themselves go through one set
+of rules (`cs-native/src/cors.rs`), modelled on the Fetch standard:
+- an https page can't load plain http, except from loopback hosts;
+- a `file:` page can read only its own directory tree;
+- a cross-origin response is readable only with a matching
+  `Access-Control-Allow-Origin`, checked on the final URL after redirects;
+- cookies go only to the page's own origin unless the script asks for
+  credentials.
+
+Module scripts use these rules today, with a JavaScript MIME type required
+on top; `fetch` and XMLHttpRequest will use the same ones.
+
 **Containment.** A hostile or broken page must not take the browser down:
 - **Deadline:** each task is stopped after 3 s.
 - **Stack guard:** the parser, compiler, RegExp engine and recursive

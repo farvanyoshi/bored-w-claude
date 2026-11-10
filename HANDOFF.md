@@ -25,7 +25,7 @@ Places in the code where the next steps plug in are marked
 
 ---
 
-## 0. Where things stand (2026-11-02)
+## 0. Where things stand (2026-11-10)
 
 **Project.** cellsurf is a mouse-aware terminal web browser that draws pages
 as pixels (Kitty graphics, Sixel or iTerm2 images, with a half-block
@@ -58,33 +58,25 @@ restart the work branch from `main` and open a new PR for the next stage.
 | `8e20051` | rustfmt of the native-engine crates (formatting only) |
 | `f3d3752` | M8 part 1: JavaScript in the native engine (DOM, events, timers, script loading) |
 | `ff522ca` | kelp: ES modules (import/export, live bindings, TLA, `import()`, `import.meta`, JSON modules) |
-| *(the handoff commit)* | this document, `tools/xdrive.py`, `TODO(handoff)` markers, and the in-progress loader below |
+| `7ba0d2f`, `67cbb5e` | the handoff: this document, a README per crate, `tools/xdrive.py`, `TODO(handoff)` markers (PR #1) |
+| PR #2 | stage 0: CI, the workspace lint policy, rustfmt everywhere, pinned toolchain |
+| PR #3 | stage 1: module scripts in the native engine; GC stress mode made real |
 
-**In progress when handed off: M8 part 2, step B (module scripts in the
-native engine).** These pieces are written and compile, but are deliberately
-**not wired up**, so behaviour is unchanged from `ff522ca`:
-- `crates/cs-native/src/cors.rs`: same-origin/CORS/mixed-content/`file:`
-  rules, module request/response helpers, unit tests (passing). It is
-  declared `#[allow(dead_code)]` until used.
-- `crates/cs-native/src/js/modules.rs`: the document's module loader:
-  - the import map and its resolution;
-  - module graphs waiting for files;
-  - hooks for dynamic `import()` and `import.meta`;
-  - `Js::modules_pump`, `Js::run_module`, …
-  - It is declared `#[allow(dead_code)]` until used.
-- `crates/cs-native/src/js/mod.rs`: `HostState.modules: ModState`.
-- `crates/cs-native/src/js/natives.rs`: native `resolveModule` registered.
-- `crates/cs-native/src/js/dom.js`: an `importMeta(meta, url, base)` hook in
-  the object dom.js returns.
-- `crates/cs-net/src/http.rs`: `Request.cookie_origin` and
-  `Request::cookies_allowed()`. Cookies are sent and stored only while the
-  URL (after redirects) has that origin, which is fetch's
-  `credentials: "same-origin"`.
+**Next up: stage 2, `fetch`/XHR with CORS (§4.C).** Stage 1 left these
+pieces for it to build on:
+- `crates/cs-native/src/cors.rs`: the same-origin, CORS, mixed-content and
+  `file:` rules. Module scripts use them today; fetch/XHR add preflights
+  and header filtering.
+- `crates/cs-net/src/http.rs`: `Request.cookie_origin` keeps cookies to one
+  origin across redirects (fetch's `credentials: "same-origin"`).
+- `crates/cs-native/src/tests.rs`: `serve()` starts a recording HTTP server
+  on a loopback port (two of them are two origins), and `H::open_url` loads
+  a page from one.
 
-**Tests at handoff:** `cargo test --workspace --release` passes 165 tests.
+**Tests:** `cargo test --workspace --release` passes 168 tests.
 §1.10 has the per-crate counts.
 
-**test262 at handoff** (test262 `91c70759`): **82.5%** of 37,587 runnable
+**test262** (test262 `91c70759`): **82.5%** of 37,587 runnable
 files, 0 crashes, 0 timeouts.
 - built-ins 88.6%, language 79.9%, annexB 54.9%;
 - module-code 87.7%, top-level-await 97.6%, dynamic-import 91.2%.
@@ -239,7 +231,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 | `CELLSURF_E2E_CEF=1` | also run the Chromium e2e test (`cargo test -p cellsurf --test e2e`) |
 | `CELLSURF_NET_TESTS=1` | run live-network tests in cs-net |
 | `CELLSURF_KITTY_PLACEHOLDERS=1` | force Kitty Unicode-placeholder mode (tmux-style) |
-| `KELP_GC_STRESS=N` | kelp collects every N allocations (finds missing GC roots). Works for the `kelp` CLI and for cs-native pages |
+| `KELP_GC_STRESS=N` | kelp collects every N allocations, at its next safepoint, however big the heap is (finds missing GC roots). Works for the `kelp` CLI and for cs-native pages. `1` is the strictest |
 | `KELP_TEST262=DIR` | default `--root` for the test262 runner |
 | `KELP_MODULE=1` | `kelp FILE` runs FILE as a module (same as `--module`/`-m`, or a `.mjs` name) |
 
@@ -247,7 +239,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
-cargo test --workspace --release            # expect: all ok, 165 tests
+cargo test --workspace --release            # expect: all ok, 168 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~20 s; must print "no regressions"
@@ -269,7 +261,7 @@ Per-crate test counts at handoff:
 | cs-gfx | 1 |
 | cs-html | 11 |
 | cs-layout | 14 |
-| cs-native | 13 (10 JS + 3 CORS) |
+| cs-native | 16 (13 JS, modules included, + 3 CORS) |
 | cs-net | 7 + 2 server |
 | cs-paint | 1 |
 | cs-term | 26 |
@@ -523,7 +515,7 @@ name is:
 | # | Stage | Section | Size |
 |---|---|---|---|
 | 0 | Hygiene and CI | done | S |
-| 1 | Module scripts | §4.B | S–M |
+| 1 | Module scripts | done (§4.B) | S–M |
 | 2 | fetch / XHR / CORS | §4.C | L |
 | 3 | Storage, MutationObserver, small APIs; close M8 | §4.D, §4.E | M |
 | 4 | kelp round 1: early errors, identifier escapes, private names, TDZ, namespace internals | §4.7 | M |
@@ -532,242 +524,48 @@ name is:
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
 | 8 | Golden tests, performance, final docs | §4.8 | M |
 
-The current milestone is **M8 part 2**, approved scope:
-- **B:** module scripts;
+The current milestone is **M8 part 2**:
+- **B:** module scripts (done);
 - **C:** fetch/XHR/CORS;
 - **D:** storage, MutationObserver and small APIs;
-- **E:** tests, docs, commit.
+- **E:** closing docs.
 
-It is one commit, **"M8 (part 2): module scripts, fetch/XHR with CORS,
-storage, MutationObserver"**. Splitting it into several commits is fine too.
-After that come M9 (layout depth), M10 (polish) and the kelp conformance
-work (§4.7).
+After that come the kelp conformance work (§4.7), M9 (layout depth) and
+M10 (polish).
 
-### 4.B Module scripts in the native engine (started)
+### 4.B Module scripts in the native engine (done)
 
-**Goal (browser behaviour):**
-- **Ordering:**
-  - `<script type=module>`, inline or `src`, is **deferred by default**: it
-    runs after parsing, in document order with `defer` scripts;
-  - with `async`, it runs as soon as its whole graph is loaded;
-  - `nomodule` classic scripts stop running.
-- **Import maps:** `<script type=importmap>` works.
-- **Dynamic `import()`** works from classic scripts, modules and the
-  console.
-- **`import.meta`:** `{ url, resolve() }`.
-- **Load accounting:** module fetches count toward load progress, and the
-  `load` event waits for them.
-- **Cross-origin modules** need CORS; `file:` pages may import from their
-  own directory tree.
-- **Errors:**
-  - fetch failures fire `error` on the `<script>`;
-  - parse and resolution errors are logged as `Uncaught SyntaxError/TypeError …`;
-  - evaluation errors are logged as uncaught.
+**What works:**
+- `<script type=module>`, inline or `src`: deferred by default, in document
+  order with `defer` scripts and before `DOMContentLoaded`; `async` ones
+  and script-inserted ones run when their graph has loaded.
+- `<script type=importmap>` (`imports` and `scopes`), `import()` from
+  scripts, modules and the console, `import.meta.url` and
+  `import.meta.resolve()`, JSON modules.
+- `nomodule` classic scripts no longer run.
+- Module files count toward load progress, so `load` waits for them.
+- Cross-origin modules need CORS and a JavaScript MIME type, and get no
+  cookies; a `file:` page may import from its own directory tree only.
+- A graph whose file fails to load fires `error` on the `<script>`; parse
+  and resolution errors are logged as `Uncaught …`.
 
-**Already written** (see §0): `cors.rs` and `js/modules.rs`. Read
-`js/modules.rs` first; its doc comment explains the flow. Key types and
-calls:
-- **`ModError`:**
-  - `Fetch(url, why)`: the reason was already logged;
-  - `Syntax(text)`;
-  - `Resolve(msg)`.
-- **`GraphState`:** `Ready(ModuleId)` | `Failed(ModError)`.
-- **`Js::add_import_map(text, base)`**
-  - Merges rules; earlier ones win. Keys and addresses are normalised the
-    spec way (URL-like keys become URLs). Entries are sorted longest-first.
-  - Maps that arrive after module loading started are ignored with a
-    console error.
-- **`Js::prepare_module_script(n, src: Option<&Url>, text, base)`**
-  - Registers a graph owned by script node `n`.
-  - Inline modules are compiled at once under the key
-    `<base without fragment>#inline-module-<node id>`. `import_meta_hook`
-    strips that suffix, so `import.meta.url` is the document base.
-- **`Js::modules_dirty()`:** a graph was added and needs a pass.
-- **`Js::take_module_fetches() -> Vec<(url, kind)>`:** files the graphs
-  need, each requested at most once.
-- **`Js::modules_pump(arrived: Vec<(url, kind, Result<text, why>)>)`**
-  1. Compiles the arrivals; failures are remembered per URL.
-  2. Walks every waiting graph (`graph_state`): resolves each specifier
-     through the import map, calls `module_set_dep`, and requests what's
-     missing.
-  3. Settles finished graphs:
-     - script graphs go to `ModState.scripts` (polled by the tab);
-     - dynamic imports are evaluated right away (`finish_dynamic_import`,
-       inside `start_task`/`end_task`), then their retained promise is
-       released.
-  4. Loops while evaluation queued new imports, at most 64 rounds.
-- **`Js::module_script_settled(n)` / `take_module_script(n)`:** what the
-  tab's ordering logic uses.
-- **`Js::run_module(id, what)`:** links and evaluates, then reports a
-  synchronous error or a rejected evaluation promise as `Uncaught …`. A
-  rejection after top-level `await` surfaces later as an unhandled rejection
-  (step D adds that reporting).
-- **`modules::dynamic_import_hook` / `import_meta_hook`:** the kelp hooks
-  to install.
-- **`cors::module_request(page_url, url, kind) -> Result<Request, String>`**
-  - Applies the policy (mixed content, `file:` rule).
-  - Sets `Accept`, `cookie_origin = page origin` (credentials same-origin),
-    and `Origin` when cross-origin.
-- **`cors::module_response(page_url, &Response, kind) -> Result<String, String>`**
-  - Re-checks the policy on the final URL and runs CORS on cross-origin
-    responses.
-  - Requires HTTP 2xx and a JavaScript MIME type (JSON for
-    `kind == "json"`; no MIME check for `file:`).
-  - Decodes UTF-8.
+**How it is built:**
+- `js/modules.rs` owns the import map and the graphs that wait for files.
+  `Js::modules_pump` compiles arrivals and moves every graph forward.
+- `TabCore::pump_modules` (`tab/scripting.rs`) passes arrived files to the
+  VM and fetches what it asks for, through `Page::fetch_module` and
+  `Res::Module` in `page.rs`. `prepare_script` queues module scripts, and
+  `run_ready_scripts` runs a queued script when its source arrived or its
+  graph settled.
+- `Js::modules_pending` makes the tab wake up for an `import()` made inside
+  an event handler.
 
-**Wiring, step by step:**
-
-1. **`page.rs`**
-   - Add `Res::Module(String /*url*/, String /*kind*/)`.
-   - Add `pub module_src: Vec<(String, String, Result<String, String>)>` to
-     `Page`, initialised empty in `Page::new`.
-   - Add the method:
-     ```rust
-     /// Fetch a module file for the page (counted in load progress).
-     pub fn fetch_module(&mut self, fetcher: &Fetcher, url: String, kind: String) {
-         let req = Url::parse(&url)
-             .map_err(|e| e.to_string())
-             .and_then(|u| crate::cors::module_request(&self.url, &u, &kind));
-         match req {
-             Ok(r) => self.submit(fetcher, r, Res::Module(url, kind)),
-             Err(why) => self.module_src.push((url, kind, Err(why))),
-         }
-     }
-     ```
-     A policy error should also be logged. Return it, or push a warning the
-     tab can log: "Failed to load module script {url}: {why}".
-   - In `on_fetch`, add `Res::Module(url, kind)`:
-     - `Ok(resp)` → `cors::module_response(&self.url, &resp, &kind)`;
-     - `Err(e)` → `Err(e.message)`.
-     - When the result is `Err(why)` and `warn` is still `None`, set
-       `warn = Some(format!("Failed to load module script {url}: {why}"))`.
-     - Push the result onto `module_src`.
-     - The `warn` match that names the failing resource also needs a
-       `Res::Module(u, _) => u.clone()` arm.
-   - `script_kind`:
-     - add `ScriptKind::ImportMap` for `type="importmap"`;
-     - return `Other` for a classic script with a `nomodule` attribute,
-       since modules are supported now.
-     - Script-inserted scripts use the same function, so that covers them
-       too.
-
-2. **`js/mod.rs`, in `Js::new`**
-   - After building `Hooks`, store dom.js's `importMeta` hook:
-     `host(&mut vm).modules.meta_hook = Some(get("importMeta")?)`. `get`
-     already persists it.
-   - Set `vm.host.dynamic_import = Some(modules::dynamic_import_hook)` and
-     `vm.host.import_meta = Some(modules::import_meta_hook)`.
-   - Remove the `#[allow(dead_code)]` on `mod modules;` and fix whatever is
-     really unused.
-
-3. **`tab/scripting.rs`**
-   - **`parser_script(n)`:**
-     - **`ScriptKind::ImportMap`:** if `mark_started(n)`, run
-       `js_task(|js| js.add_import_map(&text, &base))`. Inline only:
-       `src` on an import map is an error per spec, so log and ignore it.
-     - **`ScriptKind::Module`:**
-       1. `mark_started(n)`.
-       2. Resolve `src` against `p.base`. On a bad URL, log a warning and
-          fire `error`.
-       3. `js_task(|js| js.prepare_module_script(n, url.as_ref(), &text, &base))`.
-       4. Push `n` onto `p.async_scripts` if the element has `async`,
-          otherwise onto `p.deferred`.
-       5. Call `self.pump_modules()` so fetching starts at once.
-       6. Remove the "doesn't run yet" warning and the
-          `TabCore.module_warned` field.
-   - **New `pump_modules()`:**
-     ```rust
-     pub(super) fn pump_modules(&mut self) {
-         for _ in 0..16 {
-             let Some(js) = self.js.as_mut() else { return };
-             let arrived = self.page.as_mut().map(|p| std::mem::take(&mut p.module_src)).unwrap_or_default();
-             if arrived.is_empty() && !js.modules_dirty() { return; }
-             self.js_task(|js| js.modules_pump(arrived));
-             let want = self.js.as_mut().map(|j| j.take_module_fetches()).unwrap_or_default();
-             let Some(p) = self.page.as_mut() else { return };
-             for (url, kind) in want { p.fetch_module(&self.fetcher, url, kind); }
-         }
-     }
-     ```
-     Call it from `pump_scripts()` after the parse loop, before
-     `run_ready_scripts()`.
-   - **`js_wakeup()`:** return `Some(Instant::now())` while
-     `js.modules_dirty()`, because an `import()` inside an event handler must
-     be serviced without waiting for input.
-   - **`run_ready_scripts()`:** generalise "ready" and "run":
-     ```rust
-     fn script_ready(&mut self, n: NodeId) -> bool {
-         self.page.as_ref().is_some_and(|p| p.script_src.contains_key(&n))
-             || match self.js.as_mut() { Some(j) => j.module_script_settled(n), None => true /* JS died: don't block */ }
-     }
-     fn run_queued_script(&mut self, n: NodeId) {
-         if let Some(res) = self.page.as_mut().and_then(|p| p.script_src.remove(&n)) {
-             return self.exec_external(n, res);
-         }
-         match self.js.as_mut().and_then(|j| j.take_module_script(n)) {
-             Some(GraphState::Ready(id)) => {
-                 let external = /* n has a src attribute */;
-                 self.js_task(|js| {
-                     js.run_module(id, "module script");
-                     if external { js.simple(Some(n), "load", false, false); }
-                 });
-             }
-             Some(GraphState::Failed(ModError::Fetch(..))) => { self.js_task(|js| js.simple(Some(n), "error", false, false)); }
-             Some(GraphState::Failed(ModError::Syntax(t))) => self.log(LogLevel::Error, format!("Uncaught {t}")),
-             Some(GraphState::Failed(ModError::Resolve(m))) => self.log(LogLevel::Error, format!("Uncaught TypeError: {m}")),
-             None => {}
-         }
-     }
-     ```
-     Use these in both loops: async (first ready) and deferred (front,
-     only when ready).
-   - **`apply_action`:** handle a new `Action::PrepareScript(n)` (below) by
-     running the same Module/ImportMap preparation. Inserted modules always
-     go to `async_scripts`.
-
-4. **`js/natives.rs`, `run_inserted_scripts`.**
-   - For `ScriptKind::Module` and `ScriptKind::ImportMap`, mark the script
-     started and push `Action::PrepareScript(sc)`; add the variant to
-     `Action` in `js/mod.rs`. Inline modules need non-empty text, as with
-     classic scripts.
-
-5. **Edge cases to handle or document:**
-   - `document.currentScript` is `null` in modules (`run_module` already
-     clears it).
-   - The same module URL used by two `<script>`s is evaluated once; the
-     second `run_module` gets an already-settled promise.
-   - **JSON modules:** `import x from './a.json' with { type: 'json' }`
-     arrives as kind `"json"`. A URL imported both as JS and JSON is an edge
-     case to ignore: the first wins.
-   - **`<base href>` changes after preparation** don't affect modules
-     already prepared.
-   - **CSP and SRI** (`integrity` attributes) are not implemented, so
-     document `integrity` as ignored.
-
-6. **Tests (`src/tests.rs`):**
-   - **`module_scripts_order_and_import_maps`** (file fixtures):
-     - a classic inline script, a module with `src`, an inline module, a
-       `defer` classic and an `async` module each push to `window.order`;
-     - the deferred ones must come in document order, after parsing and
-       before `DOMContentLoaded`;
-     - an import map maps `"lib"` to `./lib/index.js` (in a subdirectory);
-     - an inline module uses `import.meta.url` and
-       `import.meta.resolve('lib')`;
-     - JSON modules work;
-     - a `nomodule` script doesn't run.
-   - **`dynamic_import`:**
-     - `import('./m.js')` from a click handler resolves to the namespace;
-     - a bare specifier rejects with TypeError;
-     - a missing file rejects with TypeError and fires no unhandled error;
-     - a module that throws rejects with that error.
-   - **`module_cors`** (needs HTTP; see §4.E):
-     - a page on server A imports from server B without
-       `Access-Control-Allow-Origin`: blocked, the script gets `error`, and
-       the console shows the CORS message;
-     - with `ACAO: *` it works;
-     - a JS file served as `text/plain` is blocked (MIME);
-     - cookies are not sent cross-origin (B records the `Cookie` header).
-   - Run once with `KELP_GC_STRESS=7`.
+**Known gaps:**
+- A rejection *after* a top-level `await` in a module script isn't
+  reported yet. It needs the unhandled-rejection reporting of step D.
+- `integrity` attributes (SRI) and CSP are ignored.
+- External import maps (`src`) are refused, as the spec says.
+- A URL imported both as JavaScript and as JSON keeps whichever came first.
 
 ### 4.C `fetch`, `XMLHttpRequest`, and the network policy
 
@@ -1402,3 +1200,7 @@ development.
 - **Module evaluation driver bug** (fixed in `ff522ca`): calling module
   bodies as `fs[i]()` made top-level `this` the array. Always call through
   a local, `const f = fs[i]; f()`, when `this` must be `undefined`.
+- **GC stress used to be weak** (fixed in stage 1): after the first
+  collection the threshold grew back to twice the live heap, so
+  `KELP_GC_STRESS=N` collected often only once. `Heap::set_stress` now
+  keeps the threshold fixed. The tests pass at `N=1` too.

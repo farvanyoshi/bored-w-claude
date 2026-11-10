@@ -95,7 +95,6 @@ pub(crate) struct TabCore {
     /// Id of the current document (see [`HistEntry::doc`]).
     doc_seq: u64,
     next_dialog: u64,
-    module_warned: bool,
 }
 
 fn esc(s: &str) -> String {
@@ -176,7 +175,6 @@ impl TabCore {
             focus_value: None,
             doc_seq: 0,
             next_dialog: 0,
-            module_warned: false,
         }
     }
 

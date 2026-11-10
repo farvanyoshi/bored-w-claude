@@ -28,14 +28,14 @@ const BLOCKING_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_SHEETS: usize = 120;
 const MAX_IMAGES: usize = 400;
 
-// TODO(handoff) step B: add `Module(url, kind)` (submitted by a new
-// Page::fetch_module through cors::module_request, answered in on_fetch
-// through cors::module_response into a `module_src` list). Step C adds
-// `JsFetch(id)` for fetch()/XHR the same way.
+// TODO(handoff) step C: add `JsFetch(id)` for fetch()/XHR, submitted
+// without counting toward load progress.
 pub(crate) enum Res {
     Sheet(usize),
     Image(String),
     Script(NodeId),
+    /// A module file: (URL as requested, type: "" or "json").
+    Module(String, String),
 }
 
 pub(crate) struct Sheet {
@@ -87,12 +87,21 @@ pub(crate) enum ParseState {
 pub(crate) enum ScriptKind {
     Classic,
     Module,
+    /// `<script type=importmap>`.
+    ImportMap,
     Other,
 }
 
-// TODO(handoff) step B: add ScriptKind::ImportMap (type=importmap) and
-// return Other for classic scripts with a `nomodule` attribute.
+/// What kind of script `n` is. Classic scripts marked `nomodule` are
+/// `Other`: they are the fallback for browsers without modules.
 pub(crate) fn script_kind(doc: &Document, n: NodeId) -> ScriptKind {
+    match script_type(doc, n) {
+        ScriptKind::Classic if doc.attr(n, "nomodule").is_some() => ScriptKind::Other,
+        k => k,
+    }
+}
+
+fn script_type(doc: &Document, n: NodeId) -> ScriptKind {
     if doc
         .element(n)
         .map(|e| e.ns != Namespace::Html)
@@ -117,6 +126,7 @@ pub(crate) fn script_kind(doc: &Document, n: NodeId) -> ScriptKind {
         },
         Some(t) if t.is_empty() => ScriptKind::Classic,
         Some(t) if t == "module" => ScriptKind::Module,
+        Some(t) if t == "importmap" => ScriptKind::ImportMap,
         Some(t) => {
             let t = t.split(';').next().unwrap_or("").trim();
             let js = matches!(
@@ -305,6 +315,9 @@ pub(crate) struct Page {
     pub deferred: VecDeque<NodeId>,
     /// `async` and script-inserted external scripts, run when loaded.
     pub async_scripts: Vec<NodeId>,
+    /// Module files that arrived (or failed): (URL, type, text or reason),
+    /// waiting for `Js::modules_pump`.
+    pub module_src: Vec<(String, String, Result<String, String>)>,
     pub dcl_fired: bool,
     pub load_fired: bool,
     /// Event types with inline `on…` attributes in the document.
@@ -425,6 +438,7 @@ impl Page {
             script_src: HashMap::new(),
             deferred: VecDeque::new(),
             async_scripts: Vec::new(),
+            module_src: Vec::new(),
             dcl_fired: !scripting,
             load_fired: !scripting,
             inline_handlers: HashSet::new(),
@@ -446,6 +460,27 @@ impl Page {
         let mut r = Request::get(url);
         r.headers.set("Accept", "*/*");
         self.submit(fetcher, r, Res::Script(n));
+    }
+
+    /// Fetch a module file for this page (counted in the load progress).
+    /// A request the page may not make (mixed content, `file:` outside
+    /// the page's directory) fails at once; the reason is returned for
+    /// the console.
+    pub fn fetch_module(&mut self, fetcher: &Fetcher, url: String, kind: String) -> Option<String> {
+        let req = Url::parse(&url)
+            .map_err(|e| e.to_string())
+            .and_then(|u| crate::cors::module_request(&self.url, &u, &kind));
+        match req {
+            Ok(r) => {
+                self.submit(fetcher, r, Res::Module(url, kind));
+                None
+            }
+            Err(why) => {
+                let warn = format!("Failed to load module script {url}: {why}");
+                self.module_src.push((url, kind, Err(why)));
+                Some(warn)
+            }
+        }
     }
 
     pub fn title(&self) -> String {
@@ -726,7 +761,7 @@ impl Page {
     ) -> Option<String> {
         let res = self.reqs.remove(&id)?;
         self.done += 1;
-        let warn = match &result {
+        let mut warn = match &result {
             Ok(r) if !r.ok() => Some(format!(
                 "Failed to load resource: the server responded with a status of {} ({}) {}",
                 r.status, r.status_text, r.url
@@ -742,6 +777,7 @@ impl Page {
                         .unwrap_or_default(),
                     Res::Image(u) => u.clone(),
                     Res::Script(n) => self.doc.attr(*n, "src").unwrap_or("").to_string(),
+                    Res::Module(u, _) => u.clone(),
                 }
             )),
             _ => None,
@@ -754,6 +790,16 @@ impl Page {
                     Err(e) => Err(e.message),
                 };
                 self.script_src.insert(n, r);
+            }
+            Res::Module(url, kind) => {
+                let r = match result {
+                    Ok(resp) => crate::cors::module_response(&self.url, &resp, &kind),
+                    Err(e) => Err(e.message),
+                };
+                if let (Err(why), None) = (&r, &warn) {
+                    warn = Some(format!("Failed to load module script {url}: {why}"));
+                }
+                self.module_src.push((url, kind, r));
             }
             Res::Sheet(i) => {
                 let css = match result {
