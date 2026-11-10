@@ -599,8 +599,11 @@ pub struct Heap {
     pub since_gc: usize,
     pub live: usize,
     pub threshold: usize,
-    /// Lower bound for `threshold` (tests set it tiny to stress the GC).
+    /// Lower bound for `threshold`.
     pub min_threshold: usize,
+    /// Stress mode: collect every this many allocations, however big the
+    /// heap is (finds objects the collector can't see).
+    stress: Option<usize>,
 }
 
 impl Default for Heap {
@@ -612,6 +615,7 @@ impl Default for Heap {
             live: 0,
             threshold: 50_000,
             min_threshold: 50_000,
+            stress: None,
         }
     }
 }
@@ -651,10 +655,13 @@ impl Heap {
         self.since_gc >= self.threshold
     }
 
-    /// Collect after every `n` allocations (for testing the GC).
+    /// Collect after every `n` allocations (for testing the GC). Without
+    /// this the threshold grows with the live heap.
     pub fn set_stress(&mut self, n: usize) {
-        self.min_threshold = n.max(1);
-        self.threshold = n.max(1);
+        let n = n.max(1);
+        self.stress = Some(n);
+        self.min_threshold = n;
+        self.threshold = n;
     }
 
     /// Mark from `roots`, free everything unreachable. Returns objects freed.
@@ -787,7 +794,10 @@ impl Heap {
         }
         self.live -= freed;
         self.since_gc = 0;
-        self.threshold = (self.live * 2).max(self.min_threshold);
+        self.threshold = match self.stress {
+            Some(n) => n,
+            None => (self.live * 2).max(self.min_threshold),
+        };
         freed
     }
 
