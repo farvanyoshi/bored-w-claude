@@ -13,7 +13,4 @@ Everything is clipped to a stack of clip rects.
 - general path filling and stroking for SVG;
 - affine-transformed image resampling for CSS transforms.
 
-**Formatting:** this crate is not rustfmt-formatted. Don't run `cargo fmt`
-on it as part of a feature change.
-
 `cargo test -p cs-gfx`

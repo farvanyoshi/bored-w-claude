@@ -1,0 +1,67 @@
+# CI for cellsurf. The Chromium engine (cs-cef) is left out: it needs a
+# ~330 MB CEF download. Everything else builds with --no-default-features.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NATIVE: --workspace --exclude cs-cef --no-default-features
+
+jobs:
+  check:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fonts used by the layout and end-to-end tests
+        run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core fonts-liberation
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy $NATIVE --all-targets --release -- -D warnings
+      - run: cargo test $NATIVE --release
+      - name: Native engine tests under GC stress
+        run: KELP_GC_STRESS=7 cargo test --release -p cs-native
+
+  test262:
+    name: test262 baseline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TEST262_SHA: 91c70759363c46557b694792bf34a2551a7af5ba
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-test262-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Fetch test262 at the pinned commit
+        run: |
+          git init -q "$RUNNER_TEMP/test262"
+          cd "$RUNNER_TEMP/test262"
+          git remote add origin https://github.com/tc39/test262
+          GIT_LFS_SKIP_SMUDGE=1 git fetch -q --depth 1 origin "$TEST262_SHA"
+          git checkout -q FETCH_HEAD
+      - name: No directory may lose passes
+        run: cargo run --release -p kelp --bin test262 -- --root "$RUNNER_TEMP/test262" --baseline crates/kelp/test262/baseline.tsv

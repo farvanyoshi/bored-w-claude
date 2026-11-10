@@ -14,7 +14,4 @@
 Results depend on the installed fonts. The original environment's font set
 is listed in HANDOFF.md §1.2.
 
-**Formatting:** this crate is not rustfmt-formatted. Don't run `cargo fmt`
-on it as part of a feature change.
-
 `cargo test -p cs-font`

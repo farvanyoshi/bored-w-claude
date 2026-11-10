@@ -37,8 +37,9 @@ fallback). It has two interchangeable page engines behind one Rust trait
   JavaScript engine, **kelp**.
 
 **Repository:** `farvanyoshi/bored-w-claude`. All work is on the branch
-**`claude/friendly-dirac-656yjf`**; `main`/default is the empty initial
-state. No pull request has been opened, so open one only if the owner asks.
+**`claude/friendly-dirac-656yjf`**, merged into `main` through pull
+requests (PR #1 brought in everything up to the handoff). After a merge,
+restart the work branch from `main` and open a new PR for the next stage.
 
 **Commits so far** (oldest first):
 
@@ -338,25 +339,24 @@ has to keep these invariants:
 - When results improve, regenerate `RESULTS.md` and `baseline.tsv` (§5) and
   commit them with the change.
 
-### Formatting
+### Formatting and lints
 
-- **rustfmt-formatted:** kelp, cs-native, cs-dom, cs-html, cs-css,
-  cs-layout, cs-paint, cs-term and cellsurf.
-- **Not formatted:** cs-net, cs-codec, cs-font, cs-gfx and cs-api.
-  `cargo fmt -p cs-net` rewrites hundreds of lines, so **don't** format
-  those crates as a side effect of a feature. Format only the crates you
-  touched that are already formatted (e.g. `cargo fmt -p cs-native`), or
-  make formatting a separate, formatting-only commit (as `8e20051` did).
+- The whole workspace is rustfmt-formatted: run `cargo fmt --all`.
+- Clippy is clean with `-D warnings`. The lint policy (which stylistic
+  lints are allowed, and why) is `[workspace.lints.clippy]` in the root
+  `Cargo.toml`; every crate opts in with `[lints] workspace = true`.
 
-### Lint
+### CI
 
-- `cargo clippy` isn't clean in kelp. The warnings predate the handoff, and
-  one clippy *error*, `approx_constant` in `numfmt.rs:527`, only shows with
-  `--all-targets`.
-- Don't add new warnings in code you write. Clearing the old ones is a
-  welcome separate commit.
-- One known dead-code warning: `Gen::func_scope`/`Gen::kind` in
-  `crates/kelp/src/compiler.rs`.
+`.github/workflows/ci.yml` runs on every pull request and on pushes to
+`main`:
+- **check:** `cargo fmt --check`, clippy with `-D warnings`, the tests, and
+  the cs-native tests under `KELP_GC_STRESS=7`.
+- **test262:** fetches test262 at the pinned commit and runs the
+  `--baseline` gate.
+
+CI leaves out `cs-cef` (the CEF download is ~330 MB) and builds everything
+else with `--no-default-features`. Run the CEF tests locally.
 
 ### Git
 
@@ -366,7 +366,7 @@ has to keep these invariants:
   the area, e.g. `kelp: …`.
 - **Bodies:** a bullet list of what changed and how it was tested.
 - One milestone (or engine piece) per commit; push after each.
-- Don't open a PR unless the owner asks.
+- One pull request per stage into `main`; CI must be green.
 
 ### Docs move with the code
 
@@ -513,6 +513,20 @@ name is:
 ---
 
 ## 4. The remaining work, in order
+
+**Order of work (one pull request per stage):**
+
+| # | Stage | Section | Size |
+|---|---|---|---|
+| 0 | Hygiene and CI | done | S |
+| 1 | Module scripts | §4.B | S–M |
+| 2 | fetch / XHR / CORS | §4.C | L |
+| 3 | Storage, MutationObserver, small APIs; close M8 | §4.D, §4.E | M |
+| 4 | kelp round 1: early errors, identifier escapes, private names, TDZ, namespace internals | §4.7 | M |
+| 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
+| 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
+| 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
+| 8 | Golden tests, performance, final docs | §4.8 | M |
 
 The current milestone is **M8 part 2**, approved scope:
 - **B:** module scripts;
@@ -1088,7 +1102,8 @@ The `serve()` helper needs per-path content types for that.
 - `cargo test --workspace --release`;
 - `KELP_GC_STRESS=7 cargo test --release -p cs-native`;
 - the test262 `--baseline` run (only if kelp changed);
-- `cargo clippy -p cs-native` with no new warnings.
+- `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo fmt --all -- --check` (CI runs these too).
 
 **Docs:**
 - **README, "JavaScript in the native engine":**
