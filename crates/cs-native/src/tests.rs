@@ -38,18 +38,60 @@ fn fixture(files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
-/// What a test server saw: "METHOD path" and the raw request headers.
-type Seen = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+/// A request a test server received.
+#[derive(Clone, Debug)]
+struct Hit {
+    /// "METHOD path"
+    line: String,
+    /// The request head, lower-cased.
+    headers: String,
+    body: String,
+}
 
-/// One response of a test server: path, content type, extra header lines
-/// (each ending in `\r\n`), body.
-type Route = (&'static str, &'static str, &'static str, String);
+/// What a test server saw, in order.
+type Seen = Arc<std::sync::Mutex<Vec<Hit>>>;
 
-/// A tiny HTTP server on a loopback port. Two of them are two origins.
-fn serve(routes: Vec<Route>) -> (u16, Seen) {
-    use std::io::{Read, Write};
+/// One response of a test server.
+#[derive(Clone)]
+struct Route {
+    /// A path ("/x": any method) or "METHOD /x".
+    key: &'static str,
+    status: u16,
+    ty: &'static str,
+    /// Extra header lines, each ending in `\r\n`.
+    extra: String,
+    body: String,
+}
+
+/// A 200 response.
+fn route(key: &'static str, ty: &'static str, extra: &str, body: &str) -> Route {
+    Route {
+        key,
+        status: 200,
+        ty,
+        extra: extra.to_string(),
+        body: body.to_string(),
+    }
+}
+
+impl Route {
+    fn status(mut self, status: u16) -> Route {
+        self.status = status;
+        self
+    }
+}
+
+/// A loopback listener and its port (bind first when routes need to name
+/// each other's ports).
+fn bind() -> (std::net::TcpListener, u16) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+/// Serve `routes` on `listener`, recording every request.
+fn serve_on(listener: std::net::TcpListener, routes: Vec<Route>) -> Seen {
+    use std::io::{Read, Write};
     let seen: Seen = Arc::default();
     let log = seen.clone();
     std::thread::spawn(move || {
@@ -57,30 +99,76 @@ fn serve(routes: Vec<Route>) -> (u16, Seen) {
             let mut s = stream;
             let mut buf = Vec::new();
             let mut chunk = [0u8; 2048];
-            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            let end = loop {
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break i + 4;
+                }
+                match s.read(&mut chunk) {
+                    Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                    _ => break buf.len(),
+                }
+            };
+            let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+            let len = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            while buf.len() < end + len {
                 match s.read(&mut chunk) {
                     Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
                     _ => break,
                 }
             }
-            let req = String::from_utf8_lossy(&buf).into_owned();
-            let mut first = req.lines().next().unwrap_or("").split_whitespace();
+            let first = String::from_utf8_lossy(&buf[..end]).into_owned();
+            let mut first = first.lines().next().unwrap_or("").split_whitespace();
             let method = first.next().unwrap_or("").to_string();
             let path = first.next().unwrap_or("/").to_string();
-            log.lock()
-                .unwrap()
-                .push((format!("{method} {path}"), req.to_ascii_lowercase()));
-            let resp = match routes.iter().find(|r| r.0 == path) {
-                Some((_, ty, extra, body)) => format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+            let line = format!("{method} {path}");
+            log.lock().unwrap().push(Hit {
+                line: line.clone(),
+                headers: head,
+                body: String::from_utf8_lossy(&buf[end.min(buf.len())..]).into_owned(),
+            });
+            let found = routes
+                .iter()
+                .find(|r| r.key == line)
+                .or_else(|| routes.iter().find(|r| r.key == path));
+            let resp = match found {
+                Some(r) => format!(
+                    "HTTP/1.1 {} X\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    r.status,
+                    r.ty,
+                    r.extra,
+                    r.body.len(),
+                    r.body
                 ),
                 None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
             };
             let _ = s.write_all(resp.as_bytes());
         }
     });
-    (port, seen)
+    seen
+}
+
+/// A tiny HTTP server on a loopback port. Two of them are two origins.
+fn serve(routes: Vec<Route>) -> (u16, Seen) {
+    let (listener, port) = bind();
+    (port, serve_on(listener, routes))
+}
+
+/// The first request `what` ("METHOD path") a server saw.
+fn hit(seen: &Seen, what: &str) -> Hit {
+    let s = seen.lock().unwrap();
+    s.iter()
+        .find(|h| h.line == what)
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "no request {what}: {:?}",
+                s.iter().map(|h| &h.line).collect::<Vec<_>>()
+            )
+        })
 }
 
 impl H {
@@ -708,13 +796,13 @@ document.getElementById('b').onclick = () => {
 fn cross_origin_modules_need_cors() {
     let js = "text/javascript";
     let (other, other_seen) = serve(vec![
-        (
+        route(
             "/open.js",
             js,
             "Access-Control-Allow-Origin: *\r\n",
-            "log.push('open ran');".to_string(),
+            "log.push('open ran');",
         ),
-        ("/closed.js", js, "", "log.push('closed ran');".to_string()),
+        route("/closed.js", js, "", "log.push('closed ran');"),
     ]);
     let page = format!(
         r#"<!doctype html><script>window.log = [];</script>
@@ -724,14 +812,9 @@ fn cross_origin_modules_need_cors() {
 <script type=module src="/own.js"></script>"#
     );
     let (port, seen) = serve(vec![
-        ("/", "text/html", "Set-Cookie: sid=1\r\n", page),
-        (
-            "/plain.js",
-            "text/plain",
-            "",
-            "log.push('plain ran');".to_string(),
-        ),
-        ("/own.js", js, "", "log.push('own ran');".to_string()),
+        route("/", "text/html", "Set-Cookie: sid=1\r\n", &page),
+        route("/plain.js", "text/plain", "", "log.push('plain ran');"),
+        route("/own.js", js, "", "log.push('own ran');"),
     ]);
     let mut h = H::open_url(
         &format!("http://127.0.0.1:{port}/"),
@@ -747,20 +830,346 @@ fn cross_origin_modules_need_cors() {
     assert!(console.contains("blocked by CORS policy"), "{console}");
     assert!(console.contains("MIME type"), "{console}");
     // the other origin was told who asks, and got no cookies; our own did
-    let headers_of = |seen: &Seen, what: &str| {
-        let s = seen.lock().unwrap();
-        s.iter()
-            .find(|(line, _)| line == what)
-            .map(|(_, h)| h.clone())
-            .unwrap_or_else(|| panic!("no request {what}: {s:?}"))
-    };
-    let cross = headers_of(&other_seen, "GET /open.js");
+    let cross = hit(&other_seen, "GET /open.js").headers;
     assert!(
         cross.contains(&format!("origin: http://127.0.0.1:{port}\r\n")),
         "{cross}"
     );
     assert!(!cross.contains("cookie:"), "{cross}");
-    let own = headers_of(&seen, "GET /own.js");
+    let own = hit(&seen, "GET /own.js").headers;
     assert!(own.contains("cookie: sid=1"), "{own}");
     assert!(!own.contains("origin:"), "{own}");
+}
+
+/// Open the page at `/` of `port`.
+fn open_port(port: u16) -> H {
+    H::open_url(
+        &format!("http://127.0.0.1:{port}/"),
+        fixture(&[]),
+        NativeOptions::default(),
+    )
+}
+
+/// Each `t(name, promise)` in a test page stores the settled value (or
+/// "ErrorName: message") in `out[name]`.
+const OUT: &str = "window.out = {}; const t = (name, p) => p.then((v) => { out[name] = String(v); }, (e) => { out[name] = e.name + ': ' + e.message; });";
+
+#[test]
+fn fetch_same_origin() {
+    let page = format!(
+        r#"<!doctype html><script>{OUT}
+t('get', fetch('/data.json').then(async (r) => [r.status, r.ok, r.type, r.redirected, r.url.split('/').pop(), r.headers.get('x-custom'), String(r.headers.get('set-cookie')), r.headers.get('Content-Type'), (await r.json()).n].join(' ')));
+t('post', fetch('/echo', {{ method: 'post', body: 'héllo', headers: {{ 'X-Token': 't', 'Cookie': 'evil=1', 'User-Agent': 'Fake' }} }}).then((r) => r.text()));
+t('form', fetch('/echo2', {{ method: 'POST', body: new URLSearchParams({{ a: '1 2', b: '&' }}) }}).then((r) => r.status));
+t('missing', fetch('/missing').then((r) => r.status + ' ' + r.ok));
+t('request', fetch(new Request('/data.json', {{ headers: new Headers([['Accept', 'application/json']]) }})).then((r) => r.text()));
+t('head', fetch('/data.json', {{ method: 'HEAD' }}).then(async (r) => r.status + ' [' + (await r.text()) + ']'));
+t('moved', fetch('/moved').then(async (r) => [r.redirected, r.url.split('/').pop(), (await r.json()).n].join(' ')));
+t('manual', fetch('/moved', {{ redirect: 'manual' }}).then((r) => r.type + ' ' + r.status));
+t('twice', fetch('/data.json').then(async (r) => {{ await r.text(); return r.bodyUsed + ' ' + await r.text().catch((e) => e.name); }}));
+t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()));
+</script>"#
+    );
+    let (port, seen) = serve(vec![
+        route("/", "text/html", "Set-Cookie: sid=1\r\n", &page),
+        route(
+            "/data.json",
+            "application/json",
+            "X-Custom: yes\r\nSet-Cookie: s=1\r\n",
+            r#"{"n": 5}"#,
+        ),
+        route("POST /echo", "text/plain", "", "posted"),
+        route("POST /echo2", "text/plain", "", ""),
+        route("/moved", "text/plain", "Location: /data.json\r\n", "").status(302),
+    ]);
+    let mut h = open_port(port);
+    h.wait_js("Object.keys(out).length", "10");
+    assert_eq!(
+        h.js("out.get"),
+        "200 true basic false data.json yes null application/json 5"
+    );
+    assert_eq!(h.js("out.post"), "posted");
+    assert_eq!(h.js("out.form"), "200");
+    assert_eq!(h.js("out.missing"), "404 false");
+    assert_eq!(h.js("out.request"), r#"{"n": 5}"#);
+    assert_eq!(h.js("out.head"), "200 []");
+    assert_eq!(h.js("out.moved"), "true data.json 5");
+    assert_eq!(h.js("out.manual"), "opaqueredirect 0");
+    assert_eq!(h.js("out.twice"), "true TypeError");
+    assert!(h.js("out.buffer").starts_with("NotSupportedError"));
+    // what the server got: the body as UTF-8, the script's own header, our
+    // cookie, and neither the forged cookie nor the forged User-Agent
+    let post = hit(&seen, "POST /echo");
+    assert_eq!(post.body, "h\u{e9}llo");
+    assert!(post.headers.contains("x-token: t\r\n"), "{post:?}");
+    assert!(
+        post.headers
+            .contains("content-type: text/plain;charset=utf-8\r\n"),
+        "{post:?}"
+    );
+    assert!(post.headers.contains("cookie: sid=1"), "{post:?}");
+    assert!(
+        !post.headers.contains("evil") && !post.headers.contains("fake"),
+        "{post:?}"
+    );
+    let form = hit(&seen, "POST /echo2");
+    assert_eq!(form.body, "a=1+2&b=%26");
+    assert!(
+        form.headers
+            .contains("content-type: application/x-www-form-urlencoded;charset=utf-8"),
+        "{form:?}"
+    );
+    assert!(hit(&seen, "GET /data.json")
+        .headers
+        .contains("accept: */*\r\n"));
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|x| x.headers.contains("accept: application/json\r\n")));
+}
+
+#[test]
+fn fetch_cross_origin_follows_cors() {
+    let (listener, port) = bind();
+    let (other_listener, other) = bind();
+    let origin = format!("http://127.0.0.1:{port}");
+    let acao = format!("Access-Control-Allow-Origin: {origin}\r\n");
+    let other_seen = serve_on(
+        other_listener,
+        vec![
+            route(
+                "/open",
+                "text/plain",
+                "Access-Control-Allow-Origin: *\r\nX-Hidden: h\r\nX-Shown: s\r\nAccess-Control-Expose-Headers: X-Shown\r\n",
+                "open",
+            ),
+            route("/closed", "text/plain", "", "closed"),
+            route(
+                "/creds",
+                "text/plain",
+                &format!("{acao}Access-Control-Allow-Credentials: true\r\n"),
+                "creds",
+            ),
+            route(
+                "OPTIONS /api",
+                "text/plain",
+                &format!("{acao}Access-Control-Allow-Methods: PUT\r\nAccess-Control-Allow-Headers: x-token, content-type\r\n"),
+                "",
+            )
+            .status(204),
+            route("PUT /api", "text/plain", &acao, "put ok"),
+            route("OPTIONS /refuse", "text/plain", &acao, "").status(204),
+            route("PUT /refuse", "text/plain", &acao, "must not be reached"),
+        ],
+    );
+    let page = format!(
+        r#"<!doctype html><script>{OUT}
+const B = 'http://127.0.0.1:{other}';
+t('open', fetch(B + '/open').then(async (r) => [r.type, String(r.headers.get('x-hidden')), r.headers.get('x-shown'), await r.text()].join(' ')));
+t('closed', fetch(B + '/closed').then((r) => r.text()));
+t('nocors', fetch(B + '/closed', {{ mode: 'no-cors' }}).then(async (r) => [r.type, r.status, (await r.text()).length].join(' ')));
+t('sameorigin', fetch(B + '/open', {{ mode: 'same-origin' }}).then((r) => r.text()));
+t('creds', fetch(B + '/creds', {{ credentials: 'include' }}).then((r) => r.text()));
+t('credsStar', fetch(B + '/open', {{ credentials: 'include' }}).then((r) => r.text()));
+t('put', fetch(B + '/api', {{ method: 'PUT', headers: {{ 'X-Token': 't', 'Content-Type': 'application/json' }}, body: '{{}}' }}).then((r) => r.text()));
+t('refused', fetch(B + '/refuse', {{ method: 'PUT', headers: {{ 'X-Token': 't' }} }}).then((r) => r.text()));
+t('hopOpen', fetch('/hop-open').then(async (r) => [r.redirected, r.type, r.url.split('/').pop(), await r.text()].join(' ')));
+t('hopClosed', fetch('/hop-closed').then((r) => r.text()));
+t('hopHeader', fetch('/hop-api', {{ headers: {{ 'X-Token': 't' }} }}).then((r) => r.text()));
+t('noRedirect', fetch('/hop-open', {{ redirect: 'error' }}).then((r) => r.text()));
+</script>"#
+    );
+    let to = |path: &str| format!("Location: http://127.0.0.1:{other}{path}\r\n");
+    let seen = serve_on(
+        listener,
+        vec![
+            route("/", "text/html", "Set-Cookie: sid=1\r\n", &page),
+            route("/hop-open", "text/plain", &to("/open"), "").status(302),
+            route("/hop-closed", "text/plain", &to("/closed"), "").status(302),
+            route("/hop-api", "text/plain", &to("/refuse"), "").status(307),
+        ],
+    );
+    let mut h = open_port(port);
+    h.wait_js("Object.keys(out).length", "12");
+    let failed = "TypeError: Failed to fetch";
+    assert_eq!(h.js("out.open"), "cors null s open");
+    assert_eq!(h.js("out.closed"), failed);
+    assert_eq!(h.js("out.nocors"), "opaque 0 0");
+    assert_eq!(h.js("out.sameorigin"), failed);
+    assert_eq!(h.js("out.creds"), "creds");
+    assert_eq!(h.js("out.credsStar"), failed);
+    assert_eq!(h.js("out.put"), "put ok");
+    assert_eq!(h.js("out.refused"), failed);
+    assert_eq!(h.js("out.hopOpen"), "true cors open open");
+    assert_eq!(h.js("out.hopClosed"), failed);
+    assert_eq!(h.js("out.hopHeader"), failed);
+    assert_eq!(h.js("out.noRedirect"), failed);
+    // the reasons are in the console, not in what scripts can read
+    let console = h.console().join("\n");
+    for why in [
+        "No 'Access-Control-Allow-Origin' header",
+        "must not be the wildcard",
+        "Request mode is \"same-origin\"",
+        "x-token is not allowed by Access-Control-Allow-Headers",
+        "redirect mode is \"error\"",
+    ] {
+        assert!(console.contains(why), "missing {why:?} in:\n{console}");
+    }
+    // the preflight asked first, without cookies or the header itself
+    let pre = hit(&other_seen, "OPTIONS /api").headers;
+    assert!(
+        pre.contains("access-control-request-method: put\r\n"),
+        "{pre}"
+    );
+    assert!(
+        pre.contains("access-control-request-headers: content-type,x-token\r\n"),
+        "{pre}"
+    );
+    assert!(pre.contains(&format!("origin: {origin}\r\n")), "{pre}");
+    assert!(
+        !pre.contains("cookie:") && !pre.contains("x-token: t"),
+        "{pre}"
+    );
+    let put = hit(&other_seen, "PUT /api");
+    assert!(
+        put.headers.contains("x-token: t\r\n") && put.body == "{}",
+        "{put:?}"
+    );
+    // a refused preflight means the real request never left, also when a
+    // redirect from our own origin led there with a custom header
+    let lines: Vec<String> = other_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|x| x.line.clone())
+        .collect();
+    assert!(!lines.contains(&"PUT /refuse".to_string()), "{lines:?}");
+    assert!(!lines.contains(&"GET /refuse".to_string()), "{lines:?}");
+    assert_eq!(
+        lines.iter().filter(|l| *l == "OPTIONS /refuse").count(),
+        2,
+        "{lines:?}"
+    );
+    // cookies cross origins only with credentials: 'include'
+    assert!(hit(&other_seen, "GET /creds")
+        .headers
+        .contains("cookie: sid=1"));
+    assert!(!hit(&other_seen, "GET /closed").headers.contains("cookie:"));
+    assert!(hit(&seen, "GET /hop-open")
+        .headers
+        .contains("cookie: sid=1"));
+}
+
+#[test]
+fn fetch_api_abort_and_limits() {
+    let page = format!(
+        r#"<!doctype html><script>{OUT}
+const c = new AbortController();
+t('abort', fetch('/x', {{ signal: c.signal }}));
+c.abort();
+t('aborted', fetch('/x', {{ signal: AbortSignal.abort() }}));
+t('trace', fetch('/x', {{ method: 'TRACE' }}));
+t('getBody', fetch('/x', {{ body: 'b' }}));
+t('badUrl', fetch('http://[bad'));
+t('scheme', fetch('ftp://example.com/x'));
+const h = new Headers({{ B: '1', a: '2' }});
+h.append('b', '3');
+h.set('X-Gone', 'v');
+h.delete('x-gone');
+out.headers = [...h].join(';') + ' ' + h.get('B') + ' ' + h.has('A') + ' ' + [...h.keys()].join();
+try {{ new Headers({{ 'bad name': 1 }}); }} catch (e) {{ out.badName = e.name; }}
+try {{ new Headers().set('a', 'x\r\ny'); }} catch (e) {{ out.badValue = e.name; }}
+out.forbidden = new Request('/x', {{ headers: {{ Cookie: 'c', 'X-Ok': '1' }} }}).headers.has('cookie') + ' ' + new Request('/x', {{ method: 'put' }}).method;
+const r = new Response('hi', {{ status: 201, statusText: 'Made', headers: {{ 'X-A': 'b' }} }});
+t('response', r.clone().text().then(async (text) => [text, r.status, r.ok, r.statusText, r.headers.get('x-a'), r.headers.get('content-type'), await r.text()].join(' ')));
+t('json', Response.json({{ a: [1, 2] }}).json().then((v) => v.a.length + ' ' + Response.json(1).headers.get('content-type')));
+out.statics = [Response.error().type, Response.error().status, Response.redirect('/to', 301).headers.get('location').split('/').pop()].join(' ');
+try {{ new Response('x', {{ status: 204 }}); }} catch (e) {{ out.nullBody = e.name; }}
+try {{ new Response('x', {{ status: 99 }}); }} catch (e) {{ out.badStatus = e.name; }}
+try {{ fetch('/x').then((res) => res.headers.set('a', 'b')).catch((e) => {{ out.immutable = e.name; }}); }} catch (e) {{}}
+out.beacon = navigator.sendBeacon('/beacon', 'ping');
+// more requests at once than a page may have
+let refused = 0, settled = 0;
+for (let i = 0; i < 70; i++) fetch('/x').then(() => settled++, () => {{ refused++; settled++; }});
+window.flood = () => settled + ' ' + refused;
+</script>"#
+    );
+    let (port, seen) = serve(vec![
+        route("/", "text/html", "", &page),
+        route("/x", "text/plain", "", "x"),
+        route("POST /beacon", "text/plain", "", ""),
+    ]);
+    let mut h = open_port(port);
+    h.wait_js("flood().split(' ')[0]", "70");
+    h.wait_js("typeof out.immutable", "string");
+    assert_eq!(
+        h.js("out.abort"),
+        "AbortError: signal is aborted without reason"
+    );
+    assert!(h.js("out.aborted").starts_with("AbortError"));
+    assert!(h.js("out.trace").starts_with("TypeError"));
+    assert!(h.js("out.getBody").starts_with("TypeError"));
+    assert!(h.js("out.badUrl").starts_with("TypeError"));
+    assert_eq!(h.js("out.scheme"), "TypeError: Failed to fetch");
+    assert_eq!(h.js("out.headers"), "a,2;b,1, 3 1, 3 true a,b");
+    assert_eq!(
+        h.js("out.badName + ' ' + out.badValue"),
+        "TypeError TypeError"
+    );
+    assert_eq!(h.js("out.forbidden"), "false PUT");
+    assert_eq!(
+        h.js("out.response"),
+        "hi 201 true Made b text/plain;charset=UTF-8 hi"
+    );
+    assert_eq!(h.js("out.json"), "2 application/json");
+    assert_eq!(h.js("out.statics"), "error 0 to");
+    assert_eq!(
+        h.js("out.nullBody + ' ' + out.badStatus"),
+        "TypeError RangeError"
+    );
+    assert_eq!(h.js("out.immutable"), "TypeError");
+    assert_eq!(h.js("out.beacon"), "true");
+    // the page had other requests going when the 70 started, so at least
+    // 6 were over the limit of 64
+    let refused: u32 = h.js("flood().split(' ')[1]").parse().unwrap();
+    assert!((6..=20).contains(&refused), "{refused}");
+    let console = h.console().join("\n");
+    assert!(console.contains("requests at once"), "{console}");
+    assert!(
+        console.contains("URL scheme \"ftp\" is not supported"),
+        "{console}"
+    );
+    assert_eq!(hit(&seen, "POST /beacon").body, "ping");
+    // an aborted request's answer is dropped without waking its script
+    assert_eq!(
+        h.js("out.abort"),
+        "AbortError: signal is aborted without reason"
+    );
+}
+
+#[test]
+fn fetch_from_a_file_page() {
+    let page = format!(
+        r#"<!doctype html><script>{OUT}
+t('sibling', fetch('data/items.json').then(async (r) => [r.status, r.type, (await r.json()).items.length].join(' ')));
+t('outside', fetch('../secret.txt').then((r) => r.text()));
+t('absolute', fetch('file:///etc/hostname').then((r) => r.text()));
+t('missing', fetch('nothing.json').then((r) => r.status));
+</script>"#
+    );
+    let mut h = H::open(&[
+        ("index.html", page.as_str()),
+        ("data/items.json", r#"{"items": [1, 2, 3]}"#),
+    ]);
+    h.wait_js("Object.keys(out).length", "4");
+    assert_eq!(h.js("out.sibling"), "200 basic 3");
+    assert_eq!(h.js("out.outside"), "TypeError: Failed to fetch");
+    assert_eq!(h.js("out.absolute"), "TypeError: Failed to fetch");
+    assert_eq!(h.js("out.missing"), "TypeError: Failed to fetch");
+    let console = h.console().join("\n");
+    assert!(
+        console.contains("Not allowed to load local resource"),
+        "{console}"
+    );
 }

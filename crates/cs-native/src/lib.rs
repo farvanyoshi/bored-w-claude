@@ -9,6 +9,7 @@
 //! `js/dom.js`, terminal input dispatched as DOM events.
 
 mod cors;
+mod fetch;
 mod js;
 mod page;
 mod tab;

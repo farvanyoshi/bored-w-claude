@@ -181,6 +181,193 @@ pub(crate) fn module_response(page: &Url, resp: &Response, kind: &str) -> Result
     ))
 }
 
+// ------------------------------------------------------------ fetch / XHR
+
+/// An HTTP token (method and header names).
+pub(crate) fn is_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// A header value that can't break out of its line.
+pub(crate) fn valid_header_value(v: &str) -> bool {
+    !v.bytes().any(|b| matches!(b, 0 | b'\r' | b'\n'))
+}
+
+/// Methods scripts may not use.
+pub(crate) fn forbidden_method(m: &str) -> bool {
+    ["CONNECT", "TRACE", "TRACK"]
+        .iter()
+        .any(|f| m.eq_ignore_ascii_case(f))
+}
+
+/// Request headers scripts may not set: the browser controls them. That
+/// includes `User-Agent`, which stays the engine's honest one.
+pub(crate) fn forbidden_request_header(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "accept-charset"
+            | "accept-encoding"
+            | "access-control-request-headers"
+            | "access-control-request-method"
+            | "connection"
+            | "content-length"
+            | "cookie"
+            | "cookie2"
+            | "date"
+            | "dnt"
+            | "expect"
+            | "host"
+            | "keep-alive"
+            | "origin"
+            | "referer"
+            | "set-cookie"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "user-agent"
+            | "via"
+    ) || n.starts_with("proxy-")
+        || n.starts_with("sec-")
+}
+
+/// Methods that never need a preflight.
+pub(crate) fn simple_method(m: &str) -> bool {
+    matches!(m, "GET" | "HEAD" | "POST")
+}
+
+/// May this header go on a cross-origin request without a preflight?
+pub(crate) fn cors_safelisted_request_header(name: &str, value: &str) -> bool {
+    if value.len() > 128 {
+        return false;
+    }
+    match name.to_ascii_lowercase().as_str() {
+        "accept" => !value
+            .bytes()
+            .any(|b| (b < 0x20 && b != b'\t') || b"\"():<>?@[\\]{}\x7f".contains(&b)),
+        "accept-language" | "content-language" => value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" *,-.;=".contains(&b)),
+        "content-type" => {
+            let essence = value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            matches!(
+                essence.as_str(),
+                "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
+            )
+        }
+        _ => false,
+    }
+}
+
+/// The header names that make a cross-origin request need a preflight
+/// (lower-case, sorted, unique).
+pub(crate) fn unsafe_header_names(headers: &[(String, String)]) -> Vec<String> {
+    let mut v: Vec<String> = headers
+        .iter()
+        .filter(|(k, val)| !cors_safelisted_request_header(k, val))
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn list(resp: &Response, name: &str) -> Vec<String> {
+    resp.headers
+        .get_all(name)
+        .flat_map(|v| v.split(','))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Does the answer to a preflight allow the real request?
+pub(crate) fn preflight_check(
+    resp: &Response,
+    origin: &str,
+    credentials: bool,
+    method: &str,
+    unsafe_names: &[String],
+) -> Result<(), String> {
+    cors_check(resp, origin, credentials)?;
+    let blocked = format!(
+        "Access to '{}' from origin '{origin}' has been blocked by CORS policy",
+        resp.url
+    );
+    if !resp.ok() {
+        return Err(format!(
+            "{blocked}: Response to preflight request doesn't pass access control check: It does not have HTTP ok status."
+        ));
+    }
+    let methods = list(resp, "access-control-allow-methods");
+    let wildcard = |l: &[String]| !credentials && l.iter().any(|x| x == "*");
+    if !(simple_method(method) || methods.iter().any(|m| m == method) || wildcard(&methods)) {
+        return Err(format!(
+            "{blocked}: Method {method} is not allowed by Access-Control-Allow-Methods in preflight response."
+        ));
+    }
+    let headers: Vec<String> = list(resp, "access-control-allow-headers")
+        .into_iter()
+        .map(|h| h.to_ascii_lowercase())
+        .collect();
+    for name in unsafe_names {
+        // `*` never covers Authorization
+        let by_wildcard = wildcard(&headers) && name != "authorization";
+        if !(headers.contains(name) || by_wildcard) {
+            return Err(format!(
+                "{blocked}: Request header field {name} is not allowed by Access-Control-Allow-Headers in preflight response."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The response headers a script may see. `Set-Cookie` never; from another
+/// origin only the safelisted ones and those the server exposes.
+pub(crate) fn exposed_response_headers(
+    resp: &Response,
+    cross_origin: bool,
+    credentials: bool,
+) -> Vec<(String, String)> {
+    let exposed: Vec<String> = list(resp, "access-control-expose-headers")
+        .into_iter()
+        .map(|h| h.to_ascii_lowercase())
+        .collect();
+    let all = !credentials && exposed.iter().any(|x| x == "*");
+    resp.headers
+        .0
+        .iter()
+        .filter(|(k, _)| {
+            let n = k.to_ascii_lowercase();
+            if n == "set-cookie" || n == "set-cookie2" {
+                return false;
+            }
+            !cross_origin
+                || all
+                || exposed.contains(&n)
+                || matches!(
+                    n.as_str(),
+                    "cache-control"
+                        | "content-language"
+                        | "content-length"
+                        | "content-type"
+                        | "expires"
+                        | "last-modified"
+                        | "pragma"
+                )
+        })
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +464,108 @@ mod tests {
             &[("content-type", "text/javascript")],
         );
         assert!(module_response(&page, &x, "").unwrap_err().contains("CORS"));
+    }
+
+    #[test]
+    fn request_header_rules() {
+        assert!(forbidden_method("trace") && !forbidden_method("PATCH"));
+        for h in [
+            "Cookie",
+            "host",
+            "User-Agent",
+            "Sec-Fetch-Mode",
+            "Proxy-Authorization",
+            "Content-Length",
+        ] {
+            assert!(forbidden_request_header(h), "{h}");
+        }
+        assert!(!forbidden_request_header("X-Requested-With"));
+        assert!(is_token("X-Custom_1") && !is_token("bad name") && !is_token(""));
+        assert!(valid_header_value("a b") && !valid_header_value("a\r\nX-Injected: 1"));
+        assert!(cors_safelisted_request_header("Accept", "application/json"));
+        assert!(cors_safelisted_request_header(
+            "Content-Type",
+            "text/plain;charset=UTF-8"
+        ));
+        assert!(!cors_safelisted_request_header(
+            "Content-Type",
+            "application/json"
+        ));
+        assert!(!cors_safelisted_request_header("Accept", &"a".repeat(129)));
+        assert!(!cors_safelisted_request_header("X-Token", "1"));
+        let h = vec![
+            ("X-B".to_string(), "1".to_string()),
+            ("Accept".to_string(), "*/*".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("x-b".to_string(), "2".to_string()),
+        ];
+        assert_eq!(unsafe_header_names(&h), ["content-type", "x-b"]);
+    }
+
+    #[test]
+    fn preflight_rules() {
+        let o = "https://a.example";
+        let names = vec!["x-token".to_string()];
+        let ok = resp(
+            "https://b.example/api",
+            &[
+                ("Access-Control-Allow-Origin", o),
+                ("Access-Control-Allow-Methods", "GET, PUT"),
+                ("Access-Control-Allow-Headers", "X-Token, Content-Type"),
+            ],
+        );
+        assert!(preflight_check(&ok, o, false, "PUT", &names).is_ok());
+        assert!(preflight_check(&ok, o, false, "DELETE", &names)
+            .unwrap_err()
+            .contains("Method DELETE"));
+        let other = vec!["x-other".to_string()];
+        assert!(preflight_check(&ok, o, false, "PUT", &other)
+            .unwrap_err()
+            .contains("x-other"));
+        // `*` works without credentials only, and never for Authorization
+        let star = resp(
+            "https://b.example/api",
+            &[
+                ("Access-Control-Allow-Origin", "*"),
+                ("Access-Control-Allow-Methods", "*"),
+                ("Access-Control-Allow-Headers", "*"),
+            ],
+        );
+        assert!(preflight_check(&star, o, false, "DELETE", &names).is_ok());
+        let auth = vec!["authorization".to_string()];
+        assert!(preflight_check(&star, o, false, "GET", &auth).is_err());
+        assert!(preflight_check(&star, o, true, "DELETE", &names).is_err());
+        // no CORS headers at all
+        assert!(
+            preflight_check(&resp("https://b.example/api", &[]), o, false, "PUT", &[]).is_err()
+        );
+    }
+
+    #[test]
+    fn response_header_filtering() {
+        let r = resp(
+            "https://b.example/x",
+            &[
+                ("Content-Type", "text/plain"),
+                ("Set-Cookie", "a=1"),
+                ("X-Secret", "s"),
+                ("X-Shown", "v"),
+                ("Access-Control-Expose-Headers", "X-Shown"),
+            ],
+        );
+        let names = |v: Vec<(String, String)>| v.into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(
+            names(exposed_response_headers(&r, false, false)),
+            [
+                "content-type",
+                "x-secret",
+                "x-shown",
+                "access-control-expose-headers"
+            ]
+        );
+        assert_eq!(
+            names(exposed_response_headers(&r, true, false)),
+            ["content-type", "x-shown"]
+        );
     }
 }

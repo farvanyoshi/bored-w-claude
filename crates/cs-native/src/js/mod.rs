@@ -18,6 +18,7 @@
 
 pub(crate) mod modules;
 mod natives;
+mod net;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -44,6 +45,7 @@ pub const FRAME: Duration = Duration::from_millis(33);
 const MAX_TIMERS_PER_PUMP: usize = 64;
 
 const DOM_JS: &str = include_str!("dom.js");
+const NET_JS: &str = include_str!("net.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -135,6 +137,8 @@ pub(crate) struct HostState {
     pub console: Rc<RefCell<Vec<(LogLevel, String)>>>,
     /// Module scripts, the import map and pending `import()`s.
     pub modules: modules::ModState,
+    /// Id of the last request a script started (`fetch`, XHR).
+    pub next_fetch: u64,
 }
 
 /// Functions exported by `dom.js` that the tab calls.
@@ -162,6 +166,9 @@ struct Hooks {
     hover: ObjRef,
     /// `()` after each task (writes back dataset additions)
     end_task: ObjRef,
+    /// `(id, ok, status, statusText, url, redirected, type, headers, body)`:
+    /// a script's request finished
+    fetch_done: ObjRef,
 }
 
 /// Modifier bits passed to the event hooks.
@@ -195,7 +202,13 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         if let Some(code) = c.borrow().as_ref() {
             return Ok(code.clone());
         }
-        let prog = kelp::parser::parse(DOM_JS)
+        // dom.js is one function expression and net.js one function
+        // declaration; wrapped together, dom.js can call `installNet` and
+        // nothing becomes a global of the page. The prefix shares dom.js's
+        // first line (a comment), so its line numbers stay exact; net.js
+        // lines follow after dom.js's.
+        let source = format!("(function () {{ const dom = {DOM_JS}\n{NET_JS}\nreturn dom; }})()");
+        let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
         let code = kelp::compiler::compile_program(&prog, "dom.js", true)
             .map_err(|e| format!("dom.js:{}: {}", e.line, e.msg))?;
@@ -261,6 +274,7 @@ impl Js {
             wanted: HashMap::new(),
             console: console.clone(),
             modules: modules::ModState::default(),
+            next_fetch: 0,
         }));
         let n = natives::install(&mut vm);
         // only a Rust local holds the primitives while dom.js runs: root them
@@ -292,6 +306,7 @@ impl Js {
             popstate: get("popstate")?,
             hover: get("hover")?,
             end_task: get("endTask")?,
+            fetch_done: get("fetchDone")?,
         };
         // modules: the tab fetches, kelp links and evaluates
         host(&mut vm).modules.meta_hook = Some(meta_hook);

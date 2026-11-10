@@ -449,10 +449,14 @@ document.getElementById('b').addEventListener('click', function () {
   n++;
   console.log('clicked ' + n);
   document.getElementById('out').style.background = 'rgb(0,255,0)';
-  document.title = 'count ' + n;
+  // the new title comes from the server, so it only appears if fetch works
+  fetch('/label?n=' + n).then((r) => r.text()).then((label) => { document.title = label + ' ' + n; });
 });
 </script>"#;
-    let port = serve(vec![("/", page.to_string())]);
+    let port = serve(vec![
+        ("/", page.to_string()),
+        ("/label?n=1", "count".to_string()),
+    ]);
     let home = temp_home("native-js");
     let url = format!("http://127.0.0.1:{port}/");
     let mut t = Term::spawn(

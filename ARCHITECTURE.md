@@ -195,8 +195,25 @@ of rules (`cs-native/src/cors.rs`), modelled on the Fetch standard:
 - cookies go only to the page's own origin unless the script asks for
   credentials.
 
-Module scripts use these rules today, with a JavaScript MIME type required
-on top; `fetch` and XMLHttpRequest will use the same ones.
+Module scripts add a required JavaScript MIME type on top.
+
+A script's own request (`fetch`) runs as a small state machine
+(`cs-native/src/fetch.rs`) that does no I/O itself: it answers "send this
+next" or "done". That makes the rules testable without a network.
+- **Preflight:** a cross-origin request with an unusual method or header
+  first asks the server with `OPTIONS`.
+- **Redirects** are followed hop by hop by the state machine, never inside
+  the HTTP client, so each URL on the way gets the same checks, and a
+  custom header can't ride a redirect to a site that didn't agree to it.
+- **Request headers:** scripts can't set the ones the browser owns
+  (`Cookie`, `Host`, `Origin`, `User-Agent`, …).
+- **Response headers:** from another origin a script sees only the
+  safelisted ones plus those the server exposes; never `Set-Cookie`.
+- **Failures:** the reason goes to the console. The script only learns
+  that it failed.
+
+The API objects are JavaScript (`js/net.js`). Bodies cross into Rust as
+strings with one character per byte, because kelp has no typed arrays yet.
 
 **Containment.** A hostile or broken page must not take the browser down:
 - **Deadline:** each task is stopped after 3 s.

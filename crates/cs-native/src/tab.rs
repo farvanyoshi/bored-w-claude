@@ -528,6 +528,7 @@ impl TabCore {
             });
         }
         self.pump_scripts();
+        self.pump_fetches();
         self.pump_timers();
         if let Some(t) = self.restyle_at {
             if Instant::now() >= t {
