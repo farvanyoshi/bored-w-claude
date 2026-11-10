@@ -134,14 +134,18 @@ What each group is for:
 
 ### 1.3 Rust
 
-- `rustup` stable: **rustc 1.97.0 / cargo 1.97.0**, components `clippy` and
-  `rustfmt`.
+- The version is **pinned to 1.97.0** in `rust-toolchain.toml`, with the
+  `clippy` and `rustfmt` components. rustup installs it automatically the
+  first time you run `cargo` in the repo.
+- Why pinned: CI treats clippy warnings as errors, and clippy gains lints
+  with every release. To move to a newer Rust, change the file in its own
+  commit and fix what the newer clippy reports (1.99 already flags
+  `chunks_exact` with a constant size in `cs-codec`).
 - Minimum is roughly 1.82: the code uses `Option::is_none_or`.
 - The workspace uses edition 2021 and resolver 2.
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-rustup component add clippy rustfmt
 ```
 
 ### 1.4 The repository
