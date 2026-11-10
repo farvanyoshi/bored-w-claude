@@ -192,10 +192,8 @@ impl Vm {
                             }
                         }
                     }
-                    Value::Str(s) => {
-                        if i < s.len() {
-                            return Ok(Value::Str(s.slice(i, i + 1)));
-                        }
+                    Value::Str(s) if i < s.len() => {
+                        return Ok(Value::Str(s.slice(i, i + 1)));
                     }
                     _ => {}
                 }
@@ -555,15 +553,14 @@ impl Vm {
                     return false;
                 }
             }
-            Kind::String(s) => {
-                if key
+            Kind::String(s)
+                if (key
                     .as_index()
                     .map(|i| (i as usize) < s.len())
                     .unwrap_or(false)
-                    || is_length
-                {
-                    return false;
-                }
+                    || is_length) =>
+            {
+                return false;
             }
             _ => {}
         }

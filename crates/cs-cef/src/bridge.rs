@@ -108,7 +108,11 @@ pub fn parse(msg: &str) -> Option<TabEvent> {
     match kind {
         "eval" => Some(TabEvent::JsResult {
             id,
-            result: if ok { Ok(payload.to_string()) } else { Err(payload.to_string()) },
+            result: if ok {
+                Ok(payload.to_string())
+            } else {
+                Err(payload.to_string())
+            },
         }),
         "hints" => {
             let mut v = Vec::new();
@@ -143,8 +147,17 @@ mod tests {
     #[test]
     fn parse_messages() {
         let e = parse("|eval|7|1|42").unwrap();
-        assert_eq!(e, TabEvent::JsResult { id: 7, result: Ok("42".into()) });
-        let e = parse("|hints|0|1|10,20,30,40,link,https%3A%2F%2Fa.b%2Fc,Hello%20world;1,2,3,4,input,,").unwrap();
+        assert_eq!(
+            e,
+            TabEvent::JsResult {
+                id: 7,
+                result: Ok("42".into())
+            }
+        );
+        let e = parse(
+            "|hints|0|1|10,20,30,40,link,https%3A%2F%2Fa.b%2Fc,Hello%20world;1,2,3,4,input,,",
+        )
+        .unwrap();
         match e {
             TabEvent::HintTargets(v) => {
                 assert_eq!(v.len(), 2);

@@ -12,7 +12,7 @@ pub fn pem_certificates(pem: &str) -> Vec<Vec<u8>> {
     while let Some(b) = rest.find(BEGIN) {
         let after = &rest[b + BEGIN.len()..];
         let Some(e) = after.find(END) else { break };
-        if let Some(der) = cs_codec::base64::decode(after[..e].as_bytes()) {
+        if let Some(der) = cs_codec::base64::decode(&after.as_bytes()[..e]) {
             out.push(der);
         }
         rest = &after[e + END.len()..];

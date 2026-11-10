@@ -1859,7 +1859,7 @@ impl ComputedStyle {
                             let style = p
                                 .get(1)
                                 .and_then(|x| x.first())
-                                .and_then(|c| kw(c))
+                                .and_then(kw)
                                 .and_then(|k| list_style_type(&k))
                                 .unwrap_or(ListStyleType::Decimal);
                             v.push(ContentItem::Counter(name, style));

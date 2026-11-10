@@ -42,7 +42,7 @@ pub fn to_js_string(x: f64) -> String {
     let ds = |v: &[u8]| v.iter().map(|b| (b + b'0') as char).collect::<String>();
     if k <= n && n <= 21 {
         let mut s = ds(&d);
-        s.extend(std::iter::repeat('0').take((n - k) as usize));
+        s.extend(std::iter::repeat_n('0', (n - k) as usize));
         s
     } else if 0 < n && n <= 21 {
         format!("{}.{}", ds(&d[..n as usize]), ds(&d[n as usize..]))
@@ -174,7 +174,7 @@ pub fn to_precision(x: f64, p: usize) -> String {
         let mut s = "0".to_string();
         if p > 1 {
             s.push('.');
-            s.extend(std::iter::repeat('0').take(p - 1));
+            s.extend(std::iter::repeat_n('0', p - 1));
         }
         return s;
     }
@@ -267,28 +267,26 @@ pub fn to_radix_string(x: f64, radix: u32) -> String {
             let digit = frac.floor() as u32;
             frac -= digit as f64;
             let mut digit = digit;
-            if frac > 0.5 || (frac == 0.5 && (digit & 1) == 1) {
-                if frac + delta > 1.0 {
-                    // round up and propagate
-                    loop {
-                        digit += 1;
-                        if digit < radix {
-                            frac_digits.push(chars[digit as usize] as char);
+            if (frac > 0.5 || (frac == 0.5 && (digit & 1) == 1)) && frac + delta > 1.0 {
+                // round up and propagate
+                loop {
+                    digit += 1;
+                    if digit < radix {
+                        frac_digits.push(chars[digit as usize] as char);
+                        break;
+                    }
+                    // carry into previous digits
+                    match frac_digits.pop() {
+                        Some(c) => {
+                            digit = (c as u8 as char).to_digit(36).unwrap();
+                        }
+                        None => {
+                            int += 1.0;
                             break;
                         }
-                        // carry into previous digits
-                        match frac_digits.pop() {
-                            Some(c) => {
-                                digit = (c as u8 as char).to_digit(36).unwrap();
-                            }
-                            None => {
-                                int += 1.0;
-                                break;
-                            }
-                        }
                     }
-                    break;
                 }
+                break;
             }
             frac_digits.push(chars[digit as usize] as char);
             if frac < delta {
@@ -524,7 +522,7 @@ mod tests {
         assert_eq!(string_to_number("-Infinity"), f64::NEG_INFINITY);
         assert_eq!(string_to_number(".5"), 0.5);
         assert_eq!(string_to_number("5."), 5.0);
-        assert_eq!(parse_float("3.14abc"), 3.14);
+        assert_eq!(parse_float("2.75abc"), 2.75);
         assert_eq!(parse_float("  -.5e2x"), -50.0);
         assert!(parse_float("abc").is_nan());
     }

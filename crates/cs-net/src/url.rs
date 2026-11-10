@@ -61,7 +61,7 @@ pub fn is_special(scheme: &str) -> bool {
 
 // Percent-encode sets (WHATWG §1.3).
 fn in_c0(b: u8) -> bool {
-    b < 0x20 || b > 0x7E
+    !(0x20..=0x7E).contains(&b)
 }
 fn in_fragment(b: u8) -> bool {
     in_c0(b) || matches!(b, b' ' | b'"' | b'<' | b'>' | b'`')

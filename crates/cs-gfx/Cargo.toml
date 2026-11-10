@@ -8,3 +8,6 @@ license.workspace = true
 [dependencies]
 cs-api.workspace = true
 cs-font.workspace = true
+
+[lints]
+workspace = true

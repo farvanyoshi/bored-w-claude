@@ -289,7 +289,7 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
                     adobe_transform = Some(seg[11]);
                 }
             }
-            0xC0 | 0xC1 | 0xC2 => {
+            0xC0..=0xC2 => {
                 if seg.first() != Some(&8) {
                     return Err(CodecError::Unsupported("JPEG precision other than 8 bits"));
                 }

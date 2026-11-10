@@ -9,3 +9,6 @@ license.workspace = true
 cs-api.workspace = true
 libc.workspace = true
 cef = { version = "=156.3.0", default-features = false }
+
+[lints]
+workspace = true

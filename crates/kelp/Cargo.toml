@@ -12,3 +12,6 @@ path = "src/bin/kelp.rs"
 [[bin]]
 name = "test262"
 path = "src/bin/test262.rs"
+
+[lints]
+workspace = true

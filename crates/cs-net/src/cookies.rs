@@ -42,7 +42,7 @@ fn path_match(req: &str, cookie: &str) -> bool {
 pub fn parse_http_date(s: &str) -> Option<SystemTime> {
     let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
     let (mut day, mut month, mut year, mut hms) = (None, None, None, None);
-    for tok in s.split(|c: char| c == ' ' || c == ',' || c == '-').filter(|t| !t.is_empty()) {
+    for tok in s.split([' ', ',', '-']).filter(|t| !t.is_empty()) {
         if tok.contains(':') {
             let p: Vec<u32> = tok.split(':').filter_map(|x| x.parse().ok()).collect();
             if p.len() == 3 {

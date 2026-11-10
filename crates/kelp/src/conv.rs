@@ -275,7 +275,7 @@ impl Vm {
         let hk = PropKey::Sym(self.sym.has_instance.clone());
         let hi = self.get(c, &hk)?;
         if !hi.is_nullish() {
-            let r = self.call(&hi, c.clone(), &[v.clone()])?;
+            let r = self.call(&hi, c.clone(), std::slice::from_ref(v))?;
             return Ok(crate::vm::truthy(&r));
         }
         if !self.is_callable(c) {

@@ -213,8 +213,8 @@ impl Vm {
                             }
                         }
                     }
-                } else if let Err(e) = result {
-                    return Err(e);
+                } else {
+                    result?;
                 }
                 Ok(())
             }

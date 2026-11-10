@@ -287,7 +287,7 @@ impl<'a> Collector<'a> {
                         match ch {
                             '\t' => {
                                 let n = 8 - (self.col % 8);
-                                out.extend(std::iter::repeat(' ').take(n));
+                                out.extend(std::iter::repeat_n(' ', n));
                                 self.col += n;
                             }
                             '\r' => {}

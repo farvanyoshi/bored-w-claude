@@ -37,6 +37,10 @@ pub fn run_subprocess_if_needed() -> Option<i32> {
     }
     let args = cef::args::Args::new();
     let mut app = app::make_app(app::AppConfig::default(), None);
-    let code = cef::execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
+    let code = cef::execute_process(
+        Some(args.as_main_args()),
+        Some(&mut app),
+        std::ptr::null_mut(),
+    );
     Some(code.max(0))
 }

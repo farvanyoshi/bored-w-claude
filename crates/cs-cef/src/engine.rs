@@ -51,12 +51,20 @@ impl CefEngine {
         if let Some(parent) = opts.log_file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let pump = Arc::new(PumpState { next: Mutex::new(Some(Instant::now())), waker: Some(waker) });
+        let pump = Arc::new(PumpState {
+            next: Mutex::new(Some(Instant::now())),
+            waker: Some(waker),
+        });
         let mut app = make_app(
-            AppConfig { headless: opts.headless, extra_switches: opts.extra_switches.clone() },
+            AppConfig {
+                headless: opts.headless,
+                extra_switches: opts.extra_switches.clone(),
+            },
             Some(pump.clone()),
         );
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let profile = opts.profile_dir.to_string_lossy().into_owned();
         let log = opts.log_file.to_string_lossy().into_owned();
         let settings = Settings {
@@ -77,11 +85,20 @@ impl CefEngine {
             ..Default::default()
         };
         let args = cef::args::Args::new();
-        let ok = cef::initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut());
+        let ok = cef::initialize(
+            Some(args.as_main_args()),
+            Some(&settings),
+            Some(&mut app),
+            std::ptr::null_mut(),
+        );
         if ok != 1 {
             return Err(format!("CEF failed to initialize (see {log})"));
         }
-        let token = format!("\u{1}cellsurf-{:x}-{:x}", std::process::id(), Instant::now().elapsed().as_nanos() ^ 0x5eed_cafe);
+        let token = format!(
+            "\u{1}cellsurf-{:x}-{:x}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos() ^ 0x5eed_cafe
+        );
         Ok(CefEngine {
             pump,
             last_pump: Instant::now() - MAX_PUMP_INTERVAL,
@@ -94,7 +111,8 @@ impl CefEngine {
     }
 
     fn live_tabs(&mut self) -> Vec<std::rc::Rc<std::cell::RefCell<TabShared>>> {
-        self.tabs.retain(|w| w.upgrade().map(|s| !s.borrow().closed).unwrap_or(false));
+        self.tabs
+            .retain(|w| w.upgrade().map(|s| !s.borrow().closed).unwrap_or(false));
         self.tabs.iter().filter_map(|w| w.upgrade()).collect()
     }
 }
@@ -107,7 +125,10 @@ impl Engine for CefEngine {
     fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String> {
         let shared = new_shared(viewport, url, self.token.clone(), self.download_dir.clone());
         let mut client = make_client(&shared);
-        let window_info = WindowInfo { windowless_rendering_enabled: 1, ..Default::default() };
+        let window_info = WindowInfo {
+            windowless_rendering_enabled: 1,
+            ..Default::default()
+        };
         let settings = BrowserSettings {
             windowless_frame_rate: self.fps as i32,
             background_color: 0xFFFF_FFFF,
@@ -138,7 +159,8 @@ impl Engine for CefEngine {
         let now = Instant::now();
         let due = {
             let mut next = self.pump.next.lock().unwrap();
-            let due = next.map(|t| t <= now).unwrap_or(false) || now.duration_since(self.last_pump) >= MAX_PUMP_INTERVAL;
+            let due = next.map(|t| t <= now).unwrap_or(false)
+                || now.duration_since(self.last_pump) >= MAX_PUMP_INTERVAL;
             if due {
                 *next = None;
             }

@@ -590,16 +590,15 @@ impl Page {
                         self.want_image(n, &src, density, fetcher);
                     }
                 }
-                "input" => {
+                "input"
                     if self
                         .doc
                         .attr(n, "type")
                         .map(|t| t.eq_ignore_ascii_case("image"))
-                        .unwrap_or(false)
-                    {
-                        if let Some(src) = self.doc.attr(n, "src").map(str::to_string) {
-                            self.want_image(n, &src, 1.0, fetcher);
-                        }
+                        .unwrap_or(false) =>
+                {
+                    if let Some(src) = self.doc.attr(n, "src").map(str::to_string) {
+                        self.want_image(n, &src, 1.0, fetcher);
                     }
                 }
                 _ => {}

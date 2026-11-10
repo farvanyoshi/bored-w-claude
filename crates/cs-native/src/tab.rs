@@ -594,10 +594,9 @@ impl TabCore {
             && needs_layout
             && p.loading()
             && self.last_render.elapsed() < RELAYOUT_THROTTLE
+            && !p.paint_dirty
         {
-            if !p.paint_dirty {
-                return;
-            }
+            return;
         }
         let state = self.element_state();
         let media = self.media();
@@ -1538,10 +1537,8 @@ impl TabCore {
                         }
                     }
                 }
-                "button" => {
-                    if Some(n) == submitter && !name.is_empty() {
-                        pairs.push((name, d.attr(n, "value").unwrap_or("").to_string()));
-                    }
+                "button" if Some(n) == submitter && !name.is_empty() => {
+                    pairs.push((name, d.attr(n, "value").unwrap_or("").to_string()));
                 }
                 _ => {}
             }
