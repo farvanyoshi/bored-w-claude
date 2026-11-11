@@ -62,21 +62,18 @@ restart the work branch from `main` and open a new PR for the next stage.
 | PR #2 | stage 0: CI, the workspace lint policy, rustfmt everywhere, pinned toolchain |
 | PR #3 | stage 1: module scripts in the native engine; GC stress mode made real |
 | PR #4 | stage 2a: the request policy engine and `fetch` |
+| PR #5 | stage 2b: XMLHttpRequest, `FormData`, `Blob`, text codecs (and later stages, see the PR) |
 
-**Next up: stage 2b, XMLHttpRequest and body types (§4.C).** Stage 2a
-built what it stands on:
-- `crates/cs-native/src/fetch.rs`: `FetchPlan`, the request state machine
-  (preflight, hop-by-hop redirects, credentials, response filtering). It
-  does no I/O, so synchronous XHR can drive the same plan with a blocking
-  `Client::fetch`.
-- `crates/cs-native/src/js/net.js`: `startRequest(state, body, done)` and
-  `cancelRequest(id)` are what `fetch` uses; XHR should use them too.
-- `crates/cs-native/src/js/net.rs`: the natives, incl. `decodeText` for
-  charset-aware `responseText`.
-- `crates/cs-native/src/tests.rs`: `bind`/`serve_on`/`route(..).status(n)`
-  and `hit(&seen, "METHOD /path")` for servers that record requests.
+**Next up: stage 3, storage, MutationObserver and small APIs (§4.D).**
+Things from stage 2 it can lean on:
+- `crates/cs-native/src/js/net.js` is where new network-ish APIs go; it is
+  compiled with `dom.js` (`dom_code` in `js/mod.rs`) and gets the dom.js
+  internals it needs through `installNet`'s third argument.
+- `crates/cs-native/src/tests.rs`: `bind`/`serve_on`/`route(..)` and
+  `hit(&seen, "METHOD /path")` for servers that record requests; `OUT`
+  and `t(name, promise)` for pages that collect results in `out`.
 
-**Tests:** `cargo test --workspace --release` passes 182 tests.
+**Tests:** `cargo test --workspace --release` passes 184 tests.
 §1.10 has the per-crate counts.
 
 **test262** (test262 `91c70759`): **82.5%** of 37,587 runnable
@@ -242,7 +239,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
-cargo test --workspace --release            # expect: all ok, 182 tests
+cargo test --workspace --release            # expect: all ok, 184 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~20 s; must print "no regressions"
@@ -264,7 +261,7 @@ Per-crate test counts at handoff:
 | cs-gfx | 1 |
 | cs-html | 11 |
 | cs-layout | 14 |
-| cs-native | 30 (17 page tests + 6 policy + 7 request state machine) |
+| cs-native | 32 (19 page tests + 6 policy + 7 request state machine) |
 | cs-net | 7 + 2 server |
 | cs-paint | 1 |
 | cs-term | 26 |
@@ -519,7 +516,7 @@ name is:
 |---|---|---|---|
 | 0 | Hygiene and CI | done | S |
 | 1 | Module scripts | done (§4.B) | S–M |
-| 2 | fetch / XHR / CORS | 2a (`fetch`) done; 2b (XHR, bodies): §4.C | L |
+| 2 | fetch / XHR / CORS | done (§4.C) | L |
 | 3 | Storage, MutationObserver, small APIs; close M8 | §4.D, §4.E | M |
 | 4 | kelp round 1: early errors, identifier escapes, private names, TDZ, namespace internals | §4.7 | M |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
@@ -570,205 +567,45 @@ M10 (polish).
 - External import maps (`src`) are refused, as the spec says.
 - A URL imported both as JavaScript and as JSON keeps whichever came first.
 
-### 4.C `fetch`, `XMLHttpRequest`, and the network policy
+### 4.C `fetch`, `XMLHttpRequest`, and the network policy (done)
 
-**Status: 2a is done, 2b is open.**
+**What works:**
+- `fetch`, `Headers`, `Request`, `Response` (`text`, `json`, `blob`,
+  `formData`, `clone`, statics), `AbortSignal`, `navigator.sendBeacon`.
+- `XMLHttpRequest`: asynchronous and synchronous, events in spec order,
+  `responseType` `""`/`text`/`json`/`document`/`blob`, charset-aware
+  `responseText`, `timeout`, `withCredentials`, `overrideMimeType`,
+  `abort`.
+- `Blob`, `File`, `FormData` (also from a `<form>`, multipart encoding and
+  parsing), `FileReader`, `TextEncoder`/`TextDecoder`.
 
-*Done (2a):* `Headers`, `Request`, `Response` (`text`, `json`, `clone`,
-statics), `fetch` with `AbortSignal`, `navigator.sendBeacon`; the policy
-helpers in `cors.rs`; the `FetchPlan` state machine in `fetch.rs`;
-`Res::JsFetch` and the 64-requests cap in `page.rs`; natives in
-`js/net.rs`; `TabCore::pump_fetches`.
+**How it is built:**
+- `fetch.rs`: `FetchPlan`, one request as a state machine without I/O.
+  It covers the policy per hop, preflights, redirects hop by hop (never
+  inside the HTTP client), credentials and response filtering.
+- `cors.rs`: the rule tables (forbidden and safelisted headers, preflight
+  check, exposed response headers, header validation).
+- `page.rs`: `Res::JsFetch`, not counted toward `load`; 64 requests in
+  flight per page; 64 MiB per body.
+- `js/net.rs`: the natives. `fetchSync` drives the same plan with
+  `Client::fetch` on a helper thread, capped at 10 s, and extends
+  `vm.deadline` by the time it blocked.
+- `js/net.js`: the API. Bodies are binary strings (one UTF-16 unit per
+  byte). `TabCore::pump_fetches` delivers results, each in its own task.
+- Failure reasons go to the console; scripts see `TypeError: Failed to
+  fetch` or XHR's `error` event.
 
-*Differences from the notes below, which were written before 2a:*
-- The API lives in `js/net.js`, not `dom.js`.
-- Redirects are followed hop by hop in `FetchPlan` (the notes say "check
-  the final URL"): every hop gets the policy, CORS and a preflight if it
-  needs one.
+**Known gaps and deviations:**
+- No `ArrayBuffer`: `arrayBuffer()`, `bytes()`, `readAsArrayBuffer` and
+  `responseType = 'arraybuffer'` fail with `NotSupportedError`, and
+  `TextEncoder.encode` returns a plain array. Stage 7 (typed arrays) lifts
+  this.
+- No streams (`Response.body` is null), no `blob:` URLs, no upload
+  progress events, no WebSocket/EventSource.
 - Preflight results aren't cached.
 - `sendBeacon` sends no cookies to other sites.
-
-*Open (2b):* `XMLHttpRequest` (async on `startRequest`; synchronous through
-a native `fetchSync` that loops `FetchPlan` over `Client::fetch` with a
-10 s cap and extends `vm.deadline`), `Blob`/`File`, `FormData` (move the
-entry loop of `TabCore::submit_form` into `page::form_entries` for
-`new FormData(form)`), multipart, `Response.blob()`/`formData()` (they
-reject with `NotSupportedError` today), `FileReader`,
-`TextEncoder`/`TextDecoder`.
-
-**Goal:** scripts can make HTTP requests with browser semantics and the
-same-origin policy.
-
-**API surface (in `dom.js`):**
-- **`Headers`:** case-insensitive, ordered, iterable; `append`, `set`,
-  `get` (comma-joined), `has`, `delete`, `forEach`, `entries`/`keys`/
-  `values`, `getSetCookie`.
-- **`Request(input, init)`:** `method` (normalised; CONNECT/TRACE/TRACK
-  throw), `url`, `headers`, `body`, `mode` (`cors` default; `same-origin`,
-  `no-cors`), `credentials` (`same-origin` default; `include`, `omit`),
-  `redirect` (`follow`/`error`/`manual`), `signal`, `cache` (ignored),
-  `referrer`/`referrerPolicy` (ignored), `clone()`.
-- **`Response`:** `status`, `ok`, `statusText`, `url`, `redirected`,
-  `type` (`basic`/`cors`/`opaque`), `headers`, `body` (null: no streams),
-  `bodyUsed`, plus:
-  - `text()`, `json()`, `blob()`, `formData()` (urlencoded and multipart
-    parsing);
-  - `arrayBuffer()` rejects with `NotSupportedError`, since kelp has no
-    typed arrays;
-  - `clone()`;
-  - statics `Response.error()`, `Response.json()`, `Response.redirect()`.
-- **`fetch(input, init) -> Promise<Response>`.**
-- **`XMLHttpRequest`:**
-  - `open(method, url, async = true, user, password)`;
-  - `setRequestHeader`, `send(body)`, `abort()`;
-  - `readyState` 0–4 and `status`/`statusText`;
-  - `getResponseHeader`/`getAllResponseHeaders` (cross-origin: safelisted
-    plus `Access-Control-Expose-Headers` only);
-  - `responseType` `""`/`text`/`json`/`document` (`DOMParser`)/`blob`
-    (`arraybuffer` → NotSupportedError);
-  - `response`, `responseText`, `responseURL`, `responseXML`;
-  - `timeout`, `withCredentials`, `overrideMimeType`;
-  - events: `readystatechange`, `loadstart`, `progress` (one, at the end),
-    `load`, `error`, `abort`, `timeout`, `loadend`, plus `on*` handlers;
-  - `upload` as an inert `XMLHttpRequestEventTarget`.
-- **`Blob(parts, {type})`, `File(parts, name, {type, lastModified})`:**
-  - Store bytes as a JS "binary string": one char per byte, `0x00–0xFF`.
-  - Strings are UTF-8 encoded through a native, `N.utf8Encode(str)` →
-    binary string.
-  - Methods: `size`, `type`, `slice()`, `text()` (`N.utf8Decode`), and
-    `arrayBuffer()` rejecting.
-- **`FormData(form?)`:** `append`/`set`/`get`/`getAll`/`has`/`delete`/
-  iteration. Built from a `<form>`, it reuses the submission code's list of
-  successful controls; expose that through a native, e.g.
-  `N.formEntries(form)` → `[[name, value], …]`.
-- **`URLSearchParams`** already exists.
-- **`TextEncoder`/`TextDecoder`:** add them too. TextEncoder can return a
-  plain Array of bytes, since there's no Uint8Array; document that.
-- **`AbortController`** already exists. Wire `signal` into fetch and XHR:
-  abort → reject with `AbortError`, and `N.fetchCancel(id)`.
-
-**The request path (Rust):**
-1. dom.js validates and builds a descriptor:
-   `{method, url, headers: [[k, v]…], body: binaryString | null, mode, credentials, redirect}`.
-   It then calls `N.fetchStart(desc)`, which returns a numeric `id`, and
-   keeps `pending.set(id, {resolve, reject, …})`.
-2. The native `fetchStart`, in a new `src/js/net.rs` (keep `natives.rs`
-   from growing further), does the following:
-   1. **Resolve** the URL against the document base. It must parse, and the
-      scheme must be http(s)/data/blob/file.
-   2. **Policy:** apply `cors::may_request(page.url, url)` (mixed content,
-      `file:` rule). Policy errors reject at once with `TypeError`
-      ("Failed to fetch"), and the console logs the reason.
-   3. **Headers:** drop **forbidden request headers** silently. These are
-      Accept-Charset, Accept-Encoding, Access-Control-Request-Headers,
-      Access-Control-Request-Method, Connection, Content-Length, Cookie,
-      Cookie2, Date, DNT, Expect, Host, Keep-Alive, Origin, Referer, Set-Cookie,
-      TE, Trailer, Transfer-Encoding, Upgrade and Via, plus anything starting
-      with `proxy-` or `sec-`. Add a `forbidden_request_header(name)` helper to
-      `cors.rs`.
-   4. **Same-origin requests:** cookies follow `credentials`
-      (`same-origin`/`include` → `cookie_origin = page origin` or no
-      restriction; `omit` → `with_cookies = false`).
-   5. **Cross-origin requests:**
-      - add `Origin: <page origin>`;
-      - cookies only with `credentials: "include"`;
-      - **simple request** if the method is GET/HEAD/POST and every header
-        is CORS-safelisted. That means Accept, Accept-Language,
-        Content-Language, or Content-Type of
-        `application/x-www-form-urlencoded`, `multipart/form-data` or
-        `text/plain`, with values ≤128 bytes and no unsafe bytes; add a
-        `cors_safelisted_request_header(name, value)` helper;
-      - otherwise **preflight**: an `OPTIONS` request with
-        `Access-Control-Request-Method` and
-        `Access-Control-Request-Headers` (sorted, lower-case), and no
-        cookies;
-      - the preflight response must pass `cors_check`. Its
-        `Access-Control-Allow-Methods` must include the method (or `*`
-        without credentials), and `Access-Control-Allow-Headers` must cover
-        the headers (or `*` without credentials). Then the real request is
-        sent;
-      - preflight results can be cached per (origin, URL) for
-        `Access-Control-Max-Age` seconds (optional).
-   6. **`mode: "same-origin"`** with a cross-origin URL → TypeError.
-      **`mode: "no-cors"`** → only simple methods; the response is
-      **opaque**: status 0, no headers, empty body, `type: "opaque"`.
-   7. **`redirect: "error"`/`"manual"`:** set
-      `Request.follow_redirects = false`. For `manual`, resolve with an
-      `opaqueredirect`-type response (status 0).
-   8. **Submit without counting toward page load:** browsers' `load` event
-      doesn't wait for fetch/XHR. Add a
-      `Page::submit_uncounted(fetcher, req, Res::JsFetch(id))` that records
-      `reqs` but leaves `total`/`done` alone, and make `on_fetch` not
-      increment `done` for `JsFetch`.
-   9. **Bound the work:** at most ~64 fetches in flight per page; more
-      reject with TypeError.
-3. When the response arrives, `on_fetch(Res::JsFetch(id))` stores the result
-   in `page.js_fetch_done`. `TabCore::process`, or `pump_scripts`, then
-   drains it:
-   - **Waiting on a preflight:** check it. On success, submit the real
-     request; on failure, settle with a network error.
-   - **Otherwise:**
-     - if cross-origin and `mode == "cors"`, run
-       `cors_check(resp, origin, credentials == include)` **on the final
-       URL**. Because cs-net follows redirects internally, a redirect from
-       same-origin to cross-origin is caught here;
-     - filter response headers. `Set-Cookie`/`Set-Cookie2` are never
-       exposed. Cross-origin, only CORS-safelisted response headers
-       (Cache-Control, Content-Language, Content-Length, Content-Type,
-       Expires, Last-Modified, Pragma) and those listed in
-       `Access-Control-Expose-Headers` are visible;
-     - call dom.js's new hook
-       `fetchDone(id, ok, status, statusText, url, redirected, type, headersFlat, bodyBinaryString, errorMessage)`
-       inside `js_task`;
-     - the hook settles the fetch promise or advances the XHR.
-4. The pending state lives in a page-side table
-   `js_fetches: HashMap<u64, FetchPlan>`. A `FetchPlan` holds:
-   - the request;
-   - the stage (`Preflight`/`Main`);
-   - the credentials and mode;
-   - whether it's cross-origin;
-   - the page origin.
-5. Navigation drops the page and VM. In-flight results for a dead page are
-   ignored (`reqs` is gone), so nothing else is needed.
-
-**Synchronous XHR** (`open(…, false)`): the native `N.fetchSync(desc)` does
-policy, headers, preflight and CORS exactly as above, but blocks:
-1. Spawn a thread that runs `env.client.fetch(req)` (the `Arc<Client>`).
-2. Wait on a channel with `recv_timeout(10 s)`. On timeout, return a
-   network error and leave the thread running.
-3. **Extend the task deadline by the time spent blocked:**
-   `vm.deadline = vm.deadline.map(|d| d + waited)`.
-4. Log the deprecation warning browsers print: "Synchronous
-   XMLHttpRequest on the main thread is deprecated…".
-
-**Bodies:**
-- Request bodies: string → UTF-8; `URLSearchParams` →
-  `application/x-www-form-urlencoded;charset=UTF-8`; `FormData` → multipart
-  with a random boundary; `Blob` → its bytes and type.
-- Response text decodes as UTF-8, except XHR `responseText`, which honours
-  the response charset (`cs_net::charset`).
-
-**`document.cookie`:** already reads and writes the client jar, and hides
-`HttpOnly` cookies (`header_for(url, true)` in `natives.rs`). Leave it as
-is.
-
-**Tests** (HTTP fixtures; see §4.E):
-- same-origin text/json/headers/POST bodies;
-- a cross-origin request blocked without ACAO (TypeError + console);
-- allowed with ACAO;
-- credentials `include` needs `ACAO: <origin>` +
-  `Access-Control-Allow-Credentials: true`, and cookies flow only then;
-- a preflight for a `PUT` with a custom header (the server records the
-  OPTIONS request), and preflight failure;
-- forbidden headers dropped (the server records request headers);
-- exposed headers filtered;
-- a redirect from same-origin to cross-origin re-checks CORS;
-- mixed content blocked (an https page can't fetch http; test with a fake
-  page URL through the policy unit tests rather than real TLS);
-- `file:` pages reading siblings vs `../`;
-- `AbortController` aborts;
-- XHR async events in order, sync XHR returns inline, XHR `timeout`;
-- a GC-stress run.
+- A user name and password given to `XMLHttpRequest.open` are not sent.
+- XML responses are parsed with the HTML parser (as `DOMParser` does).
 
 ### 4.D Storage, MutationObserver, and small APIs
 

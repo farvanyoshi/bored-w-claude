@@ -60,7 +60,7 @@ struct Route {
     ty: &'static str,
     /// Extra header lines, each ending in `\r\n`.
     extra: String,
-    body: String,
+    body: Vec<u8>,
 }
 
 /// A 200 response.
@@ -70,13 +70,19 @@ fn route(key: &'static str, ty: &'static str, extra: &str, body: &str) -> Route 
         status: 200,
         ty,
         extra: extra.to_string(),
-        body: body.to_string(),
+        body: body.as_bytes().to_vec(),
     }
 }
 
 impl Route {
     fn status(mut self, status: u16) -> Route {
         self.status = status;
+        self
+    }
+
+    /// A body that isn't UTF-8.
+    fn bytes(mut self, body: &[u8]) -> Route {
+        self.body = body.to_vec();
         self
     }
 }
@@ -135,17 +141,22 @@ fn serve_on(listener: std::net::TcpListener, routes: Vec<Route>) -> Seen {
                 .find(|r| r.key == line)
                 .or_else(|| routes.iter().find(|r| r.key == path));
             let resp = match found {
-                Some(r) => format!(
-                    "HTTP/1.1 {} X\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    r.status,
-                    r.ty,
-                    r.extra,
-                    r.body.len(),
-                    r.body
-                ),
-                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                Some(r) => {
+                    let mut out = format!(
+                        "HTTP/1.1 {} X\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        r.status,
+                        r.ty,
+                        r.extra,
+                        r.body.len()
+                    )
+                    .into_bytes();
+                    out.extend_from_slice(&r.body);
+                    out
+                }
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
             };
-            let _ = s.write_all(resp.as_bytes());
+            let _ = s.write_all(&resp);
         }
     });
     seen
@@ -1172,4 +1183,239 @@ t('missing', fetch('nothing.json').then((r) => r.status));
         console.contains("Not allowed to load local resource"),
         "{console}"
     );
+}
+
+#[test]
+fn xml_http_request() {
+    // a server that accepts connections and never answers
+    let (_hang, hang_port) = bind();
+    // the page's script may run 250 ms per task; a synchronous request may
+    // block for 500 ms, and that wait must not count against the script
+    crate::js::set_task_budget(Duration::from_millis(250));
+    crate::js::set_sync_limit(Duration::from_millis(500));
+    let page = format!(
+        r#"<!doctype html><script>
+window.out = {{}};
+const HANG = 'http://127.0.0.1:{hang_port}/';
+const xhr = (method, url, setup, done) => {{
+  const x = new XMLHttpRequest();
+  x.open(method, url);
+  if (setup) setup(x);
+  x.onloadend = () => done(x);
+  return x;
+}};
+const ev = [];
+const x = new XMLHttpRequest();
+for (const t of ['readystatechange', 'loadstart', 'progress', 'load', 'loadend']) x.addEventListener(t, () => ev.push(t === 'readystatechange' ? 'rs' + x.readyState : t));
+x.addEventListener('loadend', () => {{
+  out.events = ev.join();
+  out.basic = [x.status, x.statusText, x.responseURL.split('/').pop(), x.getResponseHeader('X-Custom'), x.getResponseHeader('content-type'), JSON.parse(x.responseText).n, x.response === x.responseText, x.getAllResponseHeaders().includes('x-custom: yes\r\n'), String(x.getResponseHeader('set-cookie'))].join(' ');
+}});
+x.open('GET', '/data.json');
+x.setRequestHeader('X-Token', 't');
+x.setRequestHeader('Cookie', 'evil=1');
+x.send();
+xhr('GET', '/data.json', (j) => {{ j.responseType = 'json'; }}, (j) => {{ let text; try {{ text = j.responseText; }} catch (e) {{ text = e.name; }} out.json = j.response.n + ' ' + text; }}).send();
+xhr('GET', '/doc', (d) => {{ d.responseType = 'document'; }}, (d) => {{ out.doc = d.response.getElementById('x').textContent; }}).send();
+xhr('GET', '/data.json', (b) => {{ b.responseType = 'blob'; }}, (b) => {{ b.response.text().then((text) => {{ out.blob = b.response.size + ' ' + b.response.type + ' ' + text; }}); }}).send();
+xhr('GET', '/latin', null, (l) => {{ out.latin = l.responseText; }}).send();
+xhr('GET', '/latin', (o) => o.overrideMimeType('text/plain; charset=utf-8'), (o) => {{ out.override = o.responseText.length; }}).send();
+xhr('GET', '/missing', null, (m) => {{ out.missing = m.status + ' ' + m.readyState; }}).send();
+const fd = new FormData();
+fd.append('a', '1');
+fd.append('f', new Blob(['file body'], {{ type: 'text/plain' }}), 'f.txt');
+xhr('POST', '/echo', null, (p) => {{ out.post = p.responseText; }}).send(fd);
+const failing = xhr('GET', 'ftp://example.com/', null, (e) => {{ out.failed += ' loadend ' + e.status + ' ' + e.readyState + ' [' + e.responseText + ']'; }});
+failing.onerror = () => {{ out.failed = 'error'; }};
+failing.send();
+const a = xhr('GET', '/data.json', null, () => {{}});
+a.onabort = () => {{ out.abort = 'abort at ' + a.readyState; }};
+a.send();
+a.abort();
+out.abort += ', then ' + a.readyState;
+const slow = xhr('GET', HANG, (s) => {{ s.timeout = 60; }}, () => {{}});
+slow.ontimeout = () => {{ out.timeout = 'timeout ' + slow.status + ' ' + slow.readyState; }};
+slow.send();
+const errors = [];
+const attempt = (f) => {{ try {{ f(); errors.push('ok'); }} catch (e) {{ errors.push(e.name); }} }};
+attempt(() => new XMLHttpRequest().send());
+attempt(() => new XMLHttpRequest().open('TRACE', '/'));
+attempt(() => new XMLHttpRequest().open('GET', 'http://[bad'));
+attempt(() => {{ new XMLHttpRequest().responseType = 'arraybuffer'; }});
+attempt(() => new XMLHttpRequest().setRequestHeader('a', 'b'));
+attempt(() => {{ const q = new XMLHttpRequest(); q.open('GET', '/'); q.setRequestHeader('bad name', 'v'); }});
+out.errors = errors.join();
+out.constants = [XMLHttpRequest.DONE, new XMLHttpRequest().OPENED, new XMLHttpRequest().readyState].join();
+</script>
+<script>
+// synchronous requests answer inline
+const s = new XMLHttpRequest();
+s.open('GET', '/data.json', false);
+s.send();
+out.sync = [s.status, s.readyState, JSON.parse(s.responseText).n, s.getResponseHeader('x-custom')].join(' ');
+const sp = new XMLHttpRequest();
+sp.open('POST', '/echo', false);
+sp.setRequestHeader('Content-Type', 'application/json');
+sp.send('{{"a":1}}');
+out.syncPost = sp.responseText;
+try {{
+  const sh = new XMLHttpRequest();
+  sh.open('GET', HANG, false);
+  sh.send();
+  out.syncHang = 'no error';
+}} catch (e) {{
+  out.syncHang = e.name;
+}}
+out.afterHang = 'the script went on';
+</script>"#
+    );
+    let (port, seen) = serve(vec![
+        route("/", "text/html", "Set-Cookie: sid=1\r\n", &page),
+        route(
+            "/data.json",
+            "application/json",
+            "X-Custom: yes\r\nSet-Cookie: s=1\r\n",
+            r#"{"n": 5}"#,
+        ),
+        route("/doc", "text/html", "", "<p id=x>from a document</p>"),
+        route("/latin", "text/plain; charset=iso-8859-1", "", "").bytes(b"caf\xe9"),
+        route("POST /echo", "text/plain", "", "posted"),
+    ]);
+    let mut h = open_port(port);
+    h.wait_js(
+        "typeof out.timeout + typeof out.blob + typeof out.post",
+        "stringstringstring",
+    );
+    assert_eq!(
+        h.js("out.events"),
+        "rs1,loadstart,rs2,rs3,progress,rs4,load,loadend"
+    );
+    assert_eq!(
+        h.js("out.basic"),
+        "200 X data.json yes application/json 5 true true null"
+    );
+    assert_eq!(h.js("out.json"), "5 InvalidStateError");
+    assert_eq!(h.js("out.doc"), "from a document");
+    assert_eq!(h.js("out.blob"), "8 application/json {\"n\": 5}");
+    assert_eq!(h.js("out.latin"), "caf\u{e9}");
+    assert_eq!(h.js("out.override"), "4");
+    assert_eq!(h.js("out.missing"), "404 4");
+    assert_eq!(h.js("out.post"), "posted");
+    assert_eq!(h.js("out.failed"), "error loadend 0 4 []");
+    assert_eq!(h.js("out.abort"), "abort at 4, then 0");
+    assert_eq!(h.js("out.timeout"), "timeout 0 4");
+    assert_eq!(
+        h.js("out.errors"),
+        "InvalidStateError,SecurityError,SyntaxError,NotSupportedError,InvalidStateError,SyntaxError"
+    );
+    assert_eq!(h.js("out.constants"), "4,1,0");
+    assert_eq!(h.js("out.sync"), "200 4 5 yes");
+    assert_eq!(h.js("out.syncPost"), "posted");
+    assert_eq!(h.js("out.syncHang"), "NetworkError");
+    assert_eq!(h.js("out.afterHang"), "the script went on");
+    let console = h.console().join("\n");
+    assert!(console.contains("gave no answer within"), "{console}");
+    assert!(
+        console.contains("Synchronous XMLHttpRequest on the main thread is deprecated"),
+        "{console}"
+    );
+    assert!(!console.contains("stopped after"), "{console}");
+    // what the server got
+    let first = hit(&seen, "GET /data.json").headers;
+    assert!(
+        first.contains("x-token: t\r\n")
+            && first.contains("cookie: sid=1")
+            && !first.contains("evil"),
+        "{first}"
+    );
+    let posts: Vec<Hit> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|x| x.line == "POST /echo")
+        .cloned()
+        .collect();
+    let form = posts
+        .iter()
+        .find(|p| p.headers.contains("multipart/form-data; boundary="))
+        .unwrap_or_else(|| panic!("{posts:?}"));
+    assert!(
+        form.body
+            .contains("Content-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n"),
+        "{form:?}"
+    );
+    assert!(
+        form.body.contains(
+            "Content-Disposition: form-data; name=\"f\"; filename=\"f.txt\"\r\nContent-Type: text/plain\r\n\r\nfile body\r\n"
+        ),
+        "{form:?}"
+    );
+    let json = posts
+        .iter()
+        .find(|p| p.headers.contains("content-type: application/json"))
+        .unwrap_or_else(|| panic!("{posts:?}"));
+    assert_eq!(json.body, "{\"a\":1}");
+}
+
+#[test]
+fn form_data_blobs_and_text_codecs() {
+    let page = format!(
+        r#"<!doctype html>
+<form id=f><input name=q value="one"><input type=checkbox name=c checked><input type=checkbox name=d>
+<select name=s><option>A<option selected>B</select><textarea name=t>line</textarea><input name=off value=x disabled>
+<button name=btn value=1>go</button></form>
+<script>{OUT}
+const form = document.getElementById('f');
+const fd = new FormData(form);
+out.form = [...fd].map(([k, v]) => k + '=' + v).join('&');
+out.submitter = new FormData(form, form.querySelector('button')).get('btn');
+fd.append('x', 'a\nb');
+fd.append('x', 2);
+fd.set('q', 'changed');
+fd.delete('c');
+out.edit = [fd.getAll('x').join('|').length, fd.get('q'), fd.has('c'), String(fd.get('nope')), [...fd.keys()].join()].join(' ');
+fd.append('file', new Blob(['héllo'], {{ type: 'text/plain' }}), 'né".txt');
+const file = fd.get('file');
+out.file = [file instanceof File, file.name, file.size, file.type].join(' ');
+t('multipart', new Response(fd).formData().then(async (back) => [back.get('q'), JSON.stringify(back.getAll('x')), back.get('file').name, back.get('file').type, await back.get('file').text()].join(' ')));
+t('urlencoded', new Response('a=1&b=x+y', {{ headers: {{ 'Content-Type': 'application/x-www-form-urlencoded' }} }}).formData().then((f) => f.get('a') + f.get('b')));
+t('notForm', new Response('plain').formData());
+out.requestType = new Request('/x', {{ method: 'POST', body: fd }}).headers.get('content-type').replace(/boundary=.*/, 'boundary=');
+const b = new Blob(['ab', new Blob(['cd']), 'é'], {{ type: 'Text/Plain' }});
+t('blob', b.slice(1, 4).text().then((s) => [b.size, b.type, s, b.slice(-2).size, b.slice(4, 1).size].join(' ')));
+t('responseBlob', new Response('xyz', {{ headers: {{ 'content-type': 'a/b' }} }}).blob().then((x) => x.size + ' ' + x.type));
+out.blobBody = new Response(new Blob(['q'], {{ type: 'x/y' }})).headers.get('content-type');
+out.codec = [new TextEncoder().encode('é€').join(), new TextDecoder().decode([0xc3, 0xa9, 0x21]), new TextDecoder('latin1').decode([0xe9]), new TextDecoder().encoding].join(' ');
+try {{ new TextDecoder('klingon'); }} catch (e) {{ out.badLabel = e.name; }}
+const reader = new FileReader();
+reader.onload = () => {{ out.reader = reader.result + ' ' + reader.readyState; }};
+reader.readAsText(new Blob(['read me']));
+const reader2 = new FileReader();
+reader2.onloadend = () => {{ out.dataUrl = reader2.result; }};
+reader2.readAsDataURL(new Blob(['hi'], {{ type: 'text/plain' }}));
+</script>"#
+    );
+    let mut h = H::open(&[("index.html", page.as_str())]);
+    h.wait_js("typeof out.dataUrl + typeof out.multipart", "stringstring");
+    assert_eq!(h.js("out.form"), "q=one&c=on&s=B&t=line");
+    assert_eq!(h.js("out.submitter"), "1");
+    assert_eq!(h.js("out.edit"), "5 changed false null q,s,t,x,x");
+    assert_eq!(h.js("out.file"), "true n\u{e9}\".txt 6 text/plain");
+    assert_eq!(
+        h.js("out.multipart"),
+        "changed [\"a\\r\\nb\",\"2\"] n\u{e9}\".txt text/plain h\u{e9}llo"
+    );
+    assert_eq!(h.js("out.urlencoded"), "1x y");
+    assert!(h.js("out.notForm").starts_with("TypeError"));
+    assert_eq!(h.js("out.requestType"), "multipart/form-data; boundary=");
+    assert_eq!(h.js("out.blob"), "6 text/plain bcd 2 0");
+    assert_eq!(h.js("out.responseBlob"), "3 a/b");
+    assert_eq!(h.js("out.blobBody"), "x/y");
+    assert_eq!(
+        h.js("out.codec"),
+        "195,169,226,130,172 \u{e9}! \u{e9} utf-8"
+    );
+    assert_eq!(h.js("out.badLabel"), "RangeError");
+    assert_eq!(h.js("out.reader"), "read me 2");
+    assert_eq!(h.js("out.dataUrl"), "data:text/plain;base64,aGk=");
 }

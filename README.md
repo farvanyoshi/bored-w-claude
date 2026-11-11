@@ -139,8 +139,10 @@ Modules from another site load only if that site allows it (CORS), and a
 local `file:` page can import only from its own folder.
 
 Scripts can make their own requests with **`fetch`** (`Headers`, `Request`,
-`Response`, `AbortController`, `navigator.sendBeacon`). The usual browser
-rules apply:
+`Response`, `AbortController`, `navigator.sendBeacon`) and
+**`XMLHttpRequest`** (asynchronous and synchronous), with `FormData`,
+`Blob`/`File`, `FileReader` and `TextEncoder`/`TextDecoder` for bodies. The
+usual browser rules apply:
 - a page reads its own site freely, and another site only if that site
   allows it (CORS, including the preflight check for unusual requests);
 - cookies go to other sites only when the script asks
@@ -175,8 +177,9 @@ listener cancelled it. The `c` console evaluates in the page and shows its
 `console.log` output.
 
 **Not yet** (planned next):
-- XMLHttpRequest, `FormData` and `Blob`; binary bodies (`arrayBuffer()`),
-  streams, WebSocket;
+- binary bodies (`arrayBuffer()`, `responseType = 'arraybuffer'`: the
+  engine has no typed arrays yet, so `TextEncoder.encode` returns a plain
+  array of bytes), streams, `blob:` URLs, WebSocket;
 - persistent storage;
 - MutationObserver callbacks;
 - Proxy-based APIs: new `dataset` keys are written back at the end of each

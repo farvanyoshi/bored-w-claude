@@ -6,13 +6,30 @@
 //! boundary as "binary strings" (one UTF-16 unit per byte): kelp has no
 //! typed arrays.
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use cs_api::LogLevel;
 use cs_net::charset::{self, Encoding};
+use cs_net::http::Client;
 use cs_net::url::Url;
 use kelp::{Call, JsResult, JsStr, Value, Vm};
 
-use super::{host, Js};
-use crate::fetch::{Credentials, FetchOutcome, FetchSpec, Mode, Redirect};
+use super::{host, natives, Js};
+use crate::fetch::{Credentials, FetchOutcome, FetchPlan, FetchSpec, Mode, Redirect, Step};
+
+/// How long a synchronous XMLHttpRequest may block the page.
+const SYNC_LIMIT: Duration = Duration::from_secs(10);
+
+thread_local! {
+    static SYNC: std::cell::Cell<Duration> = const { std::cell::Cell::new(SYNC_LIMIT) };
+}
+
+/// A shorter limit for tests.
+#[cfg(test)]
+pub(crate) fn set_sync_limit(d: Duration) {
+    SYNC.with(|s| s.set(d));
+}
 
 /// Bytes as a binary string.
 fn binary(bytes: &[u8]) -> Value {
@@ -127,37 +144,119 @@ pub(crate) fn n_decode_text(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::str(&charset::decode(&bytes, enc)))
 }
 
-impl Js {
-    /// Tell the script how its request `id` ended. Why a request failed
-    /// goes to the console only: a script must not learn, say, whether a
-    /// server it may not read exists.
-    pub fn fetch_done(&mut self, id: u64, outcome: FetchOutcome) {
-        let id = Value::Num(id as f64);
-        let args = match outcome {
-            Ok(r) => {
-                let flat: Vec<Value> = r
-                    .headers
-                    .iter()
-                    .flat_map(|(k, v)| [Value::str(k), Value::str(v)])
-                    .collect();
-                let headers = Value::Obj(self.vm.new_array(flat));
-                vec![
-                    id,
-                    Value::Bool(true),
-                    Value::Num(r.status as f64),
-                    Value::str(&r.status_text),
-                    Value::str(&r.url),
-                    Value::Bool(r.redirected),
-                    Value::str(r.kind),
-                    headers,
-                    binary(&r.body),
-                ]
-            }
-            Err(why) => {
-                self.log(LogLevel::Error, why);
-                vec![id, Value::Bool(false)]
-            }
+/// An outcome as script values: `ok, status, statusText, url, redirected,
+/// type, [name, value, …], body`, or just `false` with the reason to log.
+/// Why a request failed goes to the console only: a script must not
+/// learn, say, whether a server it may not read exists.
+fn outcome_values(vm: &mut Vm, outcome: FetchOutcome) -> (Vec<Value>, Option<String>) {
+    match outcome {
+        Ok(r) => {
+            let flat: Vec<Value> = r
+                .headers
+                .iter()
+                .flat_map(|(k, v)| [Value::str(k), Value::str(v)])
+                .collect();
+            let headers = Value::Obj(vm.new_array(flat));
+            let values = vec![
+                Value::Bool(true),
+                Value::Num(r.status as f64),
+                Value::str(&r.status_text),
+                Value::str(&r.url),
+                Value::Bool(r.redirected),
+                Value::str(r.kind),
+                headers,
+                binary(&r.body),
+            ];
+            (values, None)
+        }
+        Err(why) => (vec![Value::Bool(false)], Some(why)),
+    }
+}
+
+/// Run a request to its end on this thread: every HTTP exchange happens
+/// on a helper thread so the wait can be cut off at `limit`.
+fn run_blocking(spec: FetchSpec, page: &Url, client: Arc<Client>, limit: Duration) -> FetchOutcome {
+    let target = spec.url.to_string();
+    let until = Instant::now() + limit;
+    let (mut plan, mut step) = FetchPlan::start(spec, page);
+    loop {
+        let req = match step {
+            Step::Done(outcome) => return *outcome,
+            Step::Send(req) => req,
         };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = client.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sync-xhr".into())
+            .spawn(move || {
+                let _ = tx.send(c.fetch(*req));
+            });
+        if spawned.is_err() {
+            return Err(format!("{target}: couldn't start the request"));
+        }
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(result) => step = plan.on_response(result),
+            Err(_) => {
+                return Err(format!(
+                    "Synchronous request to {target} gave no answer within {:.0} s",
+                    limit.as_secs_f64().ceil()
+                ))
+            }
+        }
+    }
+}
+
+/// `fetchSync(desc) -> [ok, status, …]`: a request that blocks the page
+/// (synchronous XMLHttpRequest), under the same rules as any other.
+pub(crate) fn n_fetch_sync(vm: &mut Vm, c: &Call) -> JsResult {
+    let spec = spec_from(vm, &c.arg(0))?;
+    let st = host(vm);
+    let page = st.page.as_ref().map(|p| p.url.clone());
+    let client = st.env.as_ref().map(|e| e.client.clone());
+    let started = Instant::now();
+    let outcome = match (page, client) {
+        (Some(page), Some(client)) => run_blocking(spec, &page, client, SYNC.with(|s| s.get())),
+        _ => Err("no page to make the request for".into()),
+    };
+    // the script wasn't running while it waited: don't charge its budget
+    let waited = started.elapsed();
+    if let Some(d) = vm.deadline.as_mut() {
+        *d += waited;
+    }
+    let (values, why) = outcome_values(vm, outcome);
+    if let Some(why) = why {
+        host(vm).console.borrow_mut().push((LogLevel::Error, why));
+    }
+    Ok(Value::Obj(vm.new_array(values)))
+}
+
+/// `formEntries(form, submitter | null) -> [name, value, …]`: what the
+/// form would submit (for `new FormData(form)`).
+pub(crate) fn n_form_entries(vm: &mut Vm, c: &Call) -> JsResult {
+    let Some(form) = natives::node_of(vm, &c.arg(0)) else {
+        return vm.type_error("parameter 1 is not of type 'HTMLFormElement'");
+    };
+    let submitter = natives::node_of(vm, &c.arg(1));
+    let pairs = match host(vm).page.as_ref() {
+        Some(p) => crate::page::form_entries(&p.doc, form, submitter),
+        None => Vec::new(),
+    };
+    let flat: Vec<Value> = pairs
+        .iter()
+        .flat_map(|(k, v)| [Value::str(k), Value::str(v)])
+        .collect();
+    Ok(Value::Obj(vm.new_array(flat)))
+}
+
+impl Js {
+    /// Tell the script how its request `id` ended.
+    pub fn fetch_done(&mut self, id: u64, outcome: FetchOutcome) {
+        let (values, why) = outcome_values(&mut self.vm, outcome);
+        if let Some(why) = why {
+            self.log(LogLevel::Error, why);
+        }
+        let mut args = vec![Value::Num(id as f64)];
+        args.extend(values);
         let f = Value::Obj(self.hooks.fetch_done);
         self.call_hook(f, &args, "fetch");
     }

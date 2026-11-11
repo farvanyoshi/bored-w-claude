@@ -1,4 +1,5 @@
-// fetch, Headers, Request and Response for the native engine. Compiled
+// fetch, XMLHttpRequest and the body types (Blob, FormData, …) for the
+// native engine. Compiled
 // together with dom.js (see `dom_code` in mod.rs), which calls
 // `installNet` once per page with the primitives `N`, the global `G` and
 // the dom.js internals it needs (`D`). Pages can reach neither.
@@ -11,7 +12,7 @@
 
 function installNet(N, G, D) {
   "use strict";
-  const { I, hidden, define, domError, URL, URLSearchParams } = D;
+  const { I, hidden, define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser } = D;
 
   // ---------------------------------------------------------- Headers
 
@@ -121,11 +122,170 @@ function installNet(N, G, D) {
 
   // ---------------------------------------------------------- bodies
 
+  const unsupported = (what) => Promise.reject(domError("NotSupportedError", what + " isn't supported by the native engine yet"));
+
+  // Blob and File hold their bytes as a binary string.
+  class Blob {
+    constructor(parts, options) {
+      let bin = "";
+      if (parts !== undefined) {
+        if (parts === null || typeof parts !== "object" || typeof parts[Symbol.iterator] !== "function") {
+          throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
+        }
+        for (const p of parts) bin += p instanceof Blob ? p[I].bin : N.utf8Encode(String(p));
+      }
+      let type = options && options.type !== undefined ? String(options.type) : "";
+      type = /[^ -~]/.test(type) ? "" : type.toLowerCase();
+      hidden(this, I, { bin, type });
+    }
+    get size() { return this[I].bin.length; }
+    get type() { return this[I].type; }
+    slice(start, end, type) {
+      const n = this[I].bin.length;
+      const at = (v, fallback) => {
+        if (v === undefined) return fallback;
+        v = Math.trunc(+v) || 0;
+        return v < 0 ? Math.max(n + v, 0) : Math.min(v, n);
+      };
+      const a = at(start, 0), b = at(end, n);
+      const out = new Blob([], { type: type === undefined ? "" : type });
+      out[I].bin = this[I].bin.slice(a, Math.max(a, b));
+      return out;
+    }
+    text() { return Promise.resolve(N.utf8Decode(this[I].bin)); }
+    arrayBuffer() { return unsupported("arrayBuffer() (there is no ArrayBuffer)"); }
+    bytes() { return unsupported("bytes() (there is no Uint8Array)"); }
+  }
+  const blobOf = (bin, type) => {
+    const b = new Blob([], { type });
+    b[I].bin = bin;
+    return b;
+  };
+  class File extends Blob {
+    constructor(parts, name, options) {
+      if (arguments.length < 2) throw new TypeError("Failed to construct 'File': 2 arguments required, but only " + arguments.length + " present.");
+      super(parts, options);
+      this[I].name = String(name);
+      this[I].lastModified = options && options.lastModified !== undefined ? Math.trunc(+options.lastModified) || 0 : Date.now();
+    }
+    get name() { return this[I].name; }
+    get lastModified() { return this[I].lastModified; }
+    get webkitRelativePath() { return ""; }
+  }
+
+  // FormData: a list of [name, string | File].
+  const formEntry = (name, value, filename) => {
+    name = String(name);
+    if (!(value instanceof Blob)) return [name, String(value)];
+    if (!(value instanceof File) || filename !== undefined) {
+      const f = new File([], filename !== undefined ? String(filename) : value instanceof File ? value.name : "blob", { type: value.type });
+      f[I].bin = value[I].bin;
+      value = f;
+    }
+    return [name, value];
+  };
+  class FormData {
+    constructor(form, submitter) {
+      hidden(this, I, []);
+      if (form === undefined || form === null) return;
+      if (!(form instanceof G.HTMLFormElement)) throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
+      const flat = N.formEntries(form, submitter === undefined ? null : submitter);
+      for (let i = 0; i + 1 < flat.length; i += 2) this[I].push([flat[i], flat[i + 1]]);
+    }
+    append(name, value, filename) { this[I].push(formEntry(name, value, filename)); }
+    delete(name) {
+      name = String(name);
+      const list = this[I];
+      for (let i = list.length - 1; i >= 0; i--) if (list[i][0] === name) list.splice(i, 1);
+    }
+    get(name) {
+      name = String(name);
+      const e = this[I].find((x) => x[0] === name);
+      return e ? e[1] : null;
+    }
+    getAll(name) {
+      name = String(name);
+      return this[I].filter((x) => x[0] === name).map((x) => x[1]);
+    }
+    has(name) {
+      name = String(name);
+      return this[I].some((x) => x[0] === name);
+    }
+    set(name, value, filename) {
+      const e = formEntry(name, value, filename);
+      const list = this[I];
+      const i = list.findIndex((x) => x[0] === e[0]);
+      if (i < 0) return void list.push(e);
+      list[i] = e;
+      for (let j = list.length - 1; j > i; j--) if (list[j][0] === e[0]) list.splice(j, 1);
+    }
+    forEach(cb, thisArg) {
+      for (const [k, v] of this[I]) cb.call(thisArg, v, k, this);
+    }
+    entries() { return this[I].map((x) => [x[0], x[1]])[Symbol.iterator](); }
+    keys() { return this[I].map((x) => x[0])[Symbol.iterator](); }
+    values() { return this[I].map((x) => x[1])[Symbol.iterator](); }
+    [Symbol.iterator]() { return this.entries(); }
+  }
+
+  // multipart/form-data, working on binary strings
+  const crlf = (s) => String(s).replace(/\r\n|\r|\n/g, "\r\n");
+  const multipartName = (s) => N.utf8Encode(crlf(s)).replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/"/g, "%22");
+  const encodeMultipart = (fd) => {
+    const boundary = "----cellsurfFormBoundary" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+    let out = "";
+    for (const [name, value] of fd[I]) {
+      out += "--" + boundary + '\r\nContent-Disposition: form-data; name="' + multipartName(name) + '"';
+      if (value instanceof Blob) {
+        out += '; filename="' + multipartName(value.name) + '"\r\nContent-Type: ' + (value.type || "application/octet-stream") + "\r\n\r\n" + value[I].bin + "\r\n";
+      } else {
+        out += "\r\n\r\n" + N.utf8Encode(crlf(value)) + "\r\n";
+      }
+    }
+    return [out + "--" + boundary + "--\r\n", "multipart/form-data; boundary=" + boundary];
+  };
+  const badForm = () => new TypeError("Failed to parse the body as FormData");
+  const decodeMultipart = (bin, contentType) => {
+    const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
+    if (!m) throw badForm();
+    const boundary = "--" + (m[1] || m[2]).trim();
+    const text = (s) => N.utf8Decode(s.replace(/%0D/gi, "\r").replace(/%0A/gi, "\n").replace(/%22/g, '"'));
+    const fd = new FormData();
+    let pos = bin.indexOf(boundary);
+    if (pos < 0) throw badForm();
+    for (let parts = 0; parts < 10000; parts++) {
+      pos += boundary.length;
+      if (bin.startsWith("--", pos)) return fd;
+      const headEnd = bin.indexOf("\r\n\r\n", pos);
+      if (headEnd < 0) throw badForm();
+      const next = bin.indexOf("\r\n" + boundary, headEnd + 2);
+      if (next < 0) throw badForm();
+      const head = bin.slice(pos, headEnd);
+      const body = bin.slice(headEnd + 4, Math.max(next, headEnd + 4));
+      const disposition = /content-disposition:[^\r\n]*/i.exec(head);
+      const name = disposition && /[;\s]name="([^"]*)"/i.exec(disposition[0]);
+      if (!name) throw badForm();
+      const filename = /[;\s]filename="([^"]*)"/i.exec(disposition[0]);
+      if (filename) {
+        const type = /content-type:[ \t]*([^\r\n]*)/i.exec(head);
+        const f = new File([], text(filename[1]), { type: type ? type[1].trim() : "" });
+        f[I].bin = body;
+        fd[I].push([text(name[1]), f]);
+      } else {
+        fd[I].push([text(name[1]), N.utf8Decode(body)]);
+      }
+      pos = next + 2;
+    }
+    throw badForm();
+  };
+
   // A body is `{ bin, used }`: a binary string or null, read at most once.
   const BODY = Symbol("body");
   // BodyInit -> [binary string or null, default Content-Type or null]
   const extractBody = (body) => {
     if (body === undefined || body === null) return [null, null];
+    if (body instanceof Blob) return [body[I].bin, body.type || null];
+    if (body instanceof FormData) return encodeMultipart(body);
     if (body instanceof URLSearchParams) return [N.utf8Encode(String(body)), "application/x-www-form-urlencoded;charset=UTF-8"];
     return [N.utf8Encode(String(body)), "text/plain;charset=UTF-8"];
   };
@@ -135,7 +295,7 @@ function installNet(N, G, D) {
     if (b.bin !== null) b.used = true;
     return Promise.resolve(b.bin === null ? "" : b.bin);
   };
-  const unsupported = (what) => Promise.reject(domError("NotSupportedError", what + " isn't supported by the native engine yet"));
+  const contentType = (o) => o[I].headers.get("content-type") || "";
   const bodyMixin = {
     get body() { return null; },
     get bodyUsed() { return this[BODY].used; },
@@ -143,9 +303,99 @@ function installNet(N, G, D) {
     json() { return consume(this).then((bin) => JSON.parse(N.utf8Decode(bin))); },
     arrayBuffer() { return unsupported("arrayBuffer() (there is no ArrayBuffer)"); },
     bytes() { return unsupported("bytes() (there is no Uint8Array)"); },
-    blob() { return unsupported("blob()"); },
-    formData() { return unsupported("formData()"); },
+    blob() {
+      const type = contentType(this);
+      return consume(this).then((bin) => blobOf(bin, type));
+    },
+    formData() {
+      const type = contentType(this);
+      return consume(this).then((bin) => {
+        const essence = type.split(";")[0].trim().toLowerCase();
+        if (essence === "multipart/form-data") return decodeMultipart(bin, type);
+        if (essence !== "application/x-www-form-urlencoded") throw badForm();
+        const fd = new FormData();
+        for (const [k, v] of new URLSearchParams(N.utf8Decode(bin))) fd.append(k, v);
+        return fd;
+      });
+    },
   };
+
+  // ---------------------------------------------------------- text codecs, FileReader
+
+  class TextEncoder {
+    get encoding() { return "utf-8"; }
+    // there is no Uint8Array in this engine: the bytes come as a plain array
+    encode(s) {
+      const bin = N.utf8Encode(s === undefined ? "" : String(s));
+      const out = new Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+  }
+  const LABELS = { "utf-8": "utf-8", utf8: "utf-8", "unicode-1-1-utf-8": "utf-8", "utf-16le": "utf-16le", "utf-16": "utf-16le", "utf-16be": "utf-16be", "windows-1252": "windows-1252", latin1: "windows-1252", "iso-8859-1": "windows-1252", ascii: "windows-1252", "us-ascii": "windows-1252" };
+  class TextDecoder {
+    constructor(label) {
+      const enc = LABELS[label === undefined ? "utf-8" : String(label).trim().toLowerCase()];
+      if (!enc) throw new RangeError("Failed to construct 'TextDecoder': The encoding label provided ('" + label + "') is invalid.");
+      hidden(this, I, enc);
+    }
+    get encoding() { return this[I]; }
+    get fatal() { return false; }
+    get ignoreBOM() { return false; }
+    // takes an array of byte values (or a binary string)
+    decode(input) {
+      if (input === undefined || input === null) return "";
+      let bin = "";
+      if (typeof input === "string") bin = input;
+      else for (let i = 0; i < input.length; i += 4096) bin += String.fromCharCode.apply(null, Array.prototype.slice.call(input, i, i + 4096).map((b) => b & 255));
+      return N.decodeText(bin, "text/plain;charset=" + this[I]);
+    }
+  }
+
+  class FileReader extends EventTarget {
+    constructor() {
+      super();
+      hidden(this, I, { state: 0, result: null, error: null, run: 0 });
+    }
+    get readyState() { return this[I].state; }
+    get result() { return this[I].result; }
+    get error() { return this[I].error; }
+    readAsText(blob, label) { readBlob(this, blob, (bin) => N.decodeText(bin, "text/plain;charset=" + (label === undefined ? "utf-8" : String(label)))); }
+    readAsDataURL(blob) { readBlob(this, blob, (bin) => "data:" + (blob.type || "application/octet-stream") + ";base64," + G.btoa(bin)); }
+    readAsBinaryString(blob) { readBlob(this, blob, (bin) => bin); }
+    readAsArrayBuffer() { throw domError("NotSupportedError", "readAsArrayBuffer isn't supported by the native engine yet (there is no ArrayBuffer)"); }
+    abort() {
+      const s = this[I];
+      if (s.state !== 1) return;
+      s.run++;
+      s.state = 2;
+      s.result = null;
+      fire(this, new ProgressEvent("abort"));
+      fire(this, new ProgressEvent("loadend"));
+    }
+  }
+  const readBlob = (reader, blob, convert) => {
+    if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.");
+    const s = reader[I];
+    if (s.state === 1) throw domError("InvalidStateError", "The FileReader is busy reading blobs.");
+    s.state = 1;
+    s.result = null;
+    s.error = null;
+    const run = ++s.run;
+    const bin = blob[I].bin;
+    G.setTimeout(() => {
+      if (s.run !== run) return;
+      fire(reader, new ProgressEvent("loadstart"));
+      s.result = convert(bin);
+      s.state = 2;
+      const size = { lengthComputable: true, loaded: bin.length, total: bin.length };
+      fire(reader, new ProgressEvent("progress", size));
+      fire(reader, new ProgressEvent("load", size));
+      fire(reader, new ProgressEvent("loadend", size));
+    }, 0);
+  };
+  for (const C of [FileReader, FileReader.prototype]) Object.assign(C, { EMPTY: 0, LOADING: 1, DONE: 2 });
+  defineHandlers(FileReader.prototype, ["loadstart", "progress", "load", "abort", "error", "loadend"]);
 
   // ---------------------------------------------------------- Request
 
@@ -294,10 +544,13 @@ function installNet(N, G, D) {
 
   // Start the request described by a Request's state; `done` is called
   // once unless it is cancelled. Returns the id.
-  const startRequest = (s, bin, done) => {
+  const requestDescriptor = (s, bin) => {
     const flat = [];
     for (const [k, v] of s.headers[I].list) flat.push(k, v);
-    const id = N.fetchStart([s.method, s.url, flat, bin, s.mode, s.credentials, s.redirect]);
+    return [s.method, s.url, flat, bin, s.mode, s.credentials, s.redirect];
+  };
+  const startRequest = (s, bin, done) => {
+    const id = N.fetchStart(requestDescriptor(s, bin));
     pending.set(id, done);
     return id;
   };
@@ -334,6 +587,261 @@ function installNet(N, G, D) {
     });
   }
 
+  // ---------------------------------------------------------- XMLHttpRequest
+
+  class XMLHttpRequestEventTarget extends EventTarget {}
+  defineHandlers(XMLHttpRequestEventTarget.prototype, ["loadstart", "progress", "abort", "error", "load", "timeout", "loadend"]);
+  class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {
+    constructor() { super(); illegal(); }
+  }
+
+  const xhrProgress = (x, type) => {
+    const n = x[I].bin.length;
+    fire(x, new ProgressEvent(type, { lengthComputable: n > 0, loaded: n, total: n }));
+  };
+  const xhrState = (x, state) => {
+    x[I].state = state;
+    fire(x, new Event("readystatechange"));
+  };
+  const xhrClearResponse = (s) => {
+    Object.assign(s, { status: 0, statusText: "", responseURL: "", respHeaders: [], bin: "", parsed: undefined, doc: undefined });
+  };
+  const xhrStop = (x) => {
+    const s = x[I];
+    if (s.id) cancelRequest(s.id);
+    if (s.timer) G.clearTimeout(s.timer);
+    s.id = 0;
+    s.timer = 0;
+  };
+  // the request failed: `type` is error, timeout or abort
+  const xhrFail = (x, type) => {
+    const s = x[I];
+    xhrStop(x);
+    s.failed = true;
+    s.sending = false;
+    xhrClearResponse(s);
+    xhrState(x, 4);
+    xhrProgress(x, type);
+    xhrProgress(x, "loadend");
+  };
+  const xhrReceive = (s, r) => {
+    Object.assign(s, { status: r[1], statusText: r[2], responseURL: r[3], respHeaders: pairs(r[6]), bin: s.method === "HEAD" ? "" : r[7] });
+  };
+  const xhrContentType = (s) => {
+    if (s.mime !== null) return s.mime;
+    const h = s.respHeaders.find((x) => x[0] === "content-type");
+    return h ? h[1] : "";
+  };
+  const xhrCheckOpen = (x, what) => {
+    const s = x[I];
+    if (s.state !== 1 || s.sending) throw domError("InvalidStateError", "Failed to execute '" + what + "' on 'XMLHttpRequest': The object's state must be OPENED.");
+    return s;
+  };
+  let syncWarned = false;
+
+  class XMLHttpRequest extends XMLHttpRequestEventTarget {
+    constructor() {
+      super();
+      hidden(this, I, {
+        state: 0, method: "GET", url: "", async: true, headers: null, sending: false, failed: false, withCredentials: false, timeout: 0,
+        responseType: "", mime: null, id: 0, timer: 0, status: 0, statusText: "", responseURL: "", respHeaders: [], bin: "",
+        parsed: undefined, doc: undefined, upload: null,
+      });
+    }
+    get readyState() { return this[I].state; }
+    get status() { return this[I].status; }
+    get statusText() { return this[I].statusText; }
+    get responseURL() { return this[I].responseURL; }
+    get upload() {
+      const s = this[I];
+      if (!s.upload) s.upload = Object.create(XMLHttpRequestUpload.prototype);
+      return s.upload;
+    }
+    get timeout() { return this[I].timeout; }
+    set timeout(v) {
+      const s = this[I];
+      if (!s.async && s.state !== 0) throw domError("InvalidAccessError", "Failed to set the 'timeout' property on 'XMLHttpRequest': Timeouts cannot be set for synchronous requests.");
+      s.timeout = Math.max(0, Math.trunc(+v) || 0);
+    }
+    get withCredentials() { return this[I].withCredentials; }
+    set withCredentials(v) {
+      const s = this[I];
+      if ((s.state !== 0 && s.state !== 1) || s.sending) throw domError("InvalidStateError", "Failed to set the 'withCredentials' property on 'XMLHttpRequest': The value may only be set if the object's state is UNSENT or OPENED.");
+      s.withCredentials = !!v;
+    }
+    get responseType() { return this[I].responseType; }
+    set responseType(v) {
+      const s = this[I];
+      v = String(v);
+      if (s.state >= 3) throw domError("InvalidStateError", "Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.");
+      if (!s.async && s.state !== 0) throw domError("InvalidAccessError", "Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be changed for synchronous requests.");
+      if (v === "arraybuffer") throw domError("NotSupportedError", "responseType 'arraybuffer' isn't supported by the native engine yet (there is no ArrayBuffer)");
+      if (["", "text", "json", "document", "blob"].includes(v)) s.responseType = v;
+    }
+
+    open(method, url, async, user, password) {
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'open' on 'XMLHttpRequest': 2 arguments required, but only " + arguments.length + " present.");
+      method = String(method);
+      if (!TOKEN.test(method)) throw domError("SyntaxError", "Failed to execute 'open' on 'XMLHttpRequest': '" + method + "' is not a valid HTTP method.");
+      const upper = method.toUpperCase();
+      if (["CONNECT", "TRACE", "TRACK"].includes(upper)) throw domError("SecurityError", "Failed to execute 'open' on 'XMLHttpRequest': '" + method + "' HTTP method is unsupported.");
+      if (METHODS.includes(upper)) method = upper;
+      let parsed;
+      try {
+        parsed = new URL(String(url), N.base());
+      } catch (e) {
+        throw domError("SyntaxError", "Failed to execute 'open' on 'XMLHttpRequest': Invalid URL");
+      }
+      // a user name and password in the URL or the arguments are not sent
+      parsed.username = "";
+      parsed.password = "";
+      async = async === undefined ? true : !!async;
+      const s = this[I];
+      if (!async && (s.timeout !== 0 || s.responseType !== "")) {
+        throw domError("InvalidAccessError", "Failed to execute 'open' on 'XMLHttpRequest': Synchronous requests must not set a timeout or a response type.");
+      }
+      xhrStop(this);
+      Object.assign(s, { method, url: parsed.href, async, headers: guarded(null, "request"), sending: false, failed: false, mime: s.mime });
+      xhrClearResponse(s);
+      if (s.state !== 1) xhrState(this, 1);
+    }
+    setRequestHeader(name, value) {
+      const s = xhrCheckOpen(this, "setRequestHeader");
+      try {
+        s.headers.append(name, value);
+      } catch (e) {
+        throw domError("SyntaxError", "Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '" + name + "' is not a valid HTTP header field name or value.");
+      }
+    }
+    overrideMimeType(mime) {
+      const s = this[I];
+      if (s.state >= 3) throw domError("InvalidStateError", "Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.");
+      s.mime = String(mime);
+    }
+    send(body) {
+      const s = xhrCheckOpen(this, "send");
+      let bin = null;
+      if (s.method !== "GET" && s.method !== "HEAD" && body !== undefined && body !== null) {
+        const [b, type] = extractBody(body);
+        bin = b;
+        if (type !== null && !s.headers.has("content-type")) s.headers.append("content-type", type);
+      }
+      const request = { method: s.method, url: s.url, headers: s.headers, mode: "cors", credentials: s.withCredentials ? "include" : "same-origin", redirect: "follow" };
+      s.failed = false;
+      if (!s.async) {
+        if (!syncWarned) {
+          syncWarned = true;
+          N.log("warn", "Synchronous XMLHttpRequest on the main thread is deprecated: the page is blocked while it waits.");
+        }
+        const r = N.fetchSync(requestDescriptor(request, bin));
+        if (!r[0]) {
+          s.failed = true;
+          xhrClearResponse(s);
+          s.state = 4;
+          throw domError("NetworkError", "Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + s.url + "'.");
+        }
+        xhrReceive(s, r);
+        xhrState(this, 4);
+        xhrProgress(this, "load");
+        xhrProgress(this, "loadend");
+        return;
+      }
+      s.sending = true;
+      xhrProgress(this, "loadstart");
+      // a listener may have aborted or reopened it
+      if (s.state !== 1 || !s.sending) return;
+      s.id = startRequest(request, bin, (...r) => {
+        s.id = 0;
+        if (s.timer) G.clearTimeout(s.timer);
+        s.timer = 0;
+        if (!r[0]) return xhrFail(this, "error");
+        xhrReceive(s, r);
+        xhrState(this, 2);
+        if (s.state !== 2) return;
+        if (s.bin.length) {
+          xhrState(this, 3);
+          if (s.state !== 3) return;
+          xhrProgress(this, "progress");
+        }
+        s.sending = false;
+        xhrState(this, 4);
+        if (s.state !== 4) return;
+        xhrProgress(this, "load");
+        xhrProgress(this, "loadend");
+      });
+      if (s.timeout > 0) {
+        s.timer = G.setTimeout(() => {
+          s.timer = 0;
+          if (s.sending) xhrFail(this, "timeout");
+        }, s.timeout);
+      }
+    }
+    abort() {
+      const s = this[I];
+      const busy = (s.state === 1 && s.sending) || s.state === 2 || s.state === 3;
+      xhrStop(this);
+      if (busy) xhrFail(this, "abort");
+      if (s.state === 4) {
+        // back to UNSENT without an event
+        s.state = 0;
+        s.failed = false;
+      }
+    }
+    getResponseHeader(name) {
+      const s = this[I];
+      if (s.state < 2 || s.failed) return null;
+      name = String(name).toLowerCase();
+      const values = s.respHeaders.filter((h) => h[0] === name).map((h) => h[1]);
+      return values.length ? values.join(", ") : null;
+    }
+    getAllResponseHeaders() {
+      const s = this[I];
+      if (s.state < 2 || s.failed) return "";
+      return s.respHeaders.slice().sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map((h) => h[0] + ": " + h[1] + "\r\n").join("");
+    }
+    get responseText() {
+      const s = this[I];
+      if (s.responseType !== "" && s.responseType !== "text") {
+        throw domError("InvalidStateError", "Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '" + s.responseType + "').");
+      }
+      if (s.state < 3 || s.failed) return "";
+      if (s.parsed === undefined) s.parsed = N.decodeText(s.bin, xhrContentType(s));
+      return s.parsed;
+    }
+    get responseXML() {
+      const s = this[I];
+      if (s.responseType !== "" && s.responseType !== "document") {
+        throw domError("InvalidStateError", "Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document' (was '" + s.responseType + "').");
+      }
+      if (s.state !== 4 || s.failed) return null;
+      const essence = xhrContentType(s).split(";")[0].trim().toLowerCase();
+      const markup = essence === "text/html" || essence.endsWith("/xml") || essence.endsWith("+xml");
+      if (!markup || (essence === "text/html" && s.responseType !== "document")) return null;
+      if (s.doc === undefined) s.doc = new DOMParser().parseFromString(N.decodeText(s.bin, xhrContentType(s)), "text/html");
+      return s.doc;
+    }
+    get response() {
+      const s = this[I];
+      if (s.responseType === "" || s.responseType === "text") return this.responseText;
+      if (s.state !== 4 || s.failed) return null;
+      if (s.parsed !== undefined) return s.parsed;
+      if (s.responseType === "json") {
+        try {
+          s.parsed = JSON.parse(N.utf8Decode(s.bin));
+        } catch (e) {
+          s.parsed = null;
+        }
+      } else if (s.responseType === "blob") {
+        s.parsed = blobOf(s.bin, xhrContentType(s));
+      } else {
+        s.parsed = this.responseXML;
+      }
+      return s.parsed;
+    }
+  }
+  for (const C of [XMLHttpRequest, XMLHttpRequest.prototype]) Object.assign(C, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 });
+  defineHandlers(XMLHttpRequest.prototype, ["readystatechange"]);
+
   // navigator.sendBeacon: a fire-and-forget POST. Unlike browsers it sends
   // no cookies to other sites.
   function sendBeacon(url, data) {
@@ -346,7 +854,7 @@ function installNet(N, G, D) {
   }
 
   return {
-    classes: { Headers, Request, Response },
+    classes: { Headers, Request, Response, Blob, File, FormData, FileReader, TextEncoder, TextDecoder, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload },
     methods: { fetch },
     sendBeacon,
     hooks: {

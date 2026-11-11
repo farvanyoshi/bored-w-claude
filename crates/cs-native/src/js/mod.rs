@@ -20,6 +20,9 @@ pub(crate) mod modules;
 mod natives;
 mod net;
 
+#[cfg(test)]
+pub(crate) use net::set_sync_limit;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

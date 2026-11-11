@@ -3254,7 +3254,7 @@
   G.webkitURL = URL;
 
   // fetch and friends live in net.js
-  const net = installNet(N, G, { I, hidden, define, domError, URL, URLSearchParams });
+  const net = installNet(N, G, { I, hidden, define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser });
   for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
   for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
