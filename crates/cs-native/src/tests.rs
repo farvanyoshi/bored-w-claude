@@ -272,6 +272,65 @@ impl H {
             .unwrap_or_else(|e| panic!("{code}: {e}\nconsole: {:?}", self.console()))
     }
 
+    /// Another tab of the same engine, loading `url`.
+    fn open_tab(&mut self, url: &str) -> NativeTab {
+        let vp = Viewport {
+            width: 800,
+            height: 600,
+            scale: 1.0,
+        };
+        let core = Rc::new(RefCell::new(TabCore::new(self.engine.shared.clone(), vp)));
+        self.engine.tabs.push(Rc::downgrade(&core));
+        let mut tab = NativeTab::new(core.clone());
+        tab.navigate(url);
+        let start = Instant::now();
+        while !core.borrow().is_settled() {
+            self.pump();
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{url} didn't load"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        tab
+    }
+
+    /// Evaluate `code` in `tab` (one made by `open_tab`).
+    fn js_in(&mut self, tab: &mut NativeTab, code: &str) -> String {
+        let id = tab.eval_js(code);
+        let start = Instant::now();
+        loop {
+            self.pump();
+            for e in tab.poll_events() {
+                if let TabEvent::JsResult { id: i, result } = e {
+                    if i == id {
+                        return result.unwrap_or_else(|e| panic!("{code}: {e}"));
+                    }
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no result for {code}"
+            );
+        }
+    }
+
+    /// Pump until `code` evaluates to `want` in `tab`.
+    fn wait_js_in(&mut self, tab: &mut NativeTab, code: &str, want: &str) {
+        let start = Instant::now();
+        loop {
+            let got = self.js_in(tab, code);
+            if got == want {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{code}: wanted {want}, still {got}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Pump until the JavaScript expression `code` evaluates to `want`.
     fn wait_js(&mut self, code: &str, want: &str) {
         let start = Instant::now();
@@ -1418,4 +1477,251 @@ reader2.readAsDataURL(new Blob(['hi'], {{ type: 'text/plain' }}));
     assert_eq!(h.js("out.badLabel"), "RangeError");
     assert_eq!(h.js("out.reader"), "read me 2");
     assert_eq!(h.js("out.dataUrl"), "data:text/plain;base64,aGk=");
+}
+
+#[test]
+fn storage_is_shared_persistent_and_per_site() {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let store = std::env::temp_dir().join(format!(
+        "cs-native-storage-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&store);
+    let opts = || NativeOptions {
+        storage_dir: Some(store.clone()),
+        ..NativeOptions::default()
+    };
+    let page = r#"<!doctype html><script>
+window.events = [];
+window.addEventListener('storage', (e) => events.push([e.key, e.oldValue, e.newValue, e.url.split('/').pop(), e.storageArea === localStorage].map(String).join(':')));
+</script>"#;
+    let (port, _seen) = serve(vec![
+        route("/", "text/html", "", page),
+        route("/two", "text/html", "", page),
+    ]);
+    let (other_port, _other) = serve(vec![route("/", "text/html", "", page)]);
+    let url = format!("http://127.0.0.1:{port}/");
+    {
+        let mut h = H::open_url(&url, fixture(&[]), opts());
+        let mut two = h.open_tab(&format!("{url}two"));
+        // items, and names used as properties (picked up after the task)
+        h.js("localStorage.setItem('a', 1); localStorage.b = 'two'; sessionStorage.setItem('s', 'mine'); 0");
+        assert_eq!(
+            h.js("[localStorage.length, localStorage.getItem('b'), localStorage.a, Object.keys(localStorage).sort().join(), localStorage.key(0), String(localStorage.key(9)), String(localStorage.getItem('nope'))].join(' ')"),
+            "2 two 1 a,b a null null"
+        );
+        // the other tab of the same site sees the items and hears about them
+        assert_eq!(
+            h.js_in(&mut two, "localStorage.getItem('a') + ' ' + localStorage.b + ' ' + sessionStorage.getItem('s')"),
+            "1 two null"
+        );
+        h.wait_js_in(&mut two, "events.join()", "a:null:1::true,b:null:two::true");
+        assert_eq!(h.js("events.length"), "0", "no event in the tab that wrote");
+        // changes from the other tab arrive here, including by property
+        h.js_in(
+            &mut two,
+            "localStorage.removeItem('a'); localStorage.b = 'again'; 0",
+        );
+        h.wait_js("events.join()", "a:1:null:two:true,b:two:again:two:true");
+        assert_eq!(
+            h.js("String(localStorage.a) + ' ' + localStorage.b"),
+            "undefined again"
+        );
+        h.js("delete localStorage.b; 0");
+        assert_eq!(h.js("String(localStorage.getItem('b'))"), "null");
+        h.js("localStorage.setItem('x', 'y'); 0");
+        h.js_in(&mut two, "events.length = 0; localStorage.clear(); 0");
+        h.wait_js("events[events.length - 1]", "null:null:null:two:true");
+        assert_eq!(h.js("localStorage.length"), "0");
+        // 5 MiB per site: 3M characters are 6 MiB
+        assert_eq!(
+            h.js("try { localStorage.setItem('big', 'x'.repeat(3 * 1024 * 1024)); 'stored'; } catch (e) { e.name + ' ' + localStorage.length; }"),
+            "QuotaExceededError 0"
+        );
+        // another site has its own storage
+        h.js("localStorage.setItem('keep', 'vé\\n2'); sessionStorage.setItem('n', 1); 0");
+        let mut other = h.open_tab(&format!("http://127.0.0.1:{other_port}/"));
+        assert_eq!(
+            h.js_in(&mut other, "localStorage.length + ' ' + events.length"),
+            "0 0"
+        );
+        // sessionStorage stays with the tab across a navigation
+        h.tab.navigate(&format!("{url}two"));
+        h.wait("navigation", |h| {
+            h.url().ends_with("/two") && h.core.borrow().is_settled()
+        });
+        assert_eq!(h.js("sessionStorage.getItem('s') + ' ' + sessionStorage.n + ' ' + localStorage.keep.length"), "mine 1 4");
+    }
+    // a new engine reads it back from disk
+    assert!(store
+        .join(format!("http%3A%2F%2F127.0.0.1%3A{port}.tsv"))
+        .exists());
+    let mut h = H::open_url(&url, fixture(&[]), opts());
+    assert_eq!(
+        h.js("localStorage.getItem('keep') + '|' + localStorage.length + '|' + sessionStorage.length"),
+        "v\u{e9}\n2|1|0"
+    );
+    // without a storage directory nothing is written
+    let mut temp = H::open_url(&url, fixture(&[]), NativeOptions::default());
+    assert_eq!(
+        temp.js("localStorage.setItem('t', 1); localStorage.length"),
+        "1"
+    );
+    // documents without an origin have no storage
+    let mut data = H::open_url(
+        "data:text/html,<p>x</p>",
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    assert_eq!(
+        data.js("try { localStorage; 'allowed'; } catch (e) { e.name; }"),
+        "SecurityError"
+    );
+    drop((h, temp, data));
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+#[test]
+fn mutation_observer() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><div id=root><p id=a class=x>text</p></div>
+<script>
+const fmt = (r) => r.type + ':' + (r.target.id || r.target.nodeName)
+  + (r.type === 'attributes' ? ':' + r.attributeName + '=' + r.oldValue : '')
+  + (r.type === 'childList' ? ':+' + r.addedNodes.length + '-' + r.removedNodes.length : '')
+  + (r.type === 'characterData' ? ':' + r.oldValue : '');
+const root = document.getElementById('root'), a = document.getElementById('a');
+window.log = []; window.log2 = []; window.log3 = [];
+const all = new MutationObserver((records, o) => log.push(records.map(fmt).join(' | ') + (o === all && records[0] instanceof MutationRecord ? '' : ' ?')));
+all.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true, characterData: true, characterDataOldValue: true });
+const titles = new MutationObserver((records) => log2.push(records.map(fmt).join(' | ')));
+titles.observe(a, { attributeFilter: ['title'] });
+window.step1 = () => {
+  a.setAttribute('class', 'y');
+  a.id = 'a2';
+  const s = document.createElement('span');
+  s.id = 's';
+  root.appendChild(s);
+  a.firstChild.data = 'new';
+  Promise.resolve().then(() => log.push('microtasks run first'));
+};
+window.step2 = () => {
+  a.title = 't';
+  a.setAttribute('lang', 'en');
+  a.remove();
+  a.title = 'detached';
+  root.innerHTML = '<b>1</b><i>2</i>';
+  root.firstChild.textContent = 'one';
+};
+window.step3 = () => {
+  root.setAttribute('data-x', '1');
+  const taken = all.takeRecords().map(fmt).join();
+  all.disconnect();
+  root.setAttribute('data-y', '2');
+  return taken + ' then ' + all.takeRecords().length;
+};
+const again = new MutationObserver((records) => {
+  log3.push(records.length);
+  if (log3.length < 3) root.setAttribute('data-n', String(log3.length));
+});
+window.step4 = () => {
+  again.observe(root, { attributes: true });
+  root.setAttribute('data-n', '0');
+};
+window.errors = [() => new MutationObserver(1), () => all.observe(root, {}), () => all.observe(null, { childList: true }), () => all.observe(root, { attributeOldValue: true, attributes: false })]
+  .map((f) => { try { f(); return 'ok'; } catch (e) { return e.name; } }).join();
+</script>"#,
+    )]);
+    assert_eq!(
+        h.js("log.length + log2.length"),
+        "0",
+        "loading reports nothing"
+    );
+    h.js("step1(); 0");
+    assert_eq!(
+        h.js("log.join(' // ')"),
+        "microtasks run first // attributes:a2:class=x | attributes:a2:id=a | childList:root:+1-0 | characterData:#text:text"
+    );
+    h.js("log.length = 0; step2(); 0");
+    assert_eq!(
+        h.js("log.join(' // ')"),
+        "attributes:a2:title=null | attributes:a2:lang=null | childList:root:+0-1 | childList:root:+2-1 | childList:B:+1-1"
+    );
+    // the filtered observer hears only about `title`, also once detached
+    assert_eq!(
+        h.js("log2.join(' // ')"),
+        "attributes:a2:title=null | attributes:a2:title=null"
+    );
+    assert_eq!(h.js("step3()"), "attributes:root:data-x=null then 0");
+    h.js("log.length = 0; step4(); 0");
+    assert_eq!(h.js("log3.join() + ' ' + log.length"), "1,1,1 0");
+    assert_eq!(h.js("errors"), "TypeError,TypeError,TypeError,TypeError");
+    assert_eq!(h.console(), Vec::<String>::new());
+}
+
+#[test]
+fn media_changes_and_unhandled_rejections() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><script>
+window.log = [];
+const narrow = matchMedia('(max-width: 500px)');
+narrow.addEventListener('change', (e) => log.push('change ' + e.matches + ' ' + e.media));
+narrow.addListener(() => log.push('listener ' + narrow.matches));
+matchMedia('(min-width: 100px)').onchange = () => log.push('never: it stays true');
+window.addEventListener('unhandledrejection', (e) => {
+  log.push('unhandled ' + e.reason.message + ' ' + (e.promise instanceof Promise));
+  if (e.reason.message === 'quiet') e.preventDefault();
+});
+Promise.reject(new Error('loud'));
+Promise.reject(new Error('quiet'));
+Promise.reject(new Error('caught')).catch(() => {});
+const later = Promise.reject(new Error('caught in the same task'));
+later.then(null, () => {});
+(async () => { throw new TypeError('from an async function'); })();
+</script>
+<script type=module>
+await Promise.resolve();
+throw new RangeError('module failed after an await');
+</script>"#,
+    )]);
+    h.wait("load", |h| h.core.borrow().load_fired());
+    assert_eq!(
+        h.js("log.join(' | ')"),
+        "unhandled loud true | unhandled quiet true | unhandled from an async function true"
+    );
+    let console = h.console();
+    let has = |what: &str| console.iter().any(|m| m.starts_with(what));
+    assert!(has("Uncaught (in promise) Error: loud"), "{console:?}");
+    assert!(
+        has("Uncaught (in promise) TypeError: from an async function"),
+        "{console:?}"
+    );
+    // a module script failing is an ordinary uncaught error
+    assert!(
+        has("Uncaught RangeError: module failed after an await"),
+        "{console:?}"
+    );
+    assert_eq!(console.len(), 3, "{console:?}");
+    // a narrower window flips the query, and back
+    h.js("log.length = 0");
+    let size = |width| Viewport {
+        width,
+        height: 600,
+        scale: 1.0,
+    };
+    h.tab.resize(size(400));
+    h.pump();
+    assert_eq!(
+        h.js("log.join(' | ') + ' ' + narrow.matches + ' ' + innerWidth"),
+        "change true (max-width: 500px) | listener true true 400"
+    );
+    h.tab.resize(size(800));
+    h.pump();
+    assert_eq!(
+        h.js("log.length + ' ' + log[2]"),
+        "4 change false (max-width: 500px)"
+    );
 }

@@ -220,6 +220,29 @@ A synchronous `XMLHttpRequest` runs the same state machine, but blocks: each
 HTTP exchange happens on a helper thread, the page waits at most 10 s, and
 the wait isn't charged to the script's 3 s task budget.
 
+**Storage.** `localStorage` lives in the engine (`cs-native/src/storage.rs`):
+one ordered area per origin behind a mutex, shared by every tab and saved
+to a file per origin (at most every 500 ms, atomically, and when the engine
+shuts down). Each change is also kept in a short log; a tab showing the
+same origin picks up the entries other tabs wrote and fires `storage`
+events. `sessionStorage` is the same structure owned by one tab. Documents
+without an origin (`data:`) get a `SecurityError`.
+
+**MutationObserver.** While a script observes something, the six mutating
+primitives record what they do. A record is kept only if it happens in a
+watched subtree, and it carries the watched nodes it concerned *at that
+moment* (its target and the target's ancestors), so later moves don't
+change who hears about it. After each task's microtasks, `dom.js` sorts the
+records into the observers' queues and calls them; that repeats while
+callbacks cause more records.
+
+**End of a task.** In order: microtasks, MutationObserver callbacks,
+dom.js's own sync (names assigned on `dataset` and storage objects, since
+there is no `Proxy`), then promises that were rejected and still have no
+handler: `unhandledrejection` fires, and unless a listener prevents it the
+error is logged. A module script that fails is logged as a plain uncaught
+error.
+
 **Containment.** A hostile or broken page must not take the browser down:
 - **Deadline:** each task is stopped after 3 s.
 - **Stack guard:** the parser, compiler, RegExp engine and recursive

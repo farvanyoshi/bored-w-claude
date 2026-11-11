@@ -89,6 +89,10 @@ pub(crate) struct ModState {
     started: bool,
     /// `importMeta(meta, url, base)` from dom.js.
     pub meta_hook: Option<ObjRef>,
+    /// Evaluation promises of module scripts not settled yet, with the
+    /// handles that keep them alive (so a failure is reported as an
+    /// uncaught error, not as a promise rejection).
+    evaluations: Vec<(ObjRef, u32)>,
 }
 
 // ------------------------------------------------------------ resolution
@@ -219,7 +223,26 @@ pub(crate) fn import_meta_hook(vm: &mut Vm, meta: ObjRef, key: &str) {
 
 // ------------------------------------------------------------ the loader
 
+/// Stop tracking module evaluation promises that have settled.
+pub(crate) fn forget_settled(vm: &mut Vm) {
+    let list = std::mem::take(&mut host(vm).modules.evaluations);
+    let mut pending = Vec::new();
+    for (p, pin) in list {
+        if vm.promise_result(p).is_some() {
+            natives::release(vm, pin);
+        } else {
+            pending.push((p, pin));
+        }
+    }
+    host(vm).modules.evaluations = pending;
+}
+
 impl ModState {
+    /// Is `p` the evaluation promise of a module script?
+    pub fn is_evaluation(&self, p: ObjRef) -> bool {
+        self.evaluations.iter().any(|(q, _)| *q == p)
+    }
+
     /// Graphs were added since the last pump.
     pub fn is_dirty(&self) -> bool {
         self.dirty
@@ -511,25 +534,16 @@ impl Js {
             .vm
             .module_link(id)
             .and_then(|_| self.vm.module_evaluate(id, Value::Undefined));
-        let promise = match r {
-            Ok(Value::Obj(p)) => Some(p),
-            Ok(_) => None,
-            Err(e) => {
-                self.report(&e, what);
-                None
+        match r {
+            // a rejection, now or after a top-level await, is reported at
+            // the end of the task it happens in (`Js::report_rejections`)
+            Ok(Value::Obj(p)) => {
+                let pin = natives::retain(&mut self.vm, p);
+                host(&mut self.vm).modules.evaluations.push((p, pin));
             }
-        };
-        if let Some(p) = promise {
-            // reported here rather than as an unhandled rejection
-            let t = self.vm.persist(Value::Obj(p));
-            self.end_task();
-            self.vm.unpersist(t);
-            if let Some(Err(e)) = self.vm.promise_result(p) {
-                self.vm.unhandled.retain(|&u| u != p);
-                self.report(&e, what);
-            }
-        } else {
-            self.end_task();
+            Ok(_) => {}
+            Err(e) => self.report(&e, what),
         }
+        self.end_task();
     }
 }

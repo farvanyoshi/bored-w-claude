@@ -19,6 +19,7 @@
 pub(crate) mod modules;
 mod natives;
 mod net;
+mod store;
 
 #[cfg(test)]
 pub(crate) use net::set_sync_limit;
@@ -78,6 +79,13 @@ pub(crate) struct Env {
     pub focus: Option<NodeId>,
     pub referrer: String,
     pub history_len: usize,
+    /// `localStorage` of every site (shared by the tabs), this tab's
+    /// `sessionStorage` by origin, and the tab's id for storage events.
+    pub storage: Arc<std::sync::Mutex<crate::storage::Store>>,
+    pub session: Rc<RefCell<HashMap<String, crate::storage::Area>>>,
+    pub tab_id: u64,
+    /// Wakes the engine (another tab may have something to do).
+    pub waker: cs_api::Waker,
 }
 
 /// Something JavaScript asked the tab to do.
@@ -112,6 +120,30 @@ pub(crate) enum Action {
     PrepareScript(NodeId),
 }
 
+/// What a mutating primitive did, for MutationObserver (recorded only
+/// inside watched subtrees; `dom.js` turns these into MutationRecords).
+pub(crate) enum RawMutation {
+    ChildList {
+        target: NodeId,
+        added: Vec<NodeId>,
+        removed: Vec<NodeId>,
+        prev: Option<NodeId>,
+        next: Option<NodeId>,
+    },
+    Attributes {
+        target: NodeId,
+        name: String,
+        old: Option<String>,
+    },
+    CharacterData {
+        target: NodeId,
+        old: String,
+    },
+}
+
+/// Mutations kept for one delivery; a page that makes more loses the rest.
+pub(crate) const MAX_MUTATIONS: usize = 100_000;
+
 pub(crate) struct Timer {
     pub id: u32,
     pub due: Instant,
@@ -142,6 +174,13 @@ pub(crate) struct HostState {
     pub modules: modules::ModState,
     /// Id of the last request a script started (`fetch`, XHR).
     pub next_fetch: u64,
+    /// Nodes MutationObservers watch (with how many registrations), and
+    /// what happened in or under them since the last delivery. Each record
+    /// comes with the watched nodes it concerned when it happened: its
+    /// target and the target's ancestors at that moment.
+    pub observed: HashMap<NodeId, usize>,
+    pub mutations: Vec<(Vec<NodeId>, RawMutation)>,
+    pub mutations_lost: bool,
 }
 
 /// Functions exported by `dom.js` that the tab calls.
@@ -172,6 +211,14 @@ struct Hooks {
     /// `(id, ok, status, statusText, url, redirected, type, headers, body)`:
     /// a script's request finished
     fetch_done: ObjRef,
+    /// `()` hand recorded mutations to MutationObservers
+    deliver_mutations: ObjRef,
+    /// `(key, oldValue, newValue, url)` another tab changed localStorage
+    storage_event: ObjRef,
+    /// `()` the viewport changed: `change` on media query lists
+    media_changed: ObjRef,
+    /// `(promise, reason) -> handled` a rejection nobody handles
+    unhandled_rejection: ObjRef,
 }
 
 /// Modifier bits passed to the event hooks.
@@ -278,6 +325,9 @@ impl Js {
             console: console.clone(),
             modules: modules::ModState::default(),
             next_fetch: 0,
+            observed: HashMap::new(),
+            mutations: Vec::new(),
+            mutations_lost: false,
         }));
         let n = natives::install(&mut vm);
         // only a Rust local holds the primitives while dom.js runs: root them
@@ -310,6 +360,10 @@ impl Js {
             hover: get("hover")?,
             end_task: get("endTask")?,
             fetch_done: get("fetchDone")?,
+            deliver_mutations: get("deliverMutations")?,
+            storage_event: get("storageEvent")?,
+            media_changed: get("mediaChanged")?,
+            unhandled_rejection: get("unhandledRejection")?,
         };
         // modules: the tab fetches, kelp links and evaluates
         host(&mut vm).modules.meta_hook = Some(meta_hook);
@@ -379,13 +433,24 @@ impl Js {
         self.log(LogLevel::Error, format!("Uncaught {text}"));
     }
 
-    /// Run microtasks (promise jobs) after a task.
-    // TODO(handoff) step D: after run_jobs, report vm.unhandled rejections
-    // ("Uncaught (in promise) …") and deliver MutationObserver records.
+    /// Finish a task: microtasks (promise jobs), MutationObserver
+    /// callbacks, dom.js's own end-of-task work, and rejections that
+    /// nobody handled.
     fn end_task(&mut self) {
         self.vm.run_jobs();
+        // observers may change the document again and queue microtasks
+        for _ in 0..16 {
+            if host(&mut self.vm).mutations.is_empty() {
+                break;
+            }
+            let f = Value::Obj(self.hooks.deliver_mutations);
+            let _ = self.vm.call(&f, Value::Undefined, &[]);
+            self.vm.run_jobs();
+        }
+        host(&mut self.vm).mutations.clear();
         let f = Value::Obj(self.hooks.end_task);
         let _ = self.vm.call(&f, Value::Undefined, &[]);
+        self.report_rejections();
         if self.vm.terminating {
             self.vm.terminating = false;
             self.log(
@@ -394,6 +459,60 @@ impl Js {
             );
         }
         self.vm.deadline = None;
+    }
+
+    /// Promises rejected in this task that still have no handler: fire
+    /// `unhandledrejection` and, unless a listener prevents it, log them.
+    fn report_rejections(&mut self) {
+        for _ in 0..4 {
+            let list = std::mem::take(&mut self.vm.unhandled);
+            if list.is_empty() {
+                break;
+            }
+            // off the VM's own list, they are only ours now: keep them alive
+            let pins: Vec<u32> = list
+                .iter()
+                .map(|&p| self.vm.persist(Value::Obj(p)))
+                .collect();
+            for &p in list.iter().take(100) {
+                let Some(Err(reason)) = self.vm.promise_result(p) else {
+                    continue;
+                };
+                // a module script that failed is an ordinary uncaught error
+                if host(&mut self.vm).modules.is_evaluation(p) {
+                    let text = self.vm.error_text(&reason);
+                    self.log(LogLevel::Error, format!("Uncaught {text}"));
+                    continue;
+                }
+                let f = Value::Obj(self.hooks.unhandled_rejection);
+                let handled = self
+                    .vm
+                    .call(&f, Value::Undefined, &[Value::Obj(p), reason.clone()]);
+                if !matches!(handled, Ok(Value::Bool(true))) {
+                    let text = self.vm.error_text(&reason);
+                    self.log(LogLevel::Error, format!("Uncaught (in promise) {text}"));
+                }
+            }
+            for pin in pins {
+                self.vm.unpersist(pin);
+            }
+            self.vm.run_jobs();
+        }
+        modules::forget_settled(&mut self.vm);
+    }
+
+    /// Another tab changed this site's `localStorage`.
+    pub fn storage_event(&mut self, c: &crate::storage::Change) {
+        let opt = |v: &Option<String>| v.as_deref().map(Value::str).unwrap_or(Value::Null);
+        let args = [opt(&c.key), opt(&c.old), opt(&c.new), Value::str(&c.url)];
+        let f = Value::Obj(self.hooks.storage_event);
+        self.call_hook(f, &args, "storage");
+    }
+
+    /// The viewport or zoom changed: media queries may answer differently.
+    pub fn media_changed(&mut self) {
+        let f = Value::Obj(self.hooks.media_changed);
+        self.call_hook(f, &[], "change");
     }
 
     /// Run a classic script (`file` names it in error messages).

@@ -164,7 +164,16 @@ of about 80 primitives in Rust. It covers:
   handlers.
 - **Timers:** `setTimeout`, `setInterval`, `requestAnimationFrame`.
 - **Window:** `location`, `history.pushState`, URL/URLSearchParams,
-  `DOMParser`, `atob`/`btoa`, (in-memory) `localStorage`.
+  `DOMParser`, `atob`/`btoa`, `matchMedia` (with `change` events when the
+  window is resized or zoomed).
+- **Storage:** `localStorage` is kept per site, shared by all tabs, and
+  saved under `~/.cellsurf/native-storage/` (5 MB per site; other tabs of
+  the site get `storage` events). `sessionStorage` belongs to one tab. With
+  `--temp-profile` nothing is written to disk.
+- **Observers:** `MutationObserver` reports changes scripts make to the
+  document (child lists, attributes, text).
+- **Errors:** uncaught errors and unhandled promise rejections appear in
+  the console, and pages can listen for `unhandledrejection`.
 
 **Terminal input becomes DOM events:**
 - the mouse gives `mousedown`/`mouseup`/`click`, hover gives
@@ -180,10 +189,10 @@ listener cancelled it. The `c` console evaluates in the page and shows its
 - binary bodies (`arrayBuffer()`, `responseType = 'arraybuffer'`: the
   engine has no typed arrays yet, so `TextEncoder.encode` returns a plain
   array of bytes), streams, `blob:` URLs, WebSocket;
-- persistent storage;
-- MutationObserver callbacks;
-- Proxy-based APIs: new `dataset` keys are written back at the end of each
-  task.
+- IndexedDB, Service Workers, Web Workers;
+- Proxy-based APIs: the engine has no `Proxy` yet, so new `dataset` keys
+  and names assigned on `localStorage` (`localStorage.x = 1`) take effect
+  at the end of the current task. `getItem`/`setItem` are immediate.
 
 `confirm()` returns false and `prompt()` returns null: there's no nested
 event loop for blocking dialogs. `alert()` shows a non-blocking dialog.
@@ -284,7 +293,10 @@ result, and `--jobs N` and `--timeout SECS` tune the workers.
 ## Files
 
 `~/.cellsurf/` (or `$CELLSURF_HOME`): `config`, `bookmarks`, `history`,
-`cellsurf.log`, `cef.log`, `cef-profile/`. Example `config`:
+`cellsurf.log`, `cef.log`, `cef-profile/` (Chromium's profile) and
+`native-storage/` (the native engine's `localStorage`, one file per site).
+`--temp-profile` uses a throw-away Chromium profile and keeps the native
+engine's storage in memory. Example `config`:
 
 ```ini
 engine = cef          # or native

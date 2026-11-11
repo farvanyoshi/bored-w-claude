@@ -20,8 +20,8 @@ Companion documents:
   test it, and so do `tools/`, `tests/`, `crates/kelp/tests/` and
   `crates/kelp/test262/`.
 
-Places in the code where the next steps plug in are marked
-**`TODO(handoff)`**. Find them all with `grep -rn "TODO(handoff)" crates`.
+The `TODO(handoff)` markers that used to show where M8 part 2 plugs in are
+all resolved; the remaining work is described in §4.
 
 ---
 
@@ -62,18 +62,14 @@ restart the work branch from `main` and open a new PR for the next stage.
 | PR #2 | stage 0: CI, the workspace lint policy, rustfmt everywhere, pinned toolchain |
 | PR #3 | stage 1: module scripts in the native engine; GC stress mode made real |
 | PR #4 | stage 2a: the request policy engine and `fetch` |
-| PR #5 | stage 2b: XMLHttpRequest, `FormData`, `Blob`, text codecs (and later stages, see the PR) |
+| PR #5 | stage 2b: XMLHttpRequest, `FormData`, `Blob`, text codecs |
+| PR #6 | stage 3: storage, MutationObserver, `matchMedia` changes, unhandled rejections (M8 complete); later stages follow in the same PR |
 
-**Next up: stage 3, storage, MutationObserver and small APIs (§4.D).**
-Things from stage 2 it can lean on:
-- `crates/cs-native/src/js/net.js` is where new network-ish APIs go; it is
-  compiled with `dom.js` (`dom_code` in `js/mod.rs`) and gets the dom.js
-  internals it needs through `installNet`'s third argument.
-- `crates/cs-native/src/tests.rs`: `bind`/`serve_on`/`route(..)` and
-  `hit(&seen, "METHOD /path")` for servers that record requests; `OUT`
-  and `t(name, promise)` for pages that collect results in `out`.
+**M8 (JavaScript and Web APIs in the native engine) is complete. Next up:
+stage 4, kelp conformance round 1 (§4.7).** It is engine-only work, gated
+by the test262 baseline.
 
-**Tests:** `cargo test --workspace --release` passes 184 tests.
+**Tests:** `cargo test --workspace --release` passes 191 tests.
 §1.10 has the per-crate counts.
 
 **test262** (test262 `91c70759`): **82.5%** of 37,587 runnable
@@ -239,7 +235,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
-cargo test --workspace --release            # expect: all ok, 184 tests
+cargo test --workspace --release            # expect: all ok, 191 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~20 s; must print "no regressions"
@@ -261,7 +257,7 @@ Per-crate test counts at handoff:
 | cs-gfx | 1 |
 | cs-html | 11 |
 | cs-layout | 14 |
-| cs-native | 32 (19 page tests + 6 policy + 7 request state machine) |
+| cs-native | 39 (22 page tests + 6 policy + 7 request state machine + 4 storage) |
 | cs-net | 7 + 2 server |
 | cs-paint | 1 |
 | cs-term | 26 |
@@ -517,7 +513,7 @@ name is:
 | 0 | Hygiene and CI | done | S |
 | 1 | Module scripts | done (§4.B) | S–M |
 | 2 | fetch / XHR / CORS | done (§4.C) | L |
-| 3 | Storage, MutationObserver, small APIs; close M8 | §4.D, §4.E | M |
+| 3 | Storage, MutationObserver, small APIs; close M8 | done (§4.D) | M |
 | 4 | kelp round 1: early errors, identifier escapes, private names, TDZ, namespace internals | §4.7 | M |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
 | 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
@@ -607,189 +603,50 @@ M10 (polish).
 - A user name and password given to `XMLHttpRequest.open` are not sent.
 - XML responses are parsed with the HTML parser (as `DOMParser` does).
 
-### 4.D Storage, MutationObserver, and small APIs
+### 4.D Storage, MutationObserver, and small APIs (done)
 
-**`localStorage`** (persistent, per origin, shared by all tabs of the
-engine):
-- **Store:** new `src/storage.rs` with
-  `Store { dir: Option<PathBuf>, areas: HashMap<String /*origin*/, Area>, dirty: HashSet<String>, events: Vec<StorageEvent> }`,
-  where `Area` is an ordered `Vec<(String, String)>` plus a byte count.
-- **Sharing:** put it in `Shared` as `Mutex<Store>`.
-- **Options:**
-  - add `NativeOptions.storage_dir: Option<PathBuf>`;
-  - cellsurf `main.rs` passes `paths::data_dir().join("native-storage")`,
-    or `None` with `--temp-profile` (`args.temp_profile`);
-  - tests pass a temp dir.
-- **Files:** one per origin:
-  - name: percent-encode the origin, e.g. `https%3A%2F%2Fexample.com.tsv`;
-  - lines: `key<TAB>value`, with `\\`, `\t`, `\n` escaped;
-  - loaded lazily on first access;
-  - written atomically (`.tmp` + rename) at the end of any task that
-    changed the area (`Js::end_task` → a flag → the tab flushes after
-    `js_task`).
-- **Origins:**
-  - `http(s)` → the usual origin;
-  - `file:` → one shared `file://` area (as Chrome does);
-  - opaque origins (`data:`, `about:blank`, sandboxed) → throw
-    `SecurityError` on access.
-- **Quota:** 5 MiB per origin, counted as UTF-16 code units of keys plus
-  values, ×2 bytes. `setItem` past the quota throws a `QuotaExceededError`
-  DOMException and changes nothing.
-- **Natives:** `storageLength(kind)`, `storageKey(kind, i)`,
-  `storageGet(kind, key)`, `storageSet(kind, key, value)`,
-  `storageRemove(kind, key)`, `storageClear(kind)`, where `kind` is
-  `"local"` or `"session"`. Rewrite dom.js's `Storage` class on top of
-  them. Today it's an in-memory `Map` per VM.
-- **Named properties** (`localStorage.foo = "x"`, `localStorage.foo`) need
-  a Proxy, which kelp lacks. Either document the limitation, or mirror
-  dataset's trick:
-  - define accessors for existing keys when the object is created;
-  - sync plain expando writes at the end of each task;
-  - see `touchedDatasets`/`flushDatasets` in dom.js.
+**What works:**
+- `localStorage`: per origin, shared by the engine's tabs, saved under
+  `NativeOptions::storage_dir` (cellsurf passes
+  `~/.cellsurf/native-storage`, or `None` with `--temp-profile`), 5 MiB
+  per origin with `QuotaExceededError`, `storage` events in the other tabs
+  of the origin. All `file:` pages share one area. Documents without an
+  origin get `SecurityError`.
+- `sessionStorage`: per tab and origin, kept across navigations.
+- `MutationObserver`: `childList`, `attributes`, `characterData`,
+  `subtree`, old values, `attributeFilter`, `takeRecords`, `disconnect`.
+- `matchMedia` lists fire `change` on resize and zoom; `addListener` works.
+- Unhandled promise rejections: `unhandledrejection` on `window`, then
+  `Uncaught (in promise) …` in the console unless prevented. A module
+  script that fails, also after a top-level `await`, is logged as
+  `Uncaught …`.
 
-**`sessionStorage`:**
-- per tab and origin, surviving navigations within the tab;
-- `TabCore` owns `Rc<RefCell<HashMap<String, Area>>>`, passed to the
-  natives through `Env` (add a field);
-- the same natives with `kind = "session"`;
-- same quota; not persisted.
+**How it is built:**
+- `storage.rs`: `Area` (ordered pairs + byte count), `Store` (areas by
+  origin, dirty set, a log of the last 1,000 changes with sequence numbers,
+  files written atomically at most every 500 ms and on drop).
+  `Shared.storage` holds it; `TabCore::pump_storage` flushes and turns
+  other tabs' changes into `storage` events; `next_wakeup` covers a
+  pending flush.
+- `js/store.rs`: the natives. `dom.js`'s `Storage` calls them.
+- MutationObserver: `HostState.observed` holds the watched nodes. `record`
+  in `natives.rs` keeps a mutation only if its target or an ancestor is
+  watched, and stores those watched nodes with it. `dom.js` sorts records
+  into queues (`distributeMutations`) and `Js::end_task` delivers them
+  after microtasks, up to 16 rounds.
+- `Js::report_rejections` drains `vm.unhandled` at the end of each task.
+  Module evaluation promises are tracked in `ModState.evaluations`.
 
-**`storage` event:**
-- When tab A changes `localStorage`, every *other* tab whose document has
-  the same origin gets a `StorageEvent` on `window` with `key`, `oldValue`,
-  `newValue`, `url` (A's URL) and `storageArea`. `clear()` sends a single
-  event with `key: null`.
-- Give each `TabCore` an id (a counter in `Shared`). Changes append
-  `(origin, source_tab, key, old, new, url)` to `Store.events`.
-- Each tab, in `process()`, takes the events for its origin that came from
-  other tabs. Use per-tab cursors, or move them into per-tab queues at
-  write time. Dispatch them through a dom.js hook `storageEvent(...)`.
-- `StorageEvent` doesn't exist in dom.js yet; add it next to the other
-  event classes. `PromiseRejectionEvent` and `MediaQueryListEvent`, used
-  below, are missing too.
-
-**`MutationObserver`** (dom.js has a no-op stub today):
-1. **Recording (Rust).**
-   - `HostState` gets `observers: usize` (a count of active
-     registrations, kept by dom.js through `N.observing(delta)`) and
-     `mutations: Vec<RawMutation>`.
-   - `RawMutation` is one of:
-     - `ChildList { target, added, removed, prev, next }`;
-     - `Attributes { target, name, namespace, old }`;
-     - `CharacterData { target, old }`.
-   - While `observers > 0`, every mutating native appends records:
-     `n_insert`, `n_remove`, `n_set_attr`, `n_remove_attr`, `n_set_text`
-     (textContent and data), `n_set_inner_html` (one childList record:
-     removed old kids, added new ones), and any outerHTML/
-     insertAdjacentHTML/replaceChild/normalize paths in `natives.rs`.
-   - Cap the list, e.g. 100,000 records; past that, drop and log once.
-2. **Delivery (dom.js).**
-   - `Js::end_task` runs microtasks and then calls a new dom.js hook,
-     `deliverMutations()`.
-   - The hook pulls raw records with `N.takeMutations()` (node wrappers
-     included) and matches them against registrations:
-     - `observe(target, {childList, attributes, characterData, subtree, attributeOldValue, characterDataOldValue, attributeFilter})`
-       with the spec's defaults and validation TypeErrors;
-     - subtree matching walks the target's ancestors at delivery time
-       (simplified: no transient registrations for removed subtrees;
-       document this).
-   - It builds `MutationRecord`s (`type`, `target`, `addedNodes`,
-     `removedNodes`, `previousSibling`, `nextSibling`, `attributeName`,
-     `attributeNamespace`, `oldValue`, with old values only when
-     requested).
-   - It queues them per observer and calls each callback as
-     `cb(records, observer)` in a try/catch that reports errors.
-   - It repeats while callbacks cause new records (at most ~16 rounds),
-     then runs microtasks again.
-   - `takeRecords()` returns and clears the observer's queue;
-     `disconnect()` removes its registrations and calls
-     `N.observing(-n)`.
-3. **Not recorded:** insertions made by the HTML parser while loading,
-   because the parser writes to `cs_dom` directly. Browsers do report
-   those, so document the gap.
-   - To close it later: have `Page` record parser insertions while
-     `observers > 0` by diffing child lists of open elements after each
-     parser step. Low priority.
-
-**`matchMedia` change events:**
-- dom.js keeps the `MediaQueryList`s that have `change` listeners (or
-  `onchange`), with their last `matches` value. `addListener`/
-  `removeListener` should map to `change` listeners.
-- A new hook, `mediaChanged()`, re-evaluates them (`N.media(q)`) and fires
-  `MediaQueryListEvent('change', {media, matches})` on those that flipped.
-- Call it after the `resize` event in `tab.rs` (the `TODO(handoff)` there)
-  and after zoom changes.
-
-**Unhandled promise rejections:**
-- In `Js::end_task`, after `run_jobs`, drain `vm.unhandled`. Each entry is
-  a rejected promise with no handler.
-- Log each one as `Uncaught (in promise) <error_text(reason)>`. Fire
-  `unhandledrejection` (a `PromiseRejectionEvent` with `promise` and
-  `reason`, cancelable) on `window` first, and skip the log when it was
-  canceled.
-- Watch for double reporting with `Js::run_module`, which already removes
-  its own promise.
-
-**Tests:**
-- localStorage persists across two `NativeEngine`s sharing a `storage_dir`:
-  write in one, read in a new engine;
-- quota exceeded throws `QuotaExceededError`;
-- sessionStorage is per tab and survives navigation in the tab;
-- a storage event reaches a second tab on the same origin but not the
-  writer;
-- MutationObserver: childList (append/remove/innerHTML), attributes with
-  `attributeOldValue` and `attributeFilter`, characterData, `subtree`,
-  `takeRecords`, `disconnect`, records delivered after microtasks in one
-  batch;
-- `matchMedia('(max-width: 500px)')` change on a viewport resize: the
-  harness needs a `resize` helper that calls `Tab::resize`;
-- an unhandled rejection logs once;
-- a GC-stress run.
-
-### 4.E Tests infrastructure, docs, commit for M8 part 2
-
-**HTTP fixtures for cs-native tests.**
-- Add a small server to `src/tests.rs`, modelled on
-  `crates/cs-net/tests/server.rs` and `crates/cellsurf/tests/e2e.rs::serve`:
-  `fn server(routes: fn(&ReqInfo) -> Resp) -> (port, Arc<Mutex<Vec<ReqInfo>>>)`.
-  It records every request (method, path, headers) so tests can assert on
-  `Origin`/`Cookie`/preflights.
-- Start **two** servers to get two origins: `127.0.0.1:A` and
-  `127.0.0.1:B`. Loopback counts as potentially trustworthy, so mixed
-  content doesn't interfere.
-- Add `H::open_url(url, opts)` next to `H::open`.
-
-**e2e.** Extend `native_engine_runs_page_javascript`, or add a test: a
-button whose click handler does
-`fetch('/data.json').then(r => r.json()).then(d => { document.title = d.title; })`.
-The `serve()` helper needs per-path content types for that.
-
-**Gates before committing:**
-- `cargo test --workspace --release`;
-- `KELP_GC_STRESS=7 cargo test --release -p cs-native`;
-- the test262 `--baseline` run (only if kelp changed);
-- `cargo clippy --workspace --all-targets -- -D warnings` and
-  `cargo fmt --all -- --check` (CI runs these too).
-
-**Docs:**
-- **README, "JavaScript in the native engine":**
-  - add modules, import maps, fetch/XHR, CORS, storage (and where it
-    lives: `~/.cellsurf/native-storage`), MutationObserver and matchMedia
-    events;
-  - rewrite the "Not yet" list to: Proxy, typed arrays/ArrayBuffer,
-    WebSocket, Workers, `blob:` URLs, IndexedDB, Service Workers,
-    streams;
-  - add `--temp-profile`'s effect on storage.
-- **ARCHITECTURE:**
-  - a "Module scripts" paragraph under "JavaScript in the native engine"
-    (the loader flow above);
-  - a "Network policy" paragraph summarising `cors.rs` (the rules in its
-    doc comment).
-- **This file:** mark B–E done or delete them.
-- Remove the `TODO(handoff)` markers you resolved.
-
-**Commit:** "M8 (part 2): module scripts, fetch/XHR with CORS, storage,
-MutationObserver". Body: a bullet list plus the test summary. Then push.
+**Known gaps:**
+- No `Proxy` in kelp: `localStorage.name = v`, `delete localStorage.name`
+  and new `dataset` keys are carried over at the end of the task (reads
+  through accessors are live). Stage 7 replaces this.
+- The HTML parser's insertions while a page loads are not reported to
+  observers.
+- A node removed from a watched subtree stops being reported to subtree
+  observers at once (browsers keep reporting until the end of the task).
+- `storage` events are dropped for a tab that falls more than 1,000 changes
+  behind.
 
 ### 4.6 M9: native layout depth
 

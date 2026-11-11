@@ -12,6 +12,7 @@ mod cors;
 mod fetch;
 mod js;
 mod page;
+mod storage;
 mod tab;
 #[cfg(test)]
 mod tests;
@@ -37,9 +38,10 @@ pub struct NativeOptions {
     /// Override the User-Agent (default: cs_net's honest native-engine UA).
     pub user_agent: Option<String>,
     /// Don't run page scripts (`--no-js`).
-    // TODO(handoff) step D: `storage_dir: Option<PathBuf>` for
-    // localStorage (None = in memory, e.g. --temp-profile).
     pub disable_javascript: bool,
+    /// Where `localStorage` is saved, one file per site. None keeps it in
+    /// memory only (e.g. `--temp-profile`).
+    pub storage_dir: Option<PathBuf>,
 }
 
 pub(crate) struct Shared {
@@ -47,6 +49,8 @@ pub(crate) struct Shared {
     pub fonts: Arc<FontDb>,
     pub waker: Waker,
     pub opts: NativeOptions,
+    /// Every site's `localStorage`, shared by the tabs.
+    pub storage: Arc<Mutex<storage::Store>>,
 }
 
 pub type DecodeResult = (u64, Result<cs_codec::RgbaImage, String>);
@@ -121,12 +125,14 @@ impl NativeEngine {
             client.user_agent = ua.clone();
         }
         let fonts = Arc::new(FontDb::system());
+        let storage = Arc::new(Mutex::new(storage::Store::new(opts.storage_dir.clone())));
         NativeEngine {
             shared: Arc::new(Shared {
                 client: Arc::new(client),
                 fonts,
                 waker,
                 opts,
+                storage,
             }),
             tabs: Vec::new(),
         }
