@@ -368,6 +368,38 @@
     get total() { return this[I].total; }
   }
 
+  const orNull = (v) => (v === undefined || v === null ? null : String(v));
+  class StorageEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      init = init || {};
+      Object.assign(this[I], { key: orNull(init.key), oldValue: orNull(init.oldValue), newValue: orNull(init.newValue), url: init.url === undefined ? "" : String(init.url), storageArea: init.storageArea || null });
+    }
+    get key() { return this[I].key; }
+    get oldValue() { return this[I].oldValue; }
+    get newValue() { return this[I].newValue; }
+    get url() { return this[I].url; }
+    get storageArea() { return this[I].storageArea; }
+  }
+  class PromiseRejectionEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      init = init || {};
+      Object.assign(this[I], { promise: init.promise, reason: init.reason });
+    }
+    get promise() { return this[I].promise; }
+    get reason() { return this[I].reason; }
+  }
+  class MediaQueryListEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      init = init || {};
+      Object.assign(this[I], { media: init.media === undefined ? "" : String(init.media), matches: !!init.matches });
+    }
+    get media() { return this[I].media; }
+    get matches() { return this[I].matches; }
+  }
+
   // ---------------------------------------------------------- EventTarget
 
   const isNode = (v) => v instanceof Node;
@@ -2821,28 +2853,84 @@
   }
   const screen = Object.create(Screen.prototype);
 
-  // TODO(handoff) step D: localStorage persisted per origin through
-  // natives (shared by tabs, 5 MB quota, storage events); sessionStorage
-  // per tab. Today both are in-memory Maps.
+  // localStorage (per site, shared by tabs, saved to disk) and
+  // sessionStorage (per tab) live in the engine; `this[I]` is "local" or
+  // "session".
+  //
+  // There is no Proxy, so `storage.name` works through an accessor defined
+  // for every stored key (`STORED` lists them), and a plain assignment to a
+  // new name, or a `delete`, is carried over at the end of the task.
+  const STORED = Symbol("stored");
   class Storage {
     constructor() { illegal(); }
-    get length() { return this[I].size; }
-    key(i) { return [...this[I].keys()][i >>> 0] ?? null; }
-    getItem(k) {
-      const v = this[I].get(String(k));
-      return v === undefined ? null : v;
+    get length() { return N.storageLength(this[I]); }
+    key(i) { return N.storageKey(this[I], i >>> 0); }
+    getItem(k) { return N.storageGet(this[I], String(k)); }
+    setItem(k, v) {
+      N.storageSet(this[I], String(k), String(v));
+      syncStorage(this);
     }
-    setItem(k, v) { this[I].set(String(k), String(v)); }
-    removeItem(k) { this[I].delete(String(k)); }
-    clear() { this[I].clear(); }
+    removeItem(k) {
+      N.storageRemove(this[I], String(k));
+      syncStorage(this);
+    }
+    clear() {
+      N.storageClear(this[I]);
+      syncStorage(this);
+    }
   }
-  const storage = () => {
+  // make the accessors match the stored keys
+  const syncStorage = (st) => {
+    const have = st[STORED];
+    const want = new Set(N.storageKeys(st[I]).filter((k) => !(k in Storage.prototype)));
+    for (const k of [...have]) {
+      if (want.has(k)) continue;
+      have.delete(k);
+      delete st[k];
+    }
+    for (const k of want) {
+      if (have.has(k)) continue;
+      have.add(k);
+      Object.defineProperty(st, k, { configurable: true, enumerable: true, get: () => N.storageGet(st[I], k), set: (v) => st.setItem(k, v) });
+    }
+  };
+  // end of task: plain properties scripts assigned become items, deleted
+  // accessors remove theirs
+  const adoptStorageProps = (st) => {
+    const have = st[STORED];
+    if (!have) return;
+    for (const k of [...have]) {
+      if (Object.prototype.hasOwnProperty.call(st, k)) continue;
+      have.delete(k);
+      N.storageRemove(st[I], k);
+    }
+    for (const k of Object.keys(st)) {
+      const d = Object.getOwnPropertyDescriptor(st, k);
+      if (!d || !("value" in d)) continue;
+      delete st[k];
+      try {
+        st.setItem(k, d.value);
+      } catch (e) {
+        reportError(e);
+      }
+    }
+  };
+  const storage = (kind) => {
     const s = Object.create(Storage.prototype);
-    hidden(s, I, new Map());
+    hidden(s, I, kind);
     return s;
   };
-  const localStorage = storage();
-  const sessionStorage = storage();
+  const localStorage = storage("local");
+  const sessionStorage = storage("session");
+  // first use: throws SecurityError for documents without an origin
+  const openStorage = (st) => {
+    if (!st[STORED]) {
+      N.storageLength(st[I]);
+      hidden(st, STORED, new Set());
+      syncStorage(st);
+    }
+    return st;
+  };
 
   const performance = Object.assign(new EventTarget(), {
     now: () => N.now(),
@@ -2874,27 +2962,119 @@
     return [x === undefined ? cur[0] : +x, y === undefined ? cur[1] : +y];
   };
 
-  // TODO(handoff) step D: `change` events (and addListener) when the
-  // result flips on resize/zoom.
+  // the lists made last, re-checked when the viewport changes
+  const mediaLists = [];
   class MediaQueryList extends EventTarget {
     constructor() { super(); illegal(); }
     get media() { return this[I].q; }
     get matches() { return N.media(this[I].q); }
-    addListener() {}
-    removeListener() {}
+    addListener(cb) {
+      if (typeof cb === "function") this.addEventListener("change", cb);
+    }
+    removeListener(cb) { this.removeEventListener("change", cb); }
   }
   defineHandlers(MediaQueryList.prototype, ["change"]);
 
-  // TODO(handoff) step D: real records from the mutation natives,
-  // delivered after each task's microtasks.
+  // MutationObserver: the engine records what the mutating primitives do
+  // inside watched subtrees (`N.observing` names the watched nodes), with
+  // the watched nodes each change concerned when it happened. Records are
+  // sorted into the observers' queues and delivered after each task's
+  // microtasks.
+  const observers = new Set();
+  class MutationRecord {
+    constructor() { illegal(); }
+  }
+  const mutationRecord = (m, withOld) => {
+    const r = Object.create(MutationRecord.prototype);
+    const kind = m[0];
+    return Object.assign(r, {
+      type: kind === 0 ? "childList" : kind === 1 ? "attributes" : "characterData",
+      target: m[1],
+      addedNodes: kind === 0 ? m[3] : [],
+      removedNodes: kind === 0 ? m[4] : [],
+      previousSibling: kind === 0 ? m[5] : null,
+      nextSibling: kind === 0 ? m[6] : null,
+      attributeName: kind === 1 ? m[3] : null,
+      attributeNamespace: null,
+      oldValue: withOld ? (kind === 1 ? m[4] : m[3]) : null,
+    });
+  };
   class MutationObserver {
     constructor(cb) {
       if (typeof cb !== "function") throw new TypeError("Failed to construct 'MutationObserver': parameter 1 is not of type 'MutationCallback'.");
+      hidden(this, I, { cb, regs: [], queue: [] });
     }
-    observe() {}
-    disconnect() {}
-    takeRecords() { return []; }
+    observe(target, options) {
+      const fail = (why) => new TypeError("Failed to execute 'observe' on 'MutationObserver': " + why);
+      if (!isNode(target)) throw fail("parameter 1 is not of type 'Node'.");
+      const o = options === undefined || options === null ? {} : options;
+      let attributes = o.attributes, characterData = o.characterData;
+      if (attributes === undefined && (o.attributeOldValue !== undefined || o.attributeFilter !== undefined)) attributes = true;
+      if (characterData === undefined && o.characterDataOldValue !== undefined) characterData = true;
+      if (!o.childList && !attributes && !characterData) throw fail("The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
+      if (o.attributeOldValue && !attributes) throw fail("The options object may only set 'attributeOldValue' to true when 'attributes' is true or not present.");
+      if (o.attributeFilter !== undefined && !attributes) throw fail("The options object may only set 'attributeFilter' when 'attributes' is true or not present.");
+      if (o.characterDataOldValue && !characterData) throw fail("The options object may only set 'characterDataOldValue' to true when 'characterData' is true or not present.");
+      const reg = {
+        target, childList: !!o.childList, attributes: !!attributes, characterData: !!characterData, subtree: !!o.subtree,
+        attributeOldValue: !!o.attributeOldValue, characterDataOldValue: !!o.characterDataOldValue,
+        attributeFilter: o.attributeFilter === undefined ? null : [...o.attributeFilter].map(String),
+      };
+      const s = this[I];
+      const i = s.regs.findIndex((r) => r.target === target);
+      if (i >= 0) s.regs[i] = reg;
+      else {
+        s.regs.push(reg);
+        N.observing(target, 1);
+      }
+      observers.add(this);
+    }
+    disconnect() {
+      const s = this[I];
+      for (const r of s.regs) N.observing(r.target, -1);
+      s.regs = [];
+      s.queue = [];
+      observers.delete(this);
+    }
+    takeRecords() {
+      distributeMutations();
+      const s = this[I];
+      const q = s.queue;
+      s.queue = [];
+      return q;
+    }
   }
+  // sort what the engine recorded into the observers' queues
+  const distributeMutations = () => {
+    for (const m of N.takeMutations()) {
+      const kind = m[0], target = m[1], scope = m[2];
+      for (const ob of observers) {
+        let matched = false, withOld = false;
+        for (const r of ob[I].regs) {
+          if (r.target !== target && !(r.subtree && scope.includes(r.target))) continue;
+          if (kind === 0 ? !r.childList : kind === 1 ? !r.attributes || (r.attributeFilter && !r.attributeFilter.includes(m[3])) : !r.characterData) continue;
+          matched = true;
+          if (kind === 1 ? r.attributeOldValue : kind === 2 && r.characterDataOldValue) withOld = true;
+        }
+        if (matched) ob[I].queue.push(mutationRecord(m, withOld));
+      }
+    }
+  };
+  const deliverMutations = () => {
+    distributeMutations();
+    for (const ob of [...observers]) {
+      const s = ob[I];
+      if (!s.queue.length) continue;
+      const q = s.queue;
+      s.queue = [];
+      try {
+        s.cb.call(ob, q, ob);
+      } catch (e) {
+        reportError(e);
+      }
+    }
+  };
+
   // lazy-loading code waits for these: report every target as visible once
   class IntersectionObserver {
     constructor(cb, opts) {
@@ -3138,8 +3318,8 @@
     navigator: { get: () => navigator },
     clientInformation: { get: () => navigator },
     screen: { get: () => screen },
-    localStorage: { get: () => localStorage },
-    sessionStorage: { get: () => sessionStorage },
+    localStorage: { get: () => openStorage(localStorage) },
+    sessionStorage: { get: () => openStorage(sessionStorage) },
     performance: { get: () => performance },
     customElements: { get: () => customElements },
     crypto: { get: () => crypto },
@@ -3193,7 +3373,10 @@
     },
     matchMedia(q) {
       const m = Object.create(MediaQueryList.prototype);
-      hidden(m, I, { q: String(q) });
+      q = String(q);
+      hidden(m, I, { q, last: N.media(q) });
+      mediaLists.push(m);
+      if (mediaLists.length > 256) mediaLists.shift();
       return m;
     },
     alert: (m) => N.alert(m === undefined ? "" : String(m)),
@@ -3243,7 +3426,8 @@
 
   const classes = {
     DOMException, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent,
-    SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, EventTarget, Node, Element,
+    SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent,
+    MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
     HTMLElement, SVGElement, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
     HTMLDocument, NodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
     DOMRect, DOMRectReadOnly, Range, Selection, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
@@ -3341,6 +3525,28 @@
     },
     endTask() {
       if (touchedDatasets.size) flushDatasets();
+      adoptStorageProps(localStorage);
+      adoptStorageProps(sessionStorage);
+    },
+    deliverMutations,
+    // another tab changed this site's localStorage (key null: clear())
+    storageEvent(key, oldValue, newValue, url) {
+      if (localStorage[STORED]) syncStorage(localStorage);
+      fire(G, new StorageEvent("storage", { key, oldValue, newValue, url, storageArea: localStorage }));
+    },
+    // the viewport changed: tell media query lists whose answer flipped
+    mediaChanged() {
+      for (const m of [...mediaLists]) {
+        const matches = N.media(m[I].q);
+        if (matches === m[I].last) continue;
+        m[I].last = matches;
+        fire(m, new MediaQueryListEvent("change", { media: m[I].q, matches }));
+      }
+    },
+    // a promise was rejected and nobody handles it; true when a listener
+    // called preventDefault()
+    unhandledRejection(promise, reason) {
+      return !fire(G, new PromiseRejectionEvent("unhandledrejection", { promise, reason, cancelable: true }));
     },
     fetchDone: net.hooks.fetchDone,
     // import.meta for a module: its URL and resolve() through the import map

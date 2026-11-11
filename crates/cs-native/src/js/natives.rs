@@ -11,7 +11,7 @@ use cs_dom::{Document, Namespace, NodeData, NodeId, ROOT};
 use cs_net::url::Url;
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
-use super::{host, Action};
+use super::{host, Action, RawMutation, MAX_MUTATIONS};
 use crate::page::{self, Page, ScriptKind};
 
 /// The host data of a node wrapper.
@@ -147,7 +147,7 @@ fn wrap_all(vm: &mut Vm, ids: Vec<NodeId>) -> Value {
 }
 
 /// A DOMException with `name`.
-fn dom_err(vm: &mut Vm, name: &str, msg: &str) -> Value {
+pub(crate) fn dom_err(vm: &mut Vm, name: &str, msg: &str) -> Value {
     let f = host(vm).protos.as_ref().map(|p| p.dom_error);
     match f {
         Some(f) => match vm.call(&Value::Obj(f), Value::Undefined, &[s(name), s(msg)]) {
@@ -164,6 +164,99 @@ fn array_of(vm: &mut Vm, v: Vec<Value>) -> Value {
 fn nums(vm: &mut Vm, v: &[f64]) -> Value {
     let v: Vec<Value> = v.iter().map(|&x| Value::Num(x)).collect();
     array_of(vm, v)
+}
+
+/// Is any MutationObserver registered (so mutations must be recorded)?
+fn observed(vm: &mut Vm) -> bool {
+    !host(vm).observed.is_empty()
+}
+
+/// Record a mutation of `target` for the observers, if it happened in a
+/// watched subtree: the watched nodes among the target and its ancestors
+/// right now decide who hears about it (a node changed before it is
+/// inserted somewhere watched is nobody's business).
+fn record(vm: &mut Vm, target: NodeId, m: RawMutation) {
+    let st = host(vm);
+    let Some(page) = st.page.as_ref() else { return };
+    let d = &page.doc;
+    let scope: Vec<NodeId> = std::iter::once(target)
+        .chain(d.ancestors(target))
+        .filter(|n| st.observed.contains_key(n))
+        .collect();
+    if scope.is_empty() {
+        return;
+    }
+    if st.mutations.len() < MAX_MUTATIONS {
+        st.mutations.push((scope, m));
+    } else if !st.mutations_lost {
+        st.mutations_lost = true;
+        log(
+            vm,
+            cs_api::LogLevel::Warn,
+            format!("MutationObserver: more than {MAX_MUTATIONS} changes in one task; the rest are not reported"),
+        );
+    }
+}
+
+/// `observing(node, delta)`: MutationObserver registrations on `node`
+/// were added or removed.
+fn n_observing(vm: &mut Vm, c: &Call) -> JsResult {
+    let node = arg_node(vm, c, 0)?;
+    let delta = arg_num(vm, c, 1)? as i64;
+    let st = host(vm);
+    let count = st.observed.get(&node).copied().unwrap_or(0) as i64 + delta;
+    if count > 0 {
+        st.observed.insert(node, count as usize);
+    } else {
+        st.observed.remove(&node);
+    }
+    if st.observed.is_empty() {
+        st.mutations.clear();
+    }
+    Ok(Value::Undefined)
+}
+
+/// `takeMutations()`: what happened since the last call. Each entry starts
+/// with `kind, target, scope` (the watched nodes it concerned), then
+/// `added, removed, prev, next` (kind 0, child list), `name, old` (kind 1,
+/// attribute) or `old` (kind 2, text).
+fn n_take_mutations(vm: &mut Vm, _c: &Call) -> JsResult {
+    let list = std::mem::take(&mut host(vm).mutations);
+    host(vm).mutations_lost = false;
+    let mut out = Vec::with_capacity(list.len());
+    for (scope, m) in list {
+        let scope = wrap_all(vm, scope);
+        let fields = match m {
+            RawMutation::ChildList {
+                target,
+                added,
+                removed,
+                prev,
+                next,
+            } => {
+                let t = wrap(vm, target);
+                let a = wrap_all(vm, added);
+                let r = wrap_all(vm, removed);
+                let p = prev.map(|n| wrap(vm, n)).unwrap_or(Value::Null);
+                let n = next.map(|n| wrap(vm, n)).unwrap_or(Value::Null);
+                vec![Value::Num(0.0), t, scope, a, r, p, n]
+            }
+            RawMutation::Attributes { target, name, old } => {
+                vec![
+                    Value::Num(1.0),
+                    wrap(vm, target),
+                    scope,
+                    s(&name),
+                    opt_s(old.as_deref()),
+                ]
+            }
+            RawMutation::CharacterData { target, old } => {
+                vec![Value::Num(2.0), wrap(vm, target), scope, s(&old)]
+            }
+        };
+        out.push(array_of(vm, fields));
+    }
+    Ok(array_of(vm, out))
 }
 
 fn push_action(vm: &mut Vm, a: Action) {
@@ -345,11 +438,33 @@ fn n_set_text(vm: &mut Vm, c: &Call) -> JsResult {
     } else {
         arg_str(vm, c, 1)?
     };
+    let watch = observed(vm);
     let d = doc(vm);
-    match &d.node(n).data {
-        NodeData::Text(_) | NodeData::Comment(_) => d.set_text(n, &t),
-        NodeData::Element(_) | NodeData::Fragment => d.set_text_content(n, &t),
-        _ => {}
+    let change = match &d.node(n).data {
+        NodeData::Text(old) | NodeData::Comment(old) => {
+            let old = watch.then(|| old.clone());
+            d.set_text(n, &t);
+            old.map(|old| RawMutation::CharacterData { target: n, old })
+        }
+        NodeData::Element(_) | NodeData::Fragment => {
+            let removed: Vec<NodeId> = if watch {
+                d.children(n).collect()
+            } else {
+                Vec::new()
+            };
+            d.set_text_content(n, &t);
+            watch.then(|| RawMutation::ChildList {
+                target: n,
+                added: d.children(n).collect(),
+                removed,
+                prev: None,
+                next: None,
+            })
+        }
+        _ => None,
+    };
+    if let Some(m) = change {
+        record(vm, n, m);
     }
     Ok(Value::Undefined)
 }
@@ -432,7 +547,19 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
             *host(vm).wanted.entry(ev.to_string()).or_default() += 1;
         }
     }
+    let old = observed(vm).then(|| doc(vm).attr(n, &name).map(str::to_string));
     doc(vm).set_attr(n, &name, &value);
+    if let Some(old) = old {
+        record(
+            vm,
+            n,
+            RawMutation::Attributes {
+                target: n,
+                name,
+                old,
+            },
+        );
+    }
     Ok(Value::Undefined)
 }
 
@@ -440,8 +567,19 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let name = arg_str(vm, c, 1)?;
     let name = attr_name(vm, n, name);
-    if doc(vm).attr(n, &name).is_some() {
+    if let Some(old) = doc(vm).attr(n, &name).map(str::to_string) {
         doc(vm).remove_attr(n, &name);
+        if observed(vm) {
+            record(
+                vm,
+                n,
+                RawMutation::Attributes {
+                    target: n,
+                    name,
+                    old: Some(old),
+                },
+            );
+        }
     }
     Ok(Value::Undefined)
 }
@@ -662,13 +800,59 @@ fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
     if reference == Some(child) {
         return Ok(c.arg(1));
     }
+    let watch = observed(vm);
+    // moving a node takes it out of where it was
+    if watch {
+        if let Some((from, m)) = removal_of(doc(vm), child) {
+            record(vm, from, m);
+        }
+    }
     doc(vm).insert_before(parent, child, reference);
+    if watch {
+        if let Some(&first) = moved.first() {
+            let prev = doc(vm).node(first).prev_sibling;
+            record(
+                vm,
+                parent,
+                RawMutation::ChildList {
+                    target: parent,
+                    added: moved.clone(),
+                    removed: Vec::new(),
+                    prev,
+                    next: reference,
+                },
+            );
+        }
+    }
     run_inserted_scripts(vm, &moved);
     Ok(c.arg(1))
 }
 
+/// The parent `n` is about to leave and the record for it (None for a
+/// node without a parent, and for fragments, whose children move instead).
+fn removal_of(d: &Document, n: NodeId) -> Option<(NodeId, RawMutation)> {
+    if matches!(d.node(n).data, NodeData::Fragment) {
+        return None;
+    }
+    let parent = d.parent(n)?;
+    let m = RawMutation::ChildList {
+        target: parent,
+        added: Vec::new(),
+        removed: vec![n],
+        prev: d.node(n).prev_sibling,
+        next: d.node(n).next_sibling,
+    };
+    Some((parent, m))
+}
+
 fn n_remove(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
+    // recorded first: afterwards the node has no watched ancestors
+    if observed(vm) {
+        if let Some((from, m)) = removal_of(doc(vm), n) {
+            record(vm, from, m);
+        }
+    }
     doc(vm).detach(n);
     Ok(Value::Undefined)
 }
@@ -723,8 +907,8 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let html = arg_str(vm, c, 1)?;
     let d = doc(vm);
-    let kids: Vec<NodeId> = d.children(n).collect();
-    for k in kids {
+    let removed: Vec<NodeId> = d.children(n).collect();
+    for &k in &removed {
         d.detach(k);
     }
     let context = if matches!(d.node(n).data, NodeData::Element(_)) {
@@ -737,6 +921,19 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
         d.append_child(n, k);
     }
     mark_scripts(vm, &nodes);
+    if observed(vm) && !(removed.is_empty() && nodes.is_empty()) {
+        record(
+            vm,
+            n,
+            RawMutation::ChildList {
+                target: n,
+                added: nodes,
+                removed,
+                prev: None,
+                next: None,
+            },
+        );
+    }
     Ok(Value::Undefined)
 }
 
@@ -1814,6 +2011,15 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("log", 2, n_log),
         ("now", 0, n_now),
         ("resolveModule", 2, super::modules::n_resolve_module),
+        ("observing", 2, n_observing),
+        ("takeMutations", 0, n_take_mutations),
+        ("storageLength", 1, super::store::n_length),
+        ("storageKey", 2, super::store::n_key),
+        ("storageKeys", 1, super::store::n_keys),
+        ("storageGet", 2, super::store::n_get),
+        ("storageSet", 3, super::store::n_set),
+        ("storageRemove", 2, super::store::n_remove),
+        ("storageClear", 1, super::store::n_clear),
         ("fetchStart", 1, super::net::n_fetch_start),
         ("fetchCancel", 1, super::net::n_fetch_cancel),
         ("fetchSync", 1, super::net::n_fetch_sync),

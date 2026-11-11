@@ -25,6 +25,8 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/fetch.rs` | one script request as a state machine without I/O (`FetchPlan`): preflight, hop-by-hop redirects, credentials, what the script may see |
 | `src/js/net.rs` | natives behind `fetch` and XHR (`fetchStart`, `fetchCancel`, the blocking `fetchSync`, `formEntries`, UTF-8 and charset helpers) and `Js::fetch_done` |
 | `src/js/net.js` | `Headers`, `Request`, `Response`, `fetch`, `XMLHttpRequest`, `Blob`/`File`, `FormData` (multipart), `FileReader`, `TextEncoder`/`TextDecoder`, `sendBeacon`; compiled together with `dom.js` |
+| `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
+| `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
 | `src/tests.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 
 How it works: ARCHITECTURE.md, "JavaScript in the native engine". The
@@ -42,17 +44,15 @@ containment.
 - module scripts, import maps, `import()` and `import.meta`, with CORS for
   cross-origin modules;
 - `fetch` and `XMLHttpRequest` (async and sync) with the same-origin policy,
-  CORS and preflights; `FormData`, `Blob`, `FileReader`, text codecs.
 
-**Next (M8 part 2), planned step by step in
-[HANDOFF.md §4](../../HANDOFF.md):**
-- persistent `localStorage`/`sessionStorage`;
-- MutationObserver;
-- `matchMedia` change events.
+  CORS and preflights; `FormData`, `Blob`, `FileReader`, text codecs;
+- `localStorage` (persistent, shared by tabs, `storage` events) and
+  `sessionStorage`; `MutationObserver`; `matchMedia` change events;
+  unhandled-rejection reporting.
 
-`grep -rn "TODO(handoff)" src` lists every place where that work plugs in.
-
-**Later (M9):** inner scrolling, CSS grid, transforms, SVG, WebP.
+**Next:** see the order of work in [HANDOFF.md §4](../../HANDOFF.md).
+Layout comes after the JavaScript engine round: inner scrolling, CSS grid,
+transforms, SVG, WebP.
 
 ## Rules for changes here
 

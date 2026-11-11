@@ -11,7 +11,7 @@ step-by-step plan for the remaining work.
 | to use cellsurf | [`README.md`](README.md) |
 | how it fits together | [`ARCHITECTURE.md`](ARCHITECTURE.md) |
 | what each crate contains | [`crates/README.md`](crates/README.md), then each crate's `README.md` |
-| what to work on next | [`HANDOFF.md` §4](HANDOFF.md), and `grep -rn "TODO(handoff)" crates` |
+| what to work on next | [`HANDOFF.md` §4](HANDOFF.md) |
 | JavaScript conformance | [`crates/kelp/test262/`](crates/kelp/test262/) |
 
 ## The short version of the rules

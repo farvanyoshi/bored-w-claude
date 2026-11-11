@@ -9,7 +9,7 @@ mod scripting;
 pub use scripting::in_js_task;
 
 use std::cell::{Ref, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -95,6 +95,11 @@ pub(crate) struct TabCore {
     /// Id of the current document (see [`HistEntry::doc`]).
     doc_seq: u64,
     next_dialog: u64,
+    /// This tab's id for `storage` events, its `sessionStorage` by origin,
+    /// and the last `localStorage` change it has seen.
+    tab_id: u64,
+    session: Rc<RefCell<HashMap<String, crate::storage::Area>>>,
+    storage_seen: u64,
 }
 
 fn esc(s: &str) -> String {
@@ -139,6 +144,10 @@ impl TabCore {
     pub fn new(shared: Arc<Shared>, viewport: Viewport) -> TabCore {
         let fetcher = Rc::new(Fetcher::new(shared.client.clone(), 6, shared.waker.clone()));
         let decoder = Decoder::new(2, shared.waker.clone());
+        let (tab_id, storage_seen) = {
+            let mut s = shared.storage.lock().unwrap_or_else(|e| e.into_inner());
+            (s.new_tab(), s.seq())
+        };
         TabCore {
             shared,
             fetcher,
@@ -175,6 +184,9 @@ impl TabCore {
             focus_value: None,
             doc_seq: 0,
             next_dialog: 0,
+            tab_id,
+            session: Rc::default(),
+            storage_seen,
         }
     }
 
@@ -424,6 +436,13 @@ impl TabCore {
             .as_ref()
             .map(|p| p.url.without_fragment().to_string())
             .unwrap_or_default();
+        // the new document hears only about storage changes from now on
+        self.storage_seen = self
+            .shared
+            .storage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .seq();
         // a fresh VM per document
         self.js = None;
         if self.javascript_enabled() {
@@ -529,6 +548,7 @@ impl TabCore {
         }
         self.pump_scripts();
         self.pump_fetches();
+        self.pump_storage();
         self.pump_timers();
         if let Some(t) = self.restyle_at {
             if Instant::now() >= t {
@@ -555,6 +575,16 @@ impl TabCore {
         }
         if let Some(j) = self.js_wakeup() {
             t = Some(t.map_or(j, |x| x.min(j)));
+        }
+        // localStorage waiting to be saved
+        let flush = self
+            .shared
+            .storage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush_due();
+        if let Some(f) = flush {
+            t = Some(t.map_or(f, |x| x.min(f)));
         }
         t
     }
@@ -2257,9 +2287,10 @@ impl Tab for NativeTab {
         c.frame = Frame::new(viewport.width.max(1), viewport.height.max(1));
         c.relayout_all();
         if c.js_on() {
-            // TODO(handoff) step D: re-evaluate matchMedia lists here and
-            // fire `change` on the ones that flipped.
-            c.js_task(|js| js.simple(None, "resize", false, false));
+            c.js_task(|js| {
+                js.simple(None, "resize", false, false);
+                js.media_changed();
+            });
         }
     }
 
@@ -2287,6 +2318,13 @@ impl Tab for NativeTab {
         if (c.zoom - z).abs() > 0.001 {
             c.zoom = z;
             c.relayout_all();
+            if c.js_on() {
+                // zooming changes the viewport in CSS pixels
+                c.js_task(|js| {
+                    js.simple(None, "resize", false, false);
+                    js.media_changed();
+                });
+            }
         }
     }
 

@@ -63,6 +63,10 @@ impl TabCore {
             focus: self.focus,
             referrer: self.referrer.clone(),
             history_len: self.history.len(),
+            storage: self.shared.storage.clone(),
+            session: self.session.clone(),
+            tab_id: self.tab_id,
+            waker: self.shared.waker.clone(),
         }
     }
 
@@ -467,6 +471,42 @@ impl TabCore {
             for (id, outcome) in done {
                 self.js_task(|js| js.fetch_done(id, outcome));
             }
+        }
+    }
+
+    /// `localStorage`: save what changed (not more often than the store
+    /// allows) and fire `storage` events for changes other tabs made to
+    /// this page's site.
+    pub(super) fn pump_storage(&mut self) {
+        let origin = self
+            .page
+            .as_ref()
+            .and_then(|p| crate::storage::storage_origin(&p.url));
+        let (changes, errors) = {
+            let mut store = self
+                .shared
+                .storage
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let errors = match store.flush_due() {
+                Some(at) if at <= Instant::now() => store.flush(),
+                _ => Vec::new(),
+            };
+            let seq = store.seq();
+            let changes = match &origin {
+                Some(o) if seq != self.storage_seen => {
+                    store.changes_for(self.storage_seen, o, self.tab_id)
+                }
+                _ => Vec::new(),
+            };
+            self.storage_seen = seq;
+            (changes, errors)
+        };
+        for e in errors {
+            self.log(LogLevel::Warn, e);
+        }
+        for c in changes {
+            self.js_task(|js| js.storage_event(&c));
         }
     }
 
