@@ -1850,6 +1850,15 @@ impl Parser {
                 let T::Regex { body, flags } = self.tok.t.clone() else {
                     unreachable!()
                 };
+                // a bad pattern or flag is an early error, not one for
+                // the moment the literal is evaluated
+                let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+                let Some(parsed) = crate::regex::Flags::parse(&units(&flags)) else {
+                    return Err(self.err(&format!("Invalid regular expression flags '{flags}'")));
+                };
+                if let Err(why) = crate::regex::Regex::new(&units(&body), parsed) {
+                    return Err(self.err(&format!("Invalid regular expression: /{body}/: {why}")));
+                }
                 self.bump()?;
                 Ok(Expr::Regex(body, flags))
             }
@@ -2131,13 +2140,15 @@ pub fn parse_module(src: &str) -> Result<Module, SyntaxError> {
         named_expr: false,
         fields: None,
     };
-    Ok(Module {
+    let module = Module {
         func: Rc::new(func),
         imports: p.imports,
         exports: p.exports,
         requests: p.requests,
         source: p.source,
-    })
+    };
+    crate::early::check_module(&module)?;
+    Ok(module)
 }
 
 impl Parser {
@@ -2571,7 +2582,9 @@ impl Parser {
 
 pub fn parse(src: &str) -> Result<Program, SyntaxError> {
     let _entry = crate::stack::Entry::new();
-    Parser::new(src)?.parse_program()
+    let program = Parser::new(src)?.parse_program()?;
+    crate::early::check_program(&program)?;
+    Ok(program)
 }
 
 #[cfg(test)]

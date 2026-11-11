@@ -94,8 +94,28 @@ const PUNCTS: &[&str] = &[
     "&", "|", "^", "!", "~", "?", ":", "=", ".", "@",
 ];
 
+/// Unicode's Other_ID_Start: not letters, but allowed to start identifiers.
+fn other_id_start(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1885 | 0x1886 | 0x2118 | 0x212E | 0x309B | 0x309C
+    )
+}
+
+/// Other_ID_Continue and connector punctuation (Pc).
+fn other_id_continue(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00B7 | 0x0387 | 0x1369..=0x1371 | 0x19DA | 0x30FB | 0xFF65
+            | 0x203F | 0x2040 | 0x2054 | 0xFE33 | 0xFE34 | 0xFE4D..=0xFE4F | 0xFF3F
+    )
+}
+
 pub fn is_id_start(c: char) -> bool {
-    c == '$' || c == '_' || c.is_ascii_alphabetic() || (!c.is_ascii() && c.is_alphabetic())
+    c == '$'
+        || c == '_'
+        || c.is_ascii_alphabetic()
+        || (!c.is_ascii() && (c.is_alphabetic() || other_id_start(c)))
 }
 
 pub fn is_id_part(c: char) -> bool {
@@ -104,7 +124,11 @@ pub fn is_id_part(c: char) -> bool {
         || c.is_ascii_alphanumeric()
         || c == '\u{200C}'
         || c == '\u{200D}'
-        || (!c.is_ascii() && (c.is_alphanumeric() || is_combining(c)))
+        || (!c.is_ascii()
+            && (c.is_alphanumeric()
+                || is_combining(c)
+                || other_id_start(c)
+                || other_id_continue(c)))
 }
 
 fn is_combining(c: char) -> bool {
