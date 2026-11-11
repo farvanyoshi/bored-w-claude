@@ -452,6 +452,24 @@ impl TabCore {
         }
     }
 
+    /// Tell scripts about their requests (`fetch`, XHR) that finished,
+    /// each in a task of its own.
+    pub(super) fn pump_fetches(&mut self) {
+        for _ in 0..8 {
+            let done = self
+                .page
+                .as_mut()
+                .map(|p| std::mem::take(&mut p.js_fetch_done))
+                .unwrap_or_default();
+            if done.is_empty() {
+                return;
+            }
+            for (id, outcome) in done {
+                self.js_task(|js| js.fetch_done(id, outcome));
+            }
+        }
+    }
+
     /// Can the queued script `n` run: did its classic source arrive, or
     /// its module graph settle?
     fn script_ready(&mut self, n: NodeId) -> bool {
@@ -589,6 +607,14 @@ impl TabCore {
         let js = self.js.as_ref()?;
         if js.modules_pending {
             // an `import()` is waiting for pump_modules
+            return Some(Instant::now());
+        }
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| !p.js_fetch_done.is_empty())
+        {
+            // a request was refused at once; its script is still to be told
             return Some(Instant::now());
         }
         let frame = js.frames_pending.then(|| js.last_frame + FRAME);

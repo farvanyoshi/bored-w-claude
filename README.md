@@ -138,6 +138,18 @@ Each page gets its own kelp VM. Scripts run in document order:
 Modules from another site load only if that site allows it (CORS), and a
 local `file:` page can import only from its own folder.
 
+Scripts can make their own requests with **`fetch`** (`Headers`, `Request`,
+`Response`, `AbortController`, `navigator.sendBeacon`). The usual browser
+rules apply:
+- a page reads its own site freely, and another site only if that site
+  allows it (CORS, including the preflight check for unusual requests);
+- cookies go to other sites only when the script asks
+  (`credentials: 'include'`) and that site agrees;
+- an https page can't fetch plain http, and a `file:` page reads only its
+  own folder;
+- when a request is refused, the reason is in the console (`c`), and the
+  script just sees `TypeError: Failed to fetch`.
+
 The DOM is written in JavaScript (`crates/cs-native/src/js/dom.js`), on top
 of about 80 primitives in Rust. It covers:
 - **Document tree:** nodes, elements and their HTML subclasses, text,
@@ -163,7 +175,8 @@ listener cancelled it. The `c` console evaluates in the page and shows its
 `console.log` output.
 
 **Not yet** (planned next):
-- `fetch`/XMLHttpRequest;
+- XMLHttpRequest, `FormData` and `Blob`; binary bodies (`arrayBuffer()`),
+  streams, WebSocket;
 - persistent storage;
 - MutationObserver callbacks;
 - Proxy-based APIs: new `dataset` keys are written back at the end of each

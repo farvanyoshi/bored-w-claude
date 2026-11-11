@@ -3237,8 +3237,6 @@
     reportError,
     atob,
     btoa,
-    // TODO(handoff) step C: fetch, XMLHttpRequest, Headers, Request,
-    // Response, FormData, Blob/File go on the window here.
     structuredClone: (v) => structuredClone(v),
   };
   for (const [k, f] of Object.entries(methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
@@ -3254,6 +3252,12 @@
   };
   for (const [k, v] of Object.entries(classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   G.webkitURL = URL;
+
+  // fetch and friends live in net.js
+  const net = installNet(N, G, { I, hidden, define, domError, URL, URLSearchParams });
+  for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
+  for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
 
   N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
 
@@ -3338,6 +3342,7 @@
     endTask() {
       if (touchedDatasets.size) flushDatasets();
     },
+    fetchDone: net.hooks.fetchDone,
     // import.meta for a module: its URL and resolve() through the import map
     importMeta(meta, url, base) {
       Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });

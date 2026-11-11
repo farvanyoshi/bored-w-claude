@@ -61,19 +61,22 @@ restart the work branch from `main` and open a new PR for the next stage.
 | `7ba0d2f`, `67cbb5e` | the handoff: this document, a README per crate, `tools/xdrive.py`, `TODO(handoff)` markers (PR #1) |
 | PR #2 | stage 0: CI, the workspace lint policy, rustfmt everywhere, pinned toolchain |
 | PR #3 | stage 1: module scripts in the native engine; GC stress mode made real |
+| PR #4 | stage 2a: the request policy engine and `fetch` |
 
-**Next up: stage 2, `fetch`/XHR with CORS (§4.C).** Stage 1 left these
-pieces for it to build on:
-- `crates/cs-native/src/cors.rs`: the same-origin, CORS, mixed-content and
-  `file:` rules. Module scripts use them today; fetch/XHR add preflights
-  and header filtering.
-- `crates/cs-net/src/http.rs`: `Request.cookie_origin` keeps cookies to one
-  origin across redirects (fetch's `credentials: "same-origin"`).
-- `crates/cs-native/src/tests.rs`: `serve()` starts a recording HTTP server
-  on a loopback port (two of them are two origins), and `H::open_url` loads
-  a page from one.
+**Next up: stage 2b, XMLHttpRequest and body types (§4.C).** Stage 2a
+built what it stands on:
+- `crates/cs-native/src/fetch.rs`: `FetchPlan`, the request state machine
+  (preflight, hop-by-hop redirects, credentials, response filtering). It
+  does no I/O, so synchronous XHR can drive the same plan with a blocking
+  `Client::fetch`.
+- `crates/cs-native/src/js/net.js`: `startRequest(state, body, done)` and
+  `cancelRequest(id)` are what `fetch` uses; XHR should use them too.
+- `crates/cs-native/src/js/net.rs`: the natives, incl. `decodeText` for
+  charset-aware `responseText`.
+- `crates/cs-native/src/tests.rs`: `bind`/`serve_on`/`route(..).status(n)`
+  and `hit(&seen, "METHOD /path")` for servers that record requests.
 
-**Tests:** `cargo test --workspace --release` passes 168 tests.
+**Tests:** `cargo test --workspace --release` passes 182 tests.
 §1.10 has the per-crate counts.
 
 **test262** (test262 `91c70759`): **82.5%** of 37,587 runnable
@@ -239,7 +242,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
-cargo test --workspace --release            # expect: all ok, 168 tests
+cargo test --workspace --release            # expect: all ok, 182 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~20 s; must print "no regressions"
@@ -261,7 +264,7 @@ Per-crate test counts at handoff:
 | cs-gfx | 1 |
 | cs-html | 11 |
 | cs-layout | 14 |
-| cs-native | 16 (13 JS, modules included, + 3 CORS) |
+| cs-native | 30 (17 page tests + 6 policy + 7 request state machine) |
 | cs-net | 7 + 2 server |
 | cs-paint | 1 |
 | cs-term | 26 |
@@ -516,7 +519,7 @@ name is:
 |---|---|---|---|
 | 0 | Hygiene and CI | done | S |
 | 1 | Module scripts | done (§4.B) | S–M |
-| 2 | fetch / XHR / CORS | §4.C | L |
+| 2 | fetch / XHR / CORS | 2a (`fetch`) done; 2b (XHR, bodies): §4.C | L |
 | 3 | Storage, MutationObserver, small APIs; close M8 | §4.D, §4.E | M |
 | 4 | kelp round 1: early errors, identifier escapes, private names, TDZ, namespace internals | §4.7 | M |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
@@ -568,6 +571,30 @@ M10 (polish).
 - A URL imported both as JavaScript and as JSON keeps whichever came first.
 
 ### 4.C `fetch`, `XMLHttpRequest`, and the network policy
+
+**Status: 2a is done, 2b is open.**
+
+*Done (2a):* `Headers`, `Request`, `Response` (`text`, `json`, `clone`,
+statics), `fetch` with `AbortSignal`, `navigator.sendBeacon`; the policy
+helpers in `cors.rs`; the `FetchPlan` state machine in `fetch.rs`;
+`Res::JsFetch` and the 64-requests cap in `page.rs`; natives in
+`js/net.rs`; `TabCore::pump_fetches`.
+
+*Differences from the notes below, which were written before 2a:*
+- The API lives in `js/net.js`, not `dom.js`.
+- Redirects are followed hop by hop in `FetchPlan` (the notes say "check
+  the final URL"): every hop gets the policy, CORS and a preflight if it
+  needs one.
+- Preflight results aren't cached.
+- `sendBeacon` sends no cookies to other sites.
+
+*Open (2b):* `XMLHttpRequest` (async on `startRequest`; synchronous through
+a native `fetchSync` that loops `FetchPlan` over `Client::fetch` with a
+10 s cap and extends `vm.deadline`), `Blob`/`File`, `FormData` (move the
+entry loop of `TabCore::submit_form` into `page::form_entries` for
+`new FormData(form)`), multipart, `Response.blob()`/`formData()` (they
+reject with `NotSupportedError` today), `FileReader`,
+`TextEncoder`/`TextDecoder`.
 
 **Goal:** scripts can make HTTP requests with browser semantics and the
 same-origin policy.
