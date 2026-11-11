@@ -23,8 +23,8 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/modules.rs` | module scripts: import maps, module graphs, `import()` / `import.meta` hooks, module script evaluation |
 | `src/cors.rs` | the network policy for requests pages make themselves: mixed content, the `file:` rule, same-origin, the CORS check and preflight check, forbidden and safelisted headers, module request/response helpers |
 | `src/fetch.rs` | one script request as a state machine without I/O (`FetchPlan`): preflight, hop-by-hop redirects, credentials, what the script may see |
-| `src/js/net.rs` | natives behind `fetch` (`fetchStart`, `fetchCancel`, UTF-8 and charset helpers) and `Js::fetch_done` |
-| `src/js/net.js` | `Headers`, `Request`, `Response`, `fetch`, `sendBeacon`; compiled together with `dom.js` |
+| `src/js/net.rs` | natives behind `fetch` and XHR (`fetchStart`, `fetchCancel`, the blocking `fetchSync`, `formEntries`, UTF-8 and charset helpers) and `Js::fetch_done` |
+| `src/js/net.js` | `Headers`, `Request`, `Response`, `fetch`, `XMLHttpRequest`, `Blob`/`File`, `FormData` (multipart), `FileReader`, `TextEncoder`/`TextDecoder`, `sendBeacon`; compiled together with `dom.js` |
 | `src/tests.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 
 How it works: ARCHITECTURE.md, "JavaScript in the native engine". The
@@ -41,11 +41,11 @@ containment.
   `location`/`history`, cookies;
 - module scripts, import maps, `import()` and `import.meta`, with CORS for
   cross-origin modules;
-- `fetch` with the same-origin policy, CORS and preflights.
+- `fetch` and `XMLHttpRequest` (async and sync) with the same-origin policy,
+  CORS and preflights; `FormData`, `Blob`, `FileReader`, text codecs.
 
 **Next (M8 part 2), planned step by step in
 [HANDOFF.md §4](../../HANDOFF.md):**
-- XMLHttpRequest, `FormData`, `Blob` (stage 2b; `fetch` is done);
 - persistent `localStorage`/`sessionStorage`;
 - MutationObserver;
 - `matchMedia` change events.

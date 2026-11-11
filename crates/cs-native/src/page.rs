@@ -191,6 +191,92 @@ pub(crate) fn value_of(doc: &Document, n: NodeId) -> String {
     doc.attr(n, "value").unwrap_or("").to_string()
 }
 
+/// The entries a form submits (its "successful controls"), in tree order:
+/// what `<form>` submission sends and `new FormData(form)` holds.
+pub(crate) fn form_entries(
+    d: &Document,
+    form: NodeId,
+    submitter: Option<NodeId>,
+) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let controls: Vec<NodeId> = d.descendants(form).collect();
+    for n in controls {
+        let Some(tag) = d.tag(n) else { continue };
+        if !matches!(tag, "input" | "select" | "textarea" | "button")
+            || d.attr(n, "disabled").is_some()
+        {
+            continue;
+        }
+        let name = d.attr(n, "name").unwrap_or("").to_string();
+        match tag {
+            "input" => {
+                let ty = d.attr(n, "type").unwrap_or("text").to_ascii_lowercase();
+                match ty.as_str() {
+                    "submit" | "button" | "reset" => {
+                        if Some(n) == submitter && ty == "submit" && !name.is_empty() {
+                            pairs.push((name, d.attr(n, "value").unwrap_or("Submit").to_string()));
+                        }
+                    }
+                    "image" => {
+                        if Some(n) == submitter {
+                            let pre = if name.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{name}.")
+                            };
+                            pairs.push((format!("{pre}x"), "0".into()));
+                            pairs.push((format!("{pre}y"), "0".into()));
+                        }
+                    }
+                    "checkbox" | "radio" => {
+                        if !name.is_empty() && checked_of(d, n) {
+                            pairs.push((name, d.attr(n, "value").unwrap_or("on").to_string()));
+                        }
+                    }
+                    "file" => {
+                        if !name.is_empty() {
+                            pairs.push((name, String::new()));
+                        }
+                    }
+                    _ => {
+                        if !name.is_empty() {
+                            pairs.push((name, value_of(d, n)));
+                        }
+                    }
+                }
+            }
+            "textarea" => {
+                if !name.is_empty() {
+                    pairs.push((
+                        name,
+                        value_of(d, n).replace("\r\n", "\n").replace('\n', "\r\n"),
+                    ));
+                }
+            }
+            "select" => {
+                if !name.is_empty() {
+                    let all: Vec<NodeId> =
+                        d.descendants(n).filter(|&o| d.is(o, "option")).collect();
+                    if let Some(&o) = all.get(selected_index(d, n).max(0) as usize) {
+                        let v = d.attr(o, "value").map(str::to_string).unwrap_or_else(|| {
+                            d.text_content(o)
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        });
+                        pairs.push((name, v));
+                    }
+                }
+            }
+            "button" if Some(n) == submitter && !name.is_empty() => {
+                pairs.push((name, d.attr(n, "value").unwrap_or("").to_string()));
+            }
+            _ => {}
+        }
+    }
+    pairs
+}
+
 pub(crate) fn checked_of(doc: &Document, n: NodeId) -> bool {
     doc.checked
         .get(&n)

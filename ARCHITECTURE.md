@@ -212,8 +212,13 @@ next" or "done". That makes the rules testable without a network.
 - **Failures:** the reason goes to the console. The script only learns
   that it failed.
 
-The API objects are JavaScript (`js/net.js`). Bodies cross into Rust as
-strings with one character per byte, because kelp has no typed arrays yet.
+The API objects are JavaScript (`js/net.js`): `fetch`, `XMLHttpRequest`,
+`FormData`, `Blob` and the rest. Bodies cross into Rust as strings with one
+character per byte, because kelp has no typed arrays yet.
+
+A synchronous `XMLHttpRequest` runs the same state machine, but blocks: each
+HTTP exchange happens on a helper thread, the page waits at most 10 s, and
+the wait isn't charged to the script's 3 s task budget.
 
 **Containment.** A hostile or broken page must not take the browser down:
 - **Deadline:** each task is stopped after 3 s.

@@ -1816,6 +1816,8 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("resolveModule", 2, super::modules::n_resolve_module),
         ("fetchStart", 1, super::net::n_fetch_start),
         ("fetchCancel", 1, super::net::n_fetch_cancel),
+        ("fetchSync", 1, super::net::n_fetch_sync),
+        ("formEntries", 2, super::net::n_form_entries),
         ("utf8Encode", 1, super::net::n_utf8_encode),
         ("utf8Decode", 1, super::net::n_utf8_decode),
         ("decodeText", 2, super::net::n_decode_text),
