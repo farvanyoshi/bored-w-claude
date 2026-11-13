@@ -1038,4 +1038,34 @@ mod tests {
             assert!(!rejected(good), "{good}");
         }
     }
+
+    #[test]
+    fn declarations_as_statement_bodies() {
+        for bad in [
+            "while (0) function f() {}",
+            "for (;;) function f() {}",
+            "do function f() {} while (0);",
+            "if (1) function* g() {}",
+            "if (1) async function f() {}",
+            "if (1) class C {}",
+            "if (1) let [a] = [];",
+            "if (1) l: function f() {}",
+            "while (0) a: b: function f() {}",
+            "l: function* g() {}",
+            "l: async function f() {}",
+            "'use strict'; if (1) function f() {}",
+            "'use strict'; l: function f() {}",
+        ] {
+            assert!(rejected(bad), "{bad}");
+        }
+        for good in [
+            "if (1) function f() {} else function g() {}",
+            "l: function f() {}",
+            "while (0) { l: function f() {} }",
+            "if (1) let\nx;",
+            "var async; if (1) async\nfunction f() {}",
+        ] {
+            assert!(!rejected(good), "{good}");
+        }
+    }
 }

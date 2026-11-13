@@ -438,9 +438,9 @@ impl Parser {
                 self.expect("(")?;
                 let test = self.with_in(|p| p.expression())?;
                 self.expect(")")?;
-                let cons = Box::new(self.sub_statement()?);
+                let cons = Box::new(self.sub_statement(true)?);
                 let alt = if self.eat_kw("else")? {
-                    Some(Box::new(self.sub_statement()?))
+                    Some(Box::new(self.sub_statement(true)?))
                 } else {
                     None
                 };
@@ -452,11 +452,11 @@ impl Parser {
                 self.expect("(")?;
                 let test = self.with_in(|p| p.expression())?;
                 self.expect(")")?;
-                Ok(Stmt::While(test, Box::new(self.sub_statement()?)))
+                Ok(Stmt::While(test, Box::new(self.sub_statement(false)?)))
             }
             T::Kw("do") => {
                 self.bump()?;
-                let body = Box::new(self.sub_statement()?);
+                let body = Box::new(self.sub_statement(false)?);
                 if !self.eat_kw("while")? {
                     return Err(self.unexpected());
                 }
@@ -535,6 +535,9 @@ impl Parser {
                     self.bump()?;
                     self.bump()?;
                     let body = if self.is_kw("function") {
+                        if self.strict || matches!(self.peek()?.t, T::P("*")) {
+                            return Err(self.err("Function declarations can't be labelled here"));
+                        }
                         let start = self.tok.start;
                         let l = self.tok.line;
                         self.bump()?;
@@ -544,17 +547,47 @@ impl Parser {
                     };
                     return Ok(Stmt::Labeled(name, Box::new(body)));
                 }
+                // An expression statement can't start with `let [` or
+                // `async function`: both would read as declarations, and
+                // those are handled before a Statement is parsed.
+                if !self.tok.escaped
+                    && ((&*name == "let" && matches!(p.t, T::P("[")))
+                        || (&*name == "async" && matches!(p.t, T::Kw("function")) && !p.nl))
+                {
+                    return Err(self.err("Declarations are not allowed in this position"));
+                }
                 self.expr_stmt(line)
             }
             _ => self.expr_stmt(line),
         }
     }
 
-    fn sub_statement(&mut self) -> R<Stmt> {
+    /// The body of an `if`, a loop or a `with`: a Statement, never a
+    /// declaration. `in_if` allows the Annex B exception, a plain function
+    /// declaration as the body of an `if` in sloppy code.
+    fn sub_statement(&mut self, in_if: bool) -> R<Stmt> {
         if self.is_kw("class") || self.is_kw("const") {
             return Err(self.unexpected());
         }
-        self.statement()
+        if self.is_kw("function") {
+            let generator = matches!(self.peek()?.t, T::P("*"));
+            if !in_if || self.strict || generator {
+                return Err(
+                    self.err("Function declarations are not allowed as the body of a statement")
+                );
+            }
+        }
+        let body = self.statement()?;
+        let mut inner = &body;
+        while let Stmt::Labeled(_, b) = inner {
+            inner = b;
+            if matches!(inner, Stmt::Function(_)) {
+                return Err(self.err(
+                    "Labelled function declarations are not allowed as the body of a statement",
+                ));
+            }
+        }
+        Ok(body)
     }
 
     fn expr_stmt(&mut self, line: u32) -> R<Stmt> {
@@ -605,7 +638,7 @@ impl Parser {
                         self.with_in(|p| p.expression())?
                     };
                     self.expect(")")?;
-                    let body = Box::new(self.sub_statement()?);
+                    let body = Box::new(self.sub_statement(false)?);
                     let left = ForLeft::Decl(kind, target);
                     return Ok(if of {
                         Stmt::ForOf {
@@ -662,7 +695,7 @@ impl Parser {
                         self.with_in(|p| p.expression())?
                     };
                     self.expect(")")?;
-                    let body = Box::new(self.sub_statement()?);
+                    let body = Box::new(self.sub_statement(false)?);
                     let left = ForLeft::Target(target);
                     return Ok(if of {
                         Stmt::ForOf {
@@ -697,7 +730,7 @@ impl Parser {
             Some(self.with_in(|p| p.expression())?)
         };
         self.expect(")")?;
-        let body = Box::new(self.sub_statement()?);
+        let body = Box::new(self.sub_statement(false)?);
         Ok(Stmt::For {
             init,
             test,
