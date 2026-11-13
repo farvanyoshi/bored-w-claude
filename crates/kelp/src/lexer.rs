@@ -87,6 +87,12 @@ const KEYWORDS: &[&str] = &[
     "with",
 ];
 
+/// Is `name` always a keyword (so it can't be written with escapes, nor
+/// used as an identifier)?
+pub fn is_keyword(name: &str) -> bool {
+    KEYWORDS.contains(&name)
+}
+
 const PUNCTS: &[&str] = &[
     ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=",
     "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",

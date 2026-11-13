@@ -247,19 +247,35 @@ impl Parser {
         }
     }
 
+    /// May `name` be an identifier reference, a binding or a label here?
+    /// `escaped`: it was written with a `\u` escape, which keywords may
+    /// not be.
+    fn check_identifier(&self, name: &str, escaped: bool) -> R<()> {
+        if escaped && crate::lexer::is_keyword(name) {
+            return Err(self.err(&format!(
+                "Keyword '{name}' must not contain escaped characters"
+            )));
+        }
+        let reserved = match name {
+            "yield" => self.ctx.in_gen || self.strict,
+            "await" => self.ctx.in_async || self.module,
+            _ => self.strict && RESERVED_STRICT.contains(&name),
+        };
+        if reserved {
+            return Err(self.err(&format!("'{name}' is a reserved word here")));
+        }
+        Ok(())
+    }
+
     /// A binding identifier.
     fn binding_ident(&mut self) -> R<Name> {
         match &self.tok.t {
             T::Ident(n) => {
-                if self.strict
-                    && (RESERVED_STRICT.contains(&&**n) || &**n == "eval" || &**n == "arguments")
-                    && &**n != "let"
-                    && (&**n == "eval" || &**n == "arguments" || RESERVED_STRICT.contains(&&**n))
-                {
-                    return Err(self.err(&format!("Unexpected strict mode reserved word '{n}'")));
-                }
-                if (self.ctx.in_gen && &**n == "yield") || (self.ctx.in_async && &**n == "await") {
-                    return Err(self.err(&format!("'{n}' is not a valid identifier here")));
+                self.check_identifier(n, self.tok.escaped)?;
+                if self.strict && (&**n == "eval" || &**n == "arguments") {
+                    return Err(self.err(&format!(
+                        "Unexpected eval or arguments in strict mode: '{n}'"
+                    )));
                 }
                 let n = n.clone();
                 self.bump()?;
@@ -512,9 +528,10 @@ impl Parser {
                 }
             }
             T::Kw("export") => Err(self.err("Unexpected token 'export'")),
-            T::Ident(name) if !self.tok.escaped || true => {
+            T::Ident(name) => {
                 let p = self.peek()?;
                 if matches!(p.t, T::P(":")) && !(self.ctx.in_async && &*name == "await") {
+                    self.check_identifier(&name, self.tok.escaped)?;
                     self.bump()?;
                     self.bump()?;
                     let body = if self.is_kw("function") {
@@ -1915,15 +1932,7 @@ impl Parser {
                 Ok(Expr::Ident(n.clone(), t.line))
             }
             T::Ident(n) => {
-                if self.strict
-                    && RESERVED_STRICT.contains(&&*n)
-                    && &*n != "let"
-                    && &*n != "static"
-                    && &*n == "yield"
-                    && !self.ctx.in_gen
-                {
-                    return Err(self.err("Unexpected strict mode reserved word"));
-                }
+                self.check_identifier(&n, t.escaped)?;
                 self.bump()?;
                 Ok(Expr::Ident(n, t.line))
             }
@@ -2016,6 +2025,7 @@ impl Parser {
                     && !is_gen
                     && kind == PropKind::Init;
                 let ident_line = self.tok.line;
+                let ident_escaped = self.tok.escaped;
                 let key = self.property_name()?;
                 if kind == PropKind::Get || kind == PropKind::Set {
                     let fk = if kind == PropKind::Get {
@@ -2057,6 +2067,8 @@ impl Parser {
                     let PropName::Ident(n) = &key else {
                         return Err(self.unexpected());
                     };
+                    // `{ name }` reads the variable `name`
+                    self.check_identifier(n, ident_escaped)?;
                     if self.eat("=")? {
                         let d = self.assignment()?;
                         props.push(ObjProp {
