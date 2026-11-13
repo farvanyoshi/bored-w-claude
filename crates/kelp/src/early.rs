@@ -1112,7 +1112,7 @@ mod tests {
             "class C { static prototype() {} }",
             "class C { static { await; } }",
             "class C { static { var await; } }",
-            "class C { static { () => await; } }",
+            "class C { static { (x = await) => 0; } }",
         ] {
             assert!(rejected(bad), "{bad}");
         }
@@ -1123,6 +1123,7 @@ mod tests {
             "function f() { new.target; () => new.target; }",
             "class C { static constructor() {} static get constructor() {} prototype() {} }",
             "class C { static { function f() { var await; } } }",
+            "class C { static { () => await; () => { var { await } = {}; }; } }",
             "var await; class C { x = await; }",
         ] {
             assert!(!rejected(good), "{good}");
@@ -1154,6 +1155,10 @@ mod tests {
             "({ ...a, b } = {});",
             "({ ...a, } = {});",
             "({ ...{ a } } = {});",
+            "new import('x');",
+            "var { bre\\u0061k } = {};",
+            "'use strict'; var { yield } = {};",
+            "'use strict'; var { eval } = {};",
         ] {
             assert!(rejected(bad), "{bad}");
         }

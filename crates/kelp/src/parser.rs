@@ -15,8 +15,8 @@ struct Ctx {
     in_func: bool,
     in_gen: bool,
     in_async: bool,
-    /// Directly inside a class static block (arrows included), where
-    /// `await` is reserved.
+    /// Directly inside a class static block (arrow parameters included,
+    /// arrow bodies not), where `await` is reserved.
     in_static: bool,
 }
 
@@ -883,12 +883,21 @@ impl Parser {
             }
             let line = self.tok.line;
             let shorthand_ok = matches!(self.tok.t, T::Ident(_));
+            let escaped = self.tok.escaped;
             let key = self.property_name()?;
             let target = if self.eat(":")? {
                 self.binding_target()?
             } else {
                 match (&key, shorthand_ok) {
-                    (PropName::Ident(n), true) => Pattern::Ident(n.clone(), line),
+                    (PropName::Ident(n), true) => {
+                        self.check_identifier(n, escaped)?;
+                        if self.strict && (&**n == "eval" || &**n == "arguments") {
+                            return Err(self.err(&format!(
+                                "Unexpected eval or arguments in strict mode: '{n}'"
+                            )));
+                        }
+                        Pattern::Ident(n.clone(), line)
+                    }
                     _ => return Err(self.unexpected()),
                 }
             };
@@ -1137,7 +1146,8 @@ impl Parser {
             in_func: true,
             in_gen: false,
             in_async: is_async,
-            in_static: save_ctx.in_static,
+            // only the parameters of an arrow see the static block
+            in_static: false,
         };
         let body = if self.is("{") {
             self.bump()?;
@@ -1786,6 +1796,8 @@ impl Parser {
             self.new_expr()?
         } else if self.is_kw("super") {
             self.super_expr()?
+        } else if self.is_kw("import") && matches!(self.peek()?.t, T::P("(")) {
+            return Err(self.err("Cannot use new with import"));
         } else {
             self.primary()?
         };
