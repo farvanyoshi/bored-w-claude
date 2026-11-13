@@ -56,6 +56,14 @@ struct Decl {
     plain_function: bool,
 }
 
+/// What the enclosing non-arrow function allows.
+#[derive(Clone, Copy, Default)]
+struct Home {
+    super_prop: bool,
+    super_call: bool,
+    new_target: bool,
+}
+
 struct Checker {
     strict: bool,
     /// The private names of the enclosing classes, innermost last.
@@ -63,6 +71,8 @@ struct Checker {
     /// Inside a class field initializer or static block, where
     /// `arguments` and `super()` are not allowed.
     in_field_init: bool,
+    /// Whether `super.x`, `super()` and `new.target` are allowed here.
+    home: Home,
     /// Labels around the statement being checked (within one function).
     labels: Vec<Name>,
     /// The line of the last node that had one, for messages.
@@ -181,6 +191,7 @@ impl Checker {
             strict,
             privates: Vec::new(),
             in_field_init: false,
+            home: Home::default(),
             labels: Vec::new(),
             line: 0,
         }
@@ -531,12 +542,40 @@ impl Checker {
             }
         }
         // the body is checked in the function's own mode and context
+        match f.kind {
+            FnKind::Getter if !f.params.is_empty() || f.rest.is_some() => {
+                return self.err("Getter must not have any formal parameters");
+            }
+            FnKind::Setter if f.params.len() != 1 || f.rest.is_some() => {
+                return self.err("Setter must have exactly one formal parameter");
+            }
+            _ => {}
+        }
         let saved = (
             self.strict,
             self.in_field_init,
             std::mem::take(&mut self.labels),
+            self.home,
         );
         self.strict = f.strict;
+        self.home = match f.kind {
+            FnKind::Arrow => self.home,
+            FnKind::Normal => Home {
+                super_prop: false,
+                super_call: false,
+                new_target: true,
+            },
+            FnKind::DerivedCtor => Home {
+                super_prop: true,
+                super_call: true,
+                new_target: true,
+            },
+            _ => Home {
+                super_prop: true,
+                super_call: false,
+                new_target: true,
+            },
+        };
         self.in_field_init = match f.kind {
             FnKind::Arrow => self.in_field_init,
             FnKind::FieldInit => true,
@@ -558,7 +597,7 @@ impl Checker {
         if let Some(fields) = &f.fields {
             r = r.and_then(|_| self.function(fields));
         }
-        (self.strict, self.in_field_init, self.labels) = saved;
+        (self.strict, self.in_field_init, self.labels, self.home) = saved;
         r
     }
 
@@ -758,8 +797,13 @@ impl Checker {
             | Expr::This(_)
             | Expr::Null
             | Expr::Bool(_)
-            | Expr::NewTarget
             | Expr::ImportMeta => Ok(()),
+            Expr::NewTarget => {
+                if !self.home.new_target {
+                    return self.err("new.target expression is not allowed here");
+                }
+                Ok(())
+            }
             Expr::Ident(n, line) => {
                 if self.in_field_init && &**n == "arguments" {
                     self.line = *line;
@@ -829,9 +873,14 @@ impl Checker {
                 self.expr(obj)?;
                 self.member_prop(prop)
             }
-            Expr::SuperMember(prop) => self.member_prop(prop),
+            Expr::SuperMember(prop) => {
+                if !self.home.super_prop {
+                    return self.err("'super' keyword unexpected here");
+                }
+                self.member_prop(prop)
+            }
             Expr::SuperCall(args, line) => {
-                if self.in_field_init {
+                if self.in_field_init || !self.home.super_call {
                     self.line = *line;
                     return self.err("'super' keyword unexpected here");
                 }
@@ -1034,6 +1083,47 @@ mod tests {
             "({ __proto__: 1, ['__proto__']: 2, __proto__() {} });",
             "({ __proto__: a, __proto__: b } = {});",
             "var __proto__ = 1; ({ __proto__, __proto__: 2 });",
+        ] {
+            assert!(!rejected(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn super_new_target_and_class_members() {
+        for bad in [
+            "function f() { super.x; }",
+            "function f() { super(); }",
+            "() => super.x;",
+            "new.target;",
+            "() => new.target;",
+            "class C { m() { super(); } }",
+            "class C { constructor() { super(); } }",
+            "class C extends D { m() { super(); } }",
+            "({ m() { super(); } });",
+            "({ f: function () { super.x; } });",
+            "class C { get a(x) {} }",
+            "class C { set a(...x) {} }",
+            "({ set a(x, y) {} });",
+            "class C { constructor() {} constructor() {} }",
+            "class C { get constructor() {} }",
+            "class C { async constructor() {} }",
+            "class C { *constructor() {} }",
+            "class C { #constructor; }",
+            "class C { static prototype() {} }",
+            "class C { static { await; } }",
+            "class C { static { var await; } }",
+            "class C { static { () => await; } }",
+        ] {
+            assert!(rejected(bad), "{bad}");
+        }
+        for good in [
+            "class C extends D { constructor() { super(); super.x; () => super(); } }",
+            "class C { m() { super.x; new.target; } static m() { super.x; } x = super.y; }",
+            "({ m() { return () => super.x; }, get a() { return super.a; } });",
+            "function f() { new.target; () => new.target; }",
+            "class C { static constructor() {} static get constructor() {} prototype() {} }",
+            "class C { static { function f() { var await; } } }",
+            "var await; class C { x = await; }",
         ] {
             assert!(!rejected(good), "{good}");
         }

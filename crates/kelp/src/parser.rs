@@ -15,6 +15,9 @@ struct Ctx {
     in_func: bool,
     in_gen: bool,
     in_async: bool,
+    /// Directly inside a class static block (arrows included), where
+    /// `await` is reserved.
+    in_static: bool,
 }
 
 pub struct Parser {
@@ -258,7 +261,7 @@ impl Parser {
         }
         let reserved = match name {
             "yield" => self.ctx.in_gen || self.strict,
-            "await" => self.ctx.in_async || self.module,
+            "await" => self.ctx.in_async || self.module || self.ctx.in_static,
             _ => self.strict && RESERVED_STRICT.contains(&name),
         };
         if reserved {
@@ -1010,6 +1013,7 @@ impl Parser {
             in_func: true,
             in_gen: is_gen,
             in_async: is_async,
+            in_static: false,
         };
         self.expect("(")?;
         let (params, rest) = self.formal_params()?;
@@ -1104,6 +1108,7 @@ impl Parser {
             in_func: true,
             in_gen: false,
             in_async: is_async,
+            in_static: save_ctx.in_static,
         };
         let body = if self.is("{") {
             self.bump()?;
@@ -1263,6 +1268,7 @@ impl Parser {
                             in_func: true,
                             in_gen: false,
                             in_async: false,
+                            in_static: true,
                         };
                         let b = self.block()?;
                         self.ctx = save_ctx;
@@ -1298,6 +1304,9 @@ impl Parser {
             }
             let key = self.property_name_or_private()?;
             if let PropName::Private(n) = &key {
+                if &**n == "constructor" {
+                    return Err(self.err("Classes can't have a private name '#constructor'"));
+                }
                 if !privates.contains(n) {
                     privates.push(n.clone());
                 }
@@ -1306,6 +1315,22 @@ impl Parser {
                 let is_ctor = !is_static
                     && matches!(&key, PropName::Ident(n) if &**n == "constructor")
                     || matches!(&key, PropName::Str(s) if String::from_utf16_lossy(s) == "constructor");
+                if is_ctor && !is_static && (kind != MemberKind::Method || is_async || is_gen) {
+                    return Err(
+                        self.err("Class constructor may not be an accessor, a generator or async")
+                    );
+                }
+                if is_ctor && !is_static && ctor.is_some() {
+                    return Err(self.err("A class may only have one constructor"));
+                }
+                if is_static
+                    && (matches!(&key, PropName::Ident(n) if &**n == "prototype")
+                        || matches!(&key, PropName::Str(s) if String::from_utf16_lossy(s) == "prototype"))
+                {
+                    return Err(
+                        self.err("Classes may not have a static property named 'prototype'")
+                    );
+                }
                 if is_ctor && !is_static && kind == MemberKind::Method && !is_async && !is_gen {
                     let fk = if extends.is_some() {
                         FnKind::DerivedCtor
@@ -1340,6 +1365,7 @@ impl Parser {
                         in_func: true,
                         in_gen: false,
                         in_async: false,
+                        in_static: false,
                     };
                     let v = self.with_in(|p| p.assignment());
                     self.ctx = save_ctx;
