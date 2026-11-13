@@ -253,6 +253,15 @@ impl Parser {
     /// May `name` be an identifier reference, a binding or a label here?
     /// `escaped`: it was written with a `\u` escape, which keywords may
     /// not be.
+    /// Strict code has no legacy octal literals or escapes.
+    fn check_legacy_literal(&self) -> R<()> {
+        if self.strict && self.tok.escaped {
+            return Err(self
+                .err("Octal literals and octal escape sequences are not allowed in strict mode"));
+        }
+        Ok(())
+    }
+
     fn check_identifier(&self, name: &str, escaped: bool) -> R<()> {
         if escaped && crate::lexer::is_keyword(name) {
             return Err(self.err(&format!(
@@ -307,6 +316,7 @@ impl Parser {
     fn directives_and_body(&mut self, top: bool) -> R<Vec<Stmt>> {
         let mut body = Vec::new();
         let mut prologue = true;
+        let mut legacy_directive = false;
         loop {
             if self.tok.t == T::Eof || (!top && self.is("}")) {
                 break;
@@ -318,8 +328,14 @@ impl Parser {
                     let next = self.peek()?;
                     let ends = matches!(next.t, T::P(";") | T::P("}") | T::Eof) || next.nl;
                     if ends {
+                        legacy_directive |= self.tok.escaped;
                         if is_strict {
                             self.strict = true;
+                        }
+                        if self.strict && legacy_directive {
+                            return Err(
+                                self.err("Octal escape sequences are not allowed in strict mode")
+                            );
                         }
                     } else {
                         prologue = false;
@@ -930,7 +946,20 @@ impl Parser {
                 let mut rest = None;
                 for p in props {
                     match p.kind {
-                        PropKind::Spread => rest = Some(Box::new(self.to_pattern(p.value)?)),
+                        PropKind::Spread => {
+                            if matches!(&p.key, PropName::Ident(k) if &**k == ",") {
+                                return Err(self.err("Rest element must be last element"));
+                            }
+                            if !matches!(
+                                p.value,
+                                Expr::Ident(..) | Expr::Member { .. } | Expr::SuperMember(_)
+                            ) {
+                                return Err(self.err(
+                                    "The rest of an object pattern must be an identifier or a property",
+                                ));
+                            }
+                            rest = Some(Box::new(self.to_pattern(p.value)?))
+                        }
                         PropKind::Init | PropKind::Shorthand => {
                             let el = self.to_pat_elem(p.value)?;
                             out.push(PatProp {
@@ -1472,10 +1501,12 @@ impl Parser {
         match t.t {
             T::Ident(_) | T::Kw(_) => Ok(PropName::Ident(self.ident_name()?)),
             T::Str(s) => {
+                self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(PropName::Str(s))
             }
             T::Num(n) => {
+                self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(PropName::Num(n))
             }
@@ -1603,8 +1634,26 @@ impl Parser {
             if prec < min {
                 break;
             }
+            if matches!(op, BinOrLog::B(BinOp::Exp))
+                && matches!(left, Expr::Unary(..) | Expr::Await(_))
+            {
+                return Err(self.err(
+                    "Unary operator used immediately before exponentiation expression; add parentheses",
+                ));
+            }
             self.bump()?;
             let right = self.binary(if right_assoc { prec } else { prec + 1 })?;
+            if let BinOrLog::L(l) = &op {
+                // `??` doesn't mix with `||` or `&&` without parentheses
+                let nullish = *l == LogOp::Nullish;
+                let clash = |e: &Expr| match e {
+                    Expr::Logical(o, ..) => (*o == LogOp::Nullish) != nullish,
+                    _ => false,
+                };
+                if clash(&left) || clash(&right) {
+                    return Err(self.err("Can't mix '??' with '||' or '&&' without parentheses"));
+                }
+            }
             left = match op {
                 BinOrLog::B(b) => Expr::Binary(b, Box::new(left), Box::new(right)),
                 BinOrLog::L(l) => Expr::Logical(l, Box::new(left), Box::new(right)),
@@ -1905,10 +1954,12 @@ impl Parser {
                 Ok(Expr::Bool(false))
             }
             T::Num(n) => {
+                self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(Expr::Num(n))
             }
             T::Str(s) => {
+                self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(Expr::Str(s))
             }
@@ -2044,9 +2095,12 @@ impl Parser {
             }
             if self.eat("...")? {
                 let value = self.assignment()?;
+                // a comma after it is fine in a literal but not in a
+                // pattern: the key records it for `to_pattern`
+                let key = if self.is(",") { "," } else { "" };
                 props.push(ObjProp {
                     kind: PropKind::Spread,
-                    key: PropName::Ident("".into()),
+                    key: PropName::Ident(key.into()),
                     value,
                 });
             } else {

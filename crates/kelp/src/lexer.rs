@@ -37,7 +37,9 @@ pub struct Token {
     pub col: u32,
     /// A line terminator precedes this token.
     pub nl: bool,
-    /// Identifier written with escapes (never a keyword).
+    /// Identifier written with escapes (never a keyword). For a number or
+    /// a string: written in a legacy form that strict code rejects (leading
+    /// zero, octal escape, `\8`, `\9`).
     pub escaped: bool,
 }
 
@@ -160,6 +162,9 @@ pub struct Lexer {
     pos: usize,
     line: u32,
     line_start: usize,
+    /// The number or string being read uses a form strict code rejects:
+    /// a leading zero, an octal escape, `\8` or `\9`.
+    legacy: bool,
 }
 
 impl Lexer {
@@ -169,6 +174,7 @@ impl Lexer {
             pos: 0,
             line: 1,
             line_start: 0,
+            legacy: false,
         };
         // hashbang comment
         if l.src.starts_with(&['#', '!']) {
@@ -301,12 +307,14 @@ impl Lexer {
             return Ok(mk(T::Private(name.into()), self.pos, false));
         }
         if c.is_ascii_digit() || (c == '.' && self.peek(1).is_ascii_digit()) {
+            self.legacy = false;
             let n = self.number()?;
-            return Ok(mk(T::Num(n), self.pos, false));
+            return Ok(mk(T::Num(n), self.pos, self.legacy));
         }
         if c == '"' || c == '\'' {
+            self.legacy = false;
             let s = self.string(c)?;
-            return Ok(mk(T::Str(s.into()), self.pos, false));
+            return Ok(mk(T::Str(s.into()), self.pos, self.legacy));
         }
         if c == '`' {
             self.pos += 1;
@@ -388,6 +396,27 @@ impl Lexer {
         }
     }
 
+    /// Digits in `radix` appended to `out`. A numeric separator has to sit
+    /// between two digits.
+    fn digits(&mut self, radix: u32, out: &mut String) -> Result<(), SyntaxError> {
+        let mut after_digit = false;
+        loop {
+            let ch = self.peek(0);
+            if ch == '_' {
+                if !after_digit || !self.peek(1).is_digit(radix) {
+                    return Err(self.err("Numeric separators are not allowed here"));
+                }
+                after_digit = false;
+            } else if ch.is_digit(radix) {
+                out.push(ch);
+                after_digit = true;
+            } else {
+                return Ok(());
+            }
+            self.pos += 1;
+        }
+    }
+
     fn number(&mut self) -> Result<f64, SyntaxError> {
         let c = self.peek(0);
         let radix = if c == '0' {
@@ -402,36 +431,30 @@ impl Lexer {
         };
         if radix != 10 {
             self.pos += 2;
-            let mut v = 0f64;
-            let mut any = false;
-            while !self.at_end() {
-                let ch = self.src[self.pos];
-                if ch == '_' {
-                    self.pos += 1;
-                    continue;
-                }
-                match ch.to_digit(radix) {
-                    Some(d) => {
-                        v = v * radix as f64 + d as f64;
-                        any = true;
-                        self.pos += 1;
-                    }
-                    None => break,
-                }
-            }
-            if !any {
+            let mut s = String::new();
+            self.digits(radix, &mut s)?;
+            if s.is_empty() {
                 return Err(self.err("missing digits"));
             }
+            let v = s.chars().fold(0f64, |v, ch| {
+                v * radix as f64 + ch.to_digit(radix).unwrap_or(0) as f64
+            });
             if self.peek(0) == 'n' {
                 self.pos += 1;
             }
-            if is_id_start(self.peek(0)) {
+            if is_id_start(self.peek(0)) || self.peek(0).is_ascii_digit() {
                 return Err(self.err("identifier directly after number"));
             }
             return Ok(v);
         }
         // legacy octal 0777 / decimal with leading zero
+        let mut leading_zero = false;
+        if c == '0' && self.peek(1) == '_' {
+            return Err(self.err("Numeric separators are not allowed here"));
+        }
         if c == '0' && self.peek(1).is_ascii_digit() {
+            self.legacy = true;
+            leading_zero = true;
             let start = self.pos;
             let mut octal = true;
             self.pos += 1;
@@ -443,31 +466,30 @@ impl Lexer {
             }
             let digits: String = self.src[start..self.pos].iter().collect();
             if octal {
+                if is_id_start(self.peek(0)) {
+                    return Err(self.err("identifier directly after number"));
+                }
                 return Ok(i64::from_str_radix(&digits, 8).unwrap_or(0) as f64);
+            }
+            if self.peek(0) == '_' || self.peek(0) == 'n' {
+                return Err(self.err("Invalid number with a leading zero"));
             }
             self.pos = start;
         }
         let mut s = String::new();
-        while self.peek(0).is_ascii_digit() || self.peek(0) == '_' {
-            if self.peek(0) != '_' {
-                s.push(self.peek(0));
-            }
-            self.pos += 1;
-        }
-        if self.peek(0) == 'n' {
+        self.digits(10, &mut s)?;
+        if self.peek(0) == 'n' && !leading_zero {
             // BigInt literal: approximated as a Number
             self.pos += 1;
+            if is_id_start(self.peek(0)) || self.peek(0).is_ascii_digit() {
+                return Err(self.err("identifier directly after number"));
+            }
             return Ok(s.parse().unwrap_or(0.0));
         }
         if self.peek(0) == '.' {
             s.push('.');
             self.pos += 1;
-            while self.peek(0).is_ascii_digit() || self.peek(0) == '_' {
-                if self.peek(0) != '_' {
-                    s.push(self.peek(0));
-                }
-                self.pos += 1;
-            }
+            self.digits(10, &mut s)?;
         }
         if matches!(self.peek(0), 'e' | 'E')
             && (self.peek(1).is_ascii_digit()
@@ -479,12 +501,7 @@ impl Lexer {
                 s.push(self.peek(0));
                 self.pos += 1;
             }
-            while self.peek(0).is_ascii_digit() || self.peek(0) == '_' {
-                if self.peek(0) != '_' {
-                    s.push(self.peek(0));
-                }
-                self.pos += 1;
-            }
+            self.digits(10, &mut s)?;
         }
         if is_id_start(self.peek(0)) {
             return Err(self.err("identifier directly after number"));
@@ -537,8 +554,9 @@ impl Lexer {
                 self.newline();
             }
             '\n' | '\u{2028}' | '\u{2029}' => self.newline(),
-            '1'..='7' if !template => {
+            '0'..='7' if !template => {
                 // legacy octal escape
+                self.legacy = true;
                 let mut v = c.to_digit(8).unwrap();
                 for _ in 0..2 {
                     match self.peek(0).to_digit(8) {
@@ -552,6 +570,10 @@ impl Lexer {
                 out.push(v as u16);
             }
             '0'..='9' if template => return Ok(false),
+            '8' | '9' => {
+                self.legacy = true;
+                push_utf16(out, c);
+            }
             c => push_utf16(out, c),
         }
         Ok(true)

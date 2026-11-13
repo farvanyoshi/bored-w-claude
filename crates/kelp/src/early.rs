@@ -1130,6 +1130,45 @@ mod tests {
     }
 
     #[test]
+    fn literals_and_operators() {
+        for bad in [
+            "'use strict'; 010;",
+            "'use strict'; 08;",
+            "'use strict'; '\\01';",
+            "'use strict'; '\\8';",
+            "function f() { '\\01'; 'use strict'; }",
+            "1_;",
+            "1__0;",
+            "0_1;",
+            "0x_1;",
+            "1._0;",
+            "1_.0;",
+            "08_1;",
+            "010n;",
+            "-1 ** 2;",
+            "typeof 1 ** 2;",
+            "a ?? b || c;",
+            "a || b ?? c;",
+            "a && b ?? c;",
+            "a ?? b && c;",
+            "({ ...a, b } = {});",
+            "({ ...a, } = {});",
+            "({ ...{ a } } = {});",
+        ] {
+            assert!(rejected(bad), "{bad}");
+        }
+        for good in [
+            "010; 08; 08.5; '\\01\\8';",
+            "'use strict'; '\\0'; 0; 0.5;",
+            "1_000.5_5e1_0 + 0x1_F + 0b1_1 + 1_0n;",
+            "(-1) ** 2; 2 ** -1; (a ?? b) || c; a ?? (b && c); a ?? b ?? c;",
+            "({ b, ...a } = {}); ({ ...a.b } = {}); x = { ...a, };",
+        ] {
+            assert!(!rejected(good), "{good}");
+        }
+    }
+
+    #[test]
     fn declarations_as_statement_bodies() {
         for bad in [
             "while (0) function f() {}",
