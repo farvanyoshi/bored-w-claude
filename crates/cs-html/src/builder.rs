@@ -491,6 +491,28 @@ impl Parser {
         }
     }
 
+    /// Add a formatting element to the list of active ones. At most three
+    /// entries with the same name and attributes are kept after the last
+    /// marker (the specification's "Noah's Ark clause"); without it, input
+    /// like `<b><p><b><p>…` makes every paragraph rebuild every earlier
+    /// `<b>`, which is quadratic in time and memory.
+    fn push_formatting(&mut self, el: NodeId, name: String, attrs: Vec<Attr>) {
+        let start = self
+            .formatting
+            .iter()
+            .rposition(|e| e.is_none())
+            .map_or(0, |i| i + 1);
+        let same: Vec<usize> = (start..self.formatting.len())
+            .filter(
+                |&i| matches!(&self.formatting[i], Some((_, n, a)) if *n == name && *a == attrs),
+            )
+            .collect();
+        if same.len() >= 3 {
+            self.formatting.remove(same[0]);
+        }
+        self.formatting.push(Some((el, name, attrs)));
+    }
+
     fn reconstruct_formatting(&mut self, doc: &mut Document) {
         if self.formatting.is_empty() {
             return;
@@ -1029,12 +1051,12 @@ impl Parser {
                 }
                 self.reconstruct_formatting(doc);
                 let el = self.insert_element(doc, n, attrs.clone(), Namespace::Html);
-                self.formatting.push(Some((el, name.clone(), attrs)));
+                self.push_formatting(el, name.clone(), attrs);
             }
             _ if FORMATTING.contains(&n) => {
                 self.reconstruct_formatting(doc);
                 let el = self.insert_element(doc, n, attrs.clone(), Namespace::Html);
-                self.formatting.push(Some((el, name.clone(), attrs)));
+                self.push_formatting(el, name.clone(), attrs);
             }
             "applet" | "marquee" | "object" => {
                 self.reconstruct_formatting(doc);

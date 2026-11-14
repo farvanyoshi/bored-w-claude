@@ -420,6 +420,9 @@ impl Tokenizer {
             s[start..i].to_ascii_lowercase()
         };
         let mut attrs: Vec<Attr> = Vec::new();
+        // names seen so far, once a tag has enough attributes that scanning
+        // the list for each new one would be quadratic
+        let mut seen: Option<std::collections::HashSet<String>> = None;
         let mut self_closing = false;
         loop {
             // skip whitespace
@@ -492,7 +495,14 @@ impl Tokenizer {
                     None => {}
                 }
             }
-            if !attrs.iter().any(|a| a.name == aname) {
+            if attrs.len() == 32 && seen.is_none() {
+                seen = Some(attrs.iter().map(|a| a.name.clone()).collect());
+            }
+            let duplicate = match &mut seen {
+                Some(set) => !set.insert(aname.clone()),
+                None => attrs.iter().any(|a| a.name == aname),
+            };
+            if !duplicate {
                 attrs.push(Attr { name: aname, value });
             }
         }

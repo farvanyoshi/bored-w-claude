@@ -137,6 +137,43 @@ mod tests {
     }
 
     #[test]
+    fn hostile_markup_stays_linear() {
+        // misnested formatting: each <p> may rebuild at most three <b>
+        // (the "Noah's Ark clause"), not every <b> opened before it
+        let n = 4000;
+        let start = std::time::Instant::now();
+        let doc = parse_document(&"<b><p>".repeat(n), false);
+        let bs = doc.descendants(ROOT).filter(|&x| doc.is(x, "b")).count();
+        assert!(bs <= 4 * n + 4, "{bs} <b> elements for {n} in the source");
+        assert_eq!(doc.descendants(ROOT).filter(|&x| doc.is(x, "p")).count(), n);
+        // three identical entries survive, as the specification says
+        let d = parse_document("<b><b><b><b><p>x", false);
+        let p = d.descendants(ROOT).find(|&x| d.is(x, "p")).unwrap();
+        assert_eq!(d.ancestors(p).filter(|&x| d.is(x, "b")).count(), 4);
+        let d = parse_document("<b><b><b><b><p></p></b></b></b></b><i>x", false);
+        let i = d.descendants(ROOT).find(|&x| d.is(x, "i")).unwrap();
+        assert_eq!(d.ancestors(i).filter(|&x| d.is(x, "b")).count(), 0);
+        // different attributes are different entries
+        let d = parse_document("<b id=1><b id=2><b id=3><b id=4></p><p>x", false);
+        let p = d
+            .descendants(ROOT)
+            .filter(|&x| d.is(x, "p"))
+            .last()
+            .unwrap();
+        assert_eq!(d.ancestors(p).filter(|&x| d.is(x, "b")).count(), 4);
+
+        // a tag with very many attributes: the first of each name wins
+        let attrs: String = (0..200_000)
+            .map(|i| format!("a{}=v{i} ", i % 100_000))
+            .collect();
+        let d = parse_document(&format!("<p {attrs}>x"), false);
+        let p = d.descendants(ROOT).find(|&x| d.is(x, "p")).unwrap();
+        assert_eq!(d.attr(p, "a7"), Some("v7"));
+        assert_eq!(d.attr(p, "a99999"), Some("v99999"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
     fn nesting_is_capped() {
         // 100k unclosed divs: parsed in linear time, at most MAX_TREE_DEPTH deep
         let html = "<div>".repeat(100_000) + "x";
