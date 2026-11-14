@@ -336,6 +336,8 @@ pub struct Vm {
     pub budget: Option<u64>,
     pub deadline: Option<Instant>,
     pub terminating: bool,
+    /// Calls since the limits were last checked (loops count separately).
+    call_ticks: u32,
     /// Promises rejected without a handler (reported by the host).
     pub unhandled: Vec<ObjRef>,
     /// Native objects that must stay alive while Rust holds them.
@@ -438,6 +440,7 @@ impl Vm {
             budget: None,
             deadline: None,
             terminating: false,
+            call_ticks: 0,
             unhandled: Vec::new(),
             temp_roots: Vec::new(),
             join_stack: Vec::new(),
@@ -967,6 +970,15 @@ impl Vm {
         if self.frames.len() >= MAX_FRAMES {
             self.stack.truncate(fpos);
             return self.throw(ErrKind::Range, "Maximum call stack size exceeded");
+        }
+        // Code without loops still has to meet the deadline: recursion that
+        // catches its own stack overflow can run for ever otherwise.
+        self.call_ticks = self.call_ticks.wrapping_add(1);
+        if self.call_ticks & 0x3FF == 0 {
+            if let Err(e) = self.check_limits() {
+                self.stack.truncate(fpos);
+                return Err(e);
+            }
         }
         let base = fpos + 2;
         let (this, new_target) = if code.kind == FnKind::Arrow {

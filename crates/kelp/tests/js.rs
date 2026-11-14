@@ -106,3 +106,30 @@ js_tests!(
     reflect,
     async_iteration,
 );
+
+/// The deadline also stops code that has no loops. Each level here catches
+/// the stack overflow below it and recurses again: a call tree far too
+/// large to ever finish.
+#[test]
+fn deadline_stops_recursion_without_loops() {
+    let mut vm = kelp::Vm::new();
+    let start = std::time::Instant::now();
+    vm.deadline = Some(start + std::time::Duration::from_millis(200));
+    let r = vm.eval_script(
+        "function f() { try { f(); } catch (e) { f(); } } f();",
+        "t.js",
+        false,
+    );
+    vm.deadline = None;
+    let e = r.expect_err("the script must be stopped");
+    assert!(
+        vm.error_text(&e).contains("timed out"),
+        "{}",
+        vm.error_text(&e)
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "stopped after {:?}",
+        start.elapsed()
+    );
+}
