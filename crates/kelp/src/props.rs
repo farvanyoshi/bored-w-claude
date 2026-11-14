@@ -1,6 +1,6 @@
-//! Property access: [[GetOwnProperty]], [[Get]], [[Set]],
-//! [[DefineOwnProperty]], [[Delete]], [[HasProperty]] and
-//! [[OwnPropertyKeys]], including array, string and (lazy) function
+//! Property access: `[[GetOwnProperty]]`, `[[Get]]`, `[[Set]]`,
+//! `[[DefineOwnProperty]]`, `[[Delete]]`, `[[HasProperty]]` and
+//! `[[OwnPropertyKeys]]`, including array, string and (lazy) function
 //! exotics.
 
 use crate::object::*;
@@ -63,7 +63,7 @@ impl Vm {
         obj.props.get(key).cloned()
     }
 
-    /// [[Get]] on an object with `receiver` for accessors.
+    /// `[[Get]]` on an object with `receiver` for accessors.
     pub fn get_prop(&mut self, o: ObjRef, key: &PropKey, receiver: &Value) -> JsResult {
         let mut cur = Some(o);
         let mut depth = 0;
@@ -139,7 +139,7 @@ impl Vm {
         }
     }
 
-    /// [[Get]] on any value.
+    /// `[[Get]]` on any value.
     pub fn get(&mut self, v: &Value, key: &PropKey) -> JsResult {
         match v {
             Value::Obj(o) => self.get_prop(*o, key, v),
@@ -376,7 +376,7 @@ impl Vm {
         self.put(v, pk, val, strict)
     }
 
-    /// [[DefineOwnProperty]] (descriptor already complete).
+    /// `[[DefineOwnProperty]]` (descriptor already complete).
     pub fn define_own(&mut self, o: ObjRef, key: PropKey, p: Prop) -> bool {
         if self.heap.get(o).lazy && Self::is_lazy_key(&key) {
             self.materialize(o);
@@ -531,7 +531,7 @@ impl Vm {
         );
     }
 
-    /// [[Delete]].
+    /// `[[Delete]]`.
     pub fn delete_prop(&mut self, o: ObjRef, key: &PropKey) -> bool {
         if self.heap.get(o).lazy && Self::is_lazy_key(key) {
             self.materialize(o);
@@ -603,7 +603,7 @@ impl Vm {
         self.get_own(o, key).is_some()
     }
 
-    /// [[HasProperty]].
+    /// `[[HasProperty]]`.
     pub fn has_property(&mut self, o: ObjRef, key: &PropKey) -> bool {
         let mut cur = Some(o);
         let mut depth = 0;
@@ -620,7 +620,7 @@ impl Vm {
         false
     }
 
-    /// [[OwnPropertyKeys]]: integer keys ascending, then strings, then
+    /// `[[OwnPropertyKeys]]`: integer keys ascending, then strings, then
     /// symbols, each in insertion order. Private names are hidden.
     pub fn own_keys(&mut self, o: ObjRef) -> Vec<PropKey> {
         if self.heap.get(o).lazy {

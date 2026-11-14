@@ -218,7 +218,7 @@ impl Tokenizer {
         &self.input[self.pos..]
     }
 
-    /// Skip a single leading newline (after <pre>, <textarea>, <listing>).
+    /// Skip a single leading newline (after `<pre>`, `<textarea>`, `<listing>`).
     pub fn skip_newline(&mut self) {
         if self.rest().starts_with('\n') {
             self.pos += 1;

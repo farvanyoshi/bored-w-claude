@@ -8,7 +8,7 @@
 //! through the record on each access (`GetImport`), so bindings are live.
 //!
 //! The embedder loads sources: either synchronously through
-//! [`Host::load_module`] (the CLI, test262) with [`Vm::load_module_graph`],
+//! `Host::load_module` (the CLI, test262) with [`Vm::load_module_graph`],
 //! or asynchronously with [`Vm::module_compile`] / [`Vm::module_set_dep`]
 //! and its own `Host::dynamic_import` hook (the browser). Evaluation runs
 //! the graph in post-order inside a small async driver, so top-level

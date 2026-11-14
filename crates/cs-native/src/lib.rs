@@ -5,7 +5,7 @@
 //! document, `cs-css` computes styles, `cs-layout` builds fragments and
 //! `cs-paint` rasterizes them with `cs-gfx`/`cs-font`; images are decoded
 //! by `cs-codec` on a worker pool. Pages run their JavaScript on our own
-//! kelp engine ([`js`]): one VM per document, a DOM self-hosted in
+//! kelp engine (`js`): one VM per document, a DOM self-hosted in
 //! `js/dom.js`, terminal input dispatched as DOM events.
 
 mod cors;

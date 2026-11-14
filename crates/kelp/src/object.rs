@@ -146,7 +146,7 @@ impl PropMap {
 pub struct Closure {
     pub code: Rc<Code>,
     pub env: Option<ObjRef>,
-    /// [[HomeObject]] for `super` lookups.
+    /// `[[HomeObject]]` for `super` lookups.
     pub home: Option<ObjRef>,
     /// Class constructors: the instance field initializer.
     pub fields: Option<ObjRef>,
