@@ -31,7 +31,6 @@ annexB/language/expressions	*	Annex B: a call expression as an assignment target
 annexB/built-ins/RegExp	*	RegExp source escaping of lone surrogates	later
 
 # ---- RegExp
-built-ins/RegExp/property-escapes	*	Unicode property tables are hand-written approximations	later	`\p{…}` uses a few hand-picked ranges and Rust's `char` predicates instead of tables generated from the Unicode Character Database.
 built-ins/RegExp/unicodeSets	*	RegExp `v` flag (set notation, properties of strings) is missing	stage 7
 breaking-change-from-u-to-v	*	RegExp `v` flag (set notation, properties of strings) is missing	stage 7
 
@@ -42,15 +41,11 @@ direct-eval	*	Direct `eval` runs as indirect (global) eval	next
 eval-var-scope	*	Direct `eval` runs as indirect (global) eval	next
 
 # ---- function start-up
-dflt-params-abrupt	*	Generator parameters are bound at the first `next()`, not at the call	next	Calling a generator or async generator must evaluate defaults and destructure arguments before it returns the generator object.
 dflt-params-ref-later	*	No temporal dead zone (TDZ) errors	next	Reading a `let`, `const`, class or parameter binding before it is initialised gives `undefined` instead of a ReferenceError.
 dflt-params-ref-self	*	No temporal dead zone (TDZ) errors	next
 before-initialization	*	No temporal dead zone (TDZ) errors	next
 tdz	*	No temporal dead zone (TDZ) errors	next
 uninit	*	No temporal dead zone (TDZ) errors	next
-generators/dstr/	*	Generator parameters are bound at the first `next()`, not at the call	next
-async-generator/dstr/	*	Generator parameters are bound at the first `next()`, not at the call	next
-gen-meth-	Expected a	Generator parameters are bound at the first `next()`, not at the call	next
 
 # ---- statements and expressions
 cptn	*	Statement completion values (what `eval` returns for loops, `if`, `switch`, `try`) are incomplete	later

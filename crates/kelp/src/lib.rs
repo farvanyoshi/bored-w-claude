@@ -32,6 +32,7 @@ pub mod props;
 pub mod regex;
 pub mod regexp;
 pub mod stack;
+pub mod unicode_data;
 pub mod value;
 pub mod vm;
 
