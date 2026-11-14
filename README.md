@@ -256,11 +256,11 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 13,782 | 89.9% |
-| `language` | 22,672 | 91.0% |
+| `built-ins` | 13,782 | 93.0% |
+| `language` | 22,672 | 94.6% |
 | `annexB` | 1,022 | 55.1% |
 | `harness` (the suite checking its own helpers) | 111 | 95.5% |
-| **total** | **37,587** | **89.6%** |
+| **total** | **37,587** | **92.9%** |
 
 Module tests run too: `language/module-code` passes 93.0%, top-level
 `await` 98.0%, dynamic `import()` 97.6%.
@@ -284,7 +284,7 @@ separate pass, `crates/kelp/src/early.rs`.
 
 ```bash
 git clone --depth 1 https://github.com/tc39/test262 ~/test262
-cargo run --release -p kelp --bin test262 -- --root ~/test262                  # everything (~20 s on 4 cores)
+cargo run --release -p kelp --bin test262 -- --root ~/test262                  # everything (~100 s on 4 cores)
 cargo run --release -p kelp --bin test262 -- --root ~/test262 built-ins/Array/ # a subset: path substrings
 cargo run --release -p kelp --bin test262 -- --root ~/test262 -v language/statements/class/subclass/  # print each run's error
 cargo run --release -p kelp --bin test262 -- --root ~/test262 --baseline crates/kelp/test262/baseline.tsv  # exit 1 if any directory lost passes
