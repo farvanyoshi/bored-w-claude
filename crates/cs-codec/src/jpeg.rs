@@ -11,7 +11,7 @@ const ZIGZAG: [usize; 64] = [
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-const MAX_PIXELS: u64 = 1 << 28;
+use crate::MAX_PIXELS;
 
 #[derive(Clone)]
 struct Huffman {
@@ -38,6 +38,11 @@ impl Huffman {
             let n = counts[len - 1] as i32;
             h.valptr[len] = k;
             h.mincode[len] = code;
+            // more codes of this length than the code space has left: a
+            // corrupt table, which would index past the lookup table below
+            if code + n > 1 << len {
+                return Err(CodecError::Invalid("huffman table"));
+            }
             if n > 0 {
                 for i in 0..n {
                     if len <= 9 {

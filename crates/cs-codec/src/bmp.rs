@@ -36,7 +36,7 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
     let bpp = u16le(data, 28)?;
     let compression = u32le(data, 30)?;
     let (w, top_down, h) = (w.unsigned_abs(), h < 0, h.unsigned_abs());
-    if w == 0 || h == 0 || w as u64 * h as u64 > (1 << 28) {
+    if w == 0 || h == 0 || w as u64 * h as u64 > crate::MAX_PIXELS {
         return Err(CodecError::TooLarge);
     }
     let mut masks = [0x00FF_0000u32, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000];
