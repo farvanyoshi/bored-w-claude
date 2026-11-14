@@ -206,3 +206,28 @@ test("regexp in loops is fast enough", () => {
   eq(n, 400);
   eq(words.replace(/o/g, "0").split("0").length, 801);
 });
+
+test("unicode property escapes use the full Unicode tables", () => {
+  // General_Category, alone and with its key, short and long names
+  ok(/^\p{Lu}$/u.test("Σ") && /^\p{Uppercase_Letter}$/u.test("Σ") && /^\p{gc=Lu}$/u.test("Σ"));
+  ok(/^\p{L}+$/u.test("aΩж中") && !/\p{L}/u.test("1 _"));
+  ok(/^\p{Nd}+$/u.test("0٣९") && /^\p{Sc}$/u.test("€") && /^\p{Zs}$/u.test("　"));
+  ok(/^\p{Cn}$/u.test("͸") && /^\P{Cn}$/u.test("a"));
+  // Script and Script_Extensions differ for shared characters
+  ok(/^\p{Script=Greek}+$/u.test("αβγ") && /^\p{sc=Grek}$/u.test("α"));
+  ok(/^\p{Script=Cyrillic}$/u.test("ж") && !/\p{Script=Latin}/u.test("ж"));
+  ok(/^\p{Script_Extensions=Hiragana}$/u.test("ー") && !/^\p{Script=Hiragana}$/u.test("ー"));
+  ok(/^\p{scx=Deva}$/u.test("।"));
+  // binary properties
+  ok(/^\p{Alphabetic}$/u.test("ª") && /^\p{White_Space}$/u.test(" "));
+  ok(/^\p{Emoji}$/u.test("😀") && /^\p{Extended_Pictographic}$/u.test("😀") && /^\p{Emoji_Modifier}$/u.test("\u{1F3FB}"));
+  ok(/^\p{ID_Start}\p{ID_Continue}+$/u.test("a1_"));
+  ok(/^\p{Any}$/u.test("\u{10FFFF}") && /^\p{ASCII}$/u.test("~") && !/\p{ASCII}/u.test("é"));
+  ok(/^\p{Assigned}$/u.test("a") && !/\p{Assigned}/u.test("͸"));
+  // names are exact: no loose matching, no script without its key
+  throws(SyntaxError, () => new RegExp("\\p{greek}", "u"));
+  throws(SyntaxError, () => new RegExp("\\p{Greek}", "u"));
+  throws(SyntaxError, () => new RegExp("\\p{lu}", "u"));
+  throws(SyntaxError, () => new RegExp("\\p{Block=Basic_Latin}", "u"));
+  throws(SyntaxError, () => new RegExp("\\p{Script=}", "u"));
+});

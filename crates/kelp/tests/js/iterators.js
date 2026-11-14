@@ -249,3 +249,35 @@ test("generator methods and arguments", () => {
   }
   eq([...new K()], [1, 2]);
 });
+
+test("generator parameters are bound at the call, the body runs at next()", () => {
+  const log = [];
+  function* g(a = log.push("default"), [b] = [log.push("pattern")]) {
+    log.push("body");
+    yield a + b;
+  }
+  const it = g();
+  log.push("called");
+  eq(it.next().value, 3);
+  eq(log, ["default", "pattern", "called", "body"]);
+
+  // errors in the parameters are thrown by the call itself
+  function* bad(x = (() => { throw new RangeError("p"); })()) {}
+  throws(RangeError, () => bad());
+  function* destr([x]) {}
+  throws(TypeError, () => destr(null));
+  class C {
+    *m({ a }) { yield a; }
+    static async *n(x = (() => { throw new RangeError("q"); })()) {}
+  }
+  throws(TypeError, () => new C().m());
+  throws(RangeError, () => C.n());
+  eq([...new C().m({ a: 4 })], [4]);
+
+  // arguments and rest are those of the call
+  function* args(a, ...rest) {
+    yield arguments.length;
+    yield rest;
+  }
+  eq([...args(1, 2, 3)], [3, [2, 3]]);
+});

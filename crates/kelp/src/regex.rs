@@ -996,307 +996,32 @@ thread_local! {
     static PROPS: RefCell<HashMap<String, Rc<CharSet>>> = RefCell::new(HashMap::new());
 }
 
-fn script_ranges(name: &str) -> Option<&'static [(u32, u32)]> {
-    Some(match name {
-        "Latin" | "Latn" => &[
-            (0x41, 0x5a),
-            (0x61, 0x7a),
-            (0xaa, 0xaa),
-            (0xba, 0xba),
-            (0xc0, 0xd6),
-            (0xd8, 0xf6),
-            (0xf8, 0x2b8),
-            (0x2e0, 0x2e4),
-            (0x1d00, 0x1d25),
-            (0x1d2c, 0x1d5c),
-            (0x1d62, 0x1d65),
-            (0x1d6b, 0x1d77),
-            (0x1d79, 0x1dbe),
-            (0x1e00, 0x1eff),
-            (0x2071, 0x2071),
-            (0x207f, 0x207f),
-            (0x2090, 0x209c),
-            (0x212a, 0x212b),
-            (0x2132, 0x2132),
-            (0x214e, 0x214e),
-            (0x2160, 0x2188),
-            (0x2c60, 0x2c7f),
-            (0xa722, 0xa787),
-            (0xa78b, 0xa7ff),
-            (0xab30, 0xab64),
-            (0xfb00, 0xfb06),
-            (0xff21, 0xff3a),
-            (0xff41, 0xff5a),
-        ],
-        "Greek" | "Grek" => &[
-            (0x370, 0x373),
-            (0x375, 0x377),
-            (0x37a, 0x37d),
-            (0x37f, 0x37f),
-            (0x384, 0x384),
-            (0x386, 0x386),
-            (0x388, 0x3e1),
-            (0x3f0, 0x3ff),
-            (0x1d26, 0x1d2a),
-            (0x1f00, 0x1ffe),
-            (0x2126, 0x2126),
-        ],
-        "Cyrillic" | "Cyrl" => &[
-            (0x400, 0x52f),
-            (0x1c80, 0x1c88),
-            (0x1d2b, 0x1d2b),
-            (0x2de0, 0x2dff),
-            (0xa640, 0xa69f),
-        ],
-        "Armenian" | "Armn" => &[
-            (0x531, 0x556),
-            (0x559, 0x58a),
-            (0x58d, 0x58f),
-            (0xfb13, 0xfb17),
-        ],
-        "Hebrew" | "Hebr" => &[
-            (0x591, 0x5c7),
-            (0x5d0, 0x5ea),
-            (0x5ef, 0x5f4),
-            (0xfb1d, 0xfb4f),
-        ],
-        "Arabic" | "Arab" => &[
-            (0x600, 0x604),
-            (0x606, 0x60b),
-            (0x60d, 0x61a),
-            (0x61c, 0x61e),
-            (0x620, 0x63f),
-            (0x641, 0x64a),
-            (0x656, 0x66f),
-            (0x671, 0x6dc),
-            (0x6de, 0x6ff),
-            (0x750, 0x77f),
-            (0x8a0, 0x8ff),
-            (0xfb50, 0xfdff),
-            (0xfe70, 0xfefc),
-        ],
-        "Devanagari" | "Deva" => &[(0x900, 0x97f), (0xa8e0, 0xa8ff)],
-        "Thai" => &[(0xe01, 0xe3a), (0xe40, 0xe5b)],
-        "Hangul" | "Hang" => &[
-            (0x1100, 0x11ff),
-            (0x3131, 0x318e),
-            (0xa960, 0xa97f),
-            (0xac00, 0xd7a3),
-            (0xd7b0, 0xd7ff),
-            (0xffa0, 0xffdc),
-        ],
-        "Hiragana" | "Hira" => &[(0x3041, 0x3096), (0x309d, 0x309f), (0x1b001, 0x1b11f)],
-        "Katakana" | "Kana" => &[
-            (0x30a1, 0x30fa),
-            (0x30fd, 0x30ff),
-            (0x31f0, 0x31ff),
-            (0x32d0, 0x32fe),
-            (0x3300, 0x3357),
-            (0xff66, 0xff6f),
-            (0xff71, 0xff9d),
-        ],
-        "Han" | "Hani" => &[
-            (0x2e80, 0x2e99),
-            (0x2e9b, 0x2ef3),
-            (0x2f00, 0x2fd5),
-            (0x3005, 0x3005),
-            (0x3007, 0x3007),
-            (0x3021, 0x3029),
-            (0x3038, 0x303b),
-            (0x3400, 0x4dbf),
-            (0x4e00, 0x9fff),
-            (0xf900, 0xfa6d),
-            (0xfa70, 0xfad9),
-            (0x20000, 0x2a6df),
-            (0x2a700, 0x2ebe0),
-            (0x2f800, 0x2fa1f),
-            (0x30000, 0x3134a),
-        ],
-        _ => return None,
-    })
-}
-
-const EMOJI: &[(u32, u32)] = &[
-    (0x23, 0x23),
-    (0x2a, 0x2a),
-    (0x30, 0x39),
-    (0xa9, 0xa9),
-    (0xae, 0xae),
-    (0x203c, 0x203c),
-    (0x2049, 0x2049),
-    (0x2122, 0x2122),
-    (0x2139, 0x2139),
-    (0x2194, 0x21aa),
-    (0x231a, 0x23ff),
-    (0x24c2, 0x24c2),
-    (0x25aa, 0x25fe),
-    (0x2600, 0x27bf),
-    (0x2934, 0x2935),
-    (0x2b05, 0x2b55),
-    (0x3030, 0x3030),
-    (0x303d, 0x303d),
-    (0x3297, 0x3299),
-    (0x1f000, 0x1faff),
-];
-const EMOJI_PRESENTATION: &[(u32, u32)] = &[
-    (0x231a, 0x231b),
-    (0x23e9, 0x23ec),
-    (0x23f0, 0x23f0),
-    (0x23f3, 0x23f3),
-    (0x25fd, 0x25fe),
-    (0x2614, 0x2615),
-    (0x2648, 0x2653),
-    (0x267f, 0x267f),
-    (0x2693, 0x2693),
-    (0x26a1, 0x26a1),
-    (0x26aa, 0x26ab),
-    (0x26bd, 0x26be),
-    (0x26c4, 0x26c5),
-    (0x26ce, 0x26ce),
-    (0x26d4, 0x26d4),
-    (0x26ea, 0x26ea),
-    (0x26f2, 0x26f5),
-    (0x26fa, 0x26fd),
-    (0x2705, 0x2705),
-    (0x270a, 0x270b),
-    (0x2728, 0x2728),
-    (0x274c, 0x274e),
-    (0x2753, 0x2757),
-    (0x2795, 0x2797),
-    (0x27b0, 0x27bf),
-    (0x2b1b, 0x2b1c),
-    (0x2b50, 0x2b55),
-    (0x1f004, 0x1f004),
-    (0x1f0cf, 0x1f0cf),
-    (0x1f18e, 0x1f19a),
-    (0x1f1e6, 0x1f1ff),
-    (0x1f201, 0x1f251),
-    (0x1f300, 0x1f64f),
-    (0x1f680, 0x1f6ff),
-    (0x1f7e0, 0x1f7f0),
-    (0x1f90c, 0x1f9ff),
-    (0x1fa70, 0x1faff),
-];
-
-/// A Unicode property as a set (computed once per thread).
+/// The code points of `\p{name}`, where `name` is what stands between the
+/// braces: a General_Category value or a binary property alone, or
+/// `General_Category=`, `Script=` or `Script_Extensions=` (or their short
+/// names) with a value. Names are matched exactly, as the specification
+/// requires. The tables are generated: see `unicode_data.rs`.
 fn property_set(name: &str) -> Option<CharSet> {
+    use crate::unicode_data::{Prop, BINARY, GENERAL_CATEGORY, SCRIPT, SCRIPT_EXTENSIONS};
     if let Some(s) = PROPS.with(|p| p.borrow().get(name).cloned()) {
         return Some((*s).clone());
     }
-    let (key, value) = match name.split_once('=') {
-        Some((k, v)) => (k, Some(v)),
-        None => (name, None),
+    let find = |table: &'static [Prop], value: &str| {
+        table
+            .iter()
+            .find(|p| p.names.contains(&value))
+            .map(|p| p.ranges)
+    };
+    let ranges = match name.split_once('=') {
+        Some(("General_Category" | "gc", v)) => find(GENERAL_CATEGORY, v)?,
+        Some(("Script" | "sc", v)) => find(SCRIPT, v)?,
+        Some(("Script_Extensions" | "scx", v)) => find(SCRIPT_EXTENSIONS, v)?,
+        Some(_) => return None,
+        None => find(GENERAL_CATEGORY, name).or_else(|| find(BINARY, name))?,
     };
     let mut set = CharSet::default();
-    let from_pred = |set: &mut CharSet, f: &dyn Fn(char) -> bool| {
-        let mut start: Option<u32> = None;
-        for cp in 0..=0x10ffffu32 {
-            let hit = char::from_u32(cp).map(f).unwrap_or(false);
-            match (hit, start) {
-                (true, None) => start = Some(cp),
-                (false, Some(s)) => {
-                    set.add(s, cp - 1);
-                    start = None;
-                }
-                _ => {}
-            }
-        }
-        if let Some(s) = start {
-            set.add(s, 0x10ffff);
-        }
-    };
-    match (key, value) {
-        ("Script" | "sc" | "Script_Extensions" | "scx", Some(v)) => {
-            for &(a, b) in script_ranges(v)? {
-                set.add(a, b);
-            }
-        }
-        ("General_Category" | "gc", Some(v)) | (v, None) => {
-            let pred: Box<dyn Fn(char) -> bool> = match v {
-                "L" | "Letter" => {
-                    Box::new(|c: char| c.is_alphabetic() && !c.is_numeric() && !is_mark(c))
-                }
-                "Alphabetic" | "Alpha" => Box::new(|c: char| c.is_alphabetic()),
-                "Lu" | "Uppercase_Letter" | "Uppercase" | "Upper" => {
-                    Box::new(|c: char| c.is_uppercase())
-                }
-                "Ll" | "Lowercase_Letter" | "Lowercase" | "Lower" => {
-                    Box::new(|c: char| c.is_lowercase())
-                }
-                "Lt" | "Titlecase_Letter" => Box::new(
-                    |c: char| matches!(c, '\u{1c5}' | '\u{1c8}' | '\u{1cb}' | '\u{1f2}' | '\u{1f88}'..='\u{1f8f}' | '\u{1f98}'..='\u{1f9f}' | '\u{1fa8}'..='\u{1faf}' | '\u{1fbc}' | '\u{1fcc}' | '\u{1ffc}'),
-                ),
-                "N" | "Number" => Box::new(|c: char| c.is_numeric()),
-                "Nd" | "Decimal_Number" | "digit" => {
-                    Box::new(|c: char| c.is_numeric() && is_decimal_digit(c))
-                }
-                "M" | "Mark" | "Combining_Mark" => Box::new(is_mark),
-                "Mn" | "Nonspacing_Mark" => Box::new(is_mark),
-                "P" | "Punctuation" | "punct" => Box::new(is_punctuation),
-                "S" | "Symbol" => Box::new(|c: char| is_symbol(c)),
-                "Sm" | "Math_Symbol" => Box::new(
-                    |c: char| matches!(c, '+' | '<' | '=' | '>' | '|' | '~' | '¬' | '±' | '×' | '÷' | '\u{2200}'..='\u{22ff}' | '\u{27c0}'..='\u{27ef}' | '\u{2980}'..='\u{2aff}'),
-                ),
-                "Sc" | "Currency_Symbol" => {
-                    Box::new(|c: char| matches!(c, '$' | '¢'..='¥' | '\u{20a0}'..='\u{20c0}'))
-                }
-                "Z" | "Separator" => Box::new(|c: char| c.is_whitespace() && !c.is_control()),
-                "Zs" | "Space_Separator" => Box::new(|c: char| {
-                    matches!(
-                        c,
-                        ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-                            ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
-                    )
-                }),
-                "White_Space" | "space" => Box::new(|c: char| c.is_whitespace()),
-                "C" | "Other" | "Cc" | "Control" | "cntrl" => Box::new(|c: char| c.is_control()),
-                "Any" => Box::new(|_| true),
-                "ASCII" => Box::new(|c: char| c.is_ascii()),
-                "ASCII_Hex_Digit" | "AHex" | "Hex_Digit" | "Hex" => {
-                    Box::new(|c: char| c.is_ascii_hexdigit())
-                }
-                "Ideographic" | "Ideo" => Box::new(
-                    |c: char| matches!(c as u32, 0x3006 | 0x3007 | 0x3021..=0x3029 | 0x3038..=0x303a | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3134f),
-                ),
-                "Emoji" | "Extended_Pictographic" | "ExtPict" => {
-                    for &(a, b) in EMOJI {
-                        set.add(a, b);
-                    }
-                    set.normalize();
-                    PROPS.with(|p| {
-                        p.borrow_mut()
-                            .insert(name.to_string(), Rc::new(set.clone()))
-                    });
-                    return Some(set);
-                }
-                "Emoji_Presentation" | "EPres" => {
-                    for &(a, b) in EMOJI_PRESENTATION {
-                        set.add(a, b);
-                    }
-                    set.normalize();
-                    PROPS.with(|p| {
-                        p.borrow_mut()
-                            .insert(name.to_string(), Rc::new(set.clone()))
-                    });
-                    return Some(set);
-                }
-                _ => {
-                    // Script names may also appear bare in \p{…} with Script_Extensions only via key; be lenient
-                    let r = script_ranges(v)?;
-                    for &(a, b) in r {
-                        set.add(a, b);
-                    }
-                    set.normalize();
-                    PROPS.with(|p| {
-                        p.borrow_mut()
-                            .insert(name.to_string(), Rc::new(set.clone()))
-                    });
-                    return Some(set);
-                }
-            };
-            from_pred(&mut set, &*pred);
-        }
-        _ => return None,
+    for &(lo, hi) in ranges {
+        set.add(lo, hi);
     }
     set.normalize();
     PROPS.with(|p| {
@@ -1304,27 +1029,6 @@ fn property_set(name: &str) -> Option<CharSet> {
             .insert(name.to_string(), Rc::new(set.clone()))
     });
     Some(set)
-}
-
-fn is_mark(c: char) -> bool {
-    matches!(c as u32, 0x300..=0x36f | 0x483..=0x489 | 0x591..=0x5bd | 0x610..=0x61a | 0x64b..=0x65f | 0x900..=0x903 | 0x93a..=0x94f | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0x20d0..=0x20ff | 0xfe00..=0xfe0f | 0xfe20..=0xfe2f | 0xe0100..=0xe01ef)
-}
-
-fn is_decimal_digit(c: char) -> bool {
-    let cp = c as u32;
-    // the Nd blocks are runs of ten starting at a code point ending in 0 (hex) or 6
-    c.is_ascii_digit()
-        || matches!(cp, 0x660..=0x669 | 0x6f0..=0x6f9 | 0x7c0..=0x7c9 | 0x966..=0x96f | 0x9e6..=0x9ef | 0xa66..=0xa6f | 0xae6..=0xaef | 0xb66..=0xb6f | 0xbe6..=0xbef | 0xc66..=0xc6f | 0xce6..=0xcef | 0xd66..=0xd6f | 0xe50..=0xe59 | 0xed0..=0xed9 | 0xf20..=0xf29 | 0x1040..=0x1049 | 0x17e0..=0x17e9 | 0x1810..=0x1819 | 0xff10..=0xff19 | 0x1d7ce..=0x1d7ff)
-}
-
-fn is_punctuation(c: char) -> bool {
-    c.is_ascii_punctuation() && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
-        || matches!(c as u32, 0xa1 | 0xa7 | 0xab | 0xb6 | 0xb7 | 0xbb | 0xbf | 0x37e | 0x387 | 0x55a..=0x55f | 0x589 | 0x5be | 0x5c0 | 0x5c3 | 0x5c6 | 0x5f3 | 0x5f4 | 0x60c | 0x60d | 0x61b | 0x61f | 0x66a..=0x66d | 0x2010..=0x2027 | 0x2030..=0x2043 | 0x2045..=0x2051 | 0x2053..=0x205e | 0x3001..=0x3003 | 0x3008..=0x3011 | 0x3014..=0x301f | 0xfe10..=0xfe19 | 0xfe30..=0xfe52 | 0xff01..=0xff03 | 0xff05..=0xff0a | 0xff0c..=0xff0f | 0xff1a | 0xff1b | 0xff1f | 0xff20 | 0xff3b..=0xff3d | 0xff3f | 0xff5b | 0xff5d)
-}
-
-fn is_symbol(c: char) -> bool {
-    matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~' | '¢'..='©' | '¬' | '®'..='±' | '´' | '¸' | '×' | '÷')
-        || matches!(c as u32, 0x2044 | 0x2052 | 0x20a0..=0x20c0 | 0x2100..=0x214f | 0x2190..=0x23ff | 0x2500..=0x27bf | 0x2900..=0x2bff | 0x1f000..=0x1faff)
 }
 
 // ------------------------------------------------------------------ program

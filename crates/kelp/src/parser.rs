@@ -15,6 +15,9 @@ struct Ctx {
     in_func: bool,
     in_gen: bool,
     in_async: bool,
+    /// Directly inside a class static block (arrow parameters included,
+    /// arrow bodies not), where `await` is reserved.
+    in_static: bool,
 }
 
 pub struct Parser {
@@ -247,19 +250,44 @@ impl Parser {
         }
     }
 
+    /// May `name` be an identifier reference, a binding or a label here?
+    /// `escaped`: it was written with a `\u` escape, which keywords may
+    /// not be.
+    /// Strict code has no legacy octal literals or escapes.
+    fn check_legacy_literal(&self) -> R<()> {
+        if self.strict && self.tok.escaped {
+            return Err(self
+                .err("Octal literals and octal escape sequences are not allowed in strict mode"));
+        }
+        Ok(())
+    }
+
+    fn check_identifier(&self, name: &str, escaped: bool) -> R<()> {
+        if escaped && crate::lexer::is_keyword(name) {
+            return Err(self.err(&format!(
+                "Keyword '{name}' must not contain escaped characters"
+            )));
+        }
+        let reserved = match name {
+            "yield" => self.ctx.in_gen || self.strict,
+            "await" => self.ctx.in_async || self.module || self.ctx.in_static,
+            _ => self.strict && RESERVED_STRICT.contains(&name),
+        };
+        if reserved {
+            return Err(self.err(&format!("'{name}' is a reserved word here")));
+        }
+        Ok(())
+    }
+
     /// A binding identifier.
     fn binding_ident(&mut self) -> R<Name> {
         match &self.tok.t {
             T::Ident(n) => {
-                if self.strict
-                    && (RESERVED_STRICT.contains(&&**n) || &**n == "eval" || &**n == "arguments")
-                    && &**n != "let"
-                    && (&**n == "eval" || &**n == "arguments" || RESERVED_STRICT.contains(&&**n))
-                {
-                    return Err(self.err(&format!("Unexpected strict mode reserved word '{n}'")));
-                }
-                if (self.ctx.in_gen && &**n == "yield") || (self.ctx.in_async && &**n == "await") {
-                    return Err(self.err(&format!("'{n}' is not a valid identifier here")));
+                self.check_identifier(n, self.tok.escaped)?;
+                if self.strict && (&**n == "eval" || &**n == "arguments") {
+                    return Err(self.err(&format!(
+                        "Unexpected eval or arguments in strict mode: '{n}'"
+                    )));
                 }
                 let n = n.clone();
                 self.bump()?;
@@ -288,6 +316,7 @@ impl Parser {
     fn directives_and_body(&mut self, top: bool) -> R<Vec<Stmt>> {
         let mut body = Vec::new();
         let mut prologue = true;
+        let mut legacy_directive = false;
         loop {
             if self.tok.t == T::Eof || (!top && self.is("}")) {
                 break;
@@ -299,8 +328,14 @@ impl Parser {
                     let next = self.peek()?;
                     let ends = matches!(next.t, T::P(";") | T::P("}") | T::Eof) || next.nl;
                     if ends {
+                        legacy_directive |= self.tok.escaped;
                         if is_strict {
                             self.strict = true;
+                        }
+                        if self.strict && legacy_directive {
+                            return Err(
+                                self.err("Octal escape sequences are not allowed in strict mode")
+                            );
                         }
                     } else {
                         prologue = false;
@@ -422,9 +457,9 @@ impl Parser {
                 self.expect("(")?;
                 let test = self.with_in(|p| p.expression())?;
                 self.expect(")")?;
-                let cons = Box::new(self.sub_statement()?);
+                let cons = Box::new(self.sub_statement(true)?);
                 let alt = if self.eat_kw("else")? {
-                    Some(Box::new(self.sub_statement()?))
+                    Some(Box::new(self.sub_statement(true)?))
                 } else {
                     None
                 };
@@ -436,11 +471,11 @@ impl Parser {
                 self.expect("(")?;
                 let test = self.with_in(|p| p.expression())?;
                 self.expect(")")?;
-                Ok(Stmt::While(test, Box::new(self.sub_statement()?)))
+                Ok(Stmt::While(test, Box::new(self.sub_statement(false)?)))
             }
             T::Kw("do") => {
                 self.bump()?;
-                let body = Box::new(self.sub_statement()?);
+                let body = Box::new(self.sub_statement(false)?);
                 if !self.eat_kw("while")? {
                     return Err(self.unexpected());
                 }
@@ -512,12 +547,16 @@ impl Parser {
                 }
             }
             T::Kw("export") => Err(self.err("Unexpected token 'export'")),
-            T::Ident(name) if !self.tok.escaped || true => {
+            T::Ident(name) => {
                 let p = self.peek()?;
                 if matches!(p.t, T::P(":")) && !(self.ctx.in_async && &*name == "await") {
+                    self.check_identifier(&name, self.tok.escaped)?;
                     self.bump()?;
                     self.bump()?;
                     let body = if self.is_kw("function") {
+                        if self.strict || matches!(self.peek()?.t, T::P("*")) {
+                            return Err(self.err("Function declarations can't be labelled here"));
+                        }
                         let start = self.tok.start;
                         let l = self.tok.line;
                         self.bump()?;
@@ -527,17 +566,47 @@ impl Parser {
                     };
                     return Ok(Stmt::Labeled(name, Box::new(body)));
                 }
+                // An expression statement can't start with `let [` or
+                // `async function`: both would read as declarations, and
+                // those are handled before a Statement is parsed.
+                if !self.tok.escaped
+                    && ((&*name == "let" && matches!(p.t, T::P("[")))
+                        || (&*name == "async" && matches!(p.t, T::Kw("function")) && !p.nl))
+                {
+                    return Err(self.err("Declarations are not allowed in this position"));
+                }
                 self.expr_stmt(line)
             }
             _ => self.expr_stmt(line),
         }
     }
 
-    fn sub_statement(&mut self) -> R<Stmt> {
+    /// The body of an `if`, a loop or a `with`: a Statement, never a
+    /// declaration. `in_if` allows the Annex B exception, a plain function
+    /// declaration as the body of an `if` in sloppy code.
+    fn sub_statement(&mut self, in_if: bool) -> R<Stmt> {
         if self.is_kw("class") || self.is_kw("const") {
             return Err(self.unexpected());
         }
-        self.statement()
+        if self.is_kw("function") {
+            let generator = matches!(self.peek()?.t, T::P("*"));
+            if !in_if || self.strict || generator {
+                return Err(
+                    self.err("Function declarations are not allowed as the body of a statement")
+                );
+            }
+        }
+        let body = self.statement()?;
+        let mut inner = &body;
+        while let Stmt::Labeled(_, b) = inner {
+            inner = b;
+            if matches!(inner, Stmt::Function(_)) {
+                return Err(self.err(
+                    "Labelled function declarations are not allowed as the body of a statement",
+                ));
+            }
+        }
+        Ok(body)
     }
 
     fn expr_stmt(&mut self, line: u32) -> R<Stmt> {
@@ -588,7 +657,7 @@ impl Parser {
                         self.with_in(|p| p.expression())?
                     };
                     self.expect(")")?;
-                    let body = Box::new(self.sub_statement()?);
+                    let body = Box::new(self.sub_statement(false)?);
                     let left = ForLeft::Decl(kind, target);
                     return Ok(if of {
                         Stmt::ForOf {
@@ -645,7 +714,7 @@ impl Parser {
                         self.with_in(|p| p.expression())?
                     };
                     self.expect(")")?;
-                    let body = Box::new(self.sub_statement()?);
+                    let body = Box::new(self.sub_statement(false)?);
                     let left = ForLeft::Target(target);
                     return Ok(if of {
                         Stmt::ForOf {
@@ -680,7 +749,7 @@ impl Parser {
             Some(self.with_in(|p| p.expression())?)
         };
         self.expect(")")?;
-        let body = Box::new(self.sub_statement()?);
+        let body = Box::new(self.sub_statement(false)?);
         Ok(Stmt::For {
             init,
             test,
@@ -814,12 +883,21 @@ impl Parser {
             }
             let line = self.tok.line;
             let shorthand_ok = matches!(self.tok.t, T::Ident(_));
+            let escaped = self.tok.escaped;
             let key = self.property_name()?;
             let target = if self.eat(":")? {
                 self.binding_target()?
             } else {
                 match (&key, shorthand_ok) {
-                    (PropName::Ident(n), true) => Pattern::Ident(n.clone(), line),
+                    (PropName::Ident(n), true) => {
+                        self.check_identifier(n, escaped)?;
+                        if self.strict && (&**n == "eval" || &**n == "arguments") {
+                            return Err(self.err(&format!(
+                                "Unexpected eval or arguments in strict mode: '{n}'"
+                            )));
+                        }
+                        Pattern::Ident(n.clone(), line)
+                    }
                     _ => return Err(self.unexpected()),
                 }
             };
@@ -877,7 +955,20 @@ impl Parser {
                 let mut rest = None;
                 for p in props {
                     match p.kind {
-                        PropKind::Spread => rest = Some(Box::new(self.to_pattern(p.value)?)),
+                        PropKind::Spread => {
+                            if matches!(&p.key, PropName::Ident(k) if &**k == ",") {
+                                return Err(self.err("Rest element must be last element"));
+                            }
+                            if !matches!(
+                                p.value,
+                                Expr::Ident(..) | Expr::Member { .. } | Expr::SuperMember(_)
+                            ) {
+                                return Err(self.err(
+                                    "The rest of an object pattern must be an identifier or a property",
+                                ));
+                            }
+                            rest = Some(Box::new(self.to_pattern(p.value)?))
+                        }
                         PropKind::Init | PropKind::Shorthand => {
                             let el = self.to_pat_elem(p.value)?;
                             out.push(PatProp {
@@ -960,6 +1051,7 @@ impl Parser {
             in_func: true,
             in_gen: is_gen,
             in_async: is_async,
+            in_static: false,
         };
         self.expect("(")?;
         let (params, rest) = self.formal_params()?;
@@ -1054,6 +1146,8 @@ impl Parser {
             in_func: true,
             in_gen: false,
             in_async: is_async,
+            // only the parameters of an arrow see the static block
+            in_static: false,
         };
         let body = if self.is("{") {
             self.bump()?;
@@ -1213,6 +1307,7 @@ impl Parser {
                             in_func: true,
                             in_gen: false,
                             in_async: false,
+                            in_static: true,
                         };
                         let b = self.block()?;
                         self.ctx = save_ctx;
@@ -1248,6 +1343,9 @@ impl Parser {
             }
             let key = self.property_name_or_private()?;
             if let PropName::Private(n) = &key {
+                if &**n == "constructor" {
+                    return Err(self.err("Classes can't have a private name '#constructor'"));
+                }
                 if !privates.contains(n) {
                     privates.push(n.clone());
                 }
@@ -1256,6 +1354,22 @@ impl Parser {
                 let is_ctor = !is_static
                     && matches!(&key, PropName::Ident(n) if &**n == "constructor")
                     || matches!(&key, PropName::Str(s) if String::from_utf16_lossy(s) == "constructor");
+                if is_ctor && !is_static && (kind != MemberKind::Method || is_async || is_gen) {
+                    return Err(
+                        self.err("Class constructor may not be an accessor, a generator or async")
+                    );
+                }
+                if is_ctor && !is_static && ctor.is_some() {
+                    return Err(self.err("A class may only have one constructor"));
+                }
+                if is_static
+                    && (matches!(&key, PropName::Ident(n) if &**n == "prototype")
+                        || matches!(&key, PropName::Str(s) if String::from_utf16_lossy(s) == "prototype"))
+                {
+                    return Err(
+                        self.err("Classes may not have a static property named 'prototype'")
+                    );
+                }
                 if is_ctor && !is_static && kind == MemberKind::Method && !is_async && !is_gen {
                     let fk = if extends.is_some() {
                         FnKind::DerivedCtor
@@ -1290,6 +1404,7 @@ impl Parser {
                         in_func: true,
                         in_gen: false,
                         in_async: false,
+                        in_static: false,
                     };
                     let v = self.with_in(|p| p.assignment());
                     self.ctx = save_ctx;
@@ -1396,10 +1511,12 @@ impl Parser {
         match t.t {
             T::Ident(_) | T::Kw(_) => Ok(PropName::Ident(self.ident_name()?)),
             T::Str(s) => {
+                self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(PropName::Str(s))
             }
             T::Num(n) => {
+                self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(PropName::Num(n))
             }
@@ -1527,8 +1644,26 @@ impl Parser {
             if prec < min {
                 break;
             }
+            if matches!(op, BinOrLog::B(BinOp::Exp))
+                && matches!(left, Expr::Unary(..) | Expr::Await(_))
+            {
+                return Err(self.err(
+                    "Unary operator used immediately before exponentiation expression; add parentheses",
+                ));
+            }
             self.bump()?;
             let right = self.binary(if right_assoc { prec } else { prec + 1 })?;
+            if let BinOrLog::L(l) = &op {
+                // `??` doesn't mix with `||` or `&&` without parentheses
+                let nullish = *l == LogOp::Nullish;
+                let clash = |e: &Expr| match e {
+                    Expr::Logical(o, ..) => (*o == LogOp::Nullish) != nullish,
+                    _ => false,
+                };
+                if clash(&left) || clash(&right) {
+                    return Err(self.err("Can't mix '??' with '||' or '&&' without parentheses"));
+                }
+            }
             left = match op {
                 BinOrLog::B(b) => Expr::Binary(b, Box::new(left), Box::new(right)),
                 BinOrLog::L(l) => Expr::Logical(l, Box::new(left), Box::new(right)),
@@ -1661,6 +1796,8 @@ impl Parser {
             self.new_expr()?
         } else if self.is_kw("super") {
             self.super_expr()?
+        } else if self.is_kw("import") && matches!(self.peek()?.t, T::P("(")) {
+            return Err(self.err("Cannot use new with import"));
         } else {
             self.primary()?
         };
@@ -1829,10 +1966,12 @@ impl Parser {
                 Ok(Expr::Bool(false))
             }
             T::Num(n) => {
+                self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(Expr::Num(n))
             }
             T::Str(s) => {
+                self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(Expr::Str(s))
             }
@@ -1850,6 +1989,15 @@ impl Parser {
                 let T::Regex { body, flags } = self.tok.t.clone() else {
                     unreachable!()
                 };
+                // a bad pattern or flag is an early error, not one for
+                // the moment the literal is evaluated
+                let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+                let Some(parsed) = crate::regex::Flags::parse(&units(&flags)) else {
+                    return Err(self.err(&format!("Invalid regular expression flags '{flags}'")));
+                };
+                if let Err(why) = crate::regex::Regex::new(&units(&body), parsed) {
+                    return Err(self.err(&format!("Invalid regular expression: /{body}/: {why}")));
+                }
                 self.bump()?;
                 Ok(Expr::Regex(body, flags))
             }
@@ -1906,15 +2054,7 @@ impl Parser {
                 Ok(Expr::Ident(n.clone(), t.line))
             }
             T::Ident(n) => {
-                if self.strict
-                    && RESERVED_STRICT.contains(&&*n)
-                    && &*n != "let"
-                    && &*n != "static"
-                    && &*n == "yield"
-                    && !self.ctx.in_gen
-                {
-                    return Err(self.err("Unexpected strict mode reserved word"));
-                }
+                self.check_identifier(&n, t.escaped)?;
                 self.bump()?;
                 Ok(Expr::Ident(n, t.line))
             }
@@ -1967,9 +2107,12 @@ impl Parser {
             }
             if self.eat("...")? {
                 let value = self.assignment()?;
+                // a comma after it is fine in a literal but not in a
+                // pattern: the key records it for `to_pattern`
+                let key = if self.is(",") { "," } else { "" };
                 props.push(ObjProp {
                     kind: PropKind::Spread,
-                    key: PropName::Ident("".into()),
+                    key: PropName::Ident(key.into()),
                     value,
                 });
             } else {
@@ -2007,6 +2150,7 @@ impl Parser {
                     && !is_gen
                     && kind == PropKind::Init;
                 let ident_line = self.tok.line;
+                let ident_escaped = self.tok.escaped;
                 let key = self.property_name()?;
                 if kind == PropKind::Get || kind == PropKind::Set {
                     let fk = if kind == PropKind::Get {
@@ -2048,6 +2192,8 @@ impl Parser {
                     let PropName::Ident(n) = &key else {
                         return Err(self.unexpected());
                     };
+                    // `{ name }` reads the variable `name`
+                    self.check_identifier(n, ident_escaped)?;
                     if self.eat("=")? {
                         let d = self.assignment()?;
                         props.push(ObjProp {
@@ -2131,13 +2277,15 @@ pub fn parse_module(src: &str) -> Result<Module, SyntaxError> {
         named_expr: false,
         fields: None,
     };
-    Ok(Module {
+    let module = Module {
         func: Rc::new(func),
         imports: p.imports,
         exports: p.exports,
         requests: p.requests,
         source: p.source,
-    })
+    };
+    crate::early::check_module(&module)?;
+    Ok(module)
 }
 
 impl Parser {
@@ -2571,7 +2719,9 @@ impl Parser {
 
 pub fn parse(src: &str) -> Result<Program, SyntaxError> {
     let _entry = crate::stack::Entry::new();
-    Parser::new(src)?.parse_program()
+    let program = Parser::new(src)?.parse_program()?;
+    crate::early::check_program(&program)?;
+    Ok(program)
 }
 
 #[cfg(test)]

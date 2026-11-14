@@ -18,6 +18,7 @@ pub mod builtins;
 pub mod bytecode;
 pub mod compiler;
 pub mod conv;
+pub mod early;
 pub mod fxhash;
 pub mod iter;
 pub mod lexer;
@@ -31,6 +32,7 @@ pub mod props;
 pub mod regex;
 pub mod regexp;
 pub mod stack;
+pub mod unicode_data;
 pub mod value;
 pub mod vm;
 
