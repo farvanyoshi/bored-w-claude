@@ -63,19 +63,20 @@ restart the work branch from `main` and open a new PR for the next stage.
 | PR #3 | stage 1: module scripts in the native engine; GC stress mode made real |
 | PR #4 | stage 2a: the request policy engine and `fetch` |
 | PR #5 | stage 2b: XMLHttpRequest, `FormData`, `Blob`, text codecs |
-| PR #6 | stage 3: storage, MutationObserver, `matchMedia` changes, unhandled rejections (M8 complete); later stages follow in the same PR |
+| PR #6 | stage 3: storage, MutationObserver, `matchMedia` changes, unhandled rejections (M8 complete) |
+| PR #7 | stage 4: kelp conformance round 1 (early-error pass `early.rs`, reserved words, strict-mode literal rules; test262 82.5% → 89.6%) |
 
-**M8 (JavaScript and Web APIs in the native engine) is complete. Next up:
-stage 4, kelp conformance round 1 (§4.7).** It is engine-only work, gated
-by the test262 baseline.
+**M8 (JavaScript and Web APIs in the native engine) and stage 4 (kelp
+conformance round 1) are complete. Next up: the four audit follow-ups
+(§4.9), then stage 5.**
 
 **Tests:** `cargo test --workspace --release` passes 191 tests.
 §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **82.5%** of 37,587 runnable
+**test262** (test262 `91c70759`): **89.6%** of 37,587 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 88.6%, language 79.9%, annexB 54.9%;
-- module-code 87.7%, top-level-await 97.6%, dynamic-import 91.2%.
+- built-ins 89.9%, language 91.0%, annexB 55.1%;
+- module-code 93.0%, top-level-await 98.0%, dynamic-import 97.6%.
 
 ---
 
@@ -514,7 +515,9 @@ name is:
 | 1 | Module scripts | done (§4.B) | S–M |
 | 2 | fetch / XHR / CORS | done (§4.C) | L |
 | 3 | Storage, MutationObserver, small APIs; close M8 | done (§4.D) | M |
-| 4 | kelp round 1: early errors, identifier escapes, private names, TDZ, namespace internals | §4.7 | M |
+| 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
+| A1–A4 | Audit follow-ups: test262 failure report, fuzzing, benchmarks, differential suite against Chromium | §4.9 | L |
+| E | kelp: direct `eval`, `with`, TDZ (one change each) | §4.7 | L |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
 | 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
@@ -768,29 +771,25 @@ boxes, see `crates/cs-layout/src/boxes.rs` ~line 504).
 
 ### 4.7 kelp conformance (pick by impact; each change gated by the baseline)
 
-The top failure groups from `crates/kelp/test262/RESULTS.md` (runs, not
-files):
-- **~2,989:** "expected SyntaxError in the parse phase, but the test
-  compiled". These are **missing early errors**:
-  - duplicate `__proto__`;
-  - `let` redeclarations across scopes;
-  - invalid assignment targets;
-  - `yield`/`await` in parameters;
-  - octal escapes in templates and strict mode;
-  - label rules;
-  - `new.target` outside functions;
-  - `super` misuse;
-  - class body rules;
-  - duplicate private names;
-  - and more.
-  
-  Work through `test/language/**/early-errors` and the `*-negative`
-  tests. Cheap, and it is the biggest win.
-- **~1,104:** identifier escapes (`a`, `\u{61}`) in identifiers and
-  keywords, in the lexer (`crates/kelp/src/lexer.rs`). Escaped keywords
-  must be errors where a keyword is required.
-- **~896:** private-name syntax gaps, e.g. `#x in obj` and private names in
-  some class-element positions (`parser.rs`).
+**Round 1 is done (stage 4, 82.5% → 89.6%).** What it added:
+- `crates/kelp/src/early.rs`: a pass over the AST after parsing that
+  reports early errors (redeclarations, labels, duplicate parameters and
+  private names, `super`/`new.target` placement, accessor arity, class
+  member rules, duplicate `__proto__`, strict-mode targets). Its unit
+  tests list one rejected and one accepted program per rule; add to them
+  when you add a rule.
+- `parser.rs`: `check_identifier` (reserved words by context, escaped
+  keywords), `sub_statement` (declarations can't be statement bodies),
+  `check_legacy_literal` (strict-mode octal forms), `??` mixing, unary
+  before `**`, object-rest rules, `new import()`, regex literals validated
+  at parse time. `Ctx.in_static` makes `await` reserved in static blocks.
+- `lexer.rs`: numeric-separator placement, more identifier characters.
+
+"Expected SyntaxError in the parse phase" is down from ~2,989 runs to
+about 90 (RegExp `v` flag, a comma after an array rest element, a few
+identifier characters).
+
+The remaining failure groups (runs, not files):
 - **~920 + ~797:** missing abrupt-completion checks in builtins: "Expected
   a Test262Error/TypeError to be thrown but no exception was thrown". These
   are mostly `Symbol.species` and observable property access order in Array
@@ -853,6 +852,30 @@ Then update the README kelp table.
   and the tile encoder.
 - **Packaging notes:** macOS CEF app bundles (stretch); native-only builds
   for macOS.
+
+---
+
+### 4.9 Audit follow-ups (A1–A4)
+
+An independent audit of the repository recommended four things. Each is
+one pull request. The constraints are the usual ones: no outside crates
+(so the harnesses are ours: no cargo-fuzz, criterion or proptest), and no
+CEF download in CI (so Chromium's results are recorded locally and
+committed as reference files).
+
+| # | What | Where it lives | Gate |
+|---|---|---|---|
+| A1 | **test262 failure report.** `test262 --failures FILE` groups every failing file by directory and normalised message and joins a hand-kept `causes.tsv` (pattern → root cause → fix now / later / won't fix). | `crates/kelp/src/bin/test262.rs`, `crates/kelp/test262/{FAILURES.md,causes.tsv}` | report shows 0 unclassified files |
+| A2 | **Fuzzing.** A deterministic fuzzer (own PRNG, byte mutators, grammar-aware JS/HTML/CSS generators) with the test262 runner's worker isolation, a minimiser and a regression corpus replayed by `cargo test`. Targets: kelp parse/run/regex/JSON, HTML, CSS, the whole page pipeline, image codecs, fonts, URL/HTTP/cookies, terminal input. | `crates/cs-fuzz/` | same seed gives the same log; every finding fixed or listed with a reason |
+| A3 | **Benchmarks.** Deterministic counters (bytecode instructions, GC cycles, peak heap objects, nodes styled, boxes laid out) next to wall-time statistics (min, median, MAD over N samples). CI gates on the counters only. | `crates/cs-bench/`, `BENCHMARKS.md`, `bench/baseline.json` | two runs give identical counters |
+| A4 | **Differential suite against Chromium.** `cellsurf --dump-console` / `--dump-json` for both engines; pages under `tests/differential/{js,dom,layout,paint}`; a runner comparing console text exactly, geometry within a pixel and pixels by mean difference; Chromium's outputs committed as references; known differences in `expected-differences.tsv`. | `crates/cs-xdiff/`, `tests/differential/` | fails on an unlisted difference and on a listed one that now matches |
+
+The full design (targets, oracles, file formats, verification) is in the
+approved plan; each PR moves its part of that design into the README of
+the crate it adds.
+
+After A1–A4: direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then
+stage 5.
 
 ---
 

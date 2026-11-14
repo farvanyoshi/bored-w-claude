@@ -256,14 +256,14 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 13,782 | 88.6% |
-| `language` | 22,672 | 79.9% |
-| `annexB` | 1,022 | 54.9% |
+| `built-ins` | 13,782 | 89.9% |
+| `language` | 22,672 | 91.0% |
+| `annexB` | 1,022 | 55.1% |
 | `harness` (the suite checking its own helpers) | 111 | 95.5% |
-| **total** | **37,587** | **82.5%** |
+| **total** | **37,587** | **89.6%** |
 
-Module tests run too: `language/module-code` passes 87.7%, top-level
-`await` 97.6%, dynamic `import()` 91.2%.
+Module tests run too: `language/module-code` passes 93.0%, top-level
+`await` 98.0%, dynamic `import()` 97.6%.
 
 **Skipped:** 11,295 more files use features kelp doesn't have yet: Proxy,
 BigInt, ArrayBuffer and typed arrays, Atomics, Temporal, Intl, iterator
@@ -271,11 +271,16 @@ helpers, ShadowRealm, decorators, `import defer`, source-phase imports and
 so on.
 
 **No test crashes or hangs.** The biggest groups of failures are:
-- missing early errors (code that should be a SyntaxError compiles);
-- Unicode escapes in identifiers;
-- some private-name syntax;
-- `Symbol.species`;
-- the documented deviations (`with`, direct `eval` treated as indirect).
+- the documented deviations: `with`, direct `eval` treated as indirect,
+  and no temporal-dead-zone errors for `let`/`const`;
+- built-in methods that skip an argument check or a `Symbol.species`
+  lookup the specification requires;
+- Unicode property escapes (`\p{…}`) and the `v` flag in RegExp;
+- Annex B function-in-block hoisting;
+- some private-method and derived-constructor rules in classes.
+
+Early errors (code that must be rejected before it runs) are checked in a
+separate pass, `crates/kelp/src/early.rs`.
 
 ```bash
 git clone --depth 1 https://github.com/tc39/test262 ~/test262
