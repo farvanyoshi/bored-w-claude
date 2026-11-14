@@ -70,7 +70,7 @@ restart the work branch from `main` and open a new PR for the next stage.
 conformance round 1) are complete. Next up: the four audit follow-ups
 (§4.9), then stage 5.**
 
-**Tests:** `cargo test --workspace --release` passes 191 tests.
+**Tests:** `cargo test --workspace --release` passes 197 tests.
 §1.10 has the per-crate counts.
 
 **test262** (test262 `91c70759`): **89.6%** of 37,587 runnable
@@ -236,7 +236,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
-cargo test --workspace --release            # expect: all ok, 191 tests
+cargo test --workspace --release            # expect: all ok, 197 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~20 s; must print "no regressions"
@@ -262,7 +262,7 @@ Per-crate test counts at handoff:
 | cs-net | 7 + 2 server |
 | cs-paint | 1 |
 | cs-term | 26 |
-| kelp | 18 unit + 4 runner + 17 JS files + 6 modules |
+| kelp | 24 unit + 4 runner + 17 JS files + 6 modules |
 
 The e2e tests spawn the real binary in a pty. They take ~1–2 minutes and
 need nothing graphical.
