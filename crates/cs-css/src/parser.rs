@@ -59,7 +59,13 @@ pub enum Rule {
     Other,
 }
 
-fn consume_cvs(toks: &[Token], i: &mut usize, stop: Option<Token>) -> Vec<Cv> {
+/// Deepest nesting of blocks and functions that is kept. Everything that
+/// walks the component values afterwards recurses along this tree (and so
+/// does dropping it), so the limit bounds their stack use too. Real style
+/// sheets nest a handful of levels.
+pub const MAX_NESTING: usize = 128;
+
+fn consume_cvs(toks: &[Token], i: &mut usize, stop: Option<Token>, depth: usize) -> Vec<Cv> {
     let mut out = Vec::new();
     while *i < toks.len() {
         let t = &toks[*i];
@@ -67,19 +73,37 @@ fn consume_cvs(toks: &[Token], i: &mut usize, stop: Option<Token>) -> Vec<Cv> {
             *i += 1;
             return out;
         }
-        out.push(consume_cv(toks, i));
+        out.push(consume_cv(toks, i, depth));
     }
     out
 }
 
-fn consume_cv(toks: &[Token], i: &mut usize) -> Cv {
+/// The contents of a block or function whose opening token was just read.
+/// Past [`MAX_NESTING`] the contents are skipped and the block is empty.
+fn consume_nested(toks: &[Token], i: &mut usize, close: Token, depth: usize) -> Vec<Cv> {
+    if depth < MAX_NESTING {
+        return consume_cvs(toks, i, Some(close), depth + 1);
+    }
+    let mut open = 1usize;
+    while *i < toks.len() && open > 0 {
+        match &toks[*i] {
+            Token::LParen | Token::LBracket | Token::LBrace | Token::Function(_) => open += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => open -= 1,
+            _ => {}
+        }
+        *i += 1;
+    }
+    Vec::new()
+}
+
+fn consume_cv(toks: &[Token], i: &mut usize, depth: usize) -> Cv {
     let t = toks[*i].clone();
     *i += 1;
     match t {
-        Token::LParen => Cv::Block('(', consume_cvs(toks, i, Some(Token::RParen))),
-        Token::LBracket => Cv::Block('[', consume_cvs(toks, i, Some(Token::RBracket))),
-        Token::LBrace => Cv::Block('{', consume_cvs(toks, i, Some(Token::RBrace))),
-        Token::Function(name) => Cv::Func(name, consume_cvs(toks, i, Some(Token::RParen))),
+        Token::LParen => Cv::Block('(', consume_nested(toks, i, Token::RParen, depth)),
+        Token::LBracket => Cv::Block('[', consume_nested(toks, i, Token::RBracket, depth)),
+        Token::LBrace => Cv::Block('{', consume_nested(toks, i, Token::RBrace, depth)),
+        Token::Function(name) => Cv::Func(name, consume_nested(toks, i, Token::RParen, depth)),
         other => Cv::Tok(other),
     }
 }
@@ -88,7 +112,7 @@ fn consume_cv(toks: &[Token], i: &mut usize) -> Cv {
 pub fn parse_component_values(s: &str) -> Vec<Cv> {
     let toks = tokenize(s);
     let mut i = 0;
-    consume_cvs(&toks, &mut i, None)
+    consume_cvs(&toks, &mut i, None, 0)
 }
 
 /// Parse a stylesheet.
@@ -116,7 +140,9 @@ fn parse_rule_list(cvs: &[Cv], top: bool) -> Vec<Rule> {
                             break;
                         }
                         Cv::Block('{', b) => {
-                            block = Some(b.clone());
+                            // borrowed: cloning the block at every level of nesting
+                            // is quadratic in the nesting depth
+                            block = Some(b.as_slice());
                             i += 1;
                             break;
                         }
@@ -134,7 +160,9 @@ fn parse_rule_list(cvs: &[Cv], top: bool) -> Vec<Rule> {
                 while i < cvs.len() {
                     match &cvs[i] {
                         Cv::Block('{', b) => {
-                            block = Some(b.clone());
+                            // borrowed: cloning the block at every level of nesting
+                            // is quadratic in the nesting depth
+                            block = Some(b.as_slice());
                             i += 1;
                             break;
                         }
@@ -145,7 +173,7 @@ fn parse_rule_list(cvs: &[Cv], top: bool) -> Vec<Rule> {
                     }
                 }
                 if let Some(b) = block {
-                    let (decls, nested) = parse_block_contents(&b);
+                    let (decls, nested) = parse_block_contents(b);
                     rules.push(Rule::Style {
                         prelude: trim(prelude.clone()),
                         decls,
@@ -170,22 +198,22 @@ fn trim(mut v: Vec<Cv>) -> Vec<Cv> {
     v
 }
 
-fn at_rule(name: &str, prelude: Vec<Cv>, block: Option<Vec<Cv>>) -> Rule {
+fn at_rule(name: &str, prelude: Vec<Cv>, block: Option<&[Cv]>) -> Rule {
     let prelude = trim(prelude);
     match (name, block) {
         ("media", Some(b)) => Rule::Media {
             query: prelude,
-            rules: parse_rule_list(&b, false),
+            rules: parse_rule_list(b, false),
         },
         ("supports", Some(b)) => Rule::Supports {
             condition: prelude,
-            rules: parse_rule_list(&b, false),
+            rules: parse_rule_list(b, false),
         },
         (
             "layer" | "container" | "scope" | "document" | "-moz-document" | "starting-style",
             Some(b),
         ) => Rule::Group {
-            rules: parse_rule_list(&b, false),
+            rules: parse_rule_list(b, false),
         },
         ("import", None) => {
             let mut it = prelude.into_iter();
@@ -235,7 +263,9 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                             break;
                         }
                         Cv::Block('{', b) => {
-                            block = Some(b.clone());
+                            // borrowed: cloning the block at every level of nesting
+                            // is quadratic in the nesting depth
+                            block = Some(b.as_slice());
                             i += 1;
                             break;
                         }
@@ -247,7 +277,7 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                 }
                 // nested @media inside a style rule: its contents are declarations
                 if let Some(b) = block {
-                    let (d, n) = parse_block_contents(&b);
+                    let (d, n) = parse_block_contents(b);
                     let mut inner = vec![Rule::Style {
                         prelude: vec![Cv::Tok(Token::Delim('&'))],
                         decls: d,
@@ -285,7 +315,9 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                 while i < cvs.len() {
                     match &cvs[i] {
                         Cv::Block('{', b) => {
-                            block = Some(b.clone());
+                            // borrowed: cloning the block at every level of nesting
+                            // is quadratic in the nesting depth
+                            block = Some(b.as_slice());
                             i += 1;
                             break;
                         }
@@ -300,7 +332,7 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                     }
                 }
                 if let Some(b) = block {
-                    let (d, n) = parse_block_contents(&b);
+                    let (d, n) = parse_block_contents(b);
                     let pre = trim(prelude);
                     nested.push(Rule::Style {
                         prelude: pre.clone(),
@@ -517,6 +549,41 @@ fn fmt_num(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deep_nesting_is_bounded() {
+        fn depth(cvs: &[Cv]) -> usize {
+            cvs.iter()
+                .map(|c| match c {
+                    Cv::Block(_, b) | Cv::Func(_, b) => 1 + depth(b),
+                    Cv::Tok(_) => 0,
+                })
+                .max()
+                .unwrap_or(0)
+        }
+        // 300,000 levels of each kind of nesting: no stack overflow, linear
+        // time and memory, and the rule after the pile is still read
+        let n = 300_000;
+        let start = std::time::Instant::now();
+        for (open, close) in [
+            ("@media screen{", "}"),
+            ("a{b:c(", ")}"),
+            ("x[", "]"),
+            ("(", ")"),
+        ] {
+            let css = open.repeat(n) + "p{color:red}" + &close.repeat(n) + " q{color:blue}";
+            assert!(depth(&parse_component_values(&css)) <= MAX_NESTING + 1);
+            let rules = parse_stylesheet(&css);
+            assert!(!rules.is_empty(), "{open}");
+        }
+        // unclosed
+        let rules = parse_stylesheet(&"@media screen{".repeat(n));
+        assert_eq!(rules.len(), 1);
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        // ordinary nesting is untouched
+        let css = "@media screen{".repeat(20) + "p{color:red}" + &"}".repeat(20);
+        assert_eq!(depth(&parse_component_values(&css)), 21);
+    }
+
     #[test]
     fn rules_and_declarations() {
         let r = parse_stylesheet(
