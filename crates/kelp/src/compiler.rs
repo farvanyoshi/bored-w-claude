@@ -2872,7 +2872,10 @@ fn compile_function(
     if r.scopes[fs].is_module {
         g.emit(Op::BindModule);
     }
-    if f.is_gen || f.is_async {
+    // An async function starts its promise first: an error in its
+    // parameters rejects it. A generator binds its parameters as part of
+    // the call and only then creates the generator object (below).
+    if f.is_async && !f.is_gen {
         g.emit(Op::GenStart);
     }
     // parameters
@@ -2931,6 +2934,9 @@ fn compile_function(
         }
     }
     g.hoist_functions(&f.body)?;
+    if f.is_gen {
+        g.emit(Op::GenStart);
+    }
     if f.kind == FnKind::ClassCtor {
         g.emit(Op::InitFields);
     }
