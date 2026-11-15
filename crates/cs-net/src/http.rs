@@ -340,6 +340,19 @@ impl Client {
                     let next = req.url.join(&loc).map_err(|e| {
                         NetError::new(ErrorKind::Protocol, format!("bad redirect: {e}"))
                     })?;
+                    // A server may send us to another http(s) URL and nowhere
+                    // else: following `Location: file:///…` or `data:…` would
+                    // give a web page, or a navigation, local or made-up content
+                    // under the server's say-so.
+                    if !matches!(next.scheme.as_str(), "http" | "https") {
+                        return Err(NetError::new(
+                            ErrorKind::Protocol,
+                            format!(
+                                "redirect from {} to a {}: URL is not allowed",
+                                req.url, next.scheme
+                            ),
+                        ));
+                    }
                     let keep_method = matches!(resp.status, 307 | 308) || (req.method == "HEAD");
                     if !keep_method {
                         req.method = "GET".into();

@@ -1382,6 +1382,45 @@ window.total = 2 + 2 * Object.keys(tries).length + 2;
     );
 }
 
+/// A server's redirect can't hand a page, or a navigation, a local file.
+#[test]
+fn redirects_cannot_reach_local_files() {
+    let dir = fixture(&[
+        ("local.js", "window.leaked = 'script ran';"),
+        ("local.css", "p { color: rgb(1, 2, 3) }"),
+        (
+            "secret.html",
+            "<!doctype html><title>secret</title><p>LOCAL SECRET",
+        ),
+    ]);
+    let to = |name: &str| format!("Location: file://{}/{name}\r\n", dir.display());
+    let (port, _seen) = serve(vec![
+        route(
+            "/",
+            "text/html",
+            "",
+            r#"<!doctype html><link rel=stylesheet href="/to-css"><p id=p>x</p><script src="/to-js"></script><script>window.done = 1;</script>"#,
+        ),
+        route("/to-js", "text/plain", &to("local.js"), "").status(302),
+        route("/to-css", "text/plain", &to("local.css"), "").status(302),
+        route("/to-page", "text/plain", &to("secret.html"), "").status(302),
+    ]);
+    let mut h = open_port(port);
+    h.wait_js("window.done", "1");
+    assert_eq!(h.js("typeof leaked"), "undefined");
+    assert_ne!(
+        h.js("getComputedStyle(document.getElementById('p')).color"),
+        "rgb(1, 2, 3)"
+    );
+    // a navigation through the redirect doesn't show the file either
+    h.tab.navigate(&format!("http://127.0.0.1:{port}/to-page"));
+    h.wait("the navigation to settle", |h| h.core.borrow().is_settled());
+    assert!(!h.url().starts_with("file:"), "{}", h.url());
+    let shown = h.core.borrow().layout_dump();
+    assert!(!shown.contains("LOCAL SECRET"), "{shown}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn xml_http_request() {
     // a server that accepts connections and never answers

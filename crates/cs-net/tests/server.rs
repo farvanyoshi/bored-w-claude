@@ -118,3 +118,58 @@ fn live_https_through_proxy() {
     assert_eq!(r.status, 200);
     assert!(r.text().contains("Sixel"));
 }
+
+/// A file a redirect must never reach.
+fn secret_path() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("cs-net-secret-{}.txt", std::process::id()))
+}
+
+fn redirect_handler(path: &str, _headers: &str) -> Vec<u8> {
+    let to = |location: &str| {
+        format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n")
+            .into_bytes()
+    };
+    match path {
+        "/to-file" => to(&format!("file://{}", secret_path().display())),
+        "/to-data" => to("data:text/html,<p>from data</p>"),
+        "/to-js" => to("javascript:alert(1)"),
+        "/to-about" => to("about:blank"),
+        "/to-ftp" => to("ftp://example.com/x"),
+        "/to-http" => to("/plain"),
+        "/plain" => b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec(),
+        _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+    }
+}
+
+/// A server can only redirect to http(s) URLs. Following a `Location` to
+/// `file:` would hand a web page (or a navigation) a local file.
+#[test]
+fn redirects_only_lead_to_http() {
+    std::fs::write(secret_path(), "LOCAL SECRET").unwrap();
+    let (port, _) = server(redirect_handler);
+    let base = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let c = Client::new();
+    for p in ["/to-file", "/to-data", "/to-js", "/to-about", "/to-ftp"] {
+        match c.fetch(Request::get(base.join(p).unwrap())) {
+            Ok(r) => panic!(
+                "{p}: the redirect was followed to {} (status {}, body {:?})",
+                r.url,
+                r.status,
+                String::from_utf8_lossy(&r.body)
+            ),
+            Err(e) => assert!(e.to_string().contains("redirect"), "{p}: {e}"),
+        }
+    }
+    // ordinary redirects still work
+    let r = c
+        .fetch(Request::get(base.join("/to-http").unwrap()))
+        .unwrap();
+    assert_eq!((r.redirected, r.body.as_slice()), (true, &b"hello"[..]));
+    // and a caller that handles redirects itself still sees the response
+    let mut manual = Request::get(base.join("/to-file").unwrap());
+    manual.follow_redirects = false;
+    let r = c.fetch(manual).unwrap();
+    assert_eq!(r.status, 302);
+    assert!(r.headers.get("location").unwrap().starts_with("file:"));
+    let _ = std::fs::remove_file(secret_path());
+}
