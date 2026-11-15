@@ -260,6 +260,42 @@ impl TabCore {
 
     // ------------------------------------------------------------ navigation
 
+    /// May content of the current page send the user to `url`: a link, a
+    /// form, `location`, `window.open`? A web page may not point the
+    /// browser at a local file (the user still can, from the address bar).
+    /// A refusal is reported in the console.
+    fn page_may_open(&mut self, url: &str) -> bool {
+        let Some(p) = &self.page else { return true };
+        let target = p.base.join(url.trim()).or_else(|_| Url::parse(url.trim()));
+        match target {
+            Ok(t) if t.scheme == "file" && p.url.scheme != "file" => {
+                self.events.push(TabEvent::Console {
+                    level: cs_api::LogLevel::Error,
+                    message: format!("Not allowed to load local resource: {t}"),
+                    source: String::new(),
+                    line: 0,
+                });
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// A navigation asked for by the page's content (see
+    /// [`TabCore::page_may_open`]).
+    fn nav_from_page(&mut self, url: &str, post: Option<(Vec<u8>, String)>, kind: NavKind) {
+        if self.page_may_open(url) {
+            self.start_nav(url, post, kind, None);
+        }
+    }
+
+    /// A new tab asked for by the page's content.
+    fn open_tab_from_page(&mut self, url: String, background: bool) {
+        if self.page_may_open(&url) {
+            self.events.push(TabEvent::OpenTab { url, background });
+        }
+    }
+
     fn start_nav(
         &mut self,
         url: &str,
@@ -1084,10 +1120,7 @@ impl TabCore {
                                 .unwrap_or(true);
                             if ok {
                                 if let Some(url) = self.link_for(t) {
-                                    self.events.push(TabEvent::OpenTab {
-                                        url,
-                                        background: true,
-                                    });
+                                    self.open_tab_from_page(url, true);
                                 }
                             }
                         }
@@ -1170,10 +1203,7 @@ impl TabCore {
             }
             MouseKind::Up(MouseButton::Middle) => {
                 if let Some(url) = self.hit(ev.x, ev.y).and_then(|n| self.link_for(n)) {
-                    self.events.push(TabEvent::OpenTab {
-                        url,
-                        background: true,
-                    });
+                    self.open_tab_from_page(url, true);
                 }
             }
             MouseKind::Down(MouseButton::Back) => self.go(-1),
@@ -1268,17 +1298,11 @@ impl TabCore {
             .map(|t| t.eq_ignore_ascii_case("_blank"))
             .unwrap_or(false);
         if mods.ctrl || mods.meta {
-            self.events.push(TabEvent::OpenTab {
-                url,
-                background: true,
-            });
+            self.open_tab_from_page(url, true);
         } else if blank || mods.shift {
-            self.events.push(TabEvent::OpenTab {
-                url,
-                background: false,
-            });
+            self.open_tab_from_page(url, false);
         } else {
-            self.start_nav(&url, None, NavKind::Push, None);
+            self.nav_from_page(&url, None, NavKind::Push);
         }
     }
 
@@ -1530,25 +1554,21 @@ impl TabCore {
                     "POST into a new tab isn't supported; submitting here".into(),
                 )));
             }
-            self.start_nav(
+            self.nav_from_page(
                 &target.to_string(),
                 Some((
                     body.into_bytes(),
                     "application/x-www-form-urlencoded".into(),
                 )),
                 NavKind::Push,
-                None,
             );
         } else {
             target.query = Some(body);
             target.fragment = None;
             if blank {
-                self.events.push(TabEvent::OpenTab {
-                    url: target.to_string(),
-                    background: false,
-                });
+                self.open_tab_from_page(target.to_string(), false);
             } else {
-                self.start_nav(&target.to_string(), None, NavKind::Push, None);
+                self.nav_from_page(&target.to_string(), None, NavKind::Push);
             }
         }
     }

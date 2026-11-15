@@ -139,7 +139,7 @@ impl TabCore {
                 } else {
                     NavKind::Push
                 };
-                self.start_nav(&url, None, kind, None);
+                self.nav_from_page(&url, None, kind);
             }
             Action::Reload | Action::HistoryGo(0) => {
                 let url = self
@@ -224,10 +224,7 @@ impl TabCore {
                     origin,
                 }));
             }
-            Action::OpenTab(url) => self.events.push(TabEvent::OpenTab {
-                url,
-                background: false,
-            }),
+            Action::OpenTab(url) => self.open_tab_from_page(url, false),
             Action::Close => self.events.push(TabEvent::CloseRequested),
             Action::PrepareScript(n) => self.prepare_script(n, false),
             Action::LoadScript(n, url) => {

@@ -1416,7 +1416,7 @@ fn redirects_cannot_reach_local_files() {
     h.tab.navigate(&format!("http://127.0.0.1:{port}/to-page"));
     h.wait("the navigation to settle", |h| h.core.borrow().is_settled());
     assert!(!h.url().starts_with("file:"), "{}", h.url());
-    let shown = h.core.borrow().layout_dump();
+    let shown = h.js("document.documentElement ? document.documentElement.textContent : ''");
     assert!(!shown.contains("LOCAL SECRET"), "{shown}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1482,6 +1482,111 @@ fn web_pages_cannot_load_local_subresources() {
     h.wait_js("window.done", "1");
     h.wait_js("document.getElementById('i').naturalWidth", "2");
     assert_eq!(h.js(STATE), "string | rgb(1, 2, 3) | rgb(4, 5, 6) | 2");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Content of a web page can't send the user to a local file: not with a
+/// link, a form, `location` or `window.open`. The user still can, and a
+/// local page may link to local pages.
+#[test]
+fn web_pages_cannot_navigate_to_local_files() {
+    let dir = fixture(&[
+        (
+            "secret.html",
+            "<!doctype html><title>secret</title><p>LOCAL SECRET",
+        ),
+        (
+            "site/index.html",
+            r#"<!doctype html><a id=l href="other.html">other</a><a id=up href="../secret.html">up</a>"#,
+        ),
+        ("site/other.html", "<!doctype html><p>other page"),
+    ]);
+    let secret = format!("file://{}/secret.html", dir.display());
+    let page = format!(
+        r#"<!doctype html><p><a id=l href="{secret}">local</a> <a id=b href="{secret}" target=_blank>blank</a></p>
+<form id=f action="{secret}"><input name=q value=1></form>
+<form id=g action="{secret}" method=post><input name=q value=1></form>"#
+    );
+    let (port, _seen) = serve(vec![route("/", "text/html", "", &page)]);
+    let home = format!("http://127.0.0.1:{port}/");
+    let mut h = open_port(port);
+    let opened_local = |h: &H| {
+        h.events
+            .iter()
+            .any(|e| matches!(e, TabEvent::OpenTab { url, .. } if url.starts_with("file:")))
+    };
+    let settle = |h: &mut H| {
+        h.run_for(Duration::from_millis(150));
+        h.wait("the tab to settle", |h| h.core.borrow().is_settled());
+    };
+
+    h.js(&format!("location.href = {secret:?}; 1"));
+    settle(&mut h);
+    assert_eq!(h.url(), home, "location.href");
+    h.js(&format!("location.assign({secret:?}); 1"));
+    settle(&mut h);
+    assert_eq!(h.url(), home, "location.assign");
+    h.js(&format!("location.replace({secret:?}); 1"));
+    settle(&mut h);
+    assert_eq!(h.url(), home, "location.replace");
+    h.click("#l");
+    settle(&mut h);
+    assert_eq!(h.url(), home, "a link");
+    h.js("document.getElementById('f').submit(); 1");
+    settle(&mut h);
+    assert_eq!(h.url(), home, "a GET form");
+    h.js("document.getElementById('g').submit(); 1");
+    settle(&mut h);
+    assert_eq!(h.url(), home, "a POST form");
+    h.js(&format!("window.open({secret:?}); 1"));
+    settle(&mut h);
+    assert!(!opened_local(&h), "window.open");
+    h.click("#b");
+    settle(&mut h);
+    assert!(!opened_local(&h), "a target=_blank link");
+    // a middle click on the link
+    let at = h.js("(() => { const r = document.getElementById('l').getBoundingClientRect(); return (r.left + r.width / 2) + ',' + (r.top + r.height / 2); })()");
+    let (x, y) = at.split_once(',').unwrap();
+    let (x, y) = (x.parse::<f32>().unwrap(), y.parse::<f32>().unwrap());
+    h.mouse(MouseKind::Move, x, y, 0);
+    h.mouse(MouseKind::Down(MouseButton::Middle), x, y, 1);
+    h.mouse(MouseKind::Up(MouseButton::Middle), x, y, 1);
+    settle(&mut h);
+    assert!(!opened_local(&h), "a middle click");
+    assert_eq!(h.url(), home);
+    let console = h.console().join("\n");
+    assert!(
+        console.contains(&format!("Not allowed to load local resource: {secret}")),
+        "{console}"
+    );
+    assert!(!h
+        .js("document.documentElement.textContent")
+        .contains("LOCAL SECRET"));
+
+    // the user may still go there
+    h.tab.navigate(&secret);
+    h.wait("the local page", |h| {
+        h.url() == secret && h.core.borrow().is_settled()
+    });
+    h.wait_js("document.body.textContent.trim()", "LOCAL SECRET");
+
+    // and a local page may link to local pages, in its directory or not
+    let mut h = H::open_url(
+        &format!("file://{}/site/index.html", dir.display()),
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.click("#l");
+    h.wait("other.html", |h| {
+        h.url().ends_with("/site/other.html") && h.core.borrow().is_settled()
+    });
+    h.wait_js("document.body.textContent.trim()", "other page");
+    h.tab.go_back();
+    h.wait("index.html again", |h| {
+        h.url().ends_with("/site/index.html") && h.core.borrow().is_settled()
+    });
+    h.click("#up");
+    h.wait("secret.html", |h| h.url() == secret);
     let _ = std::fs::remove_dir_all(dir);
 }
 
