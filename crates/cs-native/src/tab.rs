@@ -312,7 +312,7 @@ impl TabCore {
                     self.index = self.history.len() - 1;
                     self.url = u.to_string();
                     if let Some(p) = self.page.as_mut() {
-                        p.url = u.clone();
+                        p.set_url(u.clone());
                     }
                     self.events.push(TabEvent::UrlChanged(self.url.clone()));
                     self.loading_event();
@@ -1862,7 +1862,7 @@ impl TabCore {
                     == u.without_fragment().to_string()
                     && p.url.fragment != u.fragment;
                 p.target = u.fragment.as_deref().and_then(|f| p.anchor(f));
-                p.url = u;
+                p.set_url(u);
                 p.scroll_y = restore;
                 p.clamp_scroll(vw, vh);
                 p.paint_dirty = true;

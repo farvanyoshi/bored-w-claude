@@ -1631,7 +1631,8 @@ fn n_history_length(vm: &mut Vm, _c: &Call) -> JsResult {
     ))
 }
 
-/// `pushState`/`replaceState` URL change (same origin only).
+/// `pushState`/`replaceState` URL change, within what
+/// [`crate::cors::can_rewrite_url`] allows.
 fn n_push_state(vm: &mut Vm, c: &Call) -> JsResult {
     let replace = truthy(&c.arg(1));
     let cur = page_mut(vm).url.clone();
@@ -1650,14 +1651,16 @@ fn n_push_state(vm: &mut Vm, c: &Call) -> JsResult {
             }
         }
     };
-    if target.origin() != cur.origin() {
+    if !crate::cors::can_rewrite_url(&cur, &target) {
         return Err(dom_err(
             vm,
             "SecurityError",
-            "A history state object with a different origin cannot be created",
+            &format!(
+                "A history state object with URL '{target}' cannot be created in a document with URL '{cur}'"
+            ),
         ));
     }
-    page_mut(vm).url = target.clone();
+    page_mut(vm).set_url(target.clone());
     push_action(
         vm,
         Action::PushState {

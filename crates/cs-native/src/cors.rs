@@ -52,6 +52,31 @@ fn within_dir(page: &Url, target: &Url) -> bool {
     path.starts_with(&dir) && !path[dir.len()..].split(['/', '\\']).any(|s| s == "..")
 }
 
+/// May a document at `current` change its address to `target` without
+/// loading anything (`history.pushState`)? The HTML standard's "can have
+/// its URL rewritten": an http(s) page may change its path, query and
+/// fragment; a `file:` page its query and fragment; any other page its
+/// fragment only. Scheme, credentials, host and port never change.
+///
+/// Comparing origins is not enough: every `file:` page (and every `data:`
+/// page) has the same opaque origin, so a `file:` page could move itself
+/// into another directory and read what the directory rule protects.
+pub(crate) fn can_rewrite_url(current: &Url, target: &Url) -> bool {
+    if current.scheme != target.scheme
+        || current.username != target.username
+        || current.password != target.password
+        || current.host != target.host
+        || current.port != target.port
+    {
+        return false;
+    }
+    match target.scheme.as_str() {
+        "http" | "https" => true,
+        "file" => current.path == target.path,
+        _ => current.path == target.path && current.query == target.query,
+    }
+}
+
 /// May a page at `page` send a request to `target` at all?
 pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
     match target.scheme.as_str() {
@@ -400,6 +425,30 @@ mod tests {
             body: b"export default 1".to_vec(),
             redirected: false,
         }
+    }
+
+    #[test]
+    fn url_rewriting() {
+        let ok = |a: &str, b: &str| can_rewrite_url(&u(a), &u(b));
+        // http(s): anything within the origin, and no change of credentials
+        assert!(ok("https://a.example/x?1#2", "https://a.example/y/z?3#4"));
+        assert!(!ok("https://a.example/", "http://a.example/"));
+        assert!(!ok("https://a.example/", "https://b.example/"));
+        assert!(!ok("https://a.example/", "https://a.example:8443/"));
+        assert!(!ok("https://a.example/", "https://user@a.example/"));
+        assert!(!ok("https://a.example/", "https://user:pw@a.example/"));
+        // file: query and fragment only
+        assert!(ok("file:///home/me/a.html", "file:///home/me/a.html?q=1#f"));
+        assert!(!ok("file:///home/me/a.html", "file:///home/me/b.html"));
+        assert!(!ok("file:///home/me/a.html", "file:///etc/passwd"));
+        assert!(!ok("file:///home/me/a.html", "file://host/home/me/a.html"));
+        assert!(!ok("file:///home/me/a.html", "data:text/html,x"));
+        // anything else: the fragment only
+        assert!(ok("data:text/html,x", "data:text/html,x#f"));
+        assert!(!ok("data:text/html,x", "data:text/html,y"));
+        assert!(!ok("data:text/html,x", "about:blank"));
+        assert!(ok("about:blank", "about:blank#f"));
+        assert!(!ok("about:blank", "about:blank?q"));
     }
 
     #[test]

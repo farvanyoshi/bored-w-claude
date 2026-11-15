@@ -707,12 +707,13 @@ fn errors_and_runaway_scripts_are_contained() {
 fn history_and_location() {
     let mut h = H::open(&[(
         "index.html",
-        r#"<script>var log = []; addEventListener('popstate', e => log.push('pop ' + JSON.stringify(e.state) + ' ' + location.pathname.split('/').pop()));</script>"#,
+        r#"<script>var log = []; addEventListener('popstate', e => log.push('pop ' + JSON.stringify(e.state) + ' ' + location.pathname.split('/').pop() + location.search));</script>"#,
     )]);
-    h.js("history.pushState({n: 1}, '', 'page2.html')");
-    assert!(h.url().ends_with("/page2.html"), "{}", h.url());
+    // a file: page may change its query and fragment, not its path
+    h.js("history.pushState({n: 1}, '', '?page=2')");
+    assert!(h.url().ends_with("/index.html?page=2"), "{}", h.url());
     assert_eq!(
-        h.js("location.href.endsWith('page2.html') && history.length"),
+        h.js("location.href.endsWith('?page=2') && history.length"),
         "2"
     );
     h.tab.go_back();
@@ -722,12 +723,89 @@ fn history_and_location() {
     h.pump();
     assert_eq!(
         h.js("log.join(' | ')"),
-        "pop null index.html | pop {\"n\":1} page2.html"
+        "pop null index.html | pop {\"n\":1} index.html?page=2"
     );
     let err = h
         .eval("history.pushState(null, '', 'https://example.com/')")
         .unwrap_err();
     assert!(err.contains("SecurityError"), "{err}");
+}
+
+/// `pushState` may change only what the HTML standard allows ("can have
+/// its URL rewritten"): path, query and fragment on http(s) pages, query
+/// and fragment on `file:` pages, the fragment elsewhere. Anything more
+/// would show a false address and, for `file:` pages, move the directory
+/// they may read.
+#[test]
+fn push_state_keeps_a_page_where_it_is() {
+    const TRY: &str = "var r = {}; function attempt(name, url) { try { history.pushState(null, '', url); r[name] = 'ok'; } catch (e) { r[name] = e.name; } }";
+    // a file: page
+    let script = format!(
+        r#"{OUT}{TRY}
+const read = (x) => x.text().then((v) => 'READ ' + v);
+attempt('abs', 'file:///etc/x');
+t('after_abs', fetch('file:///etc/hostname').then(read));
+attempt('parent', '../index2.html');
+t('after_parent', fetch('secret.txt').then(read));
+attempt('sibling', 'other.html');
+attempt('data', 'data:text/html,x');
+attempt('http', 'http://example.com/');
+attempt('query', '?q=1');
+attempt('fragment', '#f');
+"#
+    );
+    let page = format!("<!doctype html><script>{script}</script>");
+    let mut h = H::open(&[
+        ("site/index.html", page.as_str()),
+        ("secret.txt", "TOP SECRET"),
+    ]);
+    h.wait_js("Object.keys(out).length", "2");
+    assert_eq!(
+        h.js("['abs', 'parent', 'sibling', 'data', 'http', 'query', 'fragment'].map((k) => k + ' ' + r[k]).join(', ')"),
+        "abs SecurityError, parent SecurityError, sibling SecurityError, data SecurityError, http SecurityError, query ok, fragment ok"
+    );
+    assert_eq!(h.js("out.after_abs"), "TypeError: Failed to fetch");
+    assert_eq!(h.js("out.after_parent"), "TypeError: Failed to fetch");
+    assert!(h.url().ends_with("/site/index.html?q=1#f"), "{}", h.url());
+
+    // an http page
+    let (port, _seen) = serve(vec![route("/", "text/html", "", "<!doctype html><p>x")]);
+    let (_, other) = bind();
+    let mut h = open_port(port);
+    h.js(TRY);
+    for (name, url) in [
+        ("path", "'/a/b?c=1#d'".to_string()),
+        ("https", format!("'https://127.0.0.1:{port}/'")),
+        ("port", format!("'http://127.0.0.1:{other}/'")),
+        ("user", format!("'http://user@127.0.0.1:{port}/'")),
+        ("host", "'http://bank.example/login'".to_string()),
+        ("file", "'file:///etc/hostname'".to_string()),
+    ] {
+        h.js(&format!("attempt('{name}', {url})"));
+    }
+    assert_eq!(
+        h.js("['path', 'https', 'port', 'user', 'host', 'file'].map((k) => k + ' ' + r[k]).join(', ')"),
+        "path ok, https SecurityError, port SecurityError, user SecurityError, host SecurityError, file SecurityError"
+    );
+    assert_eq!(h.url(), format!("http://127.0.0.1:{port}/a/b?c=1#d"));
+    // relative URLs resolve against the new address from then on
+    assert_eq!(
+        h.js("var a = document.createElement('a'); a.href = 'x?y'; a.href"),
+        format!("http://127.0.0.1:{port}/a/x?y")
+    );
+
+    // a page without an origin
+    let mut h = H::open_url(
+        "data:text/html,<p>x</p>",
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.js(TRY);
+    h.js("attempt('about', 'about:blank'); attempt('other', 'data:text/html,y'); attempt('fragment', '#f')");
+    assert_eq!(
+        h.js("['about', 'other', 'fragment'].map((k) => k + ' ' + r[k]).join(', ')"),
+        "about SecurityError, other SecurityError, fragment ok"
+    );
 }
 
 #[test]

@@ -611,6 +611,17 @@ impl Page {
         self.js_fetches.remove(&id);
     }
 
+    /// Change the document's address without loading anything
+    /// (`pushState`, fragment navigation, history traversal within the
+    /// document). Relative URLs resolve against the new address from then
+    /// on, unless a `<base href>` fixed the base.
+    pub fn set_url(&mut self, url: Url) {
+        if !self.base_set {
+            self.base = url.clone();
+        }
+        self.url = url;
+    }
+
     pub fn title(&self) -> String {
         self.doc
             .title()
