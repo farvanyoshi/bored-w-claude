@@ -137,6 +137,30 @@ mod tests {
     }
 
     #[test]
+    fn multibyte_characters_at_token_edges() {
+        // each of these used to slice a string inside a character
+        let doc = parse_document("<p é=1 →>x</p>", false);
+        let p = doc.descendants(ROOT).find(|&n| doc.is(n, "p")).unwrap();
+        assert_eq!(doc.attr(p, "é"), Some("1"));
+        assert_eq!(doc.attr(p, "→"), Some(""));
+        for html in [
+            "<!é→→→→→→ x>after",
+            "<!doctyp€ html>after",
+            "<title>a</é→→→→</title>b",
+            "<script>x</→→→→→→→→</script>y",
+            "<textarea></t€xtarea></textarea>",
+            "<p \u{10ffff}\u{10ffff}=\u{10ffff}>",
+            "<\u{fffd}>< \u{fffd}></\u{fffd}>",
+        ] {
+            let doc = parse_document(html, true);
+            assert!(doc.descendants(ROOT).count() > 0, "{html}");
+        }
+        let doc = parse_document("<title>a</é→→→→</title>b", false);
+        let t = doc.descendants(ROOT).find(|&n| doc.is(n, "title")).unwrap();
+        assert_eq!(doc.text_content(t), "a</é→→→→");
+    }
+
+    #[test]
     fn hostile_markup_stays_linear() {
         // misnested formatting: each <p> may rebuild at most three <b>
         // (the "Noah's Ark clause"), not every <b> opened before it

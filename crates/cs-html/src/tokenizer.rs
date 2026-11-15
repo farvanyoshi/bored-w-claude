@@ -274,7 +274,8 @@ impl Tokenizer {
             let j = i + off;
             let after = j + 2;
             if rest.len() >= after + lower_name.len()
-                && rest[after..after + lower_name.len()].eq_ignore_ascii_case(&lower_name)
+                && bytes[after..after + lower_name.len()]
+                    .eq_ignore_ascii_case(lower_name.as_bytes())
                 && matches!(
                     bytes.get(after + lower_name.len()),
                     None | Some(b' ' | b'\t' | b'\n' | b'\x0C' | b'/' | b'>')
@@ -353,7 +354,7 @@ impl Tokenizer {
                 self.pos = body_start + used;
                 return Some(Token::Comment(text));
             }
-            if rest.len() >= 9 && rest[2..9].eq_ignore_ascii_case("doctype") {
+            if rest.len() >= 9 && rest.as_bytes()[2..9].eq_ignore_ascii_case(b"doctype") {
                 let end = rest.find('>').unwrap_or(rest.len());
                 let name = rest[9..end]
                     .split_ascii_whitespace()
@@ -446,9 +447,9 @@ impl Tokenizer {
                 }
                 continue;
             }
-            // attribute name (first char may be '=')
+            // attribute name (first char may be '=', or longer than a byte)
             let an_start = i;
-            i += 1;
+            i += s[i..].chars().next().map_or(1, char::len_utf8);
             while i < s.len() {
                 let ch = s[i..].chars().next().unwrap();
                 if is_ws(ch) || ch == '/' || ch == '>' || ch == '=' {
