@@ -538,6 +538,9 @@ impl TabCore {
                 warnings.extend(p.on_decoded(id, res));
             }
         }
+        if let Some(p) = self.page.as_mut() {
+            warnings.append(&mut p.blocked);
+        }
         for message in warnings {
             self.events.push(TabEvent::Console {
                 level: cs_api::LogLevel::Warn,

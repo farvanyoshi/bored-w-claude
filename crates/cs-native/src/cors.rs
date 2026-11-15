@@ -95,6 +95,20 @@ pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
     }
 }
 
+/// May a page at `page` use `target` as a subresource named in its
+/// markup or style sheets: a classic script, a style sheet, an image?
+///
+/// This is about loading, not reading, so it differs from [`may_request`]
+/// for local files: a `file:` page may use scripts, styles and images from
+/// anywhere on disk, as in every browser, while a web page may use none.
+/// For http(s) targets the mixed-content rule is the same.
+pub(crate) fn may_load(page: &Url, target: &Url) -> Result<(), String> {
+    match target.scheme.as_str() {
+        "file" if page.scheme == "file" => Ok(()),
+        _ => may_request(page, target),
+    }
+}
+
 /// Do responses from `target` count as the page's own (no CORS check)?
 pub(crate) fn same_origin(page: &Url, target: &Url) -> bool {
     match target.scheme.as_str() {
@@ -425,6 +439,35 @@ mod tests {
             body: b"export default 1".to_vec(),
             redirected: false,
         }
+    }
+
+    #[test]
+    fn subresources() {
+        let web = u("http://a.example/page");
+        let secure = u("https://a.example/page");
+        let local = u("file:///home/me/site/index.html");
+        let blank = u("about:blank");
+        // local files: for local pages only, from any directory
+        assert!(may_load(&local, &u("file:///home/me/shared/site.css")).is_ok());
+        assert!(may_load(&local, &u("file:///usr/share/x.png")).is_ok());
+        for page in [&web, &secure, &blank, &u("data:text/html,x")] {
+            let e = may_load(page, &u("file:///home/me/shared/site.css")).unwrap_err();
+            assert!(e.contains("Not allowed to load local resource"), "{e}");
+        }
+        // the web: mixed content is refused, the rest is fine
+        assert!(may_load(&web, &u("http://b.example/x.js")).is_ok());
+        assert!(may_load(&web, &u("https://b.example/x.js")).is_ok());
+        assert!(may_load(&secure, &u("https://b.example/x.js")).is_ok());
+        assert!(may_load(&secure, &u("http://b.example/x.js"))
+            .unwrap_err()
+            .contains("Mixed Content"));
+        assert!(may_load(&secure, &u("http://localhost:8000/x.js")).is_ok());
+        assert!(may_load(&local, &u("https://b.example/x.js")).is_ok());
+        assert!(may_load(&blank, &u("http://b.example/x.png")).is_ok());
+        // data: everywhere; anything else nowhere
+        assert!(may_load(&web, &u("data:image/png;base64,AAAA")).is_ok());
+        assert!(may_load(&web, &u("javascript:alert(1)")).is_err());
+        assert!(may_load(&web, &u("ftp://b.example/x.png")).is_err());
     }
 
     #[test]

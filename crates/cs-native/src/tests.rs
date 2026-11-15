@@ -1421,6 +1421,70 @@ fn redirects_cannot_reach_local_files() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Scripts, style sheets and images named in the markup follow rules too:
+/// a web page gets nothing from the local disk, while a local page may use
+/// local files from anywhere (only *reading* them is restricted).
+#[test]
+fn web_pages_cannot_load_local_subresources() {
+    let png = cs_codec::png::encode_rgba(2, 2, &[200u8; 16], Default::default());
+    let dir = fixture(&[
+        ("shared/local.js", "window.leaked = 'script ran';"),
+        ("shared/local.css", "#p { color: rgb(1, 2, 3) }"),
+        ("shared/imported.css", "#q { color: rgb(4, 5, 6) }"),
+        ("site/placeholder.txt", ""),
+    ]);
+    std::fs::write(dir.join("shared/pixel.png"), &png).unwrap();
+    let markup = |base: &str| {
+        format!(
+            r#"<!doctype html>
+<link rel=stylesheet href="{base}/local.css">
+<style>@import "{base}/imported.css"; #b {{ background: url({base}/pixel.png) }}</style>
+<p id=p>x</p><p id=q>y</p><div id=b>z</div>
+<img id=i src="{base}/pixel.png">
+<script src="{base}/local.js"></script>
+<script>window.done = 1;</script>"#
+        )
+    };
+    const STATE: &str = "[typeof leaked, getComputedStyle(document.getElementById('p')).color, getComputedStyle(document.getElementById('q')).color, document.getElementById('i').naturalWidth].join(' | ')";
+
+    // a page from a web server
+    let shared = format!("file://{}/shared", dir.display());
+    let page = markup(&shared);
+    let (port, _seen) = serve(vec![route("/", "text/html", "", &page)]);
+    let mut h = open_port(port);
+    h.wait_js("window.done", "1");
+    h.run_for(Duration::from_millis(300));
+    let state = h.js(STATE);
+    assert!(
+        state.starts_with("undefined | ")
+            && !state.contains("rgb(1, 2, 3)")
+            && !state.contains("rgb(4, 5, 6)")
+            && state.ends_with(" | 0"),
+        "a web page used local files: {state}"
+    );
+    let console = h.console().join("\n");
+    for name in ["local.js", "local.css", "imported.css", "pixel.png"] {
+        assert!(
+            console.contains(&format!(
+                "Not allowed to load local resource: {shared}/{name}"
+            )),
+            "no refusal logged for {name}:\n{console}"
+        );
+    }
+
+    // a local page uses files from another directory
+    std::fs::write(dir.join("site/index.html"), markup("../shared")).unwrap();
+    let mut h = H::open_url(
+        &format!("file://{}/site/index.html", dir.display()),
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.wait_js("window.done", "1");
+    h.wait_js("document.getElementById('i').naturalWidth", "2");
+    assert_eq!(h.js(STATE), "string | rgb(1, 2, 3) | rgb(4, 5, 6) | 2");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn xml_http_request() {
     // a server that accepts connections and never answers
