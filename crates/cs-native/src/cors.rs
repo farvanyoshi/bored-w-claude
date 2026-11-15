@@ -31,16 +31,25 @@ pub(crate) fn potentially_trustworthy(u: &Url) -> bool {
 }
 
 /// Is `target` in the directory tree of the `file:` page `page`?
+///
+/// The loader percent-decodes a path before it opens the file
+/// (`Url::to_file_path`), so the test is made on decoded paths: an encoded
+/// `/` or `..` that the URL parser kept as part of a segment must not get
+/// past it. (`fetch('..%2fsecret.txt')` once did.)
 fn within_dir(page: &Url, target: &Url) -> bool {
-    let dir = match page.path.rfind('/') {
-        Some(i) => &page.path[..=i],
-        None => return false,
+    use cs_net::url::percent_decode_str;
+    let Some(i) = page.path.rfind('/') else {
+        return false;
     };
-    // joined URLs have their dot segments removed, so a prefix test is exact
-    target.path.starts_with(dir)
-        && !target.path[dir.len()..]
-            .split('/')
-            .any(|s| s == ".." || s == "%2e%2e")
+    // An encoded separator or NUL has no honest use in a file path and
+    // changes what the path means once decoded.
+    let encoded = target.path.to_ascii_lowercase();
+    if ["%2f", "%5c", "%00"].iter().any(|e| encoded.contains(e)) {
+        return false;
+    }
+    let dir = percent_decode_str(&page.path[..=i]);
+    let path = percent_decode_str(&target.path);
+    path.starts_with(&dir) && !path[dir.len()..].split(['/', '\\']).any(|s| s == "..")
 }
 
 /// May a page at `page` send a request to `target` at all?
@@ -403,6 +412,39 @@ mod tests {
         let file = u("file:///home/me/site/index.html");
         assert!(may_request(&file, &u("file:///home/me/site/js/a.mjs")).is_ok());
         assert!(may_request(&file, &file.join("../secret.txt").unwrap()).is_err());
+        // however the path is spelled: the loader decodes it before opening
+        for sneaky in [
+            "..%2fsecret.txt",
+            "..%2Fsecret.txt",
+            "%2e%2e%2fsecret.txt",
+            "js/..%2f..%2fsecret.txt",
+            ".%2e/secret.txt",
+            "%2E%2E/secret.txt",
+            "js/%2e%2e/%2e%2e/secret.txt",
+            "..%5csecret.txt",
+            "js/a.mjs%00.txt",
+            "//localhost/etc/passwd",
+            "/home/me/site/../secret.txt",
+            "/home/me/site/..%2fsecret.txt",
+        ] {
+            let target = file.join(sneaky).unwrap();
+            assert!(may_request(&file, &target).is_err(), "{sneaky} -> {target}");
+        }
+        for fine in [
+            "js/a.mjs",
+            "./js/../js/a.mjs",
+            "a%20b.json",
+            "caf%C3%A9.json",
+            "js/..a/b",
+        ] {
+            let target = file.join(fine).unwrap();
+            assert!(may_request(&file, &target).is_ok(), "{fine} -> {target}");
+        }
+        // a page whose own path needs decoding still reads its siblings
+        let spaced = u("file:///home/me/my%20site/index.html");
+        assert!(may_request(&spaced, &spaced.join("data.json").unwrap()).is_ok());
+        assert!(may_request(&spaced, &u("file:///home/me/my site/data.json")).is_ok());
+        assert!(may_request(&spaced, &u("file:///home/me/other/data.json")).is_err());
         assert!(may_request(&file, &u("file:///etc/passwd")).is_err());
         assert!(may_request(&file, &u("data:text/javascript,1")).is_ok());
     }

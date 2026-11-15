@@ -1244,6 +1244,66 @@ t('missing', fetch('nothing.json').then((r) => r.status));
     );
 }
 
+/// A `file:` page may read files in its own directory tree and nothing
+/// else, however the path is spelled.
+#[test]
+fn file_pages_cannot_escape_their_directory() {
+    let script = r#"
+const tries = {
+  enc_slash: '..%2fsecret.txt',
+  enc_slash_upper: '..%2Fsecret.txt',
+  all_encoded: '%2e%2e%2fsecret.txt',
+  nested: 'data/..%2f..%2fsecret.txt',
+  via_missing_dir: 'x/..%2f..%2f..%2fsecret.txt',
+  half_encoded_dots: '.%2e/secret.txt',
+  upper_dots: '%2E%2E/secret.txt',
+  nested_dots: 'data/%2e%2e/%2e%2e/secret.txt',
+  enc_backslash: '..%5csecret.txt',
+  plain: './data/../../secret.txt',
+  double_encoded: '..%252fsecret.txt',
+  nul: 'data/ok.json%00.txt',
+  absolute: 'file:///etc/hostname',
+  localhost: '//localhost/etc/hostname',
+};
+const read = (r) => r.text().then((x) => 'READ ' + x);
+t('ok', fetch('data/ok.json').then(read));
+t('ok_dot', fetch('./data/../data/ok.json').then(read));
+for (const name in tries) {
+  t(name, fetch(tries[name]).then(read));
+  try {
+    const x = new XMLHttpRequest();
+    x.open('GET', tries[name], false);
+    x.send();
+    out['xhr_' + name] = 'READ ' + x.responseText;
+  } catch (e) {
+    out['xhr_' + name] = e.name;
+  }
+}
+t('import_enc', import('./..%2fsecret.js').then((m) => 'READ ' + m.default));
+t('import_plain', import('../secret.js').then((m) => 'READ ' + m.default));
+window.total = 2 + 2 * Object.keys(tries).length + 2;
+"#;
+    let page = format!("<!doctype html><script>{OUT}{script}</script>");
+    let mut h = H::open(&[
+        ("site/index.html", page.as_str()),
+        ("site/data/ok.json", "inside"),
+        ("secret.txt", "TOP SECRET"),
+        ("secret.js", "export default 'TOP SECRET';"),
+    ]);
+    h.wait_js("Object.keys(out).length === total", "true");
+    assert_eq!(h.js("out.ok"), "READ inside");
+    assert_eq!(h.js("out.ok_dot"), "READ inside");
+    let leaked = h.js(
+        "Object.keys(out).filter((k) => !k.startsWith('ok') && out[k].startsWith('READ')).map((k) => k + '=' + out[k]).join('; ')",
+    );
+    assert_eq!(leaked, "", "a file outside the page's directory was read");
+    let console = h.console().join("\n");
+    assert!(
+        console.contains("Not allowed to load local resource"),
+        "{console}"
+    );
+}
+
 #[test]
 fn xml_http_request() {
     // a server that accepts connections and never answers
