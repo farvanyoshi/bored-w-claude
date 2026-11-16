@@ -28,10 +28,18 @@ pub fn dump_png(
                     last_change = Instant::now();
                 }
                 TabEvent::LoadError { url, code, text } => {
-                    eprintln!("load error {code} {text}: {url}")
+                    eprintln!(
+                        "load error {code} {}: {}",
+                        cs_term::text::escape_controls(&text),
+                        cs_term::text::escape_controls(&url)
+                    )
                 }
                 TabEvent::Console { level, message, .. } if verbose => {
-                    eprintln!("console[{level:?}] {message}")
+                    // page text: never raw, it goes to the user's terminal
+                    eprintln!(
+                        "console[{level:?}] {}",
+                        cs_term::text::escape_controls(&message)
+                    )
                 }
                 TabEvent::Crashed(m) => return Err(m),
                 _ => {}

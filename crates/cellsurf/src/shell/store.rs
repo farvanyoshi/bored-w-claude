@@ -13,8 +13,11 @@ pub struct Entry {
     pub title: String,
 }
 
+/// A URL or title as it is stored: one field of one line. Control
+/// characters become spaces (titles come from pages, and these files get
+/// shown again, here and in `cat`).
 fn clean(s: &str) -> String {
-    s.replace(['\t', '\n', '\r'], " ")
+    cs_term::text::safe_text(s).into_owned()
 }
 
 fn read_entries(path: &PathBuf) -> Vec<Entry> {

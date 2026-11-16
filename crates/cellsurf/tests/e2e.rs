@@ -506,6 +506,142 @@ document.getElementById('b').addEventListener('click', function () {
     );
 }
 
+/// Text that comes from a page (its title, a link under the pointer, its
+/// console output, an alert) is shown by the shell as terminal text. None
+/// of it may reach the terminal as an escape sequence: a page could
+/// otherwise write the clipboard (OSC 52), repaint the screen or ask the
+/// terminal questions.
+#[test]
+fn page_text_cannot_inject_terminal_sequences() {
+    injection("native");
+}
+
+/// The same with Chromium supplying the titles, console messages and
+/// dialogs (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn page_text_cannot_inject_terminal_sequences_chromium() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    injection("cef");
+}
+
+fn injection(engine: &str) {
+    // "SU5KRUNU…" is base64 for INJECT1 … INJECT5: it must never follow
+    // an OSC 52 introducer in what the terminal receives
+    let page = r#"<!doctype html><title>&#27;]52;c;SU5KRUNUMQ==&#7;first title</title>
+<body style="margin:0;font:20px sans-serif">
+<a id=l href="/next&#27;]52;c;SU5KRUNUMg==&#7;" style="position:absolute;left:0;top:0;width:300px;height:100px;background:rgb(0,0,255);color:white">link</a>
+<script>
+console.log("log \x1b]52;c;SU5KRUNUMw==\x07 end-of-log");
+console.log("c1 \u009d52;c;SU5KRUNUNA==\u009c \u009b2J end-of-c1");
+setTimeout(function () { document.title = "\x1b]52;c;SU5KRUNUNQ==\x07second \u202etitle"; }, 400);
+setTimeout(function () { alert("alert \x1b]52;c;SU5KRUNUNg==\x07\x1b[2J end-of-alert"); }, 1200);
+</script>"#;
+    let port = serve(vec![("/", page.to_string())]);
+    let home = temp_home(&format!("inject-{engine}"));
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(
+        &["--engine", engine, "--fps", "30", "--scale", "1", &url],
+        &home,
+    );
+    let shows =
+        |s: &VirtualScreen, want: &str| (0..ROWS as usize).any(|r| s.row_text(r).contains(want));
+    t.wait_for("the first title", Duration::from_secs(20), |s| {
+        s.row_text(0).contains("first title") || s.row_text(0).contains("second")
+    });
+    // hover the link: its address goes to the status line
+    let sc = CH as f32 / 18.0;
+    t.mouse(35, (150.0 * sc) as u32, (40.0 + 50.0 * sc) as u32, true);
+    t.wait_for("the title set by script", Duration::from_secs(10), |s| {
+        s.row_text(0).contains("second")
+    });
+    t.wait_for("the alert", Duration::from_secs(10), |s| {
+        shows(s, "end-of-alert")
+    });
+    t.send(b"\r");
+    t.pump(Duration::from_millis(300));
+    // the console panel shows what the page logged
+    t.send(b"c");
+    t.wait_for("the console panel", Duration::from_secs(10), |s| {
+        shows(s, "end-of-log") && shows(s, "end-of-c1")
+    });
+    t.send(b"\x1b");
+    t.pump(Duration::from_millis(200));
+    // a bookmark keeps the title; the list shows it again
+    t.send(b"B");
+    t.pump(Duration::from_millis(300));
+    t.send(b"b");
+    t.wait_for("the bookmark list", Duration::from_secs(10), |s| {
+        (2..ROWS as usize).any(|r| s.row_text(r).contains("second"))
+    });
+    t.send(b"\x1b");
+    t.pump(Duration::from_millis(200));
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(10)),
+        "cellsurf did not exit"
+    );
+    let raw = &t.raw;
+    let find = |needle: &[u8]| raw.windows(needle.len()).position(|w| w == needle);
+    // which of the page's six clipboard sequences arrived intact?
+    let routes = [
+        ("the <title> element", "SU5KRUNUMQ=="),
+        ("a link's address", "SU5KRUNUMg=="),
+        ("console.log", "SU5KRUNUMw=="),
+        ("console.log with C1 controls", "SU5KRUNUNA=="),
+        ("document.title", "SU5KRUNUNQ=="),
+        ("alert()", "SU5KRUNUNg=="),
+    ];
+    let arrived: Vec<&str> = routes
+        .iter()
+        .filter(|(_, marker)| {
+            find(format!("\x1b]52;c;{marker}").as_bytes()).is_some()
+                || find(format!("\u{9d}52;c;{marker}").as_bytes()).is_some()
+        })
+        .map(|(route, _)| *route)
+        .collect();
+    assert!(
+        arrived.is_empty() && find(b"\x1b]52;").is_none(),
+        "clipboard (OSC 52) sequences from the page reached the terminal through: {arrived:?}"
+    );
+    assert!(
+        find(b"SU5KRUNU").is_some(),
+        "the page's text was shown at all"
+    );
+    // what was stored for later (bookmarks, history) is clean as well
+    let mut stored = 0;
+    for name in ["bookmarks", "history"] {
+        // the harness sets CELLSURF_HOME, so the files sit right in `home`
+        let Ok(bytes) = std::fs::read(home.join(name)) else {
+            continue;
+        };
+        stored += 1;
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("second"), "{name} holds the page: {text:?}");
+        assert!(
+            !text
+                .chars()
+                .any(|c| (c.is_control() && c != '\n' && c != '\t') || c == '\u{202e}'),
+            "{name} holds control characters: {text:?}"
+        );
+    }
+    assert_eq!(stored, 2, "bookmarks and history were written");
+    for (name, bytes) in [
+        ("C1 CSI", &b"\xc2\x9b"[..]),
+        ("C1 OSC", &b"\xc2\x9d"[..]),
+        ("C1 ST", &b"\xc2\x9c"[..]),
+        ("BEL", &b"\x07"[..]),
+        ("right-to-left override", "\u{202e}".as_bytes()),
+    ] {
+        assert!(
+            find(bytes).is_none(),
+            "{name} from the page reached the terminal"
+        );
+    }
+}
+
 #[test]
 fn native_engine_renders_hovers_types_and_navigates() {
     let page1 = r#"<!doctype html><title>native e2e</title>
