@@ -1,9 +1,9 @@
 # Verification report
 
-**Status: in progress.** Started 2026-11-14; last updated 2026-11-15.
-Phases A to D are complete, F is partly done, E, G, H and I are open.
-This file is updated in the same commit as each fix, so it is accurate at
-every commit even while the pass is unfinished.
+**Status: in progress.** Started 2026-11-14; last updated 2026-11-16.
+Phases A to D are complete, F and I are partly done, E, G and H are open.
+This file is updated as fixes land, so it stays accurate while the pass is
+unfinished.
 
 ## What this is
 
@@ -33,14 +33,26 @@ Rules of the pass:
 | F | hostile pages and corrupt files cannot hurt the browser | partly done | 13 findings so far (9 fixed) |
 | G | the documents tell the truth | open | |
 | H | CI and repository history | partly done | |
-| I | a second reading of the riskiest code | started | |
+| I | a second reading of the riskiest code, each suspicion confirmed by a failing test before any fix | partly done | 7 findings so far (all fixed) |
 
-**16 findings so far: 4 critical, 5 major, 6 minor, 1 documentation.
-11 are fixed and 5 are open.** The most serious were ways for a web page
-or an image to end or freeze the browser: a tag with a non-ASCII attribute
-name (F15), a script that recursed without loops (F4), deeply nested CSS
-(F8) and an oversized GIF frame (F13). The most important open one is F9:
-a page can still end the browser by using up memory.
+**23 findings so far: 8 critical, 8 major, 6 minor, 1 documentation.
+18 are fixed and 5 are open.**
+
+The most serious fall in three groups:
+- **A page or a file could end or freeze the browser:** a tag with a
+  non-ASCII attribute name (F15), a script that recursed without loops
+  (F4), deeply nested CSS (F8), an oversized GIF frame (F13).
+- **A local or remote page could reach files it must not:** a local page
+  read any file with `fetch('..%2f…')` (F17) or after `pushState` (F18); a
+  server's redirect delivered local files to web pages (F20); web pages
+  loaded local scripts, styles and images directly (F21) and could send
+  the user to local files (F22).
+- **A page could control the terminal:** its title, console output and
+  alerts reached the terminal as escape sequences, enough to write the
+  clipboard (F23).
+
+The most important open one is F9: a page can still end the browser by
+using up memory.
 
 ## Findings
 
@@ -66,6 +78,13 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F14 | minor | GIF: a file cut after 10 bytes read out of bounds | fixed in `90bf763` |
 | F15 | critical | the HTML tokenizer sliced strings inside multi-byte characters | fixed in `f5e6eaa` |
 | F16 | minor | some `file:` URLs change when serialized and parsed again | open |
+| F17 | critical | a `file:` page could read outside its directory with an encoded slash | fixed in `176044d` |
+| F18 | critical | `pushState` let a `file:` page move to any `file:` address, and then read there | fixed in `6bbe96c` |
+| F19 | major | the document base did not follow `pushState` or fragment navigation | fixed in `6bbe96c` |
+| F20 | critical | redirects were followed to `file:`, `data:` and other schemes | fixed in `5572192` |
+| F21 | major | classic scripts, style sheets and images had no request policy | fixed in `33bd459` |
+| F22 | major | page content could navigate the tab to a local file | fixed in `561c716` |
+| F23 | critical | page text reached the terminal as escape sequences | fixed in `ba4a77c` |
 
 ### F1: documentation warnings
 `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` failed with 26
@@ -183,6 +202,106 @@ parsing that gives `file:///C:/x/y`: a different path. The cause is that
 `parse_file` drops every leading slash of the path instead of one. 76 of
 660,000 mutated URLs showed it. No panic.
 
+### F17: the `file:` directory rule and encoded slashes
+A `file:` page may read files in its own directory tree and nothing else.
+The rule looked for `..` segments in the *encoded* path, but the loader
+percent-decodes the whole path before opening the file. So
+`fetch('..%2fsecret.txt')` was one harmless-looking segment that decoded
+into a traversal. Test `file_pages_cannot_escape_their_directory` tries 14
+spellings through `fetch`, synchronous `XMLHttpRequest` and `import()`;
+before the fix nine attempts returned the file's contents (`..%2f`,
+`..%2F`, `%2e%2e%2f` and `data/..%2f..%2f` with fetch and XHR, and
+`import('./..%2fsecret.js')`). The rule now compares decoded paths and
+refuses encoded separators and NUL outright.
+
+Not changed, and worth deciding later: a symbolic link inside the
+directory is followed, and Chrome and current Firefox refuse `file:` to
+`file:` reads from scripts altogether, so this rule is more permissive
+than theirs even when it works.
+
+### F18 and F19: `pushState`
+`history.pushState` compared origins, and every `file:` page has the same
+opaque origin (so does every `data:` page). With the real binary on
+`main`, a local page ran
+
+```js
+history.pushState(null, '', 'file:///etc/x');
+fetch('file:///etc/hostname').then(r => r.text())
+```
+
+and printed the file: the address bar showed `file:///etc/x`, and the
+directory rule (F17) took `/etc/` for the page's own directory.
+`pushState` now follows the HTML standard's "can have its URL rewritten":
+path, query and fragment on http(s) pages, query and fragment on `file:`
+pages, the fragment elsewhere; scheme, credentials, host and port never
+change. Tests: `push_state_keeps_a_page_where_it_is`, `cors::url_rewriting`.
+
+The same test showed F19: after a `pushState` the document's base address
+stayed at the old URL, so relative links and requests resolved against it
+(single-page applications rely on this). The base now follows the address
+unless a `<base href>` fixed it.
+
+### F20: redirects to other schemes
+The HTTP client followed a `Location` header whatever its scheme. In the
+test a server answered `302 Location: file:///tmp/…/secret.txt` and the
+client returned `200` with the file's contents; in the engine, a page
+served over http had `<script src="/to-js">`, the server redirected to a
+local `.js` file, and the script ran in the web page. A navigation through
+such a redirect displayed a local page. A redirect to anything but `http`
+or `https` is now an error. Tests: `redirects_only_lead_to_http`,
+`redirects_cannot_reach_local_files`.
+
+### F21: no policy for ordinary subresources
+The request rules were applied to module scripts and to `fetch` and XHR
+only. Classic scripts, style sheets, `@import` and images were requested
+without any check. In the test a page served over http named `file:///…`
+in a `<script src>`, a `<link>`, an `@import`, an `<img>` and a CSS
+background; the page's state afterwards was
+`string | rgb(1, 2, 3) | rgb(4, 5, 6) | 2`: the local script had run, both
+local style sheets were applied and the local image had loaded. An https
+page could equally load an http script.
+
+New rule `cors::may_load`, applied before each request and again to the
+response's final address: local files for local pages only (from any
+directory, as in every browser: this is loading, not reading); http
+targets refused on https pages unless loopback; `data:` allowed; other
+schemes refused. Each refusal is reported once in the console.
+Test: `web_pages_cannot_load_local_subresources`.
+
+Checked and not a defect: when a local page loads a file outside its
+directory as a script and it fails to parse, the error text goes to the
+user's console only; the page's `window.onerror` is not called.
+
+### F22: page content navigating to local files
+Navigation had no notion of who asked for it. A web page moved the tab to
+a `file:` address with `location.href` (and `assign`, `replace`), a link, a
+GET or POST form, and opened one in a new tab with `window.open`,
+`target=_blank` or a middle click. Every navigation and new-tab request
+from page content now passes one check that refuses `file:` targets unless
+the current page is itself local. The address bar, reload and history are
+unchanged. Test: `web_pages_cannot_navigate_to_local_files` (nine routes).
+
+### F23: escape sequences from page text
+The shell shows page-supplied text as terminal text: titles in the tab
+bar, console output, alerts, bookmark and history lists. One of the two
+writers (`write_spans`) wrote it unfiltered and the other removed C0
+controls only. In a pseudo-terminal test with the real binary, a page
+whose title was `ESC ] 52 ; c ; <base64> BEL` put exactly those bytes on
+the terminal, a working "write the clipboard" sequence. Of six routes
+tried, five delivered it intact: the `<title>` element, `document.title`,
+`console.log` (as ESC and as UTF-8 C1 controls, which xterm obeys) and
+`alert()`. Only a link's address was safe, because URLs are
+percent-encoded. The bookmarks file stored the raw bytes, so the sequence
+was replayed whenever the list was shown, or the file printed.
+
+`cs_term::text::safe_text` now turns C0, DEL and C1 controls and the line
+separators into spaces and drops bidirectional controls (which can
+disguise an address); all three writers use it; bookmarks and history are
+stored clean; and the command-line dump mode (`-v`), which printed console
+messages raw, escapes control characters. Tests: `text::tests` (17 hostile
+strings) and `page_text_cannot_inject_terminal_sequences`, which also runs
+against Chromium when the CEF tests are enabled.
+
 ## Checks by phase
 
 ### Phase A: it builds from nothing
@@ -270,5 +389,28 @@ layout, paint), the hostile pages against a debug build, the terminal input
 parser, `data:` URLs and character sets, and a sweep of the DOM API with
 awkward arguments.
 
-### Phases E, G, H, I
+### Phase I: a second reading of the riskiest code (in progress)
+
+The code where a mistake is a security problem was read again: the
+request policy (`cs-native/src/cors.rs`, `fetch.rs`), the HTTP client and
+cookie jar (`cs-net`), storage, the shell's terminal output, and the
+places where pages hand control to the browser. Each suspicion was turned
+into a test that fails on the code as it was; only then was it fixed.
+
+| Suspicion | Outcome |
+|---|---|
+| the `file:` directory rule can be bypassed with encoded path separators | confirmed: F17 |
+| `pushState` on pages without an origin | confirmed: F18 (and F19 found on the way) |
+| redirects to non-HTTP schemes | confirmed: F20 |
+| no policy on classic scripts, styles and images | confirmed: F21 |
+| page content can navigate to local files | confirmed: F22 |
+| page text reaches the terminal unfiltered | confirmed: F23 |
+| a local page learns a file's contents from script parse errors | checked, not a defect |
+| HTML injection into the start page through bookmark titles | checked, not a defect: titles and addresses are escaped |
+
+Still to check: cookie lifetimes and limits, header injection through
+cookies, the HTTP reader's limits, what happens when a worker thread
+panics, containment of panics outside JavaScript, the `Referer` header.
+
+### Phases E, G, H
 Open. Results are added here as each part is done.
