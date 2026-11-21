@@ -173,3 +173,51 @@ fn redirects_only_lead_to_http() {
     assert!(r.headers.get("location").unwrap().starts_with("file:"));
     let _ = std::fs::remove_file(secret_path());
 }
+
+fn cookie_bomb_handler(path: &str, _headers: &str) -> Vec<u8> {
+    match path {
+        "/bomb" => b"HTTP/1.1 200 OK\r\nSet-Cookie: a=b; Max-Age=9223372036854775807\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+        "/ok" => b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+        _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+    }
+}
+
+/// One response header must not be able to stop the network threads: a
+/// cookie lifetime that overflowed used to panic a worker while it held
+/// the cookie jar, and every later request then failed on the poisoned
+/// lock.
+#[test]
+fn a_hostile_cookie_does_not_stop_the_network() {
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+
+    let (port, _) = server(cookie_bomb_handler);
+    let base = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let fetcher = cs_net::fetch::Fetcher::new(Arc::new(Client::new()), 2, Arc::new(|| {}));
+    let paths = ["/bomb", "/ok", "/bomb", "/ok", "/ok", "/bomb", "/ok"];
+    let ids: Vec<u64> = paths
+        .iter()
+        .map(|p| fetcher.submit(Request::get(base.join(p).unwrap())))
+        .collect();
+    let mut got = HashMap::new();
+    let end = Instant::now() + Duration::from_secs(5);
+    while got.len() < ids.len() && Instant::now() < end {
+        for (id, r) in fetcher.take_results() {
+            got.insert(id, r);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        got.len(),
+        ids.len(),
+        "every request must finish; only {} of {} did",
+        got.len(),
+        ids.len()
+    );
+    for (id, path) in ids.iter().zip(paths) {
+        match &got[id] {
+            Ok(r) => assert_eq!(r.status, 200, "{path}"),
+            Err(e) => panic!("{path}: {e}"),
+        }
+    }
+}

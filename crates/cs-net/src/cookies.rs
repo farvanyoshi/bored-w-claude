@@ -4,6 +4,10 @@ use std::time::{Duration, SystemTime};
 
 use crate::url::Url;
 
+/// The longest a cookie may live, whatever `Max-Age` or `Expires` asks
+/// for (400 days, as in current browsers).
+pub const MAX_LIFETIME: Duration = Duration::from_secs(400 * 86400);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cookie {
     pub name: String,
@@ -71,6 +75,11 @@ pub fn parse_http_date(s: &str) -> Option<SystemTime> {
         }
     }
     let (d, m, y, (hh, mm, ss)) = (day?, month?, year?, hms.unwrap_or((0, 0, 0)));
+    // RFC 6265, section 5.1.1: out-of-range fields make the date invalid
+    // (and unchecked they overflowed the arithmetic below)
+    if !(1..=31).contains(&d) || y < 1601 || hh > 23 || mm > 59 || ss > 59 {
+        return None;
+    }
     // days from civil (Howard Hinnant)
     let y = if m <= 2 { y as i64 - 1 } else { y as i64 };
     let era = y.div_euclid(400);
@@ -83,7 +92,12 @@ pub fn parse_http_date(s: &str) -> Option<SystemTime> {
     if secs < 0 {
         return Some(SystemTime::UNIX_EPOCH);
     }
-    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs as u64))
+    // a year too far ahead for the clock type is simply "far in the future"
+    Some(
+        SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(secs as u64))
+            .unwrap_or_else(|| SystemTime::now() + MAX_LIFETIME),
+    )
 }
 
 impl CookieJar {
@@ -138,11 +152,15 @@ impl CookieJar {
                         c.expires = Some(if secs <= 0 {
                             SystemTime::UNIX_EPOCH
                         } else {
-                            SystemTime::now() + Duration::from_secs(secs as u64)
+                            // capped: adding an enormous Max-Age to the
+                            // clock overflows, and that used to panic
+                            SystemTime::now() + Duration::from_secs(secs as u64).min(MAX_LIFETIME)
                         });
                     }
                 }
-                "expires" if !max_age_set => c.expires = parse_http_date(v),
+                "expires" if !max_age_set => {
+                    c.expires = parse_http_date(v).map(|t| t.min(SystemTime::now() + MAX_LIFETIME))
+                }
                 "secure" => c.secure = true,
                 "httponly" => c.http_only = true,
                 _ => {}
@@ -202,6 +220,51 @@ impl CookieJar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever a server (or a page's `document.cookie`) writes for a
+    /// cookie's lifetime, the jar must not panic: it runs on the network
+    /// threads, with the jar locked.
+    #[test]
+    fn lifetimes_never_panic() {
+        let u = Url::parse("https://www.example.com/").unwrap();
+        let mut j = CookieJar::new();
+        for attr in [
+            "Max-Age=9223372036854775807",
+            "Max-Age=-9223372036854775808",
+            "Max-Age=0",
+            "Max-Age=99999999999999999999999",
+            "Max-Age=",
+            "Expires=Fri, 31 Dec 99999999999 23:59:59 GMT",
+            "Expires=Fri, 31 Dec 4294967295 23:59:59 GMT",
+            "Expires=Fri, 31 Dec 9999 99999999:99999999:99999999 GMT",
+            "Expires=Fri, 31 Dec 9999 4294967295:4294967295:4294967295 GMT",
+            "Expires=Fri, 0 Dec 2030 00:00:00 GMT",
+            "Expires=Fri, 32 Dec 2030 00:00:00 GMT",
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            "Expires=Thu, 01 Jan 0 00:00:00 GMT",
+            "Expires=garbage",
+            "Expires=",
+        ] {
+            j.set_from_header(&u, &format!("c=1; {attr}"), false);
+            j.set_from_header(&u, &format!("c=1; {attr}"), true);
+        }
+        // a huge lifetime is a cookie that stays, for a bounded time
+        j.set_from_header(&u, "long=1; Max-Age=9223372036854775807", false);
+        assert!(j.header_for(&u, false).unwrap().contains("long=1"));
+        let c = j.cookies.iter().find(|c| c.name == "long").unwrap();
+        let left = c
+            .expires
+            .unwrap()
+            .duration_since(SystemTime::now())
+            .unwrap();
+        assert!(
+            left <= MAX_LIFETIME && left > MAX_LIFETIME - Duration::from_secs(60),
+            "{left:?}"
+        );
+        // and a date in the past still deletes
+        j.set_from_header(&u, "long=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT", false);
+        assert!(!j.cookies.iter().any(|c| c.name == "long"));
+    }
     #[test]
     fn jar() {
         let u = Url::parse("https://www.example.com/a/b").unwrap();
