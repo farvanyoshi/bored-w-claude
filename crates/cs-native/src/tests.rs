@@ -1830,12 +1830,23 @@ out.afterHang = 'the script went on';
         "{console}"
     );
     assert!(!console.contains("stopped after"), "{console}");
-    // what the server got
-    let first = hit(&seen, "GET /data.json").headers;
+    // what the server got: several requests for /data.json run at once,
+    // so find the one that set X-Token rather than taking the first
+    let all: Vec<Hit> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|h| h.line == "GET /data.json")
+        .cloned()
+        .collect();
+    let first = all
+        .iter()
+        .find(|h| h.headers.contains("x-token: t\r\n"))
+        .unwrap_or_else(|| panic!("no request with X-Token: {all:?}"))
+        .headers
+        .clone();
     assert!(
-        first.contains("x-token: t\r\n")
-            && first.contains("cookie: sid=1")
-            && !first.contains("evil"),
+        first.contains("cookie: sid=1") && !first.contains("evil"),
         "{first}"
     );
     let posts: Vec<Hit> = seen
