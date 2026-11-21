@@ -808,6 +808,85 @@ attempt('fragment', '#f');
     );
 }
 
+/// A failure of the engine itself (a panic while parsing, rendering or
+/// handling input) ends that page, not the browser: the tab shows an error
+/// page and says so, can go on to other pages, and other tabs carry on.
+#[test]
+fn engine_failures_are_contained_to_the_page() {
+    let dir = fixture(&[
+        ("index.html", "<!doctype html><title>fine</title><p>fine"),
+        ("other.html", "<!doctype html><title>other</title><p>other"),
+    ]);
+    let base = format!("file://{}", dir.display());
+    let mut h = H::open_url(
+        &format!("{base}/index.html"),
+        dir.clone(),
+        NativeOptions::default(),
+    );
+    let mut second = h.open_tab(&format!("{base}/other.html"));
+    assert_eq!(h.js_in(&mut second, "document.title"), "other");
+
+    for phase in ["parse", "render", "mouse"] {
+        h.events.clear();
+        h.tab
+            .navigate(&format!("{base}/index.html?cs-panic={phase}"));
+        h.run_for(Duration::from_millis(100));
+        if phase == "mouse" {
+            h.mouse(MouseKind::Move, 10.0, 10.0, 0);
+            h.mouse(MouseKind::Down(MouseButton::Left), 10.0, 10.0, 1);
+        }
+        h.wait(&format!("the {phase} failure to be reported"), |h| {
+            h.events.iter().any(
+                |e| matches!(e, TabEvent::Crashed(m) if m.contains(&format!("test panic in {phase}"))),
+            )
+        });
+        h.wait("the error page", |h| h.core.borrow().is_settled());
+        assert!(
+            h.tab.title().contains("failed"),
+            "{phase}: {}",
+            h.tab.title()
+        );
+        assert!(
+            h.console()
+                .iter()
+                .any(|m| m.contains(&format!("test panic in {phase}"))),
+            "{phase}: {:?}",
+            h.console()
+        );
+        // the address stays, so reload and back work as usual
+        assert!(
+            h.url().ends_with(&format!("cs-panic={phase}")),
+            "{}",
+            h.url()
+        );
+        // the tab goes on to another page, with scripts
+        h.tab.navigate(&format!("{base}/other.html"));
+        h.wait("another page", |h| {
+            h.url().ends_with("/other.html") && h.core.borrow().is_settled()
+        });
+        assert_eq!(h.js("document.title + ' ' + (6 * 7)"), "other 42");
+        // and the other tab never noticed
+        assert_eq!(h.js_in(&mut second, "document.title"), "other");
+    }
+
+    // when even the error page fails, the tab stays empty: no loop
+    h.events.clear();
+    h.tab
+        .navigate(&format!("{base}/index.html?cs-panic=always"));
+    h.run_for(Duration::from_millis(300));
+    let crashes = h
+        .events
+        .iter()
+        .filter(|e| matches!(e, TabEvent::Crashed(_)))
+        .count();
+    assert_eq!(crashes, 2, "the page, then its error page");
+    h.tab.navigate(&format!("{base}/other.html"));
+    h.wait("another page after a double failure", |h| {
+        h.url().ends_with("/other.html") && h.core.borrow().is_settled()
+    });
+    assert_eq!(h.js("document.title"), "other");
+}
+
 #[test]
 fn javascript_can_be_turned_off() {
     let opts = NativeOptions {

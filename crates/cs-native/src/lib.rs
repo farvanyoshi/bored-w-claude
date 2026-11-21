@@ -61,11 +61,11 @@ thread_local! {
 }
 
 /// Will a panic on this thread be caught and turned into an error for one
-/// page, request or image? True while page JavaScript runs and on the
-/// network and decoder threads. A panic hook uses it to tell these from a
+/// page, request or image? True while the engine handles a page (scripts
+/// included) and on the network and decoder threads. A panic hook uses it to tell these from a
 /// crash of the browser itself.
 pub fn panic_is_contained() -> bool {
-    in_js_task() || CONTAINED.with(|c| c.get()) || cs_net::fetch::in_worker()
+    in_js_task() || tab::in_page_work() || CONTAINED.with(|c| c.get()) || cs_net::fetch::in_worker()
 }
 
 /// Image decoding on worker threads (large JPEGs take 100+ ms).
@@ -191,7 +191,7 @@ impl Engine for NativeEngine {
     fn pump(&mut self) {
         for t in self.live() {
             if let Ok(mut c) = t.try_borrow_mut() {
-                c.process();
+                c.contained(|c| c.process());
             }
         }
     }
