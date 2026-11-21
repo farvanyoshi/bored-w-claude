@@ -1669,6 +1669,32 @@ fn web_pages_cannot_navigate_to_local_files() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A script's cookie travels in the `Cookie` header of later requests: it
+/// must not be able to add header lines of its own.
+#[test]
+fn cookies_set_by_scripts_cannot_add_request_headers() {
+    let page = format!(
+        r#"<!doctype html><script>{OUT}
+document.cookie = "a\r\nX-Injected: 1=b";
+document.cookie = "c=d\r\nX-Injected: 2";
+document.cookie = "fine=yes";
+t('done', fetch('/check').then((r) => r.status));
+</script>"#
+    );
+    let (port, seen) = serve(vec![
+        route("/", "text/html", "", &page),
+        route("/check", "text/plain", "", "ok"),
+    ]);
+    let mut h = open_port(port);
+    h.wait_js("out.done", "200");
+    let head = hit(&seen, "GET /check").headers;
+    assert!(
+        !head.contains("x-injected"),
+        "a script added a request header:\n{head}"
+    );
+    assert!(head.contains("cookie: fine=yes"), "{head}");
+}
+
 #[test]
 fn xml_http_request() {
     // a server that accepts connections and never answers

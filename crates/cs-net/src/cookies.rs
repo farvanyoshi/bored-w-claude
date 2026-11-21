@@ -7,6 +7,12 @@ use crate::url::Url;
 /// The longest a cookie may live, whatever `Max-Age` or `Expires` asks
 /// for (400 days, as in current browsers).
 pub const MAX_LIFETIME: Duration = Duration::from_secs(400 * 86400);
+/// Cookies kept per domain and in all (the oldest go first), and the
+/// most a cookie's name and value may hold together, as in current
+/// browsers.
+pub const MAX_PER_DOMAIN: usize = 180;
+pub const MAX_COOKIES: usize = 3000;
+pub const MAX_COOKIE_BYTES: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cookie {
@@ -107,13 +113,19 @@ impl CookieJar {
 
     /// Store a `Set-Cookie` header value received from `url`.
     pub fn set_from_header(&mut self, url: &Url, header: &str, from_script: bool) {
+        // RFC 6265bis 5.6: a cookie with control characters (a tab aside)
+        // is ignored. Kept, a line break in it would become a header line
+        // of its own in every later request to the site.
+        if header.chars().any(|c| c.is_ascii_control() && c != '\t') {
+            return;
+        }
         let mut parts = header.split(';');
         let Some(nv) = parts.next() else { return };
         let (name, value) = match nv.split_once('=') {
             Some((n, v)) => (n.trim().to_string(), v.trim().trim_matches('"').to_string()),
             None => (String::new(), nv.trim().to_string()),
         };
-        if name.is_empty() && value.is_empty() {
+        if (name.is_empty() && value.is_empty()) || name.len() + value.len() > MAX_COOKIE_BYTES {
             return;
         }
         let host = url.host_str().to_string();
@@ -172,9 +184,21 @@ impl CookieJar {
         if c.secure && url.scheme != "https" {
             return;
         }
-        self.cookies
-            .retain(|o| !(o.name == c.name && o.domain == c.domain && o.path == c.path));
-        if c.expires.map(|e| e > SystemTime::now()).unwrap_or(true) {
+        let now = SystemTime::now();
+        self.cookies.retain(|o| {
+            !(o.name == c.name && o.domain == c.domain && o.path == c.path)
+                && o.expires.is_none_or(|e| e > now)
+        });
+        if c.expires.is_none_or(|e| e > now) {
+            // full: the domain's oldest cookie goes, then the jar's oldest
+            if self.cookies.iter().filter(|o| o.domain == c.domain).count() >= MAX_PER_DOMAIN {
+                if let Some(i) = self.cookies.iter().position(|o| o.domain == c.domain) {
+                    self.cookies.remove(i);
+                }
+            }
+            if self.cookies.len() >= MAX_COOKIES {
+                self.cookies.remove(0);
+            }
             self.cookies.push(c);
         }
     }
@@ -224,6 +248,63 @@ mod tests {
     /// Whatever a server (or a page's `document.cookie`) writes for a
     /// cookie's lifetime, the jar must not panic: it runs on the network
     /// threads, with the jar locked.
+    /// A cookie a script sets goes into the `Cookie` header of later
+    /// requests, so it must not be able to carry a line break or other
+    /// control characters (RFC 6265bis 5.6: ignore such a cookie).
+    #[test]
+    fn cookies_with_control_characters_are_ignored() {
+        let u = Url::parse("https://www.example.com/").unwrap();
+        let mut j = CookieJar::new();
+        for bad in [
+            "a=b\r\nX-Injected: 1",
+            "a=b\nX-Injected: 1",
+            "a=b\rX: 1",
+            "a\r\nX-Injected: 1=b",
+            "a=b\0c",
+            "a=\x7fb",
+            "a=b; Path=/\r\nX-Injected: 1",
+        ] {
+            j.set_from_header(&u, bad, true);
+            j.set_from_header(&u, bad, false);
+        }
+        let h = j.header_for(&u, false).unwrap_or_default();
+        assert!(
+            !h.chars().any(|c| c.is_control()),
+            "control characters in the Cookie header: {h:?}"
+        );
+        assert!(j.cookies.is_empty(), "{:?}", j.cookies);
+        // a tab is allowed, as the specification says
+        j.set_from_header(&u, "t=a\tb", true);
+        assert_eq!(j.cookies.len(), 1);
+    }
+
+    /// The jar can't be grown without bound by one site.
+    #[test]
+    fn the_jar_has_limits() {
+        let u = Url::parse("https://www.example.com/").unwrap();
+        let mut j = CookieJar::new();
+        // name and value together at most 4096 bytes
+        j.set_from_header(&u, &format!("big={}", "x".repeat(5000)), true);
+        assert!(j.cookies.is_empty());
+        j.set_from_header(&u, &format!("ok={}", "x".repeat(4000)), true);
+        assert_eq!(j.cookies.len(), 1);
+        // at most MAX_PER_DOMAIN per domain, the oldest go first
+        for i in 0..1000 {
+            j.set_from_header(&u, &format!("c{i}=1"), true);
+        }
+        assert_eq!(j.cookies.len(), MAX_PER_DOMAIN);
+        assert!(j.cookies.iter().any(|c| c.name == "c999"));
+        assert!(!j.cookies.iter().any(|c| c.name == "c0"));
+        // and at most MAX_COOKIES in all
+        for d in 0..40 {
+            let other = Url::parse(&format!("https://site{d}.example/")).unwrap();
+            for i in 0..MAX_PER_DOMAIN {
+                j.set_from_header(&other, &format!("c{i}=1"), true);
+            }
+        }
+        assert_eq!(j.cookies.len(), MAX_COOKIES);
+    }
+
     #[test]
     fn lifetimes_never_panic() {
         let u = Url::parse("https://www.example.com/").unwrap();
