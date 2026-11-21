@@ -385,6 +385,9 @@ impl Client {
             "http" | "https" => self.http(req),
             "data" => crate::data::load_data_url(&req.url),
             "file" => load_file(&req.url),
+            // test-only: a request that makes the worker panic
+            #[cfg(test)]
+            "panic" => panic!("test panic in a fetch worker"),
             "about" => Ok(Response {
                 url: req.url.clone(),
                 status: 200,
@@ -542,7 +545,7 @@ impl Client {
         add("Accept-Encoding", "gzip, deflate");
         add("Connection", "keep-alive");
         if req.cookies_allowed() {
-            if let Some(c) = self.cookies.lock().unwrap().header_for(url, false) {
+            if let Some(c) = crate::lock(&self.cookies).header_for(url, false) {
                 add("Cookie", &c);
             }
         }
@@ -559,11 +562,7 @@ impl Client {
             let reused;
             let mut conn = {
                 let pooled = if attempt == 0 {
-                    self.pool
-                        .lock()
-                        .unwrap()
-                        .get_mut(&key)
-                        .and_then(|v| v.pop())
+                    crate::lock(&self.pool).get_mut(&key).and_then(|v| v.pop())
                 } else {
                     None
                 };
@@ -593,7 +592,7 @@ impl Client {
             match result {
                 Ok((resp, keep)) => {
                     if keep {
-                        let mut pool = self.pool.lock().unwrap();
+                        let mut pool = crate::lock(&self.pool);
                         let v = pool.entry(key.clone()).or_default();
                         if v.len() < 6 {
                             v.push(conn);
@@ -639,7 +638,7 @@ impl Client {
             break (status, reason, version == "HTTP/1.1", headers);
         };
         if req.cookies_allowed() {
-            let mut jar = self.cookies.lock().unwrap();
+            let mut jar = crate::lock(&self.cookies);
             for sc in headers.get_all("set-cookie") {
                 jar.set_from_header(&req.url, sc, false);
             }

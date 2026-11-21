@@ -55,6 +55,19 @@ pub(crate) struct Shared {
 
 pub type DecodeResult = (u64, Result<cs_codec::RgbaImage, String>);
 
+thread_local! {
+    /// This thread catches its own panics (a worker).
+    static CONTAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Will a panic on this thread be caught and turned into an error for one
+/// page, request or image? True while page JavaScript runs and on the
+/// network and decoder threads. A panic hook uses it to tell these from a
+/// crash of the browser itself.
+pub fn panic_is_contained() -> bool {
+    in_js_task() || CONTAINED.with(|c| c.get()) || cs_net::fetch::in_worker()
+}
+
 /// Image decoding on worker threads (large JPEGs take 100+ ms).
 pub(crate) struct Decoder {
     tx: Mutex<Option<Sender<(u64, Vec<u8>)>>>,
@@ -73,12 +86,25 @@ impl Decoder {
             let waker = waker.clone();
             std::thread::Builder::new()
                 .name(format!("decode-{i}"))
-                .spawn(move || loop {
-                    let job = rx.lock().unwrap().recv();
-                    let Ok((id, bytes)) = job else { break };
-                    let r = cs_codec::decode_image(&bytes).map_err(|e| format!("{e:?}"));
-                    results.lock().unwrap().push((id, r));
-                    waker();
+                .spawn(move || {
+                    CONTAINED.with(|c| c.set(true));
+                    loop {
+                        let job = cs_net::lock(&rx).recv();
+                        let Ok((id, bytes)) = job else { break };
+                        // a decoder panic on a hostile image fails that
+                        // image, not the thread
+                        let r = std::panic::catch_unwind(|| {
+                            cs_codec::decode_image(&bytes).map_err(|e| format!("{e:?}"))
+                        })
+                        .unwrap_or_else(|p| {
+                            Err(format!(
+                                "internal error: {}",
+                                cs_net::panic_text(p.as_ref())
+                            ))
+                        });
+                        cs_net::lock(&results).push((id, r));
+                        waker();
+                    }
                 })
                 .expect("spawn decoder");
         }
@@ -91,24 +117,24 @@ impl Decoder {
 
     pub fn submit(&self, bytes: Vec<u8>) -> u64 {
         let id = {
-            let mut n = self.next.lock().unwrap();
+            let mut n = cs_net::lock(&self.next);
             *n += 1;
             *n
         };
-        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+        if let Some(tx) = cs_net::lock(&self.tx).as_ref() {
             let _ = tx.send((id, bytes));
         }
         id
     }
 
     pub fn take(&self) -> Vec<DecodeResult> {
-        std::mem::take(&mut *self.results.lock().unwrap())
+        std::mem::take(&mut *cs_net::lock(&self.results))
     }
 }
 
 impl Drop for Decoder {
     fn drop(&mut self) {
-        self.tx.lock().unwrap().take();
+        cs_net::lock(&self.tx).take();
     }
 }
 

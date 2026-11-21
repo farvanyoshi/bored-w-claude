@@ -1895,13 +1895,7 @@ fn n_cookie(vm: &mut Vm, _c: &Call) -> JsResult {
     let v = host(vm)
         .env
         .as_ref()
-        .and_then(|e| {
-            e.client
-                .cookies
-                .lock()
-                .ok()
-                .and_then(|j| j.header_for(&url, true))
-        })
+        .and_then(|e| cs_net::lock(&e.client.cookies).header_for(&url, true))
         .unwrap_or_default();
     Ok(s(&v))
 }
@@ -1910,9 +1904,7 @@ fn n_set_cookie(vm: &mut Vm, c: &Call) -> JsResult {
     let v = arg_str(vm, c, 0)?;
     let url = page_mut(vm).url.clone();
     if let Some(e) = host(vm).env.as_ref() {
-        if let Ok(mut j) = e.client.cookies.lock() {
-            j.set_from_header(&url, &v, true);
-        }
+        cs_net::lock(&e.client.cookies).set_from_header(&url, &v, true);
     }
     Ok(Value::Undefined)
 }
