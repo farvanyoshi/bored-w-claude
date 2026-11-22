@@ -59,20 +59,20 @@ pub fn is_special(scheme: &str) -> bool {
     matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp" | "file")
 }
 
-/// Is `host` (as [`Url::host`] holds it) this computer: `localhost`, a
-/// name under `.localhost`, an address in 127.0.0.0/8, or `[::1]`? Only an
-/// exact address counts: `127.0.0.1.example.com` is a name like any other,
-/// which its owner can point anywhere.
+/// Is `host` (as [`Url::host`] holds it) this computer: `localhost`, an
+/// address in 127.0.0.0/8, or `[::1]`? Only what the system resolves
+/// without asking DNS counts. `127.0.0.1.example.com`, `localhost.` and
+/// names under `.localhost` are looked up like any other name (glibc's
+/// `files dns`), and whoever answers can point them anywhere.
 pub fn is_loopback_host(host: &str) -> bool {
-    let h = host.strip_suffix('.').unwrap_or(host);
-    if h == "localhost" || h.ends_with(".localhost") {
+    if host == "localhost" {
         return true;
     }
-    match h.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+    match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         Some(v6) => v6
             .parse::<std::net::Ipv6Addr>()
             .is_ok_and(|a| a.is_loopback()),
-        None => h
+        None => host
             .parse::<std::net::Ipv4Addr>()
             .is_ok_and(|a| a.is_loopback()),
     }
@@ -839,12 +839,10 @@ mod tests {
             "data:,x",
             "about:blank",
             "http://localhost:8000/",
-            "http://localhost./",
-            "http://app.localhost/",
             "http://127.0.0.1/",
             "http://127.255.0.9:1/",
-            "http://127.0.0.1./",
             "http://[::1]:3000/",
+            "http://[0:0:0:0:0:0:0:1]/",
             "ws://localhost/",
         ] {
             assert!(
@@ -854,9 +852,13 @@ mod tests {
         }
         for no in [
             "http://a.example/",
+            // names the resolver asks DNS about, so anyone can answer
             "http://127.attacker.example/",
             "http://127.0.0.1.attacker.example/",
             "http://localhost.attacker.example/",
+            "http://app.localhost/",
+            "http://localhost./",
+            "http://127.0.0.1./",
             "http://10.0.0.1/",
             "http://[::ffff:127.0.0.1]/",
             "http://[::2]/",

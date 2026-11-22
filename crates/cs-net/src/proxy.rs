@@ -103,7 +103,7 @@ impl ProxyConfig {
     /// back to the HTTPS proxy (tunnelled with CONNECT) when no HTTP proxy
     /// is configured.
     pub fn for_url(&self, scheme: &str, host: &str) -> Option<(&ProxyAddr, bool)> {
-        if self.bypass(host) || host == "localhost" || host.starts_with("127.") || host == "[::1]" {
+        if self.bypass(host) || crate::url::is_loopback_host(host) {
             return None;
         }
         match scheme {
@@ -140,5 +140,13 @@ mod tests {
         assert!(cfg.for_url("https", "www.example.org").is_none());
         assert!(cfg.for_url("https", "example.com").is_some());
         assert_eq!(cfg.for_url("http", "example.com").map(|x| x.1), Some(true));
+        // this computer is reached directly; names that only look like it
+        // go through the proxy like any other name
+        for direct in ["localhost", "127.0.0.1", "127.9.8.7", "[::1]"] {
+            assert!(cfg.for_url("http", direct).is_none(), "{direct}");
+        }
+        for name in ["127.0.0.1.attacker.example", "127.attacker.example"] {
+            assert!(cfg.for_url("https", name).is_some(), "{name}");
+        }
     }
 }
