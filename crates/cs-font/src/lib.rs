@@ -11,7 +11,7 @@ pub mod db;
 pub mod raster;
 pub mod ttf;
 
-pub use db::{FaceInfo, FontDb, GlyphBitmap, Synthesis};
+pub use db::{FaceInfo, FontDb, GlyphBitmap, Synthesis, GLYPH_CACHE_BYTES, MAX_GLYPH_PIXELS};
 
 /// What to draw text with.
 #[derive(Clone, Debug, PartialEq)]
@@ -205,5 +205,80 @@ mod tests {
         assert!(db.measure("Hello", &bold) >= db.measure("Hello", &spec));
         let m = db.metrics(&spec);
         assert!(m.ascent > 20.0 && m.descent > 3.0);
+    }
+
+    /// `font-size: 1e9px` on a form control, or on text kept on screen with
+    /// `line-height: 0`, reaches `glyph` with that size: it must neither ask
+    /// for a buffer that size (an allocation failure aborts the process)
+    /// nor flatten curves for ever.
+    #[test]
+    fn huge_font_sizes_are_not_rasterized() {
+        let db = db();
+        if db.faces.is_empty() {
+            eprintln!("no system fonts; skipping");
+            return;
+        }
+        let spec = FontSpec::new("sans-serif", 16.0);
+        let face = db.primary_face(&spec).unwrap();
+        let gid = db.font(face).unwrap().glyph_index('x');
+        let bold = Synthesis {
+            bold: true,
+            italic: true,
+        };
+        for px in [
+            1e9,
+            1.234_567_9e29,
+            1e5,
+            1e38,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NAN,
+            -1e9,
+        ] {
+            for synth in [Synthesis::default(), bold] {
+                if let Some(g) = db.glyph(face, gid, px, 0.25, synth) {
+                    assert!(
+                        g.coverage.len() <= MAX_GLYPH_PIXELS,
+                        "{px} px: {}×{} glyph",
+                        g.width,
+                        g.height
+                    );
+                }
+            }
+        }
+        // big text still renders
+        let g = db.glyph(face, gid, 1000.0, 0.0, bold).unwrap();
+        assert!(g.width > 300 && g.height > 300, "{}×{}", g.width, g.height);
+    }
+
+    /// Many different big glyphs (a page of CJK text at a huge size) must
+    /// not fill memory through the glyph cache.
+    #[test]
+    fn the_glyph_cache_has_a_byte_budget() {
+        let db = FontDb::system();
+        if db.faces.is_empty() {
+            eprintln!("no system fonts; skipping");
+            return;
+        }
+        let spec = FontSpec::new("sans-serif", 16.0);
+        let face = db.primary_face(&spec).unwrap();
+        let font = db.font(face).unwrap();
+        // draw distinct glyphs until they add up to twice the budget
+        let mut drawn = 0;
+        for c in ('!'..='~').chain('À'..='ÿ') {
+            if let Some(g) = db.glyph(face, font.glyph_index(c), 1800.0, 0.0, Synthesis::default())
+            {
+                drawn += g.coverage.len();
+                if drawn > 2 * GLYPH_CACHE_BYTES {
+                    break;
+                }
+            }
+        }
+        assert!(drawn > 2 * GLYPH_CACHE_BYTES, "only {drawn} bytes drawn");
+        let bytes = db.cached_glyph_bytes();
+        assert!(
+            bytes <= GLYPH_CACHE_BYTES,
+            "the glyph cache holds {bytes} bytes"
+        );
     }
 }
