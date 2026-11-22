@@ -55,7 +55,8 @@ pub enum Event {
 /// Sequences longer than any terminal sends (a CSI with more than
 /// [`MAX_CSI`] bytes, an OSC, DCS, APC or PM with more than [`MAX_STRING`])
 /// are dropped whole, however they are split into reads: nothing of them
-/// is kept or typed.
+/// is kept or typed. A bracketed paste keeps its first [`MAX_PASTE`]
+/// bytes.
 #[derive(Default)]
 pub struct InputParser {
     buf: Vec<u8>,
@@ -70,6 +71,9 @@ pub struct InputParser {
 pub const MAX_CSI: usize = 64;
 /// The same for OSC, DCS, APC and PM strings (bytes before the terminator).
 pub const MAX_STRING: usize = 1 << 16;
+/// Pasted text beyond this many bytes is dropped; the paste still lasts
+/// until its end marker, so none of it is typed.
+pub const MAX_PASTE: usize = 1 << 20;
 
 /// An over-long sequence being dropped, and what ends it.
 #[derive(Clone, Copy, Debug)]
@@ -128,7 +132,7 @@ impl InputParser {
                 // Inside bracketed paste: collect until ESC [ 201 ~
                 let rest = &self.buf[pos..];
                 if let Some(end) = find(rest, b"\x1b[201~") {
-                    paste.extend_from_slice(&rest[..end]);
+                    add_pasted(paste, &rest[..end]);
                     let text = String::from_utf8_lossy(paste).into_owned();
                     events.push(Event::Paste(text));
                     self.paste = None;
@@ -137,7 +141,7 @@ impl InputParser {
                 }
                 // keep a possible partial terminator in the buffer
                 let keep = partial_suffix(rest, b"\x1b[201~");
-                paste.extend_from_slice(&rest[..rest.len() - keep]);
+                add_pasted(paste, &rest[..rest.len() - keep]);
                 pos = self.buf.len() - keep;
                 break;
             }
@@ -310,6 +314,12 @@ fn decode_utf8(b: &[u8]) -> Option<(char, usize)> {
     }
     let s = std::str::from_utf8(&b[..n]).ok()?;
     s.chars().next().map(|c| (c, n))
+}
+
+/// Add pasted bytes, up to [`MAX_PASTE`] in all.
+fn add_pasted(paste: &mut Vec<u8>, bytes: &[u8]) {
+    let room = MAX_PASTE.saturating_sub(paste.len());
+    paste.extend_from_slice(&bytes[..bytes.len().min(room)]);
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -835,6 +845,28 @@ mod tests {
             (b"\x1b[?", b"1;", b"c"),
         ] {
             failures.extend(ten_megabytes(open, unit, end).0);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A 10 MB paste: the parser keeps a bounded part of it, delivers that
+    /// as one paste when the end marker comes, and types nothing.
+    #[test]
+    fn a_ten_megabyte_paste_is_capped() {
+        let (mut failures, pastes) = ten_megabytes(b"\x1b[200~", b"pasted ", b"\x1b[201~");
+        match pastes.as_slice() {
+            [text] if text.len() > 2 << 20 => {
+                failures.push(format!("a paste event of {} bytes", text.len()))
+            }
+            [text] if !text.starts_with("pasted pasted ") => {
+                failures.push(format!("paste text {:?}", &text[..text.len().min(40)]))
+            }
+            // the first MAX_PASTE bytes, and nothing else
+            [text] if text.len() != MAX_PASTE => {
+                failures.push(format!("a {}-byte paste", text.len()))
+            }
+            [_] => {}
+            other => failures.push(format!("{} paste events", other.len())),
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
