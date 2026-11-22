@@ -4,7 +4,8 @@
 //! * [`http`]: HTTP/1.1 client (keep-alive pool, chunked, gzip/deflate,
 //!   redirects, cookies, CONNECT proxies) plus data:/file:/about: loading
 //! * [`cookies`]: cookie jar (RFC 6265 subset)
-//! * [`charset`]: UTF-8 / UTF-16 / windows-1252 decoding and sniffing
+//! * [`charset`]: UTF-8 / UTF-16 / windows-1252 / ISO-8859-15 decoding and
+//!   sniffing
 //! * [`fetch`]: background worker pool
 //!
 //! TLS is the one part delegated to a library (`rustls`); root

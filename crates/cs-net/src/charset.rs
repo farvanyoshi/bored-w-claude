@@ -1,6 +1,6 @@
-//! Text decoding: UTF-8, UTF-16 and windows-1252 (which per the WHATWG
+//! Text decoding: UTF-8, UTF-16, windows-1252 (which per the WHATWG
 //! Encoding Standard is also what `iso-8859-1`, `latin1` and `us-ascii`
-//! mean on the web), plus charset sniffing.
+//! mean on the web) and ISO-8859-15, plus charset sniffing.
 
 /// windows-1252 code points for bytes 0x80..=0x9F.
 const CP1252_HIGH: [u16; 32] = [
@@ -15,6 +15,8 @@ pub enum Encoding {
     Utf16Le,
     Utf16Be,
     Windows1252,
+    /// Latin-9: Latin-1 with the euro sign and Š š Ž ž Œ œ Ÿ.
+    Iso8859_15,
 }
 
 impl Encoding {
@@ -26,8 +28,12 @@ impl Encoding {
             "utf-16le" | "utf-16" | "ucs-2" | "unicode" => Encoding::Utf16Le,
             "utf-16be" | "unicodefffe" => Encoding::Utf16Be,
             "windows-1252" | "cp1252" | "x-cp1252" | "iso-8859-1" | "iso8859-1" | "latin1"
-            | "l1" | "us-ascii" | "ascii" | "iso-8859-15" | "iso8859-15" | "latin-9"
-            | "ansi_x3.4-1968" | "cp819" | "ibm819" => Encoding::Windows1252,
+            | "l1" | "us-ascii" | "ascii" | "ansi_x3.4-1968" | "cp819" | "ibm819" => {
+                Encoding::Windows1252
+            }
+            "iso-8859-15" | "iso8859-15" | "iso885915" | "iso_8859-15" | "l9" | "csisolatin9" => {
+                Encoding::Iso8859_15
+            }
             _ => return None,
         })
     }
@@ -38,6 +44,7 @@ impl Encoding {
             Encoding::Utf16Le => "UTF-16LE",
             Encoding::Utf16Be => "UTF-16BE",
             Encoding::Windows1252 => "windows-1252",
+            Encoding::Iso8859_15 => "ISO-8859-15",
         }
     }
 }
@@ -56,6 +63,20 @@ pub fn decode(bytes: &[u8], enc: Encoding) -> String {
                 } else {
                     b as char
                 }
+            })
+            .collect(),
+        Encoding::Iso8859_15 => bytes
+            .iter()
+            .map(|&b| match b {
+                0xA4 => '\u{20AC}',
+                0xA6 => '\u{160}',
+                0xA8 => '\u{161}',
+                0xB4 => '\u{17D}',
+                0xB8 => '\u{17E}',
+                0xBC => '\u{152}',
+                0xBD => '\u{153}',
+                0xBE => '\u{178}',
+                _ => b as char,
             })
             .collect(),
         Encoding::Utf16Le | Encoding::Utf16Be => {
@@ -189,6 +210,31 @@ mod tests {
             Encoding::Windows1252
         );
         assert_eq!(sniff_html(b"caf\xe9", None), Encoding::Windows1252);
+    }
+
+    /// ISO-8859-15 (Latin-9) is an encoding of its own: the euro sign and
+    /// seven letters stand where Latin-1 and windows-1252 have symbols.
+    #[test]
+    fn iso_8859_15() {
+        let e = Encoding::for_label("ISO-8859-15");
+        assert_eq!(e.map(|e| e.name()), Some("ISO-8859-15"));
+        assert_eq!(
+            e.map(|e| decode(b"\xA4 \xA6\xA8\xB4\xB8\xBC\xBD\xBE \xE9 \x80", e)),
+            Some("\u{20AC} \u{160}\u{161}\u{17D}\u{17E}\u{152}\u{153}\u{178} \u{E9} \u{80}".into())
+        );
+        // its labels in the Encoding Standard; "latin-9" isn't one
+        for label in [
+            "iso8859-15",
+            "iso885915",
+            "iso_8859-15",
+            "l9",
+            "csisolatin9",
+        ] {
+            assert_eq!(Encoding::for_label(label), e, "{label}");
+        }
+        assert_eq!(Encoding::for_label("latin-9"), None);
+        let page = b"<meta charset=iso-8859-15><p>\xA4";
+        assert_eq!(sniff_html(page, None).name(), "ISO-8859-15");
     }
 
     /// A byte left over at the end of UTF-16 text is an error, which the

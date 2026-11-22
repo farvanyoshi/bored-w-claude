@@ -284,17 +284,24 @@ fn mutated_text_decodes_in_every_encoding() {
             Encoding::Utf16Le,
             Encoding::Utf16Be,
             Encoding::Windows1252,
+            Encoding::Iso8859_15,
         ] {
             let s = charset::decode(d, enc);
-            if enc == Encoding::Windows1252 {
-                // one character per byte; ASCII and Latin-1 stay themselves
-                let same = s.chars().count() == d.len()
-                    && s.chars()
-                        .zip(d)
-                        .all(|(c, &b)| (0x80..0xA0).contains(&b) || c as u32 == b as u32);
-                if !same {
-                    return Err(format!("windows-1252 gave {s:?}"));
+            // the single-byte encodings: one character per byte, and the
+            // bytes where they agree with Latin-1 stay themselves
+            let differs: fn(u8) -> bool = match enc {
+                Encoding::Windows1252 => |b| (0x80..0xA0).contains(&b),
+                Encoding::Iso8859_15 => {
+                    |b| matches!(b, 0xA4 | 0xA6 | 0xA8 | 0xB4 | 0xB8 | 0xBC..=0xBE)
                 }
+                _ => continue,
+            };
+            let same = s.chars().count() == d.len()
+                && s.chars()
+                    .zip(d)
+                    .all(|(c, &b)| differs(b) || c as u32 == b as u32);
+            if !same {
+                return Err(format!("{} gave {s:?}", enc.name()));
             }
         }
         // a byte order mark decides, whatever the header says
