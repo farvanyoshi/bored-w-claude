@@ -453,7 +453,9 @@ impl Url {
         };
         let (path, query, fragment) = split_pqf(path_part);
         let p = path.replace('\\', "/");
-        let p = p.trim_start_matches('/');
+        // only the slash that starts the path stands outside it: the empty
+        // segments after it belong to the path (`file:////x` is `//x`)
+        let p = p.strip_prefix('/').unwrap_or(&p);
         let segments: Vec<&str> = p.split('/').collect();
         Ok(Url {
             scheme: "file".into(),
@@ -828,6 +830,31 @@ mod tests {
             Url::parse("https://a.com:443/").unwrap().origin(),
             "https://a.com"
         );
+    }
+
+    #[test]
+    fn file_urls_keep_empty_segments() {
+        // Only the slash that starts a file: path stands outside it
+        // (WHATWG URL Standard), so empty segments at its front stay, and
+        // serializing then parsing gives the same URL back.
+        let mut wrong = Vec::new();
+        for (input, want) in [
+            ("file:.//C:/x/y", "file:////C:/x/y"),
+            ("file:..//a", "file:////a"),
+            ("file:/.//a", "file:////a"),
+            ("file://h/.//a", "file://h//a"),
+            ("file:////x", "file:////x"),
+            ("file:///x", "file:///x"),
+            ("file:x", "file:///x"),
+            ("file://h", "file://h/"),
+        ] {
+            let u = Url::parse(input).unwrap();
+            let again = Url::parse(&u.to_string()).unwrap();
+            if u.to_string() != want || again != u {
+                wrong.push(format!("{input} -> {u} -> {again}, expected {want}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
