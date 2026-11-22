@@ -274,6 +274,32 @@ fn parse_host(input: &str, special: bool) -> Result<String, UrlError> {
         return Ok(format!("[{}]", inner.to_ascii_lowercase()));
     }
     if !special {
+        // the opaque-host parser: no forbidden host code point (a ':'
+        // kept here would read back as the start of a port)
+        let forbidden = |c: char| {
+            matches!(
+                c,
+                '\0' | '\t'
+                    | '\n'
+                    | '\r'
+                    | ' '
+                    | '#'
+                    | '/'
+                    | ':'
+                    | '<'
+                    | '>'
+                    | '?'
+                    | '@'
+                    | '['
+                    | '\\'
+                    | ']'
+                    | '^'
+                    | '|'
+            )
+        };
+        if input.chars().any(forbidden) {
+            return Err(UrlError::InvalidHost);
+        }
         return Ok(percent_encode(input, in_c0));
     }
     let decoded = percent_decode_str(input);
@@ -495,20 +521,20 @@ impl Url {
             }
             None => (String::new(), String::new()),
         };
-        // port: after the last ':' that is not inside brackets
-        let (host_str, port_str) = if hostport.starts_with('[') {
-            match hostport.find(']') {
-                Some(i) => {
-                    let (h, r) = hostport.split_at(i + 1);
-                    (h, r.strip_prefix(':'))
-                }
-                None => return Err(UrlError::InvalidHost),
+        // the host ends at the first ':' outside brackets (WHATWG host state)
+        let mut inside = false;
+        let colon = hostport.char_indices().find_map(|(i, c)| {
+            match c {
+                '[' => inside = true,
+                ']' => inside = false,
+                ':' if !inside => return Some(i),
+                _ => {}
             }
-        } else {
-            match hostport.rfind(':') {
-                Some(i) => (&hostport[..i], Some(&hostport[i + 1..])),
-                None => (hostport, None),
-            }
+            None
+        });
+        let (host_str, port_str) = match colon {
+            Some(i) => (&hostport[..i], Some(&hostport[i + 1..])),
+            None => (hostport, None),
         };
         if host_str.is_empty() && special {
             return Err(UrlError::InvalidHost);
@@ -517,6 +543,9 @@ impl Url {
         let port = match port_str {
             None | Some("") => None,
             Some(p) => {
+                if !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(UrlError::InvalidPort);
+                }
                 let v: u32 = p.parse().map_err(|_| UrlError::InvalidPort)?;
                 if v > 65535 {
                     return Err(UrlError::InvalidPort);
@@ -852,6 +881,47 @@ mod tests {
             let again = Url::parse(&u.to_string()).unwrap();
             if u.to_string() != want || again != u {
                 wrong.push(format!("{input} -> {u} -> {again}, expected {want}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn hosts_end_at_the_first_colon() {
+        // WHATWG host state: the host ends at the first ':' outside
+        // brackets, a port is ASCII digits only, nothing may follow an
+        // IPv6 address but a port, and the opaque host of a non-special
+        // URL holds no forbidden host code point. Each of these parsed.
+        let mut wrong = Vec::new();
+        for bad in [
+            "htvp://1:db8::",
+            "ht4p://K2001:db8::1]:",
+            "x://a b/",
+            "x://a<b/",
+            "x://a^b/",
+            "x://a|b/",
+            "x://a\\b/",
+            "x://a]b/",
+            "http://[::1]x/",
+            "http://[::1]x:80/",
+            "http://a:+80/",
+        ] {
+            if let Ok(u) = Url::parse(bad) {
+                wrong.push(format!("{bad} parsed as {u}"));
+            }
+        }
+        for (good, want) in [
+            ("x://h:8080/p", "x://h:8080/p"),
+            ("x://user:pw@h:1/", "x://user:pw@h:1/"),
+            ("x://[::1]:9/", "x://[::1]:9/"),
+            ("x://a%3Ab/", "x://a%3Ab/"),
+            ("http://a:/", "http://a/"),
+            ("http://a:0080/", "http://a/"),
+            ("ftp://[2001:db8::1]:21/", "ftp://[2001:db8::1]/"),
+        ] {
+            match Url::parse(good) {
+                Ok(u) if u.to_string() == want => {}
+                other => wrong.push(format!("{good} gave {other:?}, expected {want}")),
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
