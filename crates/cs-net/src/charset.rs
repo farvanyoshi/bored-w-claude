@@ -73,7 +73,14 @@ pub fn decode(bytes: &[u8], enc: Encoding) -> String {
             if units.first() == Some(&0xFEFF) {
                 units.remove(0);
             }
-            String::from_utf16_lossy(&units)
+            let mut s = String::from_utf16_lossy(&units);
+            // a byte left over is an error, the same one as a lone lead
+            // surrogate just before it
+            let lead = units.last().is_some_and(|u| (0xD800..0xDC00).contains(u));
+            if bytes.len() % 2 == 1 && !lead {
+                s.push('\u{FFFD}');
+            }
+            s
         }
     }
 }
@@ -182,5 +189,32 @@ mod tests {
             Encoding::Windows1252
         );
         assert_eq!(sniff_html(b"caf\xe9", None), Encoding::Windows1252);
+    }
+
+    /// A byte left over at the end of UTF-16 text is an error, which the
+    /// Encoding Standard's decoder turns into U+FFFD (one, also when a
+    /// lone lead surrogate comes just before it), not nothing.
+    #[test]
+    fn utf16_with_a_byte_left_over() {
+        let mut wrong = Vec::new();
+        for (bytes, enc, want) in [
+            (&b"h\0i\0!"[..], Encoding::Utf16Le, "hi\u{FFFD}"),
+            (&b"\0h\0i\0"[..], Encoding::Utf16Be, "hi\u{FFFD}"),
+            (&b"!"[..], Encoding::Utf16Le, "\u{FFFD}"),
+            (&[0x00, 0xD8, 0x41][..], Encoding::Utf16Le, "\u{FFFD}"),
+            (&[0xFF, 0xFE, 0x41][..], Encoding::Utf16Le, "\u{FFFD}"),
+            (&b"h\0i\0"[..], Encoding::Utf16Le, "hi"),
+            (
+                &[0x00, 0xD8, 0x68, 0x00][..],
+                Encoding::Utf16Le,
+                "\u{FFFD}h",
+            ),
+        ] {
+            let got = decode(bytes, enc);
+            if got != want {
+                wrong.push(format!("{bytes:?} as {enc:?}: {got:?}, expected {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
