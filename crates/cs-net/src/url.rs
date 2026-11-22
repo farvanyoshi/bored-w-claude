@@ -59,6 +59,25 @@ pub fn is_special(scheme: &str) -> bool {
     matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp" | "file")
 }
 
+/// Is `host` (as [`Url::host`] holds it) this computer: `localhost`, a
+/// name under `.localhost`, an address in 127.0.0.0/8, or `[::1]`? Only an
+/// exact address counts: `127.0.0.1.example.com` is a name like any other,
+/// which its owner can point anywhere.
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.strip_suffix('.').unwrap_or(host);
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    match h.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|a| a.is_loopback()),
+        None => h
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|a| a.is_loopback()),
+    }
+}
+
 // Percent-encode sets (WHATWG §1.3).
 fn in_c0(b: u8) -> bool {
     !(0x20..=0x7E).contains(&b)
@@ -626,6 +645,16 @@ impl Url {
         }
     }
 
+    /// "Is url potentially trustworthy?" (W3C Secure Contexts): https and
+    /// wss URLs, `file:`, `data:` and `about:` URLs, and URLs with an origin
+    /// on a loopback host ([`is_loopback_host`]).
+    pub fn is_potentially_trustworthy(&self) -> bool {
+        matches!(
+            self.scheme.as_str(),
+            "https" | "wss" | "file" | "data" | "about"
+        ) || (self.origin() != "null" && is_loopback_host(self.host_str()))
+    }
+
     pub fn without_fragment(&self) -> Url {
         let mut u = self.clone();
         u.fragment = None;
@@ -799,5 +828,50 @@ mod tests {
             Url::parse("https://a.com:443/").unwrap().origin(),
             "https://a.com"
         );
+    }
+
+    #[test]
+    fn trustworthy_urls_and_loopback_hosts() {
+        for yes in [
+            "https://a.example/",
+            "wss://a.example/",
+            "file:///tmp/x.html",
+            "data:,x",
+            "about:blank",
+            "http://localhost:8000/",
+            "http://localhost./",
+            "http://app.localhost/",
+            "http://127.0.0.1/",
+            "http://127.255.0.9:1/",
+            "http://127.0.0.1./",
+            "http://[::1]:3000/",
+            "ws://localhost/",
+        ] {
+            assert!(
+                Url::parse(yes).unwrap().is_potentially_trustworthy(),
+                "{yes}"
+            );
+        }
+        for no in [
+            "http://a.example/",
+            "http://127.attacker.example/",
+            "http://127.0.0.1.attacker.example/",
+            "http://localhost.attacker.example/",
+            "http://10.0.0.1/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::2]/",
+            "ws://a.example/",
+            "ftp://a.example/",
+            "javascript:1",
+            // no origin of its own, whatever the host
+            "x-custom://127.0.0.1/",
+        ] {
+            assert!(
+                !Url::parse(no).unwrap().is_potentially_trustworthy(),
+                "{no}"
+            );
+        }
+        assert!(is_loopback_host("127.0.0.1") && is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("127.0.0.1.nip.io") && !is_loopback_host(""));
     }
 }

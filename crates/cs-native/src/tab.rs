@@ -22,7 +22,7 @@ use cs_css::{ElementState, MediaContext};
 use cs_dom::NodeId;
 use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
 use cs_net::fetch::{FetchResult, Fetcher};
-use cs_net::http::Request;
+use cs_net::http::{referrer_for, Request};
 use cs_net::url::Url;
 
 use crate::js::{mods_bits, Js};
@@ -53,6 +53,8 @@ struct PendingNav {
     url: Url,
     kind: NavKind,
     restore: Option<f32>,
+    /// The `Referer` the request went with.
+    referrer: Option<String>,
 }
 
 pub(crate) struct TabCore {
@@ -385,7 +387,7 @@ impl TabCore {
     /// [`TabCore::page_may_open`]).
     fn nav_from_page(&mut self, url: &str, post: Option<(Vec<u8>, String)>, kind: NavKind) {
         if self.page_may_open(url) {
-            self.start_nav(url, post, kind, None);
+            self.start_nav(url, post, kind, None, true);
         }
     }
 
@@ -396,12 +398,16 @@ impl TabCore {
         }
     }
 
+    /// Go to `url`. With `referrer`, the request tells the server which
+    /// page it comes from, as far as [`referrer_for`] allows; an address
+    /// the user typed or picked doesn't.
     fn start_nav(
         &mut self,
         url: &str,
         post: Option<(Vec<u8>, String)>,
         kind: NavKind,
         restore: Option<f32>,
+        referrer: bool,
     ) {
         let url = url.trim();
         let parsed = match &self.page {
@@ -467,11 +473,12 @@ impl TabCore {
             req.headers.set("Content-Type", &ctype);
             req.body = body;
         }
-        if let Some(p) = &self.page {
-            if p.url.scheme == u.scheme || u.scheme == "https" {
-                req.headers
-                    .set("Referer", &p.url.without_fragment().to_string());
-            }
+        let referrer = match &self.page {
+            Some(p) if referrer => referrer_for(&p.url, &u),
+            _ => None,
+        };
+        if let Some(r) = &referrer {
+            req.headers.set("Referer", r);
         }
         let id = self.fetcher.submit(req);
         self.nav = Some(PendingNav {
@@ -479,6 +486,7 @@ impl TabCore {
             url: u.clone(),
             kind,
             restore,
+            referrer,
         });
         self.url = u.to_string();
         self.loading = true;
@@ -567,10 +575,11 @@ impl TabCore {
             }
         };
         let dpr = self.scale();
-        self.referrer = self
-            .page
-            .as_ref()
-            .map(|p| p.url.without_fragment().to_string())
+        // what the last request of a redirect chain carried
+        self.referrer = nav
+            .referrer
+            .and_then(|r| Url::parse(&r).ok())
+            .and_then(|r| referrer_for(&r, &final_url))
             .unwrap_or_default();
         // the new document hears only about storage changes from now on
         self.storage_seen = self
@@ -2012,7 +2021,7 @@ impl TabCore {
                 return;
             }
         }
-        self.start_nav(&url, None, NavKind::History(i), Some(restore));
+        self.start_nav(&url, None, NavKind::History(i), Some(restore), true);
     }
 
     // ------------------------------------------------------------ find, hints
@@ -2372,7 +2381,7 @@ impl Tab for NativeTab {
     fn navigate(&mut self, url: &str) {
         self.core
             .borrow_mut()
-            .contained(|c| c.start_nav(url, None, NavKind::Push, None));
+            .contained(|c| c.start_nav(url, None, NavKind::Push, None, false));
     }
 
     fn go_back(&mut self) {
@@ -2394,7 +2403,7 @@ impl Tab for NativeTab {
                 return;
             }
             let y = c.page.as_ref().map(|p| p.scroll_y);
-            c.start_nav(&url, None, NavKind::Replace, y);
+            c.start_nav(&url, None, NavKind::Replace, y, true);
         });
     }
 
