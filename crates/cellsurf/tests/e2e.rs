@@ -1539,3 +1539,225 @@ fn q_and_colon_q_quit() {
         assert!(t.wait_exit(Duration::from_secs(10)), "{how} did not quit");
     }
 }
+
+/// The README's mouse actions, in the pty harness: wheel (and Shift for
+/// sideways), double-click and drag reach the page; Shift+right-click
+/// goes to the page, right-click opens cellsurf's menu; middle-click opens
+/// a link in a new tab; tabs are switched by a click and closed by a
+/// middle-click; `+` opens a new tab; the toolbar buttons and the URL bar;
+/// the back and forward mouse buttons.
+#[test]
+fn mouse_actions_do_what_the_readme_says() {
+    let two = "<!doctype html><title>keys two</title><h1>two</h1>".to_string();
+    let (port, log) = serve_logged(vec![("/", KEYS_PAGE.to_string()), ("/two", two)]);
+    let home = temp_home("mouse");
+    let one_url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(&["--engine", "native", "--fps", "30", &one_url], &home);
+    let mut c = Checks {
+        failures: Vec::new(),
+    };
+    t.wait_for("page one", Duration::from_secs(20), |s| {
+        tabs_show(s, "keys one") && status_shows(s, "NORMAL")
+    });
+    // CSS px → screen px: 20/18 device px per CSS px, the viewport starts
+    // at row 2 (40 px)
+    let sc = CH as f32 / 18.0;
+    let at = |x: f32, y: f32| ((x * sc) as u32, (40.0 + y * sc) as u32);
+    let (lx, ly) = at(150.0, 20.0); // the link to page two
+    let (bx, by) = at(500.0, 150.0); // the blue target box
+    let cell = |col: u32, row: u32| (col * CW as u32 + 5, row * CH as u32 + 10);
+    let press = |t: &mut Term, b: u32, (x, y): (u32, u32)| {
+        t.mouse(b, x, y, true);
+        t.mouse(b, x, y, false);
+    };
+
+    // the wheel scrolls the page; with Shift it scrolls sideways
+    t.mouse(65, bx, by, true);
+    c.wait(&mut t, "wheel down scrolls", Duration::from_secs(8), |s| {
+        tabs_show(s, "at 0,100")
+    });
+    t.mouse(64, bx, by, true);
+    c.wait(
+        &mut t,
+        "wheel up scrolls back",
+        Duration::from_secs(8),
+        |s| tabs_show(s, "at 0,0"),
+    );
+    t.mouse(65 | 4, bx, by, true);
+    c.wait(
+        &mut t,
+        "Shift+wheel scrolls sideways",
+        Duration::from_secs(8),
+        |s| tabs_show(s, "at 100,0"),
+    );
+    t.mouse(64 | 4, bx, by, true);
+    c.wait(&mut t, "and back", Duration::from_secs(8), |s| {
+        tabs_show(s, "at 0,0")
+    });
+
+    // double-click and drag go to the page
+    t.click(bx, by);
+    t.click(bx, by);
+    c.wait(&mut t, "double-click", Duration::from_secs(8), |s| {
+        tabs_show(s, "dblclick")
+    });
+    t.pump(Duration::from_millis(600));
+    t.mouse(0, bx, by, true);
+    t.mouse(32, bx + 10, by + 5, true);
+    t.mouse(32, bx + 20, by + 10, true);
+    t.mouse(0, bx + 20, by + 10, false);
+    c.wait(&mut t, "drag", Duration::from_secs(8), |s| {
+        tabs_show(s, "drag")
+    });
+
+    // Shift+right-click is the page's; right-click opens cellsurf's menu
+    press(&mut t, 2 | 4, (bx, by));
+    c.wait(
+        &mut t,
+        "Shift+right-click reaches the page, and only the page",
+        Duration::from_secs(8),
+        |s| tabs_show(s, "contextmenu 2") && status_shows(s, "NORMAL") && !anywhere(s, "Reload"),
+    );
+    press(&mut t, 2, (bx, by));
+    c.wait(
+        &mut t,
+        "right-click opens the menu",
+        Duration::from_secs(8),
+        |s| status_shows(s, "MENU") && anywhere(s, "Reload"),
+    );
+    c.press(&mut t, b"\x1b", "Esc closes the menu", |s| {
+        status_shows(s, "NORMAL") && !anywhere(s, "Reload")
+    });
+
+    // middle-click on a link: a new background tab, exactly one
+    press(&mut t, 1, (lx, ly));
+    c.wait(
+        &mut t,
+        "middle-click opens the link in a background tab",
+        Duration::from_secs(8),
+        |s| tab_position(s, 1, 2),
+    );
+    t.pump(Duration::from_millis(500));
+    c.wait(&mut t, "only one tab opened", Duration::from_secs(1), |s| {
+        tab_position(s, 1, 2)
+    });
+
+    // the tab strip: 2 tabs of 32 columns each, then the `+`
+    press(&mut t, 0, cell(40, 0));
+    c.wait(&mut t, "click on tab 2", Duration::from_secs(8), |s| {
+        tab_position(s, 2, 2) && tabs_show(s, "keys two")
+    });
+    press(&mut t, 0, cell(5, 0));
+    c.wait(&mut t, "click on tab 1", Duration::from_secs(8), |s| {
+        tab_position(s, 1, 2)
+    });
+    press(&mut t, 1, cell(40, 0));
+    c.wait(
+        &mut t,
+        "middle-click on tab 2 closes it",
+        Duration::from_secs(8),
+        |s| tab_position(s, 1, 1),
+    );
+    press(&mut t, 0, cell(33, 0));
+    c.wait(
+        &mut t,
+        "the + opens the URL bar for a new tab",
+        Duration::from_secs(8),
+        |s| status_shows(s, "URL") && !s.row_text(1).contains("127.0.0.1"),
+    );
+    c.press(&mut t, b"\x1b", "Esc", |s| status_shows(s, "NORMAL"));
+
+    // clicking the URL edits it
+    press(&mut t, 0, cell(30, 1));
+    c.wait(&mut t, "click on the URL", Duration::from_secs(8), |s| {
+        status_shows(s, "URL") && s.row_text(1).contains(&one_url)
+    });
+    c.press(&mut t, b"\x1b", "Esc", |s| status_shows(s, "NORMAL"));
+
+    // the toolbar: back, forward, reload, home, engine
+    t.click(lx, ly);
+    c.wait(
+        &mut t,
+        "a click follows the link",
+        Duration::from_secs(8),
+        |s| tabs_show(s, "keys two"),
+    );
+    press(&mut t, 0, cell(1, 1));
+    c.wait(&mut t, "◀ goes back", Duration::from_secs(8), |s| {
+        tabs_show(s, "keys one")
+    });
+    press(&mut t, 0, cell(4, 1));
+    c.wait(&mut t, "▶ goes forward", Duration::from_secs(8), |s| {
+        tabs_show(s, "keys two")
+    });
+    press(&mut t, 0, cell(1, 1));
+    c.wait(&mut t, "◀ again", Duration::from_secs(8), |s| {
+        tabs_show(s, "keys one")
+    });
+    let gets = || {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("GET / "))
+            .count()
+    };
+    let before = gets();
+    t.pump(Duration::from_millis(300));
+    press(&mut t, 0, cell(7, 1));
+    c.wait(&mut t, "⟳ reloads", Duration::from_secs(8), |_| {
+        gets() > before
+    });
+    c.wait(&mut t, "page one again", Duration::from_secs(8), |s| {
+        tabs_show(s, "keys one")
+    });
+    press(&mut t, 0, cell(10, 1));
+    c.wait(
+        &mut t,
+        "⌂ opens the start page",
+        Duration::from_secs(8),
+        |s| tabs_show(s, "cellsurf"),
+    );
+    press(&mut t, 0, cell(96, 1));
+    c.wait(
+        &mut t,
+        "the engine tag opens the other engine",
+        Duration::from_secs(8),
+        |s| status_shows(s, "not available in this build") || tab_position(s, 2, 2),
+    );
+
+    // the back and forward mouse buttons
+    t.send(b"H");
+    c.wait(&mut t, "back on page one", Duration::from_secs(8), |s| {
+        tabs_show(s, "keys one")
+    });
+    t.pump(Duration::from_millis(300));
+    t.click(lx, ly);
+    c.wait(&mut t, "on page two", Duration::from_secs(8), |s| {
+        tabs_show(s, "keys two")
+    });
+    press(&mut t, 128, (bx, by));
+    c.wait(
+        &mut t,
+        "the back mouse button goes back",
+        Duration::from_secs(8),
+        |s| tabs_show(s, "keys one"),
+    );
+    press(&mut t, 129, (bx, by));
+    c.wait(
+        &mut t,
+        "the forward mouse button goes forward",
+        Duration::from_secs(8),
+        |s| tabs_show(s, "keys two"),
+    );
+
+    t.send(b"q");
+    if !t.wait_exit(Duration::from_secs(10)) {
+        c.failures.push("q did not quit".into());
+    }
+    assert!(
+        c.failures.is_empty(),
+        "{} mouse checks failed:\n{}",
+        c.failures.len(),
+        c.failures.join("\n")
+    );
+}
