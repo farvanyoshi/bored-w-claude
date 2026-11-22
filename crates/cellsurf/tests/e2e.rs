@@ -12,6 +12,7 @@ use std::net::TcpListener;
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cs_term::decode::VirtualScreen;
@@ -1075,5 +1076,466 @@ fn resize_redraws_without_stale_tiles() {
             t.wait_exit(Duration::from_secs(10)),
             "cellsurf did not exit"
         );
+    }
+}
+
+/// Like `serve`, and also returns the heads (request line and headers) of
+/// the requests the server answered, in order.
+fn serve_logged(pages: Vec<(&'static str, String)>) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let pages = pages.clone();
+            let seen = seen.clone();
+            std::thread::spawn(move || {
+                let mut s = stream;
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                seen.lock().unwrap().push(req);
+                let body = pages
+                    .iter()
+                    .find(|(p, _)| *p == path)
+                    .map(|(_, b)| b.clone());
+                let resp = match body {
+                    Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()),
+                    None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                };
+                let _ = s.write_all(resp.as_bytes());
+            });
+        }
+    });
+    (port, log)
+}
+
+/// Page one of the key and mouse tests: 3000 x 6000 CSS px, a red band at
+/// the top and a green one at the bottom, a link to page two, a paragraph
+/// with two matches for "findme". Its title reports what the page saw:
+/// `at X,Y` after a scroll event, `key K` after a key, and so on.
+const KEYS_PAGE: &str = r#"<!doctype html><title>keys one</title>
+<body style="margin:0;font:20px sans-serif;background:rgb(255,255,255)">
+<div style="position:absolute;left:0;top:0;width:3000px;height:300px;background:rgb(255,0,0)"></div>
+<a id=two href="/two" style="position:absolute;left:0;top:0;width:300px;height:40px;background:rgb(0,0,255);color:white">to two</a>
+<p id=words style="position:absolute;left:0;top:100px;margin:0">findme and findme</p>
+<div id=target style="position:absolute;left:400px;top:100px;width:200px;height:100px;background:rgb(0,0,200)"></div>
+<div style="position:absolute;left:0;top:5700px;width:3000px;height:300px;background:rgb(0,255,0)"></div>
+<script>
+var say = function (t) { document.title = t; };
+addEventListener('scroll', function () { say('at ' + Math.round(scrollX) + ',' + Math.round(scrollY)); });
+addEventListener('keydown', function (e) { say('key ' + e.key); });
+var target = document.getElementById('target');
+target.addEventListener('contextmenu', function (e) { say('contextmenu ' + e.button); });
+target.addEventListener('dblclick', function () { say('dblclick'); });
+target.addEventListener('mousemove', function (e) { if (e.buttons == 1) say('drag'); });
+</script>"#;
+
+/// Collects what did not happen, so one run reports every key that fails.
+struct Checks {
+    failures: Vec<String>,
+}
+
+impl Checks {
+    /// Pump until `cond` holds; record `what` as failed after `timeout`.
+    fn wait(
+        &mut self,
+        t: &mut Term,
+        what: &str,
+        timeout: Duration,
+        cond: impl Fn(&VirtualScreen) -> bool,
+    ) -> bool {
+        let end = Instant::now() + timeout;
+        while Instant::now() < end {
+            t.pump(Duration::from_millis(50));
+            if cond(&t.screen) {
+                return true;
+            }
+        }
+        self.failures.push(format!(
+            "{what}\n    tabs:   {}\n    status: {}",
+            t.screen.row_text(0),
+            t.screen.row_text(t.screen.rows - 1)
+        ));
+        false
+    }
+
+    /// Send `keys`, then wait for `cond`.
+    fn press(
+        &mut self,
+        t: &mut Term,
+        keys: &[u8],
+        what: &str,
+        cond: impl Fn(&VirtualScreen) -> bool,
+    ) -> bool {
+        t.send(keys);
+        self.wait(t, what, Duration::from_secs(8), cond)
+    }
+}
+
+fn tabs_show(s: &VirtualScreen, want: &str) -> bool {
+    s.row_text(0).contains(want)
+}
+
+fn status_shows(s: &VirtualScreen, want: &str) -> bool {
+    s.row_text(s.rows - 1).contains(want)
+}
+
+fn anywhere(s: &VirtualScreen, want: &str) -> bool {
+    (0..s.rows).any(|r| s.row_text(r).contains(want))
+}
+
+/// The status line ends with the active tab and the number of tabs.
+fn tab_position(s: &VirtualScreen, active: usize, total: usize) -> bool {
+    s.row_text(s.rows - 1)
+        .ends_with(&format!("  {active}/{total}"))
+}
+
+/// Whether the red band (top of page one) or the green one (bottom) shows
+/// at screen pixel (x, y).
+fn red_at(s: &VirtualScreen, x: usize, y: usize) -> bool {
+    let p = s.pixel(x, y);
+    p[0] > 150 && p[1] < 100 && p[2] < 100
+}
+
+fn green_at(s: &VirtualScreen, x: usize, y: usize) -> bool {
+    let p = s.pixel(x, y);
+    p[1] > 150 && p[0] < 100 && p[2] < 100
+}
+
+/// Every key in README.md's NORMAL-mode table, pressed in the pty harness,
+/// with the effect it should have. Keys whose effect cannot be seen here
+/// are listed in the verification report instead.
+#[test]
+fn normal_mode_keys_do_what_the_readme_says() {
+    let two = "<!doctype html><title>keys two</title><h1>two</h1>".to_string();
+    let (port, log) = serve_logged(vec![("/", KEYS_PAGE.to_string()), ("/two", two)]);
+    let home = temp_home("keys");
+    let one_url = format!("http://127.0.0.1:{port}/");
+    let two_url = format!("http://127.0.0.1:{port}/two");
+    let mut t = Term::spawn(&["--engine", "native", "--fps", "30", &one_url], &home);
+    let mut c = Checks {
+        failures: Vec::new(),
+    };
+    t.wait_for("page one", Duration::from_secs(20), |s| {
+        tabs_show(s, "keys one") && status_shows(s, "NORMAL")
+    });
+    let gets = |path: &str| {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with(&format!("GET {path} ")))
+            .count()
+    };
+
+    // scrolling: one wheel notch is 100 CSS px; the viewport is 486 CSS px
+    // high (540 px at 20/18 px per CSS px), so d is 2 notches, Space 4
+    for (keys, what, want) in [
+        (&b"j"[..], "j scrolls down", "at 0,100"),
+        (b"k", "k scrolls up", "at 0,0"),
+        (b"\x1b[B", "Down scrolls down", "at 0,100"),
+        (b"\x1b[A", "Up scrolls up", "at 0,0"),
+        (b"l", "l scrolls right", "at 100,0"),
+        (b"h", "h scrolls left", "at 0,0"),
+        (b"\x1b[C", "Right scrolls right", "at 100,0"),
+        (b"\x1b[D", "Left scrolls left", "at 0,0"),
+        (b"d", "d scrolls half a page down", "at 0,200"),
+        (b"u", "u scrolls half a page up", "at 0,0"),
+        (b" ", "Space scrolls a page down", "at 0,400"),
+        (b"\x1b[6~", "PgDn scrolls a page down", "at 0,800"),
+        (b"\x1b[5~", "PgUp scrolls a page up", "at 0,400"),
+    ] {
+        c.press(&mut t, keys, what, |s| tabs_show(s, want));
+    }
+    // G and gg: the page moves (the bands show) and the page is told
+    c.press(&mut t, b"G", "G shows the bottom of the page", |s| {
+        green_at(s, 500, 560) && !red_at(s, 500, 60)
+    });
+    c.wait(
+        &mut t,
+        "G sends the page a scroll event (title 'at 0,5514')",
+        Duration::from_secs(3),
+        |s| tabs_show(s, "at 0,5514"),
+    );
+    c.press(&mut t, b"gg", "gg shows the top of the page", |s| {
+        red_at(s, 500, 60) && !green_at(s, 500, 560)
+    });
+    c.wait(
+        &mut t,
+        "gg sends the page a scroll event (title 'at 0,0')",
+        Duration::from_secs(3),
+        |s| tabs_show(s, "at 0,0"),
+    );
+
+    // find in page: two matches
+    c.press(&mut t, b"/", "/ opens the find prompt", |s| {
+        status_shows(s, "FIND")
+    });
+    c.press(&mut t, b"findme", "typing finds 1 of 2", |s| {
+        status_shows(s, "1/2  ")
+    });
+    c.press(&mut t, b"\r", "Enter closes the prompt", |s| {
+        status_shows(s, "NORMAL") && status_shows(s, "1/2  ")
+    });
+    c.press(&mut t, b"n", "n goes to the next match", |s| {
+        status_shows(s, "2/2  ")
+    });
+    c.press(&mut t, b"N", "N goes to the previous match", |s| {
+        status_shows(s, "1/2  ")
+    });
+    c.press(&mut t, b"\x1b", "Esc ends the search", |s| {
+        !status_shows(s, "1/2  ") && !status_shows(s, "2/2  ")
+    });
+
+    // zoom
+    c.press(&mut t, b"+", "+ zooms in", |s| status_shows(s, "110%"));
+    c.press(&mut t, b"+", "+ zooms in again", |s| {
+        status_shows(s, "125%")
+    });
+    c.press(&mut t, b"-", "- zooms out", |s| status_shows(s, "110%"));
+    c.press(&mut t, b"0", "0 resets the zoom", |s| {
+        !status_shows(s, "110%") && !status_shows(s, "125%")
+    });
+    c.press(&mut t, b"-", "- below 100%", |s| status_shows(s, "90%"));
+    c.press(&mut t, b"0", "0 resets it again", |s| {
+        !status_shows(s, "90%")
+    });
+
+    // y copies the URL with OSC 52
+    let start = t.raw.len();
+    let mut osc52 = b"\x1b]52;c;".to_vec();
+    cs_codec::base64::encode_into(one_url.as_bytes(), &mut osc52);
+    c.press(&mut t, b"y", "y reports the copy", |s| {
+        status_shows(s, "copied http://127.0.0.1")
+    });
+    if !contains(&t.raw[start..], &osc52) {
+        c.failures
+            .push("y did not send the URL in an OSC 52 sequence".into());
+    }
+
+    // bookmarks
+    c.press(&mut t, b"B", "B bookmarks the page", |s| {
+        status_shows(s, "bookmarked")
+    });
+    c.press(&mut t, b"b", "b lists the bookmarks", |s| {
+        status_shows(s, "MENU") && (2..s.rows - 1).any(|r| s.row_text(r).contains(&one_url))
+    });
+    c.press(&mut t, b"\x1b", "Esc closes the list", |s| {
+        status_shows(s, "NORMAL")
+    });
+
+    // the console, the other engine, insert mode, help
+    c.press(&mut t, b"c", "c opens the console", |s| {
+        status_shows(s, "CONSOLE")
+    });
+    c.press(&mut t, b"\x1b", "Esc closes the console", |s| {
+        status_shows(s, "NORMAL")
+    });
+    c.press(&mut t, b"E", "E tries the other engine", |s| {
+        status_shows(s, "not available in this build") || tab_position(s, 2, 2)
+    });
+    c.press(&mut t, b"i", "i enters INSERT mode", |s| {
+        status_shows(s, "INSERT")
+    });
+    c.press(&mut t, b"j", "in INSERT mode keys go to the page", |s| {
+        tabs_show(s, "key j")
+    });
+    c.press(&mut t, b"\x1b", "Esc leaves INSERT mode", |s| {
+        status_shows(s, "NORMAL")
+    });
+    c.press(&mut t, b"z", "an unbound key goes to the page", |s| {
+        tabs_show(s, "key z")
+    });
+    c.press(&mut t, b"?", "? shows the help", |s| {
+        status_shows(s, "HELP") && anywhere(s, "follow link by hint")
+    });
+    c.press(&mut t, b"\x1b", "a key closes the help", |s| {
+        status_shows(s, "NORMAL") && !anywhere(s, "follow link by hint")
+    });
+
+    // reload: a new request each time
+    let before = gets("/");
+    c.press(&mut t, b"r", "r reloads", |s| tabs_show(s, "keys one"));
+    c.wait(
+        &mut t,
+        "r fetched the page again",
+        Duration::from_secs(5),
+        |_| gets("/") > before,
+    );
+    let before = gets("/");
+    c.press(&mut t, b"R", "R reloads", |s| tabs_show(s, "keys one"));
+    c.wait(
+        &mut t,
+        "R fetched the page again",
+        Duration::from_secs(5),
+        |_| gets("/") > before,
+    );
+
+    // hints, back and forward
+    t.pump(Duration::from_millis(300));
+    c.press(&mut t, b"f", "f shows hint labels", |s| {
+        status_shows(s, "HINT")
+    });
+    c.press(&mut t, b"a", "the hint follows the link", |s| {
+        tabs_show(s, "keys two")
+    });
+    c.press(&mut t, b"H", "H goes back", |s| tabs_show(s, "keys one"));
+    c.press(&mut t, b"L", "L goes forward", |s| tabs_show(s, "keys two"));
+    c.press(&mut t, b"H", "H goes back again", |s| {
+        tabs_show(s, "keys one")
+    });
+
+    // the URL bar
+    c.press(&mut t, b"o", "o edits the URL here", |s| {
+        status_shows(s, "URL") && s.row_text(1).contains(&one_url)
+    });
+    c.press(
+        &mut t,
+        format!("{two_url}\r").as_bytes(),
+        "typing replaces the URL; Enter opens it",
+        |s| tabs_show(s, "keys two") && tab_position(s, 1, 1),
+    );
+    c.press(&mut t, b"H", "back to page one", |s| {
+        tabs_show(s, "keys one")
+    });
+    c.press(&mut t, b"ge", "ge edits the current URL", |s| {
+        status_shows(s, "URL") && s.row_text(1).contains(&one_url)
+    });
+    c.press(&mut t, b"\x1b", "Esc leaves the URL bar", |s| {
+        status_shows(s, "NORMAL")
+    });
+
+    // commands
+    c.press(&mut t, b":", ": opens the command prompt", |s| {
+        status_shows(s, "COMMAND")
+    });
+    c.press(&mut t, b"zoom 150\r", ":zoom 150", |s| {
+        status_shows(s, "150%")
+    });
+    c.press(&mut t, b"0", "0 resets the zoom", |s| {
+        !status_shows(s, "150%")
+    });
+    c.press(&mut t, b":protocol blocks\r", ":protocol blocks", |s| {
+        status_shows(s, "blocks  ") && s.row_text(3).contains('▀')
+    });
+    c.press(&mut t, b":protocol sixel\r", ":protocol sixel", |s| {
+        status_shows(s, "sixel  ") && !s.row_text(3).contains('▀')
+    });
+    c.press(&mut t, b":stats\r", ":stats on", |s| {
+        status_shows(s, "NORMAL")
+    });
+    c.press(&mut t, b"j", ":stats shows the render statistics", |s| {
+        status_shows(s, " tiles ")
+    });
+    c.press(&mut t, b":stats\rk", ":stats off", |s| {
+        !status_shows(s, " tiles ")
+    });
+    c.press(
+        &mut t,
+        b":js document.title = 'from js'\r",
+        ":js runs code in the page",
+        |s| tabs_show(s, "from js") && status_shows(s, "CONSOLE"),
+    );
+    c.press(&mut t, b"\x1b", "Esc closes the console", |s| {
+        status_shows(s, "NORMAL")
+    });
+    c.press(
+        &mut t,
+        format!(":open {two_url}\r").as_bytes(),
+        ":open",
+        |s| tabs_show(s, "keys two") && tab_position(s, 1, 1),
+    );
+    c.press(
+        &mut t,
+        format!(":tabopen {one_url}\r").as_bytes(),
+        ":tabopen",
+        |s| tabs_show(s, "keys one") && tab_position(s, 2, 2),
+    );
+    c.press(&mut t, b":engine native\r", ":engine native", |s| {
+        tab_position(s, 3, 3)
+    });
+    c.press(
+        &mut t,
+        b":nosuch\r",
+        "an unknown command is reported",
+        |s| status_shows(s, "unknown command :nosuch"),
+    );
+
+    // new tabs from the URL bar, and switching between tabs
+    c.press(
+        &mut t,
+        b"O",
+        "O opens an empty URL bar for a new tab",
+        |s| status_shows(s, "URL") && !s.row_text(1).contains("127.0.0.1"),
+    );
+    c.press(
+        &mut t,
+        format!("{two_url}\r").as_bytes(),
+        "O opens the URL in a new tab",
+        |s| tab_position(s, 4, 4),
+    );
+    c.press(&mut t, b"t", "t does the same", |s| status_shows(s, "URL"));
+    c.press(
+        &mut t,
+        format!("{two_url}\r").as_bytes(),
+        "t opens the URL in a new tab",
+        |s| tab_position(s, 5, 5),
+    );
+    for (keys, what, active) in [
+        (&b"J"[..], "J: next tab (wraps)", 1),
+        (b"K", "K: previous tab (wraps)", 5),
+        (b"gt", "gt: next tab", 1),
+        (b"gT", "gT: previous tab", 5),
+        (b"g2", "g2: tab 2", 2),
+        (b"g9", "g9: the last tab", 5),
+        (b"g1", "g1: tab 1", 1),
+    ] {
+        c.press(&mut t, keys, what, |s| tab_position(s, active, 5));
+    }
+    c.press(&mut t, b"x", "x closes the tab", |s| tab_position(s, 1, 4));
+    c.press(&mut t, b"X", "X reopens it", |s| {
+        tab_position(s, 2, 5) && tabs_show(s, "keys two")
+    });
+    c.press(&mut t, b"g1", "back to tab 1", |s| tab_position(s, 1, 5));
+    c.press(&mut t, b"F", "F shows hint labels", |s| {
+        status_shows(s, "HINT")
+    });
+    c.press(
+        &mut t,
+        b"a",
+        "F's hint opens the link in a background tab",
+        |s| tab_position(s, 1, 6) && status_shows(s, "opened in background"),
+    );
+
+    // Ctrl-Q quits even in INSERT mode
+    t.send(b"i");
+    c.wait(&mut t, "INSERT mode again", Duration::from_secs(5), |s| {
+        status_shows(s, "INSERT")
+    });
+    t.send(b"\x11");
+    if !t.wait_exit(Duration::from_secs(10)) {
+        c.failures.push("Ctrl-Q did not quit".into());
+    }
+    assert!(
+        c.failures.is_empty(),
+        "{} key checks failed:\n{}",
+        c.failures.len(),
+        c.failures.join("\n")
+    );
+}
+
+/// The other ways out: q in NORMAL mode and the :q command.
+#[test]
+fn q_and_colon_q_quit() {
+    for (keys, how) in [(&b"q"[..], "q"), (b":q\r", ":q")] {
+        let home = temp_home(&format!("quit-{}", how.len()));
+        let mut t = Term::spawn(&["--engine", "native", "about:blank"], &home);
+        t.wait_for("the browser", Duration::from_secs(20), |s| {
+            s.row_text(s.rows - 1).contains("NORMAL")
+        });
+        t.send(keys);
+        assert!(t.wait_exit(Duration::from_secs(10)), "{how} did not quit");
     }
 }
