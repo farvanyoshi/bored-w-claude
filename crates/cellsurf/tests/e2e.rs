@@ -157,7 +157,7 @@ impl Term {
                 return;
             }
         }
-        let rows: Vec<String> = (0..ROWS as usize)
+        let rows: Vec<String> = (0..self.screen.rows)
             .map(|r| self.screen.row_text(r))
             .collect();
         let _ = std::fs::write(
@@ -172,6 +172,42 @@ impl Term {
             "timed out waiting for {what}; screen text:\n{}",
             rows.join("\n")
         );
+    }
+
+    /// Pump until `check` passes; after `timeout`, panic with its last
+    /// complaint.
+    fn wait_ok(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        check: impl Fn(&VirtualScreen) -> Result<(), String>,
+    ) {
+        let end = Instant::now() + timeout;
+        let mut last = String::new();
+        while Instant::now() < end {
+            self.pump(Duration::from_millis(100));
+            match check(&self.screen) {
+                Ok(()) => return,
+                Err(e) => last = e,
+            }
+        }
+        self.wait_for(&format!("{what}: {last}"), Duration::ZERO, |_| false);
+    }
+
+    /// The user resized the window: the pty gets the new size (which
+    /// signals its foreground process group; SIGWINCH also goes to the
+    /// child directly), and the model terminal keeps what still fits.
+    fn resize(&mut self, cols: u16, rows: u16) {
+        let ws = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: cols * CW,
+            ws_ypixel: rows * CH,
+        };
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&self.master);
+        assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &ws) }, 0);
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGWINCH) };
+        self.screen.resize(cols as usize, rows as usize);
     }
 
     /// SGR-Pixels mouse report (1-based pixel coordinates).
@@ -773,4 +809,271 @@ fn native_engine_menus_cover_kitty_tiles() {
         t.wait_exit(Duration::from_secs(10)),
         "cellsurf did not exit"
     );
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// What cellsurf writes last when it leaves: mouse reporting, bracketed
+/// paste and focus reports off, the pointer shape reset, attributes reset,
+/// autowrap and cursor back, the screen cleared and the main screen back.
+/// (Under a terminal with SGR-Pixels mouse, as both harness profiles are.)
+const RESTORE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l\x1b]22;default\x1b\\\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l";
+
+/// The demo, forced to iTerm2 inline images (PNG tiles placed by cell):
+/// colours are exact, so the box's border shows unchanged after a click.
+#[test]
+fn demo_mode_draws_iterm2_images() {
+    let home = temp_home("iterm2-demo");
+    let mut t = Term::spawn(&["--demo", "--protocol", "iterm2"], &home);
+    t.wait_for("demo title bar", Duration::from_secs(10), |s| {
+        s.row_text(0).contains("cellsurf demo")
+    });
+    assert!(
+        t.screen.row_text(0).contains("iterm2"),
+        "the title should name iterm2: {}",
+        t.screen.row_text(0)
+    );
+    let start = t.raw.len();
+    t.wait_for(
+        "viewport painted with iTerm2 images",
+        Duration::from_secs(5),
+        |s| s.pixel(5, 30)[3] == 255,
+    );
+    t.click(300, 200);
+    t.wait_for(
+        "box recolored at the click position",
+        Duration::from_secs(5),
+        |s| s.pixel(300 - 37, 200 - 27) == [64, 200, 64, 255],
+    );
+    t.wait_for(
+        "status line reports the press",
+        Duration::from_secs(5),
+        |s| s.row_text(ROWS as usize - 1).contains("(Left)"),
+    );
+    let drawn = &t.raw[start..];
+    assert!(contains(drawn, b"\x1b]1337;File=inline=1;"));
+    assert!(!contains(drawn, b"\x1bP"), "Sixel was sent as well");
+    let end = t.raw.len();
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(5)),
+        "demo did not exit on q"
+    );
+    t.pump(Duration::from_millis(200));
+    assert!(t.raw[end..].ends_with(RESTORE), "terminal was not restored");
+}
+
+/// The demo with half-blocks: no image protocol at all, only `▀` cells
+/// whose two colours are the pixels (the model terminal shows a cell's
+/// background, its lower half).
+#[test]
+fn demo_mode_draws_half_blocks() {
+    let home = temp_home("blocks-demo");
+    let mut t = Term::spawn(&["--demo", "--protocol", "blocks"], &home);
+    t.wait_for("demo title bar", Duration::from_secs(10), |s| {
+        s.row_text(0).contains("cellsurf demo")
+    });
+    assert!(
+        t.screen.row_text(0).contains("blocks"),
+        "the title should name blocks: {}",
+        t.screen.row_text(0)
+    );
+    let start = t.raw.len();
+    t.wait_for("viewport drawn with ▀", Duration::from_secs(5), |s| {
+        s.row_text(1).starts_with("▀▀▀▀") && s.pixel(5, 30)[3] == 255
+    });
+    t.click(300, 200);
+    // the lower half of the cell under the box's top-left border: mostly
+    // green, a little of the white inside
+    t.wait_for(
+        "box recolored at the click position",
+        Duration::from_secs(5),
+        |s| {
+            let p = s.pixel(300 - 37, 200 - 27);
+            p[1] as i32 > p[0] as i32 + 80 && p[1] as i32 > p[2] as i32 + 80
+        },
+    );
+    t.wait_for(
+        "status line reports the press",
+        Duration::from_secs(5),
+        |s| s.row_text(ROWS as usize - 1).contains("(Left)"),
+    );
+    let drawn = &t.raw[start..];
+    for (name, seq) in [
+        ("Sixel", &b"\x1bP"[..]),
+        ("iTerm2", b"\x1b]1337;"),
+        ("Kitty", b"\x1b_G"),
+    ] {
+        assert!(!contains(drawn, seq), "{name} images were sent");
+    }
+    let end = t.raw.len();
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(5)),
+        "demo did not exit on q"
+    );
+    t.pump(Duration::from_millis(200));
+    assert!(t.raw[end..].ends_with(RESTORE), "terminal was not restored");
+}
+
+/// A signal ends cellsurf the way `q` does: the last thing the terminal
+/// receives is the sequence that restores it.
+#[test]
+fn signals_restore_the_terminal() {
+    let page = "<!doctype html><title>signal page</title>\
+        <body style=\"margin:0;background:rgb(0,0,200)\">signals";
+    let port = serve(vec![("/", page.to_string())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut failures = Vec::new();
+    for (sig, name, profile) in [
+        (libc::SIGTERM, "SIGTERM", Profile::Xterm),
+        (libc::SIGTERM, "SIGTERM", Profile::Kitty),
+        (libc::SIGHUP, "SIGHUP", Profile::Xterm),
+        (libc::SIGINT, "SIGINT", Profile::Xterm),
+    ] {
+        let home = temp_home(&format!("signal-{name}-{profile:?}"));
+        let mut t = Term::spawn_as(
+            profile,
+            &["--engine", "native", "--fps", "30", &url],
+            &home,
+            &[],
+        );
+        t.wait_for("page title", Duration::from_secs(20), |s| {
+            s.row_text(0).contains("signal page")
+        });
+        t.wait_for("page painted", Duration::from_secs(10), |s| {
+            s.pixel(500, 300)[3] == 255
+        });
+        unsafe { libc::kill(t.child.id() as i32, sig) };
+        if !t.wait_exit(Duration::from_secs(10)) {
+            failures.push(format!("{name} under {profile:?}: cellsurf did not exit"));
+            continue;
+        }
+        t.pump(Duration::from_millis(200));
+        let status = t.child.try_wait().ok().flatten();
+        if !t.raw.ends_with(RESTORE) {
+            let tail = &t.raw[t.raw.len().saturating_sub(160)..];
+            failures.push(format!(
+                "{name} under {profile:?} ({status:?}): the output ends with {:?}",
+                String::from_utf8_lossy(tail)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The page used by `resize_redraws_without_stale_tiles`, drawn on a screen
+/// of the model terminal's current size: blue everywhere in the viewport
+/// (rows 2 to the last but one) except the yellow box fixed to its bottom
+/// right corner; the chrome on the first two rows and the last one; and,
+/// under Kitty, every image placement inside the viewport, none on top of
+/// another, one image each.
+fn resize_page_drawn(s: &VirtualScreen, profile: Profile) -> Result<(), String> {
+    let (w, h) = (s.width_px(), s.height_px());
+    let (top, bottom) = (2 * CH as usize, h - CH as usize);
+    let sc = CH as f32 / 18.0;
+    let (bx, by) = (w - (100.0 * sc) as usize, bottom - (60.0 * sc) as usize);
+    let exact = profile == Profile::Kitty;
+    let blue = |p: [u8; 4]| {
+        if exact {
+            p == [0, 0, 200, 255]
+        } else {
+            p[3] == 255 && p[2] as i32 > p[0] as i32 + 80 && p[2] as i32 > p[1] as i32 + 80
+        }
+    };
+    let yellow = |p: [u8; 4]| {
+        if exact {
+            p == [255, 255, 0, 255]
+        } else {
+            p[3] == 255 && p[0] > 150 && p[1] > 150 && p[2] < 100
+        }
+    };
+    for y in (top + 3..bottom).step_by(17) {
+        for x in (3..w).step_by(23) {
+            // the box's edges fall between pixels; look a little away
+            if x.abs_diff(bx) < 4 || y.abs_diff(by) < 4 {
+                continue;
+            }
+            let p = s.pixel(x, y);
+            let in_box = x >= bx && y >= by;
+            if in_box && !yellow(p) || !in_box && !blue(p) {
+                return Err(format!(
+                    "pixel ({x}, {y}) is {p:?}; expected the {}",
+                    if in_box { "yellow box" } else { "blue page" }
+                ));
+            }
+        }
+    }
+    if !s.row_text(0).contains("resize page") {
+        return Err(format!("tab strip: {:?}", s.row_text(0)));
+    }
+    if !s.row_text(s.rows - 1).contains("NORMAL") {
+        return Err(format!("status line: {:?}", s.row_text(s.rows - 1)));
+    }
+    if profile == Profile::Kitty {
+        let cells = s.kitty_placement_cells();
+        for (i, &(c, r, cs, rs)) in cells.iter().enumerate() {
+            if c + cs > s.cols || r < 2 || r + rs > s.rows - 1 {
+                return Err(format!(
+                    "a Kitty placement at cell ({c}, {r}), {cs}x{rs} cells, is outside the viewport"
+                ));
+            }
+            let overlaps = |&(c2, r2, cs2, rs2): &(usize, usize, usize, usize)| {
+                c < c2 + cs2 && c2 < c + cs && r < r2 + rs2 && r2 < r + rs
+            };
+            if cells[i + 1..].iter().any(overlaps) {
+                return Err(format!("Kitty placements overlap at cell ({c}, {r})"));
+            }
+        }
+        let (images, placements, _) = s.kitty_counts();
+        if images != placements {
+            return Err(format!("{images} Kitty images for {placements} placements"));
+        }
+    }
+    Ok(())
+}
+
+/// Resizing the window (larger, smaller, back) re-lays out the page and
+/// redraws all of it: the fixed box moves to the new corner, and nothing of
+/// the old layout (tiles, the old status line) is left on screen.
+#[test]
+fn resize_redraws_without_stale_tiles() {
+    let page = r#"<!doctype html><title>resize page</title>
+<body style="margin:0;background:rgb(0,0,200)">
+<div style="position:fixed;right:0;bottom:0;width:100px;height:60px;background:rgb(255,255,0)"></div>
+</body>"#;
+    let port = serve(vec![("/", page.to_string())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    for profile in [Profile::Xterm, Profile::Kitty] {
+        let home = temp_home(&format!("resize-{profile:?}"));
+        let mut t = Term::spawn_as(
+            profile,
+            &["--engine", "native", "--fps", "30", &url],
+            &home,
+            &[],
+        );
+        t.wait_for("page title", Duration::from_secs(20), |s| {
+            s.row_text(0).contains("resize page")
+        });
+        for (i, (cols, rows)) in [(COLS, ROWS), (120, 36), (64, 20), (COLS, ROWS)]
+            .into_iter()
+            .enumerate()
+        {
+            if i > 0 {
+                t.resize(cols, rows);
+            }
+            t.wait_ok(
+                &format!("the page redrawn at {cols}x{rows} under {profile:?}"),
+                Duration::from_secs(15),
+                |s| resize_page_drawn(s, profile),
+            );
+        }
+        t.send(b"q");
+        assert!(
+            t.wait_exit(Duration::from_secs(10)),
+            "cellsurf did not exit"
+        );
+    }
 }
