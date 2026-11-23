@@ -12,6 +12,7 @@ pub fn dump_png(
     out: &str,
     settle: Duration,
     verbose: bool,
+    say: &dyn Fn(&str),
 ) -> Result<(), String> {
     let mut tab = engine.create_tab(url, viewport)?;
     let start = Instant::now();
@@ -27,19 +28,17 @@ pub fn dump_png(
                     loaded = !loading;
                     last_change = Instant::now();
                 }
-                TabEvent::LoadError { url, code, text } => {
-                    eprintln!(
-                        "load error {code} {}: {}",
-                        cs_term::text::escape_controls(&text),
-                        cs_term::text::escape_controls(&url)
-                    )
-                }
+                TabEvent::LoadError { url, code, text } => say(&format!(
+                    "load error {code} {}: {}",
+                    cs_term::text::escape_controls(&text),
+                    cs_term::text::escape_controls(&url)
+                )),
                 TabEvent::Console { level, message, .. } if verbose => {
                     // page text: never raw, it goes to the user's terminal
-                    eprintln!(
+                    say(&format!(
                         "console[{level:?}] {}",
                         cs_term::text::escape_controls(&message)
-                    )
+                    ))
                 }
                 TabEvent::Crashed(m) => return Err(m),
                 _ => {}

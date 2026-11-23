@@ -58,6 +58,15 @@ found through an `$ORIGIN` rpath.
 A native-engine-only build (no Chromium at all):
 `cargo build --release --no-default-features`.
 
+**Chromium's own network traffic.** cellsurf turns off what Chromium would
+otherwise start by itself: component updates, network-time checks, sync,
+domain-reliability reports, hyperlink pings, and DNS-over-HTTPS probing
+(which goes around a configured proxy). Two requests remain at start-up
+that cellsurf has not found a way to turn off in CEF 156: an update check to
+`update.googleapis.com` and a connection to `www.google.com`. The Chromium
+end-to-end test `chromium_is_quiet_and_keeps_to_itself` fails if anything
+else appears.
+
 ## Terminals
 
 | Terminal | Protocol picked | Notes |

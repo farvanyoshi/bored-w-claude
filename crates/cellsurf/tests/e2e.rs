@@ -774,3 +774,105 @@ fn native_engine_menus_cover_kitty_tiles() {
         "cellsurf did not exit"
     );
 }
+
+/// Chromium in dump mode prints nothing over the user's terminal, and starts
+/// no traffic of its own beyond the two requests it cannot be talked out of
+/// (README, "Chromium engine"): no network-time checks, no downloads, no
+/// DNS-over-HTTPS probing (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_is_quiet_and_keeps_to_itself() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    // a proxy that records each request's target and refuses it
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for conn in proxy.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && head.len() < 65536 {
+                match conn.read(&mut b) {
+                    Ok(1) => head.push(b[0]),
+                    _ => break,
+                }
+            }
+            let line = String::from_utf8_lossy(&head);
+            let target = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            log.lock().unwrap().push(target);
+            let _ = conn.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let home = temp_home("cef-quiet");
+    let page = home.join("page.html");
+    std::fs::write(&page, "<!doctype html><title>quiet</title><p>hello</p>").unwrap();
+    let png = home.join("out.png");
+    let proxy_url = format!("http://127.0.0.1:{port}");
+    let out = Command::new(env!("CARGO_BIN_EXE_cellsurf"))
+        .args([
+            "--engine",
+            "cef",
+            "--wait",
+            "3000",
+            "--size",
+            "400x300",
+            "--dump-png",
+        ])
+        .arg(&png)
+        .arg(format!("file://{}", page.display()))
+        .env("CELLSURF_HOME", home.join(".cellsurf"))
+        .env("HOME", &home)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .envs(
+            ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+                .map(|k| (k, proxy_url.as_str())),
+        )
+        .env("NO_PROXY", "localhost,127.0.0.1")
+        .env("no_proxy", "localhost,127.0.0.1")
+        .output()
+        .expect("run cellsurf");
+    assert!(out.status.success(), "exit status {:?}", out.status);
+    assert!(
+        std::fs::metadata(&png)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false),
+        "no image"
+    );
+    assert!(
+        out.stdout.is_empty() && out.stderr.is_empty(),
+        "Chromium wrote to the terminal:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // what Chromium could not be stopped from doing is documented; anything
+    // else is new background traffic
+    let known = |t: &str| {
+        let host = t
+            .trim_start_matches("http://")
+            .split(['/', ':'])
+            .next()
+            .unwrap_or("");
+        host == "update.googleapis.com" || host == "www.google.com"
+    };
+    let seen = seen.lock().unwrap().clone();
+    let unexpected: Vec<&String> = seen.iter().filter(|t| !known(t)).collect();
+    assert!(
+        unexpected.is_empty(),
+        "background requests: {unexpected:?} (all: {seen:?})"
+    );
+    // the DNS-over-HTTPS probes go around the proxy, so check the setting
+    let state = std::fs::read_to_string(home.join(".cellsurf/cef-profile/Local State"))
+        .unwrap_or_default()
+        .replace([' ', '\n'], "");
+    assert!(
+        state.contains(r#""dns_over_https":{"mode":"off"}"#),
+        "DNS-over-HTTPS is not off in Local State"
+    );
+}
