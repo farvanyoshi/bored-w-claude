@@ -1,6 +1,6 @@
 # Verification report
 
-**Status: in progress.** Started 2026-11-14; last updated 2026-11-16.
+**Status: in progress.** Started 2026-11-14; last updated 2026-11-23.
 Phases A to D are complete, F and I are partly done, E, G and H are open.
 This file is updated as fixes land, so it stays accurate while the pass is
 unfinished.
@@ -85,6 +85,12 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F21 | major | classic scripts, style sheets and images had no request policy | fixed in `33bd459` |
 | F22 | major | page content could navigate the tab to a local file | fixed in `561c716` |
 | F23 | critical | page text reached the terminal as escape sequences | fixed in `ba4a77c` |
+| F24 | critical | one cookie header with a huge `Max-Age` stopped all networking for the session | fixed in `9570b3a` |
+| F25 | major | worker threads had no panic containment, and a poisoned lock spread one failure to every later request | fixed in `c5336c1` |
+| F26 | major | a panic anywhere outside JavaScript ended the whole browser | fixed in `826ce72` |
+| F27 | major | cookies set by script could add headers to later requests; the cookie jar had no limits | fixed in `6e90dad` |
+| F28 | major | the HTTP reader and the local-file loader could exceed their limits or wait for ever | fixed in `00adf64` |
+| F29 | minor (test) | the test `xml_http_request` depended on the order requests arrived in | fixed in `64d4d0c` |
 
 ### F1: documentation warnings
 `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` failed with 26
@@ -302,6 +308,69 @@ messages raw, escapes control characters. Tests: `text::tests` (17 hostile
 strings) and `page_text_cannot_inject_terminal_sequences`, which also runs
 against Chromium when the CEF tests are enabled.
 
+### F24: a cookie lifetime that overflowed
+A response header `Set-Cookie: a=b; Max-Age=9223372036854775807` made the
+cookie jar add 292 billion years to the current time, which panics. The
+panic happened on a fetch worker while it held the jar's lock, so the lock
+was poisoned and every later request panicked as well: in the test, 0 of 7
+requests completed after the one bad header. `Expires` dates with fields out
+of range (year 99999999999, hour 99999999) took similar paths. Lifetimes are
+now capped at 400 days (as RFC 6265bis and browsers do), date fields are
+checked against RFC 6265's ranges, and the arithmetic is checked.
+Tests: `cookies::tests` (lifetimes and dates),
+`a_hostile_cookie_does_not_stop_the_network`.
+
+### F25: worker threads and panics
+The fetch and image-decoding workers ran their jobs without containment: a
+panic killed the worker for the rest of the session, the lock it held
+stayed poisoned for everyone else, and the panic hook, meant for a crash of
+the whole program, restored the terminal while the browser kept running,
+leaving the screen unusable. Each job now runs under `catch_unwind` and a
+panic becomes an error result for that job; locks in `cs-net` and
+`cs-native` recover from poisoning; and the hook leaves the terminal alone
+for a panic that is contained. Test: `workers_survive_a_panic`.
+
+### F26: failures outside JavaScript
+Only page scripts ran under containment. A panic in parsing, style, layout,
+paint or input handling (F15 was one) ended the whole browser, with every
+tab in it. Every entry point of the native engine now runs inside
+`TabCore::contained`: a failure ends that page only, which is replaced by
+an error page ("This page made the engine fail", with reload and
+open-in-Chromium hints), reports `Crashed`, keeps its history, and leaves
+other tabs untouched. Test: `engine_failures_are_contained_to_the_page`
+(test-only triggers make parsing, rendering and mouse handling fail).
+Allocation failures still abort the process; that is F9.
+
+### F27: cookies from scripts and header injection
+`document.cookie = "a\r\nX-Injected: 1=b"` stored the line break, and the
+next request to the site carried a forged header: the test server saw
+`x-injected: 1=b`. Cookie names and values with control characters are now
+ignored, as RFC 6265bis requires, and the jar has the limits browsers have:
+4,096 bytes per cookie, 180 per domain, 3,000 in total, expired cookies
+purged. Test: `cookies_set_by_scripts_cannot_add_request_headers`.
+
+### F28: the HTTP reader's and local files' limits
+- A chunk size near `u64::MAX` overflowed the body-size check: in release
+  builds the 64 KiB limit of the test was skipped and 100 KB more were read;
+  debug builds panicked.
+- A chunk-size line without an end, or an endless series of `100 Continue`
+  responses, was read for ever.
+- Local files had no size limit at all: `file:///dev/zero` was read until
+  memory ran out, and a named pipe blocked a worker for good.
+
+Now: lines are limited to 8 KiB, at most 32 interim responses are
+accepted, sizes are checked without overflow, and local files are checked
+first (regular files only) and read up to the limit. Tests:
+`broken_responses_fail_cleanly`, `local_files_are_read_with_limits`, and a
+seeded campaign of mutated responses (`mutated_responses_never_panic`;
+18,000 in release and 3,000 in debug were clean after the fix).
+
+### F29: a test that depended on request order
+`xml_http_request` assumed the first `GET /data.json` the test server saw
+was the one carrying a custom header. With three copies of the suite
+running at once, another request sometimes arrived first: 6 failures in 36
+runs. The test now looks for the matching request: 0 failures in 36 runs.
+
 ## Checks by phase
 
 ### Phase A: it builds from nothing
@@ -407,10 +476,12 @@ into a test that fails on the code as it was; only then was it fixed.
 | page text reaches the terminal unfiltered | confirmed: F23 |
 | a local page learns a file's contents from script parse errors | checked, not a defect |
 | HTML injection into the start page through bookmark titles | checked, not a defect: titles and addresses are escaped |
-
-Still to check: cookie lifetimes and limits, header injection through
-cookies, the HTTP reader's limits, what happens when a worker thread
-panics, containment of panics outside JavaScript, the `Referer` header.
+| cookie lifetimes overflow | confirmed: F24 |
+| worker threads die on a panic and poison shared locks | confirmed: F25 |
+| a panic outside JavaScript ends the browser | confirmed: F26 |
+| cookies carry control characters into request headers; no jar limits | confirmed: F27 |
+| the HTTP reader's limits can be overflowed or never reached | confirmed: F28 |
+| the `Referer` header leaks credentials and full addresses | confirmed: F30 |
 
 ### Phases E, G, H
 Open. Results are added here as each part is done.
