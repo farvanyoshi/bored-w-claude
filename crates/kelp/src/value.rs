@@ -31,6 +31,13 @@ struct Rope {
 /// Concatenations shorter than this are copied instead of making a rope.
 const ROPE_MIN: usize = 256;
 
+/// The longest string a script can make, in code units (512 MiB; V8 allows
+/// about 2^29). Going past it throws `RangeError: Invalid string length`.
+/// Without a limit, `s += s` builds a rope whose length overflows, and
+/// reading a rope of 2^40 units asks for an allocation that aborts the
+/// process. Flattening a rope briefly needs twice its size.
+pub const MAX_STRING_LEN: usize = 1 << 28;
+
 impl Rope {
     fn flatten(&self) -> Rc<[u16]> {
         let mut out: Vec<u16> = Vec::with_capacity(self.len);

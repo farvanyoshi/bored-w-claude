@@ -203,7 +203,7 @@ impl Vm {
         if matches!(pa, Value::Str(_)) || matches!(pb, Value::Str(_)) {
             let x = self.to_string(&pa)?;
             let y = self.to_string(&pb)?;
-            return Ok(Value::Str(x.concat(&y)));
+            return self.concat_strings(&x, &y);
         }
         Ok(Value::Num(self.to_number(&pa)? + self.to_number(&pb)?))
     }
