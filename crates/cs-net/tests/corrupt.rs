@@ -68,6 +68,16 @@ const TOKENS: &[&[u8]] = &[
     b"\x00\xD8",
     b"\xD8\x00",
     b"\x00\xDC",
+    b"::",
+    b":",
+    b".",
+    b"0x",
+    b"0",
+    b"[",
+    b"]",
+    b"255",
+    b"256",
+    b"ffff",
 ];
 
 fn mutate(data: &[u8], rng: &mut Rng) -> Vec<u8> {
@@ -331,6 +341,42 @@ fn mutated_text_decodes_in_every_encoding() {
         let _ = charset::content_type_charset(&s);
         let _ = Encoding::for_label(&s);
         Ok(())
+    });
+    report(&failures);
+}
+
+#[test]
+fn mutated_ip_hosts_never_panic_and_read_back() {
+    let seeds: Vec<Vec<u8>> = [
+        "http://[2001:db8::1]:8080/x",
+        "http://[::ffff:192.168.0.1]/",
+        "http://[1:2:3:4:5:6:7:8]/",
+        "https://[::]/",
+        "http://0x7f.1/",
+        "http://127.0.0.1./",
+        "http://4294967295/",
+        "http://0177.0.0.01:80/",
+        "file://[::1]/x",
+        "x://[0::1]/",
+    ]
+    .iter()
+    .map(|s| s.as_bytes().to_vec())
+    .collect();
+    let mut rng = Rng(0x1F_0000_5EED_0001);
+    let failures = campaign("hosts", &seeds, &mut rng, |d| {
+        let s = String::from_utf8_lossy(d);
+        let Ok(u) = Url::parse(&s) else {
+            return Ok(());
+        };
+        // what the parser writes, it reads back as the same URL
+        let t = u.to_string();
+        match Url::parse(&t) {
+            Ok(again) if again == u && again.to_string() == t => Ok(()),
+            other => Err(format!(
+                "{t} read back as {:?}",
+                other.map(|x| x.to_string())
+            )),
+        }
     });
     report(&failures);
 }

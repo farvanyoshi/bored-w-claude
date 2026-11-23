@@ -148,5 +148,10 @@ mod tests {
         for name in ["127.0.0.1.attacker.example", "127.attacker.example"] {
             assert!(cfg.for_url("https", name).is_some(), "{name}");
         }
+        // however a URL spells this computer, the parser writes it the one way
+        for spelling in ["http://0x7f.1/", "http://2130706433/", "http://[0::1]/"] {
+            let host = crate::url::Url::parse(spelling).unwrap();
+            assert!(cfg.for_url("http", host.host_str()).is_none(), "{spelling}");
+        }
     }
 }

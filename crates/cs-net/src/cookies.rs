@@ -399,6 +399,25 @@ mod tests {
         let api = Url::parse("http://api.example.com/").unwrap();
         assert_eq!(j.header_for(&api, false).as_deref(), Some("site=1"));
     }
+
+    /// A cookie belongs to an address however a URL spells it: the URL
+    /// parser writes every address the one canonical way.
+    #[test]
+    fn cookies_follow_the_canonical_address() {
+        let mut j = CookieJar::new();
+        let hex = Url::parse("http://0x7f.1/").unwrap();
+        j.set_from_header(&hex, "a=1", false);
+        j.set_from_header(&hex, "b=2; Domain=0.1", false);
+        let dotted = Url::parse("http://127.0.0.1/").unwrap();
+        assert_eq!(j.header_for(&dotted, false).as_deref(), Some("a=1"));
+        let other = Url::parse("http://127.1.0.1/").unwrap();
+        assert_eq!(j.header_for(&other, false), None);
+        let long = Url::parse("http://[0:0:0:0:0:0:0:1]/").unwrap();
+        j.set_from_header(&long, "c=3", false);
+        let short = Url::parse("http://[::1]/").unwrap();
+        assert_eq!(j.header_for(&short, false).as_deref(), Some("c=3"));
+    }
+
     #[test]
     fn jar() {
         let u = Url::parse("https://www.example.com/a/b").unwrap();
