@@ -2300,3 +2300,30 @@ fn navigations_send_only_the_referrer_the_policy_allows() {
         wrong.join("\n")
     );
 }
+
+/// `new URL` strips only C0 controls and spaces around its input, as the
+/// URL Standard says: other white space, such as a no-break space, is part
+/// of the URL (and gets percent-encoded).
+#[test]
+fn new_url_strips_only_c0_and_space() {
+    let mut h = H::open(&[("index.html", "<!doctype html><p>x")]);
+    let mut wrong = Vec::new();
+    for (input, want) in [
+        (
+            "\\u00a0http://a.com/",
+            "http://example.org/%C2%A0http://a.com/",
+        ),
+        (
+            "\\u3000http://a.com/",
+            "http://example.org/%E3%80%80http://a.com/",
+        ),
+        ("http://a.com/x\\u00a0", "http://a.com/x%C2%A0"),
+        (" \\t\\u0001http://a.com/ \\n", "http://a.com/"),
+    ] {
+        let got = h.js(&format!("new URL('{input}', 'http://example.org/').href"));
+        if got != want {
+            wrong.push(format!("{input}: {got}, expected {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
