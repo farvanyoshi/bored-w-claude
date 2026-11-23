@@ -36,7 +36,8 @@ usage: cellsurf [OPTIONS] [URL]
   --cell WxH                 force the terminal cell size in pixels
   --no-dither                disable Sixel ordered dithering
   --fps N                    maximum frames per second (default 30)
-  --zoom F                   initial page zoom (default 1.0)
+  --zoom F                   initial page zoom, 0.25 to 5 or 25 to 500 (%)
+                             (default 1.0)
   --profile DIR              Chromium profile directory
   --temp-profile             throw-away profile (deleted on exit)
   --no-js                    don't run page JavaScript (native engine)

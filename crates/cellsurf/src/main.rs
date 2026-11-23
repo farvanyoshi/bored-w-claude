@@ -130,7 +130,10 @@ fn main() {
     let opts = shell::ShellOptions {
         start_url: args.url.as_deref().map(args::fixup_url),
         fps: args.fps,
-        zoom: args.zoom.or(config.num("zoom")).unwrap_or(1.0),
+        zoom: args
+            .zoom
+            .or(config.num("zoom"))
+            .map_or(1.0, shell::zoom_factor),
         scale: (args.scale != 1.0).then_some(args.scale),
         homepage: config.get("homepage").unwrap_or("start").to_string(),
     };

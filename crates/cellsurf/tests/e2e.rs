@@ -1761,3 +1761,71 @@ fn mouse_actions_do_what_the_readme_says() {
         c.failures.join("\n")
     );
 }
+
+/// The zoom given on the command line or in the config file follows the
+/// rules of `:zoom`: a number over 10 is a percentage, and the result stays
+/// within 25 % to 500 %; a value that is not a number is ignored.
+#[test]
+fn initial_zoom_follows_the_zoom_command() {
+    let mut c = Checks {
+        failures: Vec::new(),
+    };
+    // (option, config line, what the status line shows, after `+`)
+    for (i, (option, config, shown, after_plus)) in [
+        (Some("125"), None, "125%", "150%"),
+        (Some("-1"), None, "25%", "33%"),
+        (Some("1e9"), None, "500%", "500%"),
+        (Some("nan"), None, "", "110%"),
+        (None, Some("zoom = 150"), "150%", "175%"),
+        (None, Some("zoom = 0.5"), "50%", "67%"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("{option:?} {config:?}");
+        let home = temp_home(&format!("zoom-{i}"));
+        if let Some(line) = config {
+            std::fs::write(home.join("config"), format!("{line}\n")).unwrap();
+        }
+        let mut args = vec!["--engine", "native"];
+        if let Some(z) = option {
+            args.extend(["--zoom", z]);
+        }
+        args.push("about:blank");
+        let mut t = Term::spawn(&args, &home);
+        t.wait_for("the browser", Duration::from_secs(20), |s| {
+            status_shows(s, "NORMAL")
+        });
+        t.pump(Duration::from_millis(300));
+        let zoom_shown = |s: &VirtualScreen, want: &str| {
+            let status = s.row_text(s.rows - 1);
+            if want.is_empty() {
+                !status.contains('%')
+            } else {
+                status.contains(&format!("  {want}  "))
+            }
+        };
+        c.wait(
+            &mut t,
+            &format!("{name}: the status line shows {shown:?}"),
+            Duration::from_secs(5),
+            |s| zoom_shown(s, shown),
+        );
+        c.press(
+            &mut t,
+            b"+",
+            &format!("{name}: + gives {after_plus}"),
+            |s| zoom_shown(s, after_plus),
+        );
+        t.send(b"q");
+        if !t.wait_exit(Duration::from_secs(10)) {
+            c.failures.push(format!("{name}: q did not quit"));
+        }
+    }
+    assert!(
+        c.failures.is_empty(),
+        "{} zoom checks failed:\n{}",
+        c.failures.len(),
+        c.failures.join("\n")
+    );
+}
