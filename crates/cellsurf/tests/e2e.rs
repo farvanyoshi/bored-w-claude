@@ -817,10 +817,11 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 /// What cellsurf writes last when it leaves: mouse reporting, bracketed
-/// paste and focus reports off, the pointer shape reset, attributes reset,
-/// autowrap and cursor back, the screen cleared and the main screen back.
+/// paste and focus reports off, the pointer shape reset, the saved window
+/// title back, attributes reset, autowrap and cursor back, the screen
+/// cleared and the main screen back.
 /// (Under a terminal with SGR-Pixels mouse, as both harness profiles are.)
-const RESTORE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l\x1b]22;default\x1b\\\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l";
+const RESTORE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l\x1b]22;default\x1b\\\x1b[23;2t\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l";
 
 /// The demo, forced to iTerm2 inline images (PNG tiles placed by cell):
 /// colours are exact, so the box's border shows unchanged after a click.
@@ -2000,5 +2001,36 @@ fn config_file_keys_take_effect() {
         "{} config checks failed:\n{}",
         c.failures.len(),
         c.failures.join("\n")
+    );
+}
+
+/// cellsurf shows the page's title in the terminal's window title (OSC 2).
+/// It saves the user's title first (`CSI 22;2 t`, xterm's title stack) and
+/// puts it back when it leaves (`CSI 23;2 t`), after its last OSC 2.
+#[test]
+fn the_window_title_is_given_back_on_exit() {
+    let page = "<!doctype html><title>titled page</title><p>title".to_string();
+    let port = serve(vec![("/", page)]);
+    let home = temp_home("title");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(&["--engine", "native", &url], &home);
+    t.wait_for("the page", Duration::from_secs(20), |s| {
+        s.row_text(0).contains("titled page")
+    });
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(10)), "q did not quit");
+    t.pump(Duration::from_millis(200));
+    let raw = &t.raw;
+    let first = |needle: &[u8]| raw.windows(needle.len()).position(|w| w == needle);
+    let last = |needle: &[u8]| raw.windows(needle.len()).rposition(|w| w == needle);
+    let set = first(b"\x1b]2;").expect("the window title was set");
+    assert!(
+        contains(&t.raw[..set], b"\x1b[22;2t"),
+        "the user's window title was not saved before the first OSC 2"
+    );
+    let set_last = last(b"\x1b]2;").unwrap();
+    assert!(
+        contains(&t.raw[set_last..], b"\x1b[23;2t"),
+        "the user's window title was not given back after the last OSC 2"
     );
 }
