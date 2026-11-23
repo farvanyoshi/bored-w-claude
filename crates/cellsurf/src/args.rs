@@ -10,6 +10,8 @@ pub struct Args {
     pub cell: Option<(u32, u32)>,
     pub dither: bool,
     pub fps: u32,
+    /// `--fps` was given (it then wins over the config file's `fps`).
+    pub fps_given: bool,
     pub zoom: Option<f32>,
     pub demo: bool,
     pub dump_png: Option<String>,
@@ -66,6 +68,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         cell: None,
         dither: true,
         fps: 30,
+        fps_given: false,
         zoom: None,
         demo: false,
         dump_png: None,
@@ -94,7 +97,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--fps" => {
                 a.fps = val("--fps")?
                     .parse()
-                    .map_err(|_| "--fps expects a number")?
+                    .map_err(|_| "--fps expects a number")?;
+                a.fps_given = true;
             }
             "--zoom" => {
                 a.zoom = Some(

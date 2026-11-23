@@ -108,8 +108,11 @@ fn main() {
             .get("protocol")
             .and_then(cs_term::probe::Protocol::parse);
     }
-    if let Some(f) = config.num::<u32>("fps") {
-        args.fps = f;
+    // the command line wins over the config file
+    if !args.fps_given {
+        if let Some(f) = config.num::<u32>("fps") {
+            args.fps = f;
+        }
     }
     if config.flag("dither") == Some(false) {
         args.dither = false;

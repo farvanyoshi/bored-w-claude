@@ -1829,3 +1829,176 @@ fn initial_zoom_follows_the_zoom_command() {
         c.failures.join("\n")
     );
 }
+
+/// The home page of the config test: a 100 x 100 CSS px red box at the top
+/// left, and a script that would rename the page.
+const CONFIG_HOME: &str = r#"<!doctype html><title>config home</title>
+<body style="margin:0;background:rgb(255,255,255)">
+<div style="position:absolute;left:0;top:0;width:100px;height:100px;background:rgb(255,0,0)"></div>
+<script>document.title = 'script ran';</script>"#;
+
+/// A grey ramp: colours between the palette's, which Sixel dithers.
+const RAMP_PAGE: &str = r#"<!doctype html><title>ramp page</title>
+<body style="margin:0"><div style="height:2000px;background:linear-gradient(to right, rgb(0,0,0), rgb(255,255,255))"></div>"#;
+
+/// A page that repaints every 50 ms, to count frames.
+const BUSY_PAGE: &str = r#"<!doctype html><title>busy page</title>
+<body style="margin:0"><div id=b style="width:300px;height:300px;background:rgb(0,0,255)"></div>
+<script>var n = 0; setInterval(function () { n++; document.getElementById('b').style.background = n % 2 ? 'rgb(255,0,0)' : 'rgb(0,0,255)'; }, 50);</script>"#;
+
+/// Start cellsurf with `config` as ~/.cellsurf/config and no URL.
+fn with_config(name: &str, config: &str, args: &[&str]) -> (Term, std::path::PathBuf) {
+    let home = temp_home(name);
+    std::fs::write(home.join("config"), config).unwrap();
+    let t = Term::spawn(args, &home);
+    (t, home)
+}
+
+/// Bytes of Sixel images in `raw`.
+fn sixel_bytes(raw: &[u8]) -> usize {
+    let mut total = 0;
+    let mut i = 0;
+    while let Some(start) = raw[i..].windows(8).position(|w| w == b"\x1bP0;1;0q") {
+        let from = i + start;
+        let end = raw[from..]
+            .windows(2)
+            .position(|w| w == b"\x1b\\")
+            .map_or(raw.len(), |e| from + e + 2);
+        total += end - from;
+        i = end;
+    }
+    total
+}
+
+/// Every key of the README's example config, written the way the README
+/// writes it (comments after the values): each takes effect, and the log
+/// has no complaint about the file.
+#[test]
+fn config_file_keys_take_effect() {
+    let (port, _) = serve_logged(vec![
+        ("/home", CONFIG_HOME.to_string()),
+        ("/busy", BUSY_PAGE.to_string()),
+        ("/ramp", RAMP_PAGE.to_string()),
+    ]);
+    let home_url = format!("http://127.0.0.1:{port}/home");
+    let mut c = Checks {
+        failures: Vec::new(),
+    };
+    let config = |protocol: &str, dither: &str| {
+        format!(
+            "engine = native       # or cef\n\
+             protocol = {protocol}     # force a protocol: kitty, sixel, iterm2 or blocks\n\
+             javascript = false    # native engine: don't run page scripts\n\
+             fps = 30\n\
+             zoom = 1.25\n\
+             scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)\n\
+             homepage = {home_url}\n\
+             dither = {dither}\n"
+        )
+    };
+
+    // all keys, half-blocks
+    let (mut t, home) = with_config("config-all", &config("blocks", "true"), &[]);
+    c.wait(
+        &mut t,
+        "homepage opens, and its script does not run (javascript = false)",
+        Duration::from_secs(20),
+        |s| tabs_show(s, "config home") && !tabs_show(s, "script ran"),
+    );
+    c.wait(&mut t, "engine = native", Duration::from_secs(5), |s| {
+        tabs_show(s, "1ⁿ:")
+    });
+    c.wait(
+        &mut t,
+        "protocol = blocks and zoom = 1.25",
+        Duration::from_secs(5),
+        |s| status_shows(s, "125%  blocks  1/1"),
+    );
+    // scale 1.5 × zoom 1.25: the box is 187.5 px wide and tall (at the
+    // default scale of 20/18 it would be 139); the viewport starts at y 40
+    c.wait(
+        &mut t,
+        "scale = 1.5: the box ends between x 180 and 190",
+        Duration::from_secs(5),
+        |s| red_at(s, 175, 150) && !red_at(s, 205, 150) && red_at(s, 50, 215),
+    );
+    t.send(b"q");
+    if !t.wait_exit(Duration::from_secs(10)) {
+        c.failures.push("q did not quit".into());
+    }
+    let log = std::fs::read_to_string(home.join("cellsurf.log")).unwrap_or_default();
+    for word in ["unknown", "invalid", "config"] {
+        if log.to_lowercase().contains(word) {
+            c.failures
+                .push(format!("the log mentions {word:?}:\n{log}"));
+        }
+    }
+
+    // dither = false against dither = true, under Sixel
+    let ramp = format!("http://127.0.0.1:{port}/ramp");
+    let mut sizes = Vec::new();
+    for dither in ["false", "true"] {
+        let (mut t, _) = with_config(
+            &format!("config-dither-{dither}"),
+            &config("sixel", dither),
+            &[&ramp],
+        );
+        c.wait(
+            &mut t,
+            &format!("dither = {dither}: page drawn"),
+            Duration::from_secs(20),
+            |s| tabs_show(s, "ramp page") && s.pixel(990, 300)[3] == 255,
+        );
+        t.pump(Duration::from_millis(500));
+        sizes.push(sixel_bytes(&t.raw));
+        t.send(b"q");
+        t.wait_exit(Duration::from_secs(10));
+    }
+    if sizes[0] * 2 > sizes[1] {
+        c.failures.push(format!(
+            "dither = false sent {} bytes of Sixel, dither = true {}",
+            sizes[0], sizes[1]
+        ));
+    }
+
+    // engine = cef in a build without Chromium: the key is read, and refused
+    if !cfg!(feature = "cef") {
+        let (mut t, _) = with_config("config-cef", "engine = cef\n", &[]);
+        let done = t.wait_exit(Duration::from_secs(10));
+        if !done || !contains(&t.raw, b"engine 'cef' is not available in this build") {
+            c.failures
+                .push("engine = cef was not read (no error in a native-only build)".into());
+        }
+    }
+
+    // the command line wins over the config file
+    let busy = format!("http://127.0.0.1:{port}/busy");
+    let (mut t, _) = with_config(
+        "config-fps",
+        "fps = 30\nengine = native\n",
+        &["--fps", "1", &busy],
+    );
+    t.wait_for("the busy page", Duration::from_secs(20), |s| {
+        tabs_show(s, "busy page")
+    });
+    let start = t.raw.len();
+    t.pump(Duration::from_secs(3));
+    let frames = t.raw[start..]
+        .windows(8)
+        .filter(|w| *w == b"\x1b[?2026h")
+        .count();
+    if frames > 8 {
+        c.failures.push(format!(
+            "--fps 1 with fps = 30 in the config: {frames} frames in 3 s"
+        ));
+    }
+    t.send(b"q");
+    t.wait_exit(Duration::from_secs(10));
+
+    assert!(
+        c.failures.is_empty(),
+        "{} config checks failed:\n{}",
+        c.failures.len(),
+        c.failures.join("\n")
+    );
+}
