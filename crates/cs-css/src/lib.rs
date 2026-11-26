@@ -237,4 +237,59 @@ mod tests {
             assert!(b.inset[0].resolve(basis).is_some_and(f32::is_finite));
         }
     }
+
+    #[test]
+    fn fieldset_border_and_deprecated_system_colors() {
+        use crate::style::BorderStyle;
+        // the UA sheet draws fieldsets with `threedface`, one of the
+        // deprecated system colours CSS Color 4 keeps (section 6.2)
+        let (doc, m) = styles(
+            "fieldset,f,,;div,a,,;div,b,,",
+            "#a { border: 2px solid ThreeDShadow } \
+             #b { color: red; color: WindowText; background-color: InfoBackground }",
+        );
+        let get = |id: &str| m.get(doc.get_element_by_id(id).unwrap()).unwrap();
+        let f = get("f");
+        assert_eq!(f.border_style, [BorderStyle::Groove; 4], "fieldset");
+        assert_eq!(f.border_width, [2.0; 4], "fieldset");
+        assert_eq!(f.border_color[0], CColor::Rgba(Color::rgb(239, 239, 239)));
+        let a = get("a");
+        assert_eq!(
+            (a.border_style[0], a.border_width[0], a.border_color[0]),
+            (BorderStyle::Solid, 2.0, CColor::Rgba(Color::rgb(0, 0, 0)))
+        );
+        let b = get("b");
+        assert_eq!(b.color, Color::rgb(0, 0, 0));
+        assert_eq!(b.background_color, CColor::Rgba(Color::rgb(255, 255, 255)));
+        // all of them, with Chromium's light-scheme values (CEF 156)
+        let (black, white, face, grey) = (0x000000, 0xffffff, 0xefefef, 0x808080);
+        for (name, v) in [
+            ("ActiveBorder", black),
+            ("ActiveCaption", white),
+            ("AppWorkspace", white),
+            ("Background", white),
+            ("ButtonHighlight", face),
+            ("ButtonShadow", face),
+            ("CaptionText", black),
+            ("InactiveBorder", black),
+            ("InactiveCaption", white),
+            ("InactiveCaptionText", grey),
+            ("InfoBackground", white),
+            ("InfoText", black),
+            ("Menu", white),
+            ("MenuText", black),
+            ("Scrollbar", white),
+            ("ThreeDDarkShadow", black),
+            ("ThreeDFace", face),
+            ("ThreeDHighlight", black),
+            ("ThreeDLightShadow", black),
+            ("ThreeDShadow", black),
+            ("Window", white),
+            ("WindowFrame", black),
+            ("WindowText", black),
+        ] {
+            let want = Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+            assert_eq!(values::named_color(name), Some(want), "{name}");
+        }
+    }
 }

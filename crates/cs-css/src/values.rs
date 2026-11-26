@@ -586,6 +586,32 @@ static NAMED: &[(&str, u32)] = &[
     ("accentcolortext", 0xffffff),
     ("selecteditem", 0x3390ff),
     ("selecteditemtext", 0xffffff),
+    // deprecated system colors (CSS Color 4 section 6.2: still valid, each
+    // an alias of a modern one), with Chromium's light-scheme values
+    // (CEF 156); the UA sheet's fieldset border uses threedface
+    ("activeborder", 0x000000),
+    ("activecaption", 0xffffff),
+    ("appworkspace", 0xffffff),
+    ("background", 0xffffff),
+    ("buttonhighlight", 0xefefef),
+    ("buttonshadow", 0xefefef),
+    ("captiontext", 0x000000),
+    ("inactiveborder", 0x000000),
+    ("inactivecaption", 0xffffff),
+    ("inactivecaptiontext", 0x808080),
+    ("infobackground", 0xffffff),
+    ("infotext", 0x000000),
+    ("menu", 0xffffff),
+    ("menutext", 0x000000),
+    ("scrollbar", 0xffffff),
+    ("threeddarkshadow", 0x000000),
+    ("threedface", 0xefefef),
+    ("threedhighlight", 0x000000),
+    ("threedlightshadow", 0x000000),
+    ("threedshadow", 0x000000),
+    ("window", 0xffffff),
+    ("windowframe", 0x000000),
+    ("windowtext", 0x000000),
 ];
 
 pub fn named_color(name: &str) -> Option<Color> {
