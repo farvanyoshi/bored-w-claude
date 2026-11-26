@@ -2473,3 +2473,28 @@ fn a_listener_that_keeps_scrolling_gets_one_event_per_frame() {
         start.elapsed()
     );
 }
+
+/// F94: following an in-page link remembers where the page was, so Back
+/// returns there (it returned to the link's target).
+#[test]
+fn back_after_an_in_page_link_returns_to_where_the_page_was() {
+    let mut h = H::open(&[(
+        "index.html",
+        r##"<!doctype html><body style="margin:0;font:16px sans-serif"><div style="height:700px">top</div>
+<a href="#far">to far</a><div style="height:3000px"></div><p id="far">far away</p><div style="height:3000px"></div>"##,
+    )]);
+    h.js("scrollTo(0, 500); 0");
+    h.click("a");
+    h.wait_js("location.hash", "#far");
+    assert_ne!(h.js("scrollY"), "500", "the link scrolled");
+    h.js("history.back(); 0");
+    h.wait_js("location.hash", "");
+    assert_eq!(h.js("scrollY"), "500");
+    // and Forward goes back to the target
+    h.js("history.forward(); 0");
+    h.wait_js("location.hash", "#far");
+    assert_eq!(
+        h.js("Math.round(document.getElementById('far').getBoundingClientRect().top)"),
+        "0"
+    );
+}

@@ -438,10 +438,12 @@ impl TabCore {
                 if p.url.without_fragment().to_string() == u.without_fragment().to_string()
                     && u.fragment.is_some()
                 {
-                    self.scroll_to_fragment(&u);
+                    // the entry we leave keeps where the page was, for Back
+                    let y = p.scroll_y;
                     if let Some(e) = self.history.get_mut(self.index) {
-                        e.scroll_y = self.page.as_ref().map(|p| p.scroll_y).unwrap_or(0.0);
+                        e.scroll_y = y;
                     }
+                    self.scroll_to_fragment(&u);
                     self.history.truncate(self.index + 1);
                     self.history.push(HistEntry {
                         url: u.to_string(),
