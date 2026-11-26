@@ -317,7 +317,7 @@ fn pad(vm: &mut Vm, c: &Call, start: bool) -> JsResult {
     if filler.is_empty() {
         return Ok(Value::Str(s));
     }
-    if max > (1 << 28) {
+    if max > MAX_STRING_LEN {
         return vm.throw(ErrKind::Range, "Invalid string length");
     }
     let need = max - s.len();
@@ -354,7 +354,7 @@ fn repeat(vm: &mut Vm, c: &Call) -> JsResult {
             format!("Invalid count value: {}", crate::numfmt::to_js_string(n)),
         );
     }
-    if (s.len() as f64) * n > (1u64 << 28) as f64 {
+    if (s.len() as f64) * n > MAX_STRING_LEN as f64 {
         return vm.throw(ErrKind::Range, "Invalid string length");
     }
     Ok(Value::Str(JsStr::from_units(s.units().repeat(n as usize))))

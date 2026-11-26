@@ -2187,3 +2187,33 @@ throw new RangeError('module failed after an await');
         "4 change false (max-width: 500px)"
     );
 }
+
+/// HTML's cloning steps apply to every node a deep `cloneNode` copies: a
+/// script that has run stays "already started" in the copy (so it doesn't
+/// run again when the copy is inserted), and form controls keep their
+/// state. A script that appended a clone of its own container used to run
+/// again from the clone, doubling the page until memory ran out.
+#[test]
+fn cloned_scripts_do_not_run_again() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<!doctype html><body><div id=a><script>window.runs = (window.runs || 0) + 1; \
+         if (runs < 6) document.body.appendChild(document.getElementById('a').cloneNode(true));\
+         </script><input id=t value=x><input id=c type=checkbox></div>",
+    )]);
+    assert_eq!(
+        h.js("runs + ' ' + document.querySelectorAll('div').length"),
+        "1 2"
+    );
+    // a clone of a script that never ran still runs once inserted, and so
+    // does the original afterwards
+    assert_eq!(
+        h.js("(() => { const s = document.createElement('script'); s.textContent = 'window.k = (window.k || 0) + 1'; const c = s.cloneNode(true); document.body.append(c); const once = window.k; document.body.append(s); return once + ' ' + window.k; })()"),
+        "1 2"
+    );
+    // form state inside a deep clone
+    assert_eq!(
+        h.js("(() => { document.getElementById('t').value = 'typed'; document.getElementById('c').checked = true; const k = document.getElementById('a').cloneNode(true); return k.querySelector('#t').value + ' ' + k.querySelector('#c').checked; })()"),
+        "typed true"
+    );
+}
