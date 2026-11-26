@@ -347,17 +347,27 @@ impl TabCore {
             self.events.push(TabEvent::Crashed(what.to_string()));
         }
         // the error page is plain HTML without scripts or subresources; if
-        // even that fails, the tab stays empty until the next navigation
+        // even that fails (in rendering, the next `contained` call catches
+        // it; in building it, this one does), the tab stays empty until the
+        // next navigation
         if !self.showing_failure {
             self.showing_failure = true;
             let url = Url::parse(&self.url)
                 .unwrap_or_else(|_| Url::parse("about:blank").expect("about:blank is a valid URL"));
             let html = failure_page(&self.url, what);
             let dpr = self.scale();
-            let page = Page::new(url, &html, &self.fetcher, dpr, false);
-            self.title = page.title();
-            self.page = Some(page);
-            self.events.push(TabEvent::TitleChanged(self.title.clone()));
+            let outer = IN_TAB.with(|c| c.replace(true));
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(test)]
+                test_panic(&self.url, "error-page");
+                Page::new(url, &html, &self.fetcher, dpr, false)
+            }));
+            IN_TAB.with(|c| c.set(outer));
+            if let Ok(page) = built {
+                self.title = page.title();
+                self.page = Some(page);
+                self.events.push(TabEvent::TitleChanged(self.title.clone()));
+            }
         }
         self.update_loading();
     }

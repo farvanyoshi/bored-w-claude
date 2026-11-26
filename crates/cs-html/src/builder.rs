@@ -496,19 +496,34 @@ impl Parser {
     /// marker (the specification's "Noah's Ark clause"); without it, input
     /// like `<b><p><b><p>…` makes every paragraph rebuild every earlier
     /// `<b>`, which is quadratic in time and memory.
+    ///
+    /// Entries that all differ (`<b id=1><b id=2>…`) escape that clause, and
+    /// each new one was compared with all the others: quadratic again. So,
+    /// like the tree depth, the entries after the last marker are limited to
+    /// [`MAX_TREE_DEPTH`], the earliest going first; more could not be rebuilt
+    /// as nesting anyway, the depth limit flattens them.
     fn push_formatting(&mut self, el: NodeId, name: String, attrs: Vec<Attr>) {
         let start = self
             .formatting
             .iter()
             .rposition(|e| e.is_none())
             .map_or(0, |i| i + 1);
-        let same: Vec<usize> = (start..self.formatting.len())
-            .filter(
-                |&i| matches!(&self.formatting[i], Some((_, n, a)) if *n == name && *a == attrs),
-            )
-            .collect();
-        if same.len() >= 3 {
-            self.formatting.remove(same[0]);
+        let mut first = None;
+        let mut same = 0;
+        for i in start..self.formatting.len() {
+            if matches!(&self.formatting[i], Some((_, n, a)) if *n == name && *a == attrs) {
+                first.get_or_insert(i);
+                same += 1;
+            }
+        }
+        match first {
+            Some(i) if same >= 3 => {
+                self.formatting.remove(i);
+            }
+            _ if self.formatting.len() - start >= MAX_TREE_DEPTH => {
+                self.formatting.remove(start);
+            }
+            _ => {}
         }
         self.formatting.push(Some((el, name, attrs)));
     }

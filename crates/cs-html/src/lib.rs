@@ -198,6 +198,36 @@ mod tests {
     }
 
     #[test]
+    fn distinct_formatting_elements_stay_linear() {
+        // Noah's Ark only merges identical entries: formatting elements that
+        // all differ (here by id) were each compared with every earlier one,
+        // so nesting them was quadratic. At most MAX_TREE_DEPTH of them are
+        // kept active after the last marker (more could not be rebuilt as
+        // nesting anyway, the depth limit flattens them)
+        let n = 40_000;
+        let html: String = (0..n).map(|i| format!("<b id=x{i}>")).collect();
+        let start = std::time::Instant::now();
+        let doc = parse_document(&format!("{html}text"), false);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{n} nested formatting elements took {:?}",
+            start.elapsed()
+        );
+        assert_eq!(doc.descendants(ROOT).filter(|&x| doc.is(x, "b")).count(), n);
+        // a paragraph after them rebuilds at most MAX_TREE_DEPTH, the latest
+        let html: String = (0..600).map(|i| format!("<b id=y{i}>")).collect();
+        let d = parse_document(&format!("<p>{html}</p><p>x"), false);
+        let p = d
+            .descendants(ROOT)
+            .filter(|&x| d.is(x, "p"))
+            .last()
+            .unwrap();
+        let rebuilt: Vec<NodeId> = d.descendants(p).filter(|&x| d.is(x, "b")).collect();
+        assert_eq!(rebuilt.len(), builder::MAX_TREE_DEPTH);
+        assert_eq!(d.attr(rebuilt[0], "id"), Some("y88"));
+    }
+
+    #[test]
     fn nesting_is_capped() {
         // 100k unclosed divs: parsed in linear time, at most MAX_TREE_DEPTH deep
         let html = "<div>".repeat(100_000) + "x";
