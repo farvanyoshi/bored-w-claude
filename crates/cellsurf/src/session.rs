@@ -77,6 +77,8 @@ impl Session {
         };
         s.update_geometry();
         let mut enter = Vec::new();
+        // save the window title (xterm's title stack): pages set it
+        enter.extend_from_slice(b"\x1b[22;2t");
         enter.extend_from_slice(b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J");
         enter.extend_from_slice(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
         if s.pixel_mouse {
@@ -239,6 +241,8 @@ pub fn leave_sequence(pixel_mouse: bool) -> Vec<u8> {
         v.extend_from_slice(b"\x1b[?1016l");
     }
     v.extend_from_slice(b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l");
-    v.extend_from_slice(b"\x1b]22;default\x1b\\\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l");
+    // the pointer shape back, the saved window title back, then the screen
+    v.extend_from_slice(b"\x1b]22;default\x1b\\\x1b[23;2t");
+    v.extend_from_slice(b"\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l");
     v
 }

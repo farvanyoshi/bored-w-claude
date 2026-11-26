@@ -214,6 +214,17 @@ pub struct Shell {
     last_stats: String,
 }
 
+/// A zoom typed as a number (`:zoom N`, `--zoom N`, `zoom = N` in the
+/// config): over 10 it is a percentage, and the result stays within the
+/// zoom steps (25 % to 500 %); NaN means no zoom (100 %).
+pub fn zoom_factor(z: f32) -> f32 {
+    if z.is_nan() {
+        return 1.0;
+    }
+    let z = if z > 10.0 { z / 100.0 } else { z };
+    z.clamp(ZOOM_STEPS[0], ZOOM_STEPS[ZOOM_STEPS.len() - 1])
+}
+
 fn find_zoom_step(z: f32, dir: i32) -> f32 {
     let idx = ZOOM_STEPS.iter().position(|&s| (s - z).abs() < 0.01);
     match (idx, dir) {
@@ -1234,10 +1245,9 @@ impl Shell {
             }
             "zoom" => {
                 if let Ok(z) = arg.trim_end_matches('%').parse::<f32>() {
-                    let z = if z > 10.0 { z / 100.0 } else { z };
+                    let z = zoom_factor(z);
                     let t = self.tab();
-                    t.zoom = z.clamp(0.25, 5.0);
-                    let z = t.zoom;
+                    t.zoom = z;
                     t.tab.set_zoom(z);
                 }
             }

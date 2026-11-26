@@ -1982,10 +1982,10 @@ impl TabCore {
 
     fn scroll_edge(&mut self, bottom: bool) {
         let (vw, vh) = self.css_size();
-        if let Some(p) = self.page.as_mut() {
-            p.scroll_y = if bottom { p.max_scroll(vw, vh).1 } else { 0.0 };
-            p.paint_dirty = true;
-        }
+        let Some(p) = self.page.as_ref() else { return };
+        let y = if bottom { p.max_scroll(vw, vh).1 } else { 0.0 };
+        // like any other scroll: repaint, new hover target, `scroll` event
+        self.scroll_by(0.0, y - p.scroll_y);
     }
 
     fn go(&mut self, delta: i32) {
