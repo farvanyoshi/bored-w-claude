@@ -261,6 +261,13 @@ fn broken_handler(path: &str) -> Vec<u8> {
             v.extend(std::iter::repeat_n(b'x', 100_000));
             v
         }
+        // a chunk-size line far over the limit that does end, in one read
+        "/long-line" => {
+            let mut v = chunked;
+            v.extend(std::iter::repeat_n(b'0', 12_000));
+            v.extend_from_slice(b"5\r\nhello\r\n0\r\n\r\n");
+            v
+        }
         // a chunk-size line that never ends
         "/endless-line" => {
             let mut v = chunked;
@@ -325,6 +332,7 @@ fn broken_responses_fail_cleanly() {
     };
     check("/chunk-overflow", &|e| e.kind == ErrorKind::TooLarge);
     check("/endless-line", &|e| e.message.contains("too long"));
+    check("/long-line", &|e| e.message.contains("too long"));
     check("/interim", &|e| e.message.contains("interim"));
     check("/huge-head", &|e| e.message.contains("too large"));
     check("/gzip-bomb", &|e| {

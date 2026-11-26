@@ -246,18 +246,19 @@ impl Conn {
     }
 
     fn read_line(&mut self) -> Result<String, NetError> {
+        // a chunk-size or trailer line; real ones are a few bytes
+        let too_long = || NetError::new(ErrorKind::Protocol, "line too long in a chunked body");
         loop {
             if let Some(i) = self.buf[self.pos..].windows(2).position(|w| w == b"\r\n") {
+                if i > MAX_LINE {
+                    return Err(too_long());
+                }
                 let line = String::from_utf8_lossy(&self.buf[self.pos..self.pos + i]).into_owned();
                 self.pos += i + 2;
                 return Ok(line);
             }
-            // a chunk-size or trailer line; real ones are a few bytes
             if self.buf.len() - self.pos > MAX_LINE {
-                return Err(NetError::new(
-                    ErrorKind::Protocol,
-                    "line too long in a chunked body",
-                ));
+                return Err(too_long());
             }
             if self.fill()? == 0 {
                 return Err(NetError::new(
