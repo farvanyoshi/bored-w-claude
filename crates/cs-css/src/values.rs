@@ -118,26 +118,44 @@ impl Default for Lp {
     }
 }
 
+/// The largest magnitude of a computed length, in px. Chromium's layout
+/// units saturate at about ±2^25 px (33,554,431.98), and CSS Values 4
+/// clamps an infinite `calc()` result to the largest finite value. Every
+/// length is clamped to this, so no inf or NaN reaches layout (or the
+/// geometry scripts read back).
+pub const MAX_PX: f32 = 33_554_432.0;
+
+/// Clamp a computed length to ±[`MAX_PX`]. NaN (say
+/// `calc(1e400px - 1e400px)`) becomes 0, as CSS Values 4 says for a
+/// top-level calculation.
+pub fn clamp_px(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(-MAX_PX, MAX_PX)
+    }
+}
+
 impl Lp {
     pub const ZERO: Lp = Lp::Px(0.0);
-    /// Resolve against the percentage basis.
+    /// Resolve against the percentage basis (clamped, see [`clamp_px`]).
     pub fn resolve(&self, basis: f32) -> f32 {
-        match self {
+        clamp_px(match self {
             Lp::Px(v) => *v,
             Lp::Pct(p) => p * basis / 100.0,
             Lp::Calc(c) => c.eval(basis),
-        }
+        })
     }
     /// The value if it does not depend on a percentage basis.
     pub fn fixed(&self) -> Option<f32> {
         match self {
-            Lp::Px(v) => Some(*v),
+            Lp::Px(v) => Some(clamp_px(*v)),
             Lp::Pct(_) => None,
             Lp::Calc(c) => {
                 if c.has_pct() {
                     None
                 } else {
-                    Some(c.eval(0.0))
+                    Some(clamp_px(c.eval(0.0)))
                 }
             }
         }
@@ -316,10 +334,13 @@ fn calc_function(f: &str, args: &[Cv], u: &UnitCtx) -> Option<Calc> {
     }
 }
 
-/// Parse a single length-percentage component value.
+/// Parse a single length-percentage component value (lengths clamped, see
+/// [`clamp_px`]).
 pub fn parse_lp(cv: &Cv, u: &UnitCtx) -> Option<Lp> {
     match cv {
-        Cv::Tok(Token::Dimension(v, unit)) => Some(Lp::Px(unit_to_px(*v as f32, unit, u)?)),
+        Cv::Tok(Token::Dimension(v, unit)) => {
+            Some(Lp::Px(clamp_px(unit_to_px(*v as f32, unit, u)?)))
+        }
         Cv::Tok(Token::Percentage(p)) => Some(Lp::Pct(*p as f32)),
         Cv::Tok(Token::Number(v, _)) if *v == 0.0 => Some(Lp::Px(0.0)),
         Cv::Func(f, args)
@@ -332,22 +353,49 @@ pub fn parse_lp(cv: &Cv, u: &UnitCtx) -> Option<Lp> {
             if c.has_pct() {
                 Some(Lp::Calc(Arc::new(c)))
             } else {
-                Some(Lp::Px(c.eval(0.0)))
+                Some(Lp::Px(clamp_px(c.eval(0.0))))
             }
         }
         _ => None,
     }
 }
 
-pub fn parse_lp_auto(cv: &Cv, u: &UnitCtx) -> Option<LpAuto> {
-    if cv
-        .ident()
+/// A length-percentage for a property that allows no negative values
+/// (`padding`, `width`, `line-height`, `gap`, ...): a negative literal
+/// makes the declaration invalid, while a `calc()` result is clamped to 0
+/// when used (CSS Values 4, "Range Checking").
+pub fn parse_lp_nonneg(cv: &Cv, u: &UnitCtx) -> Option<Lp> {
+    if let Cv::Tok(Token::Dimension(v, _) | Token::Percentage(v) | Token::Number(v, _)) = cv {
+        if *v < 0.0 {
+            return None;
+        }
+    }
+    Some(match parse_lp(cv, u)? {
+        Lp::Px(v) => Lp::Px(v.max(0.0)),
+        Lp::Pct(p) => Lp::Pct(p),
+        Lp::Calc(c) => Lp::Calc(Arc::new(Calc::Max(vec![(*c).clone(), Calc::Px(0.0)]))),
+    })
+}
+
+fn is_auto(cv: &Cv) -> bool {
+    cv.ident()
         .map(|s| s.eq_ignore_ascii_case("auto"))
         .unwrap_or(false)
-    {
+}
+
+pub fn parse_lp_auto(cv: &Cv, u: &UnitCtx) -> Option<LpAuto> {
+    if is_auto(cv) {
         return Some(LpAuto::Auto);
     }
     parse_lp(cv, u).map(LpAuto::Lp)
+}
+
+/// [`parse_lp_auto`] for a property that allows no negative values.
+pub fn parse_lp_auto_nonneg(cv: &Cv, u: &UnitCtx) -> Option<LpAuto> {
+    if is_auto(cv) {
+        return Some(LpAuto::Auto);
+    }
+    parse_lp_nonneg(cv, u).map(LpAuto::Lp)
 }
 
 pub fn parse_number(cv: &Cv) -> Option<f32> {

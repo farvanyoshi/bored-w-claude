@@ -154,4 +154,87 @@ mod tests {
         assert_eq!(c.border_width, [0.0, 0.0, 0.0, 0.0]);
         assert_eq!(c.padding[1].resolve(100.0), 11.0);
     }
+
+    #[test]
+    fn negative_values_are_invalid_where_css_forbids_them() {
+        // every property gets a valid value first: the negative one after
+        // it is an invalid declaration, so the first one stays
+        let (doc, m) = styles(
+            "div,a,,;div,b,,;div,c,,;div,d,,;div,e,,",
+            "#a { line-height: 30px; line-height: -2 } \
+             #b { line-height: 30px; line-height: -20px } \
+             #c { line-height: 30px; line-height: -10% } \
+             #d { padding: 5px; padding: -3px; padding-top: -1px; padding-inline: -2px; \
+                  width: 10px; width: -10px; height: 10px; height: -10%; min-width: 1px; \
+                  min-width: -1px; max-width: 9px; max-width: -9px; border: 4px solid; \
+                  border-width: -1px; border-top: -2px dashed; border-radius: 3px; \
+                  border-radius: -3px; gap: 2px; gap: -2px; row-gap: -1px; flex-grow: 2; \
+                  flex-grow: -1; flex-shrink: 3; flex-shrink: -1; flex-basis: 7px; \
+                  flex-basis: -7px; flex: -1; border-spacing: 2px; border-spacing: -2px } \
+             #e { margin-top: -5px; text-indent: -9px; letter-spacing: -1px; \
+                  padding: calc(10px - 20px); width: calc(50% - 1000px); line-height: calc(-1px) }",
+        );
+        let get = |id: &str| m.get(doc.get_element_by_id(id).unwrap()).unwrap();
+        for id in ["a", "b", "c"] {
+            assert_eq!(get(id).line_height, LineHeight::Px(30.0), "#{id}");
+        }
+        let d = get("d");
+        assert_eq!(
+            d.padding,
+            [Lp::Px(5.0), Lp::Px(5.0), Lp::Px(5.0), Lp::Px(5.0)]
+        );
+        assert_eq!(
+            (&d.width, &d.height, &d.min_width, &d.max_width),
+            (
+                &LpAuto::Lp(Lp::Px(10.0)),
+                &LpAuto::Lp(Lp::Px(10.0)),
+                &LpAuto::Lp(Lp::Px(1.0)),
+                &Some(Lp::Px(9.0))
+            )
+        );
+        assert_eq!(d.border_width, [4.0; 4]);
+        assert_eq!(d.border_style[0], crate::style::BorderStyle::Solid);
+        assert_eq!(d.border_radius[0], Lp::Px(3.0));
+        assert_eq!((&d.row_gap, &d.column_gap), (&Lp::Px(2.0), &Lp::Px(2.0)));
+        assert_eq!((d.flex_grow, d.flex_shrink), (2.0, 3.0));
+        assert_eq!(d.flex_basis, LpAuto::Lp(Lp::Px(7.0)));
+        assert_eq!(d.border_spacing, (2.0, 2.0));
+        // negative values are fine where CSS allows them...
+        let e = get("e");
+        assert_eq!(e.margin[0], LpAuto::Lp(Lp::Px(-5.0)));
+        assert_eq!(e.text_indent, Lp::Px(-9.0));
+        assert_eq!(e.letter_spacing, -1.0);
+        // ...and a negative calc() is clamped to 0, not invalid
+        assert_eq!(e.padding[0].resolve(100.0), 0.0);
+        assert_eq!(e.width.resolve(100.0), Some(0.0));
+        assert_eq!(e.line_height, LineHeight::Px(0.0));
+    }
+
+    #[test]
+    fn lengths_are_clamped_to_a_finite_range() {
+        // Chromium's layout units saturate at about 2^25 px
+        const MAX: f32 = 33_554_432.0;
+        let (doc, m) = styles(
+            "div,a,,;div,b,,",
+            "#a { width: calc(1e308px * 10); height: 1e30px; margin-left: -1e30px; \
+                  padding-top: calc(1e400px - 1e400px); min-height: 1e39px; \
+                  max-width: 1e30%; line-height: 1e30; text-indent: calc(-1e308px * 10) } \
+             #b { width: calc(100% + 1e308px * 10); height: calc(100% * 1e38 * 10); top: 1e30% }",
+        );
+        let a = m.get(doc.get_element_by_id("a").unwrap()).unwrap();
+        assert_eq!(a.width.resolve(800.0), Some(MAX), "calc(1e308px * 10)");
+        assert_eq!(a.height.resolve(800.0), Some(MAX));
+        assert_eq!(a.margin[3].resolve(800.0), Some(-MAX));
+        assert_eq!(a.padding[0].resolve(800.0), 0.0, "NaN becomes 0");
+        assert_eq!(a.min_height.resolve(800.0), Some(MAX));
+        assert_eq!(a.max_width.as_ref().unwrap().resolve(800.0), MAX);
+        assert_eq!(a.line_height_px(), MAX);
+        assert_eq!(a.text_indent.resolve(800.0), -MAX);
+        let b = m.get(doc.get_element_by_id("b").unwrap()).unwrap();
+        for basis in [0.0, 800.0, f32::MAX] {
+            assert_eq!(b.width.resolve(basis), Some(MAX), "basis {basis}");
+            assert!(b.height.resolve(basis).is_some_and(f32::is_finite));
+            assert!(b.inset[0].resolve(basis).is_some_and(f32::is_finite));
+        }
+    }
 }
