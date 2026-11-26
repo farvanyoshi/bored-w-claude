@@ -220,7 +220,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         };
         self.collect(f, st.fixed, inner, &mut layers, &mut order);
         layers.sort_by_key(|l| (l.z, l.order));
-        self.with_clip(clip, |p| p.decorations(f, st));
+        self.with_clip(clip, |p| p.own(f, st));
         for l in layers.iter().filter(|l| l.z < 0) {
             self.layer(l, st.alpha);
         }
@@ -282,9 +282,22 @@ impl<'a, 'c> Painter<'a, 'c> {
             self.context(l.f, st, l.clip);
         } else {
             self.with_clip(l.clip, |p| {
-                p.decorations(l.f, st);
+                p.own(l.f, st);
                 p.flow(l.f, st);
             });
+        }
+    }
+
+    /// A layer's own painting: backgrounds and borders, and the content of
+    /// a replaced element (image, form control, embed), which has no
+    /// children for `flow` to paint.
+    fn own(&mut self, f: &Fragment, st: St) {
+        self.decorations(f, st);
+        if matches!(
+            f.kind,
+            FragKind::Image { .. } | FragKind::Control(_) | FragKind::Embed
+        ) {
+            self.replaced(f, st);
         }
     }
 
@@ -1135,5 +1148,42 @@ mod tests {
         assert_rgb(&f, 50, 50, [127, 191, 127], "positioned child of .5");
         assert_rgb(&f, 50, 70, [127, 127, 127], "z-index child of .5");
         assert_rgb(&f, 50, 90, [255, 255, 255], "opacity:0");
+    }
+
+    #[test]
+    fn positioned_and_translucent_replaced_elements_paint_their_content() {
+        let green = Arc::new(Raster {
+            width: 20,
+            height: 20,
+            rgba: [0, 160, 0, 255].repeat(400),
+        });
+        let f = render(
+            "<body style='margin:0;background:#fff'>\
+             <img style='display:block'>\
+             <img style='display:block;position:relative;left:30px'>\
+             <img style='display:block;opacity:.5'>\
+             <img style='display:block;position:relative;z-index:1'>\
+             <img style='position:absolute;left:60px;top:0'>\
+             <input value='HHH' style='display:block;position:relative;border:0;padding:0;\
+             background:none;color:#000;font:20px sans-serif;width:80px;height:30px'>\
+             <input value='HHH' style='display:block;opacity:.5;border:0;padding:0;\
+             background:none;color:#000;font:20px sans-serif;width:80px;height:30px'>",
+            100,
+            150,
+            Some(green),
+        );
+        assert_rgb(&f, 10, 10, [0, 160, 0], "static image");
+        assert_rgb(&f, 40, 30, [0, 160, 0], "position:relative image");
+        assert_rgb(&f, 10, 50, [128, 207, 128], "image at opacity .5");
+        assert_rgb(&f, 10, 70, [0, 160, 0], "image with z-index");
+        assert_rgb(&f, 70, 10, [0, 160, 0], "position:absolute image");
+        if db().faces.is_empty() {
+            return;
+        }
+        // the inputs' values: black text, then the same at .5
+        let text = darkest(&f, 0, 80, 80, 110);
+        assert!(text < 40, "value of a positioned input: darkest {text}");
+        let half = darkest(&f, 0, 110, 80, 140);
+        assert!((120..=135).contains(&half), "value at .5: darkest {half}");
     }
 }
