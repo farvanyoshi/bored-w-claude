@@ -30,13 +30,25 @@ Rules of the pass:
 | C | the automated tests, in release and debug, repeated | done | pass |
 | D | the test262 numbers are honest | done | 2 findings (1 fixed, 1 noted) |
 | E | each milestone still does what it claims | open | |
-| F | hostile pages and corrupt files cannot hurt the browser | partly done | 13 findings so far (9 fixed) |
+| F | hostile pages and corrupt files cannot hurt the browser | partly done (finished in part 2) | F4 to F16 |
 | G | the documents tell the truth | open | |
 | H | CI and repository history | partly done | |
-| I | a second reading of the riskiest code, each suspicion confirmed by a failing test before any fix | partly done | 7 findings so far (all fixed) |
+| I | a second reading of the riskiest code, each suspicion confirmed by a failing test before any fix | done for this part | F17 to F28, all fixed |
 
-**23 findings so far: 8 critical, 8 major, 6 minor, 1 documentation.
-18 are fixed and 5 are open.**
+**31 findings in this part: 9 critical, 12 major, 9 minor, 1
+documentation. 25 are fixed, 1 is reduced (F77) and 5 are open (F3, F9,
+F10, F11, F16; part 2 fixes F10 and F16).**
+
+Numbering: F1 to F29 were found in this part. The second part of the pass
+uses F30 to F69 (network hygiene from F30, terminal and shell from F40, the
+page pipeline from F50). F70 to F79 come from read-only checks of the
+running browser against Chromium and the documents; F70 and F77 are fixed
+here, the others in part 2.
+
+The code review of this pull request found that four fixes were
+incomplete (F5, F20, F26, F28), and a debug build of the corrupt-file test
+found two more JPEG faults (F12 to F14). Each is completed by a follow-up
+commit named under its finding.
 
 The most serious fall in three groups:
 - **A page or a file could end or freeze the browser:** a tag with a
@@ -50,6 +62,9 @@ The most serious fall in three groups:
 - **A page could control the terminal:** its title, console output and
   alerts reached the terminal as escape sequences, enough to write the
   clipboard (F23).
+- **One response could stop the browser's networking or its workers:** a
+  cookie lifetime that overflowed (F24), panics in worker threads (F25),
+  and a response reader whose limits could be overrun (F28).
 
 The most important open one is F9: a page can still end the browser by
 using up memory.
@@ -91,6 +106,8 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F27 | major | cookies set by script could add headers to later requests; the cookie jar had no limits | fixed in `6e90dad` |
 | F28 | major | the HTTP reader and the local-file loader could exceed their limits or wait for ever | fixed in `00adf64` |
 | F29 | minor (test) | the test `xml_http_request` depended on the order requests arrived in | fixed in `64d4d0c` |
+| F70 | minor | in screenshot mode, Chromium's own diagnostics were printed over the terminal | fixed in `a863e3f` |
+| F77 | minor (privacy) | the Chromium engine contacted Google services by itself, partly around the proxy | reduced in `a863e3f`: two requests remain, documented |
 
 ### F1: documentation warnings
 `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` failed with 26
@@ -129,6 +146,16 @@ cause made `<b><i><span>` × 2,000 use 6.9 GB. The parser now keeps at most
 three identical active formatting elements, as the HTML specification
 requires ("Noah's Ark clause"). After the fix *n* = 8,000 uses 225 MB.
 Test: `hostile_markup_stays_linear` in `crates/cs-html/src/lib.rs`.
+
+Completed after review (`3f0db7d`): the clause merges identical elements
+only, and each new formatting element was still compared with every
+earlier one, so elements that all differ (`<b id=1><b id=2>…`) stayed
+quadratic: 40,000 nested took 12.4 s. The entries after the last marker
+are now limited to 512 (the tree depth limit, beyond which elements could
+not be rebuilt as nesting anyway). Test:
+`distinct_formatting_elements_stay_linear`. A page can still make every
+paragraph rebuild up to 512 distinct elements, as the specification
+requires; only a cap on document size (F9) bounds that.
 
 ### F6: quadratic duplicate-attribute check
 Each attribute was compared with all earlier ones: 100,000 attributes on
@@ -184,6 +211,13 @@ It found:
 All decoders now share one limit, `cs_codec::MAX_PIXELS` = 64 megapixels
 (256 MiB once decoded); PNG, JPEG and BMP allowed four times that before.
 880,000 mutated inputs then ran clean under a 3 GB memory limit.
+
+Completed later (`25e974e`): the same test in a debug build, with overflow
+checks on, found two JPEG faults that release builds hide by wrapping: a
+corrupt Huffman symbol used as a coefficient size asked the bit reader for
+more bits than it holds, and a successive-approximation shift of 15
+overflowed. Sizes over 16 and shifts over 13 are now errors, as the
+standard allows no more. `CORRUPT_ROUNDS=20000` is clean in debug.
 
 ### F15: multi-byte characters in the HTML tokenizer
 The tokenizer advanced by one byte in three places where a character can be
@@ -256,6 +290,13 @@ local `.js` file, and the script ran in the web page. A navigation through
 such a redirect displayed a local page. A redirect to anything but `http`
 or `https` is now an error. Tests: `redirects_only_lead_to_http`,
 `redirects_cannot_reach_local_files`.
+
+Completed after review (`f60b1b2`): `fetch` and XHR follow redirects
+themselves, hop by hop, so the client's rule did not cover them. Each
+hop's request policy still refused `file:` for web pages, but a redirect
+to `data:` was followed and its body was readable; Fetch makes any
+redirect to a non-HTTP(S) scheme a network error, and now it is one.
+Test: `fetch::tests::redirects_lead_to_http_only`.
 
 ### F21: no policy for ordinary subresources
 The request rules were applied to module scripts and to `fetch` and XHR
@@ -341,6 +382,11 @@ other tabs untouched. Test: `engine_failures_are_contained_to_the_page`
 (test-only triggers make parsing, rendering and mouse handling fail).
 Allocation failures still abort the process; that is F9.
 
+Completed after review (`f67e609`): the error page that replaces a failed
+page was itself built outside any containment, so a second failure there
+would still have ended the browser. It now has its own boundary, and the
+tab stays empty if it fails (a test-only trigger checks this).
+
 ### F27: cookies from scripts and header injection
 `document.cookie = "a\r\nX-Injected: 1=b"` stored the line break, and the
 next request to the site carried a forged header: the test server saw
@@ -365,11 +411,39 @@ first (regular files only) and read up to the limit. Tests:
 seeded campaign of mutated responses (`mutated_responses_never_panic`;
 18,000 in release and 3,000 in debug were clean after the fix).
 
+Completed after review (`ce55bd7`): the line limit was checked only while
+waiting for a line's end, so a longer line that arrived whole, with its
+CRLF, in one read (up to 16 KiB) was accepted. Now any line over the limit
+fails.
+
 ### F29: a test that depended on request order
 `xml_http_request` assumed the first `GET /data.json` the test server saw
 was the one carrying a custom header. With three copies of the suite
 running at once, another request sometimes arrived first: 6 failures in 36
 runs. The test now looks for the matching request: 0 failures in 36 runs.
+
+### F70: Chromium printing over the terminal in screenshot mode
+`cellsurf --engine cef --dump-png …` started Chromium with the user's
+standard error, so its child processes printed D-Bus and TLS diagnostics
+(38 lines for a local page) over the terminal, burying cellsurf's own
+messages. Interactive mode already sent them to the log. Dump mode now does
+the same before Chromium starts, and cellsurf's own lines still reach the
+terminal. Test: `chromium_is_quiet_and_keeps_to_itself` (with
+`CELLSURF_E2E_CEF=1`).
+
+### F77: Chromium's background traffic
+Behind a logging proxy, a local page made Chromium contact
+`clients2.google.com` (network time), `redirector.gvt1.com`,
+`www.google.com` and `update.googleapis.com` within a second, and probe
+`dns.google` directly, around the proxy (DNS-over-HTTPS in its "automatic"
+mode): 5 requests to 4 hosts and about 12 direct connections. The switches
+for background networking, domain reliability, pings and sync, and the
+Local State preferences for component updates, network time and
+DNS-over-HTTPS, bring that to 3 requests to 2 hosts
+(`update.googleapis.com`, `www.google.com`) and no direct connections,
+repeated three times. Several other switches and disabled features were
+tried without effect. The README states the two that remain, and the test
+above fails if any other request appears.
 
 ## Checks by phase
 
@@ -481,7 +555,7 @@ into a test that fails on the code as it was; only then was it fixed.
 | a panic outside JavaScript ends the browser | confirmed: F26 |
 | cookies carry control characters into request headers; no jar limits | confirmed: F27 |
 | the HTTP reader's limits can be overflowed or never reached | confirmed: F28 |
-| the `Referer` header leaks credentials and full addresses | confirmed: F30 |
+| the `Referer` header leaks credentials and full addresses | confirmed: F30 (fixed in part 2) |
 
 ### Phases E, G, H
 Open. Results are added here as each part is done.
