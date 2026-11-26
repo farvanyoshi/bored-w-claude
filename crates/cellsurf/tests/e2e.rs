@@ -876,3 +876,41 @@ fn chromium_is_quiet_and_keeps_to_itself() {
         "DNS-over-HTTPS is not off in Local State"
     );
 }
+
+/// Matrix gap G8: with `--temp-profile` a native page's localStorage stays
+/// in memory; without it, it is written under the profile.
+#[test]
+fn temp_profile_keeps_native_storage_off_the_disk() {
+    let page = "<!doctype html><script>localStorage.setItem('k', 'v')</script>";
+    let port = serve(vec![("/", page.to_string())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let home = temp_home("temp-profile");
+    let storage = home.join(".cellsurf/native-storage");
+    let run = |temp: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cellsurf"));
+        cmd.args(["--engine", "native", "--size", "200x100", "--dump-png"])
+            .arg(home.join("out.png"));
+        if temp {
+            cmd.arg("--temp-profile");
+        }
+        let out = cmd
+            .arg(&url)
+            .env("CELLSURF_HOME", home.join(".cellsurf"))
+            .env("HOME", &home)
+            .output()
+            .expect("run cellsurf");
+        assert!(
+            out.status.success(),
+            "exit status {:?}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(true);
+    assert!(!storage.exists(), "--temp-profile wrote {storage:?}");
+    run(false);
+    let file = storage.join(format!("http%3A%2F%2F127.0.0.1%3A{port}.tsv"));
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(text.contains("k\tv"), "{file:?}: {text:?}");
+    let _ = std::fs::remove_dir_all(&home);
+}
