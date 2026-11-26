@@ -2416,3 +2416,274 @@ fn huge_lengths_never_reach_scripts_as_nan_or_infinity() {
     let below = format!("{} > {}", rect("y", "top"), rect("x", "top"));
     assert_eq!(h.js(&below), "true");
 }
+
+// Matrix gaps (verification pass, D's report section 6): behaviours of the
+// scripts/fetch/XHR/CORS/storage matrix that worked when tried by hand but
+// that no test asserted. G6 is in fetch.rs, G7 in js/net.rs, the
+// --temp-profile half of G8 in cellsurf's e2e tests.
+
+/// G1 (an async classic script), G2 (inserted classic scripts, external
+/// and inline), G3 (import map `scopes`), G5 (XHR `onreadystatechange`).
+#[test]
+fn async_inserted_and_scoped_scripts() {
+    let mut h = H::open(&[
+        (
+            "index.html",
+            r#"<!doctype html><script>window.log = [];</script>
+<script type=importmap>{"imports": {"dep": "./v1/dep.js"}, "scopes": {"./scoped/": {"dep": "./v2/dep.js"}}}</script>
+<script async src="as.js"></script>
+<script>log.push('inline');
+const s = document.createElement('script'); s.src = 'ins.js'; document.head.appendChild(s);
+const t = document.createElement('script'); t.textContent = "log.push('inserted inline')"; document.head.appendChild(t);
+window.addEventListener('load', () => log.push('load'));
+const x = new XMLHttpRequest(); window.rs = []; x.onreadystatechange = () => rs.push(x.readyState); x.open('GET', 'as.js'); x.send();
+</script>
+<script type=module>import d from 'dep'; import s from './scoped/use.js'; window.scoped = d + ' ' + s;</script>"#,
+        ),
+        ("as.js", "log.push('async ran');"),
+        (
+            "ins.js",
+            "log.push('inserted src ' + document.currentScript.src.split('/').pop());",
+        ),
+        ("v1/dep.js", "export default 'v1';"),
+        ("v2/dep.js", "export default 'v2';"),
+        (
+            "scoped/use.js",
+            "import d from 'dep'; export default 'scoped sees ' + d;",
+        ),
+    ]);
+    h.wait("load", |h| h.core.borrow().load_fired());
+    let log = h.js("log.join(' | ')");
+    // an inserted inline script runs at once; async and inserted external
+    // scripts run later, before load
+    assert!(log.starts_with("inline | inserted inline | "), "{log}");
+    assert!(
+        log.contains("async ran")
+            && log.contains("inserted src ins.js")
+            && log.ends_with(" | load"),
+        "{log}"
+    );
+    // a module under ./scoped/ resolves `dep` through the scope
+    assert_eq!(h.js("scoped"), "v1 scoped sees v2");
+    h.wait_js("rs.join()", "1,2,3,4");
+    assert_eq!(h.console(), Vec::<String>::new());
+}
+
+/// G4 (XHR `withCredentials`) and G10 (a credentialed request to a server
+/// that names the page's origin exactly but sends no
+/// `Access-Control-Allow-Credentials`).
+#[test]
+fn xhr_with_credentials() {
+    let (listener, port) = bind();
+    let (other_listener, other) = bind();
+    let acao = format!("Access-Control-Allow-Origin: http://127.0.0.1:{port}\r\n");
+    let creds = format!("{acao}Access-Control-Allow-Credentials: true\r\n");
+    let other_seen = serve_on(
+        other_listener,
+        vec![
+            route("/plain", "text/plain", &acao, "plain"),
+            route("/creds", "text/plain", &creds, "creds"),
+            route("/nocreds", "text/plain", &acao, "nocreds"),
+        ],
+    );
+    let page = format!(
+        r#"<!doctype html><script>
+window.out = {{}};
+const go = (name, path, wc) => {{ const x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:{other}' + path);
+  x.withCredentials = wc; x.onload = () => {{ out[name] = x.responseText; }}; x.onerror = () => {{ out[name] = 'error'; }}; x.send(); }};
+go('plain', '/plain', false); go('creds', '/creds', true); go('nocreds', '/nocreds', true);
+</script>"#
+    );
+    let _seen = serve_on(
+        listener,
+        vec![route("/", "text/html", "Set-Cookie: sid=1\r\n", &page)],
+    );
+    let mut h = open_port(port);
+    h.wait_js("Object.keys(out).length", "3");
+    assert_eq!(
+        h.js("out.plain + ' ' + out.creds + ' ' + out.nocreds"),
+        "plain creds error"
+    );
+    // the cookie of 127.0.0.1 goes along only when credentials are asked for
+    assert!(!hit(&other_seen, "GET /plain").headers.contains("cookie:"));
+    assert!(hit(&other_seen, "GET /creds")
+        .headers
+        .contains("cookie: sid=1"));
+    let console = h.console().join("\n");
+    assert!(
+        console.contains("Access-Control-Allow-Credentials"),
+        "{console}"
+    );
+}
+
+/// G8: without a storage directory (cellsurf's --temp-profile) the items
+/// live in memory only; with one they reach the disk.
+#[test]
+fn storage_without_a_directory_writes_nothing() {
+    let store = std::env::temp_dir().join(format!("cs-native-nostore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&store);
+    let (port, _seen) = serve(vec![route("/", "text/html", "", "<!doctype html>")]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let file = store.join(format!("http%3A%2F%2F127.0.0.1%3A{port}.tsv"));
+    let with_dir = || NativeOptions {
+        storage_dir: Some(store.clone()),
+        ..NativeOptions::default()
+    };
+    {
+        let mut temp = H::open_url(&url, fixture(&[]), NativeOptions::default());
+        assert_eq!(
+            temp.js("localStorage.setItem('t', 1); localStorage.length"),
+            "1"
+        );
+    }
+    let mut h = H::open_url(&url, fixture(&[]), with_dir());
+    assert_eq!(h.js("String(localStorage.getItem('t'))"), "null");
+    drop(h);
+    assert!(
+        std::fs::read_dir(&store).map_or(true, |d| d.count() == 0),
+        "nothing was stored, so nothing is written"
+    );
+    // the same page with a directory does write
+    let mut h = H::open_url(&url, fixture(&[]), with_dir());
+    h.js("localStorage.setItem('u', 2); 0");
+    drop(h);
+    assert!(
+        std::fs::read_to_string(&file).is_ok_and(|s| s.contains("u\t2")),
+        "{file:?}"
+    );
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// G11: an async module script runs when its graph has loaded: not while
+/// the document is parsed (so after the classic script that follows it),
+/// and before `load`.
+#[test]
+fn async_module_runs_after_parsing_and_before_load() {
+    let mut h = H::open(&[
+        (
+            "index.html",
+            r#"<!doctype html><script>window.order = []; addEventListener('load', () => order.push('load'));</script>
+<script type=module async src="b.js"></script>
+<script>order.push('classic inline');</script>"#,
+        ),
+        ("b.js", "import './dep.js'; order.push('async module');"),
+        ("dep.js", "order.push('dep');"),
+    ]);
+    h.wait("load", |h| h.core.borrow().load_fired());
+    assert_eq!(
+        h.js("order.join(' | ')"),
+        "classic inline | dep | async module | load"
+    );
+}
+
+/// Browsers fire `scroll` whenever the scroll position changes, whatever
+/// moved it: fragment navigation, `scrollIntoView()`, `scrollTo()`,
+/// find-in-page, Home/End, history traversal; and one event per change,
+/// also for the wheel and arrow keys, which already fired one.
+#[test]
+fn every_scroll_position_change_fires_scroll() {
+    /// Do `act`; then exactly one more `scroll` event must arrive and the
+    /// page must have moved.
+    fn scrolls(h: &mut H, n: &mut u32, what: &str, act: impl FnOnce(&mut H)) {
+        let before = h.js("scrollY");
+        act(h);
+        *n += 1;
+        let want = n.to_string();
+        // dispatched on a later turn of the event loop, as in browsers
+        let start = Instant::now();
+        loop {
+            let got = h.js("n");
+            if got == want {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{what}: {got} scroll events, wanted {want}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.run_for(Duration::from_millis(30));
+        assert_eq!(h.js("n"), want, "{what}: more than one scroll event");
+        assert_ne!(h.js("scrollY"), before, "{what}: the page did not move");
+    }
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><body style="margin:0"><div style="height:3000px">top</div>
+<p id="far">far away</p><div style="height:3000px"></div>
+<script>window.n = 0; addEventListener('scroll', () => { n++; });</script>"#,
+    )]);
+    h.run_for(Duration::from_millis(30));
+    assert_eq!(h.js("n + ' ' + scrollY"), "0 0", "loading fires none");
+    let mut n = 0;
+    let n = &mut n;
+    scrolls(&mut h, n, "location.hash", |h| {
+        h.js("location.hash = '#far'; 0");
+    });
+    scrolls(&mut h, n, "scrollTo", |h| {
+        h.js("scrollTo(0, 0); 0");
+    });
+    scrolls(&mut h, n, "scrollIntoView", |h| {
+        h.js("document.getElementById('far').scrollIntoView(); 0");
+    });
+    scrolls(&mut h, n, "scrollTop", |h| {
+        h.js("document.documentElement.scrollTop = 0; 0");
+    });
+    scrolls(&mut h, n, "find in page", |h| {
+        h.tab.find("away", true, false)
+    });
+    scrolls(&mut h, n, "End", |h| h.key(Key::End));
+    scrolls(&mut h, n, "Home", |h| h.key(Key::Home));
+    scrolls(&mut h, n, "Down", |h| h.key(Key::Down));
+    scrolls(&mut h, n, "history.back", |h| {
+        h.js("history.back(); 0");
+    });
+    scrolls(&mut h, n, "history.forward", |h| {
+        h.js("history.forward(); 0");
+    });
+}
+
+/// A scroll listener that scrolls again gets one event per frame (33 ms),
+/// as in browsers, not one per turn of the loop.
+#[test]
+fn a_listener_that_keeps_scrolling_gets_one_event_per_frame() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><body style="margin:0"><div style="height:100000px"></div>
+<script>window.n = 0; addEventListener('scroll', () => { n++; scrollBy(0, 1); });</script>"#,
+    )]);
+    let start = Instant::now();
+    h.js("scrollBy(0, 1); 0");
+    h.run_for(Duration::from_millis(300));
+    let n: u128 = h.js("n").parse().unwrap();
+    let frames = start.elapsed().as_millis() / 33 + 2;
+    assert!(
+        (2..=frames).contains(&n),
+        "{n} events in {:?}",
+        start.elapsed()
+    );
+}
+
+/// F94: following an in-page link remembers where the page was, so Back
+/// returns there (it returned to the link's target).
+#[test]
+fn back_after_an_in_page_link_returns_to_where_the_page_was() {
+    let mut h = H::open(&[(
+        "index.html",
+        r##"<!doctype html><body style="margin:0;font:16px sans-serif"><div style="height:700px">top</div>
+<a href="#far">to far</a><div style="height:3000px"></div><p id="far">far away</p><div style="height:3000px"></div>"##,
+    )]);
+    h.js("scrollTo(0, 500); 0");
+    h.click("a");
+    h.wait_js("location.hash", "#far");
+    assert_ne!(h.js("scrollY"), "500", "the link scrolled");
+    h.js("history.back(); 0");
+    h.wait_js("location.hash", "");
+    assert_eq!(h.js("scrollY"), "500");
+    // and Forward goes back to the target
+    h.js("history.forward(); 0");
+    h.wait_js("location.hash", "#far");
+    assert_eq!(
+        h.js("Math.round(document.getElementById('far').getBoundingClientRect().top)"),
+        "0"
+    );
+}

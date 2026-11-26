@@ -261,3 +261,15 @@ impl Js {
         self.call_hook(f, &args, "fetch");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Matrix gap G7: a synchronous XMLHttpRequest blocks the page for 10 s
+    /// at most (the mechanism itself is tested with a shorter limit, in
+    /// `xml_http_request`).
+    #[test]
+    fn synchronous_requests_wait_ten_seconds_at_most() {
+        assert_eq!(super::SYNC_LIMIT, std::time::Duration::from_secs(10));
+        assert_eq!(super::SYNC.with(|s| s.get()), super::SYNC_LIMIT);
+    }
+}
