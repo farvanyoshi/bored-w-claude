@@ -885,6 +885,25 @@ fn engine_failures_are_contained_to_the_page() {
         h.url().ends_with("/other.html") && h.core.borrow().is_settled()
     });
     assert_eq!(h.js("document.title"), "other");
+
+    // when building the error page fails too, the tab stays empty and works
+    h.events.clear();
+    h.tab.navigate(&format!(
+        "{base}/index.html?cs-panic=parse&cs-panic=error-page"
+    ));
+    h.run_for(Duration::from_millis(300));
+    let crashes = h
+        .events
+        .iter()
+        .filter(|e| matches!(e, TabEvent::Crashed(_)))
+        .count();
+    assert_eq!(crashes, 1);
+    assert_eq!(h.core.borrow().layout_dump(), "(no page)\n");
+    h.tab.navigate(&format!("{base}/other.html"));
+    h.wait("another page after a failed error page", |h| {
+        h.url().ends_with("/other.html") && h.core.borrow().is_settled()
+    });
+    assert_eq!(h.js("document.title"), "other");
 }
 
 #[test]
