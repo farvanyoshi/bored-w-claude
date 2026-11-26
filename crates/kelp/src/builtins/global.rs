@@ -32,6 +32,8 @@ fn encode(vm: &mut Vm, c: &Call, keep: &str) -> JsResult {
                 out.push_str(&format!("%{b:02X}"));
             }
         }
+        // ASCII only, so bytes are code units
+        vm.check_string_len(out.len())?;
     }
     Ok(Value::str(&out))
 }
@@ -118,6 +120,8 @@ fn escape(vm: &mut Vm, c: &Call) -> JsResult {
         } else {
             out.push_str(&format!("%u{u:04X}"));
         }
+        // ASCII only, so bytes are code units
+        vm.check_string_len(out.len())?;
     }
     Ok(Value::str(&out))
 }

@@ -3,7 +3,7 @@
 
 use crate::object::*;
 use crate::value::*;
-use crate::vm::{truthy, Call, ErrKind, JsResult, Vm};
+use crate::vm::{truthy, Call, ErrKind, JsResult, StrBuilder, Vm};
 
 fn array_ctor(vm: &mut Vm, c: &Call) -> JsResult {
     let ap = vm.realm.array_proto;
@@ -315,23 +315,23 @@ fn join(vm: &mut Vm, c: &Call) -> JsResult {
             return Err(e);
         }
     };
-    let mut out: Vec<u16> = Vec::new();
+    let mut out = StrBuilder::new();
     let r = (|| -> Result<(), Value> {
         for i in 0..n {
             if i > 0 {
-                out.extend_from_slice(sep.units());
+                out.push(vm, &sep)?;
             }
             let v = vm.get_elem(&ov, &idx(i))?;
             if !v.is_nullish() {
                 let s = vm.to_string(&v)?;
-                out.extend_from_slice(s.units());
+                out.push(vm, &s)?;
             }
         }
         Ok(())
     })();
     vm.join_stack.pop();
     r?;
-    Ok(Value::Str(JsStr::from_units(out)))
+    Ok(Value::Str(out.finish()))
 }
 
 fn to_string(vm: &mut Vm, c: &Call) -> JsResult {
@@ -347,18 +347,21 @@ fn to_string(vm: &mut Vm, c: &Call) -> JsResult {
 fn to_locale_string(vm: &mut Vm, c: &Call) -> JsResult {
     let o = Value::Obj(vm.to_object(&c.this)?);
     let n = vm.length_of(&o)?;
-    let mut parts = Vec::new();
+    let sep = JsStr::new(",");
+    let mut out = StrBuilder::new();
     for i in 0..n {
+        if i > 0 {
+            out.push(vm, &sep)?;
+        }
         let v = vm.get_elem(&o, &idx(i))?;
-        if v.is_nullish() {
-            parts.push(String::new());
-        } else {
+        if !v.is_nullish() {
             let f = vm.get_str(&v, "toLocaleString")?;
             let s = vm.call(&f, v, &[])?;
-            parts.push(vm.to_string(&s)?.to_rust());
+            let s = vm.to_string(&s)?;
+            out.push(vm, &s)?;
         }
     }
-    Ok(Value::str(&parts.join(",")))
+    Ok(Value::Str(out.finish()))
 }
 
 fn reverse(vm: &mut Vm, c: &Call) -> JsResult {

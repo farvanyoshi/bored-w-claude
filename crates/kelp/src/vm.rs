@@ -335,6 +335,9 @@ pub struct Vm {
     /// Instruction budget and deadline for the current task.
     pub budget: Option<u64>,
     pub deadline: Option<Instant>,
+    /// The longest string scripts may build, in code units:
+    /// [`MAX_STRING_LEN`] unless the embedder lowers it.
+    pub max_string_len: usize,
     pub terminating: bool,
     /// Calls since the limits were last checked (loops count separately).
     call_ticks: u32,
@@ -439,6 +442,7 @@ impl Vm {
             host: Host::default(),
             budget: None,
             deadline: None,
+            max_string_len: MAX_STRING_LEN,
             terminating: false,
             call_ticks: 0,
             unhandled: Vec::new(),
@@ -564,12 +568,21 @@ impl Vm {
         self.throw(ErrKind::Type, msg)
     }
 
-    /// `x + y` for two strings, within [`MAX_STRING_LEN`].
+    /// `x + y` for two strings, within the string length limit.
     pub fn concat_strings(&mut self, x: &JsStr, y: &JsStr) -> JsResult {
-        if x.len().saturating_add(y.len()) > MAX_STRING_LEN {
+        self.check_string_len(x.len().saturating_add(y.len()))?;
+        Ok(Value::Str(x.concat(y)))
+    }
+
+    /// Throw `RangeError: Invalid string length` unless a string of `len`
+    /// code units is within [`Vm::max_string_len`]. Natives that build
+    /// strings check before they allocate, so a script can't make one
+    /// that doesn't fit in memory (a failed allocation aborts the process).
+    pub fn check_string_len(&mut self, len: usize) -> Result<(), Value> {
+        if len > self.max_string_len {
             return self.throw(ErrKind::Range, "Invalid string length");
         }
-        Ok(Value::Str(x.concat(y)))
+        Ok(())
     }
 
     /// Describe a value for error messages.
@@ -3050,4 +3063,90 @@ pub fn js_pow(a: f64, b: f64) -> f64 {
         return f64::NAN;
     }
     a.powf(b)
+}
+
+/// Builds a string from pieces within the VM's string length limit
+/// (`join`, `concat`, `replace`, …). Big pieces are kept by reference
+/// until [`StrBuilder::finish`], so a result that would be too long is
+/// refused before anything big has been copied, and a result that is one
+/// big piece isn't copied at all.
+#[derive(Default)]
+pub struct StrBuilder {
+    parts: Vec<Piece>,
+    cur: Vec<u16>,
+    len: usize,
+}
+
+enum Piece {
+    Units(Vec<u16>),
+    Str(JsStr),
+}
+
+/// Pieces at least this long are kept by reference.
+const BIG_PIECE: usize = 1024;
+
+impl StrBuilder {
+    pub fn new() -> StrBuilder {
+        StrBuilder::default()
+    }
+
+    /// Length so far, in code units.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Append `s`, or throw `RangeError: Invalid string length`.
+    #[inline]
+    pub fn push(&mut self, vm: &mut Vm, s: &JsStr) -> Result<(), Value> {
+        self.grow(vm, s.len())?;
+        if s.len() >= BIG_PIECE {
+            if !self.cur.is_empty() {
+                self.parts.push(Piece::Units(std::mem::take(&mut self.cur)));
+            }
+            self.parts.push(Piece::Str(s.clone()));
+        } else {
+            self.cur.extend_from_slice(s.units());
+        }
+        Ok(())
+    }
+
+    /// Append a copy of `units`, or throw `RangeError: Invalid string length`.
+    #[inline]
+    pub fn push_units(&mut self, vm: &mut Vm, units: &[u16]) -> Result<(), Value> {
+        self.grow(vm, units.len())?;
+        self.cur.extend_from_slice(units);
+        Ok(())
+    }
+
+    #[inline]
+    fn grow(&mut self, vm: &mut Vm, n: usize) -> Result<(), Value> {
+        let len = self.len.saturating_add(n);
+        if len > vm.max_string_len {
+            return vm.throw(ErrKind::Range, "Invalid string length");
+        }
+        self.len = len;
+        Ok(())
+    }
+
+    pub fn finish(self) -> JsStr {
+        if self.parts.is_empty() {
+            return JsStr::from_units(self.cur);
+        }
+        if let ([Piece::Str(s)], true) = (&self.parts[..], self.cur.is_empty()) {
+            return s.clone();
+        }
+        let mut out = Vec::with_capacity(self.len);
+        for p in &self.parts {
+            match p {
+                Piece::Units(u) => out.extend_from_slice(u),
+                Piece::Str(s) => out.extend_from_slice(s.units()),
+            }
+        }
+        out.extend_from_slice(&self.cur);
+        JsStr::from_units(out)
+    }
 }

@@ -276,6 +276,40 @@ pub fn quote(s: &JsStr, out: &mut Vec<u16>) {
     out.push(0x22);
 }
 
+/// Length of `quote(s)`, in code units.
+fn quoted_len(u: &[u16]) -> usize {
+    let mut n = 2usize;
+    let mut i = 0;
+    while i < u.len() {
+        n += match u[i] {
+            0x22 | 0x5C | 0x08 | 0x0C | 0x0A | 0x0D | 0x09 => 2,
+            c if c < 0x20 => 6,
+            0xD800..=0xDBFF if i + 1 < u.len() && (0xDC00..0xE000).contains(&u[i + 1]) => {
+                i += 1;
+                2
+            }
+            0xD800..=0xDFFF => 6,
+            _ => 1,
+        };
+        i += 1;
+    }
+    n
+}
+
+/// [`quote`] within the string length limit, checked before writing: from
+/// the string's length alone when that settles it (each unit takes 1 to 6),
+/// otherwise by counting its escapes.
+fn quote_within(vm: &mut Vm, s: &JsStr, out: &mut Vec<u16>) -> Result<(), Value> {
+    let room = vm.max_string_len.saturating_sub(out.len());
+    if s.len().saturating_add(2) > room
+        || (s.len().saturating_mul(6).saturating_add(2) > room && quoted_len(s.units()) > room)
+    {
+        return vm.throw(ErrKind::Range, "Invalid string length");
+    }
+    quote(s, out);
+    Ok(())
+}
+
 struct Ser {
     replacer: Option<Value>,
     keys: Option<Vec<PropKey>>,
@@ -294,6 +328,8 @@ fn serialize(
     if !crate::stack::ok() {
         return vm.throw(ErrKind::Range, crate::stack::MESSAGE);
     }
+    // what was written since the last check (brackets, indentation) counts
+    vm.check_string_len(out.len())?;
     let mut v = vm.get_prop(holder, &key, &Value::Obj(holder))?;
     if let Value::Obj(_) = v {
         let tj = vm.names.to_json.clone();
@@ -317,7 +353,7 @@ fn serialize(
     match &v {
         Value::Null => out.extend("null".encode_utf16()),
         Value::Bool(b) => out.extend(if *b { "true" } else { "false" }.encode_utf16()),
-        Value::Str(s) => quote(s, out),
+        Value::Str(s) => quote_within(vm, s, out)?,
         Value::Num(n) => {
             if n.is_finite() {
                 out.extend(crate::numfmt::to_js_string(*n).encode_utf16());
@@ -377,7 +413,7 @@ fn ser_object(vm: &mut Vm, st: &mut Ser, o: ObjRef, out: &mut Vec<u16>) -> Resul
         }
         newline_indent(st, out);
         if let PropKey::Str(s) = &k {
-            quote(s, out);
+            quote_within(vm, s, out)?;
         }
         out.push(0x3A);
         if !st.gap.is_empty() {
@@ -468,6 +504,7 @@ pub fn stringify_value(vm: &mut Vm, value: Value, replacer: Value, space: Value)
     vm.define_data(wrapper, PropKey::Str(JsStr::empty()), value);
     let mut out = Vec::new();
     if serialize(vm, &mut st, wrapper, PropKey::Str(JsStr::empty()), &mut out)? {
+        vm.check_string_len(out.len())?;
         Ok(Value::Str(JsStr::from_units(out)))
     } else {
         Ok(Value::Undefined)
