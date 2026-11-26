@@ -31,16 +31,50 @@ pub(crate) fn potentially_trustworthy(u: &Url) -> bool {
 }
 
 /// Is `target` in the directory tree of the `file:` page `page`?
+///
+/// The loader percent-decodes a path before it opens the file
+/// (`Url::to_file_path`), so the test is made on decoded paths: an encoded
+/// `/` or `..` that the URL parser kept as part of a segment must not get
+/// past it. (`fetch('..%2fsecret.txt')` once did.)
 fn within_dir(page: &Url, target: &Url) -> bool {
-    let dir = match page.path.rfind('/') {
-        Some(i) => &page.path[..=i],
-        None => return false,
+    use cs_net::url::percent_decode_str;
+    let Some(i) = page.path.rfind('/') else {
+        return false;
     };
-    // joined URLs have their dot segments removed, so a prefix test is exact
-    target.path.starts_with(dir)
-        && !target.path[dir.len()..]
-            .split('/')
-            .any(|s| s == ".." || s == "%2e%2e")
+    // An encoded separator or NUL has no honest use in a file path and
+    // changes what the path means once decoded.
+    let encoded = target.path.to_ascii_lowercase();
+    if ["%2f", "%5c", "%00"].iter().any(|e| encoded.contains(e)) {
+        return false;
+    }
+    let dir = percent_decode_str(&page.path[..=i]);
+    let path = percent_decode_str(&target.path);
+    path.starts_with(&dir) && !path[dir.len()..].split(['/', '\\']).any(|s| s == "..")
+}
+
+/// May a document at `current` change its address to `target` without
+/// loading anything (`history.pushState`)? The HTML standard's "can have
+/// its URL rewritten": an http(s) page may change its path, query and
+/// fragment; a `file:` page its query and fragment; any other page its
+/// fragment only. Scheme, credentials, host and port never change.
+///
+/// Comparing origins is not enough: every `file:` page (and every `data:`
+/// page) has the same opaque origin, so a `file:` page could move itself
+/// into another directory and read what the directory rule protects.
+pub(crate) fn can_rewrite_url(current: &Url, target: &Url) -> bool {
+    if current.scheme != target.scheme
+        || current.username != target.username
+        || current.password != target.password
+        || current.host != target.host
+        || current.port != target.port
+    {
+        return false;
+    }
+    match target.scheme.as_str() {
+        "http" | "https" => true,
+        "file" => current.path == target.path,
+        _ => current.path == target.path && current.query == target.query,
+    }
 }
 
 /// May a page at `page` send a request to `target` at all?
@@ -58,6 +92,20 @@ pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
         "file" if page.scheme == "file" && within_dir(page, target) => Ok(()),
         "file" => Err(format!("Not allowed to load local resource: {target}")),
         other => Err(format!("URL scheme \"{other}\" is not supported.")),
+    }
+}
+
+/// May a page at `page` use `target` as a subresource named in its
+/// markup or style sheets: a classic script, a style sheet, an image?
+///
+/// This is about loading, not reading, so it differs from [`may_request`]
+/// for local files: a `file:` page may use scripts, styles and images from
+/// anywhere on disk, as in every browser, while a web page may use none.
+/// For http(s) targets the mixed-content rule is the same.
+pub(crate) fn may_load(page: &Url, target: &Url) -> Result<(), String> {
+    match target.scheme.as_str() {
+        "file" if page.scheme == "file" => Ok(()),
+        _ => may_request(page, target),
     }
 }
 
@@ -394,6 +442,59 @@ mod tests {
     }
 
     #[test]
+    fn subresources() {
+        let web = u("http://a.example/page");
+        let secure = u("https://a.example/page");
+        let local = u("file:///home/me/site/index.html");
+        let blank = u("about:blank");
+        // local files: for local pages only, from any directory
+        assert!(may_load(&local, &u("file:///home/me/shared/site.css")).is_ok());
+        assert!(may_load(&local, &u("file:///usr/share/x.png")).is_ok());
+        for page in [&web, &secure, &blank, &u("data:text/html,x")] {
+            let e = may_load(page, &u("file:///home/me/shared/site.css")).unwrap_err();
+            assert!(e.contains("Not allowed to load local resource"), "{e}");
+        }
+        // the web: mixed content is refused, the rest is fine
+        assert!(may_load(&web, &u("http://b.example/x.js")).is_ok());
+        assert!(may_load(&web, &u("https://b.example/x.js")).is_ok());
+        assert!(may_load(&secure, &u("https://b.example/x.js")).is_ok());
+        assert!(may_load(&secure, &u("http://b.example/x.js"))
+            .unwrap_err()
+            .contains("Mixed Content"));
+        assert!(may_load(&secure, &u("http://localhost:8000/x.js")).is_ok());
+        assert!(may_load(&local, &u("https://b.example/x.js")).is_ok());
+        assert!(may_load(&blank, &u("http://b.example/x.png")).is_ok());
+        // data: everywhere; anything else nowhere
+        assert!(may_load(&web, &u("data:image/png;base64,AAAA")).is_ok());
+        assert!(may_load(&web, &u("javascript:alert(1)")).is_err());
+        assert!(may_load(&web, &u("ftp://b.example/x.png")).is_err());
+    }
+
+    #[test]
+    fn url_rewriting() {
+        let ok = |a: &str, b: &str| can_rewrite_url(&u(a), &u(b));
+        // http(s): anything within the origin, and no change of credentials
+        assert!(ok("https://a.example/x?1#2", "https://a.example/y/z?3#4"));
+        assert!(!ok("https://a.example/", "http://a.example/"));
+        assert!(!ok("https://a.example/", "https://b.example/"));
+        assert!(!ok("https://a.example/", "https://a.example:8443/"));
+        assert!(!ok("https://a.example/", "https://user@a.example/"));
+        assert!(!ok("https://a.example/", "https://user:pw@a.example/"));
+        // file: query and fragment only
+        assert!(ok("file:///home/me/a.html", "file:///home/me/a.html?q=1#f"));
+        assert!(!ok("file:///home/me/a.html", "file:///home/me/b.html"));
+        assert!(!ok("file:///home/me/a.html", "file:///etc/passwd"));
+        assert!(!ok("file:///home/me/a.html", "file://host/home/me/a.html"));
+        assert!(!ok("file:///home/me/a.html", "data:text/html,x"));
+        // anything else: the fragment only
+        assert!(ok("data:text/html,x", "data:text/html,x#f"));
+        assert!(!ok("data:text/html,x", "data:text/html,y"));
+        assert!(!ok("data:text/html,x", "about:blank"));
+        assert!(ok("about:blank", "about:blank#f"));
+        assert!(!ok("about:blank", "about:blank?q"));
+    }
+
+    #[test]
     fn mixed_content_and_files() {
         let https = u("https://a.example/x/page.html");
         assert!(may_request(&https, &u("http://b.example/m.js")).is_err());
@@ -403,6 +504,39 @@ mod tests {
         let file = u("file:///home/me/site/index.html");
         assert!(may_request(&file, &u("file:///home/me/site/js/a.mjs")).is_ok());
         assert!(may_request(&file, &file.join("../secret.txt").unwrap()).is_err());
+        // however the path is spelled: the loader decodes it before opening
+        for sneaky in [
+            "..%2fsecret.txt",
+            "..%2Fsecret.txt",
+            "%2e%2e%2fsecret.txt",
+            "js/..%2f..%2fsecret.txt",
+            ".%2e/secret.txt",
+            "%2E%2E/secret.txt",
+            "js/%2e%2e/%2e%2e/secret.txt",
+            "..%5csecret.txt",
+            "js/a.mjs%00.txt",
+            "//localhost/etc/passwd",
+            "/home/me/site/../secret.txt",
+            "/home/me/site/..%2fsecret.txt",
+        ] {
+            let target = file.join(sneaky).unwrap();
+            assert!(may_request(&file, &target).is_err(), "{sneaky} -> {target}");
+        }
+        for fine in [
+            "js/a.mjs",
+            "./js/../js/a.mjs",
+            "a%20b.json",
+            "caf%C3%A9.json",
+            "js/..a/b",
+        ] {
+            let target = file.join(fine).unwrap();
+            assert!(may_request(&file, &target).is_ok(), "{fine} -> {target}");
+        }
+        // a page whose own path needs decoding still reads its siblings
+        let spaced = u("file:///home/me/my%20site/index.html");
+        assert!(may_request(&spaced, &spaced.join("data.json").unwrap()).is_ok());
+        assert!(may_request(&spaced, &u("file:///home/me/my site/data.json")).is_ok());
+        assert!(may_request(&spaced, &u("file:///home/me/other/data.json")).is_err());
         assert!(may_request(&file, &u("file:///etc/passwd")).is_err());
         assert!(may_request(&file, &u("data:text/javascript,1")).is_ok());
     }

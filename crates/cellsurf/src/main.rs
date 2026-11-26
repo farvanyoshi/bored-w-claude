@@ -65,10 +65,20 @@ fn main() {
 
     if let Some(out) = &args.dump_png {
         let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
+        // Chromium and its child processes write their own diagnostics
+        // (D-Bus, TLS, GPU notices) to stdout/stderr. Here they would bury
+        // cellsurf's lines, so they go to the log file, as in interactive
+        // mode; cellsurf's own messages still reach the real stderr.
+        let real_stderr = if cfg!(feature = "cef") && engine_name(&args) == "cef" {
+            paths::redirect_stdio(&paths::data_dir().join("cellsurf.log"))
+        } else {
+            None
+        };
+        let say = |m: &str| paths::report(&real_stderr, m);
         let mut engine = match make_engine(&args, Arc::new(|| {})) {
             Ok(e) => e,
             Err(e) => {
-                eprintln!("cellsurf: {e}");
+                say(&format!("cellsurf: {e}"));
                 std::process::exit(1);
             }
         };
@@ -84,10 +94,11 @@ fn main() {
             out,
             Duration::from_millis(args.wait_ms),
             args.verbose,
+            &say,
         );
         engine.shutdown();
         if let Err(e) = r {
-            eprintln!("cellsurf: {e}");
+            say(&format!("cellsurf: {e}"));
             std::process::exit(1);
         }
         return;
@@ -159,14 +170,19 @@ fn start_session(args: &args::Args) -> Session {
 }
 
 /// Create the engine selected on the command line.
-fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine>, String> {
-    let which = args.engine.clone().unwrap_or_else(|| {
+/// The engine `--engine` (or the build's default) names.
+fn engine_name(args: &args::Args) -> String {
+    args.engine.clone().unwrap_or_else(|| {
         if cfg!(feature = "cef") {
             "cef".into()
         } else {
             "native".into()
         }
-    });
+    })
+}
+
+fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine>, String> {
+    let which = engine_name(args);
     match which.as_str() {
         #[cfg(feature = "cef")]
         "cef" => {

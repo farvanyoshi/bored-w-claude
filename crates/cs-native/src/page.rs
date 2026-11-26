@@ -417,6 +417,10 @@ pub(crate) struct Page {
     pub load_fired: bool,
     /// Event types with inline `on…` attributes in the document.
     pub inline_handlers: HashSet<String>,
+    /// Subresource URLs this page was refused, each reported once, and the
+    /// reports waiting for the console (drained by the tab).
+    refused: HashSet<String>,
+    pub blocked: Vec<String>,
     /// The `<base href>` has been applied.
     base_set: bool,
 }
@@ -539,6 +543,8 @@ impl Page {
             dcl_fired: !scripting,
             load_fired: !scripting,
             inline_handlers: HashSet::new(),
+            refused: HashSet::new(),
+            blocked: Vec::new(),
             base_set: false,
         };
         p.sync_resources(fetcher, dpr);
@@ -552,8 +558,28 @@ impl Page {
         }
     }
 
-    /// Fetch a script for element `n` (counted in the load progress).
+    /// May this page use `u` as a script, a style sheet or an image
+    /// ([`crate::cors::may_load`])? A refusal is reported once per URL.
+    fn may_load(&mut self, u: &Url) -> bool {
+        match crate::cors::may_load(&self.url, u) {
+            Ok(()) => true,
+            Err(why) => {
+                if self.refused.len() < 1000 && self.refused.insert(u.to_string()) {
+                    self.blocked.push(why);
+                }
+                false
+            }
+        }
+    }
+
+    /// Fetch a script for element `n` (counted in the load progress). A
+    /// script the page may not load fails at once.
     pub fn fetch_script(&mut self, fetcher: &Fetcher, n: NodeId, url: Url) {
+        if !self.may_load(&url) {
+            self.script_src
+                .insert(n, Err("blocked by the page's request policy".into()));
+            return;
+        }
         let mut r = Request::get(url);
         r.headers.set("Accept", "*/*");
         self.submit(fetcher, r, Res::Script(n));
@@ -609,6 +635,17 @@ impl Page {
     /// Forget a script request (aborted); a late response is dropped.
     pub fn cancel_js_fetch(&mut self, id: u64) {
         self.js_fetches.remove(&id);
+    }
+
+    /// Change the document's address without loading anything
+    /// (`pushState`, fragment navigation, history traversal within the
+    /// document). Relative URLs resolve against the new address from then
+    /// on, unless a `<base href>` fixed the base.
+    pub fn set_url(&mut self, url: Url) {
+        if !self.base_set {
+            self.base = url.clone();
+        }
+        self.url = url;
     }
 
     pub fn title(&self) -> String {
@@ -714,6 +751,9 @@ impl Page {
                     let Ok(u) = self.base.join(href.trim()) else {
                         continue;
                     };
+                    if !self.may_load(&u) {
+                        continue;
+                    }
                     let media = self.doc.attr(n, "media").map(str::to_string);
                     let key = u.to_string();
                     seen.insert(n);
@@ -794,7 +834,7 @@ impl Page {
         self.img_nodes.insert(n, (key.clone(), density));
         self.layout_dirty = true;
         if !self.images.contains_key(&key) {
-            if self.images.len() >= MAX_IMAGES {
+            if self.images.len() >= MAX_IMAGES || !self.may_load(&u) {
                 self.images.insert(key, Img::Failed);
                 return;
             }
@@ -813,10 +853,7 @@ impl Page {
         };
         let key = u.to_string();
         self.bg_urls.insert(raw.to_string(), key.clone());
-        if !self.images.contains_key(&key)
-            && self.images.len() < MAX_IMAGES
-            && matches!(u.scheme.as_str(), "http" | "https" | "data" | "file")
-        {
+        if !self.images.contains_key(&key) && self.images.len() < MAX_IMAGES && self.may_load(&u) {
             self.images.insert(key.clone(), Img::Pending);
             self.submit(fetcher, image_request(u), Res::Image(key));
         }
@@ -842,6 +879,9 @@ impl Page {
             let Ok(u) = base.join(&url) else { continue };
             if self.sheets.len() >= MAX_SHEETS {
                 break;
+            }
+            if !self.may_load(&u) {
+                continue;
             }
             let media = (!media.trim().is_empty()).then_some(media);
             self.sheets.push(Sheet {
@@ -898,6 +938,20 @@ impl Page {
             return None;
         }
         self.done += 1;
+        // A redirect may have led somewhere this page may not load from
+        // (an https page's script ending on http): check the final URL.
+        let result = match result {
+            Ok(r) if matches!(res, Res::Script(_) | Res::Sheet(_) | Res::Image(_)) => {
+                match crate::cors::may_load(&self.url, &r.url) {
+                    Ok(()) => Ok(r),
+                    Err(why) => Err(cs_net::http::NetError::new(
+                        cs_net::http::ErrorKind::Protocol,
+                        why,
+                    )),
+                }
+            }
+            other => other,
+        };
         let mut warn = match &result {
             Ok(r) if !r.ok() => Some(format!(
                 "Failed to load resource: the server responded with a status of {} ({}) {}",

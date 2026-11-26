@@ -137,6 +137,97 @@ mod tests {
     }
 
     #[test]
+    fn multibyte_characters_at_token_edges() {
+        // each of these used to slice a string inside a character
+        let doc = parse_document("<p é=1 →>x</p>", false);
+        let p = doc.descendants(ROOT).find(|&n| doc.is(n, "p")).unwrap();
+        assert_eq!(doc.attr(p, "é"), Some("1"));
+        assert_eq!(doc.attr(p, "→"), Some(""));
+        for html in [
+            "<!é→→→→→→ x>after",
+            "<!doctyp€ html>after",
+            "<title>a</é→→→→</title>b",
+            "<script>x</→→→→→→→→</script>y",
+            "<textarea></t€xtarea></textarea>",
+            "<p \u{10ffff}\u{10ffff}=\u{10ffff}>",
+            "<\u{fffd}>< \u{fffd}></\u{fffd}>",
+        ] {
+            let doc = parse_document(html, true);
+            assert!(doc.descendants(ROOT).count() > 0, "{html}");
+        }
+        let doc = parse_document("<title>a</é→→→→</title>b", false);
+        let t = doc.descendants(ROOT).find(|&n| doc.is(n, "title")).unwrap();
+        assert_eq!(doc.text_content(t), "a</é→→→→");
+    }
+
+    #[test]
+    fn hostile_markup_stays_linear() {
+        // misnested formatting: each <p> may rebuild at most three <b>
+        // (the "Noah's Ark clause"), not every <b> opened before it
+        let n = 4000;
+        let start = std::time::Instant::now();
+        let doc = parse_document(&"<b><p>".repeat(n), false);
+        let bs = doc.descendants(ROOT).filter(|&x| doc.is(x, "b")).count();
+        assert!(bs <= 4 * n + 4, "{bs} <b> elements for {n} in the source");
+        assert_eq!(doc.descendants(ROOT).filter(|&x| doc.is(x, "p")).count(), n);
+        // three identical entries survive, as the specification says
+        let d = parse_document("<b><b><b><b><p>x", false);
+        let p = d.descendants(ROOT).find(|&x| d.is(x, "p")).unwrap();
+        assert_eq!(d.ancestors(p).filter(|&x| d.is(x, "b")).count(), 4);
+        let d = parse_document("<b><b><b><b><p></p></b></b></b></b><i>x", false);
+        let i = d.descendants(ROOT).find(|&x| d.is(x, "i")).unwrap();
+        assert_eq!(d.ancestors(i).filter(|&x| d.is(x, "b")).count(), 0);
+        // different attributes are different entries
+        let d = parse_document("<b id=1><b id=2><b id=3><b id=4></p><p>x", false);
+        let p = d
+            .descendants(ROOT)
+            .filter(|&x| d.is(x, "p"))
+            .last()
+            .unwrap();
+        assert_eq!(d.ancestors(p).filter(|&x| d.is(x, "b")).count(), 4);
+
+        // a tag with very many attributes: the first of each name wins
+        let attrs: String = (0..200_000)
+            .map(|i| format!("a{}=v{i} ", i % 100_000))
+            .collect();
+        let d = parse_document(&format!("<p {attrs}>x"), false);
+        let p = d.descendants(ROOT).find(|&x| d.is(x, "p")).unwrap();
+        assert_eq!(d.attr(p, "a7"), Some("v7"));
+        assert_eq!(d.attr(p, "a99999"), Some("v99999"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn distinct_formatting_elements_stay_linear() {
+        // Noah's Ark only merges identical entries: formatting elements that
+        // all differ (here by id) were each compared with every earlier one,
+        // so nesting them was quadratic. At most MAX_TREE_DEPTH of them are
+        // kept active after the last marker (more could not be rebuilt as
+        // nesting anyway, the depth limit flattens them)
+        let n = 40_000;
+        let html: String = (0..n).map(|i| format!("<b id=x{i}>")).collect();
+        let start = std::time::Instant::now();
+        let doc = parse_document(&format!("{html}text"), false);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{n} nested formatting elements took {:?}",
+            start.elapsed()
+        );
+        assert_eq!(doc.descendants(ROOT).filter(|&x| doc.is(x, "b")).count(), n);
+        // a paragraph after them rebuilds at most MAX_TREE_DEPTH, the latest
+        let html: String = (0..600).map(|i| format!("<b id=y{i}>")).collect();
+        let d = parse_document(&format!("<p>{html}</p><p>x"), false);
+        let p = d
+            .descendants(ROOT)
+            .filter(|&x| d.is(x, "p"))
+            .last()
+            .unwrap();
+        let rebuilt: Vec<NodeId> = d.descendants(p).filter(|&x| d.is(x, "b")).collect();
+        assert_eq!(rebuilt.len(), builder::MAX_TREE_DEPTH);
+        assert_eq!(d.attr(rebuilt[0], "id"), Some("y88"));
+    }
+
+    #[test]
     fn nesting_is_capped() {
         // 100k unclosed divs: parsed in linear time, at most MAX_TREE_DEPTH deep
         let html = "<div>".repeat(100_000) + "x";

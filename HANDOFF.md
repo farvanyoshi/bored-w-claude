@@ -64,18 +64,18 @@ restart the work branch from `main` and open a new PR for the next stage.
 | PR #4 | stage 2a: the request policy engine and `fetch` |
 | PR #5 | stage 2b: XMLHttpRequest, `FormData`, `Blob`, text codecs |
 | PR #6 | stage 3: storage, MutationObserver, `matchMedia` changes, unhandled rejections (M8 complete) |
-| PR #7 | stage 4: kelp conformance round 1 (early-error pass `early.rs`, reserved words, strict-mode literal rules; test262 82.5% → 89.6%) |
+| PR #7 | stage 4: kelp conformance round 1 (early-error pass `early.rs`, reserved words, strict-mode literal rules; test262 82.5% → 89.6%) and the first audit fixes (failure report, generator start-up, generated Unicode tables; 92.9%) |
 
 **M8 (JavaScript and Web APIs in the native engine) and stage 4 (kelp
 conformance round 1) are complete. Next up: the four audit follow-ups
 (§4.9), then stage 5.**
 
-**Tests:** `cargo test --workspace --release` passes 197 tests.
+**Tests:** `cargo test --workspace --release` passes 198 tests.
 §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **89.6%** of 37,587 runnable
+**test262** (test262 `91c70759`): **92.9%** of 37,587 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 89.9%, language 91.0%, annexB 55.1%;
+- built-ins 93.0%, language 94.6%, annexB 55.1%;
 - module-code 93.0%, top-level-await 98.0%, dynamic-import 97.6%.
 
 ---
@@ -236,10 +236,10 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
-cargo test --workspace --release            # expect: all ok, 197 tests
+cargo test --workspace --release            # expect: all ok, 198 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
-    --baseline crates/kelp/test262/baseline.tsv     # ~20 s; must print "no regressions"
+    --baseline crates/kelp/test262/baseline.tsv     # ~100 s; must print "no regressions"
 ./target/release/cellsurf --demo            # terminal self-test (box follows the mouse)
 ./target/release/cellsurf --engine native https://example.com
 ```
@@ -262,7 +262,7 @@ Per-crate test counts at handoff:
 | cs-net | 7 + 2 server |
 | cs-paint | 1 |
 | cs-term | 26 |
-| kelp | 24 unit + 4 runner + 17 JS files + 6 modules |
+| kelp | 24 unit + 5 runner + 17 JS files + 6 modules |
 
 The e2e tests spawn the real binary in a pty. They take ~1–2 minutes and
 need nothing graphical.

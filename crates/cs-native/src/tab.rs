@@ -100,6 +100,22 @@ pub(crate) struct TabCore {
     tab_id: u64,
     session: Rc<RefCell<HashMap<String, crate::storage::Area>>>,
     storage_seen: u64,
+    /// The page on show is the error page of an engine failure
+    /// ([`TabCore::page_failed`]); if that fails too, nothing is shown.
+    showing_failure: bool,
+    /// Engine failures since the last navigation (only the first two are
+    /// reported, so a failure that keeps happening can't flood the shell).
+    failures: u32,
+}
+
+thread_local! {
+    static IN_TAB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Is the native engine handling a page on this thread? A panic meanwhile
+/// is caught and ends that page only ([`TabCore::contained`]).
+pub fn in_page_work() -> bool {
+    IN_TAB.with(|c| c.get())
 }
 
 fn esc(s: &str) -> String {
@@ -109,11 +125,30 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Test builds only: panic in `phase` when the page's URL asks for it with
+/// `?cs-panic=<phase>`, to test that a failure of the engine is contained.
+#[cfg(test)]
+fn test_panic(url: &str, phase: &str) {
+    if url.contains(&format!("cs-panic={phase}")) {
+        panic!("test panic in {phase}");
+    }
+}
+
 fn error_page(url: &str, msg: &str) -> String {
     format!(
         "<!doctype html><title>Can’t open page</title><body style=\"font-family:sans-serif;margin:3em;color:#333;line-height:1.5\">\
          <h1 style=\"font-size:1.5em\">This page couldn’t be loaded</h1><p><code>{}</code></p><p style=\"color:#a00\">{}</p>\
          <p style=\"color:#666\">cellsurf native engine — press <b>r</b> to retry, or <b>E</b> to open the page in Chromium.</p>",
+        esc(url),
+        esc(msg)
+    )
+}
+
+fn failure_page(url: &str, msg: &str) -> String {
+    format!(
+        "<!doctype html><title>Page failed</title><body style=\"font-family:sans-serif;margin:3em;color:#333;line-height:1.5\">\
+         <h1 style=\"font-size:1.5em\">The native engine failed on this page</h1><p><code>{}</code></p><p style=\"color:#a00\">{}</p>\
+         <p style=\"color:#666\">The page was stopped; other tabs are not affected. Press <b>r</b> to try again, or <b>E</b> to open the page in Chromium.</p>",
         esc(url),
         esc(msg)
     )
@@ -187,6 +222,8 @@ impl TabCore {
             tab_id,
             session: Rc::default(),
             storage_seen,
+            showing_failure: false,
+            failures: 0,
         }
     }
 
@@ -260,6 +297,115 @@ impl TabCore {
 
     // ------------------------------------------------------------ navigation
 
+    /// Run `f`, one step of handling this tab: parsing, style, layout,
+    /// paint, input, navigation. A panic in it (a bug in the engine that
+    /// some page reaches) ends the page instead of the browser; see
+    /// [`TabCore::page_failed`]. Nested calls leave it to the outermost.
+    pub(crate) fn contained<R>(&mut self, f: impl FnOnce(&mut TabCore) -> R) -> Option<R> {
+        let outer = IN_TAB.with(|c| c.replace(true));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        IN_TAB.with(|c| c.set(outer));
+        match r {
+            Ok(v) => Some(v),
+            Err(p) if outer => std::panic::resume_unwind(p),
+            Err(p) => {
+                self.page_failed(&cs_net::panic_text(p.as_ref()));
+                None
+            }
+        }
+    }
+
+    /// The engine failed on the current page. Its state (and its scripts'
+    /// state) can't be trusted any more, so the page goes; a plain error
+    /// page takes its place, the console and the shell are told, and the
+    /// address and history stay, so reloading works as usual.
+    fn page_failed(&mut self, what: &str) {
+        self.js = None;
+        self.nav = None;
+        self.page = None;
+        self.hover = None;
+        self.pressed = None;
+        self.focus = None;
+        self.find_matches.clear();
+        if self.hover_link.take().is_some() {
+            self.events.push(TabEvent::StatusText(None));
+        }
+        if self.editable {
+            self.editable = false;
+            self.events.push(TabEvent::EditableFocus(false));
+        }
+        self.failures += 1;
+        if self.failures <= 2 {
+            self.events.push(TabEvent::Console {
+                level: cs_api::LogLevel::Error,
+                message: format!("The native engine failed on this page and stopped it: {what}"),
+                source: String::new(),
+                line: 0,
+            });
+            self.events.push(TabEvent::Crashed(what.to_string()));
+        }
+        // the error page is plain HTML without scripts or subresources; if
+        // even that fails (in rendering, the next `contained` call catches
+        // it; in building it, this one does), the tab stays empty until the
+        // next navigation
+        if !self.showing_failure {
+            self.showing_failure = true;
+            let url = Url::parse(&self.url)
+                .unwrap_or_else(|_| Url::parse("about:blank").expect("about:blank is a valid URL"));
+            let html = failure_page(&self.url, what);
+            let dpr = self.scale();
+            let outer = IN_TAB.with(|c| c.replace(true));
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(test)]
+                test_panic(&self.url, "error-page");
+                Page::new(url, &html, &self.fetcher, dpr, false)
+            }));
+            IN_TAB.with(|c| c.set(outer));
+            if let Ok(page) = built {
+                self.title = page.title();
+                self.page = Some(page);
+                self.events.push(TabEvent::TitleChanged(self.title.clone()));
+            }
+        }
+        self.update_loading();
+    }
+
+    /// May content of the current page send the user to `url`: a link, a
+    /// form, `location`, `window.open`? A web page may not point the
+    /// browser at a local file (the user still can, from the address bar).
+    /// A refusal is reported in the console.
+    fn page_may_open(&mut self, url: &str) -> bool {
+        let Some(p) = &self.page else { return true };
+        let target = p.base.join(url.trim()).or_else(|_| Url::parse(url.trim()));
+        match target {
+            Ok(t) if t.scheme == "file" && p.url.scheme != "file" => {
+                self.events.push(TabEvent::Console {
+                    level: cs_api::LogLevel::Error,
+                    message: format!("Not allowed to load local resource: {t}"),
+                    source: String::new(),
+                    line: 0,
+                });
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// A navigation asked for by the page's content (see
+    /// [`TabCore::page_may_open`]).
+    fn nav_from_page(&mut self, url: &str, post: Option<(Vec<u8>, String)>, kind: NavKind) {
+        if self.page_may_open(url) {
+            self.start_nav(url, post, kind, None);
+        }
+    }
+
+    /// A new tab asked for by the page's content.
+    fn open_tab_from_page(&mut self, url: String, background: bool) {
+        if self.page_may_open(&url) {
+            self.events.push(TabEvent::OpenTab { url, background });
+        }
+    }
+
     fn start_nav(
         &mut self,
         url: &str,
@@ -312,7 +458,7 @@ impl TabCore {
                     self.index = self.history.len() - 1;
                     self.url = u.to_string();
                     if let Some(p) = self.page.as_mut() {
-                        p.url = u.clone();
+                        p.set_url(u.clone());
                     }
                     self.events.push(TabEvent::UrlChanged(self.url.clone()));
                     self.loading_event();
@@ -457,6 +603,8 @@ impl TabCore {
             }
         }
         let scripting = self.js.is_some();
+        #[cfg(test)]
+        test_panic(&final_url.to_string(), "parse");
         let mut page = Page::new(final_url.clone(), &html, &self.fetcher, dpr, scripting);
         self.doc_seq += 1;
         let entry = HistEntry {
@@ -494,6 +642,8 @@ impl TabCore {
         }
         self.title = page.title();
         self.page = Some(page);
+        self.showing_failure = false;
+        self.failures = 0;
         self.focus_value = None;
         self.hover = None;
         self.pressed = None;
@@ -537,6 +687,9 @@ impl TabCore {
             if let Some(p) = self.page.as_mut() {
                 warnings.extend(p.on_decoded(id, res));
             }
+        }
+        if let Some(p) = self.page.as_mut() {
+            warnings.append(&mut p.blocked);
         }
         for message in warnings {
             self.events.push(TabEvent::Console {
@@ -615,6 +768,13 @@ impl TabCore {
 
     fn render(&mut self) {
         let Some(p) = self.page.as_ref() else { return };
+        #[cfg(test)]
+        {
+            if !self.showing_failure {
+                test_panic(&self.url, "render");
+            }
+            test_panic(&self.url, "always");
+        }
         if !p.rendered && p.render_blocked() {
             return;
         }
@@ -1081,10 +1241,7 @@ impl TabCore {
                                 .unwrap_or(true);
                             if ok {
                                 if let Some(url) = self.link_for(t) {
-                                    self.events.push(TabEvent::OpenTab {
-                                        url,
-                                        background: true,
-                                    });
+                                    self.open_tab_from_page(url, true);
                                 }
                             }
                         }
@@ -1125,6 +1282,10 @@ impl TabCore {
     }
 
     pub fn mouse(&mut self, ev: &MouseInput) {
+        #[cfg(test)]
+        if !self.showing_failure {
+            test_panic(&self.url, "mouse");
+        }
         if self.page.is_none() {
             return;
         }
@@ -1167,10 +1328,7 @@ impl TabCore {
             }
             MouseKind::Up(MouseButton::Middle) => {
                 if let Some(url) = self.hit(ev.x, ev.y).and_then(|n| self.link_for(n)) {
-                    self.events.push(TabEvent::OpenTab {
-                        url,
-                        background: true,
-                    });
+                    self.open_tab_from_page(url, true);
                 }
             }
             MouseKind::Down(MouseButton::Back) => self.go(-1),
@@ -1265,17 +1423,11 @@ impl TabCore {
             .map(|t| t.eq_ignore_ascii_case("_blank"))
             .unwrap_or(false);
         if mods.ctrl || mods.meta {
-            self.events.push(TabEvent::OpenTab {
-                url,
-                background: true,
-            });
+            self.open_tab_from_page(url, true);
         } else if blank || mods.shift {
-            self.events.push(TabEvent::OpenTab {
-                url,
-                background: false,
-            });
+            self.open_tab_from_page(url, false);
         } else {
-            self.start_nav(&url, None, NavKind::Push, None);
+            self.nav_from_page(&url, None, NavKind::Push);
         }
     }
 
@@ -1527,25 +1679,21 @@ impl TabCore {
                     "POST into a new tab isn't supported; submitting here".into(),
                 )));
             }
-            self.start_nav(
+            self.nav_from_page(
                 &target.to_string(),
                 Some((
                     body.into_bytes(),
                     "application/x-www-form-urlencoded".into(),
                 )),
                 NavKind::Push,
-                None,
             );
         } else {
             target.query = Some(body);
             target.fragment = None;
             if blank {
-                self.events.push(TabEvent::OpenTab {
-                    url: target.to_string(),
-                    background: false,
-                });
+                self.open_tab_from_page(target.to_string(), false);
             } else {
-                self.start_nav(&target.to_string(), None, NavKind::Push, None);
+                self.nav_from_page(&target.to_string(), None, NavKind::Push);
             }
         }
     }
@@ -1862,7 +2010,7 @@ impl TabCore {
                     == u.without_fragment().to_string()
                     && p.url.fragment != u.fragment;
                 p.target = u.fragment.as_deref().and_then(|f| p.anchor(f));
-                p.url = u;
+                p.set_url(u);
                 p.scroll_y = restore;
                 p.clamp_scroll(vw, vh);
                 p.paint_dirty = true;
@@ -2234,98 +2382,102 @@ impl Tab for NativeTab {
     fn navigate(&mut self, url: &str) {
         self.core
             .borrow_mut()
-            .start_nav(url, None, NavKind::Push, None);
+            .contained(|c| c.start_nav(url, None, NavKind::Push, None));
     }
 
     fn go_back(&mut self) {
-        self.core.borrow_mut().go(-1);
+        self.core.borrow_mut().contained(|c| c.go(-1));
     }
 
     fn go_forward(&mut self) {
-        self.core.borrow_mut().go(1);
+        self.core.borrow_mut().contained(|c| c.go(1));
     }
 
     fn reload(&mut self, _ignore_cache: bool) {
-        let mut c = self.core.borrow_mut();
-        let url = c
-            .history
-            .get(c.index)
-            .map(|e| e.url.clone())
-            .unwrap_or_else(|| c.url.clone());
-        if url.is_empty() {
-            return;
-        }
-        let y = c.page.as_ref().map(|p| p.scroll_y);
-        c.start_nav(&url, None, NavKind::Replace, y);
-    }
-
-    fn stop(&mut self) {
-        let mut c = self.core.borrow_mut();
-        if c.nav.take().is_some() {
-            c.url = c
+        self.core.borrow_mut().contained(|c| {
+            let url = c
                 .history
                 .get(c.index)
                 .map(|e| e.url.clone())
-                .unwrap_or_default();
-            let u = c.url.clone();
-            c.events.push(TabEvent::UrlChanged(u));
-        }
-        if let Some(p) = c.page.as_mut() {
-            p.reqs.clear();
-            p.decodes.clear();
-            p.done = p.total;
-        }
-        c.update_loading();
+                .unwrap_or_else(|| c.url.clone());
+            if url.is_empty() {
+                return;
+            }
+            let y = c.page.as_ref().map(|p| p.scroll_y);
+            c.start_nav(&url, None, NavKind::Replace, y);
+        });
+    }
+
+    fn stop(&mut self) {
+        self.core.borrow_mut().contained(|c| {
+            if c.nav.take().is_some() {
+                c.url = c
+                    .history
+                    .get(c.index)
+                    .map(|e| e.url.clone())
+                    .unwrap_or_default();
+                let u = c.url.clone();
+                c.events.push(TabEvent::UrlChanged(u));
+            }
+            if let Some(p) = c.page.as_mut() {
+                p.reqs.clear();
+                p.decodes.clear();
+                p.done = p.total;
+            }
+            c.update_loading();
+        });
     }
 
     fn resize(&mut self, viewport: Viewport) {
-        let mut c = self.core.borrow_mut();
-        if c.viewport == viewport {
-            return;
-        }
-        c.viewport = viewport;
-        c.frame = Frame::new(viewport.width.max(1), viewport.height.max(1));
-        c.relayout_all();
-        if c.js_on() {
-            c.js_task(|js| {
-                js.simple(None, "resize", false, false);
-                js.media_changed();
-            });
-        }
-    }
-
-    fn set_active(&mut self, active: bool) {
-        if active {
-            self.core.borrow_mut().mark_paint();
-        }
-    }
-
-    fn mouse(&mut self, ev: &MouseInput) {
-        self.core.borrow_mut().mouse(ev);
-    }
-
-    fn key(&mut self, ev: &KeyInput) {
-        self.core.borrow_mut().key(ev);
-    }
-
-    fn insert_text(&mut self, text: &str) {
-        self.core.borrow_mut().insert_text(text);
-    }
-
-    fn set_zoom(&mut self, zoom: f32) {
-        let mut c = self.core.borrow_mut();
-        let z = zoom.clamp(0.25, 5.0);
-        if (c.zoom - z).abs() > 0.001 {
-            c.zoom = z;
+        self.core.borrow_mut().contained(|c| {
+            if c.viewport == viewport {
+                return;
+            }
+            c.viewport = viewport;
+            c.frame = Frame::new(viewport.width.max(1), viewport.height.max(1));
             c.relayout_all();
             if c.js_on() {
-                // zooming changes the viewport in CSS pixels
                 c.js_task(|js| {
                     js.simple(None, "resize", false, false);
                     js.media_changed();
                 });
             }
+        });
+    }
+
+    fn set_active(&mut self, active: bool) {
+        if active {
+            self.core.borrow_mut().contained(|c| c.mark_paint());
         }
+    }
+
+    fn mouse(&mut self, ev: &MouseInput) {
+        self.core.borrow_mut().contained(|c| c.mouse(ev));
+    }
+
+    fn key(&mut self, ev: &KeyInput) {
+        self.core.borrow_mut().contained(|c| c.key(ev));
+    }
+
+    fn insert_text(&mut self, text: &str) {
+        self.core.borrow_mut().contained(|c| c.insert_text(text));
+    }
+
+    fn set_zoom(&mut self, zoom: f32) {
+        self.core.borrow_mut().contained(|c| {
+            let z = zoom.clamp(0.25, 5.0);
+            if (c.zoom - z).abs() > 0.001 {
+                c.zoom = z;
+                c.relayout_all();
+                if c.js_on() {
+                    // zooming changes the viewport in CSS pixels
+                    c.js_task(|js| {
+                        js.simple(None, "resize", false, false);
+                        js.media_changed();
+                    });
+                }
+            }
+        });
     }
 
     fn zoom(&self) -> f32 {
@@ -2333,23 +2485,28 @@ impl Tab for NativeTab {
     }
 
     fn find(&mut self, query: &str, forward: bool, find_next: bool) {
-        self.core.borrow_mut().find(query, forward, find_next);
+        self.core
+            .borrow_mut()
+            .contained(|c| c.find(query, forward, find_next));
     }
 
     fn stop_find(&mut self, _clear_selection: bool) {
-        self.core.borrow_mut().stop_find();
+        self.core.borrow_mut().contained(|c| c.stop_find());
     }
 
     fn eval_js(&mut self, code: &str) -> u64 {
-        self.core.borrow_mut().eval(code)
+        self.core
+            .borrow_mut()
+            .contained(|c| c.eval(code))
+            .unwrap_or(0)
     }
 
     fn scroll_to_edge(&mut self, bottom: bool) {
-        self.core.borrow_mut().scroll_edge(bottom);
+        self.core.borrow_mut().contained(|c| c.scroll_edge(bottom));
     }
 
     fn request_hints(&mut self) {
-        self.core.borrow_mut().hints();
+        self.core.borrow_mut().contained(|c| c.hints());
     }
 
     fn respond_dialog(&mut self, _id: u64, _response: DialogResponse) {}
@@ -2360,13 +2517,13 @@ impl Tab for NativeTab {
 
     fn take_damage(&mut self) -> Vec<Rect> {
         let mut c = self.core.borrow_mut();
-        c.process();
+        c.contained(|c| c.process());
         std::mem::take(&mut c.damage)
     }
 
     fn poll_events(&mut self) -> Vec<TabEvent> {
         let mut c = self.core.borrow_mut();
-        c.process();
+        c.contained(|c| c.process());
         std::mem::take(&mut c.events)
     }
 

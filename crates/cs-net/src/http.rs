@@ -246,11 +246,19 @@ impl Conn {
     }
 
     fn read_line(&mut self) -> Result<String, NetError> {
+        // a chunk-size or trailer line; real ones are a few bytes
+        let too_long = || NetError::new(ErrorKind::Protocol, "line too long in a chunked body");
         loop {
             if let Some(i) = self.buf[self.pos..].windows(2).position(|w| w == b"\r\n") {
+                if i > MAX_LINE {
+                    return Err(too_long());
+                }
                 let line = String::from_utf8_lossy(&self.buf[self.pos..self.pos + i]).into_owned();
                 self.pos += i + 2;
                 return Ok(line);
+            }
+            if self.buf.len() - self.pos > MAX_LINE {
+                return Err(too_long());
             }
             if self.fill()? == 0 {
                 return Err(NetError::new(
@@ -287,6 +295,11 @@ impl Conn {
         }
     }
 }
+
+/// Longest line accepted in a chunked body (chunk sizes and trailers).
+const MAX_LINE: usize = 8 * 1024;
+/// Interim (1xx) responses accepted before the final one.
+const MAX_INTERIM: usize = 32;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct PoolKey {
@@ -340,6 +353,19 @@ impl Client {
                     let next = req.url.join(&loc).map_err(|e| {
                         NetError::new(ErrorKind::Protocol, format!("bad redirect: {e}"))
                     })?;
+                    // A server may send us to another http(s) URL and nowhere
+                    // else: following `Location: file:///…` or `data:…` would
+                    // give a web page, or a navigation, local or made-up content
+                    // under the server's say-so.
+                    if !matches!(next.scheme.as_str(), "http" | "https") {
+                        return Err(NetError::new(
+                            ErrorKind::Protocol,
+                            format!(
+                                "redirect from {} to a {}: URL is not allowed",
+                                req.url, next.scheme
+                            ),
+                        ));
+                    }
                     let keep_method = matches!(resp.status, 307 | 308) || (req.method == "HEAD");
                     if !keep_method {
                         req.method = "GET".into();
@@ -371,7 +397,10 @@ impl Client {
         match req.url.scheme.as_str() {
             "http" | "https" => self.http(req),
             "data" => crate::data::load_data_url(&req.url),
-            "file" => load_file(&req.url),
+            "file" => load_file(&req.url, self.max_body),
+            // test-only: a request that makes the worker panic
+            #[cfg(test)]
+            "panic" => panic!("test panic in a fetch worker"),
             "about" => Ok(Response {
                 url: req.url.clone(),
                 status: 200,
@@ -529,7 +558,7 @@ impl Client {
         add("Accept-Encoding", "gzip, deflate");
         add("Connection", "keep-alive");
         if req.cookies_allowed() {
-            if let Some(c) = self.cookies.lock().unwrap().header_for(url, false) {
+            if let Some(c) = crate::lock(&self.cookies).header_for(url, false) {
                 add("Cookie", &c);
             }
         }
@@ -546,11 +575,7 @@ impl Client {
             let reused;
             let mut conn = {
                 let pooled = if attempt == 0 {
-                    self.pool
-                        .lock()
-                        .unwrap()
-                        .get_mut(&key)
-                        .and_then(|v| v.pop())
+                    crate::lock(&self.pool).get_mut(&key).and_then(|v| v.pop())
                 } else {
                     None
                 };
@@ -580,7 +605,7 @@ impl Client {
             match result {
                 Ok((resp, keep)) => {
                     if keep {
-                        let mut pool = self.pool.lock().unwrap();
+                        let mut pool = crate::lock(&self.pool);
                         let v = pool.entry(key.clone()).or_default();
                         if v.len() < 6 {
                             v.push(conn);
@@ -596,6 +621,7 @@ impl Client {
     }
 
     fn read_response(&self, conn: &mut Conn, req: &Request) -> Result<(Response, bool), NetError> {
+        let mut interim = 0;
         let (status, status_text, version11, headers) = loop {
             let head = conn.read_head()?;
             let text = String::from_utf8_lossy(&head);
@@ -621,12 +647,21 @@ impl Client {
                 }
             }
             if (100..200).contains(&status) && status != 101 {
-                continue; // 100 Continue, 103 Early Hints
+                // 100 Continue, 103 Early Hints; a server could send them
+                // for ever
+                interim += 1;
+                if interim > MAX_INTERIM {
+                    return Err(NetError::new(
+                        ErrorKind::Protocol,
+                        "too many interim (1xx) responses",
+                    ));
+                }
+                continue;
             }
             break (status, reason, version == "HTTP/1.1", headers);
         };
         if req.cookies_allowed() {
-            let mut jar = self.cookies.lock().unwrap();
+            let mut jar = crate::lock(&self.cookies);
             for sc in headers.get_all("set-cookie") {
                 jar.set_from_header(&req.url, sc, false);
             }
@@ -655,7 +690,8 @@ impl Client {
                         while !conn.read_line()?.is_empty() {}
                         break;
                     }
-                    if body.len() + size > self.max_body {
+                    // (written so that a huge size can't wrap the sum)
+                    if size > self.max_body.saturating_sub(body.len()) {
                         return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
                     }
                     conn.read_exact_into(size, &mut body)?;
@@ -725,11 +761,27 @@ pub fn mime_from_path(path: &str) -> &'static str {
     }
 }
 
-fn load_file(url: &Url) -> Result<Response, NetError> {
+fn load_file(url: &Url, max_body: usize) -> Result<Response, NetError> {
     let path = url
         .to_file_path()
         .ok_or_else(|| NetError::new(ErrorKind::NotFound, url.to_string()))?;
-    if path.is_dir() {
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| NetError::new(ErrorKind::NotFound, format!("{}: {e}", path.display())))?;
+    // a device or a pipe never ends (or never answers): regular files and
+    // directories only
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(NetError::new(
+            ErrorKind::Unsupported,
+            format!("{}: not a regular file", path.display()),
+        ));
+    }
+    if meta.is_file() && meta.len() > max_body as u64 {
+        return Err(NetError::new(
+            ErrorKind::TooLarge,
+            format!("{}: too large", path.display()),
+        ));
+    }
+    if meta.is_dir() {
         // a simple directory listing
         let mut entries: Vec<String> = std::fs::read_dir(&path)
             .map_err(io_err)?
@@ -769,8 +821,17 @@ fn load_file(url: &Url) -> Result<Response, NetError> {
             redirected: false,
         });
     }
-    let body = std::fs::read(&path)
+    // read at most the limit, even if the file grows meanwhile
+    let mut body = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(max_body as u64 + 1).read_to_end(&mut body))
         .map_err(|e| NetError::new(ErrorKind::NotFound, format!("{}: {e}", path.display())))?;
+    if body.len() > max_body {
+        return Err(NetError::new(
+            ErrorKind::TooLarge,
+            format!("{}: too large", path.display()),
+        ));
+    }
     Ok(Response {
         url: url.clone(),
         status: 200,

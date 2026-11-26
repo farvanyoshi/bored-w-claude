@@ -9,7 +9,7 @@ use crate::crc32::Crc32;
 use crate::{zlib, CodecError, Result, RgbaImage};
 
 const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
-const MAX_PIXELS: u64 = 1 << 28;
+use crate::MAX_PIXELS;
 
 fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]])

@@ -57,10 +57,17 @@ wrap_app! {
             // Software output: every frame arrives through OnPaint.
             add("disable-gpu", None);
             add("disable-gpu-compositing", None);
-            // No keyring prompts, no background update traffic.
+            // No keyring prompts, and as little traffic the user did not ask
+            // for as Chromium allows: background fetches to Google services
+            // are off (more in `turn_off_background_traffic`; `disable-sync`
+            // stops a download from redirector.gvt1.com at start).
             add("password-store", Some("basic"));
             add("use-mock-keychain", None);
             add("disable-component-update", None);
+            add("disable-background-networking", None);
+            add("disable-domain-reliability", None);
+            add("disable-sync", None);
+            add("no-pings", None);
             add("no-first-run", None);
             add("no-default-browser-check", None);
             if self.config.headless {
@@ -83,10 +90,55 @@ wrap_browser_process_handler! {
     }
 
     impl BrowserProcessHandler {
+        fn on_context_initialized(&self) {
+            turn_off_background_traffic();
+        }
+
         fn on_schedule_message_pump_work(&self, delay_ms: i64) {
             self.pump.schedule(delay_ms);
         }
     }
+}
+
+/// Turn off the network activity Chromium starts on its own, before any
+/// page asks for anything (checked with a logging proxy: without these, a
+/// local page made it contact update.googleapis.com, redirector.gvt1.com,
+/// www.google.com and clients2.google.com within a second of starting, and
+/// probe dns.google directly). The switches in
+/// `on_before_command_line_processing` do not cover these; they are Local
+/// State preferences:
+/// - `component_updates.component_updates_enabled`: the component updater;
+/// - `network_time.network_time_queries_enabled`: clock checks against
+///   Google's time service;
+/// - `dns_over_https.mode`: the default "automatic" mode recognizes a public
+///   resolver in the system configuration (8.8.8.8, 1.1.1.1, ...) and probes
+///   that provider's DNS-over-HTTPS server with direct connections, which
+///   ignore a configured proxy. With it off, names are resolved by the system
+///   resolver, as everywhere else in cellsurf.
+fn turn_off_background_traffic() {
+    let Some(prefs) = preference_manager_get_global() else {
+        return;
+    };
+    let set = |name: &str, make: &dyn Fn(&Value) -> i32| {
+        let Some(mut value) = value_create() else {
+            return;
+        };
+        make(&value);
+        let mut error = CefString::from("");
+        let name = CefString::from(name);
+        if prefs.set_preference(Some(&name), Some(&mut value), Some(&mut error)) != 1 {
+            eprintln!("cellsurf: could not set the Chromium preference {name}: {error}");
+        }
+    };
+    set("component_updates.component_updates_enabled", &|v| {
+        v.set_bool(0)
+    });
+    set("network_time.network_time_queries_enabled", &|v| {
+        v.set_bool(0)
+    });
+    set("dns_over_https.mode", &|v| {
+        v.set_string(Some(&CefString::from("off")))
+    });
 }
 
 pub fn make_app(config: AppConfig, pump: Option<Arc<PumpState>>) -> App {

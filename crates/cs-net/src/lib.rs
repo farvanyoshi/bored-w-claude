@@ -21,3 +21,19 @@ pub mod url;
 
 pub use http::{Client, Headers, NetError, Request, Response};
 pub use url::Url;
+
+/// Lock `m` even if a thread panicked while it held the lock. What these
+/// locks guard (queues, the cookie jar, the connection pool) stays usable
+/// after a panic; refusing it would turn one failed request into a dead
+/// network.
+pub fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What a caught panic said, for an error message.
+pub fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into())
+}

@@ -707,12 +707,13 @@ fn errors_and_runaway_scripts_are_contained() {
 fn history_and_location() {
     let mut h = H::open(&[(
         "index.html",
-        r#"<script>var log = []; addEventListener('popstate', e => log.push('pop ' + JSON.stringify(e.state) + ' ' + location.pathname.split('/').pop()));</script>"#,
+        r#"<script>var log = []; addEventListener('popstate', e => log.push('pop ' + JSON.stringify(e.state) + ' ' + location.pathname.split('/').pop() + location.search));</script>"#,
     )]);
-    h.js("history.pushState({n: 1}, '', 'page2.html')");
-    assert!(h.url().ends_with("/page2.html"), "{}", h.url());
+    // a file: page may change its query and fragment, not its path
+    h.js("history.pushState({n: 1}, '', '?page=2')");
+    assert!(h.url().ends_with("/index.html?page=2"), "{}", h.url());
     assert_eq!(
-        h.js("location.href.endsWith('page2.html') && history.length"),
+        h.js("location.href.endsWith('?page=2') && history.length"),
         "2"
     );
     h.tab.go_back();
@@ -722,12 +723,187 @@ fn history_and_location() {
     h.pump();
     assert_eq!(
         h.js("log.join(' | ')"),
-        "pop null index.html | pop {\"n\":1} page2.html"
+        "pop null index.html | pop {\"n\":1} index.html?page=2"
     );
     let err = h
         .eval("history.pushState(null, '', 'https://example.com/')")
         .unwrap_err();
     assert!(err.contains("SecurityError"), "{err}");
+}
+
+/// `pushState` may change only what the HTML standard allows ("can have
+/// its URL rewritten"): path, query and fragment on http(s) pages, query
+/// and fragment on `file:` pages, the fragment elsewhere. Anything more
+/// would show a false address and, for `file:` pages, move the directory
+/// they may read.
+#[test]
+fn push_state_keeps_a_page_where_it_is() {
+    const TRY: &str = "var r = {}; function attempt(name, url) { try { history.pushState(null, '', url); r[name] = 'ok'; } catch (e) { r[name] = e.name; } }";
+    // a file: page
+    let script = format!(
+        r#"{OUT}{TRY}
+const read = (x) => x.text().then((v) => 'READ ' + v);
+attempt('abs', 'file:///etc/x');
+t('after_abs', fetch('file:///etc/hostname').then(read));
+attempt('parent', '../index2.html');
+t('after_parent', fetch('secret.txt').then(read));
+attempt('sibling', 'other.html');
+attempt('data', 'data:text/html,x');
+attempt('http', 'http://example.com/');
+attempt('query', '?q=1');
+attempt('fragment', '#f');
+"#
+    );
+    let page = format!("<!doctype html><script>{script}</script>");
+    let mut h = H::open(&[
+        ("site/index.html", page.as_str()),
+        ("secret.txt", "TOP SECRET"),
+    ]);
+    h.wait_js("Object.keys(out).length", "2");
+    assert_eq!(
+        h.js("['abs', 'parent', 'sibling', 'data', 'http', 'query', 'fragment'].map((k) => k + ' ' + r[k]).join(', ')"),
+        "abs SecurityError, parent SecurityError, sibling SecurityError, data SecurityError, http SecurityError, query ok, fragment ok"
+    );
+    assert_eq!(h.js("out.after_abs"), "TypeError: Failed to fetch");
+    assert_eq!(h.js("out.after_parent"), "TypeError: Failed to fetch");
+    assert!(h.url().ends_with("/site/index.html?q=1#f"), "{}", h.url());
+
+    // an http page
+    let (port, _seen) = serve(vec![route("/", "text/html", "", "<!doctype html><p>x")]);
+    let (_, other) = bind();
+    let mut h = open_port(port);
+    h.js(TRY);
+    for (name, url) in [
+        ("path", "'/a/b?c=1#d'".to_string()),
+        ("https", format!("'https://127.0.0.1:{port}/'")),
+        ("port", format!("'http://127.0.0.1:{other}/'")),
+        ("user", format!("'http://user@127.0.0.1:{port}/'")),
+        ("host", "'http://bank.example/login'".to_string()),
+        ("file", "'file:///etc/hostname'".to_string()),
+    ] {
+        h.js(&format!("attempt('{name}', {url})"));
+    }
+    assert_eq!(
+        h.js("['path', 'https', 'port', 'user', 'host', 'file'].map((k) => k + ' ' + r[k]).join(', ')"),
+        "path ok, https SecurityError, port SecurityError, user SecurityError, host SecurityError, file SecurityError"
+    );
+    assert_eq!(h.url(), format!("http://127.0.0.1:{port}/a/b?c=1#d"));
+    // relative URLs resolve against the new address from then on
+    assert_eq!(
+        h.js("var a = document.createElement('a'); a.href = 'x?y'; a.href"),
+        format!("http://127.0.0.1:{port}/a/x?y")
+    );
+
+    // a page without an origin
+    let mut h = H::open_url(
+        "data:text/html,<p>x</p>",
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.js(TRY);
+    h.js("attempt('about', 'about:blank'); attempt('other', 'data:text/html,y'); attempt('fragment', '#f')");
+    assert_eq!(
+        h.js("['about', 'other', 'fragment'].map((k) => k + ' ' + r[k]).join(', ')"),
+        "about SecurityError, other SecurityError, fragment ok"
+    );
+}
+
+/// A failure of the engine itself (a panic while parsing, rendering or
+/// handling input) ends that page, not the browser: the tab shows an error
+/// page and says so, can go on to other pages, and other tabs carry on.
+#[test]
+fn engine_failures_are_contained_to_the_page() {
+    let dir = fixture(&[
+        ("index.html", "<!doctype html><title>fine</title><p>fine"),
+        ("other.html", "<!doctype html><title>other</title><p>other"),
+    ]);
+    let base = format!("file://{}", dir.display());
+    let mut h = H::open_url(
+        &format!("{base}/index.html"),
+        dir.clone(),
+        NativeOptions::default(),
+    );
+    let mut second = h.open_tab(&format!("{base}/other.html"));
+    assert_eq!(h.js_in(&mut second, "document.title"), "other");
+
+    for phase in ["parse", "render", "mouse"] {
+        h.events.clear();
+        h.tab
+            .navigate(&format!("{base}/index.html?cs-panic={phase}"));
+        h.run_for(Duration::from_millis(100));
+        if phase == "mouse" {
+            h.mouse(MouseKind::Move, 10.0, 10.0, 0);
+            h.mouse(MouseKind::Down(MouseButton::Left), 10.0, 10.0, 1);
+        }
+        h.wait(&format!("the {phase} failure to be reported"), |h| {
+            h.events.iter().any(
+                |e| matches!(e, TabEvent::Crashed(m) if m.contains(&format!("test panic in {phase}"))),
+            )
+        });
+        h.wait("the error page", |h| h.core.borrow().is_settled());
+        assert!(
+            h.tab.title().contains("failed"),
+            "{phase}: {}",
+            h.tab.title()
+        );
+        assert!(
+            h.console()
+                .iter()
+                .any(|m| m.contains(&format!("test panic in {phase}"))),
+            "{phase}: {:?}",
+            h.console()
+        );
+        // the address stays, so reload and back work as usual
+        assert!(
+            h.url().ends_with(&format!("cs-panic={phase}")),
+            "{}",
+            h.url()
+        );
+        // the tab goes on to another page, with scripts
+        h.tab.navigate(&format!("{base}/other.html"));
+        h.wait("another page", |h| {
+            h.url().ends_with("/other.html") && h.core.borrow().is_settled()
+        });
+        assert_eq!(h.js("document.title + ' ' + (6 * 7)"), "other 42");
+        // and the other tab never noticed
+        assert_eq!(h.js_in(&mut second, "document.title"), "other");
+    }
+
+    // when even the error page fails, the tab stays empty: no loop
+    h.events.clear();
+    h.tab
+        .navigate(&format!("{base}/index.html?cs-panic=always"));
+    h.run_for(Duration::from_millis(300));
+    let crashes = h
+        .events
+        .iter()
+        .filter(|e| matches!(e, TabEvent::Crashed(_)))
+        .count();
+    assert_eq!(crashes, 2, "the page, then its error page");
+    h.tab.navigate(&format!("{base}/other.html"));
+    h.wait("another page after a double failure", |h| {
+        h.url().ends_with("/other.html") && h.core.borrow().is_settled()
+    });
+    assert_eq!(h.js("document.title"), "other");
+
+    // when building the error page fails too, the tab stays empty and works
+    h.events.clear();
+    h.tab.navigate(&format!(
+        "{base}/index.html?cs-panic=parse&cs-panic=error-page"
+    ));
+    h.run_for(Duration::from_millis(300));
+    let crashes = h
+        .events
+        .iter()
+        .filter(|e| matches!(e, TabEvent::Crashed(_)))
+        .count();
+    assert_eq!(crashes, 1);
+    assert_eq!(h.core.borrow().layout_dump(), "(no page)\n");
+    h.tab.navigate(&format!("{base}/other.html"));
+    h.wait("another page after a failed error page", |h| {
+        h.url().ends_with("/other.html") && h.core.borrow().is_settled()
+    });
+    assert_eq!(h.js("document.title"), "other");
 }
 
 #[test]
@@ -1244,6 +1420,300 @@ t('missing', fetch('nothing.json').then((r) => r.status));
     );
 }
 
+/// A `file:` page may read files in its own directory tree and nothing
+/// else, however the path is spelled.
+#[test]
+fn file_pages_cannot_escape_their_directory() {
+    let script = r#"
+const tries = {
+  enc_slash: '..%2fsecret.txt',
+  enc_slash_upper: '..%2Fsecret.txt',
+  all_encoded: '%2e%2e%2fsecret.txt',
+  nested: 'data/..%2f..%2fsecret.txt',
+  via_missing_dir: 'x/..%2f..%2f..%2fsecret.txt',
+  half_encoded_dots: '.%2e/secret.txt',
+  upper_dots: '%2E%2E/secret.txt',
+  nested_dots: 'data/%2e%2e/%2e%2e/secret.txt',
+  enc_backslash: '..%5csecret.txt',
+  plain: './data/../../secret.txt',
+  double_encoded: '..%252fsecret.txt',
+  nul: 'data/ok.json%00.txt',
+  absolute: 'file:///etc/hostname',
+  localhost: '//localhost/etc/hostname',
+};
+const read = (r) => r.text().then((x) => 'READ ' + x);
+t('ok', fetch('data/ok.json').then(read));
+t('ok_dot', fetch('./data/../data/ok.json').then(read));
+for (const name in tries) {
+  t(name, fetch(tries[name]).then(read));
+  try {
+    const x = new XMLHttpRequest();
+    x.open('GET', tries[name], false);
+    x.send();
+    out['xhr_' + name] = 'READ ' + x.responseText;
+  } catch (e) {
+    out['xhr_' + name] = e.name;
+  }
+}
+t('import_enc', import('./..%2fsecret.js').then((m) => 'READ ' + m.default));
+t('import_plain', import('../secret.js').then((m) => 'READ ' + m.default));
+window.total = 2 + 2 * Object.keys(tries).length + 2;
+"#;
+    let page = format!("<!doctype html><script>{OUT}{script}</script>");
+    let mut h = H::open(&[
+        ("site/index.html", page.as_str()),
+        ("site/data/ok.json", "inside"),
+        ("secret.txt", "TOP SECRET"),
+        ("secret.js", "export default 'TOP SECRET';"),
+    ]);
+    h.wait_js("Object.keys(out).length === total", "true");
+    assert_eq!(h.js("out.ok"), "READ inside");
+    assert_eq!(h.js("out.ok_dot"), "READ inside");
+    let leaked = h.js(
+        "Object.keys(out).filter((k) => !k.startsWith('ok') && out[k].startsWith('READ')).map((k) => k + '=' + out[k]).join('; ')",
+    );
+    assert_eq!(leaked, "", "a file outside the page's directory was read");
+    let console = h.console().join("\n");
+    assert!(
+        console.contains("Not allowed to load local resource"),
+        "{console}"
+    );
+}
+
+/// A server's redirect can't hand a page, or a navigation, a local file.
+#[test]
+fn redirects_cannot_reach_local_files() {
+    let dir = fixture(&[
+        ("local.js", "window.leaked = 'script ran';"),
+        ("local.css", "p { color: rgb(1, 2, 3) }"),
+        (
+            "secret.html",
+            "<!doctype html><title>secret</title><p>LOCAL SECRET",
+        ),
+    ]);
+    let to = |name: &str| format!("Location: file://{}/{name}\r\n", dir.display());
+    let (port, _seen) = serve(vec![
+        route(
+            "/",
+            "text/html",
+            "",
+            r#"<!doctype html><link rel=stylesheet href="/to-css"><p id=p>x</p><script src="/to-js"></script><script>window.done = 1;</script>"#,
+        ),
+        route("/to-js", "text/plain", &to("local.js"), "").status(302),
+        route("/to-css", "text/plain", &to("local.css"), "").status(302),
+        route("/to-page", "text/plain", &to("secret.html"), "").status(302),
+    ]);
+    let mut h = open_port(port);
+    h.wait_js("window.done", "1");
+    assert_eq!(h.js("typeof leaked"), "undefined");
+    assert_ne!(
+        h.js("getComputedStyle(document.getElementById('p')).color"),
+        "rgb(1, 2, 3)"
+    );
+    // a navigation through the redirect doesn't show the file either
+    h.tab.navigate(&format!("http://127.0.0.1:{port}/to-page"));
+    h.wait("the navigation to settle", |h| h.core.borrow().is_settled());
+    assert!(!h.url().starts_with("file:"), "{}", h.url());
+    let shown = h.js("document.documentElement ? document.documentElement.textContent : ''");
+    assert!(!shown.contains("LOCAL SECRET"), "{shown}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Scripts, style sheets and images named in the markup follow rules too:
+/// a web page gets nothing from the local disk, while a local page may use
+/// local files from anywhere (only *reading* them is restricted).
+#[test]
+fn web_pages_cannot_load_local_subresources() {
+    let png = cs_codec::png::encode_rgba(2, 2, &[200u8; 16], Default::default());
+    let dir = fixture(&[
+        ("shared/local.js", "window.leaked = 'script ran';"),
+        ("shared/local.css", "#p { color: rgb(1, 2, 3) }"),
+        ("shared/imported.css", "#q { color: rgb(4, 5, 6) }"),
+        ("site/placeholder.txt", ""),
+    ]);
+    std::fs::write(dir.join("shared/pixel.png"), &png).unwrap();
+    let markup = |base: &str| {
+        format!(
+            r#"<!doctype html>
+<link rel=stylesheet href="{base}/local.css">
+<style>@import "{base}/imported.css"; #b {{ background: url({base}/pixel.png) }}</style>
+<p id=p>x</p><p id=q>y</p><div id=b>z</div>
+<img id=i src="{base}/pixel.png">
+<script src="{base}/local.js"></script>
+<script>window.done = 1;</script>"#
+        )
+    };
+    const STATE: &str = "[typeof leaked, getComputedStyle(document.getElementById('p')).color, getComputedStyle(document.getElementById('q')).color, document.getElementById('i').naturalWidth].join(' | ')";
+
+    // a page from a web server
+    let shared = format!("file://{}/shared", dir.display());
+    let page = markup(&shared);
+    let (port, _seen) = serve(vec![route("/", "text/html", "", &page)]);
+    let mut h = open_port(port);
+    h.wait_js("window.done", "1");
+    h.run_for(Duration::from_millis(300));
+    let state = h.js(STATE);
+    assert!(
+        state.starts_with("undefined | ")
+            && !state.contains("rgb(1, 2, 3)")
+            && !state.contains("rgb(4, 5, 6)")
+            && state.ends_with(" | 0"),
+        "a web page used local files: {state}"
+    );
+    let console = h.console().join("\n");
+    for name in ["local.js", "local.css", "imported.css", "pixel.png"] {
+        assert!(
+            console.contains(&format!(
+                "Not allowed to load local resource: {shared}/{name}"
+            )),
+            "no refusal logged for {name}:\n{console}"
+        );
+    }
+
+    // a local page uses files from another directory
+    std::fs::write(dir.join("site/index.html"), markup("../shared")).unwrap();
+    let mut h = H::open_url(
+        &format!("file://{}/site/index.html", dir.display()),
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.wait_js("window.done", "1");
+    h.wait_js("document.getElementById('i').naturalWidth", "2");
+    assert_eq!(h.js(STATE), "string | rgb(1, 2, 3) | rgb(4, 5, 6) | 2");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Content of a web page can't send the user to a local file: not with a
+/// link, a form, `location` or `window.open`. The user still can, and a
+/// local page may link to local pages.
+#[test]
+fn web_pages_cannot_navigate_to_local_files() {
+    let dir = fixture(&[
+        (
+            "secret.html",
+            "<!doctype html><title>secret</title><p>LOCAL SECRET",
+        ),
+        (
+            "site/index.html",
+            r#"<!doctype html><a id=l href="other.html">other</a><a id=up href="../secret.html">up</a>"#,
+        ),
+        ("site/other.html", "<!doctype html><p>other page"),
+    ]);
+    let secret = format!("file://{}/secret.html", dir.display());
+    let page = format!(
+        r#"<!doctype html><p><a id=l href="{secret}">local</a> <a id=b href="{secret}" target=_blank>blank</a></p>
+<form id=f action="{secret}"><input name=q value=1></form>
+<form id=g action="{secret}" method=post><input name=q value=1></form>"#
+    );
+    let (port, _seen) = serve(vec![route("/", "text/html", "", &page)]);
+    let home = format!("http://127.0.0.1:{port}/");
+    let mut h = open_port(port);
+    let opened_local = |h: &H| {
+        h.events
+            .iter()
+            .any(|e| matches!(e, TabEvent::OpenTab { url, .. } if url.starts_with("file:")))
+    };
+    let settle = |h: &mut H| {
+        h.run_for(Duration::from_millis(150));
+        h.wait("the tab to settle", |h| h.core.borrow().is_settled());
+    };
+
+    h.js(&format!("location.href = {secret:?}; 1"));
+    settle(&mut h);
+    assert_eq!(h.url(), home, "location.href");
+    h.js(&format!("location.assign({secret:?}); 1"));
+    settle(&mut h);
+    assert_eq!(h.url(), home, "location.assign");
+    h.js(&format!("location.replace({secret:?}); 1"));
+    settle(&mut h);
+    assert_eq!(h.url(), home, "location.replace");
+    h.click("#l");
+    settle(&mut h);
+    assert_eq!(h.url(), home, "a link");
+    h.js("document.getElementById('f').submit(); 1");
+    settle(&mut h);
+    assert_eq!(h.url(), home, "a GET form");
+    h.js("document.getElementById('g').submit(); 1");
+    settle(&mut h);
+    assert_eq!(h.url(), home, "a POST form");
+    h.js(&format!("window.open({secret:?}); 1"));
+    settle(&mut h);
+    assert!(!opened_local(&h), "window.open");
+    h.click("#b");
+    settle(&mut h);
+    assert!(!opened_local(&h), "a target=_blank link");
+    // a middle click on the link
+    let at = h.js("(() => { const r = document.getElementById('l').getBoundingClientRect(); return (r.left + r.width / 2) + ',' + (r.top + r.height / 2); })()");
+    let (x, y) = at.split_once(',').unwrap();
+    let (x, y) = (x.parse::<f32>().unwrap(), y.parse::<f32>().unwrap());
+    h.mouse(MouseKind::Move, x, y, 0);
+    h.mouse(MouseKind::Down(MouseButton::Middle), x, y, 1);
+    h.mouse(MouseKind::Up(MouseButton::Middle), x, y, 1);
+    settle(&mut h);
+    assert!(!opened_local(&h), "a middle click");
+    assert_eq!(h.url(), home);
+    let console = h.console().join("\n");
+    assert!(
+        console.contains(&format!("Not allowed to load local resource: {secret}")),
+        "{console}"
+    );
+    assert!(!h
+        .js("document.documentElement.textContent")
+        .contains("LOCAL SECRET"));
+
+    // the user may still go there
+    h.tab.navigate(&secret);
+    h.wait("the local page", |h| {
+        h.url() == secret && h.core.borrow().is_settled()
+    });
+    h.wait_js("document.body.textContent.trim()", "LOCAL SECRET");
+
+    // and a local page may link to local pages, in its directory or not
+    let mut h = H::open_url(
+        &format!("file://{}/site/index.html", dir.display()),
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.click("#l");
+    h.wait("other.html", |h| {
+        h.url().ends_with("/site/other.html") && h.core.borrow().is_settled()
+    });
+    h.wait_js("document.body.textContent.trim()", "other page");
+    h.tab.go_back();
+    h.wait("index.html again", |h| {
+        h.url().ends_with("/site/index.html") && h.core.borrow().is_settled()
+    });
+    h.click("#up");
+    h.wait("secret.html", |h| h.url() == secret);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A script's cookie travels in the `Cookie` header of later requests: it
+/// must not be able to add header lines of its own.
+#[test]
+fn cookies_set_by_scripts_cannot_add_request_headers() {
+    let page = format!(
+        r#"<!doctype html><script>{OUT}
+document.cookie = "a\r\nX-Injected: 1=b";
+document.cookie = "c=d\r\nX-Injected: 2";
+document.cookie = "fine=yes";
+t('done', fetch('/check').then((r) => r.status));
+</script>"#
+    );
+    let (port, seen) = serve(vec![
+        route("/", "text/html", "", &page),
+        route("/check", "text/plain", "", "ok"),
+    ]);
+    let mut h = open_port(port);
+    h.wait_js("out.done", "200");
+    let head = hit(&seen, "GET /check").headers;
+    assert!(
+        !head.contains("x-injected"),
+        "a script added a request header:\n{head}"
+    );
+    assert!(head.contains("cookie: fine=yes"), "{head}");
+}
+
 #[test]
 fn xml_http_request() {
     // a server that accepts connections and never answers
@@ -1379,12 +1849,23 @@ out.afterHang = 'the script went on';
         "{console}"
     );
     assert!(!console.contains("stopped after"), "{console}");
-    // what the server got
-    let first = hit(&seen, "GET /data.json").headers;
+    // what the server got: several requests for /data.json run at once,
+    // so find the one that set X-Token rather than taking the first
+    let all: Vec<Hit> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|h| h.line == "GET /data.json")
+        .cloned()
+        .collect();
+    let first = all
+        .iter()
+        .find(|h| h.headers.contains("x-token: t\r\n"))
+        .unwrap_or_else(|| panic!("no request with X-Token: {all:?}"))
+        .headers
+        .clone();
     assert!(
-        first.contains("x-token: t\r\n")
-            && first.contains("cookie: sid=1")
-            && !first.contains("evil"),
+        first.contains("cookie: sid=1") && !first.contains("evil"),
         "{first}"
     );
     let posts: Vec<Hit> = seen

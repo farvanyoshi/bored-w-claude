@@ -1631,7 +1631,8 @@ fn n_history_length(vm: &mut Vm, _c: &Call) -> JsResult {
     ))
 }
 
-/// `pushState`/`replaceState` URL change (same origin only).
+/// `pushState`/`replaceState` URL change, within what
+/// [`crate::cors::can_rewrite_url`] allows.
 fn n_push_state(vm: &mut Vm, c: &Call) -> JsResult {
     let replace = truthy(&c.arg(1));
     let cur = page_mut(vm).url.clone();
@@ -1650,14 +1651,16 @@ fn n_push_state(vm: &mut Vm, c: &Call) -> JsResult {
             }
         }
     };
-    if target.origin() != cur.origin() {
+    if !crate::cors::can_rewrite_url(&cur, &target) {
         return Err(dom_err(
             vm,
             "SecurityError",
-            "A history state object with a different origin cannot be created",
+            &format!(
+                "A history state object with URL '{target}' cannot be created in a document with URL '{cur}'"
+            ),
         ));
     }
-    page_mut(vm).url = target.clone();
+    page_mut(vm).set_url(target.clone());
     push_action(
         vm,
         Action::PushState {
@@ -1892,13 +1895,7 @@ fn n_cookie(vm: &mut Vm, _c: &Call) -> JsResult {
     let v = host(vm)
         .env
         .as_ref()
-        .and_then(|e| {
-            e.client
-                .cookies
-                .lock()
-                .ok()
-                .and_then(|j| j.header_for(&url, true))
-        })
+        .and_then(|e| cs_net::lock(&e.client.cookies).header_for(&url, true))
         .unwrap_or_default();
     Ok(s(&v))
 }
@@ -1907,9 +1904,7 @@ fn n_set_cookie(vm: &mut Vm, c: &Call) -> JsResult {
     let v = arg_str(vm, c, 0)?;
     let url = page_mut(vm).url.clone();
     if let Some(e) = host(vm).env.as_ref() {
-        if let Ok(mut j) = e.client.cookies.lock() {
-            j.set_from_header(&url, &v, true);
-        }
+        cs_net::lock(&e.client.cookies).set_from_header(&url, &v, true);
     }
     Ok(Value::Undefined)
 }

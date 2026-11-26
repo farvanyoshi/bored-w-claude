@@ -1,6 +1,6 @@
 //! A backtracking regular-expression engine for ECMAScript patterns.
 //!
-//! The pattern is parsed into a [`Node`] tree, compiled to a small
+//! The pattern is parsed into a `Node` tree, compiled to a small
 //! instruction set and run by a backtracking matcher. The matcher keeps its
 //! choice points on an explicit stack (no recursion per character, so long
 //! inputs can't overflow the Rust stack) and has a step budget against

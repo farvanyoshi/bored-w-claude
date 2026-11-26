@@ -11,7 +11,7 @@ const ZIGZAG: [usize; 64] = [
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-const MAX_PIXELS: u64 = 1 << 28;
+use crate::MAX_PIXELS;
 
 #[derive(Clone)]
 struct Huffman {
@@ -38,6 +38,11 @@ impl Huffman {
             let n = counts[len - 1] as i32;
             h.valptr[len] = k;
             h.mincode[len] = code;
+            // more codes of this length than the code space has left: a
+            // corrupt table, which would index past the lookup table below
+            if code + n > 1 << len {
+                return Err(CodecError::Invalid("huffman table"));
+            }
             if n > 0 {
                 for i in 0..n {
                     if len <= 9 {
@@ -123,16 +128,22 @@ impl<'a> Bits<'a> {
         self.bits(1) == 1
     }
 
-    fn receive_extend(&mut self, s: u32) -> i32 {
+    /// Read an `s`-bit coefficient. `s` comes from a Huffman table, so a
+    /// corrupt file can make it anything up to 255; JPEG never needs more
+    /// than 16 (and `bits` can't give more than the 25 it buffers).
+    fn receive_extend(&mut self, s: u32) -> Result<i32> {
         if s == 0 {
-            return 0;
+            return Ok(0);
+        }
+        if s > 16 {
+            return Err(CodecError::Invalid("coefficient size out of range"));
         }
         let v = self.bits(s) as i32;
-        if v < (1 << (s - 1)) {
+        Ok(if v < (1 << (s - 1)) {
             v - (1 << s) + 1
         } else {
             v
-        }
+        })
     }
 
     fn decode(&mut self, h: &Huffman) -> Result<u8> {
@@ -394,6 +405,11 @@ pub fn decode(data: &[u8]) -> Result<RgbaImage> {
                 let se = *seg.get(p + 1).ok_or(CodecError::Truncated)? as usize;
                 let a = *seg.get(p + 2).ok_or(CodecError::Truncated)?;
                 let (ah, al) = ((a >> 4) as u32, (a & 15) as u32);
+                // successive approximation shifts coefficients by up to 13
+                // bits; more would overflow them
+                if ah > 13 || al > 13 {
+                    return Err(CodecError::Invalid("successive approximation out of range"));
+                }
                 let scan_start = pos + len;
                 let end = decode_scan(
                     f,
@@ -456,7 +472,7 @@ fn decode_scan(
                 .as_ref()
                 .ok_or(CodecError::Invalid("missing AC table"))?;
             let t = bits.decode(dc)? as u32;
-            comp.dc_pred += bits.receive_extend(t);
+            comp.dc_pred += bits.receive_extend(t)?;
             coefs[0] = comp.dc_pred as i16;
             let mut k = 1;
             while k < 64 {
@@ -473,7 +489,7 @@ fn decode_scan(
                 if k > 63 {
                     break;
                 }
-                coefs[ZIGZAG[k]] = bits.receive_extend(s) as i16;
+                coefs[ZIGZAG[k]] = bits.receive_extend(s)? as i16;
                 k += 1;
             }
             return Ok(());
@@ -485,7 +501,7 @@ fn decode_scan(
                     .as_ref()
                     .ok_or(CodecError::Invalid("missing DC table"))?;
                 let t = bits.decode(dc)? as u32;
-                comp.dc_pred += bits.receive_extend(t);
+                comp.dc_pred += bits.receive_extend(t)?;
                 coefs[0] = (comp.dc_pred << al) as i16;
             } else if bits.bit() {
                 coefs[0] |= (1 << al) as i16;
@@ -518,7 +534,7 @@ fn decode_scan(
                     if k > 63 {
                         break;
                     }
-                    coefs[ZIGZAG[k]] = (bits.receive_extend(s) << al) as i16;
+                    coefs[ZIGZAG[k]] = (bits.receive_extend(s)? << al) as i16;
                     k += 1;
                 }
             }

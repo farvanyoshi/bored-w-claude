@@ -491,6 +491,43 @@ impl Parser {
         }
     }
 
+    /// Add a formatting element to the list of active ones. At most three
+    /// entries with the same name and attributes are kept after the last
+    /// marker (the specification's "Noah's Ark clause"); without it, input
+    /// like `<b><p><b><p>…` makes every paragraph rebuild every earlier
+    /// `<b>`, which is quadratic in time and memory.
+    ///
+    /// Entries that all differ (`<b id=1><b id=2>…`) escape that clause, and
+    /// each new one was compared with all the others: quadratic again. So,
+    /// like the tree depth, the entries after the last marker are limited to
+    /// [`MAX_TREE_DEPTH`], the earliest going first; more could not be rebuilt
+    /// as nesting anyway, the depth limit flattens them.
+    fn push_formatting(&mut self, el: NodeId, name: String, attrs: Vec<Attr>) {
+        let start = self
+            .formatting
+            .iter()
+            .rposition(|e| e.is_none())
+            .map_or(0, |i| i + 1);
+        let mut first = None;
+        let mut same = 0;
+        for i in start..self.formatting.len() {
+            if matches!(&self.formatting[i], Some((_, n, a)) if *n == name && *a == attrs) {
+                first.get_or_insert(i);
+                same += 1;
+            }
+        }
+        match first {
+            Some(i) if same >= 3 => {
+                self.formatting.remove(i);
+            }
+            _ if self.formatting.len() - start >= MAX_TREE_DEPTH => {
+                self.formatting.remove(start);
+            }
+            _ => {}
+        }
+        self.formatting.push(Some((el, name, attrs)));
+    }
+
     fn reconstruct_formatting(&mut self, doc: &mut Document) {
         if self.formatting.is_empty() {
             return;
@@ -1029,12 +1066,12 @@ impl Parser {
                 }
                 self.reconstruct_formatting(doc);
                 let el = self.insert_element(doc, n, attrs.clone(), Namespace::Html);
-                self.formatting.push(Some((el, name.clone(), attrs)));
+                self.push_formatting(el, name.clone(), attrs);
             }
             _ if FORMATTING.contains(&n) => {
                 self.reconstruct_formatting(doc);
                 let el = self.insert_element(doc, n, attrs.clone(), Namespace::Html);
-                self.formatting.push(Some((el, name.clone(), attrs)));
+                self.push_formatting(el, name.clone(), attrs);
             }
             "applet" | "marquee" | "object" => {
                 self.reconstruct_formatting(doc);

@@ -5,7 +5,7 @@
 //! document, `cs-css` computes styles, `cs-layout` builds fragments and
 //! `cs-paint` rasterizes them with `cs-gfx`/`cs-font`; images are decoded
 //! by `cs-codec` on a worker pool. Pages run their JavaScript on our own
-//! kelp engine ([`js`]): one VM per document, a DOM self-hosted in
+//! kelp engine (`js`): one VM per document, a DOM self-hosted in
 //! `js/dom.js`, terminal input dispatched as DOM events.
 
 mod cors;
@@ -55,6 +55,19 @@ pub(crate) struct Shared {
 
 pub type DecodeResult = (u64, Result<cs_codec::RgbaImage, String>);
 
+thread_local! {
+    /// This thread catches its own panics (a worker).
+    static CONTAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Will a panic on this thread be caught and turned into an error for one
+/// page, request or image? True while the engine handles a page (scripts
+/// included) and on the network and decoder threads. A panic hook uses it to tell these from a
+/// crash of the browser itself.
+pub fn panic_is_contained() -> bool {
+    in_js_task() || tab::in_page_work() || CONTAINED.with(|c| c.get()) || cs_net::fetch::in_worker()
+}
+
 /// Image decoding on worker threads (large JPEGs take 100+ ms).
 pub(crate) struct Decoder {
     tx: Mutex<Option<Sender<(u64, Vec<u8>)>>>,
@@ -73,12 +86,25 @@ impl Decoder {
             let waker = waker.clone();
             std::thread::Builder::new()
                 .name(format!("decode-{i}"))
-                .spawn(move || loop {
-                    let job = rx.lock().unwrap().recv();
-                    let Ok((id, bytes)) = job else { break };
-                    let r = cs_codec::decode_image(&bytes).map_err(|e| format!("{e:?}"));
-                    results.lock().unwrap().push((id, r));
-                    waker();
+                .spawn(move || {
+                    CONTAINED.with(|c| c.set(true));
+                    loop {
+                        let job = cs_net::lock(&rx).recv();
+                        let Ok((id, bytes)) = job else { break };
+                        // a decoder panic on a hostile image fails that
+                        // image, not the thread
+                        let r = std::panic::catch_unwind(|| {
+                            cs_codec::decode_image(&bytes).map_err(|e| format!("{e:?}"))
+                        })
+                        .unwrap_or_else(|p| {
+                            Err(format!(
+                                "internal error: {}",
+                                cs_net::panic_text(p.as_ref())
+                            ))
+                        });
+                        cs_net::lock(&results).push((id, r));
+                        waker();
+                    }
                 })
                 .expect("spawn decoder");
         }
@@ -91,24 +117,24 @@ impl Decoder {
 
     pub fn submit(&self, bytes: Vec<u8>) -> u64 {
         let id = {
-            let mut n = self.next.lock().unwrap();
+            let mut n = cs_net::lock(&self.next);
             *n += 1;
             *n
         };
-        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+        if let Some(tx) = cs_net::lock(&self.tx).as_ref() {
             let _ = tx.send((id, bytes));
         }
         id
     }
 
     pub fn take(&self) -> Vec<DecodeResult> {
-        std::mem::take(&mut *self.results.lock().unwrap())
+        std::mem::take(&mut *cs_net::lock(&self.results))
     }
 }
 
 impl Drop for Decoder {
     fn drop(&mut self) {
-        self.tx.lock().unwrap().take();
+        cs_net::lock(&self.tx).take();
     }
 }
 
@@ -165,7 +191,7 @@ impl Engine for NativeEngine {
     fn pump(&mut self) {
         for t in self.live() {
             if let Ok(mut c) = t.try_borrow_mut() {
-                c.process();
+                c.contained(|c| c.process());
             }
         }
     }

@@ -74,6 +74,11 @@ pub enum ImageFormat {
     Unknown,
 }
 
+/// The largest image, in pixels, that the decoders accept: 64 megapixels,
+/// which is 256 MiB once decoded to RGBA. A header can claim any size, so
+/// every decoder checks this before it allocates.
+pub const MAX_PIXELS: u64 = 1 << 26;
+
 pub fn sniff_image(data: &[u8]) -> ImageFormat {
     if png::is_png(data) {
         ImageFormat::Png

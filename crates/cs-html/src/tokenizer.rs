@@ -218,7 +218,7 @@ impl Tokenizer {
         &self.input[self.pos..]
     }
 
-    /// Skip a single leading newline (after <pre>, <textarea>, <listing>).
+    /// Skip a single leading newline (after `<pre>`, `<textarea>`, `<listing>`).
     pub fn skip_newline(&mut self) {
         if self.rest().starts_with('\n') {
             self.pos += 1;
@@ -274,7 +274,8 @@ impl Tokenizer {
             let j = i + off;
             let after = j + 2;
             if rest.len() >= after + lower_name.len()
-                && rest[after..after + lower_name.len()].eq_ignore_ascii_case(&lower_name)
+                && bytes[after..after + lower_name.len()]
+                    .eq_ignore_ascii_case(lower_name.as_bytes())
                 && matches!(
                     bytes.get(after + lower_name.len()),
                     None | Some(b' ' | b'\t' | b'\n' | b'\x0C' | b'/' | b'>')
@@ -353,7 +354,7 @@ impl Tokenizer {
                 self.pos = body_start + used;
                 return Some(Token::Comment(text));
             }
-            if rest.len() >= 9 && rest[2..9].eq_ignore_ascii_case("doctype") {
+            if rest.len() >= 9 && rest.as_bytes()[2..9].eq_ignore_ascii_case(b"doctype") {
                 let end = rest.find('>').unwrap_or(rest.len());
                 let name = rest[9..end]
                     .split_ascii_whitespace()
@@ -420,6 +421,9 @@ impl Tokenizer {
             s[start..i].to_ascii_lowercase()
         };
         let mut attrs: Vec<Attr> = Vec::new();
+        // names seen so far, once a tag has enough attributes that scanning
+        // the list for each new one would be quadratic
+        let mut seen: Option<std::collections::HashSet<String>> = None;
         let mut self_closing = false;
         loop {
             // skip whitespace
@@ -443,9 +447,9 @@ impl Tokenizer {
                 }
                 continue;
             }
-            // attribute name (first char may be '=')
+            // attribute name (first char may be '=', or longer than a byte)
             let an_start = i;
-            i += 1;
+            i += s[i..].chars().next().map_or(1, char::len_utf8);
             while i < s.len() {
                 let ch = s[i..].chars().next().unwrap();
                 if is_ws(ch) || ch == '/' || ch == '>' || ch == '=' {
@@ -492,7 +496,14 @@ impl Tokenizer {
                     None => {}
                 }
             }
-            if !attrs.iter().any(|a| a.name == aname) {
+            if attrs.len() == 32 && seen.is_none() {
+                seen = Some(attrs.iter().map(|a| a.name.clone()).collect());
+            }
+            let duplicate = match &mut seen {
+                Some(set) => !set.insert(aname.clone()),
+                None => attrs.iter().any(|a| a.name == aname),
+            };
+            if !duplicate {
                 attrs.push(Attr { name: aname, value });
             }
         }

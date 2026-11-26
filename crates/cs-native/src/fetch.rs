@@ -299,6 +299,13 @@ impl FetchPlan {
                 let Ok(next) = self.url.join(location) else {
                     return fail(format!("{}: bad redirect location {location:?}", self.url));
                 };
+                // Fetch: a redirect to any other scheme is a network error
+                if !matches!(next.scheme.as_str(), "http" | "https") {
+                    return fail(format!(
+                        "{} was redirected to {next}, which is not an HTTP(S) URL",
+                        self.url
+                    ));
+                }
                 self.hops += 1;
                 let becomes_get = (matches!(status, 301 | 302) && self.method == "POST")
                     || (status == 303 && !matches!(self.method.as_str(), "GET" | "HEAD"));
@@ -587,6 +594,26 @@ mod tests {
         )));
         assert_eq!(next.method, "GET", "nothing unsafe left, so no preflight");
         assert!(!next.headers.has("authorization"));
+    }
+
+    #[test]
+    fn redirects_lead_to_http_only() {
+        // Fetch: a redirect to anything but http(s) is a network error, even
+        // to a scheme that could be fetched directly (data:)
+        let page = u(PAGE);
+        for loc in [
+            "data:text/plain,hi",
+            "file:///etc/hostname",
+            "about:blank",
+            "javascript:1",
+            "ftp://a.example/",
+        ] {
+            let s = spec("GET", "https://a.example/r", &[]);
+            let (mut plan, _) = FetchPlan::start(s, &page);
+            let step = plan.on_response(resp("https://a.example/r", 302, &[("Location", loc)]));
+            let e = done(step).unwrap_err();
+            assert!(e.contains("not an HTTP"), "{loc}: {e}");
+        }
     }
 
     #[test]

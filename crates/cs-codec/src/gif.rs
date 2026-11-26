@@ -65,7 +65,8 @@ fn lzw_decode(data: &[u8], min_size: u8, npixels: usize) -> Vec<u8> {
         first[i] = i as u8;
         len[i] = 1;
     }
-    let mut out = Vec::with_capacity(npixels);
+    // grown as data arrives: the size comes from the file
+    let mut out = Vec::with_capacity(npixels.min(1 << 20));
     let mut code_size = min_size + 1;
     let mut next = eoi + 1;
     let mut prev: Option<u32> = None;
@@ -132,10 +133,10 @@ fn lzw_decode(data: &[u8], min_size: u8, npixels: usize) -> Vec<u8> {
 /// Decode up to `max_frames` frames, composited onto the logical screen.
 pub fn decode_frames(data: &[u8], max_frames: usize) -> Result<Vec<Frame>> {
     let (sw, sh) = dimensions(data)?;
-    if sw == 0 || sh == 0 || sw as u64 * sh as u64 > (1 << 26) {
+    if sw == 0 || sh == 0 || sw as u64 * sh as u64 > crate::MAX_PIXELS {
         return Err(CodecError::TooLarge);
     }
-    let flags = data[10];
+    let flags = *data.get(10).ok_or(CodecError::Truncated)?;
     let mut pos = 13;
     let read_table = |pos: &mut usize, n: usize| -> Result<Vec<[u8; 3]>> {
         let bytes = data.get(*pos..*pos + 3 * n).ok_or(CodecError::Truncated)?;
@@ -181,6 +182,11 @@ pub fn decode_frames(data: &[u8], max_frames: usize) -> Result<Vec<Frame>> {
                 let fh = u16::from_le_bytes([d[6], d[7]]) as u32;
                 let fflags = d[8];
                 pos += 10;
+                // a frame may be larger than the screen (it is clipped), but
+                // its size is still what the decompressor allocates for
+                if fw as u64 * fh as u64 > crate::MAX_PIXELS {
+                    return Err(CodecError::TooLarge);
+                }
                 let local = if fflags & 0x80 != 0 {
                     Some(read_table(&mut pos, 2 << (fflags & 7))?)
                 } else {
