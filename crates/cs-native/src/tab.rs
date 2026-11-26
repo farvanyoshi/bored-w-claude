@@ -25,7 +25,7 @@ use cs_net::fetch::{FetchResult, Fetcher};
 use cs_net::http::Request;
 use cs_net::url::Url;
 
-use crate::js::{mods_bits, Js};
+use crate::js::{mods_bits, Js, FRAME};
 use crate::page::Page;
 use crate::{Decoder, Shared};
 
@@ -84,6 +84,8 @@ pub(crate) struct TabCore {
     find_index: usize,
     next_js: u64,
     last_render: Instant,
+    /// When the last `scroll` event was fired (at most one per frame).
+    last_scroll_event: Instant,
     restyle_at: Option<Instant>,
     closed: bool,
     /// The page's JavaScript (None when off, or after the engine failed).
@@ -212,6 +214,7 @@ impl TabCore {
             find_index: 0,
             next_js: 1,
             last_render: Instant::now() - Duration::from_secs(1),
+            last_scroll_event: Instant::now() - Duration::from_secs(1),
             restyle_at: None,
             closed: false,
             js: None,
@@ -703,6 +706,7 @@ impl TabCore {
         }
         self.pump_frames();
         self.render();
+        self.notice_scroll();
         self.update_loading();
     }
 
@@ -715,6 +719,11 @@ impl TabCore {
         }
         if !p.rendered {
             t = Some(Instant::now() + Duration::from_millis(50));
+        }
+        // moved since scripts were last told: a `scroll` event is due
+        if self.scroll_moved() {
+            let at = self.last_scroll_event + FRAME;
+            t = Some(t.map_or(at, |x| x.min(at)));
         }
         if let Some(j) = self.js_wakeup() {
             t = Some(t.map_or(j, |x| x.min(j)));
@@ -1385,9 +1394,33 @@ impl TabCore {
         }
     }
 
+    /// Tell scripts the page scrolled to where it is now.
     fn fire_scroll(&mut self) {
+        self.last_scroll_event = Instant::now();
+        if let Some(p) = self.page.as_mut() {
+            p.scroll_fired = (p.scroll_x, p.scroll_y);
+        }
         if self.js_wants("scroll") {
             self.js_task(|js| js.simple(Some(cs_dom::ROOT), "scroll", true, false));
+        }
+    }
+
+    /// Has the page moved since scripts were last told?
+    fn scroll_moved(&self) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(|p| (p.scroll_x, p.scroll_y) != p.scroll_fired)
+    }
+
+    /// Browsers fire `scroll` whenever the position changes, whatever moved
+    /// it: find, fragment and history navigation, focus, Home/End, scripts
+    /// (`scrollTo`, `scrollIntoView`), a relayout that clamped it. Checked
+    /// on each turn of the loop, at most once per frame (a listener that
+    /// scrolls again gets one event per frame, not a busy loop); the wheel
+    /// and arrow keys fire theirs at once.
+    fn notice_scroll(&mut self) {
+        if self.scroll_moved() && self.last_scroll_event.elapsed() >= FRAME {
+            self.fire_scroll();
         }
     }
 

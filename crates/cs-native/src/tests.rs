@@ -2386,3 +2386,90 @@ fn async_module_runs_after_parsing_and_before_load() {
         "classic inline | dep | async module | load"
     );
 }
+
+/// Browsers fire `scroll` whenever the scroll position changes, whatever
+/// moved it: fragment navigation, `scrollIntoView()`, `scrollTo()`,
+/// find-in-page, Home/End, history traversal; and one event per change,
+/// also for the wheel and arrow keys, which already fired one.
+#[test]
+fn every_scroll_position_change_fires_scroll() {
+    /// Do `act`; then exactly one more `scroll` event must arrive and the
+    /// page must have moved.
+    fn scrolls(h: &mut H, n: &mut u32, what: &str, act: impl FnOnce(&mut H)) {
+        let before = h.js("scrollY");
+        act(h);
+        *n += 1;
+        let want = n.to_string();
+        // dispatched on a later turn of the event loop, as in browsers
+        let start = Instant::now();
+        loop {
+            let got = h.js("n");
+            if got == want {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{what}: {got} scroll events, wanted {want}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.run_for(Duration::from_millis(30));
+        assert_eq!(h.js("n"), want, "{what}: more than one scroll event");
+        assert_ne!(h.js("scrollY"), before, "{what}: the page did not move");
+    }
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><body style="margin:0"><div style="height:3000px">top</div>
+<p id="far">far away</p><div style="height:3000px"></div>
+<script>window.n = 0; addEventListener('scroll', () => { n++; });</script>"#,
+    )]);
+    h.run_for(Duration::from_millis(30));
+    assert_eq!(h.js("n + ' ' + scrollY"), "0 0", "loading fires none");
+    let mut n = 0;
+    let n = &mut n;
+    scrolls(&mut h, n, "location.hash", |h| {
+        h.js("location.hash = '#far'; 0");
+    });
+    scrolls(&mut h, n, "scrollTo", |h| {
+        h.js("scrollTo(0, 0); 0");
+    });
+    scrolls(&mut h, n, "scrollIntoView", |h| {
+        h.js("document.getElementById('far').scrollIntoView(); 0");
+    });
+    scrolls(&mut h, n, "scrollTop", |h| {
+        h.js("document.documentElement.scrollTop = 0; 0");
+    });
+    scrolls(&mut h, n, "find in page", |h| {
+        h.tab.find("away", true, false)
+    });
+    scrolls(&mut h, n, "End", |h| h.key(Key::End));
+    scrolls(&mut h, n, "Home", |h| h.key(Key::Home));
+    scrolls(&mut h, n, "Down", |h| h.key(Key::Down));
+    scrolls(&mut h, n, "history.back", |h| {
+        h.js("history.back(); 0");
+    });
+    scrolls(&mut h, n, "history.forward", |h| {
+        h.js("history.forward(); 0");
+    });
+}
+
+/// A scroll listener that scrolls again gets one event per frame (33 ms),
+/// as in browsers, not one per turn of the loop.
+#[test]
+fn a_listener_that_keeps_scrolling_gets_one_event_per_frame() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><body style="margin:0"><div style="height:100000px"></div>
+<script>window.n = 0; addEventListener('scroll', () => { n++; scrollBy(0, 1); });</script>"#,
+    )]);
+    let start = Instant::now();
+    h.js("scrollBy(0, 1); 0");
+    h.run_for(Duration::from_millis(300));
+    let n: u128 = h.js("n").parse().unwrap();
+    let frames = start.elapsed().as_millis() / 33 + 2;
+    assert!(
+        (2..=frames).contains(&n),
+        "{n} events in {:?}",
+        start.elapsed()
+    );
+}

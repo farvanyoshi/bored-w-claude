@@ -381,6 +381,9 @@ pub(crate) struct Page {
     pub decodes: HashMap<u64, String>,
     pub scroll_x: f32,
     pub scroll_y: f32,
+    /// The scroll position scripts were last told about: a `scroll` event
+    /// fires when the position moves away from it.
+    pub scroll_fired: (f32, f32),
     pub rendered: bool,
     pub created: Instant,
     pub style_dirty: bool,
@@ -511,6 +514,7 @@ impl Page {
             decodes: HashMap::new(),
             scroll_x: 0.0,
             scroll_y: 0.0,
+            scroll_fired: (0.0, 0.0),
             rendered: false,
             created: Instant::now(),
             style_dirty: true,
