@@ -1439,6 +1439,13 @@ fn normal_mode_keys_do_what_the_readme_says() {
     c.press(&mut t, b"E", "E tries the other engine", |s| {
         status_shows(s, "not available in this build") || tab_position(s, 2, 2)
     });
+    if cfg!(feature = "cef") {
+        // with Chromium in the build, E opened the page in a Chromium tab;
+        // close it, so the rest runs on the native tab as without Chromium
+        c.press(&mut t, b"x", "x closes the Chromium tab", |s| {
+            tab_position(s, 1, 1)
+        });
+    }
     c.press(&mut t, b"i", "i enters INSERT mode", |s| {
         status_shows(s, "INSERT")
     });
@@ -1827,6 +1834,17 @@ fn mouse_actions_do_what_the_readme_says() {
         Duration::from_secs(8),
         |s| status_shows(s, "not available in this build") || tab_position(s, 2, 2),
     );
+    if cfg!(feature = "cef") {
+        // with Chromium in the build that opened a Chromium tab; close it,
+        // so the rest runs on the native tab as without Chromium
+        t.send(b"x");
+        c.wait(
+            &mut t,
+            "x closes the Chromium tab",
+            Duration::from_secs(8),
+            |s| tab_position(s, 1, 1),
+        );
+    }
 
     // the back and forward mouse buttons
     t.send(b"H");
