@@ -101,8 +101,15 @@ struct Layer<'f> {
     context: bool,
 }
 
+/// Is `f` painted as a layer (after the in-flow content, or as its own
+/// stacking context)? Only an element's own box can be: a text run or a
+/// list marker carries its element's style (`opacity` included) but is
+/// painted with that element, inside its layer.
 fn is_layer(f: &Fragment) -> bool {
-    f.positioned || f.style.opacity < 1.0
+    !matches!(
+        f.kind,
+        FragKind::Text { .. } | FragKind::Marker { .. } | FragKind::Placeholder(_)
+    ) && (f.positioned || f.style.opacity < 1.0)
 }
 
 fn is_atomic(f: &Fragment) -> bool {
@@ -1013,5 +1020,120 @@ mod tests {
         assert_eq!(px(15, 15), [0, 255, 0], "positioned box on top");
         assert_eq!(px(1, 62), [0, 0, 0], "border");
         assert_eq!(px(10, 72), [255, 255, 255], "inside the bordered box");
+    }
+
+    fn db() -> &'static FontDb {
+        static DB: std::sync::OnceLock<FontDb> = std::sync::OnceLock::new();
+        DB.get_or_init(FontDb::system)
+    }
+
+    /// Lay out and paint `html` (inline styles only) into a `w` x `h` frame
+    /// at scale 1. Every `<img>` shows `img`, or is broken without one.
+    fn render(html: &str, w: u32, h: u32, img: Option<Arc<Raster>>) -> Frame {
+        let doc = cs_html::parse_document(html, false);
+        let ctx = MediaContext {
+            width: w as f32,
+            height: h as f32,
+            dpr: 1.0,
+            dark: false,
+        };
+        let styles = Cascade::new().compute(&doc, &ctx, &ElementState::default());
+        let state = match &img {
+            Some(r) => cs_layout::ImageState::Loaded(r.width as f32, r.height as f32),
+            None => cs_layout::ImageState::Broken,
+        };
+        let l = cs_layout::layout(&doc, &styles, db(), &|_| state, w as f32, h as f32);
+        let mut frame = Frame::new(w, h);
+        let images = |_: NodeId| img.clone();
+        let nobg = |_: &str| None;
+        let o = PaintOptions {
+            fonts: db(),
+            scale: 1.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            images: &images,
+            backgrounds: &nobg,
+            focus: None,
+            caret: None,
+            highlights: &[],
+            current_highlight: None,
+        };
+        paint(&l, &mut frame, &o);
+        frame
+    }
+
+    fn rgb(f: &Frame, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
+    }
+
+    /// The darkest channel value in `x0..x1` x `y0..y1`: 255 means nothing
+    /// but white was painted there.
+    fn darkest(f: &Frame, x0: u32, y0: u32, x1: u32, y1: u32) -> u8 {
+        let mut d = 255;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                d = d.min(*rgb(f, x, y).iter().min().unwrap());
+            }
+        }
+        d
+    }
+
+    /// Assert the pixel at (x, y) is `want`, give or take rounding.
+    fn assert_rgb(f: &Frame, x: u32, y: u32, want: [u8; 3], what: &str) {
+        let got = rgb(f, x, y);
+        let close = got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert!(close, "{what}: {got:?}, expected {want:?}");
+    }
+
+    #[test]
+    fn text_inside_translucent_elements_is_painted() {
+        if db().faces.is_empty() {
+            return;
+        }
+        // black on white: a fully covered glyph pixel shows 255 * (1 - alpha)
+        let f = render(
+            "<body style='margin:0;background:#fff;color:#000;font:40px sans-serif'>\
+             <p style='margin:0;height:50px;opacity:.5'>Hello</p>\
+             <p style='margin:0;height:50px'><span style='opacity:.5'>Hello</span></p>\
+             <div style='height:50px;opacity:.5'><div style='opacity:.5'>Hello</div></div>\
+             <div style='height:50px;opacity:.5'><p style='margin:0'>Hello</p></div>\
+             <ul style='margin:0;padding-left:60px'><li style='height:50px;opacity:.5'>Hi</li></ul>",
+            300,
+            260,
+            None,
+        );
+        let half = 120..=135;
+        for (what, x0, y0, x1, want) in [
+            ("<p style=opacity:.5>", 0, 0, 300, &half),
+            ("<span style=opacity:.5>", 0, 50, 300, &half),
+            ("opacity .5 inside .5", 0, 100, 300, &(185..=197)),
+            ("opaque child of .5", 0, 150, 300, &half),
+            ("list marker at .5", 0, 200, 55, &half),
+            ("list item text at .5", 60, 200, 300, &half),
+        ] {
+            let d = darkest(&f, x0, y0, x1, y0 + 50);
+            assert!(want.contains(&d), "{what}: darkest {d}, expected {want:?}");
+        }
+    }
+
+    #[test]
+    fn translucent_layers_composite_once_per_level() {
+        let f = render(
+            "<body style='margin:0;background:#fff'>\
+             <div style='height:20px;background:rgb(255,0,0);opacity:.5'></div>\
+             <div style='opacity:.5'><div style='height:20px;background:rgb(0,0,255);opacity:.5'></div></div>\
+             <div style='opacity:.5'><div style='height:20px;background:rgb(0,128,0);position:relative'></div></div>\
+             <div style='opacity:.5'><div style='height:20px;background:rgb(0,0,0);position:relative;z-index:2'></div></div>\
+             <div style='height:20px;background:rgb(0,0,255);opacity:0'></div>",
+            100,
+            120,
+            None,
+        );
+        assert_rgb(&f, 50, 10, [255, 127, 127], "background at .5");
+        assert_rgb(&f, 50, 30, [191, 191, 255], ".5 inside .5");
+        assert_rgb(&f, 50, 50, [127, 191, 127], "positioned child of .5");
+        assert_rgb(&f, 50, 70, [127, 127, 127], "z-index child of .5");
+        assert_rgb(&f, 50, 90, [255, 255, 255], "opacity:0");
     }
 }
