@@ -947,6 +947,9 @@ impl Vm {
         if self.native_depth > MAX_NATIVE_DEPTH || !crate::stack::ok() {
             return self.throw(ErrKind::Range, "Maximum call stack size exceeded");
         }
+        // natives calling natives (`String()` of nested arrays) never pass
+        // through the bytecode's checks
+        self.tick()?;
         self.native_depth += 1;
         let r = f(
             self,
@@ -2569,6 +2572,19 @@ impl Vm {
                 }
             }
         }
+    }
+
+    /// One step of work in a native: a loop iteration over a length the
+    /// script chose, a nested native call. Every 1024 steps the budget and
+    /// deadline are checked, as bytecode does on loops and calls, so a
+    /// script can't run past its deadline inside a native.
+    #[inline]
+    pub fn tick(&mut self) -> Result<(), Value> {
+        self.call_ticks = self.call_ticks.wrapping_add(1);
+        if self.call_ticks & 0x3FF == 0 {
+            return self.check_limits();
+        }
+        Ok(())
     }
 
     fn check_limits(&mut self) -> Result<(), Value> {

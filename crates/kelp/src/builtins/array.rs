@@ -155,6 +155,7 @@ fn shift(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let first = vm.get_elem(&o, &idx(0))?;
     for i in 1..n {
+        vm.tick()?;
         let v = vm.get_elem(&o, &idx(i))?;
         vm.set_elem(&o, &idx(i - 1), v, true)?;
     }
@@ -177,6 +178,7 @@ fn unshift(vm: &mut Vm, c: &Call) -> JsResult {
     if count > 0 {
         check_safe_len(vm, n + count)?;
         for k in (0..n).rev() {
+            vm.tick()?;
             move_elem(vm, &o, k, k + count)?;
         }
         for (j, a) in c.args.iter().enumerate() {
@@ -206,6 +208,7 @@ fn slice(vm: &mut Vm, c: &Call) -> JsResult {
     check_array_len(vm, count)?;
     let mut out = Vec::with_capacity(count.min(1 << 16));
     for i in s..s + count {
+        vm.tick()?;
         let has = vm.has_property(o.as_obj().unwrap(), &key(i));
         out.push(if has {
             vm.get_elem(&o, &idx(i))?
@@ -239,6 +242,7 @@ fn splice(vm: &mut Vm, c: &Call) -> JsResult {
     let ob = o.as_obj().unwrap();
     let mut removed = Vec::with_capacity(del.min(1 << 16));
     for k in start..start + del {
+        vm.tick()?;
         removed.push(if vm.has_property(ob, &key(k)) {
             vm.get_elem(&o, &idx(k))?
         } else {
@@ -247,13 +251,16 @@ fn splice(vm: &mut Vm, c: &Call) -> JsResult {
     }
     if count < del {
         for k in start..n - del {
+            vm.tick()?;
             move_elem(vm, &o, k + del, k + count)?;
         }
         for k in (n - del + count..n).rev() {
+            vm.tick()?;
             vm.delete_value(&o, &key(k), true)?;
         }
     } else if count > del {
         for k in (start..n - del).rev() {
+            vm.tick()?;
             move_elem(vm, &o, k + del, k + count)?;
         }
     }
@@ -288,6 +295,7 @@ fn concat(vm: &mut Vm, c: &Call) -> JsResult {
             }
             let n = vm.length_of(item)?;
             for i in 0..n {
+                vm.tick()?;
                 out.push(vm.get_elem(item, &idx(i))?);
             }
         } else {
@@ -318,6 +326,7 @@ fn join(vm: &mut Vm, c: &Call) -> JsResult {
     let mut out = StrBuilder::new();
     let r = (|| -> Result<(), Value> {
         for i in 0..n {
+            vm.tick()?;
             if i > 0 {
                 out.push(vm, &sep)?;
             }
@@ -350,6 +359,7 @@ fn to_locale_string(vm: &mut Vm, c: &Call) -> JsResult {
     let sep = JsStr::new(",");
     let mut out = StrBuilder::new();
     for i in 0..n {
+        vm.tick()?;
         if i > 0 {
             out.push(vm, &sep)?;
         }
@@ -372,6 +382,7 @@ fn reverse(vm: &mut Vm, c: &Call) -> JsResult {
     let o = Value::Obj(vm.to_object(&c.this)?);
     let n = vm.length_of(&o)?;
     for i in 0..n / 2 {
+        vm.tick()?;
         let a = vm.get_elem(&o, &idx(i))?;
         let b = vm.get_elem(&o, &idx(n - 1 - i))?;
         vm.set_elem(&o, &idx(i), b, true)?;
@@ -394,6 +405,7 @@ fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let a = o.as_obj().unwrap();
     for i in from as usize..n {
+        vm.tick()?;
         let v = match &vm.heap.get(a).kind {
             Kind::Array(el) => el.get(i).cloned().unwrap_or(Value::Empty),
             _ => {
@@ -424,6 +436,7 @@ fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let mut i = from.min(n - 1);
     while i >= 0 {
+        vm.tick()?;
         if vm.has_property(o.as_obj().unwrap(), &key(i as usize)) {
             let v = vm.get_elem(&o, &idx(i as usize))?;
             if v.strict_eq(&x) {
@@ -448,6 +461,7 @@ fn includes(vm: &mut Vm, c: &Call) -> JsResult {
         from = (n as f64 + from).max(0.0);
     }
     for i in from as usize..n {
+        vm.tick()?;
         let v = vm.get_elem(&o, &idx(i))?;
         if v.same_value_zero(&x) {
             return Ok(Value::Bool(true));
@@ -462,6 +476,7 @@ fn fill(vm: &mut Vm, c: &Call) -> JsResult {
     let s = vm.relative_index(&c.arg(1), n, 0)?;
     let e = vm.relative_index(&c.arg(2), n, n)?;
     for i in s..e {
+        vm.tick()?;
         vm.set_elem(&o, &idx(i), c.arg(0), true)?;
     }
     Ok(o)
@@ -488,9 +503,13 @@ fn copy_within(vm: &mut Vm, c: &Call) -> JsResult {
     let e = vm.relative_index(&c.arg(2), n, n)?;
     let count = e.saturating_sub(s).min(n - t);
     let vals: Vec<Value> = (0..count)
-        .map(|k| vm.get_elem(&o, &idx(s + k)))
+        .map(|k| {
+            vm.tick()?;
+            vm.get_elem(&o, &idx(s + k))
+        })
         .collect::<Result<_, _>>()?;
     for (k, v) in vals.into_iter().enumerate() {
+        vm.tick()?;
         vm.set_elem(&o, &idx(t + k), v, true)?;
     }
     Ok(o)
