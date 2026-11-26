@@ -435,15 +435,20 @@ impl<'a, 'c> Painter<'a, 'c> {
             let t = self.o.scale.round().max(1.0);
             let rad = 3.0 * self.o.scale;
             let bc = col(s.resolve(s.border_color[0]), st.alpha);
-            self.canvas.fill_rounded_rect(r, [rad; 4], bc);
             let inner = r.inset(t, t, t, t);
+            let ir = [(rad - t).max(0.0); 4];
             let fill = if bg.is_transparent() {
                 Color::rgba(255, 255, 255, (255.0 * st.alpha) as u8)
             } else {
                 bg_c
             };
-            self.canvas
-                .fill_rounded_rect(inner, [(rad - t).max(0.0); 4], fill);
+            if fill.a == 255 {
+                self.canvas.fill_rounded_rect(r, [rad; 4], bc);
+            } else {
+                // a translucent fill must not let the frame show through
+                self.ring(r, [rad; 4], inner, ir, bc);
+            }
+            self.canvas.fill_rounded_rect(inner, ir, fill);
             if self.o.focus.is_some() && f.node == self.o.focus {
                 let ring = Color::rgba(16, 16, 16, 255);
                 self.canvas
@@ -531,7 +536,8 @@ impl<'a, 'c> Painter<'a, 'c> {
                 // ring = outer rounded rect minus the inner one
                 let inner = r.inset(w[0], w[1], w[2], w[3]);
                 let ir = radii.map(|v| (v - w[0]).max(0.0));
-                if bg.a == 255 {
+                // (bg_c carries the layer's opacity: below 1 it is translucent)
+                if bg_c.a == 255 {
                     self.canvas.fill_rounded_rect(r, radii, colors[0]);
                     self.canvas.fill_rounded_rect(inner, ir, bg_c);
                 } else {
@@ -1185,5 +1191,25 @@ mod tests {
         assert!(text < 40, "value of a positioned input: darkest {text}");
         let half = darkest(&f, 0, 110, 80, 140);
         assert!((120..=135).contains(&half), "value at .5: darkest {half}");
+    }
+
+    #[test]
+    fn translucent_frames_do_not_show_through_the_background() {
+        // on white, a translucent white box stays white inside its frame
+        let f = render(
+            "<body style='margin:0;background:#fff'>\
+             <div style='height:30px;opacity:.5;background:#fff;border:2px solid #000;\
+             border-radius:8px'></div>\
+             <input style='display:block;opacity:.5;width:100px;height:20px'>\
+             <button style='display:block;opacity:.5;width:100px;height:20px'></button>\
+             <select style='display:block;opacity:.5;width:100px;height:20px'></select>",
+            120,
+            120,
+            None,
+        );
+        assert_rgb(&f, 50, 17, [255, 255, 255], "rounded box at .5");
+        assert_rgb(&f, 50, 47, [255, 255, 255], "input at .5");
+        assert_rgb(&f, 50, 73, [247, 247, 247], "button (#efefef) at .5");
+        assert_rgb(&f, 50, 97, [255, 255, 255], "select at .5");
     }
 }
