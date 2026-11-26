@@ -564,6 +564,14 @@ impl Vm {
         self.throw(ErrKind::Type, msg)
     }
 
+    /// `x + y` for two strings, within [`MAX_STRING_LEN`].
+    pub fn concat_strings(&mut self, x: &JsStr, y: &JsStr) -> JsResult {
+        if x.len().saturating_add(y.len()) > MAX_STRING_LEN {
+            return self.throw(ErrKind::Range, "Invalid string length");
+        }
+        Ok(Value::Str(x.concat(y)))
+    }
+
     /// Describe a value for error messages.
     pub fn describe(&self, v: &Value) -> String {
         match v {
@@ -2101,7 +2109,7 @@ impl Vm {
                         let a = pop!();
                         let r = match (&a, &b) {
                             (Value::Num(x), Value::Num(y)) => Value::Num(x + y),
-                            (Value::Str(x), Value::Str(y)) => Value::Str(x.concat(y)),
+                            (Value::Str(x), Value::Str(y)) => tri!(self.concat_strings(x, y)),
                             _ => tri!(self.add(a, b)),
                         };
                         self.stack.push(r);

@@ -51,10 +51,37 @@ pub enum Event {
 /// Incremental decoder. Feed bytes as they arrive; a lone ESC is only
 /// reported as the Escape key by [`InputParser::flush_pending`] (call it
 /// when no further input arrived within a short timeout, ~25 ms).
+///
+/// Sequences longer than any terminal sends (a CSI with more than
+/// [`MAX_CSI`] bytes, an OSC, DCS, APC or PM with more than [`MAX_STRING`])
+/// are dropped whole, however they are split into reads: nothing of them
+/// is kept or typed. A bracketed paste keeps its first [`MAX_PASTE`]
+/// bytes.
 #[derive(Default)]
 pub struct InputParser {
     buf: Vec<u8>,
     paste: Option<Vec<u8>>,
+    /// Inside an over-long sequence: the rest of it is dropped as it
+    /// arrives, up to its end.
+    skip: Option<Skip>,
+}
+
+/// CSI sequences are short: one with more bytes than this before its final
+/// byte is garbage.
+pub const MAX_CSI: usize = 64;
+/// The same for OSC, DCS, APC and PM strings (bytes before the terminator).
+pub const MAX_STRING: usize = 1 << 16;
+/// Pasted text beyond this many bytes is dropped; the paste still lasts
+/// until its end marker, so none of it is typed.
+pub const MAX_PASTE: usize = 1 << 20;
+
+/// An over-long sequence being dropped, and what ends it.
+#[derive(Clone, Copy, Debug)]
+enum Skip {
+    /// CSI: its final byte (`inter`: intermediate bytes have started).
+    Csi { inter: bool },
+    /// OSC (BEL or ST) or DCS, APC, PM (ST).
+    Str { osc: bool },
 }
 
 enum Parsed {
@@ -62,6 +89,9 @@ enum Parsed {
     Done(usize, Option<Event>),
     /// Need more bytes.
     Incomplete,
+    /// The rest of the buffer, except its last `usize` bytes, opens an
+    /// over-long sequence: drop it, and the rest of the sequence.
+    TooLong(Skip, usize),
 }
 
 fn key(k: Key, mods: Modifiers) -> Option<Event> {
@@ -73,9 +103,10 @@ impl InputParser {
         Self::default()
     }
 
-    /// True if bytes are buffered waiting for the rest of a sequence.
+    /// True if bytes are buffered waiting for the rest of a sequence, or
+    /// an over-long sequence is being dropped.
     pub fn has_pending(&self) -> bool {
-        !self.buf.is_empty()
+        !self.buf.is_empty() || self.skip.is_some()
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
@@ -83,11 +114,25 @@ impl InputParser {
         let mut events = Vec::new();
         let mut pos = 0;
         while pos < self.buf.len() {
+            if let Some(skip) = self.skip {
+                match skip_to_end(skip, &self.buf[pos..]) {
+                    Ok(n) => {
+                        self.skip = None;
+                        pos += n;
+                        continue;
+                    }
+                    Err((skip, keep)) => {
+                        self.skip = Some(skip);
+                        pos = self.buf.len() - keep;
+                        break;
+                    }
+                }
+            }
             if let Some(paste) = self.paste.as_mut() {
                 // Inside bracketed paste: collect until ESC [ 201 ~
                 let rest = &self.buf[pos..];
                 if let Some(end) = find(rest, b"\x1b[201~") {
-                    paste.extend_from_slice(&rest[..end]);
+                    add_pasted(paste, &rest[..end]);
                     let text = String::from_utf8_lossy(paste).into_owned();
                     events.push(Event::Paste(text));
                     self.paste = None;
@@ -96,7 +141,7 @@ impl InputParser {
                 }
                 // keep a possible partial terminator in the buffer
                 let keep = partial_suffix(rest, b"\x1b[201~");
-                paste.extend_from_slice(&rest[..rest.len() - keep]);
+                add_pasted(paste, &rest[..rest.len() - keep]);
                 pos = self.buf.len() - keep;
                 break;
             }
@@ -111,6 +156,11 @@ impl InputParser {
                     pos += n;
                 }
                 Parsed::Incomplete => break,
+                Parsed::TooLong(skip, keep) => {
+                    self.skip = Some(skip);
+                    pos = self.buf.len() - keep;
+                    break;
+                }
             }
         }
         self.buf.drain(..pos);
@@ -120,7 +170,15 @@ impl InputParser {
     /// Resolve an incomplete sequence after a timeout: a buffered lone ESC
     /// becomes the Escape key; ESC + partial sequence becomes Alt-less keys.
     pub fn flush_pending(&mut self) -> Vec<Event> {
-        if self.paste.is_some() || self.buf.is_empty() {
+        if self.paste.is_some() {
+            return Vec::new();
+        }
+        if self.skip.take().is_some() {
+            // an over-long sequence went quiet before its end: give up on it
+            self.buf.clear();
+            return Vec::new();
+        }
+        if self.buf.is_empty() {
             return Vec::new();
         }
         let mut events = Vec::new();
@@ -130,6 +188,7 @@ impl InputParser {
             events.extend(self.feed(&rest));
             // anything still incomplete is garbage: drop it
             self.buf.clear();
+            self.skip = None;
         } else {
             // incomplete UTF-8: drop it
             self.buf.clear();
@@ -257,6 +316,12 @@ fn decode_utf8(b: &[u8]) -> Option<(char, usize)> {
     s.chars().next().map(|c| (c, n))
 }
 
+/// Add pasted bytes, up to [`MAX_PASTE`] in all.
+fn add_pasted(paste: &mut Vec<u8>, bytes: &[u8]) {
+    let room = MAX_PASTE.saturating_sub(paste.len());
+    paste.extend_from_slice(&bytes[..bytes.len().min(room)]);
+}
+
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
@@ -298,14 +363,18 @@ fn parse_csi(b: &[u8]) -> Parsed {
     }
     let inter = &b[params_end..i];
     if i >= b.len() {
-        // guard against garbage: CSI sequences are short
-        if b.len() > 64 {
-            return Parsed::Done(b.len(), None);
+        // garbage: CSI sequences are short
+        if b.len() > MAX_CSI {
+            let inter = !inter.is_empty();
+            return Parsed::TooLong(Skip::Csi { inter }, 0);
         }
         return Parsed::Incomplete;
     }
     let fin = b[i];
     let n = i + 1;
+    if i > MAX_CSI {
+        return Parsed::Done(n, None);
+    }
     let raw = &b[start..params_end];
     let (private, params_raw) = match raw.first() {
         Some(&p @ (b'<' | b'=' | b'>' | b'?')) => (Some(p), &raw[1..]),
@@ -416,28 +485,74 @@ fn parse_csi(b: &[u8]) -> Parsed {
     Parsed::Done(n, ev)
 }
 
+/// Where the CSI parameter bytes (0x30–0x3f), then intermediate bytes
+/// (0x20–0x2f) of `b` end: `Ok` with the index of the final byte (any other
+/// byte), or `Err` with whether intermediates have started.
+fn csi_final(b: &[u8], mut inter: bool) -> Result<usize, bool> {
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            0x30..=0x3f if !inter => {}
+            0x20..=0x2f => inter = true,
+            _ => return Ok(i),
+        }
+    }
+    Err(inter)
+}
+
+/// The end of a string sequence's body `b`.
+enum StrEnd {
+    /// The terminator starts at the first index and ends before the second.
+    At(usize, usize),
+    /// `b` ends with an ESC that may start ST.
+    Partial,
+    /// No terminator yet.
+    Open,
+}
+
+/// Find the terminator of a string sequence: ST (ESC \) or, for OSC, BEL.
+fn string_end(b: &[u8], osc: bool) -> StrEnd {
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            0x07 if osc => return StrEnd::At(i, i + 1),
+            0x1b if i + 1 == b.len() => return StrEnd::Partial,
+            0x1b if b[i + 1] == b'\\' => return StrEnd::At(i, i + 2),
+            _ => {}
+        }
+    }
+    StrEnd::Open
+}
+
+/// Dropping an over-long sequence: `Ok(n)` if it ends with `b[n - 1]`,
+/// otherwise the state to go on with and how many bytes at the end of `b`
+/// to keep (an ESC that may start ST).
+fn skip_to_end(skip: Skip, b: &[u8]) -> Result<usize, (Skip, usize)> {
+    match skip {
+        Skip::Csi { inter } => match csi_final(b, inter) {
+            Ok(i) => Ok(i + 1),
+            Err(inter) => Err((Skip::Csi { inter }, 0)),
+        },
+        Skip::Str { osc } => match string_end(b, osc) {
+            StrEnd::At(_, n) => Ok(n),
+            StrEnd::Partial => Err((skip, 1)),
+            StrEnd::Open => Err((skip, 0)),
+        },
+    }
+}
+
 /// DCS / OSC / APC / PM: terminated by ST (ESC \) or, for OSC, BEL.
 fn parse_string_seq(b: &[u8]) -> Parsed {
     let kind = b[1];
-    let mut i = 2;
-    while i < b.len() {
-        if b[i] == 0x07 && kind == b']' {
-            return Parsed::Done(i + 1, string_response(kind, &b[2..i]));
-        }
-        if b[i] == 0x1b {
-            if i + 1 >= b.len() {
-                return Parsed::Incomplete;
-            }
-            if b[i + 1] == b'\\' {
-                return Parsed::Done(i + 2, string_response(kind, &b[2..i]));
-            }
-        }
-        i += 1;
+    let osc = kind == b']';
+    // (the limits count from the ESC that opens the sequence)
+    match string_end(&b[2..], osc) {
+        // longer than any terminal's reply: garbage
+        StrEnd::At(t, n) if 2 + t > MAX_STRING => Parsed::Done(2 + n, None),
+        StrEnd::At(t, n) => Parsed::Done(2 + n, string_response(kind, &b[2..2 + t])),
+        // the last byte is an ESC that may start ST: keep it
+        StrEnd::Partial if b.len() - 1 > MAX_STRING => Parsed::TooLong(Skip::Str { osc }, 1),
+        StrEnd::Open if b.len() > MAX_STRING => Parsed::TooLong(Skip::Str { osc }, 0),
+        StrEnd::Partial | StrEnd::Open => Parsed::Incomplete,
     }
-    if b.len() > 1 << 16 {
-        return Parsed::Done(b.len(), None);
-    }
-    Parsed::Incomplete
 }
 
 fn string_response(kind: u8, body: &[u8]) -> Option<Event> {
@@ -672,5 +787,87 @@ mod tests {
                 Event::Key(KeyInput::new(Key::Char('x')))
             ]
         );
+    }
+
+    /// Bytes the parser keeps between reads: an unfinished sequence, or
+    /// the text of a paste that has not ended yet.
+    fn held(p: &InputParser) -> usize {
+        p.buf.len() + p.paste.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Feed `open`, then 10 MB of `unit` repeated, 4 KiB at a time as the
+    /// session reads the tty, then `end` and a key. Returns what went
+    /// wrong, and the text of the paste events.
+    fn ten_megabytes(open: &[u8], unit: &[u8], end: &[u8]) -> (Vec<String>, Vec<String>) {
+        let keys = |events: &[Event]| events.iter().filter(|e| matches!(e, Event::Key(_))).count();
+        let name = String::from_utf8_lossy(open).escape_debug().to_string();
+        let mut failures = Vec::new();
+        let mut p = InputParser::new();
+        let chunk: Vec<u8> = unit.iter().copied().cycle().take(4096).collect();
+        let mut typed = keys(&p.feed(open));
+        let mut most = 0;
+        for _ in 0..(10 << 20) / chunk.len() {
+            typed += keys(&p.feed(&chunk));
+            most = most.max(held(&p));
+        }
+        let tail = p.feed(end);
+        typed += keys(&tail);
+        let pastes: Vec<String> = tail
+            .iter()
+            .filter_map(|e| match e {
+                Event::Paste(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        if typed > 0 {
+            failures.push(format!("{name}: the body came out as {typed} keys"));
+        }
+        if most > 2 << 20 {
+            failures.push(format!("{name}: the parser held {most} bytes"));
+        }
+        let after = p.feed(b"x");
+        if after != [Event::Key(KeyInput::new(Key::Char('x')))] || p.has_pending() {
+            failures.push(format!("{name}: 'x' afterwards gave {after:?}"));
+        }
+        (failures, pastes)
+    }
+
+    /// 10 MB inside one OSC, DCS, APC, PM or CSI sequence: the parser's
+    /// memory stays bounded, and nothing of the body comes out as keys.
+    #[test]
+    fn ten_megabyte_sequences_are_dropped_not_typed() {
+        let mut failures = Vec::new();
+        for (open, unit, end) in [
+            (&b"\x1b]52;c;"[..], &b"QUJDREVGR0g="[..], &b"\x07"[..]),
+            (b"\x1bP", b"tmux;x", b"\x1b\\"),
+            (b"\x1b_Gi=1;", b"OK", b"\x1b\\"),
+            (b"\x1b^", b"privacy", b"\x1b\\"),
+            (b"\x1b[?", b"1;", b"c"),
+        ] {
+            failures.extend(ten_megabytes(open, unit, end).0);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A 10 MB paste: the parser keeps a bounded part of it, delivers that
+    /// as one paste when the end marker comes, and types nothing.
+    #[test]
+    fn a_ten_megabyte_paste_is_capped() {
+        let (mut failures, pastes) = ten_megabytes(b"\x1b[200~", b"pasted ", b"\x1b[201~");
+        match pastes.as_slice() {
+            [text] if text.len() > 2 << 20 => {
+                failures.push(format!("a paste event of {} bytes", text.len()))
+            }
+            [text] if !text.starts_with("pasted pasted ") => {
+                failures.push(format!("paste text {:?}", &text[..text.len().min(40)]))
+            }
+            // the first MAX_PASTE bytes, and nothing else
+            [text] if text.len() != MAX_PASTE => {
+                failures.push(format!("a {}-byte paste", text.len()))
+            }
+            [_] => {}
+            other => failures.push(format!("{} paste events", other.len())),
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

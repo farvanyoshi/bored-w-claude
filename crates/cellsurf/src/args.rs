@@ -10,6 +10,8 @@ pub struct Args {
     pub cell: Option<(u32, u32)>,
     pub dither: bool,
     pub fps: u32,
+    /// `--fps` was given (it then wins over the config file's `fps`).
+    pub fps_given: bool,
     pub zoom: Option<f32>,
     pub demo: bool,
     pub dump_png: Option<String>,
@@ -36,7 +38,8 @@ usage: cellsurf [OPTIONS] [URL]
   --cell WxH                 force the terminal cell size in pixels
   --no-dither                disable Sixel ordered dithering
   --fps N                    maximum frames per second (default 30)
-  --zoom F                   initial page zoom (default 1.0)
+  --zoom F                   initial page zoom, 0.25 to 5 or 25 to 500 (%)
+                             (default 1.0)
   --profile DIR              Chromium profile directory
   --temp-profile             throw-away profile (deleted on exit)
   --no-js                    don't run page JavaScript (native engine)
@@ -65,6 +68,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         cell: None,
         dither: true,
         fps: 30,
+        fps_given: false,
         zoom: None,
         demo: false,
         dump_png: None,
@@ -93,7 +97,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--fps" => {
                 a.fps = val("--fps")?
                     .parse()
-                    .map_err(|_| "--fps expects a number")?
+                    .map_err(|_| "--fps expects a number")?;
+                a.fps_given = true;
             }
             "--zoom" => {
                 a.zoom = Some(

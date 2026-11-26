@@ -38,8 +38,30 @@ fn default_path(url: &Url) -> String {
     }
 }
 
+/// Is `host` an IP address? An IPv6 one is in brackets; an IPv4 one ends
+/// in a number (the WHATWG URL Standard's test, which also covers forms
+/// such as `127.1` that the URL parser keeps as written). No host name
+/// does.
+fn is_ip_address(host: &str) -> bool {
+    let last = host
+        .strip_suffix('.')
+        .unwrap_or(host)
+        .rsplit('.')
+        .next()
+        .unwrap_or("");
+    let hex = last.strip_prefix("0x").or_else(|| last.strip_prefix("0X"));
+    host.starts_with('[')
+        || (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()))
+        || hex.is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// RFC 6265, 5.1.3: the same host, or a host name under `domain`. An IP
+/// address matches only itself.
 fn domain_match(host: &str, domain: &str) -> bool {
-    host == domain || (host.ends_with(domain) && host[..host.len() - domain.len()].ends_with('.'))
+    host == domain
+        || (!is_ip_address(host)
+            && host.ends_with(domain)
+            && host[..host.len() - domain.len()].ends_with('.'))
 }
 
 fn path_match(req: &str, cookie: &str) -> bool {
@@ -346,6 +368,56 @@ mod tests {
         j.set_from_header(&u, "long=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT", false);
         assert!(!j.cookies.iter().any(|c| c.name == "long"));
     }
+
+    /// Domain-matching by suffix is for host names (RFC 6265, 5.1.3): a
+    /// cookie from an IP address belongs to that address alone. By suffix,
+    /// a server at 1.2.3.4 could set `Domain=2.3.4` and reach 10.2.3.4.
+    #[test]
+    fn addresses_match_only_themselves() {
+        let mut j = CookieJar::new();
+        let from = Url::parse("http://1.2.3.4/").unwrap();
+        for c in [
+            "a=1; Domain=2.3.4",
+            "b=2; Domain=3.4",
+            "own=3; Domain=1.2.3.4",
+            "plain=4",
+        ] {
+            j.set_from_header(&from, c, false);
+        }
+        let other = Url::parse("http://10.2.3.4/").unwrap();
+        assert_eq!(j.header_for(&other, false), None);
+        let own = j.header_for(&from, false).unwrap_or_default();
+        assert_eq!(own, "own=3; plain=4");
+        // also an address written short, which the URL parser keeps
+        let short = Url::parse("http://1.2.3/").unwrap();
+        j.set_from_header(&short, "s=1; Domain=2.3", false);
+        let next = Url::parse("http://5.2.3/").unwrap();
+        assert_eq!(j.header_for(&next, false), None);
+        // host names still share cookies with their parent domain
+        let www = Url::parse("http://www.example.com/").unwrap();
+        j.set_from_header(&www, "site=1; Domain=example.com", false);
+        let api = Url::parse("http://api.example.com/").unwrap();
+        assert_eq!(j.header_for(&api, false).as_deref(), Some("site=1"));
+    }
+
+    /// A cookie belongs to an address however a URL spells it: the URL
+    /// parser writes every address the one canonical way.
+    #[test]
+    fn cookies_follow_the_canonical_address() {
+        let mut j = CookieJar::new();
+        let hex = Url::parse("http://0x7f.1/").unwrap();
+        j.set_from_header(&hex, "a=1", false);
+        j.set_from_header(&hex, "b=2; Domain=0.1", false);
+        let dotted = Url::parse("http://127.0.0.1/").unwrap();
+        assert_eq!(j.header_for(&dotted, false).as_deref(), Some("a=1"));
+        let other = Url::parse("http://127.1.0.1/").unwrap();
+        assert_eq!(j.header_for(&other, false), None);
+        let long = Url::parse("http://[0:0:0:0:0:0:0:1]/").unwrap();
+        j.set_from_header(&long, "c=3", false);
+        let short = Url::parse("http://[::1]/").unwrap();
+        assert_eq!(j.header_for(&short, false).as_deref(), Some("c=3"));
+    }
+
     #[test]
     fn jar() {
         let u = Url::parse("https://www.example.com/a/b").unwrap();
