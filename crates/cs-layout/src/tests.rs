@@ -238,6 +238,63 @@ fn flexbox_row_and_column() {
     );
 }
 
+/// Three 60x30 items `i1`..`i3` in a 300x120 flex container (D's
+/// flexrev.html) with extra container `style`.
+fn reversed_flex(style: &str) -> (Document, LayoutResult) {
+    lay(
+        &format!(
+            "<style>#f > div {{ width: 60px; height: 30px }}</style><body style='margin:0'>\
+             <div id=f style='display:flex;width:300px;height:120px;{style}'>\
+             <div id=i1></div><div id=i2></div><div id=i3></div></div>"
+        ),
+        800.0,
+    )
+}
+
+/// The (x, y) of `i1`, `i2`, `i3`.
+fn item_origins(d: &Document, r: &LayoutResult) -> [(f32, f32); 3] {
+    ["i1", "i2", "i3"].map(|id| {
+        let f = frag(d, r, id).rect;
+        (f.x, f.y)
+    })
+}
+
+#[test]
+fn flex_row_reverse_starts_at_the_right() {
+    // Chromium: 1@240 2@180 3@120 (the first item at the main-start edge)
+    let (d, r) = reversed_flex("flex-direction:row-reverse");
+    assert_eq!(
+        item_origins(&d, &r),
+        [(240.0, 0.0), (180.0, 0.0), (120.0, 0.0)]
+    );
+    // flex-end packs them at the left, still in reverse order
+    let (d, r) = reversed_flex("flex-direction:row-reverse;justify-content:flex-end");
+    assert_eq!(
+        item_origins(&d, &r),
+        [(120.0, 0.0), (60.0, 0.0), (0.0, 0.0)]
+    );
+}
+
+#[test]
+fn flex_column_reverse_starts_at_the_bottom() {
+    // Chromium: 1@90 2@60 3@30 in the 120px tall container
+    let (d, r) = reversed_flex("flex-direction:column-reverse");
+    assert_eq!(
+        item_origins(&d, &r),
+        [(0.0, 90.0), (0.0, 60.0), (0.0, 30.0)]
+    );
+}
+
+#[test]
+fn flex_row_reverse_wraps_from_the_right() {
+    // 130px wide: lines [1 2] and [3], each filled from the right
+    let (d, r) = reversed_flex("flex-flow:row-reverse wrap;width:130px;height:auto");
+    assert_eq!(
+        item_origins(&d, &r),
+        [(70.0, 0.0), (10.0, 0.0), (70.0, 30.0)]
+    );
+}
+
 #[test]
 fn tables() {
     let (d, r) = lay(
