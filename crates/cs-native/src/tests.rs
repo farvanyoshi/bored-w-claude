@@ -2206,3 +2206,173 @@ throw new RangeError('module failed after an await');
         "4 change false (max-width: 500px)"
     );
 }
+
+/// HTML's cloning steps apply to every node a deep `cloneNode` copies: a
+/// script that has run stays "already started" in the copy (so it doesn't
+/// run again when the copy is inserted), and form controls keep their
+/// state. A script that appended a clone of its own container used to run
+/// again from the clone, doubling the page until memory ran out.
+#[test]
+fn cloned_scripts_do_not_run_again() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<!doctype html><body><div id=a><script>window.runs = (window.runs || 0) + 1; \
+         if (runs < 6) document.body.appendChild(document.getElementById('a').cloneNode(true));\
+         </script><input id=t value=x><input id=c type=checkbox></div>",
+    )]);
+    assert_eq!(
+        h.js("runs + ' ' + document.querySelectorAll('div').length"),
+        "1 2"
+    );
+    // a clone of a script that never ran still runs once inserted, and so
+    // does the original afterwards
+    assert_eq!(
+        h.js("(() => { const s = document.createElement('script'); s.textContent = 'window.k = (window.k || 0) + 1'; const c = s.cloneNode(true); document.body.append(c); const once = window.k; document.body.append(s); return once + ' ' + window.k; })()"),
+        "1 2"
+    );
+    // form state inside a deep clone
+    assert_eq!(
+        h.js("(() => { document.getElementById('t').value = 'typed'; document.getElementById('c').checked = true; const k = document.getElementById('a').cloneNode(true); return k.querySelector('#t').value + ' ' + k.querySelector('#c').checked; })()"),
+        "typed true"
+    );
+}
+
+/// A navigation tells the next site where the user came from the way
+/// browsers do by default (strict-origin-when-cross-origin): within a site
+/// the whole address, but never the user name and password it may hold;
+/// another site gets the origin only, also when a redirect leads there;
+/// and an address the user typed gets nothing. `document.referrer` says
+/// what the header said.
+#[test]
+fn navigations_send_only_the_referrer_the_policy_allows() {
+    fn check(wrong: &mut Vec<String>, what: &str, got: &str, want: &str) {
+        if got != want {
+            wrong.push(format!("{what}: {got:?}, expected {want:?}"));
+        }
+    }
+    let referer = |seen: &Seen, what: &str| {
+        hit(seen, what)
+            .headers
+            .lines()
+            .find_map(|l| l.strip_prefix("referer: "))
+            .unwrap_or("none")
+            .to_string()
+    };
+    let (other_listener, other) = bind();
+    let to_other = format!("Location: http://127.0.0.1:{other}/after-hop\r\n");
+    let (port, seen) = serve(vec![
+        route(
+            "/page?token=abc",
+            "text/html",
+            "",
+            r#"<!doctype html><a id=same href="/next?q=1">same</a> <a id=hop href="/hop">hop</a>"#,
+        ),
+        route("/next?q=1", "text/html", "", "<!doctype html><p>next"),
+        route("/hop", "text/plain", &to_other, "").status(302),
+    ]);
+    let other_seen = serve_on(
+        other_listener,
+        vec![
+            route("/landing", "text/html", "", "<!doctype html><p>landing"),
+            route("/after-hop", "text/html", "", "<!doctype html><p>after"),
+            route("/typed", "text/html", "", "<!doctype html><p>typed"),
+        ],
+    );
+    let site = format!("http://127.0.0.1:{port}");
+    let (full, origin) = (format!("{site}/page?token=abc"), format!("{site}/"));
+    let start = format!("http://user:secret@127.0.0.1:{port}/page?token=abc#frag");
+    let mut h = H::open_url(&start, fixture(&[]), NativeOptions::default());
+    let arrive = |h: &mut H, end: &str| {
+        h.wait(end, |h| {
+            h.url().split('#').next().unwrap_or("").ends_with(end) && h.core.borrow().is_settled()
+        })
+    };
+    let mut wrong = Vec::new();
+
+    // a link within the site
+    h.click("#same");
+    arrive(&mut h, "/next?q=1");
+    let got = referer(&seen, "GET /next?q=1");
+    check(&mut wrong, "same-site link", &got, &full);
+    let got = h.js("document.referrer");
+    check(&mut wrong, "  its document.referrer", &got, &full);
+
+    // an address the user typed
+    h.tab.navigate(&format!("http://127.0.0.1:{other}/typed"));
+    arrive(&mut h, "/typed");
+    let got = referer(&other_seen, "GET /typed");
+    check(&mut wrong, "typed address", &got, "none");
+    let got = h.js("document.referrer");
+    check(&mut wrong, "  its document.referrer", &got, "");
+
+    // a script sends the tab to another site
+    h.tab.navigate(&start);
+    arrive(&mut h, "/page?token=abc");
+    h.js(&format!(
+        "location.href = 'http://127.0.0.1:{other}/landing'; 1"
+    ));
+    arrive(&mut h, "/landing");
+    let got = referer(&other_seen, "GET /landing");
+    check(&mut wrong, "script to another site", &got, &origin);
+    let got = h.js("document.referrer");
+    check(&mut wrong, "  its document.referrer", &got, &origin);
+
+    // a link within the site that redirects to another site
+    h.tab.navigate(&start);
+    arrive(&mut h, "/page?token=abc");
+    h.click("#hop");
+    arrive(&mut h, "/after-hop");
+    let got = referer(&seen, "GET /hop");
+    check(&mut wrong, "link to a redirect", &got, &full);
+    let got = referer(&other_seen, "GET /after-hop");
+    check(&mut wrong, "  where it led", &got, &origin);
+    let got = h.js("document.referrer");
+    check(&mut wrong, "  its document.referrer", &got, &origin);
+
+    // the page itself was always typed, and the password goes nowhere
+    let mut all: Vec<Hit> = seen.lock().unwrap().clone();
+    all.extend(other_seen.lock().unwrap().iter().cloned());
+    for x in &all {
+        if x.line == "GET /page?token=abc" && x.headers.contains("referer:") {
+            wrong.push(format!(
+                "typed address {} sent a Referer:\n{}",
+                x.line, x.headers
+            ));
+        }
+        if x.headers.contains("secret") {
+            wrong.push(format!("{} carried the password:\n{}", x.line, x.headers));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the referrer policy was not kept:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// `new URL` strips only C0 controls and spaces around its input, as the
+/// URL Standard says: other white space, such as a no-break space, is part
+/// of the URL (and gets percent-encoded).
+#[test]
+fn new_url_strips_only_c0_and_space() {
+    let mut h = H::open(&[("index.html", "<!doctype html><p>x")]);
+    let mut wrong = Vec::new();
+    for (input, want) in [
+        (
+            "\\u00a0http://a.com/",
+            "http://example.org/%C2%A0http://a.com/",
+        ),
+        (
+            "\\u3000http://a.com/",
+            "http://example.org/%E3%80%80http://a.com/",
+        ),
+        ("http://a.com/x\\u00a0", "http://a.com/x%C2%A0"),
+        (" \\t\\u0001http://a.com/ \\n", "http://a.com/"),
+    ] {
+        let got = h.js(&format!("new URL('{input}', 'http://example.org/').href"));
+        if got != want {
+            wrong.push(format!("{input}: {got}, expected {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -873,21 +873,29 @@ fn n_clone(vm: &mut Vm, c: &Call) -> JsResult {
             NodeData::Document => d.create_fragment(),
         }
     };
-    if let (Some(v), true) = (d.values.get(&n).cloned(), true) {
-        d.values.insert(copy, v);
-    }
-    if let Some(v) = d.checked.get(&n).copied() {
-        d.checked.insert(copy, v);
-    }
-    let started: Vec<NodeId> = {
-        let st = host(vm);
-        if st.started.contains(&n) {
-            vec![copy]
-        } else {
-            vec![]
-        }
+    // HTML's cloning steps, for every node copied (both walks are in tree
+    // order): form controls keep their state, and a script that has started
+    // stays started, so a copy of a script that ran never runs again.
+    let pairs: Vec<(NodeId, NodeId)> = if deep {
+        d.descendants(n).zip(d.descendants(copy)).collect()
+    } else {
+        vec![(n, copy)]
     };
-    host(vm).started.extend(started);
+    for &(from, to) in &pairs {
+        if let Some(v) = d.values.get(&from).cloned() {
+            d.values.insert(to, v);
+        }
+        if let Some(v) = d.checked.get(&from).copied() {
+            d.checked.insert(to, v);
+        }
+    }
+    let st = host(vm);
+    let started: Vec<NodeId> = pairs
+        .iter()
+        .filter(|(from, _)| st.started.contains(from))
+        .map(|&(_, to)| to)
+        .collect();
+    st.started.extend(started);
     Ok(wrap(vm, copy))
 }
 
@@ -1855,7 +1863,9 @@ fn n_url_parse(vm: &mut Vm, c: &Call) -> JsResult {
             Err(_) => return Ok(Value::Null),
         }
     };
-    let Ok(u) = Url::parse_with_base(href.trim(), base.as_ref()) else {
+    // the parser strips C0 controls and spaces around the input, as the
+    // URL Standard says; other white space is part of the URL
+    let Ok(u) = Url::parse_with_base(&href, base.as_ref()) else {
         return Ok(Value::Null);
     };
     let host_s = u.host.clone().unwrap_or_default();

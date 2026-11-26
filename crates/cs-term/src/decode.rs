@@ -390,6 +390,46 @@ impl VirtualScreen {
         )
     }
 
+    /// The cells each Kitty placement covers: (col, row, cols, rows).
+    pub fn kitty_placement_cells(&self) -> Vec<(usize, usize, usize, usize)> {
+        self.placements
+            .iter()
+            .map(|p| (p.col, p.row, p.cols, p.rows))
+            .collect()
+    }
+
+    /// The window was resized to `cols` × `rows` cells. Like a terminal,
+    /// keep what still fits of the old screen (top left) and leave new
+    /// cells empty; Kitty images and placements stay as they are.
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        let (cols, rows) = (cols.max(1), rows.max(1));
+        let mut next = VirtualScreen::new(cols, rows, self.cell_w, self.cell_h);
+        for r in 0..rows.min(self.rows) {
+            for c in 0..cols.min(self.cols) {
+                let (i, j) = (r * self.cols + c, r * cols + c);
+                next.text[j] = self.text[i];
+                next.marks[j] = std::mem::take(&mut self.marks[i]);
+                next.cell_fg[j] = self.cell_fg[i];
+            }
+        }
+        let (old_w, new_w) = (self.width_px() * 4, next.width_px() * 4);
+        let row_bytes = old_w.min(new_w);
+        for y in 0..self.height_px().min(next.height_px()) {
+            next.pixels[y * new_w..y * new_w + row_bytes]
+                .copy_from_slice(&self.pixels[y * old_w..y * old_w + row_bytes]);
+        }
+        next.cur_row = self.cur_row.min(rows - 1);
+        next.cur_col = self.cur_col.min(cols);
+        next.fg = self.fg;
+        next.bg = self.bg;
+        next.buf = std::mem::take(&mut self.buf);
+        next.images = std::mem::take(&mut self.images);
+        next.placements = std::mem::take(&mut self.placements);
+        next.virtual_placements = std::mem::take(&mut self.virtual_placements);
+        next.kitty_pending = self.kitty_pending.take();
+        *self = next;
+    }
+
     /// What the screen shows at pixel (x, y), compositing the cell layer
     /// with Kitty images.
     pub fn pixel(&self, x: usize, y: usize) -> [u8; 4] {

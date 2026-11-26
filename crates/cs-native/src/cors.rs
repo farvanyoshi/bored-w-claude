@@ -18,18 +18,6 @@
 use cs_net::http::{Request, Response};
 use cs_net::url::Url;
 
-/// Loopback hosts and secure schemes (a secure context may load them).
-pub(crate) fn potentially_trustworthy(u: &Url) -> bool {
-    if matches!(
-        u.scheme.as_str(),
-        "https" | "wss" | "file" | "data" | "about"
-    ) {
-        return true;
-    }
-    let h = u.host_str();
-    matches!(h, "localhost" | "[::1]") || h.ends_with(".localhost") || h.starts_with("127.")
-}
-
 /// Is `target` in the directory tree of the `file:` page `page`?
 ///
 /// The loader percent-decodes a path before it opens the file
@@ -81,7 +69,7 @@ pub(crate) fn can_rewrite_url(current: &Url, target: &Url) -> bool {
 pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
     match target.scheme.as_str() {
         "http" | "https" => {
-            if page.scheme == "https" && !potentially_trustworthy(target) {
+            if page.scheme == "https" && !target.is_potentially_trustworthy() {
                 return Err(format!(
                     "Mixed Content: the page at '{page}' was loaded over HTTPS, but requested an insecure resource '{target}'. This request has been blocked."
                 ));
@@ -499,7 +487,18 @@ mod tests {
         let https = u("https://a.example/x/page.html");
         assert!(may_request(&https, &u("http://b.example/m.js")).is_err());
         assert!(may_request(&https, &u("http://localhost:8000/m.js")).is_ok());
+        assert!(may_request(&https, &u("http://127.0.0.1:8000/m.js")).is_ok());
+        assert!(may_request(&https, &u("http://[::1]:8000/m.js")).is_ok());
         assert!(may_request(&https, &u("https://b.example/m.js")).is_ok());
+        // names that only look like loopback addresses go over the network
+        for name in [
+            "http://127.0.0.1.attacker.example/m.js",
+            "http://127.attacker.example/m.js",
+            "http://localhost.attacker.example/m.js",
+        ] {
+            assert!(may_request(&https, &u(name)).is_err(), "{name}");
+            assert!(may_load(&https, &u(name)).is_err(), "{name}");
+        }
         assert!(may_request(&https, &u("file:///etc/passwd")).is_err());
         let file = u("file:///home/me/site/index.html");
         assert!(may_request(&file, &u("file:///home/me/site/js/a.mjs")).is_ok());

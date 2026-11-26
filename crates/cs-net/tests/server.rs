@@ -499,3 +499,57 @@ fn mutated_responses_never_panic() {
         slow.first()
     );
 }
+
+/// The port `referrer_handler` serves on.
+static REFERRER_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// `/to-other` redirects to another origin (the same server, named
+/// `localhost`), `/to-same` within the origin; anything else answers with
+/// the `Referer` it received.
+fn referrer_handler(path: &str, headers: &str) -> Vec<u8> {
+    let port = REFERRER_PORT.load(Ordering::SeqCst);
+    let moved = |to: &str| {
+        format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n").into_bytes()
+    };
+    match path {
+        "/to-other" => moved(&format!("http://localhost:{port}/end")),
+        "/to-same" => moved("/end"),
+        _ => {
+            let r = headers
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("referer")
+                        .then(|| v.trim().to_string())
+                })
+                .unwrap_or_else(|| "none".into());
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{r}", r.len()).into_bytes()
+        }
+    }
+}
+
+/// A redirect is a new request: the `Referer` follows the policy again for
+/// where it leads (the whole address within the origin, the origin alone
+/// anywhere else), instead of carrying the first request's on.
+#[test]
+fn redirects_apply_the_referrer_policy_again() {
+    let (port, _) = server(referrer_handler);
+    REFERRER_PORT.store(port, Ordering::SeqCst);
+    let c = Client::new();
+    let from = format!("http://127.0.0.1:{port}/page?secret=1");
+    let get = |path: &str| {
+        let url = Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+        let mut req = Request::get(url);
+        req.headers.set("Referer", &from);
+        let r = c.fetch(req).unwrap();
+        (
+            r.url.host_str().to_string(),
+            String::from_utf8(r.body).unwrap(),
+        )
+    };
+    assert_eq!(get("/to-same"), ("127.0.0.1".into(), from.clone()));
+    assert_eq!(
+        get("/to-other"),
+        ("localhost".into(), format!("http://127.0.0.1:{port}/"))
+    );
+}

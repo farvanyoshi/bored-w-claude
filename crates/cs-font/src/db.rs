@@ -12,6 +12,15 @@ use std::sync::{Arc, Mutex};
 use crate::raster;
 use crate::ttf::Font;
 
+/// Glyphs whose bitmap would have more pixels than this (2048 × 2048) are
+/// not drawn. No screen shows a bigger glyph whole, and a page can ask for
+/// any size (`font-size: 1e9px`): the buffer would not fit in memory, and
+/// an allocation that fails aborts the process.
+pub const MAX_GLYPH_PIXELS: usize = 1 << 22;
+
+/// The glyph cache starts over when its bitmaps would take more than this.
+pub const GLYPH_CACHE_BYTES: usize = 64 << 20;
+
 #[derive(Clone, Debug)]
 pub struct FaceInfo {
     pub path: PathBuf,
@@ -41,10 +50,17 @@ pub struct Synthesis {
 
 type GlyphKey = (usize, u16, u32, u8, Synthesis);
 
+/// Rasterized glyphs and the bytes their bitmaps take.
+#[derive(Default)]
+struct GlyphCache {
+    map: HashMap<GlyphKey, Arc<GlyphBitmap>>,
+    bytes: usize,
+}
+
 pub struct FontDb {
     pub faces: Vec<FaceInfo>,
     loaded: Mutex<HashMap<usize, Option<Arc<Font>>>>,
-    glyphs: Mutex<HashMap<GlyphKey, Arc<GlyphBitmap>>>,
+    glyphs: Mutex<GlyphCache>,
     fallback: Mutex<HashMap<(char, bool), Option<usize>>>,
 }
 
@@ -295,9 +311,16 @@ impl FontDb {
         FontDb {
             faces,
             loaded: Mutex::new(HashMap::new()),
-            glyphs: Mutex::new(HashMap::new()),
+            glyphs: Mutex::new(GlyphCache::default()),
             fallback: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Bytes of coverage held by the glyph cache.
+    #[cfg(test)]
+    pub(crate) fn cached_glyph_bytes(&self) -> usize {
+        let cache = self.glyphs.lock().unwrap();
+        cache.map.values().map(|g| g.coverage.len()).sum()
     }
 
     pub fn font(&self, face: usize) -> Option<Arc<Font>> {
@@ -414,7 +437,7 @@ impl FontDb {
     ) -> Option<Arc<GlyphBitmap>> {
         let q = ((subpixel.fract() * 4.0).round() as u8) % 4;
         let key = (face, gid, (px * 64.0).round() as u32, q, synth);
-        if let Some(g) = self.glyphs.lock().unwrap().get(&key) {
+        if let Some(g) = self.glyphs.lock().unwrap().map.get(&key) {
             return Some(g.clone());
         }
         let font = self.font(face)?;
@@ -437,10 +460,20 @@ impl FontDb {
         } else {
             let xmin = outline.x_min * scale + outline.y_min.min(0.0) * scale * skew;
             let xmax = outline.x_max * scale + outline.y_max.max(0.0) * scale * skew + bold_extra;
-            let left = (xmin + q as f32 * 0.25).floor() as i32 - 1;
-            let top = (outline.y_max * scale).ceil() as i32 + 1;
-            let w = ((xmax + q as f32 * 0.25).ceil() as i32 - left + 2).max(1) as usize;
-            let h = (top - (outline.y_min * scale).floor() as i32 + 2).max(1) as usize;
+            // The bitmap's extent in floating point first, so a huge, infinite
+            // or NaN size (a negative one has negative extents) is refused
+            // before anything is allocated or flattened; the outline's points
+            // lie inside it, and extents that pass are small exact integers.
+            let left = (xmin + q as f32 * 0.25).floor() - 1.0;
+            let top = (outline.y_max * scale).ceil() + 1.0;
+            let w = (xmax + q as f32 * 0.25).ceil() - left + 2.0;
+            let h = top - (outline.y_min * scale).floor() + 2.0;
+            let area = w.abs() * h.abs();
+            if area.is_nan() || area > MAX_GLYPH_PIXELS as f32 {
+                return None;
+            }
+            let (left, top) = (left as i32, top as i32);
+            let (w, h) = (w.max(1.0) as usize, h.max(1.0) as usize);
             let mut cov = raster::rasterize(
                 &outline,
                 scale,
@@ -475,11 +508,16 @@ impl FontDb {
             }
         };
         let g = Arc::new(bmp);
+        let size = g.coverage.len();
         let mut cache = self.glyphs.lock().unwrap();
-        if cache.len() > 20_000 {
-            cache.clear();
+        if cache.map.len() > 20_000 || cache.bytes + size > GLYPH_CACHE_BYTES {
+            cache.map.clear();
+            cache.bytes = 0;
         }
-        cache.insert(key, g.clone());
+        if let Some(old) = cache.map.insert(key, g.clone()) {
+            cache.bytes -= old.coverage.len();
+        }
+        cache.bytes += size;
         Some(g)
     }
 }
