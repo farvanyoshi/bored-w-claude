@@ -2376,3 +2376,43 @@ fn new_url_strips_only_c0_and_space() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// F73: lengths past what layout can hold (`calc(1e308px * 10)`) are
+/// clamped like Chromium's layout units, so scripts never read NaN or
+/// Infinity back. The page is D's `nan.html`.
+#[test]
+fn huge_lengths_never_reach_scripts_as_nan_or_infinity() {
+    let page = r#"<!doctype html><style>body{margin:8px;font:14px sans-serif} #w{width:calc(1e308px * 10)}</style>
+<div id="w">
+<div id="a" style="width:50%;margin:0 auto">a</div>
+<div id="b" style="margin-left:auto;margin-right:auto;width:100px">b</div>
+<p id="c" style="text-align:center">c</p><p id="d" style="text-align:right">d</p>
+<div id="e" style="display:flex;justify-content:center"><span>e</span></div>
+<div id="f" style="display:flex;justify-content:space-between"><span>f1</span><span>f2</span></div>
+<div id="g" style="position:relative;left:50%">g</div>
+<div id="h" style="position:relative"><div style="position:absolute;right:0;width:10px">h</div><div style="position:absolute;left:0;right:0;margin:auto;width:10px">h2</div></div>
+<table id="t" style="width:100%"><tr><td style="width:50%">t1</td><td>t2</td></tr></table>
+<div id="i" style="float:right">i</div><div id="j" style="display:inline-block;width:50%">j</div>
+</div>
+<div id="x" style="height:calc(1e308px * 10)">x</div><div id="y">after</div>"#;
+    let mut h = H::open(&[("index.html", page)]);
+    let bad = h.js(
+        "(() => { const bad = [];
+        const check = (what, v) => { if (typeof v === 'number' && !Number.isFinite(v)) bad.push(what + '=' + v); };
+        for (const e of document.querySelectorAll('*')) {
+          const name = e.tagName.toLowerCase() + (e.id ? '#' + e.id : '');
+          const r = e.getBoundingClientRect();
+          for (const k of ['left', 'top', 'right', 'bottom', 'width', 'height']) check(name + '.rect.' + k, r[k]);
+          for (const k of ['offsetLeft', 'offsetTop', 'offsetWidth', 'offsetHeight', 'clientWidth', 'clientHeight', 'scrollWidth', 'scrollHeight']) check(name + '.' + k, e[k]);
+        }
+        return bad.join(' ') || 'none'; })()",
+    );
+    assert_eq!(bad, "none");
+    // as wide and as tall as layout allows (2^25 px), and the next box below
+    let rect =
+        |id: &str, k: &str| format!("document.getElementById('{id}').getBoundingClientRect().{k}");
+    assert_eq!(h.js(&rect("w", "width")), "33554432");
+    assert_eq!(h.js(&rect("x", "height")), "33554432");
+    let below = format!("{} > {}", rect("y", "top"), rect("x", "top"));
+    assert_eq!(h.js(&below), "true");
+}

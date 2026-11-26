@@ -101,8 +101,15 @@ struct Layer<'f> {
     context: bool,
 }
 
+/// Is `f` painted as a layer (after the in-flow content, or as its own
+/// stacking context)? Only an element's own box can be: a text run or a
+/// list marker carries its element's style (`opacity` included) but is
+/// painted with that element, inside its layer.
 fn is_layer(f: &Fragment) -> bool {
-    f.positioned || f.style.opacity < 1.0
+    !matches!(
+        f.kind,
+        FragKind::Text { .. } | FragKind::Marker { .. } | FragKind::Placeholder(_)
+    ) && (f.positioned || f.style.opacity < 1.0)
 }
 
 fn is_atomic(f: &Fragment) -> bool {
@@ -213,7 +220,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         };
         self.collect(f, st.fixed, inner, &mut layers, &mut order);
         layers.sort_by_key(|l| (l.z, l.order));
-        self.with_clip(clip, |p| p.decorations(f, st));
+        self.with_clip(clip, |p| p.own(f, st));
         for l in layers.iter().filter(|l| l.z < 0) {
             self.layer(l, st.alpha);
         }
@@ -275,9 +282,22 @@ impl<'a, 'c> Painter<'a, 'c> {
             self.context(l.f, st, l.clip);
         } else {
             self.with_clip(l.clip, |p| {
-                p.decorations(l.f, st);
+                p.own(l.f, st);
                 p.flow(l.f, st);
             });
+        }
+    }
+
+    /// A layer's own painting: backgrounds and borders, and the content of
+    /// a replaced element (image, form control, embed), which has no
+    /// children for `flow` to paint.
+    fn own(&mut self, f: &Fragment, st: St) {
+        self.decorations(f, st);
+        if matches!(
+            f.kind,
+            FragKind::Image { .. } | FragKind::Control(_) | FragKind::Embed
+        ) {
+            self.replaced(f, st);
         }
     }
 
@@ -415,15 +435,20 @@ impl<'a, 'c> Painter<'a, 'c> {
             let t = self.o.scale.round().max(1.0);
             let rad = 3.0 * self.o.scale;
             let bc = col(s.resolve(s.border_color[0]), st.alpha);
-            self.canvas.fill_rounded_rect(r, [rad; 4], bc);
             let inner = r.inset(t, t, t, t);
+            let ir = [(rad - t).max(0.0); 4];
             let fill = if bg.is_transparent() {
                 Color::rgba(255, 255, 255, (255.0 * st.alpha) as u8)
             } else {
                 bg_c
             };
-            self.canvas
-                .fill_rounded_rect(inner, [(rad - t).max(0.0); 4], fill);
+            if fill.a == 255 {
+                self.canvas.fill_rounded_rect(r, [rad; 4], bc);
+            } else {
+                // a translucent fill must not let the frame show through
+                self.ring(r, [rad; 4], inner, ir, bc);
+            }
+            self.canvas.fill_rounded_rect(inner, ir, fill);
             if self.o.focus.is_some() && f.node == self.o.focus {
                 let ring = Color::rgba(16, 16, 16, 255);
                 self.canvas
@@ -511,7 +536,8 @@ impl<'a, 'c> Painter<'a, 'c> {
                 // ring = outer rounded rect minus the inner one
                 let inner = r.inset(w[0], w[1], w[2], w[3]);
                 let ir = radii.map(|v| (v - w[0]).max(0.0));
-                if bg.a == 255 {
+                // (bg_c carries the layer's opacity: below 1 it is translucent)
+                if bg_c.a == 255 {
                     self.canvas.fill_rounded_rect(r, radii, colors[0]);
                     self.canvas.fill_rounded_rect(inner, ir, bg_c);
                 } else {
@@ -1013,5 +1039,177 @@ mod tests {
         assert_eq!(px(15, 15), [0, 255, 0], "positioned box on top");
         assert_eq!(px(1, 62), [0, 0, 0], "border");
         assert_eq!(px(10, 72), [255, 255, 255], "inside the bordered box");
+    }
+
+    fn db() -> &'static FontDb {
+        static DB: std::sync::OnceLock<FontDb> = std::sync::OnceLock::new();
+        DB.get_or_init(FontDb::system)
+    }
+
+    /// Lay out and paint `html` (inline styles only) into a `w` x `h` frame
+    /// at scale 1. Every `<img>` shows `img`, or is broken without one.
+    fn render(html: &str, w: u32, h: u32, img: Option<Arc<Raster>>) -> Frame {
+        let doc = cs_html::parse_document(html, false);
+        let ctx = MediaContext {
+            width: w as f32,
+            height: h as f32,
+            dpr: 1.0,
+            dark: false,
+        };
+        let styles = Cascade::new().compute(&doc, &ctx, &ElementState::default());
+        let state = match &img {
+            Some(r) => cs_layout::ImageState::Loaded(r.width as f32, r.height as f32),
+            None => cs_layout::ImageState::Broken,
+        };
+        let l = cs_layout::layout(&doc, &styles, db(), &|_| state, w as f32, h as f32);
+        let mut frame = Frame::new(w, h);
+        let images = |_: NodeId| img.clone();
+        let nobg = |_: &str| None;
+        let o = PaintOptions {
+            fonts: db(),
+            scale: 1.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            images: &images,
+            backgrounds: &nobg,
+            focus: None,
+            caret: None,
+            highlights: &[],
+            current_highlight: None,
+        };
+        paint(&l, &mut frame, &o);
+        frame
+    }
+
+    fn rgb(f: &Frame, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
+    }
+
+    /// The darkest channel value in `x0..x1` x `y0..y1`: 255 means nothing
+    /// but white was painted there.
+    fn darkest(f: &Frame, x0: u32, y0: u32, x1: u32, y1: u32) -> u8 {
+        let mut d = 255;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                d = d.min(*rgb(f, x, y).iter().min().unwrap());
+            }
+        }
+        d
+    }
+
+    /// Assert the pixel at (x, y) is `want`, give or take rounding.
+    fn assert_rgb(f: &Frame, x: u32, y: u32, want: [u8; 3], what: &str) {
+        let got = rgb(f, x, y);
+        let close = got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert!(close, "{what}: {got:?}, expected {want:?}");
+    }
+
+    #[test]
+    fn text_inside_translucent_elements_is_painted() {
+        if db().faces.is_empty() {
+            return;
+        }
+        // black on white: a fully covered glyph pixel shows 255 * (1 - alpha)
+        let f = render(
+            "<body style='margin:0;background:#fff;color:#000;font:40px sans-serif'>\
+             <p style='margin:0;height:50px;opacity:.5'>Hello</p>\
+             <p style='margin:0;height:50px'><span style='opacity:.5'>Hello</span></p>\
+             <div style='height:50px;opacity:.5'><div style='opacity:.5'>Hello</div></div>\
+             <div style='height:50px;opacity:.5'><p style='margin:0'>Hello</p></div>\
+             <ul style='margin:0;padding-left:60px'><li style='height:50px;opacity:.5'>Hi</li></ul>",
+            300,
+            260,
+            None,
+        );
+        let half = 120..=135;
+        for (what, x0, y0, x1, want) in [
+            ("<p style=opacity:.5>", 0, 0, 300, &half),
+            ("<span style=opacity:.5>", 0, 50, 300, &half),
+            ("opacity .5 inside .5", 0, 100, 300, &(185..=197)),
+            ("opaque child of .5", 0, 150, 300, &half),
+            ("list marker at .5", 0, 200, 55, &half),
+            ("list item text at .5", 60, 200, 300, &half),
+        ] {
+            let d = darkest(&f, x0, y0, x1, y0 + 50);
+            assert!(want.contains(&d), "{what}: darkest {d}, expected {want:?}");
+        }
+    }
+
+    #[test]
+    fn translucent_layers_composite_once_per_level() {
+        let f = render(
+            "<body style='margin:0;background:#fff'>\
+             <div style='height:20px;background:rgb(255,0,0);opacity:.5'></div>\
+             <div style='opacity:.5'><div style='height:20px;background:rgb(0,0,255);opacity:.5'></div></div>\
+             <div style='opacity:.5'><div style='height:20px;background:rgb(0,128,0);position:relative'></div></div>\
+             <div style='opacity:.5'><div style='height:20px;background:rgb(0,0,0);position:relative;z-index:2'></div></div>\
+             <div style='height:20px;background:rgb(0,0,255);opacity:0'></div>",
+            100,
+            120,
+            None,
+        );
+        assert_rgb(&f, 50, 10, [255, 127, 127], "background at .5");
+        assert_rgb(&f, 50, 30, [191, 191, 255], ".5 inside .5");
+        assert_rgb(&f, 50, 50, [127, 191, 127], "positioned child of .5");
+        assert_rgb(&f, 50, 70, [127, 127, 127], "z-index child of .5");
+        assert_rgb(&f, 50, 90, [255, 255, 255], "opacity:0");
+    }
+
+    #[test]
+    fn positioned_and_translucent_replaced_elements_paint_their_content() {
+        let green = Arc::new(Raster {
+            width: 20,
+            height: 20,
+            rgba: [0, 160, 0, 255].repeat(400),
+        });
+        let f = render(
+            "<body style='margin:0;background:#fff'>\
+             <img style='display:block'>\
+             <img style='display:block;position:relative;left:30px'>\
+             <img style='display:block;opacity:.5'>\
+             <img style='display:block;position:relative;z-index:1'>\
+             <img style='position:absolute;left:60px;top:0'>\
+             <input value='HHH' style='display:block;position:relative;border:0;padding:0;\
+             background:none;color:#000;font:20px sans-serif;width:80px;height:30px'>\
+             <input value='HHH' style='display:block;opacity:.5;border:0;padding:0;\
+             background:none;color:#000;font:20px sans-serif;width:80px;height:30px'>",
+            100,
+            150,
+            Some(green),
+        );
+        assert_rgb(&f, 10, 10, [0, 160, 0], "static image");
+        assert_rgb(&f, 40, 30, [0, 160, 0], "position:relative image");
+        assert_rgb(&f, 10, 50, [128, 207, 128], "image at opacity .5");
+        assert_rgb(&f, 10, 70, [0, 160, 0], "image with z-index");
+        assert_rgb(&f, 70, 10, [0, 160, 0], "position:absolute image");
+        if db().faces.is_empty() {
+            return;
+        }
+        // the inputs' values: black text, then the same at .5
+        let text = darkest(&f, 0, 80, 80, 110);
+        assert!(text < 40, "value of a positioned input: darkest {text}");
+        let half = darkest(&f, 0, 110, 80, 140);
+        assert!((120..=135).contains(&half), "value at .5: darkest {half}");
+    }
+
+    #[test]
+    fn translucent_frames_do_not_show_through_the_background() {
+        // on white, a translucent white box stays white inside its frame
+        let f = render(
+            "<body style='margin:0;background:#fff'>\
+             <div style='height:30px;opacity:.5;background:#fff;border:2px solid #000;\
+             border-radius:8px'></div>\
+             <input style='display:block;opacity:.5;width:100px;height:20px'>\
+             <button style='display:block;opacity:.5;width:100px;height:20px'></button>\
+             <select style='display:block;opacity:.5;width:100px;height:20px'></select>",
+            120,
+            120,
+            None,
+        );
+        assert_rgb(&f, 50, 17, [255, 255, 255], "rounded box at .5");
+        assert_rgb(&f, 50, 47, [255, 255, 255], "input at .5");
+        assert_rgb(&f, 50, 73, [247, 247, 247], "button (#efefef) at .5");
+        assert_rgb(&f, 50, 97, [255, 255, 255], "select at .5");
     }
 }
