@@ -3,7 +3,7 @@
 use crate::numfmt::is_js_whitespace;
 use crate::object::*;
 use crate::value::*;
-use crate::vm::{Call, ErrKind, JsResult, Vm};
+use crate::vm::{Call, ErrKind, JsResult, StrBuilder, Vm};
 
 fn string_ctor(vm: &mut Vm, c: &Call) -> JsResult {
     let s = match c.args.first() {
@@ -57,17 +57,19 @@ fn raw(vm: &mut Vm, c: &Call) -> JsResult {
     let rk = vm.names.raw.clone();
     let r = vm.get(&strs, &rk)?;
     let n = vm.length_of(&r)?;
-    let mut out: Vec<u16> = Vec::new();
+    let mut out = StrBuilder::new();
     for i in 0..n {
         let seg = vm.get_elem(&r, &Value::Num(i as f64))?;
-        out.extend_from_slice(vm.to_string(&seg)?.units());
+        let seg = vm.to_string(&seg)?;
+        out.push(vm, &seg)?;
         if i + 1 < n {
             if let Some(sub) = c.args.get(i + 1) {
-                out.extend_from_slice(vm.to_string(sub)?.units());
+                let sub = vm.to_string(sub)?;
+                out.push(vm, &sub)?;
             }
         }
     }
-    Ok(Value::Str(JsStr::from_units(out)))
+    Ok(Value::Str(out.finish()))
 }
 
 pub fn this_str(vm: &mut Vm, c: &Call, name: &str) -> Result<JsStr, Value> {
@@ -317,9 +319,7 @@ fn pad(vm: &mut Vm, c: &Call, start: bool) -> JsResult {
     if filler.is_empty() {
         return Ok(Value::Str(s));
     }
-    if max > MAX_STRING_LEN {
-        return vm.throw(ErrKind::Range, "Invalid string length");
-    }
+    vm.check_string_len(max)?;
     let need = max - s.len();
     let mut fill: Vec<u16> = Vec::with_capacity(need);
     while fill.len() < need {
@@ -354,7 +354,7 @@ fn repeat(vm: &mut Vm, c: &Call) -> JsResult {
             format!("Invalid count value: {}", crate::numfmt::to_js_string(n)),
         );
     }
-    if (s.len() as f64) * n > MAX_STRING_LEN as f64 {
+    if (s.len() as f64) * n > vm.max_string_len as f64 {
         return vm.throw(ErrKind::Range, "Invalid string length");
     }
     Ok(Value::Str(JsStr::from_units(s.units().repeat(n as usize))))
@@ -362,11 +362,13 @@ fn repeat(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn concat(vm: &mut Vm, c: &Call) -> JsResult {
     let s = this_str(vm, c, "concat")?;
-    let mut out = s.units().to_vec();
+    let mut out = StrBuilder::new();
+    out.push(vm, &s)?;
     for a in c.args {
-        out.extend_from_slice(vm.to_string(a)?.units());
+        let a = vm.to_string(a)?;
+        out.push(vm, &a)?;
     }
-    Ok(Value::Str(JsStr::from_units(out)))
+    Ok(Value::Str(out.finish()))
 }
 
 /// Delegate to a RegExp-like's @@method when the argument has one.
@@ -439,9 +441,20 @@ pub fn substitution(
     captures: &[Value],
     named: Option<&dyn Fn(&str) -> Option<JsStr>>,
     repl: &JsStr,
-) -> Vec<u16> {
+    room: usize,
+) -> Option<Vec<u16>> {
     let r = repl.units();
     let mut out = Vec::new();
+    // every write checks the room left, so a template can't expand past it
+    macro_rules! put {
+        ($u:expr) => {{
+            let u: &[u16] = $u;
+            if out.len() + u.len() > room {
+                return None;
+            }
+            out.extend_from_slice(u);
+        }};
+    }
     let mut i = 0;
     let m = captures.len();
     while i < r.len() {
@@ -450,23 +463,23 @@ pub fn substitution(
             let d = r[i + 1];
             match d {
                 0x24 => {
-                    out.push(0x24);
+                    put!(&[0x24]);
                     i += 2;
                     continue;
                 }
                 0x26 => {
-                    out.extend_from_slice(matched.units());
+                    put!(matched.units());
                     i += 2;
                     continue;
                 }
                 0x60 => {
-                    out.extend_from_slice(&s.units()[..pos]);
+                    put!(&s.units()[..pos]);
                     i += 2;
                     continue;
                 }
                 0x27 => {
                     let end = (pos + matched.len()).min(s.len());
-                    out.extend_from_slice(&s.units()[end..]);
+                    put!(&s.units()[end..]);
                     i += 2;
                     continue;
                 }
@@ -479,14 +492,14 @@ pub fn substitution(
                     };
                     if let Some(n) = two.filter(|n| *n >= 1 && *n <= m) {
                         if let Value::Str(cs) = &captures[n - 1] {
-                            out.extend_from_slice(cs.units());
+                            put!(cs.units());
                         }
                         i += 3;
                         continue;
                     }
                     if d1 >= 1 && d1 <= m {
                         if let Value::Str(cs) = &captures[d1 - 1] {
-                            out.extend_from_slice(cs.units());
+                            put!(cs.units());
                         }
                         i += 2;
                         continue;
@@ -497,7 +510,7 @@ pub fn substitution(
                         if let Some(end) = r[i + 2..].iter().position(|&x| x == 0x3E) {
                             let name = String::from_utf16_lossy(&r[i + 2..i + 2 + end]);
                             if let Some(v) = f(&name) {
-                                out.extend_from_slice(v.units());
+                                put!(v.units());
                             }
                             i += 3 + end;
                             continue;
@@ -507,10 +520,10 @@ pub fn substitution(
                 _ => {}
             }
         }
-        out.push(c);
+        put!(&[c]);
         i += 1;
     }
-    out
+    Some(out)
 }
 
 fn replace_impl(vm: &mut Vm, c: &Call, all: bool) -> JsResult {
@@ -552,10 +565,10 @@ fn replace_impl(vm: &mut Vm, c: &Call, all: bool) -> JsResult {
             break;
         }
     }
-    let mut out: Vec<u16> = Vec::new();
+    let mut out = StrBuilder::new();
     let mut last = 0;
     for p in positions {
-        out.extend_from_slice(&s.units()[last..p]);
+        out.push_units(vm, &s.units()[last..p])?;
         if func {
             let r = vm.call(
                 &repl,
@@ -566,14 +579,19 @@ fn replace_impl(vm: &mut Vm, c: &Call, all: bool) -> JsResult {
                     Value::Str(s.clone()),
                 ],
             )?;
-            out.extend_from_slice(vm.to_string(&r)?.units());
+            let r = vm.to_string(&r)?;
+            out.push(vm, &r)?;
         } else {
-            out.extend(substitution(&needle, &s, p, &[], None, &repl_s));
+            let room = vm.max_string_len.saturating_sub(out.len());
+            match substitution(&needle, &s, p, &[], None, &repl_s, room) {
+                Some(sub) => out.push_units(vm, &sub)?,
+                None => return vm.throw(ErrKind::Range, "Invalid string length"),
+            }
         }
         last = p + needle.len();
     }
-    out.extend_from_slice(&s.units()[last.min(s.len())..]);
-    Ok(Value::Str(JsStr::from_units(out)))
+    out.push_units(vm, &s.units()[last.min(s.len())..])?;
+    Ok(Value::Str(out.finish()))
 }
 
 fn replace(vm: &mut Vm, c: &Call) -> JsResult {

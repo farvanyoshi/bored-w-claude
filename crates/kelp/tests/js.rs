@@ -107,6 +107,92 @@ js_tests!(
     async_iteration,
 );
 
+/// Every native that builds a string keeps to the VM's length limit
+/// (lowered here, so the strings stay small): past it is a catchable
+/// `RangeError: Invalid string length`, never a string over the limit or,
+/// at the real limit, an allocation that aborts the process.
+#[test]
+fn string_builders_keep_to_the_length_limit() {
+    const LIMIT: usize = 1 << 16;
+    const OVER: &[&str] = &[
+        "let s = 'x'; for (;;) s += s;",
+        "let s = 'x'; for (;;) s = `${s}${s}`;",
+        "let s = 'x'.repeat(1000); for (let i = 0; i < 8; i++) s = s.concat(s); s",
+        "'x'.repeat(40000).concat('x'.repeat(40000))",
+        "new Array(100).fill('x'.repeat(1000)).join('')",
+        "new Array(100).join('x'.repeat(1000))",
+        "let a = ['x'.repeat(1000)]; for (let i = 0; i < 8; i++) a = [a.join(''), a.join('')]; a[0]",
+        "let a = ['y'.repeat(100)]; for (let i = 0; i < 12; i++) a = [a, a]; String(a)",
+        "['x'.repeat(40000), 'x'.repeat(40000)].toString()",
+        "['x'.repeat(40000), 'x'.repeat(40000)].toLocaleString()",
+        "let o = 'y'.repeat(100); for (let i = 0; i < 12; i++) o = { a: o, b: o }; JSON.stringify(o)",
+        "let o = [1]; for (let i = 0; i < 16; i++) o = [o, o]; JSON.stringify(o)",
+        "JSON.stringify(['x'.repeat(40000), 'x'.repeat(40000)])",
+        "JSON.stringify('\\u0001'.repeat(20000))",
+        "JSON.stringify({ ['\\u0001'.repeat(20000)]: 1 })",
+        "JSON.stringify(new Array(30000).fill([]), null, 10)",
+        "'x'.repeat(1000).replaceAll('x', 'y'.repeat(100))",
+        "'x'.repeat(1000).replace(/x/g, 'y'.repeat(100))",
+        "'x'.repeat(1000).replace(/x/g, () => 'y'.repeat(100))",
+        "'x'.repeat(1000).replaceAll('x', () => 'y'.repeat(100))",
+        "'x'.repeat(1000).replace(/x/g, '$&'.repeat(70))",
+        "encodeURIComponent('\\u0800'.repeat(10000))",
+        "encodeURI('\\u0800'.repeat(10000))",
+        "escape('\\u0800'.repeat(15000))",
+        "String.raw({ raw: ['', '', ''] }, 'x'.repeat(40000), 'x'.repeat(40000))",
+        "'x'.repeat(40000).padEnd(70000)",
+        "'ab'.repeat(40000)",
+    ];
+    let mut failures = Vec::new();
+    for code in OVER {
+        let mut vm = kelp::Vm::new();
+        vm.max_string_len = LIMIT;
+        match vm.eval_script(code, "t.js", true) {
+            Err(e) => {
+                let t = vm.error_text(&e);
+                if !t.contains("RangeError: Invalid string length") {
+                    failures.push(format!("{code}: {t}"));
+                }
+            }
+            Ok(kelp::Value::Str(s)) => {
+                failures.push(format!("{code}: no error, a string of {} units", s.len()))
+            }
+            Ok(v) => failures.push(format!("{code}: no error, {}", vm.display(&v))),
+        }
+    }
+    // what fits is built as before
+    const FITS: &[(&str, &str)] = &[
+        ("[1, [2, 3], null, 'a'].join('-')", "1-2,3--a"),
+        ("new Array(3).join('ab')", "abab"),
+        ("[, 'x', , ].join('')", "x"),
+        ("[1, 'a', null].toLocaleString()", "1,a,"),
+        ("'a'.concat('b', 1, null)", "ab1null"),
+        (
+            "JSON.stringify({ a: [1, 'b\\n'], c: { d: null } }, null, 1)",
+            "{\n \"a\": [\n  1,\n  \"b\\n\"\n ],\n \"c\": {\n  \"d\": null\n }\n}",
+        ),
+        (
+            "JSON.stringify('\\ud800\\u0001\"')",
+            "\"\\ud800\\u0001\\\"\"",
+        ),
+        ("'x-x'.replaceAll('x', '$&$&')", "xx-xx"),
+        ("'a1b2'.replace(/\\d/g, (d) => d * 2)", "a2b4"),
+        ("encodeURIComponent('é ?')", "%C3%A9%20%3F"),
+        ("escape('é\\u0800')", "%E9%u0800"),
+        ("String.raw`a\\n${1}b`", "a\\n1b"),
+    ];
+    for (code, want) in FITS {
+        let mut vm = kelp::Vm::new();
+        vm.max_string_len = LIMIT;
+        match vm.eval_script(code, "t.js", true) {
+            Ok(kelp::Value::Str(s)) if s.to_rust() == *want => {}
+            Ok(v) => failures.push(format!("{code}: got {}", vm.display(&v))),
+            Err(e) => failures.push(format!("{code}: {}", vm.error_text(&e))),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The deadline also stops code that has no loops. Each level here catches
 /// the stack overflow below it and recurses again: a call tree far too
 /// large to ever finish.
