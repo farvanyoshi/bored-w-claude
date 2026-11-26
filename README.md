@@ -131,6 +131,7 @@ hover/cursor/status, typing into forms and GET/POST submission,
 find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
 Not yet: CSS grid, SVG, WebP, transforms and inner scrolling. Pages that
 need these work in the Chromium engine — press `E` to compare.
+The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
 
 ### JavaScript in the native engine
 

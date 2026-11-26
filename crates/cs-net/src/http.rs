@@ -122,6 +122,35 @@ impl Request {
     }
 }
 
+/// The `Referer` that a request to `to` may carry when the document at
+/// `from` makes it (or when a redirect leads from `from` to `to`), under
+/// the policy browsers use by default, strict-origin-when-cross-origin (W3C
+/// Referrer Policy):
+/// * the same origin gets the whole address, without user name, password
+///   or fragment (just the origin if that is longer than 4,096 bytes);
+/// * another origin gets the origin alone (`https://example.com/`);
+/// * nothing goes from a potentially trustworthy URL to one that isn't
+///   (https to plain http), and nothing from a document without an origin
+///   of its own (`file:`, `data:`, `about:`).
+pub fn referrer_for(from: &Url, to: &Url) -> Option<String> {
+    if !matches!(from.scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let origin = format!("{}/", from.origin());
+    if from.origin() == to.origin() {
+        let mut full = from.clone();
+        full.username.clear();
+        full.password.clear();
+        full.fragment = None;
+        let full = full.to_string();
+        return Some(if full.len() > 4096 { origin } else { full });
+    }
+    if from.is_potentially_trustworthy() && !to.is_potentially_trustworthy() {
+        return None;
+    }
+    Some(origin)
+}
+
 #[derive(Clone, Debug)]
 pub struct Response {
     /// Final URL after redirects.
@@ -378,6 +407,17 @@ impl Client {
                         req.headers
                             .0
                             .retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                    }
+                    // the redirected request gets a Referer of its own: the
+                    // first one may hold an address only its origin may see
+                    if let Some(r) = req.headers.get("referer") {
+                        match Url::parse(r).ok().and_then(|r| referrer_for(&r, &next)) {
+                            Some(r) => req.headers.set("Referer", &r),
+                            None => req
+                                .headers
+                                .0
+                                .retain(|(k, _)| !k.eq_ignore_ascii_case("referer")),
+                        }
                     }
                     req.url = next;
                     redirected = true;
@@ -842,4 +882,74 @@ fn load_file(url: &Url, max_body: usize) -> Result<Response, NetError> {
         body,
         redirected: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn referrer_policy() {
+        let r = |from: &str, to: &str| {
+            referrer_for(&Url::parse(from).unwrap(), &Url::parse(to).unwrap())
+        };
+        let page = "https://user:pw@a.example/p/q?x=1#frag";
+        // the same origin: the whole address, but no credentials or fragment
+        assert_eq!(
+            r(page, "https://a.example/other").as_deref(),
+            Some("https://a.example/p/q?x=1")
+        );
+        assert_eq!(
+            r("http://u@[::1]:8080/x#y", "http://[::1]:8080/z").as_deref(),
+            Some("http://[::1]:8080/x")
+        );
+        // another origin (host, port or scheme): the origin alone
+        assert_eq!(
+            r(page, "https://b.example/").as_deref(),
+            Some("https://a.example/")
+        );
+        assert_eq!(
+            r("http://a.example/p?q", "http://a.example:8080/").as_deref(),
+            Some("http://a.example/")
+        );
+        assert_eq!(
+            r("http://a.example:8080/p?q", "https://a.example:8080/p").as_deref(),
+            Some("http://a.example:8080/")
+        );
+        // https to http: nothing, unless the target is this computer
+        assert_eq!(r(page, "http://a.example/p/q?x=1"), None);
+        assert_eq!(r(page, "http://b.example/"), None);
+        assert_eq!(r(page, "http://127.attacker.example/"), None);
+        assert_eq!(
+            r(page, "http://localhost:8000/").as_deref(),
+            Some("https://a.example/")
+        );
+        assert_eq!(
+            r(page, "http://127.0.0.1/").as_deref(),
+            Some("https://a.example/")
+        );
+        // documents without an origin of their own tell nobody anything
+        for from in [
+            "file:///home/u/private/page.html",
+            "data:text/html,x",
+            "about:blank",
+            "javascript:1",
+        ] {
+            assert_eq!(r(from, "https://b.example/"), None, "{from}");
+            assert_eq!(r(from, from), None, "{from}");
+        }
+        // an address too long for the header shrinks to the origin
+        let long = format!("https://a.example/{}", "x".repeat(5000));
+        assert_eq!(
+            r(&long, "https://a.example/").as_deref(),
+            Some("https://a.example/")
+        );
+        // a redirect applies the policy to the Referer the request already
+        // carries: once cut to the origin, it stays cut, even back home
+        let first = r(page, "https://b.example/").unwrap();
+        assert_eq!(
+            r(&first, "https://a.example/p/q").as_deref(),
+            Some("https://a.example/")
+        );
+    }
 }

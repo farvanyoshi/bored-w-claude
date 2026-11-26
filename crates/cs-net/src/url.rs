@@ -59,6 +59,25 @@ pub fn is_special(scheme: &str) -> bool {
     matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp" | "file")
 }
 
+/// Is `host` (as [`Url::host`] holds it) this computer: `localhost`, an
+/// address in 127.0.0.0/8, or `[::1]`? Only what the system resolves
+/// without asking DNS counts. `127.0.0.1.example.com`, `localhost.` and
+/// names under `.localhost` are looked up like any other name (glibc's
+/// `files dns`), and whoever answers can point them anywhere.
+pub fn is_loopback_host(host: &str) -> bool {
+    if host == "localhost" {
+        return true;
+    }
+    match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|a| a.is_loopback()),
+        None => host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|a| a.is_loopback()),
+    }
+}
+
 // Percent-encode sets (WHATWG §1.3).
 fn in_c0(b: u8) -> bool {
     !(0x20..=0x7E).contains(&b)
@@ -239,22 +258,240 @@ fn host_to_ascii(host: &str) -> Result<String, UrlError> {
     Ok(labels.join("."))
 }
 
+/// WHATWG "ends in a number": the host's last label (a final empty one
+/// aside) is all digits, or a number in the form the IPv4 parser reads.
+fn ends_in_a_number(host: &str) -> bool {
+    let mut parts: Vec<&str> = host.split('.').collect();
+    if parts.last() == Some(&"") {
+        if parts.len() == 1 {
+            return false;
+        }
+        parts.pop();
+    }
+    let last = parts.last().copied().unwrap_or("");
+    (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit())) || ipv4_number(last).is_some()
+}
+
+/// WHATWG IPv4 number parser: decimal, `0x` hexadecimal or `0` octal.
+/// A number too big for a u64 comes back as u64::MAX, out of range all
+/// the same.
+fn ipv4_number(part: &str) -> Option<u64> {
+    if part.is_empty() {
+        return None;
+    }
+    let (digits, radix) = if let Some(h) = part.strip_prefix("0x").or(part.strip_prefix("0X")) {
+        (h, 16)
+    } else if part.len() > 1 && part.starts_with('0') {
+        (&part[1..], 8)
+    } else {
+        (part, 10)
+    };
+    let mut n: u64 = 0;
+    for c in digits.chars() {
+        let d = c.to_digit(radix)?;
+        n = n.saturating_mul(radix as u64).saturating_add(d as u64);
+    }
+    Some(n)
+}
+
+/// WHATWG IPv4 parser, for a host that ends in a number: up to four
+/// parts, the last filling the bytes the others leave (`127.1`,
+/// `0x7f000001`).
+fn parse_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
+    let mut parts: Vec<&str> = host.split('.').collect();
+    if parts.len() > 1 && parts.last() == Some(&"") {
+        parts.pop();
+    }
+    if parts.len() > 4 {
+        return None;
+    }
+    let numbers = parts
+        .iter()
+        .map(|p| ipv4_number(p))
+        .collect::<Option<Vec<u64>>>()?;
+    let (&last, rest) = numbers.split_last()?;
+    if rest.iter().any(|&n| n > 255) || last >= 256u64.pow(5 - numbers.len() as u32) {
+        return None;
+    }
+    let mut ip = last;
+    for (i, &n) in rest.iter().enumerate() {
+        ip += n << (8 * (3 - i));
+    }
+    Some(std::net::Ipv4Addr::from(ip as u32))
+}
+
+/// WHATWG IPv6 parser (the text between the brackets): eight pieces, at
+/// most one `::`, and maybe an IPv4 address in the last two.
+fn parse_ipv6(input: &str) -> Option<[u16; 8]> {
+    let c: Vec<char> = input.chars().collect();
+    let at = |i: usize| c.get(i).copied();
+    let mut address = [0u16; 8];
+    let (mut piece, mut p) = (0usize, 0usize);
+    let mut compress = None;
+    if at(0) == Some(':') {
+        if at(1) != Some(':') {
+            return None;
+        }
+        p = 2;
+        piece = 1;
+        compress = Some(1);
+    }
+    while let Some(ch) = at(p) {
+        if piece == 8 {
+            return None;
+        }
+        if ch == ':' {
+            if compress.is_some() {
+                return None;
+            }
+            p += 1;
+            piece += 1;
+            compress = Some(piece);
+            continue;
+        }
+        let (mut value, mut length) = (0u32, 0);
+        while length < 4 {
+            let Some(d) = at(p).and_then(|c| c.to_digit(16)) else {
+                break;
+            };
+            value = value * 16 + d;
+            p += 1;
+            length += 1;
+        }
+        match at(p) {
+            Some('.') => {
+                // an IPv4 address in the last two pieces
+                if length == 0 || piece > 6 {
+                    return None;
+                }
+                p -= length;
+                let mut seen = 0;
+                while at(p).is_some() {
+                    if seen > 0 {
+                        if at(p) != Some('.') || seen == 4 {
+                            return None;
+                        }
+                        p += 1;
+                    }
+                    let mut part: Option<u32> = None;
+                    while let Some(d) = at(p).and_then(|c| c.to_digit(10)) {
+                        part = match part {
+                            None => Some(d),
+                            Some(0) => return None,
+                            Some(n) => Some(n * 10 + d),
+                        };
+                        if part > Some(255) {
+                            return None;
+                        }
+                        p += 1;
+                    }
+                    let part = part? as u16;
+                    address[piece] = address[piece] * 0x100 + part;
+                    seen += 1;
+                    if seen == 2 || seen == 4 {
+                        piece += 1;
+                    }
+                }
+                if seen != 4 {
+                    return None;
+                }
+                break;
+            }
+            Some(':') => {
+                p += 1;
+                at(p)?;
+            }
+            Some(_) => return None,
+            None => {}
+        }
+        address[piece] = value as u16;
+        piece += 1;
+    }
+    match compress {
+        Some(compress) => {
+            let mut swaps = piece - compress;
+            let mut i = 7;
+            while i != 0 && swaps > 0 {
+                address.swap(i, compress + swaps - 1);
+                i -= 1;
+                swaps -= 1;
+            }
+        }
+        None if piece != 8 => return None,
+        None => {}
+    }
+    Some(address)
+}
+
+/// WHATWG IPv6 serializer: lower-case hexadecimal, the first longest run
+/// of two or more zero pieces written `::`.
+fn serialize_ipv6(a: &[u16; 8]) -> String {
+    let (mut compress, mut longest) = (None, 1);
+    let mut i = 0;
+    while i < 8 {
+        let start = i;
+        while i < 8 && a[i] == 0 {
+            i += 1;
+        }
+        if i - start > longest {
+            compress = Some(start);
+            longest = i - start;
+        }
+        i = i.max(start + 1);
+    }
+    let mut out = String::new();
+    let mut ignore0 = false;
+    for (i, &piece) in a.iter().enumerate() {
+        if ignore0 && piece == 0 {
+            continue;
+        }
+        ignore0 = false;
+        if compress == Some(i) {
+            out.push_str(if i == 0 { "::" } else { ":" });
+            ignore0 = true;
+            continue;
+        }
+        out.push_str(&format!("{piece:x}"));
+        if i != 7 {
+            out.push(':');
+        }
+    }
+    out
+}
+
 fn parse_host(input: &str, special: bool) -> Result<String, UrlError> {
-    if input.starts_with('[') {
-        if !input.ends_with(']') {
-            return Err(UrlError::InvalidHost);
-        }
-        let inner = &input[1..input.len() - 1];
-        if inner.is_empty()
-            || !inner
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-        {
-            return Err(UrlError::InvalidHost);
-        }
-        return Ok(format!("[{}]", inner.to_ascii_lowercase()));
+    if let Some(inner) = input.strip_prefix('[') {
+        let inner = inner.strip_suffix(']').ok_or(UrlError::InvalidHost)?;
+        let address = parse_ipv6(inner).ok_or(UrlError::InvalidHost)?;
+        return Ok(format!("[{}]", serialize_ipv6(&address)));
     }
     if !special {
+        // the opaque-host parser: no forbidden host code point (a ':'
+        // kept here would read back as the start of a port)
+        let forbidden = |c: char| {
+            matches!(
+                c,
+                '\0' | '\t'
+                    | '\n'
+                    | '\r'
+                    | ' '
+                    | '#'
+                    | '/'
+                    | ':'
+                    | '<'
+                    | '>'
+                    | '?'
+                    | '@'
+                    | '['
+                    | '\\'
+                    | ']'
+                    | '^'
+                    | '|'
+            )
+        };
+        if input.chars().any(forbidden) {
+            return Err(UrlError::InvalidHost);
+        }
         return Ok(percent_encode(input, in_c0));
     }
     let decoded = percent_decode_str(input);
@@ -284,6 +521,12 @@ fn parse_host(input: &str, special: bool) -> Result<String, UrlError> {
         })
     {
         return Err(UrlError::InvalidHost);
+    }
+    // a host that ends in a number is an IPv4 address, or an error
+    if ends_in_a_number(&ascii) {
+        return parse_ipv4(&ascii)
+            .map(|a| a.to_string())
+            .ok_or(UrlError::InvalidHost);
     }
     Ok(ascii)
 }
@@ -434,7 +677,9 @@ impl Url {
         };
         let (path, query, fragment) = split_pqf(path_part);
         let p = path.replace('\\', "/");
-        let p = p.trim_start_matches('/');
+        // only the slash that starts the path stands outside it: the empty
+        // segments after it belong to the path (`file:////x` is `//x`)
+        let p = p.strip_prefix('/').unwrap_or(&p);
         let segments: Vec<&str> = p.split('/').collect();
         Ok(Url {
             scheme: "file".into(),
@@ -474,20 +719,20 @@ impl Url {
             }
             None => (String::new(), String::new()),
         };
-        // port: after the last ':' that is not inside brackets
-        let (host_str, port_str) = if hostport.starts_with('[') {
-            match hostport.find(']') {
-                Some(i) => {
-                    let (h, r) = hostport.split_at(i + 1);
-                    (h, r.strip_prefix(':'))
-                }
-                None => return Err(UrlError::InvalidHost),
+        // the host ends at the first ':' outside brackets (WHATWG host state)
+        let mut inside = false;
+        let colon = hostport.char_indices().find_map(|(i, c)| {
+            match c {
+                '[' => inside = true,
+                ']' => inside = false,
+                ':' if !inside => return Some(i),
+                _ => {}
             }
-        } else {
-            match hostport.rfind(':') {
-                Some(i) => (&hostport[..i], Some(&hostport[i + 1..])),
-                None => (hostport, None),
-            }
+            None
+        });
+        let (host_str, port_str) = match colon {
+            Some(i) => (&hostport[..i], Some(&hostport[i + 1..])),
+            None => (hostport, None),
         };
         if host_str.is_empty() && special {
             return Err(UrlError::InvalidHost);
@@ -496,6 +741,9 @@ impl Url {
         let port = match port_str {
             None | Some("") => None,
             Some(p) => {
+                if !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(UrlError::InvalidPort);
+                }
                 let v: u32 = p.parse().map_err(|_| UrlError::InvalidPort)?;
                 if v > 65535 {
                     return Err(UrlError::InvalidPort);
@@ -624,6 +872,16 @@ impl Url {
             },
             _ => "null".into(),
         }
+    }
+
+    /// "Is url potentially trustworthy?" (W3C Secure Contexts): https and
+    /// wss URLs, `file:`, `data:` and `about:` URLs, and URLs with an origin
+    /// on a loopback host ([`is_loopback_host`]).
+    pub fn is_potentially_trustworthy(&self) -> bool {
+        matches!(
+            self.scheme.as_str(),
+            "https" | "wss" | "file" | "data" | "about"
+        ) || (self.origin() != "null" && is_loopback_host(self.host_str()))
     }
 
     pub fn without_fragment(&self) -> Url {
@@ -799,5 +1057,242 @@ mod tests {
             Url::parse("https://a.com:443/").unwrap().origin(),
             "https://a.com"
         );
+    }
+
+    #[test]
+    fn file_urls_keep_empty_segments() {
+        // Only the slash that starts a file: path stands outside it
+        // (WHATWG URL Standard), so empty segments at its front stay, and
+        // serializing then parsing gives the same URL back.
+        let mut wrong = Vec::new();
+        for (input, want) in [
+            ("file:.//C:/x/y", "file:////C:/x/y"),
+            ("file:..//a", "file:////a"),
+            ("file:/.//a", "file:////a"),
+            ("file://h/.//a", "file://h//a"),
+            ("file:////x", "file:////x"),
+            ("file:///x", "file:///x"),
+            ("file:x", "file:///x"),
+            ("file://h", "file://h/"),
+        ] {
+            let u = Url::parse(input).unwrap();
+            let again = Url::parse(&u.to_string()).unwrap();
+            if u.to_string() != want || again != u {
+                wrong.push(format!("{input} -> {u} -> {again}, expected {want}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn hosts_end_at_the_first_colon() {
+        // WHATWG host state: the host ends at the first ':' outside
+        // brackets, a port is ASCII digits only, nothing may follow an
+        // IPv6 address but a port, and the opaque host of a non-special
+        // URL holds no forbidden host code point. Each of these parsed.
+        let mut wrong = Vec::new();
+        for bad in [
+            "htvp://1:db8::",
+            "ht4p://K2001:db8::1]:",
+            "x://a b/",
+            "x://a<b/",
+            "x://a^b/",
+            "x://a|b/",
+            "x://a\\b/",
+            "x://a]b/",
+            "http://[::1]x/",
+            "http://[::1]x:80/",
+            "http://a:+80/",
+        ] {
+            if let Ok(u) = Url::parse(bad) {
+                wrong.push(format!("{bad} parsed as {u}"));
+            }
+        }
+        for (good, want) in [
+            ("x://h:8080/p", "x://h:8080/p"),
+            ("x://user:pw@h:1/", "x://user:pw@h:1/"),
+            ("x://[::1]:9/", "x://[::1]:9/"),
+            ("x://a%3Ab/", "x://a%3Ab/"),
+            ("http://a:/", "http://a/"),
+            ("http://a:0080/", "http://a/"),
+            ("ftp://[2001:db8::1]:21/", "ftp://[2001:db8::1]/"),
+        ] {
+            match Url::parse(good) {
+                Ok(u) if u.to_string() == want => {}
+                other => wrong.push(format!("{good} gave {other:?}, expected {want}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Parse each input and compare with `want` (None: must fail).
+    fn host_table(cases: &[(&str, Option<&str>)]) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for &(input, want) in cases {
+            let got = Url::parse(input).ok().map(|u| u.to_string());
+            if got.as_deref() != want {
+                wrong.push(format!("{input}: {got:?}, expected {want:?}"));
+            }
+        }
+        wrong
+    }
+
+    /// WHATWG IPv4 parser: a host that ends in a number is an address,
+    /// in any of the forms the resolver also reads (hex, octal, fewer
+    /// parts), serialized as a dotted quad; out of range is an error.
+    #[test]
+    fn ipv4_hosts() {
+        let ok = "http://127.0.0.1/";
+        let mut wrong = host_table(&[
+            ("http://0x7f.1/", Some(ok)),
+            ("http://2130706433/", Some(ok)),
+            ("http://0177.0.0.1/", Some(ok)),
+            ("http://0x7f000001/", Some(ok)),
+            ("http://127.1/", Some(ok)),
+            ("http://127.0.1/", Some(ok)),
+            ("http://127.0.0.1./", Some(ok)),
+            ("http://4294967295/", Some("http://255.255.255.255/")),
+            ("http://0x/", Some("http://0.0.0.0/")),
+            ("http://1.2.3.4./x", Some("http://1.2.3.4/x")),
+            (
+                "http://192.168.0.1:8080/x",
+                Some("http://192.168.0.1:8080/x"),
+            ),
+            ("file://0x7f.1/x", Some("file://127.0.0.1/x")),
+            // out of range, too many parts, not a number: errors
+            ("http://192.168.0.257/", None),
+            ("http://1.2.3.4.5/", None),
+            ("http://256.256.256.256/", None),
+            ("http://0x100000000/", None),
+            ("http://4294967296/", None),
+            ("http://99999999999999999999999/", None),
+            ("http://1.2.3.08/", None),
+            ("http://08/", None),
+            ("http://foo.09/", None),
+            ("http://foo.0x4/", None),
+            ("http://127.attacker.1/", None),
+            ("http://1..2/", None),
+            // names that don't end in a number stay names
+            (
+                "http://127.0.0.1.attacker.example/",
+                Some("http://127.0.0.1.attacker.example/"),
+            ),
+            ("http://0x7g/", Some("http://0x7g/")),
+            ("http://09a/", Some("http://09a/")),
+            // only special URLs have IPv4 hosts
+            ("x://0x7f.1/", Some("x://0x7f.1/")),
+        ]);
+        // what the canonical address decides: this computer, and cookies
+        for spelling in ["http://0x7f.1/", "http://2130706433/", "http://127.1/"] {
+            let u = Url::parse(spelling).unwrap();
+            if !u.is_potentially_trustworthy() || !is_loopback_host(u.host_str()) {
+                wrong.push(format!("{spelling} is not this computer"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// WHATWG IPv6 parser and serializer: eight pieces, at most one `::`,
+    /// an IPv4 address at the end; written in lower case with the first
+    /// longest run of zero pieces compressed.
+    #[test]
+    fn ipv6_hosts() {
+        let wrong = host_table(&[
+            ("http://[0:0:0:0:0:0:0:1]:8080/", Some("http://[::1]:8080/")),
+            (
+                "http://[2001:db8:0:0:1:0:0:1]/",
+                Some("http://[2001:db8::1:0:0:1]/"),
+            ),
+            (
+                "http://[::ffff:192.168.0.1]/",
+                Some("http://[::ffff:c0a8:1]/"),
+            ),
+            ("http://[::127.0.0.1]/", Some("http://[::7f00:1]/")),
+            ("http://[0::0:1]/", Some("http://[::1]/")),
+            ("http://[::0001]/", Some("http://[::1]/")),
+            (
+                "http://[0:0:0:0:0:ffff:7f00:1]/",
+                Some("http://[::ffff:7f00:1]/"),
+            ),
+            ("http://[2001:DB8::A]/", Some("http://[2001:db8::a]/")),
+            ("http://[::]/", Some("http://[::]/")),
+            ("http://[1::]/", Some("http://[1::]/")),
+            ("http://[1:0:0:2:0:0:0:3]/", Some("http://[1:0:0:2::3]/")),
+            ("http://[1:0:0:2:0:0:3:4]/", Some("http://[1::2:0:0:3:4]/")),
+            (
+                "http://[1:2:3:4:5:6:7:0]/",
+                Some("http://[1:2:3:4:5:6:7:0]/"),
+            ),
+            (
+                "http://[1:2:3:4:5:6:7::]/",
+                Some("http://[1:2:3:4:5:6:7:0]/"),
+            ),
+            ("x://[0:0::1]/", Some("x://[::1]/")),
+            ("file://[0::1]/x", Some("file://[::1]/x")),
+            ("http://[1:2:3]/", None),
+            ("http://[::1::2]/", None),
+            ("http://[1:2:3:4:5:6:7:8:9]/", None),
+            ("http://[1:2:3:4:5:6:7:8::]/", None),
+            ("http://[::1.2.3]/", None),
+            ("http://[::1.2.3.256]/", None),
+            ("http://[::1.2.3.04]/", None),
+            ("http://[1:2:3:4:5:6:7:1.2.3.4]/", None),
+            ("http://[:1]/", None),
+            ("http://[1:]/", None),
+            ("http://[12345::]/", None),
+            ("http://[g::]/", None),
+            ("http://[::1%25eth0]/", None),
+            ("http://[]/", None),
+        ]);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn trustworthy_urls_and_loopback_hosts() {
+        for yes in [
+            "https://a.example/",
+            "wss://a.example/",
+            "file:///tmp/x.html",
+            "data:,x",
+            "about:blank",
+            "http://localhost:8000/",
+            "http://127.0.0.1/",
+            "http://127.255.0.9:1/",
+            "http://[::1]:3000/",
+            "http://[0:0:0:0:0:0:0:1]/",
+            "ws://localhost/",
+            // the parser writes these 127.0.0.1, where they connect to
+            "http://127.0.0.1./",
+            "http://0x7f.1/",
+        ] {
+            assert!(
+                Url::parse(yes).unwrap().is_potentially_trustworthy(),
+                "{yes}"
+            );
+        }
+        for no in [
+            "http://a.example/",
+            // names the resolver asks DNS about, so anyone can answer
+            "http://127.attacker.example/",
+            "http://127.0.0.1.attacker.example/",
+            "http://localhost.attacker.example/",
+            "http://app.localhost/",
+            "http://localhost./",
+            "http://10.0.0.1/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::2]/",
+            "ws://a.example/",
+            "ftp://a.example/",
+            "javascript:1",
+            // no origin of its own, whatever the host
+            "x-custom://127.0.0.1/",
+        ] {
+            assert!(
+                !Url::parse(no).unwrap().is_potentially_trustworthy(),
+                "{no}"
+            );
+        }
+        assert!(is_loopback_host("127.0.0.1") && is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("127.0.0.1.nip.io") && !is_loopback_host(""));
     }
 }

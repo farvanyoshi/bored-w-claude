@@ -1863,7 +1863,9 @@ fn n_url_parse(vm: &mut Vm, c: &Call) -> JsResult {
             Err(_) => return Ok(Value::Null),
         }
     };
-    let Ok(u) = Url::parse_with_base(href.trim(), base.as_ref()) else {
+    // the parser strips C0 controls and spaces around the input, as the
+    // URL Standard says; other white space is part of the URL
+    let Ok(u) = Url::parse_with_base(&href, base.as_ref()) else {
         return Ok(Value::Null);
     };
     let host_s = u.host.clone().unwrap_or_default();
