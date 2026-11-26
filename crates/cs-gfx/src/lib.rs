@@ -73,12 +73,16 @@ impl RectF {
     pub fn is_empty(&self) -> bool {
         self.w <= 0.0 || self.h <= 0.0
     }
-    /// Smallest integer rect containing this one.
+    /// Smallest integer rect containing this one, with edges clamped to
+    /// ±2^24 px: far past any canvas, and close enough to zero that the
+    /// integer width and edges can't overflow.
     pub fn round_out(&self) -> Rect {
-        let x0 = self.x.floor() as i32;
-        let y0 = self.y.floor() as i32;
-        let x1 = self.right().ceil() as i32;
-        let y1 = self.bottom().ceil() as i32;
+        const FAR: f32 = (1 << 24) as f32;
+        let i = |v: f32| v.clamp(-FAR, FAR) as i32;
+        let x0 = i(self.x.floor());
+        let y0 = i(self.y.floor());
+        let x1 = i(self.right().ceil());
+        let y1 = i(self.bottom().ceil());
         Rect::new(x0, y0, x1 - x0, y1 - y0)
     }
     pub fn inset(&self, t: f32, r: f32, b: f32, l: f32) -> RectF {
@@ -609,5 +613,38 @@ mod tests {
             1.0,
         );
         assert_eq!(g.get(2, 0), [255, 0, 0, 255]);
+    }
+
+    /// A box far bigger than any canvas, reaching past it on both sides
+    /// (`margin:-1e30px; border:1e30px solid`), still covers the canvas:
+    /// its integer bounds must not overflow (a panic with overflow checks,
+    /// a negative width that draws nothing without them).
+    #[test]
+    fn huge_rects_cover_the_canvas() {
+        let r = RectF::new(-1e30, -1e30, 2e30, 2e30).round_out();
+        assert!(
+            r.x <= 0 && r.y <= 0 && r.right() >= 1 << 20 && r.bottom() >= 1 << 20,
+            "{r:?}"
+        );
+        let mut f = Frame::filled(8, 8, [255, 255, 255, 255]);
+        let mut c = Canvas::new(&mut f);
+        c.fill_rect(RectF::new(-1e30, -1e30, 2e30, 2e30), Color::BLACK);
+        c.fill_rect(RectF::new(-3e9, 2.0, 6e9, 1.0), Color::rgb(255, 0, 0));
+        assert_eq!(f.get(6, 6), [0, 0, 0, 255]);
+        assert_eq!(f.get(6, 2), [255, 0, 0, 255]);
+        // nothing panics on NaN or infinite bounds either
+        let mut g = Frame::filled(8, 8, [255, 255, 255, 255]);
+        let mut c = Canvas::new(&mut g);
+        for v in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MIN,
+        ] {
+            let _ = RectF::new(v, v, v, v).round_out();
+            c.fill_rect(RectF::new(v, 0.0, 4.0, 4.0), Color::BLACK);
+            c.fill_rect(RectF::new(0.0, 0.0, v, v), Color::BLACK);
+        }
     }
 }
