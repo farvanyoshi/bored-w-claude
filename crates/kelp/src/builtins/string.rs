@@ -59,6 +59,7 @@ fn raw(vm: &mut Vm, c: &Call) -> JsResult {
     let n = vm.length_of(&r)?;
     let mut out = StrBuilder::new();
     for i in 0..n {
+        vm.tick()?;
         let seg = vm.get_elem(&r, &Value::Num(i as f64))?;
         let seg = vm.to_string(&seg)?;
         out.push(vm, &seg)?;
