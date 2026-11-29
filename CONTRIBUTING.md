@@ -12,6 +12,7 @@ step-by-step plan for the remaining work.
 | how it fits together | [`ARCHITECTURE.md`](ARCHITECTURE.md) |
 | what each crate contains | [`crates/README.md`](crates/README.md), then each crate's `README.md` |
 | what to work on next | [`HANDOFF.md` §4](HANDOFF.md) |
+| what the verification pass checked and found | [`VERIFICATION.md`](VERIFICATION.md) |
 | JavaScript conformance | [`crates/kelp/test262/`](crates/kelp/test262/) |
 
 ## The short version of the rules
@@ -23,21 +24,53 @@ step-by-step plan for the remaining work.
   checks; never skip TLS verification.
 
 **Untrusted pages:**
-- A page must never crash the browser. JS runs under a time budget, the
-  stack guard and `catch_unwind`.
+- A page must not be able to take the browser down. JS runs under a time
+  budget, the stack guard and `catch_unwind`, and every other entry point
+  of the native engine under `TabCore::contained`, so a panic ends only
+  that page. This is not complete yet: nothing limits the size of a
+  document, the DOM or the script heap, and running out of memory still
+  aborts the whole process (F9 in `VERIFICATION.md`).
 - Anything driven by page input must be bounded.
 - Root kelp objects that Rust holds across JS calls.
 
 **Tests:**
-- Run `cargo test --workspace --release` before committing.
+- Run `cargo test --workspace --release` before committing. Without CEF,
+  run what CI runs:
+  `cargo test --workspace --exclude cs-cef --release --no-default-features`.
 - For JS-facing work, also run
   `KELP_GC_STRESS=7 cargo test --release -p cs-native`.
 - For kelp changes, also run the test262 `--baseline` check (no directory
   may lose passes).
+- Before changing `cs-cef` or cellsurf's `cef` feature, run clippy with
+  default features and `CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e`
+  locally: CI never builds them.
+
+**Seeded campaigns** (fixed seeds, so a failure reproduces exactly). Each
+runs a short default in `cargo test`; the variable runs a longer one:
+
+| Test | What it mutates | Longer run |
+|---|---|---|
+| `crates/cs-native/tests/campaign.rs` | fonts, HTML, CSS, URLs, JavaScript through their parsers | `CAMPAIGN=n` rounds per seed (default 2); `ONLY=font\|html\|css\|url\|js` |
+| `crates/cs-codec/tests/corrupt.rs` | every image fixture and a zlib stream | `CORRUPT_ROUNDS=n` (default 300) |
+| `crates/cs-net/tests/corrupt.rs` | `data:` URLs, IP-address hosts, text in every encoding | `CORRUPT_ROUNDS=n` (default 300) |
+| `crates/cs-net/tests/server.rs` (`mutated_responses_never_panic`) | HTTP responses through a real socket | `HTTP_ROUNDS=n` (default 60) |
+| `crates/cs-term/tests/input_campaign.rs` | terminal input: random bytes and recorded replies, split into reads of random sizes | `INPUT_ROUNDS=n` (default 4,000) |
+
+Two more test files need something outside the repository:
+- `crates/cs-codec/tests/interop.rs` checks our DEFLATE, zlib, gzip and
+  PNG against CPython and PIL, both ways. It does nothing unless
+  `CS_CODEC_INTEROP=1` (needs `python3` with PIL).
+- `crates/cs-native/tests/https.rs` serves a page over HTTPS with
+  `openssl s_server` and checks that it can't load plain http. It is
+  skipped when `openssl` is missing.
 
 **Formatting and lints:** `cargo fmt --all` and
-`cargo clippy --workspace --all-targets -- -D warnings` must be clean; CI
-(`.github/workflows/ci.yml`) checks both, the tests, and test262.
+`cargo clippy --workspace --all-targets -- -D warnings` must be clean.
+CI (`.github/workflows/ci.yml`) has no CEF, so it checks everything except
+the Chromium engine: `cargo fmt --all -- --check`; clippy (with
+`-D warnings`), the tests and `cargo doc` (with `RUSTDOCFLAGS=-D warnings`)
+for `--workspace --exclude cs-cef --no-default-features`; the cs-native
+tests under `KELP_GC_STRESS=7`; and the test262 `--baseline` gate.
 
 **Docs:** update the README, `ARCHITECTURE.md`, the crate READMEs and
 `HANDOFF.md` with the code.
