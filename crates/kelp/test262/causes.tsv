@@ -64,16 +64,10 @@ built-ins/AsyncFromSyncIteratorPrototype	*	`yield*` in async generators: return/
 # ---- built-ins
 built-ins/Object/defineProperty	*	`Object.defineProperty` on array `length` and indices misses rules	later
 built-ins/Object/defineProperties	*	`Object.defineProperty` on array `length` and indices misses rules	later
-built-ins/ThrowTypeError	*	`%ThrowTypeError%`: no poisoned `caller` / `arguments` on functions, no strict `arguments.callee`	later	`Function.prototype.caller` and `.arguments` should be accessors that throw.
-restricted-properties	*	`%ThrowTypeError%`: no poisoned `caller` / `arguments` on functions, no strict `arguments.callee`	later
-built-ins/Function/15.3.5	*	`%ThrowTypeError%`: no poisoned `caller` / `arguments` on functions, no strict `arguments.callee`	later
-language/statements/function/13.2-	*	`%ThrowTypeError%`: no poisoned `caller` / `arguments` on functions, no strict `arguments.callee`	later
 built-ins/Function/prototype/bind	*	`%ThrowTypeError%`: no poisoned `caller` / `arguments` on functions, no strict `arguments.callee`	later
 language/arguments-object	*	`arguments` object details (strict `callee`, property attributes)	later
 arguments-with-arguments	*	A parameter, function or `let` named `arguments` doesn't replace the arguments object	later
-ref-arguments	*	A parameter, function or `let` named `arguments` doesn't replace the arguments object	later
 built-ins/Function/prototype/toString	*	`Function.prototype.toString` source text is wrong for some class members and `new Function`	later
-built-ins/Function	*	Function constructor and instance details	later
 built-ins/GeneratorFunction	*	Function constructor and instance details	later
 built-ins/AsyncGeneratorFunction	*	Function constructor and instance details	later
 built-ins/AsyncFunction	*	Function constructor and instance details	later
