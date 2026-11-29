@@ -2919,7 +2919,7 @@ fn compile_function(
     if let Some(&vi) = r.scopes[fs].names.get("arguments") {
         if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
             needs_args = true;
-            g.emit(Op::CreateArguments);
+            g.emit(Op::CreateArguments(!simple));
             g.store_var(&"arguments".into(), true);
         }
     }
