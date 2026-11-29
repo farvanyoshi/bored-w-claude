@@ -74,7 +74,7 @@ In words:
 | Crate | Role |
 |---|---|
 | `cs-api` | The `Engine`/`Tab` traits and shared types (`Frame`, `Viewport`, `MouseInput`, `KeyInput`, `TabEvent`, …). |
-| `cs-codec` | base64, CRC-32, Adler-32, DEFLATE encoder + decoder, zlib, gzip, PNG encoder + decoder (later JPEG, GIF, BMP). |
+| `cs-codec` | base64, CRC-32, Adler-32, DEFLATE encoder + decoder, zlib, gzip, PNG encoder + decoder, JPEG, GIF and BMP decoders. |
 | `cs-term` | Raw terminal mode, capability probing, input/mouse parsing, Kitty / Sixel / iTerm2 / half-block encoders, tmux passthrough, tile diffing, frame pacing; `VirtualScreen`, a model terminal for tests. |
 | `cellsurf` | The executable: browser shell, CLI, config, bookmarks, history, headless dump modes. |
 
@@ -158,7 +158,7 @@ Wrappers stay rooted for the page's lifetime, so expando properties and
 listeners survive.
 
 **The DOM in JavaScript.** The DOM itself is written in JavaScript
-(`dom.js`), like kelp's own `prelude.js`. It receives about 80 primitives
+(`dom.js`), like kelp's own `prelude.js`. It receives about 110 primitives
 (`parent`, `attr`, `insert`, `query`, `rects`, …) as an argument, so pages
 can't reach them. Listeners live in JavaScript too, which makes GC rooting
 free, and event dispatch is the DOM spec's capture → target → bubble walk.
@@ -244,18 +244,28 @@ error is logged. A module script that fails is logged as a plain uncaught
 error.
 
 **Containment.** A hostile or broken page must not take the browser down:
-- **Deadline:** each task is stopped after 3 s.
+- **Deadline:** each task is stopped after 3 s. kelp checks the deadline
+  every 1,024 backward jumps, calls and steps inside natives.
 - **Stack guard:** the parser, compiler, RegExp engine and recursive
   builtins check the remaining native stack (`kelp::stack`, which compares
   the address of a local with one recorded at the outermost entry). Deep
   nesting becomes a JavaScript error, not an abort.
-- **Panics:** every entry runs under `catch_unwind`. A kelp panic turns
-  JavaScript off for that page, and cs-term's panic hook leaves the
+- **Panics:** every entry into JavaScript runs under `catch_unwind`, and
+  so does every other entry point of the engine (`TabCore::contained`:
+  parsing, style, layout, paint, input) and every fetch and image-decoding
+  job. A kelp panic turns JavaScript off for that page; any other panic
+  replaces the page with an error page. cs-term's panic hook leaves the
   terminal alone for such contained panics.
 - **Tree depth:** the HTML parser flattens nesting past 512 elements, as
   Chromium does. The cascade gives no style to anything deeper that a
   script builds, so the recursive layout and paint stay bounded. Cloning
   and serializing are iterative.
+- **Sizes:** strings, CSS nesting, images, glyphs, HTTP responses, cookies
+  and terminal input have limits (the README's "Hostile pages" paragraph
+  lists them).
+- **Not yet:** memory. Nothing limits a document's size, the DOM or the
+  script heap, and a failed allocation aborts the process, which no
+  `catch_unwind` can contain (F9 in `VERIFICATION.md`).
 
 ## Third-party code
 
