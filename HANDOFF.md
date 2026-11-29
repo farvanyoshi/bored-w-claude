@@ -926,7 +926,7 @@ what it found. These are left; each is described there under its number.
 | F11 | 10,000 `setInterval(f, 0)` timers or 100,000 `pushState` calls take about 30 s to settle (the browser stays alive) | [F11](VERIFICATION.md#f11-slow-storms) |
 | F43 | `--dump-layout` ignores `--no-js` and `-v` | [F40 to F47](VERIFICATION.md#f40-to-f47-terminal-and-shell-part-2) |
 | F47 | after the 30 ms escape timeout, a terminal reply split by a slow link is typed as keys | [F40 to F47](VERIFICATION.md#f40-to-f47-terminal-and-shell-part-2) |
-| F77 | Chromium still makes two requests at start-up (`update.googleapis.com`, `www.google.com`); the README says so | [F77](VERIFICATION.md#f77-chromiums-background-traffic) |
+| F77 | **Reduced, not open** (the report counts it apart from the open ones): Chromium still makes two requests at start-up (`update.googleapis.com`, `www.google.com`); the README says so | [F77](VERIFICATION.md#f77-chromiums-background-traffic) |
 | F92 | an invalid value set through `el.style` replaces the valid one (CSSOM ignores it), so feature detection by reading back fails | [F90 to F94](VERIFICATION.md#f90-to-f94-found-while-fixing-the-above-part-3) |
 | F93 | find-in-page can't match a phrase that spans words or elements: it searches each text fragment, and layout makes one per word | [F90 to F94](VERIFICATION.md#f90-to-f94-found-while-fixing-the-above-part-3) |
 

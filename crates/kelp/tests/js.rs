@@ -234,6 +234,8 @@ fn deadline_stops_natives() {
         "JSON.stringify(Object.assign([], { length: 3e7 }))",
         "Math.max.apply(null, { length: 3e7 })",
         "Reflect.apply(Math.max, null, { length: 3e7 })",
+        "Object.assign({}, 'x'.repeat(2e7))",
+        "const o = {}; for (let i = 0; i < 2e5; i++) o['k' + i] = i; for (;;) Object.assign({}, o)",
         "class R extends RegExp { exec() { return { length: 3e7, 0: 'a', index: 0 }; } } 'a'.replace(new R('a'), 'b')",
     ];
     let failures: Vec<String> = CASES

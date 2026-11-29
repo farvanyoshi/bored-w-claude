@@ -670,12 +670,13 @@ the agents' notes; HANDOFF.md §4.10 lists them as open:
 
 | Check | Result |
 |---|---|
-| `cargo test --workspace --release`, three times | pass: 198 tests each time, nothing flaky |
-| `cargo test --workspace` in debug (overflow checks and debug assertions on) | pass: 198 |
-| `--test-threads=1` | pass: 198 |
-| `KELP_GC_STRESS=7` and `=1` for kelp and cs-native | pass: 92 each |
-| `CELLSURF_NET_TESTS=1` (live HTTPS through the proxy) | pass: 48, including `live_https_through_proxy` |
-| `CELLSURF_E2E_CEF=1` end-to-end, including Chromium | pass: 7 |
+| part 1, on `main` as it was (`a80be1a`): `cargo test --workspace --release`, three times | pass: 198 tests each time, nothing flaky |
+| part 1: `cargo test --workspace` in debug (overflow checks and debug assertions on) | pass: 198 |
+| part 1: `--test-threads=1` | pass: 198 |
+| part 1: `KELP_GC_STRESS=7` and `=1` for kelp and cs-native | pass: 92 each |
+| part 1: `CELLSURF_NET_TESTS=1` (live HTTPS through the proxy) | pass: 48, including `live_https_through_proxy` |
+| part 1: `CELLSURF_E2E_CEF=1` end-to-end, including Chromium | pass: 7 |
+| the final tree, with Chromium: `cargo test --workspace --release`; debug; `KELP_GC_STRESS=1` and `=7`; `CELLSURF_E2E_CEF=1` | pass: 295; 294; 121 each; 21 |
 | the final tree (part 4): `cargo test --release --workspace --exclude cs-cef --no-default-features` | pass: 294 (one is a doc test) |
 
 ### Phase D: test262 is honest

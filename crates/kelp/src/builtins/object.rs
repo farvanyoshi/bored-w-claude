@@ -276,6 +276,8 @@ fn assign(vm: &mut Vm, c: &Call) -> JsResult {
         }
         let s = vm.to_object(src)?;
         for k in vm.own_keys(s) {
+            // a page controls how many keys there are (F53)
+            vm.tick()?;
             let Some(p) = vm.get_own(s, &k) else { continue };
             if !p.enumerable() {
                 continue;
@@ -291,6 +293,7 @@ fn define_properties_impl(vm: &mut Vm, o: ObjRef, props: &Value) -> Result<(), V
     let p = vm.to_object(props)?;
     let mut descs = Vec::new();
     for k in vm.own_keys(p) {
+        vm.tick()?;
         let Some(pr) = vm.get_own(p, &k) else {
             continue;
         };
