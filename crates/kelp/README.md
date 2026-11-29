@@ -19,6 +19,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 | File | Contents |
 |---|---|
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | tokens (regex vs division, ASI), recursive-descent/Pratt parser, early errors; `parse` (scripts) and `parse_module` |
+| `src/early.rs` | the early-error pass over the AST (redeclarations, labels, duplicate parameters and private names, `super`/`new.target` placement, class member rules, strict-mode targets) |
 | `src/compiler.rs`, `src/bytecode.rs` | resolver (scopes, captured variables → heap `Env`s, module bindings, imports) and code generator; `compile_program`, `compile_module` |
 | `src/vm.rs` | the VM: ops, calls (no Rust recursion for JS→JS), exceptions, generators/async, the `Host` hooks (console, time, modules, embedder data), GC roots |
 | `src/object.rs`, `src/value.rs`, `src/props.rs` | the heap and objects (`Kind`), values and UTF-16 strings (ropes), property access semantics |
@@ -26,6 +27,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 | `src/promise.rs` | promises, microtask jobs, `await` support |
 | `src/module.rs` | ES modules: records, loading through a host loader, linking (`export *` rules), namespaces, evaluation driver (TLA), `import()`, `import.meta`, `file_loader`, `run_module_file` |
 | `src/regex.rs`, `src/regexp.rs` | the backtracking RegExp engine (explicit stack, step budget) and the RegExp/String protocol |
+| `src/unicode_data.rs` | generated Unicode 17.0.0 tables behind `\p{…}` (`tools/gen_unicode.py`; don't edit by hand) |
 | `src/builtins/*.rs` | Object, Function, Array, String, Number, Boolean, Symbol, errors, Math, JSON, Date, Map/Set/Weak*, Reflect, iterators, globals |
 | `src/prelude.rs`, `src/prelude.js` | the self-hosted standard library |
 | `src/stack.rs` | native stack guard: deep nesting becomes "Maximum call stack size exceeded", never an abort |
@@ -59,13 +61,18 @@ by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
 - **GC:** collection only happens at safepoints with
   `native_depth <= 1`. Rust holding `ObjRef`s across calls at depth 0
   must root them (`persist`/`unpersist`, `temp_roots`).
-- **Limits:** `vm.deadline` stops runaway code. Raise
-  `kelp::stack::set_limit` on big-stack threads.
+- **Limits:** `vm.deadline` stops runaway code: it is checked every 1,024
+  backward jumps, every 1,024 calls, and every 1,024 steps of a native
+  that loops over a length the script chose (`Vm::tick`). Strings are limited
+  to `MAX_STRING_LEN` (2^28 UTF-16 units); going past it throws
+  `RangeError: Invalid string length`. A regular expression match gives up
+  after 50,000,000 steps. Raise `kelp::stack::set_limit` on big-stack
+  threads.
 
 ## Tests
 
 ```bash
 cargo test --release -p kelp
-KELP_GC_STRESS=1 cargo run -p kelp -- file.js
+KELP_GC_STRESS=1 cargo run -p kelp --bin kelp -- file.js   # the crate has two binaries: name one
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 --baseline crates/kelp/test262/baseline.tsv
 ```
