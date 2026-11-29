@@ -128,6 +128,8 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F52 | critical | natives that build strings (`concat`, `join`, `JSON.stringify`, `replaceAll`, rope flattening…) had no length limit: multi-gigabyte allocations aborted the process | fixed in `67c7112` |
 | F53 | critical | natives never checked the script deadline, so a script looping inside them froze the browser | fixed in `7a1acef` |
 | F54 | minor | a rectangle far past the canvas overflowed `i32` (debug builds only) | fixed in `b5fb72b` |
+| F55 | major | CharacterData offsets were not WebIDL unsigned longs: `replaceData(undefined, 0, "x")` doubled a node's text, offsets past the end never threw | fixed in `97f5934` |
+| F56 | minor (test) | the test `fetch_same_origin` depended on request order | fixed in `b627ff3` |
 | F70 | minor | in screenshot mode, Chromium's own diagnostics were printed over the terminal | fixed in `a863e3f` |
 | F71 | minor | flex `row-reverse` and `column-reverse` kept source order | fixed in `2a17dc2` |
 | F72 | minor | the deprecated system colours were unknown, so fieldsets had no border | fixed in `d2eebfe` |
@@ -218,6 +220,26 @@ Rust aborts on allocation failure and nothing can catch that, so this needs
 limits decided up front: on document size, on the number of DOM nodes, on
 string length and on the script heap. It is a design task, not a patch, and
 is recorded here for the work that follows this pass.
+
+A design sketch from the pass (the numbers are starting points):
+1. **A memory budget per tab** (say 1 GiB), checked after each parser
+   chunk, script task and relayout from cheap counters (nodes, text bytes,
+   script heap, images). Over budget: stop the page's scripts and parsing,
+   keep what is laid out, say so in the console, and if still over take the
+   F26 failure-page path, so the allocator's abort is never reached.
+2. **Document size:** stop accepting input past 64 MiB of decoded text per
+   document, `document.write` included.
+3. **Node count:** refuse new nodes past about a million per document; DOM
+   calls that would add more throw `QuotaExceededError`.
+4. **String length:** done in this pass (F10, F52): 2^28 code units.
+5. **Script heap:** count bytes per allocation; past a cap, collect, and if
+   still over, end the page's scripts like the deadline does.
+6. **Fallible allocation** (`try_reserve`) for page-driven buffers: text,
+   attribute values, `innerHTML` input, images and glyphs (glyphs done in
+   F50); and cheaper layout (one text fragment per line run instead of per
+   word) to cut the 119-bytes-per-byte cost.
+7. **Tests:** the three pages and the body-doubling page must exit 0 with
+   an image under a 4 GiB limit.
 
 ### F10: string doubling
 `var s = "x"; while (1) s += s;` ends in a Rust panic ("capacity
@@ -506,7 +528,7 @@ runs. The test now looks for the matching request: 0 failures in 36 runs.
   tiles, and every key and mouse action in the README (also in builds with
   Chromium, `0c8e6aa`); a 200,000-round input campaign is opt-in.
 
-### F50 to F54 and F10: the page pipeline (parts 2 and 3)
+### F50 to F56 and F10: the page pipeline (parts 2 and 3)
 A seeded campaign mutated real pages and ran each through the whole
 pipeline: 2,000 in a release build, 300 in a debug build. Six failed; all
 are explained below or by F9.
@@ -532,6 +554,18 @@ are explained below or by F9.
   Natives now check it too.
 - **F54.** A box far past the canvas on both sides overflowed `i32` when
   its bounds were rounded (debug builds only).
+- **F55 (major).** Found by the DOM sweep: the offsets of
+  `replaceData`, `insertData`, `deleteData`, `substringData` and
+  `splitText` were not converted as WebIDL unsigned longs, so `undefined`
+  doubled a text node's content and offsets past the end never threw
+  `IndexSizeError`.
+- **F56.** A test that depended on request order, like F29.
+- **Recorded:** `a.length` above 50,000,000 is ignored silently;
+  `setTimeout` with a non-function calls it instead of evaluating it as a
+  string; CharacterData methods don't throw `TypeError` for missing
+  arguments; `toUpperCase`, `toLowerCase` and `Error.prototype.toString`
+  can exceed the string limit by up to three times (without aborting); a
+  page of 3,000 huge glyphs takes 22 s to paint, with bounded memory.
 
 ### F70: Chromium printing over the terminal in screenshot mode
 `cellsurf --engine cef --dump-png …` started Chromium with the user's
@@ -640,7 +674,7 @@ both; these are the differences that were defects.
 | arithmetic of the published tables | pass: 0 wrong rows |
 | the suite commit CI pins is the one tested locally | pass: `91c70759` |
 
-### Phase F: hostile input (in progress)
+### Phase F: hostile input
 
 **Hostile pages.** 46 pages rendered headlessly by the native engine under
 a 4 GiB memory limit and a 60 s clock; a page is handled when the process
@@ -673,13 +707,31 @@ that read untrusted data:
 | TrueType fonts (parse, metrics, outlines) | 6,000 | 0 |
 | HTML (parse, serialize, parse again) | 12,000 | 0 after F15 (29 in the first 1,200 before) |
 | CSS (style sheets, component values, selectors) | 24,000 | 0 |
-| URLs (parse, join, percent- and form-decoding) | 660,000 | 0 (76 fail the round trip: F16) |
+| URLs (parse, join, percent- and form-decoding) | 660,000 | 0 (76 failed the round trip: F16 and F33; 0 after the fixes, also in 3.3 million) |
 | JavaScript (parse, compile, run for 100 ms) | 12,767 | 0 |
 
-Still to do in this phase: a campaign through the whole pipeline (style,
-layout, paint), the hostile pages against a debug build, the terminal input
-parser, `data:` URLs and character sets, and a sweep of the DOM API with
-awkward arguments.
+The campaign is kept as `crates/cs-native/tests/campaign.rs`; it runs a
+small round by default and `CAMPAIGN=n` for more.
+
+**More campaigns (parts 2 and 3).** Each harness was first shown to catch
+planted faults.
+
+| Campaign | Inputs | Result |
+|---|---|---|
+| whole pipeline (HTML, CSS, script, layout, paint), release build | 2,000 mutated pages | 1,994 handled; the six failures were F50 (3), F51 (2) and one more F9 page (a script doubling the body 25 times) |
+| whole pipeline, debug build | 300 new mutants | all handled |
+| the hostile pages above plus D's glyph and rendering pages, debug build, timeouts × 5 | 56 pages | 52 handled; F54 (now handled); the three F9 pages still abort; the slowest took 31 s |
+| the DOM API with awkward arguments (every function called and every property set on `window`, `document` and the element prototypes) | 189 targets, about 2.8 million calls per seed, 3 seeds | F55, then all pass; no engine failure |
+| terminal input (random bytes and mutated real sequences, any chunking) | 200,000 rounds | F40 and F41, then clean; the same bytes give the same events however they are split |
+| `data:` URLs, character decoders, hosts | 1,000,000 per target in release, 200,000 in debug | no panic; F36 to F38 and F76 found by comparison |
+
+**F9 still stands.** Three pages (a 50 MB text node, unbounded
+`document.write`, a growing DOM) and the doubling script above still end
+the browser by exhausting memory: an allocation failure aborts the process,
+so per-page containment cannot help. Measured costs: about 119 bytes of
+memory per byte of text, 2.8 KB per `document.write` call and 438 bytes
+per element created through `innerHTML`. The design sketch for limits is
+under F9 above.
 
 ### Phase I: a second reading of the riskiest code (in progress)
 
