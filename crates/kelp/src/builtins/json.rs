@@ -330,6 +330,7 @@ fn serialize(
     }
     // what was written since the last check (brackets, indentation) counts
     vm.check_string_len(out.len())?;
+    vm.tick()?;
     let mut v = vm.get_prop(holder, &key, &Value::Obj(holder))?;
     if let Value::Obj(_) = v {
         let tj = vm.names.to_json.clone();

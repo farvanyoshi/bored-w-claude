@@ -1,6 +1,13 @@
-//! Scratch campaign (verification pass): seeded mutations of real inputs
-//! through the parsers that read untrusted data. Runs only when CAMPAIGN
-//! is set (to the number of rounds per seed).
+//! Seeded mutation campaign over the parsers that read untrusted data:
+//! fonts, HTML, CSS, URLs and JavaScript. The same seed always gives the
+//! same inputs, so a failure is reproducible from its name and round.
+//!
+//! By default it runs 2 rounds per seed (a few seconds). `CAMPAIGN=n` runs
+//! `n` rounds per seed, `ONLY=font|html|css|url|js` one target. A failure is
+//! either a panic or, for URLs, a serialization that doesn't parse back to
+//! itself; the two are counted and reported separately, and both fail the
+//! test. The font target is skipped when the system fonts it uses are
+//! missing.
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
@@ -200,10 +207,10 @@ fn read_dir(dir: &str, ext: &str) -> Vec<Vec<u8>> {
 
 #[test]
 fn campaign_all() {
-    let Ok(rounds) = std::env::var("CAMPAIGN") else {
-        return;
-    };
-    let rounds: usize = rounds.parse().unwrap_or(200);
+    let rounds: usize = std::env::var("CAMPAIGN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2);
     let only = std::env::var("ONLY").unwrap_or_default();
     let want = |n: &str| only.is_empty() || only == n;
     let mut total = 0;
@@ -275,21 +282,34 @@ fn campaign_all() {
         .map(|s| s.as_bytes().to_vec())
         .collect();
         let base = cs_net::url::Url::parse("https://example.com/a/b?c#d").unwrap();
+        // a URL whose serialization doesn't parse back to itself is a defect,
+        // but not a panic: counted on its own
+        let unstable = std::cell::RefCell::new(Vec::new());
         total += campaign("url", &urls, rounds * 20, |d| {
             let s = String::from_utf8_lossy(d);
             let _ = cs_net::url::Url::parse(&s);
             if let Ok(u) = cs_net::url::Url::parse_with_base(&s, Some(&base)) {
                 let t = u.to_string();
                 let again = cs_net::url::Url::parse(&t).map(|x| x.to_string());
-                assert_eq!(
-                    again.as_deref().ok(),
-                    Some(t.as_str()),
-                    "serialize/parse not stable for {s:?}"
-                );
+                if again.as_deref().ok() != Some(t.as_str()) {
+                    unstable
+                        .borrow_mut()
+                        .push(format!("{s:?} -> {t:?} -> {again:?}"));
+                }
             }
             let _ = cs_net::url::percent_decode(&s);
             let _ = cs_net::url::form_decode(&s);
         });
+        let unstable = unstable.into_inner();
+        eprintln!("url: {} unstable round trips", unstable.len());
+        for u in unstable.iter().take(5) {
+            eprintln!("  {u}");
+        }
+        assert!(
+            unstable.is_empty(),
+            "{} URLs don't survive serialize and parse",
+            unstable.len()
+        );
     }
     if want("js") {
         let js = read_dir("../kelp/tests/js", "js");
@@ -302,5 +322,5 @@ fn campaign_all() {
             vm.run_jobs();
         });
     }
-    assert_eq!(total, 0, "panics found");
+    assert_eq!(total, 0, "panics found (see FAIL lines above)");
 }

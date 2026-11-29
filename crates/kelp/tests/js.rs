@@ -193,6 +193,58 @@ fn string_builders_keep_to_the_length_limit() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Run `code` with a 200 ms deadline: it must be stopped ("Script timed
+/// out") within a few seconds.
+fn stopped_by_deadline(code: &str) -> Result<(), String> {
+    let mut vm = kelp::Vm::new();
+    let start = std::time::Instant::now();
+    vm.deadline = Some(start + std::time::Duration::from_millis(200));
+    let r = vm.eval_script(code, "t.js", false);
+    let took = start.elapsed();
+    match r {
+        Err(e) if vm.error_text(&e).contains("timed out") && took.as_secs() < 5 => Ok(()),
+        Err(e) => Err(format!("{code}: {} after {took:?}", vm.error_text(&e))),
+        Ok(_) => Err(format!("{code}: ran to the end, {took:?}")),
+    }
+}
+
+/// Natives meet the deadline too. Recursion through natives (`String()` of
+/// nested arrays that share elements) and native loops over a length the
+/// script chooses used to run for as long as they liked: hours, at a
+/// length of 2^53 - 1, on the thread that runs the page. The lengths here
+/// are small enough to end without the deadline.
+#[test]
+fn deadline_stops_natives() {
+    const CASES: &[&str] = &[
+        "let a = [1]; for (let i = 0; i < 24; i++) a = [a, a]; String(a)",
+        "Array.prototype.indexOf.call({ length: 5e7 }, 1)",
+        "Array.prototype.lastIndexOf.call({ length: 5e7 }, 1)",
+        "Array.prototype.includes.call({ length: 5e7 }, 1)",
+        "Array.prototype.join.call({ length: 5e7 }, '')",
+        "Array.prototype.toLocaleString.call({ length: 5e7 })",
+        "Array.prototype.fill.call({ length: 5e6 }, 1)",
+        "Array.prototype.reverse.call({ length: 5e6 })",
+        "Array.prototype.copyWithin.call({ length: 5e6 }, 1)",
+        "Array.prototype.shift.call({ length: 5e6 })",
+        "Array.prototype.unshift.call({ length: 2e7 }, 1)",
+        "Array.prototype.slice.call({ length: 2e7 })",
+        "Array.prototype.splice.call({ length: 2e7 }, 0, 2e7)",
+        "[].concat({ length: 2e7, [Symbol.isConcatSpreadable]: true })",
+        "String.raw({ raw: { length: 2e7 } })",
+        "JSON.stringify(Object.assign([], { length: 3e7 }))",
+        "Math.max.apply(null, { length: 3e7 })",
+        "Reflect.apply(Math.max, null, { length: 3e7 })",
+        "Object.assign({}, 'x'.repeat(2e7))",
+        "const o = {}; for (let i = 0; i < 2e5; i++) o['k' + i] = i; for (;;) Object.assign({}, o)",
+        "class R extends RegExp { exec() { return { length: 3e7, 0: 'a', index: 0 }; } } 'a'.replace(new R('a'), 'b')",
+    ];
+    let failures: Vec<String> = CASES
+        .iter()
+        .filter_map(|c| stopped_by_deadline(c).err())
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The deadline also stops code that has no loops. Each level here catches
 /// the stack overflow below it and recurses again: a call tree far too
 /// large to ever finish.

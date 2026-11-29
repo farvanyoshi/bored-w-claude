@@ -59,6 +59,7 @@ fn raw(vm: &mut Vm, c: &Call) -> JsResult {
     let n = vm.length_of(&r)?;
     let mut out = StrBuilder::new();
     for i in 0..n {
+        vm.tick()?;
         let seg = vm.get_elem(&r, &Value::Num(i as f64))?;
         let seg = vm.to_string(&seg)?;
         out.push(vm, &seg)?;
@@ -322,8 +323,11 @@ fn pad(vm: &mut Vm, c: &Call, start: bool) -> JsResult {
     vm.check_string_len(max)?;
     let need = max - s.len();
     let mut fill: Vec<u16> = Vec::with_capacity(need);
+    // doubling: a short filler needs about 28 copies, not one per unit
+    fill.extend_from_slice(filler.units());
     while fill.len() < need {
-        fill.extend_from_slice(filler.units());
+        let n = fill.len().min(need - fill.len());
+        fill.extend_from_within(..n);
     }
     fill.truncate(need);
     let mut out = Vec::with_capacity(max);

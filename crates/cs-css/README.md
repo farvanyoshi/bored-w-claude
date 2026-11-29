@@ -2,18 +2,20 @@
 
 | File | Contents |
 |---|---|
-| `src/tokenizer.rs`, `src/parser.rs` | CSS Syntax Level 3 (with nesting): rules, at-rules, declarations |
+| `src/tokenizer.rs`, `src/parser.rs` | CSS Syntax Level 3 (with nesting): rules, at-rules, declarations. Blocks and functions nested deeper than `MAX_NESTING` (128) are skipped |
 | `src/selector.rs` | Selectors Level 4 subset: all combinators, common pseudo-classes (incl. `:is/:where/:not/:has`, state pseudo-classes via `ElementState`), `::before`/`::after`, specificity |
-| `src/values.rs` | lengths, percentages, `calc()`, colours |
+| `src/values.rs` | lengths, percentages, `calc()`, colours (system colours included). Every length is clamped to ±`MAX_PX` (2^25 px, as Chromium's layout units), so no infinity or NaN reaches layout or scripts |
 | `src/media.rs` | media queries (`MediaContext`) and `@supports` |
-| `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values |
+| `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values; negative values are invalid where CSS forbids them (`padding`, `line-height`, sizes, border widths, …) |
 | `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints, author sheets, inline styles, `var()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512) |
 
-**Parsed but not applied yet:**
-- `transform`, `transition`, `animation` and `box-shadow`. `cascade.rs`
-  lists them as "supported" so `@supports` answers truthfully about
-  parsing.
-- `grid-template-*` and grid placement: `display: grid` is parsed, but
-  grid layout doesn't exist yet. See HANDOFF.md §4.6.
+**Accepted but not applied:** `transform`, `transition`, `animation`,
+`box-shadow`, `filter`, `backdrop-filter`, `outline`, `will-change` and
+`contain`. They aren't parsed: `cascade.rs` reports them as supported to
+`@supports`, whatever the value, and the cascade ignores them.
+
+**Grid:** `display: grid`/`inline-grid` and the gaps are parsed;
+`grid-template-*` and grid placement are not, and grid containers are laid
+out as blocks. See HANDOFF.md §4.6.
 
 `cargo test -p cs-css`

@@ -1,9 +1,7 @@
 # Verification report
 
-**Status: in progress.** Started 2026-11-14; last updated 2026-11-23.
-Phases A to D are complete, F and I are partly done, E, G and H are open.
-This file is updated as fixes land, so it stays accurate while the pass is
-unfinished.
+**Status: complete.** Started 2026-11-14; finished 2026-11-29. Every
+phase is done. What is still open is listed in HANDOFF.md §4.10.
 
 ## What this is
 
@@ -29,28 +27,29 @@ Rules of the pass:
 | B | formatting, lints, documentation build, leftover markers | done | 1 finding, fixed |
 | C | the automated tests, in release and debug, repeated | done | pass |
 | D | the test262 numbers are honest | done | 2 findings (1 fixed, 1 noted) |
-| E | each milestone still does what it claims | open | |
-| F | hostile pages and corrupt files cannot hurt the browser | partly done (finished in part 2) | F4 to F16 |
-| G | the documents tell the truth | open | |
-| H | CI and repository history | partly done | |
-| I | a second reading of the riskiest code, each suspicion confirmed by a failing test before any fix | done for this part | F17 to F28, all fixed |
+| E | each milestone still does what it claims | done | F42 to F47, F70 to F79, F90 to F94 |
+| F | hostile pages and corrupt files cannot hurt the browser | done | F4 to F16, F36 to F38, F40, F41, F50 to F56; F9 open |
+| G | the documents tell the truth | done | F75 and F78 fixed, and every document corrected |
+| H | CI and repository history | done | F78 |
+| I | a second reading of the riskiest code, each suspicion confirmed by a failing test before any fix | done | F17 to F28, F30, all fixed |
 
-**31 findings in this part: 9 critical, 12 major, 9 minor, 1
-documentation. 25 are fixed, 1 is reduced (F77) and 5 are open (F3, F9,
-F10, F11, F16; part 2 fixes F10 and F16).**
+**67 findings: 12 critical, 20 major, 31 minor, 4
+documentation (F79 is not counted: it is F50, found twice). 59 are
+fixed, 1 is reduced (F77) and 7 are open (F3, F9, F11, F43, F47, F92, F93; F43 and F47 are
+recorded with a recommendation).**
 
-Numbering: F1 to F29 were found in this part. The second part of the pass
-uses F30 to F69 (network hygiene from F30, terminal and shell from F40, the
-page pipeline from F50). F70 to F79 come from read-only checks of the
-running browser against Chromium and the documents; F70 and F77 are fixed
-here, the others in part 2.
+Numbering: F1 to F29 were found in part 1. Part 2 used F30 to F38
+(network hygiene), F40 to F47 (terminal and shell) and F50 to F56 (the
+page pipeline). F70 to F79 come from read-only checks of the running
+browser against Chromium and the documents, and F90 to F94 were found
+while fixing those. F39, F48, F49, F57 to F69 and F80 to F89 are unused.
 
 The code review of this pull request found that four fixes were
 incomplete (F5, F20, F26, F28), and a debug build of the corrupt-file test
 found two more JPEG faults (F12 to F14). Each is completed by a follow-up
 commit named under its finding.
 
-The most serious fall in three groups:
+The most serious of part 1 fall in four groups:
 - **A page or a file could end or freeze the browser:** a tag with a
   non-ASCII attribute name (F15), a script that recursed without loops
   (F4), deeply nested CSS (F8), an oversized GIF frame (F13).
@@ -86,13 +85,13 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F7 | major | the CSS parser cloned every nested block | fixed in `857d091` |
 | F8 | critical | the CSS parser had no nesting limit | fixed in `857d091` |
 | F9 | major | nothing caps document size, DOM size or script memory | **open** |
-| F10 | minor | unbounded string doubling panics inside the engine | open |
+| F10 | minor | unbounded string doubling panics inside the engine | fixed in `eaf18e7`; relatives F52, F53 |
 | F11 | minor (speed) | timer and history storms take 30 s to settle | open |
 | F12 | major | JPEG: a corrupt Huffman table indexed out of bounds | fixed in `90bf763` |
 | F13 | critical | GIF: a frame could claim 65,535 × 65,535 pixels | fixed in `90bf763` |
 | F14 | minor | GIF: a file cut after 10 bytes read out of bounds | fixed in `90bf763` |
 | F15 | critical | the HTML tokenizer sliced strings inside multi-byte characters | fixed in `f5e6eaa` |
-| F16 | minor | some `file:` URLs change when serialized and parsed again | open |
+| F16 | minor | some `file:` URLs change when serialized and parsed again | fixed in `0ca7eaf` (F32) |
 | F17 | critical | a `file:` page could read outside its directory with an encoded slash | fixed in `176044d` |
 | F18 | critical | `pushState` let a `file:` page move to any `file:` address, and then read there | fixed in `6bbe96c` |
 | F19 | major | the document base did not follow `pushState` or fragment navigation | fixed in `6bbe96c` |
@@ -106,8 +105,45 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F27 | major | cookies set by script could add headers to later requests; the cookie jar had no limits | fixed in `6e90dad` |
 | F28 | major | the HTTP reader and the local-file loader could exceed their limits or wait for ever | fixed in `00adf64` |
 | F29 | minor (test) | the test `xml_http_request` depended on the order requests arrived in | fixed in `64d4d0c` |
+| F30 | major (privacy) | the Referer carried credentials and full addresses to other sites | fixed in `b36fc51` |
+| F31 | major (privacy) | any host starting with `127.` counted as this computer (proxy and mixed-content rules) | fixed in `ba98cad` |
+| F32 | minor | `file:` URLs lost the empty segments at the start of their path (F16) | fixed in `0ca7eaf` |
+| F33 | minor | a URL host could keep a `:`; text after `]` and `+port` were accepted | fixed in `6d3e65b` |
+| F34 | minor | cookies from IP addresses matched other addresses by suffix | fixed in `9e9494d` |
+| F35 | doc | the README did not say the cookie jar has no public-suffix list | fixed in `5410aef` |
+| F36 | minor | `data:` URL MIME types and the base64 flag were read differently from Fetch | fixed in `74be4a6` |
+| F37 | minor | UTF-16 text dropped an odd trailing byte instead of giving U+FFFD | fixed in `84a2ed9` |
+| F38 | minor | ISO-8859-15 was decoded as windows-1252 | fixed in `05ab3c0` |
+| F40 | minor | the rest of an over-long escape sequence was typed as keys (browser commands) | fixed in `9eb2e10` |
+| F41 | minor | a bracketed paste was collected without limit | fixed in `1856add` |
+| F42 | minor | `gg` and `G` scrolled without a `scroll` event | fixed in `4a18e1b` |
+| F43 | minor | `--dump-layout` ignores `--no-js` and `-v` | open (recorded) |
+| F44 | minor | the starting zoom from `--zoom` or the config was not normalised like `:zoom` | fixed in `2152c01` |
+| F45 | minor | the config file's `fps` overrode `--fps` | fixed in `63bbb35` |
+| F46 | minor | the window title a page set stayed after exit | fixed in `e2ffe6f` |
+| F47 | minor (design) | after the 30 ms escape timeout a partial reply is typed as keys | open (recorded) |
+| F50 | critical | a huge `font-size` rasterized one glyph into a multi-gigabyte buffer (abort) or looped for ever; the glyph cache had no byte limit | fixed in `944cad7` |
+| F51 | major | a deep clone reset scripts' "already started" flag and form state below the root; a page cloning its body re-ran its scripts until memory ran out | fixed in `84aad5f` |
+| F52 | critical | natives that build strings (`concat`, `join`, `JSON.stringify`, `replaceAll`, rope flattening…) had no length limit: multi-gigabyte allocations aborted the process | fixed in `67c7112` |
+| F53 | critical | natives never checked the script deadline, so a script looping inside them froze the browser | fixed in `7a1acef` |
+| F54 | minor | a rectangle far past the canvas overflowed `i32` (debug builds only) | fixed in `b5fb72b` |
+| F55 | major | CharacterData offsets were not WebIDL unsigned longs: `replaceData(undefined, 0, "x")` doubled a node's text, offsets past the end never threw | fixed in `97f5934` |
+| F56 | minor (test) | the test `fetch_same_origin` depended on request order | fixed in `b627ff3` |
 | F70 | minor | in screenshot mode, Chromium's own diagnostics were printed over the terminal | fixed in `a863e3f` |
+| F71 | minor | flex `row-reverse` and `column-reverse` kept source order | fixed in `2a17dc2` |
+| F72 | minor | the deprecated system colours were unknown, so fieldsets had no border | fixed in `d2eebfe` |
+| F73 | minor | negative `line-height` and `padding` were accepted; infinite lengths reached layout as NaN | fixed in `23c3c24` |
+| F74 | major | text inside an element with `opacity` < 1 was never painted | fixed in `8aed13f` |
+| F75 | doc | HANDOFF's 5,000-div layout time was out of date | fixed in `cdf1368` |
+| F76 | minor | no WHATWG IPv4/IPv6 host parsing; `new URL` trimmed Unicode white space | fixed in `53eecf2`, `65bbe07` |
 | F77 | minor (privacy) | the Chromium engine contacted Google services by itself, partly around the proxy | reduced in `a863e3f`: two requests remain, documented |
+| F78 | doc | CONTRIBUTING described CI more broadly than it is | fixed in `942c61e` |
+| F79 | critical | one glyph at a huge `font-size` aborted the browser | same defect as F50, fixed there |
+| F90 | major | positioned or translucent replaced elements (images, form controls) painted no content | fixed in `321589e` |
+| F91 | minor | a translucent box's border showed through its background | fixed in `9707692` |
+| F92 | minor | an invalid value set through `el.style` replaces the valid one | open |
+| F93 | major | find-in-page cannot match a phrase that spans words | open |
+| F94 | major | Back after an in-page link stayed at the link's target | fixed in `88fc1ff` |
 
 ### F1: documentation warnings
 `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` failed with 26
@@ -183,6 +219,26 @@ Rust aborts on allocation failure and nothing can catch that, so this needs
 limits decided up front: on document size, on the number of DOM nodes, on
 string length and on the script heap. It is a design task, not a patch, and
 is recorded here for the work that follows this pass.
+
+A design sketch from the pass (the numbers are starting points):
+1. **A memory budget per tab** (say 1 GiB), checked after each parser
+   chunk, script task and relayout from cheap counters (nodes, text bytes,
+   script heap, images). Over budget: stop the page's scripts and parsing,
+   keep what is laid out, say so in the console, and if still over take the
+   F26 failure-page path, so the allocator's abort is never reached.
+2. **Document size:** stop accepting input past 64 MiB of decoded text per
+   document, `document.write` included.
+3. **Node count:** refuse new nodes past about a million per document; DOM
+   calls that would add more throw `QuotaExceededError`.
+4. **String length:** done in this pass (F10, F52): 2^28 code units.
+5. **Script heap:** count bytes per allocation; past a cap, collect, and if
+   still over, end the page's scripts like the deadline does.
+6. **Fallible allocation** (`try_reserve`) for page-driven buffers: text,
+   attribute values, `innerHTML` input, images and glyphs (glyphs done in
+   F50); and cheaper layout (one text fragment per line run instead of per
+   word) to cut the 119-bytes-per-byte cost.
+7. **Tests:** the three pages and the body-doubling page must exit 0 with
+   an image under a 4 GiB limit.
 
 ### F10: string doubling
 `var s = "x"; while (1) s += s;` ends in a Rust panic ("capacity
@@ -422,6 +478,94 @@ was the one carrying a custom header. With three copies of the suite
 running at once, another request sometimes arrived first: 6 failures in 36
 runs. The test now looks for the matching request: 0 failures in 36 runs.
 
+### F30 to F38 and F76: network hygiene (part 2)
+- **F30, the Referer.** Navigations sent the whole previous address,
+  including any `user:password@`, to other sites, kept it unchanged across
+  redirects, and sent one for typed addresses; `document.referrer` showed
+  the same. Now `cs_net::http::referrer_for` applies browsers' default
+  policy (strict-origin-when-cross-origin) at the start and at every
+  redirect, and typed addresses send none. Page-set policies
+  (`Referrer-Policy`, `rel=noreferrer`) are not implemented: recorded.
+- **F31, "127." hosts.** Any host starting with `127.` counted as this
+  computer, so a page loading `http://127.0.0.1.attacker.example/` made
+  cellsurf skip the configured proxy (revealing the user's address) and the
+  mixed-content rule. Only real loopback addresses count now.
+- **F32 (F16), F33, F76, URLs.** `file:` URLs lost leading empty path
+  segments; the host/port split used the last `:`; text after `]` and
+  `+port` were accepted; IP hosts were treated as names (`127.1`,
+  `0x7f.1`, `[0::0:1]` kept as written, so one host had several origins);
+  `new URL` trimmed Unicode white space. Hosts are now parsed and written as
+  the URL Standard says, and the parser campaign shows 0 unstable round
+  trips in 660,000 and 3.3 million inputs (76 before).
+- **F34, cookies on IP hosts.** `Domain=2.3.4` set by 1.2.3.4 reached
+  10.2.3.4; IP hosts now match exactly.
+- **F35.** The README now says the cookie jar has no public-suffix list
+  (`Domain=co.uk` cookies reach every `.co.uk` site); the list itself is
+  design work.
+- **F36 to F38, text decoding.** `data:` MIME types and `; base64` follow
+  Fetch; UTF-16 ending on an odd byte gives U+FFFD; ISO-8859-15 is its own
+  encoding. New seeded campaigns (`crates/cs-net/tests/corrupt.rs`) run
+  1,000,000 inputs per target clean in release and 200,000 in debug.
+
+### F40 to F47: terminal and shell (part 2)
+- **F40.** An escape sequence longer than the guard (64 B for CSI, 64 KiB
+  for strings) was dropped only as far as it had arrived; the rest was typed
+  as keys, which are browser commands, and the result depended on read
+  sizes. The whole sequence is now dropped.
+- **F41.** A bracketed paste was held without limit; the first 1 MiB is
+  kept.
+- **F42.** `gg` and `G` scrolled without a `scroll` event (the other paths
+  that move the page are covered by E's fix, see F94).
+- **F44 to F46.** The starting zoom is normalised like `:zoom`
+  (`zoom = 150` gave 15,000 %); `--fps` wins over the config file; the
+  window title is given back on exit.
+- **Recorded:** F43 (`--dump-layout` ignores `--no-js` and `-v`) and F47
+  (after the 30 ms escape timeout a partial terminal reply is typed as
+  keys).
+- New pseudo-terminal tests cover the iTerm2 and half-block demos,
+  SIGTERM/SIGHUP/SIGINT restoring the terminal, resizing without stale
+  tiles, and every key and mouse action in the README (also in builds with
+  Chromium, `0c8e6aa`); a 200,000-round input campaign is opt-in.
+
+### F50 to F56 and F10: the page pipeline (parts 2 and 3)
+A seeded campaign mutated real pages and ran each through the whole
+pipeline: 2,000 in a release build, 300 in a debug build. Six failed; all
+are explained below or by F9.
+- **F50 (critical).** A glyph was rasterized at whatever size CSS asked:
+  `font-size:1e9px` on a form control asked for an exabyte and aborted the
+  browser, very large sizes looped in the curve flattener, and the glyph
+  cache had no byte limit. Glyphs larger than 2048 × 2048 pixels are not
+  drawn, and the cache starts over above 64 MiB. D's independent F79 is the
+  same defect.
+- **F51 (major).** Cloning applied HTML's cloning steps to the root only.
+  A page whose body script appended a clone of the body re-ran that script
+  in the clone, doubling the document until memory ran out; form controls
+  in a clone lost their state.
+- **F10, F52 (critical).** `s += s` past the string limit panicked inside
+  the engine (F10). Its relatives were worse: `concat`, `join`,
+  `JSON.stringify` of a shared object graph, `replaceAll`, and reading a
+  doubled string all asked for gigabytes and aborted the process. Every
+  string builder now checks the limit first and throws a catchable
+  `RangeError`.
+- **F53 (critical).** The 3 s script deadline (F4) was checked only by
+  bytecode: a script spending its time inside natives (for example
+  `String()` of a deep array graph) ran for minutes and froze the browser.
+  Natives now check it too.
+- **F54.** A box far past the canvas on both sides overflowed `i32` when
+  its bounds were rounded (debug builds only).
+- **F55 (major).** Found by the DOM sweep: the offsets of
+  `replaceData`, `insertData`, `deleteData`, `substringData` and
+  `splitText` were not converted as WebIDL unsigned longs, so `undefined`
+  doubled a text node's content and offsets past the end never threw
+  `IndexSizeError`.
+- **F56.** A test that depended on request order, like F29.
+- **Recorded:** `a.length` above 50,000,000 is ignored silently;
+  `setTimeout` with a non-function calls it instead of evaluating it as a
+  string; CharacterData methods don't throw `TypeError` for missing
+  arguments; `toUpperCase`, `toLowerCase` and `Error.prototype.toString`
+  can exceed the string limit by up to three times (without aborting); a
+  page of 3,000 huge glyphs takes 22 s to paint, with bounded memory.
+
 ### F70: Chromium printing over the terminal in screenshot mode
 `cellsurf --engine cef --dump-png …` started Chromium with the user's
 standard error, so its child processes printed D-Bus and TLS diagnostics
@@ -444,6 +588,62 @@ DNS-over-HTTPS, bring that to 3 requests to 2 hosts
 repeated three times. Several other switches and disabled features were
 tried without effect. The README states the two that remain, and the test
 above fails if any other request appears.
+
+### F71 to F75, F78, F79: from the read-only checks against Chromium (part 3)
+Agent D compared both engines page by page and rendered each fixture in
+both; these are the differences that were defects.
+- **F74 (major).** Text inside an element with `opacity` below 1 was
+  never painted: the paint code treated each text fragment as a layer of
+  its own and then found nothing inside it. example.com hit this live (it
+  fades in translated paragraphs). Text and list markers now paint, at the
+  right alpha (127 at 0.5, 191 for 0.5 inside 0.5).
+- **F73.** Negative `line-height` and `padding` were accepted (CSS forbids
+  them), and `calc(1e308px * 10)` reached layout as infinity, so scripts
+  read NaN from `getBoundingClientRect`. Lengths are now clamped like
+  Chromium's layout units (±2^25 px) and NaN becomes 0.
+- **F71.** Flex `row-reverse` and `column-reverse` reversed twice, keeping
+  source order. Exact Chromium positions now.
+- **F72.** `threedface` and the other deprecated system colours were
+  unknown, so the user-agent rule for `<fieldset>` was dropped and
+  fieldsets had no border. The values come from Chromium. Related
+  differences (legend placement, captions, disabled buttons, ridge
+  borders) are recorded only.
+- **F75, F78 (doc).** See Phase G.
+- **F79.** Same defect as F50, found independently.
+
+### F90 to F94: found while fixing the above (part 3)
+- **F90 (major).** Positioned or translucent images and form controls
+  painted their frame but not their content.
+- **F91.** At opacity below 1, a box's border colour showed through its
+  background.
+- **F94 (major).** Back after following an in-page link stayed at the
+  link's target instead of returning to where the page was.
+- **`scroll` events.** Besides F42, hash changes, `scrollTo`,
+  `scrollIntoView`, find, Home/End and history moved the page without a
+  `scroll` event. The position is now compared once per frame and one event
+  fires when it changed.
+- **Open:** F92 (an invalid value set through `el.style` replaces the
+  valid one; Chromium keeps the valid one) and F93 (find-in-page cannot
+  match a phrase that spans words, because layout makes one text fragment
+  per word).
+
+### Recorded, not numbered
+Seen during the pass, judged small, and left with a recommendation in
+the agents' notes; HANDOFF.md §4.10 lists them as open:
+- **Referrer policies:** only the default policy is implemented;
+  `<meta name=referrer>`, `Referrer-Policy` and `rel=noreferrer` are
+  ignored (F30's section).
+- **Public suffixes:** the cookie jar has no public-suffix list (F35: the
+  README says so).
+- **Character sets:** `charset::decode` doesn't let a BOM override the
+  given encoding (XHR `responseText` with a `charset=`); the
+  `<meta charset>` prescan doesn't skip comments; `TextDecoder` has its
+  own label table, without Latin-9.
+- **URLs:** IDNA has no UTS #46 mapping (full-width digits become
+  punycode labels, not an IPv4 address: stricter, not a bypass).
+- **Rendering:** the `<legend>` is laid out inside its fieldset, a
+  `<caption>` inside the table box, disabled buttons keep black text, and
+  `ridge`/`groove` borders are drawn like `outset`/`inset` (F72's section).
 
 ## Checks by phase
 
@@ -470,12 +670,14 @@ above fails if any other request appears.
 
 | Check | Result |
 |---|---|
-| `cargo test --workspace --release`, three times | pass: 198 tests each time, nothing flaky |
-| `cargo test --workspace` in debug (overflow checks and debug assertions on) | pass: 198 |
-| `--test-threads=1` | pass: 198 |
-| `KELP_GC_STRESS=7` and `=1` for kelp and cs-native | pass: 92 each |
-| `CELLSURF_NET_TESTS=1` (live HTTPS through the proxy) | pass: 48, including `live_https_through_proxy` |
-| `CELLSURF_E2E_CEF=1` end-to-end, including Chromium | pass: 7 |
+| part 1, on `main` as it was (`a80be1a`): `cargo test --workspace --release`, three times | pass: 198 tests each time, nothing flaky |
+| part 1: `cargo test --workspace` in debug (overflow checks and debug assertions on) | pass: 198 |
+| part 1: `--test-threads=1` | pass: 198 |
+| part 1: `KELP_GC_STRESS=7` and `=1` for kelp and cs-native | pass: 92 each |
+| part 1: `CELLSURF_NET_TESTS=1` (live HTTPS through the proxy) | pass: 48, including `live_https_through_proxy` |
+| part 1: `CELLSURF_E2E_CEF=1` end-to-end, including Chromium | pass: 7 |
+| the final tree, with Chromium: `cargo test --workspace --release`; debug; `KELP_GC_STRESS=1` and `=7`; `CELLSURF_E2E_CEF=1` | pass: 295; 294; 121 each; 21 |
+| the final tree (part 4): `cargo test --release --workspace --exclude cs-cef --no-default-features` | pass: 294 (one is a doc test) |
 
 ### Phase D: test262 is honest
 
@@ -491,7 +693,26 @@ above fails if any other request appears.
 | arithmetic of the published tables | pass: 0 wrong rows |
 | the suite commit CI pins is the one tested locally | pass: `91c70759` |
 
-### Phase F: hostile input (in progress)
+### Phase E: each milestone still does what it claims
+
+| Area | Check | Result |
+|---|---|---|
+| codecs | our deflate, zlib, gzip and PNG output read by CPython and PIL, and theirs by us (0 B to 1 MiB; levels 1, 6, 9); `--dump-png` images verified by PIL | pass: 1,054 comparisons and 27 images; 5 planted faults caught. Kept as an opt-in test: `CS_CODEC_INTEROP=1 cargo test -p cs-codec --test interop` |
+| terminal | pseudo-terminal tests of the demo in every protocol, signals, resizing; one real xterm run under Xvfb (demo, a page: hover, click, type, scroll, quit) | pass, except the window title after exit (F46, fixed); real kitty and iTerm2 not run (no downloaded kitty binary may be run; iTerm2 is macOS-only), covered by the VirtualScreen tests |
+| shell | every key and mouse action in the README, pressed in the pseudo-terminal; `--help` against the options `args.rs` parses; every option run once; every config key | 78 checks pass, 9 failed and became F40 to F47; `--help` matches `args.rs` exactly |
+| Chromium engine | `--dump-png` of the fixture pages; child processes silent | rendering pass (8 pages); interactive mode silent; dump mode printed Chromium's diagnostics (F70, fixed); background traffic (F77, reduced) |
+| network | 117 tricky URLs parsed by both engines | 31 differed: F76, fixed (two differences are Chromium's own departures from the standard) |
+| TLS | a self-signed certificate; the same one trusted through `SSL_CERT_FILE`; a wrong host; an expired certificate | pass: rejected, accepted, rejected, rejected |
+| User-Agent | the header a server receives, and `navigator.userAgent` | pass: both equal `DEFAULT_USER_AGENT` |
+| rendering | the fixture page in both engines at 1280 × 800 | pass: 1.37/255 mean difference (the claim is 1.4); other pages 0.18 to 4.32/255, the differences F71 to F74 |
+| layout | `--dump-layout` scanned for NaN, infinities and negative sizes | fail: F73, fixed |
+| speed | 5,000 nested `div`s under 200 ms | pass (171 ms), but HANDOFF's 50 ms was stale: F75, now about 80 ms |
+| live pages | example.com and a Wikipedia article in the native engine | pass; Chromium not run here (it does not trust the sandbox proxy's certificate authority) |
+| kelp | fib(27), a million string appends, parsing 2.8 MB, against the README; `tools/gen_unicode.py` rerun | pass: 85.9 ms (+2 %), 190 ms, 394 to 410 ms (+9 to +14 %, within the 15 % rule); `unicode_data.rs` byte-identical |
+| scripts, fetch, CORS, storage | every row of the matrix mapped to a test that asserts it | 11 rows had none: tests added (part 3), none hid a defect; 4 planted faults caught (a missing `Access-Control-Allow-Origin`, the credentials check off, import-map scopes ignored, the mixed-content rule off) |
+| panics on page input | every `unwrap`, `expect` and index on page data in cs-html, cs-css, cs-layout, cs-codec, cs-font, cs-net | judged safe or contained (cs-net read in full); F9 (memory) remains |
+
+### Phase F: hostile input
 
 **Hostile pages.** 46 pages rendered headlessly by the native engine under
 a 4 GiB memory limit and a 60 s clock; a page is handled when the process
@@ -524,15 +745,66 @@ that read untrusted data:
 | TrueType fonts (parse, metrics, outlines) | 6,000 | 0 |
 | HTML (parse, serialize, parse again) | 12,000 | 0 after F15 (29 in the first 1,200 before) |
 | CSS (style sheets, component values, selectors) | 24,000 | 0 |
-| URLs (parse, join, percent- and form-decoding) | 660,000 | 0 (76 fail the round trip: F16) |
+| URLs (parse, join, percent- and form-decoding) | 660,000 | 0 (76 failed the round trip: F16 and F33; 0 after the fixes, also in 3.3 million) |
 | JavaScript (parse, compile, run for 100 ms) | 12,767 | 0 |
 
-Still to do in this phase: a campaign through the whole pipeline (style,
-layout, paint), the hostile pages against a debug build, the terminal input
-parser, `data:` URLs and character sets, and a sweep of the DOM API with
-awkward arguments.
+The campaign is kept as `crates/cs-native/tests/campaign.rs`; it runs a
+small round by default and `CAMPAIGN=n` for more.
 
-### Phase I: a second reading of the riskiest code (in progress)
+**More campaigns (parts 2 and 3).** Each harness was first shown to catch
+planted faults.
+
+| Campaign | Inputs | Result |
+|---|---|---|
+| whole pipeline (HTML, CSS, script, layout, paint), release build | 2,000 mutated pages | 1,994 handled; the six failures were F50 (3), F51 (2) and one more F9 page (a script doubling the body 25 times) |
+| whole pipeline, debug build | 300 new mutants | all handled |
+| the hostile pages above plus D's glyph and rendering pages, debug build, timeouts × 5 | 56 pages | 52 handled; F54 (now handled); the three F9 pages still abort; the slowest took 31 s |
+| the DOM API with awkward arguments (every function called and every property set on `window`, `document` and the element prototypes) | 189 targets, about 2.8 million calls per seed, 3 seeds | F55, then all pass; no engine failure |
+| terminal input (random bytes and mutated real sequences, any chunking) | 200,000 rounds | F40 and F41, then clean; the same bytes give the same events however they are split |
+| `data:` URLs, character decoders, hosts | 1,000,000 per target in release, 200,000 in debug | no panic; F36 to F38 and F76 found by comparison |
+
+**F9 still stands.** Three pages (a 50 MB text node, unbounded
+`document.write`, a growing DOM) and the doubling script above still end
+the browser by exhausting memory: an allocation failure aborts the process,
+so per-page containment cannot help. Measured costs: about 119 bytes of
+memory per byte of text, 2.8 KB per `document.write` call and 438 bytes
+per element created through `innerHTML`. The design sketch for limits is
+under F9 above.
+
+### Phase G: the documents tell the truth
+
+`README.md`, `HANDOFF.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`,
+`tools/README.md` and every crate README, checked line by line on the
+part 3 tree; every correction is its own commit.
+
+| Check | Result |
+|---|---|
+| every number re-derived | test counts: 198 → 294 natively (CI's command; one doc test), per crate in HANDOFF §1.10; a build with Chromium adds cs-cef's one test (counted from the source, not run). Timings: `fib(27)` 85 to 86 ms and a million appends 197 to 199 ms (kept), parsing 2.8 MB 407 to 418 ms (0.36 → about 0.4 s), 5,000 nested `div`s 81 to 84 ms (F75: about 80 ms; 20 ms for 5,000 siblings), test262 99 and 107 s ("~100 s" kept). Every limit matched against its constant. CEF 156.0.15 and Rust 1.97.0 match |
+| test262 numbers | pass: a fresh run reproduces `RESULTS.md` and `baseline.tsv` exactly (apart from the header); `--baseline`: no regressions. The failure groups in the README and HANDOFF §4.7 were stale (`\p{…}` passes now; RegExp is at 92.7 %, not 57.8 %) and were redone from `FAILURES.md` |
+| every fenced command | run where it needs no Chromium: all work once the kelp commands say `--bin kelp` (the crate has two binaries and no `default-run`, so `cargo run -p kelp` failed). Commands that need CEF: not run here. Interactive ones: run as `--dump-png`/`--dump-layout`, or covered by the e2e tests |
+| links, anchors and paths | 0 broken in 25 documents; external links: 2 answer 200, github.com answers 403 to this sandbox's proxy (the test262 repository behind it is cloned locally at the pinned commit) |
+| HANDOFF §1 (rebuild) | packages, tools and versions present (Ubuntu 24.04.5, gcc 13.3, cmake 3.28, ninja 1.11, Pillow 12.3 from pip, test262 at `91c70759`); its advice for testing without CEF was wrong and is replaced; the fresh clone and the CEF download were not run |
+| "not yet" lists | 12 entries sampled (grid, SVG, WebP, transforms, inner scrolling, `Proxy`, typed arrays, WebSocket, IndexedDB and workers, `blob:` URLs, `confirm`/`prompt`, the public-suffix list): still true. Stale ones removed: a module rejection after top-level `await` is reported; the DOM's storage and observers are not stubs; kelp runs page scripts |
+| limits stated where users look | the README's "Hostile pages" paragraph lists every limit the pass added, with its value; the crate READMEs name the constants |
+| the known errors | F75 and F78 fixed; "hostile pages can't take cellsurf down" now says what holds (panics end the page, F9 still aborts); cs-net's file map has ISO-8859-15; the new test files and their variables are in CONTRIBUTING, the crate READMEs and HANDOFF §1.9 |
+
+No code was changed for the documents. Two code comments are slightly
+off and were left: `cascade.rs` calls the properties it reports to
+`@supports` "parsed" (nothing parses them), and `tools/gen_fixtures.py`
+says it needs only the standard library (its JPEG, GIF and BMP fixtures
+need PIL).
+
+### Phase H: CI and history
+
+| Check | Result |
+|---|---|
+| CI on `main` green, both jobs | pass |
+| CI runs what CONTRIBUTING says | fail: CONTRIBUTING described more than CI runs (F78, corrected) |
+| the test262 commit CI pins equals the local one | pass: `91c70759` |
+| history: secrets, files over 1 MB, Chromium binaries | pass: none |
+| `.gitignore` covers `target/`, `.cache/` and agent worktrees | pass |
+
+### Phase I: a second reading of the riskiest code
 
 The code where a mistake is a security problem was read again: the
 request policy (`cs-native/src/cors.rs`, `fetch.rs`), the HTTP client and
@@ -556,6 +828,3 @@ into a test that fails on the code as it was; only then was it fixed.
 | cookies carry control characters into request headers; no jar limits | confirmed: F27 |
 | the HTTP reader's limits can be overflowed or never reached | confirmed: F28 |
 | the `Referer` header leaks credentials and full addresses | confirmed: F30 (fixed in part 2) |
-
-### Phases E, G, H
-Open. Results are added here as each part is done.

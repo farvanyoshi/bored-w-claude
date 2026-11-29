@@ -29,7 +29,14 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 cargo build --release                         # with the CEF engine (needs CEF, see HANDOFF.md §1.5)
 cargo build --release --no-default-features   # native engine only
 ./target/release/cellsurf --engine native https://example.com
-cargo test --release -p cellsurf --test e2e   # CELLSURF_E2E_CEF=1 adds the Chromium test
+cargo test --release -p cellsurf --test e2e   # needs CEF; CELLSURF_E2E_CEF=1 adds the Chromium tests
+cargo test --release -p cellsurf --no-default-features --test e2e   # without Chromium
 ```
+
+The e2e suite has 21 tests and takes about 10 s once built. Three of them
+drive Chromium (`chromium_engine_clicks_dialogs_and_navigation`,
+`page_text_cannot_inject_terminal_sequences_chromium`,
+`chromium_is_quiet_and_keeps_to_itself`) and return early unless
+`CELLSURF_E2E_CEF=1` is set.
 
 Keys, mouse, config and terminals are in the [main README](../../README.md).

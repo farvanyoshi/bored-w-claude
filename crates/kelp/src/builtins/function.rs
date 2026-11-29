@@ -53,6 +53,7 @@ pub fn list_from_array_like(vm: &mut Vm, v: &Value) -> Result<Vec<Value>, Value>
             let n = vm.length_of(v)?;
             let mut out = Vec::with_capacity(n.min(1 << 16));
             for i in 0..n {
+                vm.tick()?;
                 out.push(vm.get_elem(v, &Value::Num(i as f64))?);
             }
             Ok(out)

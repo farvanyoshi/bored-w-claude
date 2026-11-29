@@ -18,8 +18,8 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/tab/scripting.rs` | the JavaScript side of a tab: `js_task` (lend the page to the VM, contain panics, apply the actions scripts queued), the script pipeline (parser-blocking/defer/async/inserted scripts, `DOMContentLoaded`/`load`), timers, animation frames |
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |
 | `src/js/mod.rs` | `Js`: the VM per document, `HostState` (what natives can reach), `Env` (tab facts), `Action` (effects outside the page), task budget, event hooks into dom.js |
-| `src/js/natives.rs` | ~80 Rust primitives that dom.js builds the DOM on (tree, attributes, mutation, queries, layout queries, forms, URL, cookies, timers, …) |
-| `src/js/dom.js` | the DOM and window, self-hosted: Node/Element/Document classes, events and dispatch, forms, `location`/`history`, `URL`, storage (in-memory today), observers (stubs), …; returns the hooks the tab calls |
+| `src/js/natives.rs` | about 110 Rust primitives that dom.js builds the DOM on (tree, attributes, mutation, queries, layout queries, forms, URL, cookies, timers, storage, requests, …), registered in one table in `natives::install` |
+| `src/js/dom.js` | the DOM and window, self-hosted: Node/Element/Document classes, events and dispatch, forms, `location`/`history`, `URL`, `Storage` (backed by `storage.rs`), `MutationObserver`, a simplified `IntersectionObserver`/`ResizeObserver` (one entry per target when it is observed), …; returns the hooks the tab calls |
 | `src/js/modules.rs` | module scripts: import maps, module graphs, `import()` / `import.meta` hooks, module script evaluation |
 | `src/cors.rs` | the network policy for requests pages make themselves: mixed content, the `file:` rule, same-origin, the CORS check and preflight check, forbidden and safelisted headers, module request/response helpers |
 | `src/fetch.rs` | one script request as a state machine without I/O (`FetchPlan`): preflight, hop-by-hop redirects, credentials, what the script may see |
@@ -28,6 +28,8 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
 | `src/tests.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
+| `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
+| `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
 
 How it works: ARCHITECTURE.md, "JavaScript in the native engine". The
 headline ideas are lending, wrappers, the self-hosted DOM and
@@ -44,7 +46,6 @@ containment.
 - module scripts, import maps, `import()` and `import.meta`, with CORS for
   cross-origin modules;
 - `fetch` and `XMLHttpRequest` (async and sync) with the same-origin policy,
-
   CORS and preflights; `FormData`, `Blob`, `FileReader`, text codecs;
 - `localStorage` (persistent, shared by tabs, `storage` events) and
   `sessionStorage`; `MutationObserver`; `matchMedia` change events;
@@ -58,14 +59,35 @@ transforms, SVG, WebP.
 
 - Every JS entry goes through `TabCore::js_task`, which contains panics. A
   task runs between `Js::start_task`/`end_task` (3 s budget).
+- Every other entry point (parsing, style, layout, paint, input,
+  navigation) runs inside `TabCore::contained`: a panic there ends the page
+  (an error page replaces it), not the browser. An allocation failure is
+  not a panic and still ends the process (F9 in VERIFICATION.md).
 - Rust code that holds kelp objects across JS calls must root them
   (`natives::retain`/`release`).
 - Test new features under GC stress too:
   `KELP_GC_STRESS=7 cargo test --release -p cs-native`.
+
+## Limits
+
+| What | Limit | Where |
+|---|---|---|
+| one task (script, listener, timer, module evaluation) | 3 s | `js::TASK_BUDGET` |
+| a synchronous `XMLHttpRequest` | 10 s, not charged to the task | `js/net.rs` `SYNC_LIMIT` |
+| the parser waiting for a blocking script | 15 s, then the script is skipped | `tab/scripting.rs` `SCRIPT_TIMEOUT` |
+| style sheets holding back the first render | 3 s | `page.rs` `BLOCKING_TIMEOUT` |
+| style sheets / images per page | 120 / 400 | `page.rs` `MAX_SHEETS`, `MAX_IMAGES` |
+| script requests in flight per page | 64 | `page.rs` `MAX_JS_FETCHES` |
+| a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |
+| `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |
+
+Every response is also bounded by cs-net (256 MiB), and the parsers and
+decoders below have their own limits (see their READMEs).
 
 ## Tests
 
 ```bash
 cargo test --release -p cs-native
 KELP_GC_STRESS=7 cargo test --release -p cs-native
+CAMPAIGN=400 cargo test --release -p cs-native --test campaign   # a longer parser campaign
 ```

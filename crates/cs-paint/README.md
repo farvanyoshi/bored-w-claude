@@ -17,5 +17,9 @@ It draws backgrounds (colours, gradients, images), borders and radii,
 text with decorations, images (`Raster`), and clipping. All
 drawing goes through `cs-gfx`.
 
+`opacity` multiplies the colours of what an element paints; there is no
+offscreen group compositing, so where content inside one translucent
+element overlaps itself it blends differently from Chromium.
+
 **Next:** transformed layers and scrolled containers (HANDOFF.md §4.6).
 `cargo test -p cs-paint`.

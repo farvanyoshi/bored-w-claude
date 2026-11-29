@@ -772,6 +772,7 @@ fn symbol_replace(vm: &mut Vm, c: &Call) -> JsResult {
             let pos = vm.to_integer(&pv)?.clamp(0.0, s.len() as f64) as usize;
             let mut captures = Vec::new();
             for i in 1..n.max(1) {
+                vm.tick()?;
                 let v = vm.get_elem(&r, &Value::Num(i as f64))?;
                 captures.push(if v.is_undefined() {
                     v
@@ -973,6 +974,7 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
                 let n = vm.length_of(&z)?;
                 let mut caps = Vec::new();
                 for i in 1..n.max(1) {
+                    vm.tick()?;
                     caps.push(vm.get_elem(&z, &Value::Num(i as f64))?);
                 }
                 Some(((e as usize).min(size), caps))

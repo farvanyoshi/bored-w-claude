@@ -678,6 +678,8 @@ impl Vm {
                 let s = *s;
                 // fast path: plain arrays
                 for k in self.own_keys(s) {
+                    // a page controls how many keys there are (F53)
+                    self.tick()?;
                     if excluded.contains(&k) {
                         continue;
                     }

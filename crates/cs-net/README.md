@@ -6,22 +6,36 @@ our own parser.
 
 | File | Contents |
 |---|---|
-| `src/url.rs` | WHATWG-style URL parsing and joining, percent-encoding, IDNA, `origin()` |
-| `src/http.rs` | `Request`/`Response`/`Headers`; `Client::fetch` (HTTP/1.1 keep-alive pool, chunked, gzip/deflate, redirects, cookies, CONNECT proxies, `data:`/`file:`/`about:`); `DEFAULT_USER_AGENT`; `mime_from_path` |
-| `src/cookies.rs` | cookie jar (RFC 6265 subset; `HttpOnly` hidden from scripts) |
-| `src/charset.rs` | UTF-8/UTF-16/windows-1252 decoding and HTML charset sniffing |
+| `src/url.rs` | WHATWG-style URL parsing and joining (IPv4 and IPv6 hosts parsed and written as the URL Standard says), percent-encoding, IDNA (punycode only, without the UTS #46 mapping), `origin()`, `is_loopback_host`, `is_potentially_trustworthy` |
+| `src/http.rs` | `Request`/`Response`/`Headers`; `Client::fetch` (HTTP/1.1 keep-alive pool, chunked, gzip/deflate, redirects to http(s) only, cookies, CONNECT proxies, `data:`/`file:`/`about:`); `referrer_for` (the default Referer policy); `DEFAULT_USER_AGENT`; `mime_from_path` |
+| `src/cookies.rs` | cookie jar (RFC 6265 subset; `HttpOnly` hidden from scripts; no public-suffix list) |
+| `src/charset.rs` | UTF-8, UTF-16, windows-1252 and ISO-8859-15 decoding and HTML charset sniffing (BOM, `Content-Type`, a simplified `<meta charset>` prescan) |
 | `src/data.rs` | `data:` URLs |
 | `src/proxy.rs` | `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` |
-| `src/tls.rs` | rustls client config with the system roots |
-| `src/fetch.rs` | `Fetcher`: a worker-thread pool (`submit(Request) -> id`, `take_results()`), used by cs-native tabs |
+| `src/tls.rs` | rustls client config with the system roots (`SSL_CERT_FILE`, if set, is read instead) |
+| `src/fetch.rs` | `Fetcher`: a worker-thread pool (`submit(Request) -> id`, `take_results()`), used by cs-native tabs; a panic in a job becomes an error for that job |
 | `examples/fetch.rs` | `cargo run -p cs-net --example fetch URL` |
-| `tests/server.rs` | local HTTP server tests; live HTTPS-through-proxy test gated by `CELLSURF_NET_TESTS=1` |
+| `tests/server.rs` | local HTTP server tests, including hostile servers and a seeded campaign of mutated responses (`HTTP_ROUNDS=n` for more than the default 60 per seed); live HTTPS-through-proxy test gated by `CELLSURF_NET_TESTS=1` |
+| `tests/corrupt.rs` | seeded mutations of `data:` URLs, IP-address hosts and text in every encoding: an error or a result, never a panic (300 rounds per seed; `CORRUPT_ROUNDS=n` for more) |
 
 **Requests and cookies.**
 - `Request.with_cookies` turns cookies on.
 - `Request.cookie_origin` restricts them to one origin, even across
   redirects. That is fetch's `credentials: "same-origin"`, used by
   cs-native's CORS code.
+
+**Limits.**
+- Response bodies: 256 MiB (`Client::max_body`), checked without overflow;
+  compressed bodies are inflated up to the same limit.
+- Response heads: 128 KiB. Lines of a chunked body (chunk sizes,
+  trailers): 8 KiB. At most 32 interim (`1xx`) responses before the final
+  one. 30 s per read.
+- `file:` reads regular files (and directories) only, up to the body
+  limit, so a device or a named pipe can't block a worker.
+- Cookies: lifetimes capped at 400 days, at most 4,096 bytes per cookie,
+  180 per domain and 3,000 in all (the oldest go first). Names and values
+  with control characters are ignored, and a cookie set by an IP address
+  is sent to that address only.
 
 **Policy.**
 - The User-Agent is honest and must stay that way; don't try to get past
