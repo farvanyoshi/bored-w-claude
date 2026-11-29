@@ -812,4 +812,95 @@
   for (const C of [Array_, Promise_]) {
     defineProperty(C, speciesSymbol, { get: speciesGetter, enumerable: false, configurable: true });
   }
+
+  // ---------------------------------------------------------------- Annex B
+
+  const getPrototypeOf = Object.getPrototypeOf;
+
+  // B.2.2.2 - B.2.2.5: the legacy accessor methods of Object.prototype
+  function lookupAccessor(self, P, which) {
+    let O = toObject(self);
+    const key = toPropertyKey(P);
+    while (O !== null) {
+      const desc = getOwnPropertyDescriptor(O, key);
+      if (desc !== undefined) return "get" in desc || "set" in desc ? desc[which] : undefined;
+      O = getPrototypeOf(O);
+    }
+    return undefined;
+  }
+  install(Object_.prototype, {
+    __defineGetter__(P, getter) {
+      const O = toObject(this);
+      if (typeof getter !== "function") throw notCallable(getter);
+      defineProperty(O, toPropertyKey(P), { get: getter, enumerable: true, configurable: true });
+    },
+    __defineSetter__(P, setter) {
+      const O = toObject(this);
+      if (typeof setter !== "function") throw notCallable(setter);
+      defineProperty(O, toPropertyKey(P), { set: setter, enumerable: true, configurable: true });
+    },
+    __lookupGetter__(P) {
+      return lookupAccessor(this, P, "get");
+    },
+    __lookupSetter__(P) {
+      return lookupAccessor(this, P, "set");
+    },
+  });
+
+  // B.2.2.2.1 CreateHTML: String.prototype.anchor and friends
+  function createHTML(string, tag, attribute, value) {
+    if (string === undefined || string === null) {
+      throw new TypeError_(`String.prototype.${tag} called on null or undefined`);
+    }
+    const S = `${string}`;
+    let p1 = "<" + tag;
+    if (attribute !== "") {
+      const V = `${value}`;
+      let escaped = "";
+      for (let i = 0; i < V.length; i++) escaped += V[i] === '"' ? "&quot;" : V[i];
+      p1 += " " + attribute + '="' + escaped + '"';
+    }
+    return p1 + ">" + S + "</" + tag + ">";
+  }
+  install(String.prototype, {
+    anchor(name) {
+      return createHTML(this, "a", "name", name);
+    },
+    big() {
+      return createHTML(this, "big", "", "");
+    },
+    blink() {
+      return createHTML(this, "blink", "", "");
+    },
+    bold() {
+      return createHTML(this, "b", "", "");
+    },
+    fixed() {
+      return createHTML(this, "tt", "", "");
+    },
+    fontcolor(color) {
+      return createHTML(this, "font", "color", color);
+    },
+    fontsize(size) {
+      return createHTML(this, "font", "size", size);
+    },
+    italics() {
+      return createHTML(this, "i", "", "");
+    },
+    link(url) {
+      return createHTML(this, "a", "href", url);
+    },
+    small() {
+      return createHTML(this, "small", "", "");
+    },
+    strike() {
+      return createHTML(this, "strike", "", "");
+    },
+    sub() {
+      return createHTML(this, "sub", "", "");
+    },
+    sup() {
+      return createHTML(this, "sup", "", "");
+    },
+  });
 });
