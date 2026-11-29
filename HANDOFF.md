@@ -80,7 +80,7 @@ unit test. §1.10 has the per-crate counts.
 
 **test262** (test262 `91c70759`): **93.5%** of 37,587 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 93.0%, language 94.6%, annexB 55.1%;
+- built-ins 93.6%, language 94.8%, annexB 63.1%;
 - module-code 93.0%, top-level-await 98.0%, dynamic-import 97.6%.
 
 ---
