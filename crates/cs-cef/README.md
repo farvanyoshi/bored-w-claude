@@ -8,7 +8,7 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 | File | Contents |
 |---|---|
 | `src/engine.rs` | `CefEngine`: initialization, the external message pump (scheduled by CEF, driven from the shell's poll loop), tab creation, shutdown |
-| `src/app.rs` | CEF `App` / `BrowserProcessHandler`: command-line switches (`disable-gpu`, headless Ozone without a display), pump scheduling |
+| `src/app.rs` | CEF `App` / `BrowserProcessHandler`: command-line switches (`disable-gpu`, headless Ozone without a display, and those that stop background traffic: component updates, background networking, domain reliability, sync, pings), the Local State preferences set in `on_context_initialized` (component updates, network time, DNS-over-HTTPS off), pump scheduling |
 | `src/client.rs` | the `Client` and every handler: render (paint, popups, cursor), display (URL, title, status, console), load, life span (popups → new tabs), JS dialogs, context menu, find |
 | `src/tab.rs` | `CefTab`: the `cs_api::Tab` implementation (navigation, input, zoom, find, hints, `eval_js`) |
 | `src/keys.rs` | terminal keys → Windows virtual-key codes (what CEF expects everywhere) |
@@ -24,9 +24,16 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 - The engine runs with `--no-sandbox`, which is required as root in
   containers. Without `$DISPLAY`/`$WAYLAND_DISPLAY` it uses
   `ozone-platform=headless`.
-- Chromium's own output goes to `~/.cellsurf/cef.log`; stdio is redirected
-  before CEF starts.
+- Chromium's log goes to `~/.cellsurf/cef.log`. Before CEF starts,
+  cellsurf also sends its standard output and error, which Chromium's child
+  processes inherit, to `~/.cellsurf/cellsurf.log`, in screenshot mode
+  too, so nothing Chromium prints reaches the terminal.
+- Two start-up requests remain (an update check to `update.googleapis.com`
+  and a connection to `www.google.com`); the e2e test
+  `chromium_is_quiet_and_keeps_to_itself` fails if any other appears.
 - cellsurf's cargo feature `cef` (on by default) gates this crate.
 
 **Tests:** `cargo test -p cs-cef` (unit), and
-`CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e` (end to end).
+`CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e` (end to end: three
+tests drive Chromium, and they return early without the variable). CI
+has no CEF: it never builds this crate, and its e2e run skips those three.
