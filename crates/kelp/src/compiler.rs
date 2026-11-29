@@ -2880,6 +2880,15 @@ fn compile_function(
     }
     // parameters
     let simple = f.simple_params();
+    // The arguments object exists before parameter defaults run.
+    let mut needs_args = f.rest.is_some();
+    if let Some(&vi) = r.scopes[fs].names.get("arguments") {
+        if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
+            needs_args = true;
+            g.emit(Op::CreateArguments(!simple));
+            g.store_var(&"arguments".into(), true);
+        }
+    }
     for (i, p) in f.params.iter().enumerate() {
         match (&p.target, &p.default) {
             (Pattern::Ident(n, _), None) => {
@@ -2915,14 +2924,6 @@ fn compile_function(
         g.bind(r, true)?;
     }
     // arguments / own name
-    let mut needs_args = f.rest.is_some();
-    if let Some(&vi) = r.scopes[fs].names.get("arguments") {
-        if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
-            needs_args = true;
-            g.emit(Op::CreateArguments(!simple));
-            g.store_var(&"arguments".into(), true);
-        }
-    }
     if f.named_expr {
         if let Some(n) = &f.name {
             if let Some(&vi) = r.scopes[fs].names.get(n) {
