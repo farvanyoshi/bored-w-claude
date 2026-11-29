@@ -1146,14 +1146,25 @@ t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()));
             .contains("content-type: application/x-www-form-urlencoded;charset=utf-8"),
         "{form:?}"
     );
-    assert!(hit(&seen, "GET /data.json")
-        .headers
-        .contains("accept: */*\r\n"));
-    assert!(seen
+    // several requests for /data.json run at once, in any order: the one made
+    // from a Request with its own Accept header sends it, the others send
+    // the default
+    let data: Vec<Hit> = seen
         .lock()
         .unwrap()
         .iter()
-        .any(|x| x.headers.contains("accept: application/json\r\n")));
+        .filter(|x| x.line == "GET /data.json")
+        .cloned()
+        .collect();
+    let json = |x: &Hit| x.headers.contains("accept: application/json\r\n");
+    assert_eq!(data.iter().filter(|x| json(x)).count(), 1, "{data:?}");
+    assert!(
+        data.len() > 1
+            && data
+                .iter()
+                .all(|x| json(x) || x.headers.contains("accept: */*\r\n")),
+        "{data:?}"
+    );
 }
 
 #[test]
