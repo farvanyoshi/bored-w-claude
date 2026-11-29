@@ -4,7 +4,7 @@ annexB/built-ins/Date	24	0	0	0	0
 annexB/built-ins/Function	6	0	0	0	0
 annexB/built-ins/Object	0	0	1	0	0
 annexB/built-ins/RegExp	33	2	27	0	0
-annexB/built-ins/String	23	82	6	0	0
+annexB/built-ins/String	105	0	6	0	0
 annexB/built-ins/TypedArrayConstructors	0	0	1	0	0
 annexB/built-ins/escape	15	0	1	0	0
 annexB/built-ins/unescape	18	0	1	0	0
@@ -199,7 +199,7 @@ built-ins/Object/isFrozen	58	0	1	0	0
 built-ins/Object/isSealed	32	0	1	0	0
 built-ins/Object/keys	53	2	4	0	0
 built-ins/Object/preventExtensions	38	1	1	0	0
-built-ins/Object/prototype	187	35	26	0	0
+built-ins/Object/prototype	217	5	26	0	0
 built-ins/Object/seal	75	15	4	0	0
 built-ins/Object/setPrototypeOf	10	0	2	0	0
 built-ins/Object/values	16	3	1	0	0
@@ -415,7 +415,7 @@ language/expressions/class/async-method	32	0	0	0	0
 language/expressions/class/async-method-static	32	0	0	0	0
 language/expressions/class/decorator	0	0	8	0	0
 language/expressions/class/dstr	1920	0	0	0	0
-language/expressions/class/elements	1424	52	2	0	0
+language/expressions/class/elements	1426	50	2	0	0
 language/expressions/class/gen-method	29	2	0	0	0
 language/expressions/class/gen-method-static	29	2	0	0	0
 language/expressions/class/method	18	2	0	0	0
@@ -548,7 +548,7 @@ language/statements/class/async-method-static	32	0	0	0	0
 language/statements/class/decorator	0	0	12	0	0
 language/statements/class/definition	61	4	0	0	0
 language/statements/class/dstr	1920	0	0	0	0
-language/statements/class/elements	1501	76	8	0	0
+language/statements/class/elements	1503	74	8	0	0
 language/statements/class/gen-method	29	2	0	0	0
 language/statements/class/gen-method-static	29	2	0	0	0
 language/statements/class/method	18	2	0	0	0

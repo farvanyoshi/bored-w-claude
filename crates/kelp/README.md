@@ -50,7 +50,7 @@ Date, Reflect and **ES modules**.
 - BigInt literals become Numbers;
 - no Proxy, typed arrays, Intl or Temporal.
 
-**Conformance:** 92.9% of runnable test262 files; see
+**Conformance:** 93.2% of runnable test262 files; see
 [`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered
 by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
 

@@ -25,7 +25,6 @@ built-ins/ArrayBuffer	*	ArrayBuffer, DataView and typed arrays are missing	stage
 annexB/language/eval-code	*	Annex B function declarations in blocks (B.3.3) are not hoisted	next	A function declared in a block or an `if` should also create a `var` binding in the enclosing function or script. In eval code this also needs direct eval.
 annexB/language/function-code	*	Annex B function declarations in blocks (B.3.3) are not hoisted	next
 annexB/language/global-code	*	Annex B function declarations in blocks (B.3.3) are not hoisted	next
-annexB/built-ins/String	*	Annex B String HTML methods (`anchor`, `big`, …) are missing or incomplete	later
 annexB/language/comments	*	HTML-like comments (`<!--`, `-->`) are not recognised	later
 annexB/language/expressions	*	Annex B: a call expression as an assignment target must be a runtime error, not a SyntaxError	later
 annexB/built-ins/RegExp	*	RegExp source escaping of lone surrogates	later
@@ -65,10 +64,6 @@ built-ins/AsyncFromSyncIteratorPrototype	*	`yield*` in async generators: return/
 # ---- built-ins
 built-ins/Object/defineProperty	*	`Object.defineProperty` on array `length` and indices misses rules	later
 built-ins/Object/defineProperties	*	`Object.defineProperty` on array `length` and indices misses rules	later
-__lookupGetter__	*	Annex B `__defineGetter__` family is missing or incomplete	later
-__lookupSetter__	*	Annex B `__defineGetter__` family is missing or incomplete	later
-__defineGetter__	*	Annex B `__defineGetter__` family is missing or incomplete	later
-__defineSetter__	*	Annex B `__defineGetter__` family is missing or incomplete	later
 built-ins/ThrowTypeError	*	`%ThrowTypeError%`: no poisoned `caller` / `arguments` on functions, no strict `arguments.callee`	later	`Function.prototype.caller` and `.arguments` should be accessors that throw.
 restricted-properties	*	`%ThrowTypeError%`: no poisoned `caller` / `arguments` on functions, no strict `arguments.callee`	later
 built-ins/Function/15.3.5	*	`%ThrowTypeError%`: no poisoned `caller` / `arguments` on functions, no strict `arguments.callee`	later

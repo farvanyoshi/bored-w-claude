@@ -630,22 +630,6 @@ fn proto_set_proto(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Undefined)
 }
 
-fn define_getter_legacy(vm: &mut Vm, c: &Call) -> JsResult {
-    let o = vm.to_object(&c.this)?;
-    let k = vm.to_property_key(&c.arg(0))?;
-    let f = c.arg(1).as_obj();
-    vm.define_accessor(o, k, f, true, true);
-    Ok(Value::Undefined)
-}
-
-fn define_setter_legacy(vm: &mut Vm, c: &Call) -> JsResult {
-    let o = vm.to_object(&c.this)?;
-    let k = vm.to_property_key(&c.arg(0))?;
-    let f = c.arg(1).as_obj();
-    vm.define_accessor(o, k, f, false, true);
-    Ok(Value::Undefined)
-}
-
 pub fn install(vm: &mut Vm) {
     let op = vm.realm.object_proto;
     let ctor = vm.make_ctor("Object", 1, object_ctor, op);
@@ -688,8 +672,6 @@ pub fn install(vm: &mut Vm) {
     vm.method(op, "toString", 0, object_to_string);
     vm.method(op, "toLocaleString", 0, proto_to_locale_string);
     vm.method(op, "valueOf", 0, proto_value_of);
-    vm.method(op, "__defineGetter__", 2, define_getter_legacy);
-    vm.method(op, "__defineSetter__", 2, define_setter_legacy);
     vm.getter(op, "__proto__", proto_get_proto, Some(proto_set_proto));
     let g = vm.global;
     vm.hidden(g, "Object", Value::Obj(ctor));
