@@ -25,7 +25,7 @@ all resolved; the remaining work is described in §4.
 
 ---
 
-## 0. Where things stand (2026-11-10)
+## 0. Where things stand (2026-11-29)
 
 **Project.** cellsurf is a mouse-aware terminal web browser that draws pages
 as pixels (Kitty graphics, Sixel or iTerm2 images, with a half-block
@@ -36,10 +36,11 @@ fallback). It has two interchangeable page engines behind one Rust trait
   layout, paint, fonts, image codecs, HTTP/1.1 (TLS via rustls), and our own
   JavaScript engine, **kelp**.
 
-**Repository:** `farvanyoshi/bored-w-claude`. All work is on the branch
-**`claude/friendly-dirac-656yjf`**, merged into `main` through pull
-requests (PR #1 brought in everything up to the handoff). After a merge,
-restart the work branch from `main` and open a new PR for the next stage.
+**Repository:** `farvanyoshi/bored-w-claude`. Feature work is on the
+branch **`claude/friendly-dirac-656yjf`**, merged into `main` through pull
+requests (PR #1 brought in everything up to the handoff); the verification
+pass also used `claude/verification-part-2`. After a merge, restart the
+work branch from `main` and open a new PR for the next stage.
 
 **Commits so far** (oldest first):
 
@@ -65,13 +66,17 @@ restart the work branch from `main` and open a new PR for the next stage.
 | PR #5 | stage 2b: XMLHttpRequest, `FormData`, `Blob`, text codecs |
 | PR #6 | stage 3: storage, MutationObserver, `matchMedia` changes, unhandled rejections (M8 complete) |
 | PR #7 | stage 4: kelp conformance round 1 (early-error pass `early.rs`, reserved words, strict-mode literal rules; test262 82.5% → 89.6%) and the first audit fixes (failure report, generator start-up, generated Unicode tables; 92.9%) |
+| PR #8 to #11, and part 4 | the verification pass: everything above checked again, findings F1 to F94, most fixed ([`VERIFICATION.md`](VERIFICATION.md)); the open ones are in §4.10 |
 
-**M8 (JavaScript and Web APIs in the native engine) and stage 4 (kelp
-conformance round 1) are complete. Next up: the four audit follow-ups
-(§4.9), then stage 5.**
+**M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
+conformance round 1) and the verification pass are complete. Next up: the
+audit follow-ups A2 to A4 (§4.9; A1, the test262 failure report, is done),
+then stage 5. The findings the verification pass left open are in §4.10.**
 
-**Tests:** `cargo test --workspace --release` passes 198 tests.
-§1.10 has the per-crate counts.
+**Tests:** `cargo test --release --workspace --exclude cs-cef
+--no-default-features` (what CI runs) passes 294 tests, one of them a doc
+test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
+unit test. §1.10 has the per-crate counts.
 
 **test262** (test262 `91c70759`): **92.9%** of 37,587 runnable
 files, 0 crashes, 0 timeouts.
@@ -113,7 +118,10 @@ What each group is for:
 - **`libnss3` … `libgtk-3-0t64`:** Chromium's runtime libraries (the CEF
   engine only).
 - **`python3-pil`:** `tools/gen_fixtures.py` regenerates the codec fixtures
-  with PIL. Version 12.3 was used.
+  with PIL, and the opt-in `CS_CODEC_INTEROP=1` test uses it. Version 12.3
+  was used: in the container, `python3` was Python 3.13 under `/usr/local`
+  with Pillow from pip. The apt package is Pillow 10.2, for Ubuntu's own
+  Python 3.12.
 - **`xvfb`, `xterm`, `imagemagick`, `tmux`:** manual checks in real
   terminals (§1.7). The automated tests don't need them.
 - **Fonts:** cs-font does its own font discovery (no fontconfig) under
@@ -160,10 +168,12 @@ git checkout claude/friendly-dirac-656yjf
 - Without the script, the first build downloads CEF by itself. That fails
   behind TLS-intercepting proxies, which is why the script exists.
 - To build the native engine only, with no Chromium at all:
-  `cargo build --release --no-default-features`. Some tests still build the
-  `cellsurf` crate, so for those run `cargo test -p <crate>` per crate.
+  `cargo build --release --no-default-features`. To test without it, run
+  what CI runs: `cargo test --release --workspace --exclude cs-cef
+  --no-default-features` (`cs-cef` is a workspace member and always needs
+  CEF).
 - The CEF engine runs with `--no-sandbox` (required as root in containers);
-  this is documented in the README.
+  this is documented in `crates/cs-cef/README.md`.
 
 ### 1.6 test262 (JavaScript conformance suite)
 
@@ -195,7 +205,11 @@ DISPLAY=:91 xterm -ti vt340 -xrm 'XTerm*numColorRegisters:256' -geometry 120x40 
 python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/shot.png'
 ```
 
-- `-ti vt340` turns on xterm's Sixel support.
+- `-ti vt340` turns on xterm's Sixel support. Seen in the verification
+  pass: without a UTF-8 locale xterm shows cellsurf's UTF-8 as Latin-1, so
+  add `-u8` (or set a UTF-8 `LANG`); and xterm's default `fixed` font has
+  no glyphs for the toolbar's symbols (`◀ ▶ ⟳ ⌂`), which show as boxes (a
+  fuller font, `-fa 'DejaVu Sans Mono'`, should help; not tried).
 - `tools/xdrive.py` moves and clicks the mouse, types, and takes
   screenshots through XTest; its docstring lists the commands. Open the PNG
   to check the result.
@@ -231,12 +245,20 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 | `KELP_GC_STRESS=N` | kelp collects every N allocations, at its next safepoint, however big the heap is (finds missing GC roots). Works for the `kelp` CLI and for cs-native pages. `1` is the strictest |
 | `KELP_TEST262=DIR` | default `--root` for the test262 runner |
 | `KELP_MODULE=1` | `kelp FILE` runs FILE as a module (same as `--module`/`-m`, or a `.mjs` name) |
+| `CELLSURF_TIMING=1` | the native engine prints its restyle, layout and paint times to stderr |
+| `CELLSURF_FONT_DIRS` | more font directories for cs-font, `:`-separated |
+| `SSL_CERT_FILE` | a CA bundle that cs-net reads instead of the system's |
+| `CAMPAIGN`, `ONLY` | rounds per seed and the one target of `crates/cs-native/tests/campaign.rs` |
+| `CORRUPT_ROUNDS` | rounds of `crates/cs-codec/tests/corrupt.rs` and `crates/cs-net/tests/corrupt.rs` |
+| `HTTP_ROUNDS`, `INPUT_ROUNDS` | rounds of cs-net's mutated-response test and of `crates/cs-term/tests/input_campaign.rs` |
+| `CS_CODEC_INTEROP=1`, `CS_CODEC_INTEROP_PNGS=DIR` | turn on `crates/cs-codec/tests/interop.rs` (CPython and PIL), and check every PNG in DIR too |
 
 ### 1.10 Check the setup
 
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
-cargo test --workspace --release            # expect: all ok, 198 tests
+cargo test --workspace --release            # needs CEF; expect all ok
+cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 294 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~100 s; must print "no regressions"
@@ -244,28 +266,29 @@ cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
 ./target/release/cellsurf --engine native https://example.com
 ```
 
-Per-crate test counts at handoff:
+Per-crate test counts (verification pass, 2026-11-29, from the native
+command above; cs-cef's from its source):
 
 | Crate | Tests |
 |---|---|
-| cellsurf | 3 unit + 7 e2e |
+| cellsurf | 3 unit + 21 e2e (3 drive Chromium and return early without `CELLSURF_E2E_CEF=1`) |
 | cs-api | 2 |
-| cs-cef | 1 |
-| cs-codec | 15 + 4 fixtures |
-| cs-css | 9 |
+| cs-cef | 1 (needs CEF) |
+| cs-codec | 15 + 1 corrupt + 4 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
+| cs-css | 13 |
 | cs-dom | 1 |
-| cs-font | 2 |
-| cs-gfx | 1 |
-| cs-html | 11 |
-| cs-layout | 14 |
-| cs-native | 39 (22 page tests + 6 policy + 7 request state machine + 4 storage) |
-| cs-net | 7 + 2 server |
-| cs-paint | 1 |
-| cs-term | 26 |
-| kelp | 24 unit + 5 runner + 17 JS files + 6 modules |
+| cs-font | 4 |
+| cs-gfx | 2 |
+| cs-html | 14 |
+| cs-layout | 17 |
+| cs-native | 63 + 1 campaign + 1 https |
+| cs-net | 22 + 3 corrupt + 8 server |
+| cs-paint | 5 |
+| cs-term | 30 + 3 input campaign |
+| kelp | 24 unit + 5 runner + 20 JS files + 6 modules + 1 doc test |
 
-The e2e tests spawn the real binary in a pty. They take ~1–2 minutes and
-need nothing graphical.
+The e2e tests spawn the real binary in a pty. Once built they take about
+10 s, and they need nothing graphical.
 
 ---
 
@@ -281,8 +304,9 @@ need nothing graphical.
   Kitty encoders, HTML/CSS/layout/paint, fonts, HTTP, JS. Don't add crates
   without the owner's agreement.
 - kelp is `#![forbid(unsafe_code)]`. Keep `unsafe` out of the native engine
-  generally; existing `unsafe` is limited to libc calls in cs-term, cellsurf
-  and cs-cef.
+  generally; existing `unsafe` is limited to libc calls in cs-term and
+  cellsurf (and its e2e harness), and to reading the paint buffer Chromium
+  hands over in cs-cef.
 
 ### Honest networking
 
@@ -296,21 +320,30 @@ need nothing graphical.
 
 ### Containment
 
-A hostile page must not take the browser down. Every new JS-facing feature
-has to keep these invariants:
+A hostile page must not take the browser down. Today it still can by
+using up memory: nothing limits a document's size, the DOM or the script
+heap, and a failed allocation aborts the process (F9, §4.10). Every new
+JS-facing feature has to keep these invariants:
 - **Task budget:** each task (script, event, timer, module evaluation) runs
   under `Js::start_task`/`end_task` with a 3 s budget (`TASK_BUDGET`). A
   blocking native (sync XHR) must **extend `vm.deadline` by the time it
   blocked**.
 - **Contained panics:** all JS entry goes through `TabCore::js_task`, which
   wraps it in `catch_unwind`. A panic there turns JS off for that page.
+  Every other entry point (parsing, style, layout, paint, input) runs in
+  `TabCore::contained`, where a panic replaces the page with an error page;
+  fetch and image-decoding jobs run under `catch_unwind` too.
 - **Stack guard:** recursion on the Rust stack calls `kelp::stack::ok()`
   (see `crates/kelp/src/stack.rs`).
 - **Depth caps:** the HTML parser flattens nesting past depth 512, and the
-  cascade/render has its own cap (`MAX_RENDER_DEPTH`). Cloning and
+  cascade/render has its own cap (`MAX_RENDER_DEPTH`, 512). CSS blocks and
+  functions nest at most 128 levels (`MAX_NESTING`). Cloning and
   serializing are iterative.
 - **Bounded growth:** anything driven by page input must be bounded: queues,
-  record lists, storage quotas, the number of fetches in flight.
+  record lists, storage quotas, the number of fetches in flight, string
+  lengths (`kelp::value::MAX_STRING_LEN`), image and glyph sizes
+  (`cs_codec::MAX_PIXELS`, `cs_font::MAX_GLYPH_PIXELS`). The README's
+  "Hostile pages" paragraph lists every limit with its value.
 
 ### kelp GC rooting
 
@@ -343,8 +376,9 @@ has to keep these invariants:
 
 `.github/workflows/ci.yml` runs on every pull request and on pushes to
 `main`:
-- **check:** `cargo fmt --check`, clippy with `-D warnings`, the tests, and
-  the cs-native tests under `KELP_GC_STRESS=7`.
+- **check:** `cargo fmt --check`, clippy with `-D warnings`, the tests,
+  `cargo doc` with `RUSTDOCFLAGS=-D warnings`, and the cs-native tests
+  under `KELP_GC_STRESS=7`.
 - **test262:** fetches test262 at the pinned commit and runs the
   `--baseline` gate.
 
@@ -456,8 +490,8 @@ Natives reach the page through `host(vm).page`.
   - and now `modules`.
 
 **`dom.js`.**
-- The whole DOM, written in JavaScript on top of ~80 natives `N.*` that
-  only it can reach.
+- The whole DOM, written in JavaScript on top of about 110 natives `N.*`
+  that only it can reach.
 - It ends with the window globals table (`Object.defineProperties(G, …)`)
   and the hooks object.
 - Add new Web APIs as JS classes here, backed by new natives in
@@ -516,20 +550,17 @@ name is:
 | 2 | fetch / XHR / CORS | done (§4.C) | L |
 | 3 | Storage, MutationObserver, small APIs; close M8 | done (§4.D) | M |
 | 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
-| A1–A4 | Audit follow-ups: test262 failure report, fuzzing, benchmarks, differential suite against Chromium | §4.9 | L |
+| A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing, benchmarks, differential suite against Chromium | §4.9 | L |
+| V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each) | §4.7 | L |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
 | 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
 | 8 | Golden tests, performance, final docs | §4.8 | M |
 
-The current milestone is **M8 part 2**:
-- **B:** module scripts (done);
-- **C:** fetch/XHR/CORS;
-- **D:** storage, MutationObserver and small APIs;
-- **E:** closing docs.
-
-After that come the kelp conformance work (§4.7), M9 (layout depth) and
+M8 part 2 is complete (B: module scripts, C: fetch/XHR/CORS, D: storage,
+MutationObserver and small APIs, E: closing docs). After the audit
+follow-ups come the kelp conformance work (§4.7), M9 (layout depth) and
 M10 (polish).
 
 ### 4.B Module scripts in the native engine (done)
@@ -560,8 +591,6 @@ M10 (polish).
   an event handler.
 
 **Known gaps:**
-- A rejection *after* a top-level `await` in a module script isn't
-  reported yet. It needs the unhandled-rejection reporting of step D.
 - `integrity` attributes (SRI) and CSP are ignored.
 - External import maps (`src`) are refused, as the spec says.
 - A URL imported both as JavaScript and as JSON keeps whichever came first.
@@ -710,7 +739,7 @@ real sites put content in scroll containers.
 **3. Transforms.**
 - Parse `transform` (`translate[X|Y]`, `scale[X|Y]`, `rotate`, `skew[X|Y]`,
   `matrix`; 2D only) and `transform-origin` into a computed 2D affine
-  matrix. `cascade.rs` currently lists `transform` as "parsed but no-op".
+  matrix. `cascade.rs` currently tells `@supports` that `transform` is supported, without parsing it.
 - **Paint:**
   - translation-only transforms just offset the subtree;
   - general matrices render the subtree into an offscreen `Frame` (a
@@ -789,31 +818,35 @@ boxes, see `crates/cs-layout/src/boxes.rs` ~line 504).
 about 90 (RegExp `v` flag, a comma after an array rest element, a few
 identifier characters).
 
-The remaining failure groups (runs, not files):
-- **~920 + ~797:** missing abrupt-completion checks in builtins: "Expected
-  a Test262Error/TypeError to be thrown but no exception was thrown". These
-  are mostly `Symbol.species` and observable property access order in Array
-  and Object methods.
-- **~436 + ~174:** `ArrayBuffer`/`DataView` missing. Typed arrays (and
+The remaining failure groups, in files (`crates/kelp/test262/FAILURES.md`
+has every cause):
+- **365:** Annex B function declarations in blocks (B.3.3) aren't hoisted.
+- **258, over seven causes:** missing abrupt-completion checks and
+  observable details in builtins ("Expected a TypeError to be thrown but no
+  exception was thrown"): array `length` and index rules, property access
+  order and holes in Array and Object methods, `Symbol.species`, argument
+  coercion order.
+- **343:** `ArrayBuffer`/`DataView` missing (436 and 174 runs stop at the
+  missing global). Typed arrays (and
   ArrayBuffer, DataView) are a larger project, but unlock about 3,000 tests
   and `Response.arrayBuffer`.
-- **~332:** direct `eval` semantics. Direct eval currently behaves as
+- **261:** direct `eval` semantics. Direct eval currently behaves as
   indirect eval (global scope). Implementing real direct eval means
   compiling against the caller's scope chain, which is hard with the
   resolver's static slots; it is a documented deviation.
-- **~255:** `with` statements are rejected by design. Implementing them
+- **281:** `with` statements are rejected by design. Implementing them
   needs dynamic scope lookups.
-- **TDZ:** kelp gives `undefined` for `let`/`const` read before
+- **TDZ (106):** kelp gives `undefined` for `let`/`const` read before
   initialisation. A sentinel `Value::Empty` check on loads of TDZ-able
   slots would fix many `language/` failures. It costs a branch per load,
   so only emit it when the resolver can't prove initialisation.
-- **RegExp is at 57.8%:**
-  - Unicode property escapes need fuller data;
-  - the `v` flag (set notation);
-  - case-folding tables;
-  - named-group duplicates (skipped);
-  - `lastIndex` edge cases.
-- **Modules (remaining ~12%):**
+- **RegExp is at 92.7%** (`\p{…}` passes since the Unicode tables are
+  generated); its 125 failing files are:
+  - the `v` flag (set notation): 100;
+  - observable property reads in RegExp methods (`flags`, `global`,
+    `unicode`): 25;
+  - named-group duplicates are skipped.
+- **Modules (`language/module-code` is at 93.0%; 31 files):**
   - the namespace object's `[[DefineOwnProperty]]`/`[[Delete]]`/
     `[[OwnPropertyKeys]]` details (`props.rs` handles get/set only);
   - TDZ for imports of uninitialised `let`/`class`;
@@ -837,8 +870,8 @@ Then update the README kelp table.
 ### 4.8 M10: polish
 
 - **README:** a final pass (usage, keys, terminals table, limitations), and
-  a `crates/kelp/README.md` covering the engine design, the embedding API,
-  modules and deviations.
+  extend `crates/kelp/README.md` (it has the file map, the deviations and
+  the embedding rules) with the engine design and the embedding API.
 - **Golden tests:**
   - a `tests/golden/` directory of fixture pages (layout features, text,
     images, forms, flex/grid/tables);
@@ -865,7 +898,7 @@ committed as reference files).
 
 | # | What | Where it lives | Gate |
 |---|---|---|---|
-| A1 | **test262 failure report.** `test262 --failures FILE` groups every failing file by directory and normalised message and joins a hand-kept `causes.tsv` (pattern → root cause → fix now / later / won't fix). | `crates/kelp/src/bin/test262.rs`, `crates/kelp/test262/{FAILURES.md,causes.tsv}` | report shows 0 unclassified files |
+| A1 | **test262 failure report** (done in PR #7). `test262 --failures FILE` groups every failing file by directory and normalised message and joins a hand-kept `causes.tsv` (pattern → root cause → fix now / later / won't fix). | `crates/kelp/src/bin/test262.rs`, `crates/kelp/test262/{FAILURES.md,causes.tsv}` | report shows 0 unclassified files |
 | A2 | **Fuzzing.** A deterministic fuzzer (own PRNG, byte mutators, grammar-aware JS/HTML/CSS generators) with the test262 runner's worker isolation, a minimiser and a regression corpus replayed by `cargo test`. Targets: kelp parse/run/regex/JSON, HTML, CSS, the whole page pipeline, image codecs, fonts, URL/HTTP/cookies, terminal input. | `crates/cs-fuzz/` | same seed gives the same log; every finding fixed or listed with a reason |
 | A3 | **Benchmarks.** Deterministic counters (bytecode instructions, GC cycles, peak heap objects, nodes styled, boxes laid out) next to wall-time statistics (min, median, MAD over N samples). CI gates on the counters only. | `crates/cs-bench/`, `BENCHMARKS.md`, `bench/baseline.json` | two runs give identical counters |
 | A4 | **Differential suite against Chromium.** `cellsurf --dump-console` / `--dump-json` for both engines; pages under `tests/differential/{js,dom,layout,paint}`; a runner comparing console text exactly, geometry within a pixel and pixels by mean difference; Chromium's outputs committed as references; known differences in `expected-differences.tsv`. | `crates/cs-xdiff/`, `tests/differential/` | fails on an unlisted difference and on a listed one that now matches |
@@ -874,8 +907,46 @@ The full design (targets, oracles, file formats, verification) is in the
 approved plan; each PR moves its part of that design into the README of
 the crate it adds.
 
+The verification pass added seeded mutation campaigns as ordinary tests
+(CONTRIBUTING.md lists them); A2's `cs-fuzz` crate, minimiser and corpus
+don't exist yet.
+
 After A1–A4: direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then
 stage 5.
+
+### 4.10 Open findings from the verification pass
+
+The verification pass ([`VERIFICATION.md`](VERIFICATION.md)) fixed most of
+what it found. These are left; each is described there under its number.
+
+| # | Open | Where |
+|---|---|---|
+| F3 | a full test262 run takes about 100 s instead of 17 s: `built-ins/RegExp/property-escapes` now runs (about 0.4 s per file and mode) | [F3](VERIFICATION.md#f3-test262-run-time) |
+| F9 | nothing limits a document's size, the DOM or the script heap: a page that uses up memory (a 50 MB text node, endless `document.write`, a huge `innerHTML`, a body cloned into itself 25 times) aborts the whole browser; a design sketch is there | [F9](VERIFICATION.md#f9-no-resource-limits-open) |
+| F11 | 10,000 `setInterval(f, 0)` timers or 100,000 `pushState` calls take about 30 s to settle (the browser stays alive) | [F11](VERIFICATION.md#f11-slow-storms) |
+| F43 | `--dump-layout` ignores `--no-js` and `-v` | [F40 to F47](VERIFICATION.md#f40-to-f47-terminal-and-shell-part-2) |
+| F47 | after the 30 ms escape timeout, a terminal reply split by a slow link is typed as keys | [F40 to F47](VERIFICATION.md#f40-to-f47-terminal-and-shell-part-2) |
+| F77 | Chromium still makes two requests at start-up (`update.googleapis.com`, `www.google.com`); the README says so | [F77](VERIFICATION.md#f77-chromiums-background-traffic) |
+| F92 | an invalid value set through `el.style` replaces the valid one (CSSOM ignores it), so feature detection by reading back fails | [F90 to F94](VERIFICATION.md#f90-to-f94-found-while-fixing-the-above-part-3) |
+| F93 | find-in-page can't match a phrase that spans words or elements: it searches each text fragment, and layout makes one per word | [F90 to F94](VERIFICATION.md#f90-to-f94-found-while-fixing-the-above-part-3) |
+
+Recorded, not numbered ([list](VERIFICATION.md#recorded-not-numbered)):
+- **Referrer policies:** only the default (strict-origin-when-cross-origin);
+  `<meta name=referrer>`, the `Referrer-Policy` header and
+  `rel=noreferrer` are ignored, so a page that asks for no Referer still
+  sends its origin.
+- **Public suffixes:** the cookie jar has no public-suffix list
+  (`Domain=co.uk` is accepted; the README says so).
+- **Character sets:** `charset::decode` doesn't let a BOM override the
+  given encoding (XHR `responseText` with a `charset=`); the
+  `<meta charset>` prescan doesn't skip comments; `TextDecoder`
+  (`js/net.js`) has its own label table, without Latin-9.
+- **URLs:** IDNA has no UTS #46 mapping, so full-width digits become
+  punycode labels instead of an IPv4 address (stricter, not a bypass).
+- **Rendering differences from Chromium:** the `<legend>` is laid out
+  inside its fieldset instead of over the border; a `<caption>` is drawn
+  inside the table box; disabled buttons keep black text; `ridge` and
+  `groove` borders are drawn like `outset` and `inset`.
 
 ---
 
@@ -893,14 +964,15 @@ cargo build --release --no-default-features   # native engine only
 ./target/release/cellsurf --demo
 
 # kelp
-cargo run --release -p kelp -- file.js | -e 'code' | main.mjs | --module file.js | --dump-bytecode file.js
-KELP_GC_STRESS=1 cargo run -p kelp -- file.js
+cargo run --release -p kelp --bin kelp -- file.js | -e 'code' | main.mjs | --module file.js | --dump-bytecode file.js
+KELP_GC_STRESS=1 cargo run -p kelp --bin kelp -- file.js
 
 # tests
-cargo test --workspace --release
+cargo test --workspace --release                      # needs CEF
+cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF, as CI runs it
 cargo test --release -p cs-native                     # headless JS/DOM tests
 KELP_GC_STRESS=7 cargo test --release -p cs-native     # same, collecting every 7 allocations
-cargo test --release -p cellsurf --test e2e           # pty end-to-end (add CELLSURF_E2E_CEF=1 for Chromium)
+cargo test --release -p cellsurf --test e2e           # pty end-to-end, needs CEF (--no-default-features without it; CELLSURF_E2E_CEF=1 for the Chromium tests)
 cargo test --release -p kelp                          # tests/js/*.js, tests/modules, runner unit tests
 python3 tools/gen_fixtures.py                         # regenerate codec fixtures (PIL)
 
@@ -934,8 +1006,9 @@ development.
 - **Sixel tiles** are aligned to multiples of 6 pixel rows; the tile height
   is a multiple of `6/gcd(cell_h, 6)` cells.
 - **kelp performance** (release): `fib(27)` 84 ms; 1M string appends 0.2 s;
-  2.8 MB of JS parsed and compiled in 0.36 s. A 5,000-div page lays out in
-  ~50 ms after the empty-block memo.
+  2.8 MB of JS parsed and compiled in about 0.4 s. 5,000 nested divs lay
+  out in about 80 ms after the empty-block memo, 5,000 sibling divs in
+  about 20 ms (measured again in the verification pass, 2026-11-29).
 - **Wikipedia** renders natively and runs its JS (jQuery, ResourceLoader)
   without console errors. It needs grid and SVG to look right.
 - **In the test262 runner,** `$262.gc` only *requests* a collection at the
