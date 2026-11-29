@@ -63,6 +63,39 @@ test("string length limit", () => {
   throws(RangeError, () => "a".padStart(2 ** 28 + 1));
 });
 
+// The other ways of building a string keep to the same limit and check it
+// before they copy anything: past it they throw instead of asking for
+// memory that isn't there (a failed allocation aborts the process). The
+// inputs are ropes, so these tests copy nothing.
+const half = "x".repeat(2 ** 26);
+const big = half + half; // 2^27 code units
+
+test("String.prototype.concat length limit", () => {
+  eq(throws(RangeError, () => big.concat(big, "!")).message, "Invalid string length");
+  eq("a".concat("b", 1, null), "ab1null");
+});
+
+test("Array.prototype.join and toString length limit", () => {
+  throws(RangeError, () => [big, big, "!"].join(""));
+  throws(RangeError, () => [big, big].toString());
+  throws(RangeError, () => [big, [big]].join("-"));
+  eq([1, [2, 3], null, "a"].join("-"), "1-2,3--a");
+});
+
+test("JSON.stringify length limit", () => {
+  throws(RangeError, () => JSON.stringify(big + big));
+  eq(JSON.stringify({ a: [1, "b"] }), '{"a":[1,"b"]}');
+});
+
+test("String.raw length limit", () => {
+  throws(RangeError, () => String.raw({ raw: ["", "", "!"] }, big, big));
+  eq(String.raw`a\n${1}`, "a\\n1");
+});
+
+test("join with a long separator", () => {
+  throws(RangeError, () => new Array(1e6).join("x".repeat(1e4)));
+});
+
 test("deep recursion through natives", () => {
   let a = [];
   for (let i = 0; i < 20000; i++) a = [a];

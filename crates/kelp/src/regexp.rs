@@ -9,7 +9,7 @@ use crate::builtins::string::substitution;
 use crate::object::*;
 use crate::regex::{advance, Flags, Regex};
 use crate::value::*;
-use crate::vm::{truthy, Call, ErrKind, JsResult, Vm};
+use crate::vm::{truthy, Call, ErrKind, JsResult, StrBuilder, Vm};
 
 #[derive(Debug)]
 pub struct RegExpObj {
@@ -798,7 +798,7 @@ fn symbol_replace(vm: &mut Vm, c: &Call) -> JsResult {
             set_last_index(vm, &rx, advance(s.units(), li as usize, unicode))?;
         }
     }
-    let mut out: Vec<u16> = Vec::with_capacity(s.len());
+    let mut out = StrBuilder::new();
     let mut next = 0usize;
     let su = s.units().to_vec();
     for f in found {
@@ -852,18 +852,23 @@ fn symbol_replace(vm: &mut Vm, c: &Call) -> JsResult {
             } else {
                 Some(&lookup)
             };
-            JsStr::from_units(substitution(&f.matched, &s, f.pos, &f.captures, nf, tpl))
+            let before = out.len().saturating_add(f.pos.saturating_sub(next));
+            let room = vm.max_string_len.saturating_sub(before);
+            match substitution(&f.matched, &s, f.pos, &f.captures, nf, tpl, room) {
+                Some(u) => JsStr::from_units(u),
+                None => return vm.throw(ErrKind::Range, "Invalid string length"),
+            }
         };
         if f.pos >= next {
-            out.extend_from_slice(&su[next..f.pos]);
-            out.extend_from_slice(replacement.units());
+            out.push_units(vm, &su[next..f.pos])?;
+            out.push(vm, &replacement)?;
             next = f.pos + f.matched.len();
         }
     }
     if next < su.len() {
-        out.extend_from_slice(&su[next..]);
+        out.push_units(vm, &su[next..])?;
     }
-    Ok(Value::Str(JsStr::from_units(out)))
+    Ok(Value::Str(out.finish()))
 }
 
 fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {

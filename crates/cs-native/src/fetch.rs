@@ -686,4 +686,23 @@ mod tests {
             "{e}"
         );
     }
+
+    /// Matrix gap G6: a response over the 64 MiB body limit fails the
+    /// request; one at the limit is delivered.
+    #[test]
+    fn responses_over_the_body_limit_fail() {
+        let page = u(PAGE);
+        let sized = |n: usize| {
+            resp("https://a.example/big", 200, &[]).map(|mut r| {
+                r.body = vec![b'x'; n];
+                r
+            })
+        };
+        let (mut plan, _) = FetchPlan::start(spec("GET", "https://a.example/big", &[]), &page);
+        let e = done(plan.on_response(sized(MAX_BODY + 1))).unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+        let (mut plan, _) = FetchPlan::start(spec("GET", "https://a.example/big", &[]), &page);
+        let ok = done(plan.on_response(sized(MAX_BODY))).unwrap();
+        assert_eq!(ok.body.len(), MAX_BODY);
+    }
 }

@@ -551,7 +551,28 @@ fn border_width(cv: &Cv, u: &UnitCtx) -> Option<f32> {
         Some("thin") => Some(1.0),
         Some("medium") => Some(3.0),
         Some("thick") => Some(5.0),
-        _ => parse_lp(cv, u).and_then(|l| l.fixed()).map(|v| v.max(0.0)),
+        // a negative width is invalid; a negative calc() is clamped to 0
+        _ => parse_lp_nonneg(cv, u).and_then(|l| l.fixed()),
+    }
+}
+
+/// Flex factors above this are clamped: only their ratios matter, and the
+/// sums and products flex layout forms from them must stay finite.
+const MAX_FLEX_FACTOR: f32 = 1e18;
+
+/// A `flex-grow` / `flex-shrink` value; a negative one is invalid.
+fn flex_factor(cv: &Cv) -> Option<f32> {
+    parse_number(cv)
+        .filter(|v| *v >= 0.0)
+        .map(|v| v.min(MAX_FLEX_FACTOR))
+}
+
+/// A `row-gap` / `column-gap` value; a negative one is invalid.
+fn gap(cv: &Cv, u: &UnitCtx) -> Option<Lp> {
+    if kw(cv).as_deref() == Some("normal") {
+        Some(Lp::ZERO)
+    } else {
+        parse_lp_nonneg(cv, u)
     }
 }
 
@@ -839,13 +860,13 @@ impl ComputedStyle {
         }
     }
 
-    /// Line height in px.
+    /// Line height in px (clamped, see [`clamp_px`]).
     pub fn line_height_px(&self) -> f32 {
-        match self.line_height {
+        clamp_px(match self.line_height {
             LineHeight::Normal => self.font_size * 1.2,
             LineHeight::Number(n) => self.font_size * n,
             LineHeight::Px(p) => p,
-        }
+        })
     }
 
     pub fn resolve(&self, c: CColor) -> Color {
@@ -1102,15 +1123,10 @@ impl ComputedStyle {
                     ) => Some(LpAuto::Auto),
                     _ => match first {
                         Cv::Func(f, _) if f == "fit-content" => Some(LpAuto::Auto),
-                        _ => parse_lp_auto(first, u),
+                        _ => parse_lp_auto_nonneg(first, u),
                     },
                 };
                 let Some(v) = v else { return false };
-                if let LpAuto::Lp(Lp::Px(px)) = &v {
-                    if *px < 0.0 {
-                        return false;
-                    }
-                }
                 match name {
                     "width" | "inline-size" => self.width = v,
                     "height" | "block-size" => self.height = v,
@@ -1128,7 +1144,7 @@ impl ComputedStyle {
                         | "min-content"
                         | "-webkit-fill-available",
                     ) => None,
-                    _ => Some(parse_lp(first, u)),
+                    _ => Some(parse_lp_nonneg(first, u)),
                 };
                 let v = match v {
                     None => None,
@@ -1176,7 +1192,7 @@ impl ComputedStyle {
                 true
             }
             "padding" => {
-                let v: Option<Vec<Lp>> = items.iter().map(|c| parse_lp(c, u)).collect();
+                let v: Option<Vec<Lp>> = items.iter().map(|c| parse_lp_nonneg(c, u)).collect();
                 set!(v.and_then(box4).map(|b| self.padding = b))
             }
             "padding-top"
@@ -1193,10 +1209,10 @@ impl ComputedStyle {
                     "padding-bottom" | "padding-block-end" => 2,
                     _ => 3,
                 };
-                set!(parse_lp(first, u).map(|v| self.padding[i] = v))
+                set!(parse_lp_nonneg(first, u).map(|v| self.padding[i] = v))
             }
             "padding-block" | "padding-inline" => {
-                let v: Option<Vec<Lp>> = items.iter().map(|c| parse_lp(c, u)).collect();
+                let v: Option<Vec<Lp>> = items.iter().map(|c| parse_lp_nonneg(c, u)).collect();
                 let Some(v) = v else { return false };
                 let (a, b) = (v[0].clone(), v.get(1).cloned().unwrap_or(v[0].clone()));
                 if name == "padding-block" {
@@ -1289,7 +1305,8 @@ impl ComputedStyle {
                     .take_while(|c| !matches!(c, Cv::Tok(Token::Delim('/'))))
                     .copied()
                     .collect();
-                let v: Option<Vec<Lp>> = before_slash.iter().map(|c| parse_lp(c, u)).collect();
+                let v: Option<Vec<Lp>> =
+                    before_slash.iter().map(|c| parse_lp_nonneg(c, u)).collect();
                 set!(v.and_then(box4).map(|b| self.border_radius = b))
             }
             "border-top-left-radius"
@@ -1302,7 +1319,7 @@ impl ComputedStyle {
                     "border-bottom-right-radius" => 2,
                     _ => 3,
                 };
-                set!(parse_lp(first, u).map(|v| self.border_radius[i] = v))
+                set!(parse_lp_nonneg(first, u).map(|v| self.border_radius[i] = v))
             }
             "z-index" => set!(match first {
                 Cv::Tok(Token::Number(v, true)) => Some(self.z_index = Some(*v as i32)),
@@ -1363,11 +1380,11 @@ impl ComputedStyle {
                     Some("cover") => Some(BgSize::Cover),
                     Some("contain") => Some(BgSize::Contain),
                     _ => {
-                        let a = parse_lp_auto(first, u);
-                        let b = items
-                            .get(1)
-                            .and_then(|c| parse_lp_auto(c, u))
-                            .or(Some(LpAuto::Auto));
+                        let a = parse_lp_auto_nonneg(first, u);
+                        let b = match items.get(1) {
+                            Some(c) => parse_lp_auto_nonneg(c, u),
+                            None => Some(LpAuto::Auto),
+                        };
                         match (a, b) {
                             (Some(LpAuto::Auto), Some(LpAuto::Auto)) => Some(BgSize::Auto),
                             (Some(a), Some(b)) => Some(BgSize::Explicit(a, b)),
@@ -1474,13 +1491,17 @@ impl ComputedStyle {
                 true
             }
             "font" => self.apply_font(&items, value, parent, u),
+            // negative values are invalid
             "line-height" => set!(match first {
+                Cv::Tok(Token::Number(v, _)) if *v < 0.0 => None,
                 Cv::Tok(Token::Number(v, _)) =>
                     Some(self.line_height = LineHeight::Number(*v as f32)),
-                Cv::Tok(Token::Percentage(p)) =>
-                    Some(self.line_height = LineHeight::Px(self.font_size * *p as f32 / 100.0)),
+                Cv::Tok(Token::Percentage(p)) if *p < 0.0 => None,
+                Cv::Tok(Token::Percentage(p)) => Some(
+                    self.line_height = LineHeight::Px(clamp_px(self.font_size * *p as f32 / 100.0))
+                ),
                 _ if k0 == Some("normal") => Some(self.line_height = LineHeight::Normal),
-                c => parse_lp(c, u)
+                c => parse_lp_nonneg(c, u)
                     .and_then(|l| l.fixed())
                     .map(|px| self.line_height = LineHeight::Px(px)),
             }),
@@ -1734,15 +1755,15 @@ impl ComputedStyle {
             })),
             "place-self" => set!(k0.and_then(align).map(|a| self.align_self = a)),
             "flex-grow" | "-webkit-flex-grow" => {
-                set!(parse_number(first).map(|v| self.flex_grow = v.max(0.0)))
+                set!(flex_factor(first).map(|v| self.flex_grow = v))
             }
             "flex-shrink" | "-webkit-flex-shrink" => {
-                set!(parse_number(first).map(|v| self.flex_shrink = v.max(0.0)))
+                set!(flex_factor(first).map(|v| self.flex_shrink = v))
             }
             "flex-basis" | "-webkit-flex-basis" => set!(match k0 {
                 Some("content" | "max-content" | "min-content" | "fit-content") =>
                     Some(LpAuto::Auto),
-                _ => parse_lp_auto(first, u),
+                _ => parse_lp_auto_nonneg(first, u),
             }
             .map(|b| self.flex_basis = b)),
             "flex" | "-webkit-flex" => {
@@ -1764,9 +1785,13 @@ impl ComputedStyle {
                 let mut nums = Vec::new();
                 let mut basis = None;
                 for it in &items {
-                    if let Some(n) = parse_number(it) {
+                    if parse_number(it).is_some() {
+                        // a negative factor makes the shorthand invalid
+                        let Some(n) = flex_factor(it) else {
+                            return false;
+                        };
                         nums.push(n);
-                    } else if let Some(b) = parse_lp_auto(it, u) {
+                    } else if let Some(b) = parse_lp_auto_nonneg(it, u) {
                         basis = Some(b);
                     } else if kw(it).as_deref() == Some("content") {
                         basis = Some(LpAuto::Auto);
@@ -1781,12 +1806,11 @@ impl ComputedStyle {
             }
             "order" => set!(parse_number(first).map(|v| self.order = v as i32)),
             "gap" | "grid-gap" => {
-                let a = if k0 == Some("normal") {
-                    Some(Lp::ZERO)
-                } else {
-                    parse_lp(first, u)
+                let a = gap(first, u);
+                let b = match items.get(1) {
+                    Some(c) => gap(c, u),
+                    None => a.clone(),
                 };
-                let b = items.get(1).and_then(|c| parse_lp(c, u)).or(a.clone());
                 match (a, b) {
                     (Some(a), Some(b)) => {
                         self.row_gap = a;
@@ -1796,29 +1820,21 @@ impl ComputedStyle {
                     _ => false,
                 }
             }
-            "row-gap" | "grid-row-gap" => set!(if k0 == Some("normal") {
-                Some(Lp::ZERO)
-            } else {
-                parse_lp(first, u)
+            "row-gap" | "grid-row-gap" => set!(gap(first, u).map(|g| self.row_gap = g)),
+            "column-gap" | "grid-column-gap" => {
+                set!(gap(first, u).map(|g| self.column_gap = g))
             }
-            .map(|g| self.row_gap = g)),
-            "column-gap" | "grid-column-gap" => set!(if k0 == Some("normal") {
-                Some(Lp::ZERO)
-            } else {
-                parse_lp(first, u)
-            }
-            .map(|g| self.column_gap = g)),
             "border-collapse" => {
                 self.border_collapse = k0 == Some("collapse");
                 true
             }
             "border-spacing" => {
-                let a = parse_lp(first, u).and_then(|l| l.fixed());
-                let b = items
-                    .get(1)
-                    .and_then(|c| parse_lp(c, u))
-                    .and_then(|l| l.fixed())
-                    .or(a);
+                let spacing = |c: &Cv| parse_lp_nonneg(c, u).and_then(|l| l.fixed());
+                let a = spacing(first);
+                let b = match items.get(1) {
+                    Some(c) => spacing(c),
+                    None => a,
+                };
                 set!(a.zip(b).map(|v| self.border_spacing = v))
             }
             "table-layout" => {
@@ -1887,11 +1903,15 @@ impl ComputedStyle {
             .map(|f| self.object_fit = f)),
             "aspect-ratio" => {
                 let nums: Vec<f32> = items.iter().filter_map(|c| parse_number(c)).collect();
-                self.aspect_ratio = match nums.as_slice() {
-                    [a, b] if *b > 0.0 => Some(a / b),
-                    [a] if *a > 0.0 => Some(*a),
-                    _ => None,
+                let ratio = match nums.as_slice() {
+                    [a, b] => a / b,
+                    [a] => *a,
+                    _ => f32::NAN,
                 };
+                // a zero, infinite or undefined ratio is degenerate (auto);
+                // the rest is kept within what layout can multiply by
+                self.aspect_ratio =
+                    (ratio.is_finite() && ratio > 0.0).then(|| ratio.clamp(1.0 / MAX_PX, MAX_PX));
                 true
             }
             "direction" => {
@@ -1954,7 +1974,7 @@ impl ComputedStyle {
                     Cv::Tok(Token::Number(v, _)) if (1.0..=1000.0).contains(v) => {
                         weight = *v as u16
                     }
-                    _ => match parse_lp(c, &pu) {
+                    _ => match parse_lp_nonneg(c, &pu) {
                         Some(l) => {
                             size = l.resolve(parent.font_size);
                             i += 1;
@@ -1969,9 +1989,12 @@ impl ComputedStyle {
         let mut line_height = LineHeight::Normal;
         if matches!(items.get(i), Some(Cv::Tok(Token::Delim('/')))) {
             match items.get(i + 1) {
+                Some(Cv::Tok(Token::Number(v, _) | Token::Percentage(v))) if *v < 0.0 => {
+                    return false
+                }
                 Some(Cv::Tok(Token::Number(v, _))) => line_height = LineHeight::Number(*v as f32),
                 Some(Cv::Tok(Token::Percentage(p))) => {
-                    line_height = LineHeight::Px(size * *p as f32 / 100.0)
+                    line_height = LineHeight::Px(clamp_px(size * *p as f32 / 100.0))
                 }
                 Some(c) if kw(c).as_deref() == Some("normal") => {}
                 Some(c) => {
@@ -1979,7 +2002,7 @@ impl ComputedStyle {
                         font_size: size,
                         ..*u
                     };
-                    match parse_lp(c, &su).and_then(|l| l.fixed()) {
+                    match parse_lp_nonneg(c, &su).and_then(|l| l.fixed()) {
                         Some(px) => line_height = LineHeight::Px(px),
                         None => return false,
                     }

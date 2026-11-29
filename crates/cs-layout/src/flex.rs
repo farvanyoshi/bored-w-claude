@@ -428,12 +428,9 @@ fn layout_row<'a>(
         };
         let mut pos = start;
         let lc = line_cross[li];
-        let order: Vec<usize> = if reverse {
-            r.clone().rev().collect()
-        } else {
-            r.clone().collect()
-        };
-        for i in order {
+        // items go in order from the main-start edge, which a reversed
+        // direction puts on the right
+        for i in r.clone() {
             let it = &mut items[i];
             let ml = it.m[3].unwrap_or(auto_each);
             let mr = it.m[1].unwrap_or(auto_each);
@@ -640,13 +637,9 @@ fn layout_column<'a>(
         };
         let mut pos = start;
         let lc = line_cross[li];
-        let order: Vec<usize> = if reverse {
-            r.clone().rev().collect()
-        } else {
-            r.clone().collect()
-        };
         let total_h = ch.unwrap_or(used);
-        for i in order {
+        // in order from the main-start edge (the bottom when reversed)
+        for i in r.clone() {
             let it = &mut items[i];
             let mt = it.m[0].unwrap_or(auto_each);
             let mb = it.m[2].unwrap_or(auto_each);
