@@ -2146,24 +2146,33 @@
 
   // ---------------------------------------------------------- character data, fragments
 
+  // Offsets and counts are WebIDL unsigned longs (undefined and NaN are 0,
+  // -1 is 2^32 - 1): an offset past the end is an IndexSizeError, and a
+  // count past the end stops there (DOM "replace data", "substring data").
+  const dataOffset = (t, o) => {
+    o >>>= 0;
+    if (o > t.length) throw domError("IndexSizeError", "The offset " + o + " is larger than the node's length (" + t.length + ").");
+    return o;
+  };
+  function replaceCharData(node, o, c, s) {
+    const t = N.text(node);
+    o = dataOffset(t, o);
+    N.setText(node, t.slice(0, o) + s + t.slice(o + Math.min(c >>> 0, t.length - o)));
+  }
+
   class CharacterData extends Node {
     get data() { return N.text(this); }
     set data(v) { N.setText(this, str(v)); }
     get length() { return N.text(this).length; }
-    substringData(o, c) { return N.text(this).substr(o, c); }
+    substringData(o, c) {
+      const t = N.text(this);
+      o = dataOffset(t, o);
+      return t.slice(o, o + Math.min(c >>> 0, t.length - o));
+    }
     appendData(s) { N.setText(this, N.text(this) + str(s)); }
-    insertData(o, s) {
-      const t = N.text(this);
-      N.setText(this, t.slice(0, o) + str(s) + t.slice(o));
-    }
-    deleteData(o, c) {
-      const t = N.text(this);
-      N.setText(this, t.slice(0, o) + t.slice(o + c));
-    }
-    replaceData(o, c, s) {
-      const t = N.text(this);
-      N.setText(this, t.slice(0, o) + str(s) + t.slice(o + c));
-    }
+    insertData(o, s) { replaceCharData(this, o, 0, str(s)); }
+    deleteData(o, c) { replaceCharData(this, o, c, ""); }
+    replaceData(o, c, s) { replaceCharData(this, o, c, str(s)); }
   }
   define(CharacterData.prototype, childNodeMixin);
 
@@ -2179,7 +2188,7 @@
     }
     splitText(off) {
       const t = N.text(this);
-      if (off > t.length) throw domError("IndexSizeError", "The offset " + off + " is larger than the Text node's length.");
+      off = dataOffset(t, off);
       N.setText(this, t.slice(0, off));
       const rest = N.createText(t.slice(off));
       const p = N.parent(this);

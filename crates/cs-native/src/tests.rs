@@ -2217,3 +2217,34 @@ fn cloned_scripts_do_not_run_again() {
         "typed true"
     );
 }
+
+/// The offsets and counts of CharacterData's methods and `splitText` are
+/// WebIDL `unsigned long`s: undefined and NaN are 0, -1 is 2^32 - 1, an
+/// offset past the end throws IndexSizeError and a count past the end
+/// stops there. They were used as raw values in `slice`, where an
+/// undefined end means "to the end" and `slice(NaN)` means "from the
+/// start": `t.replaceData(undefined, 0, "x")` doubled the text, so a few
+/// calls in a loop made a node of hundreds of megabytes.
+#[test]
+fn character_data_offsets_are_unsigned_longs() {
+    let mut h = H::open(&[("index.html", "<p>x</p>")]);
+    assert_eq!(
+        h.js("(() => { const t = document.createTextNode('abc'), r = []; \
+              t.replaceData(undefined, 0, 'x'); r.push(t.data); \
+              t.insertData(undefined, 'y'); r.push(t.data); \
+              t.deleteData(NaN, 1); r.push(t.data); \
+              t.replaceData(1, 2 ** 32 + 1, 'z'); r.push(t.data); \
+              t.deleteData(1, -1); r.push(t.data); \
+              r.push(t.substringData(undefined, 2)); \
+              for (const f of [() => t.insertData(-1, 'q'), () => t.deleteData(5, 1), () => t.replaceData(2 ** 32 - 1, 0, ''), () => t.substringData(9, 1), () => t.splitText(-1)]) { \
+                try { f(); r.push('no error'); } catch (e) { r.push(e.name); } } \
+              const u = document.createTextNode('abc'), v = u.splitText(undefined); r.push(JSON.stringify(u.data + '|' + v.data)); \
+              return r.join(' '); })()"),
+        "xabc yxabc xabc xzbc x x IndexSizeError IndexSizeError IndexSizeError IndexSizeError IndexSizeError \"|abc\""
+    );
+    // calls in a loop no longer grow the text
+    assert_eq!(
+        h.js("(() => { const c = document.createComment('ab'); for (let i = 0; i < 40; i++) { c.replaceData(undefined, 1, 'c'); c.insertData(NaN, ''); c.deleteData(undefined, 0); } return c.data; })()"),
+        "cb"
+    );
+}
