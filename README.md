@@ -14,8 +14,8 @@ Two page engines sit behind one interface:
 * **native** — a from-scratch engine (HTML, CSS, layout, fonts, image codecs,
   HTTP). It renders and navigates real pages today (see
   [Native engine status](#native-engine-status)). Its JavaScript engine,
-  **kelp**, is also written from scratch (see [kelp](#kelp-javascript-engine));
-  hooking it up to the native engine's DOM is the next step.
+  **kelp**, is also written from scratch (see [kelp](#kelp-javascript-engine))
+  and runs the pages' scripts.
 
 Everything between the engine's pixels and your terminal — tiling and change
 detection, the Kitty and Sixel encoders, the PNG/DEFLATE encoder for iTerm2,
@@ -40,8 +40,9 @@ the full software stack. Inspired by
 
 ## Building
 
-Requirements: Rust (stable), a C/C++ toolchain, `cmake` and `ninja` (used by
-the CEF build script), and on Linux the usual Chromium runtime libraries
+Requirements: Rust (rustup installs the version pinned in
+`rust-toolchain.toml`, 1.97.0), a C/C++ toolchain, `cmake` and `ninja` (used
+by the CEF build script), and on Linux the usual Chromium runtime libraries
 (NSS, ATK, libgbm, libxkbcommon, ALSA, CUPS…).
 
 ```bash
@@ -132,6 +133,8 @@ find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
 Not yet: CSS grid, SVG, WebP, transforms and inner scrolling. Pages that
 need these work in the Chromium engine — press `E` to compare.
 The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
+Find-in-page matches within one word only: a phrase with a space, or one
+that crosses an element such as `<b>`, is never found.
 
 ### JavaScript in the native engine
 
@@ -207,13 +210,39 @@ listener cancelled it. The `c` console evaluates in the page and shows its
 `confirm()` returns false and `prompt()` returns null: there's no nested
 event loop for blocking dialogs. `alert()` shows a non-blocking dialog.
 
-**Hostile pages can't take cellsurf down:**
-- each task (a script, an event, a timer) is stopped after 3 s;
-- deeply nested code or data raises a JavaScript error instead of
-  overflowing the stack;
-- a crash inside the engine only turns JavaScript off for that page;
-- trees nested deeper than 512 elements are flattened by the parser, and
-  anything deeper that scripts build isn't rendered.
+**Hostile pages.** A failure inside the native engine ends only that page:
+a crash in its scripts turns JavaScript off for the page, and a crash
+anywhere else (parsing, style, layout, paint, input) replaces the page with
+an error page while the other tabs carry on. Page input is bounded:
+- **scripts:** each task (a script, an event, a timer) is stopped after
+  3 s; a synchronous `XMLHttpRequest` waits at most 10 s; deeply nested
+  code or data raises a JavaScript error instead of overflowing the stack;
+  concatenation and the built-ins that build strings stop at 2^28 UTF-16
+  units with `RangeError: Invalid string length`;
+- **HTML:** trees nested deeper than 512 elements are flattened by the
+  parser, and anything deeper that scripts build isn't rendered; the list
+  of active formatting elements keeps at most three identical entries and
+  512 in all;
+- **CSS:** blocks and functions nested deeper than 128 levels are skipped;
+  lengths are clamped to ±2^25 px;
+- **images and text:** images over 64 megapixels aren't decoded; a glyph
+  over 2048 × 2048 pixels isn't drawn, and the glyph cache holds at most
+  64 MiB;
+- **network:** a response may have 256 MiB of body (64 MiB for `fetch`
+  and XHR), 128 KiB of head and 8 KiB per chunk-size line, after at most
+  32 interim responses; cookies live at most 400 days, hold at most 4,096
+  bytes, and number at most 180 per domain and 3,000 in all;
+- **terminal:** a bracketed paste keeps its first 1 MiB, and an escape
+  sequence that runs on (over 64 bytes of CSI, 64 KiB of OSC, DCS, APC or
+  PM) is dropped, never typed.
+
+Not bounded yet: the size of a document, the number of DOM nodes and the
+script heap. A page that uses up the memory (a 50 MB text node, endless
+`document.write`, a huge `innerHTML`) still ends the whole browser,
+because a failed allocation aborts the process
+([VERIFICATION.md](VERIFICATION.md), F9). Storms of timers or history
+entries (10,000 intervals, 100,000 `pushState` calls) leave the browser
+alive but take about 30 s to settle (F11).
 
 `--no-js` (or `javascript = false` in the config) turns scripts off.
 
@@ -243,12 +272,12 @@ named groups, backreferences, `\p{…}`, the `dgimsuvy` flags, Annex B syntax,
 a step budget against catastrophic backtracking).
 
 ```bash
-cargo run --release -p kelp                    # REPL
-cargo run --release -p kelp -- file.js         # run a script
-cargo run --release -p kelp -- main.mjs        # run a module graph (.mjs, or --module FILE)
-cargo run --release -p kelp -- -e '[3,1,2].sort()'
-cargo run --release -p kelp -- --dump-bytecode file.js
-KELP_GC_STRESS=1 cargo run -p kelp -- file.js  # collect after every allocation
+cargo run --release -p kelp --bin kelp                    # REPL
+cargo run --release -p kelp --bin kelp -- file.js         # run a script
+cargo run --release -p kelp --bin kelp -- main.mjs        # run a module graph (.mjs, or --module FILE)
+cargo run --release -p kelp --bin kelp -- -e '[3,1,2].sort()'
+cargo run --release -p kelp --bin kelp -- --dump-bytecode file.js
+KELP_GC_STRESS=1 cargo run -p kelp --bin kelp -- file.js  # collect after every allocation
 ```
 
 ### Conformance: test262
@@ -280,14 +309,17 @@ BigInt, ArrayBuffer and typed arrays, Atomics, Temporal, Intl, iterator
 helpers, ShadowRealm, decorators, `import defer`, source-phase imports and
 so on.
 
-**No test crashes or hangs.** The biggest groups of failures are:
-- the documented deviations: `with`, direct `eval` treated as indirect,
-  and no temporal-dead-zone errors for `let`/`const`;
-- built-in methods that skip an argument check or a `Symbol.species`
-  lookup the specification requires;
-- Unicode property escapes (`\p{…}`) and the `v` flag in RegExp;
-- Annex B function-in-block hoisting;
-- some private-method and derived-constructor rules in classes.
+**No test crashes or hangs.** The biggest groups of failures
+([`FAILURES.md`](crates/kelp/test262/FAILURES.md) gives every failing file
+a root cause):
+- Annex B function-in-block hoisting (365 files);
+- tests that kelp runs, because they declare no skipped feature, but that
+  use `ArrayBuffer`, `DataView` or typed arrays (343);
+- the documented deviations: `with` (281), direct `eval` treated as
+  indirect (261), and no temporal-dead-zone errors for `let`/`const` (106);
+- the RegExp `v` flag (100) and `yield*` in async generators (98);
+- many smaller groups of built-in details: array `length` rules, the
+  order of property reads, `Symbol.species` lookups.
 
 Early errors (code that must be rejected before it runs) are checked in a
 separate pass, `crates/kelp/src/early.rs`.
@@ -337,9 +369,10 @@ cellsurf --demo                                                  # terminal self
 ## Tests
 
 ```bash
-cargo test --workspace                 # unit + pty end-to-end tests
+cargo test --workspace                 # unit + pty end-to-end tests (needs CEF)
+cargo test --workspace --exclude cs-cef --no-default-features   # the same without Chromium, as CI runs it
 cargo test -p kelp                     # JS engine: tests/js/*.js and the tests/modules graph (also under GC stress) + the test262 runner's own tests
-CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the Chromium e2e test
+CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the three Chromium e2e tests
 python3 tools/gen_fixtures.py          # regenerate codec fixtures
 ```
 
@@ -356,6 +389,7 @@ Unicode placeholders) back into a virtual screen.
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | how the pieces fit together: the pipeline, crates, kelp's module model, JS in the native engine, terminal protocols |
 | [`HANDOFF.md`](HANDOFF.md) | continuing development: current state, rebuilding the environment, the rules, the step-by-step plan |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rules in short |
+| [`VERIFICATION.md`](VERIFICATION.md) | what the verification pass checked, what it found and fixed, and what is still open |
 | [`crates/README.md`](crates/README.md) | an index of the crates; each crate has its own `README.md` with a file map |
 | [`crates/kelp/test262/`](crates/kelp/test262/) | JavaScript conformance results and how to run the suite |
 | [`tools/README.md`](tools/README.md), [`tests/README.md`](tests/README.md) | helper scripts and shared test data |
