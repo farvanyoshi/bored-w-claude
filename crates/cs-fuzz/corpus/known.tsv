@@ -1,0 +1,2 @@
+# Inputs that still fail: target/file.in <TAB> signature <TAB> reason.
+# Replay requires each to keep failing with exactly this signature.

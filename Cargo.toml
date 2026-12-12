@@ -25,6 +25,7 @@ cs-layout = { path = "crates/cs-layout" }
 cs-paint = { path = "crates/cs-paint" }
 cs-native = { path = "crates/cs-native" }
 cs-xdiff = { path = "crates/cs-xdiff" }
+cs-fuzz = { path = "crates/cs-fuzz" }
 kelp = { path = "crates/kelp" }
 libc = "0.2"
 
