@@ -657,6 +657,16 @@ pub(crate) fn layout_box<'a>(
         BoxKind::Embed => FragKind::Embed,
         _ => FragKind::Box,
     };
+    // an <svg>: its scene, drawn in the content box
+    let mut svg_shapes = Vec::new();
+    let kind = match (&kind, b.node) {
+        (FragKind::Embed, Some(n)) if is_svg(ctx, n) => {
+            let (scene, shapes) = crate::svg::build(ctx.doc, ctx.styles, n, cw, ch);
+            svg_shapes = shapes;
+            FragKind::Svg(std::sync::Arc::new(scene))
+        }
+        _ => kind,
+    };
     let mut frag = Fragment::new(
         b.node,
         s.clone(),
@@ -690,6 +700,16 @@ pub(crate) fn layout_box<'a>(
     }
     caps.extend(children);
     frag.children = caps;
+    for sh in svg_shapes {
+        let mut r = sh.rect;
+        r.translate(content_x, content_y);
+        frag.children.push(Fragment::new(
+            Some(sh.node),
+            sh.style,
+            FragKind::SvgShape,
+            r,
+        ));
+    }
     if let Some((lf, ml, mr, lh)) = legend_frag {
         frag.border_top_inset = ((lh - bor[0]) / 2.0).max(0.0);
         frag.border_gap = Some((lf.rect.x - ml, lf.rect.right() + mr));
@@ -723,6 +743,12 @@ pub(crate) fn layout_box<'a>(
         first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
         last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
     }
+}
+
+/// Is `n` an `<svg>` element (in the SVG namespace, or the HTML parser's
+/// `svg` before it knows better)?
+fn is_svg(ctx: &Ctx, n: cs_dom::NodeId) -> bool {
+    ctx.doc.tag(n) == Some("svg")
 }
 
 fn marker(

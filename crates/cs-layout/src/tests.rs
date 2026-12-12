@@ -719,3 +719,231 @@ fn inline_blocks_sit_on_the_strut_like_chromium() {
     assert_eq!(boxes(&d, &r, "l").h, 111.0);
     assert_eq!(boxes(&d, &r, "b").y, 8.0);
 }
+
+// ---- SVG geometry (A4-W6)
+
+/// The box of `#id`, which must exist, as (x, y, w, h).
+fn sbox(d: &Document, r: &LayoutResult, id: &str) -> (f32, f32, f32, f32) {
+    let b = boxes(d, r, id);
+    (b.x, b.y, b.w, b.h)
+}
+
+fn svg_page(svg: &str) -> (Document, LayoutResult) {
+    lay(&format!("<body style='margin:0'>{svg}"), 800.0)
+}
+
+fn same(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    near(a.0, b.0) && near(a.1, b.1) && near(a.2, b.2) && near(a.3, b.3)
+}
+
+#[test]
+fn svg_shapes_have_boxes_like_getboundingclientrect() {
+    // Chromium (dom/innerhtml): <svg><circle r=1> at (39.27, 8) has its
+    // circle at (38.27, 7), 2x2: the box is not clipped to the viewport
+    let (d, r) = svg_page("<svg id=s><circle id=c r=1></circle></svg>");
+    assert_eq!(sbox(&d, &r, "s"), (0.0, 0.0, 300.0, 150.0));
+    assert!(same(sbox(&d, &r, "c"), (-1.0, -1.0, 2.0, 2.0)));
+    // paint/images: a 60x60 svg with a rect of the same size
+    let (d, r) = svg_page(
+        "<span style='display:inline-block;width:20px'></span>\
+         <svg id=s width=60 height=60><rect id=a width=60 height=60 fill=teal></rect></svg>",
+    );
+    let s = sbox(&d, &r, "s");
+    assert_eq!((s.2, s.3), (60.0, 60.0));
+    assert!(same(sbox(&d, &r, "a"), s), "{:?} {s:?}", sbox(&d, &r, "a"));
+}
+
+#[test]
+fn every_shape_kind_has_its_bounding_box() {
+    let (d, r) = svg_page(
+        "<svg id=s width=200 height=200>\
+         <rect id=r x=10 y=20 width=30 height=40 rx=5></rect>\
+         <circle id=c cx=100 cy=50 r=20></circle>\
+         <ellipse id=e cx=100 cy=100 rx=30 ry=10></ellipse>\
+         <line id=l x1=5 y1=150 x2=65 y2=190 stroke=black stroke-width=10></line>\
+         <polyline id=pl points='10,100 50,120 30,180'></polyline>\
+         <polygon id=pg points='150 120 190 120 170 180'></polygon>\
+         <path id=p d='M120 160 h30 v20 h-30 z'></path>\
+         <path id=q d='M0 0 C 0 100 100 100 100 0' transform='translate(100 0) scale(.5)'></path>\
+         </svg>",
+    );
+    assert!(same(sbox(&d, &r, "r"), (10.0, 20.0, 30.0, 40.0)));
+    assert!(same(sbox(&d, &r, "c"), (80.0, 30.0, 40.0, 40.0)));
+    assert!(same(sbox(&d, &r, "e"), (70.0, 90.0, 60.0, 20.0)));
+    // the stroke is not part of the box
+    assert!(same(sbox(&d, &r, "l"), (5.0, 150.0, 60.0, 40.0)));
+    assert!(same(sbox(&d, &r, "pl"), (10.0, 100.0, 40.0, 80.0)));
+    assert!(same(sbox(&d, &r, "pg"), (150.0, 120.0, 40.0, 60.0)));
+    assert!(same(sbox(&d, &r, "p"), (120.0, 160.0, 30.0, 20.0)));
+    // the cubic's own box is 100 wide and 75 high (its curve peaks at 75)
+    let q = sbox(&d, &r, "q");
+    assert!(near(q.0, 100.0) && near(q.2, 50.0), "{q:?}");
+    assert!((q.3 - 37.5).abs() < 1.0, "{q:?}");
+}
+
+#[test]
+fn viewbox_and_preserve_aspect_ratio_place_the_shapes() {
+    let rect = "<rect id=a x=10 y=10 width=20 height=20></rect>";
+    // 100x100 into 200x100: scale 1, centred horizontally
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (60.0, 10.0, 20.0, 20.0)));
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100' preserveAspectRatio='xMinYMin'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (10.0, 10.0, 20.0, 20.0)));
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100' preserveAspectRatio='xMaxYMax'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (110.0, 10.0, 20.0, 20.0)));
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100' preserveAspectRatio='none'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (20.0, 10.0, 40.0, 20.0)));
+    // slice covers: scale 2, the top 50 of the viewBox is cut off
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100' preserveAspectRatio='xMidYMid slice'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (20.0, -30.0, 40.0, 40.0)));
+    // the viewBox origin
+    let (d, r) = svg_page(
+        "<svg width=100 height=100 viewBox='10 10 50 50'><rect id=a x=10 y=10 width=5 height=5></rect></svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (0.0, 0.0, 10.0, 10.0)));
+    // an invalid viewBox is ignored
+    let (d, r) = svg_page(
+        "<svg width=100 height=100 viewBox='0 0 0 50'><rect id=a x=10 y=10 width=5 height=5></rect></svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (10.0, 10.0, 5.0, 5.0)));
+}
+
+#[test]
+fn transforms_and_groups() {
+    let (d, r) = svg_page(
+        "<svg width=300 height=300>\
+         <g id=g transform='translate(100 50)'>\
+           <rect id=a width=10 height=10 transform='scale(2)'></rect>\
+           <circle id=c cx=50 cy=50 r=10></circle>\
+         </g>\
+         <rect id=rot x=0 y=0 width=10 height=10 transform='translate(200 200) rotate(45)'></rect>\
+         <rect id=m width=10 height=20 transform='matrix(1 0 0 1 7 9)'></rect>\
+         <rect id=sk width=10 height=10 transform='skewX(45)'></rect>\
+         </svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (100.0, 50.0, 20.0, 20.0)));
+    assert!(same(sbox(&d, &r, "c"), (140.0, 90.0, 20.0, 20.0)));
+    // a group's box is the union of its children's
+    assert!(same(sbox(&d, &r, "g"), (100.0, 50.0, 60.0, 60.0)));
+    // the bounds of the rotated square: sqrt(2)*10 wide
+    let rr = 10.0 * 2.0f32.sqrt();
+    assert!(same(sbox(&d, &r, "rot"), (200.0 - rr / 2.0, 200.0, rr, rr)));
+    assert!(same(sbox(&d, &r, "m"), (7.0, 9.0, 10.0, 20.0)));
+    assert!(same(sbox(&d, &r, "sk"), (0.0, 0.0, 20.0, 10.0)));
+}
+
+#[test]
+fn a_nested_svg_is_a_viewport() {
+    let (d, r) = svg_page(
+        "<svg width=300 height=300><svg id=n x=50 y=60 width=100 height=100 viewBox='0 0 10 10'>\
+         <rect id=a x=1 y=1 width=2 height=2></rect></svg></svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (60.0, 70.0, 20.0, 20.0)));
+    assert!(same(sbox(&d, &r, "n"), (60.0, 70.0, 20.0, 20.0)));
+}
+
+#[test]
+fn svg_elements_without_geometry_have_no_box() {
+    let (d, r) = svg_page(
+        "<svg width=100 height=100>\
+         <rect id=none width=10 height=10 style='display:none'></rect>\
+         <rect id=zero width=0 height=10></rect>\
+         <circle id=nor></circle>\
+         <path id=nod></path>\
+         <path id=bad d='L 5 5'></path>\
+         <g id=empty></g>\
+         <defs id=defs><rect id=indefs width=5 height=5></rect></defs>\
+         <text id=text x=5 y=5>hi</text>\
+         <rect id=ok width=10 height=10 style='visibility:hidden'></rect>\
+         </svg>",
+    );
+    let all = r.element_boxes();
+    for id in [
+        "none", "zero", "nor", "nod", "bad", "empty", "defs", "indefs", "text",
+    ] {
+        let n = d.get_element_by_id(id).unwrap();
+        assert!(!all.contains_key(&n), "#{id} has a box");
+    }
+    // visibility:hidden keeps the box (it is only not painted)
+    assert!(same(sbox(&d, &r, "ok"), (0.0, 0.0, 10.0, 10.0)));
+}
+
+#[test]
+fn svg_sizes_follow_css_and_the_viewbox() {
+    let (d, r) = svg_page(
+        "<svg id=s style='width:50px;height:20px'><rect id=a width=100% height=100%></rect></svg>",
+    );
+    assert_eq!(sbox(&d, &r, "s"), (0.0, 0.0, 50.0, 20.0));
+    // percentages are of the viewport
+    assert!(same(sbox(&d, &r, "a"), (0.0, 0.0, 50.0, 20.0)));
+    let (d, r) = svg_page(
+        "<svg id=s width=80 height=40 style='overflow:visible'><rect id=a x=70 width=100 height=10></rect></svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (70.0, 0.0, 100.0, 10.0)));
+    assert_eq!(sbox(&d, &r, "s").2, 80.0);
+}
+
+#[test]
+fn svg_scene_has_fill_and_stroke_polygons() {
+    let (d, r) = svg_page(
+        "<svg id=s width=50 height=50 style='color:red'>\
+         <g fill=blue stroke=currentColor stroke-width=4 opacity=.5>\
+           <rect x=10 y=10 width=20 height=20 fill-opacity=.5></rect>\
+           <path d='M0 40 L50 40' fill=none stroke=green></path>\
+         </g>\
+         <circle cx=5 cy=5 r=3 fill=none></circle>\
+         </svg>",
+    );
+    let n = d.get_element_by_id("s").unwrap();
+    let mut scene = None;
+    r.walk(&mut |f| {
+        if f.node == Some(n) {
+            if let FragKind::Svg(s) = &f.kind {
+                scene = Some(s.clone());
+            }
+        }
+    });
+    let s = scene.expect("an svg fragment");
+    assert!(s.clip, "svg:not(:root) clips");
+    // rect fill, rect stroke, line stroke: no fill for `none`, no circle
+    assert_eq!(s.items.len(), 3, "{:?}", s.items);
+    let c = |i: usize| s.items[i].color;
+    assert_eq!((c(0).r, c(0).b, c(0).a), (0, 255, 64), "blue at 50% x 50%");
+    assert_eq!((c(1).r, c(1).a), (255, 128), "currentColor, group opacity");
+    assert_eq!((c(2).g, c(2).a), (128, 128));
+}
+
+#[test]
+fn hostile_svg_stays_finite_and_bounded() {
+    let big = "9".repeat(400);
+    let svg = format!(
+        "<svg width=100 height=100 viewBox='0 0 1e300 1e300'>\
+         <rect id=a x=-1e308 y=1e308 width=1e308 height=1e308 transform='scale(1e300)'></rect>\
+         <circle id=b r={big}></circle>\
+         <path id=c d='M0 0 A1e308 1e308 0 1 1 1e308 1e308 C1e308 1e308 -1e308 1e308 1 1' stroke=red stroke-width=1e308></path>\
+         <polygon id=d points='{}'></polygon>\
+         <g transform='scale(1e308) scale(1e308)'><rect id=e width=1 height=1></rect></g>\
+         <path id=f d='M0 0 {}' stroke=black></path>\
+         </svg>",
+        "1,1 ".repeat(50_000),
+        "l1 1 ".repeat(150_000),
+    );
+    let (d, r) = svg_page(&svg);
+    for (_, (b, _)) in r.element_boxes() {
+        assert!(
+            b.x.is_finite() && b.y.is_finite() && b.w.is_finite() && b.h.is_finite(),
+            "{b:?}"
+        );
+    }
+    let _ = d;
+}

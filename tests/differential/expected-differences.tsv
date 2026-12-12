@@ -14,7 +14,5 @@ js/typed-arrays	console	line 1:	A4-W12: no ArrayBuffer, typed arrays or DataView
 js/typed-arrays	console	line 2:	A4-W12: no ArrayBuffer, typed arrays or DataView in kelp (stage 7)
 dom/attributes	console	line 3:	A4-W2: a new dataset key is not reflected as an attribute (dataset is not a Proxy)
 dom/attributes	console	line 5:	A4-W2: follows from line 3 (data-new-key missing)
-dom/innerhtml	box	circle[0]	A4-W6: no SVG geometry (stage 6)
 dom/innerhtml	box	math[2]	A4-W7: MathML elements have no math display types or layout
 paint/images	console	Failed to load resource	A4-W19: the native engine reports a failed image in the console; CEF does not pass network errors to the console (not a bug)
-paint/images	box	rect[0]	A4-W6: no SVG geometry (stage 6)

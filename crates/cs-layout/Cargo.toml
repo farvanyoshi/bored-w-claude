@@ -13,6 +13,8 @@ cs-font.workspace = true
 
 [dev-dependencies]
 cs-html.workspace = true
+cs-gfx.workspace = true
+cs-api.workspace = true
 
 [lints]
 workspace = true

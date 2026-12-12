@@ -2364,6 +2364,8 @@ impl TabCore {
                 FragKind::Image { .. } => "Image".to_string(),
                 FragKind::Control(c) => format!("Control {c:?}"),
                 FragKind::Embed => "Embed".to_string(),
+                FragKind::Svg(s) => format!("Svg {} items", s.items.len()),
+                FragKind::SvgShape => "SvgShape".to_string(),
                 FragKind::Marker { text, .. } => format!("Marker {text:?}"),
                 FragKind::Placeholder(i) => format!("Placeholder {i}"),
             };

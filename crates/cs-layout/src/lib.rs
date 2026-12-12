@@ -29,6 +29,7 @@ mod block;
 mod flex;
 mod inline;
 mod intrinsic;
+pub mod svg;
 mod table;
 
 use std::cell::{Cell, RefCell};
@@ -124,6 +125,7 @@ pub(crate) struct AbsBox<'a> {
 
 pub(crate) struct Ctx<'a> {
     pub doc: &'a Document,
+    pub styles: &'a StyleMap,
     pub fonts: &'a FontDb,
     pub vw: f32,
     pub vh: f32,
@@ -221,6 +223,7 @@ pub fn layout(
     };
     let ctx = Ctx {
         doc,
+        styles,
         fonts,
         vw,
         vh,

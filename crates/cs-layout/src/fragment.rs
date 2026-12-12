@@ -119,8 +119,14 @@ pub enum FragKind {
         node: NodeId,
     },
     Control(Control),
-    /// iframe/video/canvas/svg/object: an empty replaced box.
+    /// iframe/video/canvas/object: an empty replaced box.
     Embed,
+    /// An `<svg>`: what to draw inside its content box. Its shapes follow
+    /// as `SvgShape` children.
+    Svg(Arc<crate::svg::SvgScene>),
+    /// An element inside an `<svg>` that has geometry: only its box (for
+    /// `getBoundingClientRect` and hit testing). It paints nothing itself.
+    SvgShape,
     /// A list-item marker (bullet or number).
     Marker {
         text: String,

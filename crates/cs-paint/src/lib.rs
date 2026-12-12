@@ -240,7 +240,10 @@ fn sampling(r: ImageRendering) -> Sampling {
 fn is_layer(f: &Fragment) -> bool {
     !matches!(
         f.kind,
-        FragKind::Text { .. } | FragKind::Marker { .. } | FragKind::Placeholder(_)
+        FragKind::Text { .. }
+            | FragKind::Marker { .. }
+            | FragKind::Placeholder(_)
+            | FragKind::SvgShape
     ) && (f.positioned || f.style.opacity < 1.0)
 }
 
@@ -427,7 +430,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         self.decorations(f, st);
         if matches!(
             f.kind,
-            FragKind::Image { .. } | FragKind::Control(_) | FragKind::Embed
+            FragKind::Image { .. } | FragKind::Control(_) | FragKind::Embed | FragKind::Svg(_)
         ) {
             self.replaced(f, st);
         }
@@ -505,10 +508,14 @@ impl<'a, 'c> Painter<'a, 'c> {
                     self.phase_inline(c, cst);
                 }
                 FragKind::Text { .. } => self.text(c, cst),
-                FragKind::Image { .. } | FragKind::Control(_) | FragKind::Embed => {
+                FragKind::Image { .. }
+                | FragKind::Control(_)
+                | FragKind::Embed
+                | FragKind::Svg(_) => {
                     self.decorations(c, cst);
                     self.replaced(c, cst);
                 }
+                FragKind::SvgShape => {}
                 FragKind::Marker { .. } => self.marker(c, cst),
                 FragKind::Placeholder(_) => {}
             }
@@ -570,7 +577,10 @@ impl<'a, 'c> Painter<'a, 'c> {
         if !s.visible
             || matches!(
                 f.kind,
-                FragKind::Text { .. } | FragKind::Marker { .. } | FragKind::Placeholder(_)
+                FragKind::Text { .. }
+                    | FragKind::Marker { .. }
+                    | FragKind::Placeholder(_)
+                    | FragKind::SvgShape
             )
         {
             return;
@@ -1062,6 +1072,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 self.canvas.pop_clip();
             }
             FragKind::Control(c) => self.control(f, c, cb, st),
+            FragKind::Svg(scene) => self.svg(scene, cb, st),
             FragKind::Embed => {
                 if let Some(n) = f.node {
                     let _ = n;
@@ -1078,6 +1089,38 @@ impl<'a, 'c> Painter<'a, 'c> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// An `<svg>`'s polygons, from the content box's origin.
+    fn svg(&mut self, scene: &cs_layout::svg::SvgScene, cb: RectF, st: St) {
+        if cb.is_empty() {
+            return;
+        }
+        let k = self.o.scale;
+        if scene.clip {
+            self.canvas.push_clip(cb.round_out());
+        }
+        for item in &scene.items {
+            let polys: Vec<Vec<(f32, f32)>> = item
+                .polys
+                .iter()
+                .map(|p| {
+                    p.iter()
+                        .map(|&(x, y)| (cb.x + x * k, cb.y + y * k))
+                        .collect()
+                })
+                .collect();
+            let rule = if item.evenodd {
+                cs_gfx::FillRule::EvenOdd
+            } else {
+                cs_gfx::FillRule::NonZero
+            };
+            self.canvas
+                .fill_polygons(&polys, rule, col(item.color, st.alpha));
+        }
+        if scene.clip {
+            self.canvas.pop_clip();
         }
     }
 
@@ -1837,5 +1880,141 @@ mod tests {
             assert_eq!(rgb(&f, 4, 4 + i * 16), T, "side dot {i}");
         }
         assert_rgb(&f, 4, 12, [255, 255, 255], "between side dots");
+    }
+
+    /// Pixels of `frame` that differ from white, and their darkest value.
+    fn inked(f: &Frame) -> usize {
+        (0..f.height)
+            .flat_map(|y| (0..f.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| rgb(f, x, y) != [255, 255, 255])
+            .count()
+    }
+
+    #[test]
+    fn an_svg_rect_is_filled_with_teal_by_default_black() {
+        let f = render(
+            &format!(
+                "{BOX}<svg width=40 height=30><rect width=10 height=10 fill=teal></rect>\
+                 <rect x=20 y=10 width=10 height=10></rect></svg>"
+            ),
+            60,
+            40,
+            None,
+        );
+        assert_rgb(&f, 5, 5, [0, 128, 128], "teal");
+        assert_rgb(&f, 25, 15, [0, 0, 0], "the default fill is black");
+        assert_rgb(&f, 15, 5, [255, 255, 255], "outside");
+        assert_eq!(inked(&f), 200, "two 10x10 rects");
+        assert_rgb(&f, 45, 5, [255, 255, 255], "beyond the svg");
+    }
+
+    #[test]
+    fn an_svg_circle_has_the_area_of_a_circle() {
+        let f = render(
+            &format!("{BOX}<svg width=100 height=100><circle cx=50 cy=50 r=40></circle></svg>"),
+            100,
+            100,
+            None,
+        );
+        let ink: f64 = (0..100)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .map(|(x, y)| 1.0 - rgb(&f, x, y)[0] as f64 / 255.0)
+            .sum();
+        let want = std::f64::consts::PI * 1600.0;
+        assert!((ink - want).abs() / want < 0.01, "{ink} vs {want}");
+        assert_rgb(&f, 50, 50, [0, 0, 0], "centre");
+        assert_rgb(&f, 3, 3, [255, 255, 255], "corner");
+    }
+
+    #[test]
+    fn svg_strokes_fill_rule_and_opacity() {
+        // a stroked square outline; the inside stays white
+        let f = render(
+            &format!(
+                "{BOX}<svg width=50 height=50><rect x=10 y=10 width=30 height=30 fill=none \
+                 stroke=red stroke-width=4></rect></svg>"
+            ),
+            50,
+            50,
+            None,
+        );
+        assert_rgb(&f, 10, 25, [255, 0, 0], "on the edge");
+        assert_rgb(&f, 25, 25, [255, 255, 255], "inside");
+        assert_rgb(&f, 25, 7, [255, 255, 255], "outside the stroke");
+        assert_rgb(&f, 25, 9, [255, 0, 0], "outer half of the stroke");
+        // a star: nonzero fills the middle, evenodd leaves a hole
+        let star = |rule: &str| {
+            render(
+                &format!(
+                    "{BOX}<svg width=100 height=100><path fill-rule={rule} fill=blue \
+                     d='M50 5 L79 95 L2 38 L98 38 L21 95 Z'></path></svg>"
+                ),
+                100,
+                100,
+                None,
+            )
+        };
+        assert_rgb(&star("nonzero"), 50, 50, [0, 0, 255], "nonzero centre");
+        assert_rgb(&star("evenodd"), 50, 50, [255, 255, 255], "evenodd centre");
+        assert_rgb(&star("evenodd"), 50, 15, [0, 0, 255], "a point of the star");
+        // opacity and currentColor, through CSS
+        let f = render(
+            &format!(
+                "{BOX}<svg width=20 height=20 style='color:blue'>\
+                 <rect width=20 height=20 style='fill:currentColor;opacity:.5'></rect></svg>"
+            ),
+            20,
+            20,
+            None,
+        );
+        assert_rgb(&f, 10, 10, [128, 128, 255], "half blue");
+    }
+
+    #[test]
+    fn svg_viewbox_scales_and_is_clipped() {
+        let f = render(
+            &format!(
+                "{BOX}<svg width=100 height=50 viewBox='0 0 10 10'>\
+                 <rect x=0 y=0 width=10 height=10 fill=green></rect>\
+                 <circle cx=-100 cy=-100 r=500 fill=red></circle></svg>"
+            ),
+            200,
+            100,
+            None,
+        );
+        // meet: 5x scale, 50x50 centred in 100 wide
+        assert_rgb(&f, 50, 25, [255, 0, 0], "the big circle covers");
+        assert_rgb(&f, 150, 25, [255, 255, 255], "clipped to the svg");
+        assert_rgb(&f, 50, 75, [255, 255, 255], "below the svg");
+        let g = render(
+            &format!(
+                "{BOX}<svg width=100 height=50 viewBox='0 0 10 10'>\
+                 <rect x=0 y=0 width=10 height=10 fill=green></rect></svg>"
+            ),
+            200,
+            100,
+            None,
+        );
+        assert_rgb(&g, 24, 25, [255, 255, 255], "left of the centred viewBox");
+        assert_rgb(&g, 26, 25, [0, 128, 0], "inside it");
+        assert_rgb(&g, 74, 25, [0, 128, 0], "inside it");
+        assert_rgb(&g, 76, 25, [255, 255, 255], "right of it");
+    }
+
+    #[test]
+    fn svg_transform_and_group_inheritance() {
+        let f = render(
+            &format!(
+                "{BOX}<svg width=60 height=60><g fill=purple transform='translate(30 30)'>\
+                 <rect width=10 height=10></rect>\
+                 <rect x=-30 y=-30 width=10 height=10 fill=orange></rect></g></svg>"
+            ),
+            60,
+            60,
+            None,
+        );
+        assert_rgb(&f, 35, 35, [128, 0, 128], "inherited fill, translated");
+        assert_rgb(&f, 5, 5, [255, 165, 0], "own fill");
+        assert_rgb(&f, 5, 35, [255, 255, 255], "nothing else");
     }
 }

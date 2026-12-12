@@ -359,9 +359,11 @@ dependencies = [
 name = "cs-layout"
 version = "0.1.0"
 dependencies = [
+ "cs-api",
  "cs-css",
  "cs-dom",
  "cs-font",
+ "cs-gfx",
  "cs-html",
  "cs-mem",
 ]
