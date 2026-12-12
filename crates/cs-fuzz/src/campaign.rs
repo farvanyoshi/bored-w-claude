@@ -57,7 +57,11 @@ pub fn run(c: &Campaign, exe: &Path) -> Report {
         for index in 0..n {
             let input = pool::generate(t, c.seed, index);
             d = fnv(&[d.to_le_bytes(), fnv(&input).to_le_bytes()].concat());
-            jobs.push(Job::Gen { target: t.name, seed: c.seed, index });
+            jobs.push(Job::Gen {
+                target: t.name,
+                seed: c.seed,
+                index,
+            });
         }
         digests.push((n, d));
     }
@@ -81,20 +85,38 @@ pub fn run(c: &Campaign, exe: &Path) -> Report {
             let o = &outcomes[at + index as usize];
             if !o.is_ok() {
                 count += 1;
-                findings.push(Finding { target: t.name, index, outcome: o.clone() });
+                findings.push(Finding {
+                    target: t.name,
+                    index,
+                    outcome: o.clone(),
+                });
             }
         }
         at += *n as usize;
-        let _ = writeln!(log, "{}: {n} inputs, digest {d:016x}, {count} findings", t.name);
+        let _ = writeln!(
+            log,
+            "{}: {n} inputs, digest {d:016x}, {count} findings",
+            t.name
+        );
     }
     for f in &findings {
-        let _ = writeln!(log, "finding {} #{}: {}", f.target, f.index, f.outcome.describe());
+        let _ = writeln!(
+            log,
+            "finding {} #{}: {}",
+            f.target,
+            f.index,
+            f.outcome.describe()
+        );
     }
 
     // distinct findings: the first of each (target, signature)
     let mut distinct: BTreeMap<(usize, String), &Finding> = BTreeMap::new();
     for f in &findings {
-        let ti = c.targets.iter().position(|t| t.name == f.target).unwrap_or(0);
+        let ti = c
+            .targets
+            .iter()
+            .position(|t| t.name == f.target)
+            .unwrap_or(0);
         distinct.entry((ti, f.outcome.signature())).or_insert(f);
     }
     let inputs = total as u64;
@@ -110,14 +132,22 @@ pub fn run(c: &Campaign, exe: &Path) -> Report {
     if !distinct.is_empty() {
         save(c, exe, &distinct);
     }
-    Report { log, inputs, findings }
+    Report {
+        log,
+        inputs,
+        findings,
+    }
 }
 
 fn save(c: &Campaign, exe: &Path, distinct: &BTreeMap<(usize, String), &Finding>) {
     let mut md = String::from("# cs-fuzz findings\n\n");
     let _ = writeln!(md, "Seed {}, {} iterations.\n", c.seed, c.iters);
     for ((_, sig), f) in distinct {
-        let input = pool::generate(crate::targets::by_name(f.target).expect("target"), c.seed, f.index);
+        let input = pool::generate(
+            crate::targets::by_name(f.target).expect("target"),
+            c.seed,
+            f.index,
+        );
         let base = format!("{}-{}", f.target, slug(sig));
         let _ = std::fs::write(c.out.join("findings").join(format!("{base}.in")), &input);
         let mut files = format!("`findings/{base}.in`");
@@ -126,7 +156,10 @@ fn save(c: &Campaign, exe: &Path, distinct: &BTreeMap<(usize, String), &Finding>
             let small = minimize(&input, 400, &mut |cand| {
                 pool::run_file(exe, f.target, cand, c.timeout).signature() == sig
             });
-            let _ = std::fs::write(c.out.join("findings").join(format!("{base}.min.in")), &small);
+            let _ = std::fs::write(
+                c.out.join("findings").join(format!("{base}.min.in")),
+                &small,
+            );
             let _ = write!(files, ", `findings/{base}.min.in` ({} bytes)", small.len());
         }
         let _ = writeln!(md, "## {} #{}: {sig}\n", f.target, f.index);

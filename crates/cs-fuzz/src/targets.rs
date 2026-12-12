@@ -24,21 +24,111 @@ pub struct Target {
 }
 
 pub const TARGETS: &[Target] = &[
-    Target { name: "js-parse", about: "kelp's parser and early errors", weight: 10, generate: gen_js, run: run_js_parse },
-    Target { name: "js-run", about: "kelp: compile and run, with jobs", weight: 10, generate: gen_js, run: run_js },
-    Target { name: "regex", about: "kelp's regex compiler and matcher; captures in bounds", weight: 10, generate: gen_regex, run: run_regex },
-    Target { name: "json", about: "JSON.parse; stringify(parse(x)) is stable", weight: 10, generate: gen_json, run: run_json },
-    Target { name: "html", about: "tree builder and serializer; serializing again is stable", weight: 10, generate: gen_html, run: run_html },
-    Target { name: "css", about: "style sheets, selectors, declaration values", weight: 10, generate: gen_css, run: run_css },
-    Target { name: "layout", about: "the native engine without scripts; every box is finite", weight: 2, generate: gen_layout, run: run_layout },
-    Target { name: "page", about: "the native engine with scripts calling the DOM", weight: 1, generate: gen_page, run: run_page },
-    Target { name: "image", about: "PNG, JPEG, GIF, BMP decoders; sizes agree", weight: 10, generate: gen_image, run: run_image },
-    Target { name: "inflate", about: "zlib, raw deflate and gzip streams", weight: 10, generate: gen_inflate, run: run_inflate },
-    Target { name: "font", about: "TrueType/OpenType parsing and outlines (system fonts as seeds)", weight: 5, generate: gen_font, run: run_font },
-    Target { name: "url", about: "URL parser; serializing parses back to itself", weight: 10, generate: gen_url, run: run_url },
-    Target { name: "cookie", about: "Set-Cookie into the jar; no control characters come out", weight: 10, generate: gen_cookie, run: run_cookie },
-    Target { name: "http", about: "HTTP/1.1 responses from a local server: framing, encodings", weight: 3, generate: gen_http, run: run_http },
-    Target { name: "term", about: "terminal input decoder: read whole or in pieces, the same keys", weight: 10, generate: gen_term, run: run_term },
+    Target {
+        name: "js-parse",
+        about: "kelp's parser and early errors",
+        weight: 10,
+        generate: gen_js,
+        run: run_js_parse,
+    },
+    Target {
+        name: "js-run",
+        about: "kelp: compile and run, with jobs",
+        weight: 10,
+        generate: gen_js,
+        run: run_js,
+    },
+    Target {
+        name: "regex",
+        about: "kelp's regex compiler and matcher; captures in bounds",
+        weight: 10,
+        generate: gen_regex,
+        run: run_regex,
+    },
+    Target {
+        name: "json",
+        about: "JSON.parse; stringify(parse(x)) is stable",
+        weight: 10,
+        generate: gen_json,
+        run: run_json,
+    },
+    Target {
+        name: "html",
+        about: "tree builder and serializer; serializing again is stable",
+        weight: 10,
+        generate: gen_html,
+        run: run_html,
+    },
+    Target {
+        name: "css",
+        about: "style sheets, selectors, declaration values",
+        weight: 10,
+        generate: gen_css,
+        run: run_css,
+    },
+    Target {
+        name: "layout",
+        about: "the native engine without scripts; every box is finite",
+        weight: 2,
+        generate: gen_layout,
+        run: run_layout,
+    },
+    Target {
+        name: "page",
+        about: "the native engine with scripts calling the DOM",
+        weight: 1,
+        generate: gen_page,
+        run: run_page,
+    },
+    Target {
+        name: "image",
+        about: "PNG, JPEG, GIF, BMP decoders; sizes agree",
+        weight: 10,
+        generate: gen_image,
+        run: run_image,
+    },
+    Target {
+        name: "inflate",
+        about: "zlib, raw deflate and gzip streams",
+        weight: 10,
+        generate: gen_inflate,
+        run: run_inflate,
+    },
+    Target {
+        name: "font",
+        about: "TrueType/OpenType parsing and outlines (system fonts as seeds)",
+        weight: 5,
+        generate: gen_font,
+        run: run_font,
+    },
+    Target {
+        name: "url",
+        about: "URL parser; serializing parses back to itself",
+        weight: 10,
+        generate: gen_url,
+        run: run_url,
+    },
+    Target {
+        name: "cookie",
+        about: "Set-Cookie into the jar; no control characters come out",
+        weight: 10,
+        generate: gen_cookie,
+        run: run_cookie,
+    },
+    Target {
+        name: "http",
+        about: "HTTP/1.1 responses from a local server: framing, encodings",
+        weight: 3,
+        generate: gen_http,
+        run: run_http,
+    },
+    Target {
+        name: "term",
+        about: "terminal input decoder: read whole or in pieces, the same keys",
+        weight: 10,
+        generate: gen_term,
+        run: run_term,
+    },
 ];
 
 pub fn by_name(name: &str) -> Option<&'static Target> {
@@ -52,13 +142,19 @@ pub fn repo() -> PathBuf {
 }
 
 fn files(dir: &Path, exts: &[&str], out: &mut Vec<Vec<u8>>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     paths.sort();
     for p in paths {
         if p.is_dir() {
             files(&p, exts, out);
-        } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.contains(&e)) {
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| exts.contains(&e))
+        {
             if let Ok(b) = std::fs::read(&p) {
                 out.push(b);
             }
@@ -96,12 +192,16 @@ fn seeds() -> &'static Seeds {
             }
             for part in s.split("<script>").skip(1) {
                 if let Some(end) = part.find("</script>") {
-                    js.push(part[..end].as_bytes().to_vec());
+                    js.push(part.as_bytes()[..end].to_vec());
                 }
             }
         }
         let mut images = Vec::new();
-        files(&r.join("tests/fixtures/codec"), &["png", "jpg", "gif", "bmp"], &mut images);
+        files(
+            &r.join("tests/fixtures/codec"),
+            &["png", "jpg", "gif", "bmp"],
+            &mut images,
+        );
         let text: Vec<u8> = (0..5000u32).map(|i| (i * i % 251) as u8).collect();
         let streams = vec![
             cs_codec::zlib::compress(&text, 6),
@@ -118,18 +218,75 @@ fn seeds() -> &'static Seeds {
                 fonts.push(b);
             }
         }
-        Seeds { html, js, css, images, streams, fonts }
+        Seeds {
+            html,
+            js,
+            css,
+            images,
+            streams,
+            fonts,
+        }
     })
 }
 
 /// Text tokens for mutating markup, style and script.
 const TEXT_TOKENS: &[&[u8]] = &[
-    b"<", b">", b"</", b"<!--", b"-->", b"&", b"&#x", b";", b"\"", b"'", b"=", b"{", b"}", b"(",
-    b")", b"[", b"]", b"<table>", b"<td>", b"<select>", b"<template>", b"<svg>", b"<math>",
-    b"<script>", b"</script>", b"<style>", b"<b>", b"<p>", b"@media", b"var(", b"calc(",
-    b"!important", b"\\", b"/*", b"*/", b"function", b"=>", b"yield", b"await", b"class",
-    b"`", b"${", b"...", b"?.", b"??", b"\\u{", b"(?<", b"0x", b"1e999", b"\0", b"\r",
-    b"\xef\xbb\xbf", b"\xe2\x80\xae", b"\xf4\x8f\xbf\xbf", b"\xed\xa0\x80", b"\xff",
+    b"<",
+    b">",
+    b"</",
+    b"<!--",
+    b"-->",
+    b"&",
+    b"&#x",
+    b";",
+    b"\"",
+    b"'",
+    b"=",
+    b"{",
+    b"}",
+    b"(",
+    b")",
+    b"[",
+    b"]",
+    b"<table>",
+    b"<td>",
+    b"<select>",
+    b"<template>",
+    b"<svg>",
+    b"<math>",
+    b"<script>",
+    b"</script>",
+    b"<style>",
+    b"<b>",
+    b"<p>",
+    b"@media",
+    b"var(",
+    b"calc(",
+    b"!important",
+    b"\\",
+    b"/*",
+    b"*/",
+    b"function",
+    b"=>",
+    b"yield",
+    b"await",
+    b"class",
+    b"`",
+    b"${",
+    b"...",
+    b"?.",
+    b"??",
+    b"\\u{",
+    b"(?<",
+    b"0x",
+    b"1e999",
+    b"\0",
+    b"\r",
+    b"\xef\xbb\xbf",
+    b"\xe2\x80\xae",
+    b"\xf4\x8f\xbf\xbf",
+    b"\xed\xa0\x80",
+    b"\xff",
 ];
 
 fn mixed(rng: &mut Rng, grammar: fn(&mut Rng) -> String, seeds: &[Vec<u8>]) -> Vec<u8> {
@@ -187,7 +344,12 @@ fn run_js(d: &[u8]) -> Result<(), String> {
 fn gen_regex(rng: &mut Rng) -> Vec<u8> {
     let mut d = data::regex(rng).into_bytes();
     if rng.chance(1, 4) {
-        mutate(&mut d, rng, &[b"(", b")", b"[", b"]", b"\\", b"{", b"}", b"|", b"*", b"?"], &[]);
+        mutate(
+            &mut d,
+            rng,
+            &[b"(", b")", b"[", b"]", b"\\", b"{", b"}", b"|", b"*", b"?"],
+            &[],
+        );
     }
     d
 }
@@ -214,7 +376,10 @@ fn run_regex(d: &[u8]) -> Result<(), String> {
                 for (i, c) in caps.iter().enumerate() {
                     if let Some((a, b)) = c {
                         if a > b || *b > subject.len() {
-                            return Err(format!("capture out of bounds: group {i} at {a}..{b} in {}", subject.len()));
+                            return Err(format!(
+                                "capture out of bounds: group {i} at {a}..{b} in {}",
+                                subject.len()
+                            ));
                         }
                     }
                 }
@@ -222,7 +387,9 @@ fn run_regex(d: &[u8]) -> Result<(), String> {
                     return Err("capture out of bounds: no match range".into());
                 };
                 if *a < start {
-                    return Err(format!("capture out of bounds: match at {a} before start {start}"));
+                    return Err(format!(
+                        "capture out of bounds: match at {a} before start {start}"
+                    ));
                 }
                 start = if b > a { *b } else { b + 1 };
             }
@@ -237,7 +404,12 @@ fn run_regex(d: &[u8]) -> Result<(), String> {
 fn gen_json(rng: &mut Rng) -> Vec<u8> {
     let mut d = data::json(rng).into_bytes();
     if rng.chance(1, 4) {
-        mutate(&mut d, rng, &[b"[", b"]", b"{", b"}", b"\"", b",", b":", b"\\u", b"1e"], &[]);
+        mutate(
+            &mut d,
+            rng,
+            &[b"[", b"]", b"{", b"}", b"\"", b",", b":", b"\\u", b"1e"],
+            &[],
+        );
     }
     d
 }
@@ -275,17 +447,31 @@ fn run_html(d: &[u8]) -> Result<(), String> {
     let doc3 = cs_html::parse_document(&twice, true);
     let thrice = cs_html::serialize::outer_html(&doc3, cs_dom::ROOT);
     if thrice != twice {
-        let at = twice.bytes().zip(thrice.bytes()).take_while(|(a, b)| a == b).count();
+        let at = twice
+            .bytes()
+            .zip(thrice.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
         let lo = at.saturating_sub(40);
+        let near = |t: &str| {
+            String::from_utf8_lossy(&t.as_bytes()[lo.min(t.len())..(at + 40).min(t.len())])
+                .into_owned()
+        };
         return Err(format!(
             "html reparse unstable: at byte {at}: {:?} / {:?}",
-            twice.get(lo..(at + 40).min(twice.len())).unwrap_or(""),
-            thrice.get(lo..(at + 40).min(thrice.len())).unwrap_or("")
+            near(&twice),
+            near(&thrice)
         ));
     }
     // fragments, in a few contexts
-    let mut doc = cs_html::parse_document("<body><table><tr></tr></table><select></select><svg></svg>", false);
-    let ctxs: Vec<cs_dom::NodeId> = (0..doc.nodes.len() as u32).map(cs_dom::NodeId).filter(|&n| doc.element(n).is_some()).collect();
+    let mut doc = cs_html::parse_document(
+        "<body><table><tr></tr></table><select></select><svg></svg>",
+        false,
+    );
+    let ctxs: Vec<cs_dom::NodeId> = (0..doc.nodes.len() as u32)
+        .map(cs_dom::NodeId)
+        .filter(|&n| doc.element(n).is_some())
+        .collect();
     for c in ctxs {
         let _ = cs_html::parse_fragment(&mut doc, c, &s);
     }
@@ -328,7 +514,9 @@ fn run_css(d: &[u8]) -> Result<(), String> {
 fn gen_layout(rng: &mut Rng) -> Vec<u8> {
     let strip = |d: Vec<u8>| {
         // no scripts: this target is the style and layout path
-        String::from_utf8_lossy(&d).replace("<script", "<x-script").into_bytes()
+        String::from_utf8_lossy(&d)
+            .replace("<script", "<x-script")
+            .into_bytes()
     };
     match rng.below(3) {
         0 => {
@@ -356,7 +544,11 @@ fn load(d: &[u8], wait_ms: u64) -> Result<(), String> {
     let path = std::env::temp_dir().join(format!("cs-fuzz-{}.html", std::process::id()));
     std::fs::write(&path, d).map_err(|e| format!("io: {e}"))?;
     let url = format!("file://{}", path.display());
-    let vp = cs_api::Viewport { width: 800, height: 600, scale: 1.0 };
+    let vp = cs_api::Viewport {
+        width: 800,
+        height: 600,
+        scale: 1.0,
+    };
     let dump = cs_native::dump_layout(&url, vp, std::time::Duration::from_millis(wait_ms))?;
     for line in dump.lines() {
         if let Some(i) = line.rfind('[') {
@@ -385,7 +577,26 @@ fn gen_image(rng: &mut Rng) -> Vec<u8> {
         return Vec::new();
     }
     let mut d = rng.pick(s).clone();
-    mutate(&mut d, rng, &[b"IHDR", b"IDAT", b"IEND", b"PLTE", b"tRNS", b"\xff\xd8", b"\xff\xc0", b"\xff\xc2", b"\xff\xda", b"\xff\xdd", b"GIF89a", b"NETSCAPE2.0", b"BM"], &[]);
+    mutate(
+        &mut d,
+        rng,
+        &[
+            b"IHDR",
+            b"IDAT",
+            b"IEND",
+            b"PLTE",
+            b"tRNS",
+            b"\xff\xd8",
+            b"\xff\xc0",
+            b"\xff\xc2",
+            b"\xff\xda",
+            b"\xff\xdd",
+            b"GIF89a",
+            b"NETSCAPE2.0",
+            b"BM",
+        ],
+        &[],
+    );
     d
 }
 
@@ -393,11 +604,19 @@ fn run_image(d: &[u8]) -> Result<(), String> {
     let dims = cs_codec::image_dimensions(d);
     if let Ok(img) = cs_codec::decode_image(d) {
         if (img.width as usize) * (img.height as usize) * 4 != img.data.len() {
-            return Err(format!("image size mismatch: {}x{} with {} bytes", img.width, img.height, img.data.len()));
+            return Err(format!(
+                "image size mismatch: {}x{} with {} bytes",
+                img.width,
+                img.height,
+                img.data.len()
+            ));
         }
         if let Ok((w, h)) = dims {
             if (w, h) != (img.width, img.height) {
-                return Err(format!("image dimensions disagree: header {w}x{h}, decoded {}x{}", img.width, img.height));
+                return Err(format!(
+                    "image dimensions disagree: header {w}x{h}, decoded {}x{}",
+                    img.width, img.height
+                ));
             }
         }
     }
@@ -426,7 +645,24 @@ fn gen_font(rng: &mut Rng) -> Vec<u8> {
         return Vec::new();
     }
     let mut d = rng.pick(s).clone();
-    mutate(&mut d, rng, &[b"glyf", b"loca", b"cmap", b"head", b"hhea", b"hmtx", b"kern", b"GPOS", b"maxp", b"\x00\x01\x00\x00", b"ttcf"], &[]);
+    mutate(
+        &mut d,
+        rng,
+        &[
+            b"glyf",
+            b"loca",
+            b"cmap",
+            b"head",
+            b"hhea",
+            b"hmtx",
+            b"kern",
+            b"GPOS",
+            b"maxp",
+            b"\x00\x01\x00\x00",
+            b"ttcf",
+        ],
+        &[],
+    );
     d
 }
 
@@ -452,7 +688,15 @@ fn run_font(d: &[u8]) -> Result<(), String> {
 fn gen_url(rng: &mut Rng) -> Vec<u8> {
     let mut d = data::url(rng).into_bytes();
     if rng.chance(1, 3) {
-        mutate(&mut d, rng, &[b"://", b"@", b":", b"#", b"?", b"%", b"%00", b"..", b"//", b"[::1]", b"xn--", b"\\"], &[]);
+        mutate(
+            &mut d,
+            rng,
+            &[
+                b"://", b"@", b":", b"#", b"?", b"%", b"%00", b"..", b"//", b"[::1]", b"xn--",
+                b"\\",
+            ],
+            &[],
+        );
     }
     d
 }
@@ -477,7 +721,20 @@ fn run_url(d: &[u8]) -> Result<(), String> {
 fn gen_cookie(rng: &mut Rng) -> Vec<u8> {
     let mut d = data::cookie(rng).into_bytes();
     if rng.chance(1, 3) {
-        mutate(&mut d, rng, &[b";", b"=", b"Domain=", b"Path=", b"Expires=", b"\r\n", b"\0"], &[]);
+        mutate(
+            &mut d,
+            rng,
+            &[
+                b";",
+                b"=",
+                b"Domain=",
+                b"Path=",
+                b"Expires=",
+                b"\r\n",
+                b"\0",
+            ],
+            &[],
+        );
     }
     d
 }
@@ -486,14 +743,23 @@ fn run_cookie(d: &[u8]) -> Result<(), String> {
     use cs_net::url::Url;
     let s = text(d);
     let mut jar = cs_net::cookies::CookieJar::new();
-    for u in ["https://example.com/a/b", "http://sub.example.com/", "http://127.0.0.1/"] {
+    for u in [
+        "https://example.com/a/b",
+        "http://sub.example.com/",
+        "http://127.0.0.1/",
+    ] {
         let url = Url::parse(u).expect("url");
         for header in s.split('\n') {
             jar.set_from_header(&url, header, false);
             jar.set_from_header(&url, header, true);
         }
     }
-    for u in ["https://example.com/a/b", "http://sub.example.com/", "http://127.0.0.1/x", "https://example.com/"] {
+    for u in [
+        "https://example.com/a/b",
+        "http://sub.example.com/",
+        "http://127.0.0.1/x",
+        "https://example.com/",
+    ] {
         let url = Url::parse(u).expect("url");
         for script in [false, true] {
             if let Some(h) = jar.header_for(&url, script) {
@@ -509,7 +775,19 @@ fn run_cookie(d: &[u8]) -> Result<(), String> {
 fn gen_http(rng: &mut Rng) -> Vec<u8> {
     let mut d = data::http(rng);
     if rng.chance(1, 3) {
-        mutate(&mut d, rng, &[b"\r\n", b": ", b"chunked", b"Content-Length: ", b"0\r\n\r\n", b"gzip"], &[]);
+        mutate(
+            &mut d,
+            rng,
+            &[
+                b"\r\n",
+                b": ",
+                b"chunked",
+                b"Content-Length: ",
+                b"0\r\n\r\n",
+                b"gzip",
+            ],
+            &[],
+        );
     }
     d
 }
@@ -523,8 +801,11 @@ fn run_http(d: &[u8]) -> Result<(), String> {
         // answer every request on every connection (redirects come back)
         listener.set_nonblocking(false).ok();
         for _ in 0..4 {
-            let Ok((mut s, _)) = listener.accept() else { break };
-            s.set_read_timeout(Some(std::time::Duration::from_millis(500))).ok();
+            let Ok((mut s, _)) = listener.accept() else {
+                break;
+            };
+            s.set_read_timeout(Some(std::time::Duration::from_millis(500)))
+                .ok();
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf);
             let _ = s.write_all(&body);
@@ -558,7 +839,12 @@ fn run_http(d: &[u8]) -> Result<(), String> {
 fn gen_term(rng: &mut Rng) -> Vec<u8> {
     let mut d = data::term(rng);
     if rng.chance(1, 3) {
-        mutate(&mut d, rng, &[b"\x1b", b"\x1b[", b";", b"~", b"\x07", b"\x1b\\"], &[]);
+        mutate(
+            &mut d,
+            rng,
+            &[b"\x1b", b"\x1b[", b";", b"~", b"\x07", b"\x1b\\"],
+            &[],
+        );
     }
     d
 }
@@ -578,7 +864,9 @@ fn run_term(d: &[u8]) -> Result<(), String> {
         events.extend(p.flush_pending());
         let (a, b) = (format!("{whole:?}"), format!("{events:?}"));
         if a != b {
-            return Err(format!("term split changes keys: in {step}s: {b:.300} / whole: {a:.300}"));
+            return Err(format!(
+                "term split changes keys: in {step}s: {b:.300} / whole: {a:.300}"
+            ));
         }
     }
     Ok(())

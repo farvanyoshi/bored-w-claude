@@ -1,0 +1,86 @@
+# cs-fuzz
+
+The deterministic fuzzer (item A2 of the audit). It makes inputs from
+grammar generators, byte mutators and the repository's own test files,
+runs each in a worker process, minimises what fails, and keeps the fixed
+findings as a regression corpus.
+
+## Targets
+
+| target | what it runs |
+| --- | --- |
+| `js-parse` | kelp's parser and early errors |
+| `js-run` | kelp: compile and run, with jobs |
+| `regex` | kelp's regex compiler and matcher; captures in bounds |
+| `json` | JSON.parse; stringify(parse(x)) is stable |
+| `html` | tree builder and serializer; serializing again is stable |
+| `css` | style sheets, selectors, declaration values |
+| `layout` | the native engine without scripts; every box is finite |
+| `page` | the native engine with scripts calling the DOM |
+| `image` | PNG, JPEG, GIF, BMP decoders; sizes agree |
+| `inflate` | zlib, raw deflate and gzip streams |
+| `font` | TrueType/OpenType parsing and outlines (system fonts as seeds) |
+| `url` | URL parser; serializing parses back to itself |
+| `cookie` | Set-Cookie into the jar; no control characters come out |
+| `http` | HTTP/1.1 responses from a local server: framing, encodings |
+| `term` | terminal input decoder: read whole or in pieces, the same keys |
+
+Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
+(`layout` 2, `page` 1, `http` 3, `font` 5, the rest 10).
+
+## What counts as a finding
+
+- a panic anywhere, even one the browser would contain (a panic the
+  browser raises on purpose, over the memory budget, is not a finding);
+- the worker dying (a stack overflow, an abort, a signal) or not
+  answering within the timeout (a hang);
+- the target's oracle saying the result is wrong: round trips that must be
+  stable, sizes that must agree, boxes that must be finite.
+
+## Determinism
+
+An input depends only on the seed, the target and its index, so the same
+seed gives the same log, byte for byte: the log has no times, and each
+target line carries a digest of its generated inputs. Scripts are stopped
+by kelp's instruction budget, never by the clock. Progress goes to stderr.
+
+## Isolation
+
+Each input runs in a worker process (`cs-fuzz worker`), reused until it
+dies. The worker runs the input on a thread with an 8 MiB stack, as the
+browser's main thread has, under a 6 GiB address-space `ulimit`, with the
+browser's 1 GiB memory budget set. A crash costs one input.
+
+## Commands
+
+```
+cs-fuzz run [--seed N] [--iters N] [--targets a,b] [--jobs N]
+            [--timeout SECS] [--out DIR] [--no-minimize]
+cs-fuzz replay [--jobs N] [--timeout SECS]
+cs-fuzz min TARGET FILE [-o OUT]
+cs-fuzz show TARGET SEED INDEX > x.in
+cs-fuzz try TARGET FILE
+cs-fuzz list
+```
+
+`run` prints the log, writes `log.txt`, `report.md` and `findings/` under
+`--out` (default `target/fuzz`), and exits 1 on any finding.
+
+## When it finds something
+
+1. `cs-fuzz show TARGET SEED INDEX > x.in`, then `cs-fuzz min TARGET x.in`
+   (a campaign already writes `findings/*.min.in`).
+2. Fix the bug.
+3. Copy the `.min.in` to `corpus/<target>/<name>.in`, named after what it
+   caught. `cs-fuzz replay` and `cargo test -p cs-fuzz` then keep it fixed.
+
+An unfixed finding goes into `corpus/known.tsv` with its signature and a
+reason; replay then requires it to keep failing the same way, and tells
+you when it starts to pass.
+
+## Not covered
+
+Anything that needs a window, a network or a real font stack: painting to
+a terminal, TLS, the CEF backend. Mutation is blind to coverage. Timing
+and thread races are not explored, and the fuzzer finds only what its
+oracles can see.

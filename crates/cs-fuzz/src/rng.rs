@@ -81,9 +81,18 @@ mod tests {
     fn same_seed_same_numbers() {
         let a: Vec<u64> = (0..5).map(|_| Rng::for_input(1, "js", 3).next()).collect();
         assert!(a.windows(2).all(|w| w[0] == w[1]));
-        assert_ne!(Rng::for_input(1, "js", 3).next(), Rng::for_input(1, "js", 4).next());
-        assert_ne!(Rng::for_input(1, "js", 3).next(), Rng::for_input(1, "css", 3).next());
-        assert_ne!(Rng::for_input(1, "js", 3).next(), Rng::for_input(2, "js", 3).next());
+        assert_ne!(
+            Rng::for_input(1, "js", 3).next(),
+            Rng::for_input(1, "js", 4).next()
+        );
+        assert_ne!(
+            Rng::for_input(1, "js", 3).next(),
+            Rng::for_input(1, "css", 3).next()
+        );
+        assert_ne!(
+            Rng::for_input(1, "js", 3).next(),
+            Rng::for_input(2, "js", 3).next()
+        );
         let mut r = Rng::new(9);
         assert!((0..1000).all(|_| r.below(7) < 7));
         assert_eq!(r.below(0), 0);

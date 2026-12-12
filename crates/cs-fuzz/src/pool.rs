@@ -19,8 +19,15 @@ use crate::targets::{by_name, Target};
 
 #[derive(Clone, Debug)]
 pub enum Job {
-    Gen { target: &'static str, seed: u64, index: u64 },
-    File { target: &'static str, path: PathBuf },
+    Gen {
+        target: &'static str,
+        seed: u64,
+        index: u64,
+    },
+    File {
+        target: &'static str,
+        path: PathBuf,
+    },
 }
 
 impl Job {
@@ -33,7 +40,11 @@ impl Job {
 
     fn line(&self) -> String {
         match self {
-            Job::Gen { target, seed, index } => format!("G\t{target}\t{seed}\t{index}"),
+            Job::Gen {
+                target,
+                seed,
+                index,
+            } => format!("G\t{target}\t{seed}\t{index}"),
             Job::File { target, path } => format!("F\t{target}\t{}", path.display()),
         }
     }
@@ -59,9 +70,8 @@ pub fn worker() {
         let Ok(line) = line else { break };
         let f: Vec<&str> = line.split('\t').collect();
         let job = match f.as_slice() {
-            ["G", t, seed, index] => by_name(t).and_then(|t| {
-                Some((t, generate(t, seed.parse().ok()?, index.parse().ok()?)))
-            }),
+            ["G", t, seed, index] => by_name(t)
+                .and_then(|t| Some((t, generate(t, seed.parse().ok()?, index.parse().ok()?)))),
             ["F", t, path] => by_name(t).and_then(|t| Some((t, std::fs::read(path).ok()?))),
             _ => None,
         };
@@ -113,14 +123,20 @@ fn spawn(exe: &Path) -> std::io::Result<Proc> {
             }
         }
     });
-    Ok(Proc { child, stdin, lines: rx })
+    Ok(Proc {
+        child,
+        stdin,
+        lines: rx,
+    })
 }
 
 fn death(child: &mut Child) -> String {
     use std::os::unix::process::ExitStatusExt;
     match child.wait() {
         Ok(s) => match (s.signal(), s.code()) {
-            (Some(6), _) => "abort (SIGABRT: a stack overflow, or an allocation that failed)".into(),
+            (Some(6), _) => {
+                "abort (SIGABRT: a stack overflow, or an allocation that failed)".into()
+            }
             (Some(11), _) => "segmentation fault (SIGSEGV)".into(),
             (Some(n), _) => format!("signal {n}"),
             (None, Some(c)) => format!("exit code {c}"),
@@ -132,7 +148,13 @@ fn death(child: &mut Child) -> String {
 
 /// Run `jobs` on `workers` worker processes; outcomes come back in job
 /// order. `progress` is called with each finished job's number.
-pub fn run(exe: &Path, jobs: &[Job], workers: usize, timeout: Duration, progress: &(dyn Fn(usize) + Sync)) -> Vec<Outcome> {
+pub fn run(
+    exe: &Path,
+    jobs: &[Job],
+    workers: usize,
+    timeout: Duration,
+    progress: &(dyn Fn(usize) + Sync),
+) -> Vec<Outcome> {
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<Outcome>>> = Mutex::new(vec![None; jobs.len()]);
     std::thread::scope(|s| {
@@ -156,7 +178,9 @@ pub fn run(exe: &Path, jobs: &[Job], workers: usize, timeout: Duration, progress
         }
     });
     let r = results.into_inner().unwrap();
-    r.into_iter().map(|o| o.unwrap_or(Outcome::Crash("not run".into()))).collect()
+    r.into_iter()
+        .map(|o| o.unwrap_or(Outcome::Crash("not run".into())))
+        .collect()
 }
 
 fn one(exe: &Path, w: &mut Option<Proc>, job: &Job, timeout: Duration) -> Outcome {
@@ -168,7 +192,10 @@ fn one(exe: &Path, w: &mut Option<Proc>, job: &Job, timeout: Duration) -> Outcom
             }
         }
         let p = w.as_mut().expect("worker");
-        if writeln!(p.stdin, "{}", job.line()).and_then(|_| p.stdin.flush()).is_err() {
+        if writeln!(p.stdin, "{}", job.line())
+            .and_then(|_| p.stdin.flush())
+            .is_err()
+        {
             // it died after its last job: start another and try once more
             let mut dead = w.take().expect("worker");
             let _ = death(&mut dead.child);
@@ -202,7 +229,16 @@ pub fn run_file(exe: &Path, target: &'static str, data: &[u8], timeout: Duration
     if std::fs::write(&path, data).is_err() {
         return Outcome::Crash("could not write a temporary file".into());
     }
-    let out = run(exe, &[Job::File { target, path: path.clone() }], 1, timeout, &|_| {});
+    let out = run(
+        exe,
+        &[Job::File {
+            target,
+            path: path.clone(),
+        }],
+        1,
+        timeout,
+        &|_| {},
+    );
     let _ = std::fs::remove_file(&path);
     out.into_iter().next().unwrap_or(Outcome::Hang)
 }

@@ -40,6 +40,11 @@ fn worker_isolation() {
     let o = pool::run_file(EXE.as_ref(), "js-run", b"for(;;){}", t);
     assert_eq!(o, Outcome::Ok, "{}", o.describe());
     let page = "<p>hello</p>".repeat(2000);
-    let o = pool::run_file(EXE.as_ref(), "layout", page.as_bytes(), Duration::from_millis(1));
+    let o = pool::run_file(
+        EXE.as_ref(),
+        "layout",
+        page.as_bytes(),
+        Duration::from_millis(1),
+    );
     assert_eq!(o, Outcome::Hang);
 }

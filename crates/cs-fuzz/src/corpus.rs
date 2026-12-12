@@ -48,7 +48,12 @@ impl ReplayReport {
 /// Replay every corpus file in workers.
 pub fn replay(exe: &Path, workers: usize, timeout: Duration) -> ReplayReport {
     let root = dir();
-    let mut r = ReplayReport { files: 0, unexpected: vec![], stale: vec![], errors: vec![] };
+    let mut r = ReplayReport {
+        files: 0,
+        unexpected: vec![],
+        stale: vec![],
+        errors: vec![],
+    };
     let mut known: BTreeMap<String, String> = BTreeMap::new();
     if let Ok(text) = std::fs::read_to_string(root.join("known.tsv")) {
         for (n, line) in text.lines().enumerate() {
@@ -58,7 +63,10 @@ pub fn replay(exe: &Path, workers: usize, timeout: Duration) -> ReplayReport {
             }
             let f: Vec<&str> = line.splitn(3, '\t').collect();
             if f.len() < 3 {
-                r.errors.push(format!("known.tsv line {}: want file, signature, reason", n + 1));
+                r.errors.push(format!(
+                    "known.tsv line {}: want file, signature, reason",
+                    n + 1
+                ));
                 continue;
             }
             known.insert(f[0].to_string(), f[1].to_string());
@@ -67,15 +75,23 @@ pub fn replay(exe: &Path, workers: usize, timeout: Duration) -> ReplayReport {
     let mut names = Vec::new();
     let mut jobs = Vec::new();
     let mut dirs: Vec<PathBuf> = match std::fs::read_dir(&root) {
-        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect(),
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect(),
         Err(e) => {
-            r.errors.push(format!("cannot read {}: {e}", root.display()));
+            r.errors
+                .push(format!("cannot read {}: {e}", root.display()));
             return r;
         }
     };
     dirs.sort();
     for d in dirs {
-        let tname = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let tname = d
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
         let Some(t) = by_name(&tname) else {
             r.errors.push(format!("corpus/{tname}: no such target"));
             continue;
@@ -90,7 +106,10 @@ pub fn replay(exe: &Path, workers: usize, timeout: Duration) -> ReplayReport {
             }
             let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             names.push(format!("{tname}/{fname}"));
-            jobs.push(Job::File { target: t.name, path: p });
+            jobs.push(Job::File {
+                target: t.name,
+                path: p,
+            });
         }
     }
     r.files = jobs.len();

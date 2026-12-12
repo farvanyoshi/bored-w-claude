@@ -16,10 +16,18 @@ pub fn minimize(input: &[u8], budget: usize, fails: &mut dyn FnMut(&[u8]) -> boo
         let mut chunk = lines.len() / 2;
         while chunk >= 1 && tries < budget {
             let mut i = 0;
-            let mut cur: Vec<Vec<u8>> = best.split_inclusive(|&b| b == b'\n').map(|l| l.to_vec()).collect();
+            let mut cur: Vec<Vec<u8>> = best
+                .split_inclusive(|&b| b == b'\n')
+                .map(|l| l.to_vec())
+                .collect();
             while i < cur.len() && tries < budget {
                 let end = (i + chunk).min(cur.len());
-                let cand: Vec<u8> = cur[..i].iter().chain(cur[end..].iter()).flatten().copied().collect();
+                let cand: Vec<u8> = cur[..i]
+                    .iter()
+                    .chain(cur[end..].iter())
+                    .flatten()
+                    .copied()
+                    .collect();
                 tries += 1;
                 if cand.len() < best.len() && fails(&cand) {
                     best = cand;

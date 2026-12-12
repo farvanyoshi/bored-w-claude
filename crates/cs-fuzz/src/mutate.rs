@@ -90,7 +90,12 @@ mod tests {
             let mut r = Rng::new(s);
             let mut d = seed.clone();
             for _ in 0..200 {
-                mutate(&mut d, &mut r, &[b"<b>", b"&amp;"], &[seed.clone()]);
+                mutate(
+                    &mut d,
+                    &mut r,
+                    &[b"<b>", b"&amp;"],
+                    std::slice::from_ref(&seed),
+                );
             }
             d
         };

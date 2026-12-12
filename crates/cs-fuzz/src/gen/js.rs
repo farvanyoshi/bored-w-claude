@@ -19,91 +19,344 @@ pub struct Js<'r> {
     loops: usize,
 }
 
-const VARS: &[&str] = &["a", "b", "c", "o", "s", "n", "arr", "f", "g", "m", "re", "p", "x"];
+const VARS: &[&str] = &[
+    "a", "b", "c", "o", "s", "n", "arr", "f", "g", "m", "re", "p", "x",
+];
 
 const NUMBERS: &[&str] = &[
-    "0", "-0", "1", "-1", "2", "3", "7", "10", "255", "256", "65535", "65536", "2147483647",
-    "2147483648", "-2147483649", "4294967295", "4294967296", "9007199254740991",
-    "9007199254740993", "1e21", "1e-7", "5e-324", "1.7976931348623157e308", "1e309", "0.1",
-    "0.5", "1.5", "-1.5", "NaN", "Infinity", "-Infinity", "0x10", "0o17", "0b101", "1_000",
-    ".5", "5.", "3.14159", "123456789012345678901234567890",
+    "0",
+    "-0",
+    "1",
+    "-1",
+    "2",
+    "3",
+    "7",
+    "10",
+    "255",
+    "256",
+    "65535",
+    "65536",
+    "2147483647",
+    "2147483648",
+    "-2147483649",
+    "4294967295",
+    "4294967296",
+    "9007199254740991",
+    "9007199254740993",
+    "1e21",
+    "1e-7",
+    "5e-324",
+    "1.7976931348623157e308",
+    "1e309",
+    "0.1",
+    "0.5",
+    "1.5",
+    "-1.5",
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "0x10",
+    "0o17",
+    "0b101",
+    "1_000",
+    ".5",
+    "5.",
+    "3.14159",
+    "123456789012345678901234567890",
 ];
 
 const STRINGS: &[&str] = &[
-    "''", "'a'", "'abc'", "'hello world'", "'0'", "'-1'", "'1e3'", "' 12 '", "'NaN'",
-    "'\\u0000'", "'\\ud800'", "'\\udc00'", "'\\ud83d\\ude00'", "'\\u{10FFFF}'", "'\\x41'",
-    "'é'", "'中文'", "'😀'", "'\\n\\r\\t'", "'a,b,c'", "'__proto__'", "'constructor'",
-    "'length'", "'toString'", "'valueOf'", "'then'", "'prototype'", "'<p>x</p>'",
-    "'İ'", "'ß'", "'ǅ'", "'ﬃ'", "'\\u2028'", "'a'.repeat(100)",
+    "''",
+    "'a'",
+    "'abc'",
+    "'hello world'",
+    "'0'",
+    "'-1'",
+    "'1e3'",
+    "' 12 '",
+    "'NaN'",
+    "'\\u0000'",
+    "'\\ud800'",
+    "'\\udc00'",
+    "'\\ud83d\\ude00'",
+    "'\\u{10FFFF}'",
+    "'\\x41'",
+    "'é'",
+    "'中文'",
+    "'😀'",
+    "'\\n\\r\\t'",
+    "'a,b,c'",
+    "'__proto__'",
+    "'constructor'",
+    "'length'",
+    "'toString'",
+    "'valueOf'",
+    "'then'",
+    "'prototype'",
+    "'<p>x</p>'",
+    "'İ'",
+    "'ß'",
+    "'ǅ'",
+    "'ﬃ'",
+    "'\\u2028'",
+    "'a'.repeat(100)",
 ];
 
 const METHODS_ANY: &[&str] = &["toString()", "valueOf()", "toLocaleString()", "constructor"];
 
 const METHODS_STR: &[&str] = &[
-    "length", "charAt(N)", "charCodeAt(N)", "codePointAt(N)", "at(N)", "indexOf(S)",
-    "lastIndexOf(S)", "includes(S)", "startsWith(S)", "endsWith(S)", "slice(N, N)",
-    "substring(N, N)", "substr(N, N)", "toUpperCase()", "toLowerCase()", "trim()",
-    "trimStart()", "padStart(N, S)", "padEnd(N, S)", "repeat(SMALL)", "split(S)",
-    "split(R)", "replace(R, S)", "replaceAll(S, S)", "replace(R, (m) => m + 1)", "match(R)",
-    "matchAll(RG)", "search(R)", "concat(S, N)", "normalize('NFC')", "localeCompare(S)",
-    "isWellFormed()", "toWellFormed()", "normalize()", "[Symbol.iterator]().next()",
+    "length",
+    "charAt(N)",
+    "charCodeAt(N)",
+    "codePointAt(N)",
+    "at(N)",
+    "indexOf(S)",
+    "lastIndexOf(S)",
+    "includes(S)",
+    "startsWith(S)",
+    "endsWith(S)",
+    "slice(N, N)",
+    "substring(N, N)",
+    "substr(N, N)",
+    "toUpperCase()",
+    "toLowerCase()",
+    "trim()",
+    "trimStart()",
+    "padStart(N, S)",
+    "padEnd(N, S)",
+    "repeat(SMALL)",
+    "split(S)",
+    "split(R)",
+    "replace(R, S)",
+    "replaceAll(S, S)",
+    "replace(R, (m) => m + 1)",
+    "match(R)",
+    "matchAll(RG)",
+    "search(R)",
+    "concat(S, N)",
+    "normalize('NFC')",
+    "localeCompare(S)",
+    "isWellFormed()",
+    "toWellFormed()",
+    "normalize()",
+    "[Symbol.iterator]().next()",
 ];
 
 const METHODS_ARR: &[&str] = &[
-    "length", "push(E)", "pop()", "shift()", "unshift(E)", "slice(N, N)", "splice(N, N, E)",
-    "concat(E, E)", "join(S)", "reverse()", "sort()", "sort((x, y) => x - y)", "indexOf(E)",
-    "lastIndexOf(E)", "includes(E)", "find((v) => v)", "findIndex((v) => !v)",
-    "findLast((v) => v)", "filter((v, i) => i % 2)", "map((v) => [v])", "flat(SMALL)",
-    "flatMap((v) => [v, v])", "reduce((x, y) => x + y, E)", "reduceRight((x, y) => [y, x])",
-    "every(Boolean)", "some(Number)", "forEach((v) => v)", "fill(E, N)", "copyWithin(N, N)",
-    "keys().next()", "entries().next()", "at(N)", "toSorted()", "toReversed()",
-    "with(0, E)", "toSpliced(N, N)", "length = SMALL", "length = 4294967295",
+    "length",
+    "push(E)",
+    "pop()",
+    "shift()",
+    "unshift(E)",
+    "slice(N, N)",
+    "splice(N, N, E)",
+    "concat(E, E)",
+    "join(S)",
+    "reverse()",
+    "sort()",
+    "sort((x, y) => x - y)",
+    "indexOf(E)",
+    "lastIndexOf(E)",
+    "includes(E)",
+    "find((v) => v)",
+    "findIndex((v) => !v)",
+    "findLast((v) => v)",
+    "filter((v, i) => i % 2)",
+    "map((v) => [v])",
+    "flat(SMALL)",
+    "flatMap((v) => [v, v])",
+    "reduce((x, y) => x + y, E)",
+    "reduceRight((x, y) => [y, x])",
+    "every(Boolean)",
+    "some(Number)",
+    "forEach((v) => v)",
+    "fill(E, N)",
+    "copyWithin(N, N)",
+    "keys().next()",
+    "entries().next()",
+    "at(N)",
+    "toSorted()",
+    "toReversed()",
+    "with(0, E)",
+    "toSpliced(N, N)",
+    "length = SMALL",
+    "length = 4294967295",
 ];
 
 const GLOBAL_CALLS: &[&str] = &[
-    "Math.max(E, E)", "Math.min(E)", "Math.floor(E)", "Math.round(E)", "Math.sqrt(E)",
-    "Math.pow(E, E)", "Math.abs(E)", "Math.sign(E)", "Math.trunc(E)", "Math.clz32(E)",
-    "Math.imul(E, E)", "Math.fround(E)", "Math.hypot(E, E)", "Math.atan2(E, E)",
-    "Number(E)", "String(E)", "Boolean(E)", "Object(E)", "Array(SMALL)", "Array.of(E, E)",
-    "Array.from(E)", "Array.isArray(E)", "parseInt(E, N)", "parseFloat(E)", "isNaN(E)",
-    "isFinite(E)", "Number.isInteger(E)", "Number.parseFloat(E)", "(E).toFixed(SMALL)",
-    "(N).toString(RADIX)", "(N).toPrecision(SMALL)", "(N).toExponential(SMALL)",
-    "JSON.stringify(E)", "JSON.stringify(E, null, N)", "JSON.parse(JSON.stringify(E))",
-    "JSON.parse(S)", "Object.keys(E)", "Object.values(E)", "Object.entries(E)",
-    "Object.assign({}, E)", "Object.freeze(E)", "Object.seal(E)", "Object.create(E)",
-    "Object.getPrototypeOf(E)", "Object.setPrototypeOf(E, E)", "Object.defineProperty(E, S, { value: E, writable: false })",
+    "Math.max(E, E)",
+    "Math.min(E)",
+    "Math.floor(E)",
+    "Math.round(E)",
+    "Math.sqrt(E)",
+    "Math.pow(E, E)",
+    "Math.abs(E)",
+    "Math.sign(E)",
+    "Math.trunc(E)",
+    "Math.clz32(E)",
+    "Math.imul(E, E)",
+    "Math.fround(E)",
+    "Math.hypot(E, E)",
+    "Math.atan2(E, E)",
+    "Number(E)",
+    "String(E)",
+    "Boolean(E)",
+    "Object(E)",
+    "Array(SMALL)",
+    "Array.of(E, E)",
+    "Array.from(E)",
+    "Array.isArray(E)",
+    "parseInt(E, N)",
+    "parseFloat(E)",
+    "isNaN(E)",
+    "isFinite(E)",
+    "Number.isInteger(E)",
+    "Number.parseFloat(E)",
+    "(E).toFixed(SMALL)",
+    "(N).toString(RADIX)",
+    "(N).toPrecision(SMALL)",
+    "(N).toExponential(SMALL)",
+    "JSON.stringify(E)",
+    "JSON.stringify(E, null, N)",
+    "JSON.parse(JSON.stringify(E))",
+    "JSON.parse(S)",
+    "Object.keys(E)",
+    "Object.values(E)",
+    "Object.entries(E)",
+    "Object.assign({}, E)",
+    "Object.freeze(E)",
+    "Object.seal(E)",
+    "Object.create(E)",
+    "Object.getPrototypeOf(E)",
+    "Object.setPrototypeOf(E, E)",
+    "Object.defineProperty(E, S, { value: E, writable: false })",
     "Object.defineProperty(E, S, { get() { return E; }, configurable: true })",
-    "Object.getOwnPropertyNames(E)", "Object.getOwnPropertyDescriptor(E, S)",
-    "Object.fromEntries([[S, E]])", "Object.is(E, E)", "Object.groupBy([E, E], (v) => typeof v)",
-    "Reflect.ownKeys(E)", "Reflect.has(E, S)", "Reflect.get(E, S)", "Reflect.apply(f, E, [E])",
-    "Reflect.construct(Array, [SMALL])", "Symbol(S)", "Symbol.for(S)", "Symbol.iterator",
-    "new Map([[E, E]])", "new Set([E, E])", "new WeakMap()", "new WeakSet()", "new WeakRef({})",
-    "new Date(N)", "new Date(S)", "Date.UTC(N, N)", "new Date(N).toISOString()",
-    "new Date(N).getTimezoneOffset()", "new Error(S)", "new TypeError(S, { cause: E })",
-    "new RangeError(S).stack", "new AggregateError([E])", "Promise.resolve(E)",
-    "Promise.reject(E).catch((e) => e)", "Promise.all([E, E])", "Promise.race([E])",
-    "Promise.allSettled([E])", "Promise.any([E])", "new Promise((r) => r(E))",
-    "queueMicrotask(() => E)", "String.fromCharCode(N, N)", "String.fromCodePoint(N)",
-    "String.raw`a\\b${E}`", "encodeURIComponent(S)", "decodeURIComponent(S)", "encodeURI(S)",
-    "decodeURI(S)", "escape(S)", "unescape(S)", "structuredClone(E)", "globalThis",
-    "Function.prototype.call.call(f, E)", "f.bind(E, E)", "f.apply(E, [E, E])", "f.length",
-    "f.name", "(function () { return arguments; })(E, E)", "new Function('a', 'return a')(E)",
-    "Atomics", "Intl", "new RegExp(S)", "new RegExp(S, 'g')", "RegExp.prototype.source",
-    "Array.prototype.concat.call(E, E)", "Number.MAX_SAFE_INTEGER", "Math.random() < 2",
+    "Object.getOwnPropertyNames(E)",
+    "Object.getOwnPropertyDescriptor(E, S)",
+    "Object.fromEntries([[S, E]])",
+    "Object.is(E, E)",
+    "Object.groupBy([E, E], (v) => typeof v)",
+    "Reflect.ownKeys(E)",
+    "Reflect.has(E, S)",
+    "Reflect.get(E, S)",
+    "Reflect.apply(f, E, [E])",
+    "Reflect.construct(Array, [SMALL])",
+    "Symbol(S)",
+    "Symbol.for(S)",
+    "Symbol.iterator",
+    "new Map([[E, E]])",
+    "new Set([E, E])",
+    "new WeakMap()",
+    "new WeakSet()",
+    "new WeakRef({})",
+    "new Date(N)",
+    "new Date(S)",
+    "Date.UTC(N, N)",
+    "new Date(N).toISOString()",
+    "new Date(N).getTimezoneOffset()",
+    "new Error(S)",
+    "new TypeError(S, { cause: E })",
+    "new RangeError(S).stack",
+    "new AggregateError([E])",
+    "Promise.resolve(E)",
+    "Promise.reject(E).catch((e) => e)",
+    "Promise.all([E, E])",
+    "Promise.race([E])",
+    "Promise.allSettled([E])",
+    "Promise.any([E])",
+    "new Promise((r) => r(E))",
+    "queueMicrotask(() => E)",
+    "String.fromCharCode(N, N)",
+    "String.fromCodePoint(N)",
+    "String.raw`a\\b${E}`",
+    "encodeURIComponent(S)",
+    "decodeURIComponent(S)",
+    "encodeURI(S)",
+    "decodeURI(S)",
+    "escape(S)",
+    "unescape(S)",
+    "structuredClone(E)",
+    "globalThis",
+    "Function.prototype.call.call(f, E)",
+    "f.bind(E, E)",
+    "f.apply(E, [E, E])",
+    "f.length",
+    "f.name",
+    "(function () { return arguments; })(E, E)",
+    "new Function('a', 'return a')(E)",
+    "Atomics",
+    "Intl",
+    "new RegExp(S)",
+    "new RegExp(S, 'g')",
+    "RegExp.prototype.source",
+    "Array.prototype.concat.call(E, E)",
+    "Number.MAX_SAFE_INTEGER",
+    "Math.random() < 2",
 ];
 
 const REGEX: &[&str] = &[
-    "/a/", "/a|b/g", "/(a)(b)?/", "/^\\d+$/", "/\\w+/g", "/[a-z]+/gi", "/(?<y>\\d{4})-(?<m>\\d\\d)/",
-    "/(a*)*b/", "/(?=a)a/", "/(?<!a)b/", "/(?<=x)y/", "/\\bx\\b/", "/./su", "/\\p{L}+/u",
-    "/[\\u{1F600}-\\u{1F64F}]/u", "/(a)\\1/", "/\\k<n>(?<n>a)/", "/x*?/y", "/$/m", "/[^]/",
-    "/(?:)/", "/a{2,3}/", "/a{3,}?/", "/[\\d-z]/", "/\\cJ/", "/\\0/", "/[\\b]/", "/a/d",
+    "/a/",
+    "/a|b/g",
+    "/(a)(b)?/",
+    "/^\\d+$/",
+    "/\\w+/g",
+    "/[a-z]+/gi",
+    "/(?<y>\\d{4})-(?<m>\\d\\d)/",
+    "/(a*)*b/",
+    "/(?=a)a/",
+    "/(?<!a)b/",
+    "/(?<=x)y/",
+    "/\\bx\\b/",
+    "/./su",
+    "/\\p{L}+/u",
+    "/[\\u{1F600}-\\u{1F64F}]/u",
+    "/(a)\\1/",
+    "/\\k<n>(?<n>a)/",
+    "/x*?/y",
+    "/$/m",
+    "/[^]/",
+    "/(?:)/",
+    "/a{2,3}/",
+    "/a{3,}?/",
+    "/[\\d-z]/",
+    "/\\cJ/",
+    "/\\0/",
+    "/[\\b]/",
+    "/a/d",
     "/[\\p{Emoji}--\\p{ASCII}]/v",
 ];
 
-const ASSIGN_OPS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="];
+const ASSIGN_OPS: &[&str] = &[
+    "=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=",
+    "??=",
+];
 const BIN_OPS: &[&str] = &[
-    "+", "-", "*", "/", "%", "**", "<<", ">>", ">>>", "&", "|", "^", "&&", "||", "??", "==",
-    "!=", "===", "!==", "<", ">", "<=", ">=", "in", "instanceof", ",",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "**",
+    "<<",
+    ">>",
+    ">>>",
+    "&",
+    "|",
+    "^",
+    "&&",
+    "||",
+    "??",
+    "==",
+    "!=",
+    "===",
+    "!==",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "in",
+    "instanceof",
+    ",",
 ];
 const UN_OPS: &[&str] = &["!", "-", "+", "~", "typeof ", "void ", "delete "];
 
@@ -151,16 +404,60 @@ const DOM_EXPR: &[&str] = &[
 ];
 
 const TAGS: &[&str] = &[
-    "'div'", "'span'", "'p'", "'table'", "'tr'", "'td'", "'ul'", "'li'", "'a'", "'img'",
-    "'input'", "'select'", "'option'", "'textarea'", "'button'", "'form'", "'pre'", "'br'",
-    "'template'", "'svg'", "'canvas'", "'iframe'", "'script'", "'style'", "'b'", "'x-y'", "''",
+    "'div'",
+    "'span'",
+    "'p'",
+    "'table'",
+    "'tr'",
+    "'td'",
+    "'ul'",
+    "'li'",
+    "'a'",
+    "'img'",
+    "'input'",
+    "'select'",
+    "'option'",
+    "'textarea'",
+    "'button'",
+    "'form'",
+    "'pre'",
+    "'br'",
+    "'template'",
+    "'svg'",
+    "'canvas'",
+    "'iframe'",
+    "'script'",
+    "'style'",
+    "'b'",
+    "'x-y'",
+    "''",
     "'1'",
 ];
 
 const SELECTORS: &[&str] = &[
-    "'*'", "'p'", "'div > p'", "'.a'", "'#a'", "'[x]'", "'p:first-child'", "'li:nth-child(2n+1)'",
-    "':not(p)'", "':is(a, b)'", "':where(p)'", "'a ~ b'", "'a + b'", "':root'", "':empty'",
-    "'::before'", "'p:has(b)'", "'[x=\"1\" i]'", "':hover'", "'body *'", "'('", "''", "'p,'",
+    "'*'",
+    "'p'",
+    "'div > p'",
+    "'.a'",
+    "'#a'",
+    "'[x]'",
+    "'p:first-child'",
+    "'li:nth-child(2n+1)'",
+    "':not(p)'",
+    "':is(a, b)'",
+    "':where(p)'",
+    "'a ~ b'",
+    "'a + b'",
+    "':root'",
+    "':empty'",
+    "'::before'",
+    "'p:has(b)'",
+    "'[x=\"1\" i]'",
+    "':hover'",
+    "'body *'",
+    "'('",
+    "''",
+    "'p,'",
 ];
 
 impl<'r> Js<'r> {
@@ -247,7 +544,8 @@ impl<'r> Js<'r> {
                 self.loops += 1;
                 let i = format!("i{}", self.depth);
                 let k = self.rng.range(0, 20);
-                self.out.push_str(&format!("for (let {i} = 0; {i} < {k}; {i}++) "));
+                self.out
+                    .push_str(&format!("for (let {i} = 0; {i} < {k}; {i}++) "));
                 self.loop_body();
                 self.loops -= 1;
             }
@@ -255,8 +553,18 @@ impl<'r> Js<'r> {
                 self.loops += 1;
                 let v = self.var();
                 let kind = *self.rng.pick(&["of", "in"]);
-                self.out.push_str(&format!("for (const k{} {kind} ", self.depth));
-                let it = *self.rng.pick(&["arr", "s", "o", "m", "g()", "c", "[...s]", "Object.entries(o)"]);
+                self.out
+                    .push_str(&format!("for (const k{} {kind} ", self.depth));
+                let it = *self.rng.pick(&[
+                    "arr",
+                    "s",
+                    "o",
+                    "m",
+                    "g()",
+                    "c",
+                    "[...s]",
+                    "Object.entries(o)",
+                ]);
                 self.out.push_str(it);
                 self.out.push_str(") ");
                 let _ = v;
@@ -268,7 +576,8 @@ impl<'r> Js<'r> {
                 let w = format!("w{}", self.depth);
                 let k = self.rng.range(0, 10);
                 if self.rng.chance(1, 2) {
-                    self.out.push_str(&format!("{{ let {w} = 0; while ({w}++ < {k}) "));
+                    self.out
+                        .push_str(&format!("{{ let {w} = 0; while ({w}++ < {k}) "));
                     self.loop_body();
                     self.out.push_str(" }");
                 } else {
@@ -282,7 +591,11 @@ impl<'r> Js<'r> {
                 self.out.push_str("try ");
                 self.block(4);
                 if self.rng.chance(3, 4) {
-                    self.out.push_str(if self.rng.chance(1, 2) { " catch (e) " } else { " catch " });
+                    self.out.push_str(if self.rng.chance(1, 2) {
+                        " catch (e) "
+                    } else {
+                        " catch "
+                    });
                     self.block(2);
                     if self.rng.chance(1, 4) {
                         self.out.push_str(" finally ");
@@ -321,7 +634,7 @@ impl<'r> Js<'r> {
                 self.out.push(';');
             }
             15 if self.in_loop => {
-                self.out.push_str(*self.rng.pick(&["break;", "continue;"]));
+                self.out.push_str(self.rng.pick(&["break;", "continue;"]));
             }
             16 => {
                 self.out.push_str("throw ");
@@ -338,7 +651,9 @@ impl<'r> Js<'r> {
                     "{ arr: [q1, { x: q2 } = {}] = [] }",
                     "{ [s]: q1 }",
                 ]);
-                self.out.push_str(&format!("try {{ let {pat} = {v}; {v} = [q1]; }} catch (e) {{}}"));
+                self.out.push_str(&format!(
+                    "try {{ let {pat} = {v}; {v} = [q1]; }} catch (e) {{}}"
+                ));
             }
             18 => {
                 // a labeled loop with break and continue by label
@@ -402,14 +717,26 @@ impl<'r> Js<'r> {
     }
 
     fn function_body(&mut self, generator: bool, is_async: bool) {
-        let save = (self.in_fn, self.in_gen, self.in_async, self.in_loop, self.loops);
+        let save = (
+            self.in_fn,
+            self.in_gen,
+            self.in_async,
+            self.in_loop,
+            self.loops,
+        );
         self.in_fn = true;
         self.in_gen = generator;
         self.in_async = is_async;
         self.in_loop = false;
         self.loops = 0;
         self.block(4);
-        (self.in_fn, self.in_gen, self.in_async, self.in_loop, self.loops) = save;
+        (
+            self.in_fn,
+            self.in_gen,
+            self.in_async,
+            self.in_loop,
+            self.loops,
+        ) = save;
     }
 
     fn function_decl(&mut self) {
@@ -430,13 +757,21 @@ impl<'r> Js<'r> {
         let name = *self.rng.pick(&["C", "D", "E2"]);
         self.out.push_str(&format!("class {name}"));
         if self.rng.chance(1, 2) {
-            self.out.push_str(*self.rng.pick(&[" extends Array", " extends Error", " extends Object", " extends (class {})", " extends null", " extends Map"]));
+            self.out.push_str(self.rng.pick(&[
+                " extends Array",
+                " extends Error",
+                " extends Object",
+                " extends (class {})",
+                " extends null",
+                " extends Map",
+            ]));
         }
         self.out.push_str(" { ");
         for _ in 0..self.rng.range(0, 5) {
             match self.rng.below(8) {
                 0 => {
-                    self.out.push_str("constructor(...args) { try { super(...args); } catch (e) {} ");
+                    self.out
+                        .push_str("constructor(...args) { try { super(...args); } catch (e) {} ");
                     self.out.push_str("this.q = ");
                     self.expr();
                     self.out.push_str("; } ");
@@ -520,7 +855,14 @@ impl<'r> Js<'r> {
             11 => {
                 self.out.push('(');
                 if self.rng.chance(1, 2) {
-                    self.out.push_str(*self.rng.pick(&["arr", "c", "[]", "[1, , 3]", "new Array(5)", "Array.from({ length: 3 })"]));
+                    self.out.push_str(self.rng.pick(&[
+                        "arr",
+                        "c",
+                        "[]",
+                        "[1, , 3]",
+                        "new Array(5)",
+                        "Array.from({ length: 3 })",
+                    ]));
                 } else {
                     self.array();
                 }
@@ -581,7 +923,10 @@ impl<'r> Js<'r> {
                     }
                     _ => {
                         self.out.push_str("new ");
-                        self.out.push_str(*self.rng.pick(&["f", "Object", "Array", "Map", "Set", "Date", "Error", "Promise", "RegExp", "Boolean", "Number", "String"]));
+                        self.out.push_str(self.rng.pick(&[
+                            "f", "Object", "Array", "Map", "Set", "Date", "Error", "Promise",
+                            "RegExp", "Boolean", "Number", "String",
+                        ]));
                         self.out.push('(');
                         self.args();
                         self.out.push(')');
@@ -597,12 +942,13 @@ impl<'r> Js<'r> {
             }
             15 => {
                 let v = self.var();
-                self.out.push_str(*self.rng.pick(&["++", "--", ""]));
+                self.out.push_str(self.rng.pick(&["++", "--", ""]));
                 self.out.push_str(v);
-                self.out.push_str(*self.rng.pick(&["++", "--", ".length", ".k", "[0]"]));
+                self.out
+                    .push_str(self.rng.pick(&["++", "--", ".length", ".k", "[0]"]));
             }
             16 if self.in_gen => {
-                self.out.push_str(*self.rng.pick(&["(yield ", "(yield* "]));
+                self.out.push_str(self.rng.pick(&["(yield ", "(yield* "]));
                 if self.out.ends_with("yield* ") {
                     self.out.push_str("[1, 2])");
                 } else {
@@ -638,7 +984,7 @@ impl<'r> Js<'r> {
             }
             if self.rng.chance(1, 6) {
                 self.out.push_str("...");
-                self.out.push_str(*self.rng.pick(&["arr", "s", "[]", "c"]));
+                self.out.push_str(self.rng.pick(&["arr", "s", "[]", "c"]));
             } else {
                 self.expr();
             }
@@ -755,7 +1101,18 @@ impl<'r> Js<'r> {
                 self.out.push_str(v);
             }
             8 => {
-                let v = *self.rng.pick(&["true", "false", "null", "undefined", "this", "NaN", "globalThis", "x", "Symbol()", "10n"]);
+                let v = *self.rng.pick(&[
+                    "true",
+                    "false",
+                    "null",
+                    "undefined",
+                    "this",
+                    "NaN",
+                    "globalThis",
+                    "x",
+                    "Symbol()",
+                    "10n",
+                ]);
                 self.out.push_str(v);
             }
             9 => self.array(),
@@ -775,12 +1132,12 @@ impl<'r> Js<'r> {
                         }
                         2 => {
                             self.out.push_str("...");
-                            self.out.push_str(*self.rng.pick(&["o", "arr", "s", "null"]));
+                            self.out.push_str(self.rng.pick(&["o", "arr", "s", "null"]));
                         }
                         3 => self.out.push_str("get g2() { return 1; }"),
                         4 => self.out.push_str("__proto__: arr"),
                         5 => self.out.push_str("m2() { return super.toString; }"),
-                        _ => self.out.push_str("s"),
+                        _ => self.out.push('s'),
                     }
                     self.out.push_str(", ");
                 }
@@ -795,11 +1152,21 @@ impl<'r> Js<'r> {
                 let v = self.var();
                 self.out.push_str(v);
                 self.out.push('.');
-                self.out.push_str(*self.rng.pick(METHODS_ANY));
+                self.out.push_str(self.rng.pick(METHODS_ANY));
                 self.out.push(')');
             }
             _ => {
-                let v = *self.rng.pick(&["o.k", "o.arr[1][0]", "c[0]", "arr[5].x", "s[0]", "s.length", "m.size", "o?.n?.z", "c.at(-1)"]);
+                let v = *self.rng.pick(&[
+                    "o.k",
+                    "o.arr[1][0]",
+                    "c[0]",
+                    "arr[5].x",
+                    "s[0]",
+                    "s.length",
+                    "m.size",
+                    "o?.n?.z",
+                    "c.at(-1)",
+                ]);
                 self.out.push_str(v);
             }
         }

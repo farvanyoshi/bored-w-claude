@@ -59,7 +59,10 @@ impl Outcome {
         let f: Vec<&str> = s.splitn(3, '\t').collect();
         match f[0] {
             "ok" => Outcome::Ok,
-            "panic" => Outcome::Panic(f.get(1).unwrap_or(&"").to_string(), f.get(2).unwrap_or(&"").to_string()),
+            "panic" => Outcome::Panic(
+                f.get(1).unwrap_or(&"").to_string(),
+                f.get(2).unwrap_or(&"").to_string(),
+            ),
             "wrong" => Outcome::Wrong(f.get(1).unwrap_or(&"").to_string()),
             "crash" => Outcome::Crash(f.get(1).unwrap_or(&"").to_string()),
             "hang" => Outcome::Hang,
@@ -136,6 +139,9 @@ mod tests {
             let back = Outcome::decode(&o.encode());
             assert_eq!(back.signature(), o.signature());
         }
-        assert_eq!(Outcome::Wrong("url round trip: x".into()).signature(), "wrong: url round trip");
+        assert_eq!(
+            Outcome::Wrong("url round trip: x".into()).signature(),
+            "wrong: url round trip"
+        );
     }
 }

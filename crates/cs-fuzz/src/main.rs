@@ -42,7 +42,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         seed: 1,
         iters: 1000,
         targets: TARGETS.iter().collect(),
-        jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2),
+        jobs: std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2),
         timeout: 20,
         out: PathBuf::from("target/fuzz"),
         minimize: true,
@@ -99,15 +101,25 @@ fn go(args: &[String]) -> Result<ExitCode, String> {
             };
             let r = campaign::run(&c, &exe);
             print!("{}", r.log);
-            Ok(if r.findings.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+            Ok(if r.findings.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         "replay" => {
             let r = corpus::replay(&exe, o.jobs, timeout);
             print!("{}", r.report());
-            Ok(if r.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+            Ok(if r.ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         "min" => {
-            let [t, file] = o.rest.as_slice() else { return Err("usage: min TARGET FILE [-o OUT]".into()) };
+            let [t, file] = o.rest.as_slice() else {
+                return Err("usage: min TARGET FILE [-o OUT]".into());
+            };
             let t = target(t)?;
             let input = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
             let first = pool::run_file(&exe, t.name, &input, timeout);
@@ -115,27 +127,46 @@ fn go(args: &[String]) -> Result<ExitCode, String> {
                 return Err("the input does not fail".into());
             }
             let sig = first.signature();
-            let small = minimize(&input, 2000, &mut |c| pool::run_file(&exe, t.name, c, timeout).signature() == sig);
-            let out = o.output.unwrap_or_else(|| PathBuf::from(format!("{file}.min")));
+            let small = minimize(&input, 2000, &mut |c| {
+                pool::run_file(&exe, t.name, c, timeout).signature() == sig
+            });
+            let out = o
+                .output
+                .unwrap_or_else(|| PathBuf::from(format!("{file}.min")));
             std::fs::write(&out, &small).map_err(|e| format!("{}: {e}", out.display()))?;
-            println!("{} -> {} bytes, {}: {sig}", input.len(), small.len(), out.display());
+            println!(
+                "{} -> {} bytes, {}: {sig}",
+                input.len(),
+                small.len(),
+                out.display()
+            );
             Ok(ExitCode::SUCCESS)
         }
         "show" => {
-            let [t, seed, index] = o.rest.as_slice() else { return Err("usage: show TARGET SEED INDEX".into()) };
+            let [t, seed, index] = o.rest.as_slice() else {
+                return Err("usage: show TARGET SEED INDEX".into());
+            };
             let t = target(t)?;
             let seed = seed.parse().map_err(|_| "bad seed")?;
             let index = index.parse().map_err(|_| "bad index")?;
-            std::io::stdout().write_all(&pool::generate(t, seed, index)).map_err(|e| e.to_string())?;
+            std::io::stdout()
+                .write_all(&pool::generate(t, seed, index))
+                .map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
         "try" => {
-            let [t, file] = o.rest.as_slice() else { return Err("usage: try TARGET FILE".into()) };
+            let [t, file] = o.rest.as_slice() else {
+                return Err("usage: try TARGET FILE".into());
+            };
             let t = target(t)?;
             let input = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
             let r = pool::run_file(&exe, t.name, &input, timeout);
             println!("{}", r.describe());
-            Ok(if r.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+            Ok(if r.is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         "list" => {
             for t in TARGETS {
