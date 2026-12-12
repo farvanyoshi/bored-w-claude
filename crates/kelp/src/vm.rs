@@ -339,6 +339,13 @@ pub struct Vm {
     /// [`MAX_STRING_LEN`] unless the embedder lowers it.
     pub max_string_len: usize,
     pub terminating: bool,
+    /// The embedder's memory budget: true when the process is over it.
+    /// Checked with the deadline: over it, a collection is asked for, and
+    /// if that does not help the script is stopped with "Out of memory".
+    pub over_memory: Option<fn() -> bool>,
+    /// Checks in a row that found the process over the budget; the first
+    /// asks for a collection, and a few more give it time to run.
+    memory_pressed: u8,
     /// Calls since the limits were last checked (loops count separately).
     call_ticks: u32,
     /// Promises rejected without a handler (reported by the host).
@@ -444,6 +451,8 @@ impl Vm {
             deadline: None,
             max_string_len: MAX_STRING_LEN,
             terminating: false,
+            over_memory: None,
+            memory_pressed: 0,
             call_ticks: 0,
             unhandled: Vec::new(),
             temp_roots: Vec::new(),
@@ -2605,6 +2614,19 @@ impl Vm {
             if *b == 0 {
                 self.terminating = true;
                 return self.throw(ErrKind::Range, "Script ran too long");
+            }
+        }
+        if let Some(over) = self.over_memory {
+            if !over() {
+                self.memory_pressed = 0;
+            } else if self.memory_pressed < 4 {
+                // over: have the next safe point collect, and look again
+                // at the next checks
+                self.memory_pressed += 1;
+                self.heap.since_gc = self.heap.threshold;
+            } else {
+                self.terminating = true;
+                return self.throw(ErrKind::Range, "Out of memory");
             }
         }
         Ok(())

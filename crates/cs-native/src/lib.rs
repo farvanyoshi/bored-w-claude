@@ -17,6 +17,11 @@ mod tab;
 #[cfg(test)]
 mod tests;
 
+// tests of the memory budget (F9) need heap bytes counted
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: cs_mem::Counting = cs_mem::Counting;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};

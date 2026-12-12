@@ -13,6 +13,14 @@ use std::time::Duration;
 use cs_api::{Engine, Viewport};
 use session::{Session, SessionOptions};
 
+// Counts heap bytes for the native engine's memory budget (F9).
+#[global_allocator]
+static ALLOC: cs_mem::Counting = cs_mem::Counting;
+
+fn set_memory_limit(mib: usize) {
+    cs_mem::set_limit(mib.saturating_mul(1 << 20));
+}
+
 fn main() {
     // Chromium re-executes this binary for its renderer/GPU/utility
     // processes; those must not run any of our code.
@@ -31,6 +39,11 @@ fn main() {
             std::process::exit(if e.is_empty() { 0 } else { 2 });
         }
     };
+
+    cs_mem::set_limit(cs_mem::DEFAULT_LIMIT);
+    if let Some(m) = args.memory_limit {
+        set_memory_limit(m);
+    }
 
     if args.demo {
         let session = start_session(&args);
@@ -123,6 +136,11 @@ fn main() {
     if !args.fps_given {
         if let Some(f) = config.num::<u32>("fps") {
             args.fps = f;
+        }
+    }
+    if args.memory_limit.is_none() {
+        if let Some(m) = config.num::<usize>("memory_limit") {
+            set_memory_limit(m);
         }
     }
     if config.flag("dither") == Some(false) {

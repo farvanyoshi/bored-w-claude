@@ -352,6 +352,7 @@ impl<'a> Builder<'a> {
     }
 
     fn element_box(&self, el: NodeId, style: Arc<ComputedStyle>) -> Option<LBox> {
+        cs_mem::check();
         let tag = self.doc.tag(el).unwrap_or("").to_string();
         let d = style.display;
         if d == Display::None {

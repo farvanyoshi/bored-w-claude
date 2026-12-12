@@ -11,6 +11,7 @@ repository = "https://github.com/farvanyoshi/bored-w-claude"
 
 [workspace.dependencies]
 cs-api = { path = "crates/cs-api" }
+cs-mem = { path = "crates/cs-mem" }
 cs-codec = { path = "crates/cs-codec" }
 cs-term = { path = "crates/cs-term" }
 cs-cef = { path = "crates/cs-cef" }

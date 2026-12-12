@@ -354,6 +354,7 @@ zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
 homepage = https://news.ycombinator.com
 dither = true
+memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
 ```
 
 ## Command line

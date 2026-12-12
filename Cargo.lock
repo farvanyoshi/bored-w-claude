@@ -154,6 +154,7 @@ dependencies = [
  "cs-api",
  "cs-cef",
  "cs-codec",
+ "cs-mem",
  "cs-native",
  "cs-term",
  "libc",
@@ -297,6 +298,9 @@ dependencies = [
 [[package]]
 name = "cs-dom"
 version = "0.1.0"
+dependencies = [
+ "cs-mem",
+]
 
 [[package]]
 name = "cs-font"
@@ -315,6 +319,7 @@ name = "cs-html"
 version = "0.1.0"
 dependencies = [
  "cs-dom",
+ "cs-mem",
 ]
 
 [[package]]
@@ -325,7 +330,12 @@ dependencies = [
  "cs-dom",
  "cs-font",
  "cs-html",
+ "cs-mem",
 ]
+
+[[package]]
+name = "cs-mem"
+version = "0.1.0"
 
 [[package]]
 name = "cs-native"
@@ -339,6 +349,7 @@ dependencies = [
  "cs-gfx",
  "cs-html",
  "cs-layout",
+ "cs-mem",
  "cs-net",
  "cs-paint",
  "kelp",

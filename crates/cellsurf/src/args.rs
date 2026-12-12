@@ -13,6 +13,8 @@ pub struct Args {
     /// `--fps` was given (it then wins over the config file's `fps`).
     pub fps_given: bool,
     pub zoom: Option<f32>,
+    /// `--memory-limit` in MiB (0 = no limit).
+    pub memory_limit: Option<usize>,
     pub demo: bool,
     pub dump_png: Option<String>,
     pub dump_layout: Option<String>,
@@ -39,6 +41,8 @@ usage: cellsurf [OPTIONS] [URL]
   --no-dither                disable Sixel ordered dithering
   --fps N                    maximum frames per second (default 30)
   --zoom F                   initial page zoom, 0.25 to 5 or 25 to 500 (%)
+  --memory-limit MIB         native engine: heap a page may grow the browser to
+                             before it is stopped (default 1024, 0 = none)
                              (default 1.0)
   --profile DIR              Chromium profile directory
   --temp-profile             throw-away profile (deleted on exit)
@@ -70,6 +74,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         fps: 30,
         fps_given: false,
         zoom: None,
+        memory_limit: None,
         demo: false,
         dump_png: None,
         dump_layout: None,
@@ -105,6 +110,13 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                     val("--zoom")?
                         .parse()
                         .map_err(|_| "--zoom expects a number")?,
+                )
+            }
+            "--memory-limit" => {
+                a.memory_limit = Some(
+                    val("--memory-limit")?
+                        .parse()
+                        .map_err(|_| "--memory-limit expects a number of MiB")?,
                 )
             }
             "--demo" => a.demo = true,

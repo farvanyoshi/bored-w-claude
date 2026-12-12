@@ -33,8 +33,26 @@ pub enum RawKind {
     PlainText,
 }
 
+/// Most input one document (or one `innerHTML` value) may have, in bytes
+/// of text, `document.write` included (F9). Text past it is dropped.
+pub const MAX_INPUT: usize = 64 << 20;
+
+/// `s` cut to at most `max` bytes, at a character boundary.
+pub fn clip(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 pub struct Tokenizer {
     input: String,
+    /// Input was dropped at [`MAX_INPUT`].
+    pub clipped: bool,
     pos: usize,
     raw: Option<(String, RawKind)>,
     pending: Vec<Token>,
@@ -177,8 +195,10 @@ fn decode_one(s: &str, in_attr: bool) -> Option<(String, usize)> {
 
 impl Tokenizer {
     pub fn new(input: &str) -> Tokenizer {
+        let clipped = input.len() > MAX_INPUT;
         Tokenizer {
-            input: preprocess(input),
+            input: preprocess(clip(input, MAX_INPUT)),
+            clipped,
             pos: 0,
             raw: None,
             pending: Vec::new(),
@@ -199,7 +219,11 @@ impl Tokenizer {
     /// Insert `s` at byte offset `at` (≥ the read position); returns the
     /// offset just after it.
     pub fn insert_at(&mut self, at: usize, s: &str) -> usize {
-        let s = preprocess(s);
+        let room = MAX_INPUT.saturating_sub(self.input.len());
+        if s.len() > room {
+            self.clipped = true;
+        }
+        let s = preprocess(clip(s, room));
         let at = at.clamp(self.pos, self.input.len());
         self.input.insert_str(at, &s);
         at + s.len()
@@ -518,6 +542,22 @@ impl Tokenizer {
 
 #[cfg(test)]
 mod tests {
+
+    /// F9: input is held to MAX_INPUT, `document.write` included, and is
+    /// cut at a character boundary.
+    #[test]
+    fn input_is_clipped() {
+        assert_eq!(clip("aé", 2), "a");
+        assert_eq!(clip("aé", 3), "aé");
+        let mut t = Tokenizer::new("<p>");
+        assert!(!t.clipped);
+        let big = "x".repeat(MAX_INPUT);
+        let end = t.insert_at(3, &big);
+        assert!(t.clipped);
+        assert_eq!(end, MAX_INPUT);
+        assert_eq!(t.insert_at(end, "more"), end, "nothing more is taken");
+    }
+
     use super::*;
 
     fn all(s: &str) -> Vec<Token> {

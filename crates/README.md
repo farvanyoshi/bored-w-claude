@@ -39,6 +39,7 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 | [`cs-net`](cs-net/) | URLs, HTTP/1.1, TLS (rustls), cookies, proxies, charsets, fetch worker pool |
 | [`cs-html`](cs-html/) | HTML tokenizer, tree builder (resumable at `</script>`), serializer |
 | [`cs-dom`](cs-dom/) | the arena DOM |
+| [`cs-mem`](cs-mem/) | heap accounting (the binary's counting allocator) and the per-page memory budget |
 | [`cs-css`](cs-css/) | CSS tokenizer, parser, selectors, values, media queries, cascade |
 | [`cs-layout`](cs-layout/) | block, inline, float, positioning, flex, table layout → fragments |
 | [`cs-paint`](cs-paint/) | paints fragments in stacking order |

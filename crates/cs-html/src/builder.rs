@@ -292,7 +292,13 @@ impl Parser {
         if self.done {
             return Step::Done;
         }
+        let mut n = 0u32;
         loop {
+            // the memory budget (F9), every few thousand tokens
+            n = n.wrapping_add(1);
+            if n & 0xFFF == 0 {
+                cs_mem::check();
+            }
             let tok = match self.reprocess.take() {
                 Some(t) => t,
                 None => self.tokenizer.next_token(),
@@ -310,6 +316,11 @@ impl Parser {
 
     pub fn is_done(&self) -> bool {
         self.done
+    }
+
+    /// Was input dropped at [`crate::tokenizer::MAX_INPUT`]?
+    pub fn input_clipped(&self) -> bool {
+        self.tokenizer.clipped
     }
 
     /// `document.write`: insert markup at the current position (after
@@ -1552,7 +1563,10 @@ impl Parser {
             "title" | "textarea" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script"
         ) {
             // raw context: the whole input is text
-            let t = doc.create_text(&crate::tokenizer::preprocess(html));
+            let t = doc.create_text(&crate::tokenizer::preprocess(crate::tokenizer::clip(
+                html,
+                crate::tokenizer::MAX_INPUT,
+            )));
             return vec![t];
         }
         loop {

@@ -906,6 +906,79 @@ fn engine_failures_are_contained_to_the_page() {
     assert_eq!(h.js("document.title"), "other");
 }
 
+/// F9: a page that would use up memory is stopped, and the browser, the
+/// tab and other tabs go on. The limit is per thread (each test runs its
+/// tabs on its own thread), so parallel tests don't count each other.
+#[test]
+fn memory_limits_stop_the_page_not_the_browser() {
+    crate::js::set_task_budget(Duration::from_millis(500));
+    let text = format!("<p>{}", "x".repeat(20 << 20));
+    let dir = fixture(&[
+        ("other.html", "<!doctype html><title>other</title><p>other"),
+        // 20 MB of text: its glyphs alone would take 1.3 GB
+        ("text.html", text.as_str()),
+        // the document grows past the node cap
+        ("write.html", r#"<p>a<script>var s = "<p>x</p>".repeat(1e5); for (;;) document.write(s)</script>"#),
+        // each clone doubles the body
+        (
+            "clone.html",
+            "<p>a<script>for (var i = 0; i < 40; i++) document.body.appendChild(document.body.cloneNode(true))</script>",
+        ),
+        // the script heap grows without end
+        (
+            "heap.html",
+            "<p>a<script>var a = []; for (;;) a.push('x'.repeat(1 << 20) + a.length)</script>",
+        ),
+        // markup over 64 MiB is refused, and the page can catch that
+        (
+            "inner.html",
+            "<title>t</title><p>a<script>try { document.body.innerHTML = '<b>x</b>'.repeat(9 << 20) } catch (e) { document.title = e.name }</script>",
+        ),
+    ]);
+    let base = format!("file://{}", dir.display());
+    let mut h = H::open_url(
+        &format!("{base}/other.html"),
+        dir.clone(),
+        NativeOptions::default(),
+    );
+    let mut second = h.open_tab(&format!("{base}/other.html"));
+    cs_mem::set_thread_limit(256 << 20);
+
+    for page in ["text", "write", "clone", "heap"] {
+        h.events.clear();
+        h.tab.navigate(&format!("{base}/{page}.html"));
+        h.wait(&format!("{page} to be stopped"), |h| {
+            h.events
+                .iter()
+                .any(|e| matches!(e, TabEvent::Crashed(m) if cs_mem::is_oom(m)))
+        });
+        h.wait("the failure page", |h| h.core.borrow().is_settled());
+        assert!(
+            h.tab.title().contains("failed"),
+            "{page}: {}",
+            h.tab.title()
+        );
+        assert!(
+            !cs_mem::over_budget(),
+            "{page}: the page's memory was given back"
+        );
+        // the tab goes on, and the other tab never noticed
+        h.tab.navigate(&format!("{base}/other.html"));
+        h.wait("another page", |h| {
+            h.url().ends_with("/other.html") && h.core.borrow().is_settled()
+        });
+        assert_eq!(h.js("document.title + ' ' + (6 * 7)"), "other 42");
+        assert_eq!(h.js_in(&mut second, "document.title"), "other");
+    }
+
+    h.tab.navigate(&format!("{base}/inner.html"));
+    h.wait("inner.html", |h| {
+        h.url().ends_with("/inner.html") && h.core.borrow().is_settled()
+    });
+    assert_eq!(h.js("document.title"), "QuotaExceededError");
+    cs_mem::set_thread_limit(0);
+}
+
 #[test]
 fn javascript_can_be_turned_off() {
     let opts = NativeOptions {
