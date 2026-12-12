@@ -305,6 +305,21 @@ impl Default for Host {
 }
 
 const MAX_FRAMES: usize = 20_000;
+
+/// Deterministic work counters (read by the benchmarks, `cs-bench`). They
+/// depend only on the script and the allocation counts, never on timing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Units of work: loop back-edges, calls and native-loop steps (the
+    /// events that also meter the deadline), not every instruction.
+    pub steps: u64,
+    /// Collections run.
+    pub gc_cycles: u64,
+    /// The most live heap objects seen (sampled at each collection and by
+    /// `Vm::stats`).
+    pub peak_objects: u64,
+}
+
 const MAX_NATIVE_DEPTH: u32 = 400;
 
 pub struct Vm {
@@ -348,6 +363,8 @@ pub struct Vm {
     memory_pressed: u8,
     /// Calls since the limits were last checked (loops count separately).
     call_ticks: u32,
+    /// Work counters; see [`Stats`].
+    pub stats: Stats,
     /// Promises rejected without a handler (reported by the host).
     pub unhandled: Vec<ObjRef>,
     /// Native objects that must stay alive while Rust holds them.
@@ -454,6 +471,7 @@ impl Vm {
             over_memory: None,
             memory_pressed: 0,
             call_ticks: 0,
+            stats: Stats::default(),
             unhandled: Vec::new(),
             temp_roots: Vec::new(),
             join_stack: Vec::new(),
@@ -625,6 +643,8 @@ impl Vm {
     // ------------------------------------------------------------ GC
 
     pub fn gc(&mut self) -> usize {
+        self.stats.gc_cycles += 1;
+        self.stats.peak_objects = self.stats.peak_objects.max(self.heap.live as u64);
         let mut roots: Vec<ObjRef> = Vec::with_capacity(1024);
         roots.push(self.global);
         self.realm.roots(&mut roots);
@@ -691,6 +711,13 @@ impl Vm {
             }
         }
         self.heap.collect(roots)
+    }
+
+    /// The work counters so far, with `peak_objects` brought up to date.
+    pub fn stats(&self) -> Stats {
+        let mut s = self.stats;
+        s.peak_objects = s.peak_objects.max(self.heap.live as u64);
+        s
     }
 
     // ------------------------------------------------------------ helpers
@@ -1007,6 +1034,7 @@ impl Vm {
         // Code without loops still has to meet the deadline: recursion that
         // catches its own stack overflow can run for ever otherwise.
         self.call_ticks = self.call_ticks.wrapping_add(1);
+        self.stats.steps += 1;
         if self.call_ticks & 0x3FF == 0 {
             if let Err(e) = self.check_limits() {
                 self.stack.truncate(fpos);
@@ -2258,6 +2286,7 @@ impl Vm {
                     Op::Jump(t) => {
                         if (t as usize) < pc {
                             ticks = ticks.wrapping_add(1);
+                            self.stats.steps += 1;
                             if ticks & 0x3FF == 0 {
                                 tri!(self.check_limits());
                                 if self.native_depth <= 1 && self.heap.should_collect() {
@@ -2277,6 +2306,7 @@ impl Vm {
                         if truthy(&pop!()) {
                             if (t as usize) < pc {
                                 ticks = ticks.wrapping_add(1);
+                                self.stats.steps += 1;
                                 if ticks & 0x3FF == 0 {
                                     tri!(self.check_limits());
                                 }
@@ -2596,6 +2626,7 @@ impl Vm {
     #[inline]
     pub fn tick(&mut self) -> Result<(), Value> {
         self.call_ticks = self.call_ticks.wrapping_add(1);
+        self.stats.steps += 1;
         if self.call_ticks & 0x3FF == 0 {
             return self.check_limits();
         }

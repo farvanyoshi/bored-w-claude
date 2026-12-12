@@ -23,6 +23,7 @@
 
 pub mod boxes;
 pub mod fragment;
+pub mod stats;
 
 mod block;
 mod flex;

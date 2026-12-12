@@ -10,6 +10,7 @@
 pub mod builder;
 pub mod entities;
 pub mod serialize;
+pub mod stats;
 pub mod tokenizer;
 
 pub use builder::{Parser, Step};

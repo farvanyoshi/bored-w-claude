@@ -21,7 +21,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | tokens (regex vs division, ASI), recursive-descent/Pratt parser, early errors; `parse` (scripts) and `parse_module` |
 | `src/early.rs` | the early-error pass over the AST (redeclarations, labels, duplicate parameters and private names, `super`/`new.target` placement, class member rules, strict-mode targets) |
 | `src/compiler.rs`, `src/bytecode.rs` | resolver (scopes, captured variables → heap `Env`s, module bindings, imports) and code generator; `compile_program`, `compile_module` |
-| `src/vm.rs` | the VM: ops, calls (no Rust recursion for JS→JS), exceptions, generators/async, the `Host` hooks (console, time, modules, embedder data), GC roots |
+| `src/vm.rs` | the VM: ops, calls (no Rust recursion for JS→JS), exceptions, generators/async, the `Host` hooks (console, time, modules, embedder data), GC roots; `Vm::stats()` returns the deterministic work counters (`Stats`: steps, collections, peak heap objects) that `cs-bench` gates on |
 | `src/object.rs`, `src/value.rs`, `src/props.rs` | the heap and objects (`Kind`), values and UTF-16 strings (ropes), property access semantics |
 | `src/conv.rs`, `src/numfmt.rs`, `src/iter.rs` | conversions and operators, exact number ↔ string, iteration protocol |
 | `src/promise.rs` | promises, microtask jobs, `await` support |

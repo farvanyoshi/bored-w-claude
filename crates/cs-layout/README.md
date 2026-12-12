@@ -9,6 +9,7 @@ of positioned `Fragment`s in CSS px.
 | `src/block.rs` | block formatting: widths/heights, margin collapsing, floats and clearance, relative/absolute/fixed positioning, the empty-block memo |
 | `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |
+| `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
 | `src/table.rs` | tables |
 | `src/intrinsic.rs` | min-/max-content widths |
 | `src/fragment.rs` | `Fragment` (incl. clipping for `overflow != visible`) and `hit_test` |

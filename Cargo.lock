@@ -277,6 +277,20 @@ name = "cs-api"
 version = "0.1.0"
 
 [[package]]
+name = "cs-bench"
+version = "0.1.0"
+dependencies = [
+ "cs-api",
+ "cs-css",
+ "cs-dom",
+ "cs-font",
+ "cs-html",
+ "cs-layout",
+ "cs-native",
+ "kelp",
+]
+
+[[package]]
 name = "cs-cef"
 version = "0.1.0"
 dependencies = [

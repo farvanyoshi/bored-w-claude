@@ -2326,6 +2326,11 @@ impl TabCore {
                 .unwrap_or(false)
     }
 
+    /// The page's JavaScript work counters (for the benchmarks).
+    pub fn js_stats(&self) -> Option<kelp::Stats> {
+        self.js.as_ref().map(|j| j.vm.stats())
+    }
+
     /// Text dump of the fragment tree.
     pub fn layout_dump(&self) -> String {
         let Some(p) = self.page.as_ref() else {

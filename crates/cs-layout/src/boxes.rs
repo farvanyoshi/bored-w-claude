@@ -66,6 +66,7 @@ pub struct LBox {
 
 impl LBox {
     pub fn new(kind: BoxKind, node: Option<NodeId>, style: Arc<ComputedStyle>) -> LBox {
+        crate::stats::box_built();
         LBox {
             kind,
             node,

@@ -297,6 +297,7 @@ impl Parser {
         loop {
             // the memory budget (F9), every few thousand tokens
             n = n.wrapping_add(1);
+            crate::stats::token();
             if n & 0xFFF == 0 {
                 cs_mem::check();
             }

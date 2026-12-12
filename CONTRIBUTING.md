@@ -55,6 +55,18 @@ editing a page, re-record its references with Chromium (`cs-xdiff record`,
 see the crate README) and commit the `.ref.*` files.
 `target/xdiff/report.md` and the `*.diff.png` images show what differs.
 
+**Benchmarks** (`crates/cs-bench`, audit A3, [`BENCHMARKS.md`](BENCHMARKS.md)).
+`cargo test` runs `cs-bench check`: every deterministic counter (kelp steps
+and collections, nodes styled, boxes laid out…) must be within 2% above
+`bench/baseline.json`, and no benchmark or counter may be missing or extra.
+When a change moves counters on purpose (more work for a reason, a new
+benchmark, a changed generator), run
+`cargo run --release -p cs-bench -- record`, look at the diff of
+`bench/baseline.json` and commit it with the change, saying why in the
+message. A counter that fell by more than 2% passes but asks to be
+re-recorded. Wall times are never gated. Adding a benchmark: see the crate
+README.
+
 **Seeded campaigns** (fixed seeds, so a failure reproduces exactly). Each
 runs a short default in `cargo test`; the variable runs a longer one:
 

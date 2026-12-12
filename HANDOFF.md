@@ -70,11 +70,11 @@ work branch from `main` and open a new PR for the next stage.
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
 conformance round 1) and the verification pass are complete. Next up: the
-audit follow-ups A2 and A3 (§4.9; A1, the test262 failure report, and A4,
-the differential suite against Chromium, are done), then stage 5. The findings the verification pass left open are in §4.10.**
+audit follow-up A2 (§4.9; A1, the test262 failure report, A3, the
+benchmarks, and A4, the differential suite against Chromium, are done), then stage 5. The findings the verification pass left open are in §4.10.**
 
 **Tests:** `cargo test --release --workspace --exclude cs-cef
---no-default-features` (what CI runs) passes 294 tests, one of them a doc
+--no-default-features` (what CI runs) passes 317 tests, one of them a doc
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
@@ -258,7 +258,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
 cargo test --workspace --release            # needs CEF; expect all ok
-cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 310 tests
+cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 317 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~100 s; must print "no regressions"
@@ -266,7 +266,7 @@ cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
 ./target/release/cellsurf --engine native https://example.com
 ```
 
-Per-crate test counts (after audit A4, 2026-12-12, from the native
+Per-crate test counts (after audit A3, 2026-12-12, from the native
 command above; cs-cef's from its source):
 
 | Crate | Tests |
@@ -286,6 +286,7 @@ command above; cs-cef's from its source):
 | cs-net | 22 + 3 corrupt + 8 server |
 | cs-paint | 5 |
 | cs-term | 30 + 3 input campaign |
+| cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-xdiff | 3 + 1 differential suite (52 pages) |
 | kelp | 24 unit + 5 runner + 21 JS files + 6 modules + 1 doc test |
 
@@ -556,7 +557,7 @@ name is:
 | 2 | fetch / XHR / CORS | done (§4.C) | L |
 | 3 | Storage, MutationObserver, small APIs; close M8 | done (§4.D) | M |
 | 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
-| A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing, benchmarks, differential suite against Chromium (A4, done) | §4.9 | L |
+| A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing, benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each) | §4.7 | L |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
@@ -906,7 +907,7 @@ committed as reference files).
 |---|---|---|---|
 | A1 | **test262 failure report** (done in PR #7). `test262 --failures FILE` groups every failing file by directory and normalised message and joins a hand-kept `causes.tsv` (pattern → root cause → fix now / later / won't fix). | `crates/kelp/src/bin/test262.rs`, `crates/kelp/test262/{FAILURES.md,causes.tsv}` | report shows 0 unclassified files |
 | A2 | **Fuzzing.** A deterministic fuzzer (own PRNG, byte mutators, grammar-aware JS/HTML/CSS generators) with the test262 runner's worker isolation, a minimiser and a regression corpus replayed by `cargo test`. Targets: kelp parse/run/regex/JSON, HTML, CSS, the whole page pipeline, image codecs, fonts, URL/HTTP/cookies, terminal input. | `crates/cs-fuzz/` | same seed gives the same log; every finding fixed or listed with a reason |
-| A3 | **Benchmarks.** Deterministic counters (bytecode instructions, GC cycles, peak heap objects, nodes styled, boxes laid out) next to wall-time statistics (min, median, MAD over N samples). CI gates on the counters only. | `crates/cs-bench/`, `BENCHMARKS.md`, `bench/baseline.json` | two runs give identical counters |
+| A3 | **Benchmarks** (done). Deterministic counters (kelp steps, GC cycles, peak heap objects; HTML tokens; elements styled, selectors tried; boxes and fragments) next to wall-time statistics (min, median, MAD over N samples) for 19 benchmarks: 7 kelp scripts under `bench/js`, HTML parsing, the cascade, 4 layout pages, 6 whole pages through the native engine. `cs-bench check` fails when a counter rises more than 2% over `bench/baseline.json` (or a benchmark or counter is missing or extra) and runs in `cargo test`; layout and page benchmarks use a font built in code, so counters don't depend on the machine's fonts. | `crates/cs-bench/`, `BENCHMARKS.md`, `bench/baseline.json`, `bench/js/` | two runs give identical counters; a counter 2% over the baseline fails |
 | A4 | **Differential suite against Chromium** (done). `cellsurf --dump-console` / `--dump-boxes` next to `--dump-png`, for both engines; 52 pages under `tests/differential/{js,dom,layout,paint}`; `cs-xdiff check` compares console text exactly, boxes within 1px and pixels by mean difference, against Chromium's committed references; known differences in `expected-differences.tsv`. Runs in `cargo test`. | `crates/cs-xdiff/`, `tests/differential/` | fails on an unlisted difference and on a listed one that now matches |
 
 The full design (targets, oracles, file formats, verification) is in the
@@ -1007,6 +1008,8 @@ cargo test --release --workspace --exclude cs-cef --no-default-features   # with
 cargo test --release -p cs-native                     # headless JS/DOM tests
 KELP_GC_STRESS=7 cargo test --release -p cs-native     # same, collecting every 7 allocations
 cargo test --release -p cellsurf --test e2e           # pty end-to-end, needs CEF (--no-default-features without it; CELLSURF_E2E_CEF=1 for the Chromium tests)
+cargo run --release -p cs-bench -- run                  # benchmarks: wall time and counters (BENCHMARKS.md)
+cargo run --release -p cs-bench -- check                # counters against bench/baseline.json (also in cargo test)
 cargo test --release -p kelp                          # tests/js/*.js, tests/modules, runner unit tests
 python3 tools/gen_fixtures.py                         # regenerate codec fixtures (PIL)
 

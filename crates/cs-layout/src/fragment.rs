@@ -156,6 +156,7 @@ impl Fragment {
         kind: FragKind,
         rect: Rect,
     ) -> Fragment {
+        crate::stats::fragment_made();
         Fragment {
             node,
             style,
