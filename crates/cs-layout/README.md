@@ -10,7 +10,7 @@ of positioned `Fragment`s in CSS px.
 | `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |
 | `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
-| `src/table.rs` | tables |
+| `src/table.rs` | tables: grid, column widths, captions outside the border box, the collapsing border model (resolved at box build; known gap: column and column-group borders are ignored) |
 | `src/intrinsic.rs` | min-/max-content widths |
 | `src/fragment.rs` | `Fragment` (incl. clipping for `overflow != visible`) and `hit_test` |
 | `src/tests.rs` | layout tests with numeric assertions |

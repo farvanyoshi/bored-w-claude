@@ -5,8 +5,10 @@
 
 use std::sync::Arc;
 
-use cs_css::style::{Display, VerticalAlign};
+use cs_css::style::{BorderStyle, Display, VerticalAlign};
+use cs_css::values::CColor;
 use cs_css::ComputedStyle;
+use cs_dom::Document;
 
 use crate::block::{layout_box, shift, Constraints, ContentOut, Laid, WidthMode};
 use crate::boxes::{BlockKind, BoxKind, LBox};
@@ -45,10 +47,9 @@ enum Src<'a> {
     Rows(Vec<&'a LBox>),
 }
 
-fn span_attr(ctx: &Ctx, b: &LBox, name: &str, default: usize) -> usize {
+fn span_attr(doc: &Document, b: &LBox, name: &str, default: usize) -> usize {
     let Some(n) = b.node else { return default };
-    match ctx
-        .doc
+    match doc
         .attr(n, name)
         .and_then(|v| v.trim().parse::<usize>().ok())
     {
@@ -57,7 +58,7 @@ fn span_attr(ctx: &Ctx, b: &LBox, name: &str, default: usize) -> usize {
     }
 }
 
-fn build<'a>(ctx: &Ctx<'a>, t: &'a LBox) -> Grid<'a> {
+fn build<'a>(doc: &Document, t: &'a LBox) -> Grid<'a> {
     let mut heads: Vec<Src> = Vec::new();
     let mut bodies: Vec<Src> = Vec::new();
     let mut foots: Vec<Src> = Vec::new();
@@ -129,12 +130,12 @@ fn build<'a>(ctx: &Ctx<'a>, t: &'a LBox) -> Grid<'a> {
                 }
                 let is_cell = matches!(c.kind, BoxKind::Block(BlockKind::Cell));
                 let colspan = if is_cell {
-                    span_attr(ctx, c, "colspan", 1).clamp(1, 1000)
+                    span_attr(doc, c, "colspan", 1).clamp(1, 1000)
                 } else {
                     1
                 };
                 let mut rowspan = if is_cell {
-                    span_attr(ctx, c, "rowspan", 1)
+                    span_attr(doc, c, "rowspan", 1)
                 } else {
                     1
                 };
@@ -259,7 +260,7 @@ fn cell_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32, Option<f32>) {
 
 /// (min-content, max-content) width of the table grid (content box).
 pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, t: &'a LBox) -> (f32, f32) {
-    let g = build(ctx, t);
+    let g = build(ctx.doc, t);
     let (hs, _) = spacing(&t.style);
     let cols = columns(ctx, &g, hs);
     let edges = if g.ncols > 0 {
@@ -269,8 +270,12 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, t: &'a LBox) -> (f32, f32) {
     };
     let mut mn = cols.iter().map(|c| c.min).sum::<f32>() + edges;
     let mut mx = cols.iter().map(|c| c.max).sum::<f32>() + edges;
+    // captions are as wide as the table's border box
+    let pb = crate::block::hsum(&crate::block::padding(&t.style, 0.0))
+        + crate::block::hsum(&t.style.border_width);
     for cap in &g.captions {
         let (a, _) = intrinsic::outer_sizes(ctx, cap);
+        let a = (a - pb).max(0.0);
         mn = mn.max(a);
         mx = mx.max(a);
     }
@@ -342,10 +347,17 @@ fn distribute(cols: &[Col], width: f32) -> Vec<f32> {
     w
 }
 
-/// Lay out the table grid and captions in a content box `cw` wide.
-pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -> ContentOut {
+/// Lay out the table grid in a content box `cw` wide, and the captions
+/// above and below the table's border box (`bw` wide).
+pub(crate) fn layout<'a>(
+    ctx: &Ctx<'a>,
+    t: &'a LBox,
+    cw: f32,
+    bw: f32,
+    ch: Option<f32>,
+) -> ContentOut {
     let ts = &t.style;
-    let g = build(ctx, t);
+    let g = build(ctx.doc, t);
     let (hs, vs) = spacing(ts);
     let cols = columns(ctx, &g, hs);
     let nc = g.ncols;
@@ -364,12 +376,11 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -
         ..Default::default()
     };
 
-    // captions above
-    let mut y = 0.0f32;
-    let mut caption_frags = Vec::new();
+    // captions: outside the table's border box (CSS 2.1 §17.4)
+    let mut caps_y = 0.0f32;
     let mut after_caps = Vec::new();
     for cap in &g.captions {
-        let mut c = Constraints::new(cw, None, WidthMode::Fill(cw));
+        let mut c = Constraints::new(bw, None, WidthMode::Fill(bw));
         c.bfc_root = true;
         let laid = layout_box(ctx, cap, &c, None, false);
         if cap.style.caption_bottom {
@@ -377,12 +388,13 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -
         } else {
             let mut f = laid.frag;
             f.rect.x = laid.margin[3];
-            f.rect.y = y + laid.margin[0];
-            y += f.rect.h + laid.margin[0] + laid.margin[2];
-            caption_frags.push(f);
+            f.rect.y = caps_y + laid.margin[0];
+            caps_y += f.rect.h + laid.margin[0] + laid.margin[2];
+            out.caps_top_frags.push(f);
         }
     }
-    let grid_top = y;
+    out.caps_top = caps_y;
+    let grid_top = 0.0f32;
 
     // lay out cells at their column widths
     let mut laid: Vec<Option<Laid>> = Vec::with_capacity(g.cells.len());
@@ -490,12 +502,10 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -
 
     // cells
     let collapse = ts.border_collapse;
-    let tb = ts.border_width;
     let mut first_baseline = None;
     for (i, c) in g.cells.iter().enumerate() {
         let l = laid[i].take().unwrap();
         let end_r = (c.row + c.rowspan).min(nr);
-        let end_c = (c.col + c.colspan).min(nc);
         let h = row_y[end_r] - vs - row_y[c.row];
         let mut f = l.frag;
         let content_h = f.rect.h;
@@ -523,39 +533,282 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -
         f.rect.y = row_y[c.row];
         f.rect.h = h.max(content_h);
         if collapse {
-            // one border per grid line: cells keep right/bottom, the table
-            // (or the first row/column) provides the outer edges
-            if c.col > 0 || tb[3] > 0.0 {
-                f.border[3] = 0.0;
-            }
-            if c.row > 0 || tb[0] > 0.0 {
-                f.border[0] = 0.0;
-            }
-            if end_c == nc && tb[1] > 0.0 {
-                f.border[1] = 0.0;
-            }
-            if end_r == nr && tb[2] > 0.0 {
-                f.border[2] = 0.0;
-            }
+            // each grid line is drawn once: by the table at its outer
+            // edges, by the cell right of / below it elsewhere
+            let bd = f.border;
+            f.paint_border = Some([
+                if c.row > 0 { bd[0] * 2.0 } else { 0.0 },
+                0.0,
+                0.0,
+                if c.col > 0 { bd[3] * 2.0 } else { 0.0 },
+            ]);
+            // the line is centred on the grid line, which is the cell's edge
+            f.paint_offset = [-bd[3], -bd[0]];
         }
         out.children.push(f);
     }
 
     // captions below
-    let mut y = grid_bottom;
+    let mut y = 0.0f32;
     for l in after_caps {
         let mut f = l.frag;
         f.rect.x = l.margin[3];
         f.rect.y = y + l.margin[0];
         y += f.rect.h + l.margin[0] + l.margin[2];
-        caption_frags.push(f);
+        out.caps_bottom_frags.push(f);
     }
-    out.children.splice(0..0, caption_frags);
-    out.height = y;
+    out.caps_bottom = y;
+    out.height = grid_bottom;
     out.first_baseline = first_baseline;
     out.last_baseline = first_baseline;
     if nc > 0 {
         out.empty = false;
     }
     out
+}
+
+// ---- collapsing border model (CSS 2.1 §17.6.2) ----
+
+/// One border candidate at a grid line.
+#[derive(Clone, Copy)]
+struct Edge {
+    w: f32,
+    style: BorderStyle,
+    color: CColor,
+    /// Source: cell 4, row 3, row group 2, table 0 (higher wins a tie).
+    rank: u8,
+}
+
+fn edge(s: &ComputedStyle, side: usize, rank: u8) -> Option<Edge> {
+    if s.border_style[side] == BorderStyle::None {
+        return None;
+    }
+    Some(Edge {
+        w: s.border_width[side],
+        style: s.border_style[side],
+        color: s.border_color[side],
+        rank,
+    })
+}
+
+fn style_rank(s: BorderStyle) -> u8 {
+    match s {
+        BorderStyle::Double => 8,
+        BorderStyle::Solid => 7,
+        BorderStyle::Dashed => 6,
+        BorderStyle::Dotted => 5,
+        BorderStyle::Ridge => 4,
+        BorderStyle::Outset => 3,
+        BorderStyle::Groove => 2,
+        BorderStyle::Inset => 1,
+        _ => 0,
+    }
+}
+
+/// Conflict resolution: `hidden` wins, then the widest, then the style,
+/// then the source. `None` when no box has a border here.
+fn resolve(cands: &[Edge]) -> Option<Edge> {
+    if let Some(h) = cands.iter().find(|e| e.style == BorderStyle::Hidden) {
+        return Some(*h);
+    }
+    let mut best: Option<Edge> = None;
+    for e in cands {
+        let better = match &best {
+            None => true,
+            Some(b) => (e.w, style_rank(e.style), e.rank) > (b.w, style_rank(b.style), b.rank),
+        };
+        if better {
+            best = Some(*e);
+        }
+    }
+    best
+}
+
+fn push(v: &mut Vec<Edge>, e: Option<Edge>) {
+    if let Some(e) = e {
+        v.push(e);
+    }
+}
+
+/// Give the table, its cells and rows the borders of the collapsing
+/// model: each box keeps half of the resolved border on each side (the
+/// other half belongs to the neighbour, or to the table's border at the
+/// outer edges), rows and row groups keep none. Layout then needs no
+/// special cases: boxes just have these (half) borders.
+pub(crate) fn collapse_borders(doc: &Document, t: &mut LBox) {
+    use std::collections::{HashMap, HashSet};
+    let (cell_edges, table_edges, zero) = {
+        let g = build(doc, t);
+        let nr = g.rows.len();
+        let nc = g.ncols;
+        let mut at: Vec<Vec<Option<usize>>> = vec![vec![None; nc]; nr];
+        for (i, c) in g.cells.iter().enumerate() {
+            for r in c.row..(c.row + c.rowspan).min(nr) {
+                for col in c.col..(c.col + c.colspan).min(nc) {
+                    at[r][col] = Some(i);
+                }
+            }
+        }
+        let mut group_of: Vec<Option<(&LBox, usize, usize)>> = vec![None; nr];
+        for grp in &g.groups {
+            if let Some(gb) = grp.b {
+                for r in grp.start..grp.end {
+                    group_of[r] = Some((gb, grp.start, grp.end));
+                }
+            }
+        }
+        let ts = &t.style;
+        // candidates at the horizontal grid line `i` over column `col`
+        let h_line = |i: usize, col: usize| -> Vec<Edge> {
+            let mut v = Vec::new();
+            if i > 0 {
+                if let Some(a) = at[i - 1][col] {
+                    push(&mut v, edge(&g.cells[a].b.style, 2, 4));
+                }
+                if let Some(rb) = g.rows[i - 1].b {
+                    push(&mut v, edge(&rb.style, 2, 3));
+                }
+                if let Some((gb, _, end)) = group_of[i - 1] {
+                    if end == i {
+                        push(&mut v, edge(&gb.style, 2, 2));
+                    }
+                }
+            } else {
+                push(&mut v, edge(ts, 0, 0));
+            }
+            if i < nr {
+                if let Some(a) = at[i][col] {
+                    push(&mut v, edge(&g.cells[a].b.style, 0, 4));
+                }
+                if let Some(rb) = g.rows[i].b {
+                    push(&mut v, edge(&rb.style, 0, 3));
+                }
+                if let Some((gb, start, _)) = group_of[i] {
+                    if start == i {
+                        push(&mut v, edge(&gb.style, 0, 2));
+                    }
+                }
+            } else {
+                push(&mut v, edge(ts, 2, 0));
+            }
+            v
+        };
+        // candidates at the vertical grid line `j` over row `r`
+        let v_line = |j: usize, r: usize| -> Vec<Edge> {
+            let mut v = Vec::new();
+            if j > 0 {
+                if let Some(a) = at[r][j - 1] {
+                    push(&mut v, edge(&g.cells[a].b.style, 1, 4));
+                }
+            } else {
+                push(&mut v, edge(ts, 3, 0));
+                if let Some(rb) = g.rows[r].b {
+                    push(&mut v, edge(&rb.style, 3, 3));
+                }
+                if let Some((gb, ..)) = group_of[r] {
+                    push(&mut v, edge(&gb.style, 3, 2));
+                }
+            }
+            if j < nc {
+                if let Some(a) = at[r][j] {
+                    push(&mut v, edge(&g.cells[a].b.style, 3, 4));
+                }
+            } else {
+                push(&mut v, edge(ts, 1, 0));
+                if let Some(rb) = g.rows[r].b {
+                    push(&mut v, edge(&rb.style, 1, 3));
+                }
+                if let Some((gb, ..)) = group_of[r] {
+                    push(&mut v, edge(&gb.style, 1, 2));
+                }
+            }
+            v
+        };
+        let mut cells: HashMap<*const LBox, [Option<Edge>; 4]> = HashMap::new();
+        for c in &g.cells {
+            let (r1, c1) = ((c.row + c.rowspan).min(nr), (c.col + c.colspan).min(nc));
+            let mut top = Vec::new();
+            let mut bottom = Vec::new();
+            for col in c.col..c1 {
+                top.extend(h_line(c.row, col));
+                bottom.extend(h_line(r1, col));
+            }
+            let mut left = Vec::new();
+            let mut right = Vec::new();
+            for r in c.row..r1 {
+                left.extend(v_line(c.col, r));
+                right.extend(v_line(c1, r));
+            }
+            cells.insert(
+                c.b as *const LBox,
+                [
+                    resolve(&top),
+                    resolve(&right),
+                    resolve(&bottom),
+                    resolve(&left),
+                ],
+            );
+        }
+        let mut tt = Vec::new();
+        let mut tb = Vec::new();
+        for col in 0..nc {
+            tt.extend(h_line(0, col));
+            tb.extend(h_line(nr, col));
+        }
+        let mut tl = Vec::new();
+        let mut tr = Vec::new();
+        for r in 0..nr {
+            tl.extend(v_line(0, r));
+            tr.extend(v_line(nc, r));
+        }
+        let table = [resolve(&tt), resolve(&tr), resolve(&tb), resolve(&tl)];
+        let mut zero: HashSet<*const LBox> = HashSet::new();
+        for grp in &g.groups {
+            if let Some(gb) = grp.b {
+                zero.insert(gb as *const LBox);
+            }
+        }
+        for r in &g.rows {
+            if let Some(rb) = r.b {
+                zero.insert(rb as *const LBox);
+            }
+        }
+        (cells, table, zero)
+    };
+    fn halve(b: &mut LBox, e: &[Option<Edge>; 4]) {
+        let mut s = (*b.style).clone();
+        for (i, e) in e.iter().enumerate() {
+            match e {
+                Some(e) if e.style != BorderStyle::Hidden => {
+                    s.border_width[i] = e.w / 2.0;
+                    s.border_style[i] = e.style;
+                    s.border_color[i] = e.color;
+                }
+                _ => {
+                    s.border_width[i] = 0.0;
+                    s.border_style[i] = BorderStyle::None;
+                }
+            }
+        }
+        b.style = Arc::new(s);
+    }
+    fn apply(
+        b: &mut LBox,
+        cells: &HashMap<*const LBox, [Option<Edge>; 4]>,
+        zero: &HashSet<*const LBox>,
+    ) {
+        for c in &mut b.children {
+            let p = c as *const LBox;
+            if let Some(e) = cells.get(&p) {
+                halve(c, e);
+            } else if zero.contains(&p) {
+                let mut s = (*c.style).clone();
+                s.border_width = [0.0; 4];
+                c.style = Arc::new(s);
+                apply(c, cells, zero);
+            }
+        }
+    }
+    apply(t, &cell_edges, &zero);
+    halve(t, &table_edges);
 }

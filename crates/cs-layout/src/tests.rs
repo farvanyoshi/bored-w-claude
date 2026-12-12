@@ -430,3 +430,104 @@ fn hit_test_finds_absolutely_positioned_links() {
         "hit {hit:?}, link {a:?}"
     );
 }
+
+#[test]
+fn collapsed_borders_split_half_into_cells_and_table() {
+    // 1px borders everywhere: each cell holds half of each side, the
+    // table the outer halves (CSS 2.1 §17.6.2)
+    let (d, r) = lay(
+        "<body style='margin:0'><style>table{border-collapse:collapse}\
+         td{border:1px solid #000;padding:0;width:20px;height:10px}</style>\
+         <table id=t><tr id=r1><td id=a></td><td id=b></td></tr>\
+         <tr id=r2><td id=c></td><td id=d></td></tr></table>",
+        800.0,
+    );
+    let t = frag(&d, &r, "t").rect;
+    // two 21px columns (20 + two halves), plus the outer halves
+    assert!(near(t.w, 43.0), "{t:?}");
+    let a = frag(&d, &r, "a").rect;
+    assert!(
+        near(a.x, 0.5) && near(a.y, 0.5),
+        "cell inset by the table's half border: {a:?}"
+    );
+    assert!(near(a.h, 10.0 + 1.0), "cell height holds two halves: {a:?}");
+    let c = frag(&d, &r, "c").rect;
+    assert!(
+        near(c.y, 0.5 + 11.0),
+        "rows are one border pitch apart: {c:?}"
+    );
+    assert!(near(t.h, 22.0 + 1.0), "{t:?}");
+    let r1 = frag(&d, &r, "r1").rect;
+    assert!(near(r1.x, 0.5) && near(r1.h, 11.0), "{r1:?}");
+}
+
+#[test]
+fn collapsed_border_conflict_widest_wins() {
+    // a 3px table border against 1px cells: the table keeps half (1.5)
+    // of the 3px line, the cell the other half
+    let (d, r) = lay(
+        "<body style='margin:0'><style>table{border-collapse:collapse;border:3px solid #000}\
+         td{border:1px solid #000;padding:0;width:20px;height:10px}</style>\
+         <table id=t><tr><td id=a></td></tr></table>",
+        800.0,
+    );
+    let t = frag(&d, &r, "t");
+    assert!(
+        near(t.border[0], 1.5) && near(t.border[3], 1.5),
+        "{:?}",
+        t.border
+    );
+    let a = frag(&d, &r, "a");
+    assert!(
+        near(a.border[0], 1.5),
+        "cell side holds half of the winner: {:?}",
+        a.border
+    );
+    assert!(near(a.rect.x, 1.5), "{:?}", a.rect);
+    assert!(near(t.rect.w, 20.0 + 6.0), "{:?}", t.rect);
+}
+
+#[test]
+fn caption_is_outside_the_table_border_box() {
+    let (d, r) = lay(
+        "<body style='margin:0'><table id=t style='border:2px solid #000;border-spacing:0'>\
+         <caption id=c style='height:20px'>x</caption>\
+         <tr><td id=a style='padding:0;width:50px;height:10px'></td></tr></table>",
+        800.0,
+    );
+    let t = frag(&d, &r, "t");
+    let c = frag(&d, &r, "c").rect;
+    assert!(
+        near(c.x, 0.0) && near(c.y, 0.0) && near(c.w, 54.0),
+        "caption spans the border box: {c:?}"
+    );
+    assert!(near(t.rect.h, 20.0 + 14.0), "{:?}", t.rect);
+    let a = frag(&d, &r, "a").rect;
+    assert!(
+        near(a.y, 22.0) && near(a.x, 2.0),
+        "grid starts below the caption: {a:?}"
+    );
+    assert!(
+        near(t.box_rect().y, 20.0) && near(t.box_rect().h, 14.0),
+        "{:?}",
+        t.box_rect()
+    );
+}
+
+#[test]
+fn caption_bottom_goes_below_the_table_border() {
+    let (d, r) = lay(
+        "<body style='margin:0'><table id=t style='border:2px solid #000;border-spacing:0'>\
+         <caption id=c style='caption-side:bottom;height:20px;margin-top:3px'>x</caption>\
+         <tr><td id=a style='padding:0;width:50px;height:10px'></td></tr></table>",
+        800.0,
+    );
+    let c = frag(&d, &r, "c").rect;
+    let a = frag(&d, &r, "a").rect;
+    assert!(near(a.y, 2.0), "{a:?}");
+    assert!(
+        near(c.y, 14.0 + 3.0),
+        "caption below the bottom border plus its margin: {c:?}"
+    );
+    assert!(near(frag(&d, &r, "t").rect.h, 14.0 + 23.0));
+}

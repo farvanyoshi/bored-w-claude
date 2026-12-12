@@ -139,6 +139,15 @@ pub struct Fragment {
     /// Border box.
     pub rect: Rect,
     pub border: [f32; 4],
+    /// Border widths to draw, when they differ from `border` (collapsed
+    /// table borders: layout holds half of each, painting draws a whole
+    /// line from one side only).
+    pub paint_border: Option<[f32; 4]>,
+    /// Where those borders sit relative to `rect` (their offset).
+    pub paint_offset: [f32; 2],
+    /// Space at the top and bottom of `rect` taken by table captions:
+    /// the table's own box (background, border) is `rect` without it.
+    pub caps: [f32; 2],
     pub padding: [f32; 4],
     pub children: Vec<Fragment>,
     /// Clips descendants to the padding box (overflow != visible).
@@ -163,6 +172,9 @@ impl Fragment {
             kind,
             rect,
             border: [0.0; 4],
+            paint_border: None,
+            paint_offset: [0.0; 2],
+            caps: [0.0; 2],
             padding: [0.0; 4],
             children: Vec::new(),
             clip: false,
@@ -182,12 +194,24 @@ impl Fragment {
         }
     }
 
-    pub fn padding_box(&self) -> Rect {
+    /// The box that carries the background and borders: `rect` without
+    /// the table captions above and below it.
+    pub fn box_rect(&self) -> Rect {
         Rect::new(
-            self.rect.x + self.border[3],
-            self.rect.y + self.border[0],
-            (self.rect.w - self.border[1] - self.border[3]).max(0.0),
-            (self.rect.h - self.border[0] - self.border[2]).max(0.0),
+            self.rect.x,
+            self.rect.y + self.caps[0],
+            self.rect.w,
+            (self.rect.h - self.caps[0] - self.caps[1]).max(0.0),
+        )
+    }
+
+    pub fn padding_box(&self) -> Rect {
+        let r = self.box_rect();
+        Rect::new(
+            r.x + self.border[3],
+            r.y + self.border[0],
+            (r.w - self.border[1] - self.border[3]).max(0.0),
+            (r.h - self.border[0] - self.border[2]).max(0.0),
         )
     }
 

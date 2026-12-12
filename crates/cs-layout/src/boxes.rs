@@ -550,6 +550,9 @@ impl<'a> Builder<'a> {
             b.children.push(after);
         }
         fixup(&mut b);
+        if matches!(b.kind, BoxKind::Block(BlockKind::Table)) && b.style.border_collapse {
+            crate::table::collapse_borders(self.doc, &mut b);
+        }
         Some(b)
     }
 }

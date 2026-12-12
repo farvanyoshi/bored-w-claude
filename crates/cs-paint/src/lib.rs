@@ -395,10 +395,11 @@ impl<'a, 'c> Painter<'a, 'c> {
 
     fn radii(&self, f: &Fragment) -> [f32; 4] {
         let s = &f.style;
-        let m = f.rect.w.min(f.rect.h) / 2.0;
+        let br = f.box_rect();
+        let m = br.w.min(br.h) / 2.0;
         let mut r = [0.0; 4];
         for (i, v) in r.iter_mut().enumerate() {
-            *v = s.border_radius[i].resolve(f.rect.w).clamp(0.0, m) * self.o.scale;
+            *v = s.border_radius[i].resolve(br.w).clamp(0.0, m) * self.o.scale;
         }
         r
     }
@@ -413,7 +414,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         {
             return;
         }
-        let r = self.dev(f.rect, st.fixed);
+        let r = self.dev(f.box_rect(), st.fixed);
         if r.is_empty() || !self.on_screen(&r) {
             return;
         }
@@ -493,9 +494,10 @@ impl<'a, 'c> Painter<'a, 'c> {
         // borders
         let s_ = self.o.scale;
         let mut w = [0.0f32; 4];
+        let drawn = f.paint_border.unwrap_or(f.border);
         for i in 0..4 {
-            if f.border[i] > 0.0 && s.border_style[i].visible() {
-                w[i] = (f.border[i] * s_).round().max(1.0);
+            if drawn[i] > 0.0 && s.border_style[i].visible() {
+                w[i] = (drawn[i] * s_).round().max(1.0);
             }
         }
         if w.iter().any(|v| *v > 0.0) {
@@ -544,7 +546,16 @@ impl<'a, 'c> Painter<'a, 'c> {
                     self.ring(r, radii, inner, ir, colors[0]);
                 }
             } else {
-                self.canvas.draw_border(r, w, colors, styles);
+                let o = f.paint_offset;
+                let mut br = f.box_rect();
+                br.translate(o[0], o[1]);
+                // collapsed borders sit on whole pixels
+                let rb = if f.paint_border.is_some() {
+                    self.dev(br, st.fixed)
+                } else {
+                    r
+                };
+                self.canvas.draw_border(rb, w, colors, styles);
             }
         }
         if self.o.focus.is_some()

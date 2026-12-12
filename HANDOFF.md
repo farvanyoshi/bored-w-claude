@@ -930,8 +930,8 @@ the pages now match.
 |---|---|---|---|
 | W1 | form controls: intrinsic sizes (text input `size=20` is 185px, checkbox 13px, textarea `cols`/`rows`), baseline alignment, `option` is `display: block`, `<progress>` not drawn | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | 5 |
 | W2 | named properties: form controls on the form (`form.a`) and in `form.elements`, new `dataset` keys, elements by id on `window` | dom/forms, dom/attributes | 7 (Proxy) |
-| W3 | `border-collapse`: rows and cells are not inset by half the collapsed border | layout/table | 5 |
-| W4 | the `<caption>` is inside the table's border box | layout/table-caption | 5 |
+| ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
+| ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | the `<legend>` is inside the fieldset, full width, instead of over its border | layout/fieldset | 5 |
 | W6 | no SVG geometry | dom/innerhtml, paint/images | 6 |
 | W7 | no MathML display types or layout | dom/innerhtml | later |

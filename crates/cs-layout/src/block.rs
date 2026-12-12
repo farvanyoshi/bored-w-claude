@@ -344,6 +344,14 @@ pub(crate) struct ContentOut {
     pub last_baseline: Option<f32>,
     /// No in-flow content.
     pub empty: bool,
+    /// Table captions, outside the table's border box (CSS 2.1 §17.4):
+    /// positioned relative to the table wrapper's origin. The top ones
+    /// take `caps_top` of height above the grid box; the bottom ones are
+    /// positioned relative to the end of the grid box (`caps_bottom`).
+    pub caps_top: f32,
+    pub caps_bottom: f32,
+    pub caps_top_frags: Vec<Fragment>,
+    pub caps_bottom_frags: Vec<Fragment>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -562,7 +570,7 @@ pub(crate) fn layout_box<'a>(
     } else {
         match b.kind {
             BoxKind::Block(BlockKind::Flex) => flex::layout(ctx, b, cw, definite_h),
-            BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, definite_h),
+            BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, cw + pbh, definite_h),
             _ => {
                 let mut own = Floats::default();
                 let (floats, bx, by): (&mut Floats, f32, f32) = match bfc {
@@ -637,18 +645,34 @@ pub(crate) fn layout_box<'a>(
         b.node,
         s.clone(),
         kind,
-        Rect::new(0.0, 0.0, cw + pbh, ch + pbv),
+        Rect::new(
+            0.0,
+            0.0,
+            cw + pbh,
+            ch + pbv + out.caps_top + out.caps_bottom,
+        ),
     );
     frag.border = bor;
+    frag.caps = [out.caps_top, out.caps_bottom];
+    if is_table && s.border_collapse {
+        // the halves held in the layout border draw as whole lines
+        frag.paint_border = Some(bor.map(|w| w * 2.0));
+    }
     frag.padding = pad;
     frag.clip =
         !replaced && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
     frag.positioned = s.position != Position::Static;
     let mut children = std::mem::take(&mut out.children);
     for ch in &mut children {
-        shift(ch, content_x, content_y);
+        shift(ch, content_x, content_y + out.caps_top);
     }
-    frag.children = children;
+    let mut caps = std::mem::take(&mut out.caps_top_frags);
+    for mut c in std::mem::take(&mut out.caps_bottom_frags) {
+        shift(&mut c, 0.0, out.caps_top + ch + pbv);
+        caps.push(c);
+    }
+    caps.extend(children);
+    frag.children = caps;
 
     // list marker
     if let (BoxKind::Block(BlockKind::ListItem), Some(text)) = (&b.kind, &b.marker) {
@@ -674,8 +698,8 @@ pub(crate) fn layout_box<'a>(
         margin: [mt, mr, mb, ml],
         mb_out,
         collapsed_through,
-        first_baseline: out.first_baseline.map(|v| v + content_y),
-        last_baseline: out.last_baseline.map(|v| v + content_y),
+        first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
+        last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
     }
 }
 

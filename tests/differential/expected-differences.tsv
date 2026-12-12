@@ -50,24 +50,6 @@ dom/innerhtml	box	circle[0]	A4-W6: no SVG geometry (stage 6)
 dom/innerhtml	box	math[2]	A4-W7: MathML elements have no math display types or layout
 dom/selectors	console	line 5:	A4-W10: :has() is not supported
 dom/text	console	line 2:	A4-W9: innerText returns textContent (no rendered-text algorithm)
-layout/table	box	body:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[0]/tbody[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[0]/tbody[0]/tr[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[0]/tbody[0]/tr[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[0]/tbody[0]/tr[2]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[0]/tbody[0]/tr[2]/td[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]/tbody[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]/tbody[0]/tr[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]/tbody[0]/tr[0]/td[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]/tbody[0]/tr[0]/td[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]/tbody[0]/tr[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]/tbody[0]/tr[1]/td[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]/tbody[0]/tr[1]/td[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]/tbody[0]/tr[2]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table	box	body/table[1]/tbody[0]/tr[2]/td[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
-layout/table-caption	box	caption[0]	A4-W4: the caption is laid out inside the table's border box (recorded in VERIFICATION.md)
 layout/fieldset	box	body:	A4-W5: the legend is laid out inside the fieldset instead of over its border, and takes the full width (recorded); input width as A4-W1
 layout/fieldset	box	body/fieldset[0]:	A4-W5: the legend is laid out inside the fieldset instead of over its border, and takes the full width (recorded); input width as A4-W1
 layout/fieldset	box	body/fieldset[0]/legend[0]:	A4-W5: the legend is laid out inside the fieldset instead of over its border, and takes the full width (recorded); input width as A4-W1
