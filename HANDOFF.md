@@ -320,10 +320,14 @@ The e2e tests spawn the real binary in a pty. Once built they take about
 
 ### Containment
 
-A hostile page must not take the browser down. Today it still can by
-using up memory: nothing limits a document's size, the DOM or the script
-heap, and a failed allocation aborts the process (F9, §4.10). Every new
-JS-facing feature has to keep these invariants:
+A hostile page must not take the browser down. Every new JS-facing
+feature has to keep these invariants:
+- **Memory budget (F9):** a failed allocation aborts the process, so a
+  page is stopped before that (`cs-mem`). Anything a page can grow without
+  bound (a new collection, a buffer sized by the page) must call
+  `cs_mem::check()` at a safe point, or `cs_mem::check_grow(bytes)` before
+  one large allocation; input caps are `cs_html::tokenizer::MAX_INPUT` and
+  `cs_dom::MAX_NODES`.
 - **Task budget:** each task (script, event, timer, module evaluation) runs
   under `Js::start_task`/`end_task` with a 3 s budget (`TASK_BUDGET`). A
   blocking native (sync XHR) must **extend `vm.deadline` by the time it
@@ -918,11 +922,11 @@ stage 5.
 
 The verification pass ([`VERIFICATION.md`](VERIFICATION.md)) fixed most of
 what it found. These are left; each is described there under its number.
+F9 (memory limits) is fixed: see [F9](VERIFICATION.md#f9-no-resource-limits-fixed).
 
 | # | Open | Where |
 |---|---|---|
 | F3 | a full test262 run takes about 100 s instead of 17 s: `built-ins/RegExp/property-escapes` now runs (about 0.4 s per file and mode) | [F3](VERIFICATION.md#f3-test262-run-time) |
-| F9 | nothing limits a document's size, the DOM or the script heap: a page that uses up memory (a 50 MB text node, endless `document.write`, a huge `innerHTML`, a body cloned into itself 25 times) aborts the whole browser; a design sketch is there | [F9](VERIFICATION.md#f9-no-resource-limits-open) |
 | F11 | 10,000 `setInterval(f, 0)` timers or 100,000 `pushState` calls take about 30 s to settle (the browser stays alive) | [F11](VERIFICATION.md#f11-slow-storms) |
 | F43 | `--dump-layout` ignores `--no-js` and `-v` | [F40 to F47](VERIFICATION.md#f40-to-f47-terminal-and-shell-part-2) |
 | F47 | after the 30 ms escape timeout, a terminal reply split by a slow link is typed as keys | [F40 to F47](VERIFICATION.md#f40-to-f47-terminal-and-shell-part-2) |
