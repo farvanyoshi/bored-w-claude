@@ -45,6 +45,8 @@ pub enum BoxKind {
     Control(Control),
     /// iframe/video/canvas/embed placeholder.
     Embed,
+    /// A `<math>` root: laid out by the math module (MathML Core).
+    Math,
     LineBreak,
 }
 
@@ -90,7 +92,7 @@ impl LBox {
     pub fn is_block_level(&self) -> bool {
         match self.kind {
             BoxKind::Block(_) => !self.atomic,
-            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed => {
+            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed | BoxKind::Math => {
                 !self.style.display.is_inline_level() && self.style.display != Display::Inline
             }
             _ => false,
@@ -142,7 +144,7 @@ impl LBox {
     pub fn is_replaced(&self) -> bool {
         matches!(
             self.kind,
-            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed
+            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed | BoxKind::Math
         )
     }
 }
@@ -540,6 +542,9 @@ impl<'a> Builder<'a> {
                     return None;
                 }
                 return Some(LBox::new(BoxKind::Embed, Some(el), style));
+            }
+            "math" if matches!(d, Display::Math | Display::BlockMath) => {
+                return Some(LBox::new(BoxKind::Math, Some(el), style));
             }
             "svg" => {
                 // no SVG rendering yet: reserve its size

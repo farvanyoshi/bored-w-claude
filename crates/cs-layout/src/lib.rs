@@ -29,6 +29,7 @@ mod block;
 mod flex;
 mod inline;
 mod intrinsic;
+mod math;
 pub mod svg;
 mod table;
 

@@ -248,6 +248,16 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
             }
         }
     }
+    if e.ns == cs_dom::Namespace::MathMl && tag == "mi" {
+        // MathML Core: a single-character <mi> is italic (math-auto)
+        let t = doc.text_content(el);
+        let mut it = t.trim().chars();
+        if let (Some(c), None) = (it.next(), it.next()) {
+            if crate::style::math_italic(c).is_some() {
+                css.push_str("font-style: italic;");
+            }
+        }
+    }
     if let Some(c) = a("bgcolor").and_then(parse_legacy_color) {
         if matches!(
             tag,

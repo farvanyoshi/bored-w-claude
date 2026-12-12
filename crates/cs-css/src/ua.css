@@ -78,3 +78,8 @@ ruby { display: inline; }
 rt { font-size: 50%; }
 abbr[title] { text-decoration: underline dotted; }
 img { cursor: auto; }
+/* MathML Core §A: display types (the tokens and layout schemata are laid out by cs-layout's math module) */
+math { display: math; text-indent: 0; font-style: normal; font-weight: normal; }
+math[display=block i] { display: block math; }
+mi, mn, mo, ms, mtext, mspace, mrow, mfrac, msqrt, mroot, msup, msub, msubsup, munder, mover, munderover, mmultiscripts, mstyle, mpadded, mphantom, merror, menclose, mtable, mtr, mtd, mlabeledtr, maction, semantics { display: block math; }
+math annotation, math annotation-xml { display: none; }

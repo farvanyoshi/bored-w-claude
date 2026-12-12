@@ -57,6 +57,34 @@ pub enum Display {
     TableColumn,
     TableColumnGroup,
     TableCaption,
+    /// MathML Core `display: math` (inline) and `display: block math`.
+    Math,
+    BlockMath,
+}
+
+/// The mathematical italic form of a letter (what `text-transform:
+/// math-auto` gives a single-character `<mi>`), or `None` for a character
+/// that stays as it is.
+pub fn math_italic(c: char) -> Option<char> {
+    let cp = c as u32;
+    let m = match c {
+        'h' => 0x210E,
+        'A'..='Z' => 0x1D434 + (cp - 'A' as u32),
+        'a'..='z' => 0x1D44E + (cp - 'a' as u32),
+        '\u{391}'..='\u{3A9}' if cp != 0x3A2 => 0x1D6E2 + (cp - 0x391),
+        '\u{3B1}'..='\u{3C9}' => 0x1D6FC + (cp - 0x3B1),
+        '\u{3F4}' => 0x1D6F3,
+        '\u{2207}' => 0x1D6FB,
+        '\u{2202}' => 0x1D715,
+        '\u{3F5}' => 0x1D716,
+        '\u{3D1}' => 0x1D717,
+        '\u{3F0}' => 0x1D718,
+        '\u{3D5}' => 0x1D719,
+        '\u{3F1}' => 0x1D71A,
+        '\u{3D6}' => 0x1D71B,
+        _ => return None,
+    };
+    char::from_u32(m)
 }
 
 impl Display {
@@ -68,6 +96,7 @@ impl Display {
                 | Display::InlineFlex
                 | Display::InlineGrid
                 | Display::InlineTable
+                | Display::Math
         )
     }
     /// The block-level equivalent (for floats, absolute positioning, flex items).
@@ -77,6 +106,7 @@ impl Display {
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
             Display::InlineTable => Display::Table,
+            Display::Math => Display::BlockMath,
             Display::TableRow
             | Display::TableCell
             | Display::TableRowGroup
@@ -1317,6 +1347,8 @@ impl ComputedStyle {
                     ["table-column"] => Display::TableColumn,
                     ["table-column-group"] => Display::TableColumnGroup,
                     ["table-caption"] => Display::TableCaption,
+                    ["math"] | ["inline", "math"] => Display::Math,
+                    ["block", "math"] => Display::BlockMath,
                     ["ruby"] | ["ruby-text"] | ["ruby-base"] => Display::Inline,
                     _ => return false,
                 };

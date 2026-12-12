@@ -9,38 +9,38 @@
   },
   "js/arrays": {
     "js.gc_cycles": 0,
-    "js.peak_objects": 6894,
-    "js.steps": 6600604
+    "js.peak_objects": 7015,
+    "js.steps": 6600639
   },
   "js/closures": {
     "js.gc_cycles": 1,
     "js.peak_objects": 50000,
-    "js.steps": 624451
+    "js.steps": 624486
   },
   "js/json": {
     "js.gc_cycles": 1,
-    "js.peak_objects": 67708,
-    "js.steps": 372798
+    "js.peak_objects": 67829,
+    "js.steps": 372833
   },
   "js/regex": {
     "js.gc_cycles": 0,
-    "js.peak_objects": 13220,
-    "js.steps": 224197
+    "js.peak_objects": 13341,
+    "js.steps": 224232
   },
   "js/scheduler": {
     "js.gc_cycles": 4,
-    "js.peak_objects": 58013,
-    "js.steps": 557916
+    "js.peak_objects": 58116,
+    "js.steps": 557951
   },
   "js/strings": {
     "js.gc_cycles": 0,
-    "js.peak_objects": 26752,
-    "js.steps": 746160
+    "js.peak_objects": 26873,
+    "js.steps": 746195
   },
   "js/tree": {
     "js.gc_cycles": 3,
-    "js.peak_objects": 70093,
-    "js.steps": 288914
+    "js.peak_objects": 70075,
+    "js.steps": 288949
   },
   "layout/flex-grid": {
     "layout.boxes": 20402,
@@ -63,28 +63,28 @@
     "css.selectors_tried": 217,
     "html.tokens": 31,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9634,
-    "js.steps": 11903,
+    "js.peak_objects": 9757,
+    "js.steps": 11938,
     "layout.boxes": 11,
     "layout.fragments": 9
   },
   "page/dom-innerhtml": {
     "css.elements_styled": 10,
-    "css.selectors_tried": 90,
+    "css.selectors_tried": 93,
     "html.tokens": 75,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9378,
-    "js.steps": 9090,
-    "layout.boxes": 11,
-    "layout.fragments": 10
+    "js.peak_objects": 9501,
+    "js.steps": 9125,
+    "layout.boxes": 9,
+    "layout.fragments": 14
   },
   "page/js-json": {
     "css.elements_styled": 3,
     "css.selectors_tried": 19,
     "html.tokens": 11,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9379,
-    "js.steps": 9054,
+    "js.peak_objects": 9502,
+    "js.steps": 9089,
     "layout.boxes": 2,
     "layout.fragments": 2
   },
@@ -93,8 +93,8 @@
     "css.selectors_tried": 19,
     "html.tokens": 11,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9382,
-    "js.steps": 9081,
+    "js.peak_objects": 9505,
+    "js.steps": 9116,
     "layout.boxes": 2,
     "layout.fragments": 2
   },
@@ -103,8 +103,8 @@
     "css.selectors_tried": 101,
     "html.tokens": 33,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9342,
-    "js.steps": 8923,
+    "js.peak_objects": 9465,
+    "js.steps": 8958,
     "layout.boxes": 13,
     "layout.fragments": 30
   },
@@ -113,8 +113,8 @@
     "css.selectors_tried": 227,
     "html.tokens": 62,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9342,
-    "js.steps": 8923,
+    "js.peak_objects": 9465,
+    "js.steps": 8958,
     "layout.boxes": 33,
     "layout.fragments": 34
   }

@@ -473,6 +473,8 @@ pub(crate) fn layout_box<'a>(
         None
     };
     let is_table = matches!(b.kind, BoxKind::Block(BlockKind::Table));
+    // `display: block math` is as wide as a block; its content is centred
+    let block_math = matches!(b.kind, BoxKind::Math) && s.display == Display::BlockMath;
 
     // ---- width and horizontal margins ----
     let (cw, ml, mr) = match c.width {
@@ -496,7 +498,7 @@ pub(crate) fn layout_box<'a>(
         }
         WidthMode::Fill(avail) => {
             let (ml0, mr0) = (m[3].unwrap_or(0.0), m[1].unwrap_or(0.0));
-            let spec = if let Some((w, _)) = rsize {
+            let spec = if let Some((w, _)) = rsize.filter(|_| !block_math) {
                 Some(w)
             } else if let Some(w) = spec_width(s, Some(c.cb_w), pbh) {
                 Some(if is_table {
@@ -700,6 +702,18 @@ pub(crate) fn layout_box<'a>(
     }
     caps.extend(children);
     frag.children = caps;
+    if matches!(b.kind, BoxKind::Math) {
+        let m = math_out(ctx, b);
+        let dx = if block_math {
+            ((cw - m.w) / 2.0).max(0.0)
+        } else {
+            0.0
+        };
+        for mut f in m.frags {
+            shift(&mut f, content_x + dx, content_y);
+            frag.children.push(f);
+        }
+    }
     for sh in svg_shapes {
         let mut r = sh.rect;
         r.translate(content_x, content_y);
@@ -742,6 +756,20 @@ pub(crate) fn layout_box<'a>(
         collapsed_through,
         first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
         last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
+    }
+}
+
+/// The math layout of a `<math>` box (cheap enough to redo: it is only
+/// asked for twice, for the size and for the fragments).
+pub(crate) fn math_out(ctx: &Ctx, b: &LBox) -> crate::math::MathOut {
+    match b.node {
+        Some(n) => crate::math::layout_root(ctx, n, &b.style),
+        None => crate::math::MathOut {
+            w: 0.0,
+            asc: 0.0,
+            desc: 0.0,
+            frags: Vec::new(),
+        },
     }
 }
 
@@ -957,6 +985,10 @@ pub(crate) fn replaced_size(
         ),
         BoxKind::Control(c) => (Some(control_size(ctx, b, c)), None),
         BoxKind::Embed => embed_size(ctx, b, cb_w.unwrap_or(300.0)),
+        BoxKind::Math => {
+            let m = math_out(ctx, b);
+            (Some((m.w, m.asc + m.desc)), None)
+        }
         _ => (None, None),
     };
     let ratio = s.aspect_ratio.or(ratio);

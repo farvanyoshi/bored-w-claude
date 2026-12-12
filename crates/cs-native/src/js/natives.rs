@@ -1504,7 +1504,10 @@ fn computed_value(
             .and_then(|s| sides.iter().position(|x| *x == s))
     };
     match prop {
-        "display" => kebab(cs.display),
+        "display" => match cs.display {
+            cs_css::style::Display::BlockMath => "block math".into(),
+            d => kebab(d),
+        },
         "position" => kebab(cs.position),
         "float" => kebab(cs.float),
         "clear" => kebab(cs.clear),
