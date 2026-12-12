@@ -200,6 +200,34 @@ struct Layer<'f> {
 /// stacking context)? Only an element's own box can be: a text run or a
 /// list marker carries its element's style (`opacity` included) but is
 /// painted with that element, inside its layer.
+/// Colours of the broken-image icon (Chromium's: a grey-bordered page with
+/// a torn corner, a green hill and blue sky).
+const ICON_BORDER: [u8; 3] = [128, 128, 128];
+const ICON_SKY: [u8; 3] = [74, 144, 226];
+const ICON_HILL: [u8; 3] = [52, 160, 72];
+
+/// The broken-image icon, one string per row of 16 cells: `.` is
+/// transparent, `g` the border, `w` the page, `b` the sky and `G` the hill.
+/// The top-right corner is torn off along a diagonal.
+const BROKEN_ICON: [&str; 16] = [
+    ".gggggggggg.....",
+    ".gwwwwwwwwwg....",
+    ".gwwwwwwwwwwg...",
+    ".gwwwwwwwwwwwg..",
+    ".gwwwwwwwwwwwwg.",
+    ".gbbbbbbbbbbbbg.",
+    ".gbbbbbbbbbbbbg.",
+    ".gbbbbbbbbbbbbg.",
+    ".gbbbbGGGGbbbbg.",
+    ".gbbGGGGGGGGbbg.",
+    ".gbGGGGGGGGGGbg.",
+    ".gGGGGGGGGGGGGg.",
+    ".gGGGGGGGGGGGGg.",
+    ".gGGGGGGGGGGGGg.",
+    ".gGGGGGGGGGGGGg.",
+    ".gggggggggggggg.",
+];
+
 fn is_layer(f: &Fragment) -> bool {
     !matches!(
         f.kind,
@@ -488,6 +516,35 @@ impl<'a, 'c> Painter<'a, 'c> {
         self.flow(c, st);
     }
 
+    /// The broken-image icon at the top left of `f`'s border box, one device
+    /// square per cell of `BROKEN_ICON`.
+    fn broken_icon(&mut self, f: &Fragment, st: St) {
+        let origin = self.dev(
+            Rect::new(f.rect.x + f.border[3], f.rect.y + f.border[0], 16.0, 16.0),
+            st.fixed,
+        );
+        let cell = origin.w / 16.0;
+        let a = (255.0 * st.alpha) as u8;
+        for (y, row) in BROKEN_ICON.iter().enumerate() {
+            for (x, c) in row.bytes().enumerate() {
+                let [r, g, b] = match c {
+                    b'g' => ICON_BORDER,
+                    b'w' => [255, 255, 255],
+                    b'b' => ICON_SKY,
+                    b'G' => ICON_HILL,
+                    _ => continue,
+                };
+                let cell_rect = RectF::new(
+                    origin.x + x as f32 * cell,
+                    origin.y + y as f32 * cell,
+                    cell,
+                    cell,
+                );
+                self.canvas.fill_rect(cell_rect, Color::rgba(r, g, b, a));
+            }
+        }
+    }
+
     fn radii(&self, f: &Fragment) -> [f32; 4] {
         let s = &f.style;
         let br = f.box_rect();
@@ -512,6 +569,9 @@ impl<'a, 'c> Painter<'a, 'c> {
         let mut r = self.dev(f.box_rect(), st.fixed);
         if r.is_empty() || !self.on_screen(&r) {
             return;
+        }
+        if f.broken_icon {
+            self.broken_icon(f, st);
         }
         // a fieldset's background and border start at its legend's middle
         let inset = f.border_top_inset * self.o.scale;
@@ -1233,6 +1293,35 @@ mod tests {
         assert_eq!(px(15, 15), [0, 255, 0], "positioned box on top");
         assert_eq!(px(1, 62), [0, 0, 0], "border");
         assert_eq!(px(10, 72), [255, 255, 255], "inside the bordered box");
+    }
+
+    /// A broken `<img>` with alt text draws the broken-image icon in the
+    /// 16x16 box at its top left; one without alt text draws nothing.
+    #[test]
+    fn broken_image_with_alt_draws_the_icon() {
+        let icon_cells = |f: &Frame| {
+            (0..16)
+                .flat_map(|y| (0..16).map(move |x| (x, y)))
+                .filter(|&(x, y)| rgb(f, x, y) != [255, 255, 255])
+                .count()
+        };
+        let with_alt = render(
+            "<body style='margin:0'><img alt='alt text' width=80 height=30>",
+            120,
+            40,
+            None,
+        );
+        let no_alt = render(
+            "<body style='margin:0'><img width=80 height=30>",
+            120,
+            40,
+            None,
+        );
+        assert_eq!(icon_cells(&no_alt), 0, "no alt text, no icon");
+        assert!(icon_cells(&with_alt) > 100, "the icon is drawn");
+        assert_rgb(&with_alt, 1, 8, ICON_BORDER, "grey border");
+        assert_rgb(&with_alt, 4, 6, ICON_SKY, "sky");
+        assert_rgb(&with_alt, 6, 12, ICON_HILL, "hill");
     }
 
     fn db() -> &'static FontDb {

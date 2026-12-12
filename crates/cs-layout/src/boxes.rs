@@ -56,6 +56,8 @@ pub struct LBox {
     pub children: Vec<LBox>,
     /// Inline-level box laid out as a block (inline-block, inline-flex, ...).
     pub atomic: bool,
+    /// A broken image's box with its alt text: painted with the icon.
+    pub broken_icon: bool,
     /// List marker text ("1.", "•").
     pub marker: Option<String>,
     /// A fieldset's rendered legend, taken out of its children: it is laid
@@ -76,6 +78,7 @@ impl LBox {
             style,
             children: Vec::new(),
             atomic: false,
+            broken_icon: false,
             marker: None,
             legend: None,
             intrinsic: Cell::new(None),
@@ -391,6 +394,7 @@ impl<'a> Builder<'a> {
                             let mut b =
                                 LBox::new(BoxKind::Block(BlockKind::Flow), Some(el), style.clone());
                             b.atomic = inline;
+                            b.broken_icon = true;
                             b.children
                                 .push(LBox::new(BoxKind::Text(alt, None), Some(el), style));
                             fixup(&mut b);

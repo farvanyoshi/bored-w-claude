@@ -668,6 +668,7 @@ pub(crate) fn layout_box<'a>(
             ch + pbv + legend_extra + out.caps_top + out.caps_bottom,
         ),
     );
+    frag.broken_icon = b.broken_icon;
     frag.border = bor;
     frag.caps = [out.caps_top, out.caps_bottom];
     if is_table && s.border_collapse {

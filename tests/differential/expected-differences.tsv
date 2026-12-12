@@ -18,4 +18,4 @@ dom/innerhtml	box	circle[0]	A4-W6: no SVG geometry (stage 6)
 dom/innerhtml	box	math[2]	A4-W7: MathML elements have no math display types or layout
 paint/images	console	Failed to load resource	A4-W19: the native engine reports a failed image in the console; CEF does not pass network errors to the console (not a bug)
 paint/images	box	rect[0]	A4-W6: no SVG geometry (stage 6)
-paint/images	pixels	*	A4-W17: the broken-image icon before the alt text is not drawn (the box geometry matches); the teal svg and the pixelated 2x2 image differ for other reasons
+paint/images	pixels	*	A4-W17: the broken-image icon is drawn now (241 px left over); still 1.20% of pixels changed (limit 1%): the teal svg (3600 px, no SVG geometry, A4-W6) and the pixelated 2x2 image (2744 px, sampling differs, not W17)

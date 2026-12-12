@@ -157,6 +157,8 @@ pub struct Fragment {
     /// The x range (relative to `rect.x`) where the legend interrupts the
     /// top border.
     pub border_gap: Option<(f32, f32)>,
+    /// A broken image with alt text: its 16px icon sits at the top left.
+    pub broken_icon: bool,
     pub children: Vec<Fragment>,
     /// Clips descendants to the padding box (overflow != visible).
     pub clip: bool,
@@ -186,6 +188,7 @@ impl Fragment {
             padding: [0.0; 4],
             border_top_inset: 0.0,
             border_gap: None,
+            broken_icon: false,
             children: Vec::new(),
             clip: false,
             fixed: false,
