@@ -39,6 +39,13 @@ pub const TARGETS: &[Target] = &[
         run: run_js,
     },
     Target {
+        name: "js-gc",
+        about: "kelp: the same output with a collection every 7 allocations (missing GC roots)",
+        weight: 3,
+        generate: gen_js,
+        run: run_js_gc,
+    },
+    Target {
         name: "regex",
         about: "kelp's regex compiler and matcher; captures in bounds",
         weight: 10,
@@ -336,6 +343,52 @@ fn run_js(d: &[u8]) -> Result<(), String> {
     let _ = vm.eval_script(&s, "fuzz.js", false);
     vm.budget = Some(2_000_000);
     vm.run_jobs();
+    Ok(())
+}
+
+/// Run `src` and say what it did: console lines, an uncaught exception,
+/// the final values of the program's variables.
+fn observe(src: &str, stress: Option<usize>) -> String {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let mut vm = new_vm();
+    if let Some(n) = stress {
+        vm.heap.set_stress(n);
+    }
+    let l = log.clone();
+    vm.host.console = Box::new(move |level, text| l.borrow_mut().push(format!("{level} {text}")));
+    if vm.eval_script(src, "gc.js", false).is_err() {
+        log.borrow_mut().push("uncaught".into());
+    }
+    vm.budget = Some(2_000_000);
+    vm.run_jobs();
+    vm.budget = Some(2_000_000);
+    let summary = "[a, b, c, o, s, n, arr, m, x].map((v) => { try { return typeof v + ':' + String(v).slice(0, 200); } catch (e) { return 'E'; } }).join('|')";
+    match vm.eval_script(summary, "summary.js", true) {
+        Ok(kelp::value::Value::Str(r)) => log.borrow_mut().push(r.to_string()),
+        _ => log.borrow_mut().push("no summary".into()),
+    }
+    let out = log.borrow().join("\n");
+    out
+}
+
+fn run_js_gc(d: &[u8]) -> Result<(), String> {
+    // weak references and finalizers may see collections: not compared
+    let s = text(d)
+        .replace("WeakRef", "Object")
+        .replace("FinalizationRegistry", "Object");
+    let plain = observe(&s, None);
+    if plain.contains("Script ran too long") || plain.contains("Out of memory") {
+        return Ok(()); // stopped by a limit: where it stopped may differ
+    }
+    let stressed = observe(&s, Some(7));
+    if plain != stressed {
+        let at = plain.bytes().zip(stressed.bytes()).take_while(|(a, b)| a == b).count();
+        let lo = at.saturating_sub(60);
+        let cut = |t: &str| String::from_utf8_lossy(&t.as_bytes()[lo.min(t.len())..(at + 60).min(t.len())]).into_owned();
+        return Err(format!("gc changes output: {:?} / with collections: {:?}", cut(&plain), cut(&stressed)));
+    }
     Ok(())
 }
 
@@ -914,4 +967,20 @@ fn run_term(d: &[u8]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gc_oracle_sees_output_and_values() {
+        let src = "var a = 1, b = 'b', c, o, s, n, arr = [], m, x; \
+                   for (let i = 0; i < 2000; i++) arr.push({ i }); console.log('hi', arr.length);";
+        let plain = observe(src, None);
+        assert!(plain.contains("log hi 2000"), "{plain}");
+        assert!(plain.contains("number:1|string:b|undefined:undefined"), "{plain}");
+        assert_eq!(plain, observe(src, Some(7)));
+        assert!(run_js_gc(src.as_bytes()).is_ok());
+    }
 }
