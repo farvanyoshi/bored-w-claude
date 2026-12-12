@@ -26,6 +26,9 @@ enum DeclKind {
     Param,
     Class,
     Catch,
+    /// A name bound by a destructuring catch parameter (B.3.4 doesn't
+    /// apply: a block function of that name isn't hoisted past it).
+    CatchPat,
     FnSelf,
     Arguments,
     Private,
@@ -62,6 +65,9 @@ struct Var {
     /// Code generation: the declaration has been emitted already (every
     /// reference compiled from here on runs after it).
     inited: std::cell::Cell<bool>,
+    /// Created only by Annex B.3.3 (a function declared in a block): at
+    /// the top level of a script it is declared conditionally.
+    annexb: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +124,9 @@ struct Resolver {
     too_deep: bool,
     /// Compiling module `id` (stamped on every `Code`).
     module: Option<u32>,
+    /// Annex B.3.3: sloppy block functions that also assign a `var` of
+    /// the same name when evaluated, and the scope holding that `var`.
+    annexb: crate::fxhash::FxHashMap<*const Function, usize>,
 }
 
 pub(crate) fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
@@ -211,6 +220,9 @@ impl Resolver {
             if kind == DeclKind::Function && v.kind == DeclKind::Var {
                 v.kind = DeclKind::Function;
             }
+            if matches!(kind, DeclKind::Var | DeclKind::Function) {
+                v.annexb = false;
+            }
             return i;
         }
         let sc = &mut self.scopes[s];
@@ -224,6 +236,7 @@ impl Resolver {
             init_seq: None,
             tdz: false,
             inited: std::cell::Cell::new(false),
+            annexb: false,
         });
         sc.names.insert(name.clone(), sc.vars.len() - 1);
         sc.vars.len() - 1
@@ -269,15 +282,57 @@ impl Resolver {
                         } else if self.strict() {
                             self.declare(s, n, DeclKind::Let);
                         } else {
-                            // sloppy-mode block function: var in the function scope
-                            let fs = self.scopes[s].func;
-                            self.declare(fs, n, DeclKind::Var);
+                            // sloppy-mode block function: a binding of the
+                            // block, plus (B.3.3) a `var` of the function
+                            // that is assigned when the declaration runs
+                            self.declare(s, n, DeclKind::Function);
+                            if !f.is_gen && !f.is_async {
+                                self.annexb_hoist(s, f, n);
+                            }
                         }
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// B.3.3: the block function `f` (declared in block scope `s`) also
+    /// gets a `var` binding in the enclosing function, unless replacing
+    /// it with `var F` would be an early error (a lexical `F` in a
+    /// block between, or in the function's body) or `F` is a parameter.
+    fn annexb_hoist(&mut self, s: usize, f: &Rc<Function>, n: &Name) {
+        if &**n == "arguments" {
+            return;
+        }
+        let fs = self.scopes[s].func;
+        let mut cur = self.scopes[s].parent;
+        while let Some(c) = cur {
+            if let Some(&vi) = self.scopes[c].names.get(n) {
+                let k = self.scopes[c].vars[vi].kind;
+                let conflict = match k {
+                    DeclKind::Let
+                    | DeclKind::Const
+                    | DeclKind::Class
+                    | DeclKind::CatchPat
+                    | DeclKind::Param => true,
+                    DeclKind::Function => c != fs,
+                    _ => false,
+                };
+                if conflict {
+                    return;
+                }
+            }
+            if c == fs {
+                break;
+            }
+            cur = self.scopes[c].parent;
+        }
+        if !self.scopes[fs].names.contains_key(n) {
+            let i = self.declare(fs, n, DeclKind::Var);
+            self.scopes[fs].vars[i].annexb = true;
+        }
+        self.annexb.insert(Rc::as_ptr(f), fs);
     }
 
     fn module(&mut self, m: &Module) {
@@ -548,8 +603,14 @@ impl Resolver {
                     if let Some(p) = param {
                         let mut names = Vec::new();
                         pattern_names(p, &mut names);
+                        let simple = matches!(p, Pattern::Ident(..));
                         for n in names {
-                            self.declare(cs, &n, DeclKind::Catch);
+                            let k = if simple {
+                                DeclKind::Catch
+                            } else {
+                                DeclKind::CatchPat
+                            };
+                            self.declare(cs, &n, k);
                         }
                         self.pattern(p, cs, false);
                     }
@@ -1272,6 +1333,27 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
+    fn annexb_assign(&mut self, f: &Function, vs: usize) {
+        let n = f.name.as_ref().unwrap();
+        let Some(&vi) = self.r.scopes[vs].names.get(n) else {
+            return;
+        };
+        self.get_var(n);
+        match self.r.scopes[vs].vars[vi].loc {
+            Loc::Local(i) => {
+                self.emit(Op::SetLocal(i));
+            }
+            Loc::Env(k) => {
+                let d = self.env_depth(vs);
+                self.emit(Op::SetEnv(d, k));
+            }
+            _ => {
+                let c = self.name_const(n);
+                self.emit(Op::SetVarAnnexB(c));
+            }
+        }
+    }
+
     fn compile_fn(&mut self, f: &Function, name_hint: Option<&str>) -> R<u32> {
         let code = compile_function(self.r, f, self.source.clone(), self.file.clone(), name_hint)?;
         self.funcs.push(code);
@@ -1338,7 +1420,13 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
-            Stmt::Function(_) => {} // hoisted
+            Stmt::Function(f) => {
+                // hoisted; B.3.3: evaluating the declaration copies the
+                // block's binding to the function's `var`
+                if let Some(&vs) = self.r.annexb.get(&Rc::as_ptr(f)) {
+                    self.annexb_assign(f, vs);
+                }
+            }
             Stmt::Class(c) => {
                 self.class(c, None)?;
                 self.store_var(c.name.as_ref().unwrap(), true);
@@ -3305,6 +3393,7 @@ pub fn compile_program(
         strict_stack: Vec::new(),
         too_deep: false,
         module: None,
+        annexb: crate::fxhash::map(),
     };
     r.program(p);
     if r.too_deep {
@@ -3339,7 +3428,11 @@ pub fn compile_program(
         let c = g.name_const(&n);
         match k {
             DeclKind::Var | DeclKind::Function => {
-                g.emit(Op::DeclareVar(c));
+                if sc.vars[sc.names[&n]].annexb {
+                    g.emit(Op::DeclareVarAnnexB(c));
+                } else {
+                    g.emit(Op::DeclareVar(c));
+                }
             }
             DeclKind::Let | DeclKind::Class => {
                 g.emit(Op::DeclareLex(c, 0));
@@ -3399,6 +3492,7 @@ pub fn compile_module(m: &Module, file: &str, id: u32) -> Result<ModuleCode, Com
         strict_stack: Vec::new(),
         too_deep: false,
         module: Some(id),
+        annexb: crate::fxhash::map(),
     };
     r.module(m);
     if r.too_deep {

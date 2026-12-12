@@ -596,7 +596,15 @@ impl Parser {
                 );
             }
         }
-        let body = self.statement()?;
+        let mut body = self.statement()?;
+        if in_if && matches!(body, Stmt::Function(_)) {
+            // B.3.4: `if (x) function f() {}` acts as if the function
+            // were in a block of its own
+            body = Stmt::Block(Block {
+                body: vec![body],
+                scope: Cell::new(0),
+            });
+        }
         let mut inner = &body;
         while let Stmt::Labeled(_, b) = inner {
             inner = b;

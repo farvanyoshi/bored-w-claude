@@ -9,10 +9,10 @@ annexB/built-ins/TypedArrayConstructors	0	0	1	0	0
 annexB/built-ins/escape	15	0	1	0	0
 annexB/built-ins/unescape	18	0	1	0	0
 annexB/language/comments	6	2	0	0	0
-annexB/language/eval-code	239	230	0	0	0
+annexB/language/eval-code	437	32	0	0	0
 annexB/language/expressions	2	7	17	0	0
-annexB/language/function-code	92	67	0	0	0
-annexB/language/global-code	85	68	0	0	0
+annexB/language/function-code	159	0	0	0	0
+annexB/language/global-code	152	1	0	0	0
 annexB/language/literals	8	0	0	0	0
 annexB/language/statements	12	1	9	0	0
 built-ins/AbstractModuleSource	0	0	5	0	0
@@ -587,7 +587,7 @@ language/statements/let	21	0	0	0	0
 language/statements/let/dstr	93	0	0	0	0
 language/statements/let/syntax	31	0	0	0	0
 language/statements/return	15	0	1	0	0
-language/statements/switch	29	15	3	0	0
+language/statements/switch	32	12	3	0	0
 language/statements/switch/syntax	64	0	0	0	0
 language/statements/throw	14	0	0	0	0
 language/statements/try	90	15	3	0	0

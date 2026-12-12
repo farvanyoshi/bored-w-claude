@@ -829,7 +829,26 @@ identifier characters).
 
 The remaining failure groups, in files (`crates/kelp/test262/FAILURES.md`
 has every cause):
-- **365:** Annex B function declarations in blocks (B.3.3) aren't hoisted.
+- **Annex B.3.3 function declarations in blocks (done, +~340 files;
+  `annexB/language` 63% -> 95%).** In sloppy code a block-level
+  function declaration is a block binding (`DeclKind::Function` in the
+  block scope, created at block entry) plus a `var` of the enclosing
+  function or script that is assigned when the declaration is evaluated
+  (`Gen::annexb_assign`). `Resolver::annexb_hoist` decides, in
+  `declare_lexical`, whether the `var` exists: it is skipped when a
+  lexical `F` sits in an enclosing block, a `for (let ...)`, `switch`,
+  the function body (`let`/`const`/`class`), an outer block function
+  or a destructuring catch parameter (`DeclKind::CatchPat`; a simple
+  `catch (f)` doesn't block it, B.3.4), when `F` is a parameter, when it
+  is `arguments`, and for generators and async functions. `Resolver::annexb`
+  maps each hoisting `Function` node to the scope that holds the `var`.
+  `if (x) function f() {}` is wrapped in a block by the parser (B.3.4);
+  labelled functions (B.3.2) go through `unlabel`. At the top level of a
+  script the `var` is declared by `DeclareVarAnnexB` (skipped when a
+  global lexical binding of that name exists or the global object is
+  not extensible) and assigned by `SetVarAnnexB` (skipped when it was
+  not declared). Tests: `tests/js/annexb.js`. Left: the eval-code
+  variants (32 files in `annexB/language/eval-code`) need direct eval.
 - **258, over seven causes:** missing abrupt-completion checks and
   observable details in builtins ("Expected a TypeError to be thrown but no
   exception was thrown"): array `length` and index rules, property access

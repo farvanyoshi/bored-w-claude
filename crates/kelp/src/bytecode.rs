@@ -53,6 +53,13 @@ pub enum Op {
     SetGlobal(u32),
     /// Declare a top-level `var` (property of the global object).
     DeclareVar(u32),
+    /// Annex B.3.3: declare the `var` of a block function at the top level
+    /// of a script, unless a lexical binding or a non-extensible global
+    /// object is in the way.
+    DeclareVarAnnexB(u32),
+    /// Annex B.3.3: assign that `var` when the declaration is evaluated
+    /// (skipped when it wasn't declared).
+    SetVarAnnexB(u32),
     /// Declare a top-level let/const/class (u8: 1 = const).
     DeclareLex(u32, u8),
     /// Initialize a top-level lexical binding.

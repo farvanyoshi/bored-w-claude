@@ -1651,6 +1651,29 @@ impl Vm {
                                 .insert(k, Prop::data(Value::Undefined, WRITABLE | ENUMERABLE));
                         }
                     }
+                    Op::DeclareVarAnnexB(c) => {
+                        let name = Self::const_str(&code, c);
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if !self.global_lex.contains_key(&name)
+                            && self.get_own(g, &k).is_none()
+                            && self.heap.get(g).extensible
+                        {
+                            self.heap
+                                .get_mut(g)
+                                .props
+                                .insert(k, Prop::data(Value::Undefined, WRITABLE | ENUMERABLE));
+                        }
+                    }
+                    Op::SetVarAnnexB(c) => {
+                        let v = pop!();
+                        let name = Self::const_str(&code, c);
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if !self.global_lex.contains_key(&name) && self.get_own(g, &k).is_some() {
+                            tri!(self.set_prop(g, k, v, &Value::Obj(g)));
+                        }
+                    }
                     Op::DeclareLex(c, is_const) => {
                         let name = Self::const_str(&code, c);
                         if self.global_lex.contains_key(&name) {

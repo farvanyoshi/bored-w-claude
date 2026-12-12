@@ -21,9 +21,8 @@ DataView/prototype/setBig	*	BigInt64Array and BigUint64Array are missing (they n
 *	'with' statements are not supported	`with` is not implemented	next	Needs object environments in the resolver; sloppy code only.
 
 # ---- Annex B
-annexB/language/eval-code	*	Annex B function declarations in blocks (B.3.3) are not hoisted	next	A function declared in a block or an `if` should also create a `var` binding in the enclosing function or script. In eval code this also needs direct eval.
-annexB/language/function-code	*	Annex B function declarations in blocks (B.3.3) are not hoisted	next
-annexB/language/global-code	*	Annex B function declarations in blocks (B.3.3) are not hoisted	next
+annexB/language/eval-code	*	Annex B function declarations in blocks (B.3.3): the eval-code variants need direct eval	next	Scripts and functions hoist block functions already; in eval code the `var` must land in the caller's scope, which needs direct eval.
+annexB/language/global-code	*	Global declaration instantiation: redeclaration and non-definable globals	later
 annexB/language/comments	*	HTML-like comments (`<!--`, `-->`) are not recognised	later
 annexB/language/expressions	*	Annex B: a call expression as an assignment target must be a runtime error, not a SyntaxError	later
 annexB/built-ins/RegExp	*	RegExp source escaping of lone surrogates	later
