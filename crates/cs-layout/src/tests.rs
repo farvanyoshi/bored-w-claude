@@ -531,3 +531,114 @@ fn caption_bottom_goes_below_the_table_border() {
     );
     assert!(near(frag(&d, &r, "t").rect.h, 14.0 + 23.0));
 }
+
+fn lay_broken_images(html: &str, w: f32) -> (Document, LayoutResult) {
+    let doc = cs_html::parse_document(html, false);
+    let mut c = Cascade::new();
+    let ctx = MediaContext {
+        width: w,
+        height: 600.0,
+        dpr: 1.0,
+        dark: false,
+    };
+    let styles = c.compute(&doc, &ctx, &ElementState::default());
+    let r = layout(&doc, &styles, db(), &|_| ImageState::Broken, w, 600.0);
+    (doc, r)
+}
+
+/// Form controls take Chromium's intrinsic sizes (A4-W1): a text input is
+/// `size` average characters plus the widest glyph wide.
+#[test]
+fn text_input_and_textarea_intrinsic_sizes() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay(
+        "<body style='margin:0'><input id=a><br><input id=b size=8><br>\
+         <textarea id=t></textarea><br><textarea id=u cols=10 rows=3></textarea>",
+        800.0,
+    );
+    let a = frag(&d, &r, "a").rect;
+    assert!(near(a.w, 185.0) && near(a.h, 21.0), "input {a:?}");
+    let b = frag(&d, &r, "b").rect;
+    assert!(near(b.w, 89.0), "size=8 input {b:?}");
+    let t = frag(&d, &r, "t").rect;
+    assert!(near(t.w, 182.0) && near(t.h, 36.0), "textarea {t:?}");
+    let u = frag(&d, &r, "u").rect;
+    assert!(near(u.w, 102.0) && near(u.h, 51.0), "cols/rows {u:?}");
+}
+
+#[test]
+fn checkbox_radio_progress_and_select_geometry() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay(
+        "<body style='margin:0;font:16px/20px sans-serif'><span id=l>x</span>\
+         <input id=c type=checkbox><input id=r type=radio>\
+         <select id=s><option>x<option>y</select><progress id=p value=.4></progress>",
+        800.0,
+    );
+    let c = frag(&d, &r, "c").rect;
+    assert!(near(c.w, 13.0) && near(c.h, 13.0), "checkbox {c:?}");
+    let rd = frag(&d, &r, "r").rect;
+    assert!(near(rd.x - c.right(), 3.0 + 5.0), "margins 3px, then 5px");
+    // the checkbox's bottom border edge sits on the baseline, so its
+    // 3px bottom margin hangs below the baseline of the text
+    let l = boxes(&d, &r, "l");
+    assert!(near(c.bottom(), l.y + 15.0), "{c:?} vs text {l:?}");
+    let s = frag(&d, &r, "s").rect;
+    assert!(near(s.h, 19.0) && near(s.w, 7.0 + 22.0), "select {s:?}");
+    let p = frag(&d, &r, "p").rect;
+    assert!(near(p.w, 160.0) && near(p.h, 16.0), "progress {p:?}");
+}
+
+/// A rendered `<legend>` sits over the fieldset's top border (A4-W5).
+#[test]
+fn legend_is_laid_out_over_the_fieldset_border() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay(
+        "<body style='margin:0;font:16px/20px sans-serif'>\
+         <fieldset id=f style='width:200px'><legend id=g>Legend</legend><div id=c>in</div></fieldset>",
+        800.0,
+    );
+    let f = frag(&d, &r, "f");
+    let g = frag(&d, &r, "g").rect;
+    let c = frag(&d, &r, "c").rect;
+    // x: margin 2 + border 2 + padding 12
+    assert!(near(g.x, 16.0) && near(g.y, 0.0), "legend {g:?}");
+    assert!(g.w < 100.0 && g.w > 20.0, "shrink-to-fit legend {g:?}");
+    assert!(near(g.h, 20.0), "legend {g:?}");
+    // content starts below the legend plus the 0.35em padding
+    assert!(near(c.y, 20.0 + 5.6), "content {c:?}");
+    // the top border is drawn at the legend's middle: (20 - 2) / 2
+    assert!(
+        near(f.border_top_inset, 9.0),
+        "inset {}",
+        f.border_top_inset
+    );
+    let (x0, x1) = f.border_gap.expect("border gap behind the legend");
+    assert!(
+        near(x0, 14.0) && near(x1, g.right() - f.rect.x),
+        "{x0} {x1}"
+    );
+}
+
+/// A failed image with alt text becomes an inline box holding the text,
+/// even when width and height are given (A4-W17).
+#[test]
+fn broken_image_with_alt_text_is_inline() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay_broken_images(
+        "<body style='margin:0;font:16px/20px sans-serif'>\
+         <img id=a src=x.png alt='alt text' width=80 height=30>",
+        800.0,
+    );
+    let a = boxes(&d, &r, "a");
+    assert!(near(a.h, 20.0), "one line of text: {a:?}");
+    assert!(a.w > 40.0 && !near(a.w, 80.0), "text width, not 80: {a:?}");
+}

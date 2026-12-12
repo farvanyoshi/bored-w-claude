@@ -561,7 +561,23 @@ pub(crate) fn layout_box<'a>(
 
     // ---- content ----
     let content_x = bor[3] + pad[3];
-    let content_y = bor[0] + pad[0];
+    // a fieldset's rendered legend straddles the top border: it is laid
+    // out shrink-to-fit, the border is drawn at its vertical middle, and
+    // the content starts below it
+    let mut legend_extra = 0.0;
+    let mut legend_frag = None;
+    if let Some(lg) = &b.legend {
+        let mut cons = Constraints::new(cw, None, WidthMode::Shrink(cw));
+        cons.bfc_root = true;
+        let laid = layout_box(ctx, lg, &cons, None, false);
+        let lh = laid.outer_h();
+        legend_extra = (lh - bor[0]).max(0.0);
+        let mut f = laid.frag;
+        f.rect.x = content_x + laid.margin[3];
+        f.rect.y = laid.margin[0];
+        legend_frag = Some((f, laid.margin[3], laid.margin[1], lh));
+    }
+    let content_y = bor[0] + pad[0] + legend_extra;
     let mut out = if replaced {
         ContentOut {
             empty: false,
@@ -649,7 +665,7 @@ pub(crate) fn layout_box<'a>(
             0.0,
             0.0,
             cw + pbh,
-            ch + pbv + out.caps_top + out.caps_bottom,
+            ch + pbv + legend_extra + out.caps_top + out.caps_bottom,
         ),
     );
     frag.border = bor;
@@ -673,6 +689,11 @@ pub(crate) fn layout_box<'a>(
     }
     caps.extend(children);
     frag.children = caps;
+    if let Some((lf, ml, mr, lh)) = legend_frag {
+        frag.border_top_inset = ((lh - bor[0]) / 2.0).max(0.0);
+        frag.border_gap = Some((lf.rect.x - ml, lf.rect.right() + mr));
+        frag.children.insert(0, lf);
+    }
 
     // list marker
     if let (BoxKind::Block(BlockKind::ListItem), Some(text)) = (&b.kind, &b.marker) {
@@ -907,7 +928,7 @@ pub(crate) fn replaced_size(
             *natural,
             natural.and_then(|(w, h)| (h > 0.0).then(|| w / h)),
         ),
-        BoxKind::Control(c) => (Some(control_size(ctx, s, c)), None),
+        BoxKind::Control(c) => (Some(control_size(ctx, b, c)), None),
         BoxKind::Embed => embed_size(ctx, b, cb_w.unwrap_or(300.0)),
         _ => (None, None),
     };
@@ -995,18 +1016,63 @@ fn embed_size(ctx: &Ctx, b: &LBox, cb_w: f32) -> (Option<(f32, f32)>, Option<f32
     }
 }
 
-fn control_size(ctx: &Ctx, s: &ComputedStyle, c: &Control) -> (f32, f32) {
+/// Chromium rounds a font's ascent, descent and line gap to whole pixels
+/// before adding them up, so a control's `normal` line is an integer high.
+pub(crate) fn rounded_line(fi: &crate::FontInfo) -> (f32, f32, f32) {
+    let (a, d) = (fi.m.ascent.round(), fi.m.descent.round());
+    (a, d, a + d + fi.m.line_gap.round())
+}
+
+/// A positive integer attribute (`size`, `cols`, `rows`), or `default`.
+fn attr_count(doc: &cs_dom::Document, n: Option<cs_dom::NodeId>, name: &str, default: f32) -> f32 {
+    n.and_then(|n| doc.attr(n, name))
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .filter(|v| *v > 0)
+        .map_or(default, |v| v as f32)
+}
+
+/// The content-box size of a form control with `auto` width and height:
+/// what Chromium's `LayoutTextControl` and friends use.
+fn control_size(ctx: &Ctx, b: &LBox, c: &Control) -> (f32, f32) {
+    let s = &b.style;
     let fi = ctx.font(s);
     let lh = match s.line_height {
-        LineHeight::Normal => (fi.m.ascent + fi.m.descent + fi.m.line_gap).max(s.font_size),
+        LineHeight::Normal => rounded_line(&fi).2,
         _ => s.line_height_px(),
     };
+    let chars = ctx.fonts.char_widths(&fi.spec);
     match c {
-        Control::Text { .. } => (s.font_size * 10.0, lh),
+        Control::Text { .. } => {
+            let size = attr_count(ctx.doc, b.node, "size", 20.0);
+            let w = match chars {
+                // `size` average characters plus the widest glyph's excess
+                Some((avg, max)) => avg * size + (max - avg).max(0.0),
+                None => s.font_size * 10.0,
+            };
+            (w, lh)
+        }
         Control::Button(label) => (ctx.shape(&fi, label).width, lh),
         Control::Checkbox(_) | Control::Radio(_) => (13.0, 13.0),
-        Control::Select(label) => (ctx.shape(&fi, label).width + 20.0, lh),
-        Control::TextArea(_) => (s.font_size * 12.0, lh * 2.0),
+        Control::Select(label) => {
+            // the widest option, rounded up, plus room for the arrow
+            let mut w = ctx.shape(&fi, label).width;
+            if let Some(n) = b.node {
+                for o in ctx.doc.descendants(n).filter(|&o| ctx.doc.is(o, "option")) {
+                    let t = ctx.doc.text_content(o);
+                    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                    w = w.max(ctx.shape(&fi, &t).width);
+                }
+            }
+            (w.ceil() + 12.0, lh)
+        }
+        Control::TextArea(_) => {
+            let cols = attr_count(ctx.doc, b.node, "cols", 20.0);
+            let rows = attr_count(ctx.doc, b.node, "rows", 2.0);
+            // columns of average characters plus a scrollbar's room
+            let w = chars.map_or(s.font_size * 12.0, |(avg, _)| avg * cols + 16.0);
+            (w, lh * rows)
+        }
+        Control::Progress(_) => (s.font_size * 10.0, s.font_size),
     }
 }
 

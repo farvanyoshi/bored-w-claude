@@ -21,6 +21,12 @@ of positioned `Fragment`s in CSS px.
 2. Positioned boxes are then laid out against their containing block and
    swapped in for their placeholders.
 
+**Form controls and fieldsets:** controls are replaced boxes sized like
+Chromium's (`block.rs` `control_size`: text input `size`, textarea
+`cols`/`rows`, select = widest option, checkbox/radio 13px on the baseline,
+`<progress>`); a fieldset's first in-flow `<legend>` is kept in `LBox::legend`
+and laid out over the top border (`Fragment::border_top_inset`, `border_gap`).
+
 **Missing (M9; plan in HANDOFF.md §4.6):**
 - inner scrolling: overflow containers clip but can't scroll;
 - grid: laid out as block today;

@@ -928,11 +928,11 @@ the pages now match.
 
 | # | Difference from Chromium | Pages | Stage |
 |---|---|---|---|
-| W1 | form controls: intrinsic sizes (text input `size=20` is 185px, checkbox 13px, textarea `cols`/`rows`), baseline alignment, `option` is `display: block`, `<progress>` not drawn | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | 5 |
+| W1 | ~~form controls: intrinsic sizes, baselines, `option` block, `<progress>`~~ fixed (text input `avg*size + (max-avg)`, textarea `cols`/`rows`, select widest option, checkbox/radio on the baseline, `<progress>` drawn) | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | done |
 | W2 | named properties: form controls on the form (`form.a`) and in `form.elements`, new `dataset` keys, elements by id on `window` | dom/forms, dom/attributes | 7 (Proxy) |
 | ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
-| W5 | the `<legend>` is inside the fieldset, full width, instead of over its border | layout/fieldset | 5 |
+| W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
 | W6 | no SVG geometry | dom/innerhtml, paint/images | 6 |
 | W7 | no MathML display types or layout | dom/innerhtml | later |
 | W8 | `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
@@ -944,13 +944,13 @@ the pages now match.
 | W14 | a line with mixed font sizes and `sub`/`super` is 2px shorter | layout/line-height | 5 |
 | W15 | lines of inline-blocks are about 1px shorter | paint/backgrounds, paint/borders | 5 |
 | W16 | gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns paint differently | paint/backgrounds, paint/borders | 6 |
-| W17 | a broken image with alt text keeps its size; Chromium shows the alt text inline | paint/images | 5 |
+| W17 | ~~broken image with alt text keeps its size~~ fixed (shrink-to-fit inline-block with the text and 16px for the icon); left: the broken-image icon is not drawn (pixels line in the TSV) | paint/images | done |
 | W18 | CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
 
 After A1–A4 (all done): direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then
-stage 5, starting from the worklist above (W1, W3 to W5, W8 to W10, W13
-to W15, W17, W18).
+stage 5, starting from the worklist above (W3, W4, W8 to W10, W13
+to W15, W18).
 
 ### 4.10 Open findings from the verification pass
 

@@ -60,6 +60,10 @@ pub struct Font {
     pub line_gap: i16,
     pub x_height: i16,
     pub cap_height: i16,
+    /// `xAvgCharWidth` of the OS/2 table (0 when absent), in font units.
+    pub avg_char_width: i16,
+    /// Width of the font's bounding box (head `xMax - xMin`), in font units.
+    pub max_char_width: i32,
     pub num_glyphs: u16,
     num_hmetrics: u16,
     long_loca: bool,
@@ -127,6 +131,8 @@ impl Font {
             num_glyphs: u16_at(d, maxp + 4)?,
             x_height: 0,
             cap_height: 0,
+            avg_char_width: 0,
+            max_char_width: i16_at(d, head + 40)? as i32 - i16_at(d, head + 36)? as i32,
             cmap: None,
             kern: HashMap::new(),
             family: String::new(),
@@ -146,6 +152,7 @@ impl Font {
         }
         if let Some(&(os2, len)) = f.tables.get(b"OS/2") {
             f.weight = u16_at(d, os2 + 4).unwrap_or(f.weight);
+            f.avg_char_width = i16_at(d, os2 + 2).unwrap_or(0);
             let fs_sel = u16_at(d, os2 + 62).unwrap_or(0);
             f.italic = f.italic || fs_sel & 1 != 0 || fs_sel & 0x200 != 0;
             // prefer typographic metrics when USE_TYPO_METRICS is set

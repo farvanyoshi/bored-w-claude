@@ -436,24 +436,7 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
             }
         }
     }
-    if tag == "input" {
-        if let Some(sz) = a("size").and_then(|s| s.trim().parse::<f32>().ok()) {
-            if matches!(
-                a("type").map(|t| t.to_ascii_lowercase()).as_deref(),
-                None | Some("text" | "search" | "email" | "url" | "password" | "tel" | "number")
-            ) {
-                css.push_str(&format!("width: {}em;", (sz * 0.55).max(1.0)));
-            }
-        }
-    }
-    if tag == "textarea" {
-        if let Some(c) = a("cols").and_then(|s| s.trim().parse::<f32>().ok()) {
-            css.push_str(&format!("width: {}em;", c * 0.55));
-        }
-        if let Some(r) = a("rows").and_then(|s| s.trim().parse::<f32>().ok()) {
-            css.push_str(&format!("height: {}em;", r * 1.2));
-        }
-    }
+    // input size and textarea cols/rows are intrinsic sizes (cs-layout)
     if a("hidden").is_some() {
         css.push_str("display: none;");
     }

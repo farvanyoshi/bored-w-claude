@@ -66,6 +66,8 @@ pub enum Control {
     Radio(bool),
     Select(String),
     TextArea(String),
+    /// `<progress>`: the fraction done, or `None` when indeterminate.
+    Progress(Option<f32>),
 }
 
 /// Text decoration lines (propagated from decorating ancestors).
@@ -149,6 +151,12 @@ pub struct Fragment {
     /// the table's own box (background, border) is `rect` without it.
     pub caps: [f32; 2],
     pub padding: [f32; 4],
+    /// A fieldset with a rendered legend: the background and borders start
+    /// this far below the top of `rect` (the legend's vertical middle).
+    pub border_top_inset: f32,
+    /// The x range (relative to `rect.x`) where the legend interrupts the
+    /// top border.
+    pub border_gap: Option<(f32, f32)>,
     pub children: Vec<Fragment>,
     /// Clips descendants to the padding box (overflow != visible).
     pub clip: bool,
@@ -176,6 +184,8 @@ impl Fragment {
             paint_offset: [0.0; 2],
             caps: [0.0; 2],
             padding: [0.0; 4],
+            border_top_inset: 0.0,
+            border_gap: None,
             children: Vec::new(),
             clip: false,
             fixed: false,

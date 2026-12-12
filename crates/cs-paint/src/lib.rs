@@ -414,9 +414,15 @@ impl<'a, 'c> Painter<'a, 'c> {
         {
             return;
         }
-        let r = self.dev(f.box_rect(), st.fixed);
+        let mut r = self.dev(f.box_rect(), st.fixed);
         if r.is_empty() || !self.on_screen(&r) {
             return;
+        }
+        // a fieldset's background and border start at its legend's middle
+        let inset = f.border_top_inset * self.o.scale;
+        if inset > 0.0 {
+            r.y += inset;
+            r.h = (r.h - inset).max(0.0);
         }
         let radii = self.radii(f);
         let rounded = radii.iter().any(|v| *v > 0.5);
@@ -544,6 +550,27 @@ impl<'a, 'c> Painter<'a, 'c> {
                     self.canvas.fill_rounded_rect(inner, ir, bg_c);
                 } else {
                     self.ring(r, radii, inner, ir, colors[0]);
+                }
+            } else if let Some((g0, g1)) = f.border_gap.filter(|_| w[0] > 0.0) {
+                // the legend interrupts the top border: draw the sides
+                // left and right of it whole, and under it without the top
+                let x0 = self
+                    .dev(Rect::new(f.rect.x + g0, f.rect.y, 0.0, 0.0), st.fixed)
+                    .x;
+                let x1 = self
+                    .dev(Rect::new(f.rect.x + g1, f.rect.y, 0.0, 0.0), st.fixed)
+                    .x;
+                let band = |x: f32, w: f32| RectF::new(x, r.y - 1.0, w, r.h + 2.0).round_out();
+                let mut w_mid = w;
+                w_mid[0] = 0.0;
+                for (clip, widths) in [
+                    (band(r.x - 1.0, x0 - r.x + 1.0), w),
+                    (band(x1, r.right() - x1 + 1.0), w),
+                    (band(x0, x1 - x0), w_mid),
+                ] {
+                    self.canvas.push_clip(clip);
+                    self.canvas.draw_border(r, widths, colors, styles);
+                    self.canvas.pop_clip();
                 }
             } else {
                 let o = f.paint_offset;
@@ -964,6 +991,24 @@ impl<'a, 'c> Painter<'a, 'c> {
                         RectF::new(ax + aw * t / 2.0, ay + i as f32, aw * (1.0 - t), 1.0),
                         color,
                     );
+                }
+            }
+            Control::Progress(frac) => {
+                let rad = cb.h / 2.0;
+                let track = Color::rgba(239, 239, 239, (255.0 * st.alpha) as u8);
+                let edge = Color::rgba(118, 118, 118, (255.0 * st.alpha) as u8);
+                self.canvas.fill_rounded_rect(cb, [rad; 4], edge);
+                let t = self.o.scale.round().max(1.0);
+                let inner = cb.inset(t, t, t, t);
+                self.canvas
+                    .fill_rounded_rect(inner, [(rad - t).max(0.0); 4], track);
+                let done = frac.unwrap_or(1.0).clamp(0.0, 1.0);
+                if done > 0.0 && !inner.is_empty() {
+                    self.canvas.push_clip(inner.round_out());
+                    let fill = RectF::new(inner.x, inner.y, inner.w * done, inner.h);
+                    self.canvas
+                        .fill_rounded_rect(fill, [(rad - t).max(0.0); 4], accent);
+                    self.canvas.pop_clip();
                 }
             }
             Control::TextArea(text) => {

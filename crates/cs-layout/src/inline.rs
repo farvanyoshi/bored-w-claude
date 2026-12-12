@@ -842,20 +842,24 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     None
                 }
             }
-            BoxKind::Control(c)
-                if !matches!(c, crate::Control::Checkbox(_) | crate::Control::Radio(_)) =>
-            {
+            // a checkbox or radio sits on the baseline with its border box
+            // (its margins hang below it)
+            BoxKind::Control(crate::Control::Checkbox(_) | crate::Control::Radio(_)) => {
+                Some(laid.frag.rect.h)
+            }
+            // a text area and a progress bar have no text baseline: the
+            // bottom margin edge
+            BoxKind::Control(crate::Control::TextArea(_) | crate::Control::Progress(_)) => None,
+            BoxKind::Control(_) => {
                 let fi = self.ctx.font(s);
+                let (asc, desc, _) = block::rounded_line(&fi);
                 let inner = laid.frag.rect.h
                     - laid.frag.border[0]
                     - laid.frag.border[2]
                     - laid.frag.padding[0]
                     - laid.frag.padding[2];
                 Some(
-                    laid.frag.border[0]
-                        + laid.frag.padding[0]
-                        + (inner - (fi.m.ascent + fi.m.descent)) / 2.0
-                        + fi.m.ascent,
+                    laid.frag.border[0] + laid.frag.padding[0] + (inner - (asc + desc)) / 2.0 + asc,
                 )
             }
             _ => None,
