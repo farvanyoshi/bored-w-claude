@@ -610,7 +610,15 @@ pub(crate) fn layout_box<'a>(
     if let Some((_, rh)) = rsize {
         ch = rh;
     }
-    let collapsed_through = collapse_top && collapse_bottom && out.empty && ch <= 0.0;
+    // margins collapse through an empty box whose height is auto or zero
+    // (CSS 2.1 §8.3.1), not only an auto one like `collapse_bottom`
+    let through_ok = !own_bfc
+        && flow
+        && pad[2] == 0.0
+        && bor[2] == 0.0
+        && definite_h.is_none_or(|h| h <= 0.0)
+        && min_h_zero;
+    let collapsed_through = collapse_top && through_ok && out.empty && ch <= 0.0;
     let mb_out = if collapsed_through {
         out.mb_pending.add_px(mt).add_px(mb)
     } else if collapse_bottom {

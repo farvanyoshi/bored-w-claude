@@ -1,0 +1,12 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>timers</title>
+
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+setTimeout(() => log('d 90'), 90); setTimeout(() => log('b 40'), 40); setTimeout(() => log('a 10'), 10); setTimeout(() => log('c 40'), 40);
+const id = setTimeout(() => log('cancelled'), 5); clearTimeout(id);
+let n = 0; const iv = setInterval(() => { log('tick', ++n); if (n === 3) clearInterval(iv); }, 25);
+setTimeout(() => log('nested', typeof performance.now()), 0);
+log('sync');
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

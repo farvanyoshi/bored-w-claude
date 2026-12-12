@@ -1,0 +1,16 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>mutation-observer</title>
+<div id=t><span>a</span></div>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const t = document.getElementById('t');
+const mo = new MutationObserver(recs => { for (const r of recs) log(r.type, r.addedNodes.length, r.removedNodes.length, r.attributeName, r.oldValue); });
+mo.observe(t, {childList: true, attributes: true, attributeOldValue: true, subtree: true, characterData: true});
+t.setAttribute('data-x', '1'); t.setAttribute('data-x', '2'); t.append(document.createElement('b')); t.firstChild.remove();
+t.firstChild.textContent = 'z';
+log('sync end', mo.takeRecords().length);
+t.className = 'later';
+Promise.resolve().then(() => log('microtask'));
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

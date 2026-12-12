@@ -1,0 +1,17 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>events</title>
+<div id=o><button id=b>btn</button></div>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const o = document.getElementById('o'), b = document.getElementById('b');
+const tag = s => e => log(s, e.eventPhase, e.target.id, e.currentTarget.id || 'doc');
+document.addEventListener('click', tag('doc capture'), true); document.addEventListener('click', tag('doc bubble'));
+o.addEventListener('click', tag('o capture'), true); o.addEventListener('click', tag('o bubble'));
+b.addEventListener('click', tag('b target')); b.addEventListener('click', e => { log('b once'); }, {once: true});
+b.click(); b.click();
+o.addEventListener('ping', e => { log('ping', e.detail, e.bubbles, e.cancelable); e.preventDefault(); });
+log('dispatch', b.dispatchEvent(new CustomEvent('ping', {bubbles: true, cancelable: true, detail: 7})));
+b.addEventListener('focus', () => log('focus')); b.focus(); log(document.activeElement === b);
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

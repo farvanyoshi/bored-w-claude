@@ -1,0 +1,15 @@
+info	doc capture 1 b doc
+info	o capture 1 b o
+info	b target 2 b b
+info	b once
+info	o bubble 3 b o
+info	doc bubble 3 b doc
+info	doc capture 1 b doc
+info	o capture 1 b o
+info	b target 2 b b
+info	o bubble 3 b o
+info	doc bubble 3 b doc
+info	ping 7 true true
+info	dispatch false
+info	focus
+info	true

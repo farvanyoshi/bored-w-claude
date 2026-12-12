@@ -34,8 +34,8 @@ Rules of the pass:
 | I | a second reading of the riskiest code, each suspicion confirmed by a failing test before any fix | done | F17 to F28, F30, all fixed |
 
 **67 findings: 12 critical, 20 major, 31 minor, 4
-documentation (F79 is not counted: it is F50, found twice). 60 are
-fixed, 1 is reduced (F77) and 6 are open (F3, F11, F43, F47, F92, F93; F43 and F47 are
+documentation (F79 is not counted: it is F50, found twice). 61 are
+fixed, 1 is reduced (F77) and 5 are open (F3, F11, F43, F47, F93; F43 and F47 are
 recorded with a recommendation).**
 
 Numbering: F1 to F29 were found in part 1. Part 2 used F30 to F38
@@ -141,7 +141,7 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F79 | critical | one glyph at a huge `font-size` aborted the browser | same defect as F50, fixed there |
 | F90 | major | positioned or translucent replaced elements (images, form controls) painted no content | fixed in `321589e` |
 | F91 | minor | a translucent box's border showed through its background | fixed in `9707692` |
-| F92 | minor | an invalid value set through `el.style` replaces the valid one | open |
+| F92 | minor | an invalid value set through `el.style` replaces the valid one | fixed with audit A4 (`CSS.supports` checks values) |
 | F93 | major | find-in-page cannot match a phrase that spans words | open |
 | F94 | major | Back after an in-page link stayed at the link's target | fixed in `88fc1ff` |
 
@@ -623,7 +623,8 @@ both; these are the differences that were defects.
   unknown, so the user-agent rule for `<fieldset>` was dropped and
   fieldsets had no border. The values come from Chromium. Related
   differences (legend placement, captions, disabled buttons, ridge
-  borders) are recorded only.
+  borders) were recorded only; audit A4's differential suite now
+  measures them (HANDOFF.md §4.9, A4-W1 to W19).
 - **F75, F78 (doc).** See Phase G.
 - **F79.** Same defect as F50, found independently.
 
@@ -638,8 +639,11 @@ both; these are the differences that were defects.
   `scrollIntoView`, find, Home/End and history moved the page without a
   `scroll` event. The position is now compared once per frame and one event
   fires when it changed.
-- **Open:** F92 (an invalid value set through `el.style` replaces the
-  valid one; Chromium keeps the valid one) and F93 (find-in-page cannot
+- **F92, fixed with audit A4:** an invalid value set through `el.style`
+  replaced the valid one (Chromium keeps the valid one). `setProperty`
+  now asks the CSS parser (`cs_css::cascade::supports_declaration`), as
+  `CSS.supports` does. Test: `style_values_and_bounding_boxes`.
+- **Open:** F93 (find-in-page cannot
   match a phrase that spans words, because layout makes one text fragment
   per word).
 

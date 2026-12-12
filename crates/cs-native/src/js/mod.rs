@@ -181,6 +181,11 @@ pub(crate) struct HostState {
     pub observed: HashMap<NodeId, usize>,
     pub mutations: Vec<(Vec<NodeId>, RawMutation)>,
     pub mutations_lost: bool,
+    /// dom.js's `deliverMutations`, and whether a microtask to call it is
+    /// queued: the first record of a batch queues one, as the DOM standard
+    /// does, so observers hear before later promise jobs run.
+    pub deliver_mutations: Option<ObjRef>,
+    pub mutations_queued: bool,
 }
 
 /// Functions exported by `dom.js` that the tab calls.
@@ -329,6 +334,8 @@ impl Js {
             observed: HashMap::new(),
             mutations: Vec::new(),
             mutations_lost: false,
+            deliver_mutations: None,
+            mutations_queued: false,
         }));
         let n = natives::install(&mut vm);
         // only a Rust local holds the primitives while dom.js runs: root them
@@ -368,6 +375,7 @@ impl Js {
         };
         // modules: the tab fetches, kelp links and evaluates
         host(&mut vm).modules.meta_hook = Some(meta_hook);
+        host(&mut vm).deliver_mutations = Some(hooks.deliver_mutations);
         vm.host.dynamic_import = Some(modules::dynamic_import_hook);
         vm.host.import_meta = Some(modules::import_meta_hook);
         vm.run_jobs();

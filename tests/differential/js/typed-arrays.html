@@ -1,0 +1,9 @@
+<!doctype html><title>typed-arrays</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const b = new ArrayBuffer(8); const v = new DataView(b); v.setUint16(0, 0x1234); const u = new Uint8Array(b);
+log(u[0], u[1], u.length, new Int16Array([70000])[0], Array.from(new Float32Array([1.5, 0.1])).join());
+log(new TextEncoder().encode('é').join(), new TextDecoder().decode(new Uint8Array([0xe2, 0x82, 0xac])));
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

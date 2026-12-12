@@ -1,0 +1,5 @@
+info	x y 2 true 1 color: red
+info	y z w
+info	n id,class,data-foo-bar,style,data-new-key
+info	true true
+info	true 6

@@ -1,0 +1,5 @@
+info	red 2px color: red; margin: 1px 2px;
+info	10px red
+info	"3"
+info	block rgb(255, 0, 0) 2px 10px
+info	rgb(0, 0, 0)

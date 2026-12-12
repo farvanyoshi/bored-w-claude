@@ -1,0 +1,88 @@
+# Known differences between the native engine and Chromium (audit A4).
+# One per line: page <TAB> kind (console, box, pixels) <TAB> pattern (a
+# substring of the difference: "line N:" for a console line, "path:" for
+# a box; * is allowed only for pixels, one result per page)
+# <TAB> reason, with its worklist number (A4-Wn, HANDOFF.md §4.9).
+# cs-xdiff fails on a difference no line explains, and on a line that no
+# longer explains anything: remove a line once its cause is fixed.
+#
+# page	kind	pattern	reason
+js/numbers	console	BigInt is not defined	A4-W12: no BigInt in kelp (stage 7)
+js/proxy-reflect	console	line 1:	A4-W12: no Proxy in kelp (stage 7); the second line never runs
+js/proxy-reflect	console	line 2:	A4-W12: no Proxy in kelp (stage 7); the second line never runs
+js/typed-arrays	console	line 1:	A4-W12: no ArrayBuffer, typed arrays or DataView in kelp (stage 7)
+js/typed-arrays	console	line 2:	A4-W12: no ArrayBuffer, typed arrays or DataView in kelp (stage 7)
+js/strings	console	line 4:	A4-W11: String.prototype.normalize does not decompose (no NFD/NFKD tables)
+dom/attributes	console	line 3:	A4-W2: a new dataset key is not reflected as an attribute (dataset is not a Proxy)
+dom/attributes	console	line 5:	A4-W2: follows from line 3 (data-new-key missing)
+dom/forms	console	line 1:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
+dom/forms	console	line 2:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
+dom/forms	console	line 3:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
+dom/forms	console	line 4:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
+dom/forms	console	line 5:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
+dom/forms	console	line 6:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
+dom/forms	console	line 7:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
+dom/forms	box	body:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+dom/forms	box	body/form[0]:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+dom/forms	box	body/form[0]/input[0]:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+dom/forms	box	body/form[0]/input[1]:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+dom/forms	box	body/form[0]/select[2]:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+dom/forms	box	body/form[0]/select[2]/option[0]:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+dom/forms	box	body/form[0]/select[2]/option[1]:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+dom/forms	box	body/form[0]/textarea[3]:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+dom/forms	box	body/form[0]/input[4]:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+dom/forms	box	body/form[0]/input[5]:	A4-W1: form controls: intrinsic sizes (input size=20, checkbox 13px, textarea cols/rows), baseline alignment, option is display block
+paint/form-controls	box	body:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+paint/form-controls	box	body/button[0]:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+paint/form-controls	box	body/button[1]:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+paint/form-controls	box	body/input[2]:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+paint/form-controls	box	body/input[3]:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+paint/form-controls	box	body/input[4]:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+paint/form-controls	box	body/select[5]:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+paint/form-controls	box	body/select[5]/option[0]:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+paint/form-controls	box	body/textarea[6]:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+paint/form-controls	box	body/progress[7]:	A4-W1: form controls: intrinsic sizes, baseline alignment, <progress> not rendered
+layout/display-misc	box	body/input[4]	A4-W1: text input intrinsic width (Chromium 185px for size=20)
+layout/display-misc	box	body/select[5]	A4-W1: select intrinsic width, option is display block
+dom/cssom	console	line 1:	A4-W18: CSSOM: longhands are not read back from a shorthand (marginLeft of margin), cssText lacks the trailing ';'
+dom/innerhtml	console	line 5:	A4-W8: <template> children are parsed into the element, not its content fragment
+dom/innerhtml	box	circle[0]	A4-W6: no SVG geometry (stage 6)
+dom/innerhtml	box	math[2]	A4-W7: MathML elements have no math display types or layout
+dom/selectors	console	line 5:	A4-W10: :has() is not supported
+dom/text	console	line 2:	A4-W9: innerText returns textContent (no rendered-text algorithm)
+layout/table	box	body:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[0]/tbody[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[0]/tbody[0]/tr[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[0]/tbody[0]/tr[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[0]/tbody[0]/tr[2]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[0]/tbody[0]/tr[2]/td[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]/tbody[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]/tbody[0]/tr[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]/tbody[0]/tr[0]/td[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]/tbody[0]/tr[0]/td[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]/tbody[0]/tr[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]/tbody[0]/tr[1]/td[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]/tbody[0]/tr[1]/td[1]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]/tbody[0]/tr[2]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table	box	body/table[1]/tbody[0]/tr[2]/td[0]:	A4-W3: border-collapse: rows and cells are not inset by half the collapsed border (27px rows in Chromium, 28px here)
+layout/table-caption	box	caption[0]	A4-W4: the caption is laid out inside the table's border box (recorded in VERIFICATION.md)
+layout/fieldset	box	body:	A4-W5: the legend is laid out inside the fieldset instead of over its border, and takes the full width (recorded); input width as A4-W1
+layout/fieldset	box	body/fieldset[0]:	A4-W5: the legend is laid out inside the fieldset instead of over its border, and takes the full width (recorded); input width as A4-W1
+layout/fieldset	box	body/fieldset[0]/legend[0]:	A4-W5: the legend is laid out inside the fieldset instead of over its border, and takes the full width (recorded); input width as A4-W1
+layout/fieldset	box	body/fieldset[0]/label[1]:	A4-W5: the legend is laid out inside the fieldset instead of over its border, and takes the full width (recorded); input width as A4-W1
+layout/fieldset	box	body/fieldset[0]/label[1]/input[0]:	A4-W5: the legend is laid out inside the fieldset instead of over its border, and takes the full width (recorded); input width as A4-W1
+layout/line-height	box	body:	A4-W14: a line with mixed font sizes and sub/super: the line box is 2px shorter than Chromium's
+layout/line-height	box	body/p[2]:	A4-W14: a line with mixed font sizes and sub/super: the line box is 2px shorter than Chromium's
+layout/line-height	box	body/p[2]/sub[2]:	A4-W14: a line with mixed font sizes and sub/super: the line box is 2px shorter than Chromium's
+layout/units	box	body/div[1]	A4-W13: 1ex is 0.5em here, the font's x-height in Chromium
+paint/backgrounds	box	body:	A4-W15: lines of inline-blocks are about 1px shorter than Chromium's
+paint/backgrounds	pixels	*	A4-W16: gradients and content-box backgrounds are painted differently
+paint/borders	box	body:	A4-W15: lines of inline-blocks are about 1px shorter than Chromium's
+paint/borders	pixels	*	A4-W16: ridge and groove are drawn as outset and inset (recorded); dotted and dashed patterns differ
+paint/images	console	Failed to load resource	A4-W19: the native engine reports a failed image in the console; CEF does not pass network errors to the console (not a bug)
+paint/images	box	img[1]	A4-W17: a broken image with alt text keeps its width and height; Chromium shows the alt text inline
+paint/images	box	body/svg[2]:	A4-W17: follows from img[1] (the alt text is narrower in Chromium)
+paint/images	box	rect[0]	A4-W6: no SVG geometry (stage 6)
+paint/images	pixels	*	A4-W17: the broken image is drawn differently

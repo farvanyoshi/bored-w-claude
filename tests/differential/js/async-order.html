@@ -1,0 +1,12 @@
+<!doctype html><title>async-order</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+log('start');
+setTimeout(() => log('timeout 0'), 0);
+Promise.resolve().then(() => log('micro 1')).then(() => log('micro 2'));
+queueMicrotask(() => log('queueMicrotask'));
+(async () => { log('async body'); await null; log('after await'); await new Promise(r => setTimeout(r, 5)); log('after sleep'); })();
+log('end');
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

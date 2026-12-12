@@ -1,0 +1,5 @@
+body	8	8	784	20	block
+body/div[0]	8	8	784	20	block
+body/div[0]/b[0]	22.89	8	11.45	19	inline
+body/div[0]/i[1]	0	0	0	0	none
+body/div[0]/span[2]	49.88	8	18.97	19	inline

@@ -1,0 +1,6 @@
+info	<p>a<b>b</b></p><b>c<table><tbody><tr><td>x</td></tr></tbody></table><!--k--><br><img src="x" alt="a&quot;b">&amp;&lt;</b>
+info	<ul><li>1</li><li>2</li></ul><select><option>o</option><option selected="">p</option></select>
+info	<svg><circle r="1"></circle></svg><math><mi>x</mi></math> http://www.w3.org/2000/svg
+info	<i>first</i>
+info	1 0
+info	<p>q</p>

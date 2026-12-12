@@ -460,7 +460,7 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, t: &'a LBox, cw: f32, ch: Option<f32>) -
     let grid_bottom = if nr > 0 { yy } else { grid_top };
 
     // backgrounds of row groups and rows (painted below the cells)
-    let anon = Arc::new(ComputedStyle::inherit_from(ts));
+    let anon = Arc::new(ComputedStyle::anonymous(ts));
     let gx = hs;
     let gw = (col_x[nc] - hs - hs).max(0.0);
     for grp in &g.groups {

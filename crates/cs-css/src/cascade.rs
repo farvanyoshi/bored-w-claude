@@ -118,6 +118,15 @@ fn resolve_rule_urls(rules: &mut [Rule], resolve: &dyn Fn(&str) -> String) {
     }
 }
 
+/// Would `value` be accepted for property `name`? For `CSS.supports()` and
+/// `el.style`, which ignores an invalid value. A value with `var()` is
+/// accepted (it is checked when it is used), so the caller must check that
+/// `name` is a property at all (dom.js does, with its property list).
+pub fn supports_declaration(name: &str, value: &str) -> bool {
+    let cvs = crate::parser::parse_component_values(value);
+    has_var(&cvs) || accepts(&name.to_ascii_lowercase(), &cvs)
+}
+
 /// Would this declaration be accepted? (for `@supports`)
 fn accepts(name: &str, value: &[Cv]) -> bool {
     if name.starts_with("--") {

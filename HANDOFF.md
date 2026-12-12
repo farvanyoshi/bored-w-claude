@@ -70,8 +70,8 @@ work branch from `main` and open a new PR for the next stage.
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
 conformance round 1) and the verification pass are complete. Next up: the
-audit follow-ups A2 to A4 (§4.9; A1, the test262 failure report, is done),
-then stage 5. The findings the verification pass left open are in §4.10.**
+audit follow-ups A2 and A3 (§4.9; A1, the test262 failure report, and A4,
+the differential suite against Chromium, are done), then stage 5. The findings the verification pass left open are in §4.10.**
 
 **Tests:** `cargo test --release --workspace --exclude cs-cef
 --no-default-features` (what CI runs) passes 294 tests, one of them a doc
@@ -258,7 +258,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
 cargo test --workspace --release            # needs CEF; expect all ok
-cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 294 tests
+cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 310 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~100 s; must print "no regressions"
@@ -266,7 +266,7 @@ cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
 ./target/release/cellsurf --engine native https://example.com
 ```
 
-Per-crate test counts (verification pass, 2026-11-29, from the native
+Per-crate test counts (after audit A4, 2026-12-12, from the native
 command above; cs-cef's from its source):
 
 | Crate | Tests |
@@ -276,16 +276,18 @@ command above; cs-cef's from its source):
 | cs-cef | 1 (needs CEF) |
 | cs-codec | 15 + 1 corrupt + 4 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
 | cs-css | 13 |
-| cs-dom | 1 |
+| cs-dom | 2 |
 | cs-font | 4 |
 | cs-gfx | 2 |
-| cs-html | 14 |
-| cs-layout | 17 |
-| cs-native | 63 + 1 campaign + 1 https |
+| cs-html | 16 |
+| cs-layout | 19 |
+| cs-mem | 2 |
+| cs-native | 65 + 1 campaign + 1 https |
 | cs-net | 22 + 3 corrupt + 8 server |
 | cs-paint | 5 |
 | cs-term | 30 + 3 input campaign |
-| kelp | 24 unit + 5 runner + 20 JS files + 6 modules + 1 doc test |
+| cs-xdiff | 3 + 1 differential suite (52 pages) |
+| kelp | 24 unit + 5 runner + 21 JS files + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
 10 s, and they need nothing graphical.
@@ -554,7 +556,7 @@ name is:
 | 2 | fetch / XHR / CORS | done (§4.C) | L |
 | 3 | Storage, MutationObserver, small APIs; close M8 | done (§4.D) | M |
 | 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
-| A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing, benchmarks, differential suite against Chromium | §4.9 | L |
+| A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing, benchmarks, differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each) | §4.7 | L |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
@@ -905,7 +907,7 @@ committed as reference files).
 | A1 | **test262 failure report** (done in PR #7). `test262 --failures FILE` groups every failing file by directory and normalised message and joins a hand-kept `causes.tsv` (pattern → root cause → fix now / later / won't fix). | `crates/kelp/src/bin/test262.rs`, `crates/kelp/test262/{FAILURES.md,causes.tsv}` | report shows 0 unclassified files |
 | A2 | **Fuzzing.** A deterministic fuzzer (own PRNG, byte mutators, grammar-aware JS/HTML/CSS generators) with the test262 runner's worker isolation, a minimiser and a regression corpus replayed by `cargo test`. Targets: kelp parse/run/regex/JSON, HTML, CSS, the whole page pipeline, image codecs, fonts, URL/HTTP/cookies, terminal input. | `crates/cs-fuzz/` | same seed gives the same log; every finding fixed or listed with a reason |
 | A3 | **Benchmarks.** Deterministic counters (bytecode instructions, GC cycles, peak heap objects, nodes styled, boxes laid out) next to wall-time statistics (min, median, MAD over N samples). CI gates on the counters only. | `crates/cs-bench/`, `BENCHMARKS.md`, `bench/baseline.json` | two runs give identical counters |
-| A4 | **Differential suite against Chromium.** `cellsurf --dump-console` / `--dump-json` for both engines; pages under `tests/differential/{js,dom,layout,paint}`; a runner comparing console text exactly, geometry within a pixel and pixels by mean difference; Chromium's outputs committed as references; known differences in `expected-differences.tsv`. | `crates/cs-xdiff/`, `tests/differential/` | fails on an unlisted difference and on a listed one that now matches |
+| A4 | **Differential suite against Chromium** (done). `cellsurf --dump-console` / `--dump-boxes` next to `--dump-png`, for both engines; 52 pages under `tests/differential/{js,dom,layout,paint}`; `cs-xdiff check` compares console text exactly, boxes within 1px and pixels by mean difference, against Chromium's committed references; known differences in `expected-differences.tsv`. Runs in `cargo test`. | `crates/cs-xdiff/`, `tests/differential/` | fails on an unlisted difference and on a listed one that now matches |
 
 The full design (targets, oracles, file formats, verification) is in the
 approved plan; each PR moves its part of that design into the README of
@@ -915,14 +917,43 @@ The verification pass added seeded mutation campaigns as ordinary tests
 (CONTRIBUTING.md lists them); A2's `cs-fuzz` crate, minimiser and corpus
 don't exist yet.
 
+**A4's worklist.** The suite's first run found 138 differences; five
+engine bugs fixed with it (see `crates/cs-xdiff/README.md`) and F92 took
+that to 84, each listed in `expected-differences.tsv` under one of these
+causes. Fixing one: remove its lines from the TSV, and the check confirms
+the pages now match.
+
+| # | Difference from Chromium | Pages | Stage |
+|---|---|---|---|
+| W1 | form controls: intrinsic sizes (text input `size=20` is 185px, checkbox 13px, textarea `cols`/`rows`), baseline alignment, `option` is `display: block`, `<progress>` not drawn | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | 5 |
+| W2 | named properties: form controls on the form (`form.a`) and in `form.elements`, new `dataset` keys, elements by id on `window` | dom/forms, dom/attributes | 7 (Proxy) |
+| W3 | `border-collapse`: rows and cells are not inset by half the collapsed border | layout/table | 5 |
+| W4 | the `<caption>` is inside the table's border box | layout/table-caption | 5 |
+| W5 | the `<legend>` is inside the fieldset, full width, instead of over its border | layout/fieldset | 5 |
+| W6 | no SVG geometry | dom/innerhtml, paint/images | 6 |
+| W7 | no MathML display types or layout | dom/innerhtml | later |
+| W8 | `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
+| W9 | `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
+| W10 | no `:has()` | dom/selectors | 5 |
+| W11 | `String.prototype.normalize` doesn't decompose (NFD/NFKD tables) | js/strings | 7 |
+| W12 | no BigInt, Proxy, ArrayBuffer, typed arrays, DataView | js/numbers, js/proxy-reflect, js/typed-arrays | 7 |
+| W13 | `1ex` is `0.5em`, not the font's x-height | layout/units | 5 |
+| W14 | a line with mixed font sizes and `sub`/`super` is 2px shorter | layout/line-height | 5 |
+| W15 | lines of inline-blocks are about 1px shorter | paint/backgrounds, paint/borders | 5 |
+| W16 | gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns paint differently | paint/backgrounds, paint/borders | 6 |
+| W17 | a broken image with alt text keeps its size; Chromium shows the alt text inline | paint/images | 5 |
+| W18 | CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
+| W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
+
 After A1–A4: direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then
-stage 5.
+stage 5, starting from the worklist above (W1, W3 to W5, W8 to W10, W13
+to W15, W17, W18).
 
 ### 4.10 Open findings from the verification pass
 
 The verification pass ([`VERIFICATION.md`](VERIFICATION.md)) fixed most of
 what it found. These are left; each is described there under its number.
-F9 (memory limits) is fixed: see [F9](VERIFICATION.md#f9-no-resource-limits-fixed).
+F9 (memory limits) is fixed: see [F9](VERIFICATION.md#f9-no-resource-limits-fixed). F92 was fixed with audit A4.
 
 | # | Open | Where |
 |---|---|---|
@@ -931,7 +962,6 @@ F9 (memory limits) is fixed: see [F9](VERIFICATION.md#f9-no-resource-limits-fixe
 | F43 | `--dump-layout` ignores `--no-js` and `-v` | [F40 to F47](VERIFICATION.md#f40-to-f47-terminal-and-shell-part-2) |
 | F47 | after the 30 ms escape timeout, a terminal reply split by a slow link is typed as keys | [F40 to F47](VERIFICATION.md#f40-to-f47-terminal-and-shell-part-2) |
 | F77 | **Reduced, not open** (the report counts it apart from the open ones): Chromium still makes two requests at start-up (`update.googleapis.com`, `www.google.com`); the README says so | [F77](VERIFICATION.md#f77-chromiums-background-traffic) |
-| F92 | an invalid value set through `el.style` replaces the valid one (CSSOM ignores it), so feature detection by reading back fails | [F90 to F94](VERIFICATION.md#f90-to-f94-found-while-fixing-the-above-part-3) |
 | F93 | find-in-page can't match a phrase that spans words or elements: it searches each text fragment, and layout makes one per word | [F90 to F94](VERIFICATION.md#f90-to-f94-found-while-fixing-the-above-part-3) |
 
 Recorded, not numbered ([list](VERIFICATION.md#recorded-not-numbered)):
@@ -947,10 +977,10 @@ Recorded, not numbered ([list](VERIFICATION.md#recorded-not-numbered)):
   (`js/net.js`) has its own label table, without Latin-9.
 - **URLs:** IDNA has no UTS #46 mapping, so full-width digits become
   punycode labels instead of an IPv4 address (stricter, not a bypass).
-- **Rendering differences from Chromium:** the `<legend>` is laid out
-  inside its fieldset instead of over the border; a `<caption>` is drawn
-  inside the table box; disabled buttons keep black text; `ridge` and
-  `groove` borders are drawn like `outset` and `inset`.
+- **Rendering differences from Chromium:** now measured and listed by the
+  differential suite (§4.9, A4-W1 to W19); disabled buttons keeping black
+  text is the one it doesn't catch yet (form controls are compared by
+  boxes, and W1 covers that page).
 
 ---
 

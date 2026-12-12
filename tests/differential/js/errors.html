@@ -1,0 +1,12 @@
+<!doctype html><title>errors</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+for (const f of [() => null.x, () => undefinedVar, () => (1).toFixed(200), () => new Array(-1), () => { 'use strict'; Object.freeze([]).push(1); }, () => Symbol() + '']) {
+  try { f(); log('no error'); } catch (e) { log(e.constructor.name, e instanceof Error); }
+}
+const e = new Error('m', {cause: 42}); log(e.message, e.cause, String(e), Object.prototype.toString.call(e));
+class MyErr extends TypeError {} log(new MyErr('x').name, new MyErr('x') instanceof TypeError);
+log(String(new AggregateError([1], 'agg')), new AggregateError([1, 2]).errors.length);
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

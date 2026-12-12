@@ -1,0 +1,15 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>forms</title>
+<form id=f><input name=a value=1><input type=checkbox name=c checked><select name=s><option>x<option selected>y</select><textarea name=t>tt</textarea><input type=radio name=r value=1><input type=radio name=r value=2 checked></form>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const f = document.getElementById('f');
+log(f.elements.length, f.a.value, f.c.checked, f.s.value, f.s.selectedIndex, f.t.value, f.r.value);
+f.a.value = 'changed'; log(f.a.getAttribute('value'), f.a.value, f.a.defaultValue);
+f.c.click(); log(f.c.checked); f.s.selectedIndex = 0; log(f.s.value);
+log([...new FormData(f)].map(([k, v]) => k + '=' + v).join('&'));
+f.reset(); log(f.a.value, f.c.checked, f.s.value);
+const i = document.createElement('input'); i.type = 'number'; i.value = 'abc'; log(JSON.stringify(i.value), i.type);
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

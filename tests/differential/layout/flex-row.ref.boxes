@@ -1,0 +1,15 @@
+body	8	8	784	180	block
+body/div[0]	8	8	784	30	flex
+body/div[0]/div[0]	8	8	19.81	30	block
+body/div[0]/div[1]	37.81	8	725.39	30	block
+body/div[0]/div[2]	773.2	8	18.8	30	block
+body/div[1]	8	48	784	30	flex
+body/div[1]/div[0]	8	48	19.47	30	block
+body/div[1]/div[1]	390.8	48	19.47	30	block
+body/div[1]/div[2]	773.59	48	18.41	30	block
+body/div[2]	8	88	784	60	flex
+body/div[2]/div[0]	8	103	40.19	30	block
+body/div[2]/div[1]	58.19	93	34.97	50	block
+body/div[3]	8	158	784	30	flex
+body/div[3]/div[0]	771.81	158	20.19	30	block
+body/div[3]/div[1]	741.63	158	20.19	30	block

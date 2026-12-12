@@ -1,0 +1,12 @@
+<!doctype html><title>getters-setters</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const o = {_v: 1, get v() { return this._v * 10; }, set v(x) { this._v = x; }}; o.v = 3; log(o.v);
+const d = Object.getOwnPropertyDescriptor(o, 'v'); log(typeof d.get, d.enumerable, d.configurable);
+const f = Object.freeze({a: 1}); log(Object.isFrozen(f), Reflect.set(f, 'a', 2), f.a);
+Object.defineProperty(o, 'h', {value: 5}); log(Object.keys(o).join(), o.h, JSON.stringify(Object.getOwnPropertyDescriptor(o, 'h')));
+function F() { if (!new.target) return 'call'; this.x = 1; } log(F(), new F().x);
+log(typeof globalThis, (function () { return typeof this; })(), (() => typeof this)());
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

@@ -23,6 +23,7 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 | [`cs-api`](cs-api/) | the `Engine`/`Tab` traits and shared types (frames, input, events) |
 | [`cs-term`](cs-term/) | terminal I/O: raw mode, capability probing, input/mouse parsing, Kitty/Sixel/iTerm2/half-block encoders, tile diffing |
 | [`cs-codec`](cs-codec/) | base64, checksums, DEFLATE, zlib/gzip, PNG, JPEG, GIF, BMP |
+| [`cs-xdiff`](cs-xdiff/) | headless dumps (pixels, console, element boxes) for both engines, and the differential suite comparing the native engine with Chromium's recorded references |
 
 ## Engines
 

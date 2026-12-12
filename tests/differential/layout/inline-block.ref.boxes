@@ -1,0 +1,9 @@
+body	8	8	784	152	block
+body/div[0]	8	8	784	64	block
+body/div[0]/span[0]	10	10	80	40	inline-block
+body/div[0]/span[1]	94	10	80	60	inline-block
+body/div[0]/span[2]	207.58	8	137.67	30	inline-block
+body/div[1]	8	72	200	88	block
+body/div[1]/span[0]	10	74	80	40	inline-block
+body/div[1]/span[1]	94	74	80	40	inline-block
+body/div[1]/span[2]	10	118	80	40	inline-block

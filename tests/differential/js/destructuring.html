@@ -1,0 +1,12 @@
+<!doctype html><title>destructuring</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const {a, b: {c = 5} = {}, ...rest} = {a: 1, d: 4, e: 5}; log(a, c, JSON.stringify(rest));
+const [x, , y = 9, ...zs] = [1, 2, undefined, 4, 5]; log(x, y, zs.join());
+function f({p = 1, q} = {}, ...more) { return [p, q, more.length].join(); } log(f(), f({q: 2}, 1, 2));
+let m = 1, n = 2; [m, n] = [n, m]; log(m, n);
+log(Math.max(...[3, 9, 2]), [...'héllo'].length, JSON.stringify({...{a: 1}, ...null, b: 2}));
+const o = {k: 1}; o.k ??= 5; o.z ??= 6; o.k ||= 7; log(JSON.stringify(o), o?.missing?.deep, o.k?.toString());
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

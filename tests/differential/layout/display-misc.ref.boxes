@@ -1,0 +1,10 @@
+body	8	8	784	113	block
+body/div[0]	8	8	784	20	block
+body/div[0]/span[0]	0	0	0	0	none
+body/div[1]	0	0	0	0	contents
+body/div[1]/p[0]	8	44	784	20	block
+body/div[2]	28	80	764	20	list-item
+body/button[3]	8	100	53.06	21	inline-block
+body/input[4]	66.16	100	185	21	inline-block
+body/select[5]	256.25	101	57	19	inline-block
+body/select[5]/option[0]	0	0	0	0	block

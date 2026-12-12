@@ -1,0 +1,6 @@
+info	30
+info	function true true
+info	true false 1
+info	_v,v 5 {"value":5,"writable":false,"enumerable":false,"configurable":false}
+info	call 1
+info	object object object

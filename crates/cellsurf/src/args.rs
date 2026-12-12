@@ -17,6 +17,8 @@ pub struct Args {
     pub memory_limit: Option<usize>,
     pub demo: bool,
     pub dump_png: Option<String>,
+    pub dump_console: Option<String>,
+    pub dump_boxes: Option<String>,
     pub dump_layout: Option<String>,
     pub size: (u32, u32),
     pub scale: f32,
@@ -49,6 +51,8 @@ usage: cellsurf [OPTIONS] [URL]
   --no-js                    don't run page JavaScript (native engine)
   --headless / --no-headless force/forbid Chromium's headless display mode
   --dump-png FILE            render URL headlessly to a PNG and exit
+  --dump-console FILE        also (or only) write its console messages, one per line
+  --dump-boxes FILE          also (or only) write its element boxes (cs-xdiff's probe)
   --dump-layout FILE         write the native engine's fragment tree for URL
   --size WxH                 viewport for --dump-png (default 1280x800)
   --scale F                  device pixel ratio for --dump-png (default 1)
@@ -77,6 +81,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         memory_limit: None,
         demo: false,
         dump_png: None,
+        dump_console: None,
+        dump_boxes: None,
         dump_layout: None,
         size: (1280, 800),
         scale: 1.0,
@@ -121,6 +127,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--demo" => a.demo = true,
             "--dump-png" => a.dump_png = Some(val("--dump-png")?),
+            "--dump-console" => a.dump_console = Some(val("--dump-console")?),
+            "--dump-boxes" => a.dump_boxes = Some(val("--dump-boxes")?),
             "--dump-layout" => a.dump_layout = Some(val("--dump-layout")?),
             "--size" => a.size = pair(&val("--size")?).ok_or("--size expects WxH")?,
             "--scale" => {

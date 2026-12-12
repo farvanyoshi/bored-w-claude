@@ -979,6 +979,43 @@ fn memory_limits_stop_the_page_not_the_browser() {
     cs_mem::set_thread_limit(0);
 }
 
+/// Found by the differential suite (A4): an invalid value set through
+/// `el.style` is ignored and the valid one stays (F92), `CSS.supports`
+/// checks values, and an element's bounding box is its own box, not the
+/// text overflowing it.
+#[test]
+fn style_values_and_bounding_boxes() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<body style='margin:0'><p id=p style='color: red'>p</p>\
+         <div id=o style='width:50px;height:20px;overflow:hidden;font:16px/20px sans-serif'>a long line of text that overflows the box below and to the right</div>",
+    )]);
+    assert_eq!(h.js("var p = document.getElementById('p'), o = document.getElementById('o'); p.style.color = 'notacolor'; p.style.color"), "red");
+    assert_eq!(h.js("getComputedStyle(p).color"), "rgb(255, 0, 0)");
+    assert_eq!(h.js("p.style.width = '10px'; p.style.width"), "10px");
+    assert_eq!(
+        h.js("p.style.setProperty('--x', 'anything'); p.style.getPropertyValue('--x')"),
+        "anything"
+    );
+    assert_eq!(
+        h.js("[CSS.supports('color', 'red'), CSS.supports('color', '12px'), CSS.supports('(display: flex)'), CSS.supports('(display: nope)'), CSS.supports('width', 'var(--w)')].join()"),
+        "true,false,true,false,true"
+    );
+    // var() is checked when used, but only on a property that exists
+    assert_eq!(
+        h.js("[CSS.supports('nonsense', 'var(--w)'), CSS.supports('(nonsense: var(--w))'), CSS.supports('--w', 'var(--v)')].join()"),
+        "false,false,true"
+    );
+    assert_eq!(
+        h.js("p.style.setProperty('nonsense', 'var(--w)'); p.style.getPropertyValue('nonsense')"),
+        ""
+    );
+    assert_eq!(
+        h.js("var r = o.getBoundingClientRect(); [r.width, r.height].join()"),
+        "50,20"
+    );
+}
+
 #[test]
 fn javascript_can_be_turned_off() {
     let opts = NativeOptions {
@@ -2170,7 +2207,7 @@ window.step1 = () => {
   s.id = 's';
   root.appendChild(s);
   a.firstChild.data = 'new';
-  Promise.resolve().then(() => log.push('microtasks run first'));
+  Promise.resolve().then(() => log.push('then the later microtask'));
 };
 window.step2 = () => {
   a.title = 't';
@@ -2207,7 +2244,10 @@ window.errors = [() => new MutationObserver(1), () => all.observe(root, {}), () 
     h.js("step1(); 0");
     assert_eq!(
         h.js("log.join(' // ')"),
-        "microtasks run first // attributes:a2:class=x | attributes:a2:id=a | childList:root:+1-0 | characterData:#text:text"
+        // the first mutation queued the observers' microtask, before the
+        // promise job (DOM standard; Chromium agrees, see the differential
+        // suite's dom/mutation-observer)
+        "attributes:a2:class=x | attributes:a2:id=a | childList:root:+1-0 | characterData:#text:text // then the later microtask"
     );
     h.js("log.length = 0; step2(); 0");
     assert_eq!(

@@ -1,0 +1,14 @@
+body	8	8	784	180	block
+body/ul[0]	8	8	784	65	block
+body/ul[0]/li[0]	48	8	744	20	list-item
+body/ul[0]/li[1]	48	28	744	45	list-item
+body/ul[0]/li[1]/ul[0]	48	53	744	20	block
+body/ul[0]/li[1]/ul[0]/li[0]	88	53	704	20	list-item
+body/ol[1]	8	78	784	40	block
+body/ol[1]/li[0]	48	78	744	20	list-item
+body/ol[1]/li[1]	48	98	744	20	list-item
+body/ul[2]	8	123	784	20	block
+body/ul[2]/li[0]	48	123	744	20	list-item
+body/ol[3]	8	148	784	40	block
+body/ol[3]/li[0]	48	148	744	20	list-item
+body/ol[3]/li[1]	48	168	744	20	list-item

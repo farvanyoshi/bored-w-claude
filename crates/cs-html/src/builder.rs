@@ -304,6 +304,32 @@ impl Parser {
                 None => self.tokenizer.next_token(),
             };
             if tok == Token::Eof {
+                // end of input before the body: the document still gets
+                // its html, head and body elements, as if `<body>` came
+                // here (the "anything else" steps of the modes before
+                // the body)
+                let before_body = matches!(
+                    self.mode,
+                    Mode::Initial
+                        | Mode::BeforeHtml
+                        | Mode::BeforeHead
+                        | Mode::InHead
+                        | Mode::AfterHead
+                );
+                if self.context.is_none() && before_body && !self.mode_raw && doc.body().is_none() {
+                    self.process(
+                        doc,
+                        Token::StartTag {
+                            name: "body".into(),
+                            attrs: Vec::new(),
+                            self_closing: false,
+                        },
+                    );
+                    // each mode before the body hands the tag on to the next
+                    while let Some(t) = self.reprocess.take() {
+                        self.process(doc, t);
+                    }
+                }
                 self.done = true;
                 return Step::Done;
             }

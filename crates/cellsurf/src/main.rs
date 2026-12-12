@@ -2,7 +2,6 @@
 
 mod args;
 mod demo;
-mod dump;
 mod paths;
 mod session;
 mod shell;
@@ -76,7 +75,7 @@ fn main() {
         return;
     }
 
-    if let Some(out) = &args.dump_png {
+    if args.dump_png.is_some() || args.dump_console.is_some() || args.dump_boxes.is_some() {
         let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
         // Chromium and its child processes write their own diagnostics
         // (D-Bus, TLS, GPU notices) to stdout/stderr. Here they would bury
@@ -95,20 +94,29 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let vp = Viewport {
-            width: args.size.0,
-            height: args.size.1,
-            scale: args.scale,
+        let opts = cs_xdiff::dump::Options {
+            viewport: Viewport {
+                width: args.size.0,
+                height: args.size.1,
+                scale: args.scale,
+            },
+            settle: Duration::from_millis(args.wait_ms),
+            timeout: Duration::from_secs(30),
+            probe: args.dump_boxes.is_some(),
+            verbose: args.verbose,
         };
-        let r = dump::dump_png(
-            engine.as_mut(),
-            &url,
-            vp,
-            out,
-            Duration::from_millis(args.wait_ms),
-            args.verbose,
-            &say,
-        );
+        let r = cs_xdiff::dump::render(engine.as_mut(), &url, &opts, &say).and_then(|d| {
+            // each output is made only when asked for (PNG encoding is not free)
+            let write = |out: &Option<String>, bytes: &dyn Fn() -> Vec<u8>| match out {
+                Some(f) => std::fs::write(f, bytes()).map_err(|e| format!("{f}: {e}")),
+                None => Ok(()),
+            };
+            write(&args.dump_png, &|| d.png())?;
+            write(&args.dump_console, &|| d.console_text().into_bytes())?;
+            write(&args.dump_boxes, &|| {
+                d.boxes.clone().unwrap_or_default().into_bytes()
+            })
+        });
         engine.shutdown();
         if let Err(e) = r {
             say(&format!("cellsurf: {e}"));

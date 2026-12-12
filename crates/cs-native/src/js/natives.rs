@@ -202,6 +202,15 @@ fn record(vm: &mut Vm, target: NodeId, m: RawMutation) {
     }
     if st.mutations.len() < MAX_MUTATIONS {
         st.mutations.push((scope, m));
+        if !st.mutations_queued {
+            if let Some(f) = st.deliver_mutations {
+                st.mutations_queued = true;
+                vm.jobs.push_back(kelp::vm::Job::Callback {
+                    f: Value::Obj(f),
+                    args: Vec::new(),
+                });
+            }
+        }
     } else if !st.mutations_lost {
         st.mutations_lost = true;
         log(
@@ -237,6 +246,7 @@ fn n_observing(vm: &mut Vm, c: &Call) -> JsResult {
 fn n_take_mutations(vm: &mut Vm, _c: &Call) -> JsResult {
     let list = std::mem::take(&mut host(vm).mutations);
     host(vm).mutations_lost = false;
+    host(vm).mutations_queued = false;
     let mut out = Vec::with_capacity(list.len());
     for (scope, m) in list {
         let scope = wrap_all(vm, scope);
@@ -532,6 +542,16 @@ fn attr_name(vm: &mut Vm, n: NodeId, name: String) -> String {
         Some(e) if e.ns == Namespace::Html => name.to_ascii_lowercase(),
         _ => name,
     }
+}
+
+/// `CSS.supports(property, value)`, and the check `el.style` makes before
+/// it takes a value.
+fn n_css_supports(vm: &mut Vm, c: &Call) -> JsResult {
+    let name = arg_str(vm, c, 0)?;
+    let value = arg_str(vm, c, 1)?;
+    Ok(Value::Bool(cs_css::cascade::supports_declaration(
+        &name, &value,
+    )))
 }
 
 fn n_attr(vm: &mut Vm, c: &Call) -> JsResult {
@@ -1194,6 +1214,8 @@ fn n_set_sel_index(vm: &mut Vm, c: &Call) -> JsResult {
 /// Viewport-relative rects of `n`'s fragments.
 fn fragment_rects(page: &Page, n: NodeId) -> Vec<[f64; 4]> {
     let mut out = Vec::new();
+    let mut kinds = Vec::new();
+    #[allow(clippy::too_many_arguments)]
     fn rec(
         f: &cs_layout::Fragment,
         n: NodeId,
@@ -1201,10 +1223,12 @@ fn fragment_rects(page: &Page, n: NodeId) -> Vec<[f64; 4]> {
         sx: f32,
         sy: f32,
         out: &mut Vec<[f64; 4]>,
+        kinds: &mut Vec<bool>,
     ) {
         let fixed = fixed || f.fixed;
         if f.node == Some(n) && !matches!(f.kind, cs_layout::FragKind::Marker { .. }) {
             let (dx, dy) = if fixed { (0.0, 0.0) } else { (sx, sy) };
+            kinds.push(matches!(f.kind, cs_layout::FragKind::Text { .. }));
             out.push([
                 (f.rect.x - dx) as f64,
                 (f.rect.y - dy) as f64,
@@ -1213,13 +1237,35 @@ fn fragment_rects(page: &Page, n: NodeId) -> Vec<[f64; 4]> {
             ]);
         }
         for c in &f.children {
-            rec(c, n, fixed, sx, sy, out);
+            rec(c, n, fixed, sx, sy, out, kinds);
         }
     }
     if let Some(r) = &page.layout.root {
-        rec(r, n, false, page.scroll_x, page.scroll_y, &mut out);
+        rec(
+            r,
+            n,
+            false,
+            page.scroll_x,
+            page.scroll_y,
+            &mut out,
+            &mut kinds,
+        );
     }
-    out
+    // an element's text fragments carry its node too; its rectangles are
+    // its own boxes, not the text that may overflow them (a fixed-height
+    // or fixed-width block), so text counts only for an element without
+    // boxes of its own
+    let boxes: Vec<[f64; 4]> = out
+        .iter()
+        .zip(&kinds)
+        .filter(|(_, t)| !**t)
+        .map(|(r, _)| *r)
+        .collect();
+    if boxes.is_empty() {
+        out
+    } else {
+        boxes
+    }
 }
 
 fn n_rects(vm: &mut Vm, c: &Call) -> JsResult {
@@ -1987,6 +2033,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("root", 1, n_root),
         ("order", 2, n_order),
         ("attr", 2, n_attr),
+        ("cssSupports", 2, n_css_supports),
         ("setAttr", 3, n_set_attr),
         ("removeAttr", 2, n_remove_attr),
         ("attrs", 1, n_attrs),

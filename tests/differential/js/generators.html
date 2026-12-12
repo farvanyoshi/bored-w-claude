@@ -1,0 +1,12 @@
+<!doctype html><title>generators</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+function* g(n) { for (let i = 0; i < n; i++) { const r = yield i; if (r) log('got', r); } return 'done'; }
+const it = g(3); log(JSON.stringify(it.next())); log(JSON.stringify(it.next('a'))); log(JSON.stringify(it.next())); log(JSON.stringify(it.next()));
+log([...g(4)].join());
+function* d() { yield* [1, 2]; yield* g(2); }
+log([...d()].join());
+const r = g(5); r.next(); log(JSON.stringify(r.return(7)), JSON.stringify(r.next()));
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

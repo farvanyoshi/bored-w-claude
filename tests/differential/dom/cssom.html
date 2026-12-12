@@ -1,0 +1,14 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>cssom</title>
+<p id=p style='color: red; margin: 1px 2px'>p</p>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const p = document.getElementById('p');
+log(p.style.color, p.style.marginLeft, p.style.cssText);
+p.style.width = '10px'; p.style.color = 'notacolor'; log(p.style.width, p.style.color);
+p.style.setProperty('--v', ' 3 '); log(JSON.stringify(p.style.getPropertyValue('--v')));
+const cs = getComputedStyle(p); log(cs.display, cs.color, cs.marginLeft, cs.width);
+p.style.removeProperty('color'); log(getComputedStyle(p).color);
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

@@ -157,6 +157,7 @@ dependencies = [
  "cs-mem",
  "cs-native",
  "cs-term",
+ "cs-xdiff",
  "libc",
 ]
 
@@ -383,6 +384,16 @@ dependencies = [
  "cs-api",
  "cs-codec",
  "libc",
+]
+
+[[package]]
+name = "cs-xdiff"
+version = "0.1.0"
+dependencies = [
+ "cs-api",
+ "cs-codec",
+ "cs-native",
+ "cs-term",
 ]
 
 [[package]]

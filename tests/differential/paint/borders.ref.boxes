@@ -1,0 +1,9 @@
+body	8	8	784	154	block
+body/div[0]	16	16	136	56	inline-block
+body/div[1]	168	16	136	56	inline-block
+body/div[2]	320	16	136	56	inline-block
+body/div[3]	472	16	136	56	inline-block
+body/div[4]	624	16	136	56	inline-block
+body/div[5]	16	93	136	56	inline-block
+body/div[6]	168	93	136	56	inline-block
+body/div[7]	320	93	136	56	inline-block

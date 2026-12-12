@@ -1,0 +1,12 @@
+<!doctype html><title>strings</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+log('abc'.at(-1), 'Hello'.toUpperCase(), 'ǅ'.toLowerCase(), 'straße'.toUpperCase());
+log('  t  '.trim() + '|', 'a-b-c'.split('-', 2).join(), 'abc'.localeCompare('abd'), 'x'.repeat(3));
+log('😀'.length, [...'😀'].length, '😀'.codePointAt(0), String.fromCodePoint(128512) === '😀');
+log('café'.normalize('NFD').length, 'ab'.concat(1, 2), 'abcdef'.slice(-3, -1), 'abc'.substring(2, 0));
+log(`t${1 + 1}x`, String.raw`a\n${2}`, 'a,b'.includes(','), 'abc'.startsWith('b', 1));
+log(encodeURIComponent('a b&é'), decodeURIComponent('%E2%82%AC'), escape('ä'), btoa('hi'), atob('aGk='));
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

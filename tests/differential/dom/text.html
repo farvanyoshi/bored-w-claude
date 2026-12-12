@@ -1,0 +1,14 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>text</title>
+<div id=t>  a <b>b</b>\n<i style='display:none'>hidden</i><span>  c  </span></div>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const t = document.getElementById('t');
+log(JSON.stringify(t.textContent));
+log(JSON.stringify(t.innerText));
+t.normalize(); log(t.childNodes.length);
+const tn = document.createTextNode('xyz'); t.append(tn); log(tn.splitText(1).data, tn.data, tn.wholeText);
+log(t.childElementCount, t.firstChild.nodeValue.length);
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

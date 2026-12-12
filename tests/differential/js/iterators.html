@@ -1,0 +1,12 @@
+<!doctype html><title>iterators</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const it = {from: 1, to: 4, [Symbol.iterator]() { let c = this.from, t = this.to; return {next: () => c <= t ? {value: c++, done: false} : {value: undefined, done: true}, return() { log('closed'); return {done: true}; }}; }};
+log([...it].join()); for (const v of it) { if (v === 2) break; }
+log(Symbol('d').toString(), Symbol.for('k') === Symbol.for('k'), Symbol('q').description, typeof Symbol.iterator);
+const o = {[Symbol.toPrimitive](h) { return h === 'number' ? 42 : 'str'; }}; log(+o, `${o}`);
+log(Object.prototype.toString.call({[Symbol.toStringTag]: 'Tag'}));
+async function* ag() { yield 1; yield 2; } (async () => { const r = []; for await (const v of ag()) r.push(v); log('async iter', r.join()); })();
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>
