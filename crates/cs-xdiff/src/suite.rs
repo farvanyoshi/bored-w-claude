@@ -128,6 +128,10 @@ impl Expected {
 pub fn expected() -> Result<Vec<Expected>, String> {
     let path = root().join("expected-differences.tsv");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse_expected(&text)
+}
+
+fn parse_expected(text: &str) -> Result<Vec<Expected>, String> {
     let mut out = Vec::new();
     for (i, l) in text.lines().enumerate() {
         if l.trim().is_empty() || l.starts_with('#') {
@@ -137,6 +141,21 @@ pub fn expected() -> Result<Vec<Expected>, String> {
         if f.len() < 4 {
             return Err(format!(
                 "expected-differences.tsv:{}: want 4 tab-separated fields",
+                i + 1
+            ));
+        }
+        if !["console", "box", "pixels"].contains(&f[1]) || f[2].is_empty() {
+            return Err(format!(
+                "expected-differences.tsv:{}: kind must be console, box or pixels, with a pattern",
+                i + 1
+            ));
+        }
+        // `*` would explain every later difference of its kind on the
+        // page, a regression included; only pixels (one result a page)
+        // may use it
+        if f[2] == "*" && f[1] != "pixels" {
+            return Err(format!(
+                "expected-differences.tsv:{}: `*` is only for pixels; name the line or the box",
                 i + 1
             ));
         }
@@ -162,11 +181,8 @@ pub fn compare_page(page: &Page, native: &Dump) -> Result<Vec<Diff>, String> {
     out.extend(compare::console(&console, &native.console_text()));
     if page.kind != "js" {
         let boxes = String::from_utf8_lossy(&read("boxes")?).into_owned();
-        out.extend(compare::boxes(
-            &boxes,
-            native.boxes.as_deref().unwrap_or(""),
-            BOX_TOLERANCE,
-        ));
+        let native_boxes = native.boxes.as_deref().unwrap_or("");
+        out.extend(compare::boxes(&boxes, native_boxes, BOX_TOLERANCE)?);
     }
     if let Some((mean, changed)) = pixel_limits(page.kind) {
         let png = read("png")?;
@@ -238,7 +254,7 @@ impl Outcome {
             }
         }
         if !self.stale.is_empty() {
-            s.push_str("\n## Stale entries\n\nThese lines of `expected-differences.tsv` no longer match a difference: remove them.\n\n");
+            s.push_str("\n## Stale entries\n\nThese lines of `expected-differences.tsv` no longer match a difference, or name a page that does not exist: remove or fix them.\n\n");
             for e in &self.stale {
                 s.push_str(&format!(
                     "- line {}: `{}` {} `{}`\n",
@@ -335,9 +351,13 @@ pub fn check(filter: &str) -> Outcome {
             Err(e) => out.errors.push((page.name.clone(), e)),
         }
     }
+    // stale: its page was checked and nothing matched it, or its page
+    // does not exist (a typo or a removed page), whatever the filter
+    let all = self::pages("");
     for (e, u) in expected.iter().zip(&used) {
         let checked = pages.iter().any(|p| p.name == e.page);
-        if checked && !u {
+        let exists = all.iter().any(|p| p.name == e.page);
+        if (checked && !u) || !exists {
             out.stale.push(e.clone());
         }
     }
@@ -349,4 +369,24 @@ pub fn check(filter: &str) -> Outcome {
 fn engine_shutdown(engine: &mut cs_native::NativeEngine) {
     use cs_api::Engine;
     engine.shutdown();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcards_only_for_pixels() {
+        let ok = "# c\npaint/a\tpixels\t*\tW1\nlayout/b\tbox\tbody/p[0]:\tW2\n";
+        assert_eq!(parse_expected(ok).unwrap().len(), 2);
+        for bad in [
+            "dom/x\tconsole\t*\tW",
+            "layout/y\tbox\t*\tW",
+            "a/b\tboxes\tbody:\tW",
+            "a/b\tbox\t\tW",
+        ] {
+            let e = parse_expected(bad).expect_err(bad);
+            assert!(e.contains("expected-differences.tsv:1"), "{e}");
+        }
+    }
 }

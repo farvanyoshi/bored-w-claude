@@ -258,7 +258,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
 cargo test --workspace --release            # needs CEF; expect all ok
-cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 308 tests
+cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 310 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~100 s; must print "no regressions"

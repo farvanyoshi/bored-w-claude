@@ -19,6 +19,17 @@ pub fn console(reference: &str, native: &str) -> Vec<Diff> {
     let r: Vec<&str> = reference.lines().collect();
     let n: Vec<&str> = native.lines().collect();
     let mut out = Vec::new();
+    if r == n && reference != native {
+        // the same lines, but not the same text: a final newline differs
+        out.push(diff(
+            "console",
+            format!(
+                "final newline: chromium {} / native {}",
+                reference.ends_with('\n'),
+                native.ends_with('\n')
+            ),
+        ));
+    }
     for i in 0..r.len().max(n.len()) {
         let (a, b) = (r.get(i), n.get(i));
         if a != b {
@@ -41,31 +52,41 @@ struct BoxLine<'a> {
     display: &'a str,
 }
 
-fn parse_boxes(s: &str) -> Vec<(&str, BoxLine<'_>)> {
-    s.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split('\t').collect();
-            if f.len() < 6 {
-                return None;
-            }
-            let n = |i: usize| f[i].parse::<f64>().unwrap_or(f64::NAN);
-            Some((
-                f[0],
-                BoxLine {
-                    rect: [n(1), n(2), n(3), n(4)],
-                    display: f[5],
-                },
-            ))
-        })
-        .collect()
+/// Parse a box dump. A malformed line (a cut or damaged reference, a
+/// changed probe) is an error, never a box that went missing.
+fn parse_boxes<'a>(s: &'a str, side: &str) -> Result<Vec<(&'a str, BoxLine<'a>)>, String> {
+    let mut out = Vec::new();
+    for (i, l) in s.lines().enumerate() {
+        let f: Vec<&str> = l.split('\t').collect();
+        let bad = || format!("{side} boxes, line {}: malformed: {l:?}", i + 1);
+        if f.len() != 6 || f[0].is_empty() || f[5].is_empty() {
+            return Err(bad());
+        }
+        let mut rect = [0.0; 4];
+        for (k, v) in rect.iter_mut().enumerate() {
+            *v = f[k + 1]
+                .parse::<f64>()
+                .ok()
+                .filter(|x| x.is_finite())
+                .ok_or_else(bad)?;
+        }
+        out.push((
+            f[0],
+            BoxLine {
+                rect,
+                display: f[5],
+            },
+        ));
+    }
+    Ok(out)
 }
 
 /// Element boxes, matched by path. A box differs when any edge is more
 /// than `tolerance` CSS pixels off, or its `display` differs; boxes on
-/// one side only are reported too.
-pub fn boxes(reference: &str, native: &str, tolerance: f64) -> Vec<Diff> {
-    let r = parse_boxes(reference);
-    let n = parse_boxes(native);
+/// one side only are reported too. A malformed dump is an error.
+pub fn boxes(reference: &str, native: &str, tolerance: f64) -> Result<Vec<Diff>, String> {
+    let r = parse_boxes(reference, "chromium")?;
+    let n = parse_boxes(native, "native")?;
     let nmap: std::collections::HashMap<&str, &BoxLine> = n.iter().map(|(p, b)| (*p, b)).collect();
     let rset: std::collections::HashSet<&str> = r.iter().map(|(p, _)| *p).collect();
     let mut out = Vec::new();
@@ -84,7 +105,7 @@ pub fn boxes(reference: &str, native: &str, tolerance: f64) -> Vec<Diff> {
             .rect
             .iter()
             .zip(b.rect.iter())
-            .any(|(x, y)| (x - y).abs() > tolerance || x.is_nan() != y.is_nan());
+            .any(|(x, y)| (x - y).abs() > tolerance);
         if far {
             let f = |r: &[f64; 4]| format!("{} {} {}x{}", r[0], r[1], r[2], r[3]);
             out.push(diff(
@@ -98,7 +119,7 @@ pub fn boxes(reference: &str, native: &str, tolerance: f64) -> Vec<Diff> {
             out.push(diff("box", format!("{p}: only in native")));
         }
     }
-    out
+    Ok(out)
 }
 
 /// Pixel comparison of two RGBA images of the same size.
@@ -155,13 +176,32 @@ mod tests {
         let d = console("info\ta\ninfo\tb\n", "info\ta\n");
         assert_eq!(d.len(), 1);
         assert!(d[0].detail.contains("line 2"), "{:?}", d);
+        let d = console("info\ta\n", "info\ta");
+        assert_eq!(d.len(), 1);
+        assert!(d[0].detail.contains("final newline"), "{:?}", d);
+    }
+
+    #[test]
+    fn malformed_boxes_are_errors() {
+        let good = "body\t8\t8\t784\t20\tblock";
+        assert!(boxes(good, good, 1.0).unwrap().is_empty());
+        for bad in [
+            "body\t8\t8\t784",
+            "body\t8\tx\t784\t20\tblock",
+            "body\t8\tNaN\t784\t20\tblock",
+            "\t8\t8\t784\t20\tblock",
+        ] {
+            let e = boxes(bad, good, 1.0).expect_err(bad);
+            assert!(e.contains("chromium boxes, line 1"), "{e}");
+            assert!(boxes(good, bad, 1.0).is_err(), "{bad}");
+        }
     }
 
     #[test]
     fn box_tolerance() {
         let r = "body\t8\t8\t784\t20\tblock\nbody/p[0]\t8\t8\t784\t20\tblock";
         let n = "body\t8\t8\t784.6\t20\tblock\nbody/p[0]\t8\t10\t784\t20\tflex\nbody/i[1]\t0\t0\t1\t1\tinline";
-        let d = boxes(r, n, 1.0);
+        let d = boxes(r, n, 1.0).unwrap();
         let t: Vec<&str> = d.iter().map(|d| d.detail.as_str()).collect();
         assert_eq!(t.len(), 3, "{t:?}");
         assert!(t[0].contains("display chromium block / native flex"));

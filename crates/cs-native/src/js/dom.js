@@ -998,6 +998,8 @@
   }
   const serializeStyle = (m) => [...m].map(([k, v]) => k + ": " + v.value + (v.important ? " !important" : "") + ";").join(" ");
 
+  const knownProp = (p) => p.startsWith("--") || CSS_PROPS.includes(p);
+
   class CSSStyleDeclaration {
     constructor() { illegal(); }
     get cssText() { return N.attr(this[I].el, "style") || ""; }
@@ -1017,8 +1019,10 @@
       if (!p.startsWith("--")) p = p.toLowerCase();
       const m = parseStyle(this.cssText);
       if (v == null || String(v) === "") m.delete(p);
-      // an invalid value is ignored, and the valid one stays (F92)
-      else if (!N.cssSupports(p, String(v))) return;
+      // an unknown property, or an invalid value, is ignored and the valid
+      // one stays (F92); a value with var() is checked when it is used,
+      // but only for a property that exists
+      else if (!knownProp(p) || !N.cssSupports(p, String(v))) return;
       else m.set(p, { value: String(v), important: String(prio || "").toLowerCase() === "important" });
       const text = serializeStyle(m);
       if (text) N.setAttr(this[I].el, "style", text);
@@ -3259,9 +3263,9 @@
     supports(p, v) {
       if (v === undefined) {
         const m = /^\s*\(\s*([\w-]+)\s*:([^]*)\)\s*$/.exec(String(p));
-        return !!m && N.cssSupports(m[1], m[2].trim());
+        return !!m && knownProp(m[1].toLowerCase()) && N.cssSupports(m[1], m[2].trim());
       }
-      return N.cssSupports(String(p), String(v));
+      return knownProp(String(p).toLowerCase()) && N.cssSupports(String(p), String(v));
     },
     escape(s) {
       s = String(s);

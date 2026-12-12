@@ -32,10 +32,14 @@ are dumped at 800×600, scale 1.
 
 `tests/differential/expected-differences.tsv` lists every known difference:
 page, kind (`console`, `box`, `pixels`), a pattern (a substring of the
-difference's text, or `*`) and the reason, with its worklist number
-(`A4-Wn`, HANDOFF.md §4.9). The check **fails on a difference no line
-explains, and on a line that explains nothing any more**, so the list stays
-exact: when you fix a cause, remove its line.
+difference's text: `line N:` for a console line, `path:` for a box) and the
+reason, with its worklist number (`A4-Wn`, HANDOFF.md §4.9). `*` (any
+difference) is allowed only for `pixels`, which gives one result per page:
+on a console or box line it would hide a new regression on the same page.
+The check **fails on a difference no line explains, on a line that explains
+nothing any more, and on a line for a page that does not exist**, so the
+list stays exact: when you fix a cause, remove its line. A malformed box
+dump is an error, not a missing box.
 
 ## Commands
 

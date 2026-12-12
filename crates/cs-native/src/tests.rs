@@ -1001,6 +1001,15 @@ fn style_values_and_bounding_boxes() {
         h.js("[CSS.supports('color', 'red'), CSS.supports('color', '12px'), CSS.supports('(display: flex)'), CSS.supports('(display: nope)'), CSS.supports('width', 'var(--w)')].join()"),
         "true,false,true,false,true"
     );
+    // var() is checked when used, but only on a property that exists
+    assert_eq!(
+        h.js("[CSS.supports('nonsense', 'var(--w)'), CSS.supports('(nonsense: var(--w))'), CSS.supports('--w', 'var(--v)')].join()"),
+        "false,false,true"
+    );
+    assert_eq!(
+        h.js("p.style.setProperty('nonsense', 'var(--w)'); p.style.getPropertyValue('nonsense')"),
+        ""
+    );
     assert_eq!(
         h.js("var r = o.getBoundingClientRect(); [r.width, r.height].join()"),
         "50,20"

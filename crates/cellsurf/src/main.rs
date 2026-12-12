@@ -106,16 +106,16 @@ fn main() {
             verbose: args.verbose,
         };
         let r = cs_xdiff::dump::render(engine.as_mut(), &url, &opts, &say).and_then(|d| {
-            let write = |out: &Option<String>, bytes: &[u8]| match out {
-                Some(f) => std::fs::write(f, bytes).map_err(|e| format!("{f}: {e}")),
+            // each output is made only when asked for (PNG encoding is not free)
+            let write = |out: &Option<String>, bytes: &dyn Fn() -> Vec<u8>| match out {
+                Some(f) => std::fs::write(f, bytes()).map_err(|e| format!("{f}: {e}")),
                 None => Ok(()),
             };
-            write(&args.dump_png, &d.png())?;
-            write(&args.dump_console, d.console_text().as_bytes())?;
-            write(
-                &args.dump_boxes,
-                d.boxes.as_deref().unwrap_or("").as_bytes(),
-            )
+            write(&args.dump_png, &|| d.png())?;
+            write(&args.dump_console, &|| d.console_text().into_bytes())?;
+            write(&args.dump_boxes, &|| {
+                d.boxes.clone().unwrap_or_default().into_bytes()
+            })
         });
         engine.shutdown();
         if let Err(e) = r {
