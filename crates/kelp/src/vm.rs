@@ -1648,11 +1648,17 @@ impl Vm {
                             .unwrap_or(Value::Undefined);
                         self.stack.push(v);
                     }
-                    Op::CreateArguments => {
+                    Op::CreateArguments(unmapped) => {
                         let args = self.frames[fi].args.clone().unwrap_or_default();
                         let callee = self.frames[fi].func;
-                        let strict = code.strict;
-                        let a = self.make_arguments(args, if strict { None } else { callee });
+                        let a = self.make_arguments(
+                            args,
+                            if unmapped || code.strict {
+                                None
+                            } else {
+                                callee
+                            },
+                        );
                         self.stack.push(Value::Obj(a));
                     }
                     Op::RestArgs(n) => {
@@ -2704,6 +2710,16 @@ impl Vm {
                 .get_mut(o)
                 .props
                 .insert(ck, Prop::data(Value::Obj(c), WC));
+        } else {
+            let ck = self.names.callee.clone();
+            let t = self.realm.throw_type_error;
+            self.heap.get_mut(o).props.insert(
+                ck,
+                Prop {
+                    slot: crate::object::Slot::Accessor(Some(t), Some(t)),
+                    flags: 0,
+                },
+            );
         }
         o
     }
