@@ -1,0 +1,11 @@
+<!doctype html><title>dates</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const d = new Date(Date.UTC(2024, 1, 29, 13, 5, 9, 7));
+log(d.toISOString(), d.getTime(), d.getUTCDay(), JSON.stringify(d));
+log(Date.UTC(1970, 0, 1), new Date('2020-01-01T00:00:00Z').getTime(), Date.parse('2020-01-01T00:00:00.000Z'));
+const e = new Date(d); e.setUTCMonth(12); log(e.toISOString());
+log(new Date(8.64e15 + 1).getTime(), isNaN(new Date('nope')), new Date(0).toUTCString());
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

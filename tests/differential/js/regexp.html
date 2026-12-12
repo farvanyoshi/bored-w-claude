@@ -1,0 +1,13 @@
+<!doctype html><title>regexp</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+log('2026-12-11'.replace(/(\d+)-(\d+)-(\d+)/, '$3/$2/$1'));
+log(JSON.stringify('a1b22c333'.match(/\d+/g)));
+const m = /(?<y>\d{4})-(?<m>\d\d)/.exec('on 2026-12'); log(m.groups.y, m.groups.m, m.index);
+log([...'aXbXc'.matchAll(/X/g)].map(m => m.index).join());
+log(/^\p{Lu}/u.test('Éa'), /a.c/s.test('a\nc'), 'abc'.split(/(b)/).join('|'));
+const re = /o/y; re.lastIndex = 4; log(re.test('foo boo'), re.lastIndex);
+log('x'.padStart(4, 'ab'), 'aaa'.replaceAll('a', '$&$&'));
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

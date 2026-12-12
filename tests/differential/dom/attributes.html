@@ -1,0 +1,14 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>attributes</title>
+<div id=d class='x y' data-foo-bar=1 style='color: red'>d</div>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const d = document.getElementById('d');
+log(d.className, d.classList.length, d.classList.contains('y'), d.dataset.fooBar, d.getAttribute('style'));
+d.classList.add('z'); d.classList.remove('x'); d.classList.toggle('w'); log(d.className);
+d.dataset.newKey = 'n'; log(d.getAttribute('data-new-key'), [...d.attributes].map(a => a.name).join());
+d.toggleAttribute('hidden'); log(d.hidden, d.hasAttribute('hidden'));
+d.id = 'e'; log(document.getElementById('e') === d, d.getAttributeNames().length);
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

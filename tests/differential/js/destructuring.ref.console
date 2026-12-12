@@ -1,0 +1,6 @@
+info	1 5 {"d":4,"e":5}
+info	1 9 4,5
+info	1,,0 1,2,2
+info	2 1
+info	9 5 {"a":1,"b":2}
+info	{"k":1,"z":6} undefined 1

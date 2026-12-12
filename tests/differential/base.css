@@ -1,0 +1,5 @@
+/* Shared by every dom, layout and paint page: one font with fixed metrics
+   in both engines, and no caret or animation to make dumps differ. */
+html { background: #fff; color: #000; }
+body { margin: 8px; font: 16px/20px "DejaVu Sans", sans-serif; caret-color: transparent; }
+*, *::before, *::after { animation: none !important; transition: none !important; }

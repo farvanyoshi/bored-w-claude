@@ -1,0 +1,11 @@
+<!doctype html><title>classes</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+class A { #x = 1; static s = 'st'; constructor(y) { this.y = y; } get sum() { return this.#x + this.y; } static make() { return new this(5); } }
+class B extends A { constructor() { super(10); } get sum() { return super.sum * 2; } toString() { return 'B!'; } }
+log(new A(2).sum, A.make().sum, new B().sum, String(new B()), A.s, B.s);
+log(Object.getOwnPropertyNames(A.prototype).join(), typeof A, B.name, new B() instanceof A);
+log(class {}.name === '', (class Named {}).name);
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

@@ -1,0 +1,10 @@
+body	8	8	784	252	block
+body/div[0]	8	8	250	102	flex
+body/div[0]/div[0]	10	10	100	30	block
+body/div[0]/div[1]	114	10	100	30	block
+body/div[0]/div[2]	10	44	100	30	block
+body/div[0]/div[3]	114	44	100	30	block
+body/div[0]/div[4]	10	78	100	30	block
+body/div[1]	8	110	784	150	flex
+body/div[1]/div[0]	8	220	784	20	block
+body/div[1]/div[1]	8	240	784	20	block

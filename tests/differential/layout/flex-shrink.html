@@ -1,0 +1,5 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>flex-shrink</title>
+<style>
+.f{display:flex;width:300px;background:#eee}.f>div{background:#9c9;border:1px solid #000}.a{flex:0 1 200px}.b{flex:0 2 200px}.m{min-width:150px}
+</style>
+<div class=f><div class=a>a</div><div class=b>b</div></div><div class=f><div class='a m'>min</div><div class=b>b</div></div><div class=f><div style='flex:1 1 0'>one</div><div style='flex:2 1 0'>two</div></div>

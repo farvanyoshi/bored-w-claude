@@ -1,0 +1,6 @@
+info	c HELLO ǆ STRASSE
+info	t| a,b -1 xxx
+info	2 1 128512 true
+info	5 ab12 de ab
+info	t2x a\n2 true true
+info	a%20b%26%C3%A9 € %E4 aGk= hi

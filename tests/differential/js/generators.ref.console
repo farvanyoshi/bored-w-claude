@@ -1,0 +1,8 @@
+info	{"value":0,"done":false}
+info	got a
+info	{"value":1,"done":false}
+info	{"value":2,"done":false}
+info	{"value":"done","done":true}
+info	0,1,2,3
+info	1,2,0,1
+info	{"value":7,"done":true} {"done":true}

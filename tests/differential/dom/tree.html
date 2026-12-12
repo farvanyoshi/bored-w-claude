@@ -1,0 +1,17 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>tree</title>
+<div id=root><p class=a>one</p><p class=b>two</p><span>three</span></div>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const r = document.getElementById('root');
+log(r.children.length, r.childNodes.length, r.firstElementChild.textContent, r.lastChild.nodeName);
+const n = document.createElement('em'); n.textContent = 'new'; r.insertBefore(n, r.children[1]);
+log([...r.children].map(e => e.tagName).join());
+r.children[0].remove(); r.append('txt', document.createElement('hr')); r.prepend(document.createComment('c'));
+log(r.childNodes.length, r.firstChild.nodeType, r.lastChild.tagName, r.contains(n), n.parentNode.id);
+const c = r.cloneNode(true); log(c.id, c.querySelectorAll('*').length, c.isEqualNode(r), c === r);
+n.replaceWith('replaced'); log(r.textContent.replace(/\s+/g, ' '));
+log(document.documentElement.tagName, document.body.parentNode === document.documentElement, document.doctype.name);
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

@@ -1,0 +1,16 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>innerhtml</title>
+<div id=t></div>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const t = document.getElementById('t');
+t.innerHTML = '<p>a<b>b</p>c<table><tr><td>x</table><!--k--><br/><img src=x alt="a&quot;b">&amp;&lt;';
+log(t.innerHTML);
+t.innerHTML = '<ul><li>1<li>2</ul><select><option>o<option selected>p</select>'; log(t.innerHTML);
+t.innerHTML = '<svg><circle r=1></circle></svg><math><mi>x</mi></math>'; log(t.innerHTML, t.firstChild.namespaceURI);
+t.insertAdjacentHTML('afterbegin', '<i>first</i>'); log(t.firstChild.outerHTML);
+const tpl = document.createElement('template'); tpl.innerHTML = '<p>in</p>'; log(tpl.content.childNodes.length, tpl.childNodes.length);
+log(new DOMParser().parseFromString('<p>q', 'text/html').body.innerHTML);
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

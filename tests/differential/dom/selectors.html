@@ -1,0 +1,14 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>selectors</title>
+<div id=x class='a b'><p>1</p><p class=b>2</p><span data-k=v>3</span><p>4</p></div>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const q = s => [...document.querySelectorAll(s)].map(e => e.textContent).join() || '-';
+log(q('#x > p'), q('p:first-child'), q('p:last-of-type'), q('.b'), q('[data-k]'), q('[data-k=v]'));
+log(q('p:nth-child(2n+1)'), q('p:not(.b)'), q('span ~ p'), q('p + span'), q('div p.b'), q(':is(span, .b)'));
+log(document.querySelector('#x').matches('.a.b'), document.querySelector('span').closest('.a').id);
+try { document.querySelector('p:::bad'); } catch (e) { log(e.name); }
+log(q('p:has(+ span)'), q(':where(p):nth-last-child(1)'));
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

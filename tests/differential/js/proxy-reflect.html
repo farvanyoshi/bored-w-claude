@@ -1,0 +1,9 @@
+<!doctype html><title>proxy-reflect</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const p = new Proxy({}, {get: (t, k) => 'got ' + String(k), has: () => true});
+log(p.foo, 'x' in p);
+log(Reflect.ownKeys({a: 1, [Symbol.iterator]: 0}).length, Reflect.has({a: 1}, 'a'), Reflect.apply(Math.max, null, [1, 3]));
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

@@ -1,0 +1,6 @@
+info	3 a b n 1,1,NaN
+info	3,1,2 true 3
+info	1=b,NaN=n,0=zz
+info	1 false
+info	{"x":1} [["a",1],["b",2]]
+info	1,2,b,a

@@ -1,0 +1,5 @@
+body	8	8	784	70	block
+body/img[0]	13	13	60	60	inline
+body/img[1]	83	13	73.19	20	inline
+body/svg[2]	161.19	8	60	60	inline
+body/svg[2]/rect[0]	161.19	8	60	60	inline

@@ -1,0 +1,9 @@
+info	TypeError true
+info	ReferenceError true
+info	RangeError true
+info	RangeError true
+info	TypeError true
+info	TypeError true
+info	m 42 Error: m [object Error]
+info	TypeError true
+info	AggregateError: agg 2

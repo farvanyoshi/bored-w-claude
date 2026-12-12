@@ -1,0 +1,10 @@
+body	8	8	784	62	block
+body/button[0]	8	29	54.55	21	inline-block
+body/button[1]	67.64	29	67.88	21	inline-block
+body/input[2]	140.61	29	185	21	inline-block
+body/input[3]	334.7	31	13	13	inline-block
+body/input[4]	360.8	31	13	13	inline-block
+body/select[5]	381.89	30	60	19	inline-block
+body/select[5]/option[0]	0	0	0	0	block
+body/textarea[6]	446.98	8	182	36	inline-block
+body/progress[7]	8	52.19	160	16	inline-block

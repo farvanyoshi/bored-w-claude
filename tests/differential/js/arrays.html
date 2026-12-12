@@ -1,0 +1,13 @@
+<!doctype html><title>arrays</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+const a = [5, 1, 10, 2]; log(a.toSorted().join(), a.toSorted((x, y) => x - y).join(), a.join());
+log([1, [2, [3, [4]]]].flat(2).join('|'), [1, 2].flatMap(x => [x, x * 2]).join());
+log([1, 2, 3].reduce((s, x) => s + x), [1, 2, 3].findLast(x => x < 3), [1, 2, 3].findLastIndex(x => x > 5));
+log(Array.from({length: 3}, (_, i) => i * i).join(), Array.of(7).length, [3, 2, 1].with(0, 9).join());
+log([1, 2, 3, 4].copyWithin(0, 2).join(), [0, 1].fill(4).join(), [1, 2, 3].includes(NaN), [NaN].includes(NaN));
+const s = [{k: 'b', v: 1}, {k: 'a', v: 2}, {k: 'b', v: 0}]; log(s.sort((x, y) => x.k < y.k ? -1 : x.k > y.k ? 1 : 0).map(o => o.k + o.v).join());
+log(Object.groupBy ? JSON.stringify(Object.groupBy([1, 2, 3, 4], x => x % 2 ? 'odd' : 'even')) : 'no groupBy');
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

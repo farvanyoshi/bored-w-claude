@@ -1,0 +1,8 @@
+body	8	8	784	200	block
+body/div[0]	8	8	100	60	block
+body/div[1]	712	8	80	100	block
+body/p[2]	8	8	784	40	block
+body/div[3]	8	108	784	20	block
+body/div[4]	8	128	100	60	block
+body/div[5]	108	128	100	20	block
+body/div[6]	8	188	784	20	block

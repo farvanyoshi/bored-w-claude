@@ -1,0 +1,11 @@
+body	8	8	784	202	block
+body/p[0]	14	8	772	20	block
+body/p[1]	14	34	772	20	block
+body/p[2]	14	60	772	20	block
+body/p[3]	14	86	772	20	block
+body/p[3]/b[0]	53.14	84	49.23	24	inline
+body/p[3]/i[1]	108.73	84	47.77	24	inline
+body/p[4]	14	112	772	20	block
+body/p[5]	14	138	772	20	block
+body/p[6]	14	164	772	20	block
+body/p[7]	14	190	772	20	block

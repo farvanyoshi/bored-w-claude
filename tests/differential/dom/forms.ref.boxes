@@ -1,0 +1,10 @@
+body	8	8	784	42	block
+body/form[0]	8	8	784	42	block
+body/form[0]/input[0]	8	29	185	21	inline-block
+body/form[0]/input[1]	197	31	13	13	inline-block
+body/form[0]/select[2]	213	30	29	19	inline-block
+body/form[0]/select[2]/option[0]	0	0	0	0	block
+body/form[0]/select[2]/option[1]	0	0	0	0	block
+body/form[0]/textarea[3]	242	8	182	36	inline-block
+body/form[0]/input[4]	429	31	13	13	inline-block
+body/form[0]/input[5]	450	31	13	13	inline-block

@@ -1,0 +1,6 @@
+info	{"a":[1,{"b":2}],"c":"é\n","f":null,"g":"1970-01-01T00:00:00.000Z"}
+info	{\n  "a": 1,\n  "b": [\n    1,\n    2\n  ]\n}
+info	{"x":[1,2,{"y":null}],"z":"é"}
+info	{"a":10,"b":12} [1,2]
+info	SyntaxError
+info	"\u{2028}\ud800" 1e+21 0

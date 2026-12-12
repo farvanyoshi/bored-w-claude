@@ -363,6 +363,7 @@ memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 =
 cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
          [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
+cellsurf --dump-console log.txt --dump-boxes boxes.tsv URL      # console and element boxes (with or without --dump-png)
 cellsurf --dump-layout out.txt URL                               # native fragment tree
 cellsurf --demo                                                  # terminal self-test
 ```

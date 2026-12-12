@@ -1,0 +1,9 @@
+info	start
+info	async body
+info	end
+info	micro 1
+info	queueMicrotask
+info	after await
+info	micro 2
+info	timeout 0
+info	after sleep

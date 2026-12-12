@@ -45,6 +45,16 @@ step-by-step plan for the remaining work.
   default features and `CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e`
   locally: CI never builds them.
 
+**Differential suite** (`crates/cs-xdiff`, audit A4). `cargo test` checks
+the native engine against Chromium's recorded references for every page
+under `tests/differential/`. When a change makes a page match Chromium,
+remove its line from `tests/differential/expected-differences.tsv` (the
+check fails on a line that no longer explains anything). When it makes a
+page differ, fix it, or add a line with the reason. After adding or
+editing a page, re-record its references with Chromium (`cs-xdiff record`,
+see the crate README) and commit the `.ref.*` files.
+`target/xdiff/report.md` and the `*.diff.png` images show what differs.
+
 **Seeded campaigns** (fixed seeds, so a failure reproduces exactly). Each
 runs a short default in `cargo test`; the variable runs a longer one:
 

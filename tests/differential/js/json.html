@@ -1,0 +1,12 @@
+<!doctype html><title>json</title><script>
+const log = (...a) => console.log(a.map(String).join(' '));
+try {
+
+log(JSON.stringify({a: [1, {b: 2}], c: 'é\n', d: undefined, e: () => 1, f: NaN, g: new Date(0)}));
+log(JSON.stringify({a: 1, b: [1, 2]}, null, 2));
+log(JSON.stringify(JSON.parse('{"x":[1,2,{"y":null}],"z":"\\u00e9"}')));
+log(JSON.stringify({a: 5, b: 6}, (k, v) => typeof v === 'number' ? v * 2 : v), JSON.stringify([1, 2], ['a']));
+try { JSON.parse('{bad'); } catch (e) { log(e.name); }
+log(JSON.stringify('\u2028\ud800'), JSON.stringify(1e21), JSON.stringify(-0));
+} catch (e) { console.log('THREW ' + e.name + ': ' + e.message); }
+</script>

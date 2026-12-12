@@ -10,7 +10,7 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | File | Contents |
 |---|---|
 | `src/main.rs` | startup: args, config, CEF subprocess check, engine creation (`make_engine`), stdio redirection, run the shell |
-| `src/args.rs` | hand-written CLI parsing (`--engine`, `--protocol`, `--no-js`, `--dump-png`, …); `USAGE` text |
+| `src/args.rs` | hand-written CLI parsing (`--engine`, `--protocol`, `--no-js`, `--dump-png`, `--dump-console`, `--dump-boxes`, …); the dump modes themselves are `cs_xdiff::dump`; `USAGE` text |
 | `src/paths.rs` | `~/.cellsurf` (or `$CELLSURF_HOME`), downloads dir, CEF profile (persistent or temporary) |
 | `src/session.rs` | owns the tty: capabilities, geometry, renderer config, restore sequence (incl. Kitty teardown) |
 | `src/shell/mod.rs` | the browser shell: tabs, URL bar, status line, vim-style modes, mouse routing, the frame loop |
@@ -19,7 +19,6 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/shell/lineedit.rs` | single-line editor (URL bar, find, prompts, console) with emacs keys |
 | `src/shell/store.rs` | bookmarks, history, the `key = value` config file |
 | `src/demo.rs` | `--demo`: terminal self-test without an engine |
-| `src/dump.rs` | headless `--dump-png` (the engine renders into a frame, saved as PNG) |
 | `build.rs` | `$ORIGIN` rpath so `libcef.so` next to the binary is found |
 | `tests/e2e.rs` | end-to-end tests: the real binary in a pseudo-terminal, answering probes as xterm or kitty, injecting SGR mouse/key bytes, decoding the output into a `VirtualScreen` |
 
