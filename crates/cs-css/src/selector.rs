@@ -163,7 +163,8 @@ fn parse_relative_list(cvs: &[Cv]) -> Option<Vec<(Combinator, Selector)>> {
             rest = &rest[1..];
         }
         let sel = parse_selector(rest)?;
-        if sel.pseudo_element.is_some() {
+        // no pseudo-elements, and no :has() inside :has()
+        if sel.pseudo_element.is_some() || sel.parts.iter().any(|(c, _)| has_nested_has(c)) {
             return None;
         }
         out.push((lead, sel));
@@ -173,6 +174,19 @@ fn parse_relative_list(cvs: &[Cv]) -> Option<Vec<(Combinator, Selector)>> {
     } else {
         Some(out)
     }
+}
+
+fn has_nested_has(c: &Compound) -> bool {
+    fn deep(l: &[Selector]) -> bool {
+        l.iter()
+            .any(|s| s.parts.iter().any(|(c, _)| has_nested_has(c)))
+    }
+    c.pseudos.iter().any(|p| match p {
+        PseudoClass::Has(_) => true,
+        PseudoClass::Not(l) | PseudoClass::Is(l) | PseudoClass::Where(l) => deep(l),
+        PseudoClass::NthChild(_, _, Some(l)) | PseudoClass::NthLastChild(_, _, Some(l)) => deep(l),
+        _ => false,
+    })
 }
 
 fn parse_nth(cvs: &[Cv]) -> Option<(i32, i32)> {
@@ -594,6 +608,29 @@ fn nth_matches(a: i32, b: i32, index: i32) -> bool {
     }
 }
 
+/// How many nodes `:has()` may visit in one pass (a style pass or a
+/// script's query). `:has()` can be quadratic in the tree; past this it
+/// stops matching, deterministically.
+pub const HAS_BUDGET: u64 = 2_000_000;
+
+thread_local! {
+    static HAS_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(HAS_BUDGET) };
+}
+
+/// Start a new pass: `:has()` gets its full budget again.
+pub fn reset_has_budget() {
+    HAS_LEFT.with(|b| b.set(HAS_BUDGET));
+}
+
+/// Spend one node visit; false when the budget is gone.
+fn spend_has() -> bool {
+    HAS_LEFT.with(|b| {
+        let n = b.get();
+        b.set(n.saturating_sub(1));
+        n > 0
+    })
+}
+
 pub fn matches(sel: &Selector, doc: &Document, el: NodeId, st: &ElementState) -> bool {
     match_from(&sel.parts, 0, doc, el, st, None)
 }
@@ -611,14 +648,24 @@ fn has_match(
 ) -> bool {
     let anchor = Some((el, lead));
     let try_subtree = |root: NodeId| {
-        doc.descendants(root)
-            .any(|c| doc.is_element(c) && match_from(&sel.parts, 0, doc, c, st, anchor))
+        for c in doc.descendants(root) {
+            if !spend_has() {
+                return false;
+            }
+            if doc.is_element(c) && match_from(&sel.parts, 0, doc, c, st, anchor) {
+                return true;
+            }
+        }
+        false
     };
     match lead {
         Combinator::Descendant | Combinator::Child => doc.children(el).any(try_subtree),
         Combinator::NextSibling | Combinator::SubsequentSibling => {
             let mut cur = next_element(doc, el);
             while let Some(s) = cur {
+                if HAS_LEFT.with(|b| b.get()) == 0 {
+                    return false;
+                }
                 if try_subtree(s) {
                     return true;
                 }
@@ -942,6 +989,34 @@ mod tests {
         assert!(parse_selector_list(&parse_component_values(":has()")).is_none());
         assert!(parse_selector_list(&parse_component_values(":has(a, )")).is_none());
         assert!(parse_selector_list(&parse_component_values(":has(a::before)")).is_none());
+    }
+
+    #[test]
+    fn has_is_bounded_and_not_nested() {
+        assert!(parse_selector_list(&parse_component_values("a:has(b:has(c))")).is_none());
+        assert!(parse_selector_list(&parse_component_values("a:has(:not(:has(c)))")).is_none());
+        let html = "<ul>".to_string() + &"<li>x</li>".repeat(50_000) + "</ul>";
+        let d = html_doc(&html);
+        let list = sel("li:has(~ .nomatch)");
+        let st = ElementState::default();
+        reset_has_budget();
+        let start = std::time::Instant::now();
+        let n = d
+            .descendants(d.root())
+            .filter(|&n| d.is_element(n) && matches_any(&list, &d, n, &st))
+            .count();
+        assert_eq!(n, 0);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // spent: it stops matching, even where it would match
+        reset_has_budget();
+        let d = html_doc("<p id=a><b></b></p>");
+        let list = sel("p:has(b)");
+        let p = d.get_element_by_id("a").unwrap();
+        assert!(matches_any(&list, &d, p, &st));
+        HAS_LEFT.with(|b| b.set(0));
+        assert!(!matches_any(&list, &d, p, &st));
+        reset_has_budget();
+        assert!(matches_any(&list, &d, p, &st));
     }
 
     #[test]

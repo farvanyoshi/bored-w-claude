@@ -568,6 +568,7 @@ impl Cascade {
         state: &ElementState,
     ) -> StyleMap {
         self.compile(ctx);
+        crate::selector::reset_has_budget();
         let mut map = StyleMap {
             styles: vec![None; doc.nodes.len()],
             ..Default::default()

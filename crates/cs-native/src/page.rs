@@ -702,11 +702,7 @@ impl Page {
                     }
                 }
                 "style" => {
-                    if self
-                        .doc
-                        .ancestors(n)
-                        .any(|a| self.doc.is(a, "template") || self.doc.is(a, "svg"))
-                    {
+                    if self.doc.ancestors(n).any(|a| self.doc.is(a, "svg")) {
                         continue;
                     }
                     let css = self.doc.text_content(n);

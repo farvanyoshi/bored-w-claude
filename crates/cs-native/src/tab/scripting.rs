@@ -302,6 +302,10 @@ impl TabCore {
             return;
         }
         let Some(p) = self.page.as_ref() else { return };
+        // not connected to the document (a template's contents): inert
+        if p.doc.ancestors(n).last() != Some(cs_dom::ROOT) {
+            return;
+        }
         match script_kind(&p.doc, n) {
             ScriptKind::Classic => {}
             ScriptKind::Module | ScriptKind::ImportMap => {

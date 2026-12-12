@@ -3024,9 +3024,34 @@ fn style_declarations_expand_and_compose_shorthands() {
         "true1px 2px"
     );
     assert_eq!(
+        h.js("d.cssText = ''; d.border = 'none'; [d.border, d.borderTop, d.cssText].join('|')"),
+        "none|none|border: none;"
+    );
+    assert_eq!(
+        h.js("d.cssText = ''; d.marginTop = '1px'; d.margin = 'var(--m)'; [d.marginTop, d.getPropertyValue('margin'), d.length].join('|')"),
+        "|var(--m)|1"
+    );
+    assert_eq!(
         h.js(
             "d.cssText = 'margin: 1px !important'; d.getPropertyPriority('margin-top') + d.cssText"
         ),
         "important".to_string() + "margin: 1px !important;"
+    );
+}
+
+#[test]
+fn scripts_in_templates_and_has_in_the_page() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<body><template><script>window.bad = 1</script><script type=module>window.bad = 2</script></template>\
+<script>window.good = 1</script><ul><li id=a><b></b></li><li id=b></li></ul>",
+    )]);
+    assert_eq!(h.js("typeof window.bad + ',' + window.good"), "undefined,1");
+    // a script cloned out of the template runs once inserted
+    h.js("document.body.appendChild(document.querySelector('template').content.firstChild.cloneNode(true))");
+    assert_eq!(h.js("String(window.bad)"), "1");
+    assert_eq!(
+        h.js("[...document.querySelectorAll('li:has(> b)')].map(e => e.id).join()"),
+        "a"
     );
 }

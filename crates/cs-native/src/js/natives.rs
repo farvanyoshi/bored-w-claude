@@ -1057,6 +1057,7 @@ fn n_query(vm: &mut Vm, c: &Call) -> JsResult {
     let sel = arg_str(vm, c, 1)?;
     let all = truthy(&c.arg(2));
     let list = selectors(vm, &sel)?;
+    cs_css::selector::reset_has_budget();
     let st = state(vm);
     let d = doc(vm);
     let mut found = Vec::new();
@@ -1080,6 +1081,7 @@ fn n_matches(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let sel = arg_str(vm, c, 1)?;
     let list = selectors(vm, &sel)?;
+    cs_css::selector::reset_has_budget();
     let st = state(vm);
     let d = doc(vm);
     Ok(Value::Bool(
@@ -1091,6 +1093,7 @@ fn n_closest(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let sel = arg_str(vm, c, 1)?;
     let list = selectors(vm, &sel)?;
+    cs_css::selector::reset_has_budget();
     let st = state(vm);
     let d = doc(vm);
     let found = std::iter::once(n)

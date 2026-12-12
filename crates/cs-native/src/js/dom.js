@@ -1089,9 +1089,10 @@
     }
     if (def.kind === "pair") return v[0] === v[1] ? v[0] : v.join(" ");
     const trio = (x) => [x[0] === "medium" ? null : x[0], x[1] === "none" ? null : x[1], x[2] === "currentcolor" ? null : x[2]].filter((y) => y !== null);
-    if (def.kind === "side") return trio(v).join(" ") || "medium";
+    // all defaults but the style (`border: none`): the style alone
+    if (def.kind === "side") return trio(v).join(" ") || v[1];
     for (let i = 3; i < 12; i++) if (v[i] !== v[i % 3]) return null;
-    return trio(v.slice(0, 3)).join(" ") || "medium";
+    return trio(v.slice(0, 3)).join(" ") || v[1];
   }
   // longhands back into declarations, shorthands where a group is complete
   function compact(L) {
@@ -1162,7 +1163,12 @@
         const important = String(prio || "").toLowerCase() === "important";
         const e = expand(p, String(v));
         if (e) for (const [l, x] of e) m.set(l, { value: x, important });
-        else m.set(p, { value: String(v), important });
+        else {
+          // a shorthand that can't be expanded (var(), a slash) replaces
+          // the longhands it covers
+          if (SHORT[p]) for (const l of SHORT[p].longs) m.delete(l);
+          m.set(p, { value: String(v), important });
+        }
       }
       writeStyle(el, m);
     }

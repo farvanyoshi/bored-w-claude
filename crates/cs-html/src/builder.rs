@@ -309,6 +309,16 @@ impl Parser {
                 Some(t) => t,
                 None => self.tokenizer.next_token(),
             };
+            if tok == Token::Eof && self.open.iter().any(|&n| doc.is(n, "template")) {
+                // end of input inside a template: close it as `</template>` does
+                self.mode_raw = false;
+                self.pop_until(doc, &["template"]);
+                self.clear_formatting_to_marker();
+                self.tmpl_modes.pop();
+                self.reset_mode(doc);
+                self.reprocess = Some(Token::Eof);
+                continue;
+            }
             if tok == Token::Eof {
                 // end of input before the body: the document still gets
                 // its html, head and body elements, as if `<body>` came
@@ -462,10 +472,20 @@ impl Parser {
         // becomes a sibling of the deepest one and takes its place on the
         // stack (an unbounded stack would make scope checks quadratic)
         if self.open.len() >= MAX_TREE_DEPTH {
-            if let Some(gp) = doc.parent(parent) {
+            // a template's contents hang off the template, not under it
+            let host = self
+                .open
+                .iter()
+                .rev()
+                .find(|&&n| doc.template_content(n) == Some(parent))
+                .copied()
+                .unwrap_or(parent);
+            if let Some(gp) = doc.parent(host) {
                 parent = gp;
                 before = None;
-                self.open.pop();
+                if self.open.pop().is_some_and(|o| doc.is(o, "template")) {
+                    self.tmpl_modes.pop();
+                }
             }
         }
         doc.insert_before(parent, el, before);
@@ -701,7 +721,8 @@ impl Parser {
                     self.mode_raw = false;
                     self.mode = self.original_mode;
                     if let Some(e) = el {
-                        if doc.is(e, "script") {
+                        // a script in a template's contents is inert
+                        if doc.is(e, "script") && doc.ancestors(e).last() == Some(ROOT) {
                             self.pending_script = Some(e);
                         }
                     }
