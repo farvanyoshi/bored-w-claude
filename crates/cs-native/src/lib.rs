@@ -242,6 +242,9 @@ pub struct Loaded {
     pub dump: String,
     /// The page's JavaScript work counters, if it ran scripts.
     pub js: Option<kelp::Stats>,
+    /// Whether the page settled before the timeout. False means the dump
+    /// and counters are of a page still busy with work.
+    pub settled: bool,
 }
 
 /// Load `url` headlessly, polling every `nap`, until the page is settled
@@ -265,16 +268,18 @@ pub fn load_settled(
     let mut t = NativeTab::new(core.clone());
     t.navigate(url);
     let start = Instant::now();
-    loop {
+    let settled = loop {
         engine.pump();
         let _ = t.poll_events();
-        let done = core.borrow().is_settled();
-        if done || start.elapsed() > timeout {
-            break;
+        if core.borrow().is_settled() {
+            break true;
+        }
+        if start.elapsed() > timeout {
+            break false;
         }
         std::thread::sleep(nap);
-    }
+    };
     let dump = core.borrow().layout_dump();
     let js = core.borrow().js_stats();
-    Ok(Loaded { dump, js })
+    Ok(Loaded { dump, js, settled })
 }

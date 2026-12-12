@@ -384,10 +384,21 @@ fn run_js_gc(d: &[u8]) -> Result<(), String> {
     }
     let stressed = observe(&s, Some(7));
     if plain != stressed {
-        let at = plain.bytes().zip(stressed.bytes()).take_while(|(a, b)| a == b).count();
+        let at = plain
+            .bytes()
+            .zip(stressed.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
         let lo = at.saturating_sub(60);
-        let cut = |t: &str| String::from_utf8_lossy(&t.as_bytes()[lo.min(t.len())..(at + 60).min(t.len())]).into_owned();
-        return Err(format!("gc changes output: {:?} / with collections: {:?}", cut(&plain), cut(&stressed)));
+        let cut = |t: &str| {
+            String::from_utf8_lossy(&t.as_bytes()[lo.min(t.len())..(at + 60).min(t.len())])
+                .into_owned()
+        };
+        return Err(format!(
+            "gc changes output: {:?} / with collections: {:?}",
+            cut(&plain),
+            cut(&stressed)
+        ));
     }
     Ok(())
 }
@@ -646,7 +657,9 @@ fn load(d: &[u8], wait_ms: u64) -> Result<(), String> {
         height: 600,
         scale: 1.0,
     };
-    let dump = cs_native::dump_layout(&url, vp, std::time::Duration::from_millis(wait_ms))?;
+    let dump = cs_native::dump_layout(&url, vp, std::time::Duration::from_millis(wait_ms));
+    let _ = std::fs::remove_file(&path);
+    let dump = dump?;
     for line in dump.lines() {
         if let Some(i) = line.rfind('[') {
             let rect = &line[i..];
@@ -979,8 +992,22 @@ mod tests {
                    for (let i = 0; i < 2000; i++) arr.push({ i }); console.log('hi', arr.length);";
         let plain = observe(src, None);
         assert!(plain.contains("log hi 2000"), "{plain}");
-        assert!(plain.contains("number:1|string:b|undefined:undefined"), "{plain}");
+        assert!(
+            plain.contains("number:1|string:b|undefined:undefined"),
+            "{plain}"
+        );
         assert_eq!(plain, observe(src, Some(7)));
         assert!(run_js_gc(src.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_layout_input_leaves_no_file_behind() {
+        let path = std::env::temp_dir().join(format!("cs-fuzz-{}.html", std::process::id()));
+        assert!(run_page(b"<p>hello</p>").is_ok());
+        assert!(
+            !path.exists(),
+            "{} was left in the temp dir",
+            path.display()
+        );
     }
 }

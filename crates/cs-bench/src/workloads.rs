@@ -187,6 +187,9 @@ fn page_job(file: &'static str) -> Result<Job, String> {
         if loaded.dump.starts_with("(no page)") {
             return Err("the page did not load".into());
         }
+        if !loaded.settled {
+            return Err(format!("page/{file} did not settle within the timeout"));
+        }
         let mut c = counters(&[
             ("html.tokens", cs_html::stats::tokens()),
             ("css.elements_styled", cs_css::stats::elements_styled()),
