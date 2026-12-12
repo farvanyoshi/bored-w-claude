@@ -154,7 +154,11 @@ impl<'a> Ctx<'a> {
             weight: s.font_weight,
             italic: s.italic,
         };
-        let m = self.fonts.metrics(&spec);
+        let mut m = self.fonts.metrics(&spec);
+        // like Chromium, whole-pixel ascent, descent and line gap
+        m.ascent = m.ascent.round();
+        m.descent = m.descent.round();
+        m.line_gap = m.line_gap.round();
         let f = FontInfo {
             key,
             spec: Arc::new(spec),

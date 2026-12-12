@@ -201,6 +201,40 @@ pub struct UnitCtx {
     pub root_font_size: f32,
     pub vw: f32,
     pub vh: f32,
+    /// The font's x-height as a share of the font size (what `ex` is).
+    pub x_height: f32,
+}
+
+/// `ex` when the font is unknown.
+pub const DEFAULT_X_HEIGHT: f32 = 0.5;
+
+type XHeightFn = dyn Fn(&[String], u16, bool) -> f32 + Send + Sync;
+
+static X_HEIGHT: std::sync::RwLock<Option<Arc<XHeightFn>>> = std::sync::RwLock::new(None);
+
+/// Register how to look up a font's x-height (share of the font size) for a
+/// family list, weight and italic flag. The engine that owns the fonts calls
+/// this once; without it `ex` is half an em.
+pub fn set_x_height_provider(f: impl Fn(&[String], u16, bool) -> f32 + Send + Sync + 'static) {
+    if let Ok(mut g) = X_HEIGHT.write() {
+        *g = Some(Arc::new(f));
+    }
+}
+
+/// The x-height ratio for a font, or the default.
+pub fn x_height_ratio(families: &[String], weight: u16, italic: bool) -> f32 {
+    let f = X_HEIGHT.read().ok().and_then(|g| g.clone());
+    match f {
+        Some(f) => {
+            let r = f(families, weight, italic);
+            if r.is_finite() && r > 0.0 {
+                r
+            } else {
+                DEFAULT_X_HEIGHT
+            }
+        }
+        None => DEFAULT_X_HEIGHT,
+    }
 }
 
 pub fn unit_to_px(v: f32, unit: &str, u: &UnitCtx) -> Option<f32> {
@@ -208,7 +242,8 @@ pub fn unit_to_px(v: f32, unit: &str, u: &UnitCtx) -> Option<f32> {
         "px" => v,
         "em" => v * u.font_size,
         "rem" => v * u.root_font_size,
-        "ex" | "cap" => v * u.font_size * 0.5,
+        "ex" => v * u.font_size * u.x_height,
+        "cap" => v * u.font_size * 0.5,
         "ch" | "ic" => v * u.font_size * 0.55,
         "lh" => v * u.font_size * 1.2,
         "rlh" => v * u.root_font_size * 1.2,
@@ -408,6 +443,7 @@ pub fn parse_number(cv: &Cv) -> Option<f32> {
                 root_font_size: 16.0,
                 vw: 0.0,
                 vh: 0.0,
+                x_height: DEFAULT_X_HEIGHT,
             },
         )
         .map(|c| c.eval(0.0)),
@@ -851,6 +887,7 @@ mod tests {
             root_font_size: 16.0,
             vw: 1000.0,
             vh: 800.0,
+            x_height: DEFAULT_X_HEIGHT,
         };
         let lp = |s: &str| parse_lp(&parse_component_values(s)[0], &u).unwrap();
         assert_eq!(lp("2em"), Lp::Px(40.0));
@@ -861,5 +898,24 @@ mod tests {
         assert_eq!(lp("calc(10px + 2 * 5px)"), Lp::Px(20.0));
         assert_eq!(lp("min(100%, 600px)").resolve(1000.0), 600.0);
         assert_eq!(lp("clamp(1rem, 2.5vw, 2rem)"), Lp::Px(25.0));
+    }
+}
+
+#[cfg(test)]
+mod ex_tests {
+    use super::*;
+
+    #[test]
+    fn ex_uses_the_x_height_of_the_font() {
+        let u = UnitCtx {
+            font_size: 16.0,
+            root_font_size: 16.0,
+            vw: 0.0,
+            vh: 0.0,
+            x_height: 0.546875,
+        };
+        assert_eq!(unit_to_px(20.0, "ex", &u), Some(175.0));
+        assert_eq!(unit_to_px(2.0, "em", &u), Some(32.0));
+        assert_eq!(x_height_ratio(&[], 400, false), DEFAULT_X_HEIGHT);
     }
 }

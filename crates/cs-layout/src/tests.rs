@@ -586,7 +586,10 @@ fn checkbox_radio_progress_and_select_geometry() {
     // the checkbox's bottom border edge sits on the baseline, so its
     // 3px bottom margin hangs below the baseline of the text
     let l = boxes(&d, &r, "l");
-    assert!(near(c.bottom(), l.y + 15.0), "{c:?} vs text {l:?}");
+    // (the inline box's top is the baseline minus the whole-pixel ascent, 14px
+    // for 16px sans-serif; the forms/form-controls differential pages agree
+    // with Chromium on the checkbox position)
+    assert!(near(c.bottom(), l.y + 14.0), "{c:?} vs text {l:?}");
     let s = frag(&d, &r, "s").rect;
     assert!(near(s.h, 19.0) && near(s.w, 7.0 + 22.0), "select {s:?}");
     let p = frag(&d, &r, "p").rect;
@@ -641,4 +644,78 @@ fn broken_image_with_alt_text_is_inline() {
     let a = boxes(&d, &r, "a");
     assert!(near(a.h, 20.0), "one line of text: {a:?}");
     assert!(a.w > 40.0 && !near(a.w, 80.0), "text width, not 80: {a:?}");
+}
+
+const DJV: &str = "font:16px/20px 'DejaVu Sans'";
+
+fn has_dejavu() -> bool {
+    has_fonts()
+        && db()
+            .query(&["DejaVu Sans".to_string()], 400, false)
+            .is_some()
+}
+
+#[test]
+fn ex_is_the_fonts_x_height() {
+    if !has_dejavu() {
+        return;
+    }
+    cs_css::values::set_x_height_provider(|families, weight, italic| {
+        let spec = cs_font::FontSpec {
+            families: families.to_vec(),
+            size: 100.0,
+            weight,
+            italic,
+        };
+        db().metrics(&spec).x_height / 100.0
+    });
+    let (d, r) = lay(
+        &format!("<body style=\"margin:0;{DJV}\"><div id=a style='width:20ex;height:5px'></div>"),
+        800.0,
+    );
+    // Chromium: DejaVu Sans x-height 1120/2048 em = 8.75px at 16px
+    assert!(
+        near(boxes(&d, &r, "a").w, 175.0),
+        "{:?}",
+        boxes(&d, &r, "a")
+    );
+}
+
+#[test]
+fn line_with_sub_and_mixed_sizes_matches_chromium() {
+    if !has_dejavu() {
+        return;
+    }
+    let (d, r) = lay(
+        &format!(
+            "<body style=\"margin:0;{DJV}\"><p id=p style='width:400px;margin:0'>mixed \
+             <span style='font-size:24px'>big</span> small <sup>sup</sup><sub>sub</sub></p>"
+        ),
+        800.0,
+    );
+    // Chromium (layout/line-height reference): 30.52
+    assert!(
+        near(boxes(&d, &r, "p").h, 30.52),
+        "{:?}",
+        boxes(&d, &r, "p")
+    );
+}
+
+#[test]
+fn inline_blocks_sit_on_the_strut_like_chromium() {
+    if !has_dejavu() {
+        return;
+    }
+    let (d, r) = lay(
+        &format!(
+            "<body style=\"margin:0;{DJV}\"><div id=l>\
+             <div id=a style='display:inline-block;width:10px;height:60px;margin:8px'></div>\
+             <div id=b style='display:inline-block;width:10px;height:90px;margin:8px'></div></div>"
+        ),
+        800.0,
+    );
+    // margin box 106 above the baseline, strut below: rounded ascent 15 +
+    // floor(half-leading 0.5) = 15 above, 5 below
+    assert_eq!(boxes(&d, &r, "l").h, 111.0);
+    assert_eq!(boxes(&d, &r, "b").y, 8.0);
 }

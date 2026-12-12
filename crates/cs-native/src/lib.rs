@@ -161,6 +161,19 @@ impl NativeEngine {
         if let Some(ua) = &opts.user_agent {
             client.user_agent = ua.clone();
         }
+        {
+            // `ex` is the font's x-height
+            let db = fonts.clone();
+            cs_css::values::set_x_height_provider(move |families, weight, italic| {
+                let spec = cs_font::FontSpec {
+                    families: families.to_vec(),
+                    size: 100.0,
+                    weight,
+                    italic,
+                };
+                db.metrics(&spec).x_height / 100.0
+            });
+        }
         let storage = Arc::new(Mutex::new(storage::Store::new(opts.storage_dir.clone())));
         NativeEngine {
             shared: Arc::new(Shared {

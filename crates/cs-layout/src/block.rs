@@ -735,7 +735,7 @@ fn marker(
     let s = &b.style;
     let fi = ctx.font(s);
     let lh = s.line_height_px();
-    let half_leading = (lh - (fi.m.ascent + fi.m.descent)) / 2.0;
+    let half_leading = crate::inline::leading_above(lh, &fi);
     let baseline = first_baseline.unwrap_or(content_y + half_leading + fi.m.ascent);
     let em = s.font_size;
     let bullet = match text {

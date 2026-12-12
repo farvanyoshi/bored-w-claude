@@ -940,17 +940,16 @@ the pages now match.
 | W10 | no `:has()` | dom/selectors | 5 |
 | W11 | `String.prototype.normalize` doesn't decompose (NFD/NFKD tables) | js/strings | 7 |
 | W12 | no BigInt, Proxy, ArrayBuffer, typed arrays, DataView | js/numbers, js/proxy-reflect, js/typed-arrays | 7 |
-| W13 | `1ex` is `0.5em`, not the font's x-height | layout/units | 5 |
-| W14 | a line with mixed font sizes and `sub`/`super` is 2px shorter | layout/line-height | 5 |
-| W15 | lines of inline-blocks are about 1px shorter | paint/backgrounds, paint/borders | 5 |
+| W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
+| W14 | fixed: sub/super shifts are size/5+1 and size/3+1; ascent and descent are whole pixels, half-leading floored above | layout/line-height | done |
+| W15 | fixed (same whole-pixel font metrics and floored half-leading as W14) | paint/backgrounds, paint/borders | done |
 | W16 | gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns paint differently | paint/backgrounds, paint/borders | 6 |
 | W17 | ~~broken image with alt text keeps its size~~ fixed (shrink-to-fit inline-block with the text and 16px for the icon); left: the broken-image icon is not drawn (pixels line in the TSV) | paint/images | done |
 | W18 | CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
 
 After A1–A4 (all done): direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then
-stage 5, starting from the worklist above (W3, W4, W8 to W10, W13
-to W15, W18).
+stage 5, starting from the worklist above (W8 to W10, W18 remain from the first round).
 
 ### 4.10 Open findings from the verification pass
 

@@ -181,15 +181,26 @@ impl Font {
             f.underline_thickness = (f.units_per_em / 14) as i16;
             f.underline_position = -(f.units_per_em as i16 / 10);
         }
-        if f.x_height <= 0 {
-            f.x_height = (f.units_per_em as f32 * 0.5) as i16;
-        }
         if f.cap_height <= 0 {
             f.cap_height = (f.units_per_em as f32 * 0.7) as i16;
         }
         f.cmap = f.find_cmap();
         f.read_names();
         f.read_kern();
+        if f.x_height <= 0 {
+            // no OS/2 value: the height of the 'x' glyph, else half an em
+            let gid = f.glyph_index('x');
+            let h = if gid != 0 {
+                f.outline(gid).map(|o| o.y_max).unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            f.x_height = if h > 0.0 {
+                h as i16
+            } else {
+                (f.units_per_em as f32 * 0.5) as i16
+            };
+        }
         Some(f)
     }
 

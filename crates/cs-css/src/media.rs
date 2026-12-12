@@ -2,7 +2,7 @@
 
 use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
-use crate::values::{significant, unit_to_px, UnitCtx};
+use crate::values::{significant, unit_to_px, UnitCtx, DEFAULT_X_HEIGHT};
 
 /// The environment media queries are evaluated against.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,6 +32,7 @@ fn length(cv: &Cv) -> Option<f32> {
         root_font_size: 16.0,
         vw: 0.0,
         vh: 0.0,
+        x_height: DEFAULT_X_HEIGHT,
     };
     match cv {
         Cv::Tok(Token::Dimension(v, unit)) => unit_to_px(*v as f32, unit, &u),

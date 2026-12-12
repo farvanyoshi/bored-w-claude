@@ -13,7 +13,7 @@ use crate::parser::{parse_inline_style, parse_stylesheet, split_commas, Cv, Decl
 use crate::selector::{matches, parse_selector_list, ElementState, PseudoElement, Selector};
 use crate::style::{ComputedStyle, Display};
 use crate::tokenizer::Token;
-use crate::values::{parse_legacy_color, UnitCtx};
+use crate::values::{parse_legacy_color, x_height_ratio, UnitCtx, DEFAULT_X_HEIGHT};
 
 pub const UA_CSS: &str = include_str!("ua.css");
 
@@ -139,6 +139,7 @@ fn accepts(name: &str, value: &[Cv]) -> bool {
         root_font_size: 16.0,
         vw: 1000.0,
         vh: 800.0,
+        x_height: DEFAULT_X_HEIGHT,
     };
     // properties we parse but treat as no-ops are still "supported"
     matches!(
@@ -798,6 +799,7 @@ impl Cascade {
             root_font_size: root_font,
             vw: ctx.width,
             vh: ctx.height,
+            x_height: x_height_ratio(&parent.font_family, parent.font_weight, parent.italic),
         };
         let fs_decls: Vec<&Declaration> = decls
             .clone()
@@ -812,9 +814,23 @@ impl Cascade {
                 }
             }
         }
+        // 2b. the font (`ex` depends on it, whatever the declaration order)
+        let mut font = style.clone();
+        for d in decls.clone().filter(|d| {
+            matches!(
+                d.name.as_str(),
+                "font" | "font-family" | "font-weight" | "font-style"
+            )
+        }) {
+            if let Some(v) = value_of(d) {
+                font.apply(&d.name, &v, parent, &u0);
+            }
+        }
+        let x_height = x_height_ratio(&font.font_family, font.font_weight, font.italic);
         // 3. everything in cascade order
         let u = UnitCtx {
             font_size: style.font_size,
+            x_height,
             ..u0
         };
         for d in decls {

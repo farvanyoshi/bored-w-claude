@@ -28,13 +28,7 @@ dom/innerhtml	box	circle[0]	A4-W6: no SVG geometry (stage 6)
 dom/innerhtml	box	math[2]	A4-W7: MathML elements have no math display types or layout
 dom/selectors	console	line 5:	A4-W10: :has() is not supported
 dom/text	console	line 2:	A4-W9: innerText returns textContent (no rendered-text algorithm)
-layout/line-height	box	body:	A4-W14: a line with mixed font sizes and sub/super: the line box is 2px shorter than Chromium's
-layout/line-height	box	body/p[2]:	A4-W14: a line with mixed font sizes and sub/super: the line box is 2px shorter than Chromium's
-layout/line-height	box	body/p[2]/sub[2]:	A4-W14: a line with mixed font sizes and sub/super: the line box is 2px shorter than Chromium's
-layout/units	box	body/div[1]	A4-W13: 1ex is 0.5em here, the font's x-height in Chromium
-paint/backgrounds	box	body:	A4-W15: lines of inline-blocks are about 1px shorter than Chromium's
 paint/backgrounds	pixels	*	A4-W16: gradients and content-box backgrounds are painted differently
-paint/borders	box	body:	A4-W15: lines of inline-blocks are about 1px shorter than Chromium's
 paint/borders	pixels	*	A4-W16: ridge and groove are drawn as outset and inset (recorded); dotted and dashed patterns differ
 paint/images	console	Failed to load resource	A4-W19: the native engine reports a failed image in the console; CEF does not pass network errors to the console (not a bug)
 paint/images	box	rect[0]	A4-W6: no SVG geometry (stage 6)
