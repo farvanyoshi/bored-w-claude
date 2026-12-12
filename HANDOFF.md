@@ -70,7 +70,7 @@ work branch from `main` and open a new PR for the next stage.
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
 conformance round 1) and the verification pass are complete. Next up:
-stage E (§4.7: direct `eval`, `with`, TDZ), then stage 5. The audit
+stage E (§4.7: direct `eval` and `with`; TDZ is done), then stage 5. The audit
 follow-ups (§4.9) are all done: A1 the test262 failure report, A2 the
 fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findings the verification pass left open are in §4.10.**
 
@@ -79,10 +79,10 @@ fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findi
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **93.5%** of 37,587 runnable
+**test262** (test262 `91c70759`): **93.7%** of 37,587 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 93.6%, language 94.8%, annexB 63.1%;
-- module-code 93.0%, top-level-await 98.0%, dynamic-import 97.6%.
+- built-ins 93.6%, language 95.2%, annexB 63.1%;
+- module-code 98.6%, top-level-await 98.4%, dynamic-import 97.6%.
 
 ---
 
@@ -290,7 +290,7 @@ command above; cs-cef's from its source):
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 5 unit + 3 (same seed same log, corpus replay, worker isolation) |
 | cs-xdiff | 3 + 1 differential suite (52 pages) |
-| kelp | 24 unit + 5 runner + 21 JS files + 6 modules + 1 doc test |
+| kelp | 24 unit + 5 runner + 22 JS files + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
 10 s, and they need nothing graphical.
@@ -561,7 +561,7 @@ name is:
 | 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
 | A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing (A2, done), benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
-| E | kelp: direct `eval`, `with`, TDZ (one change each) | §4.7 | L |
+| E | kelp: direct `eval`, `with`, TDZ (one change each). TDZ done (§4.7): test262 35,135 → 35,235 files (+100, 93.5% → 93.7%), `language` 94.8% → 95.2%, no regressions; `eval` and `with` are still to do | §4.7 | L |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
 | 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
@@ -845,20 +845,62 @@ has every cause):
   resolver's static slots; it is a documented deviation.
 - **281:** `with` statements are rejected by design. Implementing them
   needs dynamic scope lookups.
-- **TDZ (106):** kelp gives `undefined` for `let`/`const` read before
-  initialisation. A sentinel `Value::Empty` check on loads of TDZ-able
-  slots would fix many `language/` failures. It costs a branch per load,
-  so only emit it when the resolver can't prove initialisation.
+- **TDZ (done, +100 files):** reading or writing a `let`, `const` or `class`
+  binding (or a parameter that is bound later in a list with default
+  values) before its declaration has run throws `ReferenceError: Cannot
+  access 'x' before initialization`; so do `typeof x`, `let x = x`, the
+  class heritage and computed keys, `for (let x of x)`, switch cases, and
+  closures that run too early. Design (`compiler.rs`, `vm.rs`):
+  - the sentinel is `Value::Empty`. A TDZ-able binding that something can
+    read early is filled with it on scope entry (`TdzLocal`/`TdzEnv`,
+    after `PushEnv`; function scopes in the prologue).
+  - the resolver decides which bindings those are: it ticks a clock over
+    references, declarations and closure creations in source order; a
+    reference is safe if the declaration's tick is lower, and for a
+    reference inside a closure, lower than the closure's creation tick.
+    Hoisted function declarations count as created at scope entry. A
+    binding with no unsafe reference (`Var::tdz` false) costs nothing: no
+    fill, no check. `switch` scopes are always checked (a jump can skip a
+    declaration), and exported module bindings are always filled.
+  - the code generator then checks only references that the resolver
+    could not prove safe *and* that come before the declaration was
+    emitted (`Var::inited`, reset on every scope entry, so `finally`
+    blocks that are compiled several times work): `GetLocalChk`,
+    `GetEnvChk`, `SetLocalChk`, `SetEnvChk` carry the name for the
+    message. Assigning to a `const` in its dead zone is a ReferenceError,
+    not a TypeError.
+  - classes: the inner name binding is initialised after the heritage and
+    the computed keys, before static elements; the class's own functions
+    are compiled as if it were initialised (they cannot run earlier).
+  - `for (let x of rhs)`: `rhs` is compiled in a head scope
+    (`head_scope` in the AST) where the loop's names are uninitialised.
+  - parameters: in a list with a default or pattern, the parameters from
+    the first such one on get slots of their own and are TDZ-able
+    (`function f(a = b, b) {}` throws).
+  - `super.x` / `super[k]` before `super()` throw (`this` is checked first,
+    before `k` is evaluated).
+  - modules: `GetImport` and namespace `[[Get]]` throw for an export that
+    is still uninitialised (`import { x } from` itself).
+  - bench: no `js.steps` counter changed (the programs have no reads in a
+    dead zone, and the resolver proves them safe).
+  - left over (27 files, still in `causes.tsv` as TDZ): parameters share
+    one scope with the body's declarations (no separate parameter scope,
+    `scope-paramsbody-var-open`); module namespace internals
+    (`[[GetOwnProperty]]`, `Object.keys`, `hasOwnProperty`, `delete`)
+    don't throw for uninitialised exports; a module that hasn't started
+    has no environment yet, so a cyclic import of its `let` reads
+    `undefined`; an arrow function created before `super()` returns still
+    sees the old `this` (`constructor-this-tdz-during-initializers`).
 - **RegExp is at 92.7%** (`\p{…}` passes since the Unicode tables are
   generated); its 125 failing files are:
   - the `v` flag (set notation): 100;
   - observable property reads in RegExp methods (`flags`, `global`,
     `unicode`): 25;
   - named-group duplicates are skipped.
-- **Modules (`language/module-code` is at 93.0%; 31 files):**
+- **Modules (`language/module-code` is at 98.6%; the namespace directory at 81.6%):**
   - the namespace object's `[[DefineOwnProperty]]`/`[[Delete]]`/
     `[[OwnPropertyKeys]]` details (`props.rs` handles get/set only);
-  - TDZ for imports of uninitialised `let`/`class`;
+  - TDZ for namespace internals and cyclic imports (imports of an uninitialised `let`/`class` in a started module are done);
   - early errors with escaped keywords;
   - `export default` naming corner cases.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
@@ -948,8 +990,7 @@ the pages now match.
 | W18 | **Fixed** (fixed: `el.style` keeps longhands (shorthands expand and compose again), `cssText` is re-serialized with `;`). Was: CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
 
-After A1–A4 (all done): direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then
-stage 5, starting from the worklist above (W8 to W10, W18 remain from the first round).
+After A1–A4 (all done): direct `eval` and `with` in kelp (stage E, §4.7; TDZ is done). Stage 5 round 1 fixed most of the worklist above; W2 (rest), W6, W7 and W12 remain.
 
 ### 4.10 Open findings from the verification pass
 

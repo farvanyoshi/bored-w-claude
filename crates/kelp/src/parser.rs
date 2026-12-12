@@ -665,6 +665,7 @@ impl Parser {
                             right,
                             body,
                             scope,
+                            head_scope: ScopeCell::default(),
                             is_await,
                         }
                     } else {
@@ -673,6 +674,7 @@ impl Parser {
                             right,
                             body,
                             scope,
+                            head_scope: ScopeCell::default(),
                         }
                     });
                 }
@@ -722,6 +724,7 @@ impl Parser {
                             right,
                             body,
                             scope,
+                            head_scope: ScopeCell::default(),
                             is_await,
                         }
                     } else {
@@ -730,6 +733,7 @@ impl Parser {
                             right,
                             body,
                             scope,
+                            head_scope: ScopeCell::default(),
                         }
                     });
                 }

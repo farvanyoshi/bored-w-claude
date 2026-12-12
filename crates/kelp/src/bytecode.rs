@@ -33,6 +33,18 @@ pub enum Op {
     SetLocal(u32),
     GetEnv(u16, u16),
     SetEnv(u16, u16),
+    /// Like `GetLocal`/`GetEnv`, for a binding that may still be in its
+    /// temporal dead zone: ReferenceError (naming constant `c`) when it
+    /// holds the uninitialised marker.
+    GetLocalChk(u32, u32),
+    GetEnvChk(u16, u16, u32),
+    /// Likewise for stores: the check looks at the old value.
+    SetLocalChk(u32, u32),
+    SetEnvChk(u16, u16, u32),
+    /// Scope entry: mark a local / a slot of the current environment
+    /// uninitialised.
+    TdzLocal(u32),
+    TdzEnv(u16),
     /// Read a global (lexical record, then global object); ReferenceError if missing.
     GetGlobal(u32),
     /// typeof-safe global read (undefined if missing).

@@ -67,12 +67,16 @@ pub enum Stmt {
         right: Expr,
         body: Box<Stmt>,
         scope: ScopeCell,
+        /// `let`/`const` heads: the scope `right` is evaluated in (the
+        /// loop's names, uninitialised).
+        head_scope: ScopeCell,
     },
     ForOf {
         left: ForLeft,
         right: Expr,
         body: Box<Stmt>,
         scope: ScopeCell,
+        head_scope: ScopeCell,
         is_await: bool,
     },
     While(Expr, Box<Stmt>),

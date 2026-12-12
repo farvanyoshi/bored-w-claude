@@ -53,7 +53,12 @@ impl Vm {
                 let m = *m;
                 if let PropKey::Str(k) = key {
                     if obj.props.get(key).is_some() {
-                        let v = self.namespace_value(m, k).unwrap_or(Value::Undefined);
+                        // an export still in its dead zone reads as undefined
+                        // here; `get_prop` throws for it
+                        let v = match self.namespace_value(m, k) {
+                            Some(Value::Empty) | None => Value::Undefined,
+                            Some(v) => v,
+                        };
                         return Some(Prop::data(v, WRITABLE | ENUMERABLE));
                     }
                 }
@@ -93,6 +98,15 @@ impl Vm {
                         break;
                     }
                     continue;
+                }
+            }
+            if let (Kind::Namespace(m), PropKey::Str(k)) = (&self.heap.get(c).kind, key) {
+                let m = *m;
+                if let Some(Value::Empty) = self.namespace_value(m, k) {
+                    return self.throw(
+                        ErrKind::Reference,
+                        format!("Cannot access '{k}' before initialization"),
+                    );
                 }
             }
             if let Some(p) = self.get_own(c, key) {

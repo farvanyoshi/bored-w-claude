@@ -50,6 +50,18 @@ struct Var {
     loc: Loc,
     param_index: Option<u32>,
     import_index: Option<u32>,
+    /// A `let`/`const`/`class` binding that starts in the temporal dead zone.
+    tdz_able: bool,
+    /// Resolver clock tick at which the declaration has run (`None`: not
+    /// provably before any reference).
+    init_seq: Option<u32>,
+    /// Some reference may run before the declaration: the binding is
+    /// filled with the uninitialised marker on scope entry and those
+    /// references check for it.
+    tdz: bool,
+    /// Code generation: the declaration has been emitted already (every
+    /// reference compiled from here on runs after it).
+    inited: std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +87,13 @@ struct Scope {
     /// A module body: every top-level binding lives in the environment so
     /// other modules can import it (live).
     is_module: bool,
+    /// Resolver clock tick at which the scope is entered.
+    entry_seq: u32,
+    /// Function scopes: the tick at which the closure is created.
+    create_seq: u32,
+    /// `switch` bodies: control can jump past a declaration, so every
+    /// reference to a lexical binding is checked.
+    always_check: bool,
 }
 
 pub struct CompileError {
@@ -84,7 +103,10 @@ pub struct CompileError {
 
 struct Resolver {
     scopes: Vec<Scope>,
-    refs: Vec<(usize, Name)>,
+    refs: Vec<(usize, Name, u32)>,
+    /// Clock ordering references, declarations and closure creations in
+    /// source order.
+    seq: u32,
     strict_stack: Vec<bool>,
     /// The program nests deeper than the stack guard allows.
     too_deep: bool,
@@ -134,8 +156,45 @@ impl Resolver {
             nlocals: 0,
             nparams: 0,
             is_module: false,
+            entry_seq: self.seq,
+            create_seq: 0,
+            always_check: false,
         });
         id
+    }
+
+    fn tick(&mut self) -> u32 {
+        self.seq += 1;
+        self.seq
+    }
+
+    /// Mark `names` of scope `s` as let/const/class bindings.
+    fn declare_tdz(&mut self, s: usize, name: &Name, kind: DeclKind) {
+        let i = self.declare(s, name, kind);
+        self.scopes[s].vars[i].tdz_able = true;
+    }
+
+    /// The declaration of `name` in scope `s` has run (or is about to,
+    /// with nothing in between that can observe the binding).
+    fn mark_init(&mut self, s: usize, name: &Name) {
+        let t = self.tick();
+        if self.scopes[s].always_check {
+            return;
+        }
+        if let Some(&i) = self.scopes[s].names.get(name) {
+            let v = &mut self.scopes[s].vars[i];
+            if v.tdz_able && v.init_seq.is_none() {
+                v.init_seq = Some(t);
+            }
+        }
+    }
+
+    fn mark_init_pattern(&mut self, s: usize, p: &Pattern) {
+        let mut names = Vec::new();
+        pattern_names(p, &mut names);
+        for n in names {
+            self.mark_init(s, &n);
+        }
     }
 
     fn declare(&mut self, s: usize, name: &Name, kind: DeclKind) -> usize {
@@ -154,13 +213,18 @@ impl Resolver {
             loc: Loc::Unassigned,
             param_index: None,
             import_index: None,
+            tdz_able: false,
+            init_seq: None,
+            tdz: false,
+            inited: std::cell::Cell::new(false),
         });
         sc.names.insert(name.clone(), sc.vars.len() - 1);
         sc.vars.len() - 1
     }
 
     fn reference(&mut self, s: usize, name: &Name) {
-        self.refs.push((s, name.clone()));
+        let t = self.tick();
+        self.refs.push((s, name.clone(), t));
     }
 
     fn strict(&self) -> bool {
@@ -182,13 +246,13 @@ impl Resolver {
                         let mut names = Vec::new();
                         pattern_names(&d.target, &mut names);
                         for n in names {
-                            self.declare(s, &n, kind);
+                            self.declare_tdz(s, &n, kind);
                         }
                     }
                 }
                 Stmt::Class(c) => {
                     if let Some(n) = &c.name {
-                        self.declare(s, n, DeclKind::Class);
+                        self.declare_tdz(s, n, DeclKind::Class);
                     }
                 }
                 Stmt::Function(f) => {
@@ -224,7 +288,7 @@ impl Resolver {
             .iter()
             .any(|e| matches!(e, ExportEntry::Local { local, .. } if &**local == "*default*"))
         {
-            self.declare(fs, &"*default*".into(), DeclKind::Let);
+            self.declare_tdz(fs, &"*default*".into(), DeclKind::Let);
         }
         self.declare_lexical(fs, &f.body, true);
         for st in &f.body {
@@ -234,6 +298,12 @@ impl Resolver {
         for e in &m.exports {
             if let ExportEntry::Local { local, .. } = e {
                 self.reference(fs, local);
+                // other modules (and the namespace object) can read it
+                // before the declaration has run
+                if let Some(&i) = self.scopes[fs].names.get(local) {
+                    let v = &mut self.scopes[fs].vars[i];
+                    v.tdz = v.tdz_able;
+                }
             }
         }
         self.strict_stack.pop();
@@ -272,6 +342,9 @@ impl Resolver {
             self.pattern(&d.target, s, false);
             if let Some(i) = &d.init {
                 self.expr(i, s);
+            }
+            if kind != VarKind::Var {
+                self.mark_init_pattern(s, &d.target);
             }
         }
     }
@@ -325,8 +398,17 @@ impl Resolver {
         match st {
             Stmt::Expr(e, _) | Stmt::Throw(e, _) => self.expr(e, s),
             Stmt::Var(k, decls, _) => self.var_decl(*k, decls, s),
-            Stmt::Function(f) => self.function(f, s),
-            Stmt::Class(c) => self.class(c, s),
+            Stmt::Function(f) => {
+                // hoisted: created when the enclosing scope is entered
+                let at = self.scopes[s].entry_seq;
+                self.function_at(f, s, Some(at));
+            }
+            Stmt::Class(c) => {
+                self.class(c, s);
+                if let Some(n) = &c.name {
+                    self.mark_init(s, n);
+                }
+            }
             Stmt::Return(e, _) => {
                 if let Some(e) = e {
                     self.expr(e, s);
@@ -361,7 +443,7 @@ impl Resolver {
                                 let mut names = Vec::new();
                                 pattern_names(&d.target, &mut names);
                                 for n in names {
-                                    self.declare(ls, &n, kind);
+                                    self.declare_tdz(ls, &n, kind);
                                 }
                             }
                         }
@@ -383,15 +465,35 @@ impl Resolver {
                 right,
                 body,
                 scope,
+                head_scope,
             }
             | Stmt::ForOf {
                 left,
                 right,
                 body,
                 scope,
+                head_scope,
                 ..
             } => {
-                self.expr(right, s);
+                // `right` sees the loop's lexical names, uninitialised
+                match left {
+                    ForLeft::Decl(k, p) if *k != VarKind::Var => {
+                        let hs = self.new_scope(ScopeKind::Block, Some(s), false);
+                        head_scope.set(hs as u32);
+                        let mut names = Vec::new();
+                        pattern_names(p, &mut names);
+                        let kind = if *k == VarKind::Const {
+                            DeclKind::Const
+                        } else {
+                            DeclKind::Let
+                        };
+                        for n in names {
+                            self.declare_tdz(hs, &n, kind);
+                        }
+                        self.expr(right, hs);
+                    }
+                    _ => self.expr(right, s),
+                }
                 let ls = self.new_scope(ScopeKind::Block, Some(s), false);
                 scope.set(ls as u32);
                 match left {
@@ -405,14 +507,17 @@ impl Resolver {
                                     self.declare(fs, &n, DeclKind::Var);
                                 }
                                 VarKind::Let => {
-                                    self.declare(ls, &n, DeclKind::Let);
+                                    self.declare_tdz(ls, &n, DeclKind::Let);
                                 }
                                 VarKind::Const => {
-                                    self.declare(ls, &n, DeclKind::Const);
+                                    self.declare_tdz(ls, &n, DeclKind::Const);
                                 }
                             }
                         }
                         self.pattern(p, ls, false);
+                        if *k != VarKind::Var {
+                            self.mark_init_pattern(ls, p);
+                        }
                     }
                     ForLeft::Target(p) => self.pattern(p, ls, true),
                 }
@@ -451,6 +556,7 @@ impl Resolver {
                 self.expr(disc, s);
                 let ss = self.new_scope(ScopeKind::Block, Some(s), false);
                 scope.set(ss as u32);
+                self.scopes[ss].always_check = true;
                 for c in cases {
                     self.declare_lexical(ss, &c.body, false);
                 }
@@ -480,18 +586,39 @@ impl Resolver {
     }
 
     fn function(&mut self, f: &Function, parent: usize) {
+        self.function_at(f, parent, None);
+    }
+
+    /// Visit a function. `created`: the clock tick at which its closure
+    /// comes into being (default: now).
+    fn function_at(&mut self, f: &Function, parent: usize, created: Option<u32>) {
+        let created = created.unwrap_or_else(|| self.tick());
         self.strict_stack.push(f.strict);
         let fs = self.new_scope(ScopeKind::Function, Some(parent), f.is_arrow());
+        self.scopes[fs].create_seq = created;
         f.scope.set(fs as u32);
         self.scopes[fs].nparams = f.params.len() as u32;
+        // With a default value or pattern in the list, the parameters from
+        // the first such one on are bound one by one and can be read in
+        // their dead zone (`function f(a = b, b) {}`); they need slots of
+        // their own. The simple ones before it are bound at entry.
+        let first_complex = f
+            .params
+            .iter()
+            .position(|p| p.default.is_some() || !matches!(p.target, Pattern::Ident(..)));
         for (i, p) in f.params.iter().enumerate() {
             let mut names = Vec::new();
             pattern_names(&p.target, &mut names);
             let simple = p.default.is_none() && matches!(p.target, Pattern::Ident(..));
+            let in_place = simple && first_complex.is_none_or(|c| i < c);
+            let dead_zone = first_complex.is_some_and(|c| i >= c);
             for n in names {
                 let vi = self.declare(fs, &n, DeclKind::Param);
-                if simple {
+                if in_place {
                     self.scopes[fs].vars[vi].param_index = Some(i as u32);
+                }
+                if dead_zone {
+                    self.scopes[fs].vars[vi].tdz_able = true;
                 }
             }
         }
@@ -499,7 +626,8 @@ impl Resolver {
             let mut names = Vec::new();
             pattern_names(r, &mut names);
             for n in names {
-                self.declare(fs, &n, DeclKind::Param);
+                let vi = self.declare(fs, &n, DeclKind::Param);
+                self.scopes[fs].vars[vi].tdz_able = first_complex.is_some();
             }
         }
         self.declare_lexical(fs, &f.body, true);
@@ -509,10 +637,14 @@ impl Resolver {
             if let Some(d) = &p.default {
                 self.expr(d, fs);
             }
+            self.mark_init_pattern(fs, &p.target);
         }
         if let Some(r) = &f.rest {
             self.pattern(r, fs, false);
+            self.mark_init_pattern(fs, r);
         }
+        // functions declared in the body are created after the parameters
+        self.scopes[fs].entry_seq = self.tick();
         for st in &f.body {
             self.stmt(st, fs);
         }
@@ -531,7 +663,7 @@ impl Resolver {
         let cs = self.new_scope(ScopeKind::Block, Some(parent), false);
         c.scope.set(cs as u32);
         if let Some(n) = &c.name {
-            self.declare(cs, n, DeclKind::Const);
+            self.declare_tdz(cs, n, DeclKind::Const);
         }
         for p in &c.privates {
             self.declare(cs, &format!("#{p}").into(), DeclKind::Private);
@@ -545,12 +677,6 @@ impl Resolver {
         for k in &c.field_keys {
             self.expr(&k.expr, cs);
         }
-        self.function(&c.ctor, cs);
-        // The field initializer's closure is created in the class scope (it
-        // must not see the constructor's parameters or locals).
-        if let Some(fi) = &c.ctor.fields {
-            self.function(fi, cs);
-        }
         for m in &c.members {
             if let PropName::Computed(e) = &m.key {
                 self.expr(e, cs);
@@ -558,10 +684,25 @@ impl Resolver {
             if let PropName::Private(n) = &m.key {
                 self.reference(cs, &format!("#{n}").into());
             }
-            self.function(&m.func, cs);
+        }
+        // The class binding is initialised once the heritage and the
+        // computed keys are done; the class's own functions (which only
+        // run after that) can use it unchecked.
+        if let Some(n) = &c.name {
+            self.mark_init(cs, n);
+        }
+        let after = self.tick();
+        self.function_at(&c.ctor, cs, Some(after));
+        // The field initializer's closure is created in the class scope (it
+        // must not see the constructor's parameters or locals).
+        if let Some(fi) = &c.ctor.fields {
+            self.function_at(fi, cs, Some(after));
+        }
+        for m in &c.members {
+            self.function_at(&m.func, cs, Some(after));
         }
         if let Some(si) = &c.static_init {
-            self.function(si, cs);
+            self.function_at(si, cs, Some(after));
         }
         self.strict_stack.pop();
     }
@@ -655,13 +796,23 @@ impl Resolver {
     /// Resolve references, marking captured variables, then assign slots.
     fn finish(&mut self) {
         let refs = std::mem::take(&mut self.refs);
-        for (s, name) in refs {
+        for (s, name, seq) in refs {
             let ref_func = self.scopes[s].func;
             let mut cur = Some(s);
+            // creation tick of the outermost closure between the reference
+            // and the declaration
+            let mut closure: Option<u32> = None;
             while let Some(c) = cur {
                 if let Some(&vi) = self.scopes[c].names.get(&name) {
                     if self.scopes[c].func != ref_func {
                         self.scopes[c].vars[vi].captured = true;
+                    }
+                    let v = &mut self.scopes[c].vars[vi];
+                    if v.tdz_able {
+                        let at = closure.unwrap_or(seq);
+                        if !matches!(v.init_seq, Some(i) if i < at) {
+                            v.tdz = true;
+                        }
                     }
                     break;
                 }
@@ -675,6 +826,9 @@ impl Resolver {
                         self.scopes[c].vars[vi].captured = true;
                     }
                     break;
+                }
+                if self.scopes[c].kind == ScopeKind::Function {
+                    closure = Some(self.scopes[c].create_seq);
                 }
                 cur = self.scopes[c].parent;
             }
@@ -922,17 +1076,33 @@ impl<'a> Gen<'a> {
         d
     }
 
+    /// Where `name` lives, and whether a reference compiled now has to
+    /// check for the dead zone.
+    fn resolve(&self, name: &str) -> Option<(usize, Loc, DeclKind, bool)> {
+        self.lookup(name)
+            .map(|(s, v)| (s, v.loc, v.kind, v.tdz && !v.inited.get()))
+    }
+
     fn get_var(&mut self, name: &Name) {
-        match self.lookup(name).map(|(s, v)| (s, v.loc)) {
-            Some((s, Loc::Local(i))) => {
-                let _ = s;
-                self.emit(Op::GetLocal(i));
+        match self.resolve(name) {
+            Some((_, Loc::Local(i), _, check)) => {
+                if check {
+                    let c = self.name_const(name);
+                    self.emit(Op::GetLocalChk(i, c));
+                } else {
+                    self.emit(Op::GetLocal(i));
+                }
             }
-            Some((s, Loc::Env(k))) => {
+            Some((s, Loc::Env(k), _, check)) => {
                 let d = self.env_depth(s);
-                self.emit(Op::GetEnv(d, k));
+                if check {
+                    let c = self.name_const(name);
+                    self.emit(Op::GetEnvChk(d, k, c));
+                } else {
+                    self.emit(Op::GetEnv(d, k));
+                }
             }
-            Some((_, Loc::Import(i))) => {
+            Some((_, Loc::Import(i), _, _)) => {
                 self.emit(Op::GetImport(i));
             }
             _ => {
@@ -948,14 +1118,19 @@ impl<'a> Gen<'a> {
 
     /// Store the stack top into `name` (consumes it). `init`: declaration.
     fn store_var(&mut self, name: &Name, init: bool) {
-        let found = self.lookup(name).map(|(s, v)| (s, v.loc, v.kind));
+        let found = self.resolve(name);
         match found {
-            Some((_, _, DeclKind::Const | DeclKind::Import)) if !init => {
+            Some((_, _, DeclKind::Const | DeclKind::Import, check)) if !init => {
                 self.emit(Op::Pop);
+                if check {
+                    // assigning to a const in its dead zone is a ReferenceError first
+                    self.get_var(name);
+                    self.emit(Op::Pop);
+                }
                 let c = self.name_const(name);
                 self.emit(Op::ThrowConst(c));
             }
-            Some((_, _, DeclKind::FnSelf)) if !init => {
+            Some((_, _, DeclKind::FnSelf, _)) if !init => {
                 if self.strict {
                     self.emit(Op::Pop);
                     let c = self.name_const(name);
@@ -964,15 +1139,31 @@ impl<'a> Gen<'a> {
                     self.emit(Op::Pop);
                 }
             }
-            Some((_, Loc::Local(i), _)) => {
-                self.emit(Op::SetLocal(i));
+            Some((_, Loc::Local(i), _, check)) => {
+                if check && !init {
+                    let c = self.name_const(name);
+                    self.emit(Op::SetLocalChk(i, c));
+                } else {
+                    self.emit(Op::SetLocal(i));
+                }
+                if init {
+                    self.mark_inited(name);
+                }
             }
-            Some((s, Loc::Env(k), _)) => {
+            Some((s, Loc::Env(k), _, check)) => {
                 let d = self.env_depth(s);
-                self.emit(Op::SetEnv(d, k));
+                if check && !init {
+                    let c = self.name_const(name);
+                    self.emit(Op::SetEnvChk(d, k, c));
+                } else {
+                    self.emit(Op::SetEnv(d, k));
+                }
+                if init {
+                    self.mark_inited(name);
+                }
             }
-            Some((_, Loc::Global, kind))
-                if init && matches!(kind, DeclKind::Let | DeclKind::Const | DeclKind::Class) =>
+            Some((_, Loc::Global, DeclKind::Let | DeclKind::Const | DeclKind::Class, _))
+                if init =>
             {
                 let c = self.name_const(name);
                 self.emit(Op::InitLex(c));
@@ -984,12 +1175,43 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The declaration of `name` has been emitted: later references (and
+    /// closures compiled from here on) need no dead-zone check.
+    fn mark_inited(&mut self, name: &str) {
+        if let Some((s, v)) = self.lookup(name) {
+            if !self.r.scopes[s].always_check {
+                v.inited.set(true);
+            }
+        }
+    }
+
+    /// A scope starts: its bindings are not yet initialised. Those that
+    /// something may read early start out as the uninitialised marker.
+    fn scope_bindings(&mut self, s: usize) {
+        let r = self.r;
+        for v in &r.scopes[s].vars {
+            v.inited.set(false);
+            if v.tdz {
+                match v.loc {
+                    Loc::Local(i) => {
+                        self.emit(Op::TdzLocal(i));
+                    }
+                    Loc::Env(k) => {
+                        self.emit(Op::TdzEnv(k));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     fn enter_scope(&mut self, s: usize) {
         self.scope = s;
         if self.r.scopes[s].needs_env {
             self.emit(Op::PushEnv(self.r.scopes[s].env_size));
             self.ctl.push(Ctl::Env);
         }
+        self.scope_bindings(s);
     }
 
     fn exit_scope(&mut self, s: usize) {
@@ -1033,16 +1255,12 @@ impl<'a> Gen<'a> {
         let s = b.scope.get() as usize;
         let outer = self.scope;
         self.enter_scope(s);
-        self.lexical_tdz(s);
         self.hoist_functions(&b.body)?;
         self.stmts(&b.body)?;
         self.exit_scope(s);
         self.scope = outer;
         Ok(())
     }
-
-    /// Re-initialize let/const locals of a scope to undefined (loops reuse slots).
-    fn lexical_tdz(&mut self, _s: usize) {}
 
     fn stmt(&mut self, st: &'a Stmt) -> R<()> {
         if !crate::stack::ok() {
@@ -1130,18 +1348,26 @@ impl<'a> Gen<'a> {
                 right,
                 body,
                 scope,
-            } => self.for_in(left, right, body, scope.get() as usize, Vec::new())?,
+                head_scope,
+            } => self.for_in(
+                left,
+                right,
+                body,
+                (scope.get() as usize, head_scope.get() as usize),
+                Vec::new(),
+            )?,
             Stmt::ForOf {
                 left,
                 right,
                 body,
                 scope,
+                head_scope,
                 is_await,
             } => self.for_of(
                 left,
                 right,
                 body,
-                scope.get() as usize,
+                (scope.get() as usize, head_scope.get() as usize),
                 *is_await,
                 Vec::new(),
             )?,
@@ -1242,14 +1468,29 @@ impl<'a> Gen<'a> {
                 right,
                 body,
                 scope,
-            } => self.for_in(left, right, body, scope.get() as usize, labels),
+                head_scope,
+            } => self.for_in(
+                left,
+                right,
+                body,
+                (scope.get() as usize, head_scope.get() as usize),
+                labels,
+            ),
             Stmt::ForOf {
                 left,
                 right,
                 body,
                 scope,
+                head_scope,
                 is_await,
-            } => self.for_of(left, right, body, scope.get() as usize, *is_await, labels),
+            } => self.for_of(
+                left,
+                right,
+                body,
+                (scope.get() as usize, head_scope.get() as usize),
+                *is_await,
+                labels,
+            ),
             Stmt::While(t, b) => self.while_loop(t, b, labels),
             Stmt::DoWhile(b, t) => self.do_while(b, t, labels),
             Stmt::Switch { disc, cases, scope } => {
@@ -1414,15 +1655,31 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Evaluate the right-hand side of a `for-in`/`for-of`. With a
+    /// `let`/`const` head it runs in a scope where the loop's names are
+    /// still uninitialised.
+    fn loop_head(&mut self, left: &'a ForLeft, right: &'a Expr, head: usize) -> R<()> {
+        if matches!(left, ForLeft::Decl(k, _) if *k != VarKind::Var) {
+            let outer = self.scope;
+            self.enter_scope(head);
+            self.expr(right)?;
+            self.exit_scope(head);
+            self.scope = outer;
+            Ok(())
+        } else {
+            self.expr(right)
+        }
+    }
+
     fn for_in(
         &mut self,
         left: &'a ForLeft,
         right: &'a Expr,
         body: &'a Stmt,
-        s: usize,
+        (s, head): (usize, usize),
         labels: Vec<Name>,
     ) -> R<()> {
-        self.expr(right)?;
+        self.loop_head(left, right, head)?;
         self.emit(Op::ForInInit);
         let top = self.here();
         let next = self.emit(Op::ForInNext(0));
@@ -1453,11 +1710,11 @@ impl<'a> Gen<'a> {
         left: &'a ForLeft,
         right: &'a Expr,
         body: &'a Stmt,
-        s: usize,
+        (s, head): (usize, usize),
         is_await: bool,
         labels: Vec<Name>,
     ) -> R<()> {
-        self.expr(right)?;
+        self.loop_head(left, right, head)?;
         self.emit(if is_await {
             Op::GetAsyncIter
         } else {
@@ -1998,6 +2255,9 @@ impl<'a> Gen<'a> {
                 self.emit(Op::SuperGet(c));
             }
             MemberProp::Computed(k) => {
+                // `this` is read (and may be uninitialised) before the key
+                self.emit(Op::This);
+                self.emit(Op::Pop);
                 self.expr(k)?;
                 self.emit(Op::SuperGetElem);
             }
@@ -2503,7 +2763,11 @@ impl<'a> Gen<'a> {
                             let c = self.name_const(n);
                             self.emit(Op::Const(c));
                         }
-                        MemberProp::Computed(k) => self.expr(k)?,
+                        MemberProp::Computed(k) => {
+                            self.emit(Op::This);
+                            self.emit(Op::Pop);
+                            self.expr(k)?;
+                        }
                         MemberProp::Private(_) => self.err("invalid super access"),
                     }
                     self.expr(value)?;
@@ -2697,6 +2961,23 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
+    /// Treat the class's inner name binding as initialised (or not) while
+    /// compiling code that can only run after it is.
+    fn class_binding(&mut self, cs: usize, c: &Class, inited: bool) {
+        if let Some(n) = &c.name {
+            if let Some(&i) = self.r.scopes[cs].names.get(n) {
+                self.r.scopes[cs].vars[i].inited.set(inited);
+            }
+        }
+    }
+
+    fn class_fn(&mut self, cs: usize, c: &Class, f: &Function, hint: Option<&str>) -> R<u32> {
+        self.class_binding(cs, c, true);
+        let r = self.compile_fn(f, hint);
+        self.class_binding(cs, c, false);
+        r
+    }
+
     fn class(&mut self, c: &'a Class, name_hint: Option<&Name>) -> R<()> {
         let cs = c.scope.get() as usize;
         let outer = self.scope;
@@ -2715,22 +2996,23 @@ impl<'a> Gen<'a> {
             .clone()
             .or_else(|| name_hint.cloned())
             .unwrap_or_else(|| "".into());
+        // The class's own functions only run once the binding is
+        // initialised (below, after the heritage and the computed keys),
+        // so they are compiled as if it already was.
+        self.class_binding(cs, c, true);
         let ctor = compile_function(
             self.r,
             &c.ctor,
             self.source.clone(),
             self.file.clone(),
             Some(&cname),
-        )?;
-        self.funcs.push(ctor);
+        );
+        self.class_binding(cs, c, false);
+        self.funcs.push(ctor?);
         let ci = self.funcs.len() as u32 - 1;
         self.emit(Op::Class(ci, c.extends.is_some() as u8));
-        if let Some(n) = &c.name {
-            self.emit(Op::Over);
-            self.store_var(n, true);
-        }
         if let Some(fi) = &c.ctor.fields {
-            let idx = self.compile_fn(fi, Some("<fields>"))?;
+            let idx = self.class_fn(cs, c, fi, Some("<fields>"))?;
             self.emit(Op::Closure(idx));
             self.emit(Op::SetFields);
         }
@@ -2744,7 +3026,7 @@ impl<'a> Gen<'a> {
                 PropName::Computed(k) => {
                     self.expr(k)?;
                     self.emit(Op::ToPropKey);
-                    let idx = self.compile_fn(&m.func, None)?;
+                    let idx = self.class_fn(cs, c, &m.func, None)?;
                     self.emit(Op::Closure(idx));
                     self.emit(match m.kind {
                         MemberKind::Method => Op::DefineMethodElem(0),
@@ -2754,7 +3036,7 @@ impl<'a> Gen<'a> {
                 }
                 PropName::Private(n) => {
                     self.get_var(&format!("#{n}").into());
-                    let idx = self.compile_fn(&m.func, Some(&format!("#{n}")))?;
+                    let idx = self.class_fn(cs, c, &m.func, Some(&format!("#{n}")))?;
                     self.emit(Op::Closure(idx));
                     self.emit(match m.kind {
                         MemberKind::Method => Op::DefineMethodElem(0),
@@ -2764,7 +3046,7 @@ impl<'a> Gen<'a> {
                 }
                 k => {
                     let name = static_key(k);
-                    let idx = self.compile_fn(&m.func, Some(&name))?;
+                    let idx = self.class_fn(cs, c, &m.func, Some(&name))?;
                     self.emit(Op::Closure(idx));
                     let kc = self.name_const(&name);
                     self.emit(match m.kind {
@@ -2779,8 +3061,13 @@ impl<'a> Gen<'a> {
         for k in keys {
             self.field_key(k)?;
         }
+        // The binding is initialised before the static elements run.
+        if let Some(n) = &c.name {
+            self.emit(Op::Over);
+            self.store_var(n, true);
+        }
         if let Some(si) = &c.static_init {
-            let idx = self.compile_fn(si, Some("<static>"))?;
+            let idx = self.class_fn(cs, c, si, Some("<static>"))?;
             self.emit(Op::Closure(idx));
             self.emit(Op::RunStaticInit);
         }
@@ -2869,6 +3156,7 @@ fn compile_function(
     if r.scopes[fs].needs_env {
         g.emit(Op::PushEnv(r.scopes[fs].env_size));
     }
+    g.scope_bindings(fs);
     if r.scopes[fs].is_module {
         g.emit(Op::BindModule);
     }
@@ -2892,16 +3180,17 @@ fn compile_function(
     for (i, p) in f.params.iter().enumerate() {
         match (&p.target, &p.default) {
             (Pattern::Ident(n, _), None) => {
-                if let Some((s, v)) = g.lookup(n) {
-                    if let Loc::Env(k) = v.loc {
-                        let d = g.env_depth(s);
-                        g.emit(Op::GetLocal(i as u32));
-                        g.emit(Op::SetEnv(d, k));
-                    } else if let (Loc::Local(l), None) = (v.loc, v.param_index) {
-                        // duplicate/shadowed param
-                        g.emit(Op::GetLocal(i as u32));
-                        g.emit(Op::SetLocal(l));
+                let copy = match g.lookup(n) {
+                    Some((_, v)) => {
+                        matches!(v.loc, Loc::Env(_))
+                            || matches!((v.loc, v.param_index), (Loc::Local(_), None))
                     }
+                    None => false,
+                };
+                if copy {
+                    // captured, duplicate/shadowed or after a default value
+                    g.emit(Op::GetLocal(i as u32));
+                    g.store_var(n, true);
                 }
             }
             (target, default) => {
@@ -2967,6 +3256,7 @@ pub fn compile_program(
     let mut r = Resolver {
         scopes: Vec::new(),
         refs: Vec::new(),
+        seq: 0,
         strict_stack: Vec::new(),
         too_deep: false,
         module: None,
@@ -3041,6 +3331,7 @@ pub fn compile_module(
     let mut r = Resolver {
         scopes: Vec::new(),
         refs: Vec::new(),
+        seq: 0,
         strict_stack: Vec::new(),
         too_deep: false,
         module: Some(id),

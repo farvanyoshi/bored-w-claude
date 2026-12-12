@@ -38,6 +38,7 @@ ns write TypeError
 import write TypeError
 star A B A B a,b,both,string name
 cycle a sees BV, b sees AV
+tdz ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,function,23,function,23
 json json-mod 3
 meta true null
 dynamic late /sub/late.mjs true

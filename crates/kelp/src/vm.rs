@@ -757,6 +757,19 @@ impl Vm {
         e
     }
 
+    fn this_uninitialised<T>(&mut self) -> Result<T, Value> {
+        self.throw(ErrKind::Reference, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
+    }
+
+    /// ReferenceError for reading a binding in its temporal dead zone.
+    fn tdz_error<T>(&mut self, code: &Code, c: u32) -> Result<T, Value> {
+        let name = Self::const_str(code, c);
+        self.throw(
+            ErrKind::Reference,
+            format!("Cannot access '{name}' before initialization"),
+        )
+    }
+
     fn env_get(&self, e: ObjRef, k: u16) -> Value {
         match &self.heap.get(e).kind {
             Kind::Env(env) => env.slots[k as usize].clone(),
@@ -1542,6 +1555,43 @@ impl Vm {
                         let v = pop!();
                         self.stack[base + i as usize] = v;
                     }
+                    Op::GetLocalChk(i, c) => {
+                        let v = self.stack[base + i as usize].clone();
+                        if let Value::Empty = v {
+                            tri!(self.tdz_error::<()>(&code, c));
+                        }
+                        self.stack.push(v);
+                    }
+                    Op::SetLocalChk(i, c) => {
+                        if let Value::Empty = self.stack[base + i as usize] {
+                            tri!(self.tdz_error::<()>(&code, c));
+                        }
+                        let v = pop!();
+                        self.stack[base + i as usize] = v;
+                    }
+                    Op::GetEnvChk(d, k, c) => {
+                        let e = self.env_at(fi, d);
+                        let v = self.env_get(e, k);
+                        if let Value::Empty = v {
+                            tri!(self.tdz_error::<()>(&code, c));
+                        }
+                        self.stack.push(v);
+                    }
+                    Op::SetEnvChk(d, k, c) => {
+                        let e = self.env_at(fi, d);
+                        if let Value::Empty = self.env_get(e, k) {
+                            tri!(self.tdz_error::<()>(&code, c));
+                        }
+                        let v = pop!();
+                        self.env_set(e, k, v);
+                    }
+                    Op::TdzLocal(i) => {
+                        self.stack[base + i as usize] = Value::Empty;
+                    }
+                    Op::TdzEnv(k) => {
+                        let e = self.env_at(fi, 0);
+                        self.env_set(e, k, Value::Empty);
+                    }
                     Op::GetEnv(d, k) => {
                         let e = self.env_at(fi, d);
                         let v = self.env_get(e, k);
@@ -1644,7 +1694,7 @@ impl Vm {
                     Op::This => {
                         let t = self.frames[fi].this.clone();
                         if let Value::Empty = t {
-                            tri!(self.throw::<()>(ErrKind::Reference, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor"));
+                            tri!(self.this_uninitialised::<()>());
                         }
                         self.stack.push(t);
                     }
@@ -1658,6 +1708,17 @@ impl Vm {
                             Some(m) => self.import_value(m, i),
                             None => Value::Undefined,
                         };
+                        if let Value::Empty = v {
+                            let name = code
+                                .module
+                                .and_then(|m| self.modules[m as usize].imports.get(i as usize))
+                                .map(|e| e.local.to_string())
+                                .unwrap_or_default();
+                            tri!(self.throw::<()>(
+                                ErrKind::Reference,
+                                format!("Cannot access '{name}' before initialization")
+                            ));
+                        }
                         self.stack.push(v);
                     }
                     Op::ImportMeta => {
@@ -2005,6 +2066,9 @@ impl Vm {
                         self.stack.push(r);
                     }
                     Op::SuperGet(_) | Op::SuperGetElem => {
+                        if let Value::Empty = self.frames[fi].this {
+                            tri!(self.this_uninitialised::<()>());
+                        }
                         let k = match op {
                             Op::SuperGet(c) => Self::const_key(&code, c),
                             _ => {
@@ -2021,6 +2085,9 @@ impl Vm {
                         self.stack.push(v);
                     }
                     Op::SuperSetElem => {
+                        if let Value::Empty = self.frames[fi].this {
+                            tri!(self.this_uninitialised::<()>());
+                        }
                         let v = pop!();
                         let kv = pop!();
                         let k = tri!(self.to_property_key(&kv));

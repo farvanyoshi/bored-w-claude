@@ -296,13 +296,13 @@ with a per-directory table):
 | | files run | pass |
 |---|---|---|
 | `built-ins` | 13,782 | 93.6% |
-| `language` | 22,672 | 94.8% |
+| `language` | 22,672 | 95.2% |
 | `annexB` | 1,022 | 63.1% |
 | `harness` (the suite checking its own helpers) | 111 | 95.5% |
-| **total** | **37,587** | **93.5%** |
+| **total** | **37,587** | **93.7%** |
 
-Module tests run too: `language/module-code` passes 93.0%, top-level
-`await` 98.0%, dynamic `import()` 97.6%.
+Module tests run too: `language/module-code` passes 98.6%, top-level
+`await` 98.4%, dynamic `import()` 97.6%.
 
 **Skipped:** 11,295 more files use features kelp doesn't have yet: Proxy,
 BigInt, ArrayBuffer and typed arrays, Atomics, Temporal, Intl, iterator

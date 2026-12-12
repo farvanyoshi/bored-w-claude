@@ -40,10 +40,7 @@ direct-eval	*	Direct `eval` runs as indirect (global) eval	next
 eval-var-scope	*	Direct `eval` runs as indirect (global) eval	next
 
 # ---- function start-up
-dflt-params-ref-later	*	No temporal dead zone (TDZ) errors	next	Reading a `let`, `const`, class or parameter binding before it is initialised gives `undefined` instead of a ReferenceError.
-dflt-params-ref-self	*	No temporal dead zone (TDZ) errors	next
-before-initialization	*	No temporal dead zone (TDZ) errors	next
-tdz	*	No temporal dead zone (TDZ) errors	next
+tdz	*	No temporal dead zone (TDZ) errors	next	Left over: parameters share one scope with the body's declarations (no separate parameter scope), and module namespace internals (`[[GetOwnProperty]]`, `Object.keys`, `hasOwnProperty`) don't throw for uninitialised exports.
 uninit	*	No temporal dead zone (TDZ) errors	next
 
 # ---- statements and expressions
