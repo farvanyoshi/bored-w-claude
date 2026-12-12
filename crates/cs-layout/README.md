@@ -5,7 +5,7 @@ of positioned `Fragment`s in CSS px.
 
 | File | Contents |
 |---|---|
-| `src/boxes.rs` | box tree: anonymous boxes, `display: contents`, generated content, replaced elements (images; SVG/iframe/canvas are empty boxes for now), list markers |
+| `src/boxes.rs` | box tree: anonymous boxes, `display: contents`, generated content, replaced elements (images; iframe/canvas are empty boxes for now; `<svg>` see below), list markers |
 | `src/block.rs` | block formatting: widths/heights, margin collapsing, floats and clearance, relative/absolute/fixed positioning, the empty-block memo |
 | `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |
@@ -27,10 +27,35 @@ Chromium's (`block.rs` `control_size`: text input `size`, textarea
 `<progress>`); a fieldset's first in-flow `<legend>` is kept in `LBox::legend`
 and laid out over the top border (`Fragment::border_top_inset`, `border_gap`).
 
+**SVG subset (`src/svg/`, A4-W6):** an `<svg>` is a replaced box whose
+fragment (`FragKind::Svg`) carries a scene: polygons with a colour, in CSS
+px from the content box, built at layout time from the subtree and the
+computed `fill`/`stroke` properties (CSS and presentation attributes,
+inherited). Each element with geometry also gets a `FragKind::SvgShape`
+child that paints nothing and holds its box, which is what Chromium's
+`getBoundingClientRect` gives: the fill bounding box (no stroke) taken
+through the element's transform, and for a `<g>` the union of its children.
+Supported: `viewBox` with `preserveAspectRatio`, `rect` (`rx`/`ry`),
+`circle`, `ellipse`, `line`, `polyline`, `polygon`, `path` (M L H V C S Q T
+A Z in both cases; curves and arcs flattened), `g`, `a`, nested `svg`,
+`transform` lists, `fill`, `fill-opacity`, `fill-rule`, `stroke`,
+`stroke-width`, `-opacity`, `-linejoin`, `-linecap`, `-miterlimit`,
+`opacity` (multiplied into the colours, so a translucent group with
+overlapping children differs from a real group). Strokes are polygons (a quad
+per segment, wedge joins, cap polygons). Not drawn and without a box: text,
+`use`/`defs`/`symbol`, gradients and patterns (a `url()` paint is its
+fallback colour or none), clipPath, masks, filters, markers, dashes. Page
+data is bounded: 100,000 path segments, 500,000 flattened points per shape,
+2,000,000 per svg, 20,000 elements, depth 64, at most 100 pieces per curve
+and 256 per arc; non-finite numbers are rejected and coordinates clamped to
+±1e6. cs-paint fills the polygons with `cs_gfx::raster` (signed-area
+coverage accumulation), clipped to the content box (`svg:not(:root)` is
+`overflow: hidden`).
+
 **Missing (M9; plan in HANDOFF.md §4.6):**
 - inner scrolling: overflow containers clip but can't scroll;
 - grid: laid out as block today;
-- transforms;
-- SVG.
+- CSS transforms (SVG `transform` attributes work);
+- the rest of SVG (see above).
 
 `cargo test -p cs-layout`

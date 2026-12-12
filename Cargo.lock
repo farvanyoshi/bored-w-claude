@@ -332,9 +332,11 @@ dependencies = [
  "cs-dom",
  "cs-font",
  "cs-html",
+ "cs-layout",
  "cs-mem",
  "cs-native",
  "cs-net",
+ "cs-paint",
  "cs-term",
  "kelp",
 ]

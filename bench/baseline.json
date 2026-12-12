@@ -70,13 +70,13 @@
   },
   "page/dom-innerhtml": {
     "css.elements_styled": 10,
-    "css.selectors_tried": 89,
+    "css.selectors_tried": 90,
     "html.tokens": 75,
     "js.gc_cycles": 0,
     "js.peak_objects": 9378,
     "js.steps": 9090,
     "layout.boxes": 11,
-    "layout.fragments": 9
+    "layout.fragments": 10
   },
   "page/js-json": {
     "css.elements_styled": 3,

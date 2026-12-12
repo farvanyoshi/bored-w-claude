@@ -1008,7 +1008,10 @@ fn attr_px(v: Option<&str>) -> Option<f32> {
     if v.ends_with('%') {
         return None;
     }
-    num.parse::<f32>().ok()
+    num.parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v.min(cs_css::values::MAX_PX))
 }
 
 fn embed_size(ctx: &Ctx, b: &LBox, cb_w: f32) -> (Option<(f32, f32)>, Option<f32>) {
@@ -1027,7 +1030,11 @@ fn embed_size(ctx: &Ctx, b: &LBox, cb_w: f32) -> (Option<(f32, f32)>, Option<f32
                 .filter(|s| !s.is_empty())
                 .filter_map(|s| s.parse().ok())
                 .collect();
-            (p.len() == 4 && p[2] > 0.0 && p[3] > 0.0).then(|| p[2] / p[3])
+            // the ratio of a hostile viewBox ("1e308 1") must stay usable
+            (p.len() == 4 && p[2] > 0.0 && p[3] > 0.0)
+                .then(|| p[2] / p[3])
+                .filter(|r| r.is_finite())
+                .map(|r| r.clamp(1.0e-6, 1.0e6))
         });
     match (aw, ah) {
         (Some(w), Some(h)) => (Some((w, h)), if h > 0.0 { Some(w / h) } else { None }),

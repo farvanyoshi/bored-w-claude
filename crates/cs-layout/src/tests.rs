@@ -947,3 +947,32 @@ fn hostile_svg_stays_finite_and_bounded() {
     }
     let _ = d;
 }
+
+#[test]
+fn svg_overflow_regressions_found_by_the_fuzzer() {
+    // a viewBox ratio of 1e308 made the svg infinitely wide
+    let (d, r) = svg_page("<svg id=s height=1 viewBox='7 10 1e308 1'></svg>");
+    let s = boxes(&d, &r, "s");
+    assert!(s.w.is_finite() && s.w <= 1.0e7, "{s:?}");
+    let (d, r) = svg_page(&format!(
+        "<svg id=s width={} height=3></svg>",
+        "9".repeat(60)
+    ));
+    assert!(boxes(&d, &r, "s").w.is_finite());
+    // a transform that overflows only after the points are mapped
+    let (d, r) = svg_page(
+        "<svg id=s width=50 height=50><polygon id=p points='1 2 -5 5 5 3' \
+         transform='rotate(25 3 7) rotate(5 9 5) scale(1e308)'></polygon></svg>",
+    );
+    let n = d.get_element_by_id("s").unwrap();
+    r.walk(&mut |f| {
+        if let (Some(m), FragKind::Svg(s)) = (f.node, &f.kind) {
+            assert_eq!(m, n);
+            for it in &s.items {
+                for p in &it.polys {
+                    assert!(p.iter().all(|q| q.0.is_finite() && q.1.is_finite()));
+                }
+            }
+        }
+    });
+}

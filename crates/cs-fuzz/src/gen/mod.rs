@@ -5,3 +5,4 @@ pub mod css;
 pub mod data;
 pub mod html;
 pub mod js;
+pub mod svg;

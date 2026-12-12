@@ -437,17 +437,22 @@ impl Builder<'_> {
         }
         cs_mem::check_grow(n.saturating_mul(std::mem::size_of::<(f32, f32)>()));
         self.points += n;
-        let polys = polys
+        // a transform can overflow (a scale of 1e308): a polygon with a
+        // point that is not a number is dropped
+        let polys: Vec<Vec<(f32, f32)>> = polys
             .iter()
-            .map(|p| {
+            .filter_map(|p| {
                 p.iter()
                     .map(|&(x, y)| {
                         let (x, y) = ctm.apply(x, y);
-                        (clamp_f32(x), clamp_f32(y))
+                        (x.is_finite() && y.is_finite()).then(|| (clamp_f32(x), clamp_f32(y)))
                     })
                     .collect()
             })
             .collect();
+        if polys.is_empty() {
+            return;
+        }
         self.items.push(SvgItem {
             polys,
             evenodd,
