@@ -51,22 +51,9 @@ const SUITE_DIRS: [&str; 4] = [
 /// (Checked against the checkout's `features.txt`; any `Intl…` tag is
 /// skipped too.)
 const UNSUPPORTED_FEATURES: &[&str] = &[
-    // binary data
-    "TypedArray",
-    "TypedArray.prototype.at",
-    "Float16Array",
-    "Float32Array",
-    "Float64Array",
-    "Int8Array",
-    "Int16Array",
-    "Int32Array",
-    "Uint8Array",
-    "Uint16Array",
-    "Uint32Array",
-    "Uint8ClampedArray",
+    // binary data (BigInt64Array and BigUint64Array need BigInt)
     "uint8array-base64",
     "immutable-arraybuffer",
-    "stable-typedarray-sort",
     "SharedArrayBuffer",
     "Atomics",
     "Atomics.pause",

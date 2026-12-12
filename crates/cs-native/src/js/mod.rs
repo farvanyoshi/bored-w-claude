@@ -300,6 +300,7 @@ impl Js {
         }
         let mut vm = Vm::new();
         vm.over_memory = Some(cs_mem::over_budget);
+        vm.would_exceed = Some(cs_mem::would_exceed);
         // KELP_GC_STRESS=N collects every N allocations (finds missing roots)
         if let Some(n) = std::env::var("KELP_GC_STRESS")
             .ok()

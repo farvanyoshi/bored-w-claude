@@ -28,7 +28,8 @@ assert_eq!(vm.display(&v), "2,4,6");
 | `src/module.rs` | ES modules: records, loading through a host loader, linking (`export *` rules), namespaces, evaluation driver (TLA), `import()`, `import.meta`, `file_loader`, `run_module_file` |
 | `src/regex.rs`, `src/regexp.rs` | the backtracking RegExp engine (explicit stack, step budget) and the RegExp/String protocol |
 | `src/unicode_data.rs` | generated Unicode 17.0.0 tables behind `\p{…}` (`tools/gen_unicode.py`; don't edit by hand) |
-| `src/builtins/*.rs` | Object, Function, Array, String, Number, Boolean, Symbol, errors, Math, JSON, Date, Map/Set/Weak*, Reflect, iterators, globals |
+| `src/binary.rs` | binary data: ArrayBuffer storage (`Vec<u8>`, detach, resizable), typed array and DataView records, element encoding (clamping, Float32, Float16), canonical numeric index strings, the integer-indexed exotic behaviour `props.rs` calls |
+| `src/builtins/*.rs` | Object, Function, Array, String, Number, Boolean, Symbol, errors, Math, JSON, Date, Map/Set/Weak*, Reflect, ArrayBuffer, DataView, typed arrays, iterators, globals |
 | `src/prelude.rs`, `src/prelude.js` | the self-hosted standard library |
 | `src/stack.rs` | native stack guard: deep nesting becomes "Maximum call stack size exceeded", never an abort |
 | `src/fxhash.rs` | fast hasher for internal maps |
@@ -41,14 +42,16 @@ assert_eq!(vm.display(&v), "2,4,6");
 
 **Supported:** ES2023 including classes, generators, async/await, async
 iteration, destructuring, optional chaining, RegExp, Map/Set/WeakRef,
-Date, Reflect and **ES modules**.
+Date, Reflect, **ArrayBuffer** (resizable, `transfer`), **DataView** and the
+typed arrays (Int8 to Float64, Uint8Clamped and Float16) and **ES modules**.
 
 **Documented deviations:**
 - no `with`;
 - direct `eval` behaves as indirect `eval`;
 - no TDZ errors: `let` read early gives `undefined`;
 - BigInt literals become Numbers;
-- no Proxy, typed arrays, Intl or Temporal.
+- no Proxy, BigInt64Array/BigUint64Array (there is no BigInt), SharedArrayBuffer, Atomics, Intl or Temporal;
+- an ArrayBuffer is at most 1 GiB (`binary::MAX_BUFFER_LEN`), and the embedder's `Vm::would_exceed` can lower that.
 
 **Conformance:** 93.5% of runnable test262 files; see
 [`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered

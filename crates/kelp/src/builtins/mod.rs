@@ -17,6 +17,7 @@ pub mod object;
 pub mod reflect;
 pub mod string;
 pub mod symbol;
+pub mod typedarray;
 
 use crate::object::*;
 use crate::value::*;
@@ -210,6 +211,7 @@ pub fn install(vm: &mut Vm) {
     json::install(vm);
     crate::promise::install(vm);
     arraybuffer::install(vm);
+    typedarray::install(vm);
     global::install(vm);
     crate::prelude::install(vm);
 }

@@ -38,6 +38,7 @@ unary!(exp, f64::exp);
 unary!(expm1, f64::exp_m1);
 unary!(floor, f64::floor);
 unary!(fround, |x| x as f32 as f64);
+unary!(f16round, crate::binary::f16_round);
 unary!(log, f64::ln);
 unary!(log1p, f64::ln_1p);
 unary!(log10, f64::log10);
@@ -146,7 +147,7 @@ fn random(_vm: &mut Vm, _c: &Call) -> JsResult {
 
 pub fn install(vm: &mut Vm) {
     let m = vm.new_object();
-    let fns: [(&str, u32, crate::vm::NativeFn); 36] = [
+    let fns: [(&str, u32, crate::vm::NativeFn); 37] = [
         ("abs", 1, abs),
         ("acos", 1, acos),
         ("acosh", 1, acosh),
@@ -164,6 +165,7 @@ pub fn install(vm: &mut Vm) {
         ("expm1", 1, expm1),
         ("floor", 1, floor),
         ("fround", 1, fround),
+        ("f16round", 1, f16round),
         ("hypot", 2, hypot),
         ("imul", 2, imul),
         ("log", 1, log),

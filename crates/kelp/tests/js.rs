@@ -107,6 +107,7 @@ js_tests!(
     async_iteration,
     tdz,
     arraybuffer,
+    typedarrays,
 );
 
 /// Every native that builds a string keeps to the VM's length limit

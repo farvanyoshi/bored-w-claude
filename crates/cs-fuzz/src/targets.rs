@@ -341,6 +341,7 @@ fn new_vm() -> kelp::Vm {
     // instructions, not time: the same input always stops at the same place
     vm.budget = Some(2_000_000);
     vm.over_memory = Some(cs_mem::over_budget);
+    vm.would_exceed = Some(cs_mem::would_exceed);
     vm
 }
 

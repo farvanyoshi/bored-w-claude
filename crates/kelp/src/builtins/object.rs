@@ -513,8 +513,24 @@ fn set_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) {
     }
 }
 
+/// Typed array elements are never configurable-false, so a typed array
+/// with elements can't be frozen or sealed; and a frozen view must not be
+/// able to change length, so one over a resizable buffer can't be frozen
+/// at all (they stay non-extensible).
+fn check_typed_array_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Value> {
+    if let Some(t) = vm.ta_info(o) {
+        let fixed = t.length.is_some() && vm.buf(t.buffer).max_len.is_none();
+        if vm.ta_len(&t).unwrap_or(0) > 0 || (frozen && !fixed) {
+            vm.heap.get_mut(o).extensible = false;
+            return vm.type_error("Cannot freeze or seal array buffer views with elements");
+        }
+    }
+    Ok(())
+}
+
 fn freeze(vm: &mut Vm, c: &Call) -> JsResult {
     if let Value::Obj(o) = c.arg(0) {
+        check_typed_array_integrity(vm, o, true)?;
         set_integrity(vm, o, true);
     }
     Ok(c.arg(0))
@@ -522,6 +538,7 @@ fn freeze(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn seal(vm: &mut Vm, c: &Call) -> JsResult {
     if let Value::Obj(o) = c.arg(0) {
+        check_typed_array_integrity(vm, o, false)?;
         set_integrity(vm, o, false);
     }
     Ok(c.arg(0))

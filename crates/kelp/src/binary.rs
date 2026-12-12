@@ -482,6 +482,36 @@ impl Vm {
         }
     }
 
+    /// The bytes of an ArrayBuffer, typed array or DataView (a view out
+    /// of bounds has none); `None` for any other value. For hosts that
+    /// take a BufferSource.
+    pub fn buffer_source_bytes(&self, v: &Value) -> Option<Vec<u8>> {
+        let Value::Obj(o) = v else { return None };
+        match &self.heap.get(*o).kind {
+            Kind::ArrayBuffer(b) => Some(b.data.clone()),
+            Kind::TypedArray(t) => {
+                let n = self.ta_len(t).unwrap_or(0);
+                Some(
+                    self.buf(t.buffer).data[t.byte_offset..t.byte_offset + n * t.kind.size()]
+                        .to_vec(),
+                )
+            }
+            Kind::DataView(d) => {
+                let n = self.dv_len(d).unwrap_or(0);
+                Some(self.buf(d.buffer).data[d.byte_offset..d.byte_offset + n].to_vec())
+            }
+            _ => None,
+        }
+    }
+
+    /// A new `Uint8Array` over a fresh %ArrayBuffer% holding `bytes`.
+    pub fn new_uint8_array(&mut self, bytes: Vec<u8>) -> Result<ObjRef, Value> {
+        let n = bytes.len();
+        let buf = self.new_array_buffer_from(bytes)?;
+        let proto = self.ta_proto(TaKind::Uint8);
+        Ok(self.new_typed_array(TaKind::Uint8, proto, buf, 0, Some(n)))
+    }
+
     /// A new typed array of `kind` over `buffer`.
     pub fn new_typed_array(
         &mut self,

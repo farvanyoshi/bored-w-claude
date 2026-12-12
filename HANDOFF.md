@@ -79,9 +79,9 @@ fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findi
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **93.8%** of 37,587 runnable
+**test262** (test262 `91c70759`): **94.5%** of 39,376 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 93.6%, language 95.3%, annexB 63.1%;
+- built-ins 95.4%, language 95.3%, annexB 63.1%;
 - module-code 98.9%, top-level-await 98.4%, dynamic-import 97.9%.
 
 ---
@@ -835,10 +835,11 @@ has every cause):
   exception was thrown"): array `length` and index rules, property access
   order and holes in Array and Object methods, `Symbol.species`, argument
   coercion order.
-- **343:** `ArrayBuffer`/`DataView` missing (436 and 174 runs stop at the
-  missing global). Typed arrays (and
-  ArrayBuffer, DataView) are a larger project, but unlock about 3,000 tests
-  and `Response.arrayBuffer`.
+- **ArrayBuffer, DataView and typed arrays: done** (93.5% -> 94.2% overall
+  after the typed-array change; `built-ins` is at 95.4%). Int8 to Float64,
+  Uint8Clamped and Float16 are in (`builtins/typedarray.rs`, `binary.rs`,
+  `prelude.js` for the %TypedArray% methods); BigInt64/BigUint64 are not
+  (they wait for BigInt), nor are SharedArrayBuffer and Atomics.
 - **261:** direct `eval` semantics. Direct eval currently behaves as
   indirect eval (global scope). Implementing real direct eval means
   compiling against the caller's scope chain, which is hard with the
@@ -918,7 +919,7 @@ has every cause):
   - early errors with escaped keywords;
   - `export default` naming corner cases.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
-  `crates/kelp/src/bin/test262.rs`: Proxy, BigInt, typed arrays,
+  `crates/kelp/src/bin/test262.rs`: Proxy, BigInt, BigInt64 arrays,
   iterator helpers, explicit resource management, Temporal, Intl. Remove a
   feature from that list when you implement it.
 
@@ -995,7 +996,7 @@ the pages now match.
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
 | W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |
 | ~~W11~~ | ~~`String.prototype.normalize` doesn't decompose (NFD/NFKD tables)~~ fixed (NFC, NFD, NFKC, NFKD from the UCD: `tools/gen_normalize.py` writes `normalize_data.rs`, `normalize.rs` runs UAX #15; the NormalizationTest conformance test passes all lines) | js/strings | done |
-| W12 | no BigInt, Proxy, ArrayBuffer, typed arrays, DataView | js/numbers, js/proxy-reflect, js/typed-arrays | 7 |
+| W12 | no BigInt, Proxy (ArrayBuffer, DataView and typed arrays now exist; the js/typed-arrays lines are gone) | js/numbers, js/proxy-reflect | 7 |
 | W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
 | W14 | fixed: sub/super shifts are size/5+1 and size/3+1; ascent and descent are whole pixels, half-leading floored above | layout/line-height | done |
 | W15 | fixed (same whole-pixel font metrics and floored half-leading as W14) | paint/backgrounds, paint/borders | done |

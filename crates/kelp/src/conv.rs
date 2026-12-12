@@ -418,6 +418,25 @@ impl Vm {
                             format!("{name}({n}) {{ {} }}", parts.join(", "))
                         }
                     }
+                    Kind::TypedArray(t) => {
+                        let (name, n) = (t.kind.name(), self.ta_len(t).unwrap_or(0));
+                        let parts: Vec<String> = (0..n.min(100))
+                            .map(|i| crate::numfmt::to_js_string(self.ta_read(o, i).unwrap_or(0.0)))
+                            .collect();
+                        let more = if n > 100 {
+                            format!(", ... {} more items", n - 100)
+                        } else {
+                            String::new()
+                        };
+                        if parts.is_empty() {
+                            format!("{name}(0) []")
+                        } else {
+                            format!("{name}({n}) [ {}{more} ]", parts.join(", "))
+                        }
+                    }
+                    Kind::ArrayBuffer(b) => {
+                        format!("ArrayBuffer {{ byteLength: {} }}", b.data.len())
+                    }
                     Kind::Boolean(_)
                     | Kind::Number(_)
                     | Kind::String(_)

@@ -1338,7 +1338,8 @@ t('head', fetch('/data.json', {{ method: 'HEAD' }}).then(async (r) => r.status +
 t('moved', fetch('/moved').then(async (r) => [r.redirected, r.url.split('/').pop(), (await r.json()).n].join(' ')));
 t('manual', fetch('/moved', {{ redirect: 'manual' }}).then((r) => r.type + ' ' + r.status));
 t('twice', fetch('/data.json').then(async (r) => {{ await r.text(); return r.bodyUsed + ' ' + await r.text().catch((e) => e.name); }}));
-t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()));
+t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()).then((b) => [b instanceof ArrayBuffer, b.byteLength, new Uint8Array(b)[0]].join(' ')));
+t('bytes', fetch('/data.json').then((r) => r.bytes()).then((u) => [u instanceof Uint8Array, u.length, String.fromCharCode(u[1])].join(' ')));
 </script>"#
     );
     let (port, seen) = serve(vec![
@@ -1354,7 +1355,7 @@ t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()));
         route("/moved", "text/plain", "Location: /data.json\r\n", "").status(302),
     ]);
     let mut h = open_port(port);
-    h.wait_js("Object.keys(out).length", "10");
+    h.wait_js("Object.keys(out).length", "11");
     assert_eq!(
         h.js("out.get"),
         "200 true basic false data.json yes null application/json 5"
@@ -1367,7 +1368,8 @@ t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()));
     assert_eq!(h.js("out.moved"), "true data.json 5");
     assert_eq!(h.js("out.manual"), "opaqueredirect 0");
     assert_eq!(h.js("out.twice"), "true TypeError");
-    assert!(h.js("out.buffer").starts_with("NotSupportedError"));
+    assert_eq!(h.js("out.buffer"), "true 8 123");
+    assert_eq!(h.js("out.bytes"), "true 8 \"");
     // what the server got: the body as UTF-8, the script's own header, our
     // cookie, and neither the forged cookie nor the forged User-Agent
     let post = hit(&seen, "POST /echo");
@@ -1983,6 +1985,7 @@ x.send();
 xhr('GET', '/data.json', (j) => {{ j.responseType = 'json'; }}, (j) => {{ let text; try {{ text = j.responseText; }} catch (e) {{ text = e.name; }} out.json = j.response.n + ' ' + text; }}).send();
 xhr('GET', '/doc', (d) => {{ d.responseType = 'document'; }}, (d) => {{ out.doc = d.response.getElementById('x').textContent; }}).send();
 xhr('GET', '/data.json', (b) => {{ b.responseType = 'blob'; }}, (b) => {{ b.response.text().then((text) => {{ out.blob = b.response.size + ' ' + b.response.type + ' ' + text; }}); }}).send();
+xhr('GET', '/data.json', (b) => {{ b.responseType = 'arraybuffer'; }}, (b) => {{ out.abuf = [b.response instanceof ArrayBuffer, b.response.byteLength, b.response === b.response].join(' '); }}).send();
 xhr('GET', '/latin', null, (l) => {{ out.latin = l.responseText; }}).send();
 xhr('GET', '/latin', (o) => o.overrideMimeType('text/plain; charset=utf-8'), (o) => {{ out.override = o.responseText.length; }}).send();
 xhr('GET', '/missing', null, (m) => {{ out.missing = m.status + ' ' + m.readyState; }}).send();
@@ -2048,8 +2051,8 @@ out.afterHang = 'the script went on';
     ]);
     let mut h = open_port(port);
     h.wait_js(
-        "typeof out.timeout + typeof out.blob + typeof out.post",
-        "stringstringstring",
+        "typeof out.timeout + typeof out.blob + typeof out.post + typeof out.abuf",
+        "stringstringstringstring",
     );
     assert_eq!(
         h.js("out.events"),
@@ -2071,8 +2074,9 @@ out.afterHang = 'the script went on';
     assert_eq!(h.js("out.timeout"), "timeout 0 4");
     assert_eq!(
         h.js("out.errors"),
-        "InvalidStateError,SecurityError,SyntaxError,NotSupportedError,InvalidStateError,SyntaxError"
+        "InvalidStateError,SecurityError,SyntaxError,ok,InvalidStateError,SyntaxError"
     );
+    assert_eq!(h.js("out.abuf"), "true 8 true");
     assert_eq!(h.js("out.constants"), "4,1,0");
     assert_eq!(h.js("out.sync"), "200 4 5 yes");
     assert_eq!(h.js("out.syncPost"), "posted");
@@ -2162,6 +2166,13 @@ t('blob', b.slice(1, 4).text().then((s) => [b.size, b.type, s, b.slice(-2).size,
 t('responseBlob', new Response('xyz', {{ headers: {{ 'content-type': 'a/b' }} }}).blob().then((x) => x.size + ' ' + x.type));
 out.blobBody = new Response(new Blob(['q'], {{ type: 'x/y' }})).headers.get('content-type');
 out.codec = [new TextEncoder().encode('é€').join(), new TextDecoder().decode([0xc3, 0xa9, 0x21]), new TextDecoder('latin1').decode([0xe9]), new TextDecoder().encoding].join(' ');
+out.typed = [new TextEncoder().encode('é') instanceof Uint8Array, new TextDecoder().decode(new Uint8Array([0xc3, 0xa9, 0x21])), new TextDecoder().decode(new Uint8Array([0, 0xe2, 0x82, 0xac]).subarray(1)), new TextDecoder().decode(new Uint8Array([0xc3, 0xa9]).buffer), new Blob([new Uint8Array([104, 105]), new Uint16Array([0x6f6f]).buffer]).size].join(' ');
+t('blobBuffer', new Blob(['hé']).arrayBuffer().then((b) => b.byteLength + ' ' + new Uint8Array(b).join()));
+t('blobBytes', new Blob(['ab']).bytes().then((u) => u.constructor.name + u.length));
+t('bufferBody', new Response(new Uint8Array([0x68, 0xc3, 0xa9])).text());
+const reader3 = new FileReader();
+reader3.onload = () => {{ out.readBuf = [reader3.result instanceof ArrayBuffer, reader3.result.byteLength].join(' '); }};
+reader3.readAsArrayBuffer(new Blob(['xyz']));
 try {{ new TextDecoder('klingon'); }} catch (e) {{ out.badLabel = e.name; }}
 const reader = new FileReader();
 reader.onload = () => {{ out.reader = reader.result + ' ' + reader.readyState; }};
@@ -2172,7 +2183,10 @@ reader2.readAsDataURL(new Blob(['hi'], {{ type: 'text/plain' }}));
 </script>"#
     );
     let mut h = H::open(&[("index.html", page.as_str())]);
-    h.wait_js("typeof out.dataUrl + typeof out.multipart", "stringstring");
+    h.wait_js(
+        "typeof out.dataUrl + typeof out.multipart + typeof out.readBuf",
+        "stringstringstring",
+    );
     assert_eq!(h.js("out.form"), "q=one&c=on&s=B&t=line");
     assert_eq!(h.js("out.submitter"), "1");
     assert_eq!(h.js("out.edit"), "5 changed false null q,s,t,x,x");
@@ -2191,6 +2205,11 @@ reader2.readAsDataURL(new Blob(['hi'], {{ type: 'text/plain' }}));
         h.js("out.codec"),
         "195,169,226,130,172 \u{e9}! \u{e9} utf-8"
     );
+    assert_eq!(h.js("out.typed"), "true \u{e9}! \u{20ac} \u{e9} 4");
+    assert_eq!(h.js("out.blobBuffer"), "3 104,195,169");
+    assert_eq!(h.js("out.blobBytes"), "Uint8Array2");
+    assert_eq!(h.js("out.bufferBody"), "h\u{e9}");
+    assert_eq!(h.js("out.readBuf"), "true 3");
     assert_eq!(h.js("out.badLabel"), "RangeError");
     assert_eq!(h.js("out.reader"), "read me 2");
     assert_eq!(h.js("out.dataUrl"), "data:text/plain;base64,aGk=");
