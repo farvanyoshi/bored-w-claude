@@ -55,8 +55,31 @@ pub fn to_desc(vm: &mut Vm, d: &Value) -> Result<Desc, Value> {
     Ok(r)
 }
 
+/// `[[DefineOwnProperty]]` of a module namespace for an export name: true
+/// when nothing would change.
+fn namespace_define(vm: &mut Vm, o: ObjRef, key: &PropKey, d: &Desc) -> Result<bool, Value> {
+    let Some(cur) = vm.get_own_checked(o, key)? else {
+        return Ok(false);
+    };
+    if d.configurable == Some(true) || d.enumerable == Some(false) {
+        return Ok(false);
+    }
+    if d.get.is_some() || d.set.is_some() || d.writable == Some(false) {
+        return Ok(false);
+    }
+    if let (Some(v), Slot::Data(c)) = (&d.value, &cur.slot) {
+        return Ok(v.same_value(c));
+    }
+    Ok(true)
+}
+
 /// ValidateAndApplyPropertyDescriptor. Ok(false) when the change is not allowed.
 pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result<bool, Value> {
+    if let Kind::Namespace(_) = vm.heap.get(o).kind {
+        if let PropKey::Str(_) = key {
+            return namespace_define(vm, o, &key, &d);
+        }
+    }
     let existing = vm.get_own(o, &key);
     let is_accessor = d.get.is_some() || d.set.is_some();
     let fobj = |v: &Option<Value>| v.as_ref().and_then(|x| x.as_obj());
@@ -233,17 +256,24 @@ fn object_ctor(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 /// Own enumerable string keys.
-fn enum_keys(vm: &mut Vm, o: ObjRef) -> Vec<PropKey> {
-    let keys = vm.own_keys(o);
-    keys.into_iter()
-        .filter(|k| matches!(k, PropKey::Str(_)))
-        .filter(|k| vm.get_own(o, k).map(|p| p.enumerable()).unwrap_or(false))
-        .collect()
+fn enum_keys(vm: &mut Vm, o: ObjRef) -> Result<Vec<PropKey>, Value> {
+    let mut out = Vec::new();
+    for k in vm.own_keys(o) {
+        if matches!(k, PropKey::Str(_))
+            && vm.get_own_checked(o, &k)?.is_some_and(|p| p.enumerable())
+        {
+            out.push(k);
+        }
+    }
+    Ok(out)
 }
 
 fn keys(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
-    let ks: Vec<Value> = enum_keys(vm, o).into_iter().map(|k| k.to_value()).collect();
+    let ks: Vec<Value> = enum_keys(vm, o)?
+        .into_iter()
+        .map(|k| k.to_value())
+        .collect();
     Ok(Value::Obj(vm.new_array(ks)))
 }
 
@@ -251,7 +281,7 @@ fn values(vm: &mut Vm, c: &Call) -> JsResult {
     let ov = c.arg(0);
     let o = vm.to_object(&ov)?;
     let mut out = Vec::new();
-    for k in enum_keys(vm, o) {
+    for k in enum_keys(vm, o)? {
         out.push(vm.get_prop(o, &k, &Value::Obj(o))?);
     }
     Ok(Value::Obj(vm.new_array(out)))
@@ -260,7 +290,7 @@ fn values(vm: &mut Vm, c: &Call) -> JsResult {
 fn entries(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
     let mut out = Vec::new();
-    for k in enum_keys(vm, o) {
+    for k in enum_keys(vm, o)? {
         let v = vm.get_prop(o, &k, &Value::Obj(o))?;
         let pair = vm.new_array(vec![k.to_value(), v]);
         out.push(Value::Obj(pair));
@@ -278,7 +308,9 @@ fn assign(vm: &mut Vm, c: &Call) -> JsResult {
         for k in vm.own_keys(s) {
             // a page controls how many keys there are (F53)
             vm.tick()?;
-            let Some(p) = vm.get_own(s, &k) else { continue };
+            let Some(p) = vm.get_own_checked(s, &k)? else {
+                continue;
+            };
             if !p.enumerable() {
                 continue;
             }
@@ -385,7 +417,7 @@ fn get_own_property_symbols(vm: &mut Vm, c: &Call) -> JsResult {
 fn get_own_property_descriptor(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
     let k = vm.to_property_key(&c.arg(1))?;
-    match vm.get_own(o, &k) {
+    match vm.get_own_checked(o, &k)? {
         Some(p) => Ok(from_desc(vm, &p)),
         None => Ok(Value::Undefined),
     }
@@ -395,7 +427,7 @@ fn get_own_property_descriptors(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
     let r = vm.new_object();
     for k in vm.own_keys(o) {
-        if let Some(p) = vm.get_own(o, &k) {
+        if let Some(p) = vm.get_own_checked(o, &k)? {
             let d = from_desc(vm, &p);
             vm.define_data(r, k, d);
         }
@@ -534,13 +566,13 @@ fn from_entries(vm: &mut Vm, c: &Call) -> JsResult {
 fn has_own(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
     let k = vm.to_property_key(&c.arg(1))?;
-    Ok(Value::Bool(vm.has_own(o, &k)))
+    Ok(Value::Bool(vm.get_own_checked(o, &k)?.is_some()))
 }
 
 fn proto_has_own_property(vm: &mut Vm, c: &Call) -> JsResult {
     let k = vm.to_property_key(&c.arg(0))?;
     let o = vm.to_object(&c.this)?;
-    Ok(Value::Bool(vm.has_own(o, &k)))
+    Ok(Value::Bool(vm.get_own_checked(o, &k)?.is_some()))
 }
 
 fn proto_is_prototype_of(vm: &mut Vm, c: &Call) -> JsResult {
@@ -562,7 +594,7 @@ fn proto_property_is_enumerable(vm: &mut Vm, c: &Call) -> JsResult {
     let k = vm.to_property_key(&c.arg(0))?;
     let o = vm.to_object(&c.this)?;
     Ok(Value::Bool(
-        vm.get_own(o, &k).map(|p| p.enumerable()).unwrap_or(false),
+        vm.get_own_checked(o, &k)?.is_some_and(|p| p.enumerable()),
     ))
 }
 

@@ -91,6 +91,9 @@ struct Scope {
     entry_seq: u32,
     /// Function scopes: the tick at which the closure is created.
     create_seq: u32,
+    /// The functions whose parameter expressions this scope was created
+    /// in: those expressions don't see these functions' body declarations.
+    param_ctx: Vec<usize>,
     /// `switch` bodies: control can jump past a declaration, so every
     /// reference to a lexical binding is checked.
     always_check: bool,
@@ -103,7 +106,10 @@ pub struct CompileError {
 
 struct Resolver {
     scopes: Vec<Scope>,
-    refs: Vec<(usize, Name, u32)>,
+    refs: Vec<(usize, Name, u32, Vec<usize>)>,
+    /// Functions whose parameter expressions are being visited (outermost
+    /// first), including the ones enclosing closures created there.
+    param_ctx: Vec<usize>,
     /// Clock ordering references, declarations and closure creations in
     /// source order.
     seq: u32,
@@ -158,6 +164,7 @@ impl Resolver {
             is_module: false,
             entry_seq: self.seq,
             create_seq: 0,
+            param_ctx: self.param_ctx.clone(),
             always_check: false,
         });
         id
@@ -224,7 +231,7 @@ impl Resolver {
 
     fn reference(&mut self, s: usize, name: &Name) {
         let t = self.tick();
-        self.refs.push((s, name.clone(), t));
+        self.refs.push((s, name.clone(), t, self.param_ctx.clone()));
     }
 
     fn strict(&self) -> bool {
@@ -631,7 +638,8 @@ impl Resolver {
             }
         }
         self.declare_lexical(fs, &f.body, true);
-        // parameter expressions
+        // parameter expressions (they don't see the body's declarations)
+        self.param_ctx.push(fs);
         for p in &f.params {
             self.pattern(&p.target, fs, false);
             if let Some(d) = &p.default {
@@ -643,6 +651,7 @@ impl Resolver {
             self.pattern(r, fs, false);
             self.mark_init_pattern(fs, r);
         }
+        self.param_ctx.pop();
         // functions declared in the body are created after the parameters
         self.scopes[fs].entry_seq = self.tick();
         for st in &f.body {
@@ -796,14 +805,19 @@ impl Resolver {
     /// Resolve references, marking captured variables, then assign slots.
     fn finish(&mut self) {
         let refs = std::mem::take(&mut self.refs);
-        for (s, name, seq) in refs {
+        for (s, name, seq, ctx) in refs {
             let ref_func = self.scopes[s].func;
             let mut cur = Some(s);
             // creation tick of the outermost closure between the reference
             // and the declaration
             let mut closure: Option<u32> = None;
             while let Some(c) = cur {
-                if let Some(&vi) = self.scopes[c].names.get(&name) {
+                let hidden = ctx.contains(&c)
+                    && self.scopes[c]
+                        .names
+                        .get(&name)
+                        .is_some_and(|&vi| !param_visible(self.scopes[c].vars[vi].kind));
+                if let Some(&vi) = self.scopes[c].names.get(&name).filter(|_| !hidden) {
                     if self.scopes[c].func != ref_func {
                         self.scopes[c].vars[vi].captured = true;
                     }
@@ -865,6 +879,13 @@ impl Resolver {
     }
 }
 
+/// What a parameter expression can see of its own function's scope:
+/// parameters, the function's name and `arguments`, not the body's
+/// declarations.
+fn param_visible(k: DeclKind) -> bool {
+    matches!(k, DeclKind::Param | DeclKind::FnSelf | DeclKind::Arguments)
+}
+
 fn unlabel(s: &Stmt) -> &Stmt {
     match s {
         Stmt::Labeled(_, b) => unlabel(b),
@@ -919,6 +940,8 @@ struct Gen<'a> {
     completion: Option<u32>,
     is_gen: bool,
     is_async: bool,
+    /// Compiling the parameter expressions of this function.
+    in_params: bool,
     errors: Vec<CompileError>,
 }
 
@@ -953,6 +976,7 @@ impl<'a> Gen<'a> {
             completion: None,
             is_gen: false,
             is_async: false,
+            in_params: false,
             errors: Vec::new(),
         }
     }
@@ -1050,10 +1074,16 @@ impl<'a> Gen<'a> {
     // -------------------------------------------------------- scopes & vars
 
     fn lookup(&self, name: &str) -> Option<(usize, &Var)> {
+        let func = self.r.scopes[self.scope].func;
+        let ctx = &self.r.scopes[func].param_ctx;
         let mut cur = Some(self.scope);
         while let Some(c) = cur {
             if let Some(&vi) = self.r.scopes[c].names.get(name) {
-                return Some((c, &self.r.scopes[c].vars[vi]));
+                let v = &self.r.scopes[c].vars[vi];
+                let in_param_expr = (self.in_params && c == func) || ctx.contains(&c);
+                if !(in_param_expr && !param_visible(v.kind)) {
+                    return Some((c, v));
+                }
             }
             cur = self.r.scopes[c].parent;
         }
@@ -1182,6 +1212,12 @@ impl<'a> Gen<'a> {
             if !self.r.scopes[s].always_check {
                 v.inited.set(true);
             }
+        }
+    }
+
+    fn reset_inited(&mut self, s: usize) {
+        for v in &self.r.scopes[s].vars {
+            v.inited.set(false);
         }
     }
 
@@ -3153,12 +3189,16 @@ fn compile_function(
     let name = if name == "*default*" { "default" } else { name };
     g.mark_line(f.line);
     // environment for captured variables
-    if r.scopes[fs].needs_env {
-        g.emit(Op::PushEnv(r.scopes[fs].env_size));
-    }
-    g.scope_bindings(fs);
     if r.scopes[fs].is_module {
-        g.emit(Op::BindModule);
+        // the environment, its dead zones and the hoisted functions were
+        // made when the module was instantiated (`compile_module_init`)
+        g.emit(Op::ModuleEnv);
+        g.reset_inited(fs);
+    } else {
+        if r.scopes[fs].needs_env {
+            g.emit(Op::PushEnv(r.scopes[fs].env_size));
+        }
+        g.scope_bindings(fs);
     }
     // An async function starts its promise first: an error in its
     // parameters rejects it. A generator binds its parameters as part of
@@ -3177,6 +3217,18 @@ fn compile_function(
             g.store_var(&"arguments".into(), true);
         }
     }
+    // the function's own name (visible to the parameter expressions)
+    if f.named_expr {
+        if let Some(n) = &f.name {
+            if let Some(&vi) = r.scopes[fs].names.get(n) {
+                if r.scopes[fs].vars[vi].kind == DeclKind::FnSelf {
+                    g.emit(Op::Callee);
+                    g.store_var(n, true);
+                }
+            }
+        }
+    }
+    g.in_params = true;
     for (i, p) in f.params.iter().enumerate() {
         match (&p.target, &p.default) {
             (Pattern::Ident(n, _), None) => {
@@ -3212,18 +3264,10 @@ fn compile_function(
         g.emit(Op::RestArgs(nparams));
         g.bind(r, true)?;
     }
-    // arguments / own name
-    if f.named_expr {
-        if let Some(n) = &f.name {
-            if let Some(&vi) = r.scopes[fs].names.get(n) {
-                if r.scopes[fs].vars[vi].kind == DeclKind::FnSelf {
-                    g.emit(Op::Callee);
-                    g.store_var(n, true);
-                }
-            }
-        }
+    g.in_params = false;
+    if !r.scopes[fs].is_module {
+        g.hoist_functions(&f.body)?;
     }
-    g.hoist_functions(&f.body)?;
     if f.is_gen {
         g.emit(Op::GenStart);
     }
@@ -3256,6 +3300,7 @@ pub fn compile_program(
     let mut r = Resolver {
         scopes: Vec::new(),
         refs: Vec::new(),
+        param_ctx: Vec::new(),
         seq: 0,
         strict_stack: Vec::new(),
         too_deep: false,
@@ -3319,18 +3364,37 @@ pub fn compile_program(
     g.finish(JsStr::new(""), None, 0, 0, false, true)
 }
 
+/// A compiled module: body, instantiation code, environment slot of each
+/// top-level binding.
+pub type ModuleCode = (Rc<Code>, Rc<Code>, std::collections::HashMap<String, u16>);
+
+/// Instantiation of a module (spec: InitializeEnvironment): make its
+/// environment, put the let/const/class bindings other modules can reach
+/// in their dead zone and create the hoisted functions. Runs for every
+/// module of a graph before any module body.
+fn compile_module_init(r: &Resolver, f: &Function, source: Rc<str>, file: Rc<str>) -> R<Rc<Code>> {
+    let fs = f.scope.get() as usize;
+    let mut g = Gen::new(r, fs, true, source, file, FnKind::Normal);
+    if r.scopes[fs].needs_env {
+        g.emit(Op::PushEnv(r.scopes[fs].env_size));
+    }
+    g.scope_bindings(fs);
+    g.emit(Op::BindModule);
+    g.hoist_functions(&f.body)?;
+    g.emit(Op::Undef);
+    g.emit(Op::Return);
+    g.finish(JsStr::new("<module init>"), None, 0, 0, false, false)
+}
+
 /// Compile module `id`: its body becomes a function (async with top-level
 /// `await`) whose environment holds every top-level binding. Returns the
 /// code and the environment slot of each top-level binding.
-pub fn compile_module(
-    m: &Module,
-    file: &str,
-    id: u32,
-) -> Result<(Rc<Code>, std::collections::HashMap<String, u16>), CompileError> {
+pub fn compile_module(m: &Module, file: &str, id: u32) -> Result<ModuleCode, CompileError> {
     let _entry = crate::stack::Entry::new();
     let mut r = Resolver {
         scopes: Vec::new(),
         refs: Vec::new(),
+        param_ctx: Vec::new(),
         seq: 0,
         strict_stack: Vec::new(),
         too_deep: false,
@@ -3351,6 +3415,9 @@ pub fn compile_module(
             slots.insert(name.to_string(), k);
         }
     }
+    // The init code runs first: it flags the dead zones the body's checks
+    // were compiled against, so compile it first as well.
+    let init = compile_module_init(&r, &m.func, m.source.clone(), file.into())?;
     let code = compile_function(&r, &m.func, m.source.clone(), file.into(), Some(file))?;
-    Ok((code, slots))
+    Ok((code, init, slots))
 }

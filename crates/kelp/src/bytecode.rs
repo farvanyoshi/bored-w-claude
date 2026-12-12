@@ -66,8 +66,10 @@ pub enum Op {
     // function-level values
     This,
     NewTarget,
-    /// Module body start: publish the frame's environment as the module's.
+    /// Module instantiation: publish the frame's environment as the module's.
     BindModule,
+    /// Module body start: use the environment made at instantiation.
+    ModuleEnv,
     /// Read import binding `i` of the current module (live).
     GetImport(u32),
     ImportMeta,

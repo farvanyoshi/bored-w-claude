@@ -89,7 +89,7 @@ fn set(vm: &mut Vm, c: &Call) -> JsResult {
 fn get_own_property_descriptor(vm: &mut Vm, c: &Call) -> JsResult {
     let o = target(vm, c, "getOwnPropertyDescriptor")?;
     let k = vm.to_property_key(&c.arg(1))?;
-    match vm.get_own(o, &k) {
+    match vm.get_own_checked(o, &k)? {
         Some(p) => Ok(from_desc(vm, &p)),
         None => Ok(Value::Undefined),
     }

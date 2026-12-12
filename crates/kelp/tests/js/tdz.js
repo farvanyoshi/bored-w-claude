@@ -637,3 +637,119 @@ test("super property access before super() hits the uninitialised this", () => {
   throws(ReferenceError, () => new D2());
   eq(called, false);
 });
+
+// Parameter expressions see the outer scope, not the body's declarations.
+var x = "outer";
+test("parameter defaults do not see body lexical declarations", () => {
+  eq(
+    (function (a = x) {
+      let x = 1;
+      return a;
+    })(),
+    "outer",
+  );
+  eq(
+    (function (a = () => x) {
+      let x = 1;
+      return a();
+    })(),
+    "outer",
+  );
+  eq(
+    (function (a = x) {
+      var x = 1;
+      return a;
+    })(),
+    "outer",
+  );
+  eq(
+    (function (a = () => x) {
+      var x = 1;
+      return a();
+    })(),
+    "outer",
+  );
+  eq(
+    (function (a = x) {
+      function x() {}
+      return a;
+    })(),
+    "outer",
+  );
+  eq(
+    (function (a = () => x) {
+      class x {}
+      return a();
+    })(),
+    "outer",
+  );
+  // the body still sees its own
+  eq(
+    (function (a = 0) {
+      let x = 1;
+      var y = 2;
+      return [x, y];
+    })(),
+    [1, 2],
+  );
+  eq(((a = () => x) => ((x) => a())(1))(), "outer");
+  // parameters and the function's own name are visible in defaults
+  eq(
+    (function me(a = me) {
+      return a;
+    })().name,
+    "me",
+  );
+  eq(((a, b = a) => b)(3), 3);
+  eq(((a, b = () => a) => b())(4), 4);
+  eq(
+    (function (a, b = arguments.length) {
+      return b;
+    })(1),
+    1,
+  );
+  // arrow and methods
+  eq(
+    ((a = x) => {
+      let x = 1;
+      return a;
+    })(),
+    "outer",
+  );
+  eq(
+    {
+      m(a = x) {
+        let x = 1;
+        return a;
+      },
+    }.m(),
+    "outer",
+  );
+  // a body declaration of the same name as a parameter still shares it
+  eq(
+    (function (p = 1) {
+      var p;
+      return p;
+    })(),
+    1,
+  );
+});
+
+test("a switch without lexical declarations works as before", () => {
+  eq(
+    (() => {
+      let r = [];
+      for (const v of [0, 1, 2]) {
+        switch (v) {
+          case 0:
+            r.push("a");
+            break;
+          default:
+            r.push("d");
+        }
+      }
+      return r;
+    })(),
+    ["a", "d", "d"],
+  );
+});

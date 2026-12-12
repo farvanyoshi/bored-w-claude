@@ -1703,6 +1703,11 @@ impl Vm {
                             self.modules[m as usize].env = self.frames[fi].env;
                         }
                     }
+                    Op::ModuleEnv => {
+                        if let Some(m) = code.module {
+                            self.frames[fi].env = self.modules[m as usize].env;
+                        }
+                    }
                     Op::GetImport(i) => {
                         let v = match code.module {
                             Some(m) => self.import_value(m, i),

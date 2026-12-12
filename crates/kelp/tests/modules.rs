@@ -29,6 +29,7 @@ fn vm_with_console(gc_stress: Option<usize>) -> (kelp::Vm, Rc<RefCell<String>>) 
 
 const MAIN_EXPECTED: &str = "\
 side effect runs first
+{ K: <uninitialized>, a: <uninitialized>, c: <uninitialized>, default: <uninitialized>, fa: [Function: fa], v: undefined }
 this undefined
 default undefined pi 3.14
 live 0
@@ -39,6 +40,7 @@ import write TypeError
 star A B A B a,b,both,string name
 cycle a sees BV, b sees AV
 tdz ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,function,23,function,23
+tdz cycle read let ReferenceError|read const ReferenceError|read class ReferenceError|typeof ReferenceError|ns.a ReferenceError|ns.default ReferenceError|getOwnPropertyDescriptor ReferenceError|getOwnPropertyDescriptors ReferenceError|spread ReferenceError|assign ReferenceError|keys ReferenceError|hasOwnProperty ReferenceError|propertyIsEnumerable ReferenceError|defineProperty ReferenceError|Reflect.getOwnPropertyDescriptor ReferenceError|in ok|var ok|console.log ok|fa|after: 1,1,2,function,v,5|1,true,true,false|true|false|K,a,c,default,fa,v|{\"a\":1,\"c\":2,\"default\":5,\"v\":\"v\"}
 json json-mod 3
 meta true null
 dynamic late /sub/late.mjs true

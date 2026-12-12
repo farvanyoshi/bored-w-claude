@@ -444,7 +444,7 @@ impl Vm {
             for k in self.own_keys(c) {
                 if let PropKey::Str(s) = &k {
                     if seen.insert(k.clone()) {
-                        if let Some(p) = self.get_own(c, &k) {
+                        if let Some(p) = self.get_own_checked(c, &k)? {
                             if p.enumerable() {
                                 keys.push(s.clone());
                             }

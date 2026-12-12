@@ -68,6 +68,22 @@ impl Vm {
         obj.props.get(key).cloned()
     }
 
+    /// `[[GetOwnProperty]]` as the specification has it: a module
+    /// namespace throws a ReferenceError for an export that is still
+    /// uninitialised (`get_own` shows it as `undefined`).
+    pub fn get_own_checked(&mut self, o: ObjRef, key: &PropKey) -> Result<Option<Prop>, Value> {
+        if let (Kind::Namespace(m), PropKey::Str(k)) = (&self.heap.get(o).kind, key) {
+            let m = *m;
+            if let Some(Value::Empty) = self.namespace_value(m, k) {
+                return self.throw(
+                    ErrKind::Reference,
+                    format!("Cannot access '{k}' before initialization"),
+                );
+            }
+        }
+        Ok(self.get_own(o, key))
+    }
+
     /// `[[Get]]` on an object with `receiver` for accessors.
     pub fn get_prop(&mut self, o: ObjRef, key: &PropKey, receiver: &Value) -> JsResult {
         let mut cur = Some(o);
@@ -712,7 +728,7 @@ impl Vm {
                     if excluded.contains(&k) {
                         continue;
                     }
-                    let Some(p) = self.get_own(s, &k) else {
+                    let Some(p) = self.get_own_checked(s, &k)? else {
                         continue;
                     };
                     if !p.enumerable() {

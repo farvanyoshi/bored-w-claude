@@ -79,10 +79,10 @@ fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findi
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **93.7%** of 37,587 runnable
+**test262** (test262 `91c70759`): **93.8%** of 37,587 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 93.6%, language 95.2%, annexB 63.1%;
-- module-code 98.6%, top-level-await 98.4%, dynamic-import 97.6%.
+- built-ins 93.6%, language 95.3%, annexB 63.1%;
+- module-code 98.9%, top-level-await 98.4%, dynamic-import 97.9%.
 
 ---
 
@@ -561,7 +561,7 @@ name is:
 | 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
 | A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing (A2, done), benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
-| E | kelp: direct `eval`, `with`, TDZ (one change each). TDZ done (§4.7): test262 35,135 → 35,235 files (+100, 93.5% → 93.7%), `language` 94.8% → 95.2%, no regressions; `eval` and `with` are still to do | §4.7 | L |
+| E | kelp: direct `eval`, `with`, TDZ (one change each). TDZ done (§4.7): test262 35,135 → 35,263 files (+128, 93.5% → 93.8%), `language` 94.8% → 95.3%, no regressions; `eval` and `with` are still to do | §4.7 | L |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
 | 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
@@ -845,7 +845,7 @@ has every cause):
   resolver's static slots; it is a documented deviation.
 - **281:** `with` statements are rejected by design. Implementing them
   needs dynamic scope lookups.
-- **TDZ (done, +100 files):** reading or writing a `let`, `const` or `class`
+- **TDZ (done, +128 files):** reading or writing a `let`, `const` or `class`
   binding (or a parameter that is bound later in a list with default
   values) before its declaration has run throws `ReferenceError: Cannot
   access 'x' before initialization`; so do `typeof x`, `let x = x`, the
@@ -879,28 +879,42 @@ has every cause):
     (`function f(a = b, b) {}` throws).
   - `super.x` / `super[k]` before `super()` throw (`this` is checked first,
     before `k` is evaluated).
-  - modules: `GetImport` and namespace `[[Get]]` throw for an export that
-    is still uninitialised (`import { x } from` itself).
+  - modules: each module is instantiated before any body of its batch
+    runs (`compile_module_init`, run from `module_evaluate`): it makes the
+    environment, fills the exported `let`/`const`/`class` slots with the
+    marker and creates the hoisted functions, so a cyclic importer sees a
+    ReferenceError for `a`/`ns.a` and can already call exported
+    functions. The body starts with `ModuleEnv` (adopt that
+    environment). `GetImport` throws for an uninitialised export, and so
+    do the namespace object's `[[Get]]`, `[[GetOwnProperty]]`
+    (`get_own_checked`: `Object.getOwnPropertyDescriptor(s)`, `keys`,
+    `entries`, spread, `assign`, `hasOwnProperty`,
+    `propertyIsEnumerable`, `for-in`) and `[[DefineOwnProperty]]`
+    (`namespace_define`); `console.log(ns)` shows `<uninitialized>`.
+  - parameter scope: a parameter default (and any closure made in one)
+    does not see the body's `let`/`const`/`class`/`var`/function
+    declarations; those names fall through to the outer scope, while the
+    parameters, `arguments` and the function's own name stay visible
+    (`Scope::param_ctx`, `param_visible`, `Gen::in_params`). The body and
+    the parameters are still one scope for early errors and for a `var`
+    with a parameter's name.
   - bench: no `js.steps` counter changed (the programs have no reads in a
     dead zone, and the resolver proves them safe).
-  - left over (27 files, still in `causes.tsv` as TDZ): parameters share
-    one scope with the body's declarations (no separate parameter scope,
-    `scope-paramsbody-var-open`); module namespace internals
-    (`[[GetOwnProperty]]`, `Object.keys`, `hasOwnProperty`, `delete`)
-    don't throw for uninitialised exports; a module that hasn't started
-    has no environment yet, so a cyclic import of its `let` reads
-    `undefined`; an arrow function created before `super()` returns still
-    sees the old `this` (`constructor-this-tdz-during-initializers`).
+  - left over (14 files, still in `causes.tsv` as TDZ): a body `let`
+    that redeclares a parameter is not an early error
+    (`scope-body-lex-distinct`); an arrow function created before
+    `super()` returns still sees the old `this`
+    (`constructor-this-tdz-during-initializers`); a few `super` and
+    namespace corners (`super-access-to-tdz-binding`).
 - **RegExp is at 92.7%** (`\p{…}` passes since the Unicode tables are
   generated); its 125 failing files are:
   - the `v` flag (set notation): 100;
   - observable property reads in RegExp methods (`flags`, `global`,
     `unicode`): 25;
   - named-group duplicates are skipped.
-- **Modules (`language/module-code` is at 98.6%; the namespace directory at 81.6%):**
+- **Modules (`language/module-code` is at 98.9%; the namespace directory at 94.7%):**
   - the namespace object's `[[DefineOwnProperty]]`/`[[Delete]]`/
     `[[OwnPropertyKeys]]` details (`props.rs` handles get/set only);
-  - TDZ for namespace internals and cyclic imports (imports of an uninitialised `let`/`class` in a started module are done);
   - early errors with escaped keywords;
   - `export default` naming corner cases.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in

@@ -463,7 +463,15 @@ impl Vm {
                                     format!("[{}]", Value::Sym(s.clone()).type_name())
                                 }
                             };
+                            let uninit = match (&self.heap.get(o).kind, &k) {
+                                (Kind::Namespace(m), PropKey::Str(name)) => {
+                                    let m = *m;
+                                    matches!(self.namespace_value(m, name), Some(Value::Empty))
+                                }
+                                _ => false,
+                            };
                             let vs = match p.slot {
+                                _ if uninit => "<uninitialized>".into(),
                                 Slot::Data(x) => self.inspect(&x, depth + 1),
                                 Slot::Accessor(..) => "[Getter/Setter]".into(),
                             };

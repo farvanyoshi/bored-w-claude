@@ -40,8 +40,7 @@ direct-eval	*	Direct `eval` runs as indirect (global) eval	next
 eval-var-scope	*	Direct `eval` runs as indirect (global) eval	next
 
 # ---- function start-up
-tdz	*	No temporal dead zone (TDZ) errors	next	Left over: parameters share one scope with the body's declarations (no separate parameter scope), and module namespace internals (`[[GetOwnProperty]]`, `Object.keys`, `hasOwnProperty`) don't throw for uninitialised exports.
-uninit	*	No temporal dead zone (TDZ) errors	next
+tdz	*	No temporal dead zone (TDZ) errors	next	Left over: a `let` in a function body that redeclares a parameter is not an early error (parameters and the body share one scope for the `var`/`let` checks), the `this` of an arrow function created before `super()` returns, and a few `super` and namespace corners.
 
 # ---- statements and expressions
 cptn	*	Statement completion values (what `eval` returns for loops, `if`, `switch`, `try`) are incomplete	later
