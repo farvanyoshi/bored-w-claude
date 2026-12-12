@@ -23,8 +23,6 @@ dom/forms	console	line 6:	A4-W2: no named form controls on the form (form.a) or 
 dom/forms	console	line 7:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
 dom/innerhtml	box	circle[0]	A4-W6: no SVG geometry (stage 6)
 dom/innerhtml	box	math[2]	A4-W7: MathML elements have no math display types or layout
-paint/backgrounds	pixels	*	A4-W16: gradients and content-box backgrounds are painted differently
-paint/borders	pixels	*	A4-W16: ridge and groove are drawn as outset and inset (recorded); dotted and dashed patterns differ
 paint/images	console	Failed to load resource	A4-W19: the native engine reports a failed image in the console; CEF does not pass network errors to the console (not a bug)
 paint/images	box	rect[0]	A4-W6: no SVG geometry (stage 6)
 paint/images	pixels	*	A4-W17: the broken-image icon before the alt text is not drawn (the box geometry matches); the teal svg and the pixelated 2x2 image differ for other reasons

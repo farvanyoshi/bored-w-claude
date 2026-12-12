@@ -943,7 +943,7 @@ the pages now match.
 | W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
 | W14 | fixed: sub/super shifts are size/5+1 and size/3+1; ascent and descent are whole pixels, half-leading floored above | layout/line-height | done |
 | W15 | fixed (same whole-pixel font metrics and floored half-leading as W14) | paint/backgrounds, paint/borders | done |
-| W16 | gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns paint differently | paint/backgrounds, paint/borders | 6 |
+| W16 | ~~gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns~~ fixed: radial gradients, `to <corner>` angles, premultiplied stops, `background-clip`/`-origin`, Blink's dark/light shades and two-half ridge/groove, dotted dots and dashes with Blink's gap fitting; pixel lines removed (mean 2.59 → 0.48 and 2.02 → 0.64); left: conic and repeating gradients, px colour stops, mitred corners between differently coloured sides | paint/backgrounds, paint/borders | done |
 | W17 | ~~broken image with alt text keeps its size~~ fixed (shrink-to-fit inline-block with the text and 16px for the icon); left: the broken-image icon is not drawn (pixels line in the TSV) | paint/images | done |
 | W18 | **Fixed** (fixed: `el.style` keeps longhands (shorthands expand and compose again), `cssText` is re-serialized with `;`). Was: CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |

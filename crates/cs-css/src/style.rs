@@ -241,6 +241,31 @@ pub enum Align {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
     pub angle: f32,
+    /// For `to <corner>`: the horizontal and vertical direction (+1 right
+    /// or bottom, -1 left or top). The angle then depends on the box.
+    pub corner: Option<(f32, f32)>,
+    pub stops: Vec<(Color, Option<f32>)>,
+    pub repeating: bool,
+}
+
+/// The size of a radial gradient's ending shape.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RadialSize {
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
+    FarthestCorner,
+    /// Explicit radii: one for a circle, two for an ellipse.
+    Explicit(Lp, Lp),
+}
+
+/// A `radial-gradient()`: the ending shape, its size and centre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadialGradient {
+    pub circle: bool,
+    pub size: RadialSize,
+    /// Centre, relative to the background positioning area.
+    pub at: (Lp, Lp),
     pub stops: Vec<(Color, Option<f32>)>,
     pub repeating: bool,
 }
@@ -250,6 +275,15 @@ pub enum BgImage {
     None,
     Url(String),
     Linear(Arc<Gradient>),
+    Radial(Arc<RadialGradient>),
+}
+
+/// `background-clip` / `background-origin` boxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BgBox {
+    Border,
+    Padding,
+    Content,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,6 +368,8 @@ pub struct ComputedStyle {
     pub background_repeat: BgRepeat,
     pub background_position: (Lp, Lp),
     pub background_size: BgSize,
+    pub background_clip: BgBox,
+    pub background_origin: BgBox,
     pub font_family: Arc<Vec<String>>,
     pub font_size: f32,
     pub font_weight: u16,
@@ -422,6 +458,8 @@ impl Default for ComputedStyle {
             background_repeat: BgRepeat::Repeat,
             background_position: (Lp::ZERO, Lp::ZERO),
             background_size: BgSize::Auto,
+            background_clip: BgBox::Border,
+            background_origin: BgBox::Padding,
             font_family: Arc::new(vec!["serif".into()]),
             font_size: 16.0,
             font_weight: 400,
@@ -693,6 +731,7 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
     let repeating = f.starts_with("repeating-");
     let parts = split_commas(args);
     let mut angle = 180.0;
+    let mut corner = None;
     let mut first = 0;
     if let Some(p0) = parts.first() {
         let s: Vec<&Cv> = significant(p0);
@@ -719,11 +758,27 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
                 (_, _, _, true) => 90.0,
                 _ => 180.0,
             };
+            if (has("top") || has("bottom")) && (has("left") || has("right")) {
+                corner = Some((
+                    if has("left") { -1.0 } else { 1.0 },
+                    if has("top") { -1.0 } else { 1.0 },
+                ));
+            }
             first = 1;
         }
     }
+    let stops = gradient_stops(&parts[first..])?;
+    Some(Gradient {
+        angle,
+        corner,
+        stops,
+        repeating,
+    })
+}
+
+fn gradient_stops(parts: &[Vec<Cv>]) -> Option<Vec<(Color, Option<f32>)>> {
     let mut stops = Vec::new();
-    for p in &parts[first..] {
+    for p in parts {
         let s = significant(p);
         let Some(c) = s.first().and_then(|c| parse_color(c)) else {
             continue;
@@ -744,14 +799,75 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
     if stops.len() == 1 {
         stops.push(stops[0]);
     }
-    Some(Gradient {
-        angle,
+    Some(stops)
+}
+
+/// `radial-gradient([<shape> || <size>] [at <position>]?, <stops>)`.
+fn parse_radial_gradient(f: &str, args: &[Cv], u: &UnitCtx) -> Option<RadialGradient> {
+    let parts = split_commas(args);
+    let mut circle = false;
+    let mut shape_given = false;
+    let mut size = RadialSize::FarthestCorner;
+    let mut at = (Lp::Pct(50.0), Lp::Pct(50.0));
+    let mut first = 0;
+    if let Some(p0) = parts.first() {
+        let items = significant(p0);
+        let starts_with_color = items.first().is_some_and(|c| parse_color(c).is_some());
+        if !starts_with_color && !items.is_empty() {
+            first = 1;
+            let at_ix = items.iter().position(|c| kw(c).as_deref() == Some("at"));
+            let (head, pos) = match at_ix {
+                Some(i) => (&items[..i], &items[i + 1..]),
+                None => (&items[..], &items[..0]),
+            };
+            let mut radii: Vec<Lp> = Vec::new();
+            for c in head {
+                match kw(c).as_deref() {
+                    Some("circle") => {
+                        circle = true;
+                        shape_given = true;
+                    }
+                    Some("ellipse") => shape_given = true,
+                    Some("closest-side") => size = RadialSize::ClosestSide,
+                    Some("farthest-side") => size = RadialSize::FarthestSide,
+                    Some("closest-corner") => size = RadialSize::ClosestCorner,
+                    Some("farthest-corner") => size = RadialSize::FarthestCorner,
+                    _ => {
+                        if let Some(l) = parse_lp(c, u) {
+                            radii.push(l);
+                        }
+                    }
+                }
+            }
+            match radii.len() {
+                1 => {
+                    // a single length is a circle
+                    if !shape_given {
+                        circle = true;
+                    }
+                    size = RadialSize::Explicit(radii[0].clone(), radii[0].clone());
+                }
+                2 => size = RadialSize::Explicit(radii[0].clone(), radii[1].clone()),
+                _ => {}
+            }
+            if !pos.is_empty() {
+                if let Some(p) = bg_position(pos, u) {
+                    at = p;
+                }
+            }
+        }
+    }
+    let stops = gradient_stops(&parts[first..])?;
+    Some(RadialGradient {
+        circle,
+        size,
+        at,
         stops,
-        repeating,
+        repeating: f.starts_with("repeating-"),
     })
 }
 
-fn bg_image(cv: &Cv) -> Option<BgImage> {
+fn bg_image(cv: &Cv, u: &UnitCtx) -> Option<BgImage> {
     match cv {
         Cv::Tok(Token::Url(u)) => Some(BgImage::Url(u.clone())),
         Cv::Func(f, args) if f == "url" => args.iter().find_map(|a| {
@@ -764,7 +880,10 @@ fn bg_image(cv: &Cv) -> Option<BgImage> {
         Cv::Func(f, args) if f.ends_with("linear-gradient") => {
             parse_gradient(f, args).map(|g| BgImage::Linear(Arc::new(g)))
         }
-        Cv::Func(f, args) if f.ends_with("radial-gradient") || f.ends_with("conic-gradient") => {
+        Cv::Func(f, args) if f.ends_with("radial-gradient") => {
+            parse_radial_gradient(f, args, u).map(|g| BgImage::Radial(Arc::new(g)))
+        }
+        Cv::Func(f, args) if f.ends_with("conic-gradient") => {
             // approximate with a vertical gradient of the same colors
             let parts = split_commas(args);
             let skip = parts
@@ -780,7 +899,7 @@ fn bg_image(cv: &Cv) -> Option<BgImage> {
             parse_gradient("linear-gradient", &rebuilt).map(|g| BgImage::Linear(Arc::new(g)))
         }
         Cv::Func(f, args) if f == "image-set" || f == "-webkit-image-set" => {
-            args.iter().find_map(bg_image)
+            args.iter().find_map(|a| bg_image(a, u))
         }
         Cv::Tok(Token::Ident(i)) if i.eq_ignore_ascii_case("none") => Some(BgImage::None),
         _ => None,
@@ -941,7 +1060,11 @@ impl ComputedStyle {
                 self.background_repeat = src.background_repeat;
                 self.background_position = src.background_position.clone();
                 self.background_size = src.background_size.clone();
+                self.background_clip = src.background_clip;
+                self.background_origin = src.background_origin;
             }
+            "background-clip" => self.background_clip = src.background_clip,
+            "background-origin" => self.background_origin = src.background_origin,
             "background-color" => self.background_color = src.background_color,
             "background-image" => self.background_image = src.background_image.clone(),
             "font" => {
@@ -1375,13 +1498,25 @@ impl ComputedStyle {
                 CColor::Rgba(c) => c,
             })),
             "background-color" => set!(parse_color(first).map(|c| self.background_color = c)),
-            "background-image" => set!(bg_image(first).map(|b| self.background_image = b)),
+            "background-image" => set!(bg_image(first, u).map(|b| self.background_image = b)),
             "background-repeat" => set!(match k0 {
                 Some("repeat") | Some("round") | Some("space") =>
                     Some(self.background_repeat = BgRepeat::Repeat),
                 Some("repeat-x") => Some(self.background_repeat = BgRepeat::RepeatX),
                 Some("repeat-y") => Some(self.background_repeat = BgRepeat::RepeatY),
                 Some("no-repeat") => Some(self.background_repeat = BgRepeat::NoRepeat),
+                _ => None,
+            }),
+            "background-clip" | "-webkit-background-clip" => set!(match k0 {
+                Some("border-box") => Some(self.background_clip = BgBox::Border),
+                Some("padding-box") => Some(self.background_clip = BgBox::Padding),
+                Some("content-box") => Some(self.background_clip = BgBox::Content),
+                _ => None,
+            }),
+            "background-origin" => set!(match k0 {
+                Some("border-box") => Some(self.background_origin = BgBox::Border),
+                Some("padding-box") => Some(self.background_origin = BgBox::Padding),
+                Some("content-box") => Some(self.background_origin = BgBox::Content),
                 _ => None,
             }),
             "background-position" => {
@@ -1413,6 +1548,7 @@ impl ComputedStyle {
                 let mut repeat = BgRepeat::Repeat;
                 let mut pos = (Lp::ZERO, Lp::ZERO);
                 let mut size = BgSize::Auto;
+                let mut boxes: Vec<BgBox> = Vec::new();
                 for (li, layer) in layers.iter().enumerate() {
                     let it = significant(layer);
                     let last = li + 1 == layers.len();
@@ -1420,7 +1556,7 @@ impl ComputedStyle {
                     let mut j = 0;
                     while j < it.len() {
                         let c = it[j];
-                        if let Some(b) = bg_image(c) {
+                        if let Some(b) = bg_image(c, u) {
                             if image == BgImage::None {
                                 image = b;
                             }
@@ -1441,6 +1577,9 @@ impl ComputedStyle {
                                 "left" | "right" | "top" | "bottom" | "center" => pos_items.push(c),
                                 "cover" => size = BgSize::Cover,
                                 "contain" => size = BgSize::Contain,
+                                "border-box" if li == 0 => boxes.push(BgBox::Border),
+                                "padding-box" if li == 0 => boxes.push(BgBox::Padding),
+                                "content-box" if li == 0 => boxes.push(BgBox::Content),
                                 _ => {}
                             }
                         } else if matches!(c, Cv::Tok(Token::Delim('/'))) {
@@ -1476,6 +1615,14 @@ impl ComputedStyle {
                 self.background_repeat = repeat;
                 self.background_position = pos;
                 self.background_size = size;
+                // one box sets both the origin and the clip; two give the
+                // origin first and then the clip
+                self.background_origin = boxes.first().copied().unwrap_or(BgBox::Padding);
+                self.background_clip = boxes
+                    .get(1)
+                    .or(boxes.first())
+                    .copied()
+                    .unwrap_or(BgBox::Border);
                 true
             }
             "font-family" => set!(family_list(value).map(|f| self.font_family = Arc::new(f))),

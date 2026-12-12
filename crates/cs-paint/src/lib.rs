@@ -17,7 +17,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use cs_api::{Frame, Rect as IRect};
-use cs_css::style::{BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, Float, ObjectFit};
+use cs_css::style::{
+    BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, Float, ObjectFit, RadialSize,
+};
 use cs_css::Color as CssColor;
 use cs_dom::NodeId;
 use cs_font::{FontDb, FontSpec, LineMetrics};
@@ -71,18 +73,111 @@ fn col(c: CssColor, alpha: f32) -> Color {
     )
 }
 
-fn shade(c: Color, f: f32) -> Color {
-    if f < 1.0 {
-        Color::rgba(
-            (c.r as f32 * f) as u8,
-            (c.g as f32 * f) as u8,
-            (c.b as f32 * f) as u8,
-            c.a,
-        )
+/// The colour of one side of an inset or outset border, as Blink's
+/// `CalculateBorderStyleColor` picks it: the shaded sides are darkened and
+/// the lit sides lightened, unless the colour is already close to the
+/// extreme (near black, near white).
+fn border_side_color(c: Color, side: usize, inset: bool) -> Color {
+    let dist = |o: [i32; 3]| {
+        (c.r as i32 - o[0]).pow(2) + (c.g as i32 - o[1]).pow(2) + (c.b as i32 - o[2]).pow(2)
+    };
+    let top_left = side == 0 || side == 3;
+    if top_left == inset {
+        if dist([0, 0, 0]) > dist([0x20; 3]) {
+            c.dark()
+        } else {
+            c
+        }
+    } else if dist([255; 3]) > dist([0xEB; 3]) {
+        c.light()
     } else {
-        let t = f - 1.0;
-        let l = |v: u8| (v as f32 + (255.0 - v as f32) * t) as u8;
-        Color::rgba(l(c.r), l(c.g), l(c.b), c.a)
+        c
+    }
+}
+
+/// Fill in the missing colour-stop positions the way CSS Images does: the
+/// ends default to 0 and 1, positions never decrease, and a run of
+/// unpositioned stops is spread evenly between its neighbours.
+fn resolve_stops(stops: &[(CssColor, Option<f32>)], alpha: f32) -> Vec<(f32, Color)> {
+    let n = stops.len();
+    let mut pos: Vec<Option<f32>> = stops.iter().map(|s| s.1).collect();
+    if n == 0 {
+        return Vec::new();
+    }
+    pos[0] = Some(pos[0].unwrap_or(0.0));
+    pos[n - 1] = Some(pos[n - 1].unwrap_or(1.0));
+    let mut hi = f32::MIN;
+    for p in pos.iter_mut().flatten() {
+        *p = p.max(hi);
+        hi = *p;
+    }
+    let mut i = 0;
+    while i < n {
+        if pos[i].is_some() {
+            i += 1;
+            continue;
+        }
+        let start = i - 1;
+        let mut end = i;
+        while pos[end].is_none() {
+            end += 1;
+        }
+        let (a, b) = (pos[start].unwrap(), pos[end].unwrap());
+        for k in start + 1..end {
+            pos[k] = Some(a + (b - a) * (k - start) as f32 / (end - start) as f32);
+        }
+        i = end;
+    }
+    stops
+        .iter()
+        .zip(pos)
+        .map(|((c, _), p)| (p.unwrap_or(0.0), col(*c, alpha)))
+        .collect()
+}
+
+/// The radii of a radial gradient's ending shape, in device pixels, for the
+/// positioning area `a` and the centre `c` (CSS Images 3, section 3.2.3).
+fn radial_radii(
+    g: &cs_css::style::RadialGradient,
+    a: RectF,
+    c: (f32, f32),
+    scale: f32,
+) -> (f32, f32) {
+    let (l, r) = ((c.0 - a.x).abs(), (a.right() - c.0).abs());
+    let (t, b) = ((c.1 - a.y).abs(), (a.bottom() - c.1).abs());
+    let closest = matches!(g.size, RadialSize::ClosestSide | RadialSize::ClosestCorner);
+    let pick = |u: f32, v: f32| if closest { u.min(v) } else { u.max(v) };
+    match &g.size {
+        RadialSize::Explicit(x, y) => {
+            let rx = x.resolve(a.w / scale) * scale;
+            if g.circle {
+                (rx, rx)
+            } else {
+                (rx, y.resolve(a.h / scale) * scale)
+            }
+        }
+        RadialSize::ClosestSide | RadialSize::FarthestSide => {
+            if g.circle {
+                let v = pick(pick(l, r), pick(t, b));
+                (v, v)
+            } else {
+                (pick(l, r), pick(t, b))
+            }
+        }
+        RadialSize::ClosestCorner | RadialSize::FarthestCorner => {
+            let (dx, dy) = (pick(l, r), pick(t, b));
+            if g.circle {
+                let v = dx.hypot(dy);
+                (v, v)
+            } else if dx <= 0.0 || dy <= 0.0 {
+                (dx.max(0.001), dy.max(0.001))
+            } else {
+                // the ellipse keeps the side-size aspect ratio and passes
+                // through the corner
+                let k = std::f32::consts::SQRT_2;
+                (dx * k, dy * k)
+            }
+        }
     }
 }
 
@@ -464,11 +559,37 @@ impl<'a, 'c> Painter<'a, 'c> {
             return;
         }
         if !skip_bg {
+            // the painting area: the border box, or inside the border or
+            // the padding
+            let sc = self.o.scale;
+            let bw = f.border.map(|v| v * sc);
+            let pw = f.padding.map(|v| v * sc);
+            let inset_for = |b: BgBox| -> [f32; 4] {
+                let mut o = [0.0f32; 4];
+                for i in 0..4 {
+                    o[i] = match b {
+                        BgBox::Border => 0.0,
+                        BgBox::Padding => bw[i],
+                        BgBox::Content => bw[i] + pw[i],
+                    };
+                }
+                o
+            };
+            let ci = inset_for(s.background_clip);
+            let clip_r = r.inset(ci[0], ci[1], ci[2], ci[3]);
+            let cradii = [
+                (radii[0] - ci[0].max(ci[3])).max(0.0),
+                (radii[1] - ci[0].max(ci[1])).max(0.0),
+                (radii[2] - ci[2].max(ci[1])).max(0.0),
+                (radii[3] - ci[2].max(ci[3])).max(0.0),
+            ];
+            let oi = inset_for(s.background_origin);
+            let origin = r.inset(oi[0], oi[1], oi[2], oi[3]);
             if !bg.is_transparent() {
                 if rounded {
-                    self.canvas.fill_rounded_rect(r, radii, bg_c);
+                    self.canvas.fill_rounded_rect(clip_r, cradii, bg_c);
                 } else {
-                    self.canvas.fill_rect(r, bg_c);
+                    self.canvas.fill_rect(clip_r, bg_c);
                 }
             }
             match &s.background_image {
@@ -479,20 +600,24 @@ impl<'a, 'c> Painter<'a, 'c> {
                     }
                 }
                 BgImage::Linear(g) => {
-                    let n = g.stops.len();
-                    let mut stops: Vec<(f32, Color)> = Vec::with_capacity(n);
-                    for (i, (c, p)) in g.stops.iter().enumerate() {
-                        let pos = p.unwrap_or(if n > 1 {
-                            i as f32 / (n - 1) as f32
-                        } else {
-                            0.0
-                        });
-                        let pos = stops.last().map_or(pos, |l: &(f32, Color)| pos.max(l.0));
-                        stops.push((pos, col(*c, st.alpha)));
-                    }
-                    let clip = r.round_out();
-                    self.canvas.push_clip(clip);
-                    self.canvas.linear_gradient(r, g.angle, &stops);
+                    let stops = resolve_stops(&g.stops, st.alpha);
+                    let angle = match g.corner {
+                        // the 50% line runs through the two other corners
+                        Some((sx, sy)) => (sx * origin.h).atan2(-sy * origin.w).to_degrees(),
+                        None => g.angle,
+                    };
+                    self.canvas.push_clip(clip_r.round_out());
+                    self.canvas.linear_gradient(origin, angle, &stops);
+                    self.canvas.pop_clip();
+                }
+                BgImage::Radial(g) => {
+                    let stops = resolve_stops(&g.stops, st.alpha);
+                    let cx = origin.x + g.at.0.resolve(origin.w / sc) * sc;
+                    let cy = origin.y + g.at.1.resolve(origin.h / sc) * sc;
+                    let (rx, ry) = radial_radii(g, origin, (cx, cy), sc);
+                    self.canvas.push_clip(clip_r.round_out());
+                    self.canvas
+                        .radial_gradient(origin, (cx, cy), rx, ry, &stops);
                     self.canvas.pop_clip();
                 }
             }
@@ -517,21 +642,17 @@ impl<'a, 'c> Painter<'a, 'c> {
                     CssBorder::Dashed => (c, BorderStyle::Dashed),
                     CssBorder::Dotted => (c, BorderStyle::Dotted),
                     CssBorder::Double => (c, BorderStyle::Double),
-                    CssBorder::Inset | CssBorder::Groove => (
-                        if i == 0 || i == 3 {
-                            shade(c, 0.6)
-                        } else {
-                            shade(c, 1.4)
-                        },
-                        BorderStyle::Solid,
+                    CssBorder::Inset => (border_side_color(c, i, true), BorderStyle::Solid),
+                    CssBorder::Outset => (border_side_color(c, i, false), BorderStyle::Solid),
+                    // two halves: the outer one like an outset (ridge) or
+                    // inset (groove) side, the inner one the opposite
+                    CssBorder::Ridge => (
+                        border_side_color(c, i, false),
+                        BorderStyle::TwoTone(border_side_color(c, i, true)),
                     ),
-                    CssBorder::Outset | CssBorder::Ridge => (
-                        if i == 0 || i == 3 {
-                            shade(c, 1.4)
-                        } else {
-                            shade(c, 0.6)
-                        },
-                        BorderStyle::Solid,
+                    CssBorder::Groove => (
+                        border_side_color(c, i, true),
+                        BorderStyle::TwoTone(border_side_color(c, i, false)),
                     ),
                 };
                 colors[i] = c;
@@ -634,7 +755,24 @@ impl<'a, 'c> Painter<'a, 'c> {
 
     fn bg_image(&mut self, f: &Fragment, img: &Raster, st: St) {
         let s = &f.style;
-        let pb = f.padding_box();
+        let box_of = |b: BgBox| {
+            let r = f.box_rect();
+            let mut o = [0.0f32; 4];
+            for (i, v) in o.iter_mut().enumerate() {
+                *v = match b {
+                    BgBox::Border => 0.0,
+                    BgBox::Padding => f.border[i],
+                    BgBox::Content => f.border[i] + f.padding[i],
+                };
+            }
+            Rect::new(
+                r.x + o[3],
+                r.y + o[0],
+                (r.w - o[1] - o[3]).max(0.0),
+                (r.h - o[0] - o[2]).max(0.0),
+            )
+        };
+        let pb = box_of(s.background_origin);
         let (iw, ih) = (img.width as f32, img.height as f32);
         if iw <= 0.0 || ih <= 0.0 || pb.w <= 0.0 || pb.h <= 0.0 {
             return;
@@ -667,7 +805,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             BgRepeat::RepeatY => (false, true),
             BgRepeat::NoRepeat => (false, false),
         };
-        let area = f.rect;
+        let area = box_of(s.background_clip);
         let xs: Vec<f32> = if rx {
             let mut x = x0 - ((x0 - area.x) / w).ceil().max(0.0) * w;
             let mut v = Vec::new();
@@ -1267,5 +1405,287 @@ mod tests {
         assert_rgb(&f, 50, 47, [255, 255, 255], "input at .5");
         assert_rgb(&f, 50, 73, [247, 247, 247], "button (#efefef) at .5");
         assert_rgb(&f, 50, 97, [255, 255, 255], "select at .5");
+    }
+
+    // ---- A4-W16: gradients, background boxes and border patterns ----
+
+    const BOX: &str = "<body style='margin:0'>";
+
+    #[test]
+    fn radial_gradient_is_a_circle_to_the_farthest_corner() {
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:150px;height:60px;\
+                 background:radial-gradient(circle,#ff0,#f00)'></div>"
+            ),
+            160,
+            70,
+            None,
+        );
+        // centre (75,30) is the first stop
+        assert_rgb(&f, 75, 30, [255, 255, 0], "centre");
+        // radius is hypot(75,30) = 80.78: a point 20px out is a quarter along
+        let g = 255.0 * (1.0 - 20.0 / 80.78);
+        assert_rgb(&f, 95, 30, [255, g as u8, 0], "20px right");
+        assert_rgb(
+            &f,
+            75,
+            50,
+            [255, g as u8, 0],
+            "20px down (circle, not ellipse)",
+        );
+        // the far corner is the last stop
+        assert_rgb(&f, 0, 0, [255, 0, 0], "corner");
+    }
+
+    #[test]
+    fn radial_gradient_ellipse_and_position() {
+        // an ellipse farthest-side at the left edge: the radii are w and h/2
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:100px;height:40px;\
+                 background:radial-gradient(ellipse farthest-side at left center,#000,#fff)'>\
+                 </div>"
+            ),
+            110,
+            50,
+            None,
+        );
+        assert_rgb(&f, 0, 20, [6, 6, 6], "at the centre");
+        assert_rgb(&f, 50, 20, [128, 128, 128], "half way along the x radius");
+        assert_rgb(
+            &f,
+            0,
+            39,
+            [249, 249, 249],
+            "bottom edge is at the y radius (20)",
+        );
+    }
+
+    #[test]
+    fn gradients_interpolate_premultiplied() {
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:100px;height:10px;\
+                 background:linear-gradient(90deg,transparent,rgb(0,0,255))'></div>"
+            ),
+            110,
+            20,
+            None,
+        );
+        // half way: blue at half alpha over white, not black at half alpha
+        assert_rgb(&f, 50, 5, [127, 127, 255], "premultiplied midpoint");
+    }
+
+    #[test]
+    fn corner_gradient_line_follows_the_spec() {
+        // `to bottom right` on a 100x50 box: the 50% line passes through the
+        // other two corners, so the top-right pixel is the middle colour
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:100px;height:50px;\
+                 background:linear-gradient(to bottom right,#000,#fff)'></div>"
+            ),
+            110,
+            60,
+            None,
+        );
+        assert_rgb(&f, 99, 0, [128, 128, 128], "top right");
+        assert_rgb(&f, 0, 49, [128, 128, 128], "bottom left");
+        assert_rgb(&f, 0, 0, [0, 0, 0], "top left");
+    }
+
+    #[test]
+    fn content_box_background_stops_at_the_padding() {
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:40px;height:20px;padding:10px;border:5px solid #000;\
+                 background:#36c content-box'></div>"
+            ),
+            80,
+            60,
+            None,
+        );
+        assert_rgb(&f, 7, 30, [255, 255, 255], "in the padding");
+        assert_rgb(&f, 20, 30, [51, 102, 204], "in the content");
+        assert_rgb(&f, 2, 30, [0, 0, 0], "border");
+        // the longhands do the same
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:40px;height:20px;padding:10px;background-color:#36c;\
+                 background-clip:content-box'></div>"
+            ),
+            80,
+            60,
+            None,
+        );
+        assert_rgb(&f, 5, 20, [255, 255, 255], "longhand: in the padding");
+        assert_rgb(&f, 20, 20, [51, 102, 204], "longhand: in the content");
+        // padding-box stops at the border
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:60px;height:20px;border:10px dashed #000;\
+                 background:#36c padding-box'></div>"
+            ),
+            90,
+            50,
+            None,
+        );
+        // the top side has dashes at 0..20, 30..50, 60..80
+        assert_rgb(
+            &f,
+            25,
+            5,
+            [255, 255, 255],
+            "gap of the dashed border stays clear",
+        );
+        assert_rgb(&f, 40, 20, [51, 102, 204], "padding box");
+    }
+
+    #[test]
+    fn content_box_origin_places_a_gradient() {
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:100px;height:10px;padding:0 20px;\
+                 background:linear-gradient(90deg,#000,#fff) content-box'></div>"
+            ),
+            160,
+            20,
+            None,
+        );
+        assert_rgb(&f, 10, 5, [255, 255, 255], "padding is not painted");
+        assert_rgb(&f, 21, 5, [3, 3, 3], "gradient starts at the content box");
+        assert_rgb(&f, 70, 5, [128, 128, 128], "and spans it");
+    }
+
+    const T: [u8; 3] = [51, 102, 204];
+    const LIGHT: [u8; 3] = [63, 127, 255];
+    const DARK: [u8; 3] = [30, 60, 120];
+
+    fn border_box(style: &str) -> Frame {
+        render(
+            &format!("{BOX}<div style='width:40px;height:20px;border:8px {style} #36c'></div>"),
+            80,
+            50,
+            None,
+        )
+    }
+
+    #[test]
+    fn ridge_and_groove_have_two_halves() {
+        let f = border_box("ridge");
+        // top border: outer half light, inner half dark
+        assert_eq!(rgb(&f, 30, 1), LIGHT);
+        assert_eq!(rgb(&f, 30, 5), DARK);
+        // bottom border (y 28..36): outer half dark, inner half light
+        assert_eq!(rgb(&f, 30, 34), DARK);
+        assert_eq!(rgb(&f, 30, 30), LIGHT);
+        // left: like the top
+        assert_eq!(rgb(&f, 1, 20), LIGHT);
+        assert_eq!(rgb(&f, 5, 20), DARK);
+        let f = border_box("groove");
+        assert_eq!(rgb(&f, 30, 1), DARK);
+        assert_eq!(rgb(&f, 30, 5), LIGHT);
+        assert_eq!(rgb(&f, 30, 34), LIGHT);
+        assert_eq!(rgb(&f, 30, 30), DARK);
+    }
+
+    #[test]
+    fn inset_and_outset_use_chromiums_dark_and_light() {
+        let f = border_box("inset");
+        assert_eq!(rgb(&f, 30, 3), DARK, "top");
+        assert_eq!(rgb(&f, 30, 33), LIGHT, "bottom");
+        let f = border_box("outset");
+        assert_eq!(rgb(&f, 30, 3), LIGHT, "top");
+        assert_eq!(rgb(&f, 30, 33), DARK, "bottom");
+        let _ = T;
+    }
+
+    /// The runs of `want` along row `y` from `x0` to `x1`, as (start, end).
+    fn runs_h(f: &Frame, y: u32, x0: u32, x1: u32, want: [u8; 3]) -> Vec<(u32, u32)> {
+        let mut v: Vec<(u32, u32)> = Vec::new();
+        for x in x0..x1 {
+            if rgb(f, x, y) == want {
+                match v.last_mut() {
+                    Some(l) if l.1 + 1 == x => l.1 = x,
+                    _ => v.push((x, x)),
+                }
+            }
+        }
+        v
+    }
+
+    fn runs_v(f: &Frame, x: u32, y0: u32, y1: u32, want: [u8; 3]) -> Vec<(u32, u32)> {
+        let mut v: Vec<(u32, u32)> = Vec::new();
+        for y in y0..y1 {
+            if rgb(f, x, y) == want {
+                match v.last_mut() {
+                    Some(l) if l.1 + 1 == y => l.1 = y,
+                    _ => v.push((y, y)),
+                }
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn dashed_border_has_2w_dashes_and_an_adjusted_gap() {
+        // 8px wide: dash 16, gap 8 wanted. The top side is 136 long: six
+        // dashes with gaps of exactly 8, starting and ending on a dash.
+        let f = render(
+            &format!("{BOX}<div style='width:120px;height:40px;border:8px dashed #36c'></div>"),
+            140,
+            60,
+            None,
+        );
+        let top = runs_h(&f, 3, 0, 136, T);
+        assert_eq!(
+            top,
+            vec![(0, 15), (24, 39), (48, 63), (72, 87), (96, 111), (120, 135)]
+        );
+        // the left side is 56 long: three dashes with gaps of 4
+        let left = runs_v(&f, 3, 0, 56, T);
+        assert_eq!(left, vec![(0, 15), (20, 35), (40, 55)]);
+    }
+
+    #[test]
+    fn thin_dashed_border_has_3w_dashes() {
+        // 2px wide: dash 6, gap 4 wanted; a side of 66 gives 7 dashes
+        // of 6 with gaps of 4
+        let f = render(
+            &format!("{BOX}<div style='width:62px;height:20px;border:2px dashed #36c'></div>"),
+            80,
+            40,
+            None,
+        );
+        let top = runs_h(&f, 0, 0, 66, T);
+        assert_eq!(top.len(), 7, "{top:?}");
+        assert_eq!(top[0], (0, 5));
+        assert_eq!(top[6], (60, 65));
+    }
+
+    #[test]
+    fn dotted_border_is_round_dots_that_fit() {
+        let f = render(
+            &format!("{BOX}<div style='width:120px;height:40px;border:8px dotted #36c'></div>"),
+            140,
+            60,
+            None,
+        );
+        // nine dots of 8px with centres 16 apart across the 136px side
+        for i in 0..9u32 {
+            let cx = 4 + i * 16;
+            assert_eq!(rgb(&f, cx, 4), T, "dot {i} centre");
+            if i < 8 {
+                assert_rgb(&f, cx + 8, 4, [255, 255, 255], "gap after dot");
+            }
+        }
+        // round: the corner of a dot's box is not painted
+        assert_eq!(rgb(&f, 24, 0), [255, 255, 255], "dot corner");
+        // the left side is 56 long: four dots
+        for i in 0..4u32 {
+            assert_eq!(rgb(&f, 4, 4 + i * 16), T, "side dot {i}");
+        }
+        assert_rgb(&f, 4, 12, [255, 255, 255], "between side dots");
     }
 }

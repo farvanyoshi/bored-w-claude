@@ -116,6 +116,52 @@ pub enum BorderStyle {
     Dashed,
     Dotted,
     Double,
+    /// A ridge or groove side: `colors[i]` paints the outer half of the
+    /// side and this colour the inner half.
+    TwoTone(Color),
+}
+
+impl Color {
+    /// Blink's `Color::Dark()`: the colour of the shaded side of an inset,
+    /// outset, ridge or groove border.
+    pub fn dark(self) -> Color {
+        if (self.r, self.g, self.b) == (0, 0, 0) {
+            return Color::rgba(0, 0, 0, self.a);
+        }
+        let v = self.r.max(self.g).max(self.b) as f32 / 255.0;
+        let m = ((v - 0.33) / v).max(0.0);
+        let f = |c: u8| (c as f32 * m).round() as u8;
+        Color::rgba(f(self.r), f(self.g), f(self.b), self.a)
+    }
+
+    /// Blink's `Color::Light()`.
+    pub fn light(self) -> Color {
+        if (self.r, self.g, self.b) == (0, 0, 0) {
+            return Color::rgba(0x54, 0x54, 0x54, self.a);
+        }
+        let v = self.r.max(self.g).max(self.b) as f32 / 255.0;
+        let m = (v + 0.33).min(1.0) / v;
+        let f = |c: u8| (c as f32 * m).min(255.0) as u8;
+        Color::rgba(f(self.r), f(self.g), f(self.b), self.a)
+    }
+}
+
+/// Blink's `SelectBestDashGap`: the gap nearest to `gap` that lets a whole
+/// number of `dash`es fill `len`, starting and ending on a dash. Returns
+/// the number of dashes and the gap.
+fn best_dash_gap(len: f32, dash: f32, gap: f32) -> (u32, f32) {
+    let min_n = ((len + gap) / (dash + gap)).floor();
+    if min_n < 2.0 {
+        return (min_n.max(1.0) as u32, gap);
+    }
+    let max_n = min_n + 1.0;
+    let min_gap = (len - min_n * dash) / (min_n - 1.0);
+    let max_gap = (len - max_n * dash) / (max_n - 1.0);
+    if max_gap <= 0.0 || (min_gap - gap).abs() < (max_gap - gap).abs() {
+        (min_n as u32, min_gap)
+    } else {
+        (max_n as u32, max_gap)
+    }
 }
 
 #[inline]
@@ -324,23 +370,75 @@ impl<'a> Canvas<'a> {
                     }
                 }
                 BorderStyle::Double => self.fill_rect(*side, colors[i]),
-                BorderStyle::Dashed | BorderStyle::Dotted => {
-                    let dash = if styles[i] == BorderStyle::Dotted {
-                        w.max(1.0)
-                    } else {
-                        (w * 3.0).max(3.0)
-                    };
-                    let len = if *horizontal { side.w } else { side.h };
-                    let mut p = 0.0;
-                    while p < len {
-                        let seg = dash.min(len - p);
-                        let rr = if *horizontal {
-                            RectF::new(side.x + p, side.y, seg, side.h)
+                BorderStyle::TwoTone(inner) => {
+                    let half = w / 2.0;
+                    // the outer half is on the outside of the box: top and
+                    // left sides start with it, right and bottom end with it
+                    let outer_first = i == 0 || i == 3;
+                    let (a, b) = if *horizontal {
+                        let (o, n) = if outer_first {
+                            (side.y, side.y + half)
                         } else {
-                            RectF::new(side.x, side.y + p, side.w, seg)
+                            (side.bottom() - half, side.y)
                         };
-                        self.fill_rect(rr, colors[i]);
-                        p += dash * 2.0;
+                        (
+                            RectF::new(side.x, o, side.w, half),
+                            RectF::new(side.x, n, side.w, w - half),
+                        )
+                    } else {
+                        let (o, n) = if outer_first {
+                            (side.x, side.x + half)
+                        } else {
+                            (side.right() - half, side.x)
+                        };
+                        (
+                            RectF::new(o, side.y, half, side.h),
+                            RectF::new(n, side.y, w - half, side.h),
+                        )
+                    };
+                    self.fill_rect(a, colors[i]);
+                    self.fill_rect(b, inner);
+                }
+                BorderStyle::Dashed | BorderStyle::Dotted => {
+                    let dotted = styles[i] == BorderStyle::Dotted;
+                    // a side whose neighbours are patterned too is drawn
+                    // over its whole outer length, so corners start a dash
+                    let same = |j: usize| styles[j] == styles[i] && colors[j] == colors[i];
+                    let full = same((i + 1) % 4) && same((i + 3) % 4);
+                    let (a0, len, thick) = if *horizontal {
+                        if full {
+                            (r.x, r.w, side.h)
+                        } else {
+                            (side.x, side.w, side.h)
+                        }
+                    } else if full {
+                        (r.y, r.h, side.w)
+                    } else {
+                        (side.y, side.h, side.w)
+                    };
+                    let (dash, gap) = match (dotted, w >= 3.0) {
+                        (true, _) => (w, w),
+                        (false, true) => (w * 2.0, w),
+                        (false, false) => (w * 3.0, w * 2.0),
+                    };
+                    let (n, gap) = if len <= dash {
+                        (1, 0.0)
+                    } else {
+                        best_dash_gap(len, dash, gap)
+                    };
+                    for k in 0..n {
+                        let p = a0 + k as f32 * (dash + gap);
+                        let seg = dash.min(a0 + len - p);
+                        let rr = if *horizontal {
+                            RectF::new(p, side.y, seg, thick)
+                        } else {
+                            RectF::new(side.x, p, thick, seg)
+                        };
+                        if dotted && w >= 3.0 {
+                            self.fill_rounded_rect(rr, [w / 2.0; 4], colors[i]);
+                        } else {
+                            self.fill_rect(rr, colors[i]);
+                        }
                     }
                 }
             }
@@ -367,6 +465,38 @@ impl<'a> Canvas<'a> {
                     ((px * dx + py * dy) / half_len + 1.0) / 2.0
                 } else {
                     0.0
+                };
+                let c = sample_stops(stops, t);
+                let i = y as usize * stride + x as usize * 4;
+                blend(&mut self.frame.pixels[i..i + 4], c, 255);
+            }
+        }
+    }
+
+    /// An elliptical radial gradient centred at `(cx, cy)` with radii
+    /// `rx`, `ry`, painted over `r`. Stop positions are fractions of the
+    /// radius.
+    pub fn radial_gradient(
+        &mut self,
+        r: RectF,
+        centre: (f32, f32),
+        rx: f32,
+        ry: f32,
+        stops: &[(f32, Color)],
+    ) {
+        if stops.is_empty() || r.is_empty() {
+            return;
+        }
+        let ir = r.round_out().intersect(&self.clip());
+        let stride = self.frame.width as usize * 4;
+        for y in ir.y..ir.bottom() {
+            for x in ir.x..ir.right() {
+                let dx = x as f32 + 0.5 - centre.0;
+                let dy = y as f32 + 0.5 - centre.1;
+                let t = if rx > 0.0 && ry > 0.0 {
+                    ((dx / rx).powi(2) + (dy / ry).powi(2)).sqrt()
+                } else {
+                    1.0
                 };
                 let c = sample_stops(stops, t);
                 let i = y as usize * stride + x as usize * 4;
@@ -575,13 +705,23 @@ fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
             } else {
                 1.0
             };
-            let lerp = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * f).round() as u8;
-            return Color::rgba(
-                lerp(a.1.r, b.1.r),
-                lerp(a.1.g, b.1.g),
-                lerp(a.1.b, b.1.b),
-                lerp(a.1.a, b.1.a),
-            );
+            // interpolate premultiplied, like Skia
+            let pm = |c: Color| {
+                let al = c.a as f32 / 255.0;
+                [
+                    c.r as f32 * al,
+                    c.g as f32 * al,
+                    c.b as f32 * al,
+                    c.a as f32,
+                ]
+            };
+            let (p, q) = (pm(a.1), pm(b.1));
+            let m: Vec<f32> = (0..4).map(|k| p[k] + (q[k] - p[k]) * f).collect();
+            if m[3] <= 0.0 {
+                return Color::TRANSPARENT;
+            }
+            let un = |v: f32| (v * 255.0 / m[3]).round().clamp(0.0, 255.0) as u8;
+            return Color::rgba(un(m[0]), un(m[1]), un(m[2]), m[3].round() as u8);
         }
     }
     stops[stops.len() - 1].1
