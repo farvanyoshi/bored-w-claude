@@ -102,6 +102,21 @@ impl Vm {
                     Slot::Accessor(None, _) => Ok(Value::Undefined),
                 };
             }
+            if c == o && self.named_get.is_some() {
+                if let (Kind::Host(h), PropKey::Str(k)) = (&self.heap.get(c).kind, key) {
+                    if h.legacy_named() {
+                        let (f, k) = (self.named_get.unwrap(), k.clone());
+                        let v = self.call(
+                            &Value::Obj(f),
+                            Value::Undefined,
+                            &[Value::Obj(c), Value::Str(k)],
+                        )?;
+                        if !matches!(v, Value::Undefined) {
+                            return Ok(v);
+                        }
+                    }
+                }
+            }
             cur = self.heap.get(c).proto;
             depth += 1;
             if depth > 10_000 {

@@ -344,6 +344,10 @@ pub struct Vm {
     pub native_depth: u32,
     pub persistent: HashMap<u32, Value>,
     next_persistent: u32,
+    /// Named-property getter for host objects whose `HostData::legacy_named`
+    /// is set (`fn(obj, key)`, undefined = no such name). The host roots it
+    /// with `persist`.
+    pub named_get: Option<ObjRef>,
     pub templates: HashMap<(usize, u32), ObjRef>,
     pub symbol_registry: HashMap<JsStr, Sym>,
     pub host: Host,
@@ -461,6 +465,7 @@ impl Vm {
             native_depth: 0,
             persistent: HashMap::new(),
             next_persistent: 1,
+            named_get: None,
             templates: HashMap::new(),
             symbol_registry: HashMap::new(),
             host: Host::default(),

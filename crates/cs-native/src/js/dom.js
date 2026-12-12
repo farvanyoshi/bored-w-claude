@@ -631,6 +631,44 @@
   const nodeList = (arr) => makeList(NodeList.prototype, arr);
   const htmlCollection = (arr) => makeList(HTMLCollection.prototype, arr);
 
+  // `form.elements` and `document.forms`: the snapshot also gets the
+  // elements' ids and names as properties (not over built-ins); several
+  // elements of one name are a RadioNodeList, as in HTMLFormControlsCollection.
+  class RadioNodeList extends NodeList {
+    constructor() { illegal(); }
+    get value() {
+      for (let i = 0; i < this.length; i++) {
+        const e = this[i];
+        if (N.local(e) === "input" && inputType(e) === "radio" && N.checked(e)) return e.value;
+      }
+      return "";
+    }
+    set value(v) {
+      v = String(v);
+      for (let i = 0; i < this.length; i++) {
+        const e = this[i];
+        if (N.local(e) === "input" && inputType(e) === "radio" && e.value === v) { e.checked = true; return; }
+      }
+    }
+  }
+  const radioList = (arr) => makeList(RadioNodeList.prototype, arr);
+  const byName = (arr, name) => {
+    const m = arr.filter((e) => N.attr(e, "id") === name || N.attr(e, "name") === name);
+    return m.length === 0 ? null : m.length === 1 ? m[0] : radioList(m);
+  };
+  const namedCollection = (arr, multi) => {
+    const l = htmlCollection(arr);
+    const seen = new Set();
+    for (const e of arr) {
+      for (const k of [N.attr(e, "id"), N.attr(e, "name")]) {
+        if (!k || seen.has(k) || /^\d+$/.test(k) || k in l) continue;
+        seen.add(k);
+        Object.defineProperty(l, k, { value: multi ? byName(arr, k) : e, enumerable: false, configurable: true });
+      }
+    }
+    return l;
+  };
+
   // ---------------------------------------------------------- Node
 
   const NODE_TYPES = [
@@ -1554,7 +1592,7 @@
         const ty = tag === "button" ? (N.attr(n, "type") || "submit").toLowerCase() : inputType(n);
         const form = formOf(n);
         if (!form) return;
-        if (ty === "reset") form.reset();
+        if (ty === "reset") G.HTMLFormElement.prototype.reset.call(form);
         else if (ty === "submit" || ty === "image") requestSubmit(form, n);
         return;
       }
@@ -2046,14 +2084,16 @@
   };
   G.Option.prototype = G.HTMLOptionElement.prototype;
 
+  const FORM_CONTROLS = "button,fieldset,input,object,output,select,textarea";
+  const controlsOf = (form) => N.query(N.document(), FORM_CONTROLS, true).filter((e) => formOf(e) === form && !(N.local(e) === "input" && inputType(e) === "image"));
+  const formElements = (form) => {
+    const l = namedCollection(controlsOf(form), true);
+    hidden(l, "namedItem", (n) => byName(controlsOf(form), String(n)));
+    return l;
+  };
   html("HTMLFormElement", ["form"], HTMLElement, (B) => class extends B {
-    get elements() {
-      const id = N.attr(this, "id");
-      const all = N.query(N.document(), "button,fieldset,input,object,output,select,textarea", true).filter((e) => formOf(e) === this && !(N.local(e) === "input" && inputType(e) === "image"));
-      void id;
-      return htmlCollection(all);
-    }
-    get length() { return this.elements.length; }
+    get elements() { return formElements(this); }
+    get length() { return controlsOf(this).length; }
     get action() {
       const a = N.attr(this, "action");
       return a ? N.resolve(a) : N.url();
@@ -2075,8 +2115,17 @@
     }
     checkValidity() { return true; }
     reportValidity() { return true; }
-    item(i) { return this.elements.item(i); }
-    namedItem(n) { return this.elements.namedItem(n); }
+    item(i) { return controlsOf(this)[i >>> 0] || null; }
+    namedItem(n) { return byName(controlsOf(this), String(n)); }
+  });
+  // named properties of a form: indexed controls, then ids and names
+  // (they shadow the prototype, e.g. `<input name=action>`)
+  N.namedGetter((form, key) => {
+    if (typeof key !== "string") return undefined;
+    const all = controlsOf(form);
+    if (/^\d+$/.test(key)) return all[+key];
+    const r = byName(all, key);
+    return r === null ? undefined : r;
   });
   reflect(G.HTMLFormElement.prototype, [["name"], ["target"], ["acceptCharset", "accept-charset"], ["autocomplete"], ["noValidate", "novalidate", "bool"], ["rel"]]);
 
@@ -2498,7 +2547,7 @@
     get pointerLockElement() { return null; }
     get scrollingElement() { return this.documentElement; }
     get currentScript() { return N.currentScript(); }
-    get forms() { return htmlCollection(N.byTag(this, "form")); }
+    get forms() { return namedCollection(N.byTag(this, "form"), false); }
     get images() { return htmlCollection(N.byTag(this, "img")); }
     get links() { return htmlCollection(N.query(this, "a[href],area[href]", true)); }
     get anchors() { return htmlCollection(N.query(this, "a[name]", true)); }
@@ -3594,7 +3643,7 @@
     SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent,
     MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
     HTMLElement, SVGElement, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
-    HTMLDocument, NodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
+    HTMLDocument, NodeList, RadioNodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
     DOMRect, DOMRectReadOnly, Range, Selection, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
     History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, ResizeObserver, AbortController,
     AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver,

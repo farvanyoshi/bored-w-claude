@@ -396,6 +396,11 @@ pub trait HostData: Any {
     fn class_name(&self) -> &'static str {
         "Object"
     }
+    /// Named properties that override the prototype's (but not own
+    /// properties), served by `Vm::named_get`.
+    fn legacy_named(&self) -> bool {
+        false
+    }
 }
 
 pub enum Kind {

@@ -929,7 +929,7 @@ the pages now match.
 | # | Difference from Chromium | Pages | Stage |
 |---|---|---|---|
 | W1 | ~~form controls: intrinsic sizes, baselines, `option` block, `<progress>`~~ fixed (text input `avg*size + (max-avg)`, textarea `cols`/`rows`, select widest option, checkbox/radio on the baseline, `<progress>` drawn) | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | done |
-| W2 | named properties: form controls on the form (`form.a`) and in `form.elements`, new `dataset` keys, elements by id on `window` | dom/forms, dom/attributes | 7 (Proxy) |
+| W2 | **Partly fixed**: form controls on the form (`form.a`, `form[0]`) and in `form.elements`/`document.forms`, with `RadioNodeList`, via kelp's `Vm::named_get` hook (`HostData::legacy_named`, set on form wrappers; overrides the prototype like `LegacyOverrideBuiltIns`). Left: new `dataset` keys, elements by id on `window` (need Proxy) | dom/attributes | 7 (Proxy) |
 | ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |

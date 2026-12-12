@@ -612,6 +612,57 @@ document.addEventListener('mousedown', e => log.push('down ' + e.button));
 }
 
 #[test]
+fn form_named_properties() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<form id=myform name=nm><input name=a value=1><input type=radio name=r value=x><input type=radio name=r value=y checked><input name=submit><input name=action value=act><input id=byid></form>
+<form id=second></form><script>var f = document.forms.myform;</script>"#,
+    )]);
+    assert_eq!(h.js("f.a.value"), "1");
+    assert_eq!(
+        h.js(
+            "f.elements.a === f.a && f.elements['a'] === f.a && f.elements.namedItem('a') === f.a"
+        ),
+        "true"
+    );
+    assert_eq!(
+        h.js("f.elements.byid === document.getElementById('byid') && f.byid.id"),
+        "byid"
+    );
+    assert_eq!(h.js("f[0] === f.a && f.length"), "6");
+    assert_eq!(h.js("f.elements[0] === f.a"), "true");
+    assert_eq!(
+        h.js("f.r.length + f.r.value + f.elements.r.value + (f.r instanceof RadioNodeList)"),
+        "2yytrue"
+    );
+    assert_eq!(h.js("f.elements.namedItem('r').value"), "y");
+    assert_eq!(h.js("f.elements.namedItem('nope')"), "null");
+    assert_eq!(h.js("String(f.nope)"), "undefined");
+    // document.forms by id, name and index
+    assert_eq!(h.js("document.forms.myform === f && document.forms['myform'] === f && document.forms.second.id"), "second");
+    assert_eq!(
+        h.js("document.forms[0] === f && document.forms.length"),
+        "2"
+    );
+    // a control named like a built-in shadows it; built-ins still work
+    assert_eq!(h.js("f.action.value + f.submit.name"), "actsubmit");
+    assert_eq!(h.js("typeof f.reset + typeof f.id"), "functionstring");
+    // live updates
+    h.js("var i = document.createElement('input'); i.name = 'newname'; f.appendChild(i)");
+    assert_eq!(
+        h.js("f.elements.newname === i && f.newname === i && f.length"),
+        "7"
+    );
+    h.js("i.remove()");
+    assert_eq!(
+        h.js("String(f.newname) + String(f.elements.newname)"),
+        "undefinedundefined"
+    );
+    h.js("f.r.value = 'x'");
+    assert_eq!(h.js("f.r.value"), "x");
+}
+
+#[test]
 fn keyboard_and_forms() {
     let mut h = H::open(&[(
         "index.html",

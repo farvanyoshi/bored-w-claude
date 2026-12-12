@@ -15,7 +15,7 @@ use super::{host, Action, RawMutation, MAX_MUTATIONS};
 use crate::page::{self, Page, ScriptKind};
 
 /// The host data of a node wrapper.
-pub(crate) struct NodeRef(pub NodeId);
+pub(crate) struct NodeRef(pub NodeId, pub bool);
 
 impl HostData for NodeRef {
     fn as_any(&self) -> &dyn Any {
@@ -26,6 +26,9 @@ impl HostData for NodeRef {
     }
     fn class_name(&self) -> &'static str {
         "Node"
+    }
+    fn legacy_named(&self) -> bool {
+        self.1
     }
 }
 
@@ -128,7 +131,12 @@ pub(crate) fn wrap(vm: &mut Vm, id: NodeId) -> Value {
             NodeData::Doctype { .. } => p.doctype,
         }
     };
-    let o = vm.alloc(Object::new(Some(proto), Kind::Host(Box::new(NodeRef(id)))));
+    // forms and the document serve named properties (`form.a`, `document.x`)
+    let named = matches!(&doc(vm).node(id).data, NodeData::Element(e) if e.ns == Namespace::Html && e.name == "form");
+    let o = vm.alloc(Object::new(
+        Some(proto),
+        Kind::Host(Box::new(NodeRef(id, named))),
+    ));
     vm.persist(Value::Obj(o));
     host(vm).wrappers.insert(id, o);
     Value::Obj(o)
@@ -362,6 +370,15 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
         tags,
         dom_error,
     });
+    Ok(Value::Undefined)
+}
+
+/// `N.namedGetter(fn)`: the function behind named properties of forms.
+fn n_named_getter(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Value::Obj(f) = c.arg(0) {
+        vm.persist(Value::Obj(f));
+        vm.named_get = Some(f);
+    }
     Ok(Value::Undefined)
 }
 
@@ -2048,6 +2065,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     let o = vm.new_object();
     let fns: &[(&str, u32, kelp::NativeFn)] = &[
         ("registerProtos", 9, n_register),
+        ("namedGetter", 1, n_named_getter),
         ("document", 0, n_document),
         ("type", 1, n_type),
         ("name", 1, n_name),
