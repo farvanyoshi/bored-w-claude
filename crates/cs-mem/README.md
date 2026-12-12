@@ -14,7 +14,10 @@ that. So the native engine stops a page *before* memory runs out:
   (F26) turns that into a failure page, and dropping the page frees its
   memory. Scripts get a catchable-looking but terminating error instead.
 - The limit is set with `--memory-limit` or the `memory_limit` config key
-  (MiB, `0` = off); the default is [`DEFAULT_LIMIT`].
+  (MiB, `0` = off); the binary's default is [`DEFAULT_LIMIT`]. Other
+  programs that install `Counting` have no process-wide limit unless they
+  set one: a test binary runs many pages on parallel threads, and their
+  sum is not one page's use.
 
 Without `Counting` installed (library users, most tests) the count stays
 at zero and nothing is ever over budget. Tests install it and set a

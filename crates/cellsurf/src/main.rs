@@ -40,6 +40,7 @@ fn main() {
         }
     };
 
+    cs_mem::set_limit(cs_mem::DEFAULT_LIMIT);
     if let Some(m) = args.memory_limit {
         set_memory_limit(m);
     }

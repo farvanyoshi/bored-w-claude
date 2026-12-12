@@ -12,12 +12,15 @@ use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::Relaxed};
 /// The panic message (and console text) for a page stopped by the budget.
 pub const OOM: &str = "the page used too much memory";
 
-/// Default heap limit for the whole browser: 1 GiB. A tab step that
-/// would grow the heap past it stops the page.
+/// The browser's default heap limit: 1 GiB. A tab step that would grow
+/// the heap past it stops the page. The `cellsurf` binary sets it at
+/// start-up; any other program that installs [`Counting`] (a test binary
+/// running many pages on parallel threads) has no process-wide limit until
+/// it calls [`set_limit`].
 pub const DEFAULT_LIMIT: usize = 1 << 30;
 
 static LIVE: AtomicIsize = AtomicIsize::new(0);
-static LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_LIMIT);
+static LIMIT: AtomicUsize = AtomicUsize::new(0);
 
 /// A thread adds its allocations to [`LIVE`] once they reach this much
 /// either way, so the shared counter is touched rarely: the process count
