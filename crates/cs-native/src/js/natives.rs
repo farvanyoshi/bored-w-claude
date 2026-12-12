@@ -615,6 +615,9 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let old = observed(vm).then(|| doc(vm).attr(n, &name).map(str::to_string));
     doc(vm).set_attr(n, &name, &value);
+    if name == "type" {
+        page::resanitize_input(doc(vm), n);
+    }
     if let Some(old) = old {
         record(
             vm,
@@ -635,6 +638,9 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
     let name = attr_name(vm, n, name);
     if let Some(old) = doc(vm).attr(n, &name).map(str::to_string) {
         doc(vm).remove_attr(n, &name);
+        if name == "type" {
+            page::resanitize_input(doc(vm), n);
+        }
         if observed(vm) {
             record(
                 vm,
@@ -1206,6 +1212,11 @@ fn n_set_value(vm: &mut Vm, c: &Call) -> JsResult {
             .values
             .insert(n, idx.map(|i| i.to_string()).unwrap_or_else(|| "-1".into()));
     } else {
+        let v = if p.doc.is(n, "input") {
+            page::sanitize_input(&p.doc, n, &v)
+        } else {
+            v
+        };
         p.doc.values.insert(n, v);
     }
     p.layout_dirty = true;
@@ -1963,7 +1974,11 @@ fn n_submit(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_reset(vm: &mut Vm, c: &Call) -> JsResult {
     let form = arg_node(vm, c, 0)?;
-    push_action(vm, Action::Reset(form));
+    let p = page_mut(vm);
+    page::reset_form(&mut p.doc, form);
+    p.style_dirty = true;
+    p.layout_dirty = true;
+    p.paint_dirty = true;
     Ok(Value::Undefined)
 }
 

@@ -663,6 +663,70 @@ fn form_named_properties() {
 }
 
 #[test]
+fn form_reset_restores_defaults() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<form id=f><input name=a value=1><input type=checkbox name=c checked><select name=s><option>x<option selected>y</select><textarea name=t>tt</textarea><input type=radio name=r value=1><input type=radio name=r value=2 checked></form><input name=out form=f value=o><form id=g><input name=b value=2></form><form id=h><input name=k value=k></form><script>var f = document.getElementById('f');</script>"#,
+    )]);
+    h.js("f.a.value = 'changed'; f.c.click(); f.s.selectedIndex = 0; f.t.value = 'new'; f.querySelectorAll('input[type=radio]')[0].click(); f.out.value = 'dirty'");
+    assert_eq!(
+        h.js("[f.a.value, f.c.checked, f.s.value, f.t.value, f.querySelectorAll('input[type=radio]')[0].checked, f.out.value].join('|')"),
+        "changed|false|x|new|true|dirty"
+    );
+    h.js("f.reset()");
+    assert_eq!(
+        h.js("[f.a.value, f.c.checked, f.s.value, f.t.value, f.querySelectorAll('input[type=radio]')[0].checked, f.querySelectorAll('input[type=radio]')[1].checked, f.out.value].join('|')"),
+        "1|true|y|tt|false|true|o"
+    );
+    // the reset event fires first and can see the old state; it can be cancelled
+    h.js("var g = document.getElementById('g'), h = document.getElementById('h'); var seen = ''; g.addEventListener('reset', () => { seen = g.b.value; }); g.b.value = 'keep'; g.reset()");
+    assert_eq!(h.js("seen + '/' + g.b.value"), "keep/2");
+    h.js("h.addEventListener('reset', (e) => e.preventDefault()); h.k.value = 'kept'; h.reset()");
+    assert_eq!(h.js("h.k.value"), "kept");
+}
+
+#[test]
+fn input_value_sanitization() {
+    let mut h = H::open(&[("index.html", "<body></body>")]);
+    let t = "var t = (type, v) => { const x = document.createElement('input'); x.type = type; x.value = v; return x.value; };";
+    h.js(t);
+    assert_eq!(
+        h.js("JSON.stringify([t('number', '1.5e3'), t('number', '-.5'), t('number', '1.'), t('number', '+1'), t('number', ' 1'), t('number', 'Infinity'), t('number', 'abc')])"),
+        r#"["1.5e3","-.5","","","","",""]"#
+    );
+    assert_eq!(
+        h.js("JSON.stringify([t('range', '250'), t('range', '-3'), t('range', 'abc'), t('range', '42.5')])"),
+        r#"["100","0","50","42.5"]"#
+    );
+    assert_eq!(
+        h.js("JSON.stringify([t('color', '#ABCDEF'), t('color', 'red'), t('color', '#abc')])"),
+        r##"["#abcdef","#000000","#000000"]"##
+    );
+    assert_eq!(
+        h.js("JSON.stringify([t('email', ' a@b\\n.c '), t('text', 'a\\nb\\r\\nc'), t('url', ' http://x\\n/ '), t('password', 'p\\nw'), t('tel', '1\\n2'), t('search', 's\\n')])"),
+        r#"["a@b.c","abc","http://x/","pw","12","s"]"#
+    );
+    assert_eq!(
+        h.js("JSON.stringify([t('date', '2024-02-29'), t('date', '2023-02-29'), t('date', '2024-13-01'), t('date', '999-01-01'), t('time', '12:30'), t('time', '25:00'), t('time', '12:30:15.123'), t('time', '12:30.5')])"),
+        r#"["2024-02-29","","","","12:30","","12:30:15.123",""]"#
+    );
+    // the value attribute is sanitized too, while the value is not dirty
+    assert_eq!(
+        h.js("var q = document.createElement('input'); q.type = 'number'; q.setAttribute('value', 'xyz'); JSON.stringify(q.value)"),
+        r#""""#
+    );
+    // changing the type re-sanitizes a dirty value
+    assert_eq!(
+        h.js("var y = document.createElement('input'); y.value = 'abc'; y.type = 'number'; JSON.stringify(y.value)"),
+        r#""""#
+    );
+    assert_eq!(
+        h.js("var z = document.createElement('input'); z.value = 'a\\nb'; z.type = 'number'; z.type = 'text'; JSON.stringify(z.value)"),
+        r#""""#
+    );
+}
+
+#[test]
 fn keyboard_and_forms() {
     let mut h = H::open(&[(
         "index.html",

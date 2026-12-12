@@ -209,7 +209,6 @@ impl TabCore {
                 }
             }
             Action::Submit { form, submitter } => self.submit_form(Some(form), submitter),
-            Action::Reset(f) => self.reset_form(f),
             Action::Alert(message) => {
                 self.next_dialog += 1;
                 let origin = self

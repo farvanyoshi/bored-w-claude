@@ -111,7 +111,6 @@ pub(crate) enum Action {
         form: NodeId,
         submitter: Option<NodeId>,
     },
-    Reset(NodeId),
     Alert(String),
     OpenTab(String),
     Close,
