@@ -126,6 +126,24 @@ mod tests {
     }
 
     #[test]
+    fn image_rendering_is_parsed_and_inherited() {
+        use crate::style::ImageRendering::{Auto, Pixelated};
+        let (doc, m) = styles(
+            "p,i,,;p,j,,image-rendering: crisp-edges;p,k,,image-rendering: smooth;p,l,,image-rendering: bogus",
+            "body { image-rendering: pixelated }",
+        );
+        let get = |id| {
+            m.get(doc.get_element_by_id(id).unwrap())
+                .unwrap()
+                .image_rendering
+        };
+        assert_eq!(get("i"), Pixelated, "inherited from body");
+        assert_eq!(get("j"), Pixelated, "crisp-edges is nearest-neighbour");
+        assert_eq!(get("k"), Auto, "smooth overrides the inherited value");
+        assert_eq!(get("l"), Pixelated, "an invalid value is ignored");
+    }
+
+    #[test]
     fn shorthands() {
         let (doc, m) = styles(
             "div,a,,;div,b,,;div,c,,",

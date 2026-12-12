@@ -328,6 +328,15 @@ pub enum ObjectFit {
     ScaleDown,
 }
 
+/// `image-rendering`: how an image is sampled when it is scaled.
+/// `pixelated` and `crisp-edges` are nearest-neighbour; `auto`, `smooth`
+/// and `high-quality` filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageRendering {
+    Auto,
+    Pixelated,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextDecoration {
     pub underline: bool,
@@ -416,6 +425,7 @@ pub struct ComputedStyle {
     pub caption_bottom: bool,
     pub content: Content,
     pub object_fit: ObjectFit,
+    pub image_rendering: ImageRendering,
     pub aspect_ratio: Option<f32>,
     pub rtl: bool,
     pub custom: Arc<HashMap<String, Vec<Cv>>>,
@@ -507,6 +517,7 @@ impl Default for ComputedStyle {
             caption_bottom: false,
             content: Content::Normal,
             object_fit: ObjectFit::Fill,
+            image_rendering: ImageRendering::Auto,
             aspect_ratio: None,
             rtl: false,
             custom: Arc::new(HashMap::new()),
@@ -544,6 +555,7 @@ const INHERITED: &[&str] = &[
     "word-break",
     "text-align-last",
     "quotes",
+    "image-rendering",
 ];
 
 fn kw(cv: &Cv) -> Option<String> {
@@ -974,6 +986,7 @@ impl ComputedStyle {
             break_word: parent.break_word,
             break_all: parent.break_all,
             rtl: parent.rtl,
+            image_rendering: parent.image_rendering,
             custom: parent.custom.clone(),
             ..ComputedStyle::default()
         }
@@ -1089,6 +1102,7 @@ impl ComputedStyle {
             "letter-spacing" => self.letter_spacing = src.letter_spacing,
             "word-spacing" => self.word_spacing = src.word_spacing,
             "visibility" => self.visible = src.visible,
+            "image-rendering" => self.image_rendering = src.image_rendering,
             "opacity" => self.opacity = src.opacity,
             "list-style" | "list-style-type" => self.list_style_type = src.list_style_type.clone(),
             "cursor" => self.cursor = src.cursor.clone(),
@@ -2060,6 +2074,15 @@ impl ComputedStyle {
                 _ => None,
             }
             .map(|f| self.object_fit = f)),
+            "image-rendering" => set!(match k0 {
+                Some("auto") | Some("smooth") | Some("high-quality") => {
+                    Some(self.image_rendering = ImageRendering::Auto)
+                }
+                Some("pixelated") | Some("crisp-edges") => {
+                    Some(self.image_rendering = ImageRendering::Pixelated)
+                }
+                _ => None,
+            }),
             "aspect-ratio" => {
                 let nums: Vec<f32> = items.iter().filter_map(|c| parse_number(c)).collect();
                 let ratio = match nums.as_slice() {

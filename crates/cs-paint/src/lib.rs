@@ -18,12 +18,13 @@ use std::sync::Arc;
 
 use cs_api::{Frame, Rect as IRect};
 use cs_css::style::{
-    BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, Float, ObjectFit, RadialSize,
+    BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, Float, ImageRendering, ObjectFit,
+    RadialSize,
 };
 use cs_css::Color as CssColor;
 use cs_dom::NodeId;
 use cs_font::{FontDb, FontSpec, LineMetrics};
-use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF};
+use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
 use cs_layout::{Control, FragKind, Fragment, LayoutResult, Rect};
 
 /// A decoded image (straight-alpha RGBA8).
@@ -227,6 +228,14 @@ const BROKEN_ICON: [&str; 16] = [
     ".gGGGGGGGGGGGGg.",
     ".gggggggggggggg.",
 ];
+
+/// The source sampling for an image with `image-rendering` `r`.
+fn sampling(r: ImageRendering) -> Sampling {
+    match r {
+        ImageRendering::Auto => Sampling::Smooth,
+        ImageRendering::Pixelated => Sampling::Nearest,
+    }
+}
 
 fn is_layer(f: &Fragment) -> bool {
     !matches!(
@@ -898,7 +907,12 @@ impl<'a, 'c> Painter<'a, 'c> {
             for &x in &xs {
                 let d = self.dev(Rect::new(x, y, w, h), st.fixed);
                 if self.on_screen(&d) {
-                    self.canvas.draw_image(&image, d, st.alpha);
+                    self.canvas.draw_image_sampled(
+                        &image,
+                        d,
+                        st.alpha,
+                        sampling(s.image_rendering),
+                    );
                 }
             }
         }
@@ -1039,7 +1053,12 @@ impl<'a, 'c> Painter<'a, 'c> {
                     ObjectFit::ScaleDown => fit(natural.min((cb.w / iw).min(cb.h / ih))),
                 };
                 self.canvas.push_clip(cb.round_out());
-                self.canvas.draw_image(&img.image(), dst, st.alpha);
+                self.canvas.draw_image_sampled(
+                    &img.image(),
+                    dst,
+                    st.alpha,
+                    sampling(f.style.image_rendering),
+                );
                 self.canvas.pop_clip();
             }
             FragKind::Control(c) => self.control(f, c, cb, st),
@@ -1322,6 +1341,48 @@ mod tests {
         assert_rgb(&with_alt, 1, 8, ICON_BORDER, "grey border");
         assert_rgb(&with_alt, 4, 6, ICON_SKY, "sky");
         assert_rgb(&with_alt, 6, 12, ICON_HILL, "hill");
+    }
+
+    /// A 2x2 image of four colours, upscaled to 60x60 with
+    /// `image-rendering: pixelated` (or `crisp-edges`, inherited from the
+    /// parent), gives exactly four colours, each filling its 30x30 quadrant.
+    #[test]
+    fn pixelated_upscale_is_nearest_neighbour() {
+        let quad = Arc::new(Raster {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, //
+                0, 0, 255, 255, 255, 255, 0, 255,
+            ],
+        });
+        let want = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+        let check = |html: &str| {
+            let f = render(html, 60, 60, Some(quad.clone()));
+            let mut colours: Vec<[u8; 3]> = (0..60)
+                .flat_map(|y| (0..60).map(move |x| (x, y)))
+                .map(|(x, y)| rgb(&f, x, y))
+                .collect();
+            colours.sort();
+            colours.dedup();
+            assert_eq!(colours.len(), 4, "{html}: exactly four colours");
+            for (i, c) in want.iter().enumerate() {
+                let (x0, y0) = ((i as u32 % 2) * 30, (i as u32 / 2) * 30);
+                for y in y0..y0 + 30 {
+                    for x in x0..x0 + 30 {
+                        assert_eq!(rgb(&f, x, y), *c, "{html}: quadrant {i} at {x},{y}");
+                    }
+                }
+            }
+        };
+        check(
+            "<body style='margin:0'><img style='display:block;width:60px;height:60px;\
+             image-rendering:pixelated'>",
+        );
+        check(
+            "<body style='margin:0'><div style='image-rendering:crisp-edges'>\
+             <img style='display:block;width:60px;height:60px'></div>",
+        );
     }
 
     fn db() -> &'static FontDb {

@@ -102,6 +102,16 @@ impl RectF {
     }
 }
 
+/// How [`Canvas::draw_image_sampled`] picks source pixels for a scaled image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sampling {
+    /// Bilinear when enlarging, a box average when shrinking.
+    Smooth,
+    /// The source pixel under each destination pixel's centre
+    /// (`image-rendering: pixelated`).
+    Nearest,
+}
+
 /// An image to draw (straight-alpha RGBA8).
 pub struct Image<'a> {
     pub width: u32,
@@ -505,8 +515,20 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Draw `img` scaled into `dst` (with `opacity`), clipped.
+    /// Draw `img` scaled into `dst` (with `opacity`), clipped, smoothly.
     pub fn draw_image(&mut self, img: &Image, dst: RectF, opacity: f32) {
+        self.draw_image_sampled(img, dst, opacity, Sampling::Smooth);
+    }
+
+    /// Draw `img` scaled into `dst` (with `opacity`), clipped, picking
+    /// source pixels as `sampling` says.
+    pub fn draw_image_sampled(
+        &mut self,
+        img: &Image,
+        dst: RectF,
+        opacity: f32,
+        sampling: Sampling,
+    ) {
         if img.width == 0 || img.height == 0 || dst.is_empty() {
             return;
         }
@@ -531,7 +553,10 @@ impl<'a> Canvas<'a> {
             for x in ir.x..ir.right() {
                 let u = (x as f32 + 0.5 - dst.x) * sx;
                 let v = (y as f32 + 0.5 - dst.y) * sy;
-                let c = if sx > 1.5 || sy > 1.5 {
+                let c = if sampling == Sampling::Nearest {
+                    let p = px(u.max(0.0) as u32, v.max(0.0) as u32);
+                    Color::rgba(p[0] as u8, p[1] as u8, p[2] as u8, p[3] as u8)
+                } else if sx > 1.5 || sy > 1.5 {
                     // downscale: average the source box (premultiplied)
                     let x0 = (u - sx / 2.0).max(0.0) as u32;
                     let x1 = ((u + sx / 2.0).ceil() as u32).min(img.width).max(x0 + 1);
