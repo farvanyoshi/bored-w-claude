@@ -157,7 +157,31 @@ pub fn install(vm: &mut Vm) {
         p.flags = 0;
     }
     let _ = m;
-    vm.realm.throw_type_error = vm.native("", 0, throw_type_error);
+    // %ThrowTypeError% (§10.2.4.1): one shared, frozen function.
+    let tte = vm.native("", 0, throw_type_error);
+    {
+        let o = vm.heap.get_mut(tte);
+        let keys: Vec<PropKey> = (0..o.props.len())
+            .filter_map(|i| o.props.key_at(i).cloned())
+            .collect();
+        for k in keys {
+            if let Some(p) = o.props.get_mut(&k) {
+                p.flags = 0;
+            }
+        }
+        o.extensible = false;
+    }
+    vm.realm.throw_type_error = tte;
+    // §20.2.4: poisoned `caller` / `arguments` on Function.prototype.
+    for name in ["caller", "arguments"] {
+        vm.heap.get_mut(fp).props.insert(
+            PropKey::Str(JsStr::new(name)),
+            Prop {
+                slot: Slot::Accessor(Some(tte), Some(tte)),
+                flags: CONFIGURABLE,
+            },
+        );
+    }
     let g = vm.global;
     vm.hidden(g, "Function", Value::Obj(ctor));
 }

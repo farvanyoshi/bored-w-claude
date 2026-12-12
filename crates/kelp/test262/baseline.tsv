@@ -83,11 +83,11 @@ built-ins/Error/isError	0	0	12	0	0
 built-ins/Error/prototype	30	0	35	0	0
 built-ins/FinalizationRegistry	15	0	1	0	0
 built-ins/FinalizationRegistry/prototype	24	7	0	0	0
-built-ins/Function	128	26	25	0	0
+built-ins/Function	154	0	25	0	0
 built-ins/Function/internals	3	0	5	0	0
 built-ins/Function/length	13	0	0	0	0
-built-ins/Function/prototype	263	28	18	0	0
-built-ins/GeneratorFunction	6	9	2	0	0
+built-ins/Function/prototype	273	18	18	0	0
+built-ins/GeneratorFunction	7	8	2	0	0
 built-ins/GeneratorFunction/prototype	5	1	0	0	0
 built-ins/GeneratorPrototype	1	1	0	0	0
 built-ins/GeneratorPrototype/next	14	0	0	0	0
@@ -310,7 +310,7 @@ built-ins/Temporal/PlainTime	0	0	493	0	0
 built-ins/Temporal/PlainYearMonth	0	0	509	0	0
 built-ins/Temporal/ZonedDateTime	0	0	901	0	0
 built-ins/Temporal/toStringTag	0	0	2	0	0
-built-ins/ThrowTypeError	0	13	1	0	0
+built-ins/ThrowTypeError	13	0	1	0	0
 built-ins/TypedArray	0	0	9	0	0
 built-ins/TypedArray/Symbol.species	0	2	2	0	0
 built-ins/TypedArray/from	0	0	21	0	0
@@ -354,7 +354,7 @@ built-ins/parseFloat	54	0	0	0	0
 built-ins/parseInt	55	0	0	0	0
 built-ins/undefined	8	0	0	0	0
 harness	106	5	5	0	0
-language/arguments-object	202	11	2	0	0
+language/arguments-object	209	4	2	0	0
 language/arguments-object/mapped	22	21	0	0	0
 language/arguments-object/unmapped	5	0	0	0	0
 language/asi	102	0	0	0	0
@@ -384,7 +384,7 @@ language/export	3	0	0	0	0
 language/expressions	0	0	1	0	0
 language/expressions/addition	42	0	6	0	0
 language/expressions/array	52	0	0	0	0
-language/expressions/arrow-function	44	11	0	0	0
+language/expressions/arrow-function	45	10	0	0	0
 language/expressions/arrow-function/arrow	6	1	0	0	0
 language/expressions/arrow-function/dstr	231	0	0	0	0
 language/expressions/arrow-function/forbidden-ext	5	0	0	0	0
@@ -406,7 +406,7 @@ language/expressions/bitwise-not	14	0	2	0	0
 language/expressions/bitwise-or	24	0	6	0	0
 language/expressions/bitwise-xor	24	0	6	0	0
 language/expressions/call	79	6	7	0	0
-language/expressions/class	239	12	10	0	0
+language/expressions/class	244	7	10	0	0
 language/expressions/class/accessor-name-inst	21	0	0	0	0
 language/expressions/class/accessor-name-static	21	0	0	0	0
 language/expressions/class/async-gen-method	92	7	0	0	0
@@ -439,11 +439,11 @@ language/expressions/dynamic-import/syntax	241	10	315	0	0
 language/expressions/dynamic-import/usage	108	0	0	0	0
 language/expressions/equals	39	0	8	0	0
 language/expressions/exponentiation	37	0	7	0	0
-language/expressions/function	55	14	0	0	0
+language/expressions/function	56	13	0	0	0
 language/expressions/function/dstr	186	0	0	0	0
 language/expressions/function/early-errors	4	0	0	0	0
 language/expressions/function/forbidden-ext	5	0	0	0	0
-language/expressions/generators	86	12	1	0	0
+language/expressions/generators	87	11	1	0	0
 language/expressions/generators/dstr	186	0	0	0	0
 language/expressions/generators/forbidden-ext	5	0	0	0	0
 language/expressions/greater-than	41	0	8	0	0
@@ -467,7 +467,7 @@ language/expressions/new	58	0	1	0	0
 language/expressions/new.target	14	0	0	0	0
 language/expressions/object	293	8	5	0	0
 language/expressions/object/dstr	558	0	3	0	0
-language/expressions/object/method-definition	287	16	0	0	0
+language/expressions/object/method-definition	289	14	0	0	0
 language/expressions/optional-chaining	37	1	0	0	0
 language/expressions/postfix-decrement	30	6	1	0	0
 language/expressions/postfix-increment	31	6	1	0	0
@@ -537,7 +537,7 @@ language/statements/await-using/syntax	0	0	36	0	0
 language/statements/block	15	0	2	0	0
 language/statements/block/early-errors	4	0	0	0	0
 language/statements/break	20	0	0	0	0
-language/statements/class	237	18	0	0	0
+language/statements/class	244	11	0	0	0
 language/statements/class/accessor-name-inst	21	0	0	0	0
 language/statements/class/accessor-name-static	21	0	0	0	0
 language/statements/class/arguments	2	0	0	0	0
@@ -546,7 +546,7 @@ language/statements/class/async-gen-method-static	92	7	0	0	0
 language/statements/class/async-method	32	0	0	0	0
 language/statements/class/async-method-static	32	0	0	0	0
 language/statements/class/decorator	0	0	12	0	0
-language/statements/class/definition	61	4	0	0	0
+language/statements/class/definition	62	3	0	0	0
 language/statements/class/dstr	1920	0	0	0	0
 language/statements/class/elements	1503	74	8	0	0
 language/statements/class/gen-method	29	2	0	0	0
@@ -554,7 +554,7 @@ language/statements/class/gen-method-static	29	2	0	0	0
 language/statements/class/method	18	2	0	0	0
 language/statements/class/method-static	18	2	0	0	0
 language/statements/class/name-binding	3	3	0	0	0
-language/statements/class/strict-mode	1	1	0	0	0
+language/statements/class/strict-mode	2	0	0	0	0
 language/statements/class/subclass	90	13	6	0	0
 language/statements/class/subclass-builtins	21	1	14	0	0
 language/statements/class/super	7	1	0	0	0
@@ -574,11 +574,11 @@ language/statements/for-in/dstr	32	1	0	0	0
 language/statements/for-of	128	20	34	0	0
 language/statements/for-of/dstr	547	22	0	0	0
 language/statements/for/dstr	285	0	0	0	0
-language/statements/function	212	44	0	0	0
+language/statements/function	229	27	0	0	0
 language/statements/function/dstr	186	0	0	0	0
 language/statements/function/early-errors	4	0	0	0	0
 language/statements/function/forbidden-ext	5	0	0	0	0
-language/statements/generators	64	11	0	0	0
+language/statements/generators	66	9	0	0	0
 language/statements/generators/dstr	186	0	0	0	0
 language/statements/generators/forbidden-ext	5	0	0	0	0
 language/statements/if	60	7	2	0	0

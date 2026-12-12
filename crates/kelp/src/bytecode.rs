@@ -62,7 +62,9 @@ pub enum Op {
     /// `import(specifier)`: pops the specifier, pushes a promise.
     DynamicImport,
     Callee,
-    CreateArguments,
+    /// Create the arguments object; `true` = unmapped (strict or
+    /// non-simple parameters), with a poisoned `callee`.
+    CreateArguments(bool),
     /// Array of the arguments from index n on.
     RestArgs(u32),
     /// Run the class field initializer of the current constructor.
