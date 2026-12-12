@@ -375,4 +375,63 @@ mod tests {
             "<svg viewBox=\"0 0 1 1\"><circle r=\"1\"></circle></svg><!--c--><p>x</p>"
         );
     }
+
+    #[test]
+    fn foreign_end_tags_are_lowercased() {
+        assert_eq!(body_dump("<svg></BR>x"), "<svg></svg><br>x");
+        assert_eq!(body_dump("<svg></P>x"), "<svg></svg><p></p>x");
+    }
+
+    #[test]
+    fn foreign_breakout_start_tag_is_lowercased() {
+        assert_eq!(
+            body_dump("<svg><DIV CLASS=a>x"),
+            "<svg></svg><div class=\"a\">x</div>"
+        );
+    }
+
+    #[test]
+    fn foreign_end_tag_stops_at_integration_point() {
+        assert_eq!(
+            body_dump("<svg><foreignObject></p>"),
+            "<svg><foreignObject><p></p></foreignObject></svg>"
+        );
+        assert_eq!(body_dump("<math><mi></p>"), "<math><mi><p></p></mi></math>");
+    }
+
+    #[test]
+    fn noscript_fragment_with_scripting_is_rawtext() {
+        let mut doc = Document::new();
+        doc.scripting = true;
+        let ns = doc.create_element("noscript", cs_dom::Namespace::Html, vec![]);
+        let kids = parse_fragment(&mut doc, ns, "<b>x</b>&amp;");
+        assert_eq!(kids.len(), 1);
+        assert_eq!(doc.text(kids[0]), Some("<b>x</b>&amp;"));
+        for k in kids {
+            doc.append_child(ns, k);
+        }
+        assert_eq!(serialize::inner_html(&doc, ns), "<b>x</b>&amp;");
+    }
+
+    #[test]
+    fn adoption_scope_respects_namespace_boundaries() {
+        // svg title is a scope boundary: </b> inside it cannot close the outer b
+        assert_eq!(
+            body_dump("<b><svg><title></b>x"),
+            "<b><svg><title>x</title></svg></b>"
+        );
+        // an HTML element named foreignObject is not a boundary
+        assert_eq!(
+            body_dump("<b><foreignObject></b>x"),
+            "<b><foreignobject></foreignobject></b>x"
+        );
+    }
+
+    #[test]
+    fn integration_point_content_follows_html_rules() {
+        assert_eq!(
+            body_dump("<svg><foreignObject><SPAN CLASS=a>x</SPAN>"),
+            "<svg><foreignObject><span class=\"a\">x</span></foreignObject></svg>"
+        );
+    }
 }

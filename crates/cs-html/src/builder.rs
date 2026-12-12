@@ -339,12 +339,7 @@ impl Parser {
             // the tokenizer reads names and CDATA the foreign way exactly
             // while the current node is foreign (a plain end tag can pop
             // an svg or math element without passing the foreign branch)
-            self.tokenizer.foreign = self
-                .open
-                .last()
-                .and_then(|&n| doc.element(n))
-                .map(|e| e.ns != Namespace::Html)
-                .unwrap_or(false);
+            self.sync_foreign(doc);
             if let Some(s) = self.pending_script.take() {
                 return Step::Script(s);
             }
@@ -481,28 +476,37 @@ impl Parser {
     }
 
     fn in_scope_with(&self, doc: &Document, name: &str, extra: &[&str]) -> bool {
-        const BASE: &[&str] = &[
-            "applet",
-            "caption",
-            "html",
-            "table",
-            "td",
-            "th",
-            "marquee",
-            "object",
-            "template",
-            "foreignObject",
-        ];
         for &n in self.open.iter().rev() {
             let t = doc.tag(n).unwrap_or("");
             if t == name {
                 return true;
             }
-            if BASE.contains(&t) || extra.contains(&t) {
+            if is_scope_boundary(doc, n) || (extra.contains(&t) && is_html(doc, n)) {
                 return false;
             }
         }
         false
+    }
+
+    /// Pop foreign elements until the current node is an HTML element or an
+    /// integration point, then resync the tokenizer's foreign flag.
+    fn leave_foreign(&mut self, doc: &Document) {
+        while let Some(&n) = self.open.last() {
+            if is_html(doc, n) || is_integration_point(doc, n) {
+                break;
+            }
+            self.open.pop();
+        }
+        self.sync_foreign(doc);
+    }
+
+    /// The tokenizer keeps names case-sensitive only while the current node
+    /// is foreign content proper (not at an integration point).
+    fn sync_foreign(&mut self, doc: &Document) {
+        self.tokenizer.foreign = self
+            .open
+            .last()
+            .is_some_and(|&n| !is_html(doc, n) && !is_integration_point(doc, n));
     }
 
     fn in_scope(&self, doc: &Document, name: &str) -> bool {
@@ -650,7 +654,7 @@ impl Parser {
 
     // ----------------------------------------------------------- dispatch
 
-    fn process(&mut self, doc: &mut Document, tok: Token) {
+    fn process(&mut self, doc: &mut Document, mut tok: Token) {
         if self.head_pushed && !self.mode_raw {
             if let Some(h) = self.head {
                 if let Some(p) = self.open.iter().position(|&n| n == h) {
@@ -695,8 +699,12 @@ impl Parser {
         // foreign content (svg/math): keep it simple
         if let Some(&cur) = self.open.last() {
             if let Some(e) = doc.element(cur) {
-                if e.ns != Namespace::Html {
-                    match &tok {
+                // start tags and text at an integration point follow the
+                // HTML rules
+                let html_rules = is_integration_point(doc, cur)
+                    && matches!(tok, Token::StartTag { .. } | Token::Text(_));
+                if e.ns != Namespace::Html && !html_rules {
+                    match tok.clone() {
                         Token::StartTag {
                             name,
                             attrs,
@@ -750,39 +758,36 @@ impl Parser {
                             );
                             if !breakout {
                                 let ns = e.ns;
-                                self.insert_element(doc, name, attrs.clone(), ns);
-                                if *self_closing {
+                                self.insert_element(doc, &name, attrs, ns);
+                                if self_closing {
                                     self.open.pop();
                                 }
+                                self.sync_foreign(doc);
                                 return;
                             }
-                            // pop out of foreign content
-                            while self
-                                .open
-                                .last()
-                                .and_then(|&n| doc.element(n))
-                                .map(|e| e.ns != Namespace::Html)
-                                .unwrap_or(false)
-                            {
-                                self.open.pop();
-                            }
-                            self.tokenizer.foreign = false;
+                            // pop out of foreign content (stopping at an
+                            // integration point); reprocessed as HTML, so
+                            // names are lowercased
+                            self.leave_foreign(doc);
+                            tok = Token::StartTag {
+                                name: name.to_ascii_lowercase(),
+                                attrs: attrs
+                                    .into_iter()
+                                    .map(|a| Attr {
+                                        name: a.name.to_ascii_lowercase(),
+                                        value: a.value,
+                                    })
+                                    .collect(),
+                                self_closing,
+                            };
                         }
                         Token::EndTag { name } => {
                             let lname = name.to_ascii_lowercase();
                             if lname == "br" || lname == "p" {
                                 // `</br>` and `</p>` leave foreign content
                                 // and are handled as in HTML
-                                while self
-                                    .open
-                                    .last()
-                                    .and_then(|&n| doc.element(n))
-                                    .map(|e| e.ns != Namespace::Html)
-                                    .unwrap_or(false)
-                                {
-                                    self.open.pop();
-                                }
-                                self.tokenizer.foreign = false;
+                                self.leave_foreign(doc);
+                                tok = Token::EndTag { name: lname };
                             } else if let Some(pos) = self.open.iter().rposition(|&n| {
                                 doc.tag(n)
                                     .map(|t| t.eq_ignore_ascii_case(&lname))
@@ -794,18 +799,15 @@ impl Parser {
                                     .unwrap_or(false)
                                 {
                                     self.open.truncate(pos);
-                                    self.tokenizer.foreign = self
-                                        .open
-                                        .last()
-                                        .and_then(|&n| doc.element(n))
-                                        .map(|e| e.ns != Namespace::Html)
-                                        .unwrap_or(false);
+                                    self.sync_foreign(doc);
                                     return;
                                 }
                             }
+                            if let Token::EndTag { name } = &mut tok {
+                                name.make_ascii_lowercase();
+                            }
                         }
                         Token::Text(t) => {
-                            let t = t.clone();
                             self.insert_text(doc, &t);
                             return;
                         }
@@ -1290,18 +1292,6 @@ impl Parser {
     /// The adoption agency algorithm for an end tag of formatting element
     /// `subject` (WHATWG HTML, "in body" insertion mode).
     fn adoption_agency(&mut self, doc: &mut Document, subject: &str) {
-        const SCOPE_BASE: &[&str] = &[
-            "applet",
-            "caption",
-            "html",
-            "table",
-            "td",
-            "th",
-            "marquee",
-            "object",
-            "template",
-            "foreignObject",
-        ];
         if let Some(&cur) = self.open.last() {
             if doc.is(cur, subject)
                 && !self
@@ -1339,7 +1329,7 @@ impl Parser {
                     in_scope = true;
                     break;
                 }
-                if SCOPE_BASE.contains(&doc.tag(n).unwrap_or("")) {
+                if is_scope_boundary(doc, n) {
                     break;
                 }
             }
@@ -1724,6 +1714,7 @@ impl Parser {
             "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script" => {
                 p.tokenizer.set_raw(&ctx_tag, RawKind::RawText)
             }
+            "noscript" if scripting => p.tokenizer.set_raw(&ctx_tag, RawKind::RawText),
             _ => {}
         }
         p.reset_mode(doc);
@@ -1733,7 +1724,8 @@ impl Parser {
         if matches!(
             ctx_tag.as_str(),
             "title" | "textarea" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script"
-        ) {
+        ) || (scripting && ctx_tag == "noscript")
+        {
             // raw context: the whole input is text
             let t = doc.create_text(&crate::tokenizer::preprocess(crate::tokenizer::clip(
                 html,
@@ -1752,5 +1744,54 @@ impl Parser {
             doc.detach(k);
         }
         kids
+    }
+}
+
+fn is_html(doc: &Document, n: NodeId) -> bool {
+    doc.element(n).is_some_and(|e| e.ns == Namespace::Html)
+}
+
+/// MathML text integration points and HTML integration points.
+fn is_integration_point(doc: &Document, n: NodeId) -> bool {
+    let Some(e) = doc.element(n) else {
+        return false;
+    };
+    match e.ns {
+        Namespace::Html => false,
+        Namespace::Svg => matches!(e.name.as_str(), "foreignObject" | "desc" | "title"),
+        Namespace::MathMl => match e.name.as_str() {
+            "mi" | "mo" | "mn" | "ms" | "mtext" => true,
+            "annotation-xml" => e.attr("encoding").is_some_and(|v| {
+                v.eq_ignore_ascii_case("text/html")
+                    || v.eq_ignore_ascii_case("application/xhtml+xml")
+            }),
+            _ => false,
+        },
+    }
+}
+
+/// The boundary elements of the "has an element in scope" algorithm.
+fn is_scope_boundary(doc: &Document, n: NodeId) -> bool {
+    let Some(e) = doc.element(n) else {
+        return false;
+    };
+    match e.ns {
+        Namespace::Html => matches!(
+            e.name.as_str(),
+            "applet"
+                | "caption"
+                | "html"
+                | "table"
+                | "td"
+                | "th"
+                | "marquee"
+                | "object"
+                | "template"
+        ),
+        Namespace::Svg => matches!(e.name.as_str(), "foreignObject" | "desc" | "title"),
+        Namespace::MathMl => matches!(
+            e.name.as_str(),
+            "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"
+        ),
     }
 }
