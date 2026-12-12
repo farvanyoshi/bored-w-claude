@@ -3,6 +3,7 @@
 //! are self-hosted in `prelude.js`.
 
 pub mod array;
+pub mod arraybuffer;
 pub mod collections;
 pub mod date;
 pub mod error;
@@ -208,6 +209,7 @@ pub fn install(vm: &mut Vm) {
     math::install(vm);
     json::install(vm);
     crate::promise::install(vm);
+    arraybuffer::install(vm);
     global::install(vm);
     crate::prelude::install(vm);
 }

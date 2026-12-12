@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod binary;
 pub mod builtins;
 pub mod bytecode;
 pub mod compiler;

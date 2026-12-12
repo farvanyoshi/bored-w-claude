@@ -159,6 +159,20 @@ intrinsics!(
     regexp_proto,
     date_proto,
     arraybuffer_proto,
+    arraybuffer_ctor,
+    dataview_proto,
+    typedarray_proto,
+    typedarray_ctor,
+    ta_int8,
+    ta_uint8,
+    ta_uint8c,
+    ta_int16,
+    ta_uint16,
+    ta_int32,
+    ta_uint32,
+    ta_float16,
+    ta_float32,
+    ta_float64,
     object_ctor,
     function_ctor,
     array_ctor,
@@ -362,6 +376,9 @@ pub struct Vm {
     /// Checked with the deadline: over it, a collection is asked for, and
     /// if that does not help the script is stopped with "Out of memory".
     pub over_memory: Option<fn() -> bool>,
+    /// The embedder's budget for one big allocation (an ArrayBuffer):
+    /// true when `n` more bytes would take the process over it.
+    pub would_exceed: Option<fn(usize) -> bool>,
     /// Checks in a row that found the process over the budget; the first
     /// asks for a collection, and a few more give it time to run.
     memory_pressed: u8,
@@ -474,6 +491,7 @@ impl Vm {
             max_string_len: MAX_STRING_LEN,
             terminating: false,
             over_memory: None,
+            would_exceed: None,
             memory_pressed: 0,
             call_ticks: 0,
             stats: Stats::default(),

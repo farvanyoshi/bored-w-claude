@@ -80,6 +80,11 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
             return namespace_define(vm, o, &key, &d);
         }
     }
+    if matches!(vm.heap.get(o).kind, Kind::TypedArray(_)) {
+        if let Some(n) = crate::binary::canonical_numeric(&key) {
+            return typed_array_define(vm, o, n, d);
+        }
+    }
     let existing = vm.get_own(o, &key);
     let is_accessor = d.get.is_some() || d.set.is_some();
     let fobj = |v: &Option<Value>| v.as_ref().and_then(|x| x.as_obj());
@@ -208,6 +213,23 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
         return Ok(vm.define_own(o, key, new));
     }
     vm.heap.get_mut(o).props.insert(key, new);
+    Ok(true)
+}
+
+/// A typed array's [[DefineOwnProperty]] for a canonical numeric key.
+fn typed_array_define(vm: &mut Vm, o: ObjRef, n: f64, d: Desc) -> Result<bool, Value> {
+    if !vm.ta_is_valid(o, n)
+        || d.configurable == Some(false)
+        || d.enumerable == Some(false)
+        || d.get.is_some()
+        || d.set.is_some()
+        || d.writable == Some(false)
+    {
+        return Ok(false);
+    }
+    if let Some(v) = &d.value {
+        vm.ta_set_numeric(o, n, v)?;
+    }
     Ok(true)
 }
 

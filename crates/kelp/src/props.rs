@@ -3,6 +3,7 @@
 //! `[[OwnPropertyKeys]]`, including array, string and (lazy) function
 //! exotics.
 
+use crate::binary::canonical_numeric;
 use crate::object::*;
 use crate::value::*;
 use crate::vm::{ErrKind, JsResult, Vm};
@@ -47,6 +48,14 @@ impl Vm {
                     }
                 } else if *key == self.names.length {
                     return Some(Prop::data(Value::Num(s.len() as f64), 0));
+                }
+            }
+            Kind::TypedArray(_) => {
+                if let Some(n) = canonical_numeric(key) {
+                    return match self.ta_get_numeric(o, n) {
+                        Value::Undefined => None,
+                        v => Some(Prop::data(v, WEC)),
+                    };
                 }
             }
             Kind::Namespace(m) => {
@@ -123,6 +132,12 @@ impl Vm {
                         ErrKind::Reference,
                         format!("Cannot access '{k}' before initialization"),
                     );
+                }
+            }
+            if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
+                // integer-indexed exotic [[Get]]: no prototype lookup
+                if let Some(n) = canonical_numeric(key) {
+                    return Ok(self.ta_get_numeric(c, n));
                 }
             }
             if let Some(p) = self.get_own(c, key) {
@@ -235,6 +250,8 @@ impl Vm {
                                     return Ok(x.clone());
                                 }
                             }
+                        } else if let Some(x) = self.ta_fast_get(*o, i) {
+                            return Ok(x);
                         }
                     }
                     Value::Str(s) if i < s.len() => {
@@ -278,6 +295,17 @@ impl Vm {
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
+            if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
+                if let Some(n) = canonical_numeric(&key) {
+                    if Some(c) == recv {
+                        self.ta_set_numeric(c, n, &val)?;
+                        return Ok(true);
+                    }
+                    if !self.ta_is_valid(c, n) {
+                        return Ok(true);
+                    }
+                }
+            }
             if let Some(p) = self.get_own(c, &key) {
                 match p.slot {
                     Slot::Data(_) => {
@@ -401,6 +429,10 @@ impl Vm {
         if let (Value::Obj(o), Value::Num(n)) = (v, k) {
             let i = *n as usize;
             if i as f64 == *n {
+                if let (Kind::TypedArray(_), Value::Num(x)) = (&self.heap.get(*o).kind, &val) {
+                    self.ta_write(*o, i, *x);
+                    return Ok(());
+                }
                 let obj = self.heap.get_mut(*o);
                 if obj.elem_flags == WEC {
                     let ext = obj.extensible;
@@ -425,6 +457,17 @@ impl Vm {
     pub fn define_own(&mut self, o: ObjRef, key: PropKey, p: Prop) -> bool {
         if self.heap.get(o).lazy && Self::is_lazy_key(&key) {
             self.materialize(o);
+        }
+        if matches!(self.heap.get(o).kind, Kind::TypedArray(_)) {
+            if let Some(n) = canonical_numeric(&key) {
+                // integer-indexed exotic [[DefineOwnProperty]] (a complete
+                // descriptor; partial ones go through define_from_desc)
+                if !self.ta_is_valid(o, n) || p.flags != WEC {
+                    return false;
+                }
+                let Slot::Data(v) = p.slot else { return false };
+                return self.ta_set_numeric(o, n, &v).is_ok();
+            }
         }
         let is_length = key == self.names.length;
         let obj = self.heap.get_mut(o);
@@ -581,6 +624,11 @@ impl Vm {
         if self.heap.get(o).lazy && Self::is_lazy_key(key) {
             self.materialize(o);
         }
+        if matches!(self.heap.get(o).kind, Kind::TypedArray(_)) {
+            if let Some(n) = canonical_numeric(key) {
+                return !self.ta_is_valid(o, n);
+            }
+        }
         let is_length = *key == self.names.length;
         let obj = self.heap.get_mut(o);
         let ef = obj.elem_flags;
@@ -653,6 +701,11 @@ impl Vm {
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
+            if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
+                if let Some(n) = canonical_numeric(key) {
+                    return self.ta_is_valid(c, n);
+                }
+            }
             if self.get_own(c, key).is_some() {
                 return true;
             }
@@ -687,6 +740,10 @@ impl Vm {
             Kind::String(s) => {
                 idx.extend(0..s.len() as u32);
                 strs.push(self.names.length.clone());
+            }
+            Kind::TypedArray(t) => {
+                let n = self.ta_len(t).unwrap_or(0);
+                idx.extend(0..n as u32);
             }
             _ => {}
         }
