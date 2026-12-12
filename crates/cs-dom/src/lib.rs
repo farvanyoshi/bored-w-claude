@@ -87,6 +87,10 @@ pub struct Document {
     /// Form control state that is not reflected in attributes.
     pub values: HashMap<NodeId, String>,
     pub checked: HashMap<NodeId, bool>,
+    /// `<template>` element -> its contents (a detached fragment: it is
+    /// not a child of the template, so the template renders nothing and
+    /// selectors and queries of the document never see inside it).
+    pub template_contents: HashMap<NodeId, NodeId>,
 }
 
 impl Default for Document {
@@ -118,6 +122,35 @@ impl Document {
             scripting: false,
             values: HashMap::new(),
             checked: HashMap::new(),
+            template_contents: HashMap::new(),
+        }
+    }
+
+    /// The contents fragment of an HTML `<template>` element, if it has one.
+    pub fn template_content(&self, id: NodeId) -> Option<NodeId> {
+        self.template_contents.get(&id).copied()
+    }
+
+    /// The contents fragment of the HTML `<template>` element `id`, made
+    /// on first use. `None` for any other node.
+    pub fn ensure_template_content(&mut self, id: NodeId) -> Option<NodeId> {
+        if !self.is(id, "template") {
+            return None;
+        }
+        if let Some(c) = self.template_content(id) {
+            return Some(c);
+        }
+        let f = self.create_fragment();
+        self.template_contents.insert(id, f);
+        Some(f)
+    }
+
+    /// What `innerHTML` and the serializer walk: a template's contents,
+    /// otherwise the children.
+    pub fn serial_children(&self, id: NodeId) -> Vec<NodeId> {
+        match self.template_content(id) {
+            Some(c) => self.children(c).collect(),
+            None => self.children(id).collect(),
         }
     }
 
@@ -469,6 +502,11 @@ impl Document {
                 self.append_child(dst, c);
                 stack.push((k, c));
             }
+            if let Some(tc) = self.template_content(src) {
+                let f = self.create_fragment();
+                self.template_contents.insert(dst, f);
+                stack.push((tc, f));
+            }
         }
         root
     }
@@ -488,6 +526,11 @@ impl Document {
                 let c = self.alloc(src.node(k).data.clone());
                 self.append_child(d, c);
                 stack.push((k, c));
+            }
+            if let Some(tc) = src.template_content(s) {
+                let f = self.create_fragment();
+                self.template_contents.insert(d, f);
+                stack.push((tc, f));
             }
         }
         root

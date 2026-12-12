@@ -935,9 +935,9 @@ the pages now match.
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
 | W6 | no SVG geometry | dom/innerhtml, paint/images | 6 |
 | W7 | no MathML display types or layout | dom/innerhtml | later |
-| W8 | `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
-| W9 | `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
-| W10 | no `:has()` | dom/selectors | 5 |
+| W8 | **Fixed** (fixed: `template.content` is a detached fragment (`Document::template_contents`), the tree builder has an "in template" mode). Was: `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
+| W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
+| W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |
 | W11 | `String.prototype.normalize` doesn't decompose (NFD/NFKD tables) | js/strings | 7 |
 | W12 | no BigInt, Proxy, ArrayBuffer, typed arrays, DataView | js/numbers, js/proxy-reflect, js/typed-arrays | 7 |
 | W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
@@ -945,7 +945,7 @@ the pages now match.
 | W15 | fixed (same whole-pixel font metrics and floored half-leading as W14) | paint/backgrounds, paint/borders | done |
 | W16 | gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns paint differently | paint/backgrounds, paint/borders | 6 |
 | W17 | ~~broken image with alt text keeps its size~~ fixed (shrink-to-fit inline-block with the text and 16px for the icon); left: the broken-image icon is not drawn (pixels line in the TSV) | paint/images | done |
-| W18 | CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
+| W18 | **Fixed** (fixed: `el.style` keeps longhands (shorthands expand and compose again), `cssText` is re-serialized with `;`). Was: CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
 
 After A1–A4 (all done): direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then

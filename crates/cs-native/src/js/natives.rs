@@ -455,6 +455,21 @@ fn n_text(vm: &mut Vm, c: &Call) -> JsResult {
     })
 }
 
+/// `innerText`: the rendered text (needs current style), or null when the
+/// element is not being rendered.
+fn n_inner_text(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    flush(vm);
+    let p = page_mut(vm);
+    let Some(styles) = p.styles.as_ref() else {
+        return Ok(Value::Null);
+    };
+    Ok(match super::innertext::inner_text(&p.doc, styles, n) {
+        Some(t) => s(&t),
+        None => Value::Null,
+    })
+}
+
 fn n_set_text(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let t = if c.arg(1).is_nullish() {
@@ -946,19 +961,34 @@ fn n_outer_html(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(s(&cs_html::serialize::outer_html(doc(vm), n)))
 }
 
-fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
+/// `template.content`: the contents fragment (made on first use).
+fn n_template_content(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
+    match doc(vm).ensure_template_content(n) {
+        Some(f) => Ok(wrap(vm, f)),
+        None => Ok(Value::Null),
+    }
+}
+
+fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
+    let mut n = arg_node(vm, c, 0)?;
     let html = arg_str(vm, c, 1)?;
     markup_fits(vm, &html)?;
     let d = doc(vm);
+    // on a template, the contents are replaced; the context is the template
+    let mut template = None;
+    if let Some(f) = d.ensure_template_content(n) {
+        template = Some(n);
+        n = f;
+    }
     let removed: Vec<NodeId> = d.children(n).collect();
     for &k in &removed {
         d.detach(k);
     }
-    let context = if matches!(d.node(n).data, NodeData::Element(_)) {
-        n
-    } else {
-        d.body().unwrap_or(n)
+    let context = match template {
+        Some(t) => t,
+        None if matches!(d.node(n).data, NodeData::Element(_)) => n,
+        None => d.body().unwrap_or(n),
     };
     let nodes = cs_html::parse_fragment(d, context, &html);
     for &k in &nodes {
@@ -2027,6 +2057,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("prev", 1, n_prev),
         ("kids", 2, n_kids),
         ("text", 1, n_text),
+        ("innerText", 1, n_inner_text),
         ("setText", 2, n_set_text),
         ("contains", 2, n_contains),
         ("connected", 1, n_connected),
@@ -2051,6 +2082,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("innerHTML", 1, n_inner_html),
         ("outerHTML", 1, n_outer_html),
         ("setInnerHTML", 2, n_set_inner_html),
+        ("templateContent", 1, n_template_content),
         ("fragmentHTML", 2, n_fragment_html),
         ("query", 3, n_query),
         ("matches", 2, n_matches),

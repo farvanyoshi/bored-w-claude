@@ -16,6 +16,7 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
+mod innertext;
 pub(crate) mod modules;
 mod natives;
 mod net;

@@ -2888,3 +2888,145 @@ fn load_settled_reports_whether_the_page_settled() {
         "a page waiting on a hung stylesheet should time out"
     );
 }
+
+#[test]
+fn template_contents_are_a_separate_fragment() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<body><template id=t><p class=in>a</p><b>b</b></template><div id=d></div>",
+    )]);
+    let t = "document.getElementById('t')";
+    assert_eq!(
+        h.js(&format!(
+            "{t}.childNodes.length + ',' + {t}.content.childNodes.length + ',' + ({t}.content.nodeType)"
+        )),
+        "0,2,11"
+    );
+    assert_eq!(h.js("document.querySelector('.in')"), "null");
+    assert_eq!(
+        h.js(&format!("{t}.content.querySelector('.in').textContent")),
+        "a"
+    );
+    assert_eq!(h.js(&format!("{t}.content === {t}.content")), "true");
+    assert_eq!(
+        h.js(&format!("{t}.innerHTML")),
+        "<p class=\"in\">a</p><b>b</b>"
+    );
+    h.js(&format!("{t}.innerHTML = '<i>x</i><tr><td>c'"));
+    assert_eq!(h.js(&format!("{t}.content.childNodes.length")), "2");
+    h.js(&format!("{t}.innerHTML = '<tr><td>c</td></tr>'"));
+    assert_eq!(
+        h.js(&format!(
+            "{t}.content.firstChild.nodeName + {t}.childNodes.length"
+        )),
+        "TR0"
+    );
+    // a clone keeps the contents apart; so does importNode
+    assert_eq!(
+        h.js(&format!(
+            "const c = {t}.cloneNode(true); c.content !== {t}.content && c.innerHTML + c.content.childNodes.length"
+        )),
+        "<tr><td>c</td></tr>1"
+    );
+    assert_eq!(
+        h.js(&format!(
+            "document.importNode({t}, true).content.firstChild.nodeName"
+        )),
+        "TR"
+    );
+    assert_eq!(
+        h.js(&format!("{t}.cloneNode(false).content.childNodes.length")),
+        "0"
+    );
+    // a created template works the same; its contents can be adopted
+    h.js("const n = document.createElement('template'); n.innerHTML = '<span>q</span>'; document.getElementById('d').appendChild(n.content.cloneNode(true))");
+    assert_eq!(
+        h.js("document.getElementById('d').innerHTML"),
+        "<span>q</span>"
+    );
+    assert_eq!(
+        h.js("getComputedStyle(document.getElementById('t')).display"),
+        "none"
+    );
+}
+
+#[test]
+fn inner_text_is_the_rendered_text() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<style>.u{text-transform:uppercase}.g{visibility:hidden}.c{text-transform:capitalize}</style>\
+<body><div id=a>  a <b>b</b>\n<i style='display:none'>hidden</i><span>  c  </span></div>\
+<div id=p><p>one</p><p>two<br>three</p>tail</div>\
+<div id=t><table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table></div>\
+<div id=w>x <span class=u>up  per</span> <span class=g>gone</span> y</div>\
+<pre id=r>  keep\n  this  </pre>\
+<div id=bl><div>1</div><div>2</div><span>3</span> <span>4</span></div>\
+<div id=cap class=c>hello wORLD <b>nested word</b></div>\
+<div id=l>a<ul><li>x</li><li>y</li></ul>b</div>",
+    )]);
+    let it = |h: &mut H, id: &str| {
+        h.js(&format!(
+            "JSON.stringify(document.getElementById('{id}').innerText)"
+        ))
+    };
+    assert_eq!(it(&mut h, "a"), r#""a b c""#);
+    assert_eq!(it(&mut h, "p"), r#""one\n\ntwo\nthree\n\ntail""#);
+    assert_eq!(it(&mut h, "t"), r#""a\tb\nc\td""#);
+    assert_eq!(it(&mut h, "w"), r#""x UP PER y""#);
+    assert_eq!(it(&mut h, "r"), r#""  keep\n  this  ""#);
+    assert_eq!(it(&mut h, "bl"), r#""1\n2\n3 4""#);
+    assert_eq!(it(&mut h, "cap"), r#""Hello WORLD Nested Word""#);
+    assert_eq!(it(&mut h, "l"), r#""a\nx\ny\nb""#);
+    // not rendered: the text content; a detached element too
+    assert_eq!(
+        h.js("const e = document.createElement('div'); e.innerHTML = 'a <b>b</b>\\n c'; JSON.stringify(e.innerText)"),
+        r#""a b\n c""#
+    );
+    assert_eq!(
+        h.js("JSON.stringify(document.querySelector('i').innerText)"),
+        r#""hidden""#
+    );
+    // the setter: text and <br>
+    h.js("const a = document.getElementById('a'); a.innerText = 'x\\ny\\r\\nz'");
+    assert_eq!(
+        h.js("document.getElementById('a').innerHTML"),
+        "x<br>y<br>z"
+    );
+    h.js("document.getElementById('a').innerText = ''");
+    assert_eq!(h.js("document.getElementById('a').childNodes.length"), "0");
+}
+
+#[test]
+fn style_declarations_expand_and_compose_shorthands() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<p id=p style='color: red; margin: 1px 2px'>p</p><div id=d></div>",
+    )]);
+    assert_eq!(
+        h.js("const s = document.getElementById('p').style; [s.marginLeft, s.marginTop, s.margin, s.length, s.cssText].join('|')"),
+        "2px|1px|1px 2px|5|color: red; margin: 1px 2px;"
+    );
+    assert_eq!(
+        h.js("s.marginLeft = '3px'; s.cssText"),
+        "color: red; margin: 1px 2px 1px 3px;"
+    );
+    assert_eq!(h.js("s.removeProperty('margin'); s.cssText"), "color: red;");
+    assert_eq!(
+        h.js("const d = document.getElementById('d').style; d.border = '1px solid red'; [d.borderTopWidth, d.borderLeftColor, d.border, d.borderWidth, d.cssText].join('|')"),
+        "1px|red|1px solid red|1px|border: 1px solid red;"
+    );
+    assert_eq!(
+        h.js("d.borderTopColor = 'blue'; [d.border === '', d.borderStyle, d.cssText].join('|')"),
+        "true|solid|border-width: 1px; border-style: solid; border-color: blue red red;"
+    );
+    assert_eq!(
+        h.js("d.cssText = ''; d.paddingTop = '1px'; d.paddingBottom = '1px'; d.paddingLeft = '2px'; const a = d.padding === ''; d.paddingRight = '2px'; a + d.padding"),
+        "true1px 2px"
+    );
+    assert_eq!(
+        h.js(
+            "d.cssText = 'margin: 1px !important'; d.getPropertyPriority('margin-top') + d.cssText"
+        ),
+        "important".to_string() + "margin: 1px !important;"
+    );
+}

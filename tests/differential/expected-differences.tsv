@@ -22,12 +22,8 @@ dom/forms	console	line 4:	A4-W2: no named form controls on the form (form.a) or 
 dom/forms	console	line 5:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
 dom/forms	console	line 6:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
 dom/forms	console	line 7:	A4-W2: no named form controls on the form (form.a) or in form.elements; the rest of the script never runs
-dom/cssom	console	line 1:	A4-W18: CSSOM: longhands are not read back from a shorthand (marginLeft of margin), cssText lacks the trailing ';'
-dom/innerhtml	console	line 5:	A4-W8: <template> children are parsed into the element, not its content fragment
 dom/innerhtml	box	circle[0]	A4-W6: no SVG geometry (stage 6)
 dom/innerhtml	box	math[2]	A4-W7: MathML elements have no math display types or layout
-dom/selectors	console	line 5:	A4-W10: :has() is not supported
-dom/text	console	line 2:	A4-W9: innerText returns textContent (no rendered-text algorithm)
 paint/backgrounds	pixels	*	A4-W16: gradients and content-box backgrounds are painted differently
 paint/borders	pixels	*	A4-W16: ridge and groove are drawn as outset and inset (recorded); dotted and dashed patterns differ
 paint/images	console	Failed to load resource	A4-W19: the native engine reports a failed image in the console; CEF does not pass network errors to the console (not a bug)

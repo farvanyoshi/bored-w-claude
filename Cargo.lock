@@ -308,6 +308,7 @@ name = "cs-css"
 version = "0.1.0"
 dependencies = [
  "cs-dom",
+ "cs-html",
 ]
 
 [[package]]
