@@ -121,6 +121,7 @@ fn to_string(vm: &mut Vm, c: &Call) -> JsResult {
             };
             format!("function {n}() {{ [native code] }}")
         }
+        Kind::Proxy(p) if p.callable => "function () { [native code] }".to_string(),
         _ => {
             return vm.type_error("Function.prototype.toString requires that 'this' be a Function")
         }

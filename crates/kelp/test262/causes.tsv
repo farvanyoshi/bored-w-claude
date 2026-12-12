@@ -16,7 +16,6 @@
 *	BigUint64Array is not defined	BigInt64Array and BigUint64Array are missing (they need BigInt)	later
 DataView/prototype/getBig	*	BigInt64Array and BigUint64Array are missing (they need BigInt)	later	`DataView.prototype.getBigInt64` and friends.
 DataView/prototype/setBig	*	BigInt64Array and BigUint64Array are missing (they need BigInt)	later
-*	Proxy is not defined	Proxy is missing	stage 7
 *	BigInt is not defined	BigInt is missing	later	BigInt literals are read as Numbers; a real BigInt type is not planned yet.
 *	'with' statements are not supported	`with` is not implemented	next	Needs object environments in the resolver; sloppy code only.
 

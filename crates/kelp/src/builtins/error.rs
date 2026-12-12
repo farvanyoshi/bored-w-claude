@@ -21,7 +21,7 @@ fn make(vm: &mut Vm, c: &Call, default_proto: ObjRef) -> Result<ObjRef, Value> {
     // options.cause
     if let Value::Obj(opts) = c.arg(1) {
         let ck = vm.names.cause.clone();
-        if vm.has_property(opts, &ck) {
+        if vm.has_property(opts, &ck)? {
             let cause = vm.get_prop(opts, &ck, &Value::Obj(opts))?;
             vm.heap.get_mut(e).props.insert(ck, Prop::data(cause, WC));
         }

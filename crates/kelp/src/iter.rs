@@ -441,7 +441,7 @@ impl Vm {
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
-            for k in self.own_keys(c) {
+            for k in self.own_keys(c)? {
                 if let PropKey::Str(s) = &k {
                     if seen.insert(k.clone()) {
                         if let Some(p) = self.get_own_checked(c, &k)? {
@@ -452,7 +452,7 @@ impl Vm {
                     }
                 }
             }
-            cur = self.heap.get(c).proto;
+            cur = self.get_prototype_of(c)?;
             depth += 1;
             if depth > 1000 {
                 break;
@@ -468,23 +468,24 @@ impl Vm {
         ))
     }
 
-    pub fn for_in_next(&mut self, it: ObjRef) -> Option<JsStr> {
+    pub fn for_in_next(&mut self, it: ObjRef) -> Result<Option<JsStr>, Value> {
         loop {
             let (obj, key) = match &mut self.heap.get_mut(it).kind {
                 Kind::Iter(s) => match &mut **s {
                     IterState::ForIn { obj, keys, idx } => {
                         if *idx >= keys.len() {
-                            return None;
+                            return Ok(None);
                         }
                         *idx += 1;
                         (*obj, keys[*idx - 1].clone())
                     }
-                    _ => return None,
+                    _ => return Ok(None),
                 },
-                _ => return None,
+                _ => return Ok(None),
             };
-            if self.has_property(obj, &PropKey::Str(key.clone())) {
-                return Some(key);
+            // a proxy is not asked again (the enumeration already read it)
+            if self.is_proxy(obj) || self.has_property(obj, &PropKey::Str(key.clone()))? {
+                return Ok(Some(key));
             }
         }
     }

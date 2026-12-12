@@ -201,27 +201,34 @@ fn parse_string(vm: &mut Vm, p: &mut P) -> Result<JsStr, Value> {
     }
 }
 
+/// EnumerableOwnProperties(o, key): own string keys that are enumerable.
+fn enumerable_string_keys(vm: &mut Vm, o: ObjRef) -> Result<Vec<PropKey>, Value> {
+    let mut out = Vec::new();
+    for k in vm.own_keys(o)? {
+        if matches!(k, PropKey::Str(_))
+            && vm.get_own_checked(o, &k)?.is_some_and(|p| p.enumerable())
+        {
+            out.push(k);
+        }
+    }
+    Ok(out)
+}
+
 fn internalize(vm: &mut Vm, holder: ObjRef, key: PropKey, reviver: &Value) -> JsResult {
     let val = vm.get_prop(holder, &key, &Value::Obj(holder))?;
     if let Value::Obj(o) = val {
-        let keys: Vec<PropKey> = if vm.is_array(&val) {
+        let keys: Vec<PropKey> = if vm.is_array(&val)? {
             let n = vm.length_of(&val)?;
             (0..n as u32).map(PropKey::index).collect()
         } else {
-            let ks = vm.own_keys(o);
-            ks.into_iter()
-                .filter(|k| {
-                    matches!(k, PropKey::Str(_))
-                        && vm.get_own(o, k).map(|p| p.enumerable()).unwrap_or(false)
-                })
-                .collect()
+            enumerable_string_keys(vm, o)?
         };
         for k in keys {
             let nv = internalize(vm, o, k.clone(), reviver)?;
             if nv.is_undefined() {
-                vm.delete_prop(o, &k);
+                vm.delete_prop(o, &k)?;
             } else {
-                vm.define_data(o, k, nv);
+                vm.create_data_property(o, k, nv)?;
             }
         }
     }
@@ -370,7 +377,7 @@ fn serialize(
             st.stack.push(o);
             let stepback = st.indent.clone();
             st.indent.extend_from_slice(&st.gap.clone());
-            let is_arr = vm.is_array(&v);
+            let is_arr = vm.is_array(&v)?;
             let r = if is_arr {
                 ser_array(vm, st, o, out)
             } else {
@@ -395,15 +402,7 @@ fn newline_indent(st: &Ser, out: &mut Vec<u16>) {
 fn ser_object(vm: &mut Vm, st: &mut Ser, o: ObjRef, out: &mut Vec<u16>) -> Result<(), Value> {
     let keys = match &st.keys {
         Some(k) => k.clone(),
-        None => {
-            let ks = vm.own_keys(o);
-            ks.into_iter()
-                .filter(|k| {
-                    matches!(k, PropKey::Str(_))
-                        && vm.get_own(o, k).map(|p| p.enumerable()).unwrap_or(false)
-                })
-                .collect()
-        }
+        None => enumerable_string_keys(vm, o)?,
     };
     out.push(0x7B);
     let mut first = true;
@@ -466,8 +465,13 @@ pub fn stringify_value(vm: &mut Vm, value: Value, replacer: Value, space: Value)
     };
     if vm.is_callable(&replacer) {
         st.replacer = Some(replacer);
-    } else if vm.is_array(&replacer) {
-        let items = vm.array_items(&replacer);
+    } else if vm.is_array(&replacer)? {
+        let n = vm.length_of(&replacer)?;
+        let mut items = Vec::new();
+        for i in 0..n {
+            vm.tick()?;
+            items.push(vm.get_elem(&replacer, &Value::Num(i as f64))?);
+        }
         let mut keys: Vec<PropKey> = Vec::new();
         for it in items {
             let k = match &it {

@@ -403,6 +403,16 @@ pub trait HostData: Any {
     }
 }
 
+/// A Proxy exotic object. Revoking clears `target` and `handler`;
+/// `callable` and `ctor` are fixed when the proxy is made.
+#[derive(Debug)]
+pub struct ProxyData {
+    pub target: Option<ObjRef>,
+    pub handler: Option<ObjRef>,
+    pub callable: bool,
+    pub ctor: bool,
+}
+
 pub enum Kind {
     Ordinary,
     Array(Vec<Value>),
@@ -434,6 +444,7 @@ pub enum Kind {
     Host(Box<dyn HostData>),
     /// A module namespace object (exports read live from the module).
     Namespace(u32),
+    Proxy(Box<ProxyData>),
 }
 
 impl std::fmt::Debug for Kind {
@@ -470,6 +481,7 @@ impl Kind {
             Kind::WeakRef(_) => "WeakRef",
             Kind::Host(h) => h.class_name(),
             Kind::Namespace(_) => "Module",
+            Kind::Proxy(_) => "Object",
         }
     }
 }
@@ -498,10 +510,11 @@ impl Object {
     }
 
     pub fn is_callable(&self) -> bool {
-        matches!(
-            self.kind,
-            Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_)
-        )
+        match &self.kind {
+            Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => true,
+            Kind::Proxy(p) => p.callable,
+            _ => false,
+        }
     }
 
     fn trace(&self, out: &mut Vec<ObjRef>) {
@@ -600,6 +613,10 @@ impl Object {
             Kind::TypedArray(t) => out.push(t.buffer),
             Kind::DataView(d) => out.push(d.buffer),
             Kind::Host(h) => h.trace(out),
+            Kind::Proxy(p) => {
+                out.extend(p.target);
+                out.extend(p.handler);
+            }
             _ => {}
         }
     }

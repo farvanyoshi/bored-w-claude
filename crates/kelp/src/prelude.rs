@@ -119,7 +119,7 @@ fn array_species_create(vm: &mut Vm, c: &Call) -> JsResult {
         }
         Ok(Value::Obj(vm.new_array(vec![Value::Empty; n as usize])))
     };
-    if !vm.is_array(&orig) {
+    if !vm.is_array(&orig)? {
         return plain(vm);
     }
     let ck = vm.names.constructor.clone();
