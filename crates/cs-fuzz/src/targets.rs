@@ -439,6 +439,34 @@ fn gen_html(rng: &mut Rng) -> Vec<u8> {
 fn run_html(d: &[u8]) -> Result<(), String> {
     let s = text(d);
     let doc = cs_html::parse_document(&s, true);
+    // A document with a `plaintext` element cannot round-trip: its
+    // serialization is raw text, so the end tag `</plaintext>` reparses as
+    // text (HTML spec, serializing HTML fragments). Parse and serialize,
+    // but skip the stability check.
+    let has_plaintext = doc
+        .nodes
+        .iter()
+        .enumerate()
+        .any(|(i, _)| doc.tag(cs_dom::NodeId(i as u32)) == Some("plaintext"));
+    // Likewise a `form` inside a `form`: the parser can build one when the
+    // outer form is out of scope at its end tag (`<form><marquee></form>
+    // <form>`), but a `form` start tag is ignored while the form element
+    // pointer is set, so the serialization reparses without the inner form
+    // (HTML spec, "in body" insertion mode, `form` start tag).
+    let nested_form = (0..doc.nodes.len() as u32).map(cs_dom::NodeId).any(|n| {
+        doc.tag(n) == Some("form") && {
+            let mut p = doc.parent(n);
+            let mut found = false;
+            while let Some(a) = p {
+                if doc.tag(a) == Some("form") {
+                    found = true;
+                    break;
+                }
+                p = doc.parent(a);
+            }
+            found
+        }
+    });
     let once = cs_html::serialize::outer_html(&doc, cs_dom::ROOT);
     // the serialization is not always the input's tree, but serializing
     // what it parses to must be stable after one more round
@@ -446,7 +474,7 @@ fn run_html(d: &[u8]) -> Result<(), String> {
     let twice = cs_html::serialize::outer_html(&doc2, cs_dom::ROOT);
     let doc3 = cs_html::parse_document(&twice, true);
     let thrice = cs_html::serialize::outer_html(&doc3, cs_dom::ROOT);
-    if thrice != twice {
+    if !has_plaintext && !nested_form && thrice != twice {
         let at = twice
             .bytes()
             .zip(thrice.bytes())
@@ -457,8 +485,24 @@ fn run_html(d: &[u8]) -> Result<(), String> {
             String::from_utf8_lossy(&t.as_bytes()[lo.min(t.len())..(at + 40).min(t.len())])
                 .into_owned()
         };
+        // the nearest open tag before the difference, so that different
+        // causes get different signatures (the text before the first ':')
+        let head = String::from_utf8_lossy(&twice.as_bytes()[..at.min(twice.len())]).into_owned();
+        let mut tag = String::from("text");
+        let mut rest = head.as_str();
+        while let Some(i) = rest.rfind('<') {
+            let t = &rest[i + 1..];
+            let end = t
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .unwrap_or(t.len());
+            if end > 0 {
+                tag = t[..end].to_ascii_lowercase();
+                break;
+            }
+            rest = &rest[..i];
+        }
         return Err(format!(
-            "html reparse unstable: at byte {at}: {:?} / {:?}",
+            "html reparse unstable near {tag}: at byte {at}: {:?} / {:?}",
             near(&twice),
             near(&thrice)
         ));

@@ -26,7 +26,8 @@ pub fn parse_document(html: &str, scripting: bool) -> Document {
 /// Parse `html` in the context of element `context` (for `innerHTML`).
 /// Returns the new (detached) top-level nodes.
 pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
-    Parser::parse_fragment(doc, context, html, false)
+    let scripting = doc.scripting;
+    Parser::parse_fragment(doc, context, html, scripting)
 }
 
 #[cfg(test)]
@@ -275,6 +276,50 @@ mod tests {
         );
         let copy = d.deep_clone(ROOT);
         assert_eq!(d.descendants(copy).count(), 200_001);
+    }
+
+    #[test]
+    fn noscript_serialization_follows_scripting() {
+        // scripting on: noscript holds raw text, which serializes unescaped
+        let doc = parse_document("<body><noscript>&amp;<b>", true);
+        let body = doc.body().unwrap();
+        assert_eq!(
+            serialize::inner_html(&doc, body),
+            "<noscript>&amp;<b></noscript>"
+        );
+        let again = parse_document(&serialize::outer_html(&doc, ROOT), true);
+        assert_eq!(
+            serialize::outer_html(&again, ROOT),
+            serialize::outer_html(&doc, ROOT)
+        );
+        // scripting off: its children are ordinary nodes and text is escaped
+        let doc = parse_document("<body><noscript>&amp;<b>", false);
+        let body = doc.body().unwrap();
+        assert_eq!(
+            serialize::inner_html(&doc, body),
+            "<noscript>&amp;<b></b></noscript>"
+        );
+    }
+
+    #[test]
+    fn end_tag_that_pops_foreign_content_resets_tokenizer() {
+        // `</rt>` pops the open <svg>; the next tag name is lowercased again
+        assert_eq!(
+            body_dump("<rt><svg></rt><DIV>"),
+            "<rt><svg></svg></rt><div></div>"
+        );
+        // `</br>` and `</p>` leave foreign content, like a start tag `<br>`
+        assert_eq!(body_dump("<svg></br>x"), "<svg></svg><br>x");
+        assert_eq!(body_dump("<svg></p>x"), "<svg></svg><p></p>x");
+    }
+
+    #[test]
+    fn end_tag_ignores_formatting_before_a_marker() {
+        // the outer <b> is not the caption's: the fourth `</b>` inside it
+        // (the Noah's Ark clause dropped one) must not close the outer one
+        let html = "<b><p><table><caption><b><b><b><b></b></b></b></b></caption></table></p></b>";
+        let once = body_dump(html);
+        assert_eq!(body_dump(&once), once);
     }
 
     #[test]

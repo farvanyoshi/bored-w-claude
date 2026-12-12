@@ -81,6 +81,9 @@ pub struct Document {
     /// Incremented on every mutation.
     pub version: u64,
     pub quirks: bool,
+    /// Whether the parser ran with scripting enabled (the `noscript`
+    /// serialization rule depends on it).
+    pub scripting: bool,
     /// Form control state that is not reflected in attributes.
     pub values: HashMap<NodeId, String>,
     pub checked: HashMap<NodeId, bool>,
@@ -112,6 +115,7 @@ impl Document {
             }],
             version: 0,
             quirks: false,
+            scripting: false,
             values: HashMap::new(),
             checked: HashMap::new(),
         }

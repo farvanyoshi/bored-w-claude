@@ -289,6 +289,7 @@ impl Parser {
     /// Parse until a script completes or the input ends.
     pub fn run(&mut self, doc: &mut Document) -> Step {
         self.write_point = None;
+        doc.scripting = self.scripting;
         if self.done {
             return Step::Done;
         }
@@ -334,6 +335,15 @@ impl Parser {
                 return Step::Done;
             }
             self.process(doc, tok);
+            // the tokenizer reads names and CDATA the foreign way exactly
+            // while the current node is foreign (a plain end tag can pop
+            // an svg or math element without passing the foreign branch)
+            self.tokenizer.foreign = self
+                .open
+                .last()
+                .and_then(|&n| doc.element(n))
+                .map(|e| e.ns != Namespace::Html)
+                .unwrap_or(false);
             if let Some(s) = self.pending_script.take() {
                 return Step::Script(s);
             }
@@ -754,7 +764,20 @@ impl Parser {
                         }
                         Token::EndTag { name } => {
                             let lname = name.to_ascii_lowercase();
-                            if let Some(pos) = self.open.iter().rposition(|&n| {
+                            if lname == "br" || lname == "p" {
+                                // `</br>` and `</p>` leave foreign content
+                                // and are handled as in HTML
+                                while self
+                                    .open
+                                    .last()
+                                    .and_then(|&n| doc.element(n))
+                                    .map(|e| e.ns != Namespace::Html)
+                                    .unwrap_or(false)
+                                {
+                                    self.open.pop();
+                                }
+                                self.tokenizer.foreign = false;
+                            } else if let Some(pos) = self.open.iter().rposition(|&n| {
                                 doc.tag(n)
                                     .map(|t| t.eq_ignore_ascii_case(&lname))
                                     .unwrap_or(false)
@@ -1245,10 +1268,18 @@ impl Parser {
             _ if FORMATTING.contains(&name) => {
                 // simplified adoption agency: close the element if open,
                 // then let reconstruction re-open interrupted ones
-                let fi = self
+                // (only entries after the last marker count: an element of
+                // the same name outside the caption, cell or object is not
+                // this end tag's)
+                let start = self
                     .formatting
                     .iter()
-                    .rposition(|e| e.as_ref().map(|x| x.1 == name).unwrap_or(false));
+                    .rposition(|e| e.is_none())
+                    .map_or(0, |i| i + 1);
+                let fi = self.formatting[start..]
+                    .iter()
+                    .rposition(|e| e.as_ref().map(|x| x.1 == name).unwrap_or(false))
+                    .map(|i| i + start);
                 if let Some(fi) = fi {
                     let el = self.formatting[fi].as_ref().unwrap().0;
                     self.formatting.remove(fi);

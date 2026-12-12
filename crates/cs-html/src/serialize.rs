@@ -71,10 +71,11 @@ fn write_node(doc: &Document, id: NodeId, out: &mut String) {
                 push_children(&mut stack);
             }
             NodeData::Text(t) => {
+                // noscript text is raw only when scripting is enabled
                 let raw = doc
                     .parent(id)
                     .and_then(|p| doc.tag(p))
-                    .map(|t| RAW.contains(&t))
+                    .map(|t| RAW.contains(&t) || (t == "noscript" && doc.scripting))
                     .unwrap_or(false);
                 if raw {
                     out.push_str(t);
