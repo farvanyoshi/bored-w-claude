@@ -348,7 +348,7 @@ fn run_js(d: &[u8]) -> Result<(), String> {
 
 /// Run `src` and say what it did: console lines, an uncaught exception,
 /// the final values of the program's variables.
-fn observe(src: &str, stress: Option<usize>) -> String {
+fn observe(src: &str, stress: Option<usize>) -> (String, u64) {
     use std::cell::RefCell;
     use std::rc::Rc;
     let log = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -370,7 +370,7 @@ fn observe(src: &str, stress: Option<usize>) -> String {
         _ => log.borrow_mut().push("no summary".into()),
     }
     let out = log.borrow().join("\n");
-    out
+    (out, vm.stats.steps)
 }
 
 fn run_js_gc(d: &[u8]) -> Result<(), String> {
@@ -378,11 +378,16 @@ fn run_js_gc(d: &[u8]) -> Result<(), String> {
     let s = text(d)
         .replace("WeakRef", "Object")
         .replace("FinalizationRegistry", "Object");
-    let plain = observe(&s, None);
+    let (plain, steps) = observe(&s, None);
     if plain.contains("Script ran too long") || plain.contains("Out of memory") {
         return Ok(()); // stopped by a limit: where it stopped may differ
     }
-    let stressed = observe(&s, Some(7));
+    // a collection every 7 allocations walks the whole heap each time: a
+    // long program would take minutes, so only short ones are compared
+    if steps > 200_000 {
+        return Ok(());
+    }
+    let (stressed, _) = observe(&s, Some(7));
     if plain != stressed {
         let at = plain
             .bytes()
@@ -990,13 +995,13 @@ mod tests {
     fn the_gc_oracle_sees_output_and_values() {
         let src = "var a = 1, b = 'b', c, o, s, n, arr = [], m, x; \
                    for (let i = 0; i < 2000; i++) arr.push({ i }); console.log('hi', arr.length);";
-        let plain = observe(src, None);
+        let (plain, _) = observe(src, None);
         assert!(plain.contains("log hi 2000"), "{plain}");
         assert!(
             plain.contains("number:1|string:b|undefined:undefined"),
             "{plain}"
         );
-        assert_eq!(plain, observe(src, Some(7)));
+        assert_eq!(plain, observe(src, Some(7)).0);
         assert!(run_js_gc(src.as_bytes()).is_ok());
     }
 
