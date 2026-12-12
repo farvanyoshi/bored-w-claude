@@ -285,7 +285,7 @@ fn run_html(d: &[u8]) -> Result<(), String> {
     }
     // fragments, in a few contexts
     let mut doc = cs_html::parse_document("<body><table><tr></tr></table><select></select><svg></svg>", false);
-    let ctxs: Vec<cs_dom::NodeId> = (0..doc.nodes.len()).filter(|&n| doc.element(n).is_some()).collect();
+    let ctxs: Vec<cs_dom::NodeId> = (0..doc.nodes.len() as u32).map(cs_dom::NodeId).filter(|&n| doc.element(n).is_some()).collect();
     for c in ctxs {
         let _ = cs_html::parse_fragment(&mut doc, c, &s);
     }

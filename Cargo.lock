@@ -308,6 +308,23 @@ name = "cs-font"
 version = "0.1.0"
 
 [[package]]
+name = "cs-fuzz"
+version = "0.1.0"
+dependencies = [
+ "cs-api",
+ "cs-codec",
+ "cs-css",
+ "cs-dom",
+ "cs-font",
+ "cs-html",
+ "cs-mem",
+ "cs-native",
+ "cs-net",
+ "cs-term",
+ "kelp",
+]
+
+[[package]]
 name = "cs-gfx"
 version = "0.1.0"
 dependencies = [

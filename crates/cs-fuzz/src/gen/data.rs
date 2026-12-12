@@ -94,7 +94,7 @@ pub fn regex(rng: &mut Rng) -> String {
     for _ in 0..rng.range(0, 40) {
         subject.push_str(rng.pick(&[
             "a", "b", "ab", "aaa", "x", "1", "2024", "-", " ", "\n", "é", "É", "ß", "ſ", "K",
-            "\u{212a}", "😀", "\u{d800}", "_", "\u{0}", "\r\n", "abc", "\u{1F1FA}",
+            "\u{212a}", "😀", "\u{fffd}", "_", "\u{0}", "\r\n", "abc", "\u{1F1FA}",
         ]));
     }
     format!("{p}\0{flags}\0{subject}")
