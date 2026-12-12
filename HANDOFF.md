@@ -69,9 +69,10 @@ work branch from `main` and open a new PR for the next stage.
 | PR #8 to #11, and part 4 | the verification pass: everything above checked again, findings F1 to F94, most fixed ([`VERIFICATION.md`](VERIFICATION.md)); the open ones are in §4.10 |
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
-conformance round 1) and the verification pass are complete. Next up: the
-audit follow-up A2 (§4.9; A1, the test262 failure report, A3, the
-benchmarks, and A4, the differential suite against Chromium, are done), then stage 5. The findings the verification pass left open are in §4.10.**
+conformance round 1) and the verification pass are complete. Next up:
+stage E (§4.7: direct `eval`, `with`, TDZ), then stage 5. The audit
+follow-ups (§4.9) are all done: A1 the test262 failure report, A2 the
+fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findings the verification pass left open are in §4.10.**
 
 **Tests:** `cargo test --release --workspace --exclude cs-cef
 --no-default-features` (what CI runs) passes 317 tests, one of them a doc
@@ -266,7 +267,7 @@ cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
 ./target/release/cellsurf --engine native https://example.com
 ```
 
-Per-crate test counts (after audit A3, 2026-12-12, from the native
+Per-crate test counts (after audit A2, 2026-12-12, from the native
 command above; cs-cef's from its source):
 
 | Crate | Tests |
@@ -287,6 +288,7 @@ command above; cs-cef's from its source):
 | cs-paint | 5 |
 | cs-term | 30 + 3 input campaign |
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
+| cs-fuzz | 5 unit + 3 (same seed same log, corpus replay, worker isolation) |
 | cs-xdiff | 3 + 1 differential suite (52 pages) |
 | kelp | 24 unit + 5 runner + 21 JS files + 6 modules + 1 doc test |
 
@@ -557,7 +559,7 @@ name is:
 | 2 | fetch / XHR / CORS | done (§4.C) | L |
 | 3 | Storage, MutationObserver, small APIs; close M8 | done (§4.D) | M |
 | 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
-| A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing, benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
+| A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing (A2, done), benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each) | §4.7 | L |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
@@ -906,7 +908,7 @@ committed as reference files).
 | # | What | Where it lives | Gate |
 |---|---|---|---|
 | A1 | **test262 failure report** (done in PR #7). `test262 --failures FILE` groups every failing file by directory and normalised message and joins a hand-kept `causes.tsv` (pattern → root cause → fix now / later / won't fix). | `crates/kelp/src/bin/test262.rs`, `crates/kelp/test262/{FAILURES.md,causes.tsv}` | report shows 0 unclassified files |
-| A2 | **Fuzzing.** A deterministic fuzzer (own PRNG, byte mutators, grammar-aware JS/HTML/CSS generators) with the test262 runner's worker isolation, a minimiser and a regression corpus replayed by `cargo test`. Targets: kelp parse/run/regex/JSON, HTML, CSS, the whole page pipeline, image codecs, fonts, URL/HTTP/cookies, terminal input. | `crates/cs-fuzz/` | same seed gives the same log; every finding fixed or listed with a reason |
+| A2 | **Fuzzing** (done). `cs-fuzz`: a deterministic fuzzer (own PRNG, byte mutators, grammar generators for JavaScript, HTML and CSS, the repository's own test files as seeds) for 16 targets: `js-parse`, `js-run`, `js-gc` (runs each program normally and with a collection every 7 allocations, and compares console output and final variable values: finds missing GC roots), `regex`, `json`, `html`, `css`, `layout`, `page`, `image`, `inflate`, `font`, `url`, `cookie`, `http`, `term`. Each input runs in a worker process with the test262 runner's isolation (stack, address-space and memory limits, timeout); a finding is a panic, a dead or hung worker, or a failed oracle (round trips, sizes, finite boxes). `cs-fuzz min` minimises, and `crates/cs-fuzz/corpus/<target>/` keeps the minimised input of every fixed finding; `cargo test` replays it. `corpus/known.tsv` lists unfixed findings with a reason. The log has no times, so one seed gives one log. Campaigns so far: about 60,000 inputs over all targets (seed 11); 222,000 over the non-html targets (seed 21, 20,000 iterations); 21,000 on `js-parse`, `js-run` and `page` after the JS generator was fixed (it made code that did not parse; about 95% of unmutated output parses now); 9,000 `html` inputs on each of seeds 1 to 3; `js-gc`: TODO(js-gc numbers). All findings were in `html`, five bugs in `cs-html` (F95 to F99 in VERIFICATION.md), each fixed with a unit test and a corpus input; the other targets had none. The `html` oracle (serialize, parse, serialize again must agree) skips two kinds of document the specification says cannot round-trip: those with `<plaintext>`, and a form nested in a form. | `crates/cs-fuzz/`, `crates/cs-fuzz/corpus/` | same seed gives the same log; every finding fixed or listed with a reason |
 | A3 | **Benchmarks** (done). Deterministic counters (kelp steps, GC cycles, peak heap objects; HTML tokens; elements styled, selectors tried; boxes and fragments) next to wall-time statistics (min, median, MAD over N samples) for 19 benchmarks: 7 kelp scripts under `bench/js`, HTML parsing, the cascade, 4 layout pages, 6 whole pages through the native engine. `cs-bench check` fails when a counter rises more than 2% over `bench/baseline.json` (or a benchmark or counter is missing or extra) and runs in `cargo test`; layout and page benchmarks use a font built in code, so counters don't depend on the machine's fonts. | `crates/cs-bench/`, `BENCHMARKS.md`, `bench/baseline.json`, `bench/js/` | two runs give identical counters; a counter 2% over the baseline fails |
 | A4 | **Differential suite against Chromium** (done). `cellsurf --dump-console` / `--dump-boxes` next to `--dump-png`, for both engines; 52 pages under `tests/differential/{js,dom,layout,paint}`; `cs-xdiff check` compares console text exactly, boxes within 1px and pixels by mean difference, against Chromium's committed references; known differences in `expected-differences.tsv`. Runs in `cargo test`. | `crates/cs-xdiff/`, `tests/differential/` | fails on an unlisted difference and on a listed one that now matches |
 
@@ -915,8 +917,8 @@ approved plan; each PR moves its part of that design into the README of
 the crate it adds.
 
 The verification pass added seeded mutation campaigns as ordinary tests
-(CONTRIBUTING.md lists them); A2's `cs-fuzz` crate, minimiser and corpus
-don't exist yet.
+(CONTRIBUTING.md lists them); they stay next to `cs-fuzz`, which is the
+larger and longer-running version of the same idea.
 
 **A4's worklist.** The suite's first run found 138 differences; five
 engine bugs fixed with it (see `crates/cs-xdiff/README.md`) and F92 took
@@ -946,7 +948,7 @@ the pages now match.
 | W18 | CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
 
-After A1–A4: direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then
+After A1–A4 (all done): direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then
 stage 5, starting from the worklist above (W1, W3 to W5, W8 to W10, W13
 to W15, W17, W18).
 
@@ -1010,6 +1012,9 @@ KELP_GC_STRESS=7 cargo test --release -p cs-native     # same, collecting every 
 cargo test --release -p cellsurf --test e2e           # pty end-to-end, needs CEF (--no-default-features without it; CELLSURF_E2E_CEF=1 for the Chromium tests)
 cargo run --release -p cs-bench -- run                  # benchmarks: wall time and counters (BENCHMARKS.md)
 cargo run --release -p cs-bench -- check                # counters against bench/baseline.json (also in cargo test)
+cargo run --release -p cs-fuzz -- run --iters 2000     # fuzz campaign; exit 1 on a finding (crates/cs-fuzz/README.md)
+cargo run --release -p cs-fuzz -- replay                # the regression corpus (also in cargo test)
+cargo run --release -p cs-fuzz -- min TARGET FILE       # minimise a failing input
 cargo test --release -p kelp                          # tests/js/*.js, tests/modules, runner unit tests
 python3 tools/gen_fixtures.py                         # regenerate codec fixtures (PIL)
 

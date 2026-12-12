@@ -11,9 +11,10 @@ findings as a regression corpus.
 | --- | --- |
 | `js-parse` | kelp's parser and early errors |
 | `js-run` | kelp: compile and run, with jobs |
+| `js-gc` | kelp: runs each program normally and with a collection every 7 allocations; console output and final variable values must agree (finds missing GC roots) |
 | `regex` | kelp's regex compiler and matcher; captures in bounds |
 | `json` | JSON.parse; stringify(parse(x)) is stable |
-| `html` | tree builder and serializer; serializing again is stable |
+| `html` | tree builder and serializer; serializing again is stable (not checked for documents with `<plaintext>` or a form nested in a form: the specification says they cannot round-trip) |
 | `css` | style sheets, selectors, declaration values |
 | `layout` | the native engine without scripts; every box is finite |
 | `page` | the native engine with scripts calling the DOM |
@@ -26,7 +27,10 @@ findings as a regression corpus.
 | `term` | terminal input decoder: read whole or in pieces, the same keys |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
-(`layout` 2, `page` 1, `http` 3, `font` 5, the rest 10).
+(`layout` 2, `js-gc` 3, `page` 1, `http` 3, `font` 5, the rest 10).
+
+The JavaScript generator makes programs that parse: about 95% of its
+unmutated output does.
 
 ## What counts as a finding
 

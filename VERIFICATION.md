@@ -33,8 +33,8 @@ Rules of the pass:
 | H | CI and repository history | done | F78 |
 | I | a second reading of the riskiest code, each suspicion confirmed by a failing test before any fix | done | F17 to F28, F30, all fixed |
 
-**67 findings: 12 critical, 20 major, 31 minor, 4
-documentation (F79 is not counted: it is F50, found twice). 61 are
+**72 findings: 12 critical, 21 major, 35 minor, 4
+documentation (F79 is not counted: it is F50, found twice). 66 are
 fixed, 1 is reduced (F77) and 5 are open (F3, F11, F43, F47, F93; F43 and F47 are
 recorded with a recommendation).**
 
@@ -42,7 +42,12 @@ Numbering: F1 to F29 were found in part 1. Part 2 used F30 to F38
 (network hygiene), F40 to F47 (terminal and shell) and F50 to F56 (the
 page pipeline). F70 to F79 come from read-only checks of the running
 browser against Chromium and the documents, and F90 to F94 were found
-while fixing those. F39, F48, F49, F57 to F69 and F80 to F89 are unused.
+while fixing those. F95 to F99 were found afterwards by the fuzzer (audit A2). F39, F48, F49, F57 to F69 and F80 to F89 are unused.
+
+F95 to F99 are outside the verification pass: they came from audit A2's
+first campaigns (`crates/cs-fuzz`), all in the HTML tree builder, tokenizer
+and serializer of `cs-html`. Each has a unit test in `cs-html` and its
+minimised input in `crates/cs-fuzz/corpus/html/`.
 
 The code review of this pull request found that four fixes were
 incomplete (F5, F20, F26, F28), and a debug build of the corrupt-file test
@@ -144,6 +149,11 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F92 | minor | an invalid value set through `el.style` replaces the valid one | fixed with audit A4 (`CSS.supports` checks values) |
 | F93 | major | find-in-page cannot match a phrase that spans words | open |
 | F94 | major | Back after an in-page link stayed at the link's target | fixed in `88fc1ff` |
+| F95 | minor | `<noscript>` text was escaped when serializing a document parsed with scripting (the specification says raw), so `&amp;` grew every round trip | fixed, found by the fuzzer (A2) |
+| F96 | minor | after an end tag popped an svg or math element the tokenizer stayed in foreign mode and kept tag-name case | fixed, found by the fuzzer (A2) |
+| F97 | minor | `</br>` and `</p>` did not leave foreign content as the specification says | fixed, found by the fuzzer (A2) |
+| F98 | minor | a formatting end tag matched an entry before the last marker: an outer `<b>` was closed from inside a caption, applet or object | fixed, found by the fuzzer (A2) |
+| F99 | major | the simplified adoption agency algorithm closed the wrong element; replaced with the specification's | fixed, found by the fuzzer (A2) |
 
 ### F1: documentation warnings
 `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` failed with 26
@@ -646,6 +656,26 @@ both; these are the differences that were defects.
 - **Open:** F93 (find-in-page cannot
   match a phrase that spans words, because layout makes one text fragment
   per word).
+
+### F95 to F99: found by the fuzzer (audit A2)
+All in `cs-html`; the `html` target serializes a parsed document, parses
+that and serializes again, and the two results must be equal.
+- **F95.** `<noscript>` text was escaped on output even for a document
+  parsed with scripting, where the specification serializes it raw, so
+  each round turned `&amp;` into `&amp;amp;`. `Document` now records the
+  scripting flag.
+- **F96.** After an end tag popped an svg or math element, the tokenizer
+  stayed in foreign mode and kept the case of tag names.
+- **F97.** `</br>` and `</p>` in foreign content now leave it, as the
+  specification says.
+- **F98.** A formatting end tag matched an entry before the last marker,
+  so an outer `<b>` was closed from inside a caption, applet or object.
+- **F99 (major).** The simplified adoption agency algorithm closed the
+  wrong element; it is replaced with the specification's algorithm.
+
+The round-trip check leaves out two kinds of document that the
+specification says cannot round-trip: those with `<plaintext>`, and a
+form nested in a form.
 
 ### Recorded, not numbered
 Seen during the pass, judged small, and left with a recommendation in

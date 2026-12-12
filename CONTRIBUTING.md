@@ -67,8 +67,24 @@ message. A counter that fell by more than 2% passes but asks to be
 re-recorded. Wall times are never gated. Adding a benchmark: see the crate
 README.
 
+**Fuzzing** (`crates/cs-fuzz`, audit A2, see its README). `cargo test`
+replays the regression corpus (`crates/cs-fuzz/corpus/<target>/`) and checks
+that one seed gives one log. Run a campaign
+(`cargo run --release -p cs-fuzz -- run --iters N`) after changing a parser,
+the HTML tree builder, the JS engine's GC or compiler, an image or font
+decoder, or the HTTP, cookie or terminal-input code. A finding is a panic,
+a dead or hung worker, or a failed oracle. To reproduce one:
+`cs-fuzz show TARGET SEED INDEX > x.in` (a campaign also writes
+`findings/*.min.in`), then `cs-fuzz min TARGET x.in` to minimise it and
+`cs-fuzz try TARGET x.min.in` to run it. Rule: every fixed finding gets a
+unit test in the crate it was in, plus its minimised input in
+`crates/cs-fuzz/corpus/<target>/<name>.in`. A finding you do not fix goes
+in `crates/cs-fuzz/corpus/known.tsv` with its signature and a reason;
+replay then requires it to keep failing that way. Use `--jobs` to keep a
+campaign from taking the whole machine.
+
 **Seeded campaigns** (fixed seeds, so a failure reproduces exactly). Each
-runs a short default in `cargo test`; the variable runs a longer one:
+runs a short default in `cargo test`; the variable runs a longer one. They stay: they are cheap and run with every test run, while `cs-fuzz` is for longer campaigns:
 
 | Test | What it mutates | Longer run |
 |---|---|---|
