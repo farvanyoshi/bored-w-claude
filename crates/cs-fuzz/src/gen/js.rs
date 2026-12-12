@@ -139,7 +139,7 @@ const METHODS_STR: &[&str] = &[
     "isWellFormed()",
     "toWellFormed()",
     "normalize()",
-    "[Symbol.iterator]().next()",
+    "split('')[0]",
 ];
 
 const METHODS_ARR: &[&str] = &[
@@ -323,7 +323,6 @@ const REGEX: &[&str] = &[
     "/\\0/",
     "/[\\b]/",
     "/a/d",
-    "/[\\p{Emoji}--\\p{ASCII}]/v",
 ];
 
 const ASSIGN_OPS: &[&str] = &[
@@ -665,15 +664,17 @@ impl<'r> Js<'r> {
             }
             19 => {
                 self.out.push_str("(async () => { ");
-                let save = (self.in_async, self.in_fn);
+                let save = (self.in_async, self.in_fn, self.in_loop, self.in_gen);
                 self.in_async = true;
                 self.in_fn = true;
+                self.in_loop = false;
+                self.in_gen = false;
                 self.statement();
                 self.out.push_str(" await ");
                 self.expr();
                 self.out.push_str("; ");
                 self.statement();
-                (self.in_async, self.in_fn) = save;
+                (self.in_async, self.in_fn, self.in_loop, self.in_gen) = save;
                 self.out.push_str(" })().catch(() => {});");
             }
             20 => {
@@ -754,9 +755,14 @@ impl<'r> Js<'r> {
     }
 
     fn class_decl(&mut self) {
+        // in a block of its own: a class can't be declared twice in one scope
+        self.out.push_str("{ ");
         let name = *self.rng.pick(&["C", "D", "E2"]);
         self.out.push_str(&format!("class {name}"));
-        if self.rng.chance(1, 2) {
+        let derived = self.rng.chance(1, 2);
+        let mut has_constructor = false;
+        let mut has_private = false;
+        if derived {
             self.out.push_str(self.rng.pick(&[
                 " extends Array",
                 " extends Error",
@@ -769,9 +775,13 @@ impl<'r> Js<'r> {
         self.out.push_str(" { ");
         for _ in 0..self.rng.range(0, 5) {
             match self.rng.below(8) {
-                0 => {
-                    self.out
-                        .push_str("constructor(...args) { try { super(...args); } catch (e) {} ");
+                // one constructor; super() only in a derived class
+                0 if !has_constructor => {
+                    has_constructor = true;
+                    self.out.push_str("constructor(...args) { ");
+                    if derived {
+                        self.out.push_str("try { super(...args); } catch (e) {} ");
+                    }
                     self.out.push_str("this.q = ");
                     self.expr();
                     self.out.push_str("; } ");
@@ -781,7 +791,8 @@ impl<'r> Js<'r> {
                     self.expr();
                     self.out.push_str("; ");
                 }
-                2 => {
+                2 if !has_private => {
+                    has_private = true;
                     self.out.push_str("#p = ");
                     self.expr();
                     self.out.push_str("; getP() { return this.#p; } ");
@@ -792,8 +803,13 @@ impl<'r> Js<'r> {
                     self.out.push_str(" set v(z) { this.z = z; } ");
                 }
                 4 => {
+                    // a static block is its own function body
                     self.out.push_str("static { ");
+                    let save = (self.in_fn, self.in_loop, self.in_gen, self.in_async);
+                    (self.in_fn, self.in_loop, self.in_gen, self.in_async) =
+                        (false, false, false, false);
                     self.statement();
+                    (self.in_fn, self.in_loop, self.in_gen, self.in_async) = save;
                     self.out.push_str(" } ");
                 }
                 5 => {
@@ -810,6 +826,7 @@ impl<'r> Js<'r> {
         if self.rng.chance(2, 3) {
             self.out.push_str(&format!("try {{ x = new {name}(1, 2); x.m && x.m(1); x.v = x.v; String(x); }} catch (e) {{}}"));
         }
+        self.out.push('}');
     }
 
     pub fn expr(&mut self) {
@@ -830,10 +847,13 @@ impl<'r> Js<'r> {
                 self.out.push(')');
             }
             7 => {
+                // parenthesized whole: `-x ** y` is not JavaScript
                 let op = *self.rng.pick(UN_OPS);
+                self.out.push('(');
                 self.out.push_str(op);
                 self.out.push('(');
                 self.expr();
+                self.out.push(')');
                 self.out.push(')');
             }
             8 => {
@@ -853,7 +873,8 @@ impl<'r> Js<'r> {
                 self.method(METHODS_STR);
             }
             11 => {
-                self.out.push('(');
+                // parenthesized whole: `length = n` is an assignment
+                self.out.push_str("((");
                 if self.rng.chance(1, 2) {
                     self.out.push_str(self.rng.pick(&[
                         "arr",
@@ -868,15 +889,18 @@ impl<'r> Js<'r> {
                 }
                 self.out.push_str(").");
                 self.method(METHODS_ARR);
+                self.out.push(')');
             }
             12 => {
                 // functions as values
                 match self.rng.below(4) {
                     0 => {
-                        self.out.push('(');
+                        // parenthesized: an arrow is not an operand
+                        self.out.push_str("((");
                         self.params();
                         self.out.push_str(") => ");
                         self.expr();
+                        self.out.push(')');
                     }
                     1 => {
                         self.out.push_str("(function (");
@@ -941,11 +965,19 @@ impl<'r> Js<'r> {
                 self.out.push(')');
             }
             15 => {
+                // one update operator: `++a++` is not JavaScript
                 let v = self.var();
-                self.out.push_str(self.rng.pick(&["++", "--", ""]));
-                self.out.push_str(v);
-                self.out
-                    .push_str(self.rng.pick(&["++", "--", ".length", ".k", "[0]"]));
+                if self.rng.chance(1, 2) {
+                    self.out.push_str(self.rng.pick(&["++", "--"]));
+                    self.out.push_str(v);
+                    self.out
+                        .push_str(self.rng.pick(&["", ".length", ".k", "[0]"]));
+                } else {
+                    self.out.push_str(v);
+                    self.out
+                        .push_str(self.rng.pick(&["", ".length", ".k", "[0]"]));
+                    self.out.push_str(self.rng.pick(&["++", "--"]));
+                }
             }
             16 if self.in_gen => {
                 self.out.push_str(self.rng.pick(&["(yield ", "(yield* "]));
@@ -1118,6 +1150,7 @@ impl<'r> Js<'r> {
             9 => self.array(),
             10 => {
                 self.out.push_str("({ ");
+                let mut has_proto = false;
                 for _ in 0..self.rng.range(0, 4) {
                     match self.rng.below(7) {
                         0 => {
@@ -1135,7 +1168,10 @@ impl<'r> Js<'r> {
                             self.out.push_str(self.rng.pick(&["o", "arr", "s", "null"]));
                         }
                         3 => self.out.push_str("get g2() { return 1; }"),
-                        4 => self.out.push_str("__proto__: arr"),
+                        4 if !has_proto => {
+                            has_proto = true;
+                            self.out.push_str("__proto__: arr");
+                        }
                         5 => self.out.push_str("m2() { return super.toString; }"),
                         _ => self.out.push('s'),
                     }

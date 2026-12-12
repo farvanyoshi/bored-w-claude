@@ -35,6 +35,37 @@ mod tests {
     use super::*;
     use cs_dom::ROOT;
 
+    #[test]
+    fn adoption_agency_spec_examples() {
+        let cases = [
+            ("<p>1<b>2<i>3</b>4</i>5</p>", "<p>1<b>2<i>3</i></b><i>4</i>5</p>"),
+            ("<b>1<p>2</b>3</p>", "<b>1</b><p><b>2</b>3</p>"),
+            (
+                "<a><p>X<a>Y</a>Z</p></a>",
+                "<a></a><p><a>X</a><a>Y</a>Z</p>",
+            ),
+            (
+                "<table><a>1<p>2</a>3</p>",
+                "<a>1</a><p><a>2</a>3</p><table></table>",
+            ),
+            (
+                "<b><b><b><b>x</b></b></b></b>",
+                "<b><b><b><b>x</b></b></b></b>",
+            ),
+            ("<div><b>a</div>b", "<div><b>a</b></div><b>b</b>"),
+            (
+                "<b><b s><figcaption><b><b><b><b><ul></figcaption><",
+                "<b><b s=\"\"><figcaption><b><b><b><b><ul></ul></b></b></b></b></figcaption><b><b><b>&lt;</b></b></b></b></b>",
+            ),
+        ];
+        for (input, want) in cases {
+            let got = body_dump(input);
+            assert_eq!(got, want, "input {input}");
+            // serialize -> parse is stable
+            assert_eq!(body_dump(&got), got, "unstable {input}");
+        }
+    }
+
     fn body_dump(html: &str) -> String {
         let doc = parse_document(html, false);
         let body = doc.body().expect("body");
