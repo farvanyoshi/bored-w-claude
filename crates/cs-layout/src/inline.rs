@@ -360,6 +360,13 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
                 }
                 let s = &t.b.style;
                 let font = ctx.font(s);
+                // the memory budget (F9): a long text's glyphs, plus the
+                // copies line fragments take of them, must fit
+                cs_mem::check_grow(
+                    t.text
+                        .len()
+                        .saturating_mul(2 * std::mem::size_of::<cs_font::ShapedGlyph>()),
+                );
                 let mut run = ctx.shape(&font, &t.text);
                 if s.letter_spacing != 0.0 || s.word_spacing != 0.0 {
                     run = Arc::new(apply_spacing(
@@ -1237,6 +1244,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         let x0 = t.x_at(a);
         let lo = t.run.glyphs.partition_point(|g| g.cluster < a);
         let hi = t.run.glyphs.partition_point(|g| g.cluster < b);
+        cs_mem::check_grow((hi - lo).saturating_mul(std::mem::size_of::<cs_font::ShapedGlyph>()));
         let mut glyphs = t.run.glyphs[lo..hi].to_vec();
         let mut extra = 0.0;
         for g in glyphs.iter_mut() {

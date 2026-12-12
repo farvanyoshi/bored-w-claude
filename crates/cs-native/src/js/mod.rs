@@ -294,6 +294,7 @@ impl Js {
             kelp::stack::set_limit(4 << 20);
         }
         let mut vm = Vm::new();
+        vm.over_memory = Some(cs_mem::over_budget);
         // KELP_GC_STRESS=N collects every N allocations (finds missing roots)
         if let Some(n) = std::env::var("KELP_GC_STRESS")
             .ok()
@@ -420,13 +421,15 @@ impl Js {
     fn report(&mut self, e: &Value, what: &str) {
         if self.vm.terminating {
             self.vm.terminating = false;
-            self.log(
-                LogLevel::Error,
+            let msg = if self.vm.error_text(e).contains("Out of memory") {
+                format!("{what} was stopped: {}", cs_mem::OOM)
+            } else {
                 format!(
                     "{what} was stopped after {:.1} s: it ran too long",
                     task_budget().as_secs_f64()
-                ),
-            );
+                )
+            };
+            self.log(LogLevel::Error, msg);
             return;
         }
         let text = self.vm.error_text(e);
@@ -536,7 +539,12 @@ impl Js {
             Err(e) => {
                 if self.vm.terminating {
                     self.vm.terminating = false;
-                    Err("stopped: it ran too long".into())
+                    let oom = self.vm.error_text(&e).contains("Out of memory");
+                    Err(if oom {
+                        format!("stopped: {}", cs_mem::OOM)
+                    } else {
+                        "stopped: it ran too long".into()
+                    })
                 } else {
                     Err(self.vm.error_text(&e))
                 }

@@ -311,6 +311,17 @@ impl TabCore {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         IN_TAB.with(|c| c.set(outer));
         match r {
+            // the memory budget (F9): a step that left the heap over the
+            // limit ends the page, and dropping it gives the memory back
+            Ok(_)
+                if !outer
+                    && cs_mem::over_budget()
+                    && self.page.is_some()
+                    && !self.showing_failure =>
+            {
+                self.page_failed(cs_mem::OOM);
+                None
+            }
             Ok(v) => Some(v),
             Err(p) if outer => std::panic::resume_unwind(p),
             Err(p) => {

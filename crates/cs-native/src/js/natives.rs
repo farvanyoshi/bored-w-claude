@@ -157,6 +157,20 @@ pub(crate) fn dom_err(vm: &mut Vm, name: &str, msg: &str) -> Value {
     }
 }
 
+/// Markup a script hands to the parser (`innerHTML`, `DOMParser`, ...) is
+/// held to the same size as a document (F9).
+fn markup_fits(vm: &mut Vm, html: &str) -> Result<(), Value> {
+    if html.len() > cs_html::tokenizer::MAX_INPUT {
+        let msg = format!(
+            "markup of {} bytes is over the limit of {} MiB",
+            html.len(),
+            cs_html::tokenizer::MAX_INPUT >> 20
+        );
+        return Err(dom_err(vm, "QuotaExceededError", &msg));
+    }
+    Ok(())
+}
+
 fn array_of(vm: &mut Vm, v: Vec<Value>) -> Value {
     Value::Obj(vm.new_array(v))
 }
@@ -665,6 +679,7 @@ fn n_create_document(vm: &mut Vm, _c: &Call) -> JsResult {
 /// `DOMParser`: parse a whole HTML document into a detached document.
 fn n_parse_document(vm: &mut Vm, c: &Call) -> JsResult {
     let html = arg_str(vm, c, 0)?;
+    markup_fits(vm, &html)?;
     let parsed = cs_html::parse_document(&html, false);
     let root = doc(vm).import(&parsed, ROOT);
     mark_scripts(vm, &[root]);
@@ -914,6 +929,7 @@ fn n_outer_html(vm: &mut Vm, c: &Call) -> JsResult {
 fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let html = arg_str(vm, c, 1)?;
+    markup_fits(vm, &html)?;
     let d = doc(vm);
     let removed: Vec<NodeId> = d.children(n).collect();
     for &k in &removed {
@@ -949,6 +965,7 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
 fn n_fragment_html(vm: &mut Vm, c: &Call) -> JsResult {
     let context = arg_node(vm, c, 0)?;
     let html = arg_str(vm, c, 1)?;
+    markup_fits(vm, &html)?;
     let d = doc(vm);
     let context = if matches!(d.node(context).data, NodeData::Element(_)) {
         context
@@ -1588,7 +1605,20 @@ fn n_write(vm: &mut Vm, c: &Call) -> JsResult {
     let text = arg_str(vm, c, 0)?;
     let p = page_mut(vm);
     match p.parser.as_mut() {
-        Some(parser) if !parser.is_done() || p.ready == page::Ready::Loading => parser.write(&text),
+        Some(parser) if !parser.is_done() || p.ready == page::Ready::Loading => {
+            let was = parser.input_clipped();
+            parser.write(&text);
+            if !was && parser.input_clipped() {
+                log(
+                    vm,
+                    cs_api::LogLevel::Warn,
+                    format!(
+                        "document.write(): the document reached {} MiB; further writes are ignored",
+                        cs_html::tokenizer::MAX_INPUT >> 20
+                    ),
+                );
+            }
+        }
         _ => log(
             vm,
             cs_api::LogLevel::Warn,

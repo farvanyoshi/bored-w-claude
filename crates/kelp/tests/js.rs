@@ -271,3 +271,35 @@ fn deadline_stops_recursion_without_loops() {
         start.elapsed()
     );
 }
+
+/// The embedder's memory budget (F9): while `over_memory` says the process
+/// is over, a script is given a few checks for a collection to help, then
+/// stopped with "Out of memory", which `catch` can't hold back. The VM
+/// works again afterwards.
+#[test]
+fn memory_budget_stops_scripts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static OVER: AtomicBool = AtomicBool::new(false);
+    fn over() -> bool {
+        OVER.load(Ordering::Relaxed)
+    }
+    let mut vm = kelp::Vm::new();
+    vm.over_memory = Some(over);
+    let v = vm.eval_script(
+        "let n = 0; for (let i = 0; i < 1e5; i++) n++; n",
+        "t.js",
+        false,
+    );
+    assert!(v.is_ok(), "under the budget nothing happens");
+    OVER.store(true, Ordering::Relaxed);
+    let r = vm.eval_script("try { for (;;) {} } catch (e) { 'caught' }", "t.js", false);
+    match r {
+        Err(e) => assert!(vm.error_text(&e).contains("Out of memory")),
+        Ok(v) => panic!("ran to the end: {v:?}"),
+    }
+    assert!(vm.terminating);
+    vm.terminating = false;
+    OVER.store(false, Ordering::Relaxed);
+    let v = vm.eval_script("6 * 7", "t.js", true).expect("works again");
+    assert_eq!(vm.inspect(&v, 0), "42");
+}

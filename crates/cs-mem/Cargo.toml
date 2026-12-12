@@ -1,0 +1,11 @@
+[package]
+name = "cs-mem"
+description = "Heap accounting and the per-page memory budget for the cellsurf native engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -40,6 +40,12 @@ pub fn dump_png(
                         cs_term::text::escape_controls(&message)
                     ))
                 }
+                // a page stopped by the memory budget (F9) is not an
+                // engine failure: its failure page is the screenshot
+                TabEvent::Crashed(m) if cs_mem::is_oom(&m) => {
+                    say(&format!("page stopped: {m}"));
+                    last_change = Instant::now();
+                }
                 TabEvent::Crashed(m) => return Err(m),
                 _ => {}
             }

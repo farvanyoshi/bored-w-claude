@@ -28,14 +28,14 @@ Rules of the pass:
 | C | the automated tests, in release and debug, repeated | done | pass |
 | D | the test262 numbers are honest | done | 2 findings (1 fixed, 1 noted) |
 | E | each milestone still does what it claims | done | F42 to F47, F70 to F79, F90 to F94 |
-| F | hostile pages and corrupt files cannot hurt the browser | done | F4 to F16, F36 to F38, F40, F41, F50 to F56; F9 open |
+| F | hostile pages and corrupt files cannot hurt the browser | done | F4 to F16, F36 to F38, F40, F41, F50 to F56, F9 |
 | G | the documents tell the truth | done | F75 and F78 fixed, and every document corrected |
 | H | CI and repository history | done | F78 |
 | I | a second reading of the riskiest code, each suspicion confirmed by a failing test before any fix | done | F17 to F28, F30, all fixed |
 
 **67 findings: 12 critical, 20 major, 31 minor, 4
-documentation (F79 is not counted: it is F50, found twice). 59 are
-fixed, 1 is reduced (F77) and 7 are open (F3, F9, F11, F43, F47, F92, F93; F43 and F47 are
+documentation (F79 is not counted: it is F50, found twice). 60 are
+fixed, 1 is reduced (F77) and 6 are open (F3, F11, F43, F47, F92, F93; F43 and F47 are
 recorded with a recommendation).**
 
 Numbering: F1 to F29 were found in part 1. Part 2 used F30 to F38
@@ -65,8 +65,8 @@ The most serious of part 1 fall in four groups:
   cookie lifetime that overflowed (F24), panics in worker threads (F25),
   and a response reader whose limits could be overrun (F28).
 
-The most important open one is F9: a page can still end the browser by
-using up memory.
+F9, a page ending the browser by using up memory, was the most important
+open one; it is fixed by a memory budget (below).
 
 ## Findings
 
@@ -84,7 +84,7 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F6 | minor | the duplicate-attribute check was quadratic | fixed in `66b9cb3` |
 | F7 | major | the CSS parser cloned every nested block | fixed in `857d091` |
 | F8 | critical | the CSS parser had no nesting limit | fixed in `857d091` |
-| F9 | major | nothing caps document size, DOM size or script memory | **open** |
+| F9 | major | nothing caps document size, DOM size or script memory | fixed (memory budget, `cs-mem`) |
 | F10 | minor | unbounded string doubling panics inside the engine | fixed in `eaf18e7`; relatives F52, F53 |
 | F11 | minor (speed) | timer and history storms take 30 s to settle | open |
 | F12 | major | JPEG: a corrupt Huffman table indexed out of bounds | fixed in `90bf763` |
@@ -207,38 +207,54 @@ kept to 128 levels (`MAX_NESTING` in `crates/cs-css/src/parser.rs`);
 deeper contents are skipped. That also bounds every later walk of the
 parsed values. Test: `deep_nesting_is_bounded`.
 
-### F9: no resource limits (open)
-Three hostile pages still end the process by exhausting memory under a
-4 GiB limit:
-- a 50 MB text node (the engine uses about 117 bytes of memory per byte of
-  text: 20 MB of text needs 2.3 GB);
-- `for (;;) document.write("<p>x</p>")` (about 2.8 KB per paragraph);
-- `innerHTML` set to a 200 MB string.
+### F9: no resource limits (fixed)
+Four hostile pages ended the process by exhausting memory under a 4 GiB
+limit (exit 134, the allocator's abort):
+- a 50 MB text node (shaping it took 1.6 GB of glyphs, and laying it out
+  copied them: about 117 bytes of memory per byte of text);
+- `for (;;) document.write("<p>x</p>")`;
+- `innerHTML` set to a 200 MB string (the node array doubled to 4 GB);
+- a body that clones and appends itself 40 times (the same).
 
-Rust aborts on allocation failure and nothing can catch that, so this needs
-limits decided up front: on document size, on the number of DOM nodes, on
-string length and on the script heap. It is a design task, not a patch, and
-is recorded here for the work that follows this pass.
+Rust aborts on allocation failure and nothing can catch that, so the
+engine now stops a page *before* memory runs out, and reuses the F26
+containment to end it: a panic in page work becomes a failure page, and
+dropping the page gives its memory back.
+1. **Counting:** the `cellsurf` binary's global allocator is
+   `cs_mem::Counting`, which counts live heap bytes (for the process and
+   per thread) and never fails on its own account. The limit is 1 GiB of
+   heap by default; `--memory-limit MIB` or `memory_limit` in the config
+   change it (0 turns it off).
+2. **Safe points:** the HTML tree builder (every 4,096 tokens), DOM node
+   creation, the layout box builder (every box) and the end of every tab
+   step check the count; over the limit, the page is stopped ("the page
+   used too much memory"). Scripts check it with their deadline: over the
+   limit a collection is asked for, and if the heap is still over a few
+   checks later the script is stopped with "Out of memory", which `catch`
+   cannot hold, like the time limit.
+3. **Single large allocations** whose size the page controls are checked
+   before they are made, since one can be larger than all the memory left:
+   a growing node array, a growing text node, a text's glyphs and the
+   copies line fragments take of them.
+4. **Caps:** 64 MiB of input per document, `document.write` included
+   (more is dropped, with a console warning); markup given to
+   `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `createContextualFragment`
+   and `DOMParser` over 64 MiB throws `QuotaExceededError`; at most
+   1,000,000 nodes per document. String length was already capped (F10,
+   F52), as were images (F13) and glyphs (F50).
 
-A design sketch from the pass (the numbers are starting points):
-1. **A memory budget per tab** (say 1 GiB), checked after each parser
-   chunk, script task and relayout from cheap counters (nodes, text bytes,
-   script heap, images). Over budget: stop the page's scripts and parsing,
-   keep what is laid out, say so in the console, and if still over take the
-   F26 failure-page path, so the allocator's abort is never reached.
-2. **Document size:** stop accepting input past 64 MiB of decoded text per
-   document, `document.write` included.
-3. **Node count:** refuse new nodes past about a million per document; DOM
-   calls that would add more throw `QuotaExceededError`.
-4. **String length:** done in this pass (F10, F52): 2^28 code units.
-5. **Script heap:** count bytes per allocation; past a cap, collect, and if
-   still over, end the page's scripts like the deadline does.
-6. **Fallible allocation** (`try_reserve`) for page-driven buffers: text,
-   attribute values, `innerHTML` input, images and glyphs (glyphs done in
-   F50); and cheaper layout (one text fragment per line run instead of per
-   word) to cut the 119-bytes-per-byte cost.
-7. **Tests:** the three pages and the body-doubling page must exit 0 with
-   an image under a 4 GiB limit.
+The text page is now stopped rather than shown: its cost of about 117
+bytes per byte of text (one glyph record per character, copied per line
+fragment) is a layout efficiency problem, recorded for later; with the
+budget it can no longer end the browser.
+
+Tests: `memory_limits_stop_the_page_not_the_browser` (cs-native: the
+text, write, clone and heap pages are stopped under a 256 MiB per-thread
+limit, the tab and a second tab go on, and the `innerHTML` page catches
+`QuotaExceededError`), `memory_budget_stops_scripts` (kelp), `node_cap`
+(cs-dom), `input_is_clipped` (cs-html) and cs-mem's own. End to end,
+`tools/hostile-memory.sh` renders the four pages and a growing script
+heap under `ulimit -v 4194304`; each exits 0 with an image. CI runs it.
 
 ### F10: string doubling
 `var s = "x"; while (1) s += s;` ends in a Rust panic ("capacity

@@ -42,6 +42,8 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - name: Native engine tests under GC stress
         run: KELP_GC_STRESS=7 cargo test --release -p cs-native
+      - name: Hostile pages under a 4 GiB memory limit (F9)
+        run: cargo build --release -p cellsurf --no-default-features && tools/hostile-memory.sh
 
   test262:
     name: test262 baseline

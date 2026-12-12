@@ -94,6 +94,11 @@ impl Default for Document {
 
 pub const ROOT: NodeId = NodeId(0);
 
+/// Most nodes one document may hold (F9). Removed nodes stay allocated
+/// (see the README), so this counts every node ever created. A page that
+/// goes past it is stopped like one over the memory budget.
+pub const MAX_NODES: usize = 1_000_000;
+
 impl Document {
     pub fn new() -> Document {
         Document {
@@ -121,6 +126,10 @@ impl Document {
     }
 
     fn alloc(&mut self, data: NodeData) -> NodeId {
+        if self.nodes.len() >= MAX_NODES {
+            panic!("{} (more than {MAX_NODES} nodes)", cs_mem::OOM);
+        }
+        cs_mem::check_push(&self.nodes);
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(Node {
             parent: None,
@@ -243,6 +252,9 @@ impl Document {
     /// Append to an existing text node's data.
     pub fn append_text(&mut self, id: NodeId, text: &str) {
         if let NodeData::Text(t) = &mut self.nodes[id.index()].data {
+            if t.len() + text.len() > t.capacity() {
+                cs_mem::check_grow((t.len() + text.len()).max(2 * t.capacity()));
+            }
             t.push_str(text);
             self.version += 1;
         }
@@ -527,6 +539,21 @@ impl Iterator for Descendants<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    /// F9: a document holds at most MAX_NODES nodes; past that the page is
+    /// stopped (a panic its tab contains), and the document stays whole.
+    #[test]
+    fn node_cap() {
+        let mut d = Document::new();
+        while d.nodes.len() < MAX_NODES {
+            d.create_comment("");
+        }
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.create_text("x")));
+        let msg = r.expect_err("past the cap").downcast::<String>().unwrap();
+        assert!(cs_mem::is_oom(&msg), "{msg}");
+        assert_eq!(d.nodes.len(), MAX_NODES);
+    }
+
     use super::*;
     #[test]
     fn tree_ops() {
