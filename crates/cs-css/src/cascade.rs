@@ -196,6 +196,23 @@ fn has_var(v: &[Cv]) -> bool {
     })
 }
 
+/// The SVG presentation attributes that are CSS properties here.
+const SVG_PRESENTATION: &[&str] = &[
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-linejoin",
+    "stroke-linecap",
+    "stroke-miterlimit",
+    "opacity",
+    "color",
+    "visibility",
+    "display",
+];
+
 /// HTML presentational attributes mapped to CSS (WHATWG rendering §15).
 fn presentational_hints(doc: &Document, el: NodeId) -> String {
     let Some(e) = doc.element(el) else {
@@ -219,6 +236,18 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
         })
     };
     let tag = e.name.as_str();
+    if e.ns == cs_dom::Namespace::Svg {
+        // SVG presentation attributes are declarations of zero specificity.
+        // The value is page text going into a style rule: one that could
+        // end the declaration or start another is dropped.
+        for name in SVG_PRESENTATION {
+            if let Some(v) = a(name) {
+                if !v.contains([';', '{', '}', '!', '\\', '/']) {
+                    css.push_str(&format!("{name}: {v};"));
+                }
+            }
+        }
+    }
     if let Some(c) = a("bgcolor").and_then(parse_legacy_color) {
         if matches!(
             tag,

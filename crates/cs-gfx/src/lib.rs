@@ -6,6 +6,10 @@
 //! area-averaging down) and anti-aliased text from `cs-font`. All drawing
 //! is clipped to a stack of clip rectangles.
 
+pub mod raster;
+
+pub use raster::FillRule;
+
 use cs_api::{Frame, Rect};
 use cs_font::{FontDb, FontSpec, GlyphBitmap, ShapedRun};
 
@@ -252,6 +256,28 @@ impl<'a> Canvas<'a> {
                     ((cx * cy).clamp(0.0, 1.0) * 255.0 + 0.5) as u32
                 };
                 blend(&mut row[x as usize * 4..x as usize * 4 + 4], c, cov);
+            }
+        }
+    }
+
+    /// Fill polygons (device pixels, closed implicitly) with anti-aliased
+    /// edges by `rule`: the SVG path fill. Clipped like everything else.
+    pub fn fill_polygons(&mut self, polys: &[raster::Poly], rule: FillRule, c: Color) {
+        if c.a == 0 {
+            return;
+        }
+        let Some(m) = raster::coverage(polys, rule, self.clip()) else {
+            return;
+        };
+        let stride = self.frame.width as usize * 4;
+        let w = m.rect.w as usize;
+        for y in 0..m.rect.h as usize {
+            let row = &mut self.frame.pixels[(m.rect.y as usize + y) * stride..][..stride];
+            for (x, &cov) in m.cov[y * w..(y + 1) * w].iter().enumerate() {
+                if cov != 0 {
+                    let px = (m.rect.x as usize + x) * 4;
+                    blend(&mut row[px..px + 4], c, cov as u32);
+                }
             }
         }
     }
@@ -778,6 +804,24 @@ mod tests {
             1.0,
         );
         assert_eq!(g.get(2, 0), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn fills_polygons_with_the_rule() {
+        let mut f = Frame::filled(12, 12, [255, 255, 255, 255]);
+        let mut c = Canvas::new(&mut f);
+        c.push_clip(Rect::new(0, 0, 10, 12));
+        let sq = |x: f32| vec![(x, 2.0), (x + 6.0, 2.0), (x + 6.0, 8.0), (x, 8.0)];
+        c.fill_polygons(
+            &[sq(1.0), sq(4.0)],
+            FillRule::EvenOdd,
+            Color::rgb(0, 128, 0),
+        );
+        assert_eq!(f.get(2, 3), [0, 128, 0, 255]);
+        assert_eq!(f.get(5, 3), [255, 255, 255, 255], "even-odd hole");
+        assert_eq!(f.get(8, 3), [0, 128, 0, 255]);
+        assert_eq!(f.get(10, 3), [255, 255, 255, 255], "clipped");
+        assert_eq!(f.get(2, 9), [255, 255, 255, 255]);
     }
 
     /// A box far bigger than any canvas, reaching past it on both sides

@@ -9,6 +9,31 @@ use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
 use crate::values::*;
 
+/// The paint of an SVG `fill` or `stroke`. A `url()` reference (gradients
+/// and patterns are not drawn) is its fallback colour, or none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SvgPaint {
+    None,
+    /// `currentColor`: the element's own `color`, resolved where it is used
+    /// (the keyword is inherited, so a child's `color` applies).
+    Current,
+    Color(Color),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineJoin {
+    Miter,
+    Round,
+    Bevel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCap {
+    Butt,
+    Round,
+    Square,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     None,
@@ -428,6 +453,18 @@ pub struct ComputedStyle {
     pub image_rendering: ImageRendering,
     pub aspect_ratio: Option<f32>,
     pub rtl: bool,
+    /// SVG painting properties (all inherited).
+    pub fill: SvgPaint,
+    pub fill_opacity: f32,
+    /// `fill-rule: evenodd`.
+    pub fill_evenodd: bool,
+    pub stroke: SvgPaint,
+    pub stroke_opacity: f32,
+    /// `stroke-width` in px (a percentage is not supported: invalid).
+    pub stroke_width: f32,
+    pub stroke_linejoin: LineJoin,
+    pub stroke_linecap: LineCap,
+    pub stroke_miterlimit: f32,
     pub custom: Arc<HashMap<String, Vec<Cv>>>,
 }
 
@@ -520,6 +557,15 @@ impl Default for ComputedStyle {
             image_rendering: ImageRendering::Auto,
             aspect_ratio: None,
             rtl: false,
+            fill: SvgPaint::Color(Color::BLACK),
+            fill_opacity: 1.0,
+            fill_evenodd: false,
+            stroke: SvgPaint::None,
+            stroke_opacity: 1.0,
+            stroke_width: 1.0,
+            stroke_linejoin: LineJoin::Miter,
+            stroke_linecap: LineCap::Butt,
+            stroke_miterlimit: 4.0,
             custom: Arc::new(HashMap::new()),
         }
     }
@@ -556,6 +602,15 @@ const INHERITED: &[&str] = &[
     "text-align-last",
     "quotes",
     "image-rendering",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-opacity",
+    "stroke-width",
+    "stroke-linejoin",
+    "stroke-linecap",
+    "stroke-miterlimit",
 ];
 
 fn kw(cv: &Cv) -> Option<String> {
@@ -957,6 +1012,40 @@ fn bg_position(items: &[&Cv], u: &UnitCtx) -> Option<(Lp, Lp)> {
     }
 }
 
+/// A `fill`/`stroke` value: `none`, `currentColor`, a colour, or a
+/// `url()` with an optional fallback (the fallback is all that is drawn).
+fn svg_paint(items: &[&Cv]) -> Option<SvgPaint> {
+    let first = *items.first()?;
+    if let Cv::Tok(Token::Url(_)) = first {
+        return Some(match items.get(1).and_then(|c| parse_color(c)) {
+            Some(CColor::Rgba(c)) => SvgPaint::Color(c),
+            Some(CColor::Current) => SvgPaint::Current,
+            None => SvgPaint::None,
+        });
+    }
+    if let Some(k) = kw(first) {
+        if k == "none" {
+            return Some(SvgPaint::None);
+        }
+        // context-fill and friends are not supported: nothing is drawn
+        if matches!(k.as_str(), "context-fill" | "context-stroke") {
+            return Some(SvgPaint::None);
+        }
+    }
+    match parse_color(first)? {
+        CColor::Current => Some(SvgPaint::Current),
+        CColor::Rgba(c) => Some(SvgPaint::Color(c)),
+    }
+}
+
+/// `fill-opacity` / `stroke-opacity`: a number or percentage, clamped.
+fn svg_opacity(first: &Cv) -> Option<f32> {
+    match first {
+        Cv::Tok(Token::Percentage(p)) => Some((*p as f32 / 100.0).clamp(0.0, 1.0)),
+        c => parse_number(c).map(|v| v.clamp(0.0, 1.0)),
+    }
+}
+
 impl ComputedStyle {
     /// Initial values with the inherited properties copied from `parent`.
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
@@ -987,6 +1076,15 @@ impl ComputedStyle {
             break_all: parent.break_all,
             rtl: parent.rtl,
             image_rendering: parent.image_rendering,
+            fill: parent.fill,
+            fill_opacity: parent.fill_opacity,
+            fill_evenodd: parent.fill_evenodd,
+            stroke: parent.stroke,
+            stroke_opacity: parent.stroke_opacity,
+            stroke_width: parent.stroke_width,
+            stroke_linejoin: parent.stroke_linejoin,
+            stroke_linecap: parent.stroke_linecap,
+            stroke_miterlimit: parent.stroke_miterlimit,
             custom: parent.custom.clone(),
             ..ComputedStyle::default()
         }
@@ -1103,6 +1201,15 @@ impl ComputedStyle {
             "word-spacing" => self.word_spacing = src.word_spacing,
             "visibility" => self.visible = src.visible,
             "image-rendering" => self.image_rendering = src.image_rendering,
+            "fill" => self.fill = src.fill,
+            "fill-opacity" => self.fill_opacity = src.fill_opacity,
+            "fill-rule" => self.fill_evenodd = src.fill_evenodd,
+            "stroke" => self.stroke = src.stroke,
+            "stroke-opacity" => self.stroke_opacity = src.stroke_opacity,
+            "stroke-width" => self.stroke_width = src.stroke_width,
+            "stroke-linejoin" => self.stroke_linejoin = src.stroke_linejoin,
+            "stroke-linecap" => self.stroke_linecap = src.stroke_linecap,
+            "stroke-miterlimit" => self.stroke_miterlimit = src.stroke_miterlimit,
             "opacity" => self.opacity = src.opacity,
             "list-style" | "list-style-type" => self.list_style_type = src.list_style_type.clone(),
             "cursor" => self.cursor = src.cursor.clone(),
@@ -2080,6 +2187,41 @@ impl ComputedStyle {
                 }
                 Some("pixelated") | Some("crisp-edges") => {
                     Some(self.image_rendering = ImageRendering::Pixelated)
+                }
+                _ => None,
+            }),
+            "fill" => set!(svg_paint(&items).map(|p| self.fill = p)),
+            "stroke" => set!(svg_paint(&items).map(|p| self.stroke = p)),
+            "fill-opacity" => set!(svg_opacity(first).map(|v| self.fill_opacity = v)),
+            "stroke-opacity" => set!(svg_opacity(first).map(|v| self.stroke_opacity = v)),
+            "fill-rule" => set!(match k0 {
+                Some("nonzero") => Some(self.fill_evenodd = false),
+                Some("evenodd") => Some(self.fill_evenodd = true),
+                _ => None,
+            }),
+            "stroke-width" => set!(match first {
+                Cv::Tok(Token::Number(v, _)) if *v >= 0.0 => {
+                    Some(self.stroke_width = clamp_px(*v as f32))
+                }
+                c => parse_lp_nonneg(c, u)
+                    .and_then(|l| l.fixed())
+                    .map(|v| self.stroke_width = v),
+            }),
+            "stroke-linejoin" => set!(match k0 {
+                Some("miter" | "miter-clip") => Some(self.stroke_linejoin = LineJoin::Miter),
+                Some("round") => Some(self.stroke_linejoin = LineJoin::Round),
+                Some("bevel" | "arcs") => Some(self.stroke_linejoin = LineJoin::Bevel),
+                _ => None,
+            }),
+            "stroke-linecap" => set!(match k0 {
+                Some("butt") => Some(self.stroke_linecap = LineCap::Butt),
+                Some("round") => Some(self.stroke_linecap = LineCap::Round),
+                Some("square") => Some(self.stroke_linecap = LineCap::Square),
+                _ => None,
+            }),
+            "stroke-miterlimit" => set!(match first {
+                Cv::Tok(Token::Number(v, _)) if *v >= 1.0 => {
+                    Some(self.stroke_miterlimit = (*v as f32).min(1.0e4))
                 }
                 _ => None,
             }),

@@ -144,6 +144,127 @@ mod tests {
     }
 
     #[test]
+    fn svg_paint_properties() {
+        use crate::style::{LineCap, LineJoin, SvgPaint};
+        let (doc, m) = styles(
+            "p,a,,;p,b,,;p,c,,;p,d,,;p,e,,",
+            "body { fill: blue; stroke-width: 2px; stroke-opacity: .25 } \
+             #a { fill: red; stroke: #00f; stroke-width: 3; fill-opacity: 50% } \
+             #c { fill: currentColor; stroke: none } \
+             #d { fill: url(#g) green; stroke: url(#g) } \
+             #e { fill: bogus; stroke-width: -2; stroke-linejoin: round; stroke-linecap: square; fill-rule: evenodd; stroke-miterlimit: 7 }",
+        );
+        let get = |id| m.get(doc.get_element_by_id(id).unwrap()).unwrap().clone();
+        let a = get("a");
+        assert_eq!(a.fill, SvgPaint::Color(Color::rgb(255, 0, 0)));
+        assert_eq!(a.stroke, SvgPaint::Color(Color::rgb(0, 0, 255)));
+        assert_eq!(
+            (a.stroke_width, a.fill_opacity, a.stroke_opacity),
+            (3.0, 0.5, 0.25)
+        );
+        let b = get("b");
+        assert_eq!(b.fill, SvgPaint::Color(Color::rgb(0, 0, 255)), "inherited");
+        assert_eq!((b.stroke, b.stroke_width), (SvgPaint::None, 2.0));
+        let c = get("c");
+        assert_eq!((c.fill, c.stroke), (SvgPaint::Current, SvgPaint::None));
+        let d = get("d");
+        assert_eq!(d.fill, SvgPaint::Color(Color::rgb(0, 128, 0)), "fallback");
+        assert_eq!(d.stroke, SvgPaint::None, "no gradients: nothing");
+        let e = get("e");
+        assert_eq!(
+            e.fill,
+            SvgPaint::Color(Color::rgb(0, 0, 255)),
+            "invalid ignored"
+        );
+        assert_eq!(e.stroke_width, 2.0, "negative width ignored");
+        assert_eq!(
+            (e.stroke_linejoin, e.stroke_linecap),
+            (LineJoin::Round, LineCap::Square)
+        );
+        assert!(e.fill_evenodd);
+        assert_eq!(e.stroke_miterlimit, 7.0);
+        let top = get("a");
+        assert_eq!(top.stroke_linejoin, LineJoin::Miter);
+    }
+
+    #[test]
+    fn svg_presentation_attributes_have_zero_specificity() {
+        use crate::style::SvgPaint;
+        let mut doc = cs_dom::Document::new();
+        let attr = |n: &str, v: &str| cs_dom::Attr {
+            name: n.into(),
+            value: v.into(),
+        };
+        let html = doc.create_element("html", cs_dom::Namespace::Html, vec![]);
+        doc.append_child(cs_dom::ROOT, html);
+        let body = doc.create_element("body", cs_dom::Namespace::Html, vec![]);
+        doc.append_child(html, body);
+        let svg = doc.create_element(
+            "svg",
+            cs_dom::Namespace::Svg,
+            vec![attr("fill", "red"), attr("stroke", "blue; display: none")],
+        );
+        doc.append_child(body, svg);
+        let a = doc.create_element(
+            "rect",
+            cs_dom::Namespace::Svg,
+            vec![
+                attr("id", "a"),
+                attr("fill", "green"),
+                attr("stroke-width", "5"),
+            ],
+        );
+        doc.append_child(svg, a);
+        let b = doc.create_element(
+            "rect",
+            cs_dom::Namespace::Svg,
+            vec![
+                attr("id", "b"),
+                attr("fill", "green"),
+                attr("style", "fill: yellow"),
+            ],
+        );
+        doc.append_child(svg, b);
+        // an HTML element's `fill` attribute is not a presentation attribute
+        let p = doc.create_element(
+            "p",
+            cs_dom::Namespace::Html,
+            vec![attr("id", "p"), attr("fill", "green")],
+        );
+        doc.append_child(body, p);
+        let mut c = Cascade::new();
+        let ctx = MediaContext {
+            width: 800.0,
+            height: 600.0,
+            dpr: 1.0,
+            dark: false,
+        };
+        c.add_author_sheet(
+            "#b, #a { fill: purple } #a { fill: orange }",
+            &|u| u.to_string(),
+            &ctx,
+        );
+        let m = c.compute(&doc, &ctx, &ElementState::default());
+        let s = |n| m.get(n).unwrap();
+        assert_eq!(s(svg).fill, SvgPaint::Color(Color::rgb(255, 0, 0)));
+        assert_eq!(
+            s(svg).stroke,
+            SvgPaint::None,
+            "an injected declaration is dropped"
+        );
+        assert_ne!(s(svg).display, Display::None);
+        assert_eq!(
+            s(a).fill,
+            SvgPaint::Color(Color::rgb(255, 165, 0)),
+            "a stylesheet beats the attribute"
+        );
+        assert_eq!(s(a).stroke_width, 5.0);
+        assert_eq!(s(b).fill, SvgPaint::Color(Color::rgb(255, 255, 0)));
+        let p = doc.get_element_by_id("p").unwrap();
+        assert_eq!(s(p).fill, SvgPaint::Color(Color::BLACK));
+    }
+
+    #[test]
     fn shorthands() {
         let (doc, m) = styles(
             "div,a,,;div,b,,;div,c,,",
