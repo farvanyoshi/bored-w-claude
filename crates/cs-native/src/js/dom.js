@@ -1017,6 +1017,8 @@
       if (!p.startsWith("--")) p = p.toLowerCase();
       const m = parseStyle(this.cssText);
       if (v == null || String(v) === "") m.delete(p);
+      // an invalid value is ignored, and the valid one stays (F92)
+      else if (!N.cssSupports(p, String(v))) return;
       else m.set(p, { value: String(v), important: String(prio || "").toLowerCase() === "important" });
       const text = serializeStyle(m);
       if (text) N.setAttr(this[I].el, "style", text);
@@ -3256,10 +3258,10 @@
   const CSS = {
     supports(p, v) {
       if (v === undefined) {
-        const m = /^\s*\(?\s*([\w-]+)\s*:/.exec(String(p));
-        return !!m && CSS_PROPS.includes(m[1].toLowerCase());
+        const m = /^\s*\(\s*([\w-]+)\s*:([^]*)\)\s*$/.exec(String(p));
+        return !!m && N.cssSupports(m[1], m[2].trim());
       }
-      return CSS_PROPS.includes(String(p).toLowerCase()) || String(p).startsWith("--");
+      return N.cssSupports(String(p), String(v));
     },
     escape(s) {
       s = String(s);

@@ -104,6 +104,39 @@ fn margins_collapse_between_siblings_and_through_parents() {
     );
 }
 
+/// Margins collapse through an empty box of height 0 too, not only one of
+/// height auto (found by the differential suite, `layout/margins`).
+#[test]
+fn margins_collapse_through_a_zero_height_box() {
+    let (d, r) = lay(
+        "<body style='margin:0'>\
+         <div id=a style='margin-bottom:10px; height:20px'></div>\
+         <div id=e style='margin:15px 0; height:0'></div>\
+         <div id=f style='margin-top:20px; height:10px'></div></body>",
+        800.0,
+    );
+    let a = frag(&d, &r, "a").rect;
+    let f = frag(&d, &r, "f").rect;
+    assert!(
+        near(f.y, a.bottom() + 20.0),
+        "f.y={} a.bottom={}",
+        f.y,
+        a.bottom()
+    );
+}
+
+/// Content in an anonymous block starts at the container's content edge
+/// (anonymous boxes had the initial 3px border widths).
+#[test]
+fn anonymous_blocks_have_no_border() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div><p style='margin:0'>p</p><span id=s>s</span></div></body>",
+        800.0,
+    );
+    let s = boxes(&d, &r, "s");
+    assert!(near(s.x, 0.0), "span.x={}", s.x);
+}
+
 #[test]
 fn auto_margins_center_with_max_width() {
     let (d, r) = lay("<body style='margin:0'><div id=a style='max-width:200px;margin:0 auto;height:10px'></div><div id=b style='width:50%;margin-left:auto;height:1px'></div>", 800.0);

@@ -44,6 +44,23 @@ mod tests {
         out
     }
 
+    /// A document that ends before its body still gets one (a head-only
+    /// page had no body in the differential suite; Chromium's has).
+    #[test]
+    fn eof_before_body_inserts_body() {
+        for html in [
+            "",
+            "<title>t</title>",
+            "<!doctype html><script>1</script>",
+            "<html><head></head>",
+        ] {
+            let doc = parse_document(html, false);
+            assert!(doc.body().is_some(), "{html:?}");
+            let html_el = doc.document_element().expect("html");
+            assert_eq!(doc.children(html_el).count(), 2, "{html:?}");
+        }
+    }
+
     #[test]
     fn implied_structure() {
         let doc = parse_document("<title>T</title><p>x", false);

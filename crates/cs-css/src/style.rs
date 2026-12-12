@@ -860,6 +860,18 @@ impl ComputedStyle {
         }
     }
 
+    /// The style of an anonymous box (an anonymous block, table wrapper,
+    /// ...): the inherited properties of `parent`, initial values for the
+    /// rest, finished like a computed style. Without [`Self::finish`] the
+    /// initial `border-width: medium` stayed 3px under `border-style:
+    /// none`, and every anonymous block indented its content by 3px
+    /// (found by the differential suite).
+    pub fn anonymous(parent: &ComputedStyle) -> ComputedStyle {
+        let mut s = ComputedStyle::inherit_from(parent);
+        s.finish();
+        s
+    }
+
     /// Line height in px (clamped, see [`clamp_px`]).
     pub fn line_height_px(&self) -> f32 {
         clamp_px(match self.line_height {

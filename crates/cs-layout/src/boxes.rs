@@ -217,7 +217,7 @@ pub fn marker_text(t: &ListStyleType, n: i32) -> Option<String> {
 }
 
 fn anon(parent: &ComputedStyle, display: Display) -> Arc<ComputedStyle> {
-    let mut s = ComputedStyle::inherit_from(parent);
+    let mut s = ComputedStyle::anonymous(parent);
     s.display = display;
     Arc::new(s)
 }
