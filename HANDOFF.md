@@ -938,7 +938,7 @@ the pages now match.
 | W8 | **Fixed** (fixed: `template.content` is a detached fragment (`Document::template_contents`), the tree builder has an "in template" mode). Was: `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
 | W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |
-| W11 | `String.prototype.normalize` doesn't decompose (NFD/NFKD tables) | js/strings | 7 |
+| ~~W11~~ | ~~`String.prototype.normalize` doesn't decompose (NFD/NFKD tables)~~ fixed (NFC, NFD, NFKC, NFKD from the UCD: `tools/gen_normalize.py` writes `normalize_data.rs`, `normalize.rs` runs UAX #15; the NormalizationTest conformance test passes all lines) | js/strings | done |
 | W12 | no BigInt, Proxy, ArrayBuffer, typed arrays, DataView | js/numbers, js/proxy-reflect, js/typed-arrays | 7 |
 | W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
 | W14 | fixed: sub/super shifts are size/5+1 and size/3+1; ascent and descent are whole pixels, half-leading floored above | layout/line-height | done |

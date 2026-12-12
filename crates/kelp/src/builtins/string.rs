@@ -1,5 +1,6 @@
 //! String constructor and String.prototype (UTF-16 semantics).
 
+use crate::normalize::Form;
 use crate::numfmt::is_js_whitespace;
 use crate::object::*;
 use crate::value::*;
@@ -698,18 +699,24 @@ fn locale_compare(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn normalize(vm: &mut Vm, c: &Call) -> JsResult {
     let s = this_str(vm, c, "normalize")?;
-    let f = if c.arg(0).is_undefined() {
-        "NFC".to_string()
+    let form = if c.arg(0).is_undefined() {
+        Form::Nfc
     } else {
-        vm.to_string(&c.arg(0))?.to_rust()
+        let name = vm.to_string(&c.arg(0))?.to_rust();
+        match Form::parse(&name) {
+            Some(form) => form,
+            None => {
+                return vm.throw(
+                    ErrKind::Range,
+                    "The normalization form should be one of NFC, NFD, NFKC, NFKD.",
+                )
+            }
+        }
     };
-    if !matches!(f.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD") {
-        return vm.throw(
-            ErrKind::Range,
-            "The normalization form should be one of NFC, NFD, NFKC, NFKD.",
-        );
-    }
-    Ok(Value::Str(s))
+    Ok(Value::Str(JsStr::from_units(crate::normalize::normalize(
+        s.units(),
+        form,
+    ))))
 }
 
 fn is_well_formed(vm: &mut Vm, c: &Call) -> JsResult {
