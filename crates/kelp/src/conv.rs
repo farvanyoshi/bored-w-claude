@@ -418,6 +418,25 @@ impl Vm {
                             format!("{name}({n}) {{ {} }}", parts.join(", "))
                         }
                     }
+                    Kind::TypedArray(t) => {
+                        let (name, n) = (t.kind.name(), self.ta_len(t).unwrap_or(0));
+                        let parts: Vec<String> = (0..n.min(100))
+                            .map(|i| crate::numfmt::to_js_string(self.ta_read(o, i).unwrap_or(0.0)))
+                            .collect();
+                        let more = if n > 100 {
+                            format!(", ... {} more items", n - 100)
+                        } else {
+                            String::new()
+                        };
+                        if parts.is_empty() {
+                            format!("{name}(0) []")
+                        } else {
+                            format!("{name}({n}) [ {}{more} ]", parts.join(", "))
+                        }
+                    }
+                    Kind::ArrayBuffer(b) => {
+                        format!("ArrayBuffer {{ byteLength: {} }}", b.data.len())
+                    }
                     Kind::Boolean(_)
                     | Kind::Number(_)
                     | Kind::String(_)
@@ -463,7 +482,15 @@ impl Vm {
                                     format!("[{}]", Value::Sym(s.clone()).type_name())
                                 }
                             };
+                            let uninit = match (&self.heap.get(o).kind, &k) {
+                                (Kind::Namespace(m), PropKey::Str(name)) => {
+                                    let m = *m;
+                                    matches!(self.namespace_value(m, name), Some(Value::Empty))
+                                }
+                                _ => false,
+                            };
                             let vs = match p.slot {
+                                _ if uninit => "<uninitialized>".into(),
                                 Slot::Data(x) => self.inspect(&x, depth + 1),
                                 Slot::Accessor(..) => "[Getter/Setter]".into(),
                             };

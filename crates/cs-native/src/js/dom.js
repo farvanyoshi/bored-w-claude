@@ -631,6 +631,44 @@
   const nodeList = (arr) => makeList(NodeList.prototype, arr);
   const htmlCollection = (arr) => makeList(HTMLCollection.prototype, arr);
 
+  // `form.elements` and `document.forms`: the snapshot also gets the
+  // elements' ids and names as properties (not over built-ins); several
+  // elements of one name are a RadioNodeList, as in HTMLFormControlsCollection.
+  class RadioNodeList extends NodeList {
+    constructor() { illegal(); }
+    get value() {
+      for (let i = 0; i < this.length; i++) {
+        const e = this[i];
+        if (N.local(e) === "input" && inputType(e) === "radio" && N.checked(e)) return e.value;
+      }
+      return "";
+    }
+    set value(v) {
+      v = String(v);
+      for (let i = 0; i < this.length; i++) {
+        const e = this[i];
+        if (N.local(e) === "input" && inputType(e) === "radio" && e.value === v) { e.checked = true; return; }
+      }
+    }
+  }
+  const radioList = (arr) => makeList(RadioNodeList.prototype, arr);
+  const byName = (arr, name) => {
+    const m = arr.filter((e) => N.attr(e, "id") === name || N.attr(e, "name") === name);
+    return m.length === 0 ? null : m.length === 1 ? m[0] : radioList(m);
+  };
+  const namedCollection = (arr, multi) => {
+    const l = htmlCollection(arr);
+    const seen = new Set();
+    for (const e of arr) {
+      for (const k of [N.attr(e, "id"), N.attr(e, "name")]) {
+        if (!k || seen.has(k) || /^\d+$/.test(k) || k in l) continue;
+        seen.add(k);
+        Object.defineProperty(l, k, { value: multi ? byName(arr, k) : e, enumerable: false, configurable: true });
+      }
+    }
+    return l;
+  };
+
   // ---------------------------------------------------------- Node
 
   const NODE_TYPES = [
@@ -1000,33 +1038,177 @@
 
   const knownProp = (p) => p.startsWith("--") || CSS_PROPS.includes(p);
 
+  // Shorthands: `el.style` stores longhands (as Chromium does), so a
+  // longhand reads back from a shorthand and a shorthand reads back (and
+  // serializes) when all its longhands are set.
+  const SIDES = ["top", "right", "bottom", "left"];
+  const box = (pre, post = "") => SIDES.map((x) => pre + x + post);
+  const SHORT = {
+    "margin": { kind: "box", longs: box("margin-") },
+    "padding": { kind: "box", longs: box("padding-") },
+    "inset": { kind: "box", longs: SIDES.slice() },
+    "border-width": { kind: "box", longs: box("border-", "-width") },
+    "border-style": { kind: "box", longs: box("border-", "-style") },
+    "border-color": { kind: "box", longs: box("border-", "-color") },
+    "border-radius": { kind: "box", longs: ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"] },
+    "overflow": { kind: "pair", longs: ["overflow-x", "overflow-y"] },
+    "gap": { kind: "pair", longs: ["row-gap", "column-gap"] },
+  };
+  for (const x of SIDES) SHORT["border-" + x] = { kind: "side", longs: ["border-" + x + "-width", "border-" + x + "-style", "border-" + x + "-color"] };
+  SHORT.border = { kind: "border", longs: SIDES.flatMap((x) => SHORT["border-" + x].longs) };
+  // the order groups are tried in when serializing
+  const GROUPS = ["border", "margin", "padding", "inset", "border-width", "border-style", "border-color", "border-radius", "overflow", "gap",
+    "border-top", "border-right", "border-bottom", "border-left"];
+  const WIDE = /^(inherit|initial|unset|revert|revert-layer)$/i;
+  const BSTYLE = /^(none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset)$/i;
+  const BWIDTH = /^(thin|medium|thick)$|^[-+.\d]/i;
+
+  function splitValue(v) {
+    const out = [];
+    let depth = 0, quote = "", cur = "";
+    for (const ch of v.trim()) {
+      if (quote) { cur += ch; if (ch === quote) quote = ""; }
+      else if (ch === '"' || ch === "'") { quote = ch; cur += ch; }
+      else if (ch === "(") { depth++; cur += ch; }
+      else if (ch === ")") { depth--; cur += ch; }
+      else if (/\s/.test(ch) && depth <= 0) { if (cur) out.push(cur); cur = ""; }
+      else cur += ch;
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+  // longhand [name, value] pairs of a shorthand declaration, or null
+  function expand(name, value) {
+    const def = SHORT[name];
+    if (!def) return null;
+    if (WIDE.test(value.trim())) return def.longs.map((l) => [l, value.trim()]);
+    if (/var\(|\//.test(value)) return null;
+    const t = splitValue(value);
+    if (def.kind === "box") {
+      if (t.length < 1 || t.length > 4) return null;
+      const [a, b = a, c = a, d = b] = t;
+      const v = t.length === 1 ? [a, a, a, a] : t.length === 2 ? [a, b, a, b] : t.length === 3 ? [a, b, c, b] : [a, b, c, d];
+      return def.longs.map((l, i) => [l, v[i]]);
+    }
+    if (def.kind === "pair") {
+      if (t.length < 1 || t.length > 2) return null;
+      return def.longs.map((l, i) => [l, t[i] === undefined ? t[0] : t[i]]);
+    }
+    let w, st, c;
+    for (const x of t) {
+      if (BSTYLE.test(x) && st === undefined) st = x;
+      else if (BWIDTH.test(x) && w === undefined) w = x;
+      else if (c === undefined) c = x;
+      else return null;
+    }
+    const trio = [w === undefined ? "medium" : w, st === undefined ? "none" : st, c === undefined ? "currentcolor" : c];
+    if (def.kind === "side") return def.longs.map((l, i) => [l, trio[i]]);
+    return def.longs.map((l, i) => [l, trio[i % 3]]);
+  }
+  function longhands(m) {
+    const L = new Map();
+    for (const [k, d] of m) {
+      const e = expand(k, d.value);
+      if (e) for (const [l, v] of e) L.set(l, { value: v, important: d.important });
+      else L.set(k, d);
+    }
+    return L;
+  }
+  // the shorthand value for a complete group of longhands, or null
+  function compose(g, L) {
+    const def = SHORT[g];
+    const ds = def.longs.map((l) => L.get(l));
+    if (ds.some((d) => !d) || ds.some((d) => d.important !== ds[0].important)) return null;
+    const v = ds.map((d) => d.value);
+    if (v.some((x) => WIDE.test(x)) && !v.every((x) => x === v[0])) return null;
+    if (def.kind === "box") {
+      const [t, r, b, l] = v;
+      return l === r ? (t === b ? (t === r ? t : t + " " + r) : t + " " + r + " " + b) : v.join(" ");
+    }
+    if (def.kind === "pair") return v[0] === v[1] ? v[0] : v.join(" ");
+    const trio = (x) => [x[0] === "medium" ? null : x[0], x[1] === "none" ? null : x[1], x[2] === "currentcolor" ? null : x[2]].filter((y) => y !== null);
+    // all defaults but the style (`border: none`): the style alone
+    if (def.kind === "side") return trio(v).join(" ") || v[1];
+    for (let i = 3; i < 12; i++) if (v[i] !== v[i % 3]) return null;
+    return trio(v.slice(0, 3)).join(" ") || v[1];
+  }
+  // longhands back into declarations, shorthands where a group is complete
+  function compact(L) {
+    const out = new Map();
+    const used = new Set();
+    for (const [k, d] of L) {
+      if (used.has(k)) continue;
+      let done = false;
+      for (const g of GROUPS) {
+        const def = SHORT[g];
+        if (!def.longs.includes(k) || def.longs.some((l) => used.has(l))) continue;
+        const v = compose(g, L);
+        if (v === null) continue;
+        out.set(g, { value: v, important: d.important });
+        for (const l of def.longs) used.add(l);
+        done = true;
+        break;
+      }
+      if (!done) out.set(k, d);
+    }
+    return out;
+  }
+  const declared = (el) => longhands(parseStyle(N.attr(el, "style") || ""));
+  const writeStyle = (el, L) => {
+    const text = serializeStyle(compact(L));
+    if (text) N.setAttr(el, "style", text);
+    else N.removeAttr(el, "style");
+  };
+  // a property's value in the longhand map: the shorthand composed from its longhands
+  function lookup(L, p) {
+    const d = L.get(p);
+    if (d) return d;
+    if (SHORT[p]) {
+      const v = compose(p, L);
+      if (v !== null) return { value: v, important: L.get(SHORT[p].longs[0]).important };
+    }
+    return null;
+  }
+
   class CSSStyleDeclaration {
     constructor() { illegal(); }
-    get cssText() { return N.attr(this[I].el, "style") || ""; }
+    get cssText() { return N.attr(this[I].el, "style") === null ? "" : serializeStyle(compact(declared(this[I].el))); }
     set cssText(v) { N.setAttr(this[I].el, "style", str(v)); }
-    get length() { return parseStyle(this.cssText).size; }
-    item(i) { return [...parseStyle(this.cssText).keys()][i >>> 0] || ""; }
+    get length() { return declared(this[I].el).size; }
+    item(i) { return [...declared(this[I].el).keys()][i >>> 0] || ""; }
     getPropertyValue(p) {
-      const d = parseStyle(this.cssText).get(dashed(String(p)).toLowerCase());
+      const d = lookup(declared(this[I].el), dashed(String(p)).toLowerCase());
       return d ? d.value : "";
     }
     getPropertyPriority(p) {
-      const d = parseStyle(this.cssText).get(dashed(String(p)).toLowerCase());
+      const d = lookup(declared(this[I].el), dashed(String(p)).toLowerCase());
       return d && d.important ? "important" : "";
     }
     setProperty(p, v, prio) {
       p = dashed(String(p));
       if (!p.startsWith("--")) p = p.toLowerCase();
-      const m = parseStyle(this.cssText);
-      if (v == null || String(v) === "") m.delete(p);
+      const el = this[I].el;
+      const m = declared(el);
+      if (v == null || String(v) === "") {
+        if (SHORT[p]) for (const l of SHORT[p].longs) m.delete(l);
+        m.delete(p);
+      }
       // an unknown property, or an invalid value, is ignored and the valid
       // one stays (F92); a value with var() is checked when it is used,
       // but only for a property that exists
       else if (!knownProp(p) || !N.cssSupports(p, String(v))) return;
-      else m.set(p, { value: String(v), important: String(prio || "").toLowerCase() === "important" });
-      const text = serializeStyle(m);
-      if (text) N.setAttr(this[I].el, "style", text);
-      else N.removeAttr(this[I].el, "style");
+      else {
+        const important = String(prio || "").toLowerCase() === "important";
+        const e = expand(p, String(v));
+        if (e) for (const [l, x] of e) m.set(l, { value: x, important });
+        else {
+          // a shorthand that can't be expanded (var(), a slash) replaces
+          // the longhands it covers
+          if (SHORT[p]) for (const l of SHORT[p].longs) m.delete(l);
+          m.set(p, { value: String(v), important });
+        }
+      }
+      writeStyle(el, m);
     }
     removeProperty(p) {
       const old = this.getPropertyValue(p);
@@ -1410,7 +1592,7 @@
         const ty = tag === "button" ? (N.attr(n, "type") || "submit").toLowerCase() : inputType(n);
         const form = formOf(n);
         if (!form) return;
-        if (ty === "reset") form.reset();
+        if (ty === "reset") G.HTMLFormElement.prototype.reset.call(form);
         else if (ty === "submit" || ty === "image") requestSubmit(form, n);
         return;
       }
@@ -1510,9 +1692,19 @@
   };
 
   class HTMLElement extends Element {
-    get innerText() { return N.text(this); }
-    set innerText(v) { N.setText(this, str(v)); }
-    get outerText() { return N.text(this); }
+    get innerText() { const t = N.innerText(this); return t === null ? N.text(this) : t; }
+    set innerText(v) {
+      const lines = (v === null ? "" : str(v)).split(/\r\n|\r|\n/);
+      N.setText(this, "");
+      if (lines.length === 1 && lines[0] === "") return;
+      const f = N.createFragment();
+      lines.forEach((l, i) => {
+        if (i) N.insert(f, N.create("br"), null);
+        if (l !== "") N.insert(f, N.createText(l), null);
+      });
+      N.insert(this, f, null);
+    }
+    get outerText() { return this.innerText; }
     get style() { return styleOf(this); }
     set style(v) { N.setAttr(this, "style", str(v)); }
     get dataset() { return datasetOf(this); }
@@ -1892,14 +2084,16 @@
   };
   G.Option.prototype = G.HTMLOptionElement.prototype;
 
+  const FORM_CONTROLS = "button,fieldset,input,object,output,select,textarea";
+  const controlsOf = (form) => N.query(N.document(), FORM_CONTROLS, true).filter((e) => formOf(e) === form && !(N.local(e) === "input" && inputType(e) === "image"));
+  const formElements = (form) => {
+    const l = namedCollection(controlsOf(form), true);
+    hidden(l, "namedItem", (n) => byName(controlsOf(form), String(n)));
+    return l;
+  };
   html("HTMLFormElement", ["form"], HTMLElement, (B) => class extends B {
-    get elements() {
-      const id = N.attr(this, "id");
-      const all = N.query(N.document(), "button,fieldset,input,object,output,select,textarea", true).filter((e) => formOf(e) === this && !(N.local(e) === "input" && inputType(e) === "image"));
-      void id;
-      return htmlCollection(all);
-    }
-    get length() { return this.elements.length; }
+    get elements() { return formElements(this); }
+    get length() { return controlsOf(this).length; }
     get action() {
       const a = N.attr(this, "action");
       return a ? N.resolve(a) : N.url();
@@ -1921,8 +2115,17 @@
     }
     checkValidity() { return true; }
     reportValidity() { return true; }
-    item(i) { return this.elements.item(i); }
-    namedItem(n) { return this.elements.namedItem(n); }
+    item(i) { return controlsOf(this)[i >>> 0] || null; }
+    namedItem(n) { return byName(controlsOf(this), String(n)); }
+  });
+  // named properties of a form: indexed controls, then ids and names
+  // (they shadow the prototype, e.g. `<input name=action>`)
+  N.namedGetter((form, key) => {
+    if (typeof key !== "string") return undefined;
+    const all = controlsOf(form);
+    if (/^\d+$/.test(key)) return all[+key];
+    const r = byName(all, key);
+    return r === null ? undefined : r;
   });
   reflect(G.HTMLFormElement.prototype, [["name"], ["target"], ["acceptCharset", "accept-charset"], ["autocomplete"], ["noValidate", "novalidate", "bool"], ["rel"]]);
 
@@ -2064,11 +2267,7 @@
   });
   reflect(G.HTMLDialogElement.prototype, [["open", "open", "bool"]]);
   html("HTMLTemplateElement", ["template"], HTMLElement, (B) => class extends B {
-    get content() {
-      const f = N.createFragment();
-      for (const c of N.kids(this, false)) N.insert(f, N.clone(c, true), null);
-      return f;
-    }
+    get content() { return N.templateContent(this); }
   });
   const Table = html("HTMLTableElement", ["table"], HTMLElement, (B) => class extends B {
     get rows() { return htmlCollection(N.query(this, "tr", true).filter((r) => tableOf(r) === this)); }
@@ -2348,7 +2547,7 @@
     get pointerLockElement() { return null; }
     get scrollingElement() { return this.documentElement; }
     get currentScript() { return N.currentScript(); }
-    get forms() { return htmlCollection(N.byTag(this, "form")); }
+    get forms() { return namedCollection(N.byTag(this, "form"), false); }
     get images() { return htmlCollection(N.byTag(this, "img")); }
     get links() { return htmlCollection(N.query(this, "a[href],area[href]", true)); }
     get anchors() { return htmlCollection(N.query(this, "a[name]", true)); }
@@ -3444,7 +3643,7 @@
     SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent,
     MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
     HTMLElement, SVGElement, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
-    HTMLDocument, NodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
+    HTMLDocument, NodeList, RadioNodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
     DOMRect, DOMRectReadOnly, Range, Selection, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
     History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, ResizeObserver, AbortController,
     AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver,

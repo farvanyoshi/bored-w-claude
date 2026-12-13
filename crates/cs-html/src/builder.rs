@@ -22,6 +22,7 @@ pub enum Mode {
     InRow,
     InCell,
     InSelect,
+    InTemplate,
     AfterBody,
 }
 
@@ -244,6 +245,8 @@ pub struct Parser {
     mode: Mode,
     original_mode: Mode,
     open: Vec<NodeId>,
+    /// The stack of template insertion modes.
+    tmpl_modes: Vec<Mode>,
     formatting: Vec<FmtEntry>,
     head: Option<NodeId>,
     form: Option<NodeId>,
@@ -271,6 +274,7 @@ impl Parser {
             mode: Mode::Initial,
             original_mode: Mode::InBody,
             open: Vec::new(),
+            tmpl_modes: Vec::new(),
             formatting: Vec::new(),
             head: None,
             form: None,
@@ -305,6 +309,16 @@ impl Parser {
                 Some(t) => t,
                 None => self.tokenizer.next_token(),
             };
+            if tok == Token::Eof && self.open.iter().any(|&n| doc.is(n, "template")) {
+                // end of input inside a template: close it as `</template>` does
+                self.mode_raw = false;
+                self.pop_until(doc, &["template"]);
+                self.clear_formatting_to_marker();
+                self.tmpl_modes.pop();
+                self.reset_mode(doc);
+                self.reprocess = Some(Token::Eof);
+                continue;
+            }
             if tok == Token::Eof {
                 // end of input before the body: the document still gets
                 // its html, head and body elements, as if `<body>` came
@@ -375,6 +389,13 @@ impl Parser {
         self.open.last().map(|&n| doc.is(n, name)).unwrap_or(false)
     }
 
+    /// Is the current node a template (or the root of a fragment parsed
+    /// for one)? Table parts go straight into it.
+    fn at_template_root(&self, doc: &Document) -> bool {
+        self.cur_is(doc, "template")
+            || (self.open.len() == 1 && self.context.is_some_and(|c| doc.is(c, "template")))
+    }
+
     fn cur_in(&self, doc: &Document, names: &[&str]) -> bool {
         self.open
             .last()
@@ -404,6 +425,10 @@ impl Parser {
                 let idx = self.open.iter().position(|&n| n == table).unwrap_or(1);
                 return (self.open[idx.saturating_sub(1)], None);
             }
+        }
+        // the contents of a template are not its children
+        if let Some(c) = doc.template_content(cur) {
+            return (c, None);
         }
         (cur, None)
     }
@@ -439,15 +464,28 @@ impl Parser {
         ns: Namespace,
     ) -> NodeId {
         let el = doc.create_element(name, ns, attrs);
+        if ns == Namespace::Html && name == "template" {
+            doc.ensure_template_content(el);
+        }
         let (mut parent, mut before) = self.insertion_parent(doc);
         // like browsers, cap the tree depth: past the limit a new element
         // becomes a sibling of the deepest one and takes its place on the
         // stack (an unbounded stack would make scope checks quadratic)
         if self.open.len() >= MAX_TREE_DEPTH {
-            if let Some(gp) = doc.parent(parent) {
+            // a template's contents hang off the template, not under it
+            let host = self
+                .open
+                .iter()
+                .rev()
+                .find(|&&n| doc.template_content(n) == Some(parent))
+                .copied()
+                .unwrap_or(parent);
+            if let Some(gp) = doc.parent(host) {
                 parent = gp;
                 before = None;
-                self.open.pop();
+                if self.open.pop().is_some_and(|o| doc.is(o, "template")) {
+                    self.tmpl_modes.pop();
+                }
             }
         }
         doc.insert_before(parent, el, before);
@@ -622,6 +660,7 @@ impl Parser {
             let t = doc.tag(node).unwrap_or("");
             self.mode = match t {
                 "select" => Mode::InSelect,
+                "template" => self.tmpl_modes.last().copied().unwrap_or(Mode::InBody),
                 "td" | "th" if !last => Mode::InCell,
                 "tr" => Mode::InRow,
                 "tbody" | "thead" | "tfoot" => Mode::InTableBody,
@@ -682,7 +721,8 @@ impl Parser {
                     self.mode_raw = false;
                     self.mode = self.original_mode;
                     if let Some(e) = el {
-                        if doc.is(e, "script") {
+                        // a script in a template's contents is inert
+                        if doc.is(e, "script") && doc.ancestors(e).last() == Some(ROOT) {
                             self.pending_script = Some(e);
                         }
                     }
@@ -928,6 +968,7 @@ impl Parser {
             | Mode::InColumnGroup => self.in_table(doc, tok),
             Mode::InCell => self.in_cell(doc, tok),
             Mode::InSelect => self.in_select(doc, tok),
+            Mode::InTemplate => self.in_template(doc, tok),
             Mode::AfterBody => match tok {
                 Token::Text(t) if is_ws_text(&t) => self.in_body(doc, Token::Text(t)),
                 Token::Comment(c) => {
@@ -987,6 +1028,9 @@ impl Parser {
                 }
                 "template" => {
                     self.insert_element(doc, "template", attrs, Namespace::Html);
+                    self.formatting.push(None);
+                    self.tmpl_modes.push(Mode::InTemplate);
+                    self.mode = Mode::InTemplate;
                 }
                 "head" => {}
                 _ => {
@@ -1003,8 +1047,17 @@ impl Parser {
                     self.pop_until(doc, &["head"]);
                     self.mode = Mode::AfterHead;
                 }
-                "noscript" | "template" => {
+                "noscript" => {
                     self.pop_until(doc, &[name.as_str()]);
+                }
+                "template" => {
+                    if self.open.iter().any(|&n| doc.is(n, "template")) {
+                        self.generate_implied_end_tags(doc, "");
+                        self.pop_until(doc, &["template"]);
+                        self.clear_formatting_to_marker();
+                        self.tmpl_modes.pop();
+                        self.reset_mode(doc);
+                    }
                 }
                 "body" | "html" | "br" => {
                     self.leave_head();
@@ -1227,6 +1280,12 @@ impl Parser {
 
     fn body_end(&mut self, doc: &mut Document, name: &str) {
         match name {
+            "template" => self.in_head(
+                doc,
+                Token::EndTag {
+                    name: name.to_string(),
+                },
+            ),
             "body" | "html" => {
                 if self.in_scope(doc, "body") {
                     self.mode = Mode::AfterBody;
@@ -1466,7 +1525,7 @@ impl Parser {
                         self.mode = Mode::InColumnGroup;
                     }
                     "col" => {
-                        if !self.cur_is(doc, "colgroup") {
+                        if !self.cur_is(doc, "colgroup") && !self.at_template_root(doc) {
                             self.clear_to(doc, &["table"]);
                             self.insert_element(doc, "colgroup", Vec::new(), Namespace::Html);
                         }
@@ -1481,7 +1540,9 @@ impl Parser {
                     "tr" => {
                         if !self.cur_in(doc, &["tbody", "thead", "tfoot"]) {
                             self.clear_to(doc, &["table", "tbody", "thead", "tfoot"]);
-                            if !self.cur_in(doc, &["tbody", "thead", "tfoot"]) {
+                            if !self.cur_in(doc, &["tbody", "thead", "tfoot"])
+                                && !self.at_template_root(doc)
+                            {
                                 self.insert_element(doc, "tbody", Vec::new(), Namespace::Html);
                             }
                         }
@@ -1491,10 +1552,12 @@ impl Parser {
                     "td" | "th" => {
                         if !self.cur_is(doc, "tr") {
                             self.clear_to(doc, &["table", "tbody", "thead", "tfoot", "tr"]);
-                            if !self.cur_in(doc, &["tbody", "thead", "tfoot", "tr"]) {
+                            if !self.cur_in(doc, &["tbody", "thead", "tfoot", "tr"])
+                                && !self.at_template_root(doc)
+                            {
                                 self.insert_element(doc, "tbody", Vec::new(), Namespace::Html);
                             }
-                            if !self.cur_is(doc, "tr") {
+                            if !self.cur_is(doc, "tr") && !self.at_template_root(doc) {
                                 self.insert_element(doc, "tr", Vec::new(), Namespace::Html);
                             }
                         }
@@ -1563,6 +1626,7 @@ impl Parser {
                     }
                 }
                 "body" | "col" | "html" | "td" | "th" => {}
+                "template" => self.in_head(doc, tok),
                 _ => {
                     self.foster = true;
                     self.in_body(doc, tok);
@@ -1578,6 +1642,35 @@ impl Parser {
                 self.foster = false;
             }
         }
+    }
+
+    /// "In template": the insertion mode follows the first thing inside.
+    fn in_template(&mut self, doc: &mut Document, tok: Token) {
+        let to = match &tok {
+            Token::Text(_) | Token::Comment(_) | Token::Doctype { .. } => {
+                return self.in_body(doc, tok)
+            }
+            Token::Eof => return,
+            Token::EndTag { name } => {
+                if name == "template" {
+                    self.in_head(doc, tok);
+                }
+                return;
+            }
+            Token::StartTag { name, .. } => match name.as_str() {
+                "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script"
+                | "style" | "template" | "title" => return self.in_head(doc, tok),
+                "caption" | "colgroup" | "tbody" | "tfoot" | "thead" => Mode::InTable,
+                "col" => Mode::InColumnGroup,
+                "tr" => Mode::InTableBody,
+                "td" | "th" => Mode::InRow,
+                _ => Mode::InBody,
+            },
+        };
+        self.tmpl_modes.pop();
+        self.tmpl_modes.push(to);
+        self.mode = to;
+        self.reprocess = Some(tok);
     }
 
     fn close_cell(&mut self, doc: &mut Document) {
@@ -1716,6 +1809,9 @@ impl Parser {
             }
             "noscript" if scripting => p.tokenizer.set_raw(&ctx_tag, RawKind::RawText),
             _ => {}
+        }
+        if ctx_tag == "template" {
+            p.tmpl_modes.push(Mode::InTemplate);
         }
         p.reset_mode(doc);
         if p.mode == Mode::AfterHead || p.mode == Mode::BeforeHead {

@@ -17,6 +17,7 @@ findings as a regression corpus.
 | `html` | tree builder and serializer; serializing again is stable (not checked for documents with `<plaintext>` or a form nested in a form: the specification says they cannot round-trip) |
 | `css` | style sheets, selectors, declaration values |
 | `layout` | the native engine without scripts; every box is finite |
+| `svg` | random SVG documents (hostile numbers, path data, transforms, viewBoxes) laid out and painted at two scales; every box and every polygon is finite and in range |
 | `page` | the native engine with scripts calling the DOM |
 | `image` | PNG, JPEG, GIF, BMP decoders; sizes agree |
 | `inflate` | zlib, raw deflate and gzip streams |
@@ -27,7 +28,7 @@ findings as a regression corpus.
 | `term` | terminal input decoder: read whole or in pieces, the same keys |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
-(`layout` 2, `js-gc` 3, `page` 1, `http` 3, `font` 5, the rest 10).
+(`layout` 2, `js-gc` 3, `svg` 3, `page` 1, `http` 3, `font` 5, the rest 10).
 
 The JavaScript generator makes programs that parse: about 95% of its
 unmutated output does.

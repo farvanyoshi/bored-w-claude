@@ -44,6 +44,9 @@ pub enum Status {
 pub struct ModuleRecord {
     pub url: String,
     pub code: Option<Rc<Code>>,
+    /// Instantiation: creates `env`, with the dead zones and the hoisted
+    /// functions (run once, before any module body of the graph).
+    pub init: Option<Rc<Code>>,
     pub imports: Vec<ImportEntry>,
     pub exports: Vec<ExportEntry>,
     pub requests: Vec<ModuleRequest>,
@@ -140,6 +143,7 @@ impl Vm {
         self.modules.push(ModuleRecord {
             url: url.to_string(),
             code: None,
+            init: None,
             imports: Vec::new(),
             exports: Vec::new(),
             requests: Vec::new(),
@@ -171,7 +175,7 @@ impl Vm {
             }
         };
         let id = self.modules.len() as ModuleId;
-        let (code, slots) = match crate::compiler::compile_module(&m, url, id) {
+        let (code, init, slots) = match crate::compiler::compile_module(&m, url, id) {
             Ok(c) => c,
             Err(e) => {
                 return Err(self.error(ErrKind::Syntax, format!("{} ({}:{})", e.msg, url, e.line)))
@@ -180,6 +184,7 @@ impl Vm {
         let id = self.new_record(url);
         let r = &mut self.modules[id as usize];
         r.code = Some(code);
+        r.init = Some(init);
         r.slots = slots;
         r.imports = m.imports;
         r.exports = m.exports;
@@ -547,6 +552,30 @@ impl Vm {
             .into_iter()
             .filter(|&m| matches!(self.modules[m as usize].status, Status::Linked))
             .collect();
+        // instantiate every module of the batch before any body runs
+        for &m in &order {
+            if self.modules[m as usize].env.is_some() {
+                continue;
+            }
+            if let Some(init) = self.modules[m as usize].init.clone() {
+                let f = self.heap.alloc(Object::new(
+                    Some(self.realm.function_proto),
+                    Kind::Closure(Box::new(Closure {
+                        code: init,
+                        env: None,
+                        home: None,
+                        fields: None,
+                        this_val: None,
+                        new_target: None,
+                    })),
+                ));
+                let mark = self.temp_roots.len();
+                self.temp_roots.push(Value::Obj(f));
+                let r = self.call(&Value::Obj(f), Value::Undefined, &[]);
+                self.temp_roots.truncate(mark);
+                r?;
+            }
+        }
         let mut bodies = Vec::new();
         let mut ids = Vec::new();
         for &m in &order {

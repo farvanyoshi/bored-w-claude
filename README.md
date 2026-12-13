@@ -295,14 +295,14 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 13,782 | 93.6% |
-| `language` | 22,672 | 94.8% |
-| `annexB` | 1,022 | 63.1% |
-| `harness` (the suite checking its own helpers) | 111 | 95.5% |
-| **total** | **37,587** | **93.5%** |
+| `built-ins` | 15,517 | 95.4% |
+| `language` | 22,723 | 95.3% |
+| `annexB` | 1,022 | 95.6% |
+| `harness` (the suite checking its own helpers) | 114 | 97.4% |
+| **total** | **39,376** | **95.4%** |
 
-Module tests run too: `language/module-code` passes 93.0%, top-level
-`await` 98.0%, dynamic `import()` 97.6%.
+Module tests run too: `language/module-code` passes 98.9%, top-level
+`await` 98.4%, dynamic `import()` 97.9%.
 
 **Skipped:** 11,295 more files use features kelp doesn't have yet: Proxy,
 BigInt, ArrayBuffer and typed arrays, Atomics, Temporal, Intl, iterator
@@ -312,7 +312,7 @@ so on.
 **No test crashes or hangs.** The biggest groups of failures
 ([`FAILURES.md`](crates/kelp/test262/FAILURES.md) gives every failing file
 a root cause):
-- Annex B function-in-block hoisting (365 files);
+- Annex B function-in-block hoisting is done (B.3.2 to B.3.4, scripts and functions); its `eval` variants wait for direct `eval`;
 - tests that kelp runs, because they declare no skipped feature, but that
   use `ArrayBuffer`, `DataView` or typed arrays (343);
 - the documented deviations: `with` (281), direct `eval` treated as

@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::gen::{css, data, html, js};
+use crate::gen::{css, data, html, js, svg};
 use crate::mutate::mutate;
 use crate::rng::Rng;
 
@@ -79,6 +79,13 @@ pub const TARGETS: &[Target] = &[
         weight: 2,
         generate: gen_layout,
         run: run_layout,
+    },
+    Target {
+        name: "svg",
+        about: "random SVG documents laid out and painted; finite boxes and polygons",
+        weight: 3,
+        generate: gen_svg,
+        run: run_svg,
     },
     Target {
         name: "page",
@@ -334,6 +341,7 @@ fn new_vm() -> kelp::Vm {
     // instructions, not time: the same input always stops at the same place
     vm.budget = Some(2_000_000);
     vm.over_memory = Some(cs_mem::over_budget);
+    vm.would_exceed = Some(cs_mem::would_exceed);
     vm
 }
 
@@ -672,6 +680,99 @@ fn load(d: &[u8], wait_ms: u64) -> Result<(), String> {
                 return Err(format!("layout non-finite box: {}", line.trim()));
             }
         }
+    }
+    Ok(())
+}
+
+fn gen_svg(rng: &mut Rng) -> Vec<u8> {
+    match rng.below(8) {
+        0..=4 => svg::document(rng).into_bytes(),
+        5 => {
+            // path data alone, in a shape
+            let d = svg::path_data(rng);
+            format!("<body style='margin:0'><svg width=100 height=100><path d='{d}' stroke=red fill=blue></path></svg>")
+                .into_bytes()
+        }
+        _ => {
+            let mut d = svg::document(rng).into_bytes();
+            mutate(&mut d, rng, TEXT_TOKENS, &[]);
+            d
+        }
+    }
+}
+
+/// Lay out and paint an SVG document (at two scales, scrolled), and check
+/// every box and every polygon of every scene is finite and bounded.
+fn run_svg(d: &[u8]) -> Result<(), String> {
+    use cs_css::{Cascade, ElementState, MediaContext};
+    let s = text(d);
+    let doc = cs_html::parse_document(&s, false);
+    let media = MediaContext {
+        width: 800.0,
+        height: 600.0,
+        dpr: 1.0,
+        dark: false,
+    };
+    let mut cascade = Cascade::new();
+    for st in doc.elements_by_tag(cs_dom::ROOT, "style") {
+        cascade.add_author_sheet(&doc.text_content(st), &|u| u.to_string(), &media);
+    }
+    let styles = cascade.compute(&doc, &media, &ElementState::default());
+    let fonts = cs_font::FontDb::from_dirs(&[]);
+    let layout = cs_layout::layout(
+        &doc,
+        &styles,
+        &fonts,
+        &|_| cs_layout::ImageState::Broken,
+        800.0,
+        600.0,
+    );
+    let mut bad = None;
+    layout.walk(&mut |f| {
+        let r = f.rect;
+        if bad.is_none()
+            && !(r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite())
+        {
+            bad = Some(format!("non-finite box {r:?} ({:?})", f.node));
+        }
+        if let cs_layout::FragKind::Svg(scene) = &f.kind {
+            if scene.items.len() > cs_layout::svg::MAX_ELEMENTS * 2 {
+                bad = Some(format!("{} items", scene.items.len()));
+            }
+            for it in &scene.items {
+                for p in &it.polys {
+                    if p.iter().any(|&(x, y)| {
+                        !x.is_finite()
+                            || !y.is_finite()
+                            || x.abs() > cs_layout::svg::MAX_COORD as f32
+                            || y.abs() > cs_layout::svg::MAX_COORD as f32
+                    }) {
+                        bad = Some("a polygon with a coordinate out of range".to_string());
+                    }
+                }
+            }
+        }
+    });
+    if let Some(b) = bad {
+        return Err(b);
+    }
+    for (w, h, scale, scroll) in [(300u32, 200u32, 1.0f32, 0.0f32), (200, 150, 2.0, 40.0)] {
+        let mut frame = cs_api::Frame::new(w, h);
+        let none = |_: &str| None;
+        let images = |_: cs_dom::NodeId| None;
+        let o = cs_paint::PaintOptions {
+            fonts: &fonts,
+            scale,
+            scroll_x: 0.0,
+            scroll_y: scroll,
+            images: &images,
+            backgrounds: &none,
+            focus: None,
+            caret: None,
+            highlights: &[],
+            current_highlight: None,
+        };
+        cs_paint::paint(&layout, &mut frame, &o);
     }
     Ok(())
 }

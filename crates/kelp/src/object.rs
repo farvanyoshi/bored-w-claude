@@ -396,6 +396,11 @@ pub trait HostData: Any {
     fn class_name(&self) -> &'static str {
         "Object"
     }
+    /// Named properties that override the prototype's (but not own
+    /// properties), served by `Vm::named_get`.
+    fn legacy_named(&self) -> bool {
+        false
+    }
 }
 
 pub enum Kind {
@@ -420,7 +425,10 @@ pub enum Kind {
     Promise(Box<PromiseData>),
     Generator(Box<Generator>),
     Iter(Box<IterState>),
-    ArrayBuffer(Vec<u8>),
+    ArrayBuffer(Box<crate::binary::Buffer>),
+    /// An integer-indexed exotic object over an ArrayBuffer.
+    TypedArray(Box<crate::binary::TypedArray>),
+    DataView(Box<crate::binary::DataView>),
     /// WeakRef: the target, cleared when it is collected.
     WeakRef(Option<ObjRef>),
     Host(Box<dyn HostData>),
@@ -457,6 +465,8 @@ impl Kind {
             Kind::Generator(_) => "Generator",
             Kind::Iter(_) => "Iterator",
             Kind::ArrayBuffer(_) => "ArrayBuffer",
+            Kind::TypedArray(t) => t.kind.name(),
+            Kind::DataView(_) => "DataView",
             Kind::WeakRef(_) => "WeakRef",
             Kind::Host(h) => h.class_name(),
             Kind::Namespace(_) => "Module",
@@ -587,6 +597,8 @@ impl Object {
                 IterState::RegExpStr { re, .. } => out.push(*re),
                 IterState::Str { .. } | IterState::Done => {}
             },
+            Kind::TypedArray(t) => out.push(t.buffer),
+            Kind::DataView(d) => out.push(d.buffer),
             Kind::Host(h) => h.trace(out),
             _ => {}
         }

@@ -43,6 +43,7 @@ center { text-align: center; }
 mark { background-color: mark; color: marktext; }
 q::before { content: "\201C"; }
 q::after { content: "\201D"; }
+svg:not(:root) { overflow: hidden; }
 hr { color: gray; border-style: inset; border-width: 1px; margin: 0.5em auto; overflow: hidden; }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0; }
 caption { display: table-caption; text-align: center; }
@@ -58,16 +59,17 @@ fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove thr
 legend { padding: 0 2px; }
 input, select, textarea, button { display: inline-block; font: 13.33px sans-serif; color: fieldtext; letter-spacing: normal; text-align: start; }
 input, textarea { background-color: field; border: 2px solid #767676; padding: 1px 2px; appearance: auto; }
-input { width: 12em; }
-input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; border: 1px solid #767676; border-radius: 2px; appearance: none; }
-input[type=radio] { border-radius: 50%; }
+input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; box-sizing: border-box; border: 1px solid #767676; border-radius: 2px; appearance: none; }
+input[type=radio] { border-radius: 50%; margin: 3px 3px 0 5px; }
 input[type=submit], input[type=button], input[type=reset], button { width: auto; background-color: #efefef; color: buttontext; border: 2px solid #767676; padding: 1px 6px; text-align: center; cursor: default; appearance: auto; }
 input[type=image] { width: auto; border: none; padding: 0; appearance: none; }
 input[type=range] { width: 129px; }
 input[type=color] { width: 50px; }
 input[type=file] { width: auto; border: none; background: none; appearance: none; }
 select { background-color: field; border: 1px solid #767676; border-radius: 3px; padding: 1px 4px; }
-textarea { white-space: pre-wrap; font-family: monospace; width: 20em; height: 3.6em; }
+textarea { white-space: pre-wrap; font-family: monospace; border: 1px solid #767676; padding: 2px; margin: 0; }
+option { display: block; }
+progress { display: inline-block; vertical-align: -0.2em; box-sizing: border-box; width: 10em; height: 1em; }
 button, input[type=submit], input[type=button], input[type=reset], summary, label[for], select { cursor: default; }
 input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=password], input[type=tel], input[type=number], textarea { cursor: text; }
 summary { display: block; }
@@ -76,3 +78,8 @@ ruby { display: inline; }
 rt { font-size: 50%; }
 abbr[title] { text-decoration: underline dotted; }
 img { cursor: auto; }
+/* MathML Core §A: display types (the tokens and layout schemata are laid out by cs-layout's math module) */
+math { display: math; text-indent: 0; font-style: normal; font-weight: normal; }
+math[display=block i] { display: block math; }
+mi, mn, mo, ms, mtext, mspace, mrow, mfrac, msqrt, mroot, msup, msub, msubsup, munder, mover, munderover, mmultiscripts, mstyle, mpadded, mphantom, merror, menclose, mtable, mtr, mtd, mlabeledtr, maction, semantics { display: block math; }
+math annotation, math annotation-xml { display: none; }

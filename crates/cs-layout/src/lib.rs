@@ -29,6 +29,8 @@ mod block;
 mod flex;
 mod inline;
 mod intrinsic;
+mod math;
+pub mod svg;
 mod table;
 
 use std::cell::{Cell, RefCell};
@@ -124,6 +126,7 @@ pub(crate) struct AbsBox<'a> {
 
 pub(crate) struct Ctx<'a> {
     pub doc: &'a Document,
+    pub styles: &'a StyleMap,
     pub fonts: &'a FontDb,
     pub vw: f32,
     pub vh: f32,
@@ -154,7 +157,11 @@ impl<'a> Ctx<'a> {
             weight: s.font_weight,
             italic: s.italic,
         };
-        let m = self.fonts.metrics(&spec);
+        let mut m = self.fonts.metrics(&spec);
+        // like Chromium, whole-pixel ascent, descent and line gap
+        m.ascent = m.ascent.round();
+        m.descent = m.descent.round();
+        m.line_gap = m.line_gap.round();
         let f = FontInfo {
             key,
             spec: Arc::new(spec),
@@ -217,6 +224,7 @@ pub fn layout(
     };
     let ctx = Ctx {
         doc,
+        styles,
         fonts,
         vw,
         vh,

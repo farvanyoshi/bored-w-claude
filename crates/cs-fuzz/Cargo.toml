@@ -16,6 +16,8 @@ cs-dom.workspace = true
 cs-html.workspace = true
 cs-css.workspace = true
 cs-native.workspace = true
+cs-layout.workspace = true
+cs-paint.workspace = true
 kelp.workspace = true
 
 [lints]

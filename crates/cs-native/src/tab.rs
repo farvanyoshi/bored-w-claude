@@ -1688,11 +1688,8 @@ impl TabCore {
 
     fn reset_form(&mut self, form: NodeId) {
         let Some(p) = self.page.as_mut() else { return };
-        let ds: Vec<NodeId> = p.doc.descendants(form).collect();
-        for d in ds {
-            p.doc.values.remove(&d);
-            p.doc.checked.remove(&d);
-        }
+        crate::page::reset_form(&mut p.doc, form);
+        p.style_dirty = true;
         p.layout_dirty = true;
     }
 
@@ -2367,6 +2364,8 @@ impl TabCore {
                 FragKind::Image { .. } => "Image".to_string(),
                 FragKind::Control(c) => format!("Control {c:?}"),
                 FragKind::Embed => "Embed".to_string(),
+                FragKind::Svg(s) => format!("Svg {} items", s.items.len()),
+                FragKind::SvgShape => "SvgShape".to_string(),
                 FragKind::Marker { text, .. } => format!("Marker {text:?}"),
                 FragKind::Placeholder(i) => format!("Placeholder {i}"),
             };

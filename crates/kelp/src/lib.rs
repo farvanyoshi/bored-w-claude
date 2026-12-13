@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod binary;
 pub mod builtins;
 pub mod bytecode;
 pub mod compiler;
@@ -23,6 +24,8 @@ pub mod fxhash;
 pub mod iter;
 pub mod lexer;
 pub mod module;
+pub mod normalize;
+pub mod normalize_data;
 pub mod numfmt;
 pub mod object;
 pub mod parser;

@@ -5,6 +5,9 @@ import { a, b, both, "string name" as sn } from './star.mjs';
 import { fromCycle } from './cycle-a.mjs';
 import data from './data.json' with { type: 'json' };
 import './side.mjs';
+import { tdz } from './tdz.mjs';
+import './tdz-cycle-a.mjs';
+import { log as cycleLog } from './tdz-cycle-b.mjs';
 
 console.log('this', typeof this);
 console.log(def(), 'pi', pi);
@@ -14,6 +17,8 @@ try { ns.count = 5; } catch (e) { console.log('ns write', e.name); }
 try { count = 1; } catch (e) { console.log('import write', e.name); }
 console.log('star', a, b, sn, both.b, Object.keys(star).join());
 console.log('cycle', fromCycle());
+console.log('tdz', tdz.join());
+console.log('tdz cycle', cycleLog.join('|'));
 console.log('json', data.name, data.list.length);
 console.log('meta', import.meta.url.endsWith('/main.mjs'), Object.getPrototypeOf(import.meta));
 const late = await import('./sub/late.mjs');

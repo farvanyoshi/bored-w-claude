@@ -344,6 +344,14 @@ pub(crate) struct ContentOut {
     pub last_baseline: Option<f32>,
     /// No in-flow content.
     pub empty: bool,
+    /// Table captions, outside the table's border box (CSS 2.1 §17.4):
+    /// positioned relative to the table wrapper's origin. The top ones
+    /// take `caps_top` of height above the grid box; the bottom ones are
+    /// positioned relative to the end of the grid box (`caps_bottom`).
+    pub caps_top: f32,
+    pub caps_bottom: f32,
+    pub caps_top_frags: Vec<Fragment>,
+    pub caps_bottom_frags: Vec<Fragment>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -465,6 +473,8 @@ pub(crate) fn layout_box<'a>(
         None
     };
     let is_table = matches!(b.kind, BoxKind::Block(BlockKind::Table));
+    // `display: block math` is as wide as a block; its content is centred
+    let block_math = matches!(b.kind, BoxKind::Math) && s.display == Display::BlockMath;
 
     // ---- width and horizontal margins ----
     let (cw, ml, mr) = match c.width {
@@ -488,7 +498,7 @@ pub(crate) fn layout_box<'a>(
         }
         WidthMode::Fill(avail) => {
             let (ml0, mr0) = (m[3].unwrap_or(0.0), m[1].unwrap_or(0.0));
-            let spec = if let Some((w, _)) = rsize {
+            let spec = if let Some((w, _)) = rsize.filter(|_| !block_math) {
                 Some(w)
             } else if let Some(w) = spec_width(s, Some(c.cb_w), pbh) {
                 Some(if is_table {
@@ -553,7 +563,23 @@ pub(crate) fn layout_box<'a>(
 
     // ---- content ----
     let content_x = bor[3] + pad[3];
-    let content_y = bor[0] + pad[0];
+    // a fieldset's rendered legend straddles the top border: it is laid
+    // out shrink-to-fit, the border is drawn at its vertical middle, and
+    // the content starts below it
+    let mut legend_extra = 0.0;
+    let mut legend_frag = None;
+    if let Some(lg) = &b.legend {
+        let mut cons = Constraints::new(cw, None, WidthMode::Shrink(cw));
+        cons.bfc_root = true;
+        let laid = layout_box(ctx, lg, &cons, None, false);
+        let lh = laid.outer_h();
+        legend_extra = (lh - bor[0]).max(0.0);
+        let mut f = laid.frag;
+        f.rect.x = content_x + laid.margin[3];
+        f.rect.y = laid.margin[0];
+        legend_frag = Some((f, laid.margin[3], laid.margin[1], lh));
+    }
+    let content_y = bor[0] + pad[0] + legend_extra;
     let mut out = if replaced {
         ContentOut {
             empty: false,
@@ -562,7 +588,7 @@ pub(crate) fn layout_box<'a>(
     } else {
         match b.kind {
             BoxKind::Block(BlockKind::Flex) => flex::layout(ctx, b, cw, definite_h),
-            BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, definite_h),
+            BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, cw + pbh, definite_h),
             _ => {
                 let mut own = Floats::default();
                 let (floats, bx, by): (&mut Floats, f32, f32) = match bfc {
@@ -633,22 +659,76 @@ pub(crate) fn layout_box<'a>(
         BoxKind::Embed => FragKind::Embed,
         _ => FragKind::Box,
     };
+    // an <svg>: its scene, drawn in the content box
+    let mut svg_shapes = Vec::new();
+    let kind = match (&kind, b.node) {
+        (FragKind::Embed, Some(n)) if is_svg(ctx, n) => {
+            let (scene, shapes) = crate::svg::build(ctx.doc, ctx.styles, n, cw, ch);
+            svg_shapes = shapes;
+            FragKind::Svg(std::sync::Arc::new(scene))
+        }
+        _ => kind,
+    };
     let mut frag = Fragment::new(
         b.node,
         s.clone(),
         kind,
-        Rect::new(0.0, 0.0, cw + pbh, ch + pbv),
+        Rect::new(
+            0.0,
+            0.0,
+            cw + pbh,
+            ch + pbv + legend_extra + out.caps_top + out.caps_bottom,
+        ),
     );
+    frag.broken_icon = b.broken_icon;
     frag.border = bor;
+    frag.caps = [out.caps_top, out.caps_bottom];
+    if is_table && s.border_collapse {
+        // the halves held in the layout border draw as whole lines
+        frag.paint_border = Some(bor.map(|w| w * 2.0));
+    }
     frag.padding = pad;
     frag.clip =
         !replaced && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
     frag.positioned = s.position != Position::Static;
     let mut children = std::mem::take(&mut out.children);
     for ch in &mut children {
-        shift(ch, content_x, content_y);
+        shift(ch, content_x, content_y + out.caps_top);
     }
-    frag.children = children;
+    let mut caps = std::mem::take(&mut out.caps_top_frags);
+    for mut c in std::mem::take(&mut out.caps_bottom_frags) {
+        shift(&mut c, 0.0, out.caps_top + ch + pbv);
+        caps.push(c);
+    }
+    caps.extend(children);
+    frag.children = caps;
+    if matches!(b.kind, BoxKind::Math) {
+        let m = math_out(ctx, b);
+        let dx = if block_math {
+            ((cw - m.w) / 2.0).max(0.0)
+        } else {
+            0.0
+        };
+        for mut f in m.frags {
+            shift(&mut f, content_x + dx, content_y);
+            frag.children.push(f);
+        }
+    }
+    for sh in svg_shapes {
+        let mut r = sh.rect;
+        r.translate(content_x, content_y);
+        frag.children.push(Fragment::new(
+            Some(sh.node),
+            sh.style,
+            FragKind::SvgShape,
+            r,
+        ));
+    }
+    if let Some((lf, ml, mr, lh)) = legend_frag {
+        frag.border_top_inset = ((lh - bor[0]) / 2.0).max(0.0);
+        frag.border_gap = Some((lf.rect.x - ml, lf.rect.right() + mr));
+        frag.children.insert(0, lf);
+    }
 
     // list marker
     if let (BoxKind::Block(BlockKind::ListItem), Some(text)) = (&b.kind, &b.marker) {
@@ -674,9 +754,29 @@ pub(crate) fn layout_box<'a>(
         margin: [mt, mr, mb, ml],
         mb_out,
         collapsed_through,
-        first_baseline: out.first_baseline.map(|v| v + content_y),
-        last_baseline: out.last_baseline.map(|v| v + content_y),
+        first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
+        last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
     }
+}
+
+/// The math layout of a `<math>` box (cheap enough to redo: it is only
+/// asked for twice, for the size and for the fragments).
+pub(crate) fn math_out(ctx: &Ctx, b: &LBox) -> crate::math::MathOut {
+    match b.node {
+        Some(n) => crate::math::layout_root(ctx, n, &b.style),
+        None => crate::math::MathOut {
+            w: 0.0,
+            asc: 0.0,
+            desc: 0.0,
+            frags: Vec::new(),
+        },
+    }
+}
+
+/// Is `n` an `<svg>` element (in the SVG namespace, or the HTML parser's
+/// `svg` before it knows better)?
+fn is_svg(ctx: &Ctx, n: cs_dom::NodeId) -> bool {
+    ctx.doc.tag(n) == Some("svg")
 }
 
 fn marker(
@@ -690,7 +790,7 @@ fn marker(
     let s = &b.style;
     let fi = ctx.font(s);
     let lh = s.line_height_px();
-    let half_leading = (lh - (fi.m.ascent + fi.m.descent)) / 2.0;
+    let half_leading = crate::inline::leading_above(lh, &fi);
     let baseline = first_baseline.unwrap_or(content_y + half_leading + fi.m.ascent);
     let em = s.font_size;
     let bullet = match text {
@@ -883,8 +983,12 @@ pub(crate) fn replaced_size(
             *natural,
             natural.and_then(|(w, h)| (h > 0.0).then(|| w / h)),
         ),
-        BoxKind::Control(c) => (Some(control_size(ctx, s, c)), None),
+        BoxKind::Control(c) => (Some(control_size(ctx, b, c)), None),
         BoxKind::Embed => embed_size(ctx, b, cb_w.unwrap_or(300.0)),
+        BoxKind::Math => {
+            let m = math_out(ctx, b);
+            (Some((m.w, m.asc + m.desc)), None)
+        }
         _ => (None, None),
     };
     let ratio = s.aspect_ratio.or(ratio);
@@ -936,7 +1040,10 @@ fn attr_px(v: Option<&str>) -> Option<f32> {
     if v.ends_with('%') {
         return None;
     }
-    num.parse::<f32>().ok()
+    num.parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v.min(cs_css::values::MAX_PX))
 }
 
 fn embed_size(ctx: &Ctx, b: &LBox, cb_w: f32) -> (Option<(f32, f32)>, Option<f32>) {
@@ -955,7 +1062,11 @@ fn embed_size(ctx: &Ctx, b: &LBox, cb_w: f32) -> (Option<(f32, f32)>, Option<f32
                 .filter(|s| !s.is_empty())
                 .filter_map(|s| s.parse().ok())
                 .collect();
-            (p.len() == 4 && p[2] > 0.0 && p[3] > 0.0).then(|| p[2] / p[3])
+            // the ratio of a hostile viewBox ("1e308 1") must stay usable
+            (p.len() == 4 && p[2] > 0.0 && p[3] > 0.0)
+                .then(|| p[2] / p[3])
+                .filter(|r| r.is_finite())
+                .map(|r| r.clamp(1.0e-6, 1.0e6))
         });
     match (aw, ah) {
         (Some(w), Some(h)) => (Some((w, h)), if h > 0.0 { Some(w / h) } else { None }),
@@ -971,18 +1082,63 @@ fn embed_size(ctx: &Ctx, b: &LBox, cb_w: f32) -> (Option<(f32, f32)>, Option<f32
     }
 }
 
-fn control_size(ctx: &Ctx, s: &ComputedStyle, c: &Control) -> (f32, f32) {
+/// Chromium rounds a font's ascent, descent and line gap to whole pixels
+/// before adding them up, so a control's `normal` line is an integer high.
+pub(crate) fn rounded_line(fi: &crate::FontInfo) -> (f32, f32, f32) {
+    let (a, d) = (fi.m.ascent.round(), fi.m.descent.round());
+    (a, d, a + d + fi.m.line_gap.round())
+}
+
+/// A positive integer attribute (`size`, `cols`, `rows`), or `default`.
+fn attr_count(doc: &cs_dom::Document, n: Option<cs_dom::NodeId>, name: &str, default: f32) -> f32 {
+    n.and_then(|n| doc.attr(n, name))
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .filter(|v| *v > 0)
+        .map_or(default, |v| v as f32)
+}
+
+/// The content-box size of a form control with `auto` width and height:
+/// what Chromium's `LayoutTextControl` and friends use.
+fn control_size(ctx: &Ctx, b: &LBox, c: &Control) -> (f32, f32) {
+    let s = &b.style;
     let fi = ctx.font(s);
     let lh = match s.line_height {
-        LineHeight::Normal => (fi.m.ascent + fi.m.descent + fi.m.line_gap).max(s.font_size),
+        LineHeight::Normal => rounded_line(&fi).2,
         _ => s.line_height_px(),
     };
+    let chars = ctx.fonts.char_widths(&fi.spec);
     match c {
-        Control::Text { .. } => (s.font_size * 10.0, lh),
+        Control::Text { .. } => {
+            let size = attr_count(ctx.doc, b.node, "size", 20.0);
+            let w = match chars {
+                // `size` average characters plus the widest glyph's excess
+                Some((avg, max)) => avg * size + (max - avg).max(0.0),
+                None => s.font_size * 10.0,
+            };
+            (w, lh)
+        }
         Control::Button(label) => (ctx.shape(&fi, label).width, lh),
         Control::Checkbox(_) | Control::Radio(_) => (13.0, 13.0),
-        Control::Select(label) => (ctx.shape(&fi, label).width + 20.0, lh),
-        Control::TextArea(_) => (s.font_size * 12.0, lh * 2.0),
+        Control::Select(label) => {
+            // the widest option, rounded up, plus room for the arrow
+            let mut w = ctx.shape(&fi, label).width;
+            if let Some(n) = b.node {
+                for o in ctx.doc.descendants(n).filter(|&o| ctx.doc.is(o, "option")) {
+                    let t = ctx.doc.text_content(o);
+                    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                    w = w.max(ctx.shape(&fi, &t).width);
+                }
+            }
+            (w.ceil() + 12.0, lh)
+        }
+        Control::TextArea(_) => {
+            let cols = attr_count(ctx.doc, b.node, "cols", 20.0);
+            let rows = attr_count(ctx.doc, b.node, "rows", 2.0);
+            // columns of average characters plus a scrollbar's room
+            let w = chars.map_or(s.font_size * 12.0, |(avg, _)| avg * cols + 16.0);
+            (w, lh * rows)
+        }
+        Control::Progress(_) => (s.font_size * 10.0, s.font_size),
     }
 }
 

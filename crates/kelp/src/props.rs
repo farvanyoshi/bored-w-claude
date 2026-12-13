@@ -3,6 +3,7 @@
 //! `[[OwnPropertyKeys]]`, including array, string and (lazy) function
 //! exotics.
 
+use crate::binary::canonical_numeric;
 use crate::object::*;
 use crate::value::*;
 use crate::vm::{ErrKind, JsResult, Vm};
@@ -49,11 +50,24 @@ impl Vm {
                     return Some(Prop::data(Value::Num(s.len() as f64), 0));
                 }
             }
+            Kind::TypedArray(_) => {
+                if let Some(n) = canonical_numeric(key) {
+                    return match self.ta_get_numeric(o, n) {
+                        Value::Undefined => None,
+                        v => Some(Prop::data(v, WEC)),
+                    };
+                }
+            }
             Kind::Namespace(m) => {
                 let m = *m;
                 if let PropKey::Str(k) = key {
                     if obj.props.get(key).is_some() {
-                        let v = self.namespace_value(m, k).unwrap_or(Value::Undefined);
+                        // an export still in its dead zone reads as undefined
+                        // here; `get_prop` throws for it
+                        let v = match self.namespace_value(m, k) {
+                            Some(Value::Empty) | None => Value::Undefined,
+                            Some(v) => v,
+                        };
                         return Some(Prop::data(v, WRITABLE | ENUMERABLE));
                     }
                 }
@@ -61,6 +75,22 @@ impl Vm {
             _ => {}
         }
         obj.props.get(key).cloned()
+    }
+
+    /// `[[GetOwnProperty]]` as the specification has it: a module
+    /// namespace throws a ReferenceError for an export that is still
+    /// uninitialised (`get_own` shows it as `undefined`).
+    pub fn get_own_checked(&mut self, o: ObjRef, key: &PropKey) -> Result<Option<Prop>, Value> {
+        if let (Kind::Namespace(m), PropKey::Str(k)) = (&self.heap.get(o).kind, key) {
+            let m = *m;
+            if let Some(Value::Empty) = self.namespace_value(m, k) {
+                return self.throw(
+                    ErrKind::Reference,
+                    format!("Cannot access '{k}' before initialization"),
+                );
+            }
+        }
+        Ok(self.get_own(o, key))
     }
 
     /// `[[Get]]` on an object with `receiver` for accessors.
@@ -95,12 +125,42 @@ impl Vm {
                     continue;
                 }
             }
+            if let (Kind::Namespace(m), PropKey::Str(k)) = (&self.heap.get(c).kind, key) {
+                let m = *m;
+                if let Some(Value::Empty) = self.namespace_value(m, k) {
+                    return self.throw(
+                        ErrKind::Reference,
+                        format!("Cannot access '{k}' before initialization"),
+                    );
+                }
+            }
+            if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
+                // integer-indexed exotic [[Get]]: no prototype lookup
+                if let Some(n) = canonical_numeric(key) {
+                    return Ok(self.ta_get_numeric(c, n));
+                }
+            }
             if let Some(p) = self.get_own(c, key) {
                 return match p.slot {
                     Slot::Data(v) => Ok(v),
                     Slot::Accessor(Some(g), _) => self.call(&Value::Obj(g), receiver.clone(), &[]),
                     Slot::Accessor(None, _) => Ok(Value::Undefined),
                 };
+            }
+            if c == o && self.named_get.is_some() {
+                if let (Kind::Host(h), PropKey::Str(k)) = (&self.heap.get(c).kind, key) {
+                    if h.legacy_named() {
+                        let (f, k) = (self.named_get.unwrap(), k.clone());
+                        let v = self.call(
+                            &Value::Obj(f),
+                            Value::Undefined,
+                            &[Value::Obj(c), Value::Str(k)],
+                        )?;
+                        if !matches!(v, Value::Undefined) {
+                            return Ok(v);
+                        }
+                    }
+                }
             }
             cur = self.heap.get(c).proto;
             depth += 1;
@@ -190,6 +250,8 @@ impl Vm {
                                     return Ok(x.clone());
                                 }
                             }
+                        } else if let Some(x) = self.ta_fast_get(*o, i) {
+                            return Ok(x);
                         }
                     }
                     Value::Str(s) if i < s.len() => {
@@ -233,6 +295,17 @@ impl Vm {
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
+            if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
+                if let Some(n) = canonical_numeric(&key) {
+                    if Some(c) == recv {
+                        self.ta_set_numeric(c, n, &val)?;
+                        return Ok(true);
+                    }
+                    if !self.ta_is_valid(c, n) {
+                        return Ok(true);
+                    }
+                }
+            }
             if let Some(p) = self.get_own(c, &key) {
                 match p.slot {
                     Slot::Data(_) => {
@@ -356,6 +429,10 @@ impl Vm {
         if let (Value::Obj(o), Value::Num(n)) = (v, k) {
             let i = *n as usize;
             if i as f64 == *n {
+                if let (Kind::TypedArray(_), Value::Num(x)) = (&self.heap.get(*o).kind, &val) {
+                    self.ta_write(*o, i, *x);
+                    return Ok(());
+                }
                 let obj = self.heap.get_mut(*o);
                 if obj.elem_flags == WEC {
                     let ext = obj.extensible;
@@ -380,6 +457,17 @@ impl Vm {
     pub fn define_own(&mut self, o: ObjRef, key: PropKey, p: Prop) -> bool {
         if self.heap.get(o).lazy && Self::is_lazy_key(&key) {
             self.materialize(o);
+        }
+        if matches!(self.heap.get(o).kind, Kind::TypedArray(_)) {
+            if let Some(n) = canonical_numeric(&key) {
+                // integer-indexed exotic [[DefineOwnProperty]] (a complete
+                // descriptor; partial ones go through define_from_desc)
+                if !self.ta_is_valid(o, n) || p.flags != WEC {
+                    return false;
+                }
+                let Slot::Data(v) = p.slot else { return false };
+                return self.ta_set_numeric(o, n, &v).is_ok();
+            }
         }
         let is_length = key == self.names.length;
         let obj = self.heap.get_mut(o);
@@ -536,6 +624,11 @@ impl Vm {
         if self.heap.get(o).lazy && Self::is_lazy_key(key) {
             self.materialize(o);
         }
+        if matches!(self.heap.get(o).kind, Kind::TypedArray(_)) {
+            if let Some(n) = canonical_numeric(key) {
+                return !self.ta_is_valid(o, n);
+            }
+        }
         let is_length = *key == self.names.length;
         let obj = self.heap.get_mut(o);
         let ef = obj.elem_flags;
@@ -608,6 +701,11 @@ impl Vm {
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
+            if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
+                if let Some(n) = canonical_numeric(key) {
+                    return self.ta_is_valid(c, n);
+                }
+            }
             if self.get_own(c, key).is_some() {
                 return true;
             }
@@ -642,6 +740,10 @@ impl Vm {
             Kind::String(s) => {
                 idx.extend(0..s.len() as u32);
                 strs.push(self.names.length.clone());
+            }
+            Kind::TypedArray(t) => {
+                let n = self.ta_len(t).unwrap_or(0);
+                idx.extend(0..n as u32);
             }
             _ => {}
         }
@@ -683,7 +785,7 @@ impl Vm {
                     if excluded.contains(&k) {
                         continue;
                     }
-                    let Some(p) = self.get_own(s, &k) else {
+                    let Some(p) = self.get_own_checked(s, &k)? else {
                         continue;
                     };
                     if !p.enumerable() {

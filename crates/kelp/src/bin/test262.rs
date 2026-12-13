@@ -51,35 +51,9 @@ const SUITE_DIRS: [&str; 4] = [
 /// (Checked against the checkout's `features.txt`; any `Intl…` tag is
 /// skipped too.)
 const UNSUPPORTED_FEATURES: &[&str] = &[
-    // binary data
-    "ArrayBuffer",
-    "DataView",
-    "DataView.prototype.getFloat32",
-    "DataView.prototype.getFloat64",
-    "DataView.prototype.getInt16",
-    "DataView.prototype.getInt32",
-    "DataView.prototype.getInt8",
-    "DataView.prototype.getUint16",
-    "DataView.prototype.getUint32",
-    "DataView.prototype.setUint8",
-    "TypedArray",
-    "TypedArray.prototype.at",
-    "Float16Array",
-    "Float32Array",
-    "Float64Array",
-    "Int8Array",
-    "Int16Array",
-    "Int32Array",
-    "Uint8Array",
-    "Uint16Array",
-    "Uint32Array",
-    "Uint8ClampedArray",
+    // binary data (BigInt64Array and BigUint64Array need BigInt)
     "uint8array-base64",
-    "resizable-arraybuffer",
-    "arraybuffer-transfer",
     "immutable-arraybuffer",
-    "align-detached-buffer-semantics-with-web-reality",
-    "stable-typedarray-sort",
     "SharedArrayBuffer",
     "Atomics",
     "Atomics.pause",
@@ -365,6 +339,13 @@ fn t262_gc(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(Value::Undefined)
 }
 
+fn t262_detach(vm: &mut Vm, c: &Call) -> JsResult {
+    if !vm.detach_array_buffer(&c.arg(0)) {
+        return vm.type_error("detachArrayBuffer: not an ArrayBuffer");
+    }
+    Ok(Value::Null)
+}
+
 /// The `$262` host object (the parts kelp can provide).
 fn install_262(vm: &mut Vm) {
     let o = vm.new_object();
@@ -372,6 +353,7 @@ fn install_262(vm: &mut Vm) {
     vm.hidden(o, "global", Value::Obj(g));
     vm.method(o, "evalScript", 1, t262_eval_script);
     vm.method(o, "gc", 0, t262_gc);
+    vm.method(o, "detachArrayBuffer", 1, t262_detach);
     vm.hidden(g, "$262", Value::Obj(o));
 }
 

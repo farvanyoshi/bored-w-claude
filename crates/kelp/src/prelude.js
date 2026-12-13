@@ -24,6 +24,11 @@
     createDataProperty,
     arraySpeciesCreate,
     sortDefault,
+    taValidate,
+    taSpeciesCreate,
+    taCreateSameType,
+    taCreate,
+    taSortDefault,
     describe,
     classOf,
     call,
@@ -434,6 +439,219 @@
       }
       A.length = len;
       return A;
+    },
+  });
+
+  // ------------------------------------------------------------ typed arrays
+  //
+  // The natives (at, set, slice, subarray, …) are in builtins/typedarray.rs;
+  // these are the methods that call back into user code. Each starts with
+  // ValidateTypedArray and reads `this[k]` afresh on every step: a callback
+  // may detach or shrink the buffer, which reads as undefined.
+
+  const TypedArray = Object_.getPrototypeOf(Int8Array);
+
+  function sortTypedArray(O, len, comparefn) {
+    const items = [];
+    for (let k = 0; k < len; k++) items[k] = O[k];
+    // SortCompare: a NaN result counts as 0
+    return mergeSort(items, comparefn);
+  }
+
+  install(TypedArray.prototype, {
+    forEach(callbackfn, thisArg = undefined) {
+      const len = taValidate(this);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      for (let k = 0; k < len; k++) call(callbackfn, thisArg, this[k], k, this);
+    },
+
+    map(callbackfn, thisArg = undefined) {
+      const len = taValidate(this);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const A = taSpeciesCreate(this, len);
+      for (let k = 0; k < len; k++) A[k] = call(callbackfn, thisArg, this[k], k, this);
+      return A;
+    },
+
+    filter(callbackfn, thisArg = undefined) {
+      const len = taValidate(this);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      const kept = [];
+      for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (call(callbackfn, thisArg, v, k, this)) kept.push(v);
+      }
+      const A = taSpeciesCreate(this, kept.length);
+      for (let n = 0; n < kept.length; n++) A[n] = kept[n];
+      return A;
+    },
+
+    every(callbackfn, thisArg = undefined) {
+      const len = taValidate(this);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      for (let k = 0; k < len; k++) {
+        if (!call(callbackfn, thisArg, this[k], k, this)) return false;
+      }
+      return true;
+    },
+
+    some(callbackfn, thisArg = undefined) {
+      const len = taValidate(this);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      for (let k = 0; k < len; k++) {
+        if (call(callbackfn, thisArg, this[k], k, this)) return true;
+      }
+      return false;
+    },
+
+    find(predicate, thisArg = undefined) {
+      const len = taValidate(this);
+      if (typeof predicate !== "function") throw notCallable(predicate);
+      for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (call(predicate, thisArg, v, k, this)) return v;
+      }
+      return undefined;
+    },
+
+    findIndex(predicate, thisArg = undefined) {
+      const len = taValidate(this);
+      if (typeof predicate !== "function") throw notCallable(predicate);
+      for (let k = 0; k < len; k++) {
+        if (call(predicate, thisArg, this[k], k, this)) return k;
+      }
+      return -1;
+    },
+
+    findLast(predicate, thisArg = undefined) {
+      const len = taValidate(this);
+      if (typeof predicate !== "function") throw notCallable(predicate);
+      for (let k = len - 1; k >= 0; k--) {
+        const v = this[k];
+        if (call(predicate, thisArg, v, k, this)) return v;
+      }
+      return undefined;
+    },
+
+    findLastIndex(predicate, thisArg = undefined) {
+      const len = taValidate(this);
+      if (typeof predicate !== "function") throw notCallable(predicate);
+      for (let k = len - 1; k >= 0; k--) {
+        if (call(predicate, thisArg, this[k], k, this)) return k;
+      }
+      return -1;
+    },
+
+    reduce(callbackfn, ...initial) {
+      const len = taValidate(this);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      let k = 0;
+      let acc;
+      if (initial.length > 0) {
+        acc = initial[0];
+      } else {
+        if (len === 0) throw new TypeError_("Reduce of empty array with no initial value");
+        acc = this[k++];
+      }
+      for (; k < len; k++) acc = call(callbackfn, undefined, acc, this[k], k, this);
+      return acc;
+    },
+
+    reduceRight(callbackfn, ...initial) {
+      const len = taValidate(this);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      let k = len - 1;
+      let acc;
+      if (initial.length > 0) {
+        acc = initial[0];
+      } else {
+        if (len === 0) throw new TypeError_("Reduce of empty array with no initial value");
+        acc = this[k--];
+      }
+      for (; k >= 0; k--) acc = call(callbackfn, undefined, acc, this[k], k, this);
+      return acc;
+    },
+
+    sort(comparefn) {
+      checkComparator(comparefn);
+      const len = taValidate(this);
+      if (comparefn === undefined) return taSortDefault(this);
+      const sorted = sortTypedArray(this, len, comparefn);
+      for (let j = 0; j < len; j++) this[j] = sorted[j];
+      return this;
+    },
+
+    toSorted(comparefn) {
+      checkComparator(comparefn);
+      const len = taValidate(this);
+      const A = taCreateSameType(this, len);
+      if (comparefn === undefined) {
+        for (let k = 0; k < len; k++) A[k] = this[k];
+        return taSortDefault(A);
+      }
+      const sorted = sortTypedArray(this, len, comparefn);
+      for (let j = 0; j < len; j++) A[j] = sorted[j];
+      return A;
+    },
+
+    toLocaleString() {
+      const len = taValidate(this);
+      let r = "";
+      for (let k = 0; k < len; k++) {
+        if (k > 0) r += ",";
+        const e = this[k];
+        if (e !== undefined && e !== null) r += `${e.toLocaleString()}`;
+      }
+      return r;
+    },
+  });
+
+  install(TypedArray, {
+    from(source, mapfn = undefined, thisArg = undefined) {
+      const C = this;
+      if (!isConstructor(C)) throw new TypeError_(`${describe(C)} is not a constructor`);
+      const mapping = mapfn !== undefined;
+      if (mapping && typeof mapfn !== "function") throw notCallable(mapfn);
+      if (source === undefined || source === null) {
+        throw new TypeError_(`${source} is not iterable (cannot read property Symbol(Symbol.iterator))`);
+      }
+      const usingIterator = source[iteratorSymbol];
+      if (usingIterator !== undefined && usingIterator !== null) {
+        if (typeof usingIterator !== "function") throw new TypeError_(`${describe(source)} is not iterable`);
+        const iter = call(usingIterator, source);
+        if (!isObject(iter)) throw new TypeError_("Result of the Symbol.iterator method is not an object");
+        const next = iter.next;
+        const values = [];
+        for (;;) {
+          const r = call(next, iter);
+          if (!isObject(r)) throw new TypeError_(`Iterator result ${describe(r)} is not an object`);
+          if (r.done) break;
+          values.push(r.value);
+        }
+        const len = values.length;
+        const target = taCreate(C, len);
+        for (let k = 0; k < len; k++) {
+          target[k] = mapping ? call(mapfn, thisArg, values[k], k) : values[k];
+        }
+        return target;
+      }
+      const arrayLike = toObject(source);
+      const len = toLength(arrayLike);
+      const target = taCreate(C, len);
+      for (let k = 0; k < len; k++) {
+        const v = arrayLike[k];
+        target[k] = mapping ? call(mapfn, thisArg, v, k) : v;
+      }
+      return target;
+    },
+
+    of(...items) {
+      const C = this;
+      const len = items.length;
+      if (!isConstructor(C)) throw new TypeError_(`${describe(C)} is not a constructor`);
+      const target = taCreate(C, len);
+      for (let k = 0; k < len; k++) target[k] = items[k];
+      return target;
     },
   });
 

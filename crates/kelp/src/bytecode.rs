@@ -33,6 +33,18 @@ pub enum Op {
     SetLocal(u32),
     GetEnv(u16, u16),
     SetEnv(u16, u16),
+    /// Like `GetLocal`/`GetEnv`, for a binding that may still be in its
+    /// temporal dead zone: ReferenceError (naming constant `c`) when it
+    /// holds the uninitialised marker.
+    GetLocalChk(u32, u32),
+    GetEnvChk(u16, u16, u32),
+    /// Likewise for stores: the check looks at the old value.
+    SetLocalChk(u32, u32),
+    SetEnvChk(u16, u16, u32),
+    /// Scope entry: mark a local / a slot of the current environment
+    /// uninitialised.
+    TdzLocal(u32),
+    TdzEnv(u16),
     /// Read a global (lexical record, then global object); ReferenceError if missing.
     GetGlobal(u32),
     /// typeof-safe global read (undefined if missing).
@@ -41,6 +53,13 @@ pub enum Op {
     SetGlobal(u32),
     /// Declare a top-level `var` (property of the global object).
     DeclareVar(u32),
+    /// Annex B.3.3: declare the `var` of a block function at the top level
+    /// of a script, unless a lexical binding or a non-extensible global
+    /// object is in the way.
+    DeclareVarAnnexB(u32),
+    /// Annex B.3.3: assign that `var` when the declaration is evaluated
+    /// (skipped when it wasn't declared).
+    SetVarAnnexB(u32),
     /// Declare a top-level let/const/class (u8: 1 = const).
     DeclareLex(u32, u8),
     /// Initialize a top-level lexical binding.
@@ -54,8 +73,10 @@ pub enum Op {
     // function-level values
     This,
     NewTarget,
-    /// Module body start: publish the frame's environment as the module's.
+    /// Module instantiation: publish the frame's environment as the module's.
     BindModule,
+    /// Module body start: use the environment made at instantiation.
+    ModuleEnv,
     /// Read import binding `i` of the current module (live).
     GetImport(u32),
     ImportMeta,

@@ -3,8 +3,8 @@
 //!
 //! A script's request becomes a [`FetchSpec`]; the page runs it through
 //! [`crate::fetch::FetchPlan`], which holds every rule. Bodies cross the
-//! boundary as "binary strings" (one UTF-16 unit per byte): kelp has no
-//! typed arrays.
+//! boundary as "binary strings" (one UTF-16 unit per byte); `arrayBuffer()`
+//! and friends convert at the edge (`binaryToBuffer`, `bufferToBinary`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -125,6 +125,27 @@ pub(crate) fn n_fetch_cancel(vm: &mut Vm, c: &Call) -> JsResult {
 pub(crate) fn n_utf8_encode(vm: &mut Vm, c: &Call) -> JsResult {
     let s = vm.to_string(&c.arg(0))?.to_rust();
     Ok(binary(s.as_bytes()))
+}
+
+/// `binaryToBuffer(binary string) -> ArrayBuffer`.
+pub(crate) fn n_binary_to_buffer(vm: &mut Vm, c: &Call) -> JsResult {
+    let bytes = bytes_of(vm, &c.arg(0))?;
+    Ok(Value::Obj(vm.new_array_buffer_from(bytes)?))
+}
+
+/// `binaryToBytes(binary string) -> Uint8Array`.
+pub(crate) fn n_binary_to_bytes(vm: &mut Vm, c: &Call) -> JsResult {
+    let bytes = bytes_of(vm, &c.arg(0))?;
+    Ok(Value::Obj(vm.new_uint8_array(bytes)?))
+}
+
+/// `bufferToBinary(bufferSource) -> binary string`, or undefined when the
+/// argument is not an ArrayBuffer, typed array or DataView.
+pub(crate) fn n_buffer_to_binary(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(match vm.buffer_source_bytes(&c.arg(0)) {
+        Some(bytes) => binary(&bytes),
+        None => Value::Undefined,
+    })
 }
 
 /// `utf8Decode(binary string) -> string` (lossy; a BOM is dropped).

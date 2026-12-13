@@ -89,6 +89,22 @@ impl FontDb {
         }
     }
 
+    /// The primary face's average and maximum character widths in px, each
+    /// rounded to a whole pixel like Chromium does (they size text fields
+    /// and text areas). `None` without a face.
+    pub fn char_widths(&self, spec: &FontSpec) -> Option<(f32, f32)> {
+        let font = self.primary_face(spec).and_then(|f| self.font(f))?;
+        let s = spec.size / font.units_per_em as f32;
+        let max = (font.max_char_width as f32 * s).round();
+        let avg = if font.avg_char_width > 0 {
+            (font.avg_char_width as f32 * s).round()
+        } else {
+            let g = font.glyph_index('x');
+            (font.advance(g) as f32 * s).round()
+        };
+        Some((avg, max))
+    }
+
     /// Lay out `text` on one line. Characters missing from the primary
     /// face come from a fallback face.
     pub fn shape(&self, text: &str, spec: &FontSpec) -> ShapedRun {

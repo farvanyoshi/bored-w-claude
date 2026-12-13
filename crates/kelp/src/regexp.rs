@@ -597,7 +597,7 @@ fn symbol_match(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Obj(vm.new_array(out)))
 }
 
-fn species_ctor(vm: &mut Vm, o: &Value, dflt: ObjRef) -> JsResult {
+pub(crate) fn species_ctor(vm: &mut Vm, o: &Value, dflt: ObjRef) -> JsResult {
     let ck = vm.names.constructor.clone();
     let ctor = vm.get(o, &ck)?;
     if ctor.is_undefined() {

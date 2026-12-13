@@ -49,7 +49,7 @@ fn write_node(doc: &Document, id: NodeId, out: &mut String) {
             Step::Open(id) => id,
         };
         let push_children = |stack: &mut Vec<Step>| {
-            let kids: Vec<NodeId> = doc.children(id).collect();
+            let kids = doc.serial_children(id);
             stack.extend(kids.into_iter().rev().map(Step::Open));
         };
         match &doc.node(id).data {
@@ -101,7 +101,7 @@ fn write_node(doc: &Document, id: NodeId, out: &mut String) {
 /// `innerHTML`: the serialization of `id`'s children.
 pub fn inner_html(doc: &Document, id: NodeId) -> String {
     let mut s = String::new();
-    for c in doc.children(id) {
+    for c in doc.serial_children(id) {
         write_node(doc, c, &mut s);
     }
     s
@@ -137,7 +137,7 @@ pub fn dump(doc: &Document, root: NodeId) -> String {
                 return;
             }
         }
-        for c in doc.children(id) {
+        for c in doc.serial_children(id) {
             rec(doc, c, depth + 1, out);
         }
     }

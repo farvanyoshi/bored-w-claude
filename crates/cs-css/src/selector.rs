@@ -63,6 +63,9 @@ pub enum PseudoClass {
     Not(Vec<Selector>),
     Is(Vec<Selector>),
     Where(Vec<Selector>),
+    /// `:has()`: relative selectors, each a leading combinator and a
+    /// selector matched against the candidates it reaches.
+    Has(Vec<(Combinator, Selector)>),
     Link,
     Visited,
     Hover,
@@ -81,7 +84,7 @@ pub enum PseudoClass {
     Target,
     Lang(String),
     Defined,
-    /// Valid but unsupported (e.g. `:has()`): never matches.
+    /// Valid but unsupported (e.g. `:dir()`): never matches.
     Never,
 }
 
@@ -139,6 +142,51 @@ fn parse_forgiving(cvs: &[Cv]) -> Vec<Selector> {
             }
         })
         .collect()
+}
+
+/// The argument of `:has()`: selectors that may start with a combinator
+/// (a descendant one when it doesn't). Any invalid entry invalidates all.
+fn parse_relative_list(cvs: &[Cv]) -> Option<Vec<(Combinator, Selector)>> {
+    let mut out = Vec::new();
+    for part in split_commas(cvs) {
+        let mut rest: &[Cv] = &part;
+        while rest.first().is_some_and(|c| c.is_ws()) {
+            rest = &rest[1..];
+        }
+        let lead = match rest.first() {
+            Some(Cv::Tok(Token::Delim('>'))) => Combinator::Child,
+            Some(Cv::Tok(Token::Delim('+'))) => Combinator::NextSibling,
+            Some(Cv::Tok(Token::Delim('~'))) => Combinator::SubsequentSibling,
+            _ => Combinator::Descendant,
+        };
+        if lead != Combinator::Descendant {
+            rest = &rest[1..];
+        }
+        let sel = parse_selector(rest)?;
+        // no pseudo-elements, and no :has() inside :has()
+        if sel.pseudo_element.is_some() || sel.parts.iter().any(|(c, _)| has_nested_has(c)) {
+            return None;
+        }
+        out.push((lead, sel));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn has_nested_has(c: &Compound) -> bool {
+    fn deep(l: &[Selector]) -> bool {
+        l.iter()
+            .any(|s| s.parts.iter().any(|(c, _)| has_nested_has(c)))
+    }
+    c.pseudos.iter().any(|p| match p {
+        PseudoClass::Has(_) => true,
+        PseudoClass::Not(l) | PseudoClass::Is(l) | PseudoClass::Where(l) => deep(l),
+        PseudoClass::NthChild(_, _, Some(l)) | PseudoClass::NthLastChild(_, _, Some(l)) => deep(l),
+        _ => false,
+    })
 }
 
 fn parse_nth(cvs: &[Cv]) -> Option<(i32, i32)> {
@@ -376,8 +424,11 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                             }
                             "where" => PseudoClass::Where(parse_forgiving(args)),
                             "has" => {
-                                spec.1 += 1;
-                                PseudoClass::Never
+                                let list = parse_relative_list(args)?;
+                                let sels: Vec<Selector> =
+                                    list.iter().map(|(_, s)| s.clone()).collect();
+                                spec = add(spec, max_spec(&sels));
+                                PseudoClass::Has(list)
                             }
                             "nth-child" | "nth-last-child" => {
                                 let (ab, of) = split_of(args);
@@ -557,8 +608,73 @@ fn nth_matches(a: i32, b: i32, index: i32) -> bool {
     }
 }
 
+/// How many nodes `:has()` may visit in one pass (a style pass or a
+/// script's query). `:has()` can be quadratic in the tree; past this it
+/// stops matching, deterministically.
+pub const HAS_BUDGET: u64 = 2_000_000;
+
+thread_local! {
+    static HAS_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(HAS_BUDGET) };
+}
+
+/// Start a new pass: `:has()` gets its full budget again.
+pub fn reset_has_budget() {
+    HAS_LEFT.with(|b| b.set(HAS_BUDGET));
+}
+
+/// Spend one node visit; false when the budget is gone.
+fn spend_has() -> bool {
+    HAS_LEFT.with(|b| {
+        let n = b.get();
+        b.set(n.saturating_sub(1));
+        n > 0
+    })
+}
+
 pub fn matches(sel: &Selector, doc: &Document, el: NodeId, st: &ElementState) -> bool {
-    match_from(&sel.parts, 0, doc, el, st)
+    match_from(&sel.parts, 0, doc, el, st, None)
+}
+
+/// Does `el` have, per `lead`, an element that `sel` (relative to `el`)
+/// matches? The candidates are the descendants for `>` and the plain
+/// descendant form, and the following siblings with their descendants
+/// for `+` and `~` (the anchor check in `match_from` does the rest).
+fn has_match(
+    lead: Combinator,
+    sel: &Selector,
+    doc: &Document,
+    el: NodeId,
+    st: &ElementState,
+) -> bool {
+    let anchor = Some((el, lead));
+    let try_subtree = |root: NodeId| {
+        for c in doc.descendants(root) {
+            if !spend_has() {
+                return false;
+            }
+            if doc.is_element(c) && match_from(&sel.parts, 0, doc, c, st, anchor) {
+                return true;
+            }
+        }
+        false
+    };
+    match lead {
+        Combinator::Descendant | Combinator::Child => doc.children(el).any(try_subtree),
+        Combinator::NextSibling | Combinator::SubsequentSibling => {
+            let mut cur = next_element(doc, el);
+            while let Some(s) = cur {
+                if HAS_LEFT.with(|b| b.get()) == 0 {
+                    return false;
+                }
+                if try_subtree(s) {
+                    return true;
+                }
+                // `+ a + b` reaches past the next sibling, so all are tried
+                cur = next_element(doc, s);
+            }
+            false
+        }
+    }
 }
 
 pub fn matches_any(list: &[Selector], doc: &Document, el: NodeId, st: &ElementState) -> bool {
@@ -571,19 +687,37 @@ fn match_from(
     doc: &Document,
     el: NodeId,
     st: &ElementState,
+    anchor: Option<(NodeId, Combinator)>,
 ) -> bool {
     let (compound, comb) = &parts[idx];
     if !match_compound(compound, doc, el, st) {
         return false;
     }
     if idx + 1 == parts.len() {
-        return true;
+        // the leftmost compound of a relative selector must stand in
+        // the leading combinator's relation to the `:has()` subject
+        return match anchor {
+            None => true,
+            Some((a, Combinator::Descendant)) => doc.ancestors(el).any(|x| x == a),
+            Some((a, Combinator::Child)) => doc.parent(el) == Some(a),
+            Some((a, Combinator::NextSibling)) => prev_element(doc, el) == Some(a),
+            Some((a, Combinator::SubsequentSibling)) => {
+                let mut cur = prev_element(doc, el);
+                while let Some(p) = cur {
+                    if p == a {
+                        return true;
+                    }
+                    cur = prev_element(doc, p);
+                }
+                false
+            }
+        };
     }
     match comb {
         Combinator::Descendant => {
             let mut cur = parent_element(doc, el);
             while let Some(p) = cur {
-                if match_from(parts, idx + 1, doc, p, st) {
+                if match_from(parts, idx + 1, doc, p, st, anchor) {
                     return true;
                 }
                 cur = parent_element(doc, p);
@@ -591,15 +725,15 @@ fn match_from(
             false
         }
         Combinator::Child => parent_element(doc, el)
-            .map(|p| match_from(parts, idx + 1, doc, p, st))
+            .map(|p| match_from(parts, idx + 1, doc, p, st, anchor))
             .unwrap_or(false),
         Combinator::NextSibling => prev_element(doc, el)
-            .map(|p| match_from(parts, idx + 1, doc, p, st))
+            .map(|p| match_from(parts, idx + 1, doc, p, st, anchor))
             .unwrap_or(false),
         Combinator::SubsequentSibling => {
             let mut cur = prev_element(doc, el);
             while let Some(p) = cur {
-                if match_from(parts, idx + 1, doc, p, st) {
+                if match_from(parts, idx + 1, doc, p, st, anchor) {
                     return true;
                 }
                 cur = prev_element(doc, p);
@@ -740,6 +874,9 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
             }
             PseudoClass::Not(list) => !matches_any(list, doc, el, st),
             PseudoClass::Is(list) | PseudoClass::Where(list) => matches_any(list, doc, el, st),
+            PseudoClass::Has(list) => list
+                .iter()
+                .any(|(lead, sel)| has_match(*lead, sel, doc, el, st)),
             PseudoClass::Link => {
                 matches!(e.name.as_str(), "a" | "area") && e.attr("href").is_some()
             }
@@ -807,6 +944,79 @@ mod tests {
 
     fn sel(s: &str) -> Vec<Selector> {
         parse_selector_list(&parse_component_values(s)).unwrap_or_else(|| panic!("parse {s}"))
+    }
+
+    fn html_doc(html: &str) -> Document {
+        cs_html::parse_document(html, false)
+    }
+
+    fn find(doc: &Document, s: &str) -> Vec<String> {
+        let list = sel(s);
+        let st = ElementState::default();
+        doc.descendants(doc.root())
+            .filter(|&n| doc.is_element(n) && matches_any(&list, doc, n, &st))
+            .map(|n| {
+                doc.attr(n, "id")
+                    .map(String::from)
+                    .unwrap_or_else(|| doc.tag(n).unwrap().to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn has_relative_selectors() {
+        let d = html_doc(
+            "<div id=a><p id=p1><b id=b1>x</b></p><span id=s1></span><p id=p2></p></div>\
+             <div id=c><i id=i1></i></div><div id=e></div>",
+        );
+        assert_eq!(find(&d, "div:has(b)"), ["a"]);
+        assert_eq!(find(&d, ":has(> b)"), ["p1"]);
+        assert_eq!(find(&d, "div:has(> b)"), Vec::<String>::new());
+        assert_eq!(find(&d, "div:has(> p > b)"), ["a"]);
+        assert_eq!(find(&d, "p:has(+ span)"), ["p1"]);
+        assert_eq!(find(&d, "p:has(~ p)"), ["p1"]);
+        assert_eq!(find(&d, "p:has(~ span)"), ["p1"]);
+        assert_eq!(find(&d, "body:has(#i1, #nope)"), ["body"]);
+        assert_eq!(find(&d, "div:not(:has(*))"), ["e"]);
+        assert_eq!(find(&d, "div:has(p b)"), ["a"]);
+        assert_eq!(find(&d, "p:has(+ span + p)"), ["p1"]);
+        // a descendant of a following sibling counts for `+`/`~`
+        assert_eq!(find(&d, "#p1:has(+ span)"), ["p1"]);
+        assert_eq!(find(&d, "#c:has(~ #e)"), ["c"]);
+        // specificity is that of the most specific argument
+        assert_eq!(sel("a:has(#x, .y)")[0].specificity, (1, 0, 1));
+        // invalid arguments invalidate the whole selector
+        assert!(parse_selector_list(&parse_component_values(":has()")).is_none());
+        assert!(parse_selector_list(&parse_component_values(":has(a, )")).is_none());
+        assert!(parse_selector_list(&parse_component_values(":has(a::before)")).is_none());
+    }
+
+    #[test]
+    fn has_is_bounded_and_not_nested() {
+        assert!(parse_selector_list(&parse_component_values("a:has(b:has(c))")).is_none());
+        assert!(parse_selector_list(&parse_component_values("a:has(:not(:has(c)))")).is_none());
+        let html = "<ul>".to_string() + &"<li>x</li>".repeat(50_000) + "</ul>";
+        let d = html_doc(&html);
+        let list = sel("li:has(~ .nomatch)");
+        let st = ElementState::default();
+        reset_has_budget();
+        let start = std::time::Instant::now();
+        let n = d
+            .descendants(d.root())
+            .filter(|&n| d.is_element(n) && matches_any(&list, &d, n, &st))
+            .count();
+        assert_eq!(n, 0);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // spent: it stops matching, even where it would match
+        reset_has_budget();
+        let d = html_doc("<p id=a><b></b></p>");
+        let list = sel("p:has(b)");
+        let p = d.get_element_by_id("a").unwrap();
+        assert!(matches_any(&list, &d, p, &st));
+        HAS_LEFT.with(|b| b.set(0));
+        assert!(!matches_any(&list, &d, p, &st));
+        reset_has_budget();
+        assert!(matches_any(&list, &d, p, &st));
     }
 
     #[test]

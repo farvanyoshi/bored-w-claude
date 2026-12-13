@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::builtins::typedarray as ta;
 use crate::bytecode::Code;
 use crate::object::*;
 use crate::value::*;
@@ -151,7 +152,7 @@ pub fn install(vm: &mut Vm) {
         }
     };
     let h = vm.new_object();
-    let fns: [(&str, u32, crate::vm::NativeFn); 12] = [
+    let fns: [(&str, u32, crate::vm::NativeFn); 17] = [
         ("classOf", 1, class_of),
         ("toObject", 1, to_object),
         ("toLength", 1, to_length),
@@ -164,6 +165,11 @@ pub fn install(vm: &mut Vm) {
         ("createDataProperty", 3, create_data_property),
         ("arraySpeciesCreate", 2, array_species_create),
         ("call", 2, intrinsic_call),
+        ("taValidate", 1, ta::h_validate),
+        ("taSpeciesCreate", 2, ta::h_species_create),
+        ("taCreateSameType", 2, ta::h_create_same_type),
+        ("taCreate", 1, ta::h_create),
+        ("taSortDefault", 1, ta::h_sort_default),
     ];
     for (n, l, nf) in fns {
         let m = vm.method(h, n, l, nf);

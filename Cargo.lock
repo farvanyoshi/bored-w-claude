@@ -308,6 +308,7 @@ name = "cs-css"
 version = "0.1.0"
 dependencies = [
  "cs-dom",
+ "cs-html",
 ]
 
 [[package]]
@@ -331,9 +332,11 @@ dependencies = [
  "cs-dom",
  "cs-font",
  "cs-html",
+ "cs-layout",
  "cs-mem",
  "cs-native",
  "cs-net",
+ "cs-paint",
  "cs-term",
  "kelp",
 ]
@@ -358,9 +361,11 @@ dependencies = [
 name = "cs-layout"
 version = "0.1.0"
 dependencies = [
+ "cs-api",
  "cs-css",
  "cs-dom",
  "cs-font",
+ "cs-gfx",
  "cs-html",
  "cs-mem",
 ]

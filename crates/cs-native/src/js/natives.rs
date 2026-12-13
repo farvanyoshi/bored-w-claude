@@ -15,7 +15,7 @@ use super::{host, Action, RawMutation, MAX_MUTATIONS};
 use crate::page::{self, Page, ScriptKind};
 
 /// The host data of a node wrapper.
-pub(crate) struct NodeRef(pub NodeId);
+pub(crate) struct NodeRef(pub NodeId, pub bool);
 
 impl HostData for NodeRef {
     fn as_any(&self) -> &dyn Any {
@@ -26,6 +26,9 @@ impl HostData for NodeRef {
     }
     fn class_name(&self) -> &'static str {
         "Node"
+    }
+    fn legacy_named(&self) -> bool {
+        self.1
     }
 }
 
@@ -128,7 +131,12 @@ pub(crate) fn wrap(vm: &mut Vm, id: NodeId) -> Value {
             NodeData::Doctype { .. } => p.doctype,
         }
     };
-    let o = vm.alloc(Object::new(Some(proto), Kind::Host(Box::new(NodeRef(id)))));
+    // forms and the document serve named properties (`form.a`, `document.x`)
+    let named = matches!(&doc(vm).node(id).data, NodeData::Element(e) if e.ns == Namespace::Html && e.name == "form");
+    let o = vm.alloc(Object::new(
+        Some(proto),
+        Kind::Host(Box::new(NodeRef(id, named))),
+    ));
     vm.persist(Value::Obj(o));
     host(vm).wrappers.insert(id, o);
     Value::Obj(o)
@@ -365,6 +373,15 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Undefined)
 }
 
+/// `N.namedGetter(fn)`: the function behind named properties of forms.
+fn n_named_getter(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Value::Obj(f) = c.arg(0) {
+        vm.persist(Value::Obj(f));
+        vm.named_get = Some(f);
+    }
+    Ok(Value::Undefined)
+}
+
 // ------------------------------------------------------------ tree
 
 fn n_document(vm: &mut Vm, _c: &Call) -> JsResult {
@@ -452,6 +469,21 @@ fn n_text(vm: &mut Vm, c: &Call) -> JsResult {
         NodeData::Text(t) | NodeData::Comment(t) => s(t),
         NodeData::Element(_) | NodeData::Fragment => s(&d.text_content(n)),
         _ => Value::Null,
+    })
+}
+
+/// `innerText`: the rendered text (needs current style), or null when the
+/// element is not being rendered.
+fn n_inner_text(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    flush(vm);
+    let p = page_mut(vm);
+    let Some(styles) = p.styles.as_ref() else {
+        return Ok(Value::Null);
+    };
+    Ok(match super::innertext::inner_text(&p.doc, styles, n) {
+        Some(t) => s(&t),
+        None => Value::Null,
     })
 }
 
@@ -583,6 +615,9 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let old = observed(vm).then(|| doc(vm).attr(n, &name).map(str::to_string));
     doc(vm).set_attr(n, &name, &value);
+    if name == "type" {
+        page::resanitize_input(doc(vm), n);
+    }
     if let Some(old) = old {
         record(
             vm,
@@ -603,6 +638,9 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
     let name = attr_name(vm, n, name);
     if let Some(old) = doc(vm).attr(n, &name).map(str::to_string) {
         doc(vm).remove_attr(n, &name);
+        if name == "type" {
+            page::resanitize_input(doc(vm), n);
+        }
         if observed(vm) {
             record(
                 vm,
@@ -946,19 +984,34 @@ fn n_outer_html(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(s(&cs_html::serialize::outer_html(doc(vm), n)))
 }
 
-fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
+/// `template.content`: the contents fragment (made on first use).
+fn n_template_content(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
+    match doc(vm).ensure_template_content(n) {
+        Some(f) => Ok(wrap(vm, f)),
+        None => Ok(Value::Null),
+    }
+}
+
+fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
+    let mut n = arg_node(vm, c, 0)?;
     let html = arg_str(vm, c, 1)?;
     markup_fits(vm, &html)?;
     let d = doc(vm);
+    // on a template, the contents are replaced; the context is the template
+    let mut template = None;
+    if let Some(f) = d.ensure_template_content(n) {
+        template = Some(n);
+        n = f;
+    }
     let removed: Vec<NodeId> = d.children(n).collect();
     for &k in &removed {
         d.detach(k);
     }
-    let context = if matches!(d.node(n).data, NodeData::Element(_)) {
-        n
-    } else {
-        d.body().unwrap_or(n)
+    let context = match template {
+        Some(t) => t,
+        None if matches!(d.node(n).data, NodeData::Element(_)) => n,
+        None => d.body().unwrap_or(n),
     };
     let nodes = cs_html::parse_fragment(d, context, &html);
     for &k in &nodes {
@@ -1027,6 +1080,7 @@ fn n_query(vm: &mut Vm, c: &Call) -> JsResult {
     let sel = arg_str(vm, c, 1)?;
     let all = truthy(&c.arg(2));
     let list = selectors(vm, &sel)?;
+    cs_css::selector::reset_has_budget();
     let st = state(vm);
     let d = doc(vm);
     let mut found = Vec::new();
@@ -1050,6 +1104,7 @@ fn n_matches(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let sel = arg_str(vm, c, 1)?;
     let list = selectors(vm, &sel)?;
+    cs_css::selector::reset_has_budget();
     let st = state(vm);
     let d = doc(vm);
     Ok(Value::Bool(
@@ -1061,6 +1116,7 @@ fn n_closest(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let sel = arg_str(vm, c, 1)?;
     let list = selectors(vm, &sel)?;
+    cs_css::selector::reset_has_budget();
     let st = state(vm);
     let d = doc(vm);
     let found = std::iter::once(n)
@@ -1156,6 +1212,11 @@ fn n_set_value(vm: &mut Vm, c: &Call) -> JsResult {
             .values
             .insert(n, idx.map(|i| i.to_string()).unwrap_or_else(|| "-1".into()));
     } else {
+        let v = if p.doc.is(n, "input") {
+            page::sanitize_input(&p.doc, n, &v)
+        } else {
+            v
+        };
         p.doc.values.insert(n, v);
     }
     p.layout_dirty = true;
@@ -1443,7 +1504,10 @@ fn computed_value(
             .and_then(|s| sides.iter().position(|x| *x == s))
     };
     match prop {
-        "display" => kebab(cs.display),
+        "display" => match cs.display {
+            cs_css::style::Display::BlockMath => "block math".into(),
+            d => kebab(d),
+        },
         "position" => kebab(cs.position),
         "float" => kebab(cs.float),
         "clear" => kebab(cs.clear),
@@ -1913,7 +1977,11 @@ fn n_submit(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_reset(vm: &mut Vm, c: &Call) -> JsResult {
     let form = arg_node(vm, c, 0)?;
-    push_action(vm, Action::Reset(form));
+    let p = page_mut(vm);
+    page::reset_form(&mut p.doc, form);
+    p.style_dirty = true;
+    p.layout_dirty = true;
+    p.paint_dirty = true;
     Ok(Value::Undefined)
 }
 
@@ -2015,6 +2083,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     let o = vm.new_object();
     let fns: &[(&str, u32, kelp::NativeFn)] = &[
         ("registerProtos", 9, n_register),
+        ("namedGetter", 1, n_named_getter),
         ("document", 0, n_document),
         ("type", 1, n_type),
         ("name", 1, n_name),
@@ -2027,6 +2096,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("prev", 1, n_prev),
         ("kids", 2, n_kids),
         ("text", 1, n_text),
+        ("innerText", 1, n_inner_text),
         ("setText", 2, n_set_text),
         ("contains", 2, n_contains),
         ("connected", 1, n_connected),
@@ -2051,6 +2121,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("innerHTML", 1, n_inner_html),
         ("outerHTML", 1, n_outer_html),
         ("setInnerHTML", 2, n_set_inner_html),
+        ("templateContent", 1, n_template_content),
         ("fragmentHTML", 2, n_fragment_html),
         ("query", 3, n_query),
         ("matches", 2, n_matches),
@@ -2108,6 +2179,9 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("formEntries", 2, super::net::n_form_entries),
         ("utf8Encode", 1, super::net::n_utf8_encode),
         ("utf8Decode", 1, super::net::n_utf8_decode),
+        ("binaryToBuffer", 1, super::net::n_binary_to_buffer),
+        ("binaryToBytes", 1, super::net::n_binary_to_bytes),
+        ("bufferToBinary", 1, super::net::n_buffer_to_binary),
         ("decodeText", 2, super::net::n_decode_text),
         ("setTimer", 3, n_set_timer),
         ("clearTimer", 1, n_clear_timer),

@@ -27,6 +27,13 @@ pub(crate) fn line_height(s: &ComputedStyle, fi: &FontInfo) -> f32 {
     }
 }
 
+/// Half-leading above the font's ascent for a line of height `l`: the
+/// leading is split in two and the upper half floored (as Chromium does), the
+/// rest goes below.
+pub(crate) fn leading_above(l: f32, fi: &FontInfo) -> f32 {
+    ((l - (fi.m.ascent + fi.m.descent)) / 2.0).floor()
+}
+
 pub(crate) struct TextItem<'a> {
     pub b: &'a LBox,
     pub text: String,
@@ -821,8 +828,8 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         let pfs = parent.spec.size;
         match &s.vertical_align {
             VerticalAlign::Baseline | VerticalAlign::Top | VerticalAlign::Bottom => 0.0,
-            VerticalAlign::Sub => pfs * 0.2,
-            VerticalAlign::Super => -(pfs * 0.34),
+            VerticalAlign::Sub => pfs / 5.0 + 1.0,
+            VerticalAlign::Super => -(pfs / 3.0 + 1.0),
             VerticalAlign::Length(l) => -l.resolve(line_height(s, fi)),
             VerticalAlign::Middle => -parent.m.x_height / 2.0 + (fi.m.ascent - fi.m.descent) / 2.0,
             VerticalAlign::TextTop => fi.m.ascent - parent.m.ascent,
@@ -842,9 +849,20 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     None
                 }
             }
-            BoxKind::Control(c)
-                if !matches!(c, crate::Control::Checkbox(_) | crate::Control::Radio(_)) =>
-            {
+            // a checkbox or radio sits on the baseline with its border box
+            // (its margins hang below it)
+            BoxKind::Control(crate::Control::Checkbox(_) | crate::Control::Radio(_)) => {
+                Some(laid.frag.rect.h)
+            }
+            // a text area and a progress bar have no text baseline: the
+            // bottom margin edge
+            BoxKind::Control(crate::Control::TextArea(_) | crate::Control::Progress(_)) => None,
+            // inline math sits on its math baseline
+            BoxKind::Math => {
+                let m = crate::block::math_out(self.ctx, b);
+                Some(laid.frag.border[0] + laid.frag.padding[0] + m.asc)
+            }
+            BoxKind::Control(_) => {
                 let fi = self.ctx.font(s);
                 let inner = laid.frag.rect.h
                     - laid.frag.border[0]
@@ -854,7 +872,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 Some(
                     laid.frag.border[0]
                         + laid.frag.padding[0]
-                        + (inner - (fi.m.ascent + fi.m.descent)) / 2.0
+                        + leading_above(inner, &fi)
                         + fi.m.ascent,
                 )
             }
@@ -977,9 +995,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         // ---- vertical metrics ----
         let rf = self.root_font.clone();
         let rl = line_height(s, &rf);
-        let hl = (rl - (rf.m.ascent + rf.m.descent)) / 2.0;
+        let hl = leading_above(rl, &rf);
         let mut top = -(rf.m.ascent + hl);
-        let mut bottom = rf.m.descent + hl;
+        let mut bottom = rl - rf.m.ascent - hl;
         // shift stack: (item, shift, font)
         let mut stack: Vec<(usize, f32, FontInfo)> = Vec::new();
         let replay = self.open.clone();
@@ -1008,10 +1026,10 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     shifts[k] = sh;
                     // the inline box's own strut
                     let l = line_height(&b.style, &fi);
-                    let h = (l - (fi.m.ascent + fi.m.descent)) / 2.0;
+                    let h = leading_above(l, &fi);
                     if p.w > 0.0 || b.style.border_width.iter().any(|w| *w > 0.0) {
                         top = top.min(sh - fi.m.ascent - h);
-                        bottom = bottom.max(sh + fi.m.descent + h);
+                        bottom = bottom.max(sh + l - fi.m.ascent - h);
                     }
                     stack.push((item, sh, fi));
                 }
@@ -1025,10 +1043,10 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     let t = self.text(item);
                     let fi = &t.font;
                     let l = line_height(&t.b.style, fi);
-                    let h = (l - (fi.m.ascent + fi.m.descent)) / 2.0;
+                    let h = leading_above(l, fi);
                     shifts[k] = ps;
                     top = top.min(ps - fi.m.ascent - h);
-                    bottom = bottom.max(ps + fi.m.descent + h);
+                    bottom = bottom.max(ps + l - fi.m.ascent - h);
                 }
                 PieceKind::Atomic { item } => {
                     let b = self.box_of(item);
@@ -1049,8 +1067,8 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                         VerticalAlign::Middle => ps - pf.m.x_height / 2.0 - hgt / 2.0,
                         VerticalAlign::TextTop => ps - pf.m.ascent,
                         VerticalAlign::TextBottom => ps + pf.m.descent - hgt,
-                        VerticalAlign::Sub => ps + pf.spec.size * 0.2 - bl,
-                        VerticalAlign::Super => ps - pf.spec.size * 0.34 - bl,
+                        VerticalAlign::Sub => ps + pf.spec.size / 5.0 + 1.0 - bl,
+                        VerticalAlign::Super => ps - (pf.spec.size / 3.0 + 1.0) - bl,
                         VerticalAlign::Length(l) => {
                             ps - l.resolve(line_height(&b.style, &self.ctx.font(&b.style))) - bl
                         }

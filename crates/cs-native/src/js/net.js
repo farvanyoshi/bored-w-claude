@@ -8,7 +8,8 @@
 // which headers a script may set or read) are enforced in Rust
 // (crates/cs-native/src/fetch.rs and cors.rs), never here: this file only
 // shapes the API. Bodies travel as "binary strings", one UTF-16 unit per
-// byte, because kelp has no ArrayBuffer.
+// byte; `arrayBuffer()` and friends turn them into ArrayBuffers and
+// Uint8Arrays at the edge.
 
 function installNet(N, G, D) {
   "use strict";
@@ -122,8 +123,6 @@ function installNet(N, G, D) {
 
   // ---------------------------------------------------------- bodies
 
-  const unsupported = (what) => Promise.reject(domError("NotSupportedError", what + " isn't supported by the native engine yet"));
-
   // Blob and File hold their bytes as a binary string.
   class Blob {
     constructor(parts, options) {
@@ -132,7 +131,7 @@ function installNet(N, G, D) {
         if (parts === null || typeof parts !== "object" || typeof parts[Symbol.iterator] !== "function") {
           throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
         }
-        for (const p of parts) bin += p instanceof Blob ? p[I].bin : N.utf8Encode(String(p));
+        for (const p of parts) bin += p instanceof Blob ? p[I].bin : N.bufferToBinary(p) ?? N.utf8Encode(String(p));
       }
       let type = options && options.type !== undefined ? String(options.type) : "";
       type = /[^ -~]/.test(type) ? "" : type.toLowerCase();
@@ -153,8 +152,8 @@ function installNet(N, G, D) {
       return out;
     }
     text() { return Promise.resolve(N.utf8Decode(this[I].bin)); }
-    arrayBuffer() { return unsupported("arrayBuffer() (there is no ArrayBuffer)"); }
-    bytes() { return unsupported("bytes() (there is no Uint8Array)"); }
+    arrayBuffer() { return Promise.resolve(N.binaryToBuffer(this[I].bin)); }
+    bytes() { return Promise.resolve(N.binaryToBytes(this[I].bin)); }
   }
   const blobOf = (bin, type) => {
     const b = new Blob([], { type });
@@ -287,6 +286,8 @@ function installNet(N, G, D) {
     if (body instanceof Blob) return [body[I].bin, body.type || null];
     if (body instanceof FormData) return encodeMultipart(body);
     if (body instanceof URLSearchParams) return [N.utf8Encode(String(body)), "application/x-www-form-urlencoded;charset=UTF-8"];
+    const raw = N.bufferToBinary(body);
+    if (raw !== undefined) return [raw, null];
     return [N.utf8Encode(String(body)), "text/plain;charset=UTF-8"];
   };
   const consume = (o) => {
@@ -301,8 +302,8 @@ function installNet(N, G, D) {
     get bodyUsed() { return this[BODY].used; },
     text() { return consume(this).then((bin) => N.utf8Decode(bin)); },
     json() { return consume(this).then((bin) => JSON.parse(N.utf8Decode(bin))); },
-    arrayBuffer() { return unsupported("arrayBuffer() (there is no ArrayBuffer)"); },
-    bytes() { return unsupported("bytes() (there is no Uint8Array)"); },
+    arrayBuffer() { return consume(this).then((bin) => N.binaryToBuffer(bin)); },
+    bytes() { return consume(this).then((bin) => N.binaryToBytes(bin)); },
     blob() {
       const type = contentType(this);
       return consume(this).then((bin) => blobOf(bin, type));
@@ -324,12 +325,8 @@ function installNet(N, G, D) {
 
   class TextEncoder {
     get encoding() { return "utf-8"; }
-    // there is no Uint8Array in this engine: the bytes come as a plain array
     encode(s) {
-      const bin = N.utf8Encode(s === undefined ? "" : String(s));
-      const out = new Array(bin.length);
-      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-      return out;
+      return N.binaryToBytes(N.utf8Encode(s === undefined ? "" : String(s)));
     }
   }
   const LABELS = { "utf-8": "utf-8", utf8: "utf-8", "unicode-1-1-utf-8": "utf-8", "utf-16le": "utf-16le", "utf-16": "utf-16le", "utf-16be": "utf-16be", "windows-1252": "windows-1252", latin1: "windows-1252", "iso-8859-1": "windows-1252", ascii: "windows-1252", "us-ascii": "windows-1252" };
@@ -342,12 +339,14 @@ function installNet(N, G, D) {
     get encoding() { return this[I]; }
     get fatal() { return false; }
     get ignoreBOM() { return false; }
-    // takes an array of byte values (or a binary string)
+    // takes an ArrayBuffer or a view of one (or an array of byte values, or a binary string)
     decode(input) {
       if (input === undefined || input === null) return "";
-      let bin = "";
-      if (typeof input === "string") bin = input;
-      else for (let i = 0; i < input.length; i += 4096) bin += String.fromCharCode.apply(null, Array.prototype.slice.call(input, i, i + 4096).map((b) => b & 255));
+      let bin = typeof input === "string" ? input : N.bufferToBinary(input);
+      if (bin === undefined) {
+        bin = "";
+        for (let i = 0; i < input.length; i += 4096) bin += String.fromCharCode.apply(null, Array.prototype.slice.call(input, i, i + 4096).map((b) => b & 255));
+      }
       return N.decodeText(bin, "text/plain;charset=" + this[I]);
     }
   }
@@ -363,7 +362,7 @@ function installNet(N, G, D) {
     readAsText(blob, label) { readBlob(this, blob, (bin) => N.decodeText(bin, "text/plain;charset=" + (label === undefined ? "utf-8" : String(label)))); }
     readAsDataURL(blob) { readBlob(this, blob, (bin) => "data:" + (blob.type || "application/octet-stream") + ";base64," + G.btoa(bin)); }
     readAsBinaryString(blob) { readBlob(this, blob, (bin) => bin); }
-    readAsArrayBuffer() { throw domError("NotSupportedError", "readAsArrayBuffer isn't supported by the native engine yet (there is no ArrayBuffer)"); }
+    readAsArrayBuffer(blob) { readBlob(this, blob, (bin) => N.binaryToBuffer(bin)); }
     abort() {
       const s = this[I];
       if (s.state !== 1) return;
@@ -675,8 +674,7 @@ function installNet(N, G, D) {
       v = String(v);
       if (s.state >= 3) throw domError("InvalidStateError", "Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.");
       if (!s.async && s.state !== 0) throw domError("InvalidAccessError", "Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be changed for synchronous requests.");
-      if (v === "arraybuffer") throw domError("NotSupportedError", "responseType 'arraybuffer' isn't supported by the native engine yet (there is no ArrayBuffer)");
-      if (["", "text", "json", "document", "blob"].includes(v)) s.responseType = v;
+      if (["", "text", "json", "document", "blob", "arraybuffer"].includes(v)) s.responseType = v;
     }
 
     open(method, url, async, user, password) {
@@ -833,6 +831,8 @@ function installNet(N, G, D) {
         }
       } else if (s.responseType === "blob") {
         s.parsed = blobOf(s.bin, xhrContentType(s));
+      } else if (s.responseType === "arraybuffer") {
+        s.parsed = N.binaryToBuffer(s.bin);
       } else {
         s.parsed = this.responseXML;
       }

@@ -66,6 +66,8 @@ pub enum Control {
     Radio(bool),
     Select(String),
     TextArea(String),
+    /// `<progress>`: the fraction done, or `None` when indeterminate.
+    Progress(Option<f32>),
 }
 
 /// Text decoration lines (propagated from decorating ancestors).
@@ -117,8 +119,14 @@ pub enum FragKind {
         node: NodeId,
     },
     Control(Control),
-    /// iframe/video/canvas/svg/object: an empty replaced box.
+    /// iframe/video/canvas/object: an empty replaced box.
     Embed,
+    /// An `<svg>`: what to draw inside its content box. Its shapes follow
+    /// as `SvgShape` children.
+    Svg(Arc<crate::svg::SvgScene>),
+    /// An element inside an `<svg>` that has geometry: only its box (for
+    /// `getBoundingClientRect` and hit testing). It paints nothing itself.
+    SvgShape,
     /// A list-item marker (bullet or number).
     Marker {
         text: String,
@@ -139,7 +147,24 @@ pub struct Fragment {
     /// Border box.
     pub rect: Rect,
     pub border: [f32; 4],
+    /// Border widths to draw, when they differ from `border` (collapsed
+    /// table borders: layout holds half of each, painting draws a whole
+    /// line from one side only).
+    pub paint_border: Option<[f32; 4]>,
+    /// Where those borders sit relative to `rect` (their offset).
+    pub paint_offset: [f32; 2],
+    /// Space at the top and bottom of `rect` taken by table captions:
+    /// the table's own box (background, border) is `rect` without it.
+    pub caps: [f32; 2],
     pub padding: [f32; 4],
+    /// A fieldset with a rendered legend: the background and borders start
+    /// this far below the top of `rect` (the legend's vertical middle).
+    pub border_top_inset: f32,
+    /// The x range (relative to `rect.x`) where the legend interrupts the
+    /// top border.
+    pub border_gap: Option<(f32, f32)>,
+    /// A broken image with alt text: its 16px icon sits at the top left.
+    pub broken_icon: bool,
     pub children: Vec<Fragment>,
     /// Clips descendants to the padding box (overflow != visible).
     pub clip: bool,
@@ -163,7 +188,13 @@ impl Fragment {
             kind,
             rect,
             border: [0.0; 4],
+            paint_border: None,
+            paint_offset: [0.0; 2],
+            caps: [0.0; 2],
             padding: [0.0; 4],
+            border_top_inset: 0.0,
+            border_gap: None,
+            broken_icon: false,
             children: Vec::new(),
             clip: false,
             fixed: false,
@@ -182,12 +213,24 @@ impl Fragment {
         }
     }
 
-    pub fn padding_box(&self) -> Rect {
+    /// The box that carries the background and borders: `rect` without
+    /// the table captions above and below it.
+    pub fn box_rect(&self) -> Rect {
         Rect::new(
-            self.rect.x + self.border[3],
-            self.rect.y + self.border[0],
-            (self.rect.w - self.border[1] - self.border[3]).max(0.0),
-            (self.rect.h - self.border[0] - self.border[2]).max(0.0),
+            self.rect.x,
+            self.rect.y + self.caps[0],
+            self.rect.w,
+            (self.rect.h - self.caps[0] - self.caps[1]).max(0.0),
+        )
+    }
+
+    pub fn padding_box(&self) -> Rect {
+        let r = self.box_rect();
+        Rect::new(
+            r.x + self.border[3],
+            r.y + self.border[0],
+            (r.w - self.border[1] - self.border[3]).max(0.0),
+            (r.h - self.border[0] - self.border[2]).max(0.0),
         )
     }
 

@@ -14,3 +14,10 @@ Everything is clipped to a stack of clip rects.
 - affine-transformed image resampling for CSS transforms.
 
 `cargo test -p cs-gfx`
+
+**Polygon fill (`raster.rs`):** `Canvas::fill_polygons` fills closed polygons
+(nonzero or even-odd) with exact-area anti-aliasing: each edge adds the
+signed area it sweeps to a buffer the size of the clip, and a running sum
+per row gives the coverage. A 10x10 whole-pixel square covers exactly 100
+pixels. Non-finite points drop their polygon and coordinates are clamped to
+±1e6. Used for SVG.

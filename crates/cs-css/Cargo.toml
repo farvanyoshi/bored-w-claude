@@ -8,5 +8,8 @@ license.workspace = true
 [dependencies]
 cs-dom.workspace = true
 
+[dev-dependencies]
+cs-html.workspace = true
+
 [lints]
 workspace = true

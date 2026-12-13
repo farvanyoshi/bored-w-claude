@@ -369,6 +369,97 @@ mod tests {
     }
 
     #[test]
+    fn template_contents_are_a_fragment() {
+        let doc = parse_document(
+            "<body><template id=t><p>in<b>x</b></template><i>after</i>",
+            false,
+        );
+        let t = doc.get_element_by_id("t").unwrap();
+        // the template has no children of its own; its contents are apart
+        assert_eq!(doc.children(t).count(), 0);
+        let c = doc.template_content(t).expect("content");
+        assert_eq!(doc.children(c).count(), 1);
+        assert_eq!(serialize::inner_html(&doc, t), "<p>in<b>x</b></p>");
+        // not reachable from the document
+        assert!(!doc.descendants(ROOT).any(|n| doc.is(n, "p")));
+        assert_eq!(
+            body_dump("<body><template><p>in</template><i>after</i>"),
+            "<template><p>in</p></template><i>after</i>"
+        );
+        // table parts need no table
+        assert_eq!(
+            body_dump("<body><template><tr><td>1<td>2</template>"),
+            "<template><tr><td>1</td><td>2</td></tr></template>"
+        );
+        assert_eq!(
+            body_dump("<body><template><col><td>x</template>"),
+            "<template><col><td>x</td></template>"
+        );
+        assert_eq!(
+            body_dump("<body><template><li>a<template><b>n</b></template></template>"),
+            "<template><li>a<template><b>n</b></template></li></template>"
+        );
+        // in a table, and in the head
+        assert_eq!(
+            body_dump("<body><table><template><tr><td>z</template><tr><td>y</table>"),
+            "<table><template><tr><td>z</td></tr></template><tbody><tr><td>y</td></tr></tbody></table>"
+        );
+        let d = parse_document("<head><template><meta></template><title>q</title>", false);
+        assert_eq!(d.title(), "q");
+        // as the context of a fragment, and when copied
+        let mut d = parse_document("<template id=t></template>", false);
+        let t = d.get_element_by_id("t").unwrap();
+        let kids = parse_fragment(&mut d, t, "<tr><td>q</td></tr><p>r");
+        assert_eq!(kids.len(), 2);
+        let c = d.template_content(t).unwrap();
+        for k in kids {
+            d.append_child(c, k);
+        }
+        let copy = d.deep_clone(t);
+        assert_eq!(
+            serialize::outer_html(&d, copy),
+            "<template id=\"t\"><tr><td>q</td></tr><p>r</p></template>"
+        );
+        assert_ne!(d.template_content(copy), d.template_content(t));
+    }
+
+    #[test]
+    fn scripts_in_template_contents_do_not_pause_the_parser() {
+        let mut doc = Document::new();
+        let mut p = Parser::new(
+            "<body><template><script>1</script></template><script>2</script>",
+            true,
+        );
+        let Step::Script(s) = p.run(&mut doc) else {
+            panic!("expected the document's script")
+        };
+        assert_eq!(doc.text_content(s), "2");
+        assert_eq!(p.run(&mut doc), Step::Done);
+    }
+
+    #[test]
+    fn template_nesting_is_capped_and_eof_is_clean() {
+        let html = "<body>".to_string() + &"<template>".repeat(5000) + "x";
+        let doc = parse_document(&html, false);
+        // every level hangs under its host: depth through hosts is capped
+        let mut depth = 0;
+        let mut cur = doc.body().unwrap();
+        while let Some(c) = doc
+            .children(doc.template_content(cur).unwrap_or(cur))
+            .find(|&k| doc.is(k, "template"))
+        {
+            depth += 1;
+            cur = c;
+        }
+        assert!(depth <= builder::MAX_TREE_DEPTH + 2, "{depth}");
+        // an unclosed template at the end of input leaves the parser sane
+        assert_eq!(
+            body_dump("<body><template><p>a"),
+            "<template><p>a</p></template>"
+        );
+    }
+
+    #[test]
     fn svg_and_comments() {
         assert_eq!(
             body_dump("<svg viewBox=\"0 0 1 1\"><circle r=1 /></svg><!--c--><p>x"),

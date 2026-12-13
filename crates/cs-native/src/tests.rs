@@ -612,6 +612,121 @@ document.addEventListener('mousedown', e => log.push('down ' + e.button));
 }
 
 #[test]
+fn form_named_properties() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<form id=myform name=nm><input name=a value=1><input type=radio name=r value=x><input type=radio name=r value=y checked><input name=submit><input name=action value=act><input id=byid></form>
+<form id=second></form><script>var f = document.forms.myform;</script>"#,
+    )]);
+    assert_eq!(h.js("f.a.value"), "1");
+    assert_eq!(
+        h.js(
+            "f.elements.a === f.a && f.elements['a'] === f.a && f.elements.namedItem('a') === f.a"
+        ),
+        "true"
+    );
+    assert_eq!(
+        h.js("f.elements.byid === document.getElementById('byid') && f.byid.id"),
+        "byid"
+    );
+    assert_eq!(h.js("f[0] === f.a && f.length"), "6");
+    assert_eq!(h.js("f.elements[0] === f.a"), "true");
+    assert_eq!(
+        h.js("f.r.length + f.r.value + f.elements.r.value + (f.r instanceof RadioNodeList)"),
+        "2yytrue"
+    );
+    assert_eq!(h.js("f.elements.namedItem('r').value"), "y");
+    assert_eq!(h.js("f.elements.namedItem('nope')"), "null");
+    assert_eq!(h.js("String(f.nope)"), "undefined");
+    // document.forms by id, name and index
+    assert_eq!(h.js("document.forms.myform === f && document.forms['myform'] === f && document.forms.second.id"), "second");
+    assert_eq!(
+        h.js("document.forms[0] === f && document.forms.length"),
+        "2"
+    );
+    // a control named like a built-in shadows it; built-ins still work
+    assert_eq!(h.js("f.action.value + f.submit.name"), "actsubmit");
+    assert_eq!(h.js("typeof f.reset + typeof f.id"), "functionstring");
+    // live updates
+    h.js("var i = document.createElement('input'); i.name = 'newname'; f.appendChild(i)");
+    assert_eq!(
+        h.js("f.elements.newname === i && f.newname === i && f.length"),
+        "7"
+    );
+    h.js("i.remove()");
+    assert_eq!(
+        h.js("String(f.newname) + String(f.elements.newname)"),
+        "undefinedundefined"
+    );
+    h.js("f.r.value = 'x'");
+    assert_eq!(h.js("f.r.value"), "x");
+}
+
+#[test]
+fn form_reset_restores_defaults() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<form id=f><input name=a value=1><input type=checkbox name=c checked><select name=s><option>x<option selected>y</select><textarea name=t>tt</textarea><input type=radio name=r value=1><input type=radio name=r value=2 checked></form><input name=out form=f value=o><form id=g><input name=b value=2></form><form id=h><input name=k value=k></form><script>var f = document.getElementById('f');</script>"#,
+    )]);
+    h.js("f.a.value = 'changed'; f.c.click(); f.s.selectedIndex = 0; f.t.value = 'new'; f.querySelectorAll('input[type=radio]')[0].click(); f.out.value = 'dirty'");
+    assert_eq!(
+        h.js("[f.a.value, f.c.checked, f.s.value, f.t.value, f.querySelectorAll('input[type=radio]')[0].checked, f.out.value].join('|')"),
+        "changed|false|x|new|true|dirty"
+    );
+    h.js("f.reset()");
+    assert_eq!(
+        h.js("[f.a.value, f.c.checked, f.s.value, f.t.value, f.querySelectorAll('input[type=radio]')[0].checked, f.querySelectorAll('input[type=radio]')[1].checked, f.out.value].join('|')"),
+        "1|true|y|tt|false|true|o"
+    );
+    // the reset event fires first and can see the old state; it can be cancelled
+    h.js("var g = document.getElementById('g'), h = document.getElementById('h'); var seen = ''; g.addEventListener('reset', () => { seen = g.b.value; }); g.b.value = 'keep'; g.reset()");
+    assert_eq!(h.js("seen + '/' + g.b.value"), "keep/2");
+    h.js("h.addEventListener('reset', (e) => e.preventDefault()); h.k.value = 'kept'; h.reset()");
+    assert_eq!(h.js("h.k.value"), "kept");
+}
+
+#[test]
+fn input_value_sanitization() {
+    let mut h = H::open(&[("index.html", "<body></body>")]);
+    let t = "var t = (type, v) => { const x = document.createElement('input'); x.type = type; x.value = v; return x.value; };";
+    h.js(t);
+    assert_eq!(
+        h.js("JSON.stringify([t('number', '1.5e3'), t('number', '-.5'), t('number', '1.'), t('number', '+1'), t('number', ' 1'), t('number', 'Infinity'), t('number', 'abc')])"),
+        r#"["1.5e3","-.5","","","","",""]"#
+    );
+    assert_eq!(
+        h.js("JSON.stringify([t('range', '250'), t('range', '-3'), t('range', 'abc'), t('range', '42.5')])"),
+        r#"["100","0","50","42.5"]"#
+    );
+    assert_eq!(
+        h.js("JSON.stringify([t('color', '#ABCDEF'), t('color', 'red'), t('color', '#abc')])"),
+        r##"["#abcdef","#000000","#000000"]"##
+    );
+    assert_eq!(
+        h.js("JSON.stringify([t('email', ' a@b\\n.c '), t('text', 'a\\nb\\r\\nc'), t('url', ' http://x\\n/ '), t('password', 'p\\nw'), t('tel', '1\\n2'), t('search', 's\\n')])"),
+        r#"["a@b.c","abc","http://x/","pw","12","s"]"#
+    );
+    assert_eq!(
+        h.js("JSON.stringify([t('date', '2024-02-29'), t('date', '2023-02-29'), t('date', '2024-13-01'), t('date', '999-01-01'), t('time', '12:30'), t('time', '25:00'), t('time', '12:30:15.123'), t('time', '12:30.5')])"),
+        r#"["2024-02-29","","","","12:30","","12:30:15.123",""]"#
+    );
+    // the value attribute is sanitized too, while the value is not dirty
+    assert_eq!(
+        h.js("var q = document.createElement('input'); q.type = 'number'; q.setAttribute('value', 'xyz'); JSON.stringify(q.value)"),
+        r#""""#
+    );
+    // changing the type re-sanitizes a dirty value
+    assert_eq!(
+        h.js("var y = document.createElement('input'); y.value = 'abc'; y.type = 'number'; JSON.stringify(y.value)"),
+        r#""""#
+    );
+    assert_eq!(
+        h.js("var z = document.createElement('input'); z.value = 'a\\nb'; z.type = 'number'; z.type = 'text'; JSON.stringify(z.value)"),
+        r#""""#
+    );
+}
+
+#[test]
 fn keyboard_and_forms() {
     let mut h = H::open(&[(
         "index.html",
@@ -1223,7 +1338,8 @@ t('head', fetch('/data.json', {{ method: 'HEAD' }}).then(async (r) => r.status +
 t('moved', fetch('/moved').then(async (r) => [r.redirected, r.url.split('/').pop(), (await r.json()).n].join(' ')));
 t('manual', fetch('/moved', {{ redirect: 'manual' }}).then((r) => r.type + ' ' + r.status));
 t('twice', fetch('/data.json').then(async (r) => {{ await r.text(); return r.bodyUsed + ' ' + await r.text().catch((e) => e.name); }}));
-t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()));
+t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()).then((b) => [b instanceof ArrayBuffer, b.byteLength, new Uint8Array(b)[0]].join(' ')));
+t('bytes', fetch('/data.json').then((r) => r.bytes()).then((u) => [u instanceof Uint8Array, u.length, String.fromCharCode(u[1])].join(' ')));
 </script>"#
     );
     let (port, seen) = serve(vec![
@@ -1239,7 +1355,7 @@ t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()));
         route("/moved", "text/plain", "Location: /data.json\r\n", "").status(302),
     ]);
     let mut h = open_port(port);
-    h.wait_js("Object.keys(out).length", "10");
+    h.wait_js("Object.keys(out).length", "11");
     assert_eq!(
         h.js("out.get"),
         "200 true basic false data.json yes null application/json 5"
@@ -1252,7 +1368,8 @@ t('buffer', fetch('/data.json').then((r) => r.arrayBuffer()));
     assert_eq!(h.js("out.moved"), "true data.json 5");
     assert_eq!(h.js("out.manual"), "opaqueredirect 0");
     assert_eq!(h.js("out.twice"), "true TypeError");
-    assert!(h.js("out.buffer").starts_with("NotSupportedError"));
+    assert_eq!(h.js("out.buffer"), "true 8 123");
+    assert_eq!(h.js("out.bytes"), "true 8 \"");
     // what the server got: the body as UTF-8, the script's own header, our
     // cookie, and neither the forged cookie nor the forged User-Agent
     let post = hit(&seen, "POST /echo");
@@ -1868,6 +1985,7 @@ x.send();
 xhr('GET', '/data.json', (j) => {{ j.responseType = 'json'; }}, (j) => {{ let text; try {{ text = j.responseText; }} catch (e) {{ text = e.name; }} out.json = j.response.n + ' ' + text; }}).send();
 xhr('GET', '/doc', (d) => {{ d.responseType = 'document'; }}, (d) => {{ out.doc = d.response.getElementById('x').textContent; }}).send();
 xhr('GET', '/data.json', (b) => {{ b.responseType = 'blob'; }}, (b) => {{ b.response.text().then((text) => {{ out.blob = b.response.size + ' ' + b.response.type + ' ' + text; }}); }}).send();
+xhr('GET', '/data.json', (b) => {{ b.responseType = 'arraybuffer'; }}, (b) => {{ out.abuf = [b.response instanceof ArrayBuffer, b.response.byteLength, b.response === b.response].join(' '); }}).send();
 xhr('GET', '/latin', null, (l) => {{ out.latin = l.responseText; }}).send();
 xhr('GET', '/latin', (o) => o.overrideMimeType('text/plain; charset=utf-8'), (o) => {{ out.override = o.responseText.length; }}).send();
 xhr('GET', '/missing', null, (m) => {{ out.missing = m.status + ' ' + m.readyState; }}).send();
@@ -1933,8 +2051,8 @@ out.afterHang = 'the script went on';
     ]);
     let mut h = open_port(port);
     h.wait_js(
-        "typeof out.timeout + typeof out.blob + typeof out.post",
-        "stringstringstring",
+        "typeof out.timeout + typeof out.blob + typeof out.post + typeof out.abuf",
+        "stringstringstringstring",
     );
     assert_eq!(
         h.js("out.events"),
@@ -1956,8 +2074,9 @@ out.afterHang = 'the script went on';
     assert_eq!(h.js("out.timeout"), "timeout 0 4");
     assert_eq!(
         h.js("out.errors"),
-        "InvalidStateError,SecurityError,SyntaxError,NotSupportedError,InvalidStateError,SyntaxError"
+        "InvalidStateError,SecurityError,SyntaxError,ok,InvalidStateError,SyntaxError"
     );
+    assert_eq!(h.js("out.abuf"), "true 8 true");
     assert_eq!(h.js("out.constants"), "4,1,0");
     assert_eq!(h.js("out.sync"), "200 4 5 yes");
     assert_eq!(h.js("out.syncPost"), "posted");
@@ -2047,6 +2166,13 @@ t('blob', b.slice(1, 4).text().then((s) => [b.size, b.type, s, b.slice(-2).size,
 t('responseBlob', new Response('xyz', {{ headers: {{ 'content-type': 'a/b' }} }}).blob().then((x) => x.size + ' ' + x.type));
 out.blobBody = new Response(new Blob(['q'], {{ type: 'x/y' }})).headers.get('content-type');
 out.codec = [new TextEncoder().encode('é€').join(), new TextDecoder().decode([0xc3, 0xa9, 0x21]), new TextDecoder('latin1').decode([0xe9]), new TextDecoder().encoding].join(' ');
+out.typed = [new TextEncoder().encode('é') instanceof Uint8Array, new TextDecoder().decode(new Uint8Array([0xc3, 0xa9, 0x21])), new TextDecoder().decode(new Uint8Array([0, 0xe2, 0x82, 0xac]).subarray(1)), new TextDecoder().decode(new Uint8Array([0xc3, 0xa9]).buffer), new Blob([new Uint8Array([104, 105]), new Uint16Array([0x6f6f]).buffer]).size].join(' ');
+t('blobBuffer', new Blob(['hé']).arrayBuffer().then((b) => b.byteLength + ' ' + new Uint8Array(b).join()));
+t('blobBytes', new Blob(['ab']).bytes().then((u) => u.constructor.name + u.length));
+t('bufferBody', new Response(new Uint8Array([0x68, 0xc3, 0xa9])).text());
+const reader3 = new FileReader();
+reader3.onload = () => {{ out.readBuf = [reader3.result instanceof ArrayBuffer, reader3.result.byteLength].join(' '); }};
+reader3.readAsArrayBuffer(new Blob(['xyz']));
 try {{ new TextDecoder('klingon'); }} catch (e) {{ out.badLabel = e.name; }}
 const reader = new FileReader();
 reader.onload = () => {{ out.reader = reader.result + ' ' + reader.readyState; }};
@@ -2057,7 +2183,10 @@ reader2.readAsDataURL(new Blob(['hi'], {{ type: 'text/plain' }}));
 </script>"#
     );
     let mut h = H::open(&[("index.html", page.as_str())]);
-    h.wait_js("typeof out.dataUrl + typeof out.multipart", "stringstring");
+    h.wait_js(
+        "typeof out.dataUrl + typeof out.multipart + typeof out.readBuf",
+        "stringstringstring",
+    );
     assert_eq!(h.js("out.form"), "q=one&c=on&s=B&t=line");
     assert_eq!(h.js("out.submitter"), "1");
     assert_eq!(h.js("out.edit"), "5 changed false null q,s,t,x,x");
@@ -2076,6 +2205,11 @@ reader2.readAsDataURL(new Blob(['hi'], {{ type: 'text/plain' }}));
         h.js("out.codec"),
         "195,169,226,130,172 \u{e9}! \u{e9} utf-8"
     );
+    assert_eq!(h.js("out.typed"), "true \u{e9}! \u{20ac} \u{e9} 4");
+    assert_eq!(h.js("out.blobBuffer"), "3 104,195,169");
+    assert_eq!(h.js("out.blobBytes"), "Uint8Array2");
+    assert_eq!(h.js("out.bufferBody"), "h\u{e9}");
+    assert_eq!(h.js("out.readBuf"), "true 3");
     assert_eq!(h.js("out.badLabel"), "RangeError");
     assert_eq!(h.js("out.reader"), "read me 2");
     assert_eq!(h.js("out.dataUrl"), "data:text/plain;base64,aGk=");
@@ -2886,5 +3020,172 @@ fn load_settled_reports_whether_the_page_settled() {
     assert!(
         !busy.settled,
         "a page waiting on a hung stylesheet should time out"
+    );
+}
+
+#[test]
+fn template_contents_are_a_separate_fragment() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<body><template id=t><p class=in>a</p><b>b</b></template><div id=d></div>",
+    )]);
+    let t = "document.getElementById('t')";
+    assert_eq!(
+        h.js(&format!(
+            "{t}.childNodes.length + ',' + {t}.content.childNodes.length + ',' + ({t}.content.nodeType)"
+        )),
+        "0,2,11"
+    );
+    assert_eq!(h.js("document.querySelector('.in')"), "null");
+    assert_eq!(
+        h.js(&format!("{t}.content.querySelector('.in').textContent")),
+        "a"
+    );
+    assert_eq!(h.js(&format!("{t}.content === {t}.content")), "true");
+    assert_eq!(
+        h.js(&format!("{t}.innerHTML")),
+        "<p class=\"in\">a</p><b>b</b>"
+    );
+    h.js(&format!("{t}.innerHTML = '<i>x</i><tr><td>c'"));
+    assert_eq!(h.js(&format!("{t}.content.childNodes.length")), "2");
+    h.js(&format!("{t}.innerHTML = '<tr><td>c</td></tr>'"));
+    assert_eq!(
+        h.js(&format!(
+            "{t}.content.firstChild.nodeName + {t}.childNodes.length"
+        )),
+        "TR0"
+    );
+    // a clone keeps the contents apart; so does importNode
+    assert_eq!(
+        h.js(&format!(
+            "const c = {t}.cloneNode(true); c.content !== {t}.content && c.innerHTML + c.content.childNodes.length"
+        )),
+        "<tr><td>c</td></tr>1"
+    );
+    assert_eq!(
+        h.js(&format!(
+            "document.importNode({t}, true).content.firstChild.nodeName"
+        )),
+        "TR"
+    );
+    assert_eq!(
+        h.js(&format!("{t}.cloneNode(false).content.childNodes.length")),
+        "0"
+    );
+    // a created template works the same; its contents can be adopted
+    h.js("const n = document.createElement('template'); n.innerHTML = '<span>q</span>'; document.getElementById('d').appendChild(n.content.cloneNode(true))");
+    assert_eq!(
+        h.js("document.getElementById('d').innerHTML"),
+        "<span>q</span>"
+    );
+    assert_eq!(
+        h.js("getComputedStyle(document.getElementById('t')).display"),
+        "none"
+    );
+}
+
+#[test]
+fn inner_text_is_the_rendered_text() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<style>.u{text-transform:uppercase}.g{visibility:hidden}.c{text-transform:capitalize}</style>\
+<body><div id=a>  a <b>b</b>\n<i style='display:none'>hidden</i><span>  c  </span></div>\
+<div id=p><p>one</p><p>two<br>three</p>tail</div>\
+<div id=t><table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table></div>\
+<div id=w>x <span class=u>up  per</span> <span class=g>gone</span> y</div>\
+<pre id=r>  keep\n  this  </pre>\
+<div id=bl><div>1</div><div>2</div><span>3</span> <span>4</span></div>\
+<div id=cap class=c>hello wORLD <b>nested word</b></div>\
+<div id=l>a<ul><li>x</li><li>y</li></ul>b</div>",
+    )]);
+    let it = |h: &mut H, id: &str| {
+        h.js(&format!(
+            "JSON.stringify(document.getElementById('{id}').innerText)"
+        ))
+    };
+    assert_eq!(it(&mut h, "a"), r#""a b c""#);
+    assert_eq!(it(&mut h, "p"), r#""one\n\ntwo\nthree\n\ntail""#);
+    assert_eq!(it(&mut h, "t"), r#""a\tb\nc\td""#);
+    assert_eq!(it(&mut h, "w"), r#""x UP PER y""#);
+    assert_eq!(it(&mut h, "r"), r#""  keep\n  this  ""#);
+    assert_eq!(it(&mut h, "bl"), r#""1\n2\n3 4""#);
+    assert_eq!(it(&mut h, "cap"), r#""Hello WORLD Nested Word""#);
+    assert_eq!(it(&mut h, "l"), r#""a\nx\ny\nb""#);
+    // not rendered: the text content; a detached element too
+    assert_eq!(
+        h.js("const e = document.createElement('div'); e.innerHTML = 'a <b>b</b>\\n c'; JSON.stringify(e.innerText)"),
+        r#""a b\n c""#
+    );
+    assert_eq!(
+        h.js("JSON.stringify(document.querySelector('i').innerText)"),
+        r#""hidden""#
+    );
+    // the setter: text and <br>
+    h.js("const a = document.getElementById('a'); a.innerText = 'x\\ny\\r\\nz'");
+    assert_eq!(
+        h.js("document.getElementById('a').innerHTML"),
+        "x<br>y<br>z"
+    );
+    h.js("document.getElementById('a').innerText = ''");
+    assert_eq!(h.js("document.getElementById('a').childNodes.length"), "0");
+}
+
+#[test]
+fn style_declarations_expand_and_compose_shorthands() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<p id=p style='color: red; margin: 1px 2px'>p</p><div id=d></div>",
+    )]);
+    assert_eq!(
+        h.js("const s = document.getElementById('p').style; [s.marginLeft, s.marginTop, s.margin, s.length, s.cssText].join('|')"),
+        "2px|1px|1px 2px|5|color: red; margin: 1px 2px;"
+    );
+    assert_eq!(
+        h.js("s.marginLeft = '3px'; s.cssText"),
+        "color: red; margin: 1px 2px 1px 3px;"
+    );
+    assert_eq!(h.js("s.removeProperty('margin'); s.cssText"), "color: red;");
+    assert_eq!(
+        h.js("const d = document.getElementById('d').style; d.border = '1px solid red'; [d.borderTopWidth, d.borderLeftColor, d.border, d.borderWidth, d.cssText].join('|')"),
+        "1px|red|1px solid red|1px|border: 1px solid red;"
+    );
+    assert_eq!(
+        h.js("d.borderTopColor = 'blue'; [d.border === '', d.borderStyle, d.cssText].join('|')"),
+        "true|solid|border-width: 1px; border-style: solid; border-color: blue red red;"
+    );
+    assert_eq!(
+        h.js("d.cssText = ''; d.paddingTop = '1px'; d.paddingBottom = '1px'; d.paddingLeft = '2px'; const a = d.padding === ''; d.paddingRight = '2px'; a + d.padding"),
+        "true1px 2px"
+    );
+    assert_eq!(
+        h.js("d.cssText = ''; d.border = 'none'; [d.border, d.borderTop, d.cssText].join('|')"),
+        "none|none|border: none;"
+    );
+    assert_eq!(
+        h.js("d.cssText = ''; d.marginTop = '1px'; d.margin = 'var(--m)'; [d.marginTop, d.getPropertyValue('margin'), d.length].join('|')"),
+        "|var(--m)|1"
+    );
+    assert_eq!(
+        h.js(
+            "d.cssText = 'margin: 1px !important'; d.getPropertyPriority('margin-top') + d.cssText"
+        ),
+        "important".to_string() + "margin: 1px !important;"
+    );
+}
+
+#[test]
+fn scripts_in_templates_and_has_in_the_page() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<body><template><script>window.bad = 1</script><script type=module>window.bad = 2</script></template>\
+<script>window.good = 1</script><ul><li id=a><b></b></li><li id=b></li></ul>",
+    )]);
+    assert_eq!(h.js("typeof window.bad + ',' + window.good"), "undefined,1");
+    // a script cloned out of the template runs once inserted
+    h.js("document.body.appendChild(document.querySelector('template').content.firstChild.cloneNode(true))");
+    assert_eq!(h.js("String(window.bad)"), "1");
+    assert_eq!(
+        h.js("[...document.querySelectorAll('li:has(> b)')].map(e => e.id).join()"),
+        "a"
     );
 }

@@ -13,7 +13,7 @@ use crate::parser::{parse_inline_style, parse_stylesheet, split_commas, Cv, Decl
 use crate::selector::{matches, parse_selector_list, ElementState, PseudoElement, Selector};
 use crate::style::{ComputedStyle, Display};
 use crate::tokenizer::Token;
-use crate::values::{parse_legacy_color, UnitCtx};
+use crate::values::{parse_legacy_color, x_height_ratio, UnitCtx, DEFAULT_X_HEIGHT};
 
 pub const UA_CSS: &str = include_str!("ua.css");
 
@@ -139,6 +139,7 @@ fn accepts(name: &str, value: &[Cv]) -> bool {
         root_font_size: 16.0,
         vw: 1000.0,
         vh: 800.0,
+        x_height: DEFAULT_X_HEIGHT,
     };
     // properties we parse but treat as no-ops are still "supported"
     matches!(
@@ -195,6 +196,23 @@ fn has_var(v: &[Cv]) -> bool {
     })
 }
 
+/// The SVG presentation attributes that are CSS properties here.
+const SVG_PRESENTATION: &[&str] = &[
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-linejoin",
+    "stroke-linecap",
+    "stroke-miterlimit",
+    "opacity",
+    "color",
+    "visibility",
+    "display",
+];
+
 /// HTML presentational attributes mapped to CSS (WHATWG rendering §15).
 fn presentational_hints(doc: &Document, el: NodeId) -> String {
     let Some(e) = doc.element(el) else {
@@ -218,6 +236,28 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
         })
     };
     let tag = e.name.as_str();
+    if e.ns == cs_dom::Namespace::Svg {
+        // SVG presentation attributes are declarations of zero specificity.
+        // The value is page text going into a style rule: one that could
+        // end the declaration or start another is dropped.
+        for name in SVG_PRESENTATION {
+            if let Some(v) = a(name) {
+                if !v.contains([';', '{', '}', '!', '\\', '/']) {
+                    css.push_str(&format!("{name}: {v};"));
+                }
+            }
+        }
+    }
+    if e.ns == cs_dom::Namespace::MathMl && tag == "mi" {
+        // MathML Core: a single-character <mi> is italic (math-auto)
+        let t = doc.text_content(el);
+        let mut it = t.trim().chars();
+        if let (Some(c), None) = (it.next(), it.next()) {
+            if crate::style::math_italic(c).is_some() {
+                css.push_str("font-style: italic;");
+            }
+        }
+    }
     if let Some(c) = a("bgcolor").and_then(parse_legacy_color) {
         if matches!(
             tag,
@@ -436,24 +476,7 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
             }
         }
     }
-    if tag == "input" {
-        if let Some(sz) = a("size").and_then(|s| s.trim().parse::<f32>().ok()) {
-            if matches!(
-                a("type").map(|t| t.to_ascii_lowercase()).as_deref(),
-                None | Some("text" | "search" | "email" | "url" | "password" | "tel" | "number")
-            ) {
-                css.push_str(&format!("width: {}em;", (sz * 0.55).max(1.0)));
-            }
-        }
-    }
-    if tag == "textarea" {
-        if let Some(c) = a("cols").and_then(|s| s.trim().parse::<f32>().ok()) {
-            css.push_str(&format!("width: {}em;", c * 0.55));
-        }
-        if let Some(r) = a("rows").and_then(|s| s.trim().parse::<f32>().ok()) {
-            css.push_str(&format!("height: {}em;", r * 1.2));
-        }
-    }
+    // input size and textarea cols/rows are intrinsic sizes (cs-layout)
     if a("hidden").is_some() {
         css.push_str("display: none;");
     }
@@ -584,6 +607,7 @@ impl Cascade {
         state: &ElementState,
     ) -> StyleMap {
         self.compile(ctx);
+        crate::selector::reset_has_budget();
         let mut map = StyleMap {
             styles: vec![None; doc.nodes.len()],
             ..Default::default()
@@ -815,6 +839,7 @@ impl Cascade {
             root_font_size: root_font,
             vw: ctx.width,
             vh: ctx.height,
+            x_height: x_height_ratio(&parent.font_family, parent.font_weight, parent.italic),
         };
         let fs_decls: Vec<&Declaration> = decls
             .clone()
@@ -829,9 +854,23 @@ impl Cascade {
                 }
             }
         }
+        // 2b. the font (`ex` depends on it, whatever the declaration order)
+        let mut font = style.clone();
+        for d in decls.clone().filter(|d| {
+            matches!(
+                d.name.as_str(),
+                "font" | "font-family" | "font-weight" | "font-style"
+            )
+        }) {
+            if let Some(v) = value_of(d) {
+                font.apply(&d.name, &v, parent, &u0);
+            }
+        }
+        let x_height = x_height_ratio(&font.font_family, font.font_weight, font.italic);
         // 3. everything in cascade order
         let u = UnitCtx {
             font_size: style.font_size,
+            x_height,
             ..u0
         };
         for d in decls {

@@ -70,7 +70,7 @@ work branch from `main` and open a new PR for the next stage.
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
 conformance round 1) and the verification pass are complete. Next up:
-stage E (§4.7: direct `eval`, `with`, TDZ), then stage 5. The audit
+stage E (§4.7: direct `eval` and `with`; TDZ is done), then stage 5. The audit
 follow-ups (§4.9) are all done: A1 the test262 failure report, A2 the
 fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findings the verification pass left open are in §4.10.**
 
@@ -79,10 +79,10 @@ fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findi
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **93.5%** of 37,587 runnable
+**test262** (test262 `91c70759`): **94.5%** of 39,376 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 93.6%, language 94.8%, annexB 63.1%;
-- module-code 93.0%, top-level-await 98.0%, dynamic-import 97.6%.
+- built-ins 95.4%, language 95.3%, annexB 63.1%;
+- module-code 98.9%, top-level-await 98.4%, dynamic-import 97.9%.
 
 ---
 
@@ -290,7 +290,7 @@ command above; cs-cef's from its source):
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 5 unit + 3 (same seed same log, corpus replay, worker isolation) |
 | cs-xdiff | 3 + 1 differential suite (52 pages) |
-| kelp | 24 unit + 5 runner + 21 JS files + 6 modules + 1 doc test |
+| kelp | 24 unit + 5 runner + 22 JS files + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
 10 s, and they need nothing graphical.
@@ -561,7 +561,7 @@ name is:
 | 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
 | A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing (A2, done), benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
-| E | kelp: direct `eval`, `with`, TDZ (one change each) | §4.7 | L |
+| E | kelp: direct `eval`, `with`, TDZ (one change each). TDZ done (§4.7): test262 35,135 → 35,263 files (+128, 93.5% → 93.8%), `language` 94.8% → 95.3%, no regressions; `eval` and `with` are still to do | §4.7 | L |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
 | 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
@@ -829,40 +829,116 @@ identifier characters).
 
 The remaining failure groups, in files (`crates/kelp/test262/FAILURES.md`
 has every cause):
-- **365:** Annex B function declarations in blocks (B.3.3) aren't hoisted.
+- **Annex B.3.3 function declarations in blocks (done, +~340 files;
+  `annexB/language` 63% -> 95%).** In sloppy code a block-level
+  function declaration is a block binding (`DeclKind::Function` in the
+  block scope, created at block entry) plus a `var` of the enclosing
+  function or script that is assigned when the declaration is evaluated
+  (`Gen::annexb_assign`). `Resolver::annexb_hoist` decides, in
+  `declare_lexical`, whether the `var` exists: it is skipped when a
+  lexical `F` sits in an enclosing block, a `for (let ...)`, `switch`,
+  the function body (`let`/`const`/`class`), an outer block function
+  or a destructuring catch parameter (`DeclKind::CatchPat`; a simple
+  `catch (f)` doesn't block it, B.3.4), when `F` is a parameter, when it
+  is `arguments`, and for generators and async functions. `Resolver::annexb`
+  maps each hoisting `Function` node to the scope that holds the `var`.
+  `if (x) function f() {}` is wrapped in a block by the parser (B.3.4);
+  labelled functions (B.3.2) go through `unlabel`. At the top level of a
+  script the `var` is declared by `DeclareVarAnnexB` (skipped when a
+  global lexical binding of that name exists or the global object is
+  not extensible) and assigned by `SetVarAnnexB` (skipped when it was
+  not declared). Tests: `tests/js/annexb.js`. Left: the eval-code
+  variants (32 files in `annexB/language/eval-code`) need direct eval.
 - **258, over seven causes:** missing abrupt-completion checks and
   observable details in builtins ("Expected a TypeError to be thrown but no
   exception was thrown"): array `length` and index rules, property access
   order and holes in Array and Object methods, `Symbol.species`, argument
   coercion order.
-- **343:** `ArrayBuffer`/`DataView` missing (436 and 174 runs stop at the
-  missing global). Typed arrays (and
-  ArrayBuffer, DataView) are a larger project, but unlock about 3,000 tests
-  and `Response.arrayBuffer`.
+- **ArrayBuffer, DataView and typed arrays: done** (93.5% -> 94.2% overall
+  after the typed-array change; `built-ins` is at 95.4%). Int8 to Float64,
+  Uint8Clamped and Float16 are in (`builtins/typedarray.rs`, `binary.rs`,
+  `prelude.js` for the %TypedArray% methods); BigInt64/BigUint64 are not
+  (they wait for BigInt), nor are SharedArrayBuffer and Atomics.
 - **261:** direct `eval` semantics. Direct eval currently behaves as
   indirect eval (global scope). Implementing real direct eval means
   compiling against the caller's scope chain, which is hard with the
   resolver's static slots; it is a documented deviation.
 - **281:** `with` statements are rejected by design. Implementing them
   needs dynamic scope lookups.
-- **TDZ (106):** kelp gives `undefined` for `let`/`const` read before
-  initialisation. A sentinel `Value::Empty` check on loads of TDZ-able
-  slots would fix many `language/` failures. It costs a branch per load,
-  so only emit it when the resolver can't prove initialisation.
+- **TDZ (done, +128 files):** reading or writing a `let`, `const` or `class`
+  binding (or a parameter that is bound later in a list with default
+  values) before its declaration has run throws `ReferenceError: Cannot
+  access 'x' before initialization`; so do `typeof x`, `let x = x`, the
+  class heritage and computed keys, `for (let x of x)`, switch cases, and
+  closures that run too early. Design (`compiler.rs`, `vm.rs`):
+  - the sentinel is `Value::Empty`. A TDZ-able binding that something can
+    read early is filled with it on scope entry (`TdzLocal`/`TdzEnv`,
+    after `PushEnv`; function scopes in the prologue).
+  - the resolver decides which bindings those are: it ticks a clock over
+    references, declarations and closure creations in source order; a
+    reference is safe if the declaration's tick is lower, and for a
+    reference inside a closure, lower than the closure's creation tick.
+    Hoisted function declarations count as created at scope entry. A
+    binding with no unsafe reference (`Var::tdz` false) costs nothing: no
+    fill, no check. `switch` scopes are always checked (a jump can skip a
+    declaration), and exported module bindings are always filled.
+  - the code generator then checks only references that the resolver
+    could not prove safe *and* that come before the declaration was
+    emitted (`Var::inited`, reset on every scope entry, so `finally`
+    blocks that are compiled several times work): `GetLocalChk`,
+    `GetEnvChk`, `SetLocalChk`, `SetEnvChk` carry the name for the
+    message. Assigning to a `const` in its dead zone is a ReferenceError,
+    not a TypeError.
+  - classes: the inner name binding is initialised after the heritage and
+    the computed keys, before static elements; the class's own functions
+    are compiled as if it were initialised (they cannot run earlier).
+  - `for (let x of rhs)`: `rhs` is compiled in a head scope
+    (`head_scope` in the AST) where the loop's names are uninitialised.
+  - parameters: in a list with a default or pattern, the parameters from
+    the first such one on get slots of their own and are TDZ-able
+    (`function f(a = b, b) {}` throws).
+  - `super.x` / `super[k]` before `super()` throw (`this` is checked first,
+    before `k` is evaluated).
+  - modules: each module is instantiated before any body of its batch
+    runs (`compile_module_init`, run from `module_evaluate`): it makes the
+    environment, fills the exported `let`/`const`/`class` slots with the
+    marker and creates the hoisted functions, so a cyclic importer sees a
+    ReferenceError for `a`/`ns.a` and can already call exported
+    functions. The body starts with `ModuleEnv` (adopt that
+    environment). `GetImport` throws for an uninitialised export, and so
+    do the namespace object's `[[Get]]`, `[[GetOwnProperty]]`
+    (`get_own_checked`: `Object.getOwnPropertyDescriptor(s)`, `keys`,
+    `entries`, spread, `assign`, `hasOwnProperty`,
+    `propertyIsEnumerable`, `for-in`) and `[[DefineOwnProperty]]`
+    (`namespace_define`); `console.log(ns)` shows `<uninitialized>`.
+  - parameter scope: a parameter default (and any closure made in one)
+    does not see the body's `let`/`const`/`class`/`var`/function
+    declarations; those names fall through to the outer scope, while the
+    parameters, `arguments` and the function's own name stay visible
+    (`Scope::param_ctx`, `param_visible`, `Gen::in_params`). The body and
+    the parameters are still one scope for early errors and for a `var`
+    with a parameter's name.
+  - bench: no `js.steps` counter changed (the programs have no reads in a
+    dead zone, and the resolver proves them safe).
+  - left over (14 files, still in `causes.tsv` as TDZ): a body `let`
+    that redeclares a parameter is not an early error
+    (`scope-body-lex-distinct`); an arrow function created before
+    `super()` returns still sees the old `this`
+    (`constructor-this-tdz-during-initializers`); a few `super` and
+    namespace corners (`super-access-to-tdz-binding`).
 - **RegExp is at 92.7%** (`\p{…}` passes since the Unicode tables are
   generated); its 125 failing files are:
   - the `v` flag (set notation): 100;
   - observable property reads in RegExp methods (`flags`, `global`,
     `unicode`): 25;
   - named-group duplicates are skipped.
-- **Modules (`language/module-code` is at 93.0%; 31 files):**
+- **Modules (`language/module-code` is at 98.9%; the namespace directory at 94.7%):**
   - the namespace object's `[[DefineOwnProperty]]`/`[[Delete]]`/
     `[[OwnPropertyKeys]]` details (`props.rs` handles get/set only);
-  - TDZ for imports of uninitialised `let`/`class`;
   - early errors with escaped keywords;
   - `export default` naming corner cases.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
-  `crates/kelp/src/bin/test262.rs`: Proxy, BigInt, typed arrays,
+  `crates/kelp/src/bin/test262.rs`: Proxy, BigInt, BigInt64 arrays,
   iterator helpers, explicit resource management, Temporal, Intl. Remove a
   feature from that list when you implement it.
 
@@ -908,7 +984,7 @@ committed as reference files).
 | # | What | Where it lives | Gate |
 |---|---|---|---|
 | A1 | **test262 failure report** (done in PR #7). `test262 --failures FILE` groups every failing file by directory and normalised message and joins a hand-kept `causes.tsv` (pattern → root cause → fix now / later / won't fix). | `crates/kelp/src/bin/test262.rs`, `crates/kelp/test262/{FAILURES.md,causes.tsv}` | report shows 0 unclassified files |
-| A2 | **Fuzzing** (done). `cs-fuzz`: a deterministic fuzzer (own PRNG, byte mutators, grammar generators for JavaScript, HTML and CSS, the repository's own test files as seeds) for 16 targets: `js-parse`, `js-run`, `js-gc` (runs each program normally and with a collection every 7 allocations, and compares console output and final variable values: finds missing GC roots), `regex`, `json`, `html`, `css`, `layout`, `page`, `image`, `inflate`, `font`, `url`, `cookie`, `http`, `term`. Each input runs in a worker process with the test262 runner's isolation (stack, address-space and memory limits, timeout); a finding is a panic, a dead or hung worker, or a failed oracle (round trips, sizes, finite boxes). `cs-fuzz min` minimises, and `crates/cs-fuzz/corpus/<target>/` keeps the minimised input of every fixed finding; `cargo test` replays it. `corpus/known.tsv` lists unfixed findings with a reason. The log has no times, so one seed gives one log. Campaigns so far: about 60,000 inputs over all targets (seed 11); 222,000 over the non-html targets (seed 21, 20,000 iterations); 21,000 on `js-parse`, `js-run` and `page` after the JS generator was fixed (it made code that did not parse; about 95% of unmutated output parses now); 9,000 `html` inputs on each of seeds 1 to 3; `js-gc`: 9,000 inputs (seed 42) with no output difference; one long program took minutes under constant collection, so only programs under 200,000 steps are compared. All findings were in `html`, five bugs in `cs-html` (F95 to F99 in VERIFICATION.md), each fixed with a unit test and a corpus input; the other targets had none. The `html` oracle (serialize, parse, serialize again must agree) skips two kinds of document the specification says cannot round-trip: those with `<plaintext>`, and a form nested in a form. | `crates/cs-fuzz/`, `crates/cs-fuzz/corpus/` | same seed gives the same log; every finding fixed or listed with a reason |
+| A2 | **Fuzzing** (done). `cs-fuzz`: a deterministic fuzzer (own PRNG, byte mutators, grammar generators for JavaScript, HTML and CSS, the repository's own test files as seeds) for 17 targets: `js-parse`, `js-run`, `js-gc` (runs each program normally and with a collection every 7 allocations, and compares console output and final variable values: finds missing GC roots), `regex`, `json`, `html`, `css`, `layout`, `svg` (added with W6: random SVG documents laid out and painted; 6,300 inputs on seeds 61 to 63 found two bugs, a viewBox ratio of 1e308 giving an infinite width and a transform overflowing to non-finite polygon points, both fixed with corpus inputs), `page`, `image`, `inflate`, `font`, `url`, `cookie`, `http`, `term`. Each input runs in a worker process with the test262 runner's isolation (stack, address-space and memory limits, timeout); a finding is a panic, a dead or hung worker, or a failed oracle (round trips, sizes, finite boxes). `cs-fuzz min` minimises, and `crates/cs-fuzz/corpus/<target>/` keeps the minimised input of every fixed finding; `cargo test` replays it. `corpus/known.tsv` lists unfixed findings with a reason. The log has no times, so one seed gives one log. Campaigns so far: about 60,000 inputs over all targets (seed 11); 222,000 over the non-html targets (seed 21, 20,000 iterations); 21,000 on `js-parse`, `js-run` and `page` after the JS generator was fixed (it made code that did not parse; about 95% of unmutated output parses now); 9,000 `html` inputs on each of seeds 1 to 3; `js-gc`: 9,000 inputs (seed 42) with no output difference; one long program took minutes under constant collection, so only programs under 200,000 steps are compared. All findings were in `html`, five bugs in `cs-html` (F95 to F99 in VERIFICATION.md), each fixed with a unit test and a corpus input; the other targets had none. The `html` oracle (serialize, parse, serialize again must agree) skips two kinds of document the specification says cannot round-trip: those with `<plaintext>`, and a form nested in a form. | `crates/cs-fuzz/`, `crates/cs-fuzz/corpus/` | same seed gives the same log; every finding fixed or listed with a reason |
 | A3 | **Benchmarks** (done). Deterministic counters (kelp steps, GC cycles, peak heap objects; HTML tokens; elements styled, selectors tried; boxes and fragments) next to wall-time statistics (min, median, MAD over N samples) for 19 benchmarks: 7 kelp scripts under `bench/js`, HTML parsing, the cascade, 4 layout pages, 6 whole pages through the native engine. `cs-bench check` fails when a counter rises more than 2% over `bench/baseline.json` (or a benchmark or counter is missing or extra) and runs in `cargo test`; layout and page benchmarks use a font built in code, so counters don't depend on the machine's fonts. | `crates/cs-bench/`, `BENCHMARKS.md`, `bench/baseline.json`, `bench/js/` | two runs give identical counters; a counter 2% over the baseline fails |
 | A4 | **Differential suite against Chromium** (done). `cellsurf --dump-console` / `--dump-boxes` next to `--dump-png`, for both engines; 52 pages under `tests/differential/{js,dom,layout,paint}`; `cs-xdiff check` compares console text exactly, boxes within 1px and pixels by mean difference, against Chromium's committed references; known differences in `expected-differences.tsv`. Runs in `cargo test`. | `crates/cs-xdiff/`, `tests/differential/` | fails on an unlisted difference and on a listed one that now matches |
 
@@ -928,29 +1004,27 @@ the pages now match.
 
 | # | Difference from Chromium | Pages | Stage |
 |---|---|---|---|
-| W1 | form controls: intrinsic sizes (text input `size=20` is 185px, checkbox 13px, textarea `cols`/`rows`), baseline alignment, `option` is `display: block`, `<progress>` not drawn | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | 5 |
-| W2 | named properties: form controls on the form (`form.a`) and in `form.elements`, new `dataset` keys, elements by id on `window` | dom/forms, dom/attributes | 7 (Proxy) |
-| W3 | `border-collapse`: rows and cells are not inset by half the collapsed border | layout/table | 5 |
-| W4 | the `<caption>` is inside the table's border box | layout/table-caption | 5 |
-| W5 | the `<legend>` is inside the fieldset, full width, instead of over its border | layout/fieldset | 5 |
-| W6 | no SVG geometry | dom/innerhtml, paint/images | 6 |
-| W7 | no MathML display types or layout | dom/innerhtml | later |
-| W8 | `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
-| W9 | `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
-| W10 | no `:has()` | dom/selectors | 5 |
-| W11 | `String.prototype.normalize` doesn't decompose (NFD/NFKD tables) | js/strings | 7 |
-| W12 | no BigInt, Proxy, ArrayBuffer, typed arrays, DataView | js/numbers, js/proxy-reflect, js/typed-arrays | 7 |
-| W13 | `1ex` is `0.5em`, not the font's x-height | layout/units | 5 |
-| W14 | a line with mixed font sizes and `sub`/`super` is 2px shorter | layout/line-height | 5 |
-| W15 | lines of inline-blocks are about 1px shorter | paint/backgrounds, paint/borders | 5 |
-| W16 | gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns paint differently | paint/backgrounds, paint/borders | 6 |
-| W17 | a broken image with alt text keeps its size; Chromium shows the alt text inline | paint/images | 5 |
-| W18 | CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
+| W1 | ~~form controls: intrinsic sizes, baselines, `option` block, `<progress>`~~ fixed (text input `avg*size + (max-avg)`, textarea `cols`/`rows`, select widest option, checkbox/radio on the baseline, `<progress>` drawn) | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | done |
+| W2 | **Partly fixed**: form controls on the form (`form.a`, `form[0]`) and in `form.elements`/`document.forms`, with `RadioNodeList`, via kelp's `Vm::named_get` hook (`HostData::legacy_named`, set on form wrappers; overrides the prototype like `LegacyOverrideBuiltIns`). Left: new `dataset` keys, elements by id on `window` (need Proxy) | dom/attributes | 7 (Proxy) |
+| ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
+| ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
+| W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
+| W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Left (not drawn): text, `use`/`defs`/`symbol`, gradients and patterns, clipPath, masks, filters, markers, dashes | dom/innerhtml, paint/images | done |
+| W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). Left: stretchy/large operators, `mroot`, `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
+| W8 | **Fixed** (fixed: `template.content` is a detached fragment (`Document::template_contents`), the tree builder has an "in template" mode). Was: `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
+| W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
+| W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |
+| ~~W11~~ | ~~`String.prototype.normalize` doesn't decompose (NFD/NFKD tables)~~ fixed (NFC, NFD, NFKC, NFKD from the UCD: `tools/gen_normalize.py` writes `normalize_data.rs`, `normalize.rs` runs UAX #15; the NormalizationTest conformance test passes all lines) | js/strings | done |
+| W12 | no BigInt, Proxy (ArrayBuffer, DataView and typed arrays now exist; the js/typed-arrays lines are gone) | js/numbers, js/proxy-reflect | 7 |
+| W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
+| W14 | fixed: sub/super shifts are size/5+1 and size/3+1; ascent and descent are whole pixels, half-leading floored above | layout/line-height | done |
+| W15 | fixed (same whole-pixel font metrics and floored half-leading as W14) | paint/backgrounds, paint/borders | done |
+| W16 | ~~gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns~~ fixed: radial gradients, `to <corner>` angles, premultiplied stops, `background-clip`/`-origin`, Blink's dark/light shades and two-half ridge/groove, dotted dots and dashes with Blink's gap fitting; pixel lines removed (mean 2.59 → 0.48 and 2.02 → 0.64); left: conic and repeating gradients, px colour stops, mitred corners between differently coloured sides | paint/backgrounds, paint/borders | done |
+| W17 | ~~broken image with alt text keeps its size~~ fixed (shrink-to-fit inline-block with the text and 16px for the icon); ~~the broken-image icon is not drawn~~ fixed (a procedural 16×16 icon in cs-paint). ~~the pixelated 2×2 image is blurred~~ fixed (`image-rendering` parsed and inherited in cs-css; `pixelated`/`crisp-edges` sample nearest-neighbour in cs-gfx). The teal svg is drawn now (W6): 0.12% of pixels differ, mean 0.06, where it was 0.80%; the pixels line was already removed | paint/images | done |
+| W18 | **Fixed** (fixed: `el.style` keeps longhands (shorthands expand and compose again), `cssText` is re-serialized with `;`). Was: CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
 
-After A1–A4 (all done): direct `eval`, `with` and TDZ in kelp (stage E, §4.7), then
-stage 5, starting from the worklist above (W1, W3 to W5, W8 to W10, W13
-to W15, W17, W18).
+After A1–A4 (all done): direct `eval` and `with` in kelp (stage E, §4.7; TDZ is done). Stage 5 round 1 fixed most of the worklist above; W2 (rest) and W12 remain (W6 and W7 are fixed).
 
 ### 4.10 Open findings from the verification pass
 

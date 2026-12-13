@@ -45,6 +45,8 @@ pub enum BoxKind {
     Control(Control),
     /// iframe/video/canvas/embed placeholder.
     Embed,
+    /// A `<math>` root: laid out by the math module (MathML Core).
+    Math,
     LineBreak,
 }
 
@@ -56,8 +58,13 @@ pub struct LBox {
     pub children: Vec<LBox>,
     /// Inline-level box laid out as a block (inline-block, inline-flex, ...).
     pub atomic: bool,
+    /// A broken image's box with its alt text: painted with the icon.
+    pub broken_icon: bool,
     /// List marker text ("1.", "•").
     pub marker: Option<String>,
+    /// A fieldset's rendered legend, taken out of its children: it is laid
+    /// out over the top border.
+    pub legend: Option<Box<LBox>>,
     pub intrinsic: Cell<Option<(f32, f32)>>,
     /// Memo of "an empty block that margins collapse through" (a subtree
     /// walk; margin collapsing asks for it at every level).
@@ -73,7 +80,9 @@ impl LBox {
             style,
             children: Vec::new(),
             atomic: false,
+            broken_icon: false,
             marker: None,
+            legend: None,
             intrinsic: Cell::new(None),
             empty: Cell::new(None),
         }
@@ -83,7 +92,7 @@ impl LBox {
     pub fn is_block_level(&self) -> bool {
         match self.kind {
             BoxKind::Block(_) => !self.atomic,
-            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed => {
+            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed | BoxKind::Math => {
                 !self.style.display.is_inline_level() && self.style.display != Display::Inline
             }
             _ => false,
@@ -135,7 +144,7 @@ impl LBox {
     pub fn is_replaced(&self) -> bool {
         matches!(
             self.kind,
-            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed
+            BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed | BoxKind::Math
         )
     }
 }
@@ -369,10 +378,28 @@ impl<'a> Builder<'a> {
                     ImageState::Broken => {
                         // render the alt text instead
                         let alt = attr("alt").unwrap_or("").to_string();
-                        if !alt.is_empty() && style.width.is_auto() {
-                            let mut b = LBox::new(BoxKind::Inline, Some(el), style.clone());
+                        // a box too small for the broken-image icon and the
+                        // text keeps its size; any other becomes inline
+                        let small = |l: &cs_css::values::LpAuto| matches!(l, cs_css::values::LpAuto::Lp(l) if l.fixed().is_some_and(|v| v < 16.0));
+                        if !alt.is_empty() && !small(&style.width) && !small(&style.height) {
+                            // room for the broken-image icon before the text
+                            let mut st = (*style).clone();
+                            st.width = cs_css::values::LpAuto::Auto;
+                            st.height = cs_css::values::LpAuto::Auto;
+                            st.padding[3] = cs_css::values::Lp::Px(16.0);
+                            // the alt text sits in a shrink-to-fit box
+                            let inline = st.display == Display::Inline;
+                            if inline {
+                                st.display = Display::InlineBlock;
+                            }
+                            let style = Arc::new(st);
+                            let mut b =
+                                LBox::new(BoxKind::Block(BlockKind::Flow), Some(el), style.clone());
+                            b.atomic = inline;
+                            b.broken_icon = true;
                             b.children
                                 .push(LBox::new(BoxKind::Text(alt, None), Some(el), style));
+                            fixup(&mut b);
                             return Some(b);
                         }
                         None
@@ -497,11 +524,27 @@ impl<'a> Builder<'a> {
                     style,
                 ));
             }
+            "progress" => {
+                let value = attr("value")
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0);
+                let max = attr("max")
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(1.0);
+                let frac = value.map(|v| (v.min(max) / max).clamp(0.0, 1.0));
+                let mut b = LBox::new(BoxKind::Control(Control::Progress(frac)), Some(el), style);
+                b.atomic = true;
+                return Some(b);
+            }
             "iframe" | "video" | "canvas" | "embed" | "object" | "audio" => {
                 if tag == "audio" && attr("controls").is_none() {
                     return None;
                 }
                 return Some(LBox::new(BoxKind::Embed, Some(el), style));
+            }
+            "math" if matches!(d, Display::Math | Display::BlockMath) => {
+                return Some(LBox::new(BoxKind::Math, Some(el), style));
             }
             "svg" => {
                 // no SVG rendering yet: reserve its size
@@ -541,6 +584,19 @@ impl<'a> Builder<'a> {
             b.children.push(before);
         }
         self.children_of(el, &style, &mut b.children);
+        if tag == "fieldset" {
+            // the first legend child that is in flow is "rendered": it is
+            // laid out over the top border instead of inside the fieldset
+            let at = b.children.iter().position(|c| {
+                matches!(c.kind, BoxKind::Block(_))
+                    && !c.is_out_of_flow()
+                    && c.node
+                        .is_some_and(|n| self.doc.is(n, "legend") && self.doc.parent(n) == Some(el))
+            });
+            if let Some(i) = at {
+                b.legend = Some(Box::new(b.children.remove(i)));
+            }
+        }
         if let Some(after) = self
             .styles
             .after
@@ -550,6 +606,9 @@ impl<'a> Builder<'a> {
             b.children.push(after);
         }
         fixup(&mut b);
+        if matches!(b.kind, BoxKind::Block(BlockKind::Table)) && b.style.border_collapse {
+            crate::table::collapse_borders(self.doc, &mut b);
+        }
         Some(b)
     }
 }

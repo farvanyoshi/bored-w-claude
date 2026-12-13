@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use cs_css::style::Display;
 use cs_css::{Cascade, ElementState, MediaContext};
 use cs_dom::{Document, ROOT};
 use cs_font::FontDb;
@@ -429,4 +430,783 @@ fn hit_test_finds_absolutely_positioned_links() {
         hit == Some(a) || hit.map(|h| d.is_ancestor(a, h)).unwrap_or(false),
         "hit {hit:?}, link {a:?}"
     );
+}
+
+#[test]
+fn collapsed_borders_split_half_into_cells_and_table() {
+    // 1px borders everywhere: each cell holds half of each side, the
+    // table the outer halves (CSS 2.1 §17.6.2)
+    let (d, r) = lay(
+        "<body style='margin:0'><style>table{border-collapse:collapse}\
+         td{border:1px solid #000;padding:0;width:20px;height:10px}</style>\
+         <table id=t><tr id=r1><td id=a></td><td id=b></td></tr>\
+         <tr id=r2><td id=c></td><td id=d></td></tr></table>",
+        800.0,
+    );
+    let t = frag(&d, &r, "t").rect;
+    // two 21px columns (20 + two halves), plus the outer halves
+    assert!(near(t.w, 43.0), "{t:?}");
+    let a = frag(&d, &r, "a").rect;
+    assert!(
+        near(a.x, 0.5) && near(a.y, 0.5),
+        "cell inset by the table's half border: {a:?}"
+    );
+    assert!(near(a.h, 10.0 + 1.0), "cell height holds two halves: {a:?}");
+    let c = frag(&d, &r, "c").rect;
+    assert!(
+        near(c.y, 0.5 + 11.0),
+        "rows are one border pitch apart: {c:?}"
+    );
+    assert!(near(t.h, 22.0 + 1.0), "{t:?}");
+    let r1 = frag(&d, &r, "r1").rect;
+    assert!(near(r1.x, 0.5) && near(r1.h, 11.0), "{r1:?}");
+}
+
+#[test]
+fn collapsed_border_conflict_widest_wins() {
+    // a 3px table border against 1px cells: the table keeps half (1.5)
+    // of the 3px line, the cell the other half
+    let (d, r) = lay(
+        "<body style='margin:0'><style>table{border-collapse:collapse;border:3px solid #000}\
+         td{border:1px solid #000;padding:0;width:20px;height:10px}</style>\
+         <table id=t><tr><td id=a></td></tr></table>",
+        800.0,
+    );
+    let t = frag(&d, &r, "t");
+    assert!(
+        near(t.border[0], 1.5) && near(t.border[3], 1.5),
+        "{:?}",
+        t.border
+    );
+    let a = frag(&d, &r, "a");
+    assert!(
+        near(a.border[0], 1.5),
+        "cell side holds half of the winner: {:?}",
+        a.border
+    );
+    assert!(near(a.rect.x, 1.5), "{:?}", a.rect);
+    assert!(near(t.rect.w, 20.0 + 6.0), "{:?}", t.rect);
+}
+
+#[test]
+fn caption_is_outside_the_table_border_box() {
+    let (d, r) = lay(
+        "<body style='margin:0'><table id=t style='border:2px solid #000;border-spacing:0'>\
+         <caption id=c style='height:20px'>x</caption>\
+         <tr><td id=a style='padding:0;width:50px;height:10px'></td></tr></table>",
+        800.0,
+    );
+    let t = frag(&d, &r, "t");
+    let c = frag(&d, &r, "c").rect;
+    assert!(
+        near(c.x, 0.0) && near(c.y, 0.0) && near(c.w, 54.0),
+        "caption spans the border box: {c:?}"
+    );
+    assert!(near(t.rect.h, 20.0 + 14.0), "{:?}", t.rect);
+    let a = frag(&d, &r, "a").rect;
+    assert!(
+        near(a.y, 22.0) && near(a.x, 2.0),
+        "grid starts below the caption: {a:?}"
+    );
+    assert!(
+        near(t.box_rect().y, 20.0) && near(t.box_rect().h, 14.0),
+        "{:?}",
+        t.box_rect()
+    );
+}
+
+#[test]
+fn caption_bottom_goes_below_the_table_border() {
+    let (d, r) = lay(
+        "<body style='margin:0'><table id=t style='border:2px solid #000;border-spacing:0'>\
+         <caption id=c style='caption-side:bottom;height:20px;margin-top:3px'>x</caption>\
+         <tr><td id=a style='padding:0;width:50px;height:10px'></td></tr></table>",
+        800.0,
+    );
+    let c = frag(&d, &r, "c").rect;
+    let a = frag(&d, &r, "a").rect;
+    assert!(near(a.y, 2.0), "{a:?}");
+    assert!(
+        near(c.y, 14.0 + 3.0),
+        "caption below the bottom border plus its margin: {c:?}"
+    );
+    assert!(near(frag(&d, &r, "t").rect.h, 14.0 + 23.0));
+}
+
+fn lay_broken_images(html: &str, w: f32) -> (Document, LayoutResult) {
+    let doc = cs_html::parse_document(html, false);
+    let mut c = Cascade::new();
+    let ctx = MediaContext {
+        width: w,
+        height: 600.0,
+        dpr: 1.0,
+        dark: false,
+    };
+    let styles = c.compute(&doc, &ctx, &ElementState::default());
+    let r = layout(&doc, &styles, db(), &|_| ImageState::Broken, w, 600.0);
+    (doc, r)
+}
+
+/// Form controls take Chromium's intrinsic sizes (A4-W1): a text input is
+/// `size` average characters plus the widest glyph wide.
+#[test]
+fn text_input_and_textarea_intrinsic_sizes() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay(
+        "<body style='margin:0'><input id=a><br><input id=b size=8><br>\
+         <textarea id=t></textarea><br><textarea id=u cols=10 rows=3></textarea>",
+        800.0,
+    );
+    let a = frag(&d, &r, "a").rect;
+    assert!(near(a.w, 185.0) && near(a.h, 21.0), "input {a:?}");
+    let b = frag(&d, &r, "b").rect;
+    assert!(near(b.w, 89.0), "size=8 input {b:?}");
+    let t = frag(&d, &r, "t").rect;
+    assert!(near(t.w, 182.0) && near(t.h, 36.0), "textarea {t:?}");
+    let u = frag(&d, &r, "u").rect;
+    assert!(near(u.w, 102.0) && near(u.h, 51.0), "cols/rows {u:?}");
+}
+
+#[test]
+fn checkbox_radio_progress_and_select_geometry() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay(
+        "<body style='margin:0;font:16px/20px sans-serif'><span id=l>x</span>\
+         <input id=c type=checkbox><input id=r type=radio>\
+         <select id=s><option>x<option>y</select><progress id=p value=.4></progress>",
+        800.0,
+    );
+    let c = frag(&d, &r, "c").rect;
+    assert!(near(c.w, 13.0) && near(c.h, 13.0), "checkbox {c:?}");
+    let rd = frag(&d, &r, "r").rect;
+    assert!(near(rd.x - c.right(), 3.0 + 5.0), "margins 3px, then 5px");
+    // the checkbox's bottom border edge sits on the baseline, so its
+    // 3px bottom margin hangs below the baseline of the text
+    let l = boxes(&d, &r, "l");
+    // (the inline box's top is the baseline minus the whole-pixel ascent, 14px
+    // for 16px sans-serif; the forms/form-controls differential pages agree
+    // with Chromium on the checkbox position)
+    assert!(near(c.bottom(), l.y + 14.0), "{c:?} vs text {l:?}");
+    let s = frag(&d, &r, "s").rect;
+    assert!(near(s.h, 19.0) && near(s.w, 7.0 + 22.0), "select {s:?}");
+    let p = frag(&d, &r, "p").rect;
+    assert!(near(p.w, 160.0) && near(p.h, 16.0), "progress {p:?}");
+}
+
+/// A rendered `<legend>` sits over the fieldset's top border (A4-W5).
+#[test]
+fn legend_is_laid_out_over_the_fieldset_border() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay(
+        "<body style='margin:0;font:16px/20px sans-serif'>\
+         <fieldset id=f style='width:200px'><legend id=g>Legend</legend><div id=c>in</div></fieldset>",
+        800.0,
+    );
+    let f = frag(&d, &r, "f");
+    let g = frag(&d, &r, "g").rect;
+    let c = frag(&d, &r, "c").rect;
+    // x: margin 2 + border 2 + padding 12
+    assert!(near(g.x, 16.0) && near(g.y, 0.0), "legend {g:?}");
+    assert!(g.w < 100.0 && g.w > 20.0, "shrink-to-fit legend {g:?}");
+    assert!(near(g.h, 20.0), "legend {g:?}");
+    // content starts below the legend plus the 0.35em padding
+    assert!(near(c.y, 20.0 + 5.6), "content {c:?}");
+    // the top border is drawn at the legend's middle: (20 - 2) / 2
+    assert!(
+        near(f.border_top_inset, 9.0),
+        "inset {}",
+        f.border_top_inset
+    );
+    let (x0, x1) = f.border_gap.expect("border gap behind the legend");
+    assert!(
+        near(x0, 14.0) && near(x1, g.right() - f.rect.x),
+        "{x0} {x1}"
+    );
+}
+
+/// A failed image with alt text becomes an inline box holding the text,
+/// even when width and height are given (A4-W17).
+#[test]
+fn broken_image_with_alt_text_is_inline() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay_broken_images(
+        "<body style='margin:0;font:16px/20px sans-serif'>\
+         <img id=a src=x.png alt='alt text' width=80 height=30>",
+        800.0,
+    );
+    let a = boxes(&d, &r, "a");
+    assert!(near(a.h, 20.0), "one line of text: {a:?}");
+    assert!(a.w > 40.0 && !near(a.w, 80.0), "text width, not 80: {a:?}");
+}
+
+const DJV: &str = "font:16px/20px 'DejaVu Sans'";
+
+fn has_dejavu() -> bool {
+    has_fonts()
+        && db()
+            .query(&["DejaVu Sans".to_string()], 400, false)
+            .is_some()
+}
+
+#[test]
+fn ex_is_the_fonts_x_height() {
+    if !has_dejavu() {
+        return;
+    }
+    cs_css::values::set_x_height_provider(|families, weight, italic| {
+        let spec = cs_font::FontSpec {
+            families: families.to_vec(),
+            size: 100.0,
+            weight,
+            italic,
+        };
+        db().metrics(&spec).x_height / 100.0
+    });
+    let (d, r) = lay(
+        &format!("<body style=\"margin:0;{DJV}\"><div id=a style='width:20ex;height:5px'></div>"),
+        800.0,
+    );
+    // Chromium: DejaVu Sans x-height 1120/2048 em = 8.75px at 16px
+    assert!(
+        near(boxes(&d, &r, "a").w, 175.0),
+        "{:?}",
+        boxes(&d, &r, "a")
+    );
+}
+
+#[test]
+fn line_with_sub_and_mixed_sizes_matches_chromium() {
+    if !has_dejavu() {
+        return;
+    }
+    let (d, r) = lay(
+        &format!(
+            "<body style=\"margin:0;{DJV}\"><p id=p style='width:400px;margin:0'>mixed \
+             <span style='font-size:24px'>big</span> small <sup>sup</sup><sub>sub</sub></p>"
+        ),
+        800.0,
+    );
+    // Chromium (layout/line-height reference): 30.52
+    assert!(
+        near(boxes(&d, &r, "p").h, 30.52),
+        "{:?}",
+        boxes(&d, &r, "p")
+    );
+}
+
+#[test]
+fn inline_blocks_sit_on_the_strut_like_chromium() {
+    if !has_dejavu() {
+        return;
+    }
+    let (d, r) = lay(
+        &format!(
+            "<body style=\"margin:0;{DJV}\"><div id=l>\
+             <div id=a style='display:inline-block;width:10px;height:60px;margin:8px'></div>\
+             <div id=b style='display:inline-block;width:10px;height:90px;margin:8px'></div></div>"
+        ),
+        800.0,
+    );
+    // margin box 106 above the baseline, strut below: rounded ascent 15 +
+    // floor(half-leading 0.5) = 15 above, 5 below
+    assert_eq!(boxes(&d, &r, "l").h, 111.0);
+    assert_eq!(boxes(&d, &r, "b").y, 8.0);
+}
+
+// ---- SVG geometry (A4-W6)
+
+/// The box of `#id`, which must exist, as (x, y, w, h).
+fn sbox(d: &Document, r: &LayoutResult, id: &str) -> (f32, f32, f32, f32) {
+    let b = boxes(d, r, id);
+    (b.x, b.y, b.w, b.h)
+}
+
+fn svg_page(svg: &str) -> (Document, LayoutResult) {
+    lay(&format!("<body style='margin:0'>{svg}"), 800.0)
+}
+
+fn same(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    near(a.0, b.0) && near(a.1, b.1) && near(a.2, b.2) && near(a.3, b.3)
+}
+
+#[test]
+fn svg_shapes_have_boxes_like_getboundingclientrect() {
+    // Chromium (dom/innerhtml): <svg><circle r=1> at (39.27, 8) has its
+    // circle at (38.27, 7), 2x2: the box is not clipped to the viewport
+    let (d, r) = svg_page("<svg id=s><circle id=c r=1></circle></svg>");
+    assert_eq!(sbox(&d, &r, "s"), (0.0, 0.0, 300.0, 150.0));
+    assert!(same(sbox(&d, &r, "c"), (-1.0, -1.0, 2.0, 2.0)));
+    // paint/images: a 60x60 svg with a rect of the same size
+    let (d, r) = svg_page(
+        "<span style='display:inline-block;width:20px'></span>\
+         <svg id=s width=60 height=60><rect id=a width=60 height=60 fill=teal></rect></svg>",
+    );
+    let s = sbox(&d, &r, "s");
+    assert_eq!((s.2, s.3), (60.0, 60.0));
+    assert!(same(sbox(&d, &r, "a"), s), "{:?} {s:?}", sbox(&d, &r, "a"));
+}
+
+#[test]
+fn every_shape_kind_has_its_bounding_box() {
+    let (d, r) = svg_page(
+        "<svg id=s width=200 height=200>\
+         <rect id=r x=10 y=20 width=30 height=40 rx=5></rect>\
+         <circle id=c cx=100 cy=50 r=20></circle>\
+         <ellipse id=e cx=100 cy=100 rx=30 ry=10></ellipse>\
+         <line id=l x1=5 y1=150 x2=65 y2=190 stroke=black stroke-width=10></line>\
+         <polyline id=pl points='10,100 50,120 30,180'></polyline>\
+         <polygon id=pg points='150 120 190 120 170 180'></polygon>\
+         <path id=p d='M120 160 h30 v20 h-30 z'></path>\
+         <path id=q d='M0 0 C 0 100 100 100 100 0' transform='translate(100 0) scale(.5)'></path>\
+         </svg>",
+    );
+    assert!(same(sbox(&d, &r, "r"), (10.0, 20.0, 30.0, 40.0)));
+    assert!(same(sbox(&d, &r, "c"), (80.0, 30.0, 40.0, 40.0)));
+    assert!(same(sbox(&d, &r, "e"), (70.0, 90.0, 60.0, 20.0)));
+    // the stroke is not part of the box
+    assert!(same(sbox(&d, &r, "l"), (5.0, 150.0, 60.0, 40.0)));
+    assert!(same(sbox(&d, &r, "pl"), (10.0, 100.0, 40.0, 80.0)));
+    assert!(same(sbox(&d, &r, "pg"), (150.0, 120.0, 40.0, 60.0)));
+    assert!(same(sbox(&d, &r, "p"), (120.0, 160.0, 30.0, 20.0)));
+    // the cubic's own box is 100 wide and 75 high (its curve peaks at 75)
+    let q = sbox(&d, &r, "q");
+    assert!(near(q.0, 100.0) && near(q.2, 50.0), "{q:?}");
+    assert!((q.3 - 37.5).abs() < 1.0, "{q:?}");
+}
+
+#[test]
+fn viewbox_and_preserve_aspect_ratio_place_the_shapes() {
+    let rect = "<rect id=a x=10 y=10 width=20 height=20></rect>";
+    // 100x100 into 200x100: scale 1, centred horizontally
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (60.0, 10.0, 20.0, 20.0)));
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100' preserveAspectRatio='xMinYMin'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (10.0, 10.0, 20.0, 20.0)));
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100' preserveAspectRatio='xMaxYMax'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (110.0, 10.0, 20.0, 20.0)));
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100' preserveAspectRatio='none'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (20.0, 10.0, 40.0, 20.0)));
+    // slice covers: scale 2, the top 50 of the viewBox is cut off
+    let (d, r) = svg_page(&format!(
+        "<svg width=200 height=100 viewBox='0 0 100 100' preserveAspectRatio='xMidYMid slice'>{rect}</svg>"
+    ));
+    assert!(same(sbox(&d, &r, "a"), (20.0, -30.0, 40.0, 40.0)));
+    // the viewBox origin
+    let (d, r) = svg_page(
+        "<svg width=100 height=100 viewBox='10 10 50 50'><rect id=a x=10 y=10 width=5 height=5></rect></svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (0.0, 0.0, 10.0, 10.0)));
+    // an invalid viewBox is ignored
+    let (d, r) = svg_page(
+        "<svg width=100 height=100 viewBox='0 0 0 50'><rect id=a x=10 y=10 width=5 height=5></rect></svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (10.0, 10.0, 5.0, 5.0)));
+}
+
+#[test]
+fn transforms_and_groups() {
+    let (d, r) = svg_page(
+        "<svg width=300 height=300>\
+         <g id=g transform='translate(100 50)'>\
+           <rect id=a width=10 height=10 transform='scale(2)'></rect>\
+           <circle id=c cx=50 cy=50 r=10></circle>\
+         </g>\
+         <rect id=rot x=0 y=0 width=10 height=10 transform='translate(200 200) rotate(45)'></rect>\
+         <rect id=m width=10 height=20 transform='matrix(1 0 0 1 7 9)'></rect>\
+         <rect id=sk width=10 height=10 transform='skewX(45)'></rect>\
+         </svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (100.0, 50.0, 20.0, 20.0)));
+    assert!(same(sbox(&d, &r, "c"), (140.0, 90.0, 20.0, 20.0)));
+    // a group's box is the union of its children's
+    assert!(same(sbox(&d, &r, "g"), (100.0, 50.0, 60.0, 60.0)));
+    // the bounds of the rotated square: sqrt(2)*10 wide
+    let rr = 10.0 * 2.0f32.sqrt();
+    assert!(same(sbox(&d, &r, "rot"), (200.0 - rr / 2.0, 200.0, rr, rr)));
+    assert!(same(sbox(&d, &r, "m"), (7.0, 9.0, 10.0, 20.0)));
+    assert!(same(sbox(&d, &r, "sk"), (0.0, 0.0, 20.0, 10.0)));
+}
+
+#[test]
+fn a_nested_svg_is_a_viewport() {
+    let (d, r) = svg_page(
+        "<svg width=300 height=300><svg id=n x=50 y=60 width=100 height=100 viewBox='0 0 10 10'>\
+         <rect id=a x=1 y=1 width=2 height=2></rect></svg></svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (60.0, 70.0, 20.0, 20.0)));
+    assert!(same(sbox(&d, &r, "n"), (60.0, 70.0, 20.0, 20.0)));
+}
+
+#[test]
+fn svg_elements_without_geometry_have_no_box() {
+    let (d, r) = svg_page(
+        "<svg width=100 height=100>\
+         <rect id=none width=10 height=10 style='display:none'></rect>\
+         <rect id=zero width=0 height=10></rect>\
+         <circle id=nor></circle>\
+         <path id=nod></path>\
+         <path id=bad d='L 5 5'></path>\
+         <g id=empty></g>\
+         <defs id=defs><rect id=indefs width=5 height=5></rect></defs>\
+         <text id=text x=5 y=5>hi</text>\
+         <rect id=ok width=10 height=10 style='visibility:hidden'></rect>\
+         </svg>",
+    );
+    let all = r.element_boxes();
+    for id in [
+        "none", "zero", "nor", "nod", "bad", "empty", "defs", "indefs", "text",
+    ] {
+        let n = d.get_element_by_id(id).unwrap();
+        assert!(!all.contains_key(&n), "#{id} has a box");
+    }
+    // visibility:hidden keeps the box (it is only not painted)
+    assert!(same(sbox(&d, &r, "ok"), (0.0, 0.0, 10.0, 10.0)));
+}
+
+#[test]
+fn svg_sizes_follow_css_and_the_viewbox() {
+    let (d, r) = svg_page(
+        "<svg id=s style='width:50px;height:20px'><rect id=a width=100% height=100%></rect></svg>",
+    );
+    assert_eq!(sbox(&d, &r, "s"), (0.0, 0.0, 50.0, 20.0));
+    // percentages are of the viewport
+    assert!(same(sbox(&d, &r, "a"), (0.0, 0.0, 50.0, 20.0)));
+    let (d, r) = svg_page(
+        "<svg id=s width=80 height=40 style='overflow:visible'><rect id=a x=70 width=100 height=10></rect></svg>",
+    );
+    assert!(same(sbox(&d, &r, "a"), (70.0, 0.0, 100.0, 10.0)));
+    assert_eq!(sbox(&d, &r, "s").2, 80.0);
+}
+
+#[test]
+fn svg_scene_has_fill_and_stroke_polygons() {
+    let (d, r) = svg_page(
+        "<svg id=s width=50 height=50 style='color:red'>\
+         <g fill=blue stroke=currentColor stroke-width=4 opacity=.5>\
+           <rect x=10 y=10 width=20 height=20 fill-opacity=.5></rect>\
+           <path d='M0 40 L50 40' fill=none stroke=green></path>\
+         </g>\
+         <circle cx=5 cy=5 r=3 fill=none></circle>\
+         </svg>",
+    );
+    let n = d.get_element_by_id("s").unwrap();
+    let mut scene = None;
+    r.walk(&mut |f| {
+        if f.node == Some(n) {
+            if let FragKind::Svg(s) = &f.kind {
+                scene = Some(s.clone());
+            }
+        }
+    });
+    let s = scene.expect("an svg fragment");
+    assert!(s.clip, "svg:not(:root) clips");
+    // rect fill, rect stroke, line stroke: no fill for `none`, no circle
+    assert_eq!(s.items.len(), 3, "{:?}", s.items);
+    let c = |i: usize| s.items[i].color;
+    assert_eq!((c(0).r, c(0).b, c(0).a), (0, 255, 64), "blue at 50% x 50%");
+    assert_eq!((c(1).r, c(1).a), (255, 128), "currentColor, group opacity");
+    assert_eq!((c(2).g, c(2).a), (128, 128));
+}
+
+#[test]
+fn hostile_svg_stays_finite_and_bounded() {
+    let big = "9".repeat(400);
+    let svg = format!(
+        "<svg width=100 height=100 viewBox='0 0 1e300 1e300'>\
+         <rect id=a x=-1e308 y=1e308 width=1e308 height=1e308 transform='scale(1e300)'></rect>\
+         <circle id=b r={big}></circle>\
+         <path id=c d='M0 0 A1e308 1e308 0 1 1 1e308 1e308 C1e308 1e308 -1e308 1e308 1 1' stroke=red stroke-width=1e308></path>\
+         <polygon id=d points='{}'></polygon>\
+         <g transform='scale(1e308) scale(1e308)'><rect id=e width=1 height=1></rect></g>\
+         <path id=f d='M0 0 {}' stroke=black></path>\
+         </svg>",
+        "1,1 ".repeat(50_000),
+        "l1 1 ".repeat(150_000),
+    );
+    let (d, r) = svg_page(&svg);
+    for (_, (b, _)) in r.element_boxes() {
+        assert!(
+            b.x.is_finite() && b.y.is_finite() && b.w.is_finite() && b.h.is_finite(),
+            "{b:?}"
+        );
+    }
+    let _ = d;
+}
+
+#[test]
+fn svg_overflow_regressions_found_by_the_fuzzer() {
+    // a viewBox ratio of 1e308 made the svg infinitely wide
+    let (d, r) = svg_page("<svg id=s height=1 viewBox='7 10 1e308 1'></svg>");
+    let s = boxes(&d, &r, "s");
+    assert!(s.w.is_finite() && s.w <= 1.0e7, "{s:?}");
+    let (d, r) = svg_page(&format!(
+        "<svg id=s width={} height=3></svg>",
+        "9".repeat(60)
+    ));
+    assert!(boxes(&d, &r, "s").w.is_finite());
+    // a transform that overflows only after the points are mapped
+    let (d, r) = svg_page(
+        "<svg id=s width=50 height=50><polygon id=p points='1 2 -5 5 5 3' \
+         transform='rotate(25 3 7) rotate(5 9 5) scale(1e308)'></polygon></svg>",
+    );
+    let n = d.get_element_by_id("s").unwrap();
+    r.walk(&mut |f| {
+        if let (Some(m), FragKind::Svg(s)) = (f.node, &f.kind) {
+            assert_eq!(m, n);
+            for it in &s.items {
+                for p in &it.polys {
+                    assert!(p.iter().all(|q| q.0.is_finite() && q.1.is_finite()));
+                }
+            }
+        }
+    });
+}
+
+// ---- MathML Core basics (A4-W7) ----
+
+fn math_page(body: &str) -> (Document, LayoutResult) {
+    lay(
+        &format!("<style>body{{margin:0;font:16px/20px 'DejaVu Sans',sans-serif}}</style>{body}"),
+        800.0,
+    )
+}
+
+fn display_of(doc: &Document, r: &LayoutResult, id: &str) -> Display {
+    let _ = r;
+    let n = doc.get_element_by_id(id).unwrap();
+    let ctx = MediaContext {
+        width: 800.0,
+        height: 600.0,
+        dpr: 1.0,
+        dark: false,
+    };
+    Cascade::new()
+        .compute(doc, &ctx, &ElementState::default())
+        .get(n)
+        .unwrap()
+        .display
+}
+
+#[test]
+fn math_display_types_follow_the_ua_sheet() {
+    let (d, r) = math_page(
+        "<math id=a><mi id=i>x</mi></math><math id=b display=block><mrow id=m><mn>1</mn></mrow></math>",
+    );
+    assert_eq!(display_of(&d, &r, "a"), Display::Math);
+    assert_eq!(display_of(&d, &r, "i"), Display::BlockMath);
+    assert_eq!(display_of(&d, &r, "b"), Display::BlockMath);
+    assert_eq!(display_of(&d, &r, "m"), Display::BlockMath);
+}
+
+#[test]
+fn single_char_mi_is_italic_and_longer_ones_are_not() {
+    let doc = cs_html::parse_document(
+        "<math><mi id=a>x</mi><mi id=b>sin</mi><mi id=c>2</mi></math>",
+        false,
+    );
+    let mut c = Cascade::new();
+    let ctx = MediaContext {
+        width: 800.0,
+        height: 600.0,
+        dpr: 1.0,
+        dark: false,
+    };
+    let st = c.compute(&doc, &ctx, &ElementState::default());
+    let it = |id: &str| st.get(doc.get_element_by_id(id).unwrap()).unwrap().italic;
+    assert!(it("a"));
+    assert!(!it("b"));
+    assert!(!it("c"));
+}
+
+#[test]
+fn math_token_box_is_its_ink() {
+    // The Chromium reference was recorded with DejaVu Sans and no real
+    // oblique face (the italic <mi> is a synthetic oblique); skip where
+    // the italic query resolves to another face.
+    let synthetic_oblique = has_dejavu()
+        && db()
+            .query(&["DejaVu Sans".to_string()], 400, true)
+            .is_some_and(|i| {
+                let f = &db().faces[i];
+                f.family == "DejaVu Sans" && !f.italic
+            });
+    if !synthetic_oblique {
+        return;
+    }
+    // Chromium (dom/innerhtml): <math><mi>x</mi></math> is 8.92 x 8 at 16px
+    let (d, r) = math_page("<p style='margin:0'><math id=m><mi id=i>x</mi></math></p>");
+    let m = boxes(&d, &r, "m");
+    let i = boxes(&d, &r, "i");
+    assert!((m.w - 8.92).abs() < 1.0, "{m:?}");
+    assert!((m.h - 8.0).abs() < 1.0, "{m:?}");
+    assert_eq!((i.w, i.h), (m.w, m.h));
+    // an inline math sits on the baseline: its bottom is at the baseline
+    // (15 = half-leading 2 + ascent 15 - 2... the line's baseline), above
+    // the line box bottom
+    assert!(m.bottom() < 20.0 && m.bottom() > 12.0, "{m:?}");
+}
+
+#[test]
+fn display_block_math_fills_the_line() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page("<math id=m display=block><mi>x</mi></math><i id=after>y</i>");
+    let m = boxes(&d, &r, "m");
+    assert_eq!(m.w, 800.0);
+    assert!(boxes(&d, &r, "after").y >= m.bottom() - 0.01);
+}
+
+#[test]
+fn mrow_lays_children_out_in_a_row_on_one_baseline() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page(
+        "<math><mrow id=r><mi id=a>a</mi><mn id=b>12</mn><mtext id=c>t</mtext></mrow></math>",
+    );
+    let (a, b, c, row) = (
+        boxes(&d, &r, "a"),
+        boxes(&d, &r, "b"),
+        boxes(&d, &r, "c"),
+        boxes(&d, &r, "r"),
+    );
+    assert!((b.x - a.right()).abs() < 0.01 && (c.x - b.right()).abs() < 0.01);
+    assert!((row.w - (a.w + b.w + c.w)).abs() < 0.01);
+    // digits are taller than x: the tokens share a baseline
+    assert!(b.h > a.h);
+    assert!((a.bottom() - b.bottom()).abs() < 3.0);
+}
+
+#[test]
+fn mo_has_default_spacing_in_infix_position() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page(
+        "<math><mi>a</mi><mo id=o>=</mo><mi>b</mi><mo id=p lspace=0 rspace=0>=</mo><mo id=q lspace=10px>+</mo></math>",
+    );
+    let o = boxes(&d, &r, "o");
+    let p = boxes(&d, &r, "p");
+    // 5/18 em either side of the glyph at 16px
+    assert!(
+        (o.w - p.w - 2.0 * 16.0 * 5.0 / 18.0).abs() < 0.5,
+        "{o:?} {p:?}"
+    );
+    let q = boxes(&d, &r, "q");
+    assert!(q.w > p.w + 9.0);
+}
+
+#[test]
+fn mspace_takes_its_attributes() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page("<math><mspace id=s width=20px height=5px depth=3px></mspace></math>");
+    let s = boxes(&d, &r, "s");
+    assert_eq!((s.w, s.h), (20.0, 8.0));
+}
+
+#[test]
+fn mfrac_stacks_numerator_over_denominator_with_a_rule() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page(
+        "<math><mfrac id=f><mn id=n>1</mn><mrow id=de><mi>x</mi><mo>+</mo><mn>2</mn></mrow></mfrac></math>",
+    );
+    let (f, n, de) = (boxes(&d, &r, "f"), boxes(&d, &r, "n"), boxes(&d, &r, "de"));
+    assert!(
+        n.bottom() < de.y,
+        "numerator above denominator: {n:?} {de:?}"
+    );
+    assert!((f.w - de.w).abs() < 0.01, "as wide as the wider part");
+    assert!(
+        ((n.x + n.w / 2.0) - (f.x + f.w / 2.0)).abs() < 0.5,
+        "numerator centred"
+    );
+    assert!(f.h > n.h + de.h, "room for the rule");
+    // the rule is drawn
+    let mut rules = 0;
+    r.walk(&mut |fr| {
+        if matches!(fr.kind, FragKind::Svg(_)) {
+            rules += 1;
+        }
+    });
+    assert!(rules >= 1);
+    // linethickness=0 draws none
+    let (_, r2) = math_page("<math><mfrac linethickness=0><mn>1</mn><mn>2</mn></mfrac></math>");
+    let mut rules = 0;
+    r2.walk(&mut |fr| {
+        if let FragKind::Svg(s) = &fr.kind {
+            rules += s.items.len();
+        }
+    });
+    assert_eq!(rules, 0);
+}
+
+#[test]
+fn msup_and_msub_shift_smaller_scripts() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page(
+        "<math><msup><mi id=b>x</mi><mn id=p>2</mn></msup><msub><mi id=c>y</mi><mn id=q>1</mn></msub><msubsup><mi>z</mi><mn id=s1>1</mn><mn id=s2>2</mn></msubsup></math>",
+    );
+    let (b, p) = (boxes(&d, &r, "b"), boxes(&d, &r, "p"));
+    assert!(p.x >= b.right() - 0.01);
+    assert!(p.y < b.y, "superscript is raised: {p:?} {b:?}");
+    let digit = boxes(&d, &r, "p").h;
+    assert!(digit < 11.0, "scripts are smaller: {digit}");
+    let (c, q) = (boxes(&d, &r, "c"), boxes(&d, &r, "q"));
+    assert!(q.bottom() > c.bottom(), "subscript is lowered: {q:?} {c:?}");
+    let (s1, s2) = (boxes(&d, &r, "s1"), boxes(&d, &r, "s2"));
+    assert!(s2.bottom() < s1.y + 0.01, "sup above sub: {s1:?} {s2:?}");
+    assert!((s1.x - s2.x).abs() < 0.01);
+}
+
+#[test]
+fn msqrt_makes_room_for_the_radical() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page("<math><msqrt id=q><mi id=a>x</mi></msqrt></math>");
+    let (q, a) = (boxes(&d, &r, "q"), boxes(&d, &r, "a"));
+    assert!(a.x > q.x + 4.0, "radical sign on the left: {q:?} {a:?}");
+    assert!(a.y > q.y + 0.5, "overbar above the content: {q:?} {a:?}");
+    assert!((q.right() - a.right()).abs() < 0.01);
+    let mut lines = 0;
+    r.walk(&mut |fr| {
+        if let FragKind::Svg(s) = &fr.kind {
+            lines += s.items.len();
+        }
+    });
+    assert!(lines >= 1);
+}
+
+#[test]
+fn unknown_math_elements_lay_out_as_mrow() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page("<math><mstyle id=s><mi id=a>a</mi><mi id=b>b</mi></mstyle></math>");
+    let (s, a, b) = (boxes(&d, &r, "s"), boxes(&d, &r, "a"), boxes(&d, &r, "b"));
+    assert!((s.w - (a.w + b.w)).abs() < 0.01);
+    assert!((b.x - a.right()).abs() < 0.01);
 }

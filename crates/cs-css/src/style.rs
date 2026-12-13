@@ -9,6 +9,31 @@ use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
 use crate::values::*;
 
+/// The paint of an SVG `fill` or `stroke`. A `url()` reference (gradients
+/// and patterns are not drawn) is its fallback colour, or none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SvgPaint {
+    None,
+    /// `currentColor`: the element's own `color`, resolved where it is used
+    /// (the keyword is inherited, so a child's `color` applies).
+    Current,
+    Color(Color),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineJoin {
+    Miter,
+    Round,
+    Bevel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCap {
+    Butt,
+    Round,
+    Square,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     None,
@@ -32,6 +57,34 @@ pub enum Display {
     TableColumn,
     TableColumnGroup,
     TableCaption,
+    /// MathML Core `display: math` (inline) and `display: block math`.
+    Math,
+    BlockMath,
+}
+
+/// The mathematical italic form of a letter (what `text-transform:
+/// math-auto` gives a single-character `<mi>`), or `None` for a character
+/// that stays as it is.
+pub fn math_italic(c: char) -> Option<char> {
+    let cp = c as u32;
+    let m = match c {
+        'h' => 0x210E,
+        'A'..='Z' => 0x1D434 + (cp - 'A' as u32),
+        'a'..='z' => 0x1D44E + (cp - 'a' as u32),
+        '\u{391}'..='\u{3A9}' if cp != 0x3A2 => 0x1D6E2 + (cp - 0x391),
+        '\u{3B1}'..='\u{3C9}' => 0x1D6FC + (cp - 0x3B1),
+        '\u{3F4}' => 0x1D6F3,
+        '\u{2207}' => 0x1D6FB,
+        '\u{2202}' => 0x1D715,
+        '\u{3F5}' => 0x1D716,
+        '\u{3D1}' => 0x1D717,
+        '\u{3F0}' => 0x1D718,
+        '\u{3D5}' => 0x1D719,
+        '\u{3F1}' => 0x1D71A,
+        '\u{3D6}' => 0x1D71B,
+        _ => return None,
+    };
+    char::from_u32(m)
 }
 
 impl Display {
@@ -43,6 +96,7 @@ impl Display {
                 | Display::InlineFlex
                 | Display::InlineGrid
                 | Display::InlineTable
+                | Display::Math
         )
     }
     /// The block-level equivalent (for floats, absolute positioning, flex items).
@@ -52,6 +106,7 @@ impl Display {
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
             Display::InlineTable => Display::Table,
+            Display::Math => Display::BlockMath,
             Display::TableRow
             | Display::TableCell
             | Display::TableRowGroup
@@ -241,6 +296,31 @@ pub enum Align {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
     pub angle: f32,
+    /// For `to <corner>`: the horizontal and vertical direction (+1 right
+    /// or bottom, -1 left or top). The angle then depends on the box.
+    pub corner: Option<(f32, f32)>,
+    pub stops: Vec<(Color, Option<f32>)>,
+    pub repeating: bool,
+}
+
+/// The size of a radial gradient's ending shape.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RadialSize {
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
+    FarthestCorner,
+    /// Explicit radii: one for a circle, two for an ellipse.
+    Explicit(Lp, Lp),
+}
+
+/// A `radial-gradient()`: the ending shape, its size and centre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadialGradient {
+    pub circle: bool,
+    pub size: RadialSize,
+    /// Centre, relative to the background positioning area.
+    pub at: (Lp, Lp),
     pub stops: Vec<(Color, Option<f32>)>,
     pub repeating: bool,
 }
@@ -250,6 +330,15 @@ pub enum BgImage {
     None,
     Url(String),
     Linear(Arc<Gradient>),
+    Radial(Arc<RadialGradient>),
+}
+
+/// `background-clip` / `background-origin` boxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BgBox {
+    Border,
+    Padding,
+    Content,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +383,15 @@ pub enum ObjectFit {
     ScaleDown,
 }
 
+/// `image-rendering`: how an image is sampled when it is scaled.
+/// `pixelated` and `crisp-edges` are nearest-neighbour; `auto`, `smooth`
+/// and `high-quality` filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageRendering {
+    Auto,
+    Pixelated,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextDecoration {
     pub underline: bool,
@@ -334,6 +432,8 @@ pub struct ComputedStyle {
     pub background_repeat: BgRepeat,
     pub background_position: (Lp, Lp),
     pub background_size: BgSize,
+    pub background_clip: BgBox,
+    pub background_origin: BgBox,
     pub font_family: Arc<Vec<String>>,
     pub font_size: f32,
     pub font_weight: u16,
@@ -380,8 +480,21 @@ pub struct ComputedStyle {
     pub caption_bottom: bool,
     pub content: Content,
     pub object_fit: ObjectFit,
+    pub image_rendering: ImageRendering,
     pub aspect_ratio: Option<f32>,
     pub rtl: bool,
+    /// SVG painting properties (all inherited).
+    pub fill: SvgPaint,
+    pub fill_opacity: f32,
+    /// `fill-rule: evenodd`.
+    pub fill_evenodd: bool,
+    pub stroke: SvgPaint,
+    pub stroke_opacity: f32,
+    /// `stroke-width` in px (a percentage is not supported: invalid).
+    pub stroke_width: f32,
+    pub stroke_linejoin: LineJoin,
+    pub stroke_linecap: LineCap,
+    pub stroke_miterlimit: f32,
     pub custom: Arc<HashMap<String, Vec<Cv>>>,
 }
 
@@ -422,6 +535,8 @@ impl Default for ComputedStyle {
             background_repeat: BgRepeat::Repeat,
             background_position: (Lp::ZERO, Lp::ZERO),
             background_size: BgSize::Auto,
+            background_clip: BgBox::Border,
+            background_origin: BgBox::Padding,
             font_family: Arc::new(vec!["serif".into()]),
             font_size: 16.0,
             font_weight: 400,
@@ -469,8 +584,18 @@ impl Default for ComputedStyle {
             caption_bottom: false,
             content: Content::Normal,
             object_fit: ObjectFit::Fill,
+            image_rendering: ImageRendering::Auto,
             aspect_ratio: None,
             rtl: false,
+            fill: SvgPaint::Color(Color::BLACK),
+            fill_opacity: 1.0,
+            fill_evenodd: false,
+            stroke: SvgPaint::None,
+            stroke_opacity: 1.0,
+            stroke_width: 1.0,
+            stroke_linejoin: LineJoin::Miter,
+            stroke_linecap: LineCap::Butt,
+            stroke_miterlimit: 4.0,
             custom: Arc::new(HashMap::new()),
         }
     }
@@ -506,6 +631,16 @@ const INHERITED: &[&str] = &[
     "word-break",
     "text-align-last",
     "quotes",
+    "image-rendering",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-opacity",
+    "stroke-width",
+    "stroke-linejoin",
+    "stroke-linecap",
+    "stroke-miterlimit",
 ];
 
 fn kw(cv: &Cv) -> Option<String> {
@@ -693,6 +828,7 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
     let repeating = f.starts_with("repeating-");
     let parts = split_commas(args);
     let mut angle = 180.0;
+    let mut corner = None;
     let mut first = 0;
     if let Some(p0) = parts.first() {
         let s: Vec<&Cv> = significant(p0);
@@ -719,11 +855,27 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
                 (_, _, _, true) => 90.0,
                 _ => 180.0,
             };
+            if (has("top") || has("bottom")) && (has("left") || has("right")) {
+                corner = Some((
+                    if has("left") { -1.0 } else { 1.0 },
+                    if has("top") { -1.0 } else { 1.0 },
+                ));
+            }
             first = 1;
         }
     }
+    let stops = gradient_stops(&parts[first..])?;
+    Some(Gradient {
+        angle,
+        corner,
+        stops,
+        repeating,
+    })
+}
+
+fn gradient_stops(parts: &[Vec<Cv>]) -> Option<Vec<(Color, Option<f32>)>> {
     let mut stops = Vec::new();
-    for p in &parts[first..] {
+    for p in parts {
         let s = significant(p);
         let Some(c) = s.first().and_then(|c| parse_color(c)) else {
             continue;
@@ -744,14 +896,75 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
     if stops.len() == 1 {
         stops.push(stops[0]);
     }
-    Some(Gradient {
-        angle,
+    Some(stops)
+}
+
+/// `radial-gradient([<shape> || <size>] [at <position>]?, <stops>)`.
+fn parse_radial_gradient(f: &str, args: &[Cv], u: &UnitCtx) -> Option<RadialGradient> {
+    let parts = split_commas(args);
+    let mut circle = false;
+    let mut shape_given = false;
+    let mut size = RadialSize::FarthestCorner;
+    let mut at = (Lp::Pct(50.0), Lp::Pct(50.0));
+    let mut first = 0;
+    if let Some(p0) = parts.first() {
+        let items = significant(p0);
+        let starts_with_color = items.first().is_some_and(|c| parse_color(c).is_some());
+        if !starts_with_color && !items.is_empty() {
+            first = 1;
+            let at_ix = items.iter().position(|c| kw(c).as_deref() == Some("at"));
+            let (head, pos) = match at_ix {
+                Some(i) => (&items[..i], &items[i + 1..]),
+                None => (&items[..], &items[..0]),
+            };
+            let mut radii: Vec<Lp> = Vec::new();
+            for c in head {
+                match kw(c).as_deref() {
+                    Some("circle") => {
+                        circle = true;
+                        shape_given = true;
+                    }
+                    Some("ellipse") => shape_given = true,
+                    Some("closest-side") => size = RadialSize::ClosestSide,
+                    Some("farthest-side") => size = RadialSize::FarthestSide,
+                    Some("closest-corner") => size = RadialSize::ClosestCorner,
+                    Some("farthest-corner") => size = RadialSize::FarthestCorner,
+                    _ => {
+                        if let Some(l) = parse_lp(c, u) {
+                            radii.push(l);
+                        }
+                    }
+                }
+            }
+            match radii.len() {
+                1 => {
+                    // a single length is a circle
+                    if !shape_given {
+                        circle = true;
+                    }
+                    size = RadialSize::Explicit(radii[0].clone(), radii[0].clone());
+                }
+                2 => size = RadialSize::Explicit(radii[0].clone(), radii[1].clone()),
+                _ => {}
+            }
+            if !pos.is_empty() {
+                if let Some(p) = bg_position(pos, u) {
+                    at = p;
+                }
+            }
+        }
+    }
+    let stops = gradient_stops(&parts[first..])?;
+    Some(RadialGradient {
+        circle,
+        size,
+        at,
         stops,
-        repeating,
+        repeating: f.starts_with("repeating-"),
     })
 }
 
-fn bg_image(cv: &Cv) -> Option<BgImage> {
+fn bg_image(cv: &Cv, u: &UnitCtx) -> Option<BgImage> {
     match cv {
         Cv::Tok(Token::Url(u)) => Some(BgImage::Url(u.clone())),
         Cv::Func(f, args) if f == "url" => args.iter().find_map(|a| {
@@ -764,7 +977,10 @@ fn bg_image(cv: &Cv) -> Option<BgImage> {
         Cv::Func(f, args) if f.ends_with("linear-gradient") => {
             parse_gradient(f, args).map(|g| BgImage::Linear(Arc::new(g)))
         }
-        Cv::Func(f, args) if f.ends_with("radial-gradient") || f.ends_with("conic-gradient") => {
+        Cv::Func(f, args) if f.ends_with("radial-gradient") => {
+            parse_radial_gradient(f, args, u).map(|g| BgImage::Radial(Arc::new(g)))
+        }
+        Cv::Func(f, args) if f.ends_with("conic-gradient") => {
             // approximate with a vertical gradient of the same colors
             let parts = split_commas(args);
             let skip = parts
@@ -780,7 +996,7 @@ fn bg_image(cv: &Cv) -> Option<BgImage> {
             parse_gradient("linear-gradient", &rebuilt).map(|g| BgImage::Linear(Arc::new(g)))
         }
         Cv::Func(f, args) if f == "image-set" || f == "-webkit-image-set" => {
-            args.iter().find_map(bg_image)
+            args.iter().find_map(|a| bg_image(a, u))
         }
         Cv::Tok(Token::Ident(i)) if i.eq_ignore_ascii_case("none") => Some(BgImage::None),
         _ => None,
@@ -826,6 +1042,40 @@ fn bg_position(items: &[&Cv], u: &UnitCtx) -> Option<(Lp, Lp)> {
     }
 }
 
+/// A `fill`/`stroke` value: `none`, `currentColor`, a colour, or a
+/// `url()` with an optional fallback (the fallback is all that is drawn).
+fn svg_paint(items: &[&Cv]) -> Option<SvgPaint> {
+    let first = *items.first()?;
+    if let Cv::Tok(Token::Url(_)) = first {
+        return Some(match items.get(1).and_then(|c| parse_color(c)) {
+            Some(CColor::Rgba(c)) => SvgPaint::Color(c),
+            Some(CColor::Current) => SvgPaint::Current,
+            None => SvgPaint::None,
+        });
+    }
+    if let Some(k) = kw(first) {
+        if k == "none" {
+            return Some(SvgPaint::None);
+        }
+        // context-fill and friends are not supported: nothing is drawn
+        if matches!(k.as_str(), "context-fill" | "context-stroke") {
+            return Some(SvgPaint::None);
+        }
+    }
+    match parse_color(first)? {
+        CColor::Current => Some(SvgPaint::Current),
+        CColor::Rgba(c) => Some(SvgPaint::Color(c)),
+    }
+}
+
+/// `fill-opacity` / `stroke-opacity`: a number or percentage, clamped.
+fn svg_opacity(first: &Cv) -> Option<f32> {
+    match first {
+        Cv::Tok(Token::Percentage(p)) => Some((*p as f32 / 100.0).clamp(0.0, 1.0)),
+        c => parse_number(c).map(|v| v.clamp(0.0, 1.0)),
+    }
+}
+
 impl ComputedStyle {
     /// Initial values with the inherited properties copied from `parent`.
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
@@ -855,6 +1105,16 @@ impl ComputedStyle {
             break_word: parent.break_word,
             break_all: parent.break_all,
             rtl: parent.rtl,
+            image_rendering: parent.image_rendering,
+            fill: parent.fill,
+            fill_opacity: parent.fill_opacity,
+            fill_evenodd: parent.fill_evenodd,
+            stroke: parent.stroke,
+            stroke_opacity: parent.stroke_opacity,
+            stroke_width: parent.stroke_width,
+            stroke_linejoin: parent.stroke_linejoin,
+            stroke_linecap: parent.stroke_linecap,
+            stroke_miterlimit: parent.stroke_miterlimit,
             custom: parent.custom.clone(),
             ..ComputedStyle::default()
         }
@@ -941,7 +1201,11 @@ impl ComputedStyle {
                 self.background_repeat = src.background_repeat;
                 self.background_position = src.background_position.clone();
                 self.background_size = src.background_size.clone();
+                self.background_clip = src.background_clip;
+                self.background_origin = src.background_origin;
             }
+            "background-clip" => self.background_clip = src.background_clip,
+            "background-origin" => self.background_origin = src.background_origin,
             "background-color" => self.background_color = src.background_color,
             "background-image" => self.background_image = src.background_image.clone(),
             "font" => {
@@ -966,6 +1230,16 @@ impl ComputedStyle {
             "letter-spacing" => self.letter_spacing = src.letter_spacing,
             "word-spacing" => self.word_spacing = src.word_spacing,
             "visibility" => self.visible = src.visible,
+            "image-rendering" => self.image_rendering = src.image_rendering,
+            "fill" => self.fill = src.fill,
+            "fill-opacity" => self.fill_opacity = src.fill_opacity,
+            "fill-rule" => self.fill_evenodd = src.fill_evenodd,
+            "stroke" => self.stroke = src.stroke,
+            "stroke-opacity" => self.stroke_opacity = src.stroke_opacity,
+            "stroke-width" => self.stroke_width = src.stroke_width,
+            "stroke-linejoin" => self.stroke_linejoin = src.stroke_linejoin,
+            "stroke-linecap" => self.stroke_linecap = src.stroke_linecap,
+            "stroke-miterlimit" => self.stroke_miterlimit = src.stroke_miterlimit,
             "opacity" => self.opacity = src.opacity,
             "list-style" | "list-style-type" => self.list_style_type = src.list_style_type.clone(),
             "cursor" => self.cursor = src.cursor.clone(),
@@ -1073,6 +1347,8 @@ impl ComputedStyle {
                     ["table-column"] => Display::TableColumn,
                     ["table-column-group"] => Display::TableColumnGroup,
                     ["table-caption"] => Display::TableCaption,
+                    ["math"] | ["inline", "math"] => Display::Math,
+                    ["block", "math"] => Display::BlockMath,
                     ["ruby"] | ["ruby-text"] | ["ruby-base"] => Display::Inline,
                     _ => return false,
                 };
@@ -1375,13 +1651,25 @@ impl ComputedStyle {
                 CColor::Rgba(c) => c,
             })),
             "background-color" => set!(parse_color(first).map(|c| self.background_color = c)),
-            "background-image" => set!(bg_image(first).map(|b| self.background_image = b)),
+            "background-image" => set!(bg_image(first, u).map(|b| self.background_image = b)),
             "background-repeat" => set!(match k0 {
                 Some("repeat") | Some("round") | Some("space") =>
                     Some(self.background_repeat = BgRepeat::Repeat),
                 Some("repeat-x") => Some(self.background_repeat = BgRepeat::RepeatX),
                 Some("repeat-y") => Some(self.background_repeat = BgRepeat::RepeatY),
                 Some("no-repeat") => Some(self.background_repeat = BgRepeat::NoRepeat),
+                _ => None,
+            }),
+            "background-clip" | "-webkit-background-clip" => set!(match k0 {
+                Some("border-box") => Some(self.background_clip = BgBox::Border),
+                Some("padding-box") => Some(self.background_clip = BgBox::Padding),
+                Some("content-box") => Some(self.background_clip = BgBox::Content),
+                _ => None,
+            }),
+            "background-origin" => set!(match k0 {
+                Some("border-box") => Some(self.background_origin = BgBox::Border),
+                Some("padding-box") => Some(self.background_origin = BgBox::Padding),
+                Some("content-box") => Some(self.background_origin = BgBox::Content),
                 _ => None,
             }),
             "background-position" => {
@@ -1413,6 +1701,7 @@ impl ComputedStyle {
                 let mut repeat = BgRepeat::Repeat;
                 let mut pos = (Lp::ZERO, Lp::ZERO);
                 let mut size = BgSize::Auto;
+                let mut boxes: Vec<BgBox> = Vec::new();
                 for (li, layer) in layers.iter().enumerate() {
                     let it = significant(layer);
                     let last = li + 1 == layers.len();
@@ -1420,7 +1709,7 @@ impl ComputedStyle {
                     let mut j = 0;
                     while j < it.len() {
                         let c = it[j];
-                        if let Some(b) = bg_image(c) {
+                        if let Some(b) = bg_image(c, u) {
                             if image == BgImage::None {
                                 image = b;
                             }
@@ -1441,6 +1730,9 @@ impl ComputedStyle {
                                 "left" | "right" | "top" | "bottom" | "center" => pos_items.push(c),
                                 "cover" => size = BgSize::Cover,
                                 "contain" => size = BgSize::Contain,
+                                "border-box" if li == 0 => boxes.push(BgBox::Border),
+                                "padding-box" if li == 0 => boxes.push(BgBox::Padding),
+                                "content-box" if li == 0 => boxes.push(BgBox::Content),
                                 _ => {}
                             }
                         } else if matches!(c, Cv::Tok(Token::Delim('/'))) {
@@ -1476,6 +1768,14 @@ impl ComputedStyle {
                 self.background_repeat = repeat;
                 self.background_position = pos;
                 self.background_size = size;
+                // one box sets both the origin and the clip; two give the
+                // origin first and then the clip
+                self.background_origin = boxes.first().copied().unwrap_or(BgBox::Padding);
+                self.background_clip = boxes
+                    .get(1)
+                    .or(boxes.first())
+                    .copied()
+                    .unwrap_or(BgBox::Border);
                 true
             }
             "font-family" => set!(family_list(value).map(|f| self.font_family = Arc::new(f))),
@@ -1913,6 +2213,50 @@ impl ComputedStyle {
                 _ => None,
             }
             .map(|f| self.object_fit = f)),
+            "image-rendering" => set!(match k0 {
+                Some("auto") | Some("smooth") | Some("high-quality") => {
+                    Some(self.image_rendering = ImageRendering::Auto)
+                }
+                Some("pixelated") | Some("crisp-edges") => {
+                    Some(self.image_rendering = ImageRendering::Pixelated)
+                }
+                _ => None,
+            }),
+            "fill" => set!(svg_paint(&items).map(|p| self.fill = p)),
+            "stroke" => set!(svg_paint(&items).map(|p| self.stroke = p)),
+            "fill-opacity" => set!(svg_opacity(first).map(|v| self.fill_opacity = v)),
+            "stroke-opacity" => set!(svg_opacity(first).map(|v| self.stroke_opacity = v)),
+            "fill-rule" => set!(match k0 {
+                Some("nonzero") => Some(self.fill_evenodd = false),
+                Some("evenodd") => Some(self.fill_evenodd = true),
+                _ => None,
+            }),
+            "stroke-width" => set!(match first {
+                Cv::Tok(Token::Number(v, _)) if *v >= 0.0 => {
+                    Some(self.stroke_width = clamp_px(*v as f32))
+                }
+                c => parse_lp_nonneg(c, u)
+                    .and_then(|l| l.fixed())
+                    .map(|v| self.stroke_width = v),
+            }),
+            "stroke-linejoin" => set!(match k0 {
+                Some("miter" | "miter-clip") => Some(self.stroke_linejoin = LineJoin::Miter),
+                Some("round") => Some(self.stroke_linejoin = LineJoin::Round),
+                Some("bevel" | "arcs") => Some(self.stroke_linejoin = LineJoin::Bevel),
+                _ => None,
+            }),
+            "stroke-linecap" => set!(match k0 {
+                Some("butt") => Some(self.stroke_linecap = LineCap::Butt),
+                Some("round") => Some(self.stroke_linecap = LineCap::Round),
+                Some("square") => Some(self.stroke_linecap = LineCap::Square),
+                _ => None,
+            }),
+            "stroke-miterlimit" => set!(match first {
+                Cv::Tok(Token::Number(v, _)) if *v >= 1.0 => {
+                    Some(self.stroke_miterlimit = (*v as f32).min(1.0e4))
+                }
+                _ => None,
+            }),
             "aspect-ratio" => {
                 let nums: Vec<f32> = items.iter().filter_map(|c| parse_number(c)).collect();
                 let ratio = match nums.as_slice() {

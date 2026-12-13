@@ -308,6 +308,8 @@ fn concat(vm: &mut Vm, c: &Call) -> JsResult {
 fn join(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.this)?;
     let ov = Value::Obj(o);
+    // the length is read before the separator is converted
+    let n = vm.length_of(&ov)?;
     let sep = match c.arg(0) {
         Value::Undefined => JsStr::new(","),
         v => vm.to_string(&v)?,
@@ -316,13 +318,6 @@ fn join(vm: &mut Vm, c: &Call) -> JsResult {
         return Ok(Value::str(""));
     }
     vm.join_stack.push(o);
-    let n = match vm.length_of(&ov) {
-        Ok(n) => n,
-        Err(e) => {
-            vm.join_stack.pop();
-            return Err(e);
-        }
-    };
     let mut out = StrBuilder::new();
     let r = (|| -> Result<(), Value> {
         for i in 0..n {

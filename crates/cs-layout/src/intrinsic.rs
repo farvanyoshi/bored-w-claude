@@ -39,6 +39,14 @@ pub(crate) fn content_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
             _ => inline::intrinsic(ctx, b),
         }
     };
+    let v = match &b.legend {
+        // the fieldset is at least as wide as its legend
+        Some(lg) => {
+            let (mn, mx) = outer_sizes(ctx, lg);
+            (v.0.max(mn), v.1.max(mx))
+        }
+        None => v,
+    };
     b.intrinsic.set(Some(v));
     v
 }

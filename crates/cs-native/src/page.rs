@@ -188,7 +188,234 @@ pub(crate) fn value_of(doc: &Document, n: NodeId) -> String {
     if doc.is(n, "textarea") {
         return doc.text_content(n);
     }
-    doc.attr(n, "value").unwrap_or("").to_string()
+    let raw = doc.attr(n, "value").unwrap_or("");
+    if doc.is(n, "input") {
+        return sanitize_input(doc, n, raw);
+    }
+    raw.to_string()
+}
+
+const INPUT_TYPES: [&str; 22] = [
+    "hidden",
+    "text",
+    "search",
+    "tel",
+    "url",
+    "email",
+    "password",
+    "date",
+    "month",
+    "week",
+    "time",
+    "datetime-local",
+    "number",
+    "range",
+    "color",
+    "checkbox",
+    "radio",
+    "file",
+    "submit",
+    "image",
+    "reset",
+    "button",
+];
+
+const ASCII_WS: &[char] = &[' ', '\t', '\n', '\x0c', '\r'];
+
+/// The HTML value sanitization algorithm for an `input` element: the value
+/// as its type allows it (`""` for a number, date or time that is not valid,
+/// a clamped range, a lowercase colour, single-line text, ...).
+pub(crate) fn sanitize_input(doc: &Document, n: NodeId, v: &str) -> String {
+    let ty = doc.attr(n, "type").unwrap_or("text").to_ascii_lowercase();
+    let ty = if INPUT_TYPES.contains(&ty.as_str()) {
+        ty
+    } else {
+        "text".into()
+    };
+    let single_line = || v.replace(['\r', '\n'], "");
+    match ty.as_str() {
+        "text" | "search" | "tel" | "password" => single_line(),
+        "url" | "email" => single_line().trim_matches(ASCII_WS).to_string(),
+        "number" => {
+            if is_valid_float(v) {
+                v.to_string()
+            } else {
+                String::new()
+            }
+        }
+        "range" => {
+            let num = |name: &str| {
+                doc.attr(n, name)
+                    .filter(|a| is_valid_float(a))?
+                    .parse::<f64>()
+                    .ok()
+            };
+            let min = num("min").unwrap_or(0.0);
+            let max = num("max").unwrap_or(100.0).max(min);
+            let default = min + (max - min) / 2.0;
+            let x = if is_valid_float(v) {
+                v.parse::<f64>().unwrap_or(default)
+            } else {
+                default
+            };
+            format_number(x.clamp(min, max))
+        }
+        "color" => {
+            let hex = v.strip_prefix('#').unwrap_or("");
+            if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                v.to_ascii_lowercase()
+            } else {
+                "#000000".into()
+            }
+        }
+        "date" => {
+            if is_valid_date(v) {
+                v.to_string()
+            } else {
+                String::new()
+            }
+        }
+        "time" => {
+            if is_valid_time(v) {
+                v.to_string()
+            } else {
+                String::new()
+            }
+        }
+        _ => v.to_string(),
+    }
+}
+
+/// A valid floating-point number: `-?(digits | . digits)(e[+-]?digits)?`.
+fn is_valid_float(s: &str) -> bool {
+    let b = s.as_bytes();
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i - start
+    };
+    let mut i = 0;
+    if b.first() == Some(&b'-') {
+        i += 1;
+    }
+    let int_digits = digits(&mut i);
+    let mut frac_digits = 0;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        frac_digits = digits(&mut i);
+        if frac_digits == 0 {
+            return false;
+        }
+    }
+    if int_digits == 0 && frac_digits == 0 {
+        return false;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'-' | b'+')) {
+            i += 1;
+        }
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    i == b.len()
+}
+
+/// A number as script sees it: whole numbers without a fraction.
+fn format_number(x: f64) -> String {
+    if x.fract() == 0.0 && x.abs() < 1e21 {
+        format!("{}", x as i64)
+    } else {
+        format!("{x}")
+    }
+}
+
+/// A valid date string: `YYYY-MM-DD`, the year four or more digits.
+fn is_valid_date(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    let [y, m, d] = parts.as_slice() else {
+        return false;
+    };
+    let all_digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    if y.len() < 4
+        || !all_digits(y)
+        || m.len() != 2
+        || !all_digits(m)
+        || d.len() != 2
+        || !all_digits(d)
+    {
+        return false;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>())
+    else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    year > 0 && (1..=days).contains(&day)
+}
+
+/// A valid time string: `HH:MM`, or `HH:MM:SS` with an optional fraction of
+/// one to three digits.
+fn is_valid_time(s: &str) -> bool {
+    let parts: Vec<&str> = s.split(':').collect();
+    let two = |p: &str, max: u32| {
+        p.len() == 2
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u32>().is_ok_and(|v| v <= max)
+    };
+    match parts.as_slice() {
+        [h, m] => two(h, 23) && two(m, 59),
+        [h, m, sec] => {
+            let (whole, frac) = match sec.split_once('.') {
+                Some((w, f)) => (w, Some(f)),
+                None => (*sec, None),
+            };
+            let frac_ok = frac.is_none_or(|f| {
+                (1..=3).contains(&f.len()) && f.bytes().all(|b| b.is_ascii_digit())
+            });
+            two(h, 23) && two(m, 59) && two(whole, 59) && frac_ok
+        }
+        _ => false,
+    }
+}
+
+/// `form.reset()`: every control the form owns goes back to its default
+/// state. The dirty value, checkedness or selection is dropped, so the value
+/// attribute, `checked` attribute, `selected` option or text content applies.
+pub(crate) fn reset_form(doc: &mut Document, form: NodeId) {
+    let controls: Vec<NodeId> = doc
+        .descendants(ROOT)
+        .filter(|&n| {
+            doc.tag(n)
+                .is_some_and(|t| matches!(t, "input" | "select" | "textarea"))
+                && form_owner(doc, n) == Some(form)
+        })
+        .collect();
+    for n in controls {
+        doc.values.remove(&n);
+        doc.checked.remove(&n);
+    }
+}
+
+/// Re-sanitize a dirty value after the element's `type` changed.
+pub(crate) fn resanitize_input(doc: &mut Document, n: NodeId) {
+    if !doc.is(n, "input") {
+        return;
+    }
+    if let Some(cur) = doc.values.get(&n).cloned() {
+        let v = sanitize_input(doc, n, &cur);
+        doc.values.insert(n, v);
+    }
 }
 
 /// The entries a form submits (its "successful controls"), in tree order:
@@ -702,11 +929,7 @@ impl Page {
                     }
                 }
                 "style" => {
-                    if self
-                        .doc
-                        .ancestors(n)
-                        .any(|a| self.doc.is(a, "template") || self.doc.is(a, "svg"))
-                    {
+                    if self.doc.ancestors(n).any(|a| self.doc.is(a, "svg")) {
                         continue;
                     }
                     let css = self.doc.text_content(n);

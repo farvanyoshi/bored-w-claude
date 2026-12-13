@@ -8,23 +8,21 @@
 # first one is shown.
 #
 # Plans: `next` = the kelp changes planned right after the audit work
-# (HANDOFF.md 4.7), `stage 7` = with typed arrays and Proxy, `later` =
+# (HANDOFF.md 4.7), `stage 7` = with Proxy, `later` =
 # real but small or low value, `won't fix` = a deliberate deviation.
 
 # ---- missing features
-*	ArrayBuffer is not defined	ArrayBuffer, DataView and typed arrays are missing	stage 7	Tests that need them only as a helper fail too.
-*	DataView is not defined	ArrayBuffer, DataView and typed arrays are missing	stage 7
-*	Array is not defined	ArrayBuffer, DataView and typed arrays are missing	stage 7
-built-ins/DataView	*	ArrayBuffer, DataView and typed arrays are missing	stage 7
-built-ins/ArrayBuffer	*	ArrayBuffer, DataView and typed arrays are missing	stage 7
+*	BigInt64Array is not defined	BigInt64Array and BigUint64Array are missing (they need BigInt)	later	Tests that loop over every typed array constructor, or use the resizable-buffer helpers' `MayNeedBigInt`, fail too.
+*	BigUint64Array is not defined	BigInt64Array and BigUint64Array are missing (they need BigInt)	later
+DataView/prototype/getBig	*	BigInt64Array and BigUint64Array are missing (they need BigInt)	later	`DataView.prototype.getBigInt64` and friends.
+DataView/prototype/setBig	*	BigInt64Array and BigUint64Array are missing (they need BigInt)	later
 *	Proxy is not defined	Proxy is missing	stage 7
 *	BigInt is not defined	BigInt is missing	later	BigInt literals are read as Numbers; a real BigInt type is not planned yet.
 *	'with' statements are not supported	`with` is not implemented	next	Needs object environments in the resolver; sloppy code only.
 
 # ---- Annex B
-annexB/language/eval-code	*	Annex B function declarations in blocks (B.3.3) are not hoisted	next	A function declared in a block or an `if` should also create a `var` binding in the enclosing function or script. In eval code this also needs direct eval.
-annexB/language/function-code	*	Annex B function declarations in blocks (B.3.3) are not hoisted	next
-annexB/language/global-code	*	Annex B function declarations in blocks (B.3.3) are not hoisted	next
+annexB/language/eval-code	*	Annex B function declarations in blocks (B.3.3): the eval-code variants need direct eval	next	Scripts and functions hoist block functions already; in eval code the `var` must land in the caller's scope, which needs direct eval.
+annexB/language/global-code	*	Global declaration instantiation: redeclaration and non-definable globals	later
 annexB/language/comments	*	HTML-like comments (`<!--`, `-->`) are not recognised	later
 annexB/language/expressions	*	Annex B: a call expression as an assignment target must be a runtime error, not a SyntaxError	later
 annexB/built-ins/RegExp	*	RegExp source escaping of lone surrogates	later
@@ -40,11 +38,7 @@ direct-eval	*	Direct `eval` runs as indirect (global) eval	next
 eval-var-scope	*	Direct `eval` runs as indirect (global) eval	next
 
 # ---- function start-up
-dflt-params-ref-later	*	No temporal dead zone (TDZ) errors	next	Reading a `let`, `const`, class or parameter binding before it is initialised gives `undefined` instead of a ReferenceError.
-dflt-params-ref-self	*	No temporal dead zone (TDZ) errors	next
-before-initialization	*	No temporal dead zone (TDZ) errors	next
-tdz	*	No temporal dead zone (TDZ) errors	next
-uninit	*	No temporal dead zone (TDZ) errors	next
+tdz	*	No temporal dead zone (TDZ) errors	next	Left over: a `let` in a function body that redeclares a parameter is not an early error (parameters and the body share one scope for the `var`/`let` checks), the `this` of an arrow function created before `super()` returns, and a few `super` and namespace corners.
 
 # ---- statements and expressions
 cptn	*	Statement completion values (what `eval` returns for loops, `if`, `switch`, `try`) are incomplete	later
