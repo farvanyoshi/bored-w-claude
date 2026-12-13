@@ -55,8 +55,36 @@ editing a page, re-record its references with Chromium (`cs-xdiff record`,
 see the crate README) and commit the `.ref.*` files.
 `target/xdiff/report.md` and the `*.diff.png` images show what differs.
 
+**Benchmarks** (`crates/cs-bench`, audit A3, [`BENCHMARKS.md`](BENCHMARKS.md)).
+`cargo test` runs `cs-bench check`: every deterministic counter (kelp steps
+and collections, nodes styled, boxes laid out…) must be within 2% above
+`bench/baseline.json`, and no benchmark or counter may be missing or extra.
+When a change moves counters on purpose (more work for a reason, a new
+benchmark, a changed generator), run
+`cargo run --release -p cs-bench -- record`, look at the diff of
+`bench/baseline.json` and commit it with the change, saying why in the
+message. A counter that fell by more than 2% passes but asks to be
+re-recorded. Wall times are never gated. Adding a benchmark: see the crate
+README.
+
+**Fuzzing** (`crates/cs-fuzz`, audit A2, see its README). `cargo test`
+replays the regression corpus (`crates/cs-fuzz/corpus/<target>/`) and checks
+that one seed gives one log. Run a campaign
+(`cargo run --release -p cs-fuzz -- run --iters N`) after changing a parser,
+the HTML tree builder, the JS engine's GC or compiler, an image or font
+decoder, or the HTTP, cookie or terminal-input code. A finding is a panic,
+a dead or hung worker, or a failed oracle. To reproduce one:
+`cs-fuzz show TARGET SEED INDEX > x.in` (a campaign also writes
+`findings/*.min.in`), then `cs-fuzz min TARGET x.in` to minimise it and
+`cs-fuzz try TARGET x.min.in` to run it. Rule: every fixed finding gets a
+unit test in the crate it was in, plus its minimised input in
+`crates/cs-fuzz/corpus/<target>/<name>.in`. A finding you do not fix goes
+in `crates/cs-fuzz/corpus/known.tsv` with its signature and a reason;
+replay then requires it to keep failing that way. Use `--jobs` to keep a
+campaign from taking the whole machine.
+
 **Seeded campaigns** (fixed seeds, so a failure reproduces exactly). Each
-runs a short default in `cargo test`; the variable runs a longer one:
+runs a short default in `cargo test`; the variable runs a longer one. They stay: they are cheap and run with every test run, while `cs-fuzz` is for longer campaigns:
 
 | Test | What it mutates | Longer run |
 |---|---|---|

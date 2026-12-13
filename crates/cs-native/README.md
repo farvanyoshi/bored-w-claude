@@ -13,7 +13,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 
 | File | Contents |
 |---|---|
-| `src/lib.rs` | `NativeEngine` (shared HTTP client, fonts, options; pumps every tab), `NativeOptions`, the image `Decoder` pool, `dump_layout` |
+| `src/lib.rs` | `NativeEngine` (shared HTTP client, fonts, options; pumps every tab), `NativeOptions`, the image `Decoder` pool, `dump_layout`, `load_settled` (a headless load with its own fonts and JS counters, for `cs-bench`) |
 | `src/tab.rs` | `TabCore`: navigation and history, the per-tab loop (`process`), rendering, hover/click/keys/forms, find, hints; `NativeTab` (the `cs_api::Tab` wrapper) |
 | `src/tab/scripting.rs` | the JavaScript side of a tab: `js_task` (lend the page to the VM, contain panics, apply the actions scripts queued), the script pipeline (parser-blocking/defer/async/inserted scripts, `DOMContentLoaded`/`load`), timers, animation frames |
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |

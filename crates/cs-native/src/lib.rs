@@ -151,11 +151,16 @@ pub struct NativeEngine {
 
 impl NativeEngine {
     pub fn new(opts: NativeOptions, waker: Waker) -> NativeEngine {
+        NativeEngine::with_fonts(opts, waker, Arc::new(FontDb::system()))
+    }
+
+    /// An engine using `fonts` instead of the system's (the benchmarks use a
+    /// built-in font so their counters do not depend on the machine).
+    pub fn with_fonts(opts: NativeOptions, waker: Waker, fonts: Arc<FontDb>) -> NativeEngine {
         let mut client = Client::new();
         if let Some(ua) = &opts.user_agent {
             client.user_agent = ua.clone();
         }
-        let fonts = Arc::new(FontDb::system());
         let storage = Arc::new(Mutex::new(storage::Store::new(opts.storage_dir.clone())));
         NativeEngine {
             shared: Arc::new(Shared {
@@ -221,8 +226,40 @@ pub fn dump_layout(
     viewport: Viewport,
     timeout: std::time::Duration,
 ) -> Result<String, String> {
+    load_settled(
+        url,
+        viewport,
+        timeout,
+        std::time::Duration::from_millis(10),
+        Arc::new(FontDb::system()),
+    )
+    .map(|l| l.dump)
+}
+
+/// A page loaded to the point of being idle (see [`load_settled`]).
+pub struct Loaded {
+    /// The text dump of the fragment tree.
+    pub dump: String,
+    /// The page's JavaScript work counters, if it ran scripts.
+    pub js: Option<kelp::Stats>,
+    /// Whether the page settled before the timeout. False means the dump
+    /// and counters are of a page still busy with work.
+    pub settled: bool,
+}
+
+/// Load `url` headlessly, polling every `nap`, until the page is settled
+/// (loaded, styled, laid out and idle) or `timeout` passes. Used by
+/// `dump_layout` and by the benchmarks (`cs-bench`), which poll fast so the
+/// wait does not show in their timings and bring their own `fonts`.
+pub fn load_settled(
+    url: &str,
+    viewport: Viewport,
+    timeout: std::time::Duration,
+    nap: std::time::Duration,
+    fonts: Arc<FontDb>,
+) -> Result<Loaded, String> {
     let waker: Waker = Arc::new(|| {});
-    let mut engine = NativeEngine::new(NativeOptions::default(), waker);
+    let mut engine = NativeEngine::with_fonts(NativeOptions::default(), waker, fonts);
     let core = Rc::new(RefCell::new(tab::TabCore::new(
         engine.shared.clone(),
         viewport,
@@ -231,15 +268,18 @@ pub fn dump_layout(
     let mut t = NativeTab::new(core.clone());
     t.navigate(url);
     let start = Instant::now();
-    loop {
+    let settled = loop {
         engine.pump();
         let _ = t.poll_events();
-        let done = core.borrow().is_settled();
-        if done || start.elapsed() > timeout {
-            break;
+        if core.borrow().is_settled() {
+            break true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let out = core.borrow().layout_dump();
-    Ok(out)
+        if start.elapsed() > timeout {
+            break false;
+        }
+        std::thread::sleep(nap);
+    };
+    let dump = core.borrow().layout_dump();
+    let js = core.borrow().js_stats();
+    Ok(Loaded { dump, js, settled })
 }

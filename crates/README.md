@@ -23,6 +23,8 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 | [`cs-api`](cs-api/) | the `Engine`/`Tab` traits and shared types (frames, input, events) |
 | [`cs-term`](cs-term/) | terminal I/O: raw mode, capability probing, input/mouse parsing, Kitty/Sixel/iTerm2/half-block encoders, tile diffing |
 | [`cs-codec`](cs-codec/) | base64, checksums, DEFLATE, zlib/gzip, PNG, JPEG, GIF, BMP |
+| [`cs-bench`](cs-bench/) | benchmarks: deterministic work counters (gated in `cargo test`) next to wall-time statistics; `bench/baseline.json` |
+| [`cs-fuzz`](cs-fuzz/) | the deterministic fuzzer: 16 targets (kelp, HTML, CSS, layout, whole pages, codecs, fonts, URL, cookies, HTTP, terminal input), worker isolation, a minimiser and a regression corpus replayed by `cargo test` |
 | [`cs-xdiff`](cs-xdiff/) | headless dumps (pixels, console, element boxes) for both engines, and the differential suite comparing the native engine with Chromium's recorded references |
 
 ## Engines

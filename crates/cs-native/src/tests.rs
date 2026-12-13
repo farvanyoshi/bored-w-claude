@@ -2842,3 +2842,49 @@ fn character_data_offsets_are_unsigned_longs() {
         "cb"
     );
 }
+
+/// `load_settled` reports whether the page settled before its timeout: a
+/// static page does, a page still waiting on a stylesheet that never
+/// answers does not.
+#[test]
+fn load_settled_reports_whether_the_page_settled() {
+    // a server that accepts connections and never answers
+    let (_hang, hang_port) = bind();
+    let dir = fixture(&[
+        ("calm.html", "<p>hello</p>"),
+        (
+            "busy.html",
+            &format!(
+                r#"<p>x</p><link rel="stylesheet" href="http://127.0.0.1:{hang_port}/s.css">"#
+            ),
+        ),
+    ]);
+    let viewport = Viewport {
+        width: 800,
+        height: 600,
+        scale: 1.0,
+    };
+    let url = |name: &str| format!("file://{}", dir.join(name).display());
+    let fonts = Arc::new(cs_font::FontDb::system());
+    let calm = crate::load_settled(
+        &url("calm.html"),
+        viewport,
+        Duration::from_secs(20),
+        Duration::from_millis(1),
+        fonts.clone(),
+    )
+    .unwrap();
+    assert!(calm.settled, "a static page should settle");
+    let busy = crate::load_settled(
+        &url("busy.html"),
+        viewport,
+        Duration::from_millis(200),
+        Duration::from_millis(1),
+        fonts,
+    )
+    .unwrap();
+    assert!(
+        !busy.settled,
+        "a page waiting on a hung stylesheet should time out"
+    );
+}

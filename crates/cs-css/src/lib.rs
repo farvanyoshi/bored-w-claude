@@ -12,6 +12,7 @@ pub mod cascade;
 pub mod media;
 pub mod parser;
 pub mod selector;
+pub mod stats;
 pub mod style;
 pub mod tokenizer;
 pub mod values;

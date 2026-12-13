@@ -1,0 +1,19 @@
+[package]
+name = "cs-bench"
+description = "Benchmarks with deterministic work counters (gate) next to wall-time statistics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-api.workspace = true
+cs-css.workspace = true
+cs-dom.workspace = true
+cs-font.workspace = true
+cs-html.workspace = true
+cs-layout.workspace = true
+cs-native.workspace = true
+kelp.workspace = true
+
+[lints]
+workspace = true

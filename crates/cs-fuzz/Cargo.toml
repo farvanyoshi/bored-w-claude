@@ -1,0 +1,22 @@
+[package]
+name = "cs-fuzz"
+description = "Deterministic fuzzer: grammar generators, byte mutators, worker isolation, a minimiser and a regression corpus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-api.workspace = true
+cs-mem.workspace = true
+cs-codec.workspace = true
+cs-term.workspace = true
+cs-net.workspace = true
+cs-font.workspace = true
+cs-dom.workspace = true
+cs-html.workspace = true
+cs-css.workspace = true
+cs-native.workspace = true
+kelp.workspace = true
+
+[lints]
+workspace = true

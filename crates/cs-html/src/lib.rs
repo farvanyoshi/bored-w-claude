@@ -10,6 +10,7 @@
 pub mod builder;
 pub mod entities;
 pub mod serialize;
+pub mod stats;
 pub mod tokenizer;
 
 pub use builder::{Parser, Step};
@@ -26,13 +27,45 @@ pub fn parse_document(html: &str, scripting: bool) -> Document {
 /// Parse `html` in the context of element `context` (for `innerHTML`).
 /// Returns the new (detached) top-level nodes.
 pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
-    Parser::parse_fragment(doc, context, html, false)
+    let scripting = doc.scripting;
+    Parser::parse_fragment(doc, context, html, scripting)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cs_dom::ROOT;
+
+    #[test]
+    fn adoption_agency_spec_examples() {
+        let cases = [
+            ("<p>1<b>2<i>3</b>4</i>5</p>", "<p>1<b>2<i>3</i></b><i>4</i>5</p>"),
+            ("<b>1<p>2</b>3</p>", "<b>1</b><p><b>2</b>3</p>"),
+            (
+                "<a><p>X<a>Y</a>Z</p></a>",
+                "<a></a><p><a>X</a><a>Y</a>Z</p>",
+            ),
+            (
+                "<table><a>1<p>2</a>3</p>",
+                "<a>1</a><p><a>2</a>3</p><table></table>",
+            ),
+            (
+                "<b><b><b><b>x</b></b></b></b>",
+                "<b><b><b><b>x</b></b></b></b>",
+            ),
+            ("<div><b>a</div>b", "<div><b>a</b></div><b>b</b>"),
+            (
+                "<b><b s><figcaption><b><b><b><b><ul></figcaption><",
+                "<b><b s=\"\"><figcaption><b><b><b><b><ul></ul></b></b></b></b></figcaption><b><b><b>&lt;</b></b></b></b></b>",
+            ),
+        ];
+        for (input, want) in cases {
+            let got = body_dump(input);
+            assert_eq!(got, want, "input {input}");
+            // serialize -> parse is stable
+            assert_eq!(body_dump(&got), got, "unstable {input}");
+        }
+    }
 
     fn body_dump(html: &str) -> String {
         let doc = parse_document(html, false);
@@ -278,6 +311,50 @@ mod tests {
     }
 
     #[test]
+    fn noscript_serialization_follows_scripting() {
+        // scripting on: noscript holds raw text, which serializes unescaped
+        let doc = parse_document("<body><noscript>&amp;<b>", true);
+        let body = doc.body().unwrap();
+        assert_eq!(
+            serialize::inner_html(&doc, body),
+            "<noscript>&amp;<b></noscript>"
+        );
+        let again = parse_document(&serialize::outer_html(&doc, ROOT), true);
+        assert_eq!(
+            serialize::outer_html(&again, ROOT),
+            serialize::outer_html(&doc, ROOT)
+        );
+        // scripting off: its children are ordinary nodes and text is escaped
+        let doc = parse_document("<body><noscript>&amp;<b>", false);
+        let body = doc.body().unwrap();
+        assert_eq!(
+            serialize::inner_html(&doc, body),
+            "<noscript>&amp;<b></b></noscript>"
+        );
+    }
+
+    #[test]
+    fn end_tag_that_pops_foreign_content_resets_tokenizer() {
+        // `</rt>` pops the open <svg>; the next tag name is lowercased again
+        assert_eq!(
+            body_dump("<rt><svg></rt><DIV>"),
+            "<rt><svg></svg></rt><div></div>"
+        );
+        // `</br>` and `</p>` leave foreign content, like a start tag `<br>`
+        assert_eq!(body_dump("<svg></br>x"), "<svg></svg><br>x");
+        assert_eq!(body_dump("<svg></p>x"), "<svg></svg><p></p>x");
+    }
+
+    #[test]
+    fn end_tag_ignores_formatting_before_a_marker() {
+        // the outer <b> is not the caption's: the fourth `</b>` inside it
+        // (the Noah's Ark clause dropped one) must not close the outer one
+        let html = "<b><p><table><caption><b><b><b><b></b></b></b></b></caption></table></p></b>";
+        let once = body_dump(html);
+        assert_eq!(body_dump(&once), once);
+    }
+
+    #[test]
     fn fragments() {
         let mut doc = parse_document("<ul id=l></ul>", false);
         let ul = doc.get_element_by_id("l").unwrap();
@@ -296,6 +373,65 @@ mod tests {
         assert_eq!(
             body_dump("<svg viewBox=\"0 0 1 1\"><circle r=1 /></svg><!--c--><p>x"),
             "<svg viewBox=\"0 0 1 1\"><circle r=\"1\"></circle></svg><!--c--><p>x</p>"
+        );
+    }
+
+    #[test]
+    fn foreign_end_tags_are_lowercased() {
+        assert_eq!(body_dump("<svg></BR>x"), "<svg></svg><br>x");
+        assert_eq!(body_dump("<svg></P>x"), "<svg></svg><p></p>x");
+    }
+
+    #[test]
+    fn foreign_breakout_start_tag_is_lowercased() {
+        assert_eq!(
+            body_dump("<svg><DIV CLASS=a>x"),
+            "<svg></svg><div class=\"a\">x</div>"
+        );
+    }
+
+    #[test]
+    fn foreign_end_tag_stops_at_integration_point() {
+        assert_eq!(
+            body_dump("<svg><foreignObject></p>"),
+            "<svg><foreignObject><p></p></foreignObject></svg>"
+        );
+        assert_eq!(body_dump("<math><mi></p>"), "<math><mi><p></p></mi></math>");
+    }
+
+    #[test]
+    fn noscript_fragment_with_scripting_is_rawtext() {
+        let mut doc = Document::new();
+        doc.scripting = true;
+        let ns = doc.create_element("noscript", cs_dom::Namespace::Html, vec![]);
+        let kids = parse_fragment(&mut doc, ns, "<b>x</b>&amp;");
+        assert_eq!(kids.len(), 1);
+        assert_eq!(doc.text(kids[0]), Some("<b>x</b>&amp;"));
+        for k in kids {
+            doc.append_child(ns, k);
+        }
+        assert_eq!(serialize::inner_html(&doc, ns), "<b>x</b>&amp;");
+    }
+
+    #[test]
+    fn adoption_scope_respects_namespace_boundaries() {
+        // svg title is a scope boundary: </b> inside it cannot close the outer b
+        assert_eq!(
+            body_dump("<b><svg><title></b>x"),
+            "<b><svg><title>x</title></svg></b>"
+        );
+        // an HTML element named foreignObject is not a boundary
+        assert_eq!(
+            body_dump("<b><foreignObject></b>x"),
+            "<b><foreignobject></foreignobject></b>x"
+        );
+    }
+
+    #[test]
+    fn integration_point_content_follows_html_rules() {
+        assert_eq!(
+            body_dump("<svg><foreignObject><SPAN CLASS=a>x</SPAN>"),
+            "<svg><foreignObject><span class=\"a\">x</span></foreignObject></svg>"
         );
     }
 }

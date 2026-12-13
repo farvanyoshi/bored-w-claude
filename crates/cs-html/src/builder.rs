@@ -289,6 +289,7 @@ impl Parser {
     /// Parse until a script completes or the input ends.
     pub fn run(&mut self, doc: &mut Document) -> Step {
         self.write_point = None;
+        doc.scripting = self.scripting;
         if self.done {
             return Step::Done;
         }
@@ -296,6 +297,7 @@ impl Parser {
         loop {
             // the memory budget (F9), every few thousand tokens
             n = n.wrapping_add(1);
+            crate::stats::token();
             if n & 0xFFF == 0 {
                 cs_mem::check();
             }
@@ -334,6 +336,10 @@ impl Parser {
                 return Step::Done;
             }
             self.process(doc, tok);
+            // the tokenizer reads names and CDATA the foreign way exactly
+            // while the current node is foreign (a plain end tag can pop
+            // an svg or math element without passing the foreign branch)
+            self.sync_foreign(doc);
             if let Some(s) = self.pending_script.take() {
                 return Step::Script(s);
             }
@@ -378,7 +384,12 @@ impl Parser {
     }
 
     fn insertion_parent(&self, doc: &Document) -> (NodeId, Option<NodeId>) {
-        let cur = self.current();
+        self.insertion_parent_in(doc, self.current())
+    }
+
+    /// The appropriate place for inserting a node with `cur` as the target
+    /// (foster parenting applies when `cur` is a table part).
+    fn insertion_parent_in(&self, doc: &Document, cur: NodeId) -> (NodeId, Option<NodeId>) {
         if self.foster
             && doc
                 .tag(cur)
@@ -465,28 +476,37 @@ impl Parser {
     }
 
     fn in_scope_with(&self, doc: &Document, name: &str, extra: &[&str]) -> bool {
-        const BASE: &[&str] = &[
-            "applet",
-            "caption",
-            "html",
-            "table",
-            "td",
-            "th",
-            "marquee",
-            "object",
-            "template",
-            "foreignObject",
-        ];
         for &n in self.open.iter().rev() {
             let t = doc.tag(n).unwrap_or("");
             if t == name {
                 return true;
             }
-            if BASE.contains(&t) || extra.contains(&t) {
+            if is_scope_boundary(doc, n) || (extra.contains(&t) && is_html(doc, n)) {
                 return false;
             }
         }
         false
+    }
+
+    /// Pop foreign elements until the current node is an HTML element or an
+    /// integration point, then resync the tokenizer's foreign flag.
+    fn leave_foreign(&mut self, doc: &Document) {
+        while let Some(&n) = self.open.last() {
+            if is_html(doc, n) || is_integration_point(doc, n) {
+                break;
+            }
+            self.open.pop();
+        }
+        self.sync_foreign(doc);
+    }
+
+    /// The tokenizer keeps names case-sensitive only while the current node
+    /// is foreign content proper (not at an integration point).
+    fn sync_foreign(&mut self, doc: &Document) {
+        self.tokenizer.foreign = self
+            .open
+            .last()
+            .is_some_and(|&n| !is_html(doc, n) && !is_integration_point(doc, n));
     }
 
     fn in_scope(&self, doc: &Document, name: &str) -> bool {
@@ -634,7 +654,7 @@ impl Parser {
 
     // ----------------------------------------------------------- dispatch
 
-    fn process(&mut self, doc: &mut Document, tok: Token) {
+    fn process(&mut self, doc: &mut Document, mut tok: Token) {
         if self.head_pushed && !self.mode_raw {
             if let Some(h) = self.head {
                 if let Some(p) = self.open.iter().position(|&n| n == h) {
@@ -679,8 +699,12 @@ impl Parser {
         // foreign content (svg/math): keep it simple
         if let Some(&cur) = self.open.last() {
             if let Some(e) = doc.element(cur) {
-                if e.ns != Namespace::Html {
-                    match &tok {
+                // start tags and text at an integration point follow the
+                // HTML rules
+                let html_rules = is_integration_point(doc, cur)
+                    && matches!(tok, Token::StartTag { .. } | Token::Text(_));
+                if e.ns != Namespace::Html && !html_rules {
+                    match tok.clone() {
                         Token::StartTag {
                             name,
                             attrs,
@@ -734,27 +758,37 @@ impl Parser {
                             );
                             if !breakout {
                                 let ns = e.ns;
-                                self.insert_element(doc, name, attrs.clone(), ns);
-                                if *self_closing {
+                                self.insert_element(doc, &name, attrs, ns);
+                                if self_closing {
                                     self.open.pop();
                                 }
+                                self.sync_foreign(doc);
                                 return;
                             }
-                            // pop out of foreign content
-                            while self
-                                .open
-                                .last()
-                                .and_then(|&n| doc.element(n))
-                                .map(|e| e.ns != Namespace::Html)
-                                .unwrap_or(false)
-                            {
-                                self.open.pop();
-                            }
-                            self.tokenizer.foreign = false;
+                            // pop out of foreign content (stopping at an
+                            // integration point); reprocessed as HTML, so
+                            // names are lowercased
+                            self.leave_foreign(doc);
+                            tok = Token::StartTag {
+                                name: name.to_ascii_lowercase(),
+                                attrs: attrs
+                                    .into_iter()
+                                    .map(|a| Attr {
+                                        name: a.name.to_ascii_lowercase(),
+                                        value: a.value,
+                                    })
+                                    .collect(),
+                                self_closing,
+                            };
                         }
                         Token::EndTag { name } => {
                             let lname = name.to_ascii_lowercase();
-                            if let Some(pos) = self.open.iter().rposition(|&n| {
+                            if lname == "br" || lname == "p" {
+                                // `</br>` and `</p>` leave foreign content
+                                // and are handled as in HTML
+                                self.leave_foreign(doc);
+                                tok = Token::EndTag { name: lname };
+                            } else if let Some(pos) = self.open.iter().rposition(|&n| {
                                 doc.tag(n)
                                     .map(|t| t.eq_ignore_ascii_case(&lname))
                                     .unwrap_or(false)
@@ -765,18 +799,15 @@ impl Parser {
                                     .unwrap_or(false)
                                 {
                                     self.open.truncate(pos);
-                                    self.tokenizer.foreign = self
-                                        .open
-                                        .last()
-                                        .and_then(|&n| doc.element(n))
-                                        .map(|e| e.ns != Namespace::Html)
-                                        .unwrap_or(false);
+                                    self.sync_foreign(doc);
                                     return;
                                 }
                             }
+                            if let Token::EndTag { name } = &mut tok {
+                                name.make_ascii_lowercase();
+                            }
                         }
                         Token::Text(t) => {
-                            let t = t.clone();
                             self.insert_text(doc, &t);
                             return;
                         }
@@ -1242,24 +1273,7 @@ impl Parser {
                     self.pop_until(doc, HEADINGS);
                 }
             }
-            _ if FORMATTING.contains(&name) => {
-                // simplified adoption agency: close the element if open,
-                // then let reconstruction re-open interrupted ones
-                let fi = self
-                    .formatting
-                    .iter()
-                    .rposition(|e| e.as_ref().map(|x| x.1 == name).unwrap_or(false));
-                if let Some(fi) = fi {
-                    let el = self.formatting[fi].as_ref().unwrap().0;
-                    self.formatting.remove(fi);
-                    if let Some(pos) = self.open.iter().rposition(|&n| n == el) {
-                        // formatting elements above it get re-opened later
-                        self.open.truncate(pos);
-                    }
-                } else {
-                    self.any_other_end(doc, name);
-                }
-            }
+            _ if FORMATTING.contains(&name) => self.adoption_agency(doc, name),
             "applet" | "marquee" | "object" => {
                 if self.in_scope(doc, name) {
                     self.generate_implied_end_tags(doc, "");
@@ -1272,6 +1286,128 @@ impl Parser {
                 self.insert_void(doc, "br", Vec::new());
             }
             _ => self.any_other_end(doc, name),
+        }
+    }
+
+    /// The adoption agency algorithm for an end tag of formatting element
+    /// `subject` (WHATWG HTML, "in body" insertion mode).
+    fn adoption_agency(&mut self, doc: &mut Document, subject: &str) {
+        if let Some(&cur) = self.open.last() {
+            if doc.is(cur, subject)
+                && !self
+                    .formatting
+                    .iter()
+                    .any(|e| matches!(e, Some((n, _, _)) if *n == cur))
+            {
+                self.open.pop();
+                return;
+            }
+        }
+        for _ in 0..8 {
+            // formatting element: last entry after the last marker
+            let start = self
+                .formatting
+                .iter()
+                .rposition(|e| e.is_none())
+                .map_or(0, |i| i + 1);
+            let Some(fl) = self.formatting[start..]
+                .iter()
+                .rposition(|e| matches!(e, Some((_, n, _)) if n == subject))
+                .map(|i| i + start)
+            else {
+                self.any_other_end(doc, subject);
+                return;
+            };
+            let (fe, fe_name, fe_attrs) = self.formatting[fl].clone().unwrap();
+            let Some(fs) = self.open.iter().position(|&n| n == fe) else {
+                self.formatting.remove(fl);
+                return;
+            };
+            let mut in_scope = false;
+            for &n in self.open[fs..].iter().rev() {
+                if n == fe {
+                    in_scope = true;
+                    break;
+                }
+                if is_scope_boundary(doc, n) {
+                    break;
+                }
+            }
+            if !in_scope {
+                return;
+            }
+            // furthest block: the topmost special element below fe
+            let Some(fb_idx) = (fs + 1..self.open.len())
+                .find(|&i| SPECIAL.contains(&doc.tag(self.open[i]).unwrap_or("")))
+            else {
+                self.open.truncate(fs);
+                self.formatting.remove(fl);
+                return;
+            };
+            let fb = self.open[fb_idx];
+            let ancestor = if fs > 0 { self.open[fs - 1] } else { ROOT };
+            // list gap just after fe; the new element goes here
+            let mut bookmark = fl + 1;
+            let mut node_idx = fb_idx;
+            let mut last = fb;
+            let mut counter = 0;
+            loop {
+                counter += 1;
+                node_idx -= 1;
+                let node = self.open[node_idx];
+                if node == fe {
+                    break;
+                }
+                let mut li = self
+                    .formatting
+                    .iter()
+                    .position(|e| matches!(e, Some((n, _, _)) if *n == node));
+                if counter > 3 {
+                    if let Some(i) = li {
+                        self.formatting.remove(i);
+                        if i < bookmark {
+                            bookmark -= 1;
+                        }
+                        li = None;
+                    }
+                }
+                let Some(li) = li else {
+                    self.open.remove(node_idx);
+                    continue;
+                };
+                let (_, name, attrs) = self.formatting[li].clone().unwrap();
+                let clone = doc.create_element(&name, Namespace::Html, attrs.clone());
+                self.formatting[li] = Some((clone, name, attrs));
+                self.open[node_idx] = clone;
+                if last == fb {
+                    bookmark = li + 1;
+                }
+                doc.append_child(clone, last);
+                last = clone;
+            }
+            let (parent, before) = self.insertion_parent_in(doc, ancestor);
+            doc.insert_before(parent, last, before);
+            let new = doc.create_element(&fe_name, Namespace::Html, fe_attrs.clone());
+            let kids: Vec<NodeId> = doc.children(fb).collect();
+            for k in kids {
+                doc.append_child(new, k);
+            }
+            doc.append_child(fb, new);
+            if let Some(i) = self
+                .formatting
+                .iter()
+                .position(|e| matches!(e, Some((n, _, _)) if *n == fe))
+            {
+                self.formatting.remove(i);
+                if i < bookmark {
+                    bookmark -= 1;
+                }
+            }
+            self.formatting
+                .insert(bookmark, Some((new, fe_name, fe_attrs)));
+            self.open.retain(|&n| n != fe);
+            let fb_pos = self.open.iter().position(|&n| n == fb).unwrap();
+            self.open.insert(fb_pos + 1, new);
         }
     }
 
@@ -1578,6 +1714,7 @@ impl Parser {
             "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script" => {
                 p.tokenizer.set_raw(&ctx_tag, RawKind::RawText)
             }
+            "noscript" if scripting => p.tokenizer.set_raw(&ctx_tag, RawKind::RawText),
             _ => {}
         }
         p.reset_mode(doc);
@@ -1587,7 +1724,8 @@ impl Parser {
         if matches!(
             ctx_tag.as_str(),
             "title" | "textarea" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script"
-        ) {
+        ) || (scripting && ctx_tag == "noscript")
+        {
             // raw context: the whole input is text
             let t = doc.create_text(&crate::tokenizer::preprocess(crate::tokenizer::clip(
                 html,
@@ -1606,5 +1744,54 @@ impl Parser {
             doc.detach(k);
         }
         kids
+    }
+}
+
+fn is_html(doc: &Document, n: NodeId) -> bool {
+    doc.element(n).is_some_and(|e| e.ns == Namespace::Html)
+}
+
+/// MathML text integration points and HTML integration points.
+fn is_integration_point(doc: &Document, n: NodeId) -> bool {
+    let Some(e) = doc.element(n) else {
+        return false;
+    };
+    match e.ns {
+        Namespace::Html => false,
+        Namespace::Svg => matches!(e.name.as_str(), "foreignObject" | "desc" | "title"),
+        Namespace::MathMl => match e.name.as_str() {
+            "mi" | "mo" | "mn" | "ms" | "mtext" => true,
+            "annotation-xml" => e.attr("encoding").is_some_and(|v| {
+                v.eq_ignore_ascii_case("text/html")
+                    || v.eq_ignore_ascii_case("application/xhtml+xml")
+            }),
+            _ => false,
+        },
+    }
+}
+
+/// The boundary elements of the "has an element in scope" algorithm.
+fn is_scope_boundary(doc: &Document, n: NodeId) -> bool {
+    let Some(e) = doc.element(n) else {
+        return false;
+    };
+    match e.ns {
+        Namespace::Html => matches!(
+            e.name.as_str(),
+            "applet"
+                | "caption"
+                | "html"
+                | "table"
+                | "td"
+                | "th"
+                | "marquee"
+                | "object"
+                | "template"
+        ),
+        Namespace::Svg => matches!(e.name.as_str(), "foreignObject" | "desc" | "title"),
+        Namespace::MathMl => matches!(
+            e.name.as_str(),
+            "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"
+        ),
     }
 }

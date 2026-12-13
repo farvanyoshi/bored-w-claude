@@ -392,6 +392,8 @@ Unicode placeholders) back into a virtual screen.
 | [`HANDOFF.md`](HANDOFF.md) | continuing development: current state, rebuilding the environment, the rules, the step-by-step plan |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | the rules in short |
 | [`VERIFICATION.md`](VERIFICATION.md) | what the verification pass checked, what it found and fixed, and what is still open |
+| [`crates/cs-fuzz/README.md`](crates/cs-fuzz/README.md) | the fuzzer: targets, how to run a campaign, how to handle a finding, the regression corpus |
+| [`BENCHMARKS.md`](BENCHMARKS.md) | the benchmarks: deterministic work counters (gated in `cargo test`), wall-time results, how to record and check |
 | [`crates/README.md`](crates/README.md) | an index of the crates; each crate has its own `README.md` with a file map |
 | [`crates/kelp/test262/`](crates/kelp/test262/) | JavaScript conformance results and how to run the suite |
 | [`tools/README.md`](tools/README.md), [`tests/README.md`](tests/README.md) | helper scripts and shared test data |

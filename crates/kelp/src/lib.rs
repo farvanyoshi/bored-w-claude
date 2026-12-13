@@ -38,4 +38,4 @@ pub mod vm;
 
 pub use object::{HostData, Kind, Object};
 pub use value::{JsStr, ObjRef, PropKey, Sym, Value};
-pub use vm::{Call, ErrKind, Host, JsResult, NativeFn, Vm};
+pub use vm::{Call, ErrKind, Host, JsResult, NativeFn, Stats, Vm};

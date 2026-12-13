@@ -599,6 +599,7 @@ impl Cascade {
             vec![(root, Arc::new(initial), 1)];
         let mut root_font = 16.0;
         while let Some((el, parent, depth)) = stack.pop() {
+            crate::stats::element_styled();
             let (style, before, after) =
                 self.compute_element(doc, el, &parent, root_font, ctx, state);
             if el == root {
@@ -666,6 +667,7 @@ impl Cascade {
         }
         cands.sort_unstable();
         cands.dedup();
+        crate::stats::add_selectors_tried(cands.len());
         // (rank, specificity, order, decls, pseudo)
         type M = (
             u8,
