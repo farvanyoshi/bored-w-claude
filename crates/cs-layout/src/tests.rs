@@ -1036,7 +1036,17 @@ fn single_char_mi_is_italic_and_longer_ones_are_not() {
 
 #[test]
 fn math_token_box_is_its_ink() {
-    if !has_fonts() {
+    // The Chromium reference was recorded with DejaVu Sans and no real
+    // oblique face (the italic <mi> is a synthetic oblique); skip where
+    // the italic query resolves to another face.
+    let synthetic_oblique = has_dejavu()
+        && db()
+            .query(&["DejaVu Sans".to_string()], 400, true)
+            .is_some_and(|i| {
+                let f = &db().faces[i];
+                f.family == "DejaVu Sans" && !f.italic
+            });
+    if !synthetic_oblique {
         return;
     }
     // Chromium (dom/innerhtml): <math><mi>x</mi></math> is 8.92 x 8 at 16px
