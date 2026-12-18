@@ -76,7 +76,7 @@ follow-ups (§4.9) are all done: A1 the test262 failure report, A2 the
 fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findings the verification pass left open are in §4.10.**
 
 **Tests:** `cargo test --release --workspace --exclude cs-cef
---no-default-features` (what CI runs) passes 317 tests, one of them a doc
+--no-default-features` (what CI runs) passes 462 tests, one of them a doc
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
@@ -262,7 +262,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
 cargo test --workspace --release            # needs CEF; expect all ok
-cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 317 tests
+cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 462 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~100 s; must print "no regressions"
@@ -293,7 +293,7 @@ command above; cs-cef's from its source):
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 5 unit + 3 (same seed same log, corpus replay, worker isolation) |
 | cs-xdiff | 3 + 1 differential suite (52 pages) |
-| kelp | 24 unit + 5 runner + 22 JS files + 6 modules + 1 doc test |
+| kelp | 39 unit (+1 ignored) + 5 runner + 21 JS files (+5 more tests in `js.rs`) + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
 10 s, and they need nothing graphical.
