@@ -155,6 +155,7 @@ impl Parser {
             T::Kw(k) => format!("'{k}'"),
             T::Ident(i) => format!("identifier '{i}'"),
             T::Num(n) => format!("number {n}"),
+            T::BigInt(n) => format!("bigint {n}n"),
             T::Str(_) => "string".into(),
             T::Template { .. } => "template".into(),
             T::Regex { .. } => "regular expression".into(),
@@ -1546,6 +1547,10 @@ impl Parser {
                 self.bump()?;
                 Ok(PropName::Num(n))
             }
+            T::BigInt(n) => {
+                self.bump()?;
+                Ok(PropName::Str(n.encode_utf16().collect::<Vec<u16>>().into()))
+            }
             T::P("[") => {
                 self.bump()?;
                 let e = self.with_in(|p| p.assignment())?;
@@ -1995,6 +2000,10 @@ impl Parser {
                 self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(Expr::Num(n))
+            }
+            T::BigInt(n) => {
+                self.bump()?;
+                Ok(Expr::BigInt(n))
             }
             T::Str(s) => {
                 self.check_legacy_literal()?;

@@ -4,6 +4,7 @@
 
 pub mod array;
 pub mod arraybuffer;
+pub mod bigint;
 pub mod collections;
 pub mod date;
 pub mod error;
@@ -161,6 +162,7 @@ pub fn install(vm: &mut Vm) {
     vm.realm.number_proto = vm.heap.alloc(Object::new(Some(op), Kind::Number(0.0)));
     vm.realm.boolean_proto = vm.heap.alloc(Object::new(Some(op), Kind::Boolean(false)));
     vm.realm.symbol_proto = ord(vm, op);
+    vm.realm.bigint_proto = ord(vm, op);
     vm.realm.error_proto = ord(vm, op);
     let ep = vm.realm.error_proto;
     vm.realm.type_error_proto = ord(vm, ep);
@@ -209,6 +211,7 @@ pub fn install(vm: &mut Vm) {
     reflect::install(vm);
     proxy::install(vm);
     number::install(vm);
+    bigint::install(vm);
     math::install(vm);
     json::install(vm);
     crate::promise::install(vm);

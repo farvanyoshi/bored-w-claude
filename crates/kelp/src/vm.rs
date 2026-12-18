@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use crate::ast::FnKind;
 use crate::bytecode::{Code, Op};
+use crate::conv::f64_to_int32;
 use crate::object::*;
 use crate::value::*;
 
@@ -133,6 +134,7 @@ intrinsics!(
     number_proto,
     boolean_proto,
     symbol_proto,
+    bigint_proto,
     error_proto,
     type_error_proto,
     range_error_proto,
@@ -655,6 +657,7 @@ impl Vm {
                 "Symbol({})",
                 s.desc().map(|d| d.to_rust()).unwrap_or_default()
             ),
+            Value::BigInt(b) => format!("{}n", b.to_string_radix(10)),
             Value::Obj(o) => match &self.heap.get(*o).kind {
                 Kind::Closure(c) => format!("function {}", c.code.name),
                 Kind::Native(_) | Kind::Bound(_) => "function".into(),
@@ -1513,27 +1516,27 @@ impl Vm {
                 };
             }
             macro_rules! num2 {
-                ($f:expr) => {{
+                ($op:ident, $f:expr) => {{
                     let b = pop!();
                     let a = pop!();
                     let r = match (&a, &b) {
-                        (Value::Num(x), Value::Num(y)) => $f(*x, *y),
-                        _ => {
-                            let x = tri!(self.to_number(&a));
-                            let y = tri!(self.to_number(&b));
-                            $f(x, y)
-                        }
+                        (Value::Num(x), Value::Num(y)) => Value::Num($f(*x, *y)),
+                        _ => tri!(self.binary_numeric($op, a, b)),
                     };
-                    self.stack.push(Value::Num(r));
+                    self.stack.push(r);
                 }};
             }
             macro_rules! int2 {
-                ($f:expr) => {{
+                ($op:ident, $f:expr) => {{
                     let b = pop!();
                     let a = pop!();
-                    let x = tri!(self.to_int32(&a));
-                    let y = tri!(self.to_int32(&b));
-                    self.stack.push(Value::Num($f(x, y) as f64));
+                    let r = match (&a, &b) {
+                        (Value::Num(x), Value::Num(y)) => {
+                            Value::Num($f(f64_to_int32(*x), f64_to_int32(*y)) as f64)
+                        }
+                        _ => tri!(self.binary_numeric($op, a, b)),
+                    };
+                    self.stack.push(r);
                 }};
             }
             loop {
@@ -2077,10 +2080,10 @@ impl Vm {
                     Op::ToNumeric => {
                         let v = pop!();
                         let n = match v {
-                            Value::Num(n) => n,
-                            v => tri!(self.to_number(&v)),
+                            Value::Num(_) | Value::BigInt(_) => v,
+                            v => tri!(self.to_numeric(&v)),
                         };
-                        self.stack.push(Value::Num(n));
+                        self.stack.push(n);
                     }
                     Op::TemplateObject(i) => {
                         let t = self.template_object(&code, i);
@@ -2474,18 +2477,21 @@ impl Vm {
                         };
                         self.stack.push(r);
                     }
-                    Op::Sub => num2!(|a: f64, b: f64| a - b),
-                    Op::Mul => num2!(|a: f64, b: f64| a * b),
-                    Op::Div => num2!(|a: f64, b: f64| a / b),
-                    Op::Mod => num2!(|a: f64, b: f64| js_mod(a, b)),
-                    Op::Exp => num2!(js_pow),
+                    Op::Sub => num2!(op, |a: f64, b: f64| a - b),
+                    Op::Mul => num2!(op, |a: f64, b: f64| a * b),
+                    Op::Div => num2!(op, |a: f64, b: f64| a / b),
+                    Op::Mod => num2!(op, |a: f64, b: f64| js_mod(a, b)),
+                    Op::Exp => num2!(op, js_pow),
                     Op::Neg => {
                         let v = pop!();
-                        let n = match v {
-                            Value::Num(n) => n,
-                            v => tri!(self.to_number(&v)),
+                        let r = match v {
+                            Value::Num(n) => Value::Num(-n),
+                            v => match tri!(self.to_numeric(&v)) {
+                                Value::BigInt(b) => Value::from(b.neg()),
+                                n => Value::Num(-n.as_num().unwrap_or(f64::NAN)),
+                            },
                         };
-                        self.stack.push(Value::Num(-n));
+                        self.stack.push(r);
                     }
                     Op::Plus => {
                         let v = pop!();
@@ -2501,20 +2507,28 @@ impl Vm {
                     }
                     Op::BitNot => {
                         let v = pop!();
-                        let n = tri!(self.to_int32(&v));
-                        self.stack.push(Value::Num(!n as f64));
+                        let r = match tri!(self.to_numeric(&v)) {
+                            Value::BigInt(b) => Value::from(b.not()),
+                            n => Value::Num(!f64_to_int32(n.as_num().unwrap_or(0.0)) as f64),
+                        };
+                        self.stack.push(r);
                     }
-                    Op::BitAnd => int2!(|a: i32, b: i32| a & b),
-                    Op::BitOr => int2!(|a: i32, b: i32| a | b),
-                    Op::BitXor => int2!(|a: i32, b: i32| a ^ b),
-                    Op::Shl => int2!(|a: i32, b: i32| a.wrapping_shl(b as u32 & 31)),
-                    Op::Shr => int2!(|a: i32, b: i32| a >> (b as u32 & 31)),
+                    Op::BitAnd => int2!(op, |a: i32, b: i32| a & b),
+                    Op::BitOr => int2!(op, |a: i32, b: i32| a | b),
+                    Op::BitXor => int2!(op, |a: i32, b: i32| a ^ b),
+                    Op::Shl => int2!(op, |a: i32, b: i32| a.wrapping_shl(b as u32 & 31)),
+                    Op::Shr => int2!(op, |a: i32, b: i32| a >> (b as u32 & 31)),
                     Op::UShr => {
                         let b = pop!();
                         let a = pop!();
-                        let x = tri!(self.to_uint32(&a));
-                        let y = tri!(self.to_uint32(&b));
-                        self.stack.push(Value::Num((x >> (y & 31)) as f64));
+                        let r = match (&a, &b) {
+                            (Value::Num(x), Value::Num(y)) => Value::Num(
+                                ((f64_to_int32(*x) as u32) >> (f64_to_int32(*y) as u32 & 31))
+                                    as f64,
+                            ),
+                            _ => tri!(self.binary_numeric(op, a, b)),
+                        };
+                        self.stack.push(r);
                     }
                     Op::Eq | Op::Ne => {
                         let b = pop!();
@@ -2580,9 +2594,24 @@ impl Vm {
                     }
                     Op::Inc | Op::Dec => {
                         let v = pop!();
-                        let n = v.as_num().unwrap_or(f64::NAN);
-                        self.stack
-                            .push(Value::Num(if op == Op::Inc { n + 1.0 } else { n - 1.0 }));
+                        let r = match v {
+                            Value::BigInt(b) => {
+                                let one = crate::bigint::BigInt::from_i64(if op == Op::Inc {
+                                    1
+                                } else {
+                                    -1
+                                });
+                                match b.add(&one) {
+                                    Some(r) => Value::from(r),
+                                    None => tri!(self.bigint_too_big()),
+                                }
+                            }
+                            v => {
+                                let n = v.as_num().unwrap_or(f64::NAN);
+                                Value::Num(if op == Op::Inc { n + 1.0 } else { n - 1.0 })
+                            }
+                        };
+                        self.stack.push(r);
                     }
                     Op::Jump(t) => {
                         if (t as usize) < pc {
@@ -3573,6 +3602,7 @@ pub fn truthy(v: &Value) -> bool {
         Value::Num(n) => *n != 0.0 && !n.is_nan(),
         Value::Str(s) => !s.is_empty(),
         Value::Sym(_) | Value::Obj(_) => true,
+        Value::BigInt(b) => !b.is_zero(),
     }
 }
 

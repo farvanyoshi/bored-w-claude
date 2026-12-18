@@ -1,9 +1,12 @@
 //! Abstract operations: type conversions and the generic operators.
 
+use crate::bigint::BigInt;
+use crate::bytecode::Op;
 use crate::numfmt;
 use crate::object::*;
 use crate::value::*;
-use crate::vm::{JsResult, Vm};
+use crate::vm::{ErrKind, JsResult, Vm};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hint {
@@ -79,6 +82,9 @@ impl Vm {
             Value::Num(n) => *n,
             Value::Str(s) => numfmt::string_to_number(&s.to_rust()),
             Value::Sym(_) => return self.type_error("Cannot convert a Symbol value to a number"),
+            Value::BigInt(_) => {
+                return self.type_error("Cannot convert a BigInt value to a number")
+            }
             Value::Obj(_) => {
                 let p = self.to_primitive(v, Hint::Number)?;
                 return self.to_number(&p);
@@ -94,6 +100,7 @@ impl Vm {
             Value::Num(n) => JsStr::new(&numfmt::to_js_string(*n)),
             Value::Str(s) => s.clone(),
             Value::Sym(_) => return self.type_error("Cannot convert a Symbol value to a string"),
+            Value::BigInt(b) => JsStr::new(&b.to_string_radix(10)),
             Value::Obj(_) => {
                 let p = self.to_primitive(v, Hint::String)?;
                 return self.to_string(&p);
@@ -125,6 +132,7 @@ impl Vm {
             Value::Num(n) => (self.realm.number_proto, Kind::Number(*n)),
             Value::Str(s) => (self.realm.string_proto, Kind::String(s.clone())),
             Value::Sym(s) => (self.realm.symbol_proto, Kind::Symbol(s.clone())),
+            Value::BigInt(b) => (self.realm.bigint_proto, Kind::BigInt(b.clone())),
         };
         Ok(self.heap.alloc(Object::new(Some(proto), kind)))
     }
@@ -205,7 +213,137 @@ impl Vm {
             let y = self.to_string(&pb)?;
             return self.concat_strings(&x, &y);
         }
-        Ok(Value::Num(self.to_number(&pa)? + self.to_number(&pb)?))
+        let x = self.to_numeric(&pa)?;
+        let y = self.to_numeric(&pb)?;
+        self.numeric_op(Op::Add, x, y)
+    }
+
+    /// ToNumeric: a Number or a BigInt.
+    pub fn to_numeric(&mut self, v: &Value) -> JsResult {
+        let p = match v {
+            Value::Num(_) | Value::BigInt(_) => return Ok(v.clone()),
+            Value::Obj(_) => self.to_primitive(v, Hint::Number)?,
+            _ => v.clone(),
+        };
+        match p {
+            Value::BigInt(_) => Ok(p),
+            p => Ok(Value::Num(self.to_number(&p)?)),
+        }
+    }
+
+    /// ToBigInt.
+    pub fn to_bigint(&mut self, v: &Value) -> Result<Rc<BigInt>, Value> {
+        let p = self.to_primitive(v, Hint::Number)?;
+        match p {
+            Value::BigInt(b) => Ok(b),
+            Value::Bool(b) => Ok(Rc::new(BigInt::from_u64(b as u64))),
+            Value::Str(s) => match BigInt::parse_js(&s.to_rust()) {
+                Some(b) => Ok(Rc::new(b)),
+                None => self.throw(
+                    ErrKind::Syntax,
+                    format!("Cannot convert {} to a BigInt", s.to_rust()),
+                ),
+            },
+            Value::Num(n) => self.type_error(format!(
+                "Cannot convert {} to a BigInt",
+                numfmt::to_js_string(n)
+            )),
+            Value::Sym(_) => self.type_error("Cannot convert a Symbol value to a BigInt"),
+            _ => {
+                let d = self.describe(&p);
+                self.type_error(format!("Cannot convert {d} to a BigInt"))
+            }
+        }
+    }
+
+    /// `RangeError: Maximum BigInt size exceeded`.
+    pub fn bigint_too_big<T>(&mut self) -> Result<T, Value> {
+        self.throw(ErrKind::Range, "Maximum BigInt size exceeded")
+    }
+
+    /// A binary arithmetic, bitwise or shift operator on two values that
+    /// are already numeric (Number or BigInt).
+    pub fn numeric_op(&mut self, op: Op, a: Value, b: Value) -> JsResult {
+        match (&a, &b) {
+            (Value::Num(x), Value::Num(y)) => {
+                let (x, y) = (*x, *y);
+                let i = |n: f64| f64_to_int32(n);
+                Ok(Value::Num(match op {
+                    Op::Add => x + y,
+                    Op::Sub => x - y,
+                    Op::Mul => x * y,
+                    Op::Div => x / y,
+                    Op::Mod => crate::vm::js_mod(x, y),
+                    Op::Exp => crate::vm::js_pow(x, y),
+                    Op::BitAnd => (i(x) & i(y)) as f64,
+                    Op::BitOr => (i(x) | i(y)) as f64,
+                    Op::BitXor => (i(x) ^ i(y)) as f64,
+                    Op::Shl => i(x).wrapping_shl(i(y) as u32 & 31) as f64,
+                    Op::Shr => (i(x) >> (i(y) as u32 & 31)) as f64,
+                    Op::UShr => ((i(x) as u32) >> (i(y) as u32 & 31)) as f64,
+                    _ => unreachable!("kelp: not a numeric operator"),
+                }))
+            }
+            (Value::BigInt(x), Value::BigInt(y)) => {
+                let r = match op {
+                    Op::Add => x.add(y),
+                    Op::Sub => x.sub(y),
+                    Op::Mul => x.mul(y),
+                    Op::Div | Op::Mod => {
+                        if y.is_zero() {
+                            return self.throw(ErrKind::Range, "Division by zero");
+                        }
+                        let (q, r) = x.div_rem(y).unwrap_or_default();
+                        Some(if op == Op::Div { q } else { r })
+                    }
+                    Op::Exp => {
+                        if y.is_negative() {
+                            return self.throw(ErrKind::Range, "Exponent must be non-negative");
+                        }
+                        x.pow(y)
+                    }
+                    Op::BitAnd => Some(x.and(y)),
+                    Op::BitOr => Some(x.or(y)),
+                    Op::BitXor => Some(x.xor(y)),
+                    Op::Shl | Op::Shr => {
+                        let left = op == Op::Shl;
+                        match y.to_i64() {
+                            Some(n) => {
+                                let n = if left { n } else { n.saturating_neg() };
+                                x.shl(n)
+                            }
+                            // a count past 2^63: everything shifts out, or
+                            // the result is far too big
+                            None if y.is_negative() == left => Some(if x.is_negative() {
+                                BigInt::from_i64(-1)
+                            } else {
+                                BigInt::zero()
+                            }),
+                            None if x.is_zero() => Some(BigInt::zero()),
+                            None => None,
+                        }
+                    }
+                    Op::UShr => {
+                        return self
+                            .type_error("BigInts have no unsigned right shift, use >> instead")
+                    }
+                    _ => unreachable!("kelp: not a numeric operator"),
+                };
+                match r {
+                    Some(r) => Ok(Value::from(r)),
+                    None => self.bigint_too_big(),
+                }
+            }
+            _ => self.type_error("Cannot mix BigInt and other types, use explicit conversions"),
+        }
+    }
+
+    /// A binary numeric operator on any two values: ToNumeric on each,
+    /// left first, then [`Vm::numeric_op`].
+    pub fn binary_numeric(&mut self, op: Op, a: Value, b: Value) -> JsResult {
+        let x = self.to_numeric(&a)?;
+        let y = self.to_numeric(&b)?;
+        self.numeric_op(op, x, y)
     }
 
     /// IsLooselyEqual (`==`).
@@ -219,6 +357,13 @@ impl Vm {
             (Bool(x), Bool(y)) => x == y,
             (Sym(x), Sym(y)) => x == y,
             (Obj(x), Obj(y)) => x == y,
+            (BigInt(x), BigInt(y)) => x == y,
+            (BigInt(x), Num(y)) | (Num(y), BigInt(x)) => {
+                x.cmp_f64(*y) == Some(std::cmp::Ordering::Equal)
+            }
+            (BigInt(x), Str(s)) | (Str(s), BigInt(x)) => {
+                crate::bigint::BigInt::parse_js(&s.to_rust()).as_ref() == Some(&**x)
+            }
             (Num(x), Str(_)) => *x == self.to_number(b)?,
             (Str(_), Num(y)) => self.to_number(a)? == *y,
             (Bool(_), _) => {
@@ -229,11 +374,11 @@ impl Vm {
                 let n = Num(self.to_number(b)?);
                 return self.loose_eq(a, &n);
             }
-            (Num(_) | Str(_) | Sym(_), Obj(_)) => {
+            (Num(_) | Str(_) | Sym(_) | BigInt(_), Obj(_)) => {
                 let p = self.to_primitive(b, crate::conv::Hint::Default)?;
                 return self.loose_eq(a, &p);
             }
-            (Obj(_), Num(_) | Str(_) | Sym(_)) => {
+            (Obj(_), Num(_) | Str(_) | Sym(_) | BigInt(_)) => {
                 let p = self.to_primitive(a, crate::conv::Hint::Default)?;
                 return self.loose_eq(&p, b);
             }
@@ -257,15 +402,32 @@ impl Vm {
             let x = self.to_primitive(&a, Hint::Number)?;
             (x, y)
         };
-        if let (Value::Str(x), Value::Str(y)) = (&pa, &pb) {
-            return Ok(Some(x.units() < y.units()));
+        use std::cmp::Ordering::Less;
+        match (&pa, &pb) {
+            (Value::Str(x), Value::Str(y)) => return Ok(Some(x.units() < y.units())),
+            (Value::BigInt(x), Value::Str(y)) => {
+                return Ok(BigInt::parse_js(&y.to_rust()).map(|y| **x < y))
+            }
+            (Value::Str(x), Value::BigInt(y)) => {
+                return Ok(BigInt::parse_js(&x.to_rust()).map(|x| x < **y))
+            }
+            _ => {}
         }
-        let x = self.to_number(&pa)?;
-        let y = self.to_number(&pb)?;
-        if x.is_nan() || y.is_nan() {
-            return Ok(None);
-        }
-        Ok(Some(x < y))
+        let x = self.to_numeric(&pa)?;
+        let y = self.to_numeric(&pb)?;
+        Ok(match (&x, &y) {
+            (Value::BigInt(x), Value::BigInt(y)) => Some(x < y),
+            (Value::BigInt(x), Value::Num(y)) => x.cmp_f64(*y).map(|o| o == Less),
+            (Value::Num(x), Value::BigInt(y)) => y.cmp_f64(*x).map(|o| o == Less.reverse()),
+            (Value::Num(x), Value::Num(y)) => {
+                if x.is_nan() || y.is_nan() {
+                    None
+                } else {
+                    Some(x < y)
+                }
+            }
+            _ => None,
+        })
     }
 
     pub fn instance_of(&mut self, v: &Value, c: &Value) -> Result<bool, Value> {
@@ -511,6 +673,7 @@ impl Vm {
                 }
             }
             Value::Sym(_) => self.display(v),
+            Value::BigInt(b) => format!("{}n", b.to_string_radix(10)),
             other => self.display(other),
         }
     }

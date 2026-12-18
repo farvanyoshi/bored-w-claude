@@ -812,6 +812,7 @@ impl Checker {
         }
         match e {
             Expr::Num(_)
+            | Expr::BigInt(_)
             | Expr::Str(_)
             | Expr::Regex(..)
             | Expr::This(_)

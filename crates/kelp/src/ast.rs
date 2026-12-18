@@ -231,6 +231,8 @@ pub enum MemberProp {
 #[derive(Debug)]
 pub enum Expr {
     Num(f64),
+    /// A BigInt literal, in decimal.
+    BigInt(Rc<str>),
     Str(Str16),
     Template {
         quasis: Vec<Str16>,

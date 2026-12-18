@@ -193,6 +193,7 @@ impl Vm {
             Value::Num(_) => Some(self.realm.number_proto),
             Value::Bool(_) => Some(self.realm.boolean_proto),
             Value::Sym(_) => Some(self.realm.symbol_proto),
+            Value::BigInt(_) => Some(self.realm.bigint_proto),
             _ => None,
         }
     }
@@ -223,7 +224,7 @@ impl Vm {
                 let p = self.realm.string_proto;
                 self.get_prop(p, key, v)
             }
-            Value::Num(_) | Value::Bool(_) | Value::Sym(_) => {
+            Value::Num(_) | Value::Bool(_) | Value::Sym(_) | Value::BigInt(_) => {
                 let p = self.proto_of_primitive(v).unwrap();
                 self.get_prop(p, key, v)
             }

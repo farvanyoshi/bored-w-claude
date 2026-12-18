@@ -320,6 +320,8 @@ pub enum Value {
     Str(JsStr),
     Sym(Sym),
     Obj(ObjRef),
+    /// An arbitrary-precision integer (immutable, shared).
+    BigInt(Rc<crate::bigint::BigInt>),
     /// Internal: array hole / uninitialized binding. Never visible to scripts.
     Empty,
 }
@@ -355,6 +357,7 @@ impl Value {
             Value::Str(_) => "string",
             Value::Sym(_) => "symbol",
             Value::Obj(_) => "object",
+            Value::BigInt(_) => "bigint",
         }
     }
     /// SameValue (Object.is).
@@ -384,11 +387,17 @@ impl Value {
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Sym(a), Value::Sym(b)) => a == b,
             (Value::Obj(a), Value::Obj(b)) => a == b,
+            (Value::BigInt(a), Value::BigInt(b)) => a == b,
             _ => false,
         }
     }
 }
 
+impl From<crate::bigint::BigInt> for Value {
+    fn from(n: crate::bigint::BigInt) -> Value {
+        Value::BigInt(Rc::new(n))
+    }
+}
 impl From<f64> for Value {
     fn from(n: f64) -> Value {
         Value::Num(n)

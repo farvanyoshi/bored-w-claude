@@ -11,6 +11,8 @@ pub enum T {
     /// Reserved word.
     Kw(&'static str),
     Num(f64),
+    /// A BigInt literal: its value in decimal, without the `n`.
+    BigInt(Rc<str>),
     Str(Rc<[u16]>),
     /// A template chunk; `tail` when it ends with a backquote.
     Template {
@@ -308,8 +310,8 @@ impl Lexer {
         }
         if c.is_ascii_digit() || (c == '.' && self.peek(1).is_ascii_digit()) {
             self.legacy = false;
-            let n = self.number()?;
-            return Ok(mk(T::Num(n), self.pos, self.legacy));
+            let t = self.number()?;
+            return Ok(mk(t, self.pos, self.legacy));
         }
         if c == '"' || c == '\'' {
             self.legacy = false;
@@ -417,7 +419,7 @@ impl Lexer {
         }
     }
 
-    fn number(&mut self) -> Result<f64, SyntaxError> {
+    fn number(&mut self) -> Result<T, SyntaxError> {
         let c = self.peek(0);
         let radix = if c == '0' {
             match self.peek(1) {
@@ -439,13 +441,19 @@ impl Lexer {
             let v = s.chars().fold(0f64, |v, ch| {
                 v * radix as f64 + ch.to_digit(radix).unwrap_or(0) as f64
             });
-            if self.peek(0) == 'n' {
+            let big = self.peek(0) == 'n';
+            if big {
                 self.pos += 1;
             }
             if is_id_start(self.peek(0)) || self.peek(0).is_ascii_digit() {
                 return Err(self.err("identifier directly after number"));
             }
-            return Ok(v);
+            if big {
+                let b =
+                    crate::bigint::BigInt::parse_digits(s.as_bytes(), radix).unwrap_or_default();
+                return Ok(T::BigInt(b.to_string_radix(10).into()));
+            }
+            return Ok(T::Num(v));
         }
         // legacy octal 0777 / decimal with leading zero
         let mut leading_zero = false;
@@ -469,7 +477,7 @@ impl Lexer {
                 if is_id_start(self.peek(0)) {
                     return Err(self.err("identifier directly after number"));
                 }
-                return Ok(i64::from_str_radix(&digits, 8).unwrap_or(0) as f64);
+                return Ok(T::Num(i64::from_str_radix(&digits, 8).unwrap_or(0) as f64));
             }
             if self.peek(0) == '_' || self.peek(0) == 'n' {
                 return Err(self.err("Invalid number with a leading zero"));
@@ -479,12 +487,12 @@ impl Lexer {
         let mut s = String::new();
         self.digits(10, &mut s)?;
         if self.peek(0) == 'n' && !leading_zero {
-            // BigInt literal: approximated as a Number
             self.pos += 1;
             if is_id_start(self.peek(0)) || self.peek(0).is_ascii_digit() {
                 return Err(self.err("identifier directly after number"));
             }
-            return Ok(s.parse().unwrap_or(0.0));
+            let b = crate::bigint::BigInt::parse_digits(s.as_bytes(), 10).unwrap_or_default();
+            return Ok(T::BigInt(b.to_string_radix(10).into()));
         }
         if self.peek(0) == '.' {
             s.push('.');
@@ -512,7 +520,9 @@ impl Lexer {
         if s.ends_with('.') {
             s.push('0');
         }
-        s.parse::<f64>().map_err(|_| self.err("bad number"))
+        s.parse::<f64>()
+            .map(T::Num)
+            .map_err(|_| self.err("bad number"))
     }
 
     /// An escape after a backslash in a string or template. Returns None

@@ -51,7 +51,7 @@ const SUITE_DIRS: [&str; 4] = [
 /// (Checked against the checkout's `features.txt`; any `Intl…` tag is
 /// skipped too.)
 const UNSUPPORTED_FEATURES: &[&str] = &[
-    // binary data (BigInt64Array and BigUint64Array need BigInt)
+    // binary data
     "uint8array-base64",
     "immutable-arraybuffer",
     "SharedArrayBuffer",
@@ -59,7 +59,6 @@ const UNSUPPORTED_FEATURES: &[&str] = &[
     "Atomics.pause",
     "Atomics.waitAsync",
     // other unimplemented builtins and syntax
-    "BigInt",
     "Temporal",
     "ShadowRealm",
     "decorators",
@@ -1741,7 +1740,7 @@ mod tests {
             ("runtime-neg.js", "/*---\nnegative:\n  phase: runtime\n  type: TypeError\n---*/\nnull.x;"),
             ("async-ok.js", "/*---\nflags: [async]\n---*/\nPromise.resolve(1).then(() => $DONE(), $DONE);"),
             ("async-bad.js", "/*---\nflags: [async]\n---*/\nPromise.reject(new Test262Error('nope')).then(() => $DONE(), $DONE);"),
-            ("skipped.js", "/*---\nfeatures: [BigInt]\n---*/\n1n;"),
+            ("skipped.js", "/*---\nfeatures: [Temporal]\n---*/\nTemporal.Now;"),
             ("raw.js", "/*---\nflags: [raw]\n---*/\nif (typeof assert !== 'undefined') throw 1;"),
             ("loop.js", "/*---\nflags: [noStrict]\n---*/\nwhile (true) {}"),
             ("gc.js", "/*---\n---*/\n$262.gc(); assert.sameValue($262.global, this); assert.sameValue($262.evalScript('1 + 2'), 3);"),

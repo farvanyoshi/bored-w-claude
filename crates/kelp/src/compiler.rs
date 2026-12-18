@@ -850,6 +850,7 @@ impl Resolver {
         }
         match e {
             Expr::Num(_)
+            | Expr::BigInt(_)
             | Expr::Str(_)
             | Expr::Regex(..)
             | Expr::This(_)
@@ -2902,6 +2903,11 @@ impl<'a> Gen<'a> {
         }
         match e {
             Expr::Num(n) => self.num(*n),
+            Expr::BigInt(n) => {
+                let b = crate::bigint::BigInt::parse_digits(n.as_bytes(), 10).unwrap_or_default();
+                let c = self.konst(Value::from(b));
+                self.emit(Op::Const(c));
+            }
             Expr::Str(s) => {
                 let c = self.str_const(s);
                 self.emit(Op::Const(c));
