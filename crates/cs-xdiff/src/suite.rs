@@ -286,7 +286,9 @@ pub fn check(filter: &str) -> Outcome {
     };
     let dir = out_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let mut engine = cs_native::NativeEngine::new(
+    // The references were recorded with a fixed font set; other fonts the
+    // machine has (a real DejaVu Sans Oblique, say) must not change layout.
+    let mut engine = cs_native::NativeEngine::with_fonts(
         cs_native::NativeOptions {
             download_dir: dir.join("downloads"),
             user_agent: None,
@@ -294,6 +296,7 @@ pub fn check(filter: &str) -> Outcome {
             storage_dir: None,
         },
         std::sync::Arc::new(|| {}),
+        std::sync::Arc::new(cs_font::FontDb::reference()),
     );
     let pages = pages(filter);
     out.pages = pages.len();

@@ -209,16 +209,54 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Parse a `:`-separated list of directories.
+fn env_dirs(var: &str) -> Option<Vec<PathBuf>> {
+    let v = std::env::var(var).ok()?;
+    Some(
+        v.split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+    )
+}
+
+/// The font files the Chromium references under `tests/differential` were
+/// recorded with: the DejaVu core set (no real DejaVu Sans oblique, so an
+/// italic DejaVu Sans is a synthetic slant) and Liberation.
+pub const REFERENCE_FONT_FILES: &[&str] = &[
+    "DejaVuSans.ttf",
+    "DejaVuSans-Bold.ttf",
+    "DejaVuSerif.ttf",
+    "DejaVuSerif-Bold.ttf",
+    "DejaVuSansMono.ttf",
+    "DejaVuSansMono-Bold.ttf",
+    "DejaVuSansMono-Oblique.ttf",
+    "DejaVuSansMono-BoldOblique.ttf",
+    "LiberationSans-Regular.ttf",
+    "LiberationSans-Bold.ttf",
+    "LiberationSans-Italic.ttf",
+    "LiberationSans-BoldItalic.ttf",
+    "LiberationSerif-Regular.ttf",
+    "LiberationSerif-Bold.ttf",
+    "LiberationSerif-Italic.ttf",
+    "LiberationSerif-BoldItalic.ttf",
+    "LiberationMono-Regular.ttf",
+    "LiberationMono-Bold.ttf",
+    "LiberationMono-Italic.ttf",
+    "LiberationMono-BoldItalic.ttf",
+];
+
 /// Default font directories for this platform.
+///
+/// `CELLSURF_FONT_DIRS_ONLY` (`:`-separated) replaces the whole list;
+/// `CELLSURF_FONT_DIRS` adds directories in front of the defaults.
 pub fn system_font_dirs() -> Vec<PathBuf> {
+    if let Some(only) = env_dirs("CELLSURF_FONT_DIRS_ONLY") {
+        return only;
+    }
     let mut v = Vec::new();
-    if let Ok(extra) = std::env::var("CELLSURF_FONT_DIRS") {
-        v.extend(
-            extra
-                .split(':')
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from),
-        );
+    if let Some(extra) = env_dirs("CELLSURF_FONT_DIRS") {
+        v.extend(extra);
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -297,11 +335,27 @@ impl FontDb {
         FontDb::from_dirs(&system_font_dirs())
     }
 
+    /// The system's fonts, restricted to [`REFERENCE_FONT_FILES`], so that
+    /// tests compared against recorded Chromium output do not depend on
+    /// which other fonts the machine has.
+    pub fn reference() -> FontDb {
+        FontDb::from_dirs_filtered(&system_font_dirs(), |p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| REFERENCE_FONT_FILES.contains(&n))
+        })
+    }
+
     pub fn from_dirs(dirs: &[PathBuf]) -> FontDb {
+        FontDb::from_dirs_filtered(dirs, |_| true)
+    }
+
+    fn from_dirs_filtered(dirs: &[PathBuf], keep: impl Fn(&Path) -> bool) -> FontDb {
         let mut files = Vec::new();
         for d in dirs {
             walk(d, 0, &mut files);
         }
+        files.retain(|f| keep(f));
         files.sort();
         files.dedup();
         let mut faces = Vec::new();
