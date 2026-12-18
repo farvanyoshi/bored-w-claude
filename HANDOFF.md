@@ -562,8 +562,8 @@ name is:
 | A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing (A2, done), benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each). TDZ done (§4.7): test262 35,135 → 35,263 files (+128, 93.5% → 93.8%), `language` 94.8% → 95.3%, no regressions; `eval` and `with` are still to do | §4.7 | L |
-| 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
-| 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
+| 5 | Inner scrolling (CSS grid done) | §4.6 (1–2) | L |
+| 6 | SVG, WebP (transforms done) | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
 | 8 | Golden tests, performance, final docs | §4.8 | M |
 
@@ -719,32 +719,16 @@ real sites put content in scroll containers.
 - **Tests:** a layout test for overflow size; a cs-native test that wheels
   inside a scroll box and checks `scrollTop` and the pixels.
 
-**2. CSS grid.**
-- **Parsing.** cs-css already parses `display: grid|inline-grid` and the
-  gaps (`crates/cs-css/src/style.rs`). Add:
-  - `grid-template-columns`/`rows` track lists: `px`/`%`/`fr`/`auto`/
-    `min-content`/`max-content`/`minmax()`/`repeat(n | auto-fill |
-    auto-fit, …)`, and named lines;
-  - `grid-template-areas`, `grid-template`/`grid` shorthands (the common
-    forms);
-  - `grid-auto-rows`/`columns`, `grid-auto-flow` (row/column/dense);
-  - `grid-row`/`grid-column`/`grid-area` (line numbers, negative lines,
-    `span n`, area names);
-  - `justify-items`/`align-items`/`justify-self`/`align-self`/
-    `justify-content`/`align-content` (some may exist for flex).
-- **Layout:** a new `crates/cs-layout/src/grid.rs`, modelled on `flex.rs`.
-  Today `block.rs` (~line 135) treats grid like block; dispatch to grid
-  there. Algorithm (simplified spec):
-  1. explicit grid from the templates;
-  2. place items: explicit placements first, then the auto-placement
-     cursor;
-  3. size tracks: fixed sizes; intrinsic tracks from item min/max-content
-     contributions (`intrinsic.rs`); then distribute free space to `fr`
-     tracks; `auto` tracks stretch;
-  4. lay out each item in its area with the alignment rules;
-  5. the grid container's height comes from the row tracks.
-- **Tests:** in `crates/cs-layout/src/tests.rs`, with numeric fragment
-  assertions like the flex tests.
+**2. CSS grid (done).** `cs-css/src/grid.rs` parses the grid properties
+and shorthands; `cs-layout/src/grid.rs` places items (line placement with
+named lines and areas, then the auto-placement algorithm, sparse or dense,
+row or column flow) and runs the track sizing algorithm of CSS Grid 1 §12
+(intrinsic contributions, spanning items, maximize, `fr`, stretch), then
+aligns items and tracks. Tests: `cs-layout/src/grid_tests.rs`, parser
+tests in `cs-css/src/grid.rs`. Still missing: subgrid, baseline alignment,
+grid-area containing blocks for absolutely positioned children, `auto-fill`
+counts from `min-width`/`max-width` when the size is indefinite, and
+masonry.
 
 **3. Transforms (done).** `cs-css/src/transform.rs` parses `transform`
 (2D functions; 3D ones reduced to their 2D projection), `transform-origin`

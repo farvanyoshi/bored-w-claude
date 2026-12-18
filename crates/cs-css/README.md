@@ -21,8 +21,14 @@ into a 2D affine matrix (`TransformStyle::matrix`).
 `contain`. They aren't parsed: `cascade.rs` reports them as supported to
 `@supports`, whatever the value, and the cascade ignores them.
 
-**Grid:** `display: grid`/`inline-grid` and the gaps are parsed;
-`grid-template-*` and grid placement are not, and grid containers are laid
-out as blocks. See HANDOFF.md §4.6.
+**Grid** (`src/grid.rs`): track lists (`px`, `%`, `fr`, `auto`,
+`min-content`, `max-content`, `minmax()`, `fit-content()`, `repeat()` with
+counts, `auto-fill` and `auto-fit`, named lines), `grid-template-areas`,
+`grid-auto-rows`/`-columns`/`-flow`, line placement (`grid-row`,
+`grid-column`, `grid-area` and their longhands: numbers, negative lines,
+names, `span`), and the `grid-template` and `grid` shorthands. Repetition
+and line counts are capped (`MAX_TRACKS`, `MAX_LINE`, `MAX_SPAN`).
+Alignment: `justify-items`/`-self` and `place-items`/`-self` alongside the
+flexbox ones. Grid layout itself is in cs-layout.
 
 `cargo test -p cs-css`

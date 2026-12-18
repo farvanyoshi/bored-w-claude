@@ -126,11 +126,11 @@ for a new tab, toolbar buttons, and the URL to edit it.
 `--engine native` (or `E` on any page) uses the from-scratch stack. Working
 now: HTML parsing per the WHATWG tree-construction rules; CSS cascade with
 `@media`/`@supports`/`@import`, `var()`, `calc()`, nesting; block, inline,
-float, flexbox, table and absolute/fixed layout; 2D CSS transforms; PNG/JPEG/GIF/BMP images,
+float, flexbox, grid, table and absolute/fixed layout; 2D CSS transforms; PNG/JPEG/GIF/BMP images,
 gradients, borders, text decorations, form controls; links, history,
 hover/cursor/status, typing into forms and GET/POST submission,
 find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
-Not yet: CSS grid, most of SVG, WebP, 3D transforms and inner scrolling. Pages that
+Not yet: subgrid, most of SVG, WebP, 3D transforms and inner scrolling. Pages that
 need these work in the Chromium engine — press `E` to compare.
 The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
 Find-in-page matches within one word only: a phrase with a space, or one

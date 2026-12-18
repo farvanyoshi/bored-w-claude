@@ -9,11 +9,12 @@ of positioned `Fragment`s in CSS px.
 | `src/block.rs` | block formatting: widths/heights, margin collapsing, floats and clearance, relative/absolute/fixed positioning, the empty-block memo |
 | `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |
+| `src/grid.rs` | CSS grid: explicit grid (auto-fill/auto-fit, named lines, areas), placement and auto-placement (row/column, dense), the track sizing algorithm (fixed, %, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()`, spanning items), item and content alignment |
 | `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
 | `src/table.rs` | tables: grid, column widths, captions outside the border box, the collapsing border model (resolved at box build; known gap: column and column-group borders are ignored) |
 | `src/intrinsic.rs` | min-/max-content widths |
 | `src/fragment.rs` | `Fragment` (incl. clipping for `overflow != visible`) and `hit_test` |
-| `src/tests.rs` | layout tests with numeric assertions |
+| `src/tests.rs`, `src/grid_tests.rs` | layout tests with numeric assertions |
 
 **Two phases:**
 1. Normal flow produces fragments relative to their parent; absolutely
@@ -63,7 +64,8 @@ does.
 
 **Missing (M9; plan in HANDOFF.md §4.6):**
 - inner scrolling: overflow containers clip but can't scroll;
-- grid: laid out as block today;
+- grid: subgrid, baseline alignment (treated as start), grid areas as
+  containing blocks of absolutely positioned children;
 - the rest of SVG (see above).
 
 `cargo test -p cs-layout`

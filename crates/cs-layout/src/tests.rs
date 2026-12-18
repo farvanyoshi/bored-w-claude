@@ -18,7 +18,7 @@ fn has_fonts() -> bool {
     !db().faces.is_empty()
 }
 
-fn lay(html: &str, w: f32) -> (Document, LayoutResult) {
+pub(crate) fn lay(html: &str, w: f32) -> (Document, LayoutResult) {
     let doc = cs_html::parse_document(html, false);
     let mut c = Cascade::new();
     let ctx = MediaContext {
@@ -42,7 +42,7 @@ fn lay(html: &str, w: f32) -> (Document, LayoutResult) {
     (doc, r)
 }
 
-fn boxes(doc: &Document, r: &LayoutResult, id: &str) -> Rect {
+pub(crate) fn boxes(doc: &Document, r: &LayoutResult, id: &str) -> Rect {
     let n = doc
         .get_element_by_id(id)
         .unwrap_or_else(|| panic!("no #{id}"));
@@ -53,7 +53,7 @@ fn boxes(doc: &Document, r: &LayoutResult, id: &str) -> Rect {
 }
 
 /// The element's own block fragment (not unioned with descendants).
-fn frag(doc: &Document, r: &LayoutResult, id: &str) -> Fragment {
+pub(crate) fn frag(doc: &Document, r: &LayoutResult, id: &str) -> Fragment {
     let n = doc.get_element_by_id(id).unwrap();
     let mut found = None;
     r.walk(&mut |f| {
@@ -70,7 +70,7 @@ fn frag(doc: &Document, r: &LayoutResult, id: &str) -> Fragment {
     found.unwrap_or_else(|| panic!("#{id} has no fragment"))
 }
 
-fn near(a: f32, b: f32) -> bool {
+pub(crate) fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.6
 }
 

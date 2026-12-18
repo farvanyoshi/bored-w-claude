@@ -7,7 +7,7 @@ use cs_css::ComputedStyle;
 
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::{Control, FragKind, Fragment, Rect};
-use crate::{absolutize, flex, inline, intrinsic, table, Ctx};
+use crate::{absolutize, flex, grid, inline, intrinsic, table, Ctx};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative one.
@@ -143,7 +143,11 @@ pub(crate) fn is_bfc_root(b: &LBox) -> bool {
         || matches!(
             b.kind,
             BoxKind::Block(
-                BlockKind::Flex | BlockKind::Table | BlockKind::Cell | BlockKind::Caption
+                BlockKind::Flex
+                    | BlockKind::Grid
+                    | BlockKind::Table
+                    | BlockKind::Cell
+                    | BlockKind::Caption
             )
         )
 }
@@ -594,6 +598,7 @@ pub(crate) fn layout_box<'a>(
     } else {
         match b.kind {
             BoxKind::Block(BlockKind::Flex) => flex::layout(ctx, b, cw, definite_h),
+            BoxKind::Block(BlockKind::Grid) => grid::layout(ctx, b, cw, definite_h),
             BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, cw + pbh, definite_h),
             _ => {
                 let mut own = Floats::default();

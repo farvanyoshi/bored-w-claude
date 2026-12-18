@@ -25,6 +25,7 @@ pub enum BlockKind {
     Flow,
     ListItem,
     Flex,
+    Grid,
     Table,
     RowGroup,
     Row,
@@ -272,10 +273,10 @@ impl<'a> Builder<'a> {
             Display::Inline => Some(b),
             d => {
                 let mut blk = LBox::new(
-                    BoxKind::Block(if matches!(d, Display::Flex | Display::InlineFlex) {
-                        BlockKind::Flex
-                    } else {
-                        BlockKind::Flow
+                    BoxKind::Block(match d {
+                        Display::Flex | Display::InlineFlex => BlockKind::Flex,
+                        Display::Grid | Display::InlineGrid => BlockKind::Grid,
+                        _ => BlockKind::Flow,
                     }),
                     Some(el),
                     style.clone(),
@@ -555,6 +556,7 @@ impl<'a> Builder<'a> {
         let kind = match d {
             Display::Inline => BoxKind::Inline,
             Display::Flex | Display::InlineFlex => BoxKind::Block(BlockKind::Flex),
+            Display::Grid | Display::InlineGrid => BoxKind::Block(BlockKind::Grid),
             Display::Table | Display::InlineTable => BoxKind::Block(BlockKind::Table),
             Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
                 BoxKind::Block(BlockKind::RowGroup)
@@ -639,8 +641,8 @@ pub fn fixup(b: &mut LBox) {
     let BoxKind::Block(kind) = b.kind else { return };
     let parent = b.style.clone();
     match kind {
-        BlockKind::Flex => {
-            // every child element is a flex item; runs of text get anonymous blocks
+        BlockKind::Flex | BlockKind::Grid => {
+            // every child element is a flex or grid item; runs of text get anonymous blocks
             let kids = std::mem::take(&mut b.children);
             let mut run: Vec<LBox> = Vec::new();
             for mut c in kids {

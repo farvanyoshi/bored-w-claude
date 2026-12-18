@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::grid::{self, GridStyle, GRID_INITIAL};
 use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
 use crate::values::*;
@@ -495,6 +496,12 @@ pub struct ComputedStyle {
     pub align_items: Align,
     pub align_self: Align,
     pub align_content: Justify,
+    /// Grid item alignment in the inline axis (`justify-items` on the
+    /// container, `justify-self` on the item).
+    pub justify_items: Align,
+    pub justify_self: Align,
+    /// Grid template, auto-flow and placement; `None` when none is set.
+    pub grid: Option<Arc<GridStyle>>,
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: LpAuto,
@@ -600,6 +607,9 @@ impl Default for ComputedStyle {
             align_items: Align::Normal,
             align_self: Align::Auto,
             align_content: Justify::Normal,
+            justify_items: Align::Normal,
+            justify_self: Align::Auto,
+            grid: None,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: LpAuto::Auto,
@@ -1239,6 +1249,18 @@ impl ComputedStyle {
         matches!(self.position, Position::Absolute | Position::Fixed) || self.float != Float::None
     }
 
+    /// The grid properties (the initial values when none is set).
+    pub fn grid_style(&self) -> &GridStyle {
+        self.grid.as_deref().unwrap_or(&GRID_INITIAL)
+    }
+
+    fn grid_mut(&mut self) -> &mut GridStyle {
+        Arc::make_mut(
+            self.grid
+                .get_or_insert_with(|| Arc::new(GRID_INITIAL.clone())),
+        )
+    }
+
     /// Copy one property (or every longhand of a shorthand) from `src`.
     pub fn copy_property(&mut self, name: &str, src: &ComputedStyle) {
         match name {
@@ -1349,6 +1371,67 @@ impl ComputedStyle {
             "justify-content" => self.justify_content = src.justify_content,
             "align-items" => self.align_items = src.align_items,
             "align-self" => self.align_self = src.align_self,
+            "justify-items" => self.justify_items = src.justify_items,
+            "justify-self" => self.justify_self = src.justify_self,
+            "align-content" => self.align_content = src.align_content,
+            "row-gap" | "grid-row-gap" => self.row_gap = src.row_gap.clone(),
+            "column-gap" | "grid-column-gap" => self.column_gap = src.column_gap.clone(),
+            "gap" | "grid-gap" => {
+                self.row_gap = src.row_gap.clone();
+                self.column_gap = src.column_gap.clone();
+            }
+            n if n.starts_with("grid") => {
+                let (r, c, a, o) = (
+                    |g: &mut GridStyle, s: &GridStyle| {
+                        g.row_start = s.row_start.clone();
+                        g.row_end = s.row_end.clone();
+                    },
+                    |g: &mut GridStyle, s: &GridStyle| {
+                        g.column_start = s.column_start.clone();
+                        g.column_end = s.column_end.clone();
+                    },
+                    |g: &mut GridStyle, s: &GridStyle| {
+                        g.template_columns = s.template_columns.clone();
+                        g.template_rows = s.template_rows.clone();
+                        g.areas = s.areas.clone();
+                    },
+                    |g: &mut GridStyle, s: &GridStyle| {
+                        g.auto_columns = s.auto_columns.clone();
+                        g.auto_rows = s.auto_rows.clone();
+                        g.flow_column = s.flow_column;
+                        g.dense = s.dense;
+                    },
+                );
+                let s = src.grid_style();
+                let g = self.grid_mut();
+                match n {
+                    "grid-row" => r(g, s),
+                    "grid-column" => c(g, s),
+                    "grid-template-columns" => g.template_columns = s.template_columns.clone(),
+                    "grid-template-rows" => g.template_rows = s.template_rows.clone(),
+                    "grid-template-areas" => g.areas = s.areas.clone(),
+                    "grid-auto-columns" => g.auto_columns = s.auto_columns.clone(),
+                    "grid-auto-rows" => g.auto_rows = s.auto_rows.clone(),
+                    "grid-auto-flow" => {
+                        g.flow_column = s.flow_column;
+                        g.dense = s.dense;
+                    }
+                    "grid-row-start" => g.row_start = s.row_start.clone(),
+                    "grid-row-end" => g.row_end = s.row_end.clone(),
+                    "grid-column-start" => g.column_start = s.column_start.clone(),
+                    "grid-column-end" => g.column_end = s.column_end.clone(),
+                    "grid-area" => {
+                        r(g, s);
+                        c(g, s);
+                    }
+                    "grid-template" => a(g, s),
+                    "grid" => {
+                        a(g, s);
+                        o(g, s);
+                    }
+                    _ => {}
+                }
+            }
             "flex" => {
                 self.flex_grow = src.flex_grow;
                 self.flex_shrink = src.flex_shrink;
@@ -2160,7 +2243,41 @@ impl ComputedStyle {
                     .rfind(|k| k != "safe" && k != "unsafe");
                 set!(k.and_then(|k| align(&k)).map(|a| self.align_self = a))
             }
-            "place-items" => set!(k0.and_then(align).map(|a| self.align_items = a)),
+            "justify-items" => {
+                let k = items
+                    .iter()
+                    .filter_map(|c| kw(c))
+                    .rfind(|k| !matches!(k.as_str(), "safe" | "unsafe" | "legacy"));
+                set!(k.and_then(|k| align(&k)).map(|a| self.justify_items = a))
+            }
+            "justify-self" => {
+                let k = items
+                    .iter()
+                    .filter_map(|c| kw(c))
+                    .rfind(|k| k != "safe" && k != "unsafe");
+                set!(k.and_then(|k| align(&k)).map(|a| self.justify_self = a))
+            }
+            "place-items" | "place-self" => {
+                let ks: Vec<String> = items
+                    .iter()
+                    .filter_map(|c| kw(c))
+                    .filter(|k| !matches!(k.as_str(), "safe" | "unsafe" | "legacy"))
+                    .collect();
+                if ks.is_empty() || ks.len() > 2 || ks.len() != items.len() {
+                    return false;
+                }
+                let (Some(a), Some(j)) = (align(&ks[0]), align(ks.last().unwrap())) else {
+                    return false;
+                };
+                if name == "place-items" {
+                    self.align_items = a;
+                    self.justify_items = j;
+                } else {
+                    self.align_self = a;
+                    self.justify_self = j;
+                }
+                true
+            }
             "place-content" => set!(k0.and_then(justify).map(|j| {
                 self.align_content = j;
                 self.justify_content = items
@@ -2169,7 +2286,118 @@ impl ComputedStyle {
                     .and_then(|k| justify(&k))
                     .unwrap_or(j);
             })),
-            "place-self" => set!(k0.and_then(align).map(|a| self.align_self = a)),
+            "grid-template-columns" => match grid::parse_template(&items, u) {
+                Some(v) => {
+                    self.grid_mut().template_columns = v;
+                    true
+                }
+                None => false,
+            },
+            "grid-template-rows" => match grid::parse_template(&items, u) {
+                Some(v) => {
+                    self.grid_mut().template_rows = v;
+                    true
+                }
+                None => false,
+            },
+            "grid-template-areas" => match grid::parse_areas(&items) {
+                Some(v) => {
+                    self.grid_mut().areas = v;
+                    true
+                }
+                None => false,
+            },
+            "grid-auto-columns" => match grid::parse_auto_tracks(&items, u) {
+                Some(v) => {
+                    self.grid_mut().auto_columns = v;
+                    true
+                }
+                None => false,
+            },
+            "grid-auto-rows" => match grid::parse_auto_tracks(&items, u) {
+                Some(v) => {
+                    self.grid_mut().auto_rows = v;
+                    true
+                }
+                None => false,
+            },
+            "grid-auto-flow" => match grid::parse_auto_flow(&items) {
+                Some((column, dense)) => {
+                    let g = self.grid_mut();
+                    g.flow_column = column;
+                    g.dense = dense;
+                    true
+                }
+                None => false,
+            },
+            "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+                match grid::parse_grid_line(&items) {
+                    Some(l) => {
+                        let g = self.grid_mut();
+                        match name {
+                            "grid-row-start" => g.row_start = l,
+                            "grid-row-end" => g.row_end = l,
+                            "grid-column-start" => g.column_start = l,
+                            _ => g.column_end = l,
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            }
+            "grid-row" => match grid::parse_line_pair(&items) {
+                Some((a, b)) => {
+                    let g = self.grid_mut();
+                    g.row_start = a;
+                    g.row_end = b;
+                    true
+                }
+                None => false,
+            },
+            "grid-column" => match grid::parse_line_pair(&items) {
+                Some((a, b)) => {
+                    let g = self.grid_mut();
+                    g.column_start = a;
+                    g.column_end = b;
+                    true
+                }
+                None => false,
+            },
+            "grid-area" => match grid::parse_area_shorthand(&items) {
+                Some([rs, cs, re, ce]) => {
+                    let g = self.grid_mut();
+                    g.row_start = rs;
+                    g.column_start = cs;
+                    g.row_end = re;
+                    g.column_end = ce;
+                    true
+                }
+                None => false,
+            },
+            "grid-template" => match grid::parse_grid_template(&items, u) {
+                Some(t) => {
+                    let g = self.grid_mut();
+                    g.template_rows = t.rows;
+                    g.template_columns = t.columns;
+                    g.areas = t.areas;
+                    true
+                }
+                None => false,
+            },
+            "grid" => match grid::parse_grid_shorthand(&items, u) {
+                Some(sh) => {
+                    let g = self.grid_mut();
+                    g.template_rows = sh.template.rows;
+                    g.template_columns = sh.template.columns;
+                    g.areas = sh.template.areas;
+                    g.auto_rows = sh.auto_rows;
+                    g.auto_columns = sh.auto_columns;
+                    g.flow_column = sh.flow_column;
+                    g.dense = sh.dense;
+                    true
+                }
+                None => false,
+            },
             "flex-grow" | "-webkit-flex-grow" => {
                 set!(flex_factor(first).map(|v| self.flex_grow = v))
             }

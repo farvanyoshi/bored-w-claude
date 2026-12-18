@@ -27,6 +27,7 @@ pub mod stats;
 
 mod block;
 mod flex;
+mod grid;
 mod inline;
 mod intrinsic;
 mod math;
@@ -370,3 +371,6 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod grid_tests;
