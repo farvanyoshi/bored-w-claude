@@ -176,6 +176,8 @@ intrinsics!(
     ta_float16,
     ta_float32,
     ta_float64,
+    ta_bigint64,
+    ta_biguint64,
     object_ctor,
     function_ctor,
     array_ctor,

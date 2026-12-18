@@ -449,8 +449,9 @@ impl Lexer {
                 return Err(self.err("identifier directly after number"));
             }
             if big {
-                let b =
-                    crate::bigint::BigInt::parse_digits(s.as_bytes(), radix).unwrap_or_default();
+                let Ok(b) = crate::bigint::BigInt::parse_digits_checked(s.as_bytes(), radix) else {
+                    return Err(self.err("Maximum BigInt size exceeded"));
+                };
                 return Ok(T::BigInt(b.to_string_radix(10).into()));
             }
             return Ok(T::Num(v));
@@ -491,7 +492,9 @@ impl Lexer {
             if is_id_start(self.peek(0)) || self.peek(0).is_ascii_digit() {
                 return Err(self.err("identifier directly after number"));
             }
-            let b = crate::bigint::BigInt::parse_digits(s.as_bytes(), 10).unwrap_or_default();
+            let Ok(b) = crate::bigint::BigInt::parse_digits_checked(s.as_bytes(), 10) else {
+                return Err(self.err("Maximum BigInt size exceeded"));
+            };
             return Ok(T::BigInt(b.to_string_radix(10).into()));
         }
         if self.peek(0) == '.' {

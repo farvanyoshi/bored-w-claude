@@ -237,9 +237,10 @@ impl Vm {
         match p {
             Value::BigInt(b) => Ok(b),
             Value::Bool(b) => Ok(Rc::new(BigInt::from_u64(b as u64))),
-            Value::Str(s) => match BigInt::parse_js(&s.to_rust()) {
-                Some(b) => Ok(Rc::new(b)),
-                None => self.throw(
+            Value::Str(s) => match BigInt::parse_js_checked(&s.to_rust()) {
+                Ok(b) => Ok(Rc::new(b)),
+                Err(crate::bigint::ParseError::TooBig) => self.bigint_too_big(),
+                Err(_) => self.throw(
                     ErrKind::Syntax,
                     format!("Cannot convert {} to a BigInt", s.to_rust()),
                 ),
@@ -589,7 +590,11 @@ impl Vm {
                     Kind::TypedArray(t) => {
                         let (name, n) = (t.kind.name(), self.ta_len(t).unwrap_or(0));
                         let parts: Vec<String> = (0..n.min(100))
-                            .map(|i| crate::numfmt::to_js_string(self.ta_read(o, i).unwrap_or(0.0)))
+                            .map(|i| match self.ta_read(o, i) {
+                                Some(Value::BigInt(b)) => format!("{}n", b.to_string_radix(10)),
+                                Some(Value::Num(n)) => crate::numfmt::to_js_string(n),
+                                _ => String::new(),
+                            })
                             .collect();
                         let more = if n > 100 {
                             format!(", ... {} more items", n - 100)

@@ -20,6 +20,15 @@ use std::cmp::Ordering;
 /// a second.
 pub const MAX_BITS: u64 = 1 << 20;
 
+/// Why text didn't parse as a BigInt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ParseError {
+    /// Not an integer in the expected syntax.
+    Invalid,
+    /// An integer, but bigger than [`MAX_BITS`].
+    TooBig,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct BigInt {
     neg: bool,
@@ -245,6 +254,62 @@ fn shr_mag(a: &[u32], s: u64) -> (Vec<u32>, bool) {
     (out, lost)
 }
 
+/// Digits of `mag` (below `pows[k]`^2) into `out`, left-padded with zeros
+/// to `pad` digits when it is a lower half.
+#[allow(clippy::too_many_arguments)]
+fn format_rec(
+    mag: &[u32],
+    k: usize,
+    pad: Option<usize>,
+    pows: &[Vec<u32>],
+    chunk: usize,
+    radix: u32,
+    pow: u32,
+    out: &mut Vec<u8>,
+) {
+    if mag.len() <= 24 || k == 0 {
+        let mut digits: Vec<u8> = Vec::new();
+        let mut cur = mag.to_vec();
+        while !cur.is_empty() {
+            let (q, mut r) = divrem_small(&cur, pow);
+            cur = q;
+            for _ in 0..chunk {
+                if cur.is_empty() && r == 0 {
+                    break;
+                }
+                let d = (r % radix) as u8;
+                r /= radix;
+                digits.push(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+            }
+        }
+        if let Some(w) = pad {
+            while digits.len() < w {
+                digits.push(b'0');
+            }
+        }
+        digits.reverse();
+        out.extend_from_slice(&digits);
+        return;
+    }
+    let width = chunk << k;
+    if cmp_mag(mag, &pows[k]) == Ordering::Less {
+        format_rec(mag, k - 1, pad, pows, chunk, radix, pow, out);
+        return;
+    }
+    let (q, r) = divrem_mag(mag, &pows[k]);
+    format_rec(
+        &q,
+        k - 1,
+        pad.map(|w| w - width),
+        pows,
+        chunk,
+        radix,
+        pow,
+        out,
+    );
+    format_rec(&r, k - 1, Some(width), pows, chunk, radix, pow, out);
+}
+
 fn digit_val(c: u8) -> Option<u32> {
     match c {
         b'0'..=b'9' => Some((c - b'0') as u32),
@@ -365,10 +430,24 @@ impl BigInt {
     }
 
     /// Digits in `radix` (2 to 36) with no sign or prefix; None if a
-    /// character isn't a digit or there are none.
+    /// character isn't a digit, there are none, or the number would be
+    /// bigger than [`MAX_BITS`].
     pub fn parse_digits(s: &[u8], radix: u32) -> Option<BigInt> {
-        if s.is_empty() {
-            return None;
+        BigInt::parse_digits_checked(s, radix).ok()
+    }
+
+    /// [`BigInt::parse_digits`], telling a number that is too big
+    /// (checked before any work) from text that isn't one.
+    pub fn parse_digits_checked(s: &[u8], radix: u32) -> Result<BigInt, ParseError> {
+        if s.is_empty() || s.iter().any(|&c| digit_val(c).is_none_or(|d| d >= radix)) {
+            return Err(ParseError::Invalid);
+        }
+        let first = s.iter().position(|&c| c != b'0').unwrap_or(s.len());
+        let s = &s[first..];
+        // each digit after the first adds at least floor(log2(radix)) bits
+        let per = 31 - radix.leading_zeros() as u64;
+        if (s.len() as u64).saturating_sub(1) * per >= MAX_BITS {
+            return Err(ParseError::TooBig);
         }
         // as many digits per step as fit in a limb
         let mut chunk = 1usize;
@@ -381,8 +460,7 @@ impl BigInt {
         for part in s.chunks(chunk) {
             let mut v = 0u64;
             for &c in part {
-                let d = digit_val(c).filter(|&d| d < radix)?;
-                v = v * radix as u64 + d as u64;
+                v = v * radix as u64 + digit_val(c).unwrap_or(0) as u64;
             }
             let mul = (radix as u64).pow(part.len() as u32);
             // mag = mag * mul + v
@@ -397,16 +475,22 @@ impl BigInt {
                 carry >>= 32;
             }
         }
-        Some(BigInt::make(false, mag))
+        Ok(BigInt::make(false, mag))
     }
 
     /// StringToBigInt: whitespace around, then a decimal integer with an
     /// optional sign, or a `0x`/`0o`/`0b` integer. The empty string is
     /// 0n. None when the text isn't one (`BigInt("1.5")` is a SyntaxError).
     pub fn parse_js(text: &str) -> Option<BigInt> {
+        BigInt::parse_js_checked(text).ok()
+    }
+
+    /// [`BigInt::parse_js`], telling a number that is too big from text
+    /// that isn't one.
+    pub fn parse_js_checked(text: &str) -> Result<BigInt, ParseError> {
         let t = text.trim_matches(crate::numfmt::is_js_whitespace);
         if t.is_empty() {
-            return Some(BigInt::zero());
+            return Ok(BigInt::zero());
         }
         let b = t.as_bytes();
         if b.len() > 2 && b[0] == b'0' {
@@ -417,7 +501,7 @@ impl BigInt {
                 _ => 0,
             };
             if radix != 0 {
-                return BigInt::parse_digits(&b[2..], radix);
+                return BigInt::parse_digits_checked(&b[2..], radix);
             }
         }
         let (neg, digits) = match b[0] {
@@ -425,41 +509,51 @@ impl BigInt {
             b'+' => (false, &b[1..]),
             _ => (false, b),
         };
-        let mut r = BigInt::parse_digits(digits, 10)?;
+        let mut r = BigInt::parse_digits_checked(digits, 10)?;
         r.neg = neg && !r.is_zero();
-        Some(r)
+        Ok(r)
     }
 
     /// The digits in `radix` (2 to 36), lowercase, with a `-` sign.
+    ///
+    /// Divide and conquer: split by radix^(c·2^k) (c digits fit in a
+    /// limb) and format both halves, so most of the work is Knuth
+    /// division's multiply-adds rather than one hardware division per
+    /// limb per output chunk; a number of [`MAX_BITS`] formats in a
+    /// fraction of a second.
     pub fn to_string_radix(&self, radix: u32) -> String {
         if self.is_zero() {
             return "0".into();
         }
-        let mut chunk = 1u32;
+        let mut chunk = 1usize;
         let mut pow = radix as u64;
         while pow * radix as u64 <= u32::MAX as u64 {
             pow *= radix as u64;
             chunk += 1;
         }
-        let mut digits: Vec<u8> = Vec::new();
-        let mut cur = self.mag.clone();
-        while !cur.is_empty() {
-            let (q, mut r) = divrem_small(&cur, pow as u32);
-            cur = q;
-            for _ in 0..chunk {
-                if cur.is_empty() && r == 0 {
-                    break;
-                }
-                let d = (r % radix) as u8;
-                r /= radix;
-                digits.push(if d < 10 { b'0' + d } else { b'a' + d - 10 });
-            }
+        // pows[k] = radix^(chunk * 2^k), up to the first whose square
+        // exceeds the number
+        let mut pows: Vec<Vec<u32>> = vec![vec![pow as u32]];
+        while bit_len_mag(pows.last().unwrap()) * 2 <= self.bit_len() + 1 {
+            let p = pows.last().unwrap();
+            let sq = mul_mag(p, p);
+            pows.push(sq);
         }
+        let mut out: Vec<u8> = Vec::new();
         if self.neg {
-            digits.push(b'-');
+            out.push(b'-');
         }
-        digits.reverse();
-        String::from_utf8(digits).unwrap_or_default()
+        format_rec(
+            &self.mag,
+            pows.len() - 1,
+            None,
+            &pows,
+            chunk,
+            radix,
+            pow as u32,
+            &mut out,
+        );
+        String::from_utf8(out).unwrap_or_default()
     }
 
     pub fn neg(&self) -> BigInt {
@@ -816,6 +910,36 @@ mod tests {
         assert_eq!(b("5").cmp_f64(5.5), Some(Ordering::Less));
         assert_eq!(b("-5").cmp_f64(-5.5), Some(Ordering::Greater));
         assert_eq!(b("5").cmp_f64(f64::NAN), None);
+    }
+
+    #[test]
+    fn big_round_trips() {
+        // the divide-and-conquer formatter against the digit parser, with
+        // runs of zeros inside the lower halves
+        for (base, e) in [("3", 5000), ("10", 3000), ("-7", 2001), ("2", 4099)] {
+            let x = b(base).pow(&BigInt::from_u64(e)).unwrap();
+            let y = x.add(&b("1")).unwrap();
+            for v in [x, y] {
+                for radix in [2, 10, 16, 36] {
+                    let s = v.to_string_radix(radix);
+                    let back = BigInt::parse_digits(s.trim_start_matches('-').as_bytes(), radix);
+                    let back = back.unwrap();
+                    assert_eq!(if v.is_negative() { back.neg() } else { back }, v);
+                }
+            }
+        }
+        assert_eq!(
+            b("10").pow(&b("100")).unwrap().to_string_radix(10).len(),
+            101
+        );
+        let huge = "9".repeat(400_000);
+        assert_eq!(BigInt::parse_js_checked(&huge), Err(ParseError::TooBig));
+        assert_eq!(
+            BigInt::parse_js_checked(&format!("{huge}x")),
+            Err(ParseError::Invalid)
+        );
+        let ok = format!("{}1", "0".repeat(2_000_000));
+        assert_eq!(BigInt::parse_js(&ok), Some(b("1")));
     }
 
     #[test]

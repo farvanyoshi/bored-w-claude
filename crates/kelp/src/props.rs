@@ -459,9 +459,11 @@ impl Vm {
         if let (Value::Obj(o), Value::Num(n)) = (v, k) {
             let i = *n as usize;
             if i as f64 == *n {
-                if let (Kind::TypedArray(_), Value::Num(x)) = (&self.heap.get(*o).kind, &val) {
-                    self.ta_write(*o, i, *x);
-                    return Ok(());
+                if let (Kind::TypedArray(t), Value::Num(_)) = (&self.heap.get(*o).kind, &val) {
+                    if !t.kind.is_bigint() {
+                        self.ta_write(*o, i, &val);
+                        return Ok(());
+                    }
                 }
                 let obj = self.heap.get_mut(*o);
                 if obj.elem_flags == WEC {

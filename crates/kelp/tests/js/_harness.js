@@ -36,6 +36,7 @@ function test(name, fn) {
 function show(v, depth = 0) {
   if (typeof v === "string") return JSON.stringify(v);
   if (typeof v === "symbol") return v.toString();
+  if (typeof v === "bigint") return `${v}n`;
   if (typeof v === "function") return `[Function ${v.name}]`;
   if (Object.is(v, -0)) return "-0";
   if (v === null || typeof v !== "object") return String(v);
