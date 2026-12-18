@@ -2744,6 +2744,30 @@ impl Parser {
     }
 }
 
+/// What direct eval code may use, from where it is called.
+#[derive(Clone, Debug, Default)]
+pub struct EvalOpts {
+    /// The caller is strict code.
+    pub strict: bool,
+    pub new_target: bool,
+    pub super_prop: bool,
+    pub super_call: bool,
+    /// Called in a class field initializer: `arguments` is an error.
+    pub field_init: bool,
+    /// The private names of the enclosing classes (without `#`).
+    pub privates: Vec<Name>,
+}
+
+/// Parse direct eval code.
+pub fn parse_eval(src: &str, opts: &EvalOpts) -> Result<Program, SyntaxError> {
+    let _entry = crate::stack::Entry::new();
+    let mut p = Parser::new(src)?;
+    p.strict = opts.strict;
+    let program = p.parse_program()?;
+    crate::early::check_eval(&program, opts)?;
+    Ok(program)
+}
+
 pub fn parse(src: &str) -> Result<Program, SyntaxError> {
     let _entry = crate::stack::Entry::new();
     let program = Parser::new(src)?.parse_program()?;

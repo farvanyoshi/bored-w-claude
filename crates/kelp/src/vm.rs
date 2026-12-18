@@ -125,6 +125,7 @@ macro_rules! intrinsics {
 }
 
 intrinsics!(
+    eval_fn,
     object_proto,
     function_proto,
     array_proto,
@@ -2096,6 +2097,125 @@ impl Vm {
                         let v = self.make_closure(&c, fi);
                         self.stack.push(v);
                     }
+                    Op::CallEval(argc, i) => {
+                        let argc = argc as usize;
+                        let fpos = self.stack.len() - argc - 2;
+                        if matches!(self.stack[fpos], Value::Obj(o) if o == self.realm.eval_fn) {
+                            let arg = if argc > 0 {
+                                self.stack[fpos + 2].clone()
+                            } else {
+                                Value::Undefined
+                            };
+                            self.stack.truncate(fpos);
+                            let site = code.evals[i as usize].clone();
+                            match tri!(self.direct_eval(fi, arg, &site)) {
+                                None => continue 'outer,
+                                Some(v) => self.stack.push(v),
+                            }
+                        } else {
+                            match tri!(self.call_at(fpos, argc)) {
+                                None => continue 'outer,
+                                Some(v) => self.stack.push(v),
+                            }
+                        }
+                    }
+                    Op::CallEvalSpread(i) => {
+                        let arr = pop!();
+                        let args = self.array_items(&arr);
+                        let n = args.len();
+                        let fpos = self.stack.len() - 2;
+                        if matches!(self.stack[fpos], Value::Obj(o) if o == self.realm.eval_fn) {
+                            let arg = args.into_iter().next().unwrap_or(Value::Undefined);
+                            self.stack.truncate(fpos);
+                            let site = code.evals[i as usize].clone();
+                            match tri!(self.direct_eval(fi, arg, &site)) {
+                                None => continue 'outer,
+                                Some(v) => self.stack.push(v),
+                            }
+                        } else {
+                            self.stack.extend(args);
+                            match tri!(self.call_at(fpos, n)) {
+                                None => continue 'outer,
+                                Some(v) => self.stack.push(v),
+                            }
+                        }
+                    }
+                    Op::NewNullObject => {
+                        let o = self.new_object_with_proto(None);
+                        self.stack.push(Value::Obj(o));
+                    }
+                    Op::EvalCheckGlobal(c, is_fn) => {
+                        let name = Self::const_str(&code, c);
+                        if self.global_lex.contains_key(&name) {
+                            tri!(self.throw::<()>(
+                                ErrKind::Syntax,
+                                format!("Identifier '{name}' has already been declared")
+                            ));
+                        }
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        let ext = self.heap.get(g).extensible;
+                        let ok = match self.get_own(g, &k) {
+                            None => ext,
+                            Some(p) => {
+                                !is_fn
+                                    || p.configurable()
+                                    || (matches!(p.slot, Slot::Data(_))
+                                        && p.writable()
+                                        && p.enumerable())
+                            }
+                        };
+                        if !ok {
+                            tri!(self.type_error::<()>(format!("Cannot declare global '{name}'")));
+                        }
+                    }
+                    Op::EvalDeclareGlobal(c, is_fn) => {
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        let own = self.get_own(g, &k);
+                        if is_fn {
+                            let v = pop!();
+                            let flags = match &own {
+                                Some(p) if !p.configurable() => p.flags,
+                                _ => WRITABLE | ENUMERABLE | CONFIGURABLE,
+                            };
+                            self.heap.get_mut(g).props.insert(k, Prop::data(v, flags));
+                        } else if own.is_none() {
+                            self.heap.get_mut(g).props.insert(
+                                k,
+                                Prop::data(Value::Undefined, WRITABLE | ENUMERABLE | CONFIGURABLE),
+                            );
+                        }
+                    }
+                    Op::EvalDeclareAnnexB(c) => {
+                        let name = Self::const_str(&code, c);
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if !self.global_lex.contains_key(&name)
+                            && self.get_own(g, &k).is_none()
+                            && self.heap.get(g).extensible
+                        {
+                            self.heap.get_mut(g).props.insert(
+                                k,
+                                Prop::data(Value::Undefined, WRITABLE | ENUMERABLE | CONFIGURABLE),
+                            );
+                        }
+                    }
+                    Op::EvalDeclareObj(c, is_fn) => {
+                        let o = pop!();
+                        let k = Self::const_key(&code, c);
+                        if let Value::Obj(o) = o {
+                            if is_fn {
+                                let v = pop!();
+                                self.heap.get_mut(o).props.insert(k, Prop::data(v, WEC));
+                            } else if self.get_own(o, &k).is_none() {
+                                self.heap
+                                    .get_mut(o)
+                                    .props
+                                    .insert(k, Prop::data(Value::Undefined, WEC));
+                            }
+                        }
+                    }
                     Op::Call(argc) => {
                         let argc = argc as usize;
                         let fpos = self.stack.len() - argc - 2;
@@ -2159,6 +2279,12 @@ impl Vm {
                         }
                         let r = tri!(self.construct(&Value::Obj(sup), &args, nt));
                         self.frames[fi].this = r.clone();
+                        // `super()` in direct eval code binds the caller's `this`
+                        let mut j = fi;
+                        while j > 0 && self.frames[j].code.is_eval {
+                            j -= 1;
+                            self.frames[j].this = r.clone();
+                        }
                         let fields = func.and_then(|f| match &self.heap.get(f).kind {
                             Kind::Closure(c) => c.fields,
                             _ => None,
@@ -3219,6 +3345,81 @@ impl Vm {
             Err(e) => {
                 return self.throw(ErrKind::Syntax, format!("{} ({}:{})", e.msg, file, e.line))
             }
+        };
+        self.run_code(code)
+    }
+
+    /// Direct eval of `arg` from frame `fi`: push a frame running the
+    /// code in the caller's environment, with its `this`, function and
+    /// `new.target` (`None`), or return a non-string `arg` as it is.
+    fn direct_eval(
+        &mut self,
+        fi: usize,
+        arg: Value,
+        site: &Rc<crate::compiler::EvalSite>,
+    ) -> Result<Option<Value>, Value> {
+        let Value::Str(s) = arg else {
+            return Ok(Some(arg));
+        };
+        let src = s.to_rust();
+        let prog = match crate::parser::parse_eval(&src, &site.opts) {
+            Ok(p) => p,
+            Err(e) => {
+                return self.throw(
+                    ErrKind::Syntax,
+                    format!("{} (eval:{}:{})", e.msg, e.line, e.col),
+                )
+            }
+        };
+        let code = match crate::compiler::compile_eval(&prog, site, "eval") {
+            Ok(c) => c,
+            Err(e) => return self.throw(ErrKind::Syntax, format!("{} (eval:{})", e.msg, e.line)),
+        };
+        let caller = &self.frames[fi];
+        let (env, this, func, nt) = (
+            caller.env,
+            caller.this.clone(),
+            caller.func,
+            caller.new_target,
+        );
+        let fpos = self.stack.len();
+        self.stack.push(Value::Undefined);
+        self.stack.push(this.clone());
+        for _ in 0..code.nlocals {
+            self.stack.push(Value::Undefined);
+        }
+        self.frames.push(Frame {
+            code,
+            pc: 0,
+            base: fpos + 2,
+            env,
+            this,
+            func,
+            new_target: nt,
+            args: None,
+            tries: Vec::new(),
+            construct: false,
+            stop: false,
+            gen: None,
+        });
+        Ok(None)
+    }
+
+    /// Indirect eval: `src` as eval code in the global scope.
+    pub fn indirect_eval(&mut self, src: &str) -> JsResult {
+        let site = crate::compiler::EvalSite::global();
+        let prog = match crate::parser::parse_eval(src, &site.opts) {
+            Ok(p) => p,
+            Err(e) => {
+                return self.throw(
+                    ErrKind::Syntax,
+                    format!("{} (eval:{}:{})", e.msg, e.line, e.col),
+                )
+            }
+        };
+        let code = match crate::compiler::compile_eval(&prog, &site, "eval") {
+            Ok(c) => c,
+            Err(e) => return self.throw(ErrKind::Syntax, format!("{} (eval:{})", e.msg, e.line)),
         };
         self.run_code(code)
     }

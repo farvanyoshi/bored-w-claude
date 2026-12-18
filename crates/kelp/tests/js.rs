@@ -111,6 +111,7 @@ js_tests!(
     annexb,
     proxy,
     with_stmt,
+    eval_code,
 );
 
 /// Every native that builds a string keeps to the VM's length limit

@@ -252,20 +252,21 @@ test("strict mode keeps block scope only", () => {
   })();
 });
 
+let annexbLex = 5;
 test("global code", () => {
   const ev = eval;
   ev("var before = typeof gf; { function gf() { return 1; } }");
   eq(ev("before"), "undefined");
   eq(ev("gf()"), 1);
   eq(ev("Object.getOwnPropertyDescriptor(this, 'gf') !== undefined"), true);
-  // a top-level let of the same name stops the hoisting
-  ev("let gl = 1; { function gl() {} }");
-  eq(ev("gl"), 1);
-  // a lexical binding made by an earlier script stops it too
-  ev("let gm = 5;");
-  ev("{ function gm() {} }");
-  eq(ev("gm"), 5);
-  eq(ev("Object.prototype.hasOwnProperty.call(this, 'gm')"), false);
+  // a top-level let of the same name stops the hoisting (eval code's
+  // `let` is its own, not a global binding)
+  eq(ev("let gl = 1; { function gl() {} } gl"), 1);
+  eq(ev("typeof gl"), "undefined");
+  // a global lexical binding made by a script stops it too
+  ev("{ function annexbLex() {} }");
+  eq(annexbLex, 5);
+  eq(ev("Object.prototype.hasOwnProperty.call(this, 'annexbLex')"), false);
 });
 
 test("global code in an if", () => {

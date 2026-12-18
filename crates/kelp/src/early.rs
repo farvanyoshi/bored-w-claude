@@ -34,6 +34,21 @@ pub fn check_program(p: &Program) -> R {
     c.body(&p.body, &[], true)
 }
 
+/// Check direct eval code, which may use what its caller allows.
+pub fn check_eval(p: &Program, o: &crate::parser::EvalOpts) -> R {
+    let mut c = Checker::new(p.strict);
+    c.home = Home {
+        super_prop: o.super_prop,
+        super_call: o.super_call,
+        new_target: o.new_target,
+    };
+    c.in_field_init = o.field_init;
+    if !o.privates.is_empty() {
+        c.privates.push(o.privates.iter().cloned().collect());
+    }
+    c.body(&p.body, &[], true)
+}
+
 /// Check a module's body (its top-level declarations are checked by the
 /// parser, together with the imports and exports).
 pub fn check_module(m: &Module) -> R {

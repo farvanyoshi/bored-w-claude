@@ -165,7 +165,7 @@ fn eval(vm: &mut Vm, c: &Call) -> JsResult {
     let Value::Str(s) = c.arg(0) else {
         return Ok(c.arg(0));
     };
-    vm.eval_script(&s.to_rust(), "eval", true)
+    vm.indirect_eval(&s.to_rust())
 }
 
 fn queue_microtask(vm: &mut Vm, c: &Call) -> JsResult {
@@ -349,7 +349,10 @@ pub fn install(vm: &mut Vm) {
         ("print", 1, console_log),
     ];
     for (n, l, f) in fns {
-        vm.method(g, n, l, f);
+        let m = vm.method(g, n, l, f);
+        if n == "eval" {
+            vm.realm.eval_fn = m;
+        }
     }
     let con = vm.new_object();
     for lvl in [
