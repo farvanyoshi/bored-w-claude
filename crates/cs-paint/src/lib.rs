@@ -1819,6 +1819,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stretched_fence_is_painted_over_the_whole_row() {
+        if db().faces.is_empty() {
+            return;
+        }
+        let f = render(
+            "<body style='margin:0;background:#fff;font:20px sans-serif'>\
+             <math><mrow><mo>[</mo><mfrac><mi>a</mi><mi>b</mi></mfrac></mrow></math>",
+            80,
+            60,
+            None,
+        );
+        // the bracket's bar spans the fraction's height: ink near both ends
+        let col_has_ink =
+            |y0: u32, y1: u32| (0..12).any(|x| (y0..y1).any(|y| rgb(&f, x, y)[0] < 128));
+        let rows: Vec<u32> = (0..60)
+            .filter(|&y| (0..12).any(|x| rgb(&f, x, y)[0] < 128))
+            .collect();
+        let (lo, hi) = (*rows.first().unwrap(), *rows.last().unwrap());
+        assert!(hi - lo >= 24, "tall bracket: {lo}..{hi}");
+        assert!(col_has_ink(lo, lo + 3) && col_has_ink(hi - 2, hi + 1));
+    }
+
+    #[test]
     fn radial_gradient_ellipse_and_position() {
         // an ellipse farthest-side at the left edge: the radii are w and h/2
         let f = render(

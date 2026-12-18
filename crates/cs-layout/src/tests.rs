@@ -1203,6 +1203,114 @@ fn msqrt_makes_room_for_the_radical() {
 }
 
 #[test]
+fn mroot_puts_a_smaller_index_in_the_radicals_upper_left() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page(
+        "<math><mroot id=q><mi id=a>x</mi><mn id=n>3</mn></mroot></math>\
+         <math><msqrt id=s><mi id=b>x</mi></msqrt></math>",
+    );
+    let (q, a, n) = (boxes(&d, &r, "q"), boxes(&d, &r, "a"), boxes(&d, &r, "n"));
+    let (s, b) = (boxes(&d, &r, "s"), boxes(&d, &r, "b"));
+    assert!(n.h < a.h, "the index is smaller: {n:?} {a:?}");
+    assert!(
+        n.x < a.x - 3.0,
+        "the index is left of the base: {n:?} {a:?}"
+    );
+    assert!(n.bottom() < a.y + a.h * 0.75, "and raised: {n:?} {a:?}");
+    assert!(n.y >= q.y - 0.01, "inside the root's box: {q:?} {n:?}");
+    assert!((q.right() - a.right()).abs() < 0.01);
+    assert!(
+        a.x - q.x > b.x - s.x,
+        "room for the index before the radical: {} {}",
+        a.x - q.x,
+        b.x - s.x
+    );
+    let mut lines = 0;
+    r.walk(&mut |fr| {
+        if let FragKind::Svg(sc) = &fr.kind {
+            lines += sc.items.len();
+        }
+    });
+    assert!(lines >= 2, "a radical for each root: {lines}");
+}
+
+#[test]
+fn mroot_without_an_index_is_an_mrow() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page("<math><mroot id=q><mi id=a>x</mi></mroot></math>");
+    let (q, a) = (boxes(&d, &r, "q"), boxes(&d, &r, "a"));
+    assert!((q.w - a.w).abs() < 0.01, "{q:?} {a:?}");
+}
+
+#[test]
+fn fences_stretch_to_the_height_of_their_row() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page(
+        "<math><mrow><mo id=l>(</mo><mfrac><mi id=n>a</mi><mi id=m>b</mi></mfrac><mo id=r>)</mo></mrow></math>\
+         <math><mrow><mo id=l2>(</mo><mi>x</mi><mo id=r2>)</mo></mrow></math>\
+         <math><mrow><mo id=l3 stretchy=false>(</mo><mfrac><mi>a</mi><mi>b</mi></mfrac><mo>)</mo></mrow></math>",
+    );
+    let (l, n, m) = (boxes(&d, &r, "l"), boxes(&d, &r, "n"), boxes(&d, &r, "m"));
+    let (l2, l3) = (boxes(&d, &r, "l2"), boxes(&d, &r, "l3"));
+    let (lo, hi) = (n.y, m.bottom());
+    assert!(
+        l.y <= lo + 0.5 && l.bottom() >= hi - 0.5,
+        "covers the fraction: {l:?} {n:?} {m:?}"
+    );
+    assert!(l.h > l2.h + 3.0, "taller than a plain paren: {l:?} {l2:?}");
+    assert!(
+        (l3.h - l2.h).abs() < 0.01,
+        "stretchy=false keeps the glyph: {l3:?}"
+    );
+    let rr = boxes(&d, &r, "r");
+    assert!(
+        (rr.y - l.y).abs() < 0.01 && (rr.h - l.h).abs() < 0.01,
+        "both fences match"
+    );
+    let _ = boxes(&d, &r, "r2");
+    let mut drawn = 0;
+    r.walk(&mut |fr| {
+        if let FragKind::Svg(sc) = &fr.kind {
+            drawn += sc.items.len();
+        }
+    });
+    assert!(
+        drawn >= 3,
+        "the stretched fences (and the rule) are drawn: {drawn}"
+    );
+}
+
+#[test]
+fn every_fence_kind_is_drawn_when_stretched() {
+    if !has_fonts() {
+        return;
+    }
+    for f in [
+        "(", ")", "[", "]", "{", "}", "|", "\u{2016}", "\u{27e8}", "\u{27e9}", "\u{230a}",
+        "\u{2309}",
+    ] {
+        let (d, r) = math_page(&format!(
+            "<math><mrow><mo id=f>{f}</mo><mfrac><mi>a</mi><mi>b</mi></mfrac></mrow></math>"
+        ));
+        let b = boxes(&d, &r, "f");
+        assert!(b.h > 20.0, "{f}: {b:?}");
+        let mut polys = 0;
+        r.walk(&mut |fr| {
+            if let FragKind::Svg(sc) = &fr.kind {
+                polys += sc.items.iter().map(|i| i.polys.len()).sum::<usize>();
+            }
+        });
+        assert!(polys >= 2, "{f}: the fence and the rule are drawn: {polys}");
+    }
+}
+
+#[test]
 fn unknown_math_elements_lay_out_as_mrow() {
     if !has_fonts() {
         return;
