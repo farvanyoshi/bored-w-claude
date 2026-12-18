@@ -1704,7 +1704,7 @@ impl Vm {
                     Op::WithDelete(c, t) => {
                         if let Value::Obj(o) = pop!() {
                             let k = Self::const_key(&code, c);
-                            let r = self.env_obj_delete(o, &k);
+                            let r = tri!(self.env_obj_delete(o, &k));
                             self.stack.push(Value::Bool(r));
                             pc = t as usize;
                         }
@@ -3227,7 +3227,7 @@ impl Vm {
     }
 
     fn env_obj_has(&mut self, o: ObjRef, k: &PropKey) -> Result<bool, Value> {
-        Ok(self.has_property(o, k))
+        self.has_property(o, k)
     }
 
     fn env_obj_get(&mut self, o: ObjRef, k: &PropKey) -> JsResult {
@@ -3238,7 +3238,7 @@ impl Vm {
         self.set_prop(o, k, v, &Value::Obj(o))
     }
 
-    fn env_obj_delete(&mut self, o: ObjRef, k: &PropKey) -> bool {
+    fn env_obj_delete(&mut self, o: ObjRef, k: &PropKey) -> Result<bool, Value> {
         self.delete_prop(o, k)
     }
 

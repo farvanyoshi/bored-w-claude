@@ -198,3 +198,18 @@ test("strict mode rejects with", () => {
   throws(SyntaxError, () => new Function("'use strict'; with ({}) {}"));
   throws(SyntaxError, () => eval("with ({}) function f() {}"));
 });
+
+test("a proxy's has and deleteProperty traps run, and their errors propagate", () => {
+  var log = [];
+  var p = new Proxy({ a: 1 }, {
+    has(t, k) { log.push("has " + String(k)); if (k === "boom") throw new TypeError("has"); return k in t; },
+    deleteProperty(t, k) { log.push("delete " + String(k)); throw new RangeError("delete"); },
+  });
+  with (p) {
+    eq(a, 1);
+    throws(TypeError, () => boom);
+    throws(RangeError, () => { delete a; });
+  }
+  eq(log.indexOf("has a") >= 0, true);
+  eq(log.indexOf("delete a") >= 0, true);
+});
