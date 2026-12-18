@@ -758,6 +758,7 @@ impl Vm {
                 Kind::Closure(c) => c.code.is_constructor(),
                 Kind::Native(n) => n.ctor,
                 Kind::Bound(b) => self.is_constructor(&Value::Obj(b.target)),
+                Kind::Proxy(p) => p.ctor,
                 _ => false,
             },
             _ => false,
@@ -942,6 +943,7 @@ impl Vm {
                 ba.extend_from_slice(args);
                 self.call(&Value::Obj(t), bt, &ba)
             }
+            Kind::Proxy(p) if p.callable => self.proxy_call(fo, this, args),
             _ => {
                 let d = self.describe(f);
                 self.type_error(format!("{d} is not a function"))
@@ -987,6 +989,7 @@ impl Vm {
                 let nt2 = if nt == fo { t } else { nt };
                 self.construct(&Value::Obj(t), &ba, Some(nt2))
             }
+            Kind::Proxy(_) => self.proxy_construct(fo, args, nt),
             _ => self.type_error("not a constructor"),
         }
     }
@@ -1199,6 +1202,12 @@ impl Vm {
                 }
                 self.call_at(fpos, argc + n)
             }
+            Kind::Proxy(p) if p.callable => {
+                let args: Vec<Value> = self.stack.drain(fpos + 2..).collect();
+                let this = self.stack.pop().unwrap();
+                self.stack.pop();
+                self.proxy_call(fo, this, &args).map(Some)
+            }
             _ => {
                 self.stack.truncate(fpos);
                 let d = self.describe(&f);
@@ -1256,6 +1265,11 @@ impl Vm {
                 }
                 let nt2 = if nt == fo { t } else { nt };
                 self.construct_at(fpos, argc + n, Some(nt2))
+            }
+            Kind::Proxy(_) => {
+                let args: Vec<Value> = self.stack.drain(fpos + 2..).collect();
+                self.stack.truncate(fpos);
+                self.proxy_construct(fo, &args, nt).map(Some)
             }
             _ => unreachable!(),
         }
@@ -1698,7 +1712,7 @@ impl Vm {
                     Op::DeleteGlobal(c) => {
                         let k = Self::const_key(&code, c);
                         let g = self.global;
-                        let r = self.delete_prop(g, &k);
+                        let r = tri!(self.delete_prop(g, &k));
                         self.stack.push(Value::Bool(r));
                     }
                     Op::PushEnv(n) => {
@@ -2381,7 +2395,7 @@ impl Vm {
                             unreachable!()
                         };
                         let pk = tri!(self.to_property_key(&k));
-                        let r = self.has_property(oo, &pk);
+                        let r = tri!(self.has_property(oo, &pk));
                         self.stack.push(Value::Bool(r));
                     }
                     Op::InstanceOf => {
@@ -2535,7 +2549,7 @@ impl Vm {
                     }
                     Op::ForInNext(t) => {
                         let it = top!().as_obj().unwrap();
-                        match self.for_in_next(it) {
+                        match tri!(self.for_in_next(it)) {
                             Some(k) => self.stack.push(Value::Str(k)),
                             None => pc = t as usize,
                         }
@@ -3019,7 +3033,7 @@ impl Vm {
         }
         let g = self.global;
         let k = PropKey::Str(name.clone());
-        if self.has_property(g, &k) {
+        if self.has_property(g, &k)? {
             return self.get_prop(g, &k, &Value::Obj(g));
         }
         if throw {
@@ -3046,7 +3060,7 @@ impl Vm {
         }
         let g = self.global;
         let k = PropKey::Str(name.clone());
-        if !self.has_property(g, &k) {
+        if !self.has_property(g, &k)? {
             if strict {
                 return self.throw(ErrKind::Reference, format!("{name} is not defined"));
             }

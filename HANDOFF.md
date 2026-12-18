@@ -679,9 +679,10 @@ M10 (polish).
   Module evaluation promises are tracked in `ModState.evaluations`.
 
 **Known gaps:**
-- No `Proxy` in kelp: `localStorage.name = v`, `delete localStorage.name`
-  and new `dataset` keys are carried over at the end of the task (reads
-  through accessors are live). Stage 7 replaces this.
+- `localStorage.name = v`, `delete localStorage.name` and new `dataset`
+  keys are still carried over at the end of the task (reads through
+  accessors are live). kelp has `Proxy` now, so the wrappers can switch to
+  Proxy-like named access (A4-W2); not done yet.
 - The HTML parser's insertions while a page loads are not reported to
   observers.
 - A node removed from a watched subtree stops being reported to subtree
@@ -937,8 +938,31 @@ has every cause):
     `[[OwnPropertyKeys]]` details (`props.rs` handles get/set only);
   - early errors with escaped keywords;
   - `export default` naming corner cases.
+- **Proxy and Reflect: done** (`builtins/proxy.rs`; `built-ins/Proxy` 96.7%,
+  the 9 failures use `with`; `built-ins/Reflect` 100%; the 37 skipped
+  Proxy files need `$262.createRealm`). Design:
+  - `Kind::Proxy(ProxyData { target, handler, callable, ctor })`; revoking
+    clears target and handler. `Object::is_callable`, `Vm::is_constructor`,
+    `call`/`construct`/`call_at`/`construct_at` handle it.
+  - the generic, fallible internal methods live in `props.rs` and
+    `builtins/proxy.rs`: `get_prototype_of`, `set_prototype_of`,
+    `is_extensible`, `prevent_extensions`, `get_own_checked`
+    (`[[GetOwnProperty]]`), `define_from_desc` (`[[DefineOwnProperty]]`),
+    `has_property`, `get_prop`, `set_prop`, `delete_prop`, `own_keys`,
+    `is_array` (sees through proxies). They all return `Result`, with the
+    invariant checks of ECMA-262 10.5 in the `proxy_*` methods. Builtins
+    must call these and never read `Object::proto` or `extensible` of an
+    object that might be a proxy. The infallible `get_own`, `define_own`
+    and `define_data` are ordinary-object only.
+  - private names never reach a trap (a proxy keeps them in its own props).
+  - `console.log` of a proxy prints its target without running a trap.
+  - left: class field initialisation and private methods on a proxy
+    returned from a base constructor go through the compiler's ordinary
+    define (4 files); several Array methods (`copyWithin`, `reverse`,
+    `of`, species `create-proxy`) differ from the spec's step order;
+    `with` is rejected, so the `*-using-with` files fail.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
-  `crates/kelp/src/bin/test262.rs`: Proxy, BigInt, BigInt64 arrays,
+  `crates/kelp/src/bin/test262.rs`: BigInt, BigInt64 arrays,
   iterator helpers, explicit resource management, Temporal, Intl. Remove a
   feature from that list when you implement it.
 
@@ -1005,7 +1029,7 @@ the pages now match.
 | # | Difference from Chromium | Pages | Stage |
 |---|---|---|---|
 | W1 | ~~form controls: intrinsic sizes, baselines, `option` block, `<progress>`~~ fixed (text input `avg*size + (max-avg)`, textarea `cols`/`rows`, select widest option, checkbox/radio on the baseline, `<progress>` drawn) | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | done |
-| W2 | **Partly fixed**: form controls on the form (`form.a`, `form[0]`) and in `form.elements`/`document.forms`, with `RadioNodeList`, via kelp's `Vm::named_get` hook (`HostData::legacy_named`, set on form wrappers; overrides the prototype like `LegacyOverrideBuiltIns`). Left: new `dataset` keys, elements by id on `window` (need Proxy) | dom/attributes | 7 (Proxy) |
+| W2 | **Partly fixed**: form controls on the form (`form.a`, `form[0]`) and in `form.elements`/`document.forms`, with `RadioNodeList`, via kelp's `Vm::named_get` hook (`HostData::legacy_named`, set on form wrappers; overrides the prototype like `LegacyOverrideBuiltIns`). Left: new `dataset` keys, elements by id on `window` (kelp has Proxy now; cs-native doesn't use it yet) | dom/attributes | 7 |
 | ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
@@ -1015,7 +1039,7 @@ the pages now match.
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
 | W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |
 | ~~W11~~ | ~~`String.prototype.normalize` doesn't decompose (NFD/NFKD tables)~~ fixed (NFC, NFD, NFKC, NFKD from the UCD: `tools/gen_normalize.py` writes `normalize_data.rs`, `normalize.rs` runs UAX #15; the NormalizationTest conformance test passes all lines) | js/strings | done |
-| W12 | no BigInt, Proxy (ArrayBuffer, DataView and typed arrays now exist; the js/typed-arrays lines are gone) | js/numbers, js/proxy-reflect | 7 |
+| W12 | no BigInt (**Proxy fixed**: the js/proxy-reflect lines are gone; ArrayBuffer, DataView and typed arrays exist too) | js/numbers | 7 |
 | W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
 | W14 | fixed: sub/super shifts are size/5+1 and size/3+1; ascent and descent are whole pixels, half-leading floored above | layout/line-height | done |
 | W15 | fixed (same whole-pixel font metrics and floored half-leading as W14) | paint/backgrounds, paint/borders | done |

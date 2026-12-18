@@ -23,7 +23,7 @@ pub fn to_desc(vm: &mut Vm, d: &Value) -> Result<Desc, Value> {
     let o = *o;
     let mut r = Desc::default();
     let field = |vm: &mut Vm, k: &PropKey| -> Result<Option<Value>, Value> {
-        if vm.has_property(o, k) {
+        if vm.has_property(o, k)? {
             Ok(Some(vm.get_prop(o, k, &Value::Obj(o))?))
         } else {
             Ok(None)
@@ -75,6 +75,9 @@ fn namespace_define(vm: &mut Vm, o: ObjRef, key: &PropKey, d: &Desc) -> Result<b
 
 /// ValidateAndApplyPropertyDescriptor. Ok(false) when the change is not allowed.
 pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result<bool, Value> {
+    if matches!(vm.heap.get(o).kind, Kind::Proxy(_)) && !super::proxy::is_private(&key) {
+        return vm.proxy_define(o, key, d);
+    }
     if let Kind::Namespace(_) = vm.heap.get(o).kind {
         if let PropKey::Str(_) = key {
             return namespace_define(vm, o, &key, &d);
@@ -280,7 +283,7 @@ fn object_ctor(vm: &mut Vm, c: &Call) -> JsResult {
 /// Own enumerable string keys.
 fn enum_keys(vm: &mut Vm, o: ObjRef) -> Result<Vec<PropKey>, Value> {
     let mut out = Vec::new();
-    for k in vm.own_keys(o) {
+    for k in vm.own_keys(o)? {
         if matches!(k, PropKey::Str(_))
             && vm.get_own_checked(o, &k)?.is_some_and(|p| p.enumerable())
         {
@@ -303,8 +306,12 @@ fn values(vm: &mut Vm, c: &Call) -> JsResult {
     let ov = c.arg(0);
     let o = vm.to_object(&ov)?;
     let mut out = Vec::new();
-    for k in enum_keys(vm, o)? {
-        out.push(vm.get_prop(o, &k, &Value::Obj(o))?);
+    for k in vm.own_keys(o)? {
+        if matches!(k, PropKey::Str(_))
+            && vm.get_own_checked(o, &k)?.is_some_and(|p| p.enumerable())
+        {
+            out.push(vm.get_prop(o, &k, &Value::Obj(o))?);
+        }
     }
     Ok(Value::Obj(vm.new_array(out)))
 }
@@ -312,10 +319,14 @@ fn values(vm: &mut Vm, c: &Call) -> JsResult {
 fn entries(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
     let mut out = Vec::new();
-    for k in enum_keys(vm, o)? {
-        let v = vm.get_prop(o, &k, &Value::Obj(o))?;
-        let pair = vm.new_array(vec![k.to_value(), v]);
-        out.push(Value::Obj(pair));
+    for k in vm.own_keys(o)? {
+        if matches!(k, PropKey::Str(_))
+            && vm.get_own_checked(o, &k)?.is_some_and(|p| p.enumerable())
+        {
+            let v = vm.get_prop(o, &k, &Value::Obj(o))?;
+            let pair = vm.new_array(vec![k.to_value(), v]);
+            out.push(Value::Obj(pair));
+        }
     }
     Ok(Value::Obj(vm.new_array(out)))
 }
@@ -327,7 +338,7 @@ fn assign(vm: &mut Vm, c: &Call) -> JsResult {
             continue;
         }
         let s = vm.to_object(src)?;
-        for k in vm.own_keys(s) {
+        for k in vm.own_keys(s)? {
             // a page controls how many keys there are (F53)
             vm.tick()?;
             let Some(p) = vm.get_own_checked(s, &k)? else {
@@ -346,9 +357,9 @@ fn assign(vm: &mut Vm, c: &Call) -> JsResult {
 fn define_properties_impl(vm: &mut Vm, o: ObjRef, props: &Value) -> Result<(), Value> {
     let p = vm.to_object(props)?;
     let mut descs = Vec::new();
-    for k in vm.own_keys(p) {
+    for k in vm.own_keys(p)? {
         vm.tick()?;
-        let Some(pr) = vm.get_own(p, &k) else {
+        let Some(pr) = vm.get_own_checked(p, &k)? else {
             continue;
         };
         if !pr.enumerable() {
@@ -417,7 +428,7 @@ fn define_properties(vm: &mut Vm, c: &Call) -> JsResult {
 fn get_own_property_names(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
     let ks: Vec<Value> = vm
-        .own_keys(o)
+        .own_keys(o)?
         .into_iter()
         .filter(|k| matches!(k, PropKey::Str(_)))
         .map(|k| k.to_value())
@@ -428,7 +439,7 @@ fn get_own_property_names(vm: &mut Vm, c: &Call) -> JsResult {
 fn get_own_property_symbols(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
     let ks: Vec<Value> = vm
-        .own_keys(o)
+        .own_keys(o)?
         .into_iter()
         .filter(|k| matches!(k, PropKey::Sym(_)))
         .map(|k| k.to_value())
@@ -448,7 +459,7 @@ fn get_own_property_descriptor(vm: &mut Vm, c: &Call) -> JsResult {
 fn get_own_property_descriptors(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
     let r = vm.new_object();
-    for k in vm.own_keys(o) {
+    for k in vm.own_keys(o)? {
         if let Some(p) = vm.get_own_checked(o, &k)? {
             let d = from_desc(vm, &p);
             vm.define_data(r, k, d);
@@ -459,37 +470,63 @@ fn get_own_property_descriptors(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn get_prototype_of(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.arg(0))?;
-    Ok(vm.heap.get(o).proto.map(Value::Obj).unwrap_or(Value::Null))
+    Ok(vm
+        .get_prototype_of(o)?
+        .map(Value::Obj)
+        .unwrap_or(Value::Null))
 }
 
 fn set_prototype_of(vm: &mut Vm, c: &Call) -> JsResult {
     let v = c.arg(0);
+    if v.is_nullish() {
+        return vm.type_error("Object.setPrototypeOf called on null or undefined");
+    }
     let proto = match c.arg(1) {
         Value::Obj(p) => Some(p),
         Value::Null => None,
         _ => return vm.type_error("Object prototype may only be an Object or null"),
     };
     if let Value::Obj(o) = v {
-        // refuse cycles
-        let mut cur = proto;
-        while let Some(x) = cur {
-            if x == o {
-                return vm.type_error("Cyclic __proto__ value");
-            }
-            cur = vm.heap.get(x).proto;
+        if !vm.set_prototype_of(o, proto)? {
+            return vm.type_error("Cyclic __proto__ value or the object is not extensible");
         }
-        if !vm.heap.get(o).extensible && vm.heap.get(o).proto != proto {
-            return vm.type_error("#<Object> is not extensible");
-        }
-        vm.heap.get_mut(o).proto = proto;
-    } else if v.is_nullish() {
-        return vm.type_error("Object.setPrototypeOf called on null or undefined");
     }
     Ok(v)
 }
 
-fn set_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) {
-    let keys = vm.own_keys(o);
+/// SetIntegrityLevel through the generic internal methods (proxies).
+fn set_integrity_generic(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Value> {
+    if !vm.prevent_extensions(o)? {
+        return vm.type_error("Cannot prevent extensions");
+    }
+    for k in vm.own_keys(o)? {
+        let d = if frozen {
+            match vm.get_own_checked(o, &k)? {
+                None => continue,
+                Some(p) => Desc {
+                    configurable: Some(false),
+                    writable: matches!(p.slot, Slot::Data(_)).then_some(false),
+                    ..Desc::default()
+                },
+            }
+        } else {
+            Desc {
+                configurable: Some(false),
+                ..Desc::default()
+            }
+        };
+        if !define_from_desc(vm, o, k.clone(), d)? {
+            return vm.type_error(format!("Cannot redefine property: {}", key_name(&k)));
+        }
+    }
+    Ok(())
+}
+
+fn set_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Value> {
+    if vm.is_proxy(o) {
+        return set_integrity_generic(vm, o, frozen);
+    }
+    let keys = vm.own_keys(o)?;
     let is_array = matches!(vm.heap.get(o).kind, Kind::Array(_));
     for k in keys {
         if is_array && (k.as_index().is_some() || k == vm.names.length) {
@@ -511,6 +548,7 @@ fn set_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) {
             WRITABLE | ENUMERABLE
         };
     }
+    Ok(())
 }
 
 /// Typed array elements are never configurable-false, so a typed array
@@ -531,7 +569,7 @@ fn check_typed_array_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(
 fn freeze(vm: &mut Vm, c: &Call) -> JsResult {
     if let Value::Obj(o) = c.arg(0) {
         check_typed_array_integrity(vm, o, true)?;
-        set_integrity(vm, o, true);
+        set_integrity(vm, o, true)?;
     }
     Ok(c.arg(0))
 }
@@ -539,49 +577,51 @@ fn freeze(vm: &mut Vm, c: &Call) -> JsResult {
 fn seal(vm: &mut Vm, c: &Call) -> JsResult {
     if let Value::Obj(o) = c.arg(0) {
         check_typed_array_integrity(vm, o, false)?;
-        set_integrity(vm, o, false);
+        set_integrity(vm, o, false)?;
     }
     Ok(c.arg(0))
 }
 
-fn test_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> bool {
-    if vm.heap.get(o).extensible {
-        return false;
+fn test_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<bool, Value> {
+    if vm.is_extensible(o)? {
+        return Ok(false);
     }
-    for k in vm.own_keys(o) {
-        if let Some(p) = vm.get_own(o, &k) {
+    for k in vm.own_keys(o)? {
+        if let Some(p) = vm.get_own_checked(o, &k)? {
             if p.configurable() || (frozen && matches!(p.slot, Slot::Data(_)) && p.writable()) {
-                return false;
+                return Ok(false);
             }
         }
     }
-    true
+    Ok(true)
 }
 
 fn is_frozen(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Bool(match c.arg(0) {
-        Value::Obj(o) => test_integrity(vm, o, true),
+        Value::Obj(o) => test_integrity(vm, o, true)?,
         _ => true,
     }))
 }
 
 fn is_sealed(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Bool(match c.arg(0) {
-        Value::Obj(o) => test_integrity(vm, o, false),
+        Value::Obj(o) => test_integrity(vm, o, false)?,
         _ => true,
     }))
 }
 
 fn prevent_extensions(vm: &mut Vm, c: &Call) -> JsResult {
     if let Value::Obj(o) = c.arg(0) {
-        vm.heap.get_mut(o).extensible = false;
+        if !vm.prevent_extensions(o)? {
+            return vm.type_error("Cannot prevent extensions");
+        }
     }
     Ok(c.arg(0))
 }
 
 fn is_extensible(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Bool(match c.arg(0) {
-        Value::Obj(o) => vm.heap.get(o).extensible,
+        Value::Obj(o) => vm.is_extensible(o)?,
         _ => false,
     }))
 }
@@ -619,12 +659,12 @@ fn proto_is_prototype_of(vm: &mut Vm, c: &Call) -> JsResult {
         return Ok(Value::Bool(false));
     };
     let o = vm.to_object(&c.this)?;
-    let mut cur = vm.heap.get(v).proto;
+    let mut cur = vm.get_prototype_of(v)?;
     while let Some(x) = cur {
         if x == o {
             return Ok(Value::Bool(true));
         }
-        cur = vm.heap.get(x).proto;
+        cur = vm.get_prototype_of(x)?;
     }
     Ok(Value::Bool(false))
 }
@@ -644,17 +684,21 @@ pub fn object_to_string(vm: &mut Vm, c: &Call) -> JsResult {
         Value::Null => return Ok(Value::str("[object Null]")),
         v => {
             let o = vm.to_object(v)?;
-            let builtin = match &vm.heap.get(o).kind {
-                Kind::Array(_) => "Array",
-                Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => "Function",
-                Kind::Error => "Error",
-                Kind::Boolean(_) => "Boolean",
-                Kind::Number(_) => "Number",
-                Kind::String(_) => "String",
-                Kind::Date(_) => "Date",
-                Kind::RegExp(_) => "RegExp",
-                Kind::Arguments => "Arguments",
-                _ => "Object",
+            let builtin = if vm.is_array(&Value::Obj(o))? {
+                "Array"
+            } else {
+                match &vm.heap.get(o).kind {
+                    Kind::Proxy(_) if vm.heap.get(o).is_callable() => "Function",
+                    Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => "Function",
+                    Kind::Error => "Error",
+                    Kind::Boolean(_) => "Boolean",
+                    Kind::Number(_) => "Number",
+                    Kind::String(_) => "String",
+                    Kind::Date(_) => "Date",
+                    Kind::RegExp(_) => "RegExp",
+                    Kind::Arguments => "Arguments",
+                    _ => "Object",
+                }
             };
             let tk = PropKey::Sym(vm.sym.to_string_tag.clone());
             match vm.get_prop(o, &tk, &Value::Obj(o))? {
@@ -678,24 +722,24 @@ fn proto_value_of(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn proto_get_proto(vm: &mut Vm, c: &Call) -> JsResult {
     let o = vm.to_object(&c.this)?;
-    Ok(vm.heap.get(o).proto.map(Value::Obj).unwrap_or(Value::Null))
+    Ok(vm
+        .get_prototype_of(o)?
+        .map(Value::Obj)
+        .unwrap_or(Value::Null))
 }
 
 fn proto_set_proto(vm: &mut Vm, c: &Call) -> JsResult {
-    if let (Value::Obj(o), p) = (&c.this, c.arg(0)) {
-        match p {
-            Value::Obj(p) => {
-                let mut cur = Some(p);
-                while let Some(x) = cur {
-                    if x == *o {
-                        return vm.type_error("Cyclic __proto__ value");
-                    }
-                    cur = vm.heap.get(x).proto;
-                }
-                vm.heap.get_mut(*o).proto = Some(p);
-            }
-            Value::Null => vm.heap.get_mut(*o).proto = None,
-            _ => {}
+    if c.this.is_nullish() {
+        return vm.type_error("Object.prototype.__proto__ called on null or undefined");
+    }
+    let proto = match c.arg(0) {
+        Value::Obj(p) => Some(p),
+        Value::Null => None,
+        _ => return Ok(Value::Undefined),
+    };
+    if let Value::Obj(o) = &c.this {
+        if !vm.set_prototype_of(*o, proto)? {
+            return vm.type_error("Cyclic __proto__ value or the object is not extensible");
         }
     }
     Ok(Value::Undefined)

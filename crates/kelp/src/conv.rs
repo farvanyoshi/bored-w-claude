@@ -296,24 +296,19 @@ impl Vm {
         let Value::Obj(p) = proto else {
             return self.type_error("Function has non-object prototype in instanceof check");
         };
-        let mut cur = self.heap.get(*o).proto;
+        let mut cur = self.get_prototype_of(*o)?;
         let mut depth = 0;
         while let Some(x) = cur {
             if x == p {
                 return Ok(true);
             }
-            cur = self.heap.get(x).proto;
+            cur = self.get_prototype_of(x)?;
             depth += 1;
             if depth > 10_000 {
                 break;
             }
         }
         Ok(false)
-    }
-
-    /// IsArray (arrays only; no proxies).
-    pub fn is_array(&self, v: &Value) -> bool {
-        matches!(v, Value::Obj(o) if matches!(self.heap.get(*o).kind, Kind::Array(_)))
     }
 
     /// Strings of values for error messages and console output.
@@ -328,6 +323,17 @@ impl Vm {
             }
             Value::Obj(o) => {
                 let o = *o;
+                // a proxy is shown as its target; no trap runs
+                if let Kind::Proxy(p) = &self.heap.get(o).kind {
+                    // a chain of 100k nested proxies must not overflow the stack
+                    if !crate::stack::ok() {
+                        return "[Proxy]".into();
+                    }
+                    return match p.target {
+                        Some(t) => self.inspect(&Value::Obj(t), depth),
+                        None => "<Revoked Proxy>".into(),
+                    };
+                }
                 if depth > 2 {
                     return match &self.heap.get(o).kind {
                         Kind::Array(_) => "[Array]".into(),
@@ -457,7 +463,7 @@ impl Vm {
                         format!("Promise {{ {st} }}")
                     }
                     _ => {
-                        let keys = self.own_keys(o);
+                        let keys = self.ordinary_own_keys(o);
                         let mut parts = Vec::new();
                         for k in keys.into_iter().take(50) {
                             let Some(p) = self.get_own(o, &k) else {

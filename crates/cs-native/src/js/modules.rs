@@ -276,7 +276,7 @@ impl Js {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
-        for k in self.vm.own_keys(*o) {
+        for k in self.vm.own_keys(*o)? {
             let PropKey::Str(name) = &k else { continue };
             let name = name.to_rust();
             let addr = self.vm.get(v, &k)?;
@@ -324,7 +324,7 @@ impl Js {
             let mut scopes = Vec::new();
             let sv = self.vm.get_str(&m, "scopes")?;
             if let Value::Obj(so) = sv {
-                for k in self.vm.own_keys(so) {
+                for k in self.vm.own_keys(so)? {
                     let PropKey::Str(name) = &k else { continue };
                     let Ok(scope) = base.join(&name.to_rust()) else {
                         continue;

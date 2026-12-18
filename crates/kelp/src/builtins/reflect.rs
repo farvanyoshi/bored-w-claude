@@ -61,7 +61,7 @@ fn define_property(vm: &mut Vm, c: &Call) -> JsResult {
 fn delete_property(vm: &mut Vm, c: &Call) -> JsResult {
     let o = target(vm, c, "deleteProperty")?;
     let k = vm.to_property_key(&c.arg(1))?;
-    Ok(Value::Bool(vm.delete_prop(o, &k)))
+    Ok(Value::Bool(vm.delete_prop(o, &k)?))
 }
 
 fn get(vm: &mut Vm, c: &Call) -> JsResult {
@@ -97,7 +97,10 @@ fn get_own_property_descriptor(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn get_prototype_of(vm: &mut Vm, c: &Call) -> JsResult {
     let o = target(vm, c, "getPrototypeOf")?;
-    Ok(vm.heap.get(o).proto.map(Value::Obj).unwrap_or(Value::Null))
+    Ok(vm
+        .get_prototype_of(o)?
+        .map(Value::Obj)
+        .unwrap_or(Value::Null))
 }
 
 fn set_prototype_of(vm: &mut Vm, c: &Call) -> JsResult {
@@ -107,44 +110,29 @@ fn set_prototype_of(vm: &mut Vm, c: &Call) -> JsResult {
         Value::Null => None,
         _ => return vm.type_error("Object prototype may only be an Object or null"),
     };
-    if vm.heap.get(o).proto == proto {
-        return Ok(Value::Bool(true));
-    }
-    if !vm.heap.get(o).extensible {
-        return Ok(Value::Bool(false));
-    }
-    let mut cur = proto;
-    while let Some(x) = cur {
-        if x == o {
-            return Ok(Value::Bool(false));
-        }
-        cur = vm.heap.get(x).proto;
-    }
-    vm.heap.get_mut(o).proto = proto;
-    Ok(Value::Bool(true))
+    Ok(Value::Bool(vm.set_prototype_of(o, proto)?))
 }
 
 fn has(vm: &mut Vm, c: &Call) -> JsResult {
     let o = target(vm, c, "has")?;
     let k = vm.to_property_key(&c.arg(1))?;
-    Ok(Value::Bool(vm.has_property(o, &k)))
+    Ok(Value::Bool(vm.has_property(o, &k)?))
 }
 
 fn is_extensible(vm: &mut Vm, c: &Call) -> JsResult {
     let o = target(vm, c, "isExtensible")?;
-    Ok(Value::Bool(vm.heap.get(o).extensible))
+    Ok(Value::Bool(vm.is_extensible(o)?))
 }
 
 fn own_keys(vm: &mut Vm, c: &Call) -> JsResult {
     let o = target(vm, c, "ownKeys")?;
-    let keys: Vec<Value> = vm.own_keys(o).into_iter().map(|k| k.to_value()).collect();
+    let keys: Vec<Value> = vm.own_keys(o)?.into_iter().map(|k| k.to_value()).collect();
     Ok(Value::Obj(vm.new_array(keys)))
 }
 
 fn prevent_extensions(vm: &mut Vm, c: &Call) -> JsResult {
     let o = target(vm, c, "preventExtensions")?;
-    vm.heap.get_mut(o).extensible = false;
-    Ok(Value::Bool(true))
+    Ok(Value::Bool(vm.prevent_extensions(o)?))
 }
 
 pub fn install(vm: &mut Vm) {

@@ -50,7 +50,7 @@ typed arrays (Int8 to Float64, Uint8Clamped and Float16) and **ES modules**.
 - direct `eval` behaves as indirect `eval`;
 - no TDZ errors: `let` read early gives `undefined`;
 - BigInt literals become Numbers;
-- no Proxy, BigInt64Array/BigUint64Array (there is no BigInt), SharedArrayBuffer, Atomics, Intl or Temporal;
+- Proxy (with `Proxy.revocable`) and Reflect are complete (`builtins/proxy.rs`); no BigInt64Array/BigUint64Array (there is no BigInt), SharedArrayBuffer, Atomics, Intl or Temporal;
 - an ArrayBuffer is at most 1 GiB (`binary::MAX_BUFFER_LEN`), and the embedder's `Vm::would_exceed` can lower that.
 
 **Conformance:** 93.5% of runnable test262 files; see

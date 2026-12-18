@@ -59,8 +59,6 @@ const UNSUPPORTED_FEATURES: &[&str] = &[
     "Atomics.pause",
     "Atomics.waitAsync",
     // other unimplemented builtins and syntax
-    "Proxy",
-    "proxy-missing-checks",
     "BigInt",
     "Temporal",
     "ShadowRealm",
@@ -1691,10 +1689,10 @@ mod tests {
     #[test]
     fn skips() {
         let mut m = Meta {
-            features: vec!["Proxy".into()],
+            features: vec!["BigInt".into()],
             ..Meta::default()
         };
-        assert_eq!(skip_reason(&m).as_deref(), Some("feature Proxy"));
+        assert_eq!(skip_reason(&m).as_deref(), Some("feature BigInt"));
         m.features = vec!["Intl.Segmenter".into()];
         assert!(skip_reason(&m).is_some());
         m.features = vec!["generators".into()];

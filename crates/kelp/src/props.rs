@@ -4,6 +4,8 @@
 //! exotics.
 
 use crate::binary::canonical_numeric;
+use crate::builtins::object::Desc;
+use crate::builtins::proxy::is_private;
 use crate::object::*;
 use crate::value::*;
 use crate::vm::{ErrKind, JsResult, Vm};
@@ -81,6 +83,9 @@ impl Vm {
     /// namespace throws a ReferenceError for an export that is still
     /// uninitialised (`get_own` shows it as `undefined`).
     pub fn get_own_checked(&mut self, o: ObjRef, key: &PropKey) -> Result<Option<Prop>, Value> {
+        if matches!(self.heap.get(o).kind, Kind::Proxy(_)) && !is_private(key) {
+            return self.proxy_get_own(o, key);
+        }
         if let (Kind::Namespace(m), PropKey::Str(k)) = (&self.heap.get(o).kind, key) {
             let m = *m;
             if let Some(Value::Empty) = self.namespace_value(m, k) {
@@ -124,6 +129,9 @@ impl Vm {
                     }
                     continue;
                 }
+            }
+            if matches!(self.heap.get(c).kind, Kind::Proxy(_)) && !is_private(key) {
+                return self.proxy_get(c, key, receiver);
             }
             if let (Kind::Namespace(m), PropKey::Str(k)) = (&self.heap.get(c).kind, key) {
                 let m = *m;
@@ -295,6 +303,9 @@ impl Vm {
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
+            if !private && matches!(self.heap.get(c).kind, Kind::Proxy(_)) {
+                return self.proxy_set(c, key, val, receiver);
+            }
             if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
                 if let Some(n) = canonical_numeric(&key) {
                     if Some(c) == recv {
@@ -355,6 +366,24 @@ impl Vm {
             ));
         }
         let Some(r) = recv else { return Ok(false) };
+        if !private && matches!(self.heap.get(r).kind, Kind::Proxy(_)) {
+            // the receiver is a proxy: its [[GetOwnProperty]] and
+            // [[DefineOwnProperty]] traps decide
+            return match self.get_own_checked(r, &key)? {
+                Some(p) => match p.slot {
+                    Slot::Accessor(..) => Ok(false),
+                    Slot::Data(_) if !p.writable() => Ok(false),
+                    Slot::Data(_) => {
+                        let d = Desc {
+                            value: Some(val),
+                            ..Desc::default()
+                        };
+                        self.proxy_define(r, key, d)
+                    }
+                },
+                None => self.create_data_property(r, key, val),
+            };
+        }
         if let Some(p) = self.get_own(r, &key) {
             return match p.slot {
                 Slot::Accessor(..) => Ok(false),
@@ -620,7 +649,14 @@ impl Vm {
     }
 
     /// `[[Delete]]`.
-    pub fn delete_prop(&mut self, o: ObjRef, key: &PropKey) -> bool {
+    pub fn delete_prop(&mut self, o: ObjRef, key: &PropKey) -> Result<bool, Value> {
+        if matches!(self.heap.get(o).kind, Kind::Proxy(_)) && !is_private(key) {
+            return self.proxy_delete(o, key);
+        }
+        Ok(self.ordinary_delete(o, key))
+    }
+
+    fn ordinary_delete(&mut self, o: ObjRef, key: &PropKey) -> bool {
         if self.heap.get(o).lazy && Self::is_lazy_key(key) {
             self.materialize(o);
         }
@@ -670,7 +706,7 @@ impl Vm {
     pub fn delete_value(&mut self, v: &Value, key: &PropKey, strict: bool) -> Result<bool, Value> {
         match v {
             Value::Obj(o) => {
-                let r = self.delete_prop(*o, key);
+                let r = self.delete_prop(*o, key)?;
                 if !r && strict {
                     let d = self.describe(v);
                     return self.type_error(format!(
@@ -697,17 +733,20 @@ impl Vm {
     }
 
     /// `[[HasProperty]]`.
-    pub fn has_property(&mut self, o: ObjRef, key: &PropKey) -> bool {
+    pub fn has_property(&mut self, o: ObjRef, key: &PropKey) -> Result<bool, Value> {
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
+            if matches!(self.heap.get(c).kind, Kind::Proxy(_)) && !is_private(key) {
+                return self.proxy_has(c, key);
+            }
             if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
                 if let Some(n) = canonical_numeric(key) {
-                    return self.ta_is_valid(c, n);
+                    return Ok(self.ta_is_valid(c, n));
                 }
             }
             if self.get_own(c, key).is_some() {
-                return true;
+                return Ok(true);
             }
             cur = self.heap.get(c).proto;
             depth += 1;
@@ -715,12 +754,19 @@ impl Vm {
                 break;
             }
         }
-        false
+        Ok(false)
     }
 
     /// `[[OwnPropertyKeys]]`: integer keys ascending, then strings, then
     /// symbols, each in insertion order. Private names are hidden.
-    pub fn own_keys(&mut self, o: ObjRef) -> Vec<PropKey> {
+    pub fn own_keys(&mut self, o: ObjRef) -> Result<Vec<PropKey>, Value> {
+        if matches!(self.heap.get(o).kind, Kind::Proxy(_)) {
+            return self.proxy_own_keys(o);
+        }
+        Ok(self.ordinary_own_keys(o))
+    }
+
+    pub(crate) fn ordinary_own_keys(&mut self, o: ObjRef) -> Vec<PropKey> {
         if self.heap.get(o).lazy {
             self.materialize(o);
         }
@@ -779,7 +825,7 @@ impl Vm {
             Value::Obj(s) => {
                 let s = *s;
                 // fast path: plain arrays
-                for k in self.own_keys(s) {
+                for k in self.own_keys(s)? {
                     // a page controls how many keys there are (F53)
                     self.tick()?;
                     if excluded.contains(&k) {
@@ -792,11 +838,8 @@ impl Vm {
                         continue;
                     }
                     let v = match p.slot {
-                        Slot::Data(v) => v,
-                        Slot::Accessor(Some(g), _) => {
-                            self.call(&Value::Obj(g), src.clone(), &[])?
-                        }
-                        Slot::Accessor(None, _) => Value::Undefined,
+                        Slot::Data(v) if !self.is_proxy(s) => v,
+                        _ => self.get_prop(s, &k, src)?,
                     };
                     self.define_data(target, k, v);
                 }

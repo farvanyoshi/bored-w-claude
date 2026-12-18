@@ -32,7 +32,7 @@ fn array_ctor(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 fn is_array(vm: &mut Vm, c: &Call) -> JsResult {
-    Ok(Value::Bool(vm.is_array(&c.arg(0))))
+    Ok(Value::Bool(vm.is_array(&c.arg(0))?))
 }
 
 fn of(vm: &mut Vm, c: &Call) -> JsResult {
@@ -76,7 +76,7 @@ fn key(i: usize) -> PropKey {
 /// step of `splice`/`unshift`, which keeps holes as holes).
 fn move_elem(vm: &mut Vm, o: &Value, from: usize, to: usize) -> Result<(), Value> {
     let ob = o.as_obj().expect("object");
-    if vm.has_property(ob, &key(from)) {
+    if vm.has_property(ob, &key(from))? {
         let v = vm.get_elem(o, &idx(from))?;
         vm.set_elem(o, &idx(to), v, true)
     } else {
@@ -209,7 +209,7 @@ fn slice(vm: &mut Vm, c: &Call) -> JsResult {
     let mut out = Vec::with_capacity(count.min(1 << 16));
     for i in s..s + count {
         vm.tick()?;
-        let has = vm.has_property(o.as_obj().unwrap(), &key(i));
+        let has = vm.has_property(o.as_obj().unwrap(), &key(i))?;
         out.push(if has {
             vm.get_elem(&o, &idx(i))?
         } else {
@@ -243,7 +243,7 @@ fn splice(vm: &mut Vm, c: &Call) -> JsResult {
     let mut removed = Vec::with_capacity(del.min(1 << 16));
     for k in start..start + del {
         vm.tick()?;
-        removed.push(if vm.has_property(ob, &key(k)) {
+        removed.push(if vm.has_property(ob, &key(k))? {
             vm.get_elem(&o, &idx(k))?
         } else {
             Value::Empty
@@ -278,7 +278,7 @@ fn is_spreadable(vm: &mut Vm, v: &Value) -> Result<bool, Value> {
         if !s.is_undefined() {
             return Ok(truthy(&s));
         }
-        return Ok(vm.is_array(v));
+        return vm.is_array(v);
     }
     Ok(false)
 }
@@ -294,6 +294,9 @@ fn concat(vm: &mut Vm, c: &Call) -> JsResult {
                 continue;
             }
             let n = vm.length_of(item)?;
+            if out.len() as f64 + n as f64 > 9007199254740991.0 {
+                return vm.type_error("Invalid array length");
+            }
             for i in 0..n {
                 vm.tick()?;
                 out.push(vm.get_elem(item, &idx(i))?);
@@ -404,7 +407,7 @@ fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
         let v = match &vm.heap.get(a).kind {
             Kind::Array(el) => el.get(i).cloned().unwrap_or(Value::Empty),
             _ => {
-                if !vm.has_property(a, &key(i)) {
+                if !vm.has_property(a, &key(i))? {
                     continue;
                 }
                 vm.get_elem(&o, &idx(i))?
@@ -432,7 +435,7 @@ fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
     let mut i = from.min(n - 1);
     while i >= 0 {
         vm.tick()?;
-        if vm.has_property(o.as_obj().unwrap(), &key(i as usize)) {
+        if vm.has_property(o.as_obj().unwrap(), &key(i as usize))? {
             let v = vm.get_elem(&o, &idx(i as usize))?;
             if v.strict_eq(&x) {
                 return Ok(Value::Num(i as f64));

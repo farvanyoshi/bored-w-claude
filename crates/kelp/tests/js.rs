@@ -109,6 +109,7 @@ js_tests!(
     arraybuffer,
     typedarrays,
     annexb,
+    proxy,
 );
 
 /// Every native that builds a string keeps to the VM's length limit

@@ -14,6 +14,7 @@ pub mod json;
 pub mod math;
 pub mod number;
 pub mod object;
+pub mod proxy;
 pub mod reflect;
 pub mod string;
 pub mod symbol;
@@ -206,6 +207,7 @@ pub fn install(vm: &mut Vm) {
     collections::install(vm);
     date::install(vm);
     reflect::install(vm);
+    proxy::install(vm);
     number::install(vm);
     math::install(vm);
     json::install(vm);

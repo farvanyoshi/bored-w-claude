@@ -8,8 +8,6 @@
 #
 # page	kind	pattern	reason
 js/numbers	console	BigInt is not defined	A4-W12: no BigInt in kelp (stage 7)
-js/proxy-reflect	console	line 1:	A4-W12: no Proxy in kelp (stage 7); the second line never runs
-js/proxy-reflect	console	line 2:	A4-W12: no Proxy in kelp (stage 7); the second line never runs
 dom/attributes	console	line 3:	A4-W2: a new dataset key is not reflected as an attribute (dataset is not a Proxy)
 dom/attributes	console	line 5:	A4-W2: follows from line 3 (data-new-key missing)
 paint/images	console	Failed to load resource	A4-W19: the native engine reports a failed image in the console; CEF does not pass network errors to the console (not a bug)
