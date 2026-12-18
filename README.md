@@ -222,7 +222,10 @@ an error page while the other tabs carry on. Page input is bounded:
   3 s; a synchronous `XMLHttpRequest` waits at most 10 s; deeply nested
   code or data raises a JavaScript error instead of overflowing the stack;
   concatenation and the built-ins that build strings stop at 2^28 UTF-16
-  units with `RangeError: Invalid string length`;
+  units with `RangeError: Invalid string length`; a BigInt is at most
+  2^20 bits (`RangeError: Maximum BigInt size exceeded`, checked before
+  the work, so no single BigInt operation takes more than about half a
+  second);
 - **HTML:** trees nested deeper than 512 elements are flattened by the
   parser, and anything deeper that scripts build isn't rendered; the list
   of active formatting elements keeps at most three identical entries and
@@ -299,29 +302,30 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 15,910 | 96.4% |
-| `language` | 22,753 | 95.3% |
-| `annexB` | 1,022 | 95.6% |
-| `harness` (the suite checking its own helpers) | 114 | 97.4% |
-| **total** | **39,799** | **95.8%** |
+| `built-ins` | 16,845 | 97.7% |
+| `language` | 22,968 | 98.1% |
+| `annexB` | 1,024 | 98.7% |
+| `harness` (the suite checking its own helpers) | 116 | 97.4% |
+| **total** | **40,953** | **97.9%** |
 
 Module tests run too: `language/module-code` passes 98.9%, top-level
-`await` 98.4%, dynamic `import()` 97.6%.
+`await` 98.4%, dynamic `import()` 98.7%. Direct and indirect `eval`
+(`language/eval-code`) pass 100%, the `with` statement 98.9%. BigInt (with
+BigInt64Array, BigUint64Array and the DataView BigInt methods) passes
+1,150 of 1,154 of the files that use it.
 
-**Skipped:** 11,295 more files use features kelp doesn't have yet: Proxy,
-BigInt, ArrayBuffer and typed arrays, Atomics, Temporal, Intl, iterator
-helpers, ShadowRealm, decorators, `import defer`, source-phase imports and
-so on.
+**Skipped:** 7,929 more files use features kelp doesn't have yet:
+SharedArrayBuffer and Atomics, Temporal, Intl, iterator helpers,
+ShadowRealm, decorators, `import defer`, source-phase imports and so on.
 
 **No test crashes or hangs.** The biggest groups of failures
 ([`FAILURES.md`](crates/kelp/test262/FAILURES.md) gives every failing file
 a root cause):
-- Annex B function-in-block hoisting is done (B.3.2 to B.3.4, scripts and functions); its `eval` variants wait for direct `eval`;
-- tests that kelp runs, because they declare no skipped feature, but that
-  use `ArrayBuffer`, `DataView` or typed arrays (343);
-- the documented deviations: `with` (281), direct `eval` treated as
-  indirect (261), and no temporal-dead-zone errors for `let`/`const` (106);
+- tests that use `BigInt64Array`/`BigUint64Array`, which wait for BigInt
+  (161);
 - `yield*` in async generators (98);
+- statement completion values (what `eval` returns for loops, `if`,
+  `switch`, `try`, `with`: 58);
 - many smaller groups of built-in details: array `length` rules, the
   order of property reads, `Symbol.species` lookups.
 

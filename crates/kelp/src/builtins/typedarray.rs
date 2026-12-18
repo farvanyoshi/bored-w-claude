@@ -87,7 +87,16 @@ fn species_create(vm: &mut Vm, exemplar: ObjRef, args: &[Value]) -> Result<ObjRe
     let t = vm.ta_info(exemplar).expect("typed array");
     let dflt = vm.ta_ctor(t.kind);
     let ctor = crate::regexp::species_ctor(vm, &Value::Obj(exemplar), dflt)?;
-    create_from_ctor(vm, &ctor, args)
+    let r = create_from_ctor(vm, &ctor, args)?;
+    let rk = vm.ta_info(r).expect("typed array").kind;
+    if rk.is_bigint() != t.kind.is_bigint() {
+        return content_type_error(vm);
+    }
+    Ok(r)
+}
+
+fn content_type_error<T>(vm: &mut Vm) -> Result<T, Value> {
+    vm.type_error("Content type of the typed arrays differs (BigInt and Number)")
 }
 
 fn bytes_of(vm: &Vm, t: &TypedArray, n: usize) -> Vec<u8> {
@@ -119,6 +128,9 @@ fn construct(vm: &mut Vm, c: &Call) -> JsResult {
         let Some(len) = vm.ta_len(&st) else {
             return vm.type_error("Cannot construct from a detached or out-of-bounds typed array");
         };
+        if st.kind.is_bigint() != kind.is_bigint() {
+            return content_type_error(vm);
+        }
         let o = allocate(vm, kind, proto, len)?;
         if st.kind == kind {
             let bytes = bytes_of(vm, &st, len);
@@ -126,8 +138,8 @@ fn construct(vm: &mut Vm, c: &Call) -> JsResult {
             vm.buf_mut(t.buffer).data.copy_from_slice(&bytes);
         } else {
             for i in 0..len {
-                let v = vm.ta_read(src, i).unwrap_or(0.0);
-                vm.ta_write(o, i, v);
+                let v = vm.ta_read(src, i).unwrap_or(Value::Num(0.0));
+                vm.ta_write(o, i, &v);
             }
         }
         return Ok(Value::Obj(o));
@@ -351,14 +363,14 @@ fn values(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 fn fill(vm: &mut Vm, c: &Call) -> JsResult {
-    let (o, _, len) = validate(vm, &c.this)?;
-    let v = vm.to_number(&c.arg(0))?;
+    let (o, t, len) = validate(vm, &c.this)?;
+    let v = vm.ta_convert(t.kind, &c.arg(0))?;
     let start = vm.relative_index(&c.arg(1), len, 0)?;
     let end = vm.relative_index(&c.arg(2), len, len)?;
     let newlen = revalidate(vm, o)?;
     let end = end.min(newlen);
     for k in start..end {
-        vm.ta_write(o, k, v);
+        vm.ta_write(o, k, &v);
     }
     Ok(c.this.clone())
 }
@@ -410,7 +422,7 @@ fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
     let target = c.arg(0);
     for k in start..len {
         if let Some(x) = vm.ta_read(o, k) {
-            if Value::Num(x).strict_eq(&target) {
+            if x.strict_eq(&target) {
                 return Ok(Value::Num(k as f64));
             }
         }
@@ -443,7 +455,7 @@ fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
     let mut k = k as usize;
     loop {
         if let Some(x) = vm.ta_read(o, k) {
-            if Value::Num(x).strict_eq(&target) {
+            if x.strict_eq(&target) {
                 return Ok(Value::Num(k as f64));
             }
         }
@@ -469,7 +481,7 @@ fn join(vm: &mut Vm, c: &Call) -> JsResult {
             out.extend_from_slice(&sep);
         }
         if let Some(x) = vm.ta_read(o, k) {
-            out.extend(crate::numfmt::to_js_string(x).encode_utf16());
+            out.extend(vm.to_string(&x)?.units());
         }
         vm.check_string_len(out.len())?;
     }
@@ -504,6 +516,9 @@ fn set(vm: &mut Vm, c: &Call) -> JsResult {
             let Some(slen) = vm.ta_len(&st) else {
                 return vm.type_error("Cannot set from a detached or out-of-bounds typed array");
             };
+            if st.kind.is_bigint() != tt.kind.is_bigint() {
+                return content_type_error(vm);
+            }
             if offset == f64::INFINITY || slen as f64 + offset > tlen as f64 {
                 return vm.throw(ErrKind::Range, "offset is out of bounds");
             }
@@ -513,10 +528,10 @@ fn set(vm: &mut Vm, c: &Call) -> JsResult {
                 let at = tt.byte_offset + off * tt.kind.size();
                 vm.buf_mut(tt.buffer).data[at..at + bytes.len()].copy_from_slice(&bytes);
             } else {
-                let vals: Vec<f64> = (0..slen)
-                    .map(|i| vm.ta_read(*so, i).unwrap_or(0.0))
+                let vals: Vec<Value> = (0..slen)
+                    .map(|i| vm.ta_read(*so, i).unwrap_or(Value::Num(0.0)))
                     .collect();
-                for (i, v) in vals.into_iter().enumerate() {
+                for (i, v) in vals.iter().enumerate() {
                     vm.ta_write(target, off + i, v);
                 }
             }
@@ -605,8 +620,8 @@ fn to_reversed(vm: &mut Vm, c: &Call) -> JsResult {
     let (o, t, len) = validate(vm, &c.this)?;
     let a = create_same_type(vm, t.kind, len)?;
     for k in 0..len {
-        let v = vm.ta_read(o, len - 1 - k).unwrap_or(0.0);
-        vm.ta_write(a, k, v);
+        let v = vm.ta_read(o, len - 1 - k).unwrap_or(Value::Num(0.0));
+        vm.ta_write(a, k, &v);
     }
     Ok(Value::Obj(a))
 }
@@ -615,18 +630,20 @@ fn with(vm: &mut Vm, c: &Call) -> JsResult {
     let (o, t, len) = validate(vm, &c.this)?;
     let rel = vm.to_integer(&c.arg(0))?;
     let actual = if rel >= 0.0 { rel } else { len as f64 + rel };
-    let v = vm.to_number(&c.arg(1))?;
+    let v = vm.ta_convert(t.kind, &c.arg(1))?;
     if !vm.ta_is_valid(o, actual) {
         return vm.throw(ErrKind::Range, "Invalid typed array index");
     }
     let a = create_same_type(vm, t.kind, len)?;
     for k in 0..len {
+        // an element the coercions shrank away reads as undefined, which
+        // a BigInt array can't store
         let x = if k as f64 == actual {
-            v
+            v.clone()
         } else {
-            vm.ta_read(o, k).unwrap_or(f64::NAN)
+            vm.ta_get_numeric(o, k as f64)
         };
-        vm.ta_write(a, k, x);
+        vm.ta_set_numeric(a, k as f64, &x)?;
     }
     Ok(Value::Obj(a))
 }
@@ -684,9 +701,14 @@ pub fn h_create(vm: &mut Vm, c: &Call) -> JsResult {
 /// `taSortDefault(o)`: sort in numeric order, in place.
 pub fn h_sort_default(vm: &mut Vm, c: &Call) -> JsResult {
     let (o, _, len) = validate(vm, &c.arg(0))?;
-    let mut vals: Vec<f64> = (0..len).map(|i| vm.ta_read(o, i).unwrap_or(0.0)).collect();
-    vals.sort_by(|a, b| compare_numbers(*a, *b));
-    for (i, v) in vals.into_iter().enumerate() {
+    let mut vals: Vec<Value> = (0..len)
+        .map(|i| vm.ta_read(o, i).unwrap_or(Value::Num(0.0)))
+        .collect();
+    vals.sort_by(|a, b| match (a, b) {
+        (Value::BigInt(x), Value::BigInt(y)) => x.cmp(y),
+        _ => compare_numbers(a.as_num().unwrap_or(0.0), b.as_num().unwrap_or(0.0)),
+    });
+    for (i, v) in vals.iter().enumerate() {
         vm.ta_write(o, i, v);
     }
     Ok(c.arg(0))
@@ -789,6 +811,8 @@ pub fn install(vm: &mut Vm) {
             TaKind::Float16 => r.ta_float16 = ctor,
             TaKind::Float32 => r.ta_float32 = ctor,
             TaKind::Float64 => r.ta_float64 = ctor,
+            TaKind::BigInt64 => r.ta_bigint64 = ctor,
+            TaKind::BigUint64 => r.ta_biguint64 = ctor,
         }
         vm.hidden(g, kind.name(), Value::Obj(ctor));
     }

@@ -182,7 +182,12 @@ test("Function constructor and eval", () => {
   eq(Function("return 7")(), 7);
   eq(eval("1 + 1"), 2);
   eq(eval("var evalVar = 3; evalVar * 2"), 6);
-  eq(globalThis.evalVar, 3);
+  // direct eval: the `var` belongs to this arrow function, not the global
+  eq(evalVar, 3);
+  eq("evalVar" in globalThis, false);
+  eq((0, eval)("var evalVar2 = 4; evalVar2"), 4);
+  eq(globalThis.evalVar2, 4);
+  delete globalThis.evalVar2;
   eq(eval(42), 42);
   throws(SyntaxError, () => eval("{"));
 });

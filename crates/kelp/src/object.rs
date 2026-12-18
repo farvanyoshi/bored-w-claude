@@ -190,6 +190,7 @@ pub enum MapKey {
     Str(JsStr),
     Sym(Sym),
     Obj(ObjRef),
+    BigInt(std::rc::Rc<crate::bigint::BigInt>),
 }
 
 impl MapKey {
@@ -209,6 +210,7 @@ impl MapKey {
             Value::Str(s) => MapKey::Str(s.clone()),
             Value::Sym(s) => MapKey::Sym(s.clone()),
             Value::Obj(o) => MapKey::Obj(*o),
+            Value::BigInt(b) => MapKey::BigInt(b.clone()),
         }
     }
 }
@@ -424,6 +426,8 @@ pub enum Kind {
     Number(f64),
     String(JsStr),
     Symbol(Sym),
+    /// A BigInt wrapper (`Object(1n)`).
+    BigInt(std::rc::Rc<crate::bigint::BigInt>),
     Arguments,
     Env(Box<Env>),
     Date(f64),
@@ -464,6 +468,7 @@ impl Kind {
             Kind::Number(_) => "Number",
             Kind::String(_) => "String",
             Kind::Symbol(_) => "Symbol",
+            Kind::BigInt(_) => "BigInt",
             Kind::Arguments => "Arguments",
             Kind::Env(_) => "Env",
             Kind::Date(_) => "Date",

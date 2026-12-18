@@ -193,6 +193,7 @@ impl Vm {
             Value::Num(_) => Some(self.realm.number_proto),
             Value::Bool(_) => Some(self.realm.boolean_proto),
             Value::Sym(_) => Some(self.realm.symbol_proto),
+            Value::BigInt(_) => Some(self.realm.bigint_proto),
             _ => None,
         }
     }
@@ -223,7 +224,7 @@ impl Vm {
                 let p = self.realm.string_proto;
                 self.get_prop(p, key, v)
             }
-            Value::Num(_) | Value::Bool(_) | Value::Sym(_) => {
+            Value::Num(_) | Value::Bool(_) | Value::Sym(_) | Value::BigInt(_) => {
                 let p = self.proto_of_primitive(v).unwrap();
                 self.get_prop(p, key, v)
             }
@@ -458,9 +459,11 @@ impl Vm {
         if let (Value::Obj(o), Value::Num(n)) = (v, k) {
             let i = *n as usize;
             if i as f64 == *n {
-                if let (Kind::TypedArray(_), Value::Num(x)) = (&self.heap.get(*o).kind, &val) {
-                    self.ta_write(*o, i, *x);
-                    return Ok(());
+                if let (Kind::TypedArray(t), Value::Num(_)) = (&self.heap.get(*o).kind, &val) {
+                    if !t.kind.is_bigint() {
+                        self.ta_write(*o, i, &val);
+                        return Ok(());
+                    }
                 }
                 let obj = self.heap.get_mut(*o);
                 if obj.elem_flags == WEC {

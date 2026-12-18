@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use crate::ast::FnKind;
 use crate::bytecode::{Code, Op};
+use crate::conv::f64_to_int32;
 use crate::object::*;
 use crate::value::*;
 
@@ -125,6 +126,7 @@ macro_rules! intrinsics {
 }
 
 intrinsics!(
+    eval_fn,
     object_proto,
     function_proto,
     array_proto,
@@ -132,6 +134,7 @@ intrinsics!(
     number_proto,
     boolean_proto,
     symbol_proto,
+    bigint_proto,
     error_proto,
     type_error_proto,
     range_error_proto,
@@ -173,6 +176,8 @@ intrinsics!(
     ta_float16,
     ta_float32,
     ta_float64,
+    ta_bigint64,
+    ta_biguint64,
     object_ctor,
     function_ctor,
     array_ctor,
@@ -654,6 +659,7 @@ impl Vm {
                 "Symbol({})",
                 s.desc().map(|d| d.to_rust()).unwrap_or_default()
             ),
+            Value::BigInt(b) => format!("{}n", b.to_string_radix(10)),
             Value::Obj(o) => match &self.heap.get(*o).kind {
                 Kind::Closure(c) => format!("function {}", c.code.name),
                 Kind::Native(_) | Kind::Bound(_) => "function".into(),
@@ -1512,27 +1518,27 @@ impl Vm {
                 };
             }
             macro_rules! num2 {
-                ($f:expr) => {{
+                ($op:ident, $f:expr) => {{
                     let b = pop!();
                     let a = pop!();
                     let r = match (&a, &b) {
-                        (Value::Num(x), Value::Num(y)) => $f(*x, *y),
-                        _ => {
-                            let x = tri!(self.to_number(&a));
-                            let y = tri!(self.to_number(&b));
-                            $f(x, y)
-                        }
+                        (Value::Num(x), Value::Num(y)) => Value::Num($f(*x, *y)),
+                        _ => tri!(self.binary_numeric($op, a, b)),
                     };
-                    self.stack.push(Value::Num(r));
+                    self.stack.push(r);
                 }};
             }
             macro_rules! int2 {
-                ($f:expr) => {{
+                ($op:ident, $f:expr) => {{
                     let b = pop!();
                     let a = pop!();
-                    let x = tri!(self.to_int32(&a));
-                    let y = tri!(self.to_int32(&b));
-                    self.stack.push(Value::Num($f(x, y) as f64));
+                    let r = match (&a, &b) {
+                        (Value::Num(x), Value::Num(y)) => {
+                            Value::Num($f(f64_to_int32(*x), f64_to_int32(*y)) as f64)
+                        }
+                        _ => tri!(self.binary_numeric($op, a, b)),
+                    };
+                    self.stack.push(r);
                 }};
             }
             loop {
@@ -1663,6 +1669,49 @@ impl Vm {
                                 .get_mut(g)
                                 .props
                                 .insert(k, Prop::data(Value::Undefined, WRITABLE | ENUMERABLE));
+                        }
+                    }
+                    Op::ToObject => {
+                        let v = pop!();
+                        let o = tri!(self.to_object(&v));
+                        self.stack.push(Value::Obj(o));
+                    }
+                    Op::WithBase(c, t) => {
+                        if let Value::Obj(o) = pop!() {
+                            let k = Self::const_key(&code, c);
+                            if tri!(self.with_has_binding(o, &k)) {
+                                self.stack.push(Value::Obj(o));
+                                pc = t as usize;
+                            }
+                        }
+                    }
+                    Op::WithGetBase(c, t) | Op::WithGetBaseThis(c, t) => {
+                        if let Value::Obj(o) = pop!() {
+                            let k = Self::const_key(&code, c);
+                            let v = tri!(self.with_get_binding(o, &k, code.strict));
+                            self.stack.push(v);
+                            if matches!(op, Op::WithGetBaseThis(..)) {
+                                self.stack.push(Value::Obj(o));
+                            }
+                            pc = t as usize;
+                        }
+                    }
+                    Op::WithPut(c, t) => {
+                        let v = pop!();
+                        if let Value::Obj(o) = pop!() {
+                            let k = Self::const_key(&code, c);
+                            tri!(self.with_set_binding(o, k, v, code.strict));
+                            pc = t as usize;
+                        } else {
+                            self.stack.push(v);
+                        }
+                    }
+                    Op::WithDelete(c, t) => {
+                        if let Value::Obj(o) = pop!() {
+                            let k = Self::const_key(&code, c);
+                            let r = tri!(self.env_obj_delete(o, &k));
+                            self.stack.push(Value::Bool(r));
+                            pc = t as usize;
                         }
                     }
                     Op::DeclareVarAnnexB(c) => {
@@ -2033,10 +2082,10 @@ impl Vm {
                     Op::ToNumeric => {
                         let v = pop!();
                         let n = match v {
-                            Value::Num(n) => n,
-                            v => tri!(self.to_number(&v)),
+                            Value::Num(_) | Value::BigInt(_) => v,
+                            v => tri!(self.to_numeric(&v)),
                         };
-                        self.stack.push(Value::Num(n));
+                        self.stack.push(n);
                     }
                     Op::TemplateObject(i) => {
                         let t = self.template_object(&code, i);
@@ -2052,6 +2101,125 @@ impl Vm {
                         let c = code.funcs[i as usize].clone();
                         let v = self.make_closure(&c, fi);
                         self.stack.push(v);
+                    }
+                    Op::CallEval(argc, i) => {
+                        let argc = argc as usize;
+                        let fpos = self.stack.len() - argc - 2;
+                        if matches!(self.stack[fpos], Value::Obj(o) if o == self.realm.eval_fn) {
+                            let arg = if argc > 0 {
+                                self.stack[fpos + 2].clone()
+                            } else {
+                                Value::Undefined
+                            };
+                            self.stack.truncate(fpos);
+                            let site = code.evals[i as usize].clone();
+                            match tri!(self.direct_eval(fi, arg, &site)) {
+                                None => continue 'outer,
+                                Some(v) => self.stack.push(v),
+                            }
+                        } else {
+                            match tri!(self.call_at(fpos, argc)) {
+                                None => continue 'outer,
+                                Some(v) => self.stack.push(v),
+                            }
+                        }
+                    }
+                    Op::CallEvalSpread(i) => {
+                        let arr = pop!();
+                        let args = self.array_items(&arr);
+                        let n = args.len();
+                        let fpos = self.stack.len() - 2;
+                        if matches!(self.stack[fpos], Value::Obj(o) if o == self.realm.eval_fn) {
+                            let arg = args.into_iter().next().unwrap_or(Value::Undefined);
+                            self.stack.truncate(fpos);
+                            let site = code.evals[i as usize].clone();
+                            match tri!(self.direct_eval(fi, arg, &site)) {
+                                None => continue 'outer,
+                                Some(v) => self.stack.push(v),
+                            }
+                        } else {
+                            self.stack.extend(args);
+                            match tri!(self.call_at(fpos, n)) {
+                                None => continue 'outer,
+                                Some(v) => self.stack.push(v),
+                            }
+                        }
+                    }
+                    Op::NewNullObject => {
+                        let o = self.new_object_with_proto(None);
+                        self.stack.push(Value::Obj(o));
+                    }
+                    Op::EvalCheckGlobal(c, is_fn) => {
+                        let name = Self::const_str(&code, c);
+                        if self.global_lex.contains_key(&name) {
+                            tri!(self.throw::<()>(
+                                ErrKind::Syntax,
+                                format!("Identifier '{name}' has already been declared")
+                            ));
+                        }
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        let ext = self.heap.get(g).extensible;
+                        let ok = match self.get_own(g, &k) {
+                            None => ext,
+                            Some(p) => {
+                                !is_fn
+                                    || p.configurable()
+                                    || (matches!(p.slot, Slot::Data(_))
+                                        && p.writable()
+                                        && p.enumerable())
+                            }
+                        };
+                        if !ok {
+                            tri!(self.type_error::<()>(format!("Cannot declare global '{name}'")));
+                        }
+                    }
+                    Op::EvalDeclareGlobal(c, is_fn) => {
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        let own = self.get_own(g, &k);
+                        if is_fn {
+                            let v = pop!();
+                            let flags = match &own {
+                                Some(p) if !p.configurable() => p.flags,
+                                _ => WRITABLE | ENUMERABLE | CONFIGURABLE,
+                            };
+                            self.heap.get_mut(g).props.insert(k, Prop::data(v, flags));
+                        } else if own.is_none() {
+                            self.heap.get_mut(g).props.insert(
+                                k,
+                                Prop::data(Value::Undefined, WRITABLE | ENUMERABLE | CONFIGURABLE),
+                            );
+                        }
+                    }
+                    Op::EvalDeclareAnnexB(c) => {
+                        let name = Self::const_str(&code, c);
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if !self.global_lex.contains_key(&name)
+                            && self.get_own(g, &k).is_none()
+                            && self.heap.get(g).extensible
+                        {
+                            self.heap.get_mut(g).props.insert(
+                                k,
+                                Prop::data(Value::Undefined, WRITABLE | ENUMERABLE | CONFIGURABLE),
+                            );
+                        }
+                    }
+                    Op::EvalDeclareObj(c, is_fn) => {
+                        let o = pop!();
+                        let k = Self::const_key(&code, c);
+                        if let Value::Obj(o) = o {
+                            if is_fn {
+                                let v = pop!();
+                                self.heap.get_mut(o).props.insert(k, Prop::data(v, WEC));
+                            } else if self.get_own(o, &k).is_none() {
+                                self.heap
+                                    .get_mut(o)
+                                    .props
+                                    .insert(k, Prop::data(Value::Undefined, WEC));
+                            }
+                        }
                     }
                     Op::Call(argc) => {
                         let argc = argc as usize;
@@ -2116,6 +2284,12 @@ impl Vm {
                         }
                         let r = tri!(self.construct(&Value::Obj(sup), &args, nt));
                         self.frames[fi].this = r.clone();
+                        // `super()` in direct eval code binds the caller's `this`
+                        let mut j = fi;
+                        while j > 0 && self.frames[j].code.is_eval {
+                            j -= 1;
+                            self.frames[j].this = r.clone();
+                        }
                         let fields = func.and_then(|f| match &self.heap.get(f).kind {
                             Kind::Closure(c) => c.fields,
                             _ => None,
@@ -2305,18 +2479,21 @@ impl Vm {
                         };
                         self.stack.push(r);
                     }
-                    Op::Sub => num2!(|a: f64, b: f64| a - b),
-                    Op::Mul => num2!(|a: f64, b: f64| a * b),
-                    Op::Div => num2!(|a: f64, b: f64| a / b),
-                    Op::Mod => num2!(|a: f64, b: f64| js_mod(a, b)),
-                    Op::Exp => num2!(js_pow),
+                    Op::Sub => num2!(op, |a: f64, b: f64| a - b),
+                    Op::Mul => num2!(op, |a: f64, b: f64| a * b),
+                    Op::Div => num2!(op, |a: f64, b: f64| a / b),
+                    Op::Mod => num2!(op, |a: f64, b: f64| js_mod(a, b)),
+                    Op::Exp => num2!(op, js_pow),
                     Op::Neg => {
                         let v = pop!();
-                        let n = match v {
-                            Value::Num(n) => n,
-                            v => tri!(self.to_number(&v)),
+                        let r = match v {
+                            Value::Num(n) => Value::Num(-n),
+                            v => match tri!(self.to_numeric(&v)) {
+                                Value::BigInt(b) => Value::from(b.neg()),
+                                n => Value::Num(-n.as_num().unwrap_or(f64::NAN)),
+                            },
                         };
-                        self.stack.push(Value::Num(-n));
+                        self.stack.push(r);
                     }
                     Op::Plus => {
                         let v = pop!();
@@ -2332,20 +2509,28 @@ impl Vm {
                     }
                     Op::BitNot => {
                         let v = pop!();
-                        let n = tri!(self.to_int32(&v));
-                        self.stack.push(Value::Num(!n as f64));
+                        let r = match tri!(self.to_numeric(&v)) {
+                            Value::BigInt(b) => Value::from(b.not()),
+                            n => Value::Num(!f64_to_int32(n.as_num().unwrap_or(0.0)) as f64),
+                        };
+                        self.stack.push(r);
                     }
-                    Op::BitAnd => int2!(|a: i32, b: i32| a & b),
-                    Op::BitOr => int2!(|a: i32, b: i32| a | b),
-                    Op::BitXor => int2!(|a: i32, b: i32| a ^ b),
-                    Op::Shl => int2!(|a: i32, b: i32| a.wrapping_shl(b as u32 & 31)),
-                    Op::Shr => int2!(|a: i32, b: i32| a >> (b as u32 & 31)),
+                    Op::BitAnd => int2!(op, |a: i32, b: i32| a & b),
+                    Op::BitOr => int2!(op, |a: i32, b: i32| a | b),
+                    Op::BitXor => int2!(op, |a: i32, b: i32| a ^ b),
+                    Op::Shl => int2!(op, |a: i32, b: i32| a.wrapping_shl(b as u32 & 31)),
+                    Op::Shr => int2!(op, |a: i32, b: i32| a >> (b as u32 & 31)),
                     Op::UShr => {
                         let b = pop!();
                         let a = pop!();
-                        let x = tri!(self.to_uint32(&a));
-                        let y = tri!(self.to_uint32(&b));
-                        self.stack.push(Value::Num((x >> (y & 31)) as f64));
+                        let r = match (&a, &b) {
+                            (Value::Num(x), Value::Num(y)) => Value::Num(
+                                ((f64_to_int32(*x) as u32) >> (f64_to_int32(*y) as u32 & 31))
+                                    as f64,
+                            ),
+                            _ => tri!(self.binary_numeric(op, a, b)),
+                        };
+                        self.stack.push(r);
                     }
                     Op::Eq | Op::Ne => {
                         let b = pop!();
@@ -2411,9 +2596,24 @@ impl Vm {
                     }
                     Op::Inc | Op::Dec => {
                         let v = pop!();
-                        let n = v.as_num().unwrap_or(f64::NAN);
-                        self.stack
-                            .push(Value::Num(if op == Op::Inc { n + 1.0 } else { n - 1.0 }));
+                        let r = match v {
+                            Value::BigInt(b) => {
+                                let one = crate::bigint::BigInt::from_i64(if op == Op::Inc {
+                                    1
+                                } else {
+                                    -1
+                                });
+                                match b.add(&one) {
+                                    Some(r) => Value::from(r),
+                                    None => tri!(self.bigint_too_big()),
+                                }
+                            }
+                            v => {
+                                let n = v.as_num().unwrap_or(f64::NAN);
+                                Value::Num(if op == Op::Inc { n + 1.0 } else { n - 1.0 })
+                            }
+                        };
+                        self.stack.push(r);
                     }
                     Op::Jump(t) => {
                         if (t as usize) < pc {
@@ -3043,6 +3243,88 @@ impl Vm {
         }
     }
 
+    // ------------------------------------------------- object environments
+    //
+    // `with` statements: every property operation on the binding object
+    // goes through these four helpers (the only place to adapt when
+    // `[[HasProperty]]`, `[[Get]]`, `[[Set]]` and `[[Delete]]` become
+    // observable, as with proxies).
+
+    fn binding_name(k: &PropKey) -> String {
+        match k {
+            PropKey::Str(s) => s.to_rust(),
+            _ => String::new(),
+        }
+    }
+
+    fn env_obj_has(&mut self, o: ObjRef, k: &PropKey) -> Result<bool, Value> {
+        self.has_property(o, k)
+    }
+
+    fn env_obj_get(&mut self, o: ObjRef, k: &PropKey) -> JsResult {
+        self.get_prop(o, k, &Value::Obj(o))
+    }
+
+    fn env_obj_set(&mut self, o: ObjRef, k: PropKey, v: Value) -> Result<bool, Value> {
+        self.set_prop(o, k, v, &Value::Obj(o))
+    }
+
+    fn env_obj_delete(&mut self, o: ObjRef, k: &PropKey) -> Result<bool, Value> {
+        self.delete_prop(o, k)
+    }
+
+    /// HasBinding of an object environment record (with `@@unscopables`).
+    fn with_has_binding(&mut self, o: ObjRef, k: &PropKey) -> Result<bool, Value> {
+        if !self.env_obj_has(o, k)? {
+            return Ok(false);
+        }
+        let uk = PropKey::Sym(self.sym.unscopables.clone());
+        if let Value::Obj(u) = self.env_obj_get(o, &uk)? {
+            let blocked = self.env_obj_get(u, k)?;
+            if truthy(&blocked) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// GetBindingValue.
+    fn with_get_binding(&mut self, o: ObjRef, k: &PropKey, strict: bool) -> JsResult {
+        if !self.env_obj_has(o, k)? {
+            if strict {
+                return self.throw(
+                    ErrKind::Reference,
+                    format!("{} is not defined", Self::binding_name(k)),
+                );
+            }
+            return Ok(Value::Undefined);
+        }
+        self.env_obj_get(o, k)
+    }
+
+    /// SetMutableBinding.
+    fn with_set_binding(
+        &mut self,
+        o: ObjRef,
+        k: PropKey,
+        v: Value,
+        strict: bool,
+    ) -> Result<(), Value> {
+        let still = self.env_obj_has(o, &k)?;
+        if !still && strict {
+            return self.throw(
+                ErrKind::Reference,
+                format!("{} is not defined", Self::binding_name(&k)),
+            );
+        }
+        let desc = Self::binding_name(&k);
+        let ok = self.env_obj_set(o, k, v)?;
+        if !ok && strict {
+            return self.type_error(format!("Cannot assign to read only property '{desc}'"));
+        }
+        Ok(())
+    }
+
     pub fn set_global(&mut self, name: &JsStr, v: Value, strict: bool) -> Result<(), Value> {
         if let Some(&s) = self.global_lex.get(name) {
             let (cur, is_const) = &mut self.lex_slots[s as usize];
@@ -3094,6 +3376,81 @@ impl Vm {
             Err(e) => {
                 return self.throw(ErrKind::Syntax, format!("{} ({}:{})", e.msg, file, e.line))
             }
+        };
+        self.run_code(code)
+    }
+
+    /// Direct eval of `arg` from frame `fi`: push a frame running the
+    /// code in the caller's environment, with its `this`, function and
+    /// `new.target` (`None`), or return a non-string `arg` as it is.
+    fn direct_eval(
+        &mut self,
+        fi: usize,
+        arg: Value,
+        site: &Rc<crate::compiler::EvalSite>,
+    ) -> Result<Option<Value>, Value> {
+        let Value::Str(s) = arg else {
+            return Ok(Some(arg));
+        };
+        let src = s.to_rust();
+        let prog = match crate::parser::parse_eval(&src, &site.opts) {
+            Ok(p) => p,
+            Err(e) => {
+                return self.throw(
+                    ErrKind::Syntax,
+                    format!("{} (eval:{}:{})", e.msg, e.line, e.col),
+                )
+            }
+        };
+        let code = match crate::compiler::compile_eval(&prog, site, "eval") {
+            Ok(c) => c,
+            Err(e) => return self.throw(ErrKind::Syntax, format!("{} (eval:{})", e.msg, e.line)),
+        };
+        let caller = &self.frames[fi];
+        let (env, this, func, nt) = (
+            caller.env,
+            caller.this.clone(),
+            caller.func,
+            caller.new_target,
+        );
+        let fpos = self.stack.len();
+        self.stack.push(Value::Undefined);
+        self.stack.push(this.clone());
+        for _ in 0..code.nlocals {
+            self.stack.push(Value::Undefined);
+        }
+        self.frames.push(Frame {
+            code,
+            pc: 0,
+            base: fpos + 2,
+            env,
+            this,
+            func,
+            new_target: nt,
+            args: None,
+            tries: Vec::new(),
+            construct: false,
+            stop: false,
+            gen: None,
+        });
+        Ok(None)
+    }
+
+    /// Indirect eval: `src` as eval code in the global scope.
+    pub fn indirect_eval(&mut self, src: &str) -> JsResult {
+        let site = crate::compiler::EvalSite::global();
+        let prog = match crate::parser::parse_eval(src, &site.opts) {
+            Ok(p) => p,
+            Err(e) => {
+                return self.throw(
+                    ErrKind::Syntax,
+                    format!("{} (eval:{}:{})", e.msg, e.line, e.col),
+                )
+            }
+        };
+        let code = match crate::compiler::compile_eval(&prog, &site, "eval") {
+            Ok(c) => c,
+            Err(e) => return self.throw(ErrKind::Syntax, format!("{} (eval:{})", e.msg, e.line)),
         };
         self.run_code(code)
     }
@@ -3247,6 +3604,7 @@ pub fn truthy(v: &Value) -> bool {
         Value::Num(n) => *n != 0.0 && !n.is_nan(),
         Value::Str(s) => !s.is_empty(),
         Value::Sym(_) | Value::Obj(_) => true,
+        Value::BigInt(b) => !b.is_zero(),
     }
 }
 

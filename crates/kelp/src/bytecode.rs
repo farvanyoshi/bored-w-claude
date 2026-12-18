@@ -53,6 +53,41 @@ pub enum Op {
     SetGlobal(u32),
     /// Declare a top-level `var` (property of the global object).
     DeclareVar(u32),
+    /// A call whose callee is the name `eval`: `[f this args…]`. A direct
+    /// eval when `f` is %eval% (the code compiled against eval site
+    /// `code.evals[i]`), else an ordinary call.
+    CallEval(u16, u32),
+    /// Likewise with spread arguments: `[f this array]`.
+    CallEvalSpread(u32),
+    /// Push an object with a null prototype.
+    NewNullObject,
+    /// Sloppy eval code at the top level: throw unless global `var` (or,
+    /// `true`, function) `c` can be declared.
+    EvalCheckGlobal(u32, bool),
+    /// Declare global `var` `c` (deletable); `true`: a function, `[v]` → `[]`.
+    EvalDeclareGlobal(u32, bool),
+    /// B.3.3 in global eval code: declare `c` unless something is in the way.
+    EvalDeclareAnnexB(u32),
+    /// Sloppy eval code in a function: `[obj]` → `[]`, declaring `var` `c`
+    /// on the function's eval-variables object; `true`: `[v obj]` → `[]`,
+    /// setting it.
+    EvalDeclareObj(u32, bool),
+    /// `with`: `[v]` → `[ToObject(v)]`.
+    ToObject,
+    /// `with` name resolution: `[withObject]` → `[withObject]` and jump
+    /// when the object has binding `c` (HasProperty and not blocked by
+    /// `@@unscopables`), else `[]`.
+    WithBase(u32, u32),
+    /// `[base]`: when `base` is a with object, read binding `c` from it
+    /// (`[value]`, jump); otherwise pop it and fall through.
+    WithGetBase(u32, u32),
+    /// Likewise for a call: `[value this]` (this = the object).
+    WithGetBaseThis(u32, u32),
+    /// `[base v]`: when `base` is a with object, assign binding `c` there
+    /// (consumes both, jump); otherwise pop `base` and fall through.
+    WithPut(u32, u32),
+    /// `[base]`: `delete name`: `[bool]` and jump, or pop and fall through.
+    WithDelete(u32, u32),
     /// Annex B.3.3: declare the `var` of a block function at the top level
     /// of a script, unless a lexical binding or a non-extensible global
     /// object is in the way.
@@ -309,6 +344,10 @@ pub struct Code {
     pub gcache: Vec<std::cell::Cell<u64>>,
     /// The module this code belongs to (`Vm::modules` index).
     pub module: Option<u32>,
+    /// Direct `eval` call sites (`Op::CallEval`).
+    pub evals: Vec<Rc<crate::compiler::EvalSite>>,
+    /// Direct eval code (runs in a frame that shares the caller's `this`).
+    pub is_eval: bool,
 }
 
 impl Code {

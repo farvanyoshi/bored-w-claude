@@ -30,6 +30,8 @@ enum DeclKind {
     /// apply: a block function of that name isn't hoisted past it).
     CatchPat,
     FnSelf,
+    /// The hidden binding of a `with` scope: the object.
+    WithObj,
     Arguments,
     Private,
     /// An import binding (immutable, read through the module record).
@@ -46,7 +48,7 @@ enum Loc {
     Import(u32),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Var {
     kind: DeclKind,
     captured: bool,
@@ -77,7 +79,7 @@ enum ScopeKind {
     Block,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Scope {
     kind: ScopeKind,
     parent: Option<usize>,
@@ -103,6 +105,16 @@ struct Scope {
     /// `switch` bodies: control can jump past a declaration, so every
     /// reference to a lexical binding is checked.
     always_check: bool,
+    /// A scope with an object environment: names looked up through it
+    /// check the object (held by this hidden binding) first. The scope of
+    /// a `with` statement, or a function whose sloppy direct `eval`s can
+    /// add `var`s to it at run time (`%evalvars`).
+    dyn_obj: Option<usize>,
+    /// The top scope of sloppy direct eval code: its `var`s and functions
+    /// belong to the caller's variable environment.
+    eval_sloppy: bool,
+    /// Function scopes: the kind of function.
+    fn_kind: Option<FnKind>,
 }
 
 pub struct CompileError {
@@ -127,6 +139,39 @@ struct Resolver {
     /// Annex B.3.3: sloppy block functions that also assign a `var` of
     /// the same name when evaluated, and the scope holding that `var`.
     annexb: crate::fxhash::FxHashMap<*const Function, usize>,
+    /// The program has a `with` statement or a sloppy direct `eval`
+    /// (some scope has an object environment).
+    has_with: bool,
+    /// Scopes holding a direct `eval(...)` call, and whether it is strict.
+    evals: Vec<(usize, bool)>,
+    /// Compiling eval code: scopes `0..frozen` are the caller's (already
+    /// resolved, with their slots).
+    frozen: usize,
+    /// Sloppy eval code: the `var` and function names it declares in the
+    /// caller's variable environment.
+    eval_vars: Vec<(Name, EvalVar)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EvalVar {
+    Var,
+    Function,
+    /// B.3.3: the `var` of a function declared in a block.
+    AnnexB,
+}
+
+/// A direct `eval` call site: what code compiled for it can see.
+#[derive(Debug)]
+pub struct EvalSite {
+    /// The caller's scope chain, outermost first.
+    scopes: Vec<Scope>,
+    /// Scopes whose body declarations are hidden (a call in parameter
+    /// expressions).
+    hidden: Vec<usize>,
+    /// How to parse the code.
+    pub opts: crate::parser::EvalOpts,
+    module: Option<u32>,
+    has_with: bool,
 }
 
 pub(crate) fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
@@ -175,6 +220,9 @@ impl Resolver {
             create_seq: 0,
             param_ctx: self.param_ctx.clone(),
             always_check: false,
+            dyn_obj: None,
+            eval_sloppy: false,
+            fn_kind: None,
         });
         id
     }
@@ -638,6 +686,15 @@ impl Resolver {
                 }
             }
             Stmt::Labeled(_, b) => self.stmt(b, s),
+            Stmt::With { obj, body, scope } => {
+                self.expr(obj, s);
+                let ws = self.new_scope(ScopeKind::Block, Some(s), false);
+                scope.set(ws as u32);
+                self.has_with = true;
+                let vi = self.declare(ws, &"%with".into(), DeclKind::WithObj);
+                self.scopes[ws].dyn_obj = Some(vi);
+                self.stmt(body, ws);
+            }
             Stmt::Field(k, v, _) => {
                 if let PropName::Computed(e) = k {
                     self.expr(e, s);
@@ -664,6 +721,7 @@ impl Resolver {
         self.strict_stack.push(f.strict);
         let fs = self.new_scope(ScopeKind::Function, Some(parent), f.is_arrow());
         self.scopes[fs].create_seq = created;
+        self.scopes[fs].fn_kind = Some(f.kind);
         f.scope.set(fs as u32);
         self.scopes[fs].nparams = f.params.len() as u32;
         // With a default value or pattern in the list, the parameters from
@@ -792,6 +850,7 @@ impl Resolver {
         }
         match e {
             Expr::Num(_)
+            | Expr::BigInt(_)
             | Expr::Str(_)
             | Expr::Regex(..)
             | Expr::This(_)
@@ -839,6 +898,19 @@ impl Resolver {
                 self.expr(b, s);
                 self.expr(c, s);
             }
+            Expr::Call {
+                callee,
+                optional: false,
+                ..
+            } if is_eval_callee(callee) => {
+                let strict = self.strict();
+                self.evals.push((s, strict));
+                let Expr::Call { callee, args, .. } = e else {
+                    unreachable!()
+                };
+                self.expr(callee, s);
+                args.iter().for_each(|a| self.expr(&a.expr, s));
+            }
             Expr::Call { callee, args, .. } | Expr::New { callee, args, .. } => {
                 self.expr(callee, s);
                 args.iter().for_each(|a| self.expr(&a.expr, s));
@@ -863,8 +935,86 @@ impl Resolver {
         }
     }
 
+    /// The scope that receives the `var`s of sloppy eval code run in
+    /// scope `s`: the nearest function (not eval code) or the script.
+    fn var_scope(&self, s: usize) -> usize {
+        let mut c = s;
+        loop {
+            let sc = &self.scopes[c];
+            if (sc.kind == ScopeKind::Function && !sc.eval_sloppy) || sc.kind == ScopeKind::Script {
+                return c;
+            }
+            match sc.parent {
+                Some(p) => c = p,
+                None => return c,
+            }
+        }
+    }
+
+    /// Compiling eval code: the binding of `name` in the caller's variable
+    /// scope `vs`, ignoring its body's declarations when the eval is in its
+    /// parameter expressions.
+    fn var_scope_binding(&self, vs: usize, name: &str) -> Option<usize> {
+        let vi = *self.scopes[vs].names.get(name)?;
+        let es = self.frozen;
+        let hidden = self
+            .scopes
+            .get(es)
+            .is_some_and(|e| e.param_ctx.contains(&vs));
+        if hidden && !param_visible(self.scopes[vs].vars[vi].kind) {
+            return None;
+        }
+        Some(vi)
+    }
+
+    /// Direct `eval` can reach every binding in scope where it is called:
+    /// they all move to environments, `arguments` exists, dead zones are
+    /// always checked, and a sloppy call gets an object environment in
+    /// its variable scope for the `var`s it declares.
+    fn prepare_evals(&mut self) {
+        let evals = std::mem::take(&mut self.evals);
+        for &(s, strict) in &evals {
+            if !strict {
+                let vs = self.var_scope(s);
+                if vs >= self.frozen
+                    && self.scopes[vs].kind == ScopeKind::Function
+                    && self.scopes[vs].dyn_obj.is_none()
+                {
+                    let vi = self.declare(vs, &"%evalvars".into(), DeclKind::Var);
+                    self.scopes[vs].dyn_obj = Some(vi);
+                    self.has_with = true;
+                }
+            }
+            // `arguments` of the nearest non-arrow function
+            let mut c = Some(s);
+            while let Some(i) = c {
+                let sc = &self.scopes[i];
+                if sc.kind == ScopeKind::Function && !sc.is_arrow {
+                    if i >= self.frozen && !sc.is_module && !sc.names.contains_key("arguments") {
+                        self.declare(i, &"arguments".into(), DeclKind::Arguments);
+                    }
+                    break;
+                }
+                c = sc.parent;
+            }
+            let mut c = Some(s);
+            while let Some(i) = c {
+                if i < self.frozen {
+                    break;
+                }
+                for v in &mut self.scopes[i].vars {
+                    v.captured = true;
+                    v.tdz = v.tdz_able;
+                }
+                c = self.scopes[i].parent;
+            }
+        }
+        self.evals = evals;
+    }
+
     /// Resolve references, marking captured variables, then assign slots.
     fn finish(&mut self) {
+        self.prepare_evals();
         let refs = std::mem::take(&mut self.refs);
         for (s, name, seq, ctx) in refs {
             let ref_func = self.scopes[s].func;
@@ -873,6 +1023,11 @@ impl Resolver {
             // and the declaration
             let mut closure: Option<u32> = None;
             while let Some(c) = cur {
+                if let Some(di) = self.scopes[c].dyn_obj {
+                    if self.scopes[c].func != ref_func && !name.starts_with(['#', '%']) {
+                        self.scopes[c].vars[di].captured = true;
+                    }
+                }
                 let hidden = ctx.contains(&c)
                     && self.scopes[c]
                         .names
@@ -892,6 +1047,7 @@ impl Resolver {
                     break;
                 }
                 if &*name == "arguments"
+                    && c >= self.frozen
                     && self.scopes[c].kind == ScopeKind::Function
                     && !self.scopes[c].is_arrow
                     && !self.scopes[c].is_module
@@ -909,7 +1065,7 @@ impl Resolver {
             }
         }
         // slots
-        for s in 0..self.scopes.len() {
+        for s in self.frozen..self.scopes.len() {
             let fs = self.scopes[s].func;
             let global = self.scopes[s].kind == ScopeKind::Script;
             if s == fs {
@@ -945,6 +1101,16 @@ impl Resolver {
 /// declarations.
 fn param_visible(k: DeclKind) -> bool {
     matches!(k, DeclKind::Param | DeclKind::FnSelf | DeclKind::Arguments)
+}
+
+/// `eval` or `(eval)` as the callee of a call: a direct eval when it
+/// evaluates to %eval%.
+fn is_eval_callee(e: &Expr) -> bool {
+    match e {
+        Expr::Ident(n, _) => &**n == "eval",
+        Expr::Paren(x) => is_eval_callee(x),
+        _ => false,
+    }
 }
 
 fn unlabel(s: &Stmt) -> &Stmt {
@@ -1004,6 +1170,10 @@ struct Gen<'a> {
     /// Compiling the parameter expressions of this function.
     in_params: bool,
     errors: Vec<CompileError>,
+    /// The direct `eval` call sites of this code.
+    evals: Vec<Rc<EvalSite>>,
+    /// Compiling direct eval code.
+    is_eval: bool,
 }
 
 type R<T> = Result<T, CompileError>;
@@ -1039,6 +1209,8 @@ impl<'a> Gen<'a> {
             is_async: false,
             in_params: false,
             errors: Vec::new(),
+            evals: Vec::new(),
+            is_eval: false,
         }
     }
 
@@ -1066,6 +1238,11 @@ impl<'a> Gen<'a> {
             Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
             Op::JumpIfNullishPop(_, n) => Op::JumpIfNullishPop(t, n),
             Op::JumpIfNotUndefKeep(_) => Op::JumpIfNotUndefKeep(t),
+            Op::WithBase(c, _) => Op::WithBase(c, t),
+            Op::WithGetBase(c, _) => Op::WithGetBase(c, t),
+            Op::WithGetBaseThis(c, _) => Op::WithGetBaseThis(c, t),
+            Op::WithPut(c, _) => Op::WithPut(c, t),
+            Op::WithDelete(c, _) => Op::WithDelete(c, t),
             Op::EnterTry(_) => Op::EnterTry(t),
             Op::IterNext(_) => Op::IterNext(t),
             Op::AsyncForNext(_) => Op::AsyncForNext(t),
@@ -1174,7 +1351,118 @@ impl<'a> Gen<'a> {
             .map(|(s, v)| (s, v.loc, v.kind, v.tdz && !v.inited.get()))
     }
 
+    /// The `with` scopes a reference to `name` compiled now looks through
+    /// before it reaches its static binding (innermost first).
+    fn with_scopes(&self, name: &str) -> Vec<usize> {
+        if !self.r.has_with || name.starts_with(['#', '%']) {
+            return Vec::new();
+        }
+        let stop = self.lookup(name).map(|(s, _)| s);
+        let mut out = Vec::new();
+        let mut cur = Some(self.scope);
+        while let Some(c) = cur {
+            if Some(c) == stop {
+                break;
+            }
+            if self.r.scopes[c].dyn_obj.is_some() {
+                out.push(c);
+            }
+            cur = self.r.scopes[c].parent;
+        }
+        out
+    }
+
+    /// Push the object of with scope `ws`.
+    fn load_with_obj(&mut self, ws: usize) {
+        let di = self.r.scopes[ws].dyn_obj.unwrap_or(0);
+        match self.r.scopes[ws].vars[di].loc {
+            Loc::Local(i) => self.emit(Op::GetLocal(i)),
+            Loc::Env(k) => {
+                let d = self.env_depth(ws);
+                self.emit(Op::GetEnv(d, k))
+            }
+            _ => self.emit(Op::Undef),
+        };
+    }
+
+    /// Resolve `name` through the with objects: pushes the one that has
+    /// it, or undefined.
+    fn with_resolve(&mut self, name: &str, ws: &[usize]) {
+        let c = self.name_const(name);
+        let mut found = Vec::new();
+        for &w in ws {
+            self.load_with_obj(w);
+            found.push(self.emit(Op::WithBase(c, 0)));
+        }
+        self.emit(Op::Undef);
+        for j in found {
+            self.patch(j);
+        }
+    }
+
+    /// Read `name`: from the with object `base` (a temp holding the result
+    /// of `with_resolve`, or resolved right here), else statically.
+    /// `call`: also pushes the `this` of a call.
+    fn with_get(&mut self, name: &Name, ws: &[usize], base: Option<u32>, call: bool, safe: bool) {
+        match base {
+            Some(t) => {
+                self.emit(Op::GetLocal(t));
+            }
+            None => {
+                self.with_resolve(name, ws);
+            }
+        }
+        let c = self.name_const(name);
+        let j = self.emit(if call {
+            Op::WithGetBaseThis(c, 0)
+        } else {
+            Op::WithGetBase(c, 0)
+        });
+        if safe && self.lookup(name).is_none() && &**name != "undefined" {
+            self.emit(Op::GetGlobalOrUndef(c));
+        } else {
+            self.get_var_static(name);
+        }
+        if call {
+            self.emit(Op::Undef);
+        }
+        self.patch(j);
+    }
+
+    /// Store the stack top into `name` through the with objects.
+    fn with_store(&mut self, name: &Name, ws: &[usize], base: Option<u32>) {
+        match base {
+            Some(t) => {
+                self.emit(Op::GetLocal(t));
+            }
+            None => self.with_resolve(name, ws),
+        }
+        self.emit(Op::Swap);
+        let c = self.name_const(name);
+        let j = self.emit(Op::WithPut(c, 0));
+        self.store_var_static(name, false);
+        self.patch(j);
+    }
+
+    /// For a read-modify-write of a name inside `with`: resolve it once
+    /// into a temp.
+    fn with_ref_temp(&mut self, name: &Name, ws: &[usize]) -> u32 {
+        self.with_resolve(name, ws);
+        let t = self.temp();
+        self.emit(Op::SetLocal(t));
+        t
+    }
+
     fn get_var(&mut self, name: &Name) {
+        let ws = self.with_scopes(name);
+        if ws.is_empty() {
+            self.get_var_static(name);
+        } else {
+            self.with_get(name, &ws, None, false, false);
+        }
+    }
+
+    fn get_var_static(&mut self, name: &Name) {
         match self.resolve(name) {
             Some((_, Loc::Local(i), _, check)) => {
                 if check {
@@ -1209,6 +1497,17 @@ impl<'a> Gen<'a> {
 
     /// Store the stack top into `name` (consumes it). `init`: declaration.
     fn store_var(&mut self, name: &Name, init: bool) {
+        if !init {
+            let ws = self.with_scopes(name);
+            if !ws.is_empty() {
+                self.with_store(name, &ws, None);
+                return;
+            }
+        }
+        self.store_var_static(name, init);
+    }
+
+    fn store_var_static(&mut self, name: &Name, init: bool) {
         let found = self.resolve(name);
         match found {
             Some((_, _, DeclKind::Const | DeclKind::Import, check)) if !init => {
@@ -1335,6 +1634,13 @@ impl<'a> Gen<'a> {
 
     fn annexb_assign(&mut self, f: &Function, vs: usize) {
         let n = f.name.as_ref().unwrap();
+        if self.r.scopes[vs].eval_sloppy {
+            if self.r.eval_vars.iter().any(|(m, _)| m == n) {
+                self.get_var(n);
+                self.eval_var_store(n, EvalVar::AnnexB);
+            }
+            return;
+        }
         let Some(&vi) = self.r.scopes[vs].names.get(n) else {
             return;
         };
@@ -1527,6 +1833,21 @@ impl<'a> Gen<'a> {
                 self.switch(disc, cases, scope.get() as usize, Vec::new())?
             }
             Stmt::Labeled(..) => self.labeled(st)?,
+            Stmt::With { obj, body, scope } => {
+                self.expr(obj)?;
+                self.emit(Op::ToObject);
+                let ws = scope.get() as usize;
+                let outer = self.scope;
+                self.enter_scope(ws);
+                match self.r.scopes[ws].vars[0].loc {
+                    Loc::Env(k) => self.emit(Op::SetEnv(0, k)),
+                    Loc::Local(i) => self.emit(Op::SetLocal(i)),
+                    _ => self.emit(Op::Pop),
+                };
+                self.stmt(body)?;
+                self.exit_scope(ws);
+                self.scope = outer;
+            }
             Stmt::Field(key, value, line) => {
                 self.mark_line(*line);
                 self.emit(Op::This);
@@ -2334,7 +2655,9 @@ impl<'a> Gen<'a> {
 
     fn call(&mut self, callee: &'a Expr, args: &'a [ArrElem], optional: bool) -> R<()> {
         let callee = match callee {
-            Expr::Paren(inner) if matches!(**inner, Expr::Member { .. }) => &**inner,
+            Expr::Paren(inner) if matches!(**inner, Expr::Member { .. } | Expr::Ident(..)) => {
+                &**inner
+            }
             c => c,
         };
         match callee {
@@ -2357,6 +2680,10 @@ impl<'a> Gen<'a> {
                 self.super_get(prop)?;
                 self.emit(Op::This);
             }
+            Expr::Ident(n, _) if !optional && !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                self.with_get(n, &ws, None, true, false);
+            }
             _ => {
                 self.expr(callee)?;
                 if optional {
@@ -2365,11 +2692,153 @@ impl<'a> Gen<'a> {
                 self.emit(Op::Undef);
             }
         }
-        match self.args(args)? {
-            Some(n) => self.emit(Op::Call(n)),
-            None => self.emit(Op::CallSpread),
+        let direct_eval = !optional && is_eval_callee(callee);
+        let site = if direct_eval {
+            Some(self.eval_site())
+        } else {
+            None
+        };
+        match (self.args(args)?, site) {
+            (Some(n), None) => self.emit(Op::Call(n)),
+            (None, None) => self.emit(Op::CallSpread),
+            (Some(n), Some(i)) => self.emit(Op::CallEval(n, i)),
+            (None, Some(i)) => self.emit(Op::CallEvalSpread(i)),
         };
         Ok(())
+    }
+
+    /// Record what direct eval code called here can see: a copy of the
+    /// scope chain (outermost first) with every binding's slot.
+    fn eval_site(&mut self) -> u32 {
+        let r = self.r;
+        let mut chain = Vec::new();
+        let mut c = Some(self.scope);
+        while let Some(i) = c {
+            chain.push(i);
+            c = r.scopes[i].parent;
+        }
+        chain.reverse();
+        let map: crate::fxhash::FxHashMap<usize, usize> =
+            chain.iter().enumerate().map(|(n, &i)| (i, n)).collect();
+        let scopes: Vec<Scope> = chain
+            .iter()
+            .map(|&i| {
+                let mut sc = r.scopes[i].clone();
+                sc.parent = sc.parent.and_then(|p| map.get(&p).copied());
+                sc.func = map.get(&sc.func).copied().unwrap_or(0);
+                sc.param_ctx = sc
+                    .param_ctx
+                    .iter()
+                    .filter_map(|p| map.get(p).copied())
+                    .collect();
+                for v in &mut sc.vars {
+                    v.inited = std::cell::Cell::new(false);
+                    v.tdz = v.tdz_able;
+                }
+                sc
+            })
+            .collect();
+        let func = r.scopes[self.scope].func;
+        let mut hidden: Vec<usize> = r.scopes[func]
+            .param_ctx
+            .iter()
+            .filter_map(|p| map.get(p).copied())
+            .collect();
+        if self.in_params {
+            hidden.extend(map.get(&func).copied());
+        }
+        // what the nearest non-arrow function allows
+        let mut kind = None;
+        let mut c = Some(self.scope);
+        while let Some(i) = c {
+            let sc = &r.scopes[i];
+            if sc.kind == ScopeKind::Function && !sc.is_arrow {
+                kind = sc.fn_kind;
+                break;
+            }
+            c = sc.parent;
+        }
+        let mut privates = Vec::new();
+        for sc in &scopes {
+            for n in sc.names.keys() {
+                if let Some(p) = n.strip_prefix('#') {
+                    privates.push(Name::from(p));
+                }
+            }
+        }
+        let opts = crate::parser::EvalOpts {
+            strict: self.strict,
+            new_target: kind.is_some(),
+            super_prop: matches!(
+                kind,
+                Some(
+                    FnKind::Method
+                        | FnKind::Getter
+                        | FnKind::Setter
+                        | FnKind::ClassCtor
+                        | FnKind::DerivedCtor
+                        | FnKind::FieldInit
+                )
+            ),
+            super_call: kind == Some(FnKind::DerivedCtor),
+            field_init: kind == Some(FnKind::FieldInit),
+            privates,
+        };
+        self.evals.push(Rc::new(EvalSite {
+            scopes,
+            hidden,
+            opts,
+            module: r.module,
+            has_with: r.has_with,
+        }));
+        self.evals.len() as u32 - 1
+    }
+
+    /// Sloppy eval code: store the stack top into `var` (or function)
+    /// `name` of the caller's variable environment, skipping block
+    /// bindings and `with` objects in between.
+    fn eval_var_store(&mut self, name: &Name, kind: EvalVar) {
+        let r = self.r;
+        let es = self.eval_scope();
+        let vs = r.var_scope(r.scopes[es].parent.unwrap_or(es));
+        let c = self.name_const(name);
+        if r.scopes[vs].kind == ScopeKind::Script {
+            self.emit(if kind == EvalVar::AnnexB {
+                Op::SetVarAnnexB(c)
+            } else {
+                Op::EvalDeclareGlobal(c, true)
+            });
+            return;
+        }
+        if let Some(vi) = self.var_scope_binding(vs, name) {
+            match r.scopes[vs].vars[vi].loc {
+                Loc::Env(k) => {
+                    let d = self.env_depth(vs);
+                    self.emit(Op::SetEnv(d, k));
+                }
+                Loc::Local(i) => {
+                    self.emit(Op::SetLocal(i));
+                }
+                _ => {
+                    self.emit(Op::Pop);
+                }
+            }
+            return;
+        }
+        self.load_with_obj(vs);
+        self.emit(Op::EvalDeclareObj(c, true));
+    }
+
+    /// The binding of `name` that sloppy eval code compiled now would
+    /// assign in variable scope `vs` (its body's declarations don't count
+    /// when the eval is in its parameter expressions).
+    fn var_scope_binding(&self, vs: usize, name: &str) -> Option<usize> {
+        self.r.var_scope_binding(vs, name)
+    }
+
+    /// The top scope of the eval code being compiled.
+    fn eval_scope(&self) -> usize {
+        self.r.frozen
     }
 
     fn super_get(&mut self, prop: &'a MemberProp) -> R<()> {
@@ -2434,6 +2903,11 @@ impl<'a> Gen<'a> {
         }
         match e {
             Expr::Num(n) => self.num(*n),
+            Expr::BigInt(n) => {
+                let b = crate::bigint::BigInt::parse_digits(n.as_bytes(), 10).unwrap_or_default();
+                let c = self.konst(Value::from(b));
+                self.emit(Op::Const(c));
+            }
             Expr::Str(s) => {
                 let c = self.str_const(s);
                 self.emit(Op::Const(c));
@@ -2524,7 +2998,17 @@ impl<'a> Gen<'a> {
             Expr::Class(c) => self.class(c, None)?,
             Expr::Unary(op, x) => match op {
                 UnOp::Typeof => {
-                    if let Expr::Ident(n, _) = &**x {
+                    let mut x = &**x;
+                    while let Expr::Paren(inner) = x {
+                        x = inner;
+                    }
+                    if let Expr::Ident(n, _) = x {
+                        let ws = self.with_scopes(n);
+                        if !ws.is_empty() {
+                            self.with_get(n, &ws, None, false, true);
+                            self.emit(Op::Typeof);
+                            return Ok(());
+                        }
                         if self.lookup(n).is_none() && &**n != "undefined" {
                             let c = self.name_const(n);
                             self.emit(Op::GetGlobalOrUndef(c));
@@ -2718,6 +3202,18 @@ impl<'a> Gen<'a> {
                     MemberProp::Private(_) => self.err("Private fields can not be deleted"),
                 }
             }
+            Expr::Ident(n, _) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                self.with_resolve(n, &ws);
+                let c = self.name_const(n);
+                let j = self.emit(Op::WithDelete(c, 0));
+                if self.lookup(n).is_some() {
+                    self.emit(Op::False);
+                } else {
+                    self.emit(Op::DeleteGlobal(c));
+                }
+                self.patch(j);
+            }
             Expr::Ident(n, _) => {
                 if self
                     .lookup(n)
@@ -2757,6 +3253,20 @@ impl<'a> Gen<'a> {
     fn update(&mut self, inc: bool, prefix: bool, target: &'a Expr) -> R<()> {
         let step = if inc { Op::Inc } else { Op::Dec };
         match target {
+            Expr::Ident(n, _) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                let t = self.with_ref_temp(n, &ws);
+                self.with_get(n, &ws, Some(t), false, false);
+                self.emit(Op::ToNumeric);
+                if prefix {
+                    self.emit(step);
+                    self.emit(Op::Dup);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(step);
+                }
+                self.with_store(n, &ws, Some(t));
+            }
             Expr::Ident(n, _) => {
                 self.get_var(n);
                 self.emit(Op::ToNumeric);
@@ -2854,6 +3364,32 @@ impl<'a> Gen<'a> {
 
     fn assign(&mut self, op: AssignOp, target: &'a Pattern, value: &'a Expr) -> R<()> {
         match (op, target) {
+            (AssignOp::Assign, Pattern::Ident(n, _)) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                let t = self.with_ref_temp(n, &ws);
+                self.expr_named(value, n)?;
+                self.emit(Op::Dup);
+                self.with_store(n, &ws, Some(t));
+            }
+            (AssignOp::Op(b), Pattern::Ident(n, _)) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                let t = self.with_ref_temp(n, &ws);
+                self.with_get(n, &ws, Some(t), false, false);
+                self.expr(value)?;
+                self.binop(b);
+                self.emit(Op::Dup);
+                self.with_store(n, &ws, Some(t));
+            }
+            (AssignOp::Logical(l), Pattern::Ident(n, _)) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                let t = self.with_ref_temp(n, &ws);
+                self.with_get(n, &ws, Some(t), false, false);
+                let j = self.logical_jump(l);
+                self.expr_named(value, n)?;
+                self.emit(Op::Dup);
+                self.with_store(n, &ws, Some(t));
+                self.patch(j);
+            }
             (AssignOp::Assign, Pattern::Ident(n, _)) => {
                 self.expr_named(value, n)?;
                 self.emit(Op::Dup);
@@ -3243,6 +3779,8 @@ impl<'a> Gen<'a> {
             file: self.file,
             gcache: (0..nconsts).map(|_| std::cell::Cell::new(0)).collect(),
             module: self.r.module,
+            evals: self.evals,
+            is_eval: self.is_eval,
         }))
     }
 }
@@ -3287,6 +3825,11 @@ fn compile_function(
             g.emit(Op::PushEnv(r.scopes[fs].env_size));
         }
         g.scope_bindings(fs);
+        if r.scopes[fs].dyn_obj.is_some() {
+            // the variables sloppy direct evals add
+            g.emit(Op::NewNullObject);
+            g.store_var_static(&"%evalvars".into(), true);
+        }
     }
     // An async function starts its promise first: an error in its
     // parameters rejects it. A generator binds its parameters as part of
@@ -3394,6 +3937,10 @@ pub fn compile_program(
         too_deep: false,
         module: None,
         annexb: crate::fxhash::map(),
+        has_with: false,
+        evals: Vec::new(),
+        frozen: 0,
+        eval_vars: Vec::new(),
     };
     r.program(p);
     if r.too_deep {
@@ -3457,6 +4004,211 @@ pub fn compile_program(
     g.finish(JsStr::new(""), None, 0, 0, false, true)
 }
 
+impl EvalSite {
+    /// Indirect eval: sloppy code (unless it says otherwise) in the
+    /// global scope.
+    pub fn global() -> EvalSite {
+        let mut r = Resolver {
+            scopes: Vec::new(),
+            refs: Vec::new(),
+            param_ctx: Vec::new(),
+            seq: 0,
+            strict_stack: Vec::new(),
+            too_deep: false,
+            module: None,
+            annexb: crate::fxhash::map(),
+            has_with: false,
+            evals: Vec::new(),
+            frozen: 0,
+            eval_vars: Vec::new(),
+        };
+        r.new_scope(ScopeKind::Script, None, false);
+        EvalSite {
+            scopes: r.scopes,
+            hidden: Vec::new(),
+            opts: crate::parser::EvalOpts::default(),
+            module: None,
+            has_with: false,
+        }
+    }
+}
+
+/// Compile direct eval code for call site `site`. It runs in a frame of
+/// its own whose environment starts as the caller's.
+pub fn compile_eval(p: &Program, site: &EvalSite, file: &str) -> Result<Rc<Code>, CompileError> {
+    let _entry = crate::stack::Entry::new();
+    let n = site.scopes.len();
+    let mut r = Resolver {
+        scopes: site.scopes.clone(),
+        refs: Vec::new(),
+        param_ctx: site.hidden.clone(),
+        seq: 0,
+        strict_stack: vec![p.strict],
+        too_deep: false,
+        module: site.module,
+        annexb: crate::fxhash::map(),
+        has_with: site.has_with,
+        evals: Vec::new(),
+        frozen: n,
+        eval_vars: Vec::new(),
+    };
+    // The eval code's own scope: a function scope for its locals, but
+    // transparent for `this` and `arguments` (like an arrow function).
+    let es = r.new_scope(ScopeKind::Function, Some(n - 1), true);
+    r.scopes[es].eval_sloppy = !p.strict;
+    p.scope.set(es as u32);
+    r.declare_lexical(es, &p.body, true);
+    for st in &p.body {
+        r.stmt(st, es);
+    }
+    if r.too_deep {
+        return Err(CompileError {
+            msg: crate::stack::MESSAGE.into(),
+            line: 0,
+        });
+    }
+    let vs = r.var_scope(n - 1);
+    let global_vars = r.scopes[vs].kind == ScopeKind::Script;
+    if !p.strict {
+        // `var`s and functions go to the caller's variable environment
+        let mut names: Vec<(Name, usize)> = r.scopes[es]
+            .names
+            .iter()
+            .filter(|(_, &i)| {
+                matches!(
+                    r.scopes[es].vars[i].kind,
+                    DeclKind::Var | DeclKind::Function
+                )
+            })
+            .map(|(n, &i)| (n.clone(), i))
+            .collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, vi) in names {
+            r.scopes[es].names.remove(&name);
+            let v = &r.scopes[es].vars[vi];
+            let is_fn = v.kind == DeclKind::Function;
+            // a lexical binding between here and the variable scope
+            let mut blocked = None;
+            let mut c = Some(n - 1);
+            while let Some(i) = c {
+                let sc = &r.scopes[i];
+                let found = if i == vs {
+                    r.var_scope_binding(vs, &name)
+                } else {
+                    sc.names.get(&name).copied()
+                };
+                if let Some(bi) = found {
+                    let k = sc.vars[bi].kind;
+                    let lexical = matches!(k, DeclKind::Let | DeclKind::Const | DeclKind::Class);
+                    if i != vs && !matches!(k, DeclKind::Catch | DeclKind::CatchPat)
+                        || i == vs && lexical && !global_vars
+                    {
+                        blocked = Some(k);
+                        break;
+                    }
+                }
+                if i == vs {
+                    break;
+                }
+                c = sc.parent;
+            }
+            if v.annexb {
+                // B.3.3: no `var` when a binding of the name is in the way
+                if blocked.is_none() {
+                    r.eval_vars.push((name, EvalVar::AnnexB));
+                }
+                continue;
+            }
+            if blocked.is_some() {
+                return Err(CompileError {
+                    msg: format!("Identifier '{name}' has already been declared"),
+                    line: 0,
+                });
+            }
+            // in a parameter expression, a `var` can't redeclare a
+            // parameter or the function's arguments object
+            if site.hidden.contains(&vs) && r.scopes[vs].kind == ScopeKind::Function {
+                let param = r
+                    .var_scope_binding(vs, &name)
+                    .is_some_and(|bi| r.scopes[vs].vars[bi].kind != DeclKind::FnSelf);
+                if param || (&*name == "arguments" && !r.scopes[vs].is_arrow) {
+                    return Err(CompileError {
+                        msg: format!("Identifier '{name}' has already been declared"),
+                        line: 0,
+                    });
+                }
+            }
+            r.eval_vars.push((
+                name,
+                if is_fn {
+                    EvalVar::Function
+                } else {
+                    EvalVar::Var
+                },
+            ));
+        }
+    }
+    r.finish();
+    let mut g = Gen::new(
+        &r,
+        es,
+        p.strict,
+        p.source.clone(),
+        file.into(),
+        FnKind::Normal,
+    );
+    g.is_eval = true;
+    let t = g.temp();
+    g.completion = Some(t);
+    if r.scopes[es].needs_env {
+        g.emit(Op::PushEnv(r.scopes[es].env_size));
+    }
+    g.scope_bindings(es);
+    if p.strict {
+        g.hoist_functions(&p.body)?;
+    } else {
+        let decls = r.eval_vars.clone();
+        if global_vars {
+            // every check before any declaration
+            for (name, k) in &decls {
+                if *k != EvalVar::AnnexB {
+                    let c = g.name_const(name);
+                    g.emit(Op::EvalCheckGlobal(c, *k == EvalVar::Function));
+                }
+            }
+        }
+        for (name, k) in &decls {
+            if *k == EvalVar::Function {
+                continue;
+            }
+            let c = g.name_const(name);
+            if global_vars {
+                g.emit(if *k == EvalVar::AnnexB {
+                    Op::EvalDeclareAnnexB(c)
+                } else {
+                    Op::EvalDeclareGlobal(c, false)
+                });
+            } else if r.var_scope_binding(vs, name).is_none() {
+                g.load_with_obj(vs);
+                g.emit(Op::EvalDeclareObj(c, false));
+            }
+        }
+        for st in &p.body {
+            if let Stmt::Function(f) = unlabel(st) {
+                if let Some(name) = &f.name {
+                    let idx = g.compile_fn(f, None)?;
+                    g.emit(Op::Closure(idx));
+                    g.eval_var_store(name, EvalVar::Function);
+                }
+            }
+        }
+    }
+    g.stmts(&p.body)?;
+    g.emit(Op::GetLocal(t));
+    g.emit(Op::Return);
+    g.finish(JsStr::new("eval"), None, 0, 0, false, false)
+}
+
 /// A compiled module: body, instantiation code, environment slot of each
 /// top-level binding.
 pub type ModuleCode = (Rc<Code>, Rc<Code>, std::collections::HashMap<String, u16>);
@@ -3493,6 +4245,10 @@ pub fn compile_module(m: &Module, file: &str, id: u32) -> Result<ModuleCode, Com
         too_deep: false,
         module: Some(id),
         annexb: crate::fxhash::map(),
+        has_with: false,
+        evals: Vec::new(),
+        frozen: 0,
+        eval_vars: Vec::new(),
     };
     r.module(m);
     if r.too_deep {

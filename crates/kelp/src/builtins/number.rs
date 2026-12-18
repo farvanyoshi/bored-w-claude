@@ -9,7 +9,10 @@ fn number_ctor(vm: &mut Vm, c: &Call) -> JsResult {
     let n = if c.args.is_empty() {
         0.0
     } else {
-        vm.to_number(&c.args[0])?
+        match vm.to_numeric(&c.args[0])? {
+            Value::BigInt(b) => b.to_f64(),
+            n => n.as_num().unwrap_or(f64::NAN),
+        }
     };
     match c.new_target {
         None => Ok(Value::Num(n)),

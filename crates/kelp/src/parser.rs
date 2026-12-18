@@ -155,6 +155,7 @@ impl Parser {
             T::Kw(k) => format!("'{k}'"),
             T::Ident(i) => format!("identifier '{i}'"),
             T::Num(n) => format!("number {n}"),
+            T::BigInt(n) => format!("bigint {n}n"),
             T::Str(_) => "string".into(),
             T::Template { .. } => "template".into(),
             T::Regex { .. } => "regular expression".into(),
@@ -529,7 +530,21 @@ impl Parser {
                 self.semi()?;
                 Ok(Stmt::Debugger)
             }
-            T::Kw("with") => Err(self.err("'with' statements are not supported")),
+            T::Kw("with") => {
+                if self.strict {
+                    return Err(self.err("Strict mode code may not include a with statement"));
+                }
+                self.bump()?;
+                self.expect("(")?;
+                let obj = self.with_in(|p| p.expression())?;
+                self.expect(")")?;
+                let body = Box::new(self.sub_statement(false)?);
+                Ok(Stmt::With {
+                    obj,
+                    body,
+                    scope: Cell::new(0),
+                })
+            }
             T::Kw("function") => {
                 // sloppy-mode function declaration in statement position
                 let start = self.tok.start;
@@ -1532,6 +1547,10 @@ impl Parser {
                 self.bump()?;
                 Ok(PropName::Num(n))
             }
+            T::BigInt(n) => {
+                self.bump()?;
+                Ok(PropName::Str(n.encode_utf16().collect::<Vec<u16>>().into()))
+            }
             T::P("[") => {
                 self.bump()?;
                 let e = self.with_in(|p| p.assignment())?;
@@ -1981,6 +2000,10 @@ impl Parser {
                 self.check_legacy_literal()?;
                 self.bump()?;
                 Ok(Expr::Num(n))
+            }
+            T::BigInt(n) => {
+                self.bump()?;
+                Ok(Expr::BigInt(n))
             }
             T::Str(s) => {
                 self.check_legacy_literal()?;
@@ -2624,6 +2647,7 @@ impl Parser {
                     }
                 }
                 Stmt::Block(b) => b.body.iter().for_each(|x| vars(x, out)),
+                Stmt::With { body, .. } => vars(body, out),
                 Stmt::For {
                     init: Some(ForInit::Var(VarKind::Var, decls)),
                     body,
@@ -2727,6 +2751,30 @@ impl Parser {
         }
         Ok(())
     }
+}
+
+/// What direct eval code may use, from where it is called.
+#[derive(Clone, Debug, Default)]
+pub struct EvalOpts {
+    /// The caller is strict code.
+    pub strict: bool,
+    pub new_target: bool,
+    pub super_prop: bool,
+    pub super_call: bool,
+    /// Called in a class field initializer: `arguments` is an error.
+    pub field_init: bool,
+    /// The private names of the enclosing classes (without `#`).
+    pub privates: Vec<Name>,
+}
+
+/// Parse direct eval code.
+pub fn parse_eval(src: &str, opts: &EvalOpts) -> Result<Program, SyntaxError> {
+    let _entry = crate::stack::Entry::new();
+    let mut p = Parser::new(src)?;
+    p.strict = opts.strict;
+    let program = p.parse_program()?;
+    crate::early::check_eval(&program, opts)?;
+    Ok(program)
 }
 
 pub fn parse(src: &str) -> Result<Program, SyntaxError> {

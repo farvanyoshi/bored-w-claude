@@ -317,19 +317,18 @@ fn dv_get(vm: &mut Vm, c: &Call) -> JsResult {
     let index = to_index(vm, &c.arg(0))?;
     let little = truthy(&c.arg(1));
     let at = view_range(vm, &d, index, kind.size())?;
-    let v = kind.read(&vm.buf(d.buffer).data[at..at + kind.size()], little);
-    Ok(Value::Num(v))
+    Ok(kind.read(&vm.buf(d.buffer).data[at..at + kind.size()], little))
 }
 
 fn dv_set(vm: &mut Vm, c: &Call) -> JsResult {
     let kind = native_kind(vm, c);
     let d = this_view(vm, c, "set")?;
     let index = to_index(vm, &c.arg(0))?;
-    let v = vm.to_number(&c.arg(1))?;
+    let v = vm.ta_convert(kind, &c.arg(1))?;
     let little = truthy(&c.arg(2));
     let at = view_range(vm, &d, index, kind.size())?;
     let n = kind.size();
-    kind.write(&mut vm.buf_mut(d.buffer).data[at..at + n], v, little);
+    kind.write(&mut vm.buf_mut(d.buffer).data[at..at + n], &v, little);
     Ok(Value::Undefined)
 }
 

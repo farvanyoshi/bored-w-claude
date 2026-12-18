@@ -9,6 +9,7 @@
 //! caches the buffer's size, so resizing and detaching are seen at once.
 //! Elements are stored little-endian.
 
+use crate::bigint::BigInt;
 use crate::conv::f64_to_int32;
 use crate::numfmt;
 use crate::object::*;
@@ -42,10 +43,12 @@ pub enum TaKind {
     Float16,
     Float32,
     Float64,
+    BigInt64,
+    BigUint64,
 }
 
 impl TaKind {
-    pub const ALL: [TaKind; 10] = [
+    pub const ALL: [TaKind; 12] = [
         TaKind::Int8,
         TaKind::Uint8,
         TaKind::Uint8Clamped,
@@ -56,14 +59,21 @@ impl TaKind {
         TaKind::Float16,
         TaKind::Float32,
         TaKind::Float64,
+        TaKind::BigInt64,
+        TaKind::BigUint64,
     ];
+
+    /// The content type is BigInt (elements are BigInts, not Numbers).
+    pub fn is_bigint(self) -> bool {
+        matches!(self, TaKind::BigInt64 | TaKind::BigUint64)
+    }
 
     pub fn size(self) -> usize {
         match self {
             TaKind::Int8 | TaKind::Uint8 | TaKind::Uint8Clamped => 1,
             TaKind::Int16 | TaKind::Uint16 | TaKind::Float16 => 2,
             TaKind::Int32 | TaKind::Uint32 | TaKind::Float32 => 4,
-            TaKind::Float64 => 8,
+            TaKind::Float64 | TaKind::BigInt64 | TaKind::BigUint64 => 8,
         }
     }
 
@@ -79,6 +89,8 @@ impl TaKind {
             TaKind::Float16 => "Float16Array",
             TaKind::Float32 => "Float32Array",
             TaKind::Float64 => "Float64Array",
+            TaKind::BigInt64 => "BigInt64Array",
+            TaKind::BigUint64 => "BigUint64Array",
         }
     }
 
@@ -86,8 +98,24 @@ impl TaKind {
         self as usize
     }
 
-    /// Decode one element from `b` (at least `size()` bytes).
-    pub fn read(self, b: &[u8], little: bool) -> f64 {
+    /// Decode one element from `b` (at least `size()` bytes): a Number,
+    /// or a BigInt for the BigInt kinds.
+    pub fn read(self, b: &[u8], little: bool) -> Value {
+        let n = self.size();
+        let mut a = [0u8; 8];
+        a[..n].copy_from_slice(&b[..n]);
+        if !little {
+            a[..n].reverse();
+        }
+        match self {
+            TaKind::BigInt64 => Value::from(BigInt::from_i64(i64::from_le_bytes(a))),
+            TaKind::BigUint64 => Value::from(BigInt::from_u64(u64::from_le_bytes(a))),
+            _ => Value::Num(self.read_num(b, little)),
+        }
+    }
+
+    /// Decode one element of a Number kind.
+    fn read_num(self, b: &[u8], little: bool) -> f64 {
         let n = self.size();
         let mut a = [0u8; 8];
         a[..n].copy_from_slice(&b[..n]);
@@ -104,14 +132,20 @@ impl TaKind {
             TaKind::Float16 => f16_to_f64(u16::from_le_bytes([a[0], a[1]])),
             TaKind::Float32 => f32::from_le_bytes([a[0], a[1], a[2], a[3]]) as f64,
             TaKind::Float64 => f64::from_le_bytes(a),
+            TaKind::BigInt64 | TaKind::BigUint64 => 0.0,
         }
     }
 
-    /// Encode `v` (already a Number) into `b`, converting as the
-    /// element type requires.
-    pub fn write(self, b: &mut [u8], v: f64, little: bool) {
+    /// Encode `v` (already a Number, or a BigInt for the BigInt kinds)
+    /// into `b`, converting as the element type requires.
+    pub fn write(self, b: &mut [u8], v: &Value, little: bool) {
         let mut a = [0u8; 8];
+        if let Value::BigInt(x) = v {
+            a = x.to_u64_wrapping().to_le_bytes();
+        }
+        let v = v.as_num().unwrap_or(0.0);
         match self {
+            TaKind::BigInt64 | TaKind::BigUint64 => {}
             TaKind::Int8 | TaKind::Uint8 => a[0] = f64_to_int32(v) as u8,
             TaKind::Uint8Clamped => a[0] = clamp_u8(v),
             TaKind::Int16 | TaKind::Uint16 => {
@@ -334,7 +368,7 @@ impl Vm {
     }
 
     /// Element `i` of a typed array (None when `i` isn't a valid index).
-    pub fn ta_read(&self, o: ObjRef, i: usize) -> Option<f64> {
+    pub fn ta_read(&self, o: ObjRef, i: usize) -> Option<Value> {
         let t = self.ta_info(o)?;
         let len = self.ta_len(&t)?;
         if i >= len {
@@ -345,8 +379,9 @@ impl Vm {
         Some(t.kind.read(&self.buf(t.buffer).data[at..at + es], true))
     }
 
-    /// Store `v` at element `i` if it is a valid index.
-    pub fn ta_write(&mut self, o: ObjRef, i: usize, v: f64) -> bool {
+    /// Store `v` (already converted with [`Vm::ta_convert`]) at element
+    /// `i` if it is a valid index.
+    pub fn ta_write(&mut self, o: ObjRef, i: usize, v: &Value) -> bool {
         let Some(t) = self.ta_info(o) else {
             return false;
         };
@@ -369,10 +404,7 @@ impl Vm {
             return Value::Undefined;
         };
         match valid_index(self.ta_len(&t), n) {
-            Some(i) => self
-                .ta_read(o, i)
-                .map(Value::Num)
-                .unwrap_or(Value::Undefined),
+            Some(i) => self.ta_read(o, i).unwrap_or(Value::Undefined),
             None => Value::Undefined,
         }
     }
@@ -388,27 +420,36 @@ impl Vm {
     /// TypedArraySetElement: convert, then store if the index is valid
     /// (the conversion may run script that detaches or shrinks the buffer).
     pub fn ta_set_numeric(&mut self, o: ObjRef, n: f64, v: &Value) -> Result<(), Value> {
-        let x = match v {
-            Value::Num(x) => *x,
-            other => self.to_number(other)?,
+        let Some(kind) = self.ta_info(o).map(|t| t.kind) else {
+            return Ok(());
         };
+        let x = self.ta_convert(kind, v)?;
         if let Some(t) = self.ta_info(o) {
             if let Some(i) = valid_index(self.ta_len(&t), n) {
-                self.ta_write(o, i, x);
+                self.ta_write(o, i, &x);
             }
         }
         Ok(())
+    }
+
+    /// The conversion before a store into an element of `kind`: ToBigInt
+    /// for the BigInt kinds, ToNumber for the others.
+    pub fn ta_convert(&mut self, kind: TaKind, v: &Value) -> Result<Value, Value> {
+        if kind.is_bigint() {
+            Ok(Value::BigInt(self.to_bigint(v)?))
+        } else {
+            match v {
+                Value::Num(_) => Ok(v.clone()),
+                _ => Ok(Value::Num(self.to_number(v)?)),
+            }
+        }
     }
 
     /// `ta[i]` for a plain index (the interpreter's fast path).
     #[inline]
     pub fn ta_fast_get(&self, o: ObjRef, i: usize) -> Option<Value> {
         if let Kind::TypedArray(_) = &self.heap.get(o).kind {
-            return Some(
-                self.ta_read(o, i)
-                    .map(Value::Num)
-                    .unwrap_or(Value::Undefined),
-            );
+            return Some(self.ta_read(o, i).unwrap_or(Value::Undefined));
         }
         None
     }
@@ -546,6 +587,8 @@ impl Vm {
             TaKind::Float16 => r.ta_float16,
             TaKind::Float32 => r.ta_float32,
             TaKind::Float64 => r.ta_float64,
+            TaKind::BigInt64 => r.ta_bigint64,
+            TaKind::BigUint64 => r.ta_biguint64,
         }
     }
 

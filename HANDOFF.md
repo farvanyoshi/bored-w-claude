@@ -66,23 +66,26 @@ work branch from `main` and open a new PR for the next stage.
 | PR #5 | stage 2b: XMLHttpRequest, `FormData`, `Blob`, text codecs |
 | PR #6 | stage 3: storage, MutationObserver, `matchMedia` changes, unhandled rejections (M8 complete) |
 | PR #7 | stage 4: kelp conformance round 1 (early-error pass `early.rs`, reserved words, strict-mode literal rules; test262 82.5% → 89.6%) and the first audit fixes (failure report, generator start-up, generated Unicode tables; 92.9%) |
+| `claude/kelp-bigint-stacked` | kelp: BigInt (own arbitrary-precision integers in `bigint.rs`), BigInt64Array/BigUint64Array, DataView BigInt methods, on top of Proxy, `with` and direct eval; test262 97.4% → 97.9% (§4.7) |
 | PR #8 to #11, and part 4 | the verification pass: everything above checked again, findings F1 to F94, most fixed ([`VERIFICATION.md`](VERIFICATION.md)); the open ones are in §4.10 |
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
 conformance round 1) and the verification pass are complete. Next up:
-stage E (§4.7: direct `eval` and `with`; TDZ is done), then stage 5. The audit
+stage 5 (stage E, §4.7: TDZ, `with` and direct `eval`, is done). The audit
 follow-ups (§4.9) are all done: A1 the test262 failure report, A2 the
 fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findings the verification pass left open are in §4.10.**
 
 **Tests:** `cargo test --release --workspace --exclude cs-cef
---no-default-features` (what CI runs) passes 317 tests, one of them a doc
+--no-default-features` (what CI runs) passes 470 tests, one of them a doc
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **94.5%** of 39,376 runnable
+**test262** (test262 `91c70759`): **97.9%** of 40,953 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 95.4%, language 95.3%, annexB 63.1%;
-- module-code 98.9%, top-level-await 98.4%, dynamic-import 97.9%.
+- built-ins 97.7%, language 98.1%, annexB 98.7%;
+- module-code 98.9%, top-level-await 98.4%, dynamic-import 98.7%;
+- eval-code (direct and indirect) 100%, `with` 98.9%;
+- BigInt: 1,150 of the 1,154 files tagged `BigInt` pass.
 
 ---
 
@@ -259,7 +262,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
 cargo test --workspace --release            # needs CEF; expect all ok
-cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 317 tests
+cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 470 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~100 s; must print "no regressions"
@@ -290,7 +293,7 @@ command above; cs-cef's from its source):
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 5 unit + 3 (same seed same log, corpus replay, worker isolation) |
 | cs-xdiff | 3 + 1 differential suite (52 pages) |
-| kelp | 24 unit + 5 runner + 22 JS files + 6 modules + 1 doc test |
+| kelp | 44 unit (+1 ignored) + 5 runner + 24 JS files (+5 more tests in `js.rs`) + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
 10 s, and they need nothing graphical.
@@ -561,7 +564,7 @@ name is:
 | 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
 | A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing (A2, done), benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
-| E | kelp: direct `eval`, `with`, TDZ (one change each). TDZ done (§4.7): test262 35,135 → 35,263 files (+128, 93.5% → 93.8%), `language` 94.8% → 95.3%, no regressions; `eval` and `with` are still to do | §4.7 | L |
+| E | kelp: direct `eval`, `with`, TDZ (one change each) | done (§4.7). TDZ: test262 35,135 → 35,263 files (+128, 93.5% → 93.8%). `with` and direct `eval`: 37,845 → 38,211 files (+366, 96.1% → 97.0%), `language` 96.6% → 98.0%, `annexB` 95.6% → 98.7%, no file regressed | L |
 | 5 | Inner scrolling and CSS grid (done) | §4.6 (1–2) | L |
 | 6 | SVG, WebP (transforms done) | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
@@ -818,8 +821,8 @@ has every cause):
   script the `var` is declared by `DeclareVarAnnexB` (skipped when a
   global lexical binding of that name exists or the global object is
   not extensible) and assigned by `SetVarAnnexB` (skipped when it was
-  not declared). Tests: `tests/js/annexb.js`. Left: the eval-code
-  variants (32 files in `annexB/language/eval-code`) need direct eval.
+  not declared). Tests: `tests/js/annexb.js`. The eval-code variants
+  pass too (see direct eval below).
 - **258, over seven causes:** missing abrupt-completion checks and
   observable details in builtins ("Expected a TypeError to be thrown but no
   exception was thrown"): array `length` and index rules, property access
@@ -828,14 +831,92 @@ has every cause):
 - **ArrayBuffer, DataView and typed arrays: done** (93.5% -> 94.2% overall
   after the typed-array change; `built-ins` is at 95.4%). Int8 to Float64,
   Uint8Clamped and Float16 are in (`builtins/typedarray.rs`, `binary.rs`,
-  `prelude.js` for the %TypedArray% methods); BigInt64/BigUint64 are not
-  (they wait for BigInt), nor are SharedArrayBuffer and Atomics.
-- **261:** direct `eval` semantics. Direct eval currently behaves as
-  indirect eval (global scope). Implementing real direct eval means
-  compiling against the caller's scope chain, which is hard with the
-  resolver's static slots; it is a documented deviation.
-- **281:** `with` statements are rejected by design. Implementing them
-  needs dynamic scope lookups.
+  `prelude.js` for the %TypedArray% methods); BigInt64/BigUint64 came with
+  BigInt (below). SharedArrayBuffer and Atomics are not in.
+- **BigInt: done** (97.4% -> 97.9% overall on top of Proxy, `with` and direct eval;
+  1,150 of the 1,154 files tagged `BigInt` pass, `built-ins/BigInt` 100%). Design:
+  - `bigint.rs` is the arithmetic, written here: sign plus 32-bit limbs,
+    normalised so derived `Eq`/`Hash` are value equality (Map keys,
+    `SameValue`). Schoolbook multiplication, Knuth division (truncating),
+    two's complement `& | ^ ~`, floor `>>`, `asIntN`/`asUintN`, Number
+    conversion rounded to nearest-even through a sticky bit, and
+    divide-and-conquer radix formatting. Unit tests include a randomized
+    `q * d + r == n` check and big round trips.
+  - size cap `MAX_BITS` = 2^20 bits, checked *before* the work (sum of
+    bit lengths for `*`, `(bits - 1) * e` for `**`, digit count for
+    parsing): `RangeError: Maximum BigInt size exceeded`, a SyntaxError
+    for a literal. One operation can't be interrupted by the deadline, so
+    the cap keeps each under ~0.5 s (formatting 2^20 bits in decimal is
+    the slowest).
+  - `Value::BigInt(Rc<BigInt>)`, `Kind::BigInt` for wrappers,
+    `realm.bigint_proto`. Literals: `T::BigInt`/`Expr::BigInt` carry the
+    decimal text; the compiler puts the value in the constant pool.
+  - operators: the interpreter keeps its Number fast paths and falls back
+    to `Vm::binary_numeric` (ToNumeric on both, then `numeric_op`), which
+    has the mixed-type TypeError, `/ 0n` and negative `**` RangeErrors and
+    the `>>>` TypeError. `Inc`/`Dec`/`Neg`/`BitNot`/`ToNumeric` handle
+    BigInts; `+x` throws (ToNumber). `loose_eq` and `less_than` compare
+    BigInts with Numbers and strings exactly.
+  - typed arrays: `TaKind::BigInt64`/`BigUint64`; element reads and writes
+    are `Value`s, `Vm::ta_convert` does ToBigInt or ToNumber before a
+    store, and constructing from, `set` from and species-creating an array
+    of the other content type is a TypeError.
+  - left: 4 files: a cross-realm test that fails the same way
+    without BigInt (1), and `import()` not validating its options argument
+    (3: the tests use `1n` as one of the bad values). BigInts work as
+    `with` object properties, through Proxy traps and in direct eval
+    (`tests/js/bigint.js`).
+- **Direct `eval` (done; `language/eval-code` 100%, `annexB/language`
+  100%).** `eval(...)` and `(eval)(...)` (spread allowed, not `eval?.()`)
+  compile to `CallEval(argc, site)`. The site (`compiler::EvalSite`) is a
+  copy of the caller's scope chain taken by the code generator at the
+  call, with every binding's slot, plus what the caller allows
+  (`parser::EvalOpts`: strictness, `new.target`, `super.x`, `super()`,
+  field-initializer `arguments` rule, private names). The resolver
+  (`prepare_evals`) moves every binding in scope of a direct eval into
+  environments, always checks their dead zones and creates `arguments`
+  in the nearest non-arrow function. At run time, when the callee is
+  %eval% (`realm.eval_fn`), the string is parsed (`parse_eval`, checked
+  by `early::check_eval`) and compiled by `compile_eval`: the caller's
+  scopes are frozen scopes `0..frozen` of a new resolver (no slots are
+  reassigned) and the eval code is a function-kind scope on top,
+  transparent for `this` and `arguments` like an arrow. It runs in a
+  frame of its own (no Rust recursion) whose environment, `this`,
+  function and `new.target` are the caller's; `super()` in it binds
+  the caller's `this` too.
+  - sloppy eval code: its `var`s and functions are removed from its own
+    scope and declared in the caller's variable scope: an existing
+    binding there is reused, a new one goes on the function's
+    `%evalvars` object (a null-prototype object created at entry of
+    every function with a sloppy direct eval, looked up like a `with`
+    object by every name that passes through that scope), or at the top
+    level becomes a deletable global property (`EvalCheckGlobal`,
+    `EvalDeclareGlobal`). A lexical binding between the call and the
+    variable scope is a SyntaxError (catch parameters are allowed,
+    B.3.4); so is a `var` naming a parameter (or `arguments`) when the
+    eval is in a parameter expression. Annex B.3.3 block functions hoist
+    unless a binding is in the way.
+  - strict eval code keeps its declarations in its own scope.
+  - indirect eval (`builtins/global.rs`) goes through the same
+    `compile_eval` with `EvalSite::global()`: its let/const stay local,
+    its vars and functions are configurable globals.
+  - left: a parameter-expression eval shares the body's variable
+    environment (the spec gives it its own when the body redeclares the
+    name); a `var` with the name of a named function expression reuses
+    the immutable self-binding; `arguments` in an eval run from an arrow
+    function created before `super()` returns still sees the old `this`
+    (same as the arrow itself). Tests: `tests/js/eval_code.js`.
+- **`with` (done; `language/statements/with` 98.9%).** A `with` scope
+  holds the object in a hidden binding (`%with`, `Scope::dyn_obj`). The
+  code generator emits, for every reference that passes through such
+  scopes before its static binding (`with_scopes`), a dynamic check per
+  object (`WithBase`: HasProperty, then `@@unscopables`) and then
+  `WithGetBase`/`WithGetBaseThis` (calls get the object as `this`),
+  `WithPut` or `WithDelete`, falling back to the static binding or the
+  global. Compound assignment and `++` resolve the reference once.
+  `Array.prototype[@@unscopables]` is in `prelude.js`. Tests:
+  `tests/js/with_stmt.js`. Left: the statement's completion value (the
+  general completion-value cause).
 - **TDZ (done, +128 files):** reading or writing a `let`, `const` or `class`
   binding (or a parameter that is bound later in a list with default
   values) before its declaration has run throws `ReferenceError: Cannot
@@ -936,7 +1017,7 @@ has every cause):
     `of`, species `create-proxy`) differ from the spec's step order;
     `with` is rejected, so the `*-using-with` files fail.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
-  `crates/kelp/src/bin/test262.rs`: BigInt, BigInt64 arrays,
+  `crates/kelp/src/bin/test262.rs`: SharedArrayBuffer, Atomics,
   iterator helpers, explicit resource management, Temporal, Intl. Remove a
   feature from that list when you implement it.
 
@@ -1013,7 +1094,7 @@ the pages now match.
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
 | W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |
 | ~~W11~~ | ~~`String.prototype.normalize` doesn't decompose (NFD/NFKD tables)~~ fixed (NFC, NFD, NFKC, NFKD from the UCD: `tools/gen_normalize.py` writes `normalize_data.rs`, `normalize.rs` runs UAX #15; the NormalizationTest conformance test passes all lines) | js/strings | done |
-| W12 | no BigInt (**Proxy fixed**: the js/proxy-reflect lines are gone; ArrayBuffer, DataView and typed arrays exist too) | js/numbers | 7 |
+| W12 | **fixed**: BigInt and Proxy are both in; the js/numbers and js/proxy-reflect lines are gone (ArrayBuffer, DataView and typed arrays exist too) | — | 7 |
 | W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
 | W14 | fixed: sub/super shifts are size/5+1 and size/3+1; ascent and descent are whole pixels, half-leading floored above | layout/line-height | done |
 | W15 | fixed (same whole-pixel font metrics and floored half-leading as W14) | paint/backgrounds, paint/borders | done |
@@ -1022,7 +1103,7 @@ the pages now match.
 | W18 | **Fixed** (fixed: `el.style` keeps longhands (shorthands expand and compose again), `cssText` is re-serialized with `;`). Was: CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
 
-After A1–A4 (all done): direct `eval` and `with` in kelp (stage E, §4.7; TDZ is done). Stage 5 round 1 fixed most of the worklist above; W2 (rest) and W12 remain (W6 and W7 are fixed).
+After A1–A4 (all done): stage E (TDZ, `with` and direct `eval` in kelp, §4.7) is done too. Stage 5 round 1 fixed most of the worklist above; W2 (rest) and W12 remain (W6 and W7 are fixed).
 
 ### 4.10 Open findings from the verification pass
 

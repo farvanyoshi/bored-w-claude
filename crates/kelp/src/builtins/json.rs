@@ -339,7 +339,7 @@ fn serialize(
     vm.check_string_len(out.len())?;
     vm.tick()?;
     let mut v = vm.get_prop(holder, &key, &Value::Obj(holder))?;
-    if let Value::Obj(_) = v {
+    if let Value::Obj(_) | Value::BigInt(_) = v {
         let tj = vm.names.to_json.clone();
         let f = vm.get(&v, &tj)?;
         if vm.is_callable(&f) {
@@ -355,8 +355,12 @@ fn serialize(
             Kind::Number(_) => v = Value::Num(vm.to_number(&v)?),
             Kind::String(_) => v = Value::Str(vm.to_string(&v)?),
             Kind::Boolean(b) => v = Value::Bool(*b),
+            Kind::BigInt(b) => v = Value::BigInt(b.clone()),
             _ => {}
         }
+    }
+    if let Value::BigInt(_) = v {
+        return vm.type_error("Do not know how to serialize a BigInt");
     }
     match &v {
         Value::Null => out.extend("null".encode_utf16()),
