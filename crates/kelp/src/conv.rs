@@ -325,6 +325,10 @@ impl Vm {
                 let o = *o;
                 // a proxy is shown as its target; no trap runs
                 if let Kind::Proxy(p) = &self.heap.get(o).kind {
+                    // a chain of 100k nested proxies must not overflow the stack
+                    if !crate::stack::ok() {
+                        return "[Proxy]".into();
+                    }
                     return match p.target {
                         Some(t) => self.inspect(&Value::Obj(t), depth),
                         None => "<Revoked Proxy>".into(),

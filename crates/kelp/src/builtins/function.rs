@@ -72,7 +72,7 @@ fn bind(vm: &mut Vm, c: &Call) -> JsResult {
     this_callable(vm, c, "bind")?;
     let target = c.this.as_obj().unwrap();
     let bound_args: Vec<Value> = c.args.iter().skip(1).cloned().collect();
-    let proto = vm.heap.get(target).proto;
+    let proto = vm.get_prototype_of(target)?;
     let nk = vm.names.name.clone();
     let lk = vm.names.length.clone();
     let tname = match vm.get_prop(target, &nk, &c.this)? {

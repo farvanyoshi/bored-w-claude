@@ -182,3 +182,19 @@ test("array methods through a proxy", () => {
   eq(Array.from(p), [1, 2, 3]);
   eq(Object.getOwnPropertyNames(p), ["0", "1", "2", "length"]);
 });
+
+test("inspecting a very deep proxy chain does not overflow the stack", () => {
+  let p = {};
+  for (let i = 0; i < 100000; i++) p = new Proxy(p, {});
+  console.log(p);
+  eq(typeof p, "object");
+});
+
+test("bind takes the prototype from the proxy's getPrototypeOf trap", () => {
+  const proto = { marker: 1 };
+  const pf = new Proxy(function () {}, { getPrototypeOf() { return proto; } });
+  const b = Function.prototype.bind.call(pf);
+  eq(Object.getPrototypeOf(b), proto);
+  const plain = function () {}.bind();
+  eq(Object.getPrototypeOf(plain), Function.prototype);
+});
