@@ -21,11 +21,12 @@ use cs_css::style::{
     BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, Float, ImageRendering, ObjectFit,
     RadialSize, StopPos, Stops,
 };
+use cs_css::transform::Mat;
 use cs_css::Color as CssColor;
 use cs_dom::NodeId;
 use cs_font::{FontDb, FontSpec, LineMetrics};
 use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
-use cs_layout::{Control, FragKind, Fragment, LayoutResult, Rect};
+use cs_layout::{Control, FragKind, Fragment, LayoutResult, Rect, Xf};
 
 /// A decoded image (straight-alpha RGBA8).
 #[derive(Clone, Debug)]
@@ -204,6 +205,9 @@ struct Layer<'f> {
     fixed: bool,
     clip: Option<IRect>,
     context: bool,
+    /// The paint offset (`Painter::off`) in effect for the layer: scrolled
+    /// ancestors move it.
+    off: (f32, f32),
 }
 
 /// Is `f` painted as a layer (after the in-flow content, or as its own
@@ -253,7 +257,7 @@ fn is_layer(f: &Fragment) -> bool {
             | FragKind::Marker { .. }
             | FragKind::Placeholder(_)
             | FragKind::SvgShape
-    ) && (f.positioned || f.style.opacity < 1.0)
+    ) && (f.positioned || f.style.opacity < 1.0 || !matches!(f.transform(), Xf::None))
 }
 
 fn is_atomic(f: &Fragment) -> bool {
@@ -269,7 +273,18 @@ struct Painter<'a, 'c> {
     metrics: HashMap<*const FontSpec, LineMetrics>,
     fw: f32,
     fh: f32,
+    /// Offset added to every coordinate (CSS px): a translated subtree, or
+    /// the origin of an offscreen buffer.
+    off: (f32, f32),
 }
+
+/// The thickness of a scrollbar thumb (CSS px).
+const SCROLLBAR: f32 = 4.0;
+
+/// The most pixels an offscreen buffer for a transformed subtree may have.
+const MAX_OFFSCREEN_PIXELS: usize = 4_000_000;
+/// The widest or tallest an offscreen buffer may be.
+const MAX_OFFSCREEN_SIDE: i64 = 8192;
 
 /// Paint `layout` into `frame`.
 pub fn paint(layout: &LayoutResult, frame: &mut Frame, o: &PaintOptions) {
@@ -286,6 +301,7 @@ pub fn paint(layout: &LayoutResult, frame: &mut Frame, o: &PaintOptions) {
         metrics: HashMap::new(),
         fw,
         fh,
+        off: (0.0, 0.0),
     };
     p.context(
         root,
@@ -308,17 +324,77 @@ pub fn paint(layout: &LayoutResult, frame: &mut Frame, o: &PaintOptions) {
 
 impl<'a, 'c> Painter<'a, 'c> {
     fn dev(&self, r: Rect, fixed: bool) -> RectF {
-        let (ox, oy) = if fixed {
-            (0.0, 0.0)
-        } else {
-            (self.o.scroll_x, self.o.scroll_y)
-        };
+        self.dev_at(r, fixed, self.off)
+    }
+
+    /// [`Painter::dev`] under the paint offset `off`.
+    fn dev_at(&self, r: Rect, fixed: bool, off: (f32, f32)) -> RectF {
+        let (ox, oy) = self.origin_at(fixed, off);
         let s = self.o.scale;
         let x0 = ((r.x - ox) * s).round();
         let y0 = ((r.y - oy) * s).round();
         let x1 = ((r.x + r.w - ox) * s).round();
         let y1 = ((r.y + r.h - oy) * s).round();
         RectF::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
+    /// The document point (CSS px) at the device origin.
+    fn origin(&self, fixed: bool) -> (f32, f32) {
+        self.origin_at(fixed, self.off)
+    }
+
+    fn origin_at(&self, fixed: bool, off: (f32, f32)) -> (f32, f32) {
+        let (sx, sy) = if fixed {
+            (0.0, 0.0)
+        } else {
+            (self.o.scroll_x, self.o.scroll_y)
+        };
+        (sx - off.0, sy - off.1)
+    }
+
+    /// Run `body` with the children of `f` moved by its scroll offset.
+    fn scrolled(&mut self, f: &Fragment, body: impl FnOnce(&mut Self)) {
+        if f.scroll == (0.0, 0.0) {
+            body(self);
+        } else {
+            let old = self.off;
+            self.off = (old.0 - f.scroll.0, old.1 - f.scroll.1);
+            body(self);
+            self.off = old;
+        }
+    }
+
+    /// Thin overlay scrollbar thumbs inside the padding box of a scroll
+    /// container that the user can scroll and that overflows.
+    fn scrollbars(&mut self, f: &Fragment, st: St) {
+        if !f.is_scroll_container() {
+            return;
+        }
+        let (ux, uy) = f.user_scrollable();
+        let (mx, my) = f.max_scroll();
+        let pb = f.padding_box();
+        let c = Color::rgba(0, 0, 0, (100.0 * st.alpha).round() as u8);
+        let thumb = |extent: f32, max: f32, at: f32| {
+            let len = (extent * extent / (extent + max)).clamp(extent.min(8.0), extent);
+            let pos = if max > 0.0 {
+                (extent - len) * (at / max).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (pos, len)
+        };
+        if uy && my > 0.5 && pb.h > 0.0 {
+            let (pos, len) = thumb(pb.h, my, f.scroll.1);
+            let r = Rect::new(pb.right() - SCROLLBAR - 1.0, pb.y + pos, SCROLLBAR, len);
+            let r = self.dev(r, st.fixed);
+            self.canvas.fill_rect(r, c);
+        }
+        if ux && mx > 0.5 && pb.w > 0.0 {
+            let (pos, len) = thumb(pb.w, mx, f.scroll.0);
+            let r = Rect::new(pb.x + pos, pb.bottom() - SCROLLBAR - 1.0, len, SCROLLBAR);
+            let r = self.dev(r, st.fixed);
+            self.canvas.fill_rect(r, c);
+        }
     }
 
     fn on_screen(&self, r: &RectF) -> bool {
@@ -339,6 +415,10 @@ impl<'a, 'c> Painter<'a, 'c> {
         self.dev(f.padding_box(), fixed).round_out()
     }
 
+    fn clip_rect_at(&self, f: &Fragment, fixed: bool, off: (f32, f32)) -> IRect {
+        self.dev_at(f.padding_box(), fixed, off).round_out()
+    }
+
     fn with_clip(&mut self, clip: Option<IRect>, body: impl FnOnce(&mut Self)) {
         if let Some(c) = clip {
             self.canvas.push_clip(c);
@@ -349,8 +429,212 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
     }
 
-    /// Paint the stacking context rooted at `f`.
+    /// Paint the stacking context rooted at `f`, through its transform.
     fn context(&mut self, f: &Fragment, st: St, clip: Option<IRect>) {
+        match f.transform() {
+            Xf::None => self.context_body(f, st, clip),
+            // singular, infinite or huge: nothing to see
+            Xf::Degenerate => {}
+            Xf::M(m) if m.is_translation() => {
+                // a pure translation moves the subtree: no buffer needed
+                let old = self.off;
+                self.off = (old.0 + m.e, old.1 + m.f);
+                self.context_body(f, st, clip);
+                self.off = old;
+            }
+            Xf::M(m) => self.with_clip(clip, |p| p.offscreen(f, st, &m)),
+        }
+    }
+
+    /// Paint `f` and its subtree into a buffer and draw the buffer into
+    /// this canvas resampled through `m` (document space, the box's own
+    /// transform with its origin applied).
+    ///
+    /// The canvas only blends onto opaque pixels, so the subtree is
+    /// rendered twice, over black and over white. Over black a pixel is
+    /// `colour * alpha`; the two differ by `255 * (1 - alpha)`, which gives
+    /// the alpha and the premultiplied colour exactly.
+    fn offscreen(&mut self, f: &Fragment, st: St, m: &Mat) {
+        let vis = self.canvas.clip();
+        if vis.is_empty() {
+            return;
+        }
+        let s = self.o.scale;
+        let (ox, oy) = self.origin(st.fixed || f.fixed);
+        // the subtree's extent in its own (untransformed) space, with room
+        // for anti-aliasing, focus rings and the like
+        let b = f.overflow_rect();
+        let (bx0, by0, bx1, by1) = (b.x - 4.0, b.y - 4.0, b.right() + 4.0, b.bottom() + 4.0);
+        if ![bx0, by0, bx1, by1].iter().all(|v| v.is_finite()) {
+            return;
+        }
+        // device = s * (m(local) - origin); buffer device = local * se - at
+        let to_dev = Mat::scale(s, s).mul(&Mat::translate(-ox, -oy)).mul(m);
+        let mut k = m.det().abs().sqrt().clamp(1.0, 4.0);
+        let (se, at, w, h) = loop {
+            if k < 1.0 / 64.0 {
+                return;
+            }
+            let se = s * k;
+            let d0 = to_dev.mul(&Mat::scale(1.0 / se, 1.0 / se));
+            let Some(inv0) = d0.inverse() else { return };
+            let (vx0, vy0, vx1, vy1) = (
+                vis.x as f32,
+                vis.y as f32,
+                vis.right() as f32,
+                vis.bottom() as f32,
+            );
+            // where the visible device rectangle falls in buffer space
+            let (sx0, sy0, sx1, sy1) = inv0.bounds(vx0, vy0, vx1 - vx0, vy1 - vy0);
+            let x0 = (sx0 - 2.0).max(bx0 * se).floor();
+            let y0 = (sy0 - 2.0).max(by0 * se).floor();
+            let x1 = (sx1 + 2.0).min(bx1 * se).ceil();
+            let y1 = (sy1 + 2.0).min(by1 * se).ceil();
+            if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x1 <= x0 || y1 <= y0 {
+                return;
+            }
+            let (w, h) = ((x1 - x0) as i64, (y1 - y0) as i64);
+            let fits = w <= MAX_OFFSCREEN_SIDE
+                && h <= MAX_OFFSCREEN_SIDE
+                && (w * h) as usize <= MAX_OFFSCREEN_PIXELS
+                && !cs_mem::would_exceed((w * h) as usize * 12);
+            if fits {
+                break (se, (x0, y0), w as u32, h as u32);
+            }
+            k = if k > 1.0 { 1.0 } else { k / 2.0 };
+        };
+        // paint twice
+        let o2 = PaintOptions {
+            fonts: self.o.fonts,
+            scale: se,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            images: self.o.images,
+            backgrounds: self.o.backgrounds,
+            focus: self.o.focus,
+            caret: self.o.caret,
+            highlights: &[],
+            current_highlight: None,
+        };
+        let pass = |backdrop: u8| -> Frame {
+            let mut fr = Frame::filled(w, h, [backdrop, backdrop, backdrop, 255]);
+            let mut p = Painter {
+                canvas: Canvas::new(&mut fr),
+                o: &o2,
+                bg_node: self.bg_node,
+                canvas_bg: self.canvas_bg,
+                metrics: HashMap::new(),
+                fw: w as f32,
+                fh: h as f32,
+                off: (-at.0 / se, -at.1 / se),
+            };
+            // inside, nothing is fixed: a fixed box in a transformed one
+            // is contained by it
+            p.context_body(
+                f,
+                St {
+                    fixed: false,
+                    alpha: st.alpha,
+                },
+                None,
+            );
+            drop(p);
+            fr
+        };
+        let black = pass(0);
+        let white = pass(255);
+        let mut tex = vec![0u8; (w as usize) * (h as usize) * 4];
+        for (i, t) in tex.chunks_exact_mut(4).enumerate() {
+            let (b, wh) = (
+                &black.pixels[i * 4..i * 4 + 4],
+                &white.pixels[i * 4..i * 4 + 4],
+            );
+            let diff: u32 = (0..3)
+                .map(|c| (wh[c] as u32).saturating_sub(b[c] as u32))
+                .sum();
+            let a = 255 - (diff / 3).min(255) as u8;
+            t[0] = b[0].min(a);
+            t[1] = b[1].min(a);
+            t[2] = b[2].min(a);
+            t[3] = a;
+        }
+        drop((black, white));
+        // buffer pixel -> device pixel
+        let dm = to_dev
+            .mul(&Mat::scale(1.0 / se, 1.0 / se))
+            .mul(&Mat::translate(at.0, at.1));
+        let Some(inv) = dm.inverse() else { return };
+        let (dx0, dy0, dx1, dy1) = dm.bounds(0.0, 0.0, w as f32, h as f32);
+        let x0 = (dx0.floor().max(vis.x as f32)) as i32;
+        let y0 = (dy0.floor().max(vis.y as f32)) as i32;
+        let x1 = (dx1.ceil().min(vis.right() as f32)) as i32;
+        let y1 = (dy1.ceil().min(vis.bottom() as f32)) as i32;
+        let fw = self.canvas.frame.width as usize;
+        let snap = |t: f32| {
+            if t < 1.0e-3 {
+                0.0
+            } else if t > 1.0 - 1.0e-3 {
+                1.0
+            } else {
+                t
+            }
+        };
+        let texel = |x: i64, y: i64| -> [f32; 4] {
+            if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+                return [0.0; 4];
+            }
+            let i = (y as usize * w as usize + x as usize) * 4;
+            [
+                tex[i] as f32,
+                tex[i + 1] as f32,
+                tex[i + 2] as f32,
+                tex[i + 3] as f32,
+            ]
+        };
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (u, v) = inv.apply(x as f32 + 0.5, y as f32 + 0.5);
+                if u < 0.0 || v < 0.0 || u > w as f32 || v > h as f32 {
+                    continue;
+                }
+                let (fu, fv) = (u - 0.5, v - 0.5);
+                let (ix, iy) = (fu.floor(), fv.floor());
+                let (tx, ty) = (snap(fu - ix), snap(fv - iy));
+                let (ix, iy) = (ix as i64, iy as i64);
+                let p = [
+                    texel(ix, iy),
+                    texel(ix + 1, iy),
+                    texel(ix, iy + 1),
+                    texel(ix + 1, iy + 1),
+                ];
+                let wt = [
+                    (1.0 - tx) * (1.0 - ty),
+                    tx * (1.0 - ty),
+                    (1.0 - tx) * ty,
+                    tx * ty,
+                ];
+                let mut c = [0f32; 4];
+                for (q, wq) in p.iter().zip(wt) {
+                    for ch in 0..4 {
+                        c[ch] += q[ch] * wq;
+                    }
+                }
+                if c[3] < 0.5 {
+                    continue;
+                }
+                let inv_a = 1.0 - c[3] / 255.0;
+                let i = (y as usize * fw + x as usize) * 4;
+                let d = &mut self.canvas.frame.pixels[i..i + 3];
+                for ch in 0..3 {
+                    d[ch] = (c[ch] + d[ch] as f32 * inv_a + 0.5).min(255.0) as u8;
+                }
+            }
+        }
+    }
+
+    /// Paint the stacking context rooted at `f` (its transform, if any,
+    /// already dealt with).
+    fn context_body(&mut self, f: &Fragment, st: St, clip: Option<IRect>) {
         let st = St {
             fixed: st.fixed || f.fixed,
             alpha: st.alpha * f.style.opacity,
@@ -362,7 +646,9 @@ impl<'a, 'c> Painter<'a, 'c> {
         } else {
             clip
         };
-        self.collect(f, st.fixed, inner, &mut layers, &mut order);
+        let base = self.off;
+        let off = (base.0 - f.scroll.0, base.1 - f.scroll.1);
+        self.collect(f, st.fixed, inner, off, base, &mut layers, &mut order);
         layers.sort_by_key(|l| (l.z, l.order));
         self.with_clip(clip, |p| p.own(f, st));
         for l in layers.iter().filter(|l| l.z < 0) {
@@ -381,20 +667,34 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
     }
 
+    /// Collect the layers among the descendants of `f`, whose children
+    /// are painted under the offset `off`; `base` is the offset of the
+    /// stacking context (for fixed boxes, which scrolled ancestors don't
+    /// move).
+    #[allow(clippy::too_many_arguments)]
     fn collect<'f>(
         &self,
         f: &'f Fragment,
         fixed: bool,
         clip: Option<IRect>,
+        off: (f32, f32),
+        base: (f32, f32),
         out: &mut Vec<Layer<'f>>,
         order: &mut usize,
     ) {
         for c in &f.children {
             let cfixed = fixed || c.fixed;
-            // a fixed box isn't clipped by scrolled ancestors
-            let cclip = if c.fixed && !fixed { None } else { clip };
+            // a fixed box isn't clipped or moved by scrolled ancestors
+            let (cclip, coff) = if c.fixed && !fixed {
+                (None, base)
+            } else {
+                (clip, off)
+            };
             if is_layer(c) {
-                let context = c.style.z_index.is_some() || c.style.opacity < 1.0 || c.fixed;
+                let context = c.style.z_index.is_some()
+                    || c.style.opacity < 1.0
+                    || c.fixed
+                    || !matches!(c.transform(), Xf::None);
                 out.push(Layer {
                     z: c.style.z_index.unwrap_or(0),
                     order: *order,
@@ -402,6 +702,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                     fixed: cfixed,
                     clip: cclip,
                     context,
+                    off: coff,
                 });
                 *order += 1;
                 if context {
@@ -409,11 +710,12 @@ impl<'a, 'c> Painter<'a, 'c> {
                 }
             }
             let inner = if c.clip {
-                Some(self.intersect(cclip, self.clip_rect(c, cfixed)))
+                Some(self.intersect(cclip, self.clip_rect_at(c, cfixed, coff)))
             } else {
                 cclip
             };
-            self.collect(c, cfixed, inner, out, order);
+            let noff = (coff.0 - c.scroll.0, coff.1 - c.scroll.1);
+            self.collect(c, cfixed, inner, noff, base, out, order);
         }
     }
 
@@ -422,6 +724,8 @@ impl<'a, 'c> Painter<'a, 'c> {
             fixed: l.fixed,
             alpha,
         };
+        let old = self.off;
+        self.off = l.off;
         if l.context {
             self.context(l.f, st, l.clip);
         } else {
@@ -430,6 +734,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 p.flow(l.f, st);
             });
         }
+        self.off = old;
     }
 
     /// A layer's own painting: backgrounds and borders, and the content of
@@ -449,10 +754,13 @@ impl<'a, 'c> Painter<'a, 'c> {
     fn flow(&mut self, f: &Fragment, st: St) {
         let clip = f.clip.then(|| self.clip_rect(f, st.fixed));
         self.with_clip(clip, |p| {
-            p.phase_blocks(f, st);
-            p.phase_floats(f, st);
-            p.phase_inline(f, st);
+            p.scrolled(f, |p| {
+                p.phase_blocks(f, st);
+                p.phase_floats(f, st);
+                p.phase_inline(f, st);
+            })
         });
+        self.scrollbars(f, st);
     }
 
     fn sub(&mut self, c: &Fragment, st: St, body: impl FnOnce(&mut Self, St)) {
@@ -463,7 +771,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         if c.clip {
             let r = self.clip_rect(c, st.fixed);
             self.canvas.push_clip(r);
-            body(self, st);
+            self.scrolled(c, |p| body(p, st));
             self.canvas.pop_clip();
         } else {
             body(self, st);
@@ -511,7 +819,10 @@ impl<'a, 'c> Painter<'a, 'c> {
             match &c.kind {
                 FragKind::Box if c.style.float != Float::None => {}
                 FragKind::Box if is_atomic(c) => self.atomic(c, st),
-                FragKind::Box => self.sub(c, st, |p, st| p.phase_inline(c, st)),
+                FragKind::Box => {
+                    self.sub(c, st, |p, st| p.phase_inline(c, st));
+                    self.scrollbars(c, cst);
+                }
                 FragKind::InlineBox => {
                     self.decorations(c, cst);
                     self.phase_inline(c, cst);
@@ -969,8 +1280,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             return;
         }
         let s = self.o.scale;
-        let oy = if st.fixed { 0.0 } else { self.o.scroll_y };
-        let ox = if st.fixed { 0.0 } else { self.o.scroll_x };
+        let (ox, oy) = self.origin(st.fixed);
         let x = (f.rect.x - ox) * s;
         let by = (baseline - oy) * s;
         let color = col(f.style.color, st.alpha);
@@ -1028,7 +1338,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             Some(_) => self.canvas.fill_rect(r, c),
             None => {
                 let s = self.o.scale;
-                let oy = if st.fixed { 0.0 } else { self.o.scroll_y };
+                let oy = self.origin(st.fixed).1;
                 let spec = FontSpec {
                     size: font.size * s,
                     ..(**font).clone()
@@ -1457,6 +1767,31 @@ mod tests {
     /// Lay out and paint `html` (inline styles only) into a `w` x `h` frame
     /// at scale 1. Every `<img>` shows `img`, or is broken without one.
     fn render(html: &str, w: u32, h: u32, img: Option<Arc<Raster>>) -> Frame {
+        render_at(html, w, h, img, 1.0, 0.0)
+    }
+
+    fn render_at(
+        html: &str,
+        w: u32,
+        h: u32,
+        img: Option<Arc<Raster>>,
+        scale: f32,
+        scroll_y: f32,
+    ) -> Frame {
+        render_scrolled(html, w, h, img, scale, scroll_y, &[])
+    }
+
+    /// [`render_at`], with the scroll containers of the given ids
+    /// scrolled to the given offsets.
+    fn render_scrolled(
+        html: &str,
+        w: u32,
+        h: u32,
+        img: Option<Arc<Raster>>,
+        scale: f32,
+        scroll_y: f32,
+        scrolls: &[(&str, (f32, f32))],
+    ) -> Frame {
         let doc = cs_html::parse_document(html, false);
         let ctx = MediaContext {
             width: w as f32,
@@ -1469,15 +1804,27 @@ mod tests {
             Some(r) => cs_layout::ImageState::Loaded(r.width as f32, r.height as f32),
             None => cs_layout::ImageState::Broken,
         };
-        let l = cs_layout::layout(&doc, &styles, db(), &|_| state, w as f32, h as f32);
+        let mut l = cs_layout::layout(
+            &doc,
+            &styles,
+            db(),
+            &|_| state,
+            w as f32 / scale,
+            h as f32 / scale,
+        );
+        let mut offs: HashMap<NodeId, (f32, f32)> = scrolls
+            .iter()
+            .map(|(id, o)| (doc.get_element_by_id(id).unwrap(), *o))
+            .collect();
+        l.apply_scroll(&mut offs);
         let mut frame = Frame::new(w, h);
         let images = |_: NodeId| img.clone();
         let nobg = |_: &str| None;
         let o = PaintOptions {
             fonts: db(),
-            scale: 1.0,
+            scale,
             scroll_x: 0.0,
-            scroll_y: 0.0,
+            scroll_y,
             images: &images,
             backgrounds: &nobg,
             focus: None,
@@ -2226,5 +2573,283 @@ mod tests {
         assert_rgb(&f, 35, 35, [128, 0, 128], "inherited fill, translated");
         assert_rgb(&f, 5, 5, [255, 165, 0], "own fill");
         assert_rgb(&f, 5, 35, [255, 255, 255], "nothing else");
+    }
+
+    const RED: [u8; 3] = [255, 0, 0];
+    const WHITE: [u8; 3] = [255, 255, 255];
+
+    /// The bounding box `(x0, y0, x1, y1)` (exclusive) of pixels of `c`.
+    fn extent(f: &Frame, c: [u8; 3]) -> Option<(u32, u32, u32, u32)> {
+        let mut r: Option<(u32, u32, u32, u32)> = None;
+        for y in 0..f.height {
+            for x in 0..f.width {
+                if rgb(f, x, y) == c {
+                    r = Some(match r {
+                        None => (x, y, x + 1, y + 1),
+                        Some((a, b, c, d)) => (a.min(x), b.min(y), c.max(x + 1), d.max(y + 1)),
+                    });
+                }
+            }
+        }
+        r
+    }
+
+    fn count(f: &Frame, c: [u8; 3]) -> usize {
+        (0..f.height)
+            .flat_map(|y| (0..f.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| rgb(f, x, y) == c)
+            .count()
+    }
+
+    fn red_box(style: &str) -> String {
+        format!(
+            "<body style='margin:0'><div style='position:absolute;left:20px;top:20px;width:20px;height:10px;background:red;{style}'></div>"
+        )
+    }
+
+    #[test]
+    fn translate_shifts_exactly() {
+        let a = render(&red_box(""), 100, 100, None);
+        let b = render(&red_box("transform:translate(7px,13px)"), 100, 100, None);
+        assert_eq!(extent(&a, RED), Some((20, 20, 40, 30)));
+        assert_eq!(extent(&b, RED), Some((27, 33, 47, 43)));
+        assert_eq!(count(&b, RED), 200);
+        // percentages are of the border box
+        let c = render(&red_box("transform:translate(50%,100%)"), 100, 100, None);
+        assert_eq!(extent(&c, RED), Some((30, 30, 50, 40)));
+    }
+
+    #[test]
+    fn rotate_90_covers_the_swapped_box() {
+        let f = render(&red_box("transform:rotate(90deg)"), 100, 100, None);
+        // centre (30, 25): 10 wide, 20 tall
+        assert_eq!(extent(&f, RED), Some((25, 15, 35, 35)));
+        assert_eq!(count(&f, RED), 200);
+        let g = render(&red_box("transform:rotate(180deg)"), 100, 100, None);
+        assert_eq!(extent(&g, RED), Some((20, 20, 40, 30)));
+    }
+
+    #[test]
+    fn origin_moves_the_pivot() {
+        let f = render(
+            &red_box("transform:rotate(90deg);transform-origin:0 0"),
+            100,
+            100,
+            None,
+        );
+        // the box swings down-left of its corner: x 10..20, y 20..40
+        assert_eq!(extent(&f, RED), Some((10, 20, 20, 40)));
+        let g = render(
+            &red_box("transform:scale(2);transform-origin:left top"),
+            100,
+            100,
+            None,
+        );
+        assert_eq!(extent(&g, RED), Some((20, 20, 60, 40)));
+    }
+
+    #[test]
+    fn scale_and_individual_properties() {
+        let f = render(&red_box("transform:scale(2)"), 100, 100, None);
+        assert_eq!(extent(&f, RED), Some((10, 15, 50, 35)));
+        let g = render(&red_box("scale:2;translate:5px 0"), 100, 100, None);
+        assert_eq!(extent(&g, RED), Some((15, 15, 55, 35)));
+        let h = render(&red_box("rotate:90deg"), 100, 100, None);
+        assert_eq!(extent(&h, RED), Some((25, 15, 35, 35)));
+    }
+
+    #[test]
+    fn a_rotated_box_is_a_diamond_with_the_right_area() {
+        let f = render(&red_box("transform:rotate(45deg)"), 100, 100, None);
+        // 20x10 = 200 px of area, edges anti-aliased
+        let covered: f32 = (0..100)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let p = rgb(&f, x, y);
+                1.0 - p[1] as f32 / 255.0
+            })
+            .sum();
+        assert!((covered - 200.0).abs() < 8.0, "area {covered}");
+        // the centre is solid, a corner of the layout box is not
+        assert_eq!(rgb(&f, 30, 25), RED);
+        assert_eq!(rgb(&f, 20, 29), WHITE);
+    }
+
+    #[test]
+    fn degenerate_transforms_paint_nothing() {
+        for t in [
+            "scale(0)",
+            "matrix(1,2,2,4,0,0)",
+            "scale(1e30)",
+            "matrix(1e38,0,0,1e38,0,0)",
+            "scale(1e-30)",
+            "scaleX(0)",
+        ] {
+            let f = render(&red_box(&format!("transform:{t}")), 100, 100, None);
+            assert_eq!(count(&f, RED), 0, "{t}");
+        }
+    }
+
+    #[test]
+    fn huge_but_valid_scales_stay_bounded() {
+        // a 20x10 box magnified 1000x fills the page; the buffer is capped
+        let f = render(&red_box("transform:scale(1000)"), 100, 100, None);
+        assert_eq!(count(&f, RED), 100 * 100);
+        let g = render(&red_box("transform:scale(0.001)"), 100, 100, None);
+        assert!(count(&g, RED) <= 4);
+    }
+
+    #[test]
+    fn children_text_and_stacking_follow_the_transform() {
+        // the transformed box paints above an earlier positioned sibling
+        let f = render(
+            "<body style='margin:0'>\
+             <div style='position:absolute;left:0;top:0;width:50px;height:50px;background:blue'></div>\
+             <div style='margin:10px;width:20px;height:20px;background:red;transform:translate(0,0)'>\
+             <div style='width:10px;height:10px;background:green'></div></div>",
+            100,
+            100,
+            None,
+        );
+        assert_rgb(&f, 12, 12, [0, 128, 0], "child inside");
+        assert_rgb(&f, 25, 25, RED, "above the blue sibling");
+        // and a rotated parent turns its child with it
+        let g = render(
+            "<body style='margin:0'><div style='margin:40px;width:20px;height:20px;transform:rotate(90deg);transform-origin:0 0'>\
+             <div style='width:10px;height:5px;background:green'></div></div>",
+            100,
+            100,
+            None,
+        );
+        // child (40..50, 40..45) swings to x 35..40, y 40..50
+        assert_eq!(extent(&g, [0, 128, 0]), Some((35, 40, 40, 50)));
+    }
+
+    #[test]
+    fn text_is_rotated() {
+        if db().faces.is_empty() {
+            return;
+        }
+        let f = render(
+            "<body style='margin:0'><div style='position:absolute;left:40px;top:40px;font:20px serif;transform:rotate(90deg);transform-origin:0 0'>HHHH</div>",
+            100,
+            100,
+            None,
+        );
+        // flat text would lie to the right of x=40; rotated it hangs to the left and goes down
+        let (x0, y0, x1, y1) = extent_dark(&f);
+        assert!(x1 <= 41 && x0 < 30, "{x0} {x1}");
+        assert!(y1 - y0 > 30, "{y0} {y1}");
+    }
+
+    fn extent_dark(f: &Frame) -> (u32, u32, u32, u32) {
+        let mut r = (u32::MAX, u32::MAX, 0, 0);
+        for y in 0..f.height {
+            for x in 0..f.width {
+                if rgb(f, x, y)[0] < 100 {
+                    r = (r.0.min(x), r.1.min(y), r.2.max(x + 1), r.3.max(y + 1));
+                }
+            }
+        }
+        r
+    }
+
+    #[test]
+    fn transforms_respect_device_scale_and_scroll() {
+        let f = render_at(
+            &red_box("transform:rotate(90deg)"),
+            200,
+            200,
+            None,
+            2.0,
+            0.0,
+        );
+        assert_eq!(extent(&f, RED), Some((50, 30, 70, 70)));
+        let g = render_at(
+            &red_box("transform:rotate(90deg)"),
+            100,
+            100,
+            None,
+            1.0,
+            10.0,
+        );
+        assert_eq!(extent(&g, RED), Some((25, 5, 35, 25)));
+    }
+
+    #[test]
+    fn fixed_box_inside_a_transformed_one_moves_with_it() {
+        let html = "<body style='margin:0;height:500px'><div style='position:absolute;left:10px;top:50px;width:60px;height:60px;transform:rotate(90deg)'>\
+            <div style='position:fixed;left:0;top:0;width:10px;height:10px;background:red'></div></div>";
+        let a = render_at(html, 100, 100, None, 1.0, 0.0);
+        let b = render_at(html, 100, 100, None, 1.0, 20.0);
+        let ea = extent(&a, RED).unwrap();
+        let eb = extent(&b, RED).unwrap();
+        assert_eq!(ea.1, eb.1 + 20, "scrolls with the page: {ea:?} {eb:?}");
+    }
+
+    #[test]
+    fn nested_transforms_compose() {
+        let f = render(
+            "<body style='margin:0'><div style='position:absolute;left:0;top:0;width:100px;height:100px;transform:translate(10px,10px)'>\
+             <div style='width:20px;height:10px;background:red;transform:translate(5px,5px) scale(2);transform-origin:0 0'></div></div>",
+            100,
+            100,
+            None,
+        );
+        assert_eq!(extent(&f, RED), Some((15, 15, 55, 35)));
+    }
+    #[test]
+    fn images_are_transformed() {
+        let green = Arc::new(Raster {
+            width: 20,
+            height: 10,
+            rgba: [0, 160, 0, 255].repeat(200),
+        });
+        // a 20x10 image at (40, 40) turned 90deg about its top left corner
+        // covers x 30..40, y 40..60
+        let f = render(
+            "<body style='margin:0'><img style='position:absolute;left:40px;top:40px;\
+             transform:rotate(90deg);transform-origin:0 0'>",
+            100,
+            100,
+            Some(green),
+        );
+        assert_eq!(extent(&f, [0, 160, 0]), Some((30, 40, 40, 60)));
+        assert_eq!(count(&f, [0, 160, 0]), 200);
+    }
+
+    #[test]
+    fn scrolled_containers_move_their_content_and_layers() {
+        // 100x100 scroller at (0, 0): red 0..100, blue 100..200, then a
+        // relatively positioned green layer at 200..220; a fixed child; a
+        // static box outside below
+        let html = "<body style='margin:0'><div id=s style='width:100px;height:100px;overflow:auto'>\
+             <div style='height:100px;background:red'></div>\
+             <div style='height:100px;background:blue'></div>\
+             <div style='position:relative;height:20px;background:lime'></div>\
+             <div style='height:80px'></div>\
+             <div style='position:fixed;left:150px;top:0;width:10px;height:10px;background:orange'></div></div>\
+             <div style='height:20px;background:black'></div>";
+        let f = render_scrolled(html, 200, 150, None, 1.0, 0.0, &[("s", (0.0, 150.0))]);
+        // content moved up by 150: blue shows at 0..50, the layer at 50..70
+        assert_rgb(&f, 50, 20, [0, 0, 255], "blue scrolled up");
+        assert_rgb(&f, 50, 60, [0, 255, 0], "positioned layer scrolled with it");
+        assert_rgb(&f, 50, 90, [255, 255, 255], "empty content");
+        // nothing leaks out of the scroller, and what follows stays put
+        assert_rgb(&f, 50, 110, [0, 0, 0], "the next box");
+        assert_rgb(&f, 155, 5, [255, 165, 0], "fixed boxes don't scroll");
+        // a thumb: 100 * 100 / (100 + 200) = 33.3 long, at
+        // (100 - 33.3) * 150 / 200 = 50 down, 4px wide at the right edge
+        let t = rgb(&f, 97, 70);
+        assert!(t[0] < 200 && t[0] == t[1] && t[1] == t[2], "thumb {t:?}");
+        assert_rgb(&f, 97, 30, [0, 0, 255], "above the thumb");
+        assert_rgb(&f, 90, 70, [255, 255, 255], "beside the thumb");
+        // the same page unscrolled shows red, and overflow:hidden has no thumb
+        let g = render_scrolled(html, 200, 150, None, 1.0, 0.0, &[]);
+        assert_rgb(&g, 50, 20, [255, 0, 0], "unscrolled");
+        let hidden = html.replace("overflow:auto", "overflow:hidden");
+        let h = render_scrolled(&hidden, 200, 150, None, 1.0, 0.0, &[("s", (0.0, 150.0))]);
+        assert_rgb(&h, 50, 20, [0, 0, 255], "hidden scrolls too");
+        assert_rgb(&h, 97, 70, [255, 255, 255], "no thumb");
     }
 }

@@ -65,10 +65,13 @@ fn align_of(container: &ComputedStyle, item: &ComputedStyle) -> Align {
 
 /// Does a box's layout depend on its own (stretched) height?
 fn height_sensitive(b: &LBox) -> bool {
-    matches!(b.kind, BoxKind::Block(BlockKind::Flex | BlockKind::Table))
-        || b.children
-            .iter()
-            .any(|c| matches!(&c.style.height, LpAuto::Lp(l) if l.is_pct()))
+    matches!(
+        b.kind,
+        BoxKind::Block(BlockKind::Flex | BlockKind::Grid | BlockKind::Table)
+    ) || b
+        .children
+        .iter()
+        .any(|c| matches!(&c.style.height, LpAuto::Lp(l) if l.is_pct()))
 }
 
 /// Resolve flexible lengths of one line (§9.7). `avail` excludes gaps.

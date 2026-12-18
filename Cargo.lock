@@ -411,6 +411,7 @@ dependencies = [
  "cs-gfx",
  "cs-html",
  "cs-layout",
+ "cs-mem",
 ]
 
 [[package]]

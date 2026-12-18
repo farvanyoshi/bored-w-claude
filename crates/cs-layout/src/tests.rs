@@ -18,7 +18,7 @@ fn has_fonts() -> bool {
     !db().faces.is_empty()
 }
 
-fn lay(html: &str, w: f32) -> (Document, LayoutResult) {
+pub(crate) fn lay(html: &str, w: f32) -> (Document, LayoutResult) {
     let doc = cs_html::parse_document(html, false);
     let mut c = Cascade::new();
     let ctx = MediaContext {
@@ -42,7 +42,7 @@ fn lay(html: &str, w: f32) -> (Document, LayoutResult) {
     (doc, r)
 }
 
-fn boxes(doc: &Document, r: &LayoutResult, id: &str) -> Rect {
+pub(crate) fn boxes(doc: &Document, r: &LayoutResult, id: &str) -> Rect {
     let n = doc
         .get_element_by_id(id)
         .unwrap_or_else(|| panic!("no #{id}"));
@@ -53,7 +53,7 @@ fn boxes(doc: &Document, r: &LayoutResult, id: &str) -> Rect {
 }
 
 /// The element's own block fragment (not unioned with descendants).
-fn frag(doc: &Document, r: &LayoutResult, id: &str) -> Fragment {
+pub(crate) fn frag(doc: &Document, r: &LayoutResult, id: &str) -> Fragment {
     let n = doc.get_element_by_id(id).unwrap();
     let mut found = None;
     r.walk(&mut |f| {
@@ -70,7 +70,7 @@ fn frag(doc: &Document, r: &LayoutResult, id: &str) -> Fragment {
     found.unwrap_or_else(|| panic!("#{id} has no fragment"))
 }
 
-fn near(a: f32, b: f32) -> bool {
+pub(crate) fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.6
 }
 
@@ -1319,4 +1319,129 @@ fn unknown_math_elements_lay_out_as_mrow() {
     let (s, a, b) = (boxes(&d, &r, "s"), boxes(&d, &r, "a"), boxes(&d, &r, "b"));
     assert!((s.w - (a.w + b.w)).abs() < 0.01);
     assert!((b.x - a.right()).abs() < 0.01);
+}
+
+#[test]
+fn transforms_do_not_move_layout_but_move_boxes_and_hits() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div id=a style='width:20px;height:10px;transform:rotate(90deg)'></div>\
+         <div id=b style='width:50px;height:50px'></div>",
+        800.0,
+    );
+    // layout is untouched
+    let a = frag(&d, &r, "a");
+    assert!(near(a.rect.x, 0.0) && near(a.rect.w, 20.0) && near(a.rect.h, 10.0));
+    assert!(near(frag(&d, &r, "b").rect.y, 10.0));
+    // the reported box is the transformed bounds: 10x20 about the centre (10, 5)
+    let bx = boxes(&d, &r, "a");
+    assert!(
+        near(bx.x, 5.0) && near(bx.y, -5.0) && near(bx.w, 10.0) && near(bx.h, 20.0),
+        "{bx:?}"
+    );
+    // a point in the rotated box but outside the layout box hits it, and the reverse
+    let na = d.get_element_by_id("a");
+    assert_eq!(r.hit_test(10.0, -4.0, 0.0), na);
+    assert_ne!(r.hit_test(1.0, 5.0, 0.0), na);
+}
+
+#[test]
+fn transformed_box_contains_fixed_and_absolute_descendants() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div id=t style='margin:30px;width:200px;height:100px;transform:translate(10px,10px)'>\
+         <div id=f style='position:fixed;left:5px;top:6px;width:10px;height:10px'></div>\
+         <div id=ab style='position:absolute;left:7px;top:8px;width:10px;height:10px'></div></div>",
+        800.0,
+    );
+    let f = frag(&d, &r, "f");
+    assert!(!f.fixed, "a fixed box in a transformed box scrolls with it");
+    assert!(near(f.rect.x, 35.0) && near(f.rect.y, 36.0), "{:?}", f.rect);
+    let a = frag(&d, &r, "ab").rect;
+    assert!(near(a.x, 37.0) && near(a.y, 38.0), "{a:?}");
+}
+
+#[test]
+fn transformed_box_is_painted_as_a_positioned_layer() {
+    let (d, r) = lay(
+        "<body><div id=t style='transform:scale(1)'>x</div><p id=p>y</p>",
+        800.0,
+    );
+    assert!(frag(&d, &r, "t").positioned);
+    assert!(!frag(&d, &r, "p").positioned);
+}
+
+#[test]
+fn degenerate_transform_cannot_be_hit() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div id=a style='width:20px;height:10px;transform:scale(0)'></div>",
+        800.0,
+    );
+    assert!(matches!(frag(&d, &r, "a").transform(), Xf::Degenerate));
+    assert_ne!(r.hit_test(5.0, 5.0, 0.0), d.get_element_by_id("a"));
+}
+
+#[test]
+fn transforms_count_toward_scrollable_overflow() {
+    // a 100x100 box translated by (900, 1000) in an 800px viewport: the
+    // layout box ends at y 100, the painted one at x 1000, y 1100
+    let (_, r) = lay(
+        "<body style='margin:0'><div style='width:100px;height:100px;transform:translate(900px,1000px)'></div>",
+        800.0,
+    );
+    assert!(near(r.width, 1000.0), "{}", r.width);
+    assert!(near(r.height, 1100.0), "{}", r.height);
+    // scale(3) about the centre (50, 50) reaches x 200, y 200
+    let (_, r) = lay(
+        "<body style='margin:0'><div style='width:100px;height:100px;transform:scale(3)'></div>",
+        800.0,
+    );
+    assert!(near(r.height, 200.0), "{}", r.height);
+    // inside a clipping box the transformed child does not reach the page
+    let (_, r) = lay(
+        "<body style='margin:0'><div style='width:100px;height:100px;overflow:hidden'>\
+         <div style='width:10px;height:10px;transform:translate(0,5000px)'></div></div>",
+        800.0,
+    );
+    assert!(near(r.height, 100.0), "{}", r.height);
+}
+
+#[test]
+fn scroll_containers_report_their_scrollable_overflow() {
+    let (d, mut r) = lay(
+        "<body style='margin:0'><div id=s style='position:relative;width:100px;height:50px;overflow:auto;border:5px solid'>\
+         <div id=in style='width:300px;height:200px'></div>\
+         <div id=ab style='position:absolute;left:0;top:250px;width:10px;height:20px'></div>\
+         <div id=tf style='width:10px;height:10px;transform:translate(0,400px)'></div></div>\
+         <div id=h style='width:100px;height:50px;overflow:hidden'><div style='height:80px'></div></div>",
+        800.0,
+    );
+    let s = d.get_element_by_id("s").unwrap();
+    let i = r.scroll_info(s).unwrap();
+    // padding box (5, 5) 100x50; content reaches x 305 (the 300px block)
+    // and y 615 (the translated box: 5 + 200 + 400 + 10)
+    assert_eq!(i.user, (true, true));
+    assert!(near(i.max.0, 200.0) && near(i.max.1, 560.0), "{:?}", i.max);
+    assert!(near(i.padding_box.x, 5.0) && near(i.padding_box.h, 50.0));
+    // hidden scrolls by script only; a plain block is no scroll container
+    let hid = r.scroll_info(d.get_element_by_id("h").unwrap()).unwrap();
+    assert_eq!(hid.user, (false, false));
+    assert!(near(hid.max.1, 30.0));
+    assert!(r.scroll_info(d.get_element_by_id("in").unwrap()).is_none());
+    // offsets are clamped, written back, and move what the children show
+    let mut offs = std::collections::HashMap::from([(s, (50.0, 9999.0))]);
+    r.apply_scroll(&mut offs);
+    assert_eq!(offs[&s], (50.0, 560.0));
+    let mut offs = std::collections::HashMap::from([(s, (0.0, 240.0))]);
+    r.apply_scroll(&mut offs);
+    // the absolute child (document y 255..275) now shows at 15..35
+    let ab = d.get_element_by_id("ab");
+    assert_eq!(r.hit_test(8.0, 20.0, 0.0), ab);
+    let bx = boxes(&d, &r, "ab");
+    assert!(near(bx.y, 15.0), "{bx:?}");
+    // the layout itself and the document size don't change
+    assert!(near(frag(&d, &r, "ab").rect.y, 255.0));
+    // a node that stopped being a scroll container loses its entry
+    let n = d.get_element_by_id("in").unwrap();
+    let mut offs = std::collections::HashMap::from([(n, (1.0, 1.0))]);
+    r.apply_scroll(&mut offs);
+    assert!(offs.is_empty());
 }

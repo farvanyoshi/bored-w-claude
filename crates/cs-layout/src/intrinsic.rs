@@ -3,7 +3,7 @@
 
 use crate::block::{self, has_block_children, hsum, padding};
 use crate::boxes::{BlockKind, BoxKind, LBox};
-use crate::{flex, inline, table, Ctx};
+use crate::{flex, grid, inline, table, Ctx};
 
 /// (min-content, max-content) content-box widths of `b` (cached).
 pub(crate) fn content_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
@@ -16,6 +16,7 @@ pub(crate) fn content_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     } else {
         match b.kind {
             BoxKind::Block(BlockKind::Flex) => flex::intrinsic(ctx, b),
+            BoxKind::Block(BlockKind::Grid) => grid::intrinsic(ctx, b),
             BoxKind::Block(BlockKind::Table) => table::intrinsic(ctx, b),
             _ if has_block_children(b) => {
                 let (mut mn, mut mx) = (0.0f32, 0.0f32);

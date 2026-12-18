@@ -9,11 +9,12 @@ of positioned `Fragment`s in CSS px.
 | `src/block.rs` | block formatting: widths/heights, margin collapsing, floats and clearance, relative/absolute/fixed positioning, the empty-block memo |
 | `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |
+| `src/grid.rs` | CSS grid: explicit grid (auto-fill/auto-fit, named lines, areas), placement and auto-placement (row/column, dense), the track sizing algorithm (fixed, %, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()`, spanning items), item and content alignment |
 | `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
 | `src/table.rs` | tables: grid, column widths, captions outside the border box, the collapsing border model (resolved at box build; known gap: column and column-group borders are ignored) |
 | `src/intrinsic.rs` | min-/max-content widths |
 | `src/fragment.rs` | `Fragment` (incl. clipping for `overflow != visible`) and `hit_test` |
-| `src/tests.rs` | layout tests with numeric assertions |
+| `src/tests.rs`, `src/grid_tests.rs` | layout tests with numeric assertions |
 
 **Two phases:**
 1. Normal flow produces fragments relative to their parent; absolutely
@@ -52,10 +53,26 @@ and 256 per arc; non-finite numbers are rejected and coordinates clamped to
 coverage accumulation), clipped to the content box (`svg:not(:root)` is
 `overflow: hidden`).
 
+**CSS transforms** don't change layout. `Fragment::transform` gives a
+box's matrix in its parent's coordinates (`Xf::Degenerate` for singular,
+non-finite or huge ones). A transformed box is a positioned layer and the
+containing block of its absolute and fixed descendants. Its transformed
+bounds count toward the parent's overflow (and so the document's scroll
+size), `hit_test` maps points back through the inverse matrix, and
+`element_boxes` reports transformed bounds, as `getBoundingClientRect`
+does.
+
+**Scroll containers.** A fragment that clips (`overflow` other than
+`visible`/`clip`) is a scroll container: `Fragment::max_scroll` is how far
+its scrollable overflow (its padding box and its descendants' overflow)
+reaches past the padding box. The embedder keeps the offsets and copies
+them in with `LayoutResult::apply_scroll`; `hit_test` and `element_boxes`
+then see the children where they are shown. `scroll_info` reports one
+container's offset, range and whether the user may scroll it.
+
 **Missing (M9; plan in HANDOFF.md §4.6):**
-- inner scrolling: overflow containers clip but can't scroll;
-- grid: laid out as block today;
-- CSS transforms (SVG `transform` attributes work);
+- grid: subgrid, baseline alignment (treated as start), grid areas as
+  containing blocks of absolutely positioned children;
 - the rest of SVG (see above).
 
 `cargo test -p cs-layout`

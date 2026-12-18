@@ -1472,22 +1472,38 @@
       const y = alignEnd ? b[1] + b[3] - vp[1] : center ? b[1] + b[3] / 2 - vp[1] / 2 : b[1];
       N.scrollTo(vp[3], y);
     }
-    scroll(x, y) {
-      if (isRootScroller(this)) G.scrollTo(x, y);
-    }
+    scroll(x, y) { this.scrollTo(x, y); }
     scrollTo(x, y) {
-      if (isRootScroller(this)) G.scrollTo(x, y);
+      if (isRootScroller(this)) return G.scrollTo(x, y);
+      const s = N.elScroll(this);
+      if (!s) return;
+      const [a, b] = normScroll(x, y, [s[0], s[1]]);
+      N.elScrollTo(this, a, b);
     }
     scrollBy(x, y) {
-      if (isRootScroller(this)) G.scrollBy(x, y);
+      if (isRootScroller(this)) return G.scrollBy(x, y);
+      const s = N.elScroll(this);
+      if (!s) return;
+      const [a, b] = normScroll(x, y, [0, 0]);
+      N.elScrollTo(this, s[0] + a, s[1] + b);
     }
-    get scrollTop() { return isRootScroller(this) ? N.viewport()[4] : 0; }
+    get scrollTop() {
+      if (isRootScroller(this)) return N.viewport()[4];
+      const s = N.elScroll(this);
+      return s ? s[1] : 0;
+    }
     set scrollTop(v) {
-      if (isRootScroller(this)) N.scrollTo(N.viewport()[3], +v);
+      if (isRootScroller(this)) return N.scrollTo(N.viewport()[3], +v);
+      N.elScrollTo(this, NaN, +v);
     }
-    get scrollLeft() { return isRootScroller(this) ? N.viewport()[3] : 0; }
+    get scrollLeft() {
+      if (isRootScroller(this)) return N.viewport()[3];
+      const s = N.elScroll(this);
+      return s ? s[0] : 0;
+    }
     set scrollLeft(v) {
-      if (isRootScroller(this)) N.scrollTo(+v, N.viewport()[4]);
+      if (isRootScroller(this)) return N.scrollTo(+v, N.viewport()[4]);
+      N.elScrollTo(this, +v, NaN);
     }
     get scrollWidth() {
       if (this === N.document().documentElement) return Math.round(N.viewport()[5]);

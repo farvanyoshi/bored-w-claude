@@ -9,12 +9,14 @@
 //!   styles, custom properties → a [`cascade::StyleMap`]
 
 pub mod cascade;
+pub mod grid;
 pub mod media;
 pub mod parser;
 pub mod selector;
 pub mod stats;
 pub mod style;
 pub mod tokenizer;
+pub mod transform;
 pub mod values;
 
 pub use cascade::{Cascade, StyleMap};
