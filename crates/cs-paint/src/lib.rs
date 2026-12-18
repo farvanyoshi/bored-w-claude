@@ -1763,6 +1763,62 @@ mod tests {
     }
 
     #[test]
+    fn border_corners_are_mitred_where_the_colours_differ() {
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:20px;height:20px;border:10px solid;\
+                 border-color:#f00 #0f0 #00f #ff0'></div>"
+            ),
+            40,
+            40,
+            None,
+        );
+        // top-left corner square is 10x10: above the diagonal is the top
+        // side's red, below it the left side's yellow
+        assert_rgb(&f, 6, 1, [255, 0, 0], "top-left, top half");
+        assert_rgb(&f, 1, 6, [255, 255, 0], "top-left, left half");
+        // top-right: green belongs to the right side
+        assert_rgb(&f, 33, 1, [255, 0, 0], "top-right, top half");
+        assert_rgb(&f, 38, 6, [0, 255, 0], "top-right, right half");
+        // bottom-right and bottom-left
+        assert_rgb(&f, 38, 33, [0, 255, 0], "bottom-right, right half");
+        assert_rgb(&f, 33, 38, [0, 0, 255], "bottom-right, bottom half");
+        assert_rgb(&f, 6, 38, [0, 0, 255], "bottom-left, bottom half");
+        assert_rgb(&f, 1, 33, [255, 255, 0], "bottom-left, left half");
+        // the middle of a side is untouched
+        assert_rgb(&f, 20, 4, [255, 0, 0], "top side");
+    }
+
+    #[test]
+    fn equal_border_colours_are_not_split() {
+        let f = render(
+            &format!("{BOX}<div style='width:20px;height:20px;border:10px solid #f00'></div>"),
+            40,
+            40,
+            None,
+        );
+        assert_rgb(&f, 5, 5, [255, 0, 0], "the corner diagonal");
+        assert_rgb(&f, 4, 5, [255, 0, 0], "no seam");
+    }
+
+    #[test]
+    fn a_mitre_against_a_thinner_side_follows_the_corner_rectangle() {
+        // 10px top, 2px left: the corner is 2 wide and 10 tall; the
+        // diagonal runs from (0,0) to (2,10)
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:20px;height:20px;border-style:solid;\
+                 border-width:10px 2px 2px 2px;border-color:#f00 #00f #00f #00f'></div>"
+            ),
+            30,
+            40,
+            None,
+        );
+        assert_rgb(&f, 1, 1, [255, 0, 0], "high in the corner is the top's");
+        assert_rgb(&f, 0, 9, [0, 0, 255], "low in the corner is the left's");
+    }
+
+    #[test]
     fn radial_gradient_ellipse_and_position() {
         // an ellipse farthest-side at the left edge: the radii are w and h/2
         let f = render(
