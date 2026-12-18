@@ -10,6 +10,7 @@ cs-api.workspace = true
 cs-codec.workspace = true
 cs-term.workspace = true
 cs-native.workspace = true
+cs-font.workspace = true
 
 [lints]
 workspace = true

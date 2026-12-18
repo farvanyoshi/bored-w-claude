@@ -8,3 +8,4 @@
 | `gen_fixtures.py` | regenerates `tests/fixtures/codec/` (PNG/BMP/… plus raw RGBA references) with PIL, for cs-codec's fixture tests |
 | `xdrive.py` | drives an X server through XTest (move, click, wheel, keys, typing, screenshots) to check cellsurf in a real terminal under Xvfb. Needs python-xlib and ImageMagick; setup in HANDOFF.md §1.7 |
 | `hostile-memory.sh` | renders five pages that try to use up memory (F9 in VERIFICATION.md) headlessly under a 4 GiB address-space limit; each must exit 0 with an image. Run by CI after the tests; takes the binary path as its argument (default `target/release/cellsurf`) |
+| `gate.sh` | runs what CI runs (fmt, clippy `-D warnings`, workspace tests, docs, GC stress, test262 `--baseline`) and, with `--push BRANCH`, pushes only if all pass. `TEST262` names the test262 checkout (default `~/tc39/test262`) |
