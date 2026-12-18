@@ -9,7 +9,7 @@ use crate::builtins::string::substitution;
 use crate::object::*;
 use crate::regex::{advance, Flags, Regex};
 use crate::value::*;
-use crate::vm::{truthy, Call, ErrKind, JsResult, StrBuilder, Vm};
+use crate::vm::{truthy, Call, ErrKind, JsResult, NativeFn, StrBuilder, Vm};
 
 #[derive(Debug)]
 pub struct RegExpObj {
@@ -513,41 +513,101 @@ fn regexp_escape(vm: &mut Vm, c: &Call) -> JsResult {
     let Value::Str(s) = c.arg(0) else {
         return vm.type_error("RegExp.escape requires a string");
     };
-    let mut out = String::new();
-    for (i, ch) in s.to_rust().chars().enumerate() {
-        if i == 0 && ch.is_ascii_alphanumeric() {
-            out.push_str(&format!("\\x{:02x}", ch as u32));
-            continue;
-        }
+    let mut out: Vec<u16> = Vec::new();
+    let units = s.units();
+    let mut i = 0;
+    while i < units.len() {
+        let u = units[i];
+        let first = i == 0;
+        i += 1;
+        let ch = char::from_u32(u as u32);
+        let mut put = |t: &str| out.extend(t.encode_utf16());
         match ch {
-            '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
-            | '/' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            ',' | '-' | '=' | '<' | '>' | '#' | '&' | '!' | '%' | ':' | ';' | '@' | '~' | '\''
-            | '`' | '"' => out.push_str(&format!("\\x{:02x}", ch as u32)),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{b}' => out.push_str("\\v"),
-            '\u{c}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if c.is_whitespace() || c == '\u{feff}' => {
-                let mut buf = [0u16; 2];
-                for u in c.encode_utf16(&mut buf) {
-                    out.push_str(&format!("\\u{:04x}", u));
+            None => {
+                // a lone surrogate, or the first half of a pair
+                if (0xd800..0xdc00).contains(&u)
+                    && units.get(i).is_some_and(|l| (0xdc00..0xe000).contains(l))
+                {
+                    out.push(u);
+                    out.push(units[i]);
+                    i += 1;
+                } else {
+                    put(&format!("\\u{:04x}", u));
                 }
             }
-            c => out.push(c),
+            Some(ch) if first && ch.is_ascii_alphanumeric() => put(&format!("\\x{:02x}", u)),
+            Some(
+                ch @ ('^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}'
+                | '|' | '/'),
+            ) => {
+                put("\\");
+                put(&ch.to_string());
+            }
+            Some(
+                ',' | '-' | '=' | '<' | '>' | '#' | '&' | '!' | '%' | ':' | ';' | '@' | '~' | '\''
+                | '`' | '"',
+            ) => put(&format!("\\x{:02x}", u)),
+            Some('\t') => put("\\t"),
+            Some('\n') => put("\\n"),
+            Some('\u{b}') => put("\\v"),
+            Some('\u{c}') => put("\\f"),
+            Some('\r') => put("\\r"),
+            Some(ch) if ch.is_whitespace() || ch == '\u{feff}' => {
+                if u <= 0xff {
+                    put(&format!("\\x{:02x}", u));
+                } else {
+                    put(&format!("\\u{:04x}", u));
+                }
+            }
+            Some(_) => out.push(u),
         }
     }
-    Ok(Value::str(&out))
+    Ok(Value::Str(JsStr::from_units(out)))
 }
 
 // ------------------------------------------------------------ @@match etc.
 
+/// Whether `Get(r, "flags")` has no side effects: `r` is an ordinary
+/// RegExp with no own flag properties, and the prototype's `flags` and
+/// flag accessors are the built-in ones.
+fn flags_pristine(vm: &mut Vm, r: &Value) -> bool {
+    const NAMES: [&str; 9] = [
+        "flags",
+        "hasIndices",
+        "global",
+        "ignoreCase",
+        "multiline",
+        "dotAll",
+        "unicode",
+        "unicodeSets",
+        "sticky",
+    ];
+    let Value::Obj(o) = r else { return false };
+    let obj = vm.heap.get(*o);
+    if !matches!(obj.kind, Kind::RegExp(_)) || obj.proto != Some(vm.realm.regexp_proto) {
+        return false;
+    }
+    let proto = vm.heap.get(vm.realm.regexp_proto);
+    NAMES.iter().enumerate().all(|(i, n)| {
+        let k = PropKey::Str(JsStr::new(n));
+        if obj.props.contains(&k) {
+            return false;
+        }
+        let Some(Slot::Accessor(Some(g), _)) = proto.props.get(&k).map(|p| &p.slot) else {
+            return false;
+        };
+        let Kind::Native(nat) = &vm.heap.get(*g).kind else {
+            return false;
+        };
+        let want: NativeFn = if i == 0 { flags_getter } else { flag };
+        std::ptr::fn_addr_eq(nat.f, want)
+    })
+}
+
 fn flags_of(vm: &mut Vm, r: &Value) -> Result<String, Value> {
-    if is_pristine(vm, r) {
+    // the fast path is only valid while nothing can observe the reads:
+    // no own flag property, and the built-in getters on the prototype
+    if flags_pristine(vm, r) {
         let o = r.as_obj().unwrap();
         return Ok(matcher(vm, o).flags.to_string_canonical());
     }

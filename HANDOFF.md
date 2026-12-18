@@ -927,12 +927,16 @@ has every cause):
     `super()` returns still sees the old `this`
     (`constructor-this-tdz-during-initializers`); a few `super` and
     namespace corners (`super-access-to-tdz-binding`).
-- **RegExp is at 92.7%** (`\p{…}` passes since the Unicode tables are
-  generated); its 125 failing files are:
-  - the `v` flag (set notation): 100;
-  - observable property reads in RegExp methods (`flags`, `global`,
-    `unicode`): 25;
-  - named-group duplicates are skipped.
+- **RegExp** (`regex.rs`, `regexp.rs`): the `v` flag is done: class set
+  operations (`&&`, `--`, nested classes), `\q{…}` string literals and
+  properties of strings (`\p{RGI_Emoji}` and the other six, generated from
+  `emoji-sequences.txt` and `emoji-zwj-sequences.txt` by
+  `tools/gen_unicode.py`, matched through a trie, longest string first),
+  the reserved double punctuators and escaped syntax characters, and simple
+  case folding (`CaseFolding.txt`, now also used for `/iu`). `flags_of`
+  reads `flags` observably unless the object is an unmodified RegExp. One
+  failing file is left: a repeat count too large to unroll
+  (`b{9007199254740991}`).
 - **Modules (`language/module-code` is at 98.9%; the namespace directory at 94.7%):**
   - the namespace object's `[[DefineOwnProperty]]`/`[[Delete]]`/
     `[[OwnPropertyKeys]]` details (`props.rs` handles get/set only);

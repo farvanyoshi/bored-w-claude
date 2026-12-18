@@ -147,6 +147,39 @@ impl CharSet {
         }
         false
     }
+    /// MaybeSimpleCaseFolding: every member replaced by its simple case
+    /// folding.
+    fn fold_set(&self) -> CharSet {
+        let mut base = self.clone();
+        base.normalize();
+        let mut remove = CharSet::default();
+        let mut add = CharSet::default();
+        for &(from, to) in crate::unicode_data::SIMPLE_CASE_FOLDING {
+            if base.contains(from) {
+                remove.add(from, from);
+                add.add(to, to);
+            }
+        }
+        remove.normalize();
+        let mut out = set_difference(&base, &remove, 0x10ffff);
+        out.add_set(&add);
+        out.normalize();
+        out
+    }
+    /// CharacterComplement in `v` mode: with `i`, only code points that
+    /// are their own simple case folding count.
+    fn v_complement(&self, ignore_case: bool) -> CharSet {
+        let c = self.complement(0x10ffff);
+        if !ignore_case {
+            return c;
+        }
+        let mut keys = CharSet::default();
+        for &(from, _) in crate::unicode_data::SIMPLE_CASE_FOLDING {
+            keys.add(from, from);
+        }
+        keys.normalize();
+        set_difference(&c, &keys, 0x10ffff)
+    }
     fn digits() -> CharSet {
         CharSet {
             ranges: vec![(0x30, 0x39)],
@@ -212,6 +245,122 @@ enum Node {
     },
     BackRef(u32),
     NamedRef(String),
+    /// A `v`-mode class that contains strings.
+    Strs(Rc<VSet>),
+}
+
+/// The value of a `v`-mode class: single code points, and strings of
+/// another length (the empty string included), longest first.
+#[derive(Clone, Debug, Default)]
+struct VSet {
+    set: CharSet,
+    strs: Vec<Vec<u32>>,
+    /// Static MayContainStrings.
+    ms: bool,
+}
+
+impl VSet {
+    fn of(set: CharSet) -> VSet {
+        VSet {
+            set,
+            ..VSet::default()
+        }
+    }
+    fn add_string(&mut self, s: Vec<u32>) {
+        if s.len() == 1 {
+            self.set.add(s[0], s[0]);
+        } else {
+            self.strs.push(s);
+        }
+    }
+    fn normalize(&mut self) {
+        self.set.normalize();
+        self.strs
+            .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        self.strs.dedup();
+    }
+    fn union(&mut self, o: &VSet) {
+        self.set.add_set(&o.set);
+        self.strs.extend(o.strs.iter().cloned());
+        self.ms |= o.ms;
+        self.normalize();
+    }
+    fn intersection(&self, o: &VSet) -> VSet {
+        let mut r = VSet {
+            set: set_intersection(&self.set, &o.set, 0x10ffff),
+            strs: self
+                .strs
+                .iter()
+                .filter(|s| o.strs.contains(s))
+                .cloned()
+                .collect(),
+            ms: self.ms && o.ms,
+        };
+        r.normalize();
+        r
+    }
+    fn difference(&self, o: &VSet) -> VSet {
+        let mut r = VSet {
+            set: set_difference(&self.set, &o.set, 0x10ffff),
+            strs: self
+                .strs
+                .iter()
+                .filter(|s| !o.strs.contains(s))
+                .cloned()
+                .collect(),
+            ms: self.ms,
+        };
+        r.normalize();
+        r
+    }
+}
+
+/// An operand of a `v`-mode class: a character (a range may start there)
+/// or a set.
+enum VOp {
+    Char(u32),
+    Set(VSet),
+}
+
+/// Simple case folding of one code point.
+pub fn simple_fold(c: u32) -> u32 {
+    if c < 0x80 {
+        return if (0x41..=0x5a).contains(&c) {
+            c + 32
+        } else {
+            c
+        };
+    }
+    let t = crate::unicode_data::SIMPLE_CASE_FOLDING;
+    match t.binary_search_by_key(&c, |&(a, _)| a) {
+        Ok(i) => t[i].1,
+        Err(_) => c,
+    }
+}
+
+/// The strings of a property of strings (`\p{RGI_Emoji}`…).
+fn string_property(name: &str) -> Option<Vec<Vec<u32>>> {
+    let table = crate::unicode_data::STRING_PROPERTIES;
+    let parse = |text: &str| -> Vec<Vec<u32>> {
+        text.split(' ')
+            .map(|seq| {
+                seq.split('.')
+                    .map(|h| u32::from_str_radix(h, 16).unwrap_or(0))
+                    .collect()
+            })
+            .collect()
+    };
+    if name == "RGI_Emoji" {
+        let mut all = Vec::new();
+        for (_, text) in table {
+            all.extend(parse(text));
+        }
+        return Some(all);
+    }
+    table
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, text)| parse(text))
 }
 
 const INF: u32 = u32::MAX;
@@ -774,18 +923,7 @@ impl<'a> Parser<'a> {
             's' => CharSet::space(),
             'S' => CharSet::space().complement(max),
             'p' | 'P' if self.u => {
-                self.i += 1;
-                if !self.eat('{') {
-                    return Err("Invalid property name".into());
-                }
-                let mut name = String::new();
-                while let Some(x) = self.peek() {
-                    self.i += 1;
-                    if x == '}' as u32 {
-                        break;
-                    }
-                    name.push(char::from_u32(x).unwrap_or('?'));
-                }
+                let name = self.property_name()?;
                 let set =
                     property_set(&name).ok_or_else(|| format!("Invalid property name {name}"))?;
                 return Ok(Some(if c == 'P' { set.complement(max) } else { set }));
@@ -794,6 +932,271 @@ impl<'a> Parser<'a> {
         };
         self.i += 1;
         Ok(Some(set))
+    }
+
+    /// At `p` or `P`: consume it and `{name}`, returning the name.
+    fn property_name(&mut self) -> PResult<String> {
+        self.i += 1;
+        if !self.eat('{') {
+            return Err("Invalid property name".into());
+        }
+        let mut name = String::new();
+        while let Some(x) = self.peek() {
+            self.i += 1;
+            if x == '}' as u32 {
+                break;
+            }
+            name.push(char::from_u32(x).unwrap_or('?'));
+        }
+        Ok(name)
+    }
+
+    /// `\d \D \w \W \s \S \p{…} \P{…}` in `v` mode (after the backslash):
+    /// folded for `i`, complements taken over the folded domain, and
+    /// properties of strings allowed.
+    fn v_class_escape(&mut self) -> PResult<Option<VSet>> {
+        let Some(c) = self.peek().and_then(char::from_u32) else {
+            return Ok(None);
+        };
+        let ic = self.ignore_case;
+        let (set, neg) = match c {
+            'd' | 'D' => (CharSet::digits(), c == 'D'),
+            'w' | 'W' => (CharSet::word(ic), c == 'W'),
+            's' | 'S' => (CharSet::space(), c == 'S'),
+            'p' | 'P' => {
+                let name = self.property_name()?;
+                if let Some(strs) = string_property(&name) {
+                    if c == 'P' {
+                        return Err("Invalid property name".into());
+                    }
+                    let mut vs = VSet {
+                        ms: true,
+                        ..VSet::default()
+                    };
+                    for st in strs {
+                        let st = if ic {
+                            st.into_iter().map(simple_fold).collect()
+                        } else {
+                            st
+                        };
+                        vs.add_string(st);
+                    }
+                    vs.normalize();
+                    return Ok(Some(vs));
+                }
+                let set =
+                    property_set(&name).ok_or_else(|| format!("Invalid property name {name}"))?;
+                return Ok(Some(self.v_finish_escape(set, c == 'P')));
+            }
+            _ => return Ok(None),
+        };
+        self.i += 1;
+        Ok(Some(self.v_finish_escape(set, neg)))
+    }
+
+    fn v_finish_escape(&self, set: CharSet, neg: bool) -> VSet {
+        let set = if self.ignore_case {
+            set.fold_set()
+        } else {
+            set
+        };
+        VSet::of(if neg {
+            set.v_complement(self.ignore_case)
+        } else {
+            set
+        })
+    }
+
+    fn vset_node(&self, vs: VSet) -> Node {
+        if vs.strs.is_empty() {
+            Node::Class(vs.set, false)
+        } else {
+            Node::Strs(Rc::new(vs))
+        }
+    }
+
+    /// A ClassSetCharacter.
+    fn v_set_char(&mut self) -> PResult<u32> {
+        let Some(c) = self.peek() else {
+            return Err("Unterminated character class".into());
+        };
+        let ch = char::from_u32(c).unwrap_or('\u{fffd}');
+        if ch == '\\' {
+            self.i += 1;
+            let Some(e) = self.peek() else {
+                return Err("\\ at end of pattern".into());
+            };
+            let ech = char::from_u32(e).unwrap_or('\u{fffd}');
+            if ech == 'b' {
+                self.i += 1;
+                return Ok(8);
+            }
+            if "&-!#%,:;<=>@`~".contains(ech) {
+                self.i += 1;
+                return Ok(e);
+            }
+            return self
+                .char_escape(true)?
+                .ok_or_else(|| "Invalid class escape".into());
+        }
+        if "()[]{}/-|".contains(ch) {
+            return Err("Invalid character in character class".into());
+        }
+        if "&!#$%*+,.:;<=>?@^`~".contains(ch) && self.peek_at(1) == Some(c) {
+            return Err("Invalid set operation in character class".into());
+        }
+        self.i += 1;
+        Ok(self.surrogate_pair(c))
+    }
+
+    /// `\q{…}`, after the opening brace.
+    fn v_string_disjunction(&mut self) -> PResult<VSet> {
+        let mut out = VSet::default();
+        let mut cur: Vec<u32> = Vec::new();
+        loop {
+            match self.peek() {
+                None => return Err("Unterminated character class".into()),
+                Some(x) if x == '}' as u32 || x == '|' as u32 => {
+                    self.i += 1;
+                    if cur.len() != 1 {
+                        out.ms = true;
+                    }
+                    out.add_string(std::mem::take(&mut cur));
+                    if x == '}' as u32 {
+                        break;
+                    }
+                }
+                _ => {
+                    let c = self.v_set_char()?;
+                    cur.push(if self.ignore_case { simple_fold(c) } else { c });
+                }
+            }
+        }
+        out.normalize();
+        Ok(out)
+    }
+
+    fn v_operand(&mut self) -> PResult<VOp> {
+        let Some(c) = self.peek() else {
+            return Err("Unterminated character class".into());
+        };
+        if c == '[' as u32 {
+            self.i += 1;
+            return Ok(VOp::Set(self.v_class()?));
+        }
+        if c == '\\' as u32 {
+            if self.peek_at(1) == Some('q' as u32) && self.peek_at(2) == Some('{' as u32) {
+                self.i += 3;
+                return Ok(VOp::Set(self.v_string_disjunction()?));
+            }
+            self.i += 1;
+            if let Some(vs) = self.v_class_escape()? {
+                return Ok(VOp::Set(vs));
+            }
+            self.i -= 1;
+        }
+        Ok(VOp::Char(self.v_set_char()?))
+    }
+
+    fn v_single(&self, op: VOp) -> VSet {
+        match op {
+            VOp::Set(s) => s,
+            VOp::Char(c) => {
+                let c = if self.ignore_case { simple_fold(c) } else { c };
+                let mut s = CharSet::default();
+                s.add(c, c);
+                VSet::of(s)
+            }
+        }
+    }
+
+    fn v_at_operator(&self) -> Option<char> {
+        match (
+            self.peek().and_then(char::from_u32),
+            self.peek_at(1).and_then(char::from_u32),
+        ) {
+            (Some('&'), Some('&')) => Some('&'),
+            (Some('-'), Some('-')) => Some('-'),
+            _ => None,
+        }
+    }
+
+    /// After `[` in `v` mode, through the closing `]`.
+    fn v_class(&mut self) -> PResult<VSet> {
+        if !crate::stack::ok() {
+            return Err(crate::stack::MESSAGE.into());
+        }
+        let negated = self.eat('^');
+        let mut acc = self.v_contents()?;
+        if negated {
+            if acc.ms {
+                return Err("Negated character class may contain strings".into());
+            }
+            acc = VSet::of(acc.set.v_complement(self.ignore_case));
+        }
+        Ok(acc)
+    }
+
+    fn v_contents(&mut self) -> PResult<VSet> {
+        if self.eat(']') {
+            return Ok(VSet::default());
+        }
+        let first = self.v_operand()?;
+        if let Some(op) = self.v_at_operator() {
+            let mut acc = self.v_single(first);
+            loop {
+                if self.eat(']') {
+                    break;
+                }
+                if self.v_at_operator() != Some(op) {
+                    return Err("Invalid set operation in character class".into());
+                }
+                self.i += 2;
+                if op == '&' && self.is('&') {
+                    return Err("Invalid set operation in character class".into());
+                }
+                let rhs = self.v_operand()?;
+                let rhs = self.v_single(rhs);
+                acc = if op == '&' {
+                    acc.intersection(&rhs)
+                } else {
+                    acc.difference(&rhs)
+                };
+            }
+            return Ok(acc);
+        }
+        let mut acc = VSet::default();
+        let mut item = first;
+        loop {
+            match item {
+                VOp::Char(a) if self.is('-') && self.peek_at(1) != Some('-' as u32) => {
+                    self.i += 1;
+                    let VOp::Char(b) = self.v_operand()? else {
+                        return Err("Invalid character class".into());
+                    };
+                    if a > b {
+                        return Err("Range out of order in character class".into());
+                    }
+                    let mut r = CharSet::default();
+                    r.add(a, b);
+                    let r = if self.ignore_case { r.fold_set() } else { r };
+                    acc.set.add_set(&r);
+                }
+                other => {
+                    let s = self.v_single(other);
+                    acc.union(&s);
+                }
+            }
+            if self.eat(']') {
+                break;
+            }
+            if self.v_at_operator().is_some() {
+                return Err("Invalid set operation in character class".into());
+            }
+            item = self.v_operand()?;
+        }
+        acc.normalize();
+        Ok(acc)
     }
 
     fn atom_escape(&mut self) -> PResult<Node> {
@@ -834,7 +1237,11 @@ impl<'a> Parser<'a> {
             let name = self.group_name()?;
             return Ok(Node::NamedRef(name));
         }
-        if let Some(set) = self.class_escape()? {
+        if self.v {
+            if let Some(vs) = self.v_class_escape()? {
+                return Ok(self.vset_node(vs));
+            }
+        } else if let Some(set) = self.class_escape()? {
             return Ok(Node::Class(set, false));
         }
         match self.char_escape(false)? {
@@ -853,21 +1260,6 @@ impl<'a> Parser<'a> {
             if self.eat('b') {
                 return Ok(Ok(8));
             }
-            if self.v && self.is('q') && self.peek_at(1) == Some('{' as u32) {
-                // \q{…} string alternatives: single characters only
-                self.i += 2;
-                let mut set = CharSet::default();
-                while let Some(x) = self.peek() {
-                    self.i += 1;
-                    if x == '}' as u32 {
-                        break;
-                    }
-                    if x != '|' as u32 {
-                        set.add(x, x);
-                    }
-                }
-                return Ok(Err(set));
-            }
             if let Some(set) = self.class_escape()? {
                 return Ok(Err(set));
             }
@@ -877,15 +1269,6 @@ impl<'a> Parser<'a> {
             };
         }
         self.i += 1;
-        if self.v && c == '[' as u32 {
-            // nested class (unicodeSets): union only
-            let (set, neg) = self.class_body()?;
-            return Ok(Err(if neg {
-                set.complement(self.max_char())
-            } else {
-                set
-            }));
-        }
         Ok(Ok(if self.u { self.surrogate_pair(c) } else { c }))
     }
 
@@ -904,27 +1287,6 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 _ => {}
-            }
-            if self.v
-                && ((self.is('-') && self.peek_at(1) == Some('-' as u32))
-                    || (self.is('&') && self.peek_at(1) == Some('&' as u32)))
-            {
-                // set subtraction / intersection with a following operand
-                let sub = self.is('-');
-                self.i += 2;
-                let rhs = match self.class_atom()? {
-                    Ok(c) => CharSet {
-                        ranges: vec![(c, c)],
-                    },
-                    Err(s) => s,
-                };
-                set.normalize();
-                set = if sub {
-                    set_difference(&set, &rhs, self.max_char())
-                } else {
-                    set_intersection(&set, &rhs, self.max_char())
-                };
-                continue;
             }
             let a = self.class_atom()?;
             if self.is('-') && self.peek_at(1).is_some_and(|x| x != ']' as u32) {
@@ -963,6 +1325,10 @@ impl<'a> Parser<'a> {
     }
 
     fn class(&mut self) -> PResult<Node> {
+        if self.v {
+            let vs = self.v_class()?;
+            return Ok(self.vset_node(vs));
+        }
         let (set, negated) = self.class_body()?;
         Ok(Node::Class(set, negated))
     }
@@ -974,16 +1340,22 @@ fn set_difference(a: &CharSet, b: &CharSet, max: u32) -> CharSet {
 }
 
 fn set_intersection(a: &CharSet, b: &CharSet, _max: u32) -> CharSet {
-    let mut b = b.clone();
+    let (mut a, mut b) = (a.clone(), b.clone());
+    a.normalize();
     b.normalize();
     let mut out = CharSet::default();
-    for &(alo, ahi) in &a.ranges {
-        for &(blo, bhi) in &b.ranges {
-            let lo = alo.max(blo);
-            let hi = ahi.min(bhi);
-            if lo <= hi {
-                out.add(lo, hi);
-            }
+    let (mut i, mut j) = (0, 0);
+    while i < a.ranges.len() && j < b.ranges.len() {
+        let (alo, ahi) = a.ranges[i];
+        let (blo, bhi) = b.ranges[j];
+        let (lo, hi) = (alo.max(blo), ahi.min(bhi));
+        if lo <= hi {
+            out.add(lo, hi);
+        }
+        if ahi < bhi {
+            i += 1;
+        } else {
+            j += 1;
         }
     }
     out.normalize();
@@ -1057,7 +1429,20 @@ enum Inst {
     Progress(u32),
     BackRef(u32),
     Look(u32),
+    /// A `v`-mode class with strings: index into `Regex::tries`.
+    Strs(u32),
     Match,
+}
+
+/// The strings of a `v`-mode class as a trie, tried longest first.
+#[derive(Debug)]
+struct Trie {
+    /// Per node: children sorted by code point, and whether a string ends.
+    nodes: Vec<(Vec<(u32, u32)>, bool)>,
+    /// One-code-point alternatives.
+    singles: CharSet,
+    /// The empty string is a member.
+    empty: bool,
 }
 
 #[derive(Debug)]
@@ -1071,6 +1456,8 @@ struct Sub {
 struct ClassInst {
     set: CharSet,
     negated: bool,
+    /// Unicode ignore-case: `set` is case folded; compare the folded input.
+    exact: bool,
 }
 
 /// A compiled regular expression.
@@ -1078,6 +1465,7 @@ struct ClassInst {
 pub struct Regex {
     subs: Vec<Sub>,
     classes: Vec<ClassInst>,
+    tries: Vec<Trie>,
     nregs: usize,
     /// Capturing groups including group 0.
     pub ncaps: usize,
@@ -1096,6 +1484,7 @@ struct Compiler<'a> {
     flags: Flags,
     subs: Vec<Sub>,
     classes: Vec<ClassInst>,
+    tries: Vec<Trie>,
     nregs: u32,
     names: &'a [(String, u32)],
     size: usize,
@@ -1111,6 +1500,7 @@ fn can_be_empty(n: &Node) -> bool {
         | Node::BackRef(_)
         | Node::NamedRef(_) => true,
         Node::Char(_) | Node::Dot | Node::Class(..) => false,
+        Node::Strs(v) => v.strs.iter().any(|s| s.is_empty()),
         Node::Seq(v) => v.iter().all(can_be_empty),
         Node::Alt(v) => v.iter().any(can_be_empty),
         Node::Group(x, _) => can_be_empty(x),
@@ -1193,10 +1583,57 @@ impl<'a> Compiler<'a> {
                     },
                 )?;
             }
+            Node::Strs(vs) => {
+                let mut nodes: Vec<(Vec<(u32, u32)>, bool)> = vec![(Vec::new(), false)];
+                let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+                let mut empty = false;
+                for st in &vs.strs {
+                    if st.is_empty() {
+                        empty = true;
+                        continue;
+                    }
+                    let mut at = 0u32;
+                    let seq: Vec<u32> = if backward {
+                        st.iter().rev().copied().collect()
+                    } else {
+                        st.clone()
+                    };
+                    for c in seq {
+                        at = match edges.get(&(at, c)) {
+                            Some(&n) => n,
+                            None => {
+                                nodes.push((Vec::new(), false));
+                                let n = nodes.len() as u32 - 1;
+                                edges.insert((at, c), n);
+                                nodes[at as usize].0.push((c, n));
+                                n
+                            }
+                        };
+                    }
+                    nodes[at as usize].1 = true;
+                }
+                for n in &mut nodes {
+                    n.0.sort_unstable();
+                }
+                self.tries.push(Trie {
+                    nodes,
+                    singles: vs.set.clone(),
+                    empty,
+                });
+                let idx = self.tries.len() as u32 - 1;
+                self.emit(s, Inst::Strs(idx))?;
+            }
             Node::Class(set, neg) => {
+                let exact = self.flags.ignore_case && self.flags.full_unicode();
+                let set = if exact && !self.flags.unicode_sets {
+                    set.fold_set()
+                } else {
+                    set.clone()
+                };
                 self.classes.push(ClassInst {
-                    set: set.clone(),
+                    set,
                     negated: *neg,
+                    exact,
                 });
                 let idx = self.classes.len() as u32 - 1;
                 self.emit(s, Inst::Class(idx))?;
@@ -1364,25 +1801,16 @@ impl<'a> Compiler<'a> {
 
 /// Case-insensitive canonical form of a character.
 pub fn fold(c: u32, unicode: bool) -> u32 {
+    if unicode {
+        return simple_fold(c);
+    }
     if c < 128 {
-        let b = c as u8;
-        return if unicode {
-            b.to_ascii_lowercase() as u32
-        } else {
-            b.to_ascii_uppercase() as u32
-        };
+        return (c as u8).to_ascii_uppercase() as u32;
     }
     let Some(ch) = char::from_u32(c) else {
         return c;
     };
-    if unicode {
-        // simple case folding, approximated by lowercasing
-        let mut l = ch.to_lowercase();
-        match (l.next(), l.next()) {
-            (Some(x), None) => x as u32,
-            _ => c,
-        }
-    } else {
+    {
         // Canonicalize (non-unicode): toUppercase, unless that leaves the
         // BMP, maps to several characters or maps non-ASCII to ASCII
         let mut u = ch.to_uppercase();
@@ -1451,6 +1879,7 @@ impl Regex {
             flags,
             subs: Vec::new(),
             classes: Vec::new(),
+            tries: Vec::new(),
             nregs: 0,
             names: &names,
             size: 0,
@@ -1463,6 +1892,7 @@ impl Regex {
         Ok(Regex {
             subs: c.subs,
             classes: c.classes,
+            tries: c.tries,
             nregs: c.nregs as usize,
             ncaps,
             names,
@@ -1606,6 +2036,9 @@ impl<'a> Matcher<'a> {
     }
 
     fn class_match(&self, ci: &ClassInst, c: u32) -> bool {
+        if ci.exact {
+            return ci.set.contains(simple_fold(c)) != ci.negated;
+        }
         let mut hit = ci.set.contains(c);
         if !hit && self.re.flags.ignore_case {
             if let Some(ch) = char::from_u32(c) {
@@ -1781,6 +2214,43 @@ impl<'a> Matcher<'a> {
                         }
                         (false, false) => false,
                         (false, true) => true,
+                    }
+                }
+                Inst::Strs(ti) => {
+                    let t = &self.re.tries[ti as usize];
+                    let ic = self.re.flags.ignore_case;
+                    // candidate ends, shortest first
+                    let mut ends: Vec<usize> = Vec::new();
+                    if t.empty {
+                        ends.push(pos);
+                    }
+                    let (mut node, mut at, mut depth) = (0usize, pos, 0u32);
+                    while let Some((c, np)) = self.next(at, backward) {
+                        self.steps += 1;
+                        let c = if ic { simple_fold(c) } else { c };
+                        depth += 1;
+                        if depth == 1 && t.singles.contains(c) {
+                            ends.push(np);
+                        }
+                        let kids = &t.nodes[node].0;
+                        match kids.binary_search_by_key(&c, |&(k, _)| k) {
+                            Ok(i) => node = kids[i].1 as usize,
+                            Err(_) => break,
+                        }
+                        if t.nodes[node].1 {
+                            ends.push(np);
+                        }
+                        at = np;
+                    }
+                    match ends.pop() {
+                        None => false,
+                        Some(last) => {
+                            for &e in &ends {
+                                stack.push(Bt::Alt(pc as u32 + 1, e));
+                            }
+                            pos = last;
+                            true
+                        }
                     }
                 }
                 Inst::Match => return Ok(Some(pos)),
@@ -1970,6 +2440,154 @@ mod tests {
         assert_eq!(m("[\\d-z]+", "1-z").as_deref(), Some("1-z"));
         assert_eq!(m("\\k", "k").as_deref(), Some("k"));
         assert_eq!(m("a{,2}", "a{,2}").as_deref(), Some("a{,2}"));
+    }
+
+    fn mv(p: &str, f: &str, s: &str) -> Option<String> {
+        find(p, f, s).map(|v| v[0].clone().unwrap())
+    }
+
+    fn bad(p: &str, f: &str) -> bool {
+        Regex::new(&u(p), Flags::parse(&u(f)).unwrap()).is_err()
+    }
+
+    #[test]
+    fn v_set_operations() {
+        assert_eq!(mv("[\\w--[a-c]]+", "v", "abcdef").as_deref(), Some("def"));
+        assert_eq!(mv("[\\w&&[a-c]]+", "v", "xabcx").as_deref(), Some("abc"));
+        assert_eq!(mv("[[a-z]--[b-y]]+", "v", "abyz").as_deref(), Some("a"));
+        assert_eq!(
+            mv("[\\p{L}&&\\p{ASCII}]+", "v", "éabc").as_deref(),
+            Some("abc")
+        );
+        assert_eq!(mv("[^[a-c]--b]+", "v", "bac").as_deref(), Some("b"));
+        assert_eq!(mv("[[a-c][x-z]]+", "v", "-ayb-").as_deref(), Some("ayb"));
+        assert!(bad("[a-c--b]+", "v"));
+        assert_eq!(mv("[\\d--5]+", "v", "4567").as_deref(), Some("4"));
+    }
+
+    #[test]
+    fn v_string_literals() {
+        assert_eq!(mv("[\\q{abc|d|}x]", "v", "abc").as_deref(), Some("abc"));
+        assert_eq!(
+            mv("^[\\q{abc|ab|a}]+$", "v", "abcaba").as_deref(),
+            Some("abcaba")
+        );
+        assert_eq!(mv("[\\q{abc|d}--\\q{d}]", "v", "d"), None);
+        assert_eq!(
+            mv("[\\q{abc|d}&&\\q{abc}]", "v", "xabc").as_deref(),
+            Some("abc")
+        );
+        assert_eq!(mv("(?<=[\\q{ab}])c", "v", "abc").as_deref(), Some("c"));
+        assert_eq!(mv("[\\q{}]", "v", "a").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn v_strings_properties() {
+        assert!(mv("^\\p{RGI_Emoji}$", "v", "👨\u{200d}👩\u{200d}👧").is_some());
+        assert!(mv("^\\p{Emoji_Keycap_Sequence}$", "v", "1\u{fe0f}\u{20e3}").is_some());
+        assert!(mv("^\\p{RGI_Emoji_Flag_Sequence}$", "v", "🇨🇭").is_some());
+        assert_eq!(mv("^\\p{RGI_Emoji_Flag_Sequence}$", "v", "🇨"), None);
+        assert_eq!(mv("^[\\p{RGI_Emoji}--\\q{😀}]$", "v", "😀"), None);
+        assert!(bad("\\p{RGI_Emoji}", "u"));
+        assert!(bad("\\P{RGI_Emoji}", "v"));
+        assert!(bad("[^\\p{RGI_Emoji}]", "v"));
+        assert!(bad("[^\\q{ab}]", "v"));
+        assert!(bad("[^[\\q{ab}]]", "v"));
+        assert!(bad("[\\q{ab}--a]x[^\\q{ab}--a]", "v"));
+        assert!(!bad("[^\\q{a|b}]", "v"));
+    }
+
+    #[test]
+    fn v_syntax() {
+        for p in [
+            "[a&&&b]",
+            "[a&&b--c]",
+            "[ab&&c]",
+            "[a-z&&b]",
+            "[a--b&&c]",
+            "[(]",
+            "[)]",
+            "[{]",
+            "[}]",
+            "[/]",
+            "[-]",
+            "[a-]",
+            "[|]",
+            "[a||b]",
+            "[&&]",
+            "[a&&]",
+            "[--a]",
+            "[!!]",
+            "[##]",
+            "[$$]",
+            "[%%]",
+            "[**]",
+            "[++]",
+            "[,,]",
+            "[..]",
+            "[::]",
+            "[;;]",
+            "[<<]",
+            "[==]",
+            "[>>]",
+            "[??]",
+            "[@@]",
+            "[a^^]",
+            "[``]",
+            "[~~]",
+            "[\\q]",
+            "[\\q{a]",
+            "[\\d-z]",
+            "[a-\\d]",
+            "\\q{a}",
+            "[\\-a-]",
+            "[[a]",
+            "[b-a]",
+            "[\\p{RGI_Emoji}-a]",
+        ] {
+            assert!(bad(p, "v"), "/{p}/v should fail");
+        }
+        for p in [
+            "[\\&\\-\\!\\#\\%\\,\\:\\;\\<\\=\\>\\@\\`\\~]",
+            "[a-z]",
+            "[&]",
+            "[!]",
+            "[a&b]",
+            "[\\(\\)\\[\\]\\{\\}\\/\\|\\\\]",
+            "[\\q{a|b}]",
+            "[]",
+            "[^]",
+            "[a&&b]",
+            "[a--b]",
+            "[[]]",
+            "[\\b]",
+            "[\\u{1F600}-\\u{1F64F}]",
+        ] {
+            assert!(!bad(p, "v"), "/{p}/v should parse");
+        }
+        assert_eq!(mv("[\\&\\-]+", "v", "x&-").as_deref(), Some("&-"));
+        assert_eq!(mv("[^]", "v", "😀").as_deref(), Some("😀"));
+        assert_eq!(mv("[]", "v", "a"), None);
+    }
+
+    #[test]
+    fn v_case_folding() {
+        assert_eq!(mv("[\\w--k]", "vi", "K"), None);
+        assert_eq!(
+            mv("[^\\P{Lowercase_Letter}]", "vi", "A").as_deref(),
+            Some("A")
+        );
+        assert_eq!(mv("\\P{Lowercase_Letter}", "vi", "a"), None);
+        assert_eq!(mv("[^\\P{Lowercase_Letter}]", "ui", "A"), None);
+        assert_eq!(mv("[\\q{AbC}]", "vi", "aBc").as_deref(), Some("aBc"));
+        assert_eq!(
+            mv("[[a-z]&&k]", "vi", "\u{212a}").as_deref(),
+            Some("\u{212a}")
+        );
+        assert_eq!(mv("\\W", "vi", "S"), None);
+        assert_eq!(mv("[\\W]", "vi", "\u{17f}"), None);
+        assert_eq!(mv("[^\\W]", "vi", "\u{17f}").as_deref(), Some("\u{17f}"));
+        assert_eq!(mv("ǆ", "ui", "ǅ").as_deref(), Some("ǅ"));
     }
 
     #[test]

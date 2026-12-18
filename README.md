@@ -295,14 +295,14 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 15,910 | 95.6% |
+| `built-ins` | 15,910 | 96.4% |
 | `language` | 22,753 | 95.3% |
 | `annexB` | 1,022 | 95.6% |
 | `harness` (the suite checking its own helpers) | 114 | 97.4% |
-| **total** | **39,799** | **95.4%** |
+| **total** | **39,799** | **95.8%** |
 
 Module tests run too: `language/module-code` passes 98.9%, top-level
-`await` 98.4%, dynamic `import()` 97.9%.
+`await` 98.4%, dynamic `import()` 97.6%.
 
 **Skipped:** 11,295 more files use features kelp doesn't have yet: Proxy,
 BigInt, ArrayBuffer and typed arrays, Atomics, Temporal, Intl, iterator
@@ -317,7 +317,7 @@ a root cause):
   use `ArrayBuffer`, `DataView` or typed arrays (343);
 - the documented deviations: `with` (281), direct `eval` treated as
   indirect (261), and no temporal-dead-zone errors for `let`/`const` (106);
-- the RegExp `v` flag (100) and `yield*` in async generators (98);
+- `yield*` in async generators (98);
 - many smaller groups of built-in details: array `length` rules, the
   order of property reads, `Symbol.species` lookups.
 
