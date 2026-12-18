@@ -10,8 +10,12 @@ tables. The data files are not committed; download them first:
     for f in extracted/DerivedGeneralCategory.txt Scripts.txt ScriptExtensions.txt \\
              PropList.txt DerivedCoreProperties.txt emoji/emoji-data.txt \\
              extracted/DerivedBinaryProperties.txt DerivedNormalizationProps.txt \\
-             PropertyAliases.txt PropertyValueAliases.txt; do
+             PropertyAliases.txt PropertyValueAliases.txt CaseFolding.txt; do
       curl -sS -o $D/$(basename $f) https://www.unicode.org/Public/$V/ucd/$f
+    done
+    # the properties of strings (`\\p{RGI_Emoji}` and friends, `v` flag)
+    for f in emoji-sequences.txt emoji-zwj-sequences.txt; do
+      curl -sS -o $D/$f https://www.unicode.org/Public/$V/emoji/$f
     done
     python3 -I tools/gen_unicode.py .cache/ucd-$V crates/kelp/src/unicode_data.rs
 
@@ -201,6 +205,46 @@ def main(ucd, out_path):
                 w("        " + ",".join(row) + ",")
             w("    ] },")
         w("];")
+    # --- simple case folding (status C and S of CaseFolding.txt)
+    fold = sorted((int(f[0], 16), int(f[2], 16))
+                  for f in lines(f"{ucd}/CaseFolding.txt") if f[1] in ("C", "S"))
+    w("")
+    w("/// Simple case folding: (code point, folded code point), sorted. Code points")
+    w("/// that are not listed fold to themselves.")
+    w("#[rustfmt::skip]")
+    w("pub static SIMPLE_CASE_FOLDING: &[(u32, u32)] = &[")
+    row = []
+    for a, b in fold:
+        row.append(f"({a:#x},{b:#x})")
+        if len(row) == 8:
+            w("    " + ",".join(row) + ",")
+            row = []
+    if row:
+        w("    " + ",".join(row) + ",")
+    w("];")
+
+    # --- properties of strings: one string per property, sequences separated
+    # by spaces, the code points of a sequence in hex separated by dots
+    seqs = {}
+    for name in ("emoji-sequences", "emoji-zwj-sequences"):
+        for f in lines(f"{ucd}/{name}.txt"):
+            if len(f) < 2:
+                continue
+            if ".." in f[0]:
+                lo, hi = span(f[0])
+                items = [[c] for c in range(lo, hi + 1)]
+            else:
+                items = [[int(x, 16) for x in f[0].split()]]
+            seqs.setdefault(f[1], []).extend(items)
+    w("")
+    w("/// Properties of strings (`\\p{RGI_Emoji}` and friends). `RGI_Emoji` is the")
+    w("/// union of the others and is computed by the regex engine.")
+    w("pub static STRING_PROPERTIES: &[(&str, &str)] = &[")
+    for kind in sorted(seqs):
+        text = " ".join(".".join(f"{c:x}" for c in s) for s in seqs[kind])
+        w(f'    ("{kind}", "{text}"),')
+    w("];")
+
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
     total = sum(len(r) for t in (gc_table, sc_table, scx_table, bin_table) for _, r in t)
