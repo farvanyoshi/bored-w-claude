@@ -70,7 +70,7 @@ work branch from `main` and open a new PR for the next stage.
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
 conformance round 1) and the verification pass are complete. Next up:
-stage E (§4.7: direct `eval` and `with`; TDZ is done), then stage 5. The audit
+stage 5 (stage E, §4.7: TDZ, `with` and direct `eval`, is done). The audit
 follow-ups (§4.9) are all done: A1 the test262 failure report, A2 the
 fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findings the verification pass left open are in §4.10.**
 
@@ -79,10 +79,11 @@ fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findi
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **94.5%** of 39,376 runnable
+**test262** (test262 `91c70759`): **97.0%** of 39,376 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 95.4%, language 95.3%, annexB 63.1%;
-- module-code 98.9%, top-level-await 98.4%, dynamic-import 97.9%.
+- built-ins 95.5%, language 98.0%, annexB 98.7%;
+- module-code 98.9%, top-level-await 98.4%, dynamic-import 99.5%;
+- eval-code (direct and indirect) 100%, `with` 98.9%.
 
 ---
 
@@ -561,7 +562,7 @@ name is:
 | 4 | kelp round 1: early errors, identifier escapes, reserved words, literal rules | done (§4.7) | M |
 | A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing (A2, done), benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
-| E | kelp: direct `eval`, `with`, TDZ (one change each). TDZ done (§4.7): test262 35,135 → 35,263 files (+128, 93.5% → 93.8%), `language` 94.8% → 95.3%, no regressions; `eval` and `with` are still to do | §4.7 | L |
+| E | kelp: direct `eval`, `with`, TDZ (one change each) | done (§4.7). TDZ: test262 35,135 → 35,263 files (+128, 93.5% → 93.8%). `with` and direct `eval`: 37,845 → 38,211 files (+366, 96.1% → 97.0%), `language` 96.6% → 98.0%, `annexB` 95.6% → 98.7%, no file regressed | L |
 | 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
 | 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
@@ -848,8 +849,8 @@ has every cause):
   script the `var` is declared by `DeclareVarAnnexB` (skipped when a
   global lexical binding of that name exists or the global object is
   not extensible) and assigned by `SetVarAnnexB` (skipped when it was
-  not declared). Tests: `tests/js/annexb.js`. Left: the eval-code
-  variants (32 files in `annexB/language/eval-code`) need direct eval.
+  not declared). Tests: `tests/js/annexb.js`. The eval-code variants
+  pass too (see direct eval below).
 - **258, over seven causes:** missing abrupt-completion checks and
   observable details in builtins ("Expected a TypeError to be thrown but no
   exception was thrown"): array `length` and index rules, property access
@@ -860,12 +861,57 @@ has every cause):
   Uint8Clamped and Float16 are in (`builtins/typedarray.rs`, `binary.rs`,
   `prelude.js` for the %TypedArray% methods); BigInt64/BigUint64 are not
   (they wait for BigInt), nor are SharedArrayBuffer and Atomics.
-- **261:** direct `eval` semantics. Direct eval currently behaves as
-  indirect eval (global scope). Implementing real direct eval means
-  compiling against the caller's scope chain, which is hard with the
-  resolver's static slots; it is a documented deviation.
-- **281:** `with` statements are rejected by design. Implementing them
-  needs dynamic scope lookups.
+- **Direct `eval` (done; `language/eval-code` 100%, `annexB/language`
+  100%).** `eval(...)` and `(eval)(...)` (spread allowed, not `eval?.()`)
+  compile to `CallEval(argc, site)`. The site (`compiler::EvalSite`) is a
+  copy of the caller's scope chain taken by the code generator at the
+  call, with every binding's slot, plus what the caller allows
+  (`parser::EvalOpts`: strictness, `new.target`, `super.x`, `super()`,
+  field-initializer `arguments` rule, private names). The resolver
+  (`prepare_evals`) moves every binding in scope of a direct eval into
+  environments, always checks their dead zones and creates `arguments`
+  in the nearest non-arrow function. At run time, when the callee is
+  %eval% (`realm.eval_fn`), the string is parsed (`parse_eval`, checked
+  by `early::check_eval`) and compiled by `compile_eval`: the caller's
+  scopes are frozen scopes `0..frozen` of a new resolver (no slots are
+  reassigned) and the eval code is a function-kind scope on top,
+  transparent for `this` and `arguments` like an arrow. It runs in a
+  frame of its own (no Rust recursion) whose environment, `this`,
+  function and `new.target` are the caller's; `super()` in it binds
+  the caller's `this` too.
+  - sloppy eval code: its `var`s and functions are removed from its own
+    scope and declared in the caller's variable scope: an existing
+    binding there is reused, a new one goes on the function's
+    `%evalvars` object (a null-prototype object created at entry of
+    every function with a sloppy direct eval, looked up like a `with`
+    object by every name that passes through that scope), or at the top
+    level becomes a deletable global property (`EvalCheckGlobal`,
+    `EvalDeclareGlobal`). A lexical binding between the call and the
+    variable scope is a SyntaxError (catch parameters are allowed,
+    B.3.4); so is a `var` naming a parameter (or `arguments`) when the
+    eval is in a parameter expression. Annex B.3.3 block functions hoist
+    unless a binding is in the way.
+  - strict eval code keeps its declarations in its own scope.
+  - indirect eval (`builtins/global.rs`) goes through the same
+    `compile_eval` with `EvalSite::global()`: its let/const stay local,
+    its vars and functions are configurable globals.
+  - left: a parameter-expression eval shares the body's variable
+    environment (the spec gives it its own when the body redeclares the
+    name); a `var` with the name of a named function expression reuses
+    the immutable self-binding; `arguments` in an eval run from an arrow
+    function created before `super()` returns still sees the old `this`
+    (same as the arrow itself). Tests: `tests/js/eval_code.js`.
+- **`with` (done; `language/statements/with` 98.9%).** A `with` scope
+  holds the object in a hidden binding (`%with`, `Scope::dyn_obj`). The
+  code generator emits, for every reference that passes through such
+  scopes before its static binding (`with_scopes`), a dynamic check per
+  object (`WithBase`: HasProperty, then `@@unscopables`) and then
+  `WithGetBase`/`WithGetBaseThis` (calls get the object as `this`),
+  `WithPut` or `WithDelete`, falling back to the static binding or the
+  global. Compound assignment and `++` resolve the reference once.
+  `Array.prototype[@@unscopables]` is in `prelude.js`. Tests:
+  `tests/js/with_stmt.js`. Left: the statement's completion value (the
+  general completion-value cause).
 - **TDZ (done, +128 files):** reading or writing a `let`, `const` or `class`
   binding (or a parameter that is bound later in a list with default
   values) before its declaration has run throws `ReferenceError: Cannot
@@ -1052,7 +1098,7 @@ the pages now match.
 | W18 | **Fixed** (fixed: `el.style` keeps longhands (shorthands expand and compose again), `cssText` is re-serialized with `;`). Was: CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
 
-After A1–A4 (all done): direct `eval` and `with` in kelp (stage E, §4.7; TDZ is done). Stage 5 round 1 fixed most of the worklist above; W2 (rest) and W12 remain (W6 and W7 are fixed).
+After A1–A4 (all done): stage E (TDZ, `with` and direct `eval` in kelp, §4.7) is done too. Stage 5 round 1 fixed most of the worklist above; W2 (rest) and W12 remain (W6 and W7 are fixed).
 
 ### 4.10 Open findings from the verification pass
 

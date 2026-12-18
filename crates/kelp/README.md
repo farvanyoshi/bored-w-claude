@@ -20,7 +20,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 |---|---|
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | tokens (regex vs division, ASI), recursive-descent/Pratt parser, early errors; `parse` (scripts) and `parse_module` |
 | `src/early.rs` | the early-error pass over the AST (redeclarations, labels, duplicate parameters and private names, `super`/`new.target` placement, class member rules, strict-mode targets) |
-| `src/compiler.rs`, `src/bytecode.rs` | resolver (scopes, captured variables → heap `Env`s, module bindings, imports) and code generator; `compile_program`, `compile_module` |
+| `src/compiler.rs`, `src/bytecode.rs` | resolver (scopes, captured variables → heap `Env`s, module bindings, imports, object environments for `with` and sloppy `eval`) and code generator; `compile_program`, `compile_module`, `compile_eval` (eval code against a direct eval call site's `EvalSite`) |
 | `src/vm.rs` | the VM: ops, calls (no Rust recursion for JS→JS), exceptions, generators/async, the `Host` hooks (console, time, modules, embedder data), GC roots; `Vm::stats()` returns the deterministic work counters (`Stats`: steps, collections, peak heap objects) that `cs-bench` gates on |
 | `src/object.rs`, `src/value.rs`, `src/props.rs` | the heap and objects (`Kind`), values and UTF-16 strings (ropes), property access semantics |
 | `src/conv.rs`, `src/numfmt.rs`, `src/iter.rs` | conversions and operators, exact number ↔ string, iteration protocol |
@@ -43,17 +43,16 @@ assert_eq!(vm.display(&v), "2,4,6");
 **Supported:** ES2023 including classes, generators, async/await, async
 iteration, destructuring, optional chaining, RegExp, Map/Set/WeakRef,
 Date, Reflect, **ArrayBuffer** (resizable, `transfer`), **DataView** and the
-typed arrays (Int8 to Float64, Uint8Clamped and Float16) and **ES modules**.
+typed arrays (Int8 to Float64, Uint8Clamped and Float16), **ES modules**,
+the `with` statement, and direct and indirect `eval` with their full
+scoping rules (sloppy `var` hoisting into the caller, Annex B included).
 
 **Documented deviations:**
-- no `with`;
-- direct `eval` behaves as indirect `eval`;
-- no TDZ errors: `let` read early gives `undefined`;
 - BigInt literals become Numbers;
 - Proxy (with `Proxy.revocable`) and Reflect are complete (`builtins/proxy.rs`); no BigInt64Array/BigUint64Array (there is no BigInt), SharedArrayBuffer, Atomics, Intl or Temporal;
 - an ArrayBuffer is at most 1 GiB (`binary::MAX_BUFFER_LEN`), and the embedder's `Vm::would_exceed` can lower that.
 
-**Conformance:** 93.5% of runnable test262 files; see
+**Conformance:** 97.0% of runnable test262 files; see
 [`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered
 by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
 

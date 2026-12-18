@@ -4119,17 +4119,18 @@ pub fn compile_eval(p: &Program, site: &EvalSite, file: &str) -> Result<Rc<Code>
                     line: 0,
                 });
             }
-            // in a parameter expression, `var arguments` would clash with
-            // the function's arguments object
-            if &*name == "arguments"
-                && site.hidden.contains(&vs)
-                && r.scopes[vs].kind == ScopeKind::Function
-                && (!r.scopes[vs].is_arrow || r.var_scope_binding(vs, &name).is_some())
-            {
-                return Err(CompileError {
-                    msg: "Identifier 'arguments' has already been declared".into(),
-                    line: 0,
-                });
+            // in a parameter expression, a `var` can't redeclare a
+            // parameter or the function's arguments object
+            if site.hidden.contains(&vs) && r.scopes[vs].kind == ScopeKind::Function {
+                let param = r
+                    .var_scope_binding(vs, &name)
+                    .is_some_and(|bi| r.scopes[vs].vars[bi].kind != DeclKind::FnSelf);
+                if param || (&*name == "arguments" && !r.scopes[vs].is_arrow) {
+                    return Err(CompileError {
+                        msg: format!("Identifier '{name}' has already been declared"),
+                        line: 0,
+                    });
+                }
             }
             r.eval_vars.push((
                 name,

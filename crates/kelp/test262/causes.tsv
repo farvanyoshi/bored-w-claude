@@ -17,22 +17,14 @@
 DataView/prototype/getBig	*	BigInt64Array and BigUint64Array are missing (they need BigInt)	later	`DataView.prototype.getBigInt64` and friends.
 DataView/prototype/setBig	*	BigInt64Array and BigUint64Array are missing (they need BigInt)	later
 *	BigInt is not defined	BigInt is missing	later	BigInt literals are read as Numbers; a real BigInt type is not planned yet.
-*	'with' statements are not supported	`with` is not implemented	next	Needs object environments in the resolver; sloppy code only.
 
 # ---- Annex B
-annexB/language/eval-code	*	Annex B function declarations in blocks (B.3.3): the eval-code variants need direct eval	next	Scripts and functions hoist block functions already; in eval code the `var` must land in the caller's scope, which needs direct eval.
-annexB/language/global-code	*	Global declaration instantiation: redeclaration and non-definable globals	later
+annexB/language/global-code	*	Global declaration instantiation: redeclaration and non-definable globals	later	Scripts should fail up front when a declaration collides with a global `let` or a non-configurable property (indirect eval does).
 annexB/language/comments	*	HTML-like comments (`<!--`, `-->`) are not recognised	later
 annexB/language/expressions	*	Annex B: a call expression as an assignment target must be a runtime error, not a SyntaxError	later
 annexB/built-ins/RegExp	*	RegExp source escaping of lone surrogates	later
 
 # ---- RegExp
-
-# ---- direct eval
-language/eval-code/direct	*	Direct `eval` runs as indirect (global) eval	next	`eval(...)` can't see or declare the caller's local variables, and doesn't inherit `super`, `new.target` or private names.
-direct-eval	*	Direct `eval` runs as indirect (global) eval	next
-*	(eval:	Direct `eval` runs as indirect (global) eval	next
-eval-var-scope	*	Direct `eval` runs as indirect (global) eval	next
 
 # ---- function start-up
 tdz	*	No temporal dead zone (TDZ) errors	next	Left over: a `let` in a function body that redeclares a parameter is not an early error (parameters and the body share one scope for the `var`/`let` checks), the `this` of an arrow function created before `super()` returns, and a few `super` and namespace corners.
@@ -83,13 +75,9 @@ language/expressions/class	*	Classes: definition errors, accessor and subclass d
 language/computed-property-names/class	*	Classes: definition errors, accessor and subclass details	later
 language/expressions/super	*	`super` property access: evaluation order and null prototypes	later
 super-property	*	`super` property access: evaluation order and null prototypes	later
-language/eval-code/indirect	*	Global declaration instantiation: redeclaration and non-definable globals	later	Scripts and indirect eval should fail up front when a declaration collides with a global `let` or a non-configurable property.
-language/global-code	*	Global declaration instantiation: redeclaration and non-definable globals	later
-scope-	*	No temporal dead zone (TDZ) errors	next
+language/global-code	*	Global declaration instantiation: redeclaration and non-definable globals	later	Scripts should fail up front when a declaration collides with a global `let` or a non-configurable property (indirect eval does).
 language/statements/variable	*	Strict-mode `eval` / `arguments` as names inside `eval(...)` strings	later
 language/statements/function	*	Strict-mode `eval` / `arguments` as names inside `eval(...)` strings	later
-language/directive-prologue	*	Strict-mode `eval` / `arguments` as names inside `eval(...)` strings	later
-language/expressions/call/eval	*	Direct `eval` runs as indirect (global) eval	next
 language/module-code	*	Modules: namespace object internals and async evaluation order	later
 language/expressions/dynamic-import	*	Modules: namespace object internals and async evaluation order	later
 *	expected SyntaxError in the parse phase	Remaining early errors	later
