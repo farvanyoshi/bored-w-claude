@@ -162,3 +162,38 @@ test("size limit", () => {
   eq(BigInt(big.toString()), big);
   eq(BigInt("0x" + big.toString(16)), big);
 });
+
+test("with, Proxy and direct eval", () => {
+  const o = { a: 10n, b: 1n };
+  with (o) {
+    a += b;
+    b = a * 2n;
+  }
+  eq([o.a, o.b], [11n, 22n]);
+  const p = new Proxy(
+    { x: 5n },
+    {
+      get: (t, k, r) => (typeof t[k] === "bigint" ? t[k] * 2n : Reflect.get(t, k, r)),
+      set: (t, k, v) => {
+        t[k] = BigInt(v);
+        return true;
+      },
+    },
+  );
+  p.y = 7;
+  eq([p.x, p.y], [10n, 14n]);
+  with (p) {
+    eq(x + y, 24n);
+  }
+  eq(Reflect.apply(BigInt.prototype.toString, 255n, [16]), "ff");
+  throws(TypeError, () => JSON.stringify(new Proxy({ v: 1n }, {})));
+  throws(TypeError, () => BigInt64Array.prototype.fill.call(new Proxy(new BigInt64Array(1), {}), 1n));
+  function f() {
+    let n = 3n;
+    eval("n **= 4n; var m = n + 1n");
+    return [n, m];
+  }
+  eq(f(), [81n, 82n]);
+  eq(eval("0x10n * 2n"), 32n);
+  eq(new Function("return -(2n ** 64n)")(), -18446744073709551616n);
+});

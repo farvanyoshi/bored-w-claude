@@ -1688,10 +1688,10 @@ mod tests {
     #[test]
     fn skips() {
         let mut m = Meta {
-            features: vec!["BigInt".into()],
+            features: vec!["Temporal".into()],
             ..Meta::default()
         };
-        assert_eq!(skip_reason(&m).as_deref(), Some("feature BigInt"));
+        assert_eq!(skip_reason(&m).as_deref(), Some("feature Temporal"));
         m.features = vec!["Intl.Segmenter".into()];
         assert!(skip_reason(&m).is_some());
         m.features = vec!["generators".into()];
