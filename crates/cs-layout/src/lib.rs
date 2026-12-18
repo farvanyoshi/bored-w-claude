@@ -39,12 +39,13 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use cs_css::transform::Mat;
 use cs_css::{Color, ComputedStyle, StyleMap};
 use cs_dom::{Document, NodeId};
 use cs_font::{FontDb, FontSpec, LineMetrics, ShapedRun};
 
 pub use boxes::{ImageState, LBox};
-pub use fragment::{Control, Decoration, FragKind, Fragment, Rect};
+pub use fragment::{Control, Decoration, FragKind, Fragment, Rect, Xf};
 
 /// The result of laying out a document.
 #[derive(Clone, Debug)]
@@ -89,21 +90,42 @@ impl LayoutResult {
     /// `position: fixed` (viewport coordinates).
     pub fn element_boxes(&self) -> HashMap<NodeId, (Rect, bool)> {
         let mut m: HashMap<NodeId, (Rect, bool)> = HashMap::new();
-        fn rec(f: &Fragment, fixed: bool, m: &mut HashMap<NodeId, (Rect, bool)>) {
+        // `acc` is the transform of the ancestors (a box inside a
+        // transformed one is reported through it, as getBoundingClientRect
+        // does); a box with a degenerate transform is empty
+        fn rec(f: &Fragment, fixed: bool, acc: Option<Mat>, m: &mut HashMap<NodeId, (Rect, bool)>) {
             let fixed = fixed || f.fixed;
+            let acc = match f.transform() {
+                Xf::None => acc,
+                Xf::Degenerate => Some(Mat {
+                    a: 0.0,
+                    b: 0.0,
+                    c: 0.0,
+                    d: 0.0,
+                    ..acc.unwrap_or(Mat::IDENTITY)
+                }),
+                Xf::M(t) => Some(acc.map_or(t, |a| a.mul(&t))),
+            };
             if let Some(n) = f.node {
                 if !matches!(f.kind, FragKind::Marker { .. }) {
+                    let r = match acc {
+                        None => f.rect,
+                        Some(a) => {
+                            let (x0, y0, x1, y1) = a.bounds(f.rect.x, f.rect.y, f.rect.w, f.rect.h);
+                            Rect::new(x0, y0, x1 - x0, y1 - y0)
+                        }
+                    };
                     m.entry(n)
-                        .and_modify(|e| e.0 = e.0.union(&f.rect))
-                        .or_insert((f.rect, fixed));
+                        .and_modify(|e| e.0 = e.0.union(&r))
+                        .or_insert((r, fixed));
                 }
             }
             for c in &f.children {
-                rec(c, fixed, m);
+                rec(c, fixed, acc, m);
             }
         }
         if let Some(r) = &self.root {
-            rec(r, false, &mut m);
+            rec(r, false, None, &mut m);
         }
         m
     }
@@ -135,6 +157,9 @@ pub(crate) struct Ctx<'a> {
     pub abs: RefCell<Vec<AbsBox<'a>>>,
     /// Positioned ancestors of the box being laid out.
     pub positioned: RefCell<Vec<NodeId>>,
+    /// Transformed ancestors of the box being laid out (containing blocks
+    /// for fixed boxes).
+    pub transformed: RefCell<Vec<NodeId>>,
     /// Text decorations in effect (propagated from decorating ancestors).
     pub deco: RefCell<Vec<Decoration>>,
     next_id: Cell<u32>,
@@ -185,8 +210,10 @@ impl<'a> Ctx<'a> {
     pub fn defer_abs(&self, b: &'a LBox, cb: Option<NodeId>, x: f32, y: f32) -> Fragment {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
+        // a fixed box is contained by the nearest transformed ancestor,
+        // else by the viewport
         let cb = if b.style.position == cs_css::style::Position::Fixed {
-            None
+            self.transformed.borrow().last().copied()
         } else {
             cb
         };
@@ -232,6 +259,7 @@ pub fn layout(
         shape_cache: RefCell::new(HashMap::new()),
         abs: RefCell::new(Vec::new()),
         positioned: RefCell::new(Vec::new()),
+        transformed: RefCell::new(Vec::new()),
         deco: RefCell::new(Vec::new()),
         next_id: Cell::new(0),
     };
@@ -316,7 +344,7 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) {
         let mut done: HashMap<u32, Fragment> = HashMap::new();
         for ab in &pending {
             let (sx, sy, in_fixed) = statics.get(&ab.id).copied().unwrap_or((0.0, 0.0, false));
-            let fixed = ab.b.style.position == cs_css::style::Position::Fixed;
+            let fixed = ab.b.style.position == cs_css::style::Position::Fixed && ab.cb.is_none();
             let cb = match ab.cb.and_then(|n| cbs.get(&n)) {
                 Some(r) => *r,
                 None => Rect::new(0.0, 0.0, ctx.vw, ctx.vh),

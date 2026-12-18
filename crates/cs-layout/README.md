@@ -52,10 +52,18 @@ and 256 per arc; non-finite numbers are rejected and coordinates clamped to
 coverage accumulation), clipped to the content box (`svg:not(:root)` is
 `overflow: hidden`).
 
+**CSS transforms** don't change layout. `Fragment::transform` gives a
+box's matrix in its parent's coordinates (`Xf::Degenerate` for singular,
+non-finite or huge ones). A transformed box is a positioned layer and the
+containing block of its absolute and fixed descendants. Its transformed
+bounds count toward the parent's overflow (and so the document's scroll
+size), `hit_test` maps points back through the inverse matrix, and
+`element_boxes` reports transformed bounds, as `getBoundingClientRect`
+does.
+
 **Missing (M9; plan in HANDOFF.md §4.6):**
 - inner scrolling: overflow containers clip but can't scroll;
 - grid: laid out as block today;
-- CSS transforms (SVG `transform` attributes work);
 - the rest of SVG (see above).
 
 `cargo test -p cs-layout`

@@ -10,8 +10,9 @@ A single file, `src/lib.rs`. A `Canvas` draws into a `cs_api::Frame`
 Everything is clipped to a stack of clip rects.
 
 **Needed next** (HANDOFF.md §4.6):
-- general path filling and stroking for SVG;
-- affine-transformed image resampling for CSS transforms.
+- general path filling and stroking for SVG.
+
+(Resampling for CSS transforms lives in cs-paint's `offscreen`.)
 
 `cargo test -p cs-gfx`
 

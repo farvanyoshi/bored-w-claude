@@ -1281,24 +1281,40 @@ fn fragment_rects(page: &Page, n: NodeId) -> Vec<[f64; 4]> {
         f: &cs_layout::Fragment,
         n: NodeId,
         fixed: bool,
+        acc: Option<cs_css::transform::Mat>,
         sx: f32,
         sy: f32,
         out: &mut Vec<[f64; 4]>,
         kinds: &mut Vec<bool>,
     ) {
         let fixed = fixed || f.fixed;
+        // like Chromium, the rectangle is the bounds of the box taken
+        // through its own transform and those of its ancestors
+        let acc = match f.transform() {
+            cs_layout::Xf::None => acc,
+            cs_layout::Xf::Degenerate => Some(cs_css::transform::Mat {
+                a: 0.0,
+                b: 0.0,
+                c: 0.0,
+                d: 0.0,
+                ..acc.unwrap_or(cs_css::transform::Mat::IDENTITY)
+            }),
+            cs_layout::Xf::M(t) => Some(acc.map_or(t, |a| a.mul(&t))),
+        };
         if f.node == Some(n) && !matches!(f.kind, cs_layout::FragKind::Marker { .. }) {
             let (dx, dy) = if fixed { (0.0, 0.0) } else { (sx, sy) };
             kinds.push(matches!(f.kind, cs_layout::FragKind::Text { .. }));
-            out.push([
-                (f.rect.x - dx) as f64,
-                (f.rect.y - dy) as f64,
-                f.rect.w as f64,
-                f.rect.h as f64,
-            ]);
+            let (x, y, w, h) = match acc {
+                None => (f.rect.x, f.rect.y, f.rect.w, f.rect.h),
+                Some(m) => {
+                    let (x0, y0, x1, y1) = m.bounds(f.rect.x, f.rect.y, f.rect.w, f.rect.h);
+                    (x0, y0, x1 - x0, y1 - y0)
+                }
+            };
+            out.push([(x - dx) as f64, (y - dy) as f64, w as f64, h as f64]);
         }
         for c in &f.children {
-            rec(c, n, fixed, sx, sy, out, kinds);
+            rec(c, n, fixed, acc, sx, sy, out, kinds);
         }
     }
     if let Some(r) = &page.layout.root {
@@ -1306,6 +1322,7 @@ fn fragment_rects(page: &Page, n: NodeId) -> Vec<[f64; 4]> {
             r,
             n,
             false,
+            None,
             page.scroll_x,
             page.scroll_y,
             &mut out,

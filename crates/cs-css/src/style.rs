@@ -451,6 +451,8 @@ pub struct ComputedStyle {
     pub overflow_y: Overflow,
     pub visible: bool,
     pub opacity: f32,
+    /// `transform`, `transform-origin`, `translate`, `rotate`, `scale`.
+    pub transform: crate::transform::TransformStyle,
     pub color: Color,
     pub background_color: CColor,
     pub background_image: BgImage,
@@ -554,6 +556,7 @@ impl Default for ComputedStyle {
             overflow_y: Overflow::Visible,
             visible: true,
             opacity: 1.0,
+            transform: Default::default(),
             color: Color::BLACK,
             background_color: CColor::Rgba(Color::TRANSPARENT),
             background_image: BgImage::None,
@@ -1321,6 +1324,11 @@ impl ComputedStyle {
             "stroke-linecap" => self.stroke_linecap = src.stroke_linecap,
             "stroke-miterlimit" => self.stroke_miterlimit = src.stroke_miterlimit,
             "opacity" => self.opacity = src.opacity,
+            "transform" => self.transform.list = src.transform.list.clone(),
+            "transform-origin" => self.transform.origin = src.transform.origin.clone(),
+            "translate" => self.transform.translate = src.transform.translate.clone(),
+            "rotate" => self.transform.rotate = src.transform.rotate,
+            "scale" => self.transform.scale = src.transform.scale,
             "list-style" | "list-style-type" => self.list_style_type = src.list_style_type.clone(),
             "cursor" => self.cursor = src.cursor.clone(),
             "appearance" | "-webkit-appearance" | "-moz-appearance" => {
@@ -1721,6 +1729,22 @@ impl ComputedStyle {
                 Some("hidden") | Some("collapse") => Some(self.visible = false),
                 _ => None,
             }),
+            "transform" => {
+                set!(crate::transform::parse_transform(&items, u).map(|l| self.transform.list = l))
+            }
+            "transform-origin" => {
+                set!(crate::transform::parse_origin(&items, u).map(|o| self.transform.origin = o))
+            }
+            "translate" => {
+                set!(crate::transform::parse_translate(&items, u)
+                    .map(|t| self.transform.translate = t))
+            }
+            "rotate" => {
+                set!(crate::transform::parse_rotate(&items).map(|r| self.transform.rotate = r))
+            }
+            "scale" => {
+                set!(crate::transform::parse_scale(&items).map(|s| self.transform.scale = s))
+            }
             "opacity" => set!(match first {
                 Cv::Tok(Token::Percentage(p)) =>
                     Some(self.opacity = (*p as f32 / 100.0).clamp(0.0, 1.0)),

@@ -1320,3 +1320,86 @@ fn unknown_math_elements_lay_out_as_mrow() {
     assert!((s.w - (a.w + b.w)).abs() < 0.01);
     assert!((b.x - a.right()).abs() < 0.01);
 }
+
+#[test]
+fn transforms_do_not_move_layout_but_move_boxes_and_hits() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div id=a style='width:20px;height:10px;transform:rotate(90deg)'></div>\
+         <div id=b style='width:50px;height:50px'></div>",
+        800.0,
+    );
+    // layout is untouched
+    let a = frag(&d, &r, "a");
+    assert!(near(a.rect.x, 0.0) && near(a.rect.w, 20.0) && near(a.rect.h, 10.0));
+    assert!(near(frag(&d, &r, "b").rect.y, 10.0));
+    // the reported box is the transformed bounds: 10x20 about the centre (10, 5)
+    let bx = boxes(&d, &r, "a");
+    assert!(
+        near(bx.x, 5.0) && near(bx.y, -5.0) && near(bx.w, 10.0) && near(bx.h, 20.0),
+        "{bx:?}"
+    );
+    // a point in the rotated box but outside the layout box hits it, and the reverse
+    let na = d.get_element_by_id("a");
+    assert_eq!(r.hit_test(10.0, -4.0, 0.0), na);
+    assert_ne!(r.hit_test(1.0, 5.0, 0.0), na);
+}
+
+#[test]
+fn transformed_box_contains_fixed_and_absolute_descendants() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div id=t style='margin:30px;width:200px;height:100px;transform:translate(10px,10px)'>\
+         <div id=f style='position:fixed;left:5px;top:6px;width:10px;height:10px'></div>\
+         <div id=ab style='position:absolute;left:7px;top:8px;width:10px;height:10px'></div></div>",
+        800.0,
+    );
+    let f = frag(&d, &r, "f");
+    assert!(!f.fixed, "a fixed box in a transformed box scrolls with it");
+    assert!(near(f.rect.x, 35.0) && near(f.rect.y, 36.0), "{:?}", f.rect);
+    let a = frag(&d, &r, "ab").rect;
+    assert!(near(a.x, 37.0) && near(a.y, 38.0), "{a:?}");
+}
+
+#[test]
+fn transformed_box_is_painted_as_a_positioned_layer() {
+    let (d, r) = lay(
+        "<body><div id=t style='transform:scale(1)'>x</div><p id=p>y</p>",
+        800.0,
+    );
+    assert!(frag(&d, &r, "t").positioned);
+    assert!(!frag(&d, &r, "p").positioned);
+}
+
+#[test]
+fn degenerate_transform_cannot_be_hit() {
+    let (d, r) = lay(
+        "<body style='margin:0'><div id=a style='width:20px;height:10px;transform:scale(0)'></div>",
+        800.0,
+    );
+    assert!(matches!(frag(&d, &r, "a").transform(), Xf::Degenerate));
+    assert_ne!(r.hit_test(5.0, 5.0, 0.0), d.get_element_by_id("a"));
+}
+
+#[test]
+fn transforms_count_toward_scrollable_overflow() {
+    // a 100x100 box translated by (900, 1000) in an 800px viewport: the
+    // layout box ends at y 100, the painted one at x 1000, y 1100
+    let (_, r) = lay(
+        "<body style='margin:0'><div style='width:100px;height:100px;transform:translate(900px,1000px)'></div>",
+        800.0,
+    );
+    assert!(near(r.width, 1000.0), "{}", r.width);
+    assert!(near(r.height, 1100.0), "{}", r.height);
+    // scale(3) about the centre (50, 50) reaches x 200, y 200
+    let (_, r) = lay(
+        "<body style='margin:0'><div style='width:100px;height:100px;transform:scale(3)'></div>",
+        800.0,
+    );
+    assert!(near(r.height, 200.0), "{}", r.height);
+    // inside a clipping box the transformed child does not reach the page
+    let (_, r) = lay(
+        "<body style='margin:0'><div style='width:100px;height:100px;overflow:hidden'>\
+         <div style='width:10px;height:10px;transform:translate(0,5000px)'></div></div>",
+        800.0,
+    );
+    assert!(near(r.height, 100.0), "{}", r.height);
+}

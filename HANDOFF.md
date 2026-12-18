@@ -746,19 +746,14 @@ real sites put content in scroll containers.
 - **Tests:** in `crates/cs-layout/src/tests.rs`, with numeric fragment
   assertions like the flex tests.
 
-**3. Transforms.**
-- Parse `transform` (`translate[X|Y]`, `scale[X|Y]`, `rotate`, `skew[X|Y]`,
-  `matrix`; 2D only) and `transform-origin` into a computed 2D affine
-  matrix. `cascade.rs` currently tells `@supports` that `transform` is supported, without parsing it.
-- **Paint:**
-  - translation-only transforms just offset the subtree;
-  - general matrices render the subtree into an offscreen `Frame` (a
-    layer), then resample it with the inverse matrix and bilinear
-    filtering (extend `cs-gfx`).
-- A transformed element creates a stacking context.
-- **Hit testing:** apply the inverse matrix.
-- **`getBoundingClientRect`:** returns the transformed bounding box.
-- Skip 3D transforms and `perspective`.
+**3. Transforms (done).** `cs-css/src/transform.rs` parses `transform`
+(2D functions; 3D ones reduced to their 2D projection), `transform-origin`
+and `translate`/`rotate`/`scale` into an affine matrix. Layout exposes it
+per fragment (`Fragment::transform`) and uses it for overflow, hit testing
+and `element_boxes`/`getBoundingClientRect`; cs-paint offsets translated
+subtrees and resamples everything else from an offscreen buffer (see the
+cs-paint README). Still missing: 3D transforms, `perspective`,
+`transform-box`, transitions/animations of transforms.
 
 **4. SVG** (inline `<svg>` and `<img src=…svg>`; today both are empty
 boxes, see `crates/cs-layout/src/boxes.rs` ~line 504).

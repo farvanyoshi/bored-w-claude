@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use cs_css::transform::Mat;
 use cs_css::{Color, ComputedStyle};
 use cs_dom::NodeId;
 use cs_font::{FontSpec, ShapedRun};
@@ -139,6 +140,16 @@ pub enum FragKind {
     Placeholder(u32),
 }
 
+/// A fragment's transform, see [`Fragment::transform`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Xf {
+    None,
+    /// Singular, infinite or huge: the box and its subtree are not painted
+    /// and cannot be hit.
+    Degenerate,
+    M(Mat),
+}
+
 #[derive(Clone, Debug)]
 pub struct Fragment {
     pub node: Option<NodeId>,
@@ -234,27 +245,78 @@ impl Fragment {
         )
     }
 
+    /// The CSS transform of this box, in the coordinates of its parent
+    /// (document, or viewport for fixed boxes): the local matrix moved to
+    /// the box's position. Text, markers and inline boxes are not
+    /// transformed on their own.
+    pub fn transform(&self) -> Xf {
+        if !self.style.transform.is_set()
+            || matches!(
+                self.kind,
+                FragKind::Text { .. }
+                    | FragKind::Marker { .. }
+                    | FragKind::Placeholder(_)
+                    | FragKind::SvgShape
+                    | FragKind::InlineBox
+            )
+        {
+            return Xf::None;
+        }
+        let (w, h) = (self.rect.w, self.rect.h);
+        let Some(local) = self.style.transform.matrix(w, h) else {
+            return Xf::None;
+        };
+        let m = Mat::translate(self.rect.x, self.rect.y)
+            .mul(&local)
+            .mul(&Mat::translate(-self.rect.x, -self.rect.y));
+        if m.is_usable() {
+            Xf::M(m)
+        } else {
+            Xf::Degenerate
+        }
+    }
+
     /// Bounding box of this fragment and all descendants (that aren't clipped away).
+    /// A transformed box reports the bounds of its transformed overflow.
     pub fn overflow_rect(&self) -> Rect {
         let mut r = self.rect;
         if !self.clip {
             for c in &self.children {
                 if !c.fixed {
-                    r = r.union(&c.overflow_rect());
+                    r = r.union(&c.overflow_in_parent());
                 }
             }
         }
         r
     }
 
+    /// The overflow as a parent sees it (through this box's transform).
+    pub fn overflow_in_parent(&self) -> Rect {
+        let r = self.overflow_rect();
+        match self.transform() {
+            Xf::None => r,
+            Xf::Degenerate => Rect::new(self.rect.x, self.rect.y, 0.0, 0.0),
+            Xf::M(m) => {
+                let (x0, y0, x1, y1) = m.bounds(r.x, r.y, r.w, r.h);
+                Rect::new(x0, y0, x1 - x0, y1 - y0)
+            }
+        }
+    }
+
     /// The deepest node under (x, y) in document coordinates; `scroll_y`
     /// is used for fixed fragments.
     pub fn hit_test(&self, x: f32, y: f32, scroll_y: f32) -> Option<NodeId> {
-        let (px, py) = if self.fixed {
+        let (mut px, mut py) = if self.fixed {
             (x, y - scroll_y)
         } else {
             (x, y)
         };
+        // points inside a transformed box are mapped back through its matrix
+        match self.transform() {
+            Xf::None => {}
+            Xf::Degenerate => return None,
+            Xf::M(m) => (px, py) = m.inverse()?.apply(px, py),
+        }
         if self.clip && !self.padding_box().contains(px, py) && !self.rect.contains(px, py) {
             return None;
         }

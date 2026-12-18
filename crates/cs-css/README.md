@@ -10,7 +10,13 @@
 | `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values; negative values are invalid where CSS forbids them (`padding`, `line-height`, sizes, border widths, …) |
 | `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints, author sheets, inline styles, `var()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512) |
 
-**Accepted but not applied:** `transform`, `transition`, `animation`,
+**Transforms** (`src/transform.rs`): `transform` (translate, scale,
+rotate, skew and matrix with their X/Y variants; 3D functions are reduced
+to their 2D projection, `perspective()` is dropped), `transform-origin`,
+and the individual `translate`, `rotate` and `scale` properties, computed
+into a 2D affine matrix (`TransformStyle::matrix`).
+
+**Accepted but not applied:** `transition`, `animation`,
 `box-shadow`, `filter`, `backdrop-filter`, `outline`, `will-change` and
 `contain`. They aren't parsed: `cascade.rs` reports them as supported to
 `@supports`, whatever the value, and the cascade ignores them.

@@ -3231,3 +3231,34 @@ fn scripts_in_templates_and_has_in_the_page() {
         "a"
     );
 }
+
+#[test]
+fn css_transforms_in_geometry_and_clicks() {
+    let page = r#"<!doctype html><body style="margin:0">
+<div id="r" style="position:absolute;left:100px;top:100px;width:100px;height:20px;transform:rotate(90deg);background:red"></div>
+<div id="t" style="position:absolute;left:300px;top:100px;width:50px;height:50px;transform:translate(10px,20px) scale(2)"></div>
+<script>window.log = [];
+document.getElementById('r').addEventListener('click', () => log.push('r'));</script>"#;
+    let mut h = H::open(&[("index.html", page)]);
+    let rect = |h: &mut H, id: &str| {
+        h.js(&format!(
+            "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(); }})()"
+        ))
+    };
+    // 100x20 turned about (150, 110): 20 wide, 100 tall
+    assert_eq!(rect(&mut h, "r"), "140,60,20,100");
+    // 50x50 doubled about its centre and moved
+    assert_eq!(rect(&mut h, "t"), "285,95,100,100");
+    // layout metrics are not transformed
+    assert_eq!(
+        h.js("(() => { const e = document.getElementById('r'); return [e.offsetWidth, e.offsetHeight, e.offsetLeft, e.offsetTop].join(); })()"),
+        "100,20,100,100"
+    );
+    // a click on the rotated box's new area lands on it, one on its old area does not
+    assert_eq!(
+        h.js("document.elementFromPoint(150, 70).id + ',' + (document.elementFromPoint(105, 110) || {id: 'none'}).id"),
+        "r,none"
+    );
+    h.click("#r");
+    assert_eq!(h.js("log.join()"), "r");
+}
