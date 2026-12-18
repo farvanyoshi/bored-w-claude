@@ -293,13 +293,26 @@ pub enum Align {
     Baseline,
 }
 
+/// Where a colour stop sits on the gradient line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StopPos {
+    /// A fraction of the gradient line (a percentage, or an angle of a
+    /// conic gradient as a fraction of a turn).
+    Frac(f32),
+    /// A length in CSS px along the gradient line.
+    Px(f32),
+}
+
+/// Colour stops; a stop with two positions (`red 10px 20px`) is two stops.
+pub type Stops = Vec<(Color, Option<StopPos>)>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
     pub angle: f32,
     /// For `to <corner>`: the horizontal and vertical direction (+1 right
     /// or bottom, -1 left or top). The angle then depends on the box.
     pub corner: Option<(f32, f32)>,
-    pub stops: Vec<(Color, Option<f32>)>,
+    pub stops: Stops,
     pub repeating: bool,
 }
 
@@ -321,7 +334,18 @@ pub struct RadialGradient {
     pub size: RadialSize,
     /// Centre, relative to the background positioning area.
     pub at: (Lp, Lp),
-    pub stops: Vec<(Color, Option<f32>)>,
+    pub stops: Stops,
+    pub repeating: bool,
+}
+
+/// A `conic-gradient()`: the start angle and centre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConicGradient {
+    /// The angle of the first stop, in degrees clockwise from the top.
+    pub from: f32,
+    /// Centre, relative to the background positioning area.
+    pub at: (Lp, Lp),
+    pub stops: Stops,
     pub repeating: bool,
 }
 
@@ -331,6 +355,7 @@ pub enum BgImage {
     Url(String),
     Linear(Arc<Gradient>),
     Radial(Arc<RadialGradient>),
+    Conic(Arc<ConicGradient>),
 }
 
 /// `background-clip` / `background-origin` boxes.
@@ -824,7 +849,7 @@ fn family_list(cvs: &[Cv]) -> Option<Vec<String>> {
     }
 }
 
-fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
+fn parse_gradient(f: &str, args: &[Cv], u: &UnitCtx) -> Option<Gradient> {
     let repeating = f.starts_with("repeating-");
     let parts = split_commas(args);
     let mut angle = 180.0;
@@ -864,7 +889,7 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
             first = 1;
         }
     }
-    let stops = gradient_stops(&parts[first..])?;
+    let stops = gradient_stops(&parts[first..], u, false)?;
     Some(Gradient {
         angle,
         corner,
@@ -873,7 +898,24 @@ fn parse_gradient(f: &str, args: &[Cv]) -> Option<Gradient> {
     })
 }
 
-fn gradient_stops(parts: &[Vec<Cv>]) -> Option<Vec<(Color, Option<f32>)>> {
+/// An angle token, in degrees.
+fn angle_deg(c: &Cv) -> Option<f32> {
+    match c {
+        Cv::Tok(Token::Dimension(v, unit)) => match unit.to_ascii_lowercase().as_str() {
+            "deg" => Some(*v as f32),
+            "turn" => Some(*v as f32 * 360.0),
+            "rad" => Some((*v as f32).to_degrees()),
+            "grad" => Some(*v as f32 * 0.9),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `<color> [<position>{1,2}]` for each comma-separated part. Lengths are
+/// stops in px; for a conic gradient (`conic`) angles are fractions of a
+/// turn. Colour hints (a position alone) are dropped.
+fn gradient_stops(parts: &[Vec<Cv>], u: &UnitCtx, conic: bool) -> Option<Stops> {
     let mut stops = Vec::new();
     for p in parts {
         let s = significant(p);
@@ -884,11 +926,29 @@ fn gradient_stops(parts: &[Vec<Cv>]) -> Option<Vec<(Color, Option<f32>)>> {
             CColor::Rgba(c) => c,
             CColor::Current => Color::BLACK,
         };
-        let pos = s.get(1).and_then(|c| match c {
-            Cv::Tok(Token::Percentage(p)) => Some(*p as f32 / 100.0),
-            _ => None,
-        });
-        stops.push((color, pos));
+        let pos_of = |c: &Cv| -> Option<StopPos> {
+            match c {
+                Cv::Tok(Token::Percentage(p)) => Some(StopPos::Frac(*p as f32 / 100.0)),
+                Cv::Tok(Token::Dimension(..)) if conic => {
+                    angle_deg(c).map(|a| StopPos::Frac(a / 360.0))
+                }
+                Cv::Tok(Token::Number(v, _)) if *v == 0.0 => Some(StopPos::Frac(0.0)),
+                _ => match parse_lp(c, u)? {
+                    Lp::Px(v) if !conic => Some(StopPos::Px(v)),
+                    _ => None,
+                },
+            }
+        };
+        let mut any = false;
+        for c2 in s.iter().skip(1).take(2) {
+            if let Some(pos) = pos_of(c2) {
+                stops.push((color, Some(pos)));
+                any = true;
+            }
+        }
+        if !any {
+            stops.push((color, None));
+        }
     }
     if stops.is_empty() {
         return None;
@@ -954,10 +1014,42 @@ fn parse_radial_gradient(f: &str, args: &[Cv], u: &UnitCtx) -> Option<RadialGrad
             }
         }
     }
-    let stops = gradient_stops(&parts[first..])?;
+    let stops = gradient_stops(&parts[first..], u, false)?;
     Some(RadialGradient {
         circle,
         size,
+        at,
+        stops,
+        repeating: f.starts_with("repeating-"),
+    })
+}
+
+/// `conic-gradient([from <angle>]? [at <position>]?, <stops>)`.
+fn parse_conic_gradient(f: &str, args: &[Cv], u: &UnitCtx) -> Option<ConicGradient> {
+    let parts = split_commas(args);
+    let mut from = 0.0;
+    let mut at = (Lp::Pct(50.0), Lp::Pct(50.0));
+    let mut first = 0;
+    if let Some(p0) = parts.first() {
+        let items = significant(p0);
+        let starts_with_color = items.first().is_some_and(|c| parse_color(c).is_some());
+        if !starts_with_color && !items.is_empty() {
+            first = 1;
+            let at_ix = items.iter().position(|c| kw(c).as_deref() == Some("at"));
+            let head = &items[..at_ix.unwrap_or(items.len())];
+            if head.first().and_then(|c| kw(c)).as_deref() == Some("from") {
+                from = head.get(1).and_then(|c| angle_deg(c)).unwrap_or(0.0);
+            }
+            if let Some(i) = at_ix {
+                if let Some(p) = bg_position(&items[i + 1..], u) {
+                    at = p;
+                }
+            }
+        }
+    }
+    let stops = gradient_stops(&parts[first..], u, true)?;
+    Some(ConicGradient {
+        from,
         at,
         stops,
         repeating: f.starts_with("repeating-"),
@@ -975,25 +1067,13 @@ fn bg_image(cv: &Cv, u: &UnitCtx) -> Option<BgImage> {
             }
         }),
         Cv::Func(f, args) if f.ends_with("linear-gradient") => {
-            parse_gradient(f, args).map(|g| BgImage::Linear(Arc::new(g)))
+            parse_gradient(f, args, u).map(|g| BgImage::Linear(Arc::new(g)))
         }
         Cv::Func(f, args) if f.ends_with("radial-gradient") => {
             parse_radial_gradient(f, args, u).map(|g| BgImage::Radial(Arc::new(g)))
         }
         Cv::Func(f, args) if f.ends_with("conic-gradient") => {
-            // approximate with a vertical gradient of the same colors
-            let parts = split_commas(args);
-            let skip = parts
-                .first()
-                .map(|p| {
-                    significant(p)
-                        .first()
-                        .and_then(|c| parse_color(c))
-                        .is_none()
-                })
-                .unwrap_or(false) as usize;
-            let rebuilt: Vec<Cv> = parts[skip..].join(&Cv::Tok(Token::Comma));
-            parse_gradient("linear-gradient", &rebuilt).map(|g| BgImage::Linear(Arc::new(g)))
+            parse_conic_gradient(f, args, u).map(|g| BgImage::Conic(Arc::new(g)))
         }
         Cv::Func(f, args) if f == "image-set" || f == "-webkit-image-set" => {
             args.iter().find_map(|a| bg_image(a, u))

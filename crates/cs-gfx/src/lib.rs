@@ -483,7 +483,13 @@ impl<'a> Canvas<'a> {
 
     /// Vertical/horizontal/angled linear gradient over a rectangle.
     /// `angle_deg` follows CSS: 180 = top to bottom, 90 = left to right.
-    pub fn linear_gradient(&mut self, r: RectF, angle_deg: f32, stops: &[(f32, Color)]) {
+    pub fn linear_gradient(
+        &mut self,
+        r: RectF,
+        angle_deg: f32,
+        stops: &[(f32, Color)],
+        repeating: bool,
+    ) {
         if stops.is_empty() || r.is_empty() {
             return;
         }
@@ -502,7 +508,7 @@ impl<'a> Canvas<'a> {
                 } else {
                     0.0
                 };
-                let c = sample_stops(stops, t);
+                let c = sample_stops(stops, wrap(stops, t, repeating));
                 let i = y as usize * stride + x as usize * 4;
                 blend(&mut self.frame.pixels[i..i + 4], c, 255);
             }
@@ -519,6 +525,7 @@ impl<'a> Canvas<'a> {
         rx: f32,
         ry: f32,
         stops: &[(f32, Color)],
+        repeating: bool,
     ) {
         if stops.is_empty() || r.is_empty() {
             return;
@@ -534,7 +541,37 @@ impl<'a> Canvas<'a> {
                 } else {
                     1.0
                 };
-                let c = sample_stops(stops, t);
+                let c = sample_stops(stops, wrap(stops, t, repeating));
+                let i = y as usize * stride + x as usize * 4;
+                blend(&mut self.frame.pixels[i..i + 4], c, 255);
+            }
+        }
+    }
+
+    /// A conic gradient around `centre`, painted over `r`. Stop positions
+    /// are fractions of a turn; the first stop is at `from_deg` clockwise
+    /// from the top.
+    pub fn conic_gradient(
+        &mut self,
+        r: RectF,
+        centre: (f32, f32),
+        from_deg: f32,
+        stops: &[(f32, Color)],
+        repeating: bool,
+    ) {
+        if stops.is_empty() || r.is_empty() {
+            return;
+        }
+        let ir = r.round_out().intersect(&self.clip());
+        let stride = self.frame.width as usize * 4;
+        for y in ir.y..ir.bottom() {
+            for x in ir.x..ir.right() {
+                let dx = x as f32 + 0.5 - centre.0;
+                let dy = y as f32 + 0.5 - centre.1;
+                // clockwise from the top
+                let deg = dx.atan2(-dy).to_degrees() - from_deg;
+                let t = deg.rem_euclid(360.0) / 360.0;
+                let c = sample_stops(stops, wrap(stops, t, repeating));
                 let i = y as usize * stride + x as usize * 4;
                 blend(&mut self.frame.pixels[i..i + 4], c, 255);
             }
@@ -743,8 +780,19 @@ impl<'a> Canvas<'a> {
     }
 }
 
+/// Fold `t` into the first-to-last stop range, for a repeating gradient.
+fn wrap(stops: &[(f32, Color)], t: f32, repeating: bool) -> f32 {
+    if !repeating {
+        return t;
+    }
+    let (a, b) = (stops[0].0, stops[stops.len() - 1].0);
+    if b - a <= 1e-6 {
+        return b;
+    }
+    a + (t - a).rem_euclid(b - a)
+}
+
 fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
-    let t = t.clamp(0.0, 1.0);
     if t <= stops[0].0 {
         return stops[0].1;
     }

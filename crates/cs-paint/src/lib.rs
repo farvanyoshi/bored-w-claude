@@ -19,7 +19,7 @@ use std::sync::Arc;
 use cs_api::{Frame, Rect as IRect};
 use cs_css::style::{
     BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, Float, ImageRendering, ObjectFit,
-    RadialSize,
+    RadialSize, StopPos, Stops,
 };
 use cs_css::Color as CssColor;
 use cs_dom::NodeId;
@@ -99,9 +99,18 @@ fn border_side_color(c: Color, side: usize, inset: bool) -> Color {
 /// Fill in the missing colour-stop positions the way CSS Images does: the
 /// ends default to 0 and 1, positions never decrease, and a run of
 /// unpositioned stops is spread evenly between its neighbours.
-fn resolve_stops(stops: &[(CssColor, Option<f32>)], alpha: f32) -> Vec<(f32, Color)> {
+fn resolve_stops(stops: &Stops, alpha: f32, line: f32, scale: f32) -> Vec<(f32, Color)> {
     let n = stops.len();
-    let mut pos: Vec<Option<f32>> = stops.iter().map(|s| s.1).collect();
+    let mut pos: Vec<Option<f32>> = stops
+        .iter()
+        .map(|s| {
+            s.1.map(|p| match p {
+                StopPos::Frac(f) => f,
+                StopPos::Px(v) if line > 0.0 => v * scale / line,
+                StopPos::Px(_) => 0.0,
+            })
+        })
+        .collect();
     if n == 0 {
         return Vec::new();
     }
@@ -679,24 +688,36 @@ impl<'a, 'c> Painter<'a, 'c> {
                     }
                 }
                 BgImage::Linear(g) => {
-                    let stops = resolve_stops(&g.stops, st.alpha);
                     let angle = match g.corner {
                         // the 50% line runs through the two other corners
                         Some((sx, sy)) => (sx * origin.h).atan2(-sy * origin.w).to_degrees(),
                         None => g.angle,
                     };
+                    let a = angle.to_radians();
+                    let line = origin.w * a.sin().abs() + origin.h * a.cos().abs();
+                    let stops = resolve_stops(&g.stops, st.alpha, line, sc);
                     self.canvas.push_clip(clip_r.round_out());
-                    self.canvas.linear_gradient(origin, angle, &stops);
+                    self.canvas
+                        .linear_gradient(origin, angle, &stops, g.repeating);
                     self.canvas.pop_clip();
                 }
                 BgImage::Radial(g) => {
-                    let stops = resolve_stops(&g.stops, st.alpha);
                     let cx = origin.x + g.at.0.resolve(origin.w / sc) * sc;
                     let cy = origin.y + g.at.1.resolve(origin.h / sc) * sc;
                     let (rx, ry) = radial_radii(g, origin, (cx, cy), sc);
+                    let stops = resolve_stops(&g.stops, st.alpha, rx, sc);
                     self.canvas.push_clip(clip_r.round_out());
                     self.canvas
-                        .radial_gradient(origin, (cx, cy), rx, ry, &stops);
+                        .radial_gradient(origin, (cx, cy), rx, ry, &stops, g.repeating);
+                    self.canvas.pop_clip();
+                }
+                BgImage::Conic(g) => {
+                    let cx = origin.x + g.at.0.resolve(origin.w / sc) * sc;
+                    let cy = origin.y + g.at.1.resolve(origin.h / sc) * sc;
+                    let stops = resolve_stops(&g.stops, st.alpha, 0.0, sc);
+                    self.canvas.push_clip(clip_r.round_out());
+                    self.canvas
+                        .conic_gradient(origin, (cx, cy), g.from, &stops, g.repeating);
                     self.canvas.pop_clip();
                 }
             }
@@ -1629,6 +1650,116 @@ mod tests {
         );
         // the far corner is the last stop
         assert_rgb(&f, 0, 0, [255, 0, 0], "corner");
+    }
+
+    #[test]
+    fn conic_gradient_sweeps_clockwise_from_the_top() {
+        // hard stops: four quadrants, clockwise from 12 o'clock
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:100px;height:100px;background:conic-gradient(\
+                 #f00 0 25%,#0f0 0 50%,#00f 0 75%,#ff0 0)'></div>"
+            ),
+            100,
+            100,
+            None,
+        );
+        assert_rgb(&f, 75, 25, [255, 0, 0], "top right");
+        assert_rgb(&f, 75, 75, [0, 255, 0], "bottom right");
+        assert_rgb(&f, 25, 75, [0, 0, 255], "bottom left");
+        assert_rgb(&f, 25, 25, [255, 255, 0], "top left");
+    }
+
+    #[test]
+    fn conic_gradient_from_angle_and_position() {
+        // `from 90deg` starts the first stop at 3 o'clock; interpolates
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:100px;height:100px;\
+                 background:conic-gradient(from 90deg at 50% 50%,#000,#fff)'></div>"
+            ),
+            100,
+            100,
+            None,
+        );
+        // just clockwise of 3 o'clock is the start: black; just before: white
+        let a = rgb(&f, 99, 51);
+        let b = rgb(&f, 99, 48);
+        assert!(a[0] < 12, "start is black: {a:?}");
+        assert!(b[0] > 243, "end is white: {b:?}");
+        // 6 o'clock is a quarter in
+        assert_rgb(&f, 50, 99, [64, 64, 64], "quarter turn");
+    }
+
+    #[test]
+    fn repeating_linear_gradient_tiles_with_px_stops() {
+        // black 0-10px then white 10-20px, repeated across the width
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:60px;height:10px;background:\
+                 repeating-linear-gradient(90deg,#000 0 10px,#fff 10px 20px)'></div>"
+            ),
+            60,
+            10,
+            None,
+        );
+        assert_rgb(&f, 5, 5, [0, 0, 0], "first band");
+        assert_rgb(&f, 15, 5, [255, 255, 255], "second band");
+        assert_rgb(&f, 25, 5, [0, 0, 0], "repeated black");
+        assert_rgb(&f, 55, 5, [255, 255, 255], "repeated white");
+    }
+
+    #[test]
+    fn repeating_linear_gradient_repeats_a_ramp() {
+        // a 20px ramp black to white, repeating (sampled at pixel centres)
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:60px;height:10px;background:\
+                 repeating-linear-gradient(90deg,#000,#fff 20px)'></div>"
+            ),
+            60,
+            10,
+            None,
+        );
+        assert_rgb(&f, 5, 5, [70, 70, 70], "first ramp");
+        assert_rgb(&f, 25, 5, [70, 70, 70], "second ramp starts over");
+        assert_rgb(&f, 18, 5, [236, 236, 236], "near the end of a ramp");
+    }
+
+    #[test]
+    fn repeating_radial_gradient_rings() {
+        // rings of 10px: black then white, around the centre
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:100px;height:100px;background:\
+                 repeating-radial-gradient(circle at 50px 50px,#000 0 10px,#fff 10px 20px)'></div>"
+            ),
+            100,
+            100,
+            None,
+        );
+        assert_rgb(&f, 55, 50, [0, 0, 0], "inside the first ring");
+        assert_rgb(&f, 65, 50, [255, 255, 255], "second ring");
+        assert_rgb(&f, 75, 50, [0, 0, 0], "third ring");
+    }
+
+    #[test]
+    fn repeating_conic_gradient_repeats_a_wedge() {
+        // each 90deg wedge is red then blue: repeats four times
+        let f = render(
+            &format!(
+                "{BOX}<div style='width:100px;height:100px;background:\
+                 repeating-conic-gradient(#f00 0 12.5%,#00f 0 25%)'></div>"
+            ),
+            100,
+            100,
+            None,
+        );
+        // 0-45deg red, 45-90 blue, 90-135 red, ...
+        assert_rgb(&f, 60, 20, [255, 0, 0], "first red");
+        assert_rgb(&f, 80, 40, [0, 0, 255], "first blue");
+        assert_rgb(&f, 80, 60, [255, 0, 0], "second red");
+        assert_rgb(&f, 60, 80, [0, 0, 255], "second blue");
     }
 
     #[test]
