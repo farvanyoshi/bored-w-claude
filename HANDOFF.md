@@ -66,6 +66,7 @@ work branch from `main` and open a new PR for the next stage.
 | PR #5 | stage 2b: XMLHttpRequest, `FormData`, `Blob`, text codecs |
 | PR #6 | stage 3: storage, MutationObserver, `matchMedia` changes, unhandled rejections (M8 complete) |
 | PR #7 | stage 4: kelp conformance round 1 (early-error pass `early.rs`, reserved words, strict-mode literal rules; test262 82.5% → 89.6%) and the first audit fixes (failure report, generator start-up, generated Unicode tables; 92.9%) |
+| `claude/kelp-bigint-stacked` | kelp: BigInt (own arbitrary-precision integers in `bigint.rs`), BigInt64Array/BigUint64Array, DataView BigInt methods, on top of Proxy, `with` and direct eval; test262 97.4% → 97.9% (§4.7) |
 | PR #8 to #11, and part 4 | the verification pass: everything above checked again, findings F1 to F94, most fixed ([`VERIFICATION.md`](VERIFICATION.md)); the open ones are in §4.10 |
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
@@ -79,11 +80,12 @@ fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findi
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **97.0%** of 39,376 runnable
+**test262** (test262 `91c70759`): **97.9%** of 40,953 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 95.5%, language 98.0%, annexB 98.7%;
-- module-code 98.9%, top-level-await 98.4%, dynamic-import 99.5%;
-- eval-code (direct and indirect) 100%, `with` 98.9%.
+- built-ins 97.7%, language 98.1%, annexB 98.7%;
+- module-code 98.9%, top-level-await 98.4%, dynamic-import 98.7%;
+- eval-code (direct and indirect) 100%, `with` 98.9%;
+- BigInt: 1,150 of the 1,154 files tagged `BigInt` pass.
 
 ---
 
@@ -859,8 +861,41 @@ has every cause):
 - **ArrayBuffer, DataView and typed arrays: done** (93.5% -> 94.2% overall
   after the typed-array change; `built-ins` is at 95.4%). Int8 to Float64,
   Uint8Clamped and Float16 are in (`builtins/typedarray.rs`, `binary.rs`,
-  `prelude.js` for the %TypedArray% methods); BigInt64/BigUint64 are not
-  (they wait for BigInt), nor are SharedArrayBuffer and Atomics.
+  `prelude.js` for the %TypedArray% methods); BigInt64/BigUint64 came with
+  BigInt (below). SharedArrayBuffer and Atomics are not in.
+- **BigInt: done** (97.4% -> 97.9% overall on top of Proxy, `with` and direct eval;
+  1,150 of the 1,154 files tagged `BigInt` pass, `built-ins/BigInt` 100%). Design:
+  - `bigint.rs` is the arithmetic, written here: sign plus 32-bit limbs,
+    normalised so derived `Eq`/`Hash` are value equality (Map keys,
+    `SameValue`). Schoolbook multiplication, Knuth division (truncating),
+    two's complement `& | ^ ~`, floor `>>`, `asIntN`/`asUintN`, Number
+    conversion rounded to nearest-even through a sticky bit, and
+    divide-and-conquer radix formatting. Unit tests include a randomized
+    `q * d + r == n` check and big round trips.
+  - size cap `MAX_BITS` = 2^20 bits, checked *before* the work (sum of
+    bit lengths for `*`, `(bits - 1) * e` for `**`, digit count for
+    parsing): `RangeError: Maximum BigInt size exceeded`, a SyntaxError
+    for a literal. One operation can't be interrupted by the deadline, so
+    the cap keeps each under ~0.5 s (formatting 2^20 bits in decimal is
+    the slowest).
+  - `Value::BigInt(Rc<BigInt>)`, `Kind::BigInt` for wrappers,
+    `realm.bigint_proto`. Literals: `T::BigInt`/`Expr::BigInt` carry the
+    decimal text; the compiler puts the value in the constant pool.
+  - operators: the interpreter keeps its Number fast paths and falls back
+    to `Vm::binary_numeric` (ToNumeric on both, then `numeric_op`), which
+    has the mixed-type TypeError, `/ 0n` and negative `**` RangeErrors and
+    the `>>>` TypeError. `Inc`/`Dec`/`Neg`/`BitNot`/`ToNumeric` handle
+    BigInts; `+x` throws (ToNumber). `loose_eq` and `less_than` compare
+    BigInts with Numbers and strings exactly.
+  - typed arrays: `TaKind::BigInt64`/`BigUint64`; element reads and writes
+    are `Value`s, `Vm::ta_convert` does ToBigInt or ToNumber before a
+    store, and constructing from, `set` from and species-creating an array
+    of the other content type is a TypeError.
+  - left: 4 files: a cross-realm test that fails the same way
+    without BigInt (1), and `import()` not validating its options argument
+    (3: the tests use `1n` as one of the bad values). BigInts work as
+    `with` object properties, through Proxy traps and in direct eval
+    (`tests/js/bigint.js`).
 - **Direct `eval` (done; `language/eval-code` 100%, `annexB/language`
   100%).** `eval(...)` and `(eval)(...)` (spread allowed, not `eval?.()`)
   compile to `CallEval(argc, site)`. The site (`compiler::EvalSite`) is a
@@ -1012,7 +1047,7 @@ has every cause):
     `of`, species `create-proxy`) differ from the spec's step order;
     `with` is rejected, so the `*-using-with` files fail.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
-  `crates/kelp/src/bin/test262.rs`: BigInt, BigInt64 arrays,
+  `crates/kelp/src/bin/test262.rs`: SharedArrayBuffer, Atomics,
   iterator helpers, explicit resource management, Temporal, Intl. Remove a
   feature from that list when you implement it.
 
@@ -1089,7 +1124,7 @@ the pages now match.
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
 | W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |
 | ~~W11~~ | ~~`String.prototype.normalize` doesn't decompose (NFD/NFKD tables)~~ fixed (NFC, NFD, NFKC, NFKD from the UCD: `tools/gen_normalize.py` writes `normalize_data.rs`, `normalize.rs` runs UAX #15; the NormalizationTest conformance test passes all lines) | js/strings | done |
-| W12 | no BigInt (**Proxy fixed**: the js/proxy-reflect lines are gone; ArrayBuffer, DataView and typed arrays exist too) | js/numbers | 7 |
+| W12 | **fixed**: BigInt and Proxy are both in; the js/numbers and js/proxy-reflect lines are gone (ArrayBuffer, DataView and typed arrays exist too) | — | 7 |
 | W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
 | W14 | fixed: sub/super shifts are size/5+1 and size/3+1; ascent and descent are whole pixels, half-leading floored above | layout/line-height | done |
 | W15 | fixed (same whole-pixel font metrics and floored half-leading as W14) | paint/backgrounds, paint/borders | done |

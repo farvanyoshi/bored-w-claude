@@ -23,13 +23,14 @@ assert_eq!(vm.display(&v), "2,4,6");
 | `src/compiler.rs`, `src/bytecode.rs` | resolver (scopes, captured variables → heap `Env`s, module bindings, imports, object environments for `with` and sloppy `eval`) and code generator; `compile_program`, `compile_module`, `compile_eval` (eval code against a direct eval call site's `EvalSite`) |
 | `src/vm.rs` | the VM: ops, calls (no Rust recursion for JS→JS), exceptions, generators/async, the `Host` hooks (console, time, modules, embedder data), GC roots; `Vm::stats()` returns the deterministic work counters (`Stats`: steps, collections, peak heap objects) that `cs-bench` gates on |
 | `src/object.rs`, `src/value.rs`, `src/props.rs` | the heap and objects (`Kind`), values and UTF-16 strings (ropes), property access semantics |
-| `src/conv.rs`, `src/numfmt.rs`, `src/iter.rs` | conversions and operators, exact number ↔ string, iteration protocol |
+| `src/conv.rs`, `src/numfmt.rs`, `src/iter.rs` | conversions and operators (ToNumeric, ToBigInt, the Number/BigInt operator rules in `numeric_op`), exact number ↔ string, iteration protocol |
 | `src/promise.rs` | promises, microtask jobs, `await` support |
 | `src/module.rs` | ES modules: records, loading through a host loader, linking (`export *` rules), namespaces, evaluation driver (TLA), `import()`, `import.meta`, `file_loader`, `run_module_file` |
 | `src/regex.rs`, `src/regexp.rs` | the backtracking RegExp engine (explicit stack, step budget) and the RegExp/String protocol |
 | `src/unicode_data.rs` | generated Unicode 17.0.0 tables behind `\p{…}` (`tools/gen_unicode.py`; don't edit by hand) |
+| `src/bigint.rs` | arbitrary-precision integers behind BigInt: sign and 32-bit limbs, schoolbook multiplication, Knuth division, two's complement bitwise operators, `asIntN`/`asUintN`, correctly rounded Number conversion, radix parsing and divide-and-conquer formatting, the `MAX_BITS` size cap |
 | `src/binary.rs` | binary data: ArrayBuffer storage (`Vec<u8>`, detach, resizable), typed array and DataView records, element encoding (clamping, Float32, Float16), canonical numeric index strings, the integer-indexed exotic behaviour `props.rs` calls |
-| `src/builtins/*.rs` | Object, Function, Array, String, Number, Boolean, Symbol, errors, Math, JSON, Date, Map/Set/Weak*, Reflect, ArrayBuffer, DataView, typed arrays, iterators, globals |
+| `src/builtins/*.rs` | Object, Function, Array, String, Number, BigInt, Boolean, Symbol, errors, Math, JSON, Date, Map/Set/Weak*, Reflect, ArrayBuffer, DataView, typed arrays, iterators, globals |
 | `src/prelude.rs`, `src/prelude.js` | the self-hosted standard library |
 | `src/stack.rs` | native stack guard: deep nesting becomes "Maximum call stack size exceeded", never an abort |
 | `src/fxhash.rs` | fast hasher for internal maps |
@@ -42,17 +43,18 @@ assert_eq!(vm.display(&v), "2,4,6");
 
 **Supported:** ES2023 including classes, generators, async/await, async
 iteration, destructuring, optional chaining, RegExp, Map/Set/WeakRef,
-Date, Reflect, **ArrayBuffer** (resizable, `transfer`), **DataView** and the
-typed arrays (Int8 to Float64, Uint8Clamped and Float16), **ES modules**,
-the `with` statement, and direct and indirect `eval` with their full
-scoping rules (sloppy `var` hoisting into the caller, Annex B included).
+Date, Reflect, **BigInt**, **ArrayBuffer** (resizable, `transfer`),
+**DataView** and the typed arrays (Int8 to Float64, Uint8Clamped, Float16,
+BigInt64 and BigUint64), **ES modules**, the `with` statement, and direct
+and indirect `eval` with their full scoping rules (sloppy `var` hoisting
+into the caller, Annex B included).
 
 **Documented deviations:**
-- BigInt literals become Numbers;
-- Proxy (with `Proxy.revocable`) and Reflect are complete (`builtins/proxy.rs`); no BigInt64Array/BigUint64Array (there is no BigInt), SharedArrayBuffer, Atomics, Intl or Temporal;
+- Proxy (with `Proxy.revocable`) and Reflect are complete (`builtins/proxy.rs`); no SharedArrayBuffer, Atomics, Intl or Temporal;
+- a BigInt is at most 2^20 bits (`bigint::MAX_BITS`; V8 allows 2^30): past it is `RangeError: Maximum BigInt size exceeded`;
 - an ArrayBuffer is at most 1 GiB (`binary::MAX_BUFFER_LEN`), and the embedder's `Vm::would_exceed` can lower that.
 
-**Conformance:** 97.0% of runnable test262 files; see
+**Conformance:** 97.9% of runnable test262 files; see
 [`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered
 by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
 

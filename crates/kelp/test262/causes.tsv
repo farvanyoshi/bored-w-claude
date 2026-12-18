@@ -12,11 +12,6 @@
 # real but small or low value, `won't fix` = a deliberate deviation.
 
 # ---- missing features
-*	BigInt64Array is not defined	BigInt64Array and BigUint64Array are missing (they need BigInt)	later	Tests that loop over every typed array constructor, or use the resizable-buffer helpers' `MayNeedBigInt`, fail too.
-*	BigUint64Array is not defined	BigInt64Array and BigUint64Array are missing (they need BigInt)	later
-DataView/prototype/getBig	*	BigInt64Array and BigUint64Array are missing (they need BigInt)	later	`DataView.prototype.getBigInt64` and friends.
-DataView/prototype/setBig	*	BigInt64Array and BigUint64Array are missing (they need BigInt)	later
-*	BigInt is not defined	BigInt is missing	later	BigInt literals are read as Numbers; a real BigInt type is not planned yet.
 
 # ---- Annex B
 annexB/language/global-code	*	Global declaration instantiation: redeclaration and non-definable globals	later	Scripts should fail up front when a declaration collides with a global `let` or a non-configurable property (indirect eval does).
