@@ -686,6 +686,48 @@ fn form_reset_restores_defaults() {
 }
 
 #[test]
+fn clicking_a_reset_button_fires_a_cancelable_reset_event() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<body style="margin:0"><form id=f><input id=a name=a value=1><button id=b type=reset style="width:80px;height:30px">r</button><input id=i type=reset style="width:80px;height:30px"></form><button id=ext type=reset form=f style="width:80px;height:30px">e</button><form id=g onreset="log.push('onreset')"><input id=k name=k value=2><button id=gb type=reset style="width:80px;height:30px">r</button></form>
+<script>
+var log = [];
+var f = document.getElementById('f'), g = document.getElementById('g');
+f.addEventListener('reset', e => log.push('reset ' + e.cancelable + ' ' + f.a.value));
+g.addEventListener('reset', e => { log.push('g reset'); e.preventDefault(); });
+</script>"#,
+    )]);
+    // the button: the event is seen with the old values, then values reset
+    h.js("f.a.value = 'x'");
+    h.click("#b");
+    assert_eq!(h.js("log.join('|')"), "reset true x");
+    assert_eq!(h.js("f.a.value"), "1");
+    // an <input type=reset>
+    h.js("f.a.value = 'y'");
+    h.click("#i");
+    assert_eq!(
+        h.js("log.join('|') + '/' + f.a.value"),
+        "reset true x|reset true y/1"
+    );
+    // a button outside the form, associated with form=
+    h.js("f.a.value = 'z'");
+    h.click("#ext");
+    assert_eq!(h.js("log.length + ' ' + f.a.value"), "3 1");
+    // a canceled reset event leaves the form alone
+    h.js("g.k.value = 'kept'");
+    h.click("#gb");
+    assert_eq!(
+        h.js("g.k.value + ' ' + log[log.length - 1]"),
+        "kept g reset"
+    );
+    assert_eq!(
+        h.js("log.includes('onreset')"),
+        "true",
+        "the onreset attribute runs"
+    );
+}
+
+#[test]
 fn input_value_sanitization() {
     let mut h = H::open(&[("index.html", "<body></body>")]);
     let t = "var t = (type, v) => { const x = document.createElement('input'); x.type = type; x.value = v; return x.value; };";
