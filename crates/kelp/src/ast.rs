@@ -97,6 +97,13 @@ pub enum Stmt {
         scope: ScopeCell,
     },
     Labeled(Name, Box<Stmt>),
+    /// `with (obj) body` (sloppy mode only). `scope` holds the hidden
+    /// binding of the object.
+    With {
+        obj: Expr,
+        body: Box<Stmt>,
+        scope: ScopeCell,
+    },
     /// Inside synthesized class field initializers: define `key` on `this`.
     Field(PropName, Option<Expr>, u32),
     Empty,

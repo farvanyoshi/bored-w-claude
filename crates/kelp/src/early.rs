@@ -133,9 +133,10 @@ fn var_names(s: &Stmt, out: &mut Vec<Name>) {
             }
             var_names(body, out);
         }
-        Stmt::While(_, body) | Stmt::DoWhile(body, _) | Stmt::Labeled(_, body) => {
-            var_names(body, out)
-        }
+        Stmt::While(_, body)
+        | Stmt::DoWhile(body, _)
+        | Stmt::Labeled(_, body)
+        | Stmt::With { body, .. } => var_names(body, out),
         Stmt::Try {
             block,
             handler,
@@ -466,6 +467,10 @@ impl Checker {
                     self.stmts(&c.body)?;
                 }
                 Ok(())
+            }
+            Stmt::With { obj, body, .. } => {
+                self.expr(obj)?;
+                self.stmt(body)
             }
             Stmt::Labeled(name, body) => {
                 if self.labels.contains(name) {

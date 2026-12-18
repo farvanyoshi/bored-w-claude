@@ -246,6 +246,6 @@ test("const and let", () => {
   eq(l, undefined);
 });
 
-test("with is not supported", () => {
-  throws(SyntaxError, () => eval("with ({}) {}"));
+test("with is a SyntaxError in strict code", () => {
+  throws(SyntaxError, () => eval("'use strict'; with ({}) {}"));
 });

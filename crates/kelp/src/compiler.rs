@@ -30,6 +30,8 @@ enum DeclKind {
     /// apply: a block function of that name isn't hoisted past it).
     CatchPat,
     FnSelf,
+    /// The hidden binding of a `with` scope: the object.
+    WithObj,
     Arguments,
     Private,
     /// An import binding (immutable, read through the module record).
@@ -103,6 +105,9 @@ struct Scope {
     /// `switch` bodies: control can jump past a declaration, so every
     /// reference to a lexical binding is checked.
     always_check: bool,
+    /// The scope of a `with` statement: names looked up through it check
+    /// the object (hidden binding 0) first.
+    with_obj: bool,
 }
 
 pub struct CompileError {
@@ -127,6 +132,8 @@ struct Resolver {
     /// Annex B.3.3: sloppy block functions that also assign a `var` of
     /// the same name when evaluated, and the scope holding that `var`.
     annexb: crate::fxhash::FxHashMap<*const Function, usize>,
+    /// The program has a `with` statement.
+    has_with: bool,
 }
 
 pub(crate) fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
@@ -175,6 +182,7 @@ impl Resolver {
             create_seq: 0,
             param_ctx: self.param_ctx.clone(),
             always_check: false,
+            with_obj: false,
         });
         id
     }
@@ -638,6 +646,15 @@ impl Resolver {
                 }
             }
             Stmt::Labeled(_, b) => self.stmt(b, s),
+            Stmt::With { obj, body, scope } => {
+                self.expr(obj, s);
+                let ws = self.new_scope(ScopeKind::Block, Some(s), false);
+                scope.set(ws as u32);
+                self.scopes[ws].with_obj = true;
+                self.has_with = true;
+                self.declare(ws, &"%with".into(), DeclKind::WithObj);
+                self.stmt(body, ws);
+            }
             Stmt::Field(k, v, _) => {
                 if let PropName::Computed(e) = k {
                     self.expr(e, s);
@@ -873,6 +890,12 @@ impl Resolver {
             // and the declaration
             let mut closure: Option<u32> = None;
             while let Some(c) = cur {
+                if self.scopes[c].with_obj
+                    && self.scopes[c].func != ref_func
+                    && !name.starts_with(['#', '%'])
+                {
+                    self.scopes[c].vars[0].captured = true;
+                }
                 let hidden = ctx.contains(&c)
                     && self.scopes[c]
                         .names
@@ -1066,6 +1089,11 @@ impl<'a> Gen<'a> {
             Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
             Op::JumpIfNullishPop(_, n) => Op::JumpIfNullishPop(t, n),
             Op::JumpIfNotUndefKeep(_) => Op::JumpIfNotUndefKeep(t),
+            Op::WithBase(c, _) => Op::WithBase(c, t),
+            Op::WithGetBase(c, _) => Op::WithGetBase(c, t),
+            Op::WithGetBaseThis(c, _) => Op::WithGetBaseThis(c, t),
+            Op::WithPut(c, _) => Op::WithPut(c, t),
+            Op::WithDelete(c, _) => Op::WithDelete(c, t),
             Op::EnterTry(_) => Op::EnterTry(t),
             Op::IterNext(_) => Op::IterNext(t),
             Op::AsyncForNext(_) => Op::AsyncForNext(t),
@@ -1174,7 +1202,117 @@ impl<'a> Gen<'a> {
             .map(|(s, v)| (s, v.loc, v.kind, v.tdz && !v.inited.get()))
     }
 
+    /// The `with` scopes a reference to `name` compiled now looks through
+    /// before it reaches its static binding (innermost first).
+    fn with_scopes(&self, name: &str) -> Vec<usize> {
+        if !self.r.has_with || name.starts_with(['#', '%']) {
+            return Vec::new();
+        }
+        let stop = self.lookup(name).map(|(s, _)| s);
+        let mut out = Vec::new();
+        let mut cur = Some(self.scope);
+        while let Some(c) = cur {
+            if Some(c) == stop {
+                break;
+            }
+            if self.r.scopes[c].with_obj {
+                out.push(c);
+            }
+            cur = self.r.scopes[c].parent;
+        }
+        out
+    }
+
+    /// Push the object of with scope `ws`.
+    fn load_with_obj(&mut self, ws: usize) {
+        match self.r.scopes[ws].vars[0].loc {
+            Loc::Local(i) => self.emit(Op::GetLocal(i)),
+            Loc::Env(k) => {
+                let d = self.env_depth(ws);
+                self.emit(Op::GetEnv(d, k))
+            }
+            _ => self.emit(Op::Undef),
+        };
+    }
+
+    /// Resolve `name` through the with objects: pushes the one that has
+    /// it, or undefined.
+    fn with_resolve(&mut self, name: &str, ws: &[usize]) {
+        let c = self.name_const(name);
+        let mut found = Vec::new();
+        for &w in ws {
+            self.load_with_obj(w);
+            found.push(self.emit(Op::WithBase(c, 0)));
+        }
+        self.emit(Op::Undef);
+        for j in found {
+            self.patch(j);
+        }
+    }
+
+    /// Read `name`: from the with object `base` (a temp holding the result
+    /// of `with_resolve`, or resolved right here), else statically.
+    /// `call`: also pushes the `this` of a call.
+    fn with_get(&mut self, name: &Name, ws: &[usize], base: Option<u32>, call: bool, safe: bool) {
+        match base {
+            Some(t) => {
+                self.emit(Op::GetLocal(t));
+            }
+            None => {
+                self.with_resolve(name, ws);
+            }
+        }
+        let c = self.name_const(name);
+        let j = self.emit(if call {
+            Op::WithGetBaseThis(c, 0)
+        } else {
+            Op::WithGetBase(c, 0)
+        });
+        if safe && self.lookup(name).is_none() && &**name != "undefined" {
+            self.emit(Op::GetGlobalOrUndef(c));
+        } else {
+            self.get_var_static(name);
+        }
+        if call {
+            self.emit(Op::Undef);
+        }
+        self.patch(j);
+    }
+
+    /// Store the stack top into `name` through the with objects.
+    fn with_store(&mut self, name: &Name, ws: &[usize], base: Option<u32>) {
+        match base {
+            Some(t) => {
+                self.emit(Op::GetLocal(t));
+            }
+            None => self.with_resolve(name, ws),
+        }
+        self.emit(Op::Swap);
+        let c = self.name_const(name);
+        let j = self.emit(Op::WithPut(c, 0));
+        self.store_var_static(name, false);
+        self.patch(j);
+    }
+
+    /// For a read-modify-write of a name inside `with`: resolve it once
+    /// into a temp.
+    fn with_ref_temp(&mut self, name: &Name, ws: &[usize]) -> u32 {
+        self.with_resolve(name, ws);
+        let t = self.temp();
+        self.emit(Op::SetLocal(t));
+        t
+    }
+
     fn get_var(&mut self, name: &Name) {
+        let ws = self.with_scopes(name);
+        if ws.is_empty() {
+            self.get_var_static(name);
+        } else {
+            self.with_get(name, &ws, None, false, false);
+        }
+    }
+
+    fn get_var_static(&mut self, name: &Name) {
         match self.resolve(name) {
             Some((_, Loc::Local(i), _, check)) => {
                 if check {
@@ -1209,6 +1347,17 @@ impl<'a> Gen<'a> {
 
     /// Store the stack top into `name` (consumes it). `init`: declaration.
     fn store_var(&mut self, name: &Name, init: bool) {
+        if !init {
+            let ws = self.with_scopes(name);
+            if !ws.is_empty() {
+                self.with_store(name, &ws, None);
+                return;
+            }
+        }
+        self.store_var_static(name, init);
+    }
+
+    fn store_var_static(&mut self, name: &Name, init: bool) {
         let found = self.resolve(name);
         match found {
             Some((_, _, DeclKind::Const | DeclKind::Import, check)) if !init => {
@@ -1527,6 +1676,21 @@ impl<'a> Gen<'a> {
                 self.switch(disc, cases, scope.get() as usize, Vec::new())?
             }
             Stmt::Labeled(..) => self.labeled(st)?,
+            Stmt::With { obj, body, scope } => {
+                self.expr(obj)?;
+                self.emit(Op::ToObject);
+                let ws = scope.get() as usize;
+                let outer = self.scope;
+                self.enter_scope(ws);
+                match self.r.scopes[ws].vars[0].loc {
+                    Loc::Env(k) => self.emit(Op::SetEnv(0, k)),
+                    Loc::Local(i) => self.emit(Op::SetLocal(i)),
+                    _ => self.emit(Op::Pop),
+                };
+                self.stmt(body)?;
+                self.exit_scope(ws);
+                self.scope = outer;
+            }
             Stmt::Field(key, value, line) => {
                 self.mark_line(*line);
                 self.emit(Op::This);
@@ -2334,7 +2498,9 @@ impl<'a> Gen<'a> {
 
     fn call(&mut self, callee: &'a Expr, args: &'a [ArrElem], optional: bool) -> R<()> {
         let callee = match callee {
-            Expr::Paren(inner) if matches!(**inner, Expr::Member { .. }) => &**inner,
+            Expr::Paren(inner) if matches!(**inner, Expr::Member { .. } | Expr::Ident(..)) => {
+                &**inner
+            }
             c => c,
         };
         match callee {
@@ -2356,6 +2522,10 @@ impl<'a> Gen<'a> {
             Expr::SuperMember(prop) => {
                 self.super_get(prop)?;
                 self.emit(Op::This);
+            }
+            Expr::Ident(n, _) if !optional && !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                self.with_get(n, &ws, None, true, false);
             }
             _ => {
                 self.expr(callee)?;
@@ -2525,6 +2695,12 @@ impl<'a> Gen<'a> {
             Expr::Unary(op, x) => match op {
                 UnOp::Typeof => {
                     if let Expr::Ident(n, _) = &**x {
+                        let ws = self.with_scopes(n);
+                        if !ws.is_empty() {
+                            self.with_get(n, &ws, None, false, true);
+                            self.emit(Op::Typeof);
+                            return Ok(());
+                        }
                         if self.lookup(n).is_none() && &**n != "undefined" {
                             let c = self.name_const(n);
                             self.emit(Op::GetGlobalOrUndef(c));
@@ -2718,6 +2894,18 @@ impl<'a> Gen<'a> {
                     MemberProp::Private(_) => self.err("Private fields can not be deleted"),
                 }
             }
+            Expr::Ident(n, _) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                self.with_resolve(n, &ws);
+                let c = self.name_const(n);
+                let j = self.emit(Op::WithDelete(c, 0));
+                if self.lookup(n).is_some() {
+                    self.emit(Op::False);
+                } else {
+                    self.emit(Op::DeleteGlobal(c));
+                }
+                self.patch(j);
+            }
             Expr::Ident(n, _) => {
                 if self
                     .lookup(n)
@@ -2757,6 +2945,20 @@ impl<'a> Gen<'a> {
     fn update(&mut self, inc: bool, prefix: bool, target: &'a Expr) -> R<()> {
         let step = if inc { Op::Inc } else { Op::Dec };
         match target {
+            Expr::Ident(n, _) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                let t = self.with_ref_temp(n, &ws);
+                self.with_get(n, &ws, Some(t), false, false);
+                self.emit(Op::ToNumeric);
+                if prefix {
+                    self.emit(step);
+                    self.emit(Op::Dup);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(step);
+                }
+                self.with_store(n, &ws, Some(t));
+            }
             Expr::Ident(n, _) => {
                 self.get_var(n);
                 self.emit(Op::ToNumeric);
@@ -2854,6 +3056,32 @@ impl<'a> Gen<'a> {
 
     fn assign(&mut self, op: AssignOp, target: &'a Pattern, value: &'a Expr) -> R<()> {
         match (op, target) {
+            (AssignOp::Assign, Pattern::Ident(n, _)) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                let t = self.with_ref_temp(n, &ws);
+                self.expr_named(value, n)?;
+                self.emit(Op::Dup);
+                self.with_store(n, &ws, Some(t));
+            }
+            (AssignOp::Op(b), Pattern::Ident(n, _)) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                let t = self.with_ref_temp(n, &ws);
+                self.with_get(n, &ws, Some(t), false, false);
+                self.expr(value)?;
+                self.binop(b);
+                self.emit(Op::Dup);
+                self.with_store(n, &ws, Some(t));
+            }
+            (AssignOp::Logical(l), Pattern::Ident(n, _)) if !self.with_scopes(n).is_empty() => {
+                let ws = self.with_scopes(n);
+                let t = self.with_ref_temp(n, &ws);
+                self.with_get(n, &ws, Some(t), false, false);
+                let j = self.logical_jump(l);
+                self.expr_named(value, n)?;
+                self.emit(Op::Dup);
+                self.with_store(n, &ws, Some(t));
+                self.patch(j);
+            }
             (AssignOp::Assign, Pattern::Ident(n, _)) => {
                 self.expr_named(value, n)?;
                 self.emit(Op::Dup);
@@ -3394,6 +3622,7 @@ pub fn compile_program(
         too_deep: false,
         module: None,
         annexb: crate::fxhash::map(),
+        has_with: false,
     };
     r.program(p);
     if r.too_deep {
@@ -3493,6 +3722,7 @@ pub fn compile_module(m: &Module, file: &str, id: u32) -> Result<ModuleCode, Com
         too_deep: false,
         module: Some(id),
         annexb: crate::fxhash::map(),
+        has_with: false,
     };
     r.module(m);
     if r.too_deep {

@@ -1665,6 +1665,49 @@ impl Vm {
                                 .insert(k, Prop::data(Value::Undefined, WRITABLE | ENUMERABLE));
                         }
                     }
+                    Op::ToObject => {
+                        let v = pop!();
+                        let o = tri!(self.to_object(&v));
+                        self.stack.push(Value::Obj(o));
+                    }
+                    Op::WithBase(c, t) => {
+                        if let Value::Obj(o) = pop!() {
+                            let k = Self::const_key(&code, c);
+                            if tri!(self.with_has_binding(o, &k)) {
+                                self.stack.push(Value::Obj(o));
+                                pc = t as usize;
+                            }
+                        }
+                    }
+                    Op::WithGetBase(c, t) | Op::WithGetBaseThis(c, t) => {
+                        if let Value::Obj(o) = pop!() {
+                            let k = Self::const_key(&code, c);
+                            let v = tri!(self.with_get_binding(o, &k, code.strict));
+                            self.stack.push(v);
+                            if matches!(op, Op::WithGetBaseThis(..)) {
+                                self.stack.push(Value::Obj(o));
+                            }
+                            pc = t as usize;
+                        }
+                    }
+                    Op::WithPut(c, t) => {
+                        let v = pop!();
+                        if let Value::Obj(o) = pop!() {
+                            let k = Self::const_key(&code, c);
+                            tri!(self.with_set_binding(o, k, v, code.strict));
+                            pc = t as usize;
+                        } else {
+                            self.stack.push(v);
+                        }
+                    }
+                    Op::WithDelete(c, t) => {
+                        if let Value::Obj(o) = pop!() {
+                            let k = Self::const_key(&code, c);
+                            let r = self.env_obj_delete(o, &k);
+                            self.stack.push(Value::Bool(r));
+                            pc = t as usize;
+                        }
+                    }
                     Op::DeclareVarAnnexB(c) => {
                         let name = Self::const_str(&code, c);
                         let k = Self::const_key(&code, c);
@@ -3041,6 +3084,88 @@ impl Vm {
         } else {
             Ok(Value::Undefined)
         }
+    }
+
+    // ------------------------------------------------- object environments
+    //
+    // `with` statements: every property operation on the binding object
+    // goes through these four helpers (the only place to adapt when
+    // `[[HasProperty]]`, `[[Get]]`, `[[Set]]` and `[[Delete]]` become
+    // observable, as with proxies).
+
+    fn binding_name(k: &PropKey) -> String {
+        match k {
+            PropKey::Str(s) => s.to_rust(),
+            _ => String::new(),
+        }
+    }
+
+    fn env_obj_has(&mut self, o: ObjRef, k: &PropKey) -> Result<bool, Value> {
+        Ok(self.has_property(o, k))
+    }
+
+    fn env_obj_get(&mut self, o: ObjRef, k: &PropKey) -> JsResult {
+        self.get_prop(o, k, &Value::Obj(o))
+    }
+
+    fn env_obj_set(&mut self, o: ObjRef, k: PropKey, v: Value) -> Result<bool, Value> {
+        self.set_prop(o, k, v, &Value::Obj(o))
+    }
+
+    fn env_obj_delete(&mut self, o: ObjRef, k: &PropKey) -> bool {
+        self.delete_prop(o, k)
+    }
+
+    /// HasBinding of an object environment record (with `@@unscopables`).
+    fn with_has_binding(&mut self, o: ObjRef, k: &PropKey) -> Result<bool, Value> {
+        if !self.env_obj_has(o, k)? {
+            return Ok(false);
+        }
+        let uk = PropKey::Sym(self.sym.unscopables.clone());
+        if let Value::Obj(u) = self.env_obj_get(o, &uk)? {
+            let blocked = self.env_obj_get(u, k)?;
+            if truthy(&blocked) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// GetBindingValue.
+    fn with_get_binding(&mut self, o: ObjRef, k: &PropKey, strict: bool) -> JsResult {
+        if !self.env_obj_has(o, k)? {
+            if strict {
+                return self.throw(
+                    ErrKind::Reference,
+                    format!("{} is not defined", Self::binding_name(k)),
+                );
+            }
+            return Ok(Value::Undefined);
+        }
+        self.env_obj_get(o, k)
+    }
+
+    /// SetMutableBinding.
+    fn with_set_binding(
+        &mut self,
+        o: ObjRef,
+        k: PropKey,
+        v: Value,
+        strict: bool,
+    ) -> Result<(), Value> {
+        let still = self.env_obj_has(o, &k)?;
+        if !still && strict {
+            return self.throw(
+                ErrKind::Reference,
+                format!("{} is not defined", Self::binding_name(&k)),
+            );
+        }
+        let desc = Self::binding_name(&k);
+        let ok = self.env_obj_set(o, k, v)?;
+        if !ok && strict {
+            return self.type_error(format!("Cannot assign to read only property '{desc}'"));
+        }
+        Ok(())
     }
 
     pub fn set_global(&mut self, name: &JsStr, v: Value, strict: bool) -> Result<(), Value> {

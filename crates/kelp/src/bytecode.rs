@@ -53,6 +53,22 @@ pub enum Op {
     SetGlobal(u32),
     /// Declare a top-level `var` (property of the global object).
     DeclareVar(u32),
+    /// `with`: `[v]` → `[ToObject(v)]`.
+    ToObject,
+    /// `with` name resolution: `[withObject]` → `[withObject]` and jump
+    /// when the object has binding `c` (HasProperty and not blocked by
+    /// `@@unscopables`), else `[]`.
+    WithBase(u32, u32),
+    /// `[base]`: when `base` is a with object, read binding `c` from it
+    /// (`[value]`, jump); otherwise pop it and fall through.
+    WithGetBase(u32, u32),
+    /// Likewise for a call: `[value this]` (this = the object).
+    WithGetBaseThis(u32, u32),
+    /// `[base v]`: when `base` is a with object, assign binding `c` there
+    /// (consumes both, jump); otherwise pop `base` and fall through.
+    WithPut(u32, u32),
+    /// `[base]`: `delete name`: `[bool]` and jump, or pop and fall through.
+    WithDelete(u32, u32),
     /// Annex B.3.3: declare the `var` of a block function at the top level
     /// of a script, unless a lexical binding or a non-extensible global
     /// object is in the way.

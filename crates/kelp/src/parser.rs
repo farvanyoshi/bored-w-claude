@@ -529,7 +529,21 @@ impl Parser {
                 self.semi()?;
                 Ok(Stmt::Debugger)
             }
-            T::Kw("with") => Err(self.err("'with' statements are not supported")),
+            T::Kw("with") => {
+                if self.strict {
+                    return Err(self.err("Strict mode code may not include a with statement"));
+                }
+                self.bump()?;
+                self.expect("(")?;
+                let obj = self.with_in(|p| p.expression())?;
+                self.expect(")")?;
+                let body = Box::new(self.sub_statement(false)?);
+                Ok(Stmt::With {
+                    obj,
+                    body,
+                    scope: Cell::new(0),
+                })
+            }
             T::Kw("function") => {
                 // sloppy-mode function declaration in statement position
                 let start = self.tok.start;
@@ -2624,6 +2638,7 @@ impl Parser {
                     }
                 }
                 Stmt::Block(b) => b.body.iter().for_each(|x| vars(x, out)),
+                Stmt::With { body, .. } => vars(body, out),
                 Stmt::For {
                     init: Some(ForInit::Var(VarKind::Var, decls)),
                     body,

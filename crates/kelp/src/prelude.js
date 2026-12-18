@@ -1121,4 +1121,15 @@
       return createHTML(this, "sup", "", "");
     },
   });
+
+  // Array.prototype[@@unscopables]: names `with (array)` doesn't expose.
+  {
+    const u = Object.create(null);
+    for (const k of ["at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast",
+      "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed", "toSorted",
+      "toSpliced", "values"]) {
+      createDataProperty(u, k, true);
+    }
+    defineProperty(Array.prototype, Symbol.unscopables, { value: u, writable: false, enumerable: false, configurable: true });
+  }
 });
