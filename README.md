@@ -317,7 +317,7 @@ a root cause):
   use `ArrayBuffer`, `DataView` or typed arrays (343);
 - the documented deviations: `with` (281), direct `eval` treated as
   indirect (261), and no temporal-dead-zone errors for `let`/`const` (106);
-- the RegExp `v` flag (100) and `yield*` in async generators (98);
+- `yield*` in async generators (98);
 - many smaller groups of built-in details: array `length` rules, the
   order of property reads, `Symbol.species` lookups.
 
