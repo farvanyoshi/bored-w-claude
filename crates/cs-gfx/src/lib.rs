@@ -381,6 +381,19 @@ impl<'a> Canvas<'a> {
             (RectF::new(r.x, r.bottom() - b, r.w, b), true),
             (RectF::new(r.x, r.y + t, l, r.h - t - b), false),
         ];
+        // where two solid sides of different colours meet, the corner is
+        // split along the diagonal from its outer to its inner point
+        // (a mitre), as Blink draws it; indexed top-left, top-right,
+        // bottom-right, bottom-left
+        let corners: [(usize, usize); 4] = [(0, 3), (0, 1), (2, 1), (2, 3)];
+        let mitred: [bool; 4] = std::array::from_fn(|k| {
+            let (h, v) = corners[k];
+            widths[h] > 0.0
+                && widths[v] > 0.0
+                && styles[h] == BorderStyle::Solid
+                && styles[v] == BorderStyle::Solid
+                && colors[h] != colors[v]
+        });
         for (i, (side, horizontal)) in sides.iter().enumerate() {
             let w = widths[i];
             if w <= 0.0 || colors[i].a == 0 {
@@ -388,7 +401,21 @@ impl<'a> Canvas<'a> {
             }
             match styles[i] {
                 BorderStyle::None => {}
-                BorderStyle::Solid => self.fill_rect(*side, colors[i]),
+                BorderStyle::Solid => {
+                    let mut s = *side;
+                    if *horizontal {
+                        // leave the mitred corners to the diagonal pass
+                        let (left, right) = if i == 0 { (0, 1) } else { (3, 2) };
+                        if mitred[left] {
+                            s.x += l;
+                            s.w -= l;
+                        }
+                        if mitred[right] {
+                            s.w -= rt;
+                        }
+                    }
+                    self.fill_rect(s, colors[i]);
+                }
                 BorderStyle::Double if w >= 3.0 => {
                     let third = w / 3.0;
                     if *horizontal {
@@ -479,11 +506,83 @@ impl<'a> Canvas<'a> {
                 }
             }
         }
+        let rects = [
+            RectF::new(r.x, r.y, l, t),
+            RectF::new(r.right() - rt, r.y, rt, t),
+            RectF::new(r.right() - rt, r.bottom() - b, rt, b),
+            RectF::new(r.x, r.bottom() - b, l, b),
+        ];
+        for k in 0..4 {
+            if mitred[k] {
+                let (h, v) = corners[k];
+                self.mitre_corner(k, rects[k], colors[h], colors[v]);
+            }
+        }
+    }
+
+    /// The mitred corners of `draw_border` (see there): corner `k` is a
+    /// `vw` by `hh` rectangle at `cr`, split between the horizontal side's
+    /// colour `ch` and the vertical side's `cv`.
+    fn mitre_corner(&mut self, k: usize, cr: RectF, ch: Color, cv: Color) {
+        let ir = cr.round_out().intersect(&self.clip());
+        let stride = self.frame.width as usize * 4;
+        // distance from the outer vertical and horizontal edges, scaled
+        // by the side widths: the horizontal side owns v < u
+        let (flip_x, flip_y) = (k == 1 || k == 2, k >= 2);
+        for y in ir.y..ir.bottom() {
+            for x in ir.x..ir.right() {
+                let (mut nh, mut nv) = (0u32, 0u32);
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let px = x as f32 + (sx as f32 + 0.5) / 4.0;
+                        let py = y as f32 + (sy as f32 + 0.5) / 4.0;
+                        if px < cr.x || px >= cr.right() || py < cr.y || py >= cr.bottom() {
+                            continue;
+                        }
+                        let mut u = (px - cr.x) / cr.w;
+                        let mut v = (py - cr.y) / cr.h;
+                        if flip_x {
+                            u = 1.0 - u;
+                        }
+                        if flip_y {
+                            v = 1.0 - v;
+                        }
+                        if v < u {
+                            nh += 1;
+                        } else {
+                            nv += 1;
+                        }
+                    }
+                }
+                // both colours over the backdrop in one step, so the two
+                // halves of a pixel do not blend into each other
+                let ah = ch.a as f32 / 255.0 * nh as f32 / 16.0;
+                let av = cv.a as f32 / 255.0 * nv as f32 / 16.0;
+                if ah + av <= 0.0 {
+                    continue;
+                }
+                let i = y as usize * stride + x as usize * 4;
+                let px = &mut self.frame.pixels[i..i + 4];
+                let keep = 1.0 - ah - av;
+                let mix = |h: u8, v: u8, d: u8| {
+                    (h as f32 * ah + v as f32 * av + d as f32 * keep + 0.5).clamp(0.0, 255.0) as u8
+                };
+                px[0] = mix(ch.r, cv.r, px[0]);
+                px[1] = mix(ch.g, cv.g, px[1]);
+                px[2] = mix(ch.b, cv.b, px[2]);
+            }
+        }
     }
 
     /// Vertical/horizontal/angled linear gradient over a rectangle.
     /// `angle_deg` follows CSS: 180 = top to bottom, 90 = left to right.
-    pub fn linear_gradient(&mut self, r: RectF, angle_deg: f32, stops: &[(f32, Color)]) {
+    pub fn linear_gradient(
+        &mut self,
+        r: RectF,
+        angle_deg: f32,
+        stops: &[(f32, Color)],
+        repeating: bool,
+    ) {
         if stops.is_empty() || r.is_empty() {
             return;
         }
@@ -502,7 +601,7 @@ impl<'a> Canvas<'a> {
                 } else {
                     0.0
                 };
-                let c = sample_stops(stops, t);
+                let c = sample_stops(stops, wrap(stops, t, repeating));
                 let i = y as usize * stride + x as usize * 4;
                 blend(&mut self.frame.pixels[i..i + 4], c, 255);
             }
@@ -519,6 +618,7 @@ impl<'a> Canvas<'a> {
         rx: f32,
         ry: f32,
         stops: &[(f32, Color)],
+        repeating: bool,
     ) {
         if stops.is_empty() || r.is_empty() {
             return;
@@ -534,7 +634,37 @@ impl<'a> Canvas<'a> {
                 } else {
                     1.0
                 };
-                let c = sample_stops(stops, t);
+                let c = sample_stops(stops, wrap(stops, t, repeating));
+                let i = y as usize * stride + x as usize * 4;
+                blend(&mut self.frame.pixels[i..i + 4], c, 255);
+            }
+        }
+    }
+
+    /// A conic gradient around `centre`, painted over `r`. Stop positions
+    /// are fractions of a turn; the first stop is at `from_deg` clockwise
+    /// from the top.
+    pub fn conic_gradient(
+        &mut self,
+        r: RectF,
+        centre: (f32, f32),
+        from_deg: f32,
+        stops: &[(f32, Color)],
+        repeating: bool,
+    ) {
+        if stops.is_empty() || r.is_empty() {
+            return;
+        }
+        let ir = r.round_out().intersect(&self.clip());
+        let stride = self.frame.width as usize * 4;
+        for y in ir.y..ir.bottom() {
+            for x in ir.x..ir.right() {
+                let dx = x as f32 + 0.5 - centre.0;
+                let dy = y as f32 + 0.5 - centre.1;
+                // clockwise from the top
+                let deg = dx.atan2(-dy).to_degrees() - from_deg;
+                let t = deg.rem_euclid(360.0) / 360.0;
+                let c = sample_stops(stops, wrap(stops, t, repeating));
                 let i = y as usize * stride + x as usize * 4;
                 blend(&mut self.frame.pixels[i..i + 4], c, 255);
             }
@@ -743,8 +873,19 @@ impl<'a> Canvas<'a> {
     }
 }
 
+/// Fold `t` into the first-to-last stop range, for a repeating gradient.
+fn wrap(stops: &[(f32, Color)], t: f32, repeating: bool) -> f32 {
+    if !repeating {
+        return t;
+    }
+    let (a, b) = (stops[0].0, stops[stops.len() - 1].0);
+    if b - a <= 1e-6 {
+        return b;
+    }
+    a + (t - a).rem_euclid(b - a)
+}
+
 fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
-    let t = t.clamp(0.0, 1.0);
     if t <= stops[0].0 {
         return stops[0].1;
     }

@@ -7,7 +7,7 @@ use cs_css::ComputedStyle;
 
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::{Control, FragKind, Fragment, Rect};
-use crate::{absolutize, flex, inline, intrinsic, table, Ctx};
+use crate::{absolutize, flex, grid, inline, intrinsic, table, Ctx};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative one.
@@ -143,7 +143,11 @@ pub(crate) fn is_bfc_root(b: &LBox) -> bool {
         || matches!(
             b.kind,
             BoxKind::Block(
-                BlockKind::Flex | BlockKind::Table | BlockKind::Cell | BlockKind::Caption
+                BlockKind::Flex
+                    | BlockKind::Grid
+                    | BlockKind::Table
+                    | BlockKind::Cell
+                    | BlockKind::Caption
             )
         )
 }
@@ -546,9 +550,15 @@ pub(crate) fn layout_box<'a>(
     let collapse_bottom =
         !own_bfc && flow && pad[2] == 0.0 && bor[2] == 0.0 && definite_h.is_none() && min_h_zero;
 
-    let positioned = s.position != Position::Static && b.node.is_some();
+    // a transformed box is a containing block for absolute and fixed
+    // descendants, like a positioned one
+    let transformed = s.transform.is_set() && b.node.is_some();
+    let positioned = (s.position != Position::Static || transformed) && b.node.is_some();
     if positioned {
         ctx.positioned.borrow_mut().push(b.node.unwrap());
+    }
+    if transformed {
+        ctx.transformed.borrow_mut().push(b.node.unwrap());
     }
     // text decorations propagate to in-flow descendants only
     let deco = {
@@ -588,6 +598,7 @@ pub(crate) fn layout_box<'a>(
     } else {
         match b.kind {
             BoxKind::Block(BlockKind::Flex) => flex::layout(ctx, b, cw, definite_h),
+            BoxKind::Block(BlockKind::Grid) => grid::layout(ctx, b, cw, definite_h),
             BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, cw + pbh, definite_h),
             _ => {
                 let mut own = Floats::default();
@@ -690,7 +701,7 @@ pub(crate) fn layout_box<'a>(
     frag.padding = pad;
     frag.clip =
         !replaced && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
-    frag.positioned = s.position != Position::Static;
+    frag.positioned = s.position != Position::Static || s.transform.is_set();
     let mut children = std::mem::take(&mut out.children);
     for ch in &mut children {
         shift(ch, content_x, content_y + out.caps_top);
@@ -746,6 +757,9 @@ pub(crate) fn layout_box<'a>(
     }
 
     ctx.deco.borrow_mut().pop();
+    if transformed {
+        ctx.transformed.borrow_mut().pop();
+    }
     if positioned {
         ctx.positioned.borrow_mut().pop();
     }

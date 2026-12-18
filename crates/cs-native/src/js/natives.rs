@@ -1281,24 +1281,56 @@ fn fragment_rects(page: &Page, n: NodeId) -> Vec<[f64; 4]> {
         f: &cs_layout::Fragment,
         n: NodeId,
         fixed: bool,
+        acc: Option<cs_css::transform::Mat>,
         sx: f32,
         sy: f32,
         out: &mut Vec<[f64; 4]>,
         kinds: &mut Vec<bool>,
     ) {
         let fixed = fixed || f.fixed;
+        // like Chromium, the rectangle is the bounds of the box taken
+        // through its own transform and those of its ancestors
+        let acc = match f.transform() {
+            cs_layout::Xf::None => acc,
+            cs_layout::Xf::Degenerate => Some(cs_css::transform::Mat {
+                a: 0.0,
+                b: 0.0,
+                c: 0.0,
+                d: 0.0,
+                ..acc.unwrap_or(cs_css::transform::Mat::IDENTITY)
+            }),
+            cs_layout::Xf::M(t) => Some(acc.map_or(t, |a| a.mul(&t))),
+        };
         if f.node == Some(n) && !matches!(f.kind, cs_layout::FragKind::Marker { .. }) {
             let (dx, dy) = if fixed { (0.0, 0.0) } else { (sx, sy) };
             kinds.push(matches!(f.kind, cs_layout::FragKind::Text { .. }));
-            out.push([
-                (f.rect.x - dx) as f64,
-                (f.rect.y - dy) as f64,
-                f.rect.w as f64,
-                f.rect.h as f64,
-            ]);
+            let (x, y, w, h) = match acc {
+                None => (f.rect.x, f.rect.y, f.rect.w, f.rect.h),
+                Some(m) => {
+                    let (x0, y0, x1, y1) = m.bounds(f.rect.x, f.rect.y, f.rect.w, f.rect.h);
+                    (x0, y0, x1 - x0, y1 - y0)
+                }
+            };
+            out.push([(x - dx) as f64, (y - dy) as f64, w as f64, h as f64]);
         }
+        // a scrolled box shows its children moved by minus its offset
+        let cacc = if f.scroll != (0.0, 0.0) {
+            let t = cs_css::transform::Mat::translate(-f.scroll.0, -f.scroll.1);
+            Some(acc.map_or(t, |a| a.mul(&t)))
+        } else {
+            acc
+        };
         for c in &f.children {
-            rec(c, n, fixed, sx, sy, out, kinds);
+            rec(
+                c,
+                n,
+                fixed,
+                if c.fixed { acc } else { cacc },
+                sx,
+                sy,
+                out,
+                kinds,
+            );
         }
     }
     if let Some(r) = &page.layout.root {
@@ -1306,6 +1338,7 @@ fn fragment_rects(page: &Page, n: NodeId) -> Vec<[f64; 4]> {
             r,
             n,
             false,
+            None,
             page.scroll_x,
             page.scroll_y,
             &mut out,
@@ -1351,7 +1384,14 @@ fn n_box(vm: &mut Vm, c: &Call) -> JsResult {
     p.layout.walk(&mut |f| {
         if found.is_none() && f.node == Some(n) {
             let pb = f.padding_box();
-            let ov = f.overflow_rect();
+            // a scroll container's scroll size is what it can scroll over
+            let (sw, sh) = if f.is_scroll_container() {
+                let (mx, my) = f.max_scroll();
+                (pb.w + mx, pb.h + my)
+            } else {
+                let ov = f.overflow_rect();
+                (ov.w.max(pb.w), ov.h.max(pb.h))
+            };
             found = Some([
                 f.rect.x as f64,
                 f.rect.y as f64,
@@ -1359,8 +1399,8 @@ fn n_box(vm: &mut Vm, c: &Call) -> JsResult {
                 f.rect.h as f64,
                 pb.w as f64,
                 pb.h as f64,
-                ov.w.max(pb.w) as f64,
-                ov.h.max(pb.h) as f64,
+                sw as f64,
+                sh as f64,
                 f.border[3] as f64,
                 f.border[0] as f64,
             ]);
@@ -1414,6 +1454,36 @@ fn n_scroll_to(vm: &mut Vm, c: &Call) -> JsResult {
     p.clamp_scroll(vw, vh);
     p.paint_dirty = true;
     Ok(Value::Undefined)
+}
+
+/// `[scrollLeft, scrollTop, maxLeft, maxTop]` of a scroll container, or
+/// null for any other element.
+fn n_el_scroll(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    flush(vm);
+    let p = page_mut(vm);
+    Ok(match p.layout.scroll_info(n) {
+        Some(i) => {
+            let v = [
+                i.offset.0 as f64,
+                i.offset.1 as f64,
+                i.max.0 as f64,
+                i.max.1 as f64,
+            ];
+            nums(vm, &v)
+        }
+        None => Value::Null,
+    })
+}
+
+/// Scroll a scroll container to (x, y); NaN keeps that coordinate.
+fn n_el_scroll_to(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let x = arg_num(vm, c, 1)?;
+    let y = arg_num(vm, c, 2)?;
+    flush(vm);
+    let moved = page_mut(vm).scroll_element(n, x, y);
+    Ok(Value::Bool(moved))
 }
 
 fn n_hit(vm: &mut Vm, c: &Call) -> JsResult {
@@ -2140,6 +2210,8 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("box", 1, n_box),
         ("viewport", 0, n_viewport),
         ("scrollTo", 2, n_scroll_to),
+        ("elScroll", 1, n_el_scroll),
+        ("elScrollTo", 3, n_el_scroll_to),
         ("hit", 2, n_hit),
         ("computed", 3, n_computed),
         ("title", 0, n_title),

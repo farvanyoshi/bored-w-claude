@@ -565,8 +565,8 @@ name is:
 | A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing (A2, done), benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each) | done (§4.7). TDZ: test262 35,135 → 35,263 files (+128, 93.5% → 93.8%). `with` and direct `eval`: 37,845 → 38,211 files (+366, 96.1% → 97.0%), `language` 96.6% → 98.0%, `annexB` 95.6% → 98.7%, no file regressed | L |
-| 5 | Inner scrolling, then CSS grid | §4.6 (1–2) | L |
-| 6 | Transforms, SVG, WebP | §4.6 (3–5) | L |
+| 5 | Inner scrolling and CSS grid (done) | §4.6 (1–2) | L |
+| 6 | SVG, WebP (transforms done) | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
 | 8 | Golden tests, performance, final docs | §4.8 | M |
 
@@ -698,70 +698,40 @@ M10 (polish).
 These are independent; take them in this order. Pages that need them work
 in the CEF engine meanwhile (`E` toggles engines).
 
-**1. Inner scrolling** (`overflow: auto|scroll` elements). Highest value:
-real sites put content in scroll containers.
-- **Layout.**
-  - Fragments for scroll containers already clip
-    (`crates/cs-layout/src/fragment.rs`, "Clips descendants to the padding
-    box").
-  - Record each container's scrollable overflow size, which is the union of
-    descendant fragment rects.
-- **Page.** Add `scroll_offsets: HashMap<NodeId, (f32, f32)>`.
-- **Paint** (`crates/cs-paint`): translate children of scrolled containers
-  by the negative offset, and draw thin scrollbars.
-- **Hit testing:** account for the offsets: `TabCore::hit` in `tab.rs`
-  calls `cs_layout`'s `hit_test(x, y, scroll_y)` (`fragment.rs`), which
-  needs per-container offsets.
-- **Wheel and keys** scroll the innermost scrollable ancestor under the
-  pointer that can still move in that direction, then the page.
-- **JS:**
-  - `scrollTop`/`scrollLeft` get/set, `scrollTo`/`scrollBy` on elements;
-  - `scrollWidth`/`scrollHeight` (natives exist for page-level scroll; add
-    per-element ones);
-  - a `scroll` event on the element (not bubbling).
-- **Tests:** a layout test for overflow size; a cs-native test that wheels
-  inside a scroll box and checks `scrollTop` and the pixels.
+**1. Inner scrolling (done).** Layout: `Fragment::scroll`,
+`max_scroll`, `scrollable_overflow`, `LayoutResult::apply_scroll` and
+`scroll_info`; `hit_test` and `element_boxes` follow the offsets. Page:
+`scroll_offsets` (re-applied after each relayout), `scroll_element`, and
+`scrolled_elements` for the element `scroll` events. Paint: the children of
+a scrolled box are moved (layers carry their offset) and thin overlay
+thumbs are drawn. Input: the wheel and keys scroll the innermost
+scrollable container that can still move, then the page. JS:
+`scrollTop`/`scrollLeft` get and set, `scrollTo`/`scrollBy`/`scroll` on
+elements, `scrollWidth`/`scrollHeight`, the non-bubbling element `scroll`
+event, scroll-aware `getBoundingClientRect` and `elementFromPoint`.
+Still missing: dragging the thumbs, `scrollIntoView` inside containers,
+scrollbar gutters (layout space), `scroll-behavior: smooth`, and
+`position: sticky`.
 
-**2. CSS grid.**
-- **Parsing.** cs-css already parses `display: grid|inline-grid` and the
-  gaps (`crates/cs-css/src/style.rs`). Add:
-  - `grid-template-columns`/`rows` track lists: `px`/`%`/`fr`/`auto`/
-    `min-content`/`max-content`/`minmax()`/`repeat(n | auto-fill |
-    auto-fit, …)`, and named lines;
-  - `grid-template-areas`, `grid-template`/`grid` shorthands (the common
-    forms);
-  - `grid-auto-rows`/`columns`, `grid-auto-flow` (row/column/dense);
-  - `grid-row`/`grid-column`/`grid-area` (line numbers, negative lines,
-    `span n`, area names);
-  - `justify-items`/`align-items`/`justify-self`/`align-self`/
-    `justify-content`/`align-content` (some may exist for flex).
-- **Layout:** a new `crates/cs-layout/src/grid.rs`, modelled on `flex.rs`.
-  Today `block.rs` (~line 135) treats grid like block; dispatch to grid
-  there. Algorithm (simplified spec):
-  1. explicit grid from the templates;
-  2. place items: explicit placements first, then the auto-placement
-     cursor;
-  3. size tracks: fixed sizes; intrinsic tracks from item min/max-content
-     contributions (`intrinsic.rs`); then distribute free space to `fr`
-     tracks; `auto` tracks stretch;
-  4. lay out each item in its area with the alignment rules;
-  5. the grid container's height comes from the row tracks.
-- **Tests:** in `crates/cs-layout/src/tests.rs`, with numeric fragment
-  assertions like the flex tests.
+**2. CSS grid (done).** `cs-css/src/grid.rs` parses the grid properties
+and shorthands; `cs-layout/src/grid.rs` places items (line placement with
+named lines and areas, then the auto-placement algorithm, sparse or dense,
+row or column flow) and runs the track sizing algorithm of CSS Grid 1 §12
+(intrinsic contributions, spanning items, maximize, `fr`, stretch), then
+aligns items and tracks. Tests: `cs-layout/src/grid_tests.rs`, parser
+tests in `cs-css/src/grid.rs`. Still missing: subgrid, baseline alignment,
+grid-area containing blocks for absolutely positioned children, `auto-fill`
+counts from `min-width`/`max-width` when the size is indefinite, and
+masonry.
 
-**3. Transforms.**
-- Parse `transform` (`translate[X|Y]`, `scale[X|Y]`, `rotate`, `skew[X|Y]`,
-  `matrix`; 2D only) and `transform-origin` into a computed 2D affine
-  matrix. `cascade.rs` currently tells `@supports` that `transform` is supported, without parsing it.
-- **Paint:**
-  - translation-only transforms just offset the subtree;
-  - general matrices render the subtree into an offscreen `Frame` (a
-    layer), then resample it with the inverse matrix and bilinear
-    filtering (extend `cs-gfx`).
-- A transformed element creates a stacking context.
-- **Hit testing:** apply the inverse matrix.
-- **`getBoundingClientRect`:** returns the transformed bounding box.
-- Skip 3D transforms and `perspective`.
+**3. Transforms (done).** `cs-css/src/transform.rs` parses `transform`
+(2D functions; 3D ones reduced to their 2D projection), `transform-origin`
+and `translate`/`rotate`/`scale` into an affine matrix. Layout exposes it
+per fragment (`Fragment::transform`) and uses it for overflow, hit testing
+and `element_boxes`/`getBoundingClientRect`; cs-paint offsets translated
+subtrees and resamples everything else from an offscreen buffer (see the
+cs-paint README). Still missing: 3D transforms, `perspective`,
+`transform-box`, transitions/animations of transforms.
 
 **4. SVG** (inline `<svg>` and `<img src=…svg>`; today both are empty
 boxes, see `crates/cs-layout/src/boxes.rs` ~line 504).
@@ -1119,7 +1089,7 @@ the pages now match.
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
 | W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Left (not drawn): text, `use`/`defs`/`symbol`, gradients and patterns, clipPath, masks, filters, markers, dashes | dom/innerhtml, paint/images | done |
-| W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). Left: stretchy/large operators, `mroot`, `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
+| W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). mroot and vertically stretchy fences added later (fences drawn as strokes, no MATH-table variants). Left: large operators, horizontal stretching, `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
 | W8 | **Fixed** (fixed: `template.content` is a detached fragment (`Document::template_contents`), the tree builder has an "in template" mode). Was: `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
 | W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |
@@ -1128,7 +1098,7 @@ the pages now match.
 | W13 | fixed: `1ex` is the font's x-height (OS/2 `sxHeight`, else the 'x' glyph) | layout/units | done |
 | W14 | fixed: sub/super shifts are size/5+1 and size/3+1; ascent and descent are whole pixels, half-leading floored above | layout/line-height | done |
 | W15 | fixed (same whole-pixel font metrics and floored half-leading as W14) | paint/backgrounds, paint/borders | done |
-| W16 | ~~gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns~~ fixed: radial gradients, `to <corner>` angles, premultiplied stops, `background-clip`/`-origin`, Blink's dark/light shades and two-half ridge/groove, dotted dots and dashes with Blink's gap fitting; pixel lines removed (mean 2.59 → 0.48 and 2.02 → 0.64); left: conic and repeating gradients, px colour stops, mitred corners between differently coloured sides | paint/backgrounds, paint/borders | done |
+| W16 | ~~gradients, content-box backgrounds, `ridge`/`groove`, dotted and dashed patterns~~ fixed: radial gradients, `to <corner>` angles, premultiplied stops, `background-clip`/`-origin`, Blink's dark/light shades and two-half ridge/groove, dotted dots and dashes with Blink's gap fitting; pixel lines removed (mean 2.59 → 0.48 and 2.02 → 0.64); conic, repeating and px-stop gradients added later; mitred corners between differently coloured solid sides added later | paint/backgrounds, paint/borders | done |
 | W17 | ~~broken image with alt text keeps its size~~ fixed (shrink-to-fit inline-block with the text and 16px for the icon); ~~the broken-image icon is not drawn~~ fixed (a procedural 16×16 icon in cs-paint). ~~the pixelated 2×2 image is blurred~~ fixed (`image-rendering` parsed and inherited in cs-css; `pixelated`/`crisp-edges` sample nearest-neighbour in cs-gfx). The teal svg is drawn now (W6): 0.12% of pixels differ, mean 0.06, where it was 0.80%; the pixels line was already removed | paint/images | done |
 | W18 | **Fixed** (fixed: `el.style` keeps longhands (shorthands expand and compose again), `cssText` is re-serialized with `;`). Was: CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |

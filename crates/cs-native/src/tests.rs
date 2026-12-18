@@ -686,6 +686,48 @@ fn form_reset_restores_defaults() {
 }
 
 #[test]
+fn clicking_a_reset_button_fires_a_cancelable_reset_event() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<body style="margin:0"><form id=f><input id=a name=a value=1><button id=b type=reset style="width:80px;height:30px">r</button><input id=i type=reset style="width:80px;height:30px"></form><button id=ext type=reset form=f style="width:80px;height:30px">e</button><form id=g onreset="log.push('onreset')"><input id=k name=k value=2><button id=gb type=reset style="width:80px;height:30px">r</button></form>
+<script>
+var log = [];
+var f = document.getElementById('f'), g = document.getElementById('g');
+f.addEventListener('reset', e => log.push('reset ' + e.cancelable + ' ' + f.a.value));
+g.addEventListener('reset', e => { log.push('g reset'); e.preventDefault(); });
+</script>"#,
+    )]);
+    // the button: the event is seen with the old values, then values reset
+    h.js("f.a.value = 'x'");
+    h.click("#b");
+    assert_eq!(h.js("log.join('|')"), "reset true x");
+    assert_eq!(h.js("f.a.value"), "1");
+    // an <input type=reset>
+    h.js("f.a.value = 'y'");
+    h.click("#i");
+    assert_eq!(
+        h.js("log.join('|') + '/' + f.a.value"),
+        "reset true x|reset true y/1"
+    );
+    // a button outside the form, associated with form=
+    h.js("f.a.value = 'z'");
+    h.click("#ext");
+    assert_eq!(h.js("log.length + ' ' + f.a.value"), "3 1");
+    // a canceled reset event leaves the form alone
+    h.js("g.k.value = 'kept'");
+    h.click("#gb");
+    assert_eq!(
+        h.js("g.k.value + ' ' + log[log.length - 1]"),
+        "kept g reset"
+    );
+    assert_eq!(
+        h.js("log.includes('onreset')"),
+        "true",
+        "the onreset attribute runs"
+    );
+}
+
+#[test]
 fn input_value_sanitization() {
     let mut h = H::open(&[("index.html", "<body></body>")]);
     let t = "var t = (type, v) => { const x = document.createElement('input'); x.type = type; x.value = v; return x.value; };";
@@ -3188,4 +3230,117 @@ fn scripts_in_templates_and_has_in_the_page() {
         h.js("[...document.querySelectorAll('li:has(> b)')].map(e => e.id).join()"),
         "a"
     );
+}
+
+#[test]
+fn css_transforms_in_geometry_and_clicks() {
+    let page = r#"<!doctype html><body style="margin:0">
+<div id="r" style="position:absolute;left:100px;top:100px;width:100px;height:20px;transform:rotate(90deg);background:red"></div>
+<div id="t" style="position:absolute;left:300px;top:100px;width:50px;height:50px;transform:translate(10px,20px) scale(2)"></div>
+<script>window.log = [];
+document.getElementById('r').addEventListener('click', () => log.push('r'));</script>"#;
+    let mut h = H::open(&[("index.html", page)]);
+    let rect = |h: &mut H, id: &str| {
+        h.js(&format!(
+            "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(); }})()"
+        ))
+    };
+    // 100x20 turned about (150, 110): 20 wide, 100 tall
+    assert_eq!(rect(&mut h, "r"), "140,60,20,100");
+    // 50x50 doubled about its centre and moved
+    assert_eq!(rect(&mut h, "t"), "285,95,100,100");
+    // layout metrics are not transformed
+    assert_eq!(
+        h.js("(() => { const e = document.getElementById('r'); return [e.offsetWidth, e.offsetHeight, e.offsetLeft, e.offsetTop].join(); })()"),
+        "100,20,100,100"
+    );
+    // a click on the rotated box's new area lands on it, one on its old area does not
+    assert_eq!(
+        h.js("document.elementFromPoint(150, 70).id + ',' + (document.elementFromPoint(105, 110) || {id: 'none'}).id"),
+        "r,none"
+    );
+    h.click("#r");
+    assert_eq!(h.js("log.join()"), "r");
+}
+
+/// Inner scrolling: the wheel scrolls the innermost scroll container under
+/// the pointer until it can't move, then the page; scripts read and set the
+/// offsets; the content is painted and hit-tested where it scrolled to; the
+/// element gets `scroll` events that don't bubble.
+#[test]
+fn inner_scrolling_with_the_wheel_keys_and_scripts() {
+    let page = r#"<!doctype html><body style="margin:0;height:3000px">
+<div id="box" style="position:absolute;left:0;top:0;width:200px;height:100px;overflow:auto">
+<div id="a" style="height:100px;background:rgb(255,0,0)"></div>
+<div id="b" style="height:100px;background:rgb(0,0,255)"></div>
+<div id="c" style="height:200px;background:rgb(0,255,0)"></div></div>
+<div id="hid" style="position:absolute;left:300px;top:0;width:100px;height:100px;overflow:hidden">
+<div style="height:300px"></div></div>
+<script>for (const id of ['box', 'a', 'b', 'c', 'hid']) window[id] = document.getElementById(id);
+window.ev = 0; window.bubbled = 0;
+box.addEventListener('scroll', () => ev++);
+document.addEventListener('scroll', () => bubbled++, true);
+window.pageEv = 0; addEventListener('scroll', e => { if (e.target === document) pageEv++; });</script>"#;
+    let mut h = H::open(&[("index.html", page)]);
+    let px = |h: &H, x: u32, y: u32| -> [u8; 3] {
+        let f = h.tab.frame();
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
+    };
+    let wheel = |h: &mut H, x: f32, y: f32, dy: i32| {
+        h.mouse(MouseKind::Wheel { dx: 0, dy }, x, y, 0);
+    };
+    // 400px of content in a 100px box
+    assert_eq!(
+        h.js("[box.scrollTop, box.scrollHeight, box.clientHeight, box.scrollWidth].join()"),
+        "0,400,100,200"
+    );
+    h.wait("first paint", |h| px(h, 50, 50) == [255, 0, 0]);
+
+    // one notch (100px) scrolls the box, not the page
+    wheel(&mut h, 50.0, 50.0, 1);
+    assert_eq!(h.js("box.scrollTop + ',' + scrollY"), "100,0");
+    h.wait("the box to repaint", |h| px(h, 50, 50) == [0, 0, 255]);
+    h.wait_js("ev", "1");
+    // the event did not bubble to the page's listeners (capture still sees it)
+    assert_eq!(h.js("pageEv"), "0");
+    // geometry and hit testing follow the content
+    assert_eq!(h.js("document.elementFromPoint(50, 50).id"), "b");
+    assert_eq!(h.js("b.getBoundingClientRect().top"), "0");
+    assert_eq!(h.js("c.getBoundingClientRect().top"), "100");
+
+    // at the end of the box the wheel scrolls the page
+    wheel(&mut h, 50.0, 50.0, 1);
+    wheel(&mut h, 50.0, 50.0, 1);
+    assert_eq!(h.js("box.scrollTop + ',' + scrollY"), "300,0");
+    wheel(&mut h, 50.0, 50.0, 1);
+    assert_eq!(h.js("box.scrollTop + ',' + scrollY"), "300,100");
+    h.js("scrollTo(0, 0)");
+
+    // scripts: scrollTop, scrollTo with options, scrollBy, clamping
+    assert_eq!(
+        h.js("box.scrollTop = 50; const t1 = box.scrollTop; box.scrollTo({top: 9999}); const t2 = box.scrollTop; box.scrollBy(0, -100); [t1, t2, box.scrollTop].join()"),
+        "50,300,200"
+    );
+    assert_eq!(h.js("box.scrollTop = -5; box.scrollTop"), "0");
+    h.wait_js("ev > 1", "true");
+
+    // overflow:hidden scrolls by script only: the wheel goes to the page
+    wheel(&mut h, 350.0, 50.0, 1);
+    assert_eq!(h.js("hid.scrollTop + ',' + scrollY"), "0,100");
+    assert_eq!(h.js("hid.scrollTop = 20; hid.scrollTop"), "20");
+    h.js("scrollTo(0, 0)");
+
+    // the arrow keys scroll the box that was clicked last
+    h.mouse(MouseKind::Down(MouseButton::Left), 50.0, 50.0, 1);
+    h.mouse(MouseKind::Up(MouseButton::Left), 50.0, 50.0, 1);
+    h.key(Key::Down);
+    assert_eq!(h.js("box.scrollTop + ',' + scrollY"), "40,0");
+
+    // a relayout keeps the offset, clamped to the new content
+    assert_eq!(h.js("box.scrollTop = 300; box.scrollTop"), "300");
+    h.js("c.style.height = '0px'");
+    h.wait_js("box.scrollTop", "100");
+    // non-scroll containers don't scroll
+    assert_eq!(h.js("a.scrollTop = 10; a.scrollTop"), "0");
 }

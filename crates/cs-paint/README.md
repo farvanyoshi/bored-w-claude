@@ -21,5 +21,20 @@ drawing goes through `cs-gfx`.
 offscreen group compositing, so where content inside one translucent
 element overlaps itself it blends differently from Chromium.
 
-**Next:** transformed layers and scrolled containers (HANDOFF.md §4.6).
+**Transforms.** A transformed box is a stacking context. A pure
+translation just offsets its subtree. Any other matrix paints the subtree
+(text and images included) into an offscreen buffer, twice, over black and
+over white, which recovers premultiplied colour and alpha; the buffer is
+then resampled through the inverse matrix with bilinear filtering. The
+buffer covers only the part that can reach the visible area and is capped
+(`MAX_OFFSCREEN_PIXELS`, `MAX_OFFSCREEN_SIDE`, and the `cs-mem` budget);
+past the cap it is rendered at a lower resolution. Singular, infinite or
+huge matrices paint nothing.
+
+**Scroll containers.** The children of a scrolled box are painted moved
+by minus its offset (`Fragment::scroll`): in-flow content through the
+painter's offset, layers through the offset recorded when they are
+collected. Fixed boxes are not moved. A container the user can scroll
+and that overflows gets thin overlay scrollbar thumbs (no layout space
+is reserved, as with overlay scrollbars).
 `cargo test -p cs-paint`.
