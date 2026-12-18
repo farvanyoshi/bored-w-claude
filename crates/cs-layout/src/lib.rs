@@ -63,6 +63,18 @@ pub struct LayoutResult {
     pub background_node: Option<NodeId>,
 }
 
+/// What [`LayoutResult::scroll_info`] reports about a scroll container.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollInfo {
+    pub offset: (f32, f32),
+    /// The largest offsets in x and y.
+    pub max: (f32, f32),
+    /// Scrollable by the user (wheel, keys) in x and y: `auto` or `scroll`.
+    pub user: (bool, bool),
+    /// The padding box (unscrolled document coordinates).
+    pub padding_box: Rect,
+}
+
 impl LayoutResult {
     pub fn empty() -> LayoutResult {
         LayoutResult {
@@ -84,6 +96,56 @@ impl LayoutResult {
         if let Some(r) = &self.root {
             r.walk(f);
         }
+    }
+
+    /// Set the scroll offsets of scroll containers from `offsets` (by
+    /// element), clamped to what each can scroll; the clamped values are
+    /// written back, and entries for elements that are no longer scroll
+    /// containers are dropped.
+    pub fn apply_scroll(&mut self, offsets: &mut HashMap<NodeId, (f32, f32)>) {
+        fn rec(
+            f: &mut Fragment,
+            offsets: &mut HashMap<NodeId, (f32, f32)>,
+            seen: &mut Vec<NodeId>,
+        ) {
+            if let (Some(n), true) = (f.node, f.is_scroll_container()) {
+                if let Some(o) = offsets.get_mut(&n) {
+                    let (mx, my) = f.max_scroll();
+                    *o = (o.0.clamp(0.0, mx), o.1.clamp(0.0, my));
+                    f.scroll = *o;
+                    seen.push(n);
+                } else {
+                    f.scroll = (0.0, 0.0);
+                }
+            }
+            for c in &mut f.children {
+                rec(c, offsets, seen);
+            }
+        }
+        if offsets.is_empty() {
+            return;
+        }
+        let mut seen = Vec::new();
+        if let Some(r) = &mut self.root {
+            rec(r, offsets, &mut seen);
+        }
+        offsets.retain(|n, _| seen.contains(n));
+    }
+
+    /// The scroll state of element `n` if it is a scroll container.
+    pub fn scroll_info(&self, n: NodeId) -> Option<ScrollInfo> {
+        let mut out = None;
+        self.walk(&mut |f| {
+            if out.is_none() && f.node == Some(n) && f.is_scroll_container() {
+                out = Some(ScrollInfo {
+                    offset: f.scroll,
+                    max: f.max_scroll(),
+                    user: f.user_scrollable(),
+                    padding_box: f.padding_box(),
+                });
+            }
+        });
+        out
     }
 
     /// Bounding boxes of every element that produced fragments (text
@@ -121,8 +183,17 @@ impl LayoutResult {
                         .or_insert((r, fixed));
                 }
             }
+            // a scrolled box shows its children moved by minus its offset
+            let cacc = if f.scroll != (0.0, 0.0) {
+                Some(
+                    acc.unwrap_or(Mat::IDENTITY)
+                        .mul(&Mat::translate(-f.scroll.0, -f.scroll.1)),
+                )
+            } else {
+                acc
+            };
             for c in &f.children {
-                rec(c, fixed, acc, m);
+                rec(c, fixed, if c.fixed { acc } else { cacc }, m);
             }
         }
         if let Some(r) = &self.root {

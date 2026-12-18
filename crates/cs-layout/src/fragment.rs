@@ -183,6 +183,9 @@ pub struct Fragment {
     pub fixed: bool,
     /// Positioned (relative/absolute/fixed/sticky): painted in a later layer.
     pub positioned: bool,
+    /// Scroll offset of a scroll container: its children are shown moved
+    /// by minus this. Set by the embedder ([`crate::LayoutResult::apply_scroll`]).
+    pub scroll: (f32, f32),
 }
 
 impl Fragment {
@@ -210,6 +213,7 @@ impl Fragment {
             clip: false,
             fixed: false,
             positioned: false,
+            scroll: (0.0, 0.0),
         }
     }
 
@@ -276,6 +280,50 @@ impl Fragment {
         }
     }
 
+    /// A scroll container: an element box that clips its content
+    /// (`overflow: hidden | auto | scroll`; `clip` is not scrollable).
+    pub fn is_scroll_container(&self) -> bool {
+        use cs_css::style::Overflow;
+        self.clip
+            && self.node.is_some()
+            && matches!(self.kind, FragKind::Box)
+            && (self.style.overflow_x != Overflow::Clip || self.style.overflow_y != Overflow::Clip)
+    }
+
+    /// Whether the user can scroll this box horizontally and vertically
+    /// (`overflow: auto | scroll`; `hidden` scrolls only by script).
+    pub fn user_scrollable(&self) -> (bool, bool) {
+        use cs_css::style::Overflow;
+        let u = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
+        (u(self.style.overflow_x), u(self.style.overflow_y))
+    }
+
+    /// The scrollable overflow of a scroll container, in unscrolled
+    /// document coordinates: its padding box and everything its in-flow
+    /// and positioned descendants reach (through their transforms).
+    pub fn scrollable_overflow(&self) -> Rect {
+        let mut r = self.padding_box();
+        for c in &self.children {
+            if !c.fixed {
+                r = r.union(&c.overflow_in_parent());
+            }
+        }
+        r
+    }
+
+    /// How far a scroll container can scroll right and down.
+    pub fn max_scroll(&self) -> (f32, f32) {
+        if !self.is_scroll_container() {
+            return (0.0, 0.0);
+        }
+        let o = self.scrollable_overflow();
+        let pb = self.padding_box();
+        (
+            (o.right() - pb.right()).max(0.0),
+            (o.bottom() - pb.bottom()).max(0.0),
+        )
+    }
+
     /// Bounding box of this fragment and all descendants (that aren't clipped away).
     /// A transformed box reports the bounds of its transformed overflow.
     pub fn overflow_rect(&self) -> Rect {
@@ -324,8 +372,9 @@ impl Fragment {
         for pass in [true, false] {
             for c in self.children.iter().rev() {
                 if c.positioned == pass {
-                    let cx = if c.fixed { x } else { px };
-                    let cy = if c.fixed { y } else { py };
+                    // children of a scrolled box are shown moved up and left
+                    let cx = if c.fixed { x } else { px + self.scroll.0 };
+                    let cy = if c.fixed { y } else { py + self.scroll.1 };
                     if let Some(n) = c.hit_test(cx, cy, scroll_y) {
                         return Some(n);
                     }

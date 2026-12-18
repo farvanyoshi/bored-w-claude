@@ -562,7 +562,7 @@ name is:
 | A1–A4 | Audit follow-ups: test262 failure report (A1, done), fuzzing (A2, done), benchmarks (A3, done), differential suite against Chromium (A4, done) | §4.9 | L |
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each). TDZ done (§4.7): test262 35,135 → 35,263 files (+128, 93.5% → 93.8%), `language` 94.8% → 95.3%, no regressions; `eval` and `with` are still to do | §4.7 | L |
-| 5 | Inner scrolling (CSS grid done) | §4.6 (1–2) | L |
+| 5 | Inner scrolling and CSS grid (done) | §4.6 (1–2) | L |
 | 6 | SVG, WebP (transforms done) | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
 | 8 | Golden tests, performance, final docs | §4.8 | M |
@@ -695,29 +695,20 @@ M10 (polish).
 These are independent; take them in this order. Pages that need them work
 in the CEF engine meanwhile (`E` toggles engines).
 
-**1. Inner scrolling** (`overflow: auto|scroll` elements). Highest value:
-real sites put content in scroll containers.
-- **Layout.**
-  - Fragments for scroll containers already clip
-    (`crates/cs-layout/src/fragment.rs`, "Clips descendants to the padding
-    box").
-  - Record each container's scrollable overflow size, which is the union of
-    descendant fragment rects.
-- **Page.** Add `scroll_offsets: HashMap<NodeId, (f32, f32)>`.
-- **Paint** (`crates/cs-paint`): translate children of scrolled containers
-  by the negative offset, and draw thin scrollbars.
-- **Hit testing:** account for the offsets: `TabCore::hit` in `tab.rs`
-  calls `cs_layout`'s `hit_test(x, y, scroll_y)` (`fragment.rs`), which
-  needs per-container offsets.
-- **Wheel and keys** scroll the innermost scrollable ancestor under the
-  pointer that can still move in that direction, then the page.
-- **JS:**
-  - `scrollTop`/`scrollLeft` get/set, `scrollTo`/`scrollBy` on elements;
-  - `scrollWidth`/`scrollHeight` (natives exist for page-level scroll; add
-    per-element ones);
-  - a `scroll` event on the element (not bubbling).
-- **Tests:** a layout test for overflow size; a cs-native test that wheels
-  inside a scroll box and checks `scrollTop` and the pixels.
+**1. Inner scrolling (done).** Layout: `Fragment::scroll`,
+`max_scroll`, `scrollable_overflow`, `LayoutResult::apply_scroll` and
+`scroll_info`; `hit_test` and `element_boxes` follow the offsets. Page:
+`scroll_offsets` (re-applied after each relayout), `scroll_element`, and
+`scrolled_elements` for the element `scroll` events. Paint: the children of
+a scrolled box are moved (layers carry their offset) and thin overlay
+thumbs are drawn. Input: the wheel and keys scroll the innermost
+scrollable container that can still move, then the page. JS:
+`scrollTop`/`scrollLeft` get and set, `scrollTo`/`scrollBy`/`scroll` on
+elements, `scrollWidth`/`scrollHeight`, the non-bubbling element `scroll`
+event, scroll-aware `getBoundingClientRect` and `elementFromPoint`.
+Still missing: dragging the thumbs, `scrollIntoView` inside containers,
+scrollbar gutters (layout space), `scroll-behavior: smooth`, and
+`position: sticky`.
 
 **2. CSS grid (done).** `cs-css/src/grid.rs` parses the grid properties
 and shorthands; `cs-layout/src/grid.rs` places items (line placement with

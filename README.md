@@ -126,11 +126,13 @@ for a new tab, toolbar buttons, and the URL to edit it.
 `--engine native` (or `E` on any page) uses the from-scratch stack. Working
 now: HTML parsing per the WHATWG tree-construction rules; CSS cascade with
 `@media`/`@supports`/`@import`, `var()`, `calc()`, nesting; block, inline,
-float, flexbox, grid, table and absolute/fixed layout; 2D CSS transforms; PNG/JPEG/GIF/BMP images,
+float, flexbox, grid, table and absolute/fixed layout; 2D CSS transforms;
+scrolling inside `overflow: auto | scroll` boxes (wheel, keys, scripts);
+PNG/JPEG/GIF/BMP images,
 gradients, borders, text decorations, form controls; links, history,
 hover/cursor/status, typing into forms and GET/POST submission,
 find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
-Not yet: subgrid, most of SVG, WebP, 3D transforms and inner scrolling. Pages that
+Not yet: subgrid, most of SVG, WebP and 3D transforms. Pages that
 need these work in the Chromium engine — press `E` to compare.
 The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
 Find-in-page matches within one word only: a phrase with a space, or one
@@ -172,7 +174,9 @@ of about 80 primitives in Rust. It covers:
   `dataset` and inline `style`.
 - **Forms:** values, checkboxes, selects, submission.
 - **Layout and style:** layout queries (`getBoundingClientRect`, `offset*`,
-  `client*`, scrolling) and `getComputedStyle`.
+  `client*`, scrolling of the page and of scroll containers:
+  `scrollTop`/`scrollLeft`, `scrollTo`/`scrollBy`, `scrollWidth`/
+  `scrollHeight`, `scroll` events) and `getComputedStyle`.
 - **Events:** capture and bubbling, `preventDefault`, inline `on…`
   handlers.
 - **Timers:** `setTimeout`, `setInterval`, `requestAnimationFrame`.

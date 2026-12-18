@@ -205,6 +205,9 @@ struct Layer<'f> {
     fixed: bool,
     clip: Option<IRect>,
     context: bool,
+    /// The paint offset (`Painter::off`) in effect for the layer: scrolled
+    /// ancestors move it.
+    off: (f32, f32),
 }
 
 /// Is `f` painted as a layer (after the in-flow content, or as its own
@@ -275,6 +278,9 @@ struct Painter<'a, 'c> {
     off: (f32, f32),
 }
 
+/// The thickness of a scrollbar thumb (CSS px).
+const SCROLLBAR: f32 = 4.0;
+
 /// The most pixels an offscreen buffer for a transformed subtree may have.
 const MAX_OFFSCREEN_PIXELS: usize = 4_000_000;
 /// The widest or tallest an offscreen buffer may be.
@@ -318,7 +324,12 @@ pub fn paint(layout: &LayoutResult, frame: &mut Frame, o: &PaintOptions) {
 
 impl<'a, 'c> Painter<'a, 'c> {
     fn dev(&self, r: Rect, fixed: bool) -> RectF {
-        let (ox, oy) = self.origin(fixed);
+        self.dev_at(r, fixed, self.off)
+    }
+
+    /// [`Painter::dev`] under the paint offset `off`.
+    fn dev_at(&self, r: Rect, fixed: bool, off: (f32, f32)) -> RectF {
+        let (ox, oy) = self.origin_at(fixed, off);
         let s = self.o.scale;
         let x0 = ((r.x - ox) * s).round();
         let y0 = ((r.y - oy) * s).round();
@@ -329,12 +340,61 @@ impl<'a, 'c> Painter<'a, 'c> {
 
     /// The document point (CSS px) at the device origin.
     fn origin(&self, fixed: bool) -> (f32, f32) {
+        self.origin_at(fixed, self.off)
+    }
+
+    fn origin_at(&self, fixed: bool, off: (f32, f32)) -> (f32, f32) {
         let (sx, sy) = if fixed {
             (0.0, 0.0)
         } else {
             (self.o.scroll_x, self.o.scroll_y)
         };
-        (sx - self.off.0, sy - self.off.1)
+        (sx - off.0, sy - off.1)
+    }
+
+    /// Run `body` with the children of `f` moved by its scroll offset.
+    fn scrolled(&mut self, f: &Fragment, body: impl FnOnce(&mut Self)) {
+        if f.scroll == (0.0, 0.0) {
+            body(self);
+        } else {
+            let old = self.off;
+            self.off = (old.0 - f.scroll.0, old.1 - f.scroll.1);
+            body(self);
+            self.off = old;
+        }
+    }
+
+    /// Thin overlay scrollbar thumbs inside the padding box of a scroll
+    /// container that the user can scroll and that overflows.
+    fn scrollbars(&mut self, f: &Fragment, st: St) {
+        if !f.is_scroll_container() {
+            return;
+        }
+        let (ux, uy) = f.user_scrollable();
+        let (mx, my) = f.max_scroll();
+        let pb = f.padding_box();
+        let c = Color::rgba(0, 0, 0, (100.0 * st.alpha).round() as u8);
+        let thumb = |extent: f32, max: f32, at: f32| {
+            let len = (extent * extent / (extent + max)).clamp(extent.min(8.0), extent);
+            let pos = if max > 0.0 {
+                (extent - len) * (at / max).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (pos, len)
+        };
+        if uy && my > 0.5 && pb.h > 0.0 {
+            let (pos, len) = thumb(pb.h, my, f.scroll.1);
+            let r = Rect::new(pb.right() - SCROLLBAR - 1.0, pb.y + pos, SCROLLBAR, len);
+            let r = self.dev(r, st.fixed);
+            self.canvas.fill_rect(r, c);
+        }
+        if ux && mx > 0.5 && pb.w > 0.0 {
+            let (pos, len) = thumb(pb.w, mx, f.scroll.0);
+            let r = Rect::new(pb.x + pos, pb.bottom() - SCROLLBAR - 1.0, len, SCROLLBAR);
+            let r = self.dev(r, st.fixed);
+            self.canvas.fill_rect(r, c);
+        }
     }
 
     fn on_screen(&self, r: &RectF) -> bool {
@@ -353,6 +413,10 @@ impl<'a, 'c> Painter<'a, 'c> {
 
     fn clip_rect(&self, f: &Fragment, fixed: bool) -> IRect {
         self.dev(f.padding_box(), fixed).round_out()
+    }
+
+    fn clip_rect_at(&self, f: &Fragment, fixed: bool, off: (f32, f32)) -> IRect {
+        self.dev_at(f.padding_box(), fixed, off).round_out()
     }
 
     fn with_clip(&mut self, clip: Option<IRect>, body: impl FnOnce(&mut Self)) {
@@ -582,7 +646,9 @@ impl<'a, 'c> Painter<'a, 'c> {
         } else {
             clip
         };
-        self.collect(f, st.fixed, inner, &mut layers, &mut order);
+        let base = self.off;
+        let off = (base.0 - f.scroll.0, base.1 - f.scroll.1);
+        self.collect(f, st.fixed, inner, off, base, &mut layers, &mut order);
         layers.sort_by_key(|l| (l.z, l.order));
         self.with_clip(clip, |p| p.own(f, st));
         for l in layers.iter().filter(|l| l.z < 0) {
@@ -601,18 +667,29 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
     }
 
+    /// Collect the layers among the descendants of `f`, whose children
+    /// are painted under the offset `off`; `base` is the offset of the
+    /// stacking context (for fixed boxes, which scrolled ancestors don't
+    /// move).
+    #[allow(clippy::too_many_arguments)]
     fn collect<'f>(
         &self,
         f: &'f Fragment,
         fixed: bool,
         clip: Option<IRect>,
+        off: (f32, f32),
+        base: (f32, f32),
         out: &mut Vec<Layer<'f>>,
         order: &mut usize,
     ) {
         for c in &f.children {
             let cfixed = fixed || c.fixed;
-            // a fixed box isn't clipped by scrolled ancestors
-            let cclip = if c.fixed && !fixed { None } else { clip };
+            // a fixed box isn't clipped or moved by scrolled ancestors
+            let (cclip, coff) = if c.fixed && !fixed {
+                (None, base)
+            } else {
+                (clip, off)
+            };
             if is_layer(c) {
                 let context = c.style.z_index.is_some()
                     || c.style.opacity < 1.0
@@ -625,6 +702,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                     fixed: cfixed,
                     clip: cclip,
                     context,
+                    off: coff,
                 });
                 *order += 1;
                 if context {
@@ -632,11 +710,12 @@ impl<'a, 'c> Painter<'a, 'c> {
                 }
             }
             let inner = if c.clip {
-                Some(self.intersect(cclip, self.clip_rect(c, cfixed)))
+                Some(self.intersect(cclip, self.clip_rect_at(c, cfixed, coff)))
             } else {
                 cclip
             };
-            self.collect(c, cfixed, inner, out, order);
+            let noff = (coff.0 - c.scroll.0, coff.1 - c.scroll.1);
+            self.collect(c, cfixed, inner, noff, base, out, order);
         }
     }
 
@@ -645,6 +724,8 @@ impl<'a, 'c> Painter<'a, 'c> {
             fixed: l.fixed,
             alpha,
         };
+        let old = self.off;
+        self.off = l.off;
         if l.context {
             self.context(l.f, st, l.clip);
         } else {
@@ -653,6 +734,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 p.flow(l.f, st);
             });
         }
+        self.off = old;
     }
 
     /// A layer's own painting: backgrounds and borders, and the content of
@@ -672,10 +754,13 @@ impl<'a, 'c> Painter<'a, 'c> {
     fn flow(&mut self, f: &Fragment, st: St) {
         let clip = f.clip.then(|| self.clip_rect(f, st.fixed));
         self.with_clip(clip, |p| {
-            p.phase_blocks(f, st);
-            p.phase_floats(f, st);
-            p.phase_inline(f, st);
+            p.scrolled(f, |p| {
+                p.phase_blocks(f, st);
+                p.phase_floats(f, st);
+                p.phase_inline(f, st);
+            })
         });
+        self.scrollbars(f, st);
     }
 
     fn sub(&mut self, c: &Fragment, st: St, body: impl FnOnce(&mut Self, St)) {
@@ -686,7 +771,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         if c.clip {
             let r = self.clip_rect(c, st.fixed);
             self.canvas.push_clip(r);
-            body(self, st);
+            self.scrolled(c, |p| body(p, st));
             self.canvas.pop_clip();
         } else {
             body(self, st);
@@ -734,7 +819,10 @@ impl<'a, 'c> Painter<'a, 'c> {
             match &c.kind {
                 FragKind::Box if c.style.float != Float::None => {}
                 FragKind::Box if is_atomic(c) => self.atomic(c, st),
-                FragKind::Box => self.sub(c, st, |p, st| p.phase_inline(c, st)),
+                FragKind::Box => {
+                    self.sub(c, st, |p, st| p.phase_inline(c, st));
+                    self.scrollbars(c, cst);
+                }
                 FragKind::InlineBox => {
                     self.decorations(c, cst);
                     self.phase_inline(c, cst);
@@ -1690,6 +1778,20 @@ mod tests {
         scale: f32,
         scroll_y: f32,
     ) -> Frame {
+        render_scrolled(html, w, h, img, scale, scroll_y, &[])
+    }
+
+    /// [`render_at`], with the scroll containers of the given ids
+    /// scrolled to the given offsets.
+    fn render_scrolled(
+        html: &str,
+        w: u32,
+        h: u32,
+        img: Option<Arc<Raster>>,
+        scale: f32,
+        scroll_y: f32,
+        scrolls: &[(&str, (f32, f32))],
+    ) -> Frame {
         let doc = cs_html::parse_document(html, false);
         let ctx = MediaContext {
             width: w as f32,
@@ -1702,7 +1804,7 @@ mod tests {
             Some(r) => cs_layout::ImageState::Loaded(r.width as f32, r.height as f32),
             None => cs_layout::ImageState::Broken,
         };
-        let l = cs_layout::layout(
+        let mut l = cs_layout::layout(
             &doc,
             &styles,
             db(),
@@ -1710,6 +1812,11 @@ mod tests {
             w as f32 / scale,
             h as f32 / scale,
         );
+        let mut offs: HashMap<NodeId, (f32, f32)> = scrolls
+            .iter()
+            .map(|(id, o)| (doc.get_element_by_id(id).unwrap(), *o))
+            .collect();
+        l.apply_scroll(&mut offs);
         let mut frame = Frame::new(w, h);
         let images = |_: NodeId| img.clone();
         let nobg = |_: &str| None;
@@ -2709,5 +2816,40 @@ mod tests {
         );
         assert_eq!(extent(&f, [0, 160, 0]), Some((30, 40, 40, 60)));
         assert_eq!(count(&f, [0, 160, 0]), 200);
+    }
+
+    #[test]
+    fn scrolled_containers_move_their_content_and_layers() {
+        // 100x100 scroller at (0, 0): red 0..100, blue 100..200, then a
+        // relatively positioned green layer at 200..220; a fixed child; a
+        // static box outside below
+        let html = "<body style='margin:0'><div id=s style='width:100px;height:100px;overflow:auto'>\
+             <div style='height:100px;background:red'></div>\
+             <div style='height:100px;background:blue'></div>\
+             <div style='position:relative;height:20px;background:lime'></div>\
+             <div style='height:80px'></div>\
+             <div style='position:fixed;left:150px;top:0;width:10px;height:10px;background:orange'></div></div>\
+             <div style='height:20px;background:black'></div>";
+        let f = render_scrolled(html, 200, 150, None, 1.0, 0.0, &[("s", (0.0, 150.0))]);
+        // content moved up by 150: blue shows at 0..50, the layer at 50..70
+        assert_rgb(&f, 50, 20, [0, 0, 255], "blue scrolled up");
+        assert_rgb(&f, 50, 60, [0, 255, 0], "positioned layer scrolled with it");
+        assert_rgb(&f, 50, 90, [255, 255, 255], "empty content");
+        // nothing leaks out of the scroller, and what follows stays put
+        assert_rgb(&f, 50, 110, [0, 0, 0], "the next box");
+        assert_rgb(&f, 155, 5, [255, 165, 0], "fixed boxes don't scroll");
+        // a thumb: 100 * 100 / (100 + 200) = 33.3 long, at
+        // (100 - 33.3) * 150 / 200 = 50 down, 4px wide at the right edge
+        let t = rgb(&f, 97, 70);
+        assert!(t[0] < 200 && t[0] == t[1] && t[1] == t[2], "thumb {t:?}");
+        assert_rgb(&f, 97, 30, [0, 0, 255], "above the thumb");
+        assert_rgb(&f, 90, 70, [255, 255, 255], "beside the thumb");
+        // the same page unscrolled shows red, and overflow:hidden has no thumb
+        let g = render_scrolled(html, 200, 150, None, 1.0, 0.0, &[]);
+        assert_rgb(&g, 50, 20, [255, 0, 0], "unscrolled");
+        let hidden = html.replace("overflow:auto", "overflow:hidden");
+        let h = render_scrolled(&hidden, 200, 150, None, 1.0, 0.0, &[("s", (0.0, 150.0))]);
+        assert_rgb(&h, 50, 20, [0, 0, 255], "hidden scrolls too");
+        assert_rgb(&h, 97, 70, [255, 255, 255], "no thumb");
     }
 }

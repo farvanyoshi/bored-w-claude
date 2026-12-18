@@ -1403,3 +1403,45 @@ fn transforms_count_toward_scrollable_overflow() {
     );
     assert!(near(r.height, 100.0), "{}", r.height);
 }
+
+#[test]
+fn scroll_containers_report_their_scrollable_overflow() {
+    let (d, mut r) = lay(
+        "<body style='margin:0'><div id=s style='position:relative;width:100px;height:50px;overflow:auto;border:5px solid'>\
+         <div id=in style='width:300px;height:200px'></div>\
+         <div id=ab style='position:absolute;left:0;top:250px;width:10px;height:20px'></div>\
+         <div id=tf style='width:10px;height:10px;transform:translate(0,400px)'></div></div>\
+         <div id=h style='width:100px;height:50px;overflow:hidden'><div style='height:80px'></div></div>",
+        800.0,
+    );
+    let s = d.get_element_by_id("s").unwrap();
+    let i = r.scroll_info(s).unwrap();
+    // padding box (5, 5) 100x50; content reaches x 305 (the 300px block)
+    // and y 615 (the translated box: 5 + 200 + 400 + 10)
+    assert_eq!(i.user, (true, true));
+    assert!(near(i.max.0, 200.0) && near(i.max.1, 560.0), "{:?}", i.max);
+    assert!(near(i.padding_box.x, 5.0) && near(i.padding_box.h, 50.0));
+    // hidden scrolls by script only; a plain block is no scroll container
+    let hid = r.scroll_info(d.get_element_by_id("h").unwrap()).unwrap();
+    assert_eq!(hid.user, (false, false));
+    assert!(near(hid.max.1, 30.0));
+    assert!(r.scroll_info(d.get_element_by_id("in").unwrap()).is_none());
+    // offsets are clamped, written back, and move what the children show
+    let mut offs = std::collections::HashMap::from([(s, (50.0, 9999.0))]);
+    r.apply_scroll(&mut offs);
+    assert_eq!(offs[&s], (50.0, 560.0));
+    let mut offs = std::collections::HashMap::from([(s, (0.0, 240.0))]);
+    r.apply_scroll(&mut offs);
+    // the absolute child (document y 255..275) now shows at 15..35
+    let ab = d.get_element_by_id("ab");
+    assert_eq!(r.hit_test(8.0, 20.0, 0.0), ab);
+    let bx = boxes(&d, &r, "ab");
+    assert!(near(bx.y, 15.0), "{bx:?}");
+    // the layout itself and the document size don't change
+    assert!(near(frag(&d, &r, "ab").rect.y, 255.0));
+    // a node that stopped being a scroll container loses its entry
+    let n = d.get_element_by_id("in").unwrap();
+    let mut offs = std::collections::HashMap::from([(n, (1.0, 1.0))]);
+    r.apply_scroll(&mut offs);
+    assert!(offs.is_empty());
+}

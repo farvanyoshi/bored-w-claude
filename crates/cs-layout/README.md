@@ -62,8 +62,15 @@ size), `hit_test` maps points back through the inverse matrix, and
 `element_boxes` reports transformed bounds, as `getBoundingClientRect`
 does.
 
+**Scroll containers.** A fragment that clips (`overflow` other than
+`visible`/`clip`) is a scroll container: `Fragment::max_scroll` is how far
+its scrollable overflow (its padding box and its descendants' overflow)
+reaches past the padding box. The embedder keeps the offsets and copies
+them in with `LayoutResult::apply_scroll`; `hit_test` and `element_boxes`
+then see the children where they are shown. `scroll_info` reports one
+container's offset, range and whether the user may scroll it.
+
 **Missing (M9; plan in HANDOFF.md §4.6):**
-- inner scrolling: overflow containers clip but can't scroll;
 - grid: subgrid, baseline alignment (treated as start), grid areas as
   containing blocks of absolutely positioned children;
 - the rest of SVG (see above).
