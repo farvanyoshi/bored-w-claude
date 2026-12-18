@@ -611,6 +611,12 @@ pub(crate) struct Page {
     /// The scroll position scripts were last told about: a `scroll` event
     /// fires when the position moves away from it.
     pub scroll_fired: (f32, f32),
+    /// Scroll offsets of scroll containers (inner scrolling), by element;
+    /// copied into the layout after each relayout.
+    pub scroll_offsets: HashMap<NodeId, (f32, f32)>,
+    /// Elements that scrolled since scripts were last told: each gets a
+    /// `scroll` event (not bubbling).
+    pub scrolled_elements: Vec<NodeId>,
     pub rendered: bool,
     pub created: Instant,
     pub style_dirty: bool,
@@ -742,6 +748,8 @@ impl Page {
             scroll_x: 0.0,
             scroll_y: 0.0,
             scroll_fired: (0.0, 0.0),
+            scroll_offsets: HashMap::new(),
+            scrolled_elements: Vec::new(),
             rendered: false,
             created: Instant::now(),
             style_dirty: true,
@@ -1390,9 +1398,40 @@ impl Page {
             }
         };
         self.layout = cs_layout::layout(&self.doc, styles, fonts, &state, vw, vh);
+        self.layout.apply_scroll(&mut self.scroll_offsets);
         self.layout_dirty = false;
         self.paint_dirty = true;
         self.clamp_scroll(vw, vh);
+    }
+
+    /// Scroll the scroll container `n` to (x, y) (each clamped; a non-finite
+    /// coordinate keeps its value). Returns whether it moved; a move is
+    /// queued for a `scroll` event at the element.
+    pub fn scroll_element(&mut self, n: NodeId, x: f64, y: f64) -> bool {
+        let Some(info) = self.layout.scroll_info(n) else {
+            return false;
+        };
+        let pick = |v: f64, old: f32, max: f32| {
+            if v.is_finite() {
+                (v as f32).clamp(0.0, max)
+            } else {
+                old
+            }
+        };
+        let to = (
+            pick(x, info.offset.0, info.max.0),
+            pick(y, info.offset.1, info.max.1),
+        );
+        if to == info.offset {
+            return false;
+        }
+        self.scroll_offsets.insert(n, to);
+        self.layout.apply_scroll(&mut self.scroll_offsets);
+        self.paint_dirty = true;
+        if !self.scrolled_elements.contains(&n) && self.scrolled_elements.len() < 1024 {
+            self.scrolled_elements.push(n);
+        }
+        true
     }
 
     pub fn max_scroll(&self, vw: f32, vh: f32) -> (f32, f32) {

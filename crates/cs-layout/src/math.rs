@@ -12,10 +12,14 @@
 //! * `mrow`, and everything unknown as an `mrow`;
 //! * `mfrac` (numerator over denominator with a rule), `msup`, `msub`,
 //!   `msubsup`, `msqrt` (the radical is drawn as lines), `mspace`;
-//! * `mo` spacing: `lspace`/`rspace`, else a small operator table.
+//! * `mroot` (the index sits in the radical's upper left);
+//! * `mo` spacing: `lspace`/`rspace`, else a small operator table;
+//! * stretchy fences (`( ) [ ] { } | ‖ ⟨ ⟩ ⌈ ⌉ ⌊ ⌋`) in a row with taller
+//!   content stretch vertically, symmetric about the math axis; with no
+//!   MATH table to pick glyph variants from they are drawn as strokes.
 //!
-//! Not done: stretchy operators, large operators and limits, `mroot`,
-//! `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects,
+//! Not done: horizontal stretching (accents, arrows), large operators and
+//! limits, `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects,
 //! `mathvariant`, `dir=rtl`, margins on math elements.
 
 use std::sync::Arc;
@@ -76,6 +80,17 @@ enum MK {
         w: f32,
         asc: f32,
         desc: f32,
+        /// A stretchy `mo`: its character and the font's math axis.
+        stretch: Option<(char, f32)>,
+    },
+    /// A stretched fence, drawn as strokes in the glyph box `lead` in
+    /// from the left.
+    Fence {
+        ch: char,
+        lead: f32,
+        w: f32,
+        asc: f32,
+        desc: f32,
     },
     Space,
     Frac {
@@ -92,11 +107,15 @@ enum MK {
         sub: Option<(Box<M>, f32)>,
         sup: Option<(Box<M>, f32)>,
     },
+    /// `msqrt` and `mroot`: `lead` is the room an index takes before the
+    /// radical sign; the index is at (x from the left, baseline raise).
     Sqrt {
         content: Box<M>,
         sign: f32,
         rule: f32,
         gap: f32,
+        lead: f32,
+        index: Option<(Box<M>, f32, f32)>,
     },
 }
 
@@ -200,6 +219,7 @@ fn emit(m: &M, x: f32, base: f32, items: &mut Vec<SvgItem>) -> Fragment {
             w,
             asc,
             desc,
+            ..
         } => {
             let bx = ix + lead;
             let rect = Rect::new(bx, base - asc, *w, asc + desc);
@@ -216,6 +236,20 @@ fn emit(m: &M, x: f32, base: f32, items: &mut Vec<SvgItem>) -> Fragment {
                 },
                 rect,
             ));
+        }
+        MK::Fence {
+            ch,
+            lead,
+            w,
+            asc,
+            desc,
+        } => {
+            let t = (m.style.font_size * 0.07).max(1.0);
+            items.push(SvgItem {
+                polys: fence_polys(*ch, ix + lead, base - asc, *w, asc + desc, t),
+                evenodd: false,
+                color,
+            });
         }
         MK::Space => {}
         MK::Frac {
@@ -251,7 +285,18 @@ fn emit(m: &M, x: f32, base: f32, items: &mut Vec<SvgItem>) -> Fragment {
             sign,
             rule,
             gap,
+            lead,
+            index,
         } => {
+            let ix = ix + lead;
+            if let Some((idx, x, raise)) = index {
+                f.children.push(emit(
+                    idx,
+                    x + m.border[3] + m.padding[3],
+                    base - raise,
+                    items,
+                ));
+            }
             f.children.push(emit(content, ix + sign, base, items));
             let top = base - content.asc - gap - rule;
             let bottom = base + content.desc;
@@ -359,6 +404,7 @@ impl Lay<'_, '_> {
                 out.push(m);
             }
         }
+        stretch_fences(&mut out);
         out
     }
 
@@ -397,6 +443,7 @@ impl Lay<'_, '_> {
                 self.scripts(el, style, &fi, tag, env1)
             }
             "msqrt" => self.sqrt(el, style, &fi, env1),
+            "mroot" if self.nonempty_children(el) >= 2 => self.root(el, style, &fi, env1),
             _ => {
                 let kids = self.children(el, env1);
                 let (w, asc, desc) = row_dims(&kids);
@@ -450,7 +497,14 @@ impl Lay<'_, '_> {
         let (asc, desc) = ink(self.ctx, &run, &fi.spec);
         let w = run.width;
         let (mut lead, mut trail) = (0.0, 0.0);
+        let mut stretch = None;
         if tag == "mo" {
+            let mut cs = text.chars();
+            if let (Some(c), None) = (cs.next(), cs.next()) {
+                if FENCES.contains(c) && doc.attr(el, "stretchy") != Some("false") {
+                    stretch = Some((c, fi.m.x_height / 2.0));
+                }
+            }
             let em = style.font_size;
             let (l, r) = operator_space(&text, pos);
             let attr = |n: &str| doc.attr(el, n).and_then(|v| length(v, em, fi));
@@ -469,6 +523,7 @@ impl Lay<'_, '_> {
                 w,
                 asc,
                 desc,
+                stretch,
             },
             lead + w + trail,
             asc,
@@ -623,30 +678,242 @@ impl Lay<'_, '_> {
 
     fn sqrt(&mut self, el: NodeId, style: Arc<ComputedStyle>, fi: &FontInfo, env: Env) -> M {
         let content = self.inferred_row(el, style.clone(), env);
-        let rule = fi.m.underline_thickness.max(1.0);
-        let gap = if env.displaystyle {
-            rule + fi.m.x_height / 4.0
-        } else {
-            rule + rule / 4.0
-        };
-        let sign = 0.6 * style.font_size;
-        let w = sign + content.w;
-        let asc = content.asc + gap + rule;
-        let desc = content.desc;
-        wrap(
-            el,
-            style,
-            MK::Sqrt {
-                content: Box::new(content),
-                sign,
-                rule,
-                gap,
-            },
-            w,
-            asc,
-            desc,
-        )
+        radical(el, style, fi, env, content, None)
     }
+
+    /// `mroot`: the base, then the index at script-script size.
+    fn root(&mut self, el: NodeId, style: Arc<ComputedStyle>, fi: &FontInfo, env: Env) -> M {
+        let kids: Vec<NodeId> = self
+            .ctx
+            .doc
+            .element_children(el)
+            .filter(|&c| {
+                self.ctx
+                    .styles
+                    .get(c)
+                    .is_some_and(|s| s.display != cs_css::style::Display::None)
+            })
+            .collect();
+        let idx_env = Env {
+            scale: env.scale * SCRIPT_SCALE * SCRIPT_SCALE,
+            displaystyle: false,
+            ..env
+        };
+        let content = self.element(kids[0], env, (0, 1));
+        let index = self.element(kids[1], idx_env, (0, 1));
+        let (Some(content), Some(index)) = (content, index) else {
+            return wrap(el, style, MK::Row(Vec::new()), 0.0, 0.0, 0.0);
+        };
+        radical(el, style, fi, env, content, Some(index))
+    }
+}
+
+/// The radical around `content`, with an optional root index.
+fn radical(
+    el: NodeId,
+    style: Arc<ComputedStyle>,
+    fi: &FontInfo,
+    env: Env,
+    content: M,
+    index: Option<M>,
+) -> M {
+    let rule = fi.m.underline_thickness.max(1.0);
+    let gap = if env.displaystyle {
+        rule + fi.m.x_height / 4.0
+    } else {
+        rule + rule / 4.0
+    };
+    let em = style.font_size;
+    let sign = 0.6 * em;
+    let mut asc = content.asc + gap + rule;
+    let desc = content.desc;
+    let mut lead = 0.0;
+    let mut idx = None;
+    if let Some(i) = index {
+        // TeX's kerns: 5/18 em before the index, -10/18 em after it, and
+        // the index sits 60% of the radical's height above the baseline
+        let x = THICK * em;
+        lead = (x + i.w - 2.0 * THICK * em).max(0.0);
+        let raise = 0.6 * (asc + desc);
+        asc = asc.max(raise + i.asc);
+        idx = Some((Box::new(i), x, raise));
+    }
+    let w = lead + sign + content.w;
+    wrap(
+        el,
+        style,
+        MK::Sqrt {
+            content: Box::new(content),
+            sign,
+            rule,
+            gap,
+            lead,
+            index: idx,
+        },
+        w,
+        asc,
+        desc,
+    )
+}
+
+/// Operators that stretch vertically by default (the fences and bars).
+const FENCES: &str = "()[]{}|‖⟨⟩⌈⌉⌊⌋";
+
+/// Stretch the stretchy `mo`s of a row to the height of its other
+/// children, symmetric about the math axis (MathML Core, "stretchy
+/// operators"). A fence already tall enough, or alone in its row, is left
+/// as the glyph.
+fn stretch_fences(kids: &mut [M]) {
+    let cand = |m: &M| {
+        matches!(
+            m.kind,
+            MK::Token {
+                stretch: Some(_),
+                ..
+            }
+        )
+    };
+    let (mut asc, mut desc, mut any) = (0.0f32, 0.0f32, false);
+    for k in kids.iter().filter(|k| !cand(k)) {
+        asc = asc.max(k.asc);
+        desc = desc.max(k.desc);
+        any = true;
+    }
+    if !any {
+        return;
+    }
+    for k in kids.iter_mut() {
+        let MK::Token {
+            stretch: Some((ch, axis)),
+            lead,
+            w,
+            asc: ga,
+            desc: gd,
+            ..
+        } = &k.kind
+        else {
+            continue;
+        };
+        let (ch, axis, lead, w, ga, gd) = (*ch, *axis, *lead, *w, *ga, *gd);
+        let half = (asc - axis).max(desc + axis);
+        let target = 2.0 * half;
+        let natural = ga + gd;
+        if natural <= 0.0 || target <= natural + 0.5 {
+            continue;
+        }
+        // bars keep their width; curved fences widen a little
+        let nw = match ch {
+            '|' | '‖' => w,
+            _ => w * (1.0 + 0.2 * (target / natural - 1.0)).min(1.8),
+        };
+        let (na, nd) = (axis + half, (half - axis).max(0.0));
+        k.w += nw - w;
+        k.asc += na - ga;
+        k.desc += nd - gd;
+        k.kind = MK::Fence {
+            ch,
+            lead,
+            w: nw,
+            asc: na,
+            desc: nd,
+        };
+    }
+}
+
+/// A fence of height `h` in the box (`x`, `top`, `w` wide) as polygons
+/// of stroke thickness `t`.
+fn fence_polys(ch: char, x: f32, top: f32, w: f32, h: f32, t: f32) -> Vec<Vec<(f32, f32)>> {
+    let bottom = top + h;
+    let cy = top + h / 2.0;
+    let mut out = Vec::new();
+    let bar = |out: &mut Vec<Vec<(f32, f32)>>, bx: f32| {
+        out.push(vec![
+            (bx - t / 2.0, top),
+            (bx + t / 2.0, top),
+            (bx + t / 2.0, bottom),
+            (bx - t / 2.0, bottom),
+        ]);
+    };
+    match ch {
+        '|' => {
+            bar(&mut out, x + w / 2.0);
+        }
+        '‖' => {
+            bar(&mut out, x + w / 2.0 - t);
+            bar(&mut out, x + w / 2.0 + t);
+        }
+        '[' | ']' | '⌈' | '⌉' | '⌊' | '⌋' => {
+            let right = matches!(ch, ']' | '⌉' | '⌋');
+            let (bx, tx) = if right {
+                (x + w * 0.65, x + w * 0.15)
+            } else {
+                (x + w * 0.35, x + w * 0.85)
+            };
+            bar(&mut out, bx);
+            let ticks = |out: &mut Vec<Vec<(f32, f32)>>, y: f32| {
+                let (a, b) = if right {
+                    (tx, bx + t / 2.0)
+                } else {
+                    (bx - t / 2.0, tx)
+                };
+                out.push(vec![(a, y), (b, y), (b, y + t), (a, y + t)]);
+            };
+            if !matches!(ch, '⌊' | '⌋') {
+                ticks(&mut out, top);
+            }
+            if !matches!(ch, '⌈' | '⌉') {
+                ticks(&mut out, bottom - t);
+            }
+        }
+        '⟨' | '⟩' => {
+            let (tip, end) = if ch == '⟨' {
+                (x + w * 0.2, x + w * 0.8)
+            } else {
+                (x + w * 0.8, x + w * 0.2)
+            };
+            out.push(segment((end, top), (tip, cy), t * 0.9, false));
+            out.push(segment((tip, cy), (end, bottom), t * 0.9, false));
+        }
+        '(' | ')' | '{' | '}' => {
+            // x as a function of u in [-1, 1] down the height
+            let left = matches!(ch, '(' | '{');
+            let (near, far) = (x + w * 0.15, x + w * 0.85);
+            let smooth = |a: f32| a * a * (3.0 - 2.0 * a);
+            let at = |u: f32| -> f32 {
+                let k = u.abs();
+                let v = match ch {
+                    '(' | ')' => 1.0 - k * k,
+                    _ => {
+                        // cusp in the middle, a stem, hooks at the ends
+                        let c = smooth((k / 0.12).min(1.0));
+                        let e = smooth(((k - 0.88) / 0.12).clamp(0.0, 1.0));
+                        let stem = 0.6;
+                        (1.0 - c) + c * stem - e * stem
+                    }
+                };
+                // v in 0..=1: 1 is the outermost point of the bow
+                if left {
+                    far - (far - near) * v
+                } else {
+                    near + (far - near) * v
+                }
+            };
+            let n = 24;
+            let pts: Vec<(f32, f32)> = (0..=n)
+                .map(|i| {
+                    let u = -1.0 + 2.0 * i as f32 / n as f32;
+                    (at(u), cy + u * h / 2.0)
+                })
+                .collect();
+            for i in 0..n {
+                let u = -1.0 + 2.0 * (i as f32 + 0.5) / n as f32;
+                let wd = t * (0.55 + 0.45 * (1.0 - u * u));
+                out.push(segment(pts[i], pts[i + 1], wd, false));
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 fn row_dims(kids: &[M]) -> (f32, f32, f32) {

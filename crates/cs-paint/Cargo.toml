@@ -11,6 +11,7 @@ cs-css.workspace = true
 cs-dom.workspace = true
 cs-font.workspace = true
 cs-gfx.workspace = true
+cs-mem.workspace = true
 cs-layout.workspace = true
 
 [dev-dependencies]

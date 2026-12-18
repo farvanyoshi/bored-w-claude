@@ -52,8 +52,15 @@ containment.
   unhandled-rejection reporting.
 
 **Next:** see the order of work in [HANDOFF.md §4](../../HANDOFF.md).
-Layout comes after the JavaScript engine round: inner scrolling, CSS grid,
-transforms, SVG, WebP.
+Inner scrolling, CSS grid and transforms are done; SVG and WebP remain.
+
+**Inner scrolling.** `Page::scroll_offsets` holds the offset of each
+scrolled container, copied into the layout after every relayout
+(`LayoutResult::apply_scroll`, which clamps them). The wheel and the
+arrow and page keys scroll the innermost scroll container around the
+pointer (keys: around the focus or the last click) that the user may
+scroll (`auto`/`scroll`) and that can still move that way, else the page.
+A container that moved gets a `scroll` event that does not bubble.
 
 ## Rules for changes here
 

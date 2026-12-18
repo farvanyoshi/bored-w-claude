@@ -9,12 +9,14 @@
 //!   styles, custom properties → a [`cascade::StyleMap`]
 
 pub mod cascade;
+pub mod grid;
 pub mod media;
 pub mod parser;
 pub mod selector;
 pub mod stats;
 pub mod style;
 pub mod tokenizer;
+pub mod transform;
 pub mod values;
 
 pub use cascade::{Cascade, StyleMap};
@@ -262,6 +264,54 @@ mod tests {
         assert_eq!(s(b).fill, SvgPaint::Color(Color::rgb(255, 255, 0)));
         let p = doc.get_element_by_id("p").unwrap();
         assert_eq!(s(p).fill, SvgPaint::Color(Color::BLACK));
+    }
+
+    #[test]
+    fn conic_and_repeating_gradients_parse() {
+        use crate::style::{BgImage, StopPos};
+        let (doc, m) = styles(
+            "div,a;div,b;div,c",
+            "#a { background-image: conic-gradient(from 90deg at 25% 75%, red, blue 50%) } \
+             #b { background-image: repeating-linear-gradient(45deg, red 0 10px, blue 10px 20px) } \
+             #c { background-image: repeating-conic-gradient(red 0.125turn, blue 45deg) }",
+        );
+        let a = m.get(doc.get_element_by_id("a").unwrap()).unwrap();
+        let BgImage::Conic(g) = &a.background_image else {
+            panic!("not conic: {:?}", a.background_image)
+        };
+        assert_eq!(
+            (g.from, g.at.clone()),
+            (90.0, (Lp::Pct(25.0), Lp::Pct(75.0)))
+        );
+        assert_eq!(g.stops[1].1, Some(StopPos::Frac(0.5)));
+        assert!(!g.repeating);
+        let b = m.get(doc.get_element_by_id("b").unwrap()).unwrap();
+        let BgImage::Linear(g) = &b.background_image else {
+            panic!("not linear")
+        };
+        assert!(g.repeating && g.angle == 45.0);
+        let pos: Vec<_> = g.stops.iter().map(|s| s.1).collect();
+        assert_eq!(
+            pos,
+            [
+                Some(StopPos::Frac(0.0)),
+                Some(StopPos::Px(10.0)),
+                Some(StopPos::Px(10.0)),
+                Some(StopPos::Px(20.0))
+            ],
+            "two positions make two stops"
+        );
+        let c = m.get(doc.get_element_by_id("c").unwrap()).unwrap();
+        let BgImage::Conic(g) = &c.background_image else {
+            panic!("not conic")
+        };
+        assert!(g.repeating);
+        assert_eq!(g.stops[0].1, Some(StopPos::Frac(0.125)));
+        assert_eq!(
+            g.stops[1].1,
+            Some(StopPos::Frac(0.125)),
+            "45deg is an eighth"
+        );
     }
 
     #[test]

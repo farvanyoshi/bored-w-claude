@@ -81,6 +81,9 @@ pub(crate) struct TabCore {
     editable: bool,
     caret: usize,
     pressed: Option<NodeId>,
+    /// Where the left button last went down: keys scroll the scroll
+    /// container around it.
+    scroll_anchor: Option<NodeId>,
     find_query: String,
     find_matches: Vec<LRect>,
     find_index: usize,
@@ -211,6 +214,7 @@ impl TabCore {
             editable: false,
             caret: 0,
             pressed: None,
+            scroll_anchor: None,
             find_query: String::new(),
             find_matches: Vec::new(),
             find_index: 0,
@@ -341,6 +345,7 @@ impl TabCore {
         self.page = None;
         self.hover = None;
         self.pressed = None;
+        self.scroll_anchor = None;
         self.focus = None;
         self.find_matches.clear();
         if self.hover_link.take().is_some() {
@@ -672,6 +677,7 @@ impl TabCore {
         self.focus_value = None;
         self.hover = None;
         self.pressed = None;
+        self.scroll_anchor = None;
         self.restyle_at = None;
         if self.focus.take().is_some() && self.editable {
             self.editable = false;
@@ -751,6 +757,10 @@ impl TabCore {
         }
         if !p.rendered {
             t = Some(Instant::now() + Duration::from_millis(50));
+        }
+        // elements that scrolled get their `scroll` events at once
+        if !p.scrolled_elements.is_empty() {
+            t = Some(Instant::now());
         }
         // moved since scripts were last told: a `scroll` event is due
         if self.scroll_moved() {
@@ -1206,6 +1216,7 @@ impl TabCore {
                 };
                 if b == MouseButton::Left {
                     self.pressed = h;
+                    self.scroll_anchor = h;
                     if ok {
                         let f = h.and_then(|n| self.focusable_ancestor(n));
                         self.set_focus(f);
@@ -1306,7 +1317,8 @@ impl TabCore {
                     _ => true,
                 };
                 if ok {
-                    self.scroll_by(fx as f32 * NOTCH, fy as f32 * NOTCH);
+                    let h = self.hit(ev.x, ev.y);
+                    self.scroll_from(h, fx as f32 * NOTCH, fy as f32 * NOTCH);
                 }
             }
         }
@@ -1333,6 +1345,7 @@ impl TabCore {
             MouseKind::Down(MouseButton::Left) => {
                 let h = self.hit(ev.x, ev.y);
                 self.pressed = h;
+                self.scroll_anchor = h;
                 let f = h.and_then(|n| self.focusable_ancestor(n));
                 self.set_focus(f);
                 if let (Some(f), true) = (f, self.editable) {
@@ -1366,7 +1379,8 @@ impl TabCore {
             MouseKind::Down(MouseButton::Forward) => self.go(1),
             MouseKind::Wheel { dx, dy } => {
                 let (fx, fy) = if ev.mods.shift { (dy, dx) } else { (dx, dy) };
-                self.scroll_by(fx as f32 * NOTCH, fy as f32 * NOTCH);
+                let h = self.hit(ev.x, ev.y);
+                self.scroll_from(h, fx as f32 * NOTCH, fy as f32 * NOTCH);
             }
             _ => {}
         }
@@ -1411,6 +1425,63 @@ impl TabCore {
         self.mark_paint();
     }
 
+    /// Scroll by (dx, dy) starting at `n`: the innermost scroll container
+    /// around it that the user can scroll and that can still move that
+    /// way, else the page.
+    fn scroll_from(&mut self, n: Option<NodeId>, dx: f32, dy: f32) {
+        let mut moved = None;
+        if let Some(p) = self.page.as_mut() {
+            let mut c = n;
+            while let Some(x) = c {
+                if let Some(i) = p.layout.scroll_info(x) {
+                    let can = |user: bool, d: f32, at: f32, max: f32| {
+                        user && ((d > 0.0 && at < max - 0.5) || (d < 0.0 && at > 0.5))
+                    };
+                    if can(i.user.0, dx, i.offset.0, i.max.0)
+                        || can(i.user.1, dy, i.offset.1, i.max.1)
+                    {
+                        let to = (
+                            if i.user.0 {
+                                i.offset.0 + dx
+                            } else {
+                                i.offset.0
+                            },
+                            if i.user.1 {
+                                i.offset.1 + dy
+                            } else {
+                                i.offset.1
+                            },
+                        );
+                        if p.scroll_element(x, to.0 as f64, to.1 as f64) {
+                            moved = Some(x);
+                            break;
+                        }
+                    }
+                }
+                c = p.doc.parent(x);
+            }
+        }
+        if moved.is_some() {
+            // the element under the pointer changes as content moves
+            self.hover = None;
+            self.fire_element_scrolls();
+        } else {
+            self.scroll_by(dx, dy);
+        }
+    }
+
+    /// Fire the `scroll` events of elements that scrolled.
+    fn fire_element_scrolls(&mut self) {
+        let Some(p) = self.page.as_mut() else { return };
+        let els = std::mem::take(&mut p.scrolled_elements);
+        if els.is_empty() || !self.js_wants("scroll") {
+            return;
+        }
+        for n in els {
+            self.js_task(|js| js.simple(Some(n), "scroll", false, false));
+        }
+    }
+
     fn scroll_by(&mut self, dx: f32, dy: f32) {
         let (vw, vh) = self.css_size();
         let Some(p) = self.page.as_mut() else { return };
@@ -1453,6 +1524,13 @@ impl TabCore {
     fn notice_scroll(&mut self) {
         if self.scroll_moved() && self.last_scroll_event.elapsed() >= FRAME {
             self.fire_scroll();
+        }
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| !p.scrolled_elements.is_empty())
+        {
+            self.fire_element_scrolls();
         }
     }
 
@@ -1959,13 +2037,16 @@ impl TabCore {
             return;
         }
         let (_, vh) = self.css_size();
+        // keys scroll the scroll container around the focus or the last
+        // click, then the page
+        let from = self.focus.or(self.scroll_anchor);
         match k.key {
-            Key::Up => self.scroll_by(0.0, -40.0),
-            Key::Down => self.scroll_by(0.0, 40.0),
-            Key::Left => self.scroll_by(-40.0, 0.0),
-            Key::Right => self.scroll_by(40.0, 0.0),
-            Key::PageUp => self.scroll_by(0.0, -vh * 0.9),
-            Key::PageDown => self.scroll_by(0.0, vh * 0.9),
+            Key::Up => self.scroll_from(from, 0.0, -40.0),
+            Key::Down => self.scroll_from(from, 0.0, 40.0),
+            Key::Left => self.scroll_from(from, -40.0, 0.0),
+            Key::Right => self.scroll_from(from, 40.0, 0.0),
+            Key::PageUp => self.scroll_from(from, 0.0, -vh * 0.9),
+            Key::PageDown => self.scroll_from(from, 0.0, vh * 0.9),
             Key::Home => self.scroll_edge(false),
             Key::End => self.scroll_edge(true),
             Key::Tab => self.focus_step(true),

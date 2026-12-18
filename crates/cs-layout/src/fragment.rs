@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use cs_css::transform::Mat;
 use cs_css::{Color, ComputedStyle};
 use cs_dom::NodeId;
 use cs_font::{FontSpec, ShapedRun};
@@ -139,6 +140,16 @@ pub enum FragKind {
     Placeholder(u32),
 }
 
+/// A fragment's transform, see [`Fragment::transform`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Xf {
+    None,
+    /// Singular, infinite or huge: the box and its subtree are not painted
+    /// and cannot be hit.
+    Degenerate,
+    M(Mat),
+}
+
 #[derive(Clone, Debug)]
 pub struct Fragment {
     pub node: Option<NodeId>,
@@ -172,6 +183,9 @@ pub struct Fragment {
     pub fixed: bool,
     /// Positioned (relative/absolute/fixed/sticky): painted in a later layer.
     pub positioned: bool,
+    /// Scroll offset of a scroll container: its children are shown moved
+    /// by minus this. Set by the embedder ([`crate::LayoutResult::apply_scroll`]).
+    pub scroll: (f32, f32),
 }
 
 impl Fragment {
@@ -199,6 +213,7 @@ impl Fragment {
             clip: false,
             fixed: false,
             positioned: false,
+            scroll: (0.0, 0.0),
         }
     }
 
@@ -234,27 +249,122 @@ impl Fragment {
         )
     }
 
+    /// The CSS transform of this box, in the coordinates of its parent
+    /// (document, or viewport for fixed boxes): the local matrix moved to
+    /// the box's position. Text, markers and inline boxes are not
+    /// transformed on their own.
+    pub fn transform(&self) -> Xf {
+        if !self.style.transform.is_set()
+            || matches!(
+                self.kind,
+                FragKind::Text { .. }
+                    | FragKind::Marker { .. }
+                    | FragKind::Placeholder(_)
+                    | FragKind::SvgShape
+                    | FragKind::InlineBox
+            )
+        {
+            return Xf::None;
+        }
+        let (w, h) = (self.rect.w, self.rect.h);
+        let Some(local) = self.style.transform.matrix(w, h) else {
+            return Xf::None;
+        };
+        let m = Mat::translate(self.rect.x, self.rect.y)
+            .mul(&local)
+            .mul(&Mat::translate(-self.rect.x, -self.rect.y));
+        if m.is_usable() {
+            Xf::M(m)
+        } else {
+            Xf::Degenerate
+        }
+    }
+
+    /// A scroll container: an element box that clips its content
+    /// (`overflow: hidden | auto | scroll`; `clip` is not scrollable).
+    pub fn is_scroll_container(&self) -> bool {
+        use cs_css::style::Overflow;
+        self.clip
+            && self.node.is_some()
+            && matches!(self.kind, FragKind::Box)
+            && (self.style.overflow_x != Overflow::Clip || self.style.overflow_y != Overflow::Clip)
+    }
+
+    /// Whether the user can scroll this box horizontally and vertically
+    /// (`overflow: auto | scroll`; `hidden` scrolls only by script).
+    pub fn user_scrollable(&self) -> (bool, bool) {
+        use cs_css::style::Overflow;
+        let u = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
+        (u(self.style.overflow_x), u(self.style.overflow_y))
+    }
+
+    /// The scrollable overflow of a scroll container, in unscrolled
+    /// document coordinates: its padding box and everything its in-flow
+    /// and positioned descendants reach (through their transforms).
+    pub fn scrollable_overflow(&self) -> Rect {
+        let mut r = self.padding_box();
+        for c in &self.children {
+            if !c.fixed {
+                r = r.union(&c.overflow_in_parent());
+            }
+        }
+        r
+    }
+
+    /// How far a scroll container can scroll right and down.
+    pub fn max_scroll(&self) -> (f32, f32) {
+        if !self.is_scroll_container() {
+            return (0.0, 0.0);
+        }
+        let o = self.scrollable_overflow();
+        let pb = self.padding_box();
+        (
+            (o.right() - pb.right()).max(0.0),
+            (o.bottom() - pb.bottom()).max(0.0),
+        )
+    }
+
     /// Bounding box of this fragment and all descendants (that aren't clipped away).
+    /// A transformed box reports the bounds of its transformed overflow.
     pub fn overflow_rect(&self) -> Rect {
         let mut r = self.rect;
         if !self.clip {
             for c in &self.children {
                 if !c.fixed {
-                    r = r.union(&c.overflow_rect());
+                    r = r.union(&c.overflow_in_parent());
                 }
             }
         }
         r
     }
 
+    /// The overflow as a parent sees it (through this box's transform).
+    pub fn overflow_in_parent(&self) -> Rect {
+        let r = self.overflow_rect();
+        match self.transform() {
+            Xf::None => r,
+            Xf::Degenerate => Rect::new(self.rect.x, self.rect.y, 0.0, 0.0),
+            Xf::M(m) => {
+                let (x0, y0, x1, y1) = m.bounds(r.x, r.y, r.w, r.h);
+                Rect::new(x0, y0, x1 - x0, y1 - y0)
+            }
+        }
+    }
+
     /// The deepest node under (x, y) in document coordinates; `scroll_y`
     /// is used for fixed fragments.
     pub fn hit_test(&self, x: f32, y: f32, scroll_y: f32) -> Option<NodeId> {
-        let (px, py) = if self.fixed {
+        let (mut px, mut py) = if self.fixed {
             (x, y - scroll_y)
         } else {
             (x, y)
         };
+        // points inside a transformed box are mapped back through its matrix
+        match self.transform() {
+            Xf::None => {}
+            Xf::Degenerate => return None,
+            Xf::M(m) => (px, py) = m.inverse()?.apply(px, py),
+        }
         if self.clip && !self.padding_box().contains(px, py) && !self.rect.contains(px, py) {
             return None;
         }
@@ -262,8 +372,9 @@ impl Fragment {
         for pass in [true, false] {
             for c in self.children.iter().rev() {
                 if c.positioned == pass {
-                    let cx = if c.fixed { x } else { px };
-                    let cy = if c.fixed { y } else { py };
+                    // children of a scrolled box are shown moved up and left
+                    let cx = if c.fixed { x } else { px + self.scroll.0 };
+                    let cy = if c.fixed { y } else { py + self.scroll.1 };
                     if let Some(n) = c.hit_test(cx, cy, scroll_y) {
                         return Some(n);
                     }
