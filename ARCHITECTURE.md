@@ -236,12 +236,17 @@ change who hears about it. After each task's microtasks, `dom.js` sorts the
 records into the observers' queues and calls them; that repeats while
 callbacks cause more records.
 
-**End of a task.** In order: microtasks, MutationObserver callbacks,
-dom.js's own sync (names assigned on `dataset` and storage objects, since
-there is no `Proxy`), then promises that were rejected and still have no
-handler: `unhandledrejection` fires, and unless a listener prevents it the
+**End of a task.** In order: microtasks, MutationObserver callbacks, then
+promises that were rejected and still have no handler: `unhandledrejection` fires, and unless a listener prevents it the
 error is logged. A module script that fails is logged as a plain uncaught
 error.
+
+**Named properties.** `dataset`, `localStorage`/`sessionStorage` and the
+WindowProperties object (between `Window.prototype` and
+`EventTarget.prototype`, so `window.someId` finds an element) are kelp
+Proxies whose traps call natives, so they are live in both directions with
+no end-of-task sync. The window's names are cached per document version
+(`natives::WindowNames`), so a global that misses doesn't walk the tree.
 
 **Containment.** A hostile or broken page must not take the browser down:
 - **Deadline:** each task is stopped after 3 s. kelp checks the deadline

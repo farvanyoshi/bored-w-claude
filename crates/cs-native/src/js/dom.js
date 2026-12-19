@@ -7,8 +7,9 @@
 // Nodes are host objects created by the engine with one of the prototypes
 // registered below; their state lives in the document, so every accessor
 // asks `N`. Listeners and handlers live on the wrapper under private
-// symbols. kelp has no Proxy, so `dataset` additions and `style` writes
-// to unknown properties are synced back at the end of each task.
+// symbols. Objects with named properties (`dataset`, Storage, the
+// WindowProperties object behind `window`) are Proxies over the engine's
+// state, so they are live in both directions.
 
 (function (N, G) {
   "use strict";
@@ -1260,64 +1261,85 @@
     if (camel(p) !== p) Object.defineProperty(CSSComputedStyle.prototype, p, acc);
   }
 
-  // dataset: accessors for existing data-* attributes; keys added by
-  // assignment are written back at the end of the task
-  const toDataKey = (a) => a.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-  const toDataAttr = (k) => "data-" + k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
-  const touchedDatasets = new Set();
+  // dataset: a DOMStringMap ([LegacyOverrideBuiltIns], named getter,
+  // setter and deleter) as a Proxy over the element's data-* attributes,
+  // live in both directions. The target holds the element (under I) and
+  // the proxy (under CACHE); the name conversions are natives (N.dataAttr,
+  // N.dataGet, N.dataKeys).
+  const dataAttrOf = (el, k) => {
+    const a = N.dataAttr(k);
+    return a === null || N.attr(el, a) === null ? null : a;
+  };
   class DOMStringMap {
     constructor() { illegal(); }
+  }
+  const datasetTraps = {
+    get(t, k, r) {
+      if (typeof k === "string") {
+        const v = N.dataGet(t[I], k);
+        if (v !== null) return v;
+      }
+      return Reflect.get(t, k, r);
+    },
+    set(t, k, v, r) {
+      if (typeof k !== "string" || r !== t[CACHE]) return Reflect.set(t, k, v, r);
+      setDataItem(t[I], k, v);
+      return true;
+    },
+    has(t, k) {
+      if (typeof k === "string" && N.dataGet(t[I], k) !== null) return true;
+      return Reflect.has(t, k);
+    },
+    deleteProperty(t, k) {
+      if (typeof k === "string") {
+        const a = dataAttrOf(t[I], k);
+        if (a !== null) {
+          N.removeAttr(t[I], a);
+          return true;
+        }
+      }
+      return Reflect.deleteProperty(t, k);
+    },
+    getOwnPropertyDescriptor(t, k) {
+      if (typeof k === "string") {
+        const v = N.dataGet(t[I], k);
+        if (v !== null) return { value: v, writable: true, enumerable: true, configurable: true };
+      }
+      if (k === I || k === CACHE) return undefined;
+      return Reflect.getOwnPropertyDescriptor(t, k);
+    },
+    defineProperty(t, k, desc) {
+      if (typeof k !== "string") return k === I || k === CACHE ? false : Reflect.defineProperty(t, k, desc);
+      if ("get" in desc || "set" in desc) return false;
+      setDataItem(t[I], k, desc.value);
+      return true;
+    },
+    ownKeys(t) {
+      const keys = N.dataKeys(t[I]);
+      for (const k of Reflect.ownKeys(t)) if (k !== I && k !== CACHE && !keys.includes(k)) keys.push(k);
+      return keys;
+    },
+    preventExtensions() { return false; },
+    setPrototypeOf(t, p) { return Reflect.setPrototypeOf(t, p); },
+  };
+  function setDataItem(el, k, v) {
+    const a = N.dataAttr(k);
+    if (a === null) throw domError("SyntaxError", "Failed to set a named property '" + k + "' on 'DOMStringMap': '" + k + "' is not a valid property name.");
+    N.setAttr(el, a, String(v));
   }
   function datasetOf(el) {
     let cache = el[CACHE];
     if (!cache) hidden(el, CACHE, (cache = {}));
     let d = cache.dataset;
     if (!d) {
-      d = Object.create(DOMStringMap.prototype);
-      hidden(d, I, { el, keys: new Set() });
+      const t = Object.create(DOMStringMap.prototype);
+      hidden(t, I, el);
+      d = new Proxy(t, datasetTraps);
+      // the proxy itself, to tell a direct [[Set]] from one through the prototype chain
+      hidden(t, CACHE, d);
       cache.dataset = d;
     }
-    syncDatasetIn(d);
-    touchedDatasets.add(d);
     return d;
-  }
-  function syncDatasetIn(d) {
-    const st = d[I];
-    const now = new Set();
-    for (const [name] of N.attrs(st.el)) {
-      if (!name.startsWith("data-")) continue;
-      const k = toDataKey(name);
-      now.add(k);
-      const desc = Object.getOwnPropertyDescriptor(d, k);
-      if (!desc || !desc.get) {
-        Object.defineProperty(d, k, {
-          configurable: true,
-          enumerable: true,
-          get: () => N.attr(st.el, name),
-          set: (v) => N.setAttr(st.el, name, String(v)),
-        });
-      }
-    }
-    for (const k of st.keys) if (!now.has(k)) delete d[k];
-    st.keys = now;
-  }
-  function flushDatasets() {
-    for (const d of touchedDatasets) {
-      const st = d[I];
-      for (const k of Object.keys(d)) {
-        const desc = Object.getOwnPropertyDescriptor(d, k);
-        if (desc && !desc.get) {
-          delete d[k];
-          N.setAttr(st.el, toDataAttr(k), String(desc.value));
-        }
-      }
-      // deleted accessors remove their attribute
-      for (const k of st.keys) {
-        if (!Object.getOwnPropertyDescriptor(d, k)) N.removeAttr(st.el, toDataAttr(k));
-      }
-      syncDatasetIn(d);
-    }
-    touchedDatasets.clear();
   }
 
   // attributes as objects (a snapshot NamedNodeMap)
@@ -2988,6 +3010,44 @@
   Object.setPrototypeOf(G, Window.prototype);
   defineHandlers(Window.prototype, [...EVENT_NAMES, ...WINDOW_EVENTS]);
 
+  // Named access on window: the WindowProperties object (HTML's "named
+  // properties object") sits between Window.prototype and
+  // EventTarget.prototype. Elements with an id, and named embed, form,
+  // iframe, img and object elements, show up as properties; real
+  // properties and global variables on the way win (the named property
+  // visibility algorithm). Several matches give an HTMLCollection. There
+  // are no nested browsing contexts, so a named iframe gives the element.
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const windowNamed = (t, k) => {
+    if (typeof k !== "string" || k in t || hasOwn(G, k) || hasOwn(Window.prototype, k)) return undefined;
+    const v = N.windowNamed(k);
+    return Array.isArray(v) ? htmlCollection(v) : v;
+  };
+  const windowPropsTarget = Object.create(EventTarget.prototype);
+  Object.defineProperty(windowPropsTarget, Symbol.toStringTag, { value: "WindowProperties", configurable: true });
+  const windowProps = new Proxy(windowPropsTarget, {
+    get(t, k, r) {
+      const v = windowNamed(t, k);
+      return v === undefined ? Reflect.get(t, k, r) : v;
+    },
+    has(t, k) { return Reflect.has(t, k) || windowNamed(t, k) !== undefined; },
+    getOwnPropertyDescriptor(t, k) {
+      const v = windowNamed(t, k);
+      if (v !== undefined) return { value: v, writable: true, enumerable: false, configurable: true };
+      return Reflect.getOwnPropertyDescriptor(t, k);
+    },
+    ownKeys(t) {
+      const keys = N.windowNames();
+      for (const k of Reflect.ownKeys(t)) if (!keys.includes(k)) keys.push(k);
+      return keys;
+    },
+    defineProperty() { return false; },
+    deleteProperty(t, k) { return windowNamed(t, k) === undefined && Reflect.deleteProperty(t, k); },
+    preventExtensions() { return false; },
+    setPrototypeOf(t, p) { return p === Reflect.getPrototypeOf(t); },
+  });
+  Object.setPrototypeOf(Window.prototype, windowProps);
+
   const vp = () => N.viewport();
   class Location {
     constructor() { illegal(); }
@@ -3087,79 +3147,73 @@
   // sessionStorage (per tab) live in the engine; `this[I]` is "local" or
   // "session".
   //
-  // There is no Proxy, so `storage.name` works through an accessor defined
-  // for every stored key (`STORED` lists them), and a plain assignment to a
-  // new name, or a `delete`, is carried over at the end of the task.
-  const STORED = Symbol("stored");
+  // The objects scripts see are Proxies: stored keys are named properties
+  // (named getter, setter and deleter, without [LegacyOverrideBuiltIns], so
+  // `storage.key` and `storage.length` stay the methods), live at once.
+  const OPENED = Symbol("opened");
   class Storage {
     constructor() { illegal(); }
     get length() { return N.storageLength(this[I]); }
     key(i) { return N.storageKey(this[I], i >>> 0); }
     getItem(k) { return N.storageGet(this[I], String(k)); }
-    setItem(k, v) {
-      N.storageSet(this[I], String(k), String(v));
-      syncStorage(this);
-    }
-    removeItem(k) {
-      N.storageRemove(this[I], String(k));
-      syncStorage(this);
-    }
-    clear() {
-      N.storageClear(this[I]);
-      syncStorage(this);
-    }
+    setItem(k, v) { N.storageSet(this[I], String(k), String(v)); }
+    removeItem(k) { N.storageRemove(this[I], String(k)); }
+    clear() { N.storageClear(this[I]); }
   }
-  // make the accessors match the stored keys
-  const syncStorage = (st) => {
-    const have = st[STORED];
-    const want = new Set(N.storageKeys(st[I]).filter((k) => !(k in Storage.prototype)));
-    for (const k of [...have]) {
-      if (want.has(k)) continue;
-      have.delete(k);
-      delete st[k];
-    }
-    for (const k of want) {
-      if (have.has(k)) continue;
-      have.add(k);
-      Object.defineProperty(st, k, { configurable: true, enumerable: true, get: () => N.storageGet(st[I], k), set: (v) => st.setItem(k, v) });
-    }
-  };
-  // end of task: plain properties scripts assigned become items, deleted
-  // accessors remove theirs
-  const adoptStorageProps = (st) => {
-    const have = st[STORED];
-    if (!have) return;
-    for (const k of [...have]) {
-      if (Object.prototype.hasOwnProperty.call(st, k)) continue;
-      have.delete(k);
-      N.storageRemove(st[I], k);
-    }
-    for (const k of Object.keys(st)) {
-      const d = Object.getOwnPropertyDescriptor(st, k);
-      if (!d || !("value" in d)) continue;
-      delete st[k];
-      try {
-        st.setItem(k, d.value);
-      } catch (e) {
-        reportError(e);
+  // the stored value when `k` is a visible named property, else null
+  const storageNamed = (t, k) => (typeof k !== "string" || k in t ? null : N.storageGet(t[I], k));
+  const storageTraps = {
+    get(t, k, r) {
+      const v = storageNamed(t, k);
+      return v === null ? Reflect.get(t, k, r) : v;
+    },
+    set(t, k, v, r) {
+      if (typeof k !== "string" || r !== t[OPENED]) return Reflect.set(t, k, v, r);
+      N.storageSet(t[I], k, String(v));
+      return true;
+    },
+    has(t, k) { return Reflect.has(t, k) || storageNamed(t, k) !== null; },
+    deleteProperty(t, k) {
+      if (storageNamed(t, k) !== null) {
+        N.storageRemove(t[I], k);
+        return true;
       }
-    }
+      return Reflect.deleteProperty(t, k);
+    },
+    getOwnPropertyDescriptor(t, k) {
+      const v = storageNamed(t, k);
+      if (v !== null) return { value: v, writable: true, enumerable: true, configurable: true };
+      if (k === I || k === OPENED) return undefined;
+      return Reflect.getOwnPropertyDescriptor(t, k);
+    },
+    defineProperty(t, k, desc) {
+      if (typeof k !== "string") return k === I || k === OPENED ? false : Reflect.defineProperty(t, k, desc);
+      if (hasOwn(t, k)) return Reflect.defineProperty(t, k, desc);
+      if ("get" in desc || "set" in desc) return false;
+      N.storageSet(t[I], k, String(desc.value));
+      return true;
+    },
+    ownKeys(t) {
+      const keys = N.storageKeys(t[I]);
+      for (const k of Reflect.ownKeys(t)) if (k !== I && k !== OPENED && !keys.includes(k)) keys.push(k);
+      return keys;
+    },
+    preventExtensions() { return false; },
   };
   const storage = (kind) => {
-    const s = Object.create(Storage.prototype);
-    hidden(s, I, kind);
-    return s;
+    const t = Object.create(Storage.prototype);
+    hidden(t, I, kind);
+    return t;
   };
   const localStorage = storage("local");
   const sessionStorage = storage("session");
   // first use: throws SecurityError for documents without an origin
-  const openStorage = (st) => {
-    if (!st[STORED]) {
-      N.storageLength(st[I]);
-      hidden(st, STORED, new Set());
-      syncStorage(st);
+  const openStorage = (t) => {
+    if (!t[OPENED]) {
+      N.storageLength(t[I]);
+      hidden(t, OPENED, new Proxy(t, storageTraps));
     }
-    return st;
+    return t[OPENED];
   };
 
   const performance = Object.assign(new EventTarget(), {
@@ -3753,16 +3807,10 @@
       fire(G, new PopStateEvent("popstate", { state: historyStates.has(N.url()) ? historyStates.get(N.url()) : null }));
       if (hashChanged) fire(G, new HashChangeEvent("hashchange", { newURL: N.url() }));
     },
-    endTask() {
-      if (touchedDatasets.size) flushDatasets();
-      adoptStorageProps(localStorage);
-      adoptStorageProps(sessionStorage);
-    },
     deliverMutations,
     // another tab changed this site's localStorage (key null: clear())
     storageEvent(key, oldValue, newValue, url) {
-      if (localStorage[STORED]) syncStorage(localStorage);
-      fire(G, new StorageEvent("storage", { key, oldValue, newValue, url, storageArea: localStorage }));
+      fire(G, new StorageEvent("storage", { key, oldValue, newValue, url, storageArea: openStorage(localStorage) }));
     },
     // the viewport changed: tell media query lists whose answer flipped
     mediaChanged() {

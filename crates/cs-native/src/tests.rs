@@ -612,6 +612,184 @@ document.addEventListener('mousedown', e => log.push('down ' + e.button));
 }
 
 #[test]
+fn dataset_is_live_both_ways() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<div id=a data-user-id="7" data-x="1" title=t></div><script>var a = document.getElementById('a'), d = a.dataset;</script>"#,
+    )]);
+    // reads, `in`, keys and descriptors come from the attributes
+    assert_eq!(
+        h.js("d.userId + d.x + ('userId' in d) + ('user-id' in d) + ('title' in d)"),
+        "71truefalsefalse"
+    );
+    assert_eq!(
+        h.js("Object.keys(d).join() + '|' + JSON.stringify(d)"),
+        r#"userId,x|{"userId":"7","x":"1"}"#
+    );
+    assert_eq!(
+        h.js("var p = Object.getOwnPropertyDescriptor(d, 'x'); [p.value, p.writable, p.enumerable, p.configurable].join()"),
+        "1,true,true,true"
+    );
+    assert_eq!(h.js("Object.getOwnPropertySymbols(d).length + ',' + (d instanceof DOMStringMap) + ',' + (a.dataset === d)"), "0,true,true");
+    // a new key is an attribute at once, not at the end of the task
+    assert_eq!(
+        h.js("d.newKey = 5; d.fooBarBaz = 'z'; a.getAttribute('data-new-key') + a.getAttribute('data-foo-bar-baz') + d.newKey"),
+        "5z5"
+    );
+    assert_eq!(h.js("Object.defineProperty(d, 'viaDefine', { value: 'v' }); a.getAttribute('data-via-define')"), "v");
+    assert_eq!(
+        h.js("Reflect.defineProperty(d, 'acc', { get() { return 1; } })"),
+        "false"
+    );
+    // attributes show up at once too
+    assert_eq!(
+        h.js("a.setAttribute('data-late', 'L'); d.late + Object.keys(d).length"),
+        "L6"
+    );
+    assert_eq!(
+        h.js("a.removeAttribute('data-late'); String(d.late) + ('late' in d)"),
+        "undefinedfalse"
+    );
+    // delete removes the attribute; unknown names are left alone
+    assert_eq!(
+        h.js("delete d.userId; String(a.getAttribute('data-user-id')) + ('userId' in d)"),
+        "nullfalse"
+    );
+    assert_eq!(h.js("delete d.nothing"), "true");
+    // the spec's name rules
+    assert_eq!(
+        h.js("try { d['foo-bar'] = 1; 'set' } catch (e) { e.name + ':' + (e instanceof DOMException) + ':' + a.hasAttribute('data-foo-bar') }"),
+        "SyntaxError:true:false"
+    );
+    assert_eq!(h.js("d['foo-1'] = 'n'; d.Upper = 'u'; a.getAttribute('data-foo-1') + a.getAttribute('data--upper') + d['foo-1'] + d.Upper"), "nunu");
+    assert_eq!(
+        h.js("try { d['a b'] = 1; 'set' } catch (e) { e.name }"),
+        "InvalidCharacterError"
+    );
+    assert_eq!(
+        h.js("a.setAttribute('data-', 'empty'); d[''] + Object.keys(d).includes('')"),
+        "emptytrue"
+    );
+    // [LegacyOverrideBuiltIns]: a data attribute shadows Object.prototype
+    assert_eq!(h.js("typeof d.toString + ',' + (d.toString = 'ts', a.getAttribute('data-to-string')) + ',' + d.toString"), "function,ts,ts");
+    // values are strings; the map can't be frozen
+    assert_eq!(h.js("d.n = 12; typeof d.n"), "string");
+    assert_eq!(
+        h.js("try { Object.freeze(d); 'frozen' } catch (e) { e.name }"),
+        "TypeError"
+    );
+    // a dataset through the prototype chain does not write attributes
+    assert_eq!(h.js("var o = Object.create(d); o.inherited = 1; a.hasAttribute('data-inherited') + ',' + o.hasOwnProperty('inherited')"), "false,true");
+}
+
+#[test]
+fn window_named_properties() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<div id=box>b</div><form name=f1></form><img name=pic><img name=dup><p id=dup></p><iframe name=fr></iframe>
+<span name=notnamed></span><div id=alert></div><div id=addEventListener></div><div id=declared></div><div id=locked></div>
+<script>var declared = 'var wins'; let locked = 'let wins';</script>"#,
+    )]);
+    assert_eq!(
+        h.js("box === document.getElementById('box') && window.box === box && 'box' in window"),
+        "true"
+    );
+    assert_eq!(
+        h.js("f1.tagName + pic.tagName + fr.tagName + typeof notnamed"),
+        "FORMIMGIFRAMEundefined"
+    );
+    assert_eq!(
+        h.js(
+            "dup instanceof HTMLCollection && dup.length === 2 && dup[0].tagName + dup[1].tagName"
+        ),
+        "IMGP"
+    );
+    // real properties and variables win
+    assert_eq!(
+        h.js("typeof alert + typeof addEventListener + declared + locked"),
+        "functionfunctionvar winslet wins"
+    );
+    // not own properties of window, but of the WindowProperties object
+    assert_eq!(
+        h.js("var wp = Object.getPrototypeOf(Window.prototype); window.hasOwnProperty('box') + ',' + wp.hasOwnProperty('box') + ',' + Object.prototype.toString.call(wp) + ',' + (Object.getPrototypeOf(wp) === EventTarget.prototype)"),
+        "false,true,[object WindowProperties],true"
+    );
+    assert_eq!(h.js("var p = Object.getOwnPropertyDescriptor(wp, 'box'); p.writable + ',' + p.enumerable + ',' + p.configurable"), "true,false,true");
+    assert_eq!(
+        h.js("Object.getOwnPropertyNames(wp).slice(0, 4).join()"),
+        "box,f1,pic,dup"
+    );
+    assert_eq!(h.js("Reflect.defineProperty(wp, 'x', { value: 1 }) + ',' + delete wp.box + ',' + Reflect.setPrototypeOf(wp, null)"), "false,false,false");
+    // live: new and removed elements, renamed ids
+    assert_eq!(h.js("typeof later"), "undefined");
+    assert_eq!(h.js("var e = document.createElement('b'); e.id = 'later'; document.body.append(e); later === e"), "true");
+    assert_eq!(
+        h.js("e.id = 'renamed'; typeof later + (renamed === e)"),
+        "undefinedtrue"
+    );
+    assert_eq!(h.js("e.remove(); typeof renamed"), "undefined");
+    // an assignment makes an own property that shadows the element
+    assert_eq!(
+        h.js("box = 5; box + ',' + window.hasOwnProperty('box')"),
+        "5,true"
+    );
+    assert_eq!(h.js("delete window.box; box.id"), "box");
+    // unknown names still throw
+    assert_eq!(
+        h.js("try { nosuchname; 'found' } catch (e) { e.name }"),
+        "ReferenceError"
+    );
+}
+
+#[test]
+fn storage_named_properties_are_live() {
+    let mut h = H::open(&[("index.html", "<p>s</p>")]);
+    let st = "sessionStorage";
+    assert_eq!(
+        h.js(&format!(
+            "{st}.a = 1; {st}.getItem('a') + ',' + {st}.length + ',' + typeof {st}.a"
+        )),
+        "1,1,string"
+    );
+    assert_eq!(
+        h.js(&format!(
+            "delete {st}.a; String({st}.getItem('a')) + ('a' in {st})"
+        )),
+        "nullfalse"
+    );
+    assert_eq!(
+        h.js(&format!(
+            "{st}.setItem('b', 'B'); {st}.b + ('b' in {st}) + Object.keys({st}).join()"
+        )),
+        "Btrueb"
+    );
+    // built-ins stay visible; assigning to them stores an item
+    assert_eq!(
+        h.js(&format!(
+            "{st}.setItem('key', 'k'); typeof {st}.key + ',' + {st}.getItem('key')"
+        )),
+        "function,k"
+    );
+    assert_eq!(
+        h.js(&format!(
+            "{st}.length = 9; typeof {st}.length + ',' + {st}.getItem('length')"
+        )),
+        "number,9"
+    );
+    assert_eq!(
+        h.js(&format!("var p = Object.getOwnPropertyDescriptor({st}, 'b'); p.value + p.enumerable + ',' + JSON.stringify(Object.getOwnPropertyDescriptor({st}, 'key'))")),
+        "Btrue,undefined"
+    );
+    assert_eq!(h.js(&format!("Object.getOwnPropertySymbols({st}).length + ',' + ({st} instanceof Storage) + ',' + ({st} === window.sessionStorage)")), "0,true,true");
+    assert_eq!(
+        h.js(&format!(
+            "{st}.clear(); Object.keys({st}).length + ',' + String({st}.b)"
+        )),
+        "0,undefined"
+    );
+}
+
+#[test]
 fn form_named_properties() {
     let mut h = H::open(&[(
         "index.html",

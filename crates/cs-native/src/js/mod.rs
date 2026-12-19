@@ -186,6 +186,8 @@ pub(crate) struct HostState {
     /// does, so observers hear before later promise jobs run.
     pub deliver_mutations: Option<ObjRef>,
     pub mutations_queued: bool,
+    /// The named properties of `window`, rebuilt when the document changes.
+    pub window_names: natives::WindowNames,
 }
 
 /// Functions exported by `dom.js` that the tab calls.
@@ -211,8 +213,6 @@ struct Hooks {
     popstate: ObjRef,
     /// `(old, new, clientX, clientY, mods)` over/out/enter/leave
     hover: ObjRef,
-    /// `()` after each task (writes back dataset additions)
-    end_task: ObjRef,
     /// `(id, ok, status, statusText, url, redirected, type, headers, body)`:
     /// a script's request finished
     fetch_done: ObjRef,
@@ -337,6 +337,7 @@ impl Js {
             mutations_lost: false,
             deliver_mutations: None,
             mutations_queued: false,
+            window_names: Default::default(),
         }));
         let n = natives::install(&mut vm);
         // only a Rust local holds the primitives while dom.js runs: root them
@@ -367,7 +368,6 @@ impl Js {
             js_url: get("jsUrl")?,
             popstate: get("popstate")?,
             hover: get("hover")?,
-            end_task: get("endTask")?,
             fetch_done: get("fetchDone")?,
             deliver_mutations: get("deliverMutations")?,
             storage_event: get("storageEvent")?,
@@ -446,7 +446,7 @@ impl Js {
     }
 
     /// Finish a task: microtasks (promise jobs), MutationObserver
-    /// callbacks, dom.js's own end-of-task work, and rejections that
+    /// callbacks, and rejections that
     /// nobody handled.
     fn end_task(&mut self) {
         self.vm.run_jobs();
@@ -460,8 +460,6 @@ impl Js {
             self.vm.run_jobs();
         }
         host(&mut self.vm).mutations.clear();
-        let f = Value::Obj(self.hooks.end_task);
-        let _ = self.vm.call(&f, Value::Undefined, &[]);
         self.report_rejections();
         if self.vm.terminating {
             self.vm.terminating = false;

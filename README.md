@@ -171,7 +171,8 @@ The DOM is written in JavaScript (`crates/cs-native/src/js/dom.js`), on top
 of about 80 primitives in Rust. It covers:
 - **Document tree:** nodes, elements and their HTML subclasses, text,
   fragments; queries with CSS selectors; `innerHTML`; `classList`,
-  `dataset` and inline `style`.
+  `dataset` and inline `style`; elements by id (and named forms, images,
+  embeds, objects and iframes) on `window`.
 - **Forms:** values, checkboxes, selects, submission.
 - **Layout and style:** layout queries (`getBoundingClientRect`, `offset*`,
   `client*`, scrolling of the page and of scroll containers:
@@ -207,9 +208,6 @@ listener cancelled it. The `c` console evaluates in the page and shows its
   engine has no typed arrays yet, so `TextEncoder.encode` returns a plain
   array of bytes), streams, `blob:` URLs, WebSocket;
 - IndexedDB, Service Workers, Web Workers;
-- Proxy-based APIs: the engine has no `Proxy` yet, so new `dataset` keys
-  and names assigned on `localStorage` (`localStorage.x = 1`) take effect
-  at the end of the current task. `getItem`/`setItem` are immediate.
 
 `confirm()` returns false and `prompt()` returns null: there's no nested
 event loop for blocking dialogs. `alert()` shows a non-blocking dialog.
