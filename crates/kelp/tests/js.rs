@@ -113,6 +113,7 @@ js_tests!(
     with_stmt,
     eval_code,
     bigint,
+    completion,
 );
 
 /// Every native that builds a string keeps to the VM's length limit
