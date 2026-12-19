@@ -25,8 +25,6 @@ annexB/built-ins/RegExp	*	RegExp source escaping of lone surrogates	later
 tdz	*	No temporal dead zone (TDZ) errors	next	Left over: a `let` in a function body that redeclares a parameter is not an early error (parameters and the body share one scope for the `var`/`let` checks), the `this` of an arrow function created before `super()` returns, and a few `super` and namespace corners.
 
 # ---- statements and expressions
-cptn	*	Statement completion values (what `eval` returns for loops, `if`, `switch`, `try`) are incomplete	later
-completion	*	Statement completion values (what `eval` returns for loops, `if`, `switch`, `try`) are incomplete	later
 language/arguments-object/mapped	*	Mapped `arguments` objects don't follow `defineProperty` changes	later
 language/expressions/compound-assignment	*	Compound assignment evaluates the target reference too late	later	`x op= y` must resolve where `x` lives before evaluating `y`.
 iter-rtrn-close	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
@@ -37,6 +35,7 @@ iter-rest-rtrn-close	*	Destructuring assignment doesn't close the iterator on ab
 iter-rest-thrw-close	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
 iterator-return	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
 yield-star	*	`yield*` in async generators: return/throw forwarding and awaiting are incomplete	later
+for-await-of/async-from-sync-iterator-continuation	*	`yield*` in async generators: return/throw forwarding and awaiting are incomplete	later
 built-ins/AsyncFromSyncIteratorPrototype	*	`yield*` in async generators: return/throw forwarding and awaiting are incomplete	later
 
 # ---- built-ins

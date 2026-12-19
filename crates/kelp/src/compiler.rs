@@ -1302,6 +1302,38 @@ impl<'a> Gen<'a> {
         t
     }
 
+    /// Completion values (eval and script code only): the completion
+    /// register holds the value of the last statement whose completion
+    /// was not empty. Statements whose result is `UpdateEmpty(C,
+    /// undefined)` (`if`, loops, `switch`, `try`, `catch`, `with`) set it
+    /// to `undefined` on entry, which gives the same result: their own
+    /// value, if any, overwrites it later, and a `break`/`continue` leaves
+    /// whatever the register holds at that point.
+    fn completion_reset(&mut self) {
+        if let Some(c) = self.completion {
+            self.emit(Op::Undef);
+            self.emit(Op::SetLocal(c));
+        }
+    }
+
+    /// A `finally` block: its normal completion keeps the value from
+    /// before it; an abrupt one (`break`/`continue` out of it) carries the
+    /// block's own value, or `undefined`.
+    fn finally_block(&mut self, f: &'a Block) -> R<()> {
+        let Some(c) = self.completion else {
+            return self.block(f);
+        };
+        let saved = self.temp();
+        self.emit(Op::GetLocal(c));
+        self.emit(Op::SetLocal(saved));
+        self.emit(Op::Undef);
+        self.emit(Op::SetLocal(c));
+        self.block(f)?;
+        self.emit(Op::GetLocal(saved));
+        self.emit(Op::SetLocal(c));
+        Ok(())
+    }
+
     fn err(&mut self, msg: &str) {
         self.errors.push(CompileError {
             msg: msg.into(),
@@ -1753,6 +1785,7 @@ impl<'a> Gen<'a> {
                 self.emit_return()?;
             }
             Stmt::If(t, a, b) => {
+                self.completion_reset();
                 self.expr(t)?;
                 let j = self.emit(Op::JumpIfFalse(0));
                 self.stmt(a)?;
@@ -1834,6 +1867,7 @@ impl<'a> Gen<'a> {
             }
             Stmt::Labeled(..) => self.labeled(st)?,
             Stmt::With { obj, body, scope } => {
+                self.completion_reset();
                 self.expr(obj)?;
                 self.emit(Op::ToObject);
                 let ws = scope.get() as usize;
@@ -1973,6 +2007,7 @@ impl<'a> Gen<'a> {
     }
 
     fn while_loop(&mut self, t: &'a Expr, b: &'a Stmt, labels: Vec<Name>) -> R<()> {
+        self.completion_reset();
         let top = self.here();
         self.expr(t)?;
         let exit = self.emit(Op::JumpIfFalse(0));
@@ -1992,6 +2027,7 @@ impl<'a> Gen<'a> {
     }
 
     fn do_while(&mut self, b: &'a Stmt, t: &'a Expr, labels: Vec<Name>) -> R<()> {
+        self.completion_reset();
         let top = self.here();
         self.ctl.push(Ctl::Loop {
             labels,
@@ -2026,6 +2062,7 @@ impl<'a> Gen<'a> {
         s: usize,
         labels: Vec<Name>,
     ) -> R<()> {
+        self.completion_reset();
         let outer = self.scope;
         self.enter_scope(s);
         let per_iter = self.r.scopes[s].needs_env
@@ -2124,6 +2161,7 @@ impl<'a> Gen<'a> {
         (s, head): (usize, usize),
         labels: Vec<Name>,
     ) -> R<()> {
+        self.completion_reset();
         self.loop_head(left, right, head)?;
         self.emit(Op::ForInInit);
         let top = self.here();
@@ -2159,6 +2197,7 @@ impl<'a> Gen<'a> {
         is_await: bool,
         labels: Vec<Name>,
     ) -> R<()> {
+        self.completion_reset();
         self.loop_head(left, right, head)?;
         self.emit(if is_await {
             Op::GetAsyncIter
@@ -2211,6 +2250,7 @@ impl<'a> Gen<'a> {
     }
 
     fn switch(&mut self, disc: &'a Expr, cases: &'a [Case], s: usize, labels: Vec<Name>) -> R<()> {
+        self.completion_reset();
         self.expr(disc)?;
         let t = self.temp();
         self.emit(Op::SetLocal(t));
@@ -2264,13 +2304,14 @@ impl<'a> Gen<'a> {
         finalizer: Option<&'a Block>,
         cs: usize,
     ) -> R<()> {
+        self.completion_reset();
         let catch_at = self.emit(Op::EnterTry(0));
         self.ctl.push(Ctl::Try { finalizer });
         self.block(block)?;
         self.ctl.pop();
         self.emit(Op::LeaveTry);
         if let Some(f) = finalizer {
-            self.block(f)?;
+            self.finally_block(f)?;
         }
         let mut ends = vec![self.emit(Op::Jump(0))];
         self.patch(catch_at);
@@ -2292,18 +2333,19 @@ impl<'a> Gen<'a> {
                         self.emit(Op::Pop);
                     }
                 }
+                self.completion_reset();
                 self.block(h)?;
                 self.exit_scope(cs);
                 self.scope = outer;
                 if let (Some(f), Some(fa)) = (finalizer, fin_at) {
                     self.ctl.pop();
                     self.emit(Op::LeaveTry);
-                    self.block(f)?;
+                    self.finally_block(f)?;
                     ends.push(self.emit(Op::Jump(0)));
                     self.patch(fa);
                     let t = self.temp();
                     self.emit(Op::SetLocal(t));
-                    self.block(f)?;
+                    self.finally_block(f)?;
                     self.emit(Op::GetLocal(t));
                     self.emit(Op::Throw);
                 }
@@ -2312,7 +2354,7 @@ impl<'a> Gen<'a> {
                 let t = self.temp();
                 self.emit(Op::SetLocal(t));
                 if let Some(f) = finalizer {
-                    self.block(f)?;
+                    self.finally_block(f)?;
                 }
                 self.emit(Op::GetLocal(t));
                 self.emit(Op::Throw);
@@ -2340,7 +2382,7 @@ impl<'a> Gen<'a> {
                         // run the finally block with the control stack as it was outside it
                         let saved: Vec<Ctl<'a>> = self.ctl.drain(i..).collect();
                         let save_scope = self.scope;
-                        self.block(f)?;
+                        self.finally_block(f)?;
                         self.scope = save_scope;
                         self.ctl.extend(saved);
                     }
