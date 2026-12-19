@@ -1186,6 +1186,157 @@ fn n_by_name(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(wrap_all(vm, found))
 }
 
+/// The named properties of the Window object: HTML elements with an `id`,
+/// and `embed`, `form`, `iframe`, `img` and `object` elements with a
+/// `name`, in tree order. One walk of the document fills it; it is kept
+/// until the document changes, so a script that misses many globals (a
+/// miss reaches the WindowProperties proxy) doesn't walk the tree each time.
+#[derive(Default)]
+pub(crate) struct WindowNames {
+    /// `doc.version` and node count when built.
+    key: Option<(u64, usize)>,
+    /// Supported property names in order, each once.
+    order: Vec<String>,
+    elements: HashMap<String, Vec<NodeId>>,
+}
+
+const WINDOW_NAMED_TAGS: [&str; 5] = ["embed", "form", "iframe", "img", "object"];
+
+fn window_names(vm: &mut Vm) -> &WindowNames {
+    let st = host(vm);
+    let d = &st.page.as_ref().expect("page lent to the VM").doc;
+    let key = (d.version, d.nodes.len());
+    let w = &mut st.window_names;
+    if w.key != Some(key) {
+        w.key = Some(key);
+        w.order.clear();
+        w.elements.clear();
+        let add = |w: &mut WindowNames, v: &str, n: NodeId| {
+            if v.is_empty() {
+                return;
+            }
+            match w.elements.get_mut(v) {
+                Some(list) => {
+                    if list.last() != Some(&n) {
+                        list.push(n);
+                    }
+                }
+                None => {
+                    w.order.push(v.to_string());
+                    w.elements.insert(v.to_string(), vec![n]);
+                }
+            }
+        };
+        for n in d.descendants(ROOT) {
+            let Some(e) = d.element(n) else { continue };
+            if e.ns != Namespace::Html {
+                continue;
+            }
+            if WINDOW_NAMED_TAGS.contains(&e.name.as_str()) {
+                if let Some(v) = e.attr("name") {
+                    add(w, v, n);
+                }
+            }
+            if let Some(v) = e.id() {
+                add(w, v, n);
+            }
+        }
+    }
+    &st.window_names
+}
+
+/// `N.windowNamed(name)`: `undefined`, the one element, or an array of
+/// them (dom.js makes that an HTMLCollection).
+fn n_window_named(vm: &mut Vm, c: &Call) -> JsResult {
+    let name = arg_str(vm, c, 0)?;
+    let found = window_names(vm)
+        .elements
+        .get(&name)
+        .cloned()
+        .unwrap_or_default();
+    Ok(match found.len() {
+        0 => Value::Undefined,
+        1 => wrap_opt(vm, found.first().copied()),
+        _ => wrap_all(vm, found),
+    })
+}
+
+/// `N.windowNames()`: the supported property names of the Window object.
+fn n_window_names(vm: &mut Vm, _c: &Call) -> JsResult {
+    let vals: Vec<Value> = window_names(vm).order.iter().map(|x| s(x)).collect();
+    Ok(Value::Obj(vm.new_array(vals)))
+}
+
+// ------------------------------------------------------------ dataset
+
+/// The `data-*` attribute for a DOMStringMap property name, or `None` when
+/// the name has a `-` followed by an ASCII lowercase letter (HTML's rules:
+/// the setter throws SyntaxError, the getter and deleter find nothing).
+fn data_attr_name(key: &str) -> Option<String> {
+    let b = key.as_bytes();
+    if b.windows(2)
+        .any(|w| w[0] == b'-' && w[1].is_ascii_lowercase())
+    {
+        return None;
+    }
+    let mut out = String::with_capacity(key.len() + 8);
+    out.push_str("data-");
+    for ch in key.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('-');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    Some(out)
+}
+
+/// `N.dataAttr(key)`: the attribute name, or null.
+fn n_data_attr(vm: &mut Vm, c: &Call) -> JsResult {
+    let key = arg_str(vm, c, 0)?;
+    Ok(data_attr_name(&key).map_or(Value::Null, |a| s(&a)))
+}
+
+/// `N.dataGet(el, key)`: the value of a supported property name, or null.
+fn n_data_get(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let key = arg_str(vm, c, 1)?;
+    let Some(a) = data_attr_name(&key) else {
+        return Ok(Value::Null);
+    };
+    Ok(doc(vm).attr(n, &a).map_or(Value::Null, s))
+}
+
+/// `N.dataKeys(el)`: the supported property names, in attribute order.
+fn n_data_keys(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let keys: Vec<Value> = match doc(vm).element(n) {
+        Some(e) => e
+            .attrs
+            .iter()
+            .filter_map(|a| a.name.strip_prefix("data-"))
+            .filter(|rest| !rest.bytes().any(|b| b.is_ascii_uppercase()))
+            .map(|rest| {
+                let mut k = String::with_capacity(rest.len());
+                let mut it = rest.chars().peekable();
+                while let Some(ch) = it.next() {
+                    match it.peek() {
+                        Some(&nx) if ch == '-' && nx.is_ascii_lowercase() => {
+                            k.push(nx.to_ascii_uppercase());
+                            it.next();
+                        }
+                        _ => k.push(ch),
+                    }
+                }
+                s(&k)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    Ok(Value::Obj(vm.new_array(keys)))
+}
+
 // ------------------------------------------------------------ forms
 
 fn n_value(vm: &mut Vm, c: &Call) -> JsResult {
@@ -2154,6 +2305,11 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     let fns: &[(&str, u32, kelp::NativeFn)] = &[
         ("registerProtos", 9, n_register),
         ("namedGetter", 1, n_named_getter),
+        ("windowNamed", 1, n_window_named),
+        ("windowNames", 0, n_window_names),
+        ("dataAttr", 1, n_data_attr),
+        ("dataGet", 2, n_data_get),
+        ("dataKeys", 1, n_data_keys),
         ("document", 0, n_document),
         ("type", 1, n_type),
         ("name", 1, n_name),

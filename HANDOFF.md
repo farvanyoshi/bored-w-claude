@@ -569,7 +569,7 @@ name is:
 | E | kelp: direct `eval`, `with`, TDZ (one change each) | done (§4.7). TDZ: test262 35,135 → 35,263 files (+128, 93.5% → 93.8%). `with` and direct `eval`: 37,845 → 38,211 files (+366, 96.1% → 97.0%), `language` 96.6% → 98.0%, `annexB` 95.6% → 98.7%, no file regressed | L |
 | 5 | Inner scrolling and CSS grid (done) | §4.6 (1–2) | L |
 | 6 | SVG, WebP (transforms done) | §4.6 (3–5) | L |
-| 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | §4.7 | L |
+| 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | done: §4.7; `dataset`, Storage and the WindowProperties object are Proxies and the end-of-task sync and `endTask` hook are gone (W2). `style` needed no Proxy: CSSOM defines its properties as attributes, which are accessors on `CSSStyleDeclaration.prototype`, and it never had an end-of-task sync | L |
 | 8 | Golden tests, performance, final docs | §4.8 | M |
 
 M8 part 2 is complete (B: module scripts, C: fetch/XHR/CORS, D: storage,
@@ -684,10 +684,11 @@ M10 (polish).
   Module evaluation promises are tracked in `ModState.evaluations`.
 
 **Known gaps:**
-- `localStorage.name = v`, `delete localStorage.name` and new `dataset`
-  keys are still carried over at the end of the task (reads through
-  accessors are live). kelp has `Proxy` now, so the wrappers can switch to
-  Proxy-like named access (A4-W2); not done yet.
+- (fixed in W2) `localStorage.name = v`, `delete localStorage.name` and
+  new `dataset` keys used to be carried over at the end of the task; the
+  Storage objects are Proxies now (named getter, setter and deleter, no
+  `[LegacyOverrideBuiltIns]`, so `storage.key`/`storage.length` stay the
+  built-ins and `storage.length = 1` stores an item, as in browsers).
 - The HTML parser's insertions while a page loads are not reported to
   observers.
 - A node removed from a watched subtree stops being reported to subtree
@@ -1100,7 +1101,7 @@ the pages now match.
 | # | Difference from Chromium | Pages | Stage |
 |---|---|---|---|
 | W1 | ~~form controls: intrinsic sizes, baselines, `option` block, `<progress>`~~ fixed (text input `avg*size + (max-avg)`, textarea `cols`/`rows`, select widest option, checkbox/radio on the baseline, `<progress>` drawn) | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | done |
-| W2 | **Partly fixed**: form controls on the form (`form.a`, `form[0]`) and in `form.elements`/`document.forms`, with `RadioNodeList`, via kelp's `Vm::named_get` hook (`HostData::legacy_named`, set on form wrappers; overrides the prototype like `LegacyOverrideBuiltIns`). Left: new `dataset` keys, elements by id on `window` (kelp has Proxy now; cs-native doesn't use it yet) | dom/attributes | 7 |
+| W2 | **Fixed**: form controls on the form (`form.a`, `form[0]`) and in `form.elements`/`document.forms`, with `RadioNodeList`, via kelp's `Vm::named_get` hook (`HostData::legacy_named`, set on form wrappers; overrides the prototype like `LegacyOverrideBuiltIns`). `element.dataset` is a Proxy DOMStringMap (`[LegacyOverrideBuiltIns]`; get, set, delete, `in`, keys and descriptors map names to `data-*` attributes with HTML's rules in the natives `dataAttr`/`dataGet`/`dataKeys`; a `-` followed by a lowercase letter throws SyntaxError on set), live both ways. Named access on `window`: a Proxy WindowProperties object between `Window.prototype` and `EventTarget.prototype` (ids of HTML elements, names of embed/form/iframe/img/object; the visibility algorithm lets real properties and variables win; several matches give an HTMLCollection snapshot, like the engine's other collections; a named iframe gives the element, as there are no nested browsing contexts), its names cached per `doc.version` (`natives::WindowNames`). Storage moved to Proxy too; the end-of-task sync is gone. Costs (release, 100k iterations): a `dataset` read 0.9 µs (`getAttribute` 0.6 µs), a missed global 3 µs on a 10,000-element page with the cache (200 µs without); the page benchmarks' `js.steps` rose 0.7%. The dom/attributes lines are gone from the TSV | dom/attributes | done |
 | ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
@@ -1119,7 +1120,7 @@ the pages now match.
 | W18 | **Fixed** (fixed: `el.style` keeps longhands (shorthands expand and compose again), `cssText` is re-serialized with `;`). Was: CSSOM: longhands are not read back from shorthands; `cssText` lacks the final `;` | dom/cssom | 5 |
 | W19 | not a bug: the native engine logs a failed image load to the console; CEF doesn't pass network errors on | paint/images | — |
 
-After A1–A4 (all done): stage E (TDZ, `with` and direct `eval` in kelp, §4.7) is done too. Stage 5 round 1 fixed most of the worklist above; W2 (rest) and W12 remain (W6 and W7 are fixed).
+After A1–A4 (all done): stage E (TDZ, `with` and direct `eval` in kelp, §4.7) is done too. Stage 5 round 1 fixed most of the worklist above; W2 and W12 are fixed since (as are W6 and W7).
 
 ### 4.10 Open findings from the verification pass
 
