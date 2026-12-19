@@ -1211,7 +1211,7 @@ fn window_names(vm: &mut Vm) -> &WindowNames {
         w.key = Some(key);
         w.order.clear();
         w.elements.clear();
-        let mut add = |w: &mut WindowNames, v: &str, n: NodeId| {
+        let add = |w: &mut WindowNames, v: &str, n: NodeId| {
             if v.is_empty() {
                 return;
             }
