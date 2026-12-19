@@ -67,6 +67,7 @@ work branch from `main` and open a new PR for the next stage.
 | PR #6 | stage 3: storage, MutationObserver, `matchMedia` changes, unhandled rejections (M8 complete) |
 | PR #7 | stage 4: kelp conformance round 1 (early-error pass `early.rs`, reserved words, strict-mode literal rules; test262 82.5% → 89.6%) and the first audit fixes (failure report, generator start-up, generated Unicode tables; 92.9%) |
 | `claude/kelp-bigint-stacked` | kelp: BigInt (own arbitrary-precision integers in `bigint.rs`), BigInt64Array/BigUint64Array, DataView BigInt methods, on top of Proxy, `with` and direct eval; test262 97.4% → 97.9% (§4.7) |
+| `claude/kelp-completion-values` | kelp: statement completion values (UpdateEmpty) in eval and script code; test262 97.9% → 98.1%, +57 files (§4.7) |
 | PR #8 to #11, and part 4 | the verification pass: everything above checked again, findings F1 to F94, most fixed ([`VERIFICATION.md`](VERIFICATION.md)); the open ones are in §4.10 |
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
@@ -80,11 +81,12 @@ fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findi
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **97.9%** of 40,953 runnable
+**test262** (test262 `91c70759`): **98.1%** of 40,953 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 97.7%, language 98.1%, annexB 98.7%;
+- built-ins 97.7%, language 98.3%, annexB 98.7%;
 - module-code 98.9%, top-level-await 98.4%, dynamic-import 98.7%;
-- eval-code (direct and indirect) 100%, `with` 98.9%;
+- eval-code (direct and indirect) 100%, `with` 100%, statement completion
+  values complete;
 - BigInt: 1,150 of the 1,154 files tagged `BigInt` pass.
 
 ---
@@ -293,7 +295,7 @@ command above; cs-cef's from its source):
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 5 unit + 3 (same seed same log, corpus replay, worker isolation) |
 | cs-xdiff | 3 + 1 differential suite (52 pages) |
-| kelp | 44 unit (+1 ignored) + 5 runner + 24 JS files (+5 more tests in `js.rs`) + 6 modules + 1 doc test |
+| kelp | 44 unit (+1 ignored) + 5 runner + 25 JS files (+5 more tests in `js.rs`) + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
 10 s, and they need nothing graphical.
@@ -866,6 +868,21 @@ has every cause):
     (3: the tests use `1n` as one of the bad values). BigInts work as
     `with` object properties, through Proxy traps and in direct eval
     (`tests/js/bigint.js`).
+- **Statement completion values (done, +57 files; 97.9% -> 98.1%).**
+  What `eval` (direct and indirect) returns, as the spec's UpdateEmpty
+  defines it. Only code that tracks completions (eval code, and scripts
+  compiled with `completion`) emits any of this: `Gen::completion` is the
+  register, a temp local. An expression statement stores into it; `if`,
+  loops, `switch`, `try`, `catch` and `with` reset it to `undefined` on
+  entry (`completion_reset`), which is equivalent to UpdateEmpty(C,
+  undefined) at the end, because a non-empty value of their own
+  overwrites it later and a `break`/`continue` leaves whatever the
+  register holds when it jumps. Blocks and labels leave it alone. Every
+  copy of a `finally` block (`finally_block`, also on the paths
+  `unwind_to` inlines) saves the register, resets it, and restores it on
+  a normal exit, so an abrupt exit from the `finally` carries its own
+  value or `undefined`. Function code has no register and is unchanged.
+  Tests: `tests/js/completion.js`. Nothing of this cause is left.
 - **Direct `eval` (done; `language/eval-code` 100%, `annexB/language`
   100%).** `eval(...)` and `(eval)(...)` (spread allowed, not `eval?.()`)
   compile to `CallEval(argc, site)`. The site (`compiler::EvalSite`) is a
@@ -915,8 +932,7 @@ has every cause):
   `WithPut` or `WithDelete`, falling back to the static binding or the
   global. Compound assignment and `++` resolve the reference once.
   `Array.prototype[@@unscopables]` is in `prelude.js`. Tests:
-  `tests/js/with_stmt.js`. Left: the statement's completion value (the
-  general completion-value cause).
+  `tests/js/with_stmt.js`. Its completion value is done too (below).
 - **TDZ (done, +128 files):** reading or writing a `let`, `const` or `class`
   binding (or a parameter that is bound later in a list with default
   values) before its declaration has run throws `ReferenceError: Cannot

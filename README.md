@@ -303,14 +303,16 @@ with a per-directory table):
 | | files run | pass |
 |---|---|---|
 | `built-ins` | 16,845 | 97.7% |
-| `language` | 22,968 | 98.1% |
+| `language` | 22,968 | 98.3% |
 | `annexB` | 1,024 | 98.7% |
 | `harness` (the suite checking its own helpers) | 116 | 97.4% |
-| **total** | **40,953** | **97.9%** |
+| **total** | **40,953** | **98.1%** |
 
 Module tests run too: `language/module-code` passes 98.9%, top-level
 `await` 98.4%, dynamic `import()` 98.7%. Direct and indirect `eval`
-(`language/eval-code`) pass 100%, the `with` statement 98.9%. BigInt (with
+(`language/eval-code`) pass 100%, the `with` statement 100%. Statement
+completion values (what `eval` returns for loops, `if`, `switch`, `try`,
+`with`) follow the spec. BigInt (with
 BigInt64Array, BigUint64Array and the DataView BigInt methods) passes
 1,150 of 1,154 of the files that use it.
 
@@ -321,11 +323,9 @@ ShadowRealm, decorators, `import defer`, source-phase imports and so on.
 **No test crashes or hangs.** The biggest groups of failures
 ([`FAILURES.md`](crates/kelp/test262/FAILURES.md) gives every failing file
 a root cause):
-- tests that use `BigInt64Array`/`BigUint64Array`, which wait for BigInt
-  (161);
-- `yield*` in async generators (98);
-- statement completion values (what `eval` returns for loops, `if`,
-  `switch`, `try`, `with`: 58);
+- `yield*` in async generators (99);
+- array `length` and index rules in `Object.defineProperty` (94);
+- Array method details: property order, holes, non-writable `length` (91);
 - many smaller groups of built-in details: array `length` rules, the
   order of property reads, `Symbol.species` lookups.
 
