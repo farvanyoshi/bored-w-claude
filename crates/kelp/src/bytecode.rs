@@ -292,14 +292,25 @@ pub enum Op {
     /// for await step 2 (after Await): [rec r] → [rec r.value]; jump
     /// (popping r) when r.done. A no-op for sync iterators.
     AsyncForUnwrap(u32),
-    /// async yield*: [rec received] → [rec p] where p is the inner
-    /// next(received) result (an iterator result for sync iterators).
-    AsyncIterSend,
-    /// async yield*: [rec r] → [rec r.value]; jump when r.done.
-    AsyncIterResult(u32),
+    /// async `yield*`, forwarding one request: `[rec received mode]` →
+    /// `[rec x kind]`. `mode` is how the generator was resumed (0 next,
+    /// 1 throw, 2 return); `x` is what to await next, and `kind` says what
+    /// to do with the awaited `x` (see `YStarCheck`).
+    YStarCall,
+    /// async `yield*` after the await: `[rec kind r]` → `[rec value]`; jumps
+    /// when the inner iterator is done (and throws the `return` completion
+    /// when it finished a forwarded `return`).
+    YStarCheck(u32),
+    /// async `yield*`: `[rec value]` → yield `value` as is; resumed with
+    /// `[rec received mode]`.
+    YieldDeleg,
     /// Close an async iterator: `[rec]` → `[p]` (the return() result, or
     /// undefined). With 1: ignore errors and push nothing.
     AsyncIterClose(u8),
+    /// `for await` body threw: `[err rec]` → `[err p]` where p is the
+    /// return() result (errors ignored); jumps, leaving `[err]`, when the
+    /// iterator is already done.
+    AsyncIterCloseThrow(u32),
     /// At the start of a `catch` handler in a generator: rethrow the
     /// internal marker that `return()` throws through the generator.
     CatchGuard,

@@ -188,6 +188,7 @@ intrinsics!(
     fn_call,
     fn_apply,
     intrinsic_call,
+    async_from_sync_new,
     regexp_ctor,
     regexp_exec,
     weakref_proto,
@@ -721,7 +722,10 @@ impl Vm {
                                 push(b);
                             }
                         }
-                        ReactionKind::Resume { coroutine } => push(&Value::Obj(*coroutine)),
+                        ReactionKind::Resume { coroutine }
+                        | ReactionKind::ReturnAwait { coroutine, .. } => {
+                            push(&Value::Obj(*coroutine))
+                        }
                     }
                 }
                 Job::Thenable {
@@ -1443,9 +1447,18 @@ impl Vm {
         f.gen = Some(g);
         // suspended in a `yield*`: the YieldStar op forwards to the inner iterator
         let delegating = matches!(f.code.ops.get(f.pc), Some(Op::YieldStar));
+        // suspended in an async `yield*`: the loop sees how it was resumed
+        let async_deleg = f.pc > 0 && matches!(f.code.ops.get(f.pc - 1), Some(Op::YieldDeleg));
         self.frames.push(f);
         if started {
-            if mode == ResumeMode::Next || delegating {
+            if async_deleg {
+                self.stack.push(v);
+                self.stack.push(Value::Num(match mode {
+                    ResumeMode::Next => 0.0,
+                    ResumeMode::Throw => 1.0,
+                    ResumeMode::Return => 2.0,
+                }));
+            } else if mode == ResumeMode::Next || delegating {
                 self.resume_mode = mode;
                 self.stack.push(v);
             } else {
@@ -2886,6 +2899,11 @@ impl Vm {
                         let rec = top!().as_obj().unwrap();
                         match self.async_record(rec) {
                             Some((iter, next)) => {
+                                // a failure of next(), of its promise or of
+                                // the result's getters doesn't close the
+                                // iterator: it counts as done until the
+                                // result is unwrapped
+                                self.mark_async_done(rec);
                                 let p = tri!(self.call(&next, iter, &[]));
                                 self.stack.push(p);
                             }
@@ -2897,39 +2915,90 @@ impl Vm {
                     }
                     Op::AsyncForUnwrap(t) => {
                         let rec = self.stack[self.stack.len() - 2].as_obj().unwrap();
-                        if self.async_record(rec).is_some() {
+                        if self.is_async_record(rec) {
                             let r = pop!();
                             let (v, done) = tri!(self.iter_result_parts(&r));
                             if done {
-                                self.mark_async_done(rec);
                                 pc = t as usize;
                             } else {
+                                self.set_async_done(rec, false);
                                 self.stack.push(v);
                             }
                         }
                     }
-                    Op::AsyncIterSend => {
+                    Op::YStarCall => {
+                        let mode = match pop!() {
+                            Value::Num(n) => n as u8,
+                            _ => 0,
+                        };
                         let recv = pop!();
                         let rec = top!().as_obj().unwrap();
-                        match self.async_record(rec) {
-                            Some((iter, next)) => {
-                                let p = tri!(self.call(&next, iter, &[recv]));
-                                self.stack.push(p);
+                        let (iter, next) = self.async_record(rec).expect("async yield* record");
+                        let (x, kind) = match mode {
+                            0 => (tri!(self.call(&next, iter, &[recv])), 0.0),
+                            1 => {
+                                let tk = self.names.throw_.clone();
+                                match tri!(self.get_method(&iter, &tk)) {
+                                    Some(m) => (tri!(self.call(&m, iter, &[recv])), 0.0),
+                                    None => {
+                                        // no throw(): close the iterator, then fail
+                                        let rk = self.names.return_.clone();
+                                        match tri!(self.get_method(&iter, &rk)) {
+                                            Some(m) => (tri!(self.call(&m, iter, &[])), 2.0),
+                                            None => tri!(self.type_error(
+                                                "The iterator does not provide a 'throw' method"
+                                            )),
+                                        }
+                                    }
+                                }
                             }
-                            None => {
-                                let (v, done) = tri!(self.iter_send(rec, recv));
-                                let r = self.iter_result(v, done);
-                                self.stack.push(r);
+                            _ => {
+                                let rk = self.names.return_.clone();
+                                match tri!(self.get_method(&iter, &rk)) {
+                                    Some(m) => (tri!(self.call(&m, iter, &[recv])), 1.0),
+                                    None => (recv, 4.0),
+                                }
+                            }
+                        };
+                        self.stack.push(x);
+                        self.stack.push(Value::Num(kind));
+                    }
+                    Op::YStarCheck(t) => {
+                        let r = pop!();
+                        let kind = match pop!() {
+                            Value::Num(n) => n as u8,
+                            _ => 0,
+                        };
+                        match kind {
+                            4 => {
+                                // no return(): finish with the awaited value
+                                let m = self.return_marker(r);
+                                tri!(Err::<(), Value>(m));
+                            }
+                            2 => {
+                                tri!(self.type_error::<()>(
+                                    "The iterator does not provide a 'throw' method"
+                                ));
+                            }
+                            _ => {
+                                let (v, done) = tri!(self.iter_result_parts(&r));
+                                if !done {
+                                    self.stack.push(v);
+                                } else if kind == 1 {
+                                    let m = self.return_marker(v);
+                                    tri!(Err::<(), Value>(m));
+                                } else {
+                                    self.stack.push(v);
+                                    pc = t as usize;
+                                }
                             }
                         }
                     }
-                    Op::AsyncIterResult(t) => {
-                        let r = pop!();
-                        let (v, done) = tri!(self.iter_result_parts(&r));
-                        self.stack.push(v);
-                        if done {
-                            pc = t as usize;
-                        }
+                    Op::YieldDeleg => {
+                        let v = pop!();
+                        let f = self.suspend_top(pc);
+                        debug_assert!(f.stop);
+                        return Ok(v);
                     }
                     Op::AsyncIterClose(quiet) => {
                         let rec = pop!().as_obj().unwrap();
@@ -2937,6 +3006,18 @@ impl Vm {
                         if quiet == 0 {
                             let v = tri!(r);
                             self.stack.push(v);
+                        }
+                    }
+                    Op::AsyncIterCloseThrow(t) => {
+                        // a throw completion is pending: errors from
+                        // return() lose, and an iterator whose own next()
+                        // failed (already done) isn't closed at all
+                        let rec = pop!().as_obj().unwrap();
+                        if self.async_record(rec).is_some() {
+                            let r = self.async_iter_close(rec);
+                            self.stack.push(r.unwrap_or(Value::Undefined));
+                        } else {
+                            pc = t as usize;
                         }
                     }
                     Op::CatchGuard => {
@@ -3519,7 +3600,8 @@ impl Vm {
                                     .extend([Value::Obj(*p), a.clone(), b.clone()]);
                             }
                         }
-                        ReactionKind::Resume { coroutine } => {
+                        ReactionKind::Resume { coroutine }
+                        | ReactionKind::ReturnAwait { coroutine, .. } => {
                             self.temp_roots.push(Value::Obj(*coroutine))
                         }
                     }
