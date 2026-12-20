@@ -59,6 +59,28 @@ impl Vm {
         self.async_gen_drain(g);
     }
 
+    /// The awaited value of a `return(v)` request settled.
+    pub fn async_gen_return_settled(
+        &mut self,
+        g: ObjRef,
+        suspended: bool,
+        v: Value,
+        rejected: bool,
+    ) {
+        if suspended {
+            let mode = if rejected {
+                ResumeMode::Throw
+            } else {
+                ResumeMode::Return
+            };
+            return self.async_gen_resume(g, v, mode);
+        }
+        self.async_gen(g).awaiting = false;
+        let r = if rejected { Err(v) } else { Ok((v, true)) };
+        self.settle_front(g, r);
+        self.async_gen_drain(g);
+    }
+
     /// Serve queued requests while the generator isn't running or awaiting.
     pub fn async_gen_drain(&mut self, g: ObjRef) {
         loop {
@@ -79,11 +101,36 @@ impl Vm {
                 gen.state = GenState::Done;
                 gen.frame = None;
             }
+            let suspended = gen.state == GenState::Suspended;
+            if mode == ResumeMode::Return {
+                // the value is awaited before it is returned (or, from a
+                // `yield`, thrown at it when the await rejects)
+                self.async_gen(g).awaiting = true;
+                match self.promise_resolve(val) {
+                    Ok(p) => {
+                        let r = Reaction {
+                            kind: ReactionKind::ReturnAwait {
+                                coroutine: g,
+                                suspended,
+                            },
+                        };
+                        self.add_reactions(p, r.clone(), r);
+                        return;
+                    }
+                    Err(e) => {
+                        self.async_gen(g).awaiting = false;
+                        if suspended {
+                            return self.async_gen_resume(g, e, ResumeMode::Throw);
+                        }
+                        self.settle_front(g, Err(e));
+                        continue;
+                    }
+                }
+            }
             if gen.state == GenState::Done {
                 let r = match mode {
                     ResumeMode::Next => Ok((Value::Undefined, true)),
-                    ResumeMode::Throw => Err(val),
-                    ResumeMode::Return => Ok((val, true)),
+                    _ => Err(val),
                 };
                 self.settle_front(g, r);
                 continue;
@@ -217,4 +264,43 @@ pub fn install(vm: &mut Vm) {
         .props
         .insert(pk, Prop::data(Value::Obj(agp), CONFIGURABLE));
     vm.to_string_tag(agfp, "AsyncGeneratorFunction");
+    // %AsyncGeneratorFunction%: its prototype is agfp, which points back
+    // to it; the generator prototype points back to agfp
+    let agf = vm.make_ctor(
+        "AsyncGeneratorFunction",
+        1,
+        async_generator_function_ctor,
+        agfp,
+    );
+    let fc = vm.realm.function_ctor;
+    vm.heap.get_mut(agf).proto = Some(fc);
+    let ck = vm.names.constructor.clone();
+    vm.heap
+        .get_mut(agfp)
+        .props
+        .insert(ck.clone(), Prop::data(Value::Obj(agf), CONFIGURABLE));
+    vm.heap
+        .get_mut(agp)
+        .props
+        .insert(ck, Prop::data(Value::Obj(agfp), CONFIGURABLE));
+}
+
+/// `new AsyncGeneratorFunction(...params, body)`.
+fn async_generator_function_ctor(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = c.args.len();
+    let mut params = Vec::new();
+    for a in c.args.iter().take(n.saturating_sub(1)) {
+        params.push(vm.to_string(a)?.to_rust());
+    }
+    let body = if n > 0 {
+        vm.to_string(&c.args[n - 1])?.to_rust()
+    } else {
+        String::new()
+    };
+    let src = format!(
+        "(async function* anonymous({}\n) {{\n{}\n}})",
+        params.join(","),
+        body
+    );
+    vm.eval_script(&src, "AsyncGeneratorFunction", true)
 }

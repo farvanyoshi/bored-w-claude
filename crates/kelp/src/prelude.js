@@ -32,6 +32,12 @@
     describe,
     classOf,
     call,
+    newPromise,
+    resolvePromise,
+    rejectPromise,
+    promiseResolve: intrinsicPromiseResolve,
+    performThen,
+    setAsyncFromSync,
   } = internal;
 
   const Array_ = Array;
@@ -1131,5 +1137,118 @@
       createDataProperty(u, k, true);
     }
     defineProperty(Array.prototype, Symbol.unscopables, { value: u, writable: false, enumerable: false, configurable: true });
+  }
+  // %AsyncFromSyncIteratorPrototype%: the wrapper `for await` and async
+  // `yield*` put around a sync iterator. Nothing here is reachable from user
+  // code; the engine gets one function that builds a wrapper.
+  {
+    const isObject = (x) => (typeof x === "object" && x !== null) || typeof x === "function";
+
+    // IteratorClose(record, throw completion): errors from return() lose.
+    function closeQuiet(iter) {
+      try {
+        const ret = iter.return;
+        if (ret !== undefined && ret !== null) call(ret, iter);
+      } catch (e) {}
+    }
+
+    // AsyncFromSyncIteratorContinuation
+    function continuation(result, cap, iter, closeOnRejection) {
+      let done, value, wrapper;
+      try {
+        done = !!result.done;
+        value = result.value;
+      } catch (e) {
+        rejectPromise(cap, e);
+        return cap;
+      }
+      try {
+        wrapper = intrinsicPromiseResolve(value);
+      } catch (e) {
+        if (!done && closeOnRejection) closeQuiet(iter);
+        rejectPromise(cap, e);
+        return cap;
+      }
+      const onFulfilled = (v) => ({ value: v, done });
+      let onRejected;
+      if (!done && closeOnRejection) {
+        onRejected = (e) => {
+          closeQuiet(iter);
+          throw e;
+        };
+      }
+      performThen(wrapper, onFulfilled, onRejected, cap);
+      return cap;
+    }
+
+    class AsyncFromSyncIterator {
+      #iter;
+      #next;
+      constructor(iter, next) {
+        this.#iter = iter;
+        this.#next = next;
+      }
+      next(value) {
+        const cap = newPromise();
+        const iter = this.#iter;
+        let result;
+        try {
+          result = arguments.length > 0 ? call(this.#next, iter, value) : call(this.#next, iter);
+          if (!isObject(result)) throw new TypeError_("Iterator result is not an object");
+        } catch (e) {
+          rejectPromise(cap, e);
+          return cap;
+        }
+        return continuation(result, cap, iter, true);
+      }
+      return(value) {
+        const cap = newPromise();
+        const iter = this.#iter;
+        let result;
+        try {
+          const ret = iter.return;
+          if (ret === undefined || ret === null) {
+            resolvePromise(cap, { value, done: true });
+            return cap;
+          }
+          if (typeof ret !== "function") throw notCallable(ret);
+          result = arguments.length > 0 ? call(ret, iter, value) : call(ret, iter);
+          if (!isObject(result)) throw new TypeError_("Iterator result is not an object");
+        } catch (e) {
+          rejectPromise(cap, e);
+          return cap;
+        }
+        return continuation(result, cap, iter, false);
+      }
+      throw(value) {
+        const cap = newPromise();
+        const iter = this.#iter;
+        let result;
+        try {
+          const thr = iter.throw;
+          if (thr === undefined || thr === null) {
+            // protocol violation: close the iterator, then fail
+            const ret = iter.return;
+            if (ret !== undefined && ret !== null) {
+              if (typeof ret !== "function") throw notCallable(ret);
+              if (!isObject(call(ret, iter))) throw new TypeError_("Iterator result is not an object");
+            }
+            throw new TypeError_("The iterator does not provide a 'throw' method");
+          }
+          if (typeof thr !== "function") throw notCallable(thr);
+          result = arguments.length > 0 ? call(thr, iter, value) : call(thr, iter);
+          if (!isObject(result)) throw new TypeError_("Iterator result is not an object");
+        } catch (e) {
+          rejectPromise(cap, e);
+          return cap;
+        }
+        return continuation(result, cap, iter, true);
+      }
+    }
+    Object.setPrototypeOf(
+      AsyncFromSyncIterator.prototype,
+      Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}.prototype)),
+    );
+    setAsyncFromSync((iter, next) => new AsyncFromSyncIterator(iter, next));
   }
 });

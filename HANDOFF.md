@@ -81,9 +81,9 @@ fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findi
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **98.1%** of 40,953 runnable
+**test262** (test262 `91c70759`): **98.4%** of 40,953 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 97.7%, language 98.3%, annexB 98.7%;
+- built-ins 98.0%, language 98.6%, annexB 98.7%;
 - module-code 98.9%, top-level-await 98.4%, dynamic-import 98.7%;
 - eval-code (direct and indirect) 100%, `with` 100%, statement completion
   values complete;

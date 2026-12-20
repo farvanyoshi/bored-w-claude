@@ -54,7 +54,7 @@ into the caller, Annex B included).
 - a BigInt is at most 2^20 bits (`bigint::MAX_BITS`; V8 allows 2^30): past it is `RangeError: Maximum BigInt size exceeded`;
 - an ArrayBuffer is at most 1 GiB (`binary::MAX_BUFFER_LEN`), and the embedder's `Vm::would_exceed` can lower that.
 
-**Conformance:** 98.1% of runnable test262 files; see
+**Conformance:** 98.4% of runnable test262 files; see
 [`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered
 by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
 

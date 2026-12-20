@@ -300,11 +300,11 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 16,845 | 97.7% |
-| `language` | 22,968 | 98.3% |
+| `built-ins` | 16,845 | 98.0% |
+| `language` | 22,968 | 98.6% |
 | `annexB` | 1,024 | 98.7% |
 | `harness` (the suite checking its own helpers) | 116 | 97.4% |
-| **total** | **40,953** | **98.1%** |
+| **total** | **40,953** | **98.4%** |
 
 Module tests run too: `language/module-code` passes 98.9%, top-level
 `await` 98.4%, dynamic `import()` 98.7%. Direct and indirect `eval`
@@ -321,7 +321,6 @@ ShadowRealm, decorators, `import defer`, source-phase imports and so on.
 **No test crashes or hangs.** The biggest groups of failures
 ([`FAILURES.md`](crates/kelp/test262/FAILURES.md) gives every failing file
 a root cause):
-- `yield*` in async generators (99);
 - array `length` and index rules in `Object.defineProperty` (94);
 - Array method details: property order, holes, non-writable `length` (91);
 - many smaller groups of built-in details: array `length` rules, the
