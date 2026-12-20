@@ -30,7 +30,7 @@ use cs_dom::{NodeData, NodeId};
 use cs_font::{FontSpec, ShapedRun};
 
 use crate::fragment::{FragKind, Fragment, Rect};
-use crate::svg::{SvgItem, SvgScene};
+use crate::svg::{SvgFill, SvgItem, SvgScene};
 use crate::{Ctx, Decoration, FontInfo};
 
 /// Script size relative to its base (`script-percent-scale-down`).
@@ -248,7 +248,8 @@ fn emit(m: &M, x: f32, base: f32, items: &mut Vec<SvgItem>) -> Fragment {
             items.push(SvgItem {
                 polys: fence_polys(*ch, ix + lead, base - asc, *w, asc + desc, t),
                 evenodd: false,
-                color,
+                paint: SvgFill::Solid(color),
+                clips: Vec::new(),
             });
         }
         MK::Space => {}
@@ -317,7 +318,8 @@ fn emit(m: &M, x: f32, base: f32, items: &mut Vec<SvgItem>) -> Fragment {
             items.push(SvgItem {
                 polys,
                 evenodd: false,
-                color,
+                paint: SvgFill::Solid(color),
+                clips: Vec::new(),
             });
         }
     }
@@ -342,7 +344,8 @@ fn rect_item(x: f32, y: f32, w: f32, h: f32, color: Color) -> SvgItem {
     SvgItem {
         polys: vec![vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]],
         evenodd: false,
-        color,
+        paint: SvgFill::Solid(color),
+        clips: Vec::new(),
     }
 }
 

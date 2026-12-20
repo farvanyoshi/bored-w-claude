@@ -146,6 +146,74 @@ mod tests {
     }
 
     #[test]
+    fn svg_dashes_stops_clips_and_anchors() {
+        use crate::style::TextAnchor;
+        let (doc, m) = styles(
+            "p,a,,;p,b,,;p,c,,;p,d,,",
+            "body { stroke-dasharray: 5, 3 2; stroke-dashoffset: 4px; text-anchor: middle; \
+                    clip-rule: evenodd } \
+             #a { stop-color: red; stop-opacity: 40%; clip-path: url(#clip) } \
+             #b { stroke-dasharray: 0 0; text-anchor: end; stop-color: currentColor } \
+             #c { stroke-dasharray: 1 -2; stroke-dashoffset: -3; text-anchor: left; clip-path: circle(5px) } \
+             #d { stroke-dasharray: none; clip-rule: nonzero }",
+        );
+        let get = |id| m.get(doc.get_element_by_id(id).unwrap()).unwrap().clone();
+        let a = get("a");
+        assert_eq!(
+            a.stroke_dasharray.as_deref(),
+            Some(&[5.0, 3.0, 2.0][..]),
+            "inherited"
+        );
+        assert_eq!(a.stroke_dashoffset, 4.0);
+        assert_eq!((a.text_anchor, a.clip_evenodd), (TextAnchor::Middle, true));
+        assert_eq!(a.stop_color, CColor::Rgba(Color::rgb(255, 0, 0)));
+        assert_eq!(a.stop_opacity, 0.4);
+        assert_eq!(a.clip_path.as_deref(), Some("clip"));
+        let b = get("b");
+        assert_eq!(b.stroke_dasharray, None, "all zeros is a solid line");
+        assert_eq!(b.text_anchor, TextAnchor::End);
+        assert_eq!(b.stop_color, CColor::Current);
+        assert_eq!(b.clip_path, None, "not inherited");
+        let c = get("c");
+        assert_eq!(
+            c.stroke_dasharray.as_deref(),
+            Some(&[5.0, 3.0, 2.0][..]),
+            "a negative dash is invalid"
+        );
+        assert_eq!(c.stroke_dashoffset, -3.0, "a negative offset is fine");
+        assert_eq!(c.text_anchor, TextAnchor::Middle, "invalid ignored");
+        assert_eq!(c.clip_path, None, "basic shapes are not supported");
+        let d = get("d");
+        assert_eq!((d.stroke_dasharray.clone(), d.clip_evenodd), (None, false));
+    }
+
+    #[test]
+    fn svg_presentation_attributes_and_hidden_sprites() {
+        let doc = cs_html::parse_document(
+            "<svg style='display:none'><symbol id=s><path id=p fill=red font-size=12 \
+             stroke-dasharray='4 2' text-anchor='end'/></symbol></svg>",
+            false,
+        );
+        let m = crate::Cascade::new().compute(
+            &doc,
+            &crate::MediaContext {
+                width: 800.0,
+                height: 600.0,
+                dpr: 1.0,
+                dark: false,
+            },
+            &crate::ElementState::default(),
+        );
+        let p = doc.get_element_by_id("p").unwrap();
+        assert!(m.get(p).is_none(), "not rendered where it is");
+        let s = m.get_svg(p).expect("styled for use");
+        assert_eq!(s.fill, crate::style::SvgPaint::Color(Color::rgb(255, 0, 0)));
+        assert_eq!(s.font_size, 12.0, "a bare number is user units");
+        assert_eq!(s.stroke_dasharray.as_deref(), Some(&[4.0, 2.0][..]));
+        assert_eq!(s.text_anchor, crate::style::TextAnchor::End);
+    }
+
+    #[test]
     fn svg_paint_properties() {
         use crate::style::{LineCap, LineJoin, SvgPaint};
         let (doc, m) = styles(
@@ -166,12 +234,25 @@ mod tests {
         );
         let b = get("b");
         assert_eq!(b.fill, SvgPaint::Color(Color::rgb(0, 0, 255)), "inherited");
-        assert_eq!((b.stroke, b.stroke_width), (SvgPaint::None, 2.0));
+        assert_eq!((b.stroke.clone(), b.stroke_width), (SvgPaint::None, 2.0));
         let c = get("c");
-        assert_eq!((c.fill, c.stroke), (SvgPaint::Current, SvgPaint::None));
+        assert_eq!(
+            (c.fill.clone(), c.stroke.clone()),
+            (SvgPaint::Current, SvgPaint::None)
+        );
         let d = get("d");
-        assert_eq!(d.fill, SvgPaint::Color(Color::rgb(0, 128, 0)), "fallback");
-        assert_eq!(d.stroke, SvgPaint::None, "no gradients: nothing");
+        let url = |id: &str, fallback| {
+            SvgPaint::Url(std::sync::Arc::new(crate::style::SvgUrl {
+                id: id.to_string(),
+                fallback,
+            }))
+        };
+        assert_eq!(
+            d.fill,
+            url("g", SvgPaint::Color(Color::rgb(0, 128, 0))),
+            "a reference with its fallback"
+        );
+        assert_eq!(d.stroke, url("g", SvgPaint::None), "no fallback: none");
         let e = get("e");
         assert_eq!(
             e.fill,

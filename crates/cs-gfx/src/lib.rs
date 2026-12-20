@@ -197,6 +197,26 @@ fn blend(dst: &mut [u8], c: Color, cov: u32) {
     dst[2] = ((c.b as u32 * a + dst[2] as u32 * ia + 127) / 255) as u8;
 }
 
+/// [`blend`], also keeping the destination's alpha (source over): a frame
+/// that starts transparent ends with premultiplied colour channels; an
+/// opaque one stays opaque.
+#[inline]
+fn blend_over(dst: &mut [u8], c: Color, cov: u32) {
+    let a = (c.a as u32 * cov + 127) / 255;
+    if a == 0 {
+        return;
+    }
+    dst[3] = (a + (dst[3] as u32 * (255 - a) + 127) / 255).min(255) as u8;
+    blend(dst, c, cov);
+}
+
+/// How [`Canvas::fill_path`] colours a pixel.
+pub enum Shader<'a> {
+    Solid(Color),
+    /// The colour at a device pixel's centre (a gradient).
+    Function(&'a dyn Fn(f32, f32) -> Color),
+}
+
 pub struct Canvas<'a> {
     pub frame: &'a mut Frame,
     clips: Vec<Rect>,
@@ -278,6 +298,63 @@ impl<'a> Canvas<'a> {
                     let px = (m.rect.x as usize + x) * 4;
                     blend(&mut row[px..px + 4], c, cov as u32);
                 }
+            }
+        }
+    }
+
+    /// Fill polygons like [`Self::fill_polygons`], coloured by `shader`
+    /// and multiplied by the coverage of every clip in `clips` (each the
+    /// union of its parts, each part filled by its own rule): an SVG path
+    /// with a gradient and clip paths.
+    pub fn fill_path(
+        &mut self,
+        polys: &[raster::Poly],
+        rule: FillRule,
+        shader: &Shader,
+        clips: &[&[(Vec<raster::Poly>, FillRule)]],
+    ) {
+        if let Shader::Solid(c) = shader {
+            if c.a == 0 {
+                return;
+            }
+        }
+        let Some(m) = raster::coverage(polys, rule, self.clip()) else {
+            return;
+        };
+        let w = m.rect.w as usize;
+        let mut cov = m.cov;
+        for clip in clips {
+            let masks: Vec<raster::Mask> = clip
+                .iter()
+                .filter_map(|(p, r)| raster::coverage(p, *r, m.rect))
+                .collect();
+            if masks.is_empty() {
+                return;
+            }
+            for (i, v) in cov.iter_mut().enumerate() {
+                if *v == 0 {
+                    continue;
+                }
+                let x = m.rect.x + (i % w) as i32;
+                let y = m.rect.y + (i / w) as i32;
+                let k = masks.iter().map(|mk| mk.get(x, y)).max().unwrap_or(0);
+                *v = ((*v as u32 * k as u32 + 127) / 255) as u8;
+            }
+        }
+        let stride = self.frame.width as usize * 4;
+        for y in 0..m.rect.h as usize {
+            let py = m.rect.y as usize + y;
+            let row = &mut self.frame.pixels[py * stride..][..stride];
+            for (x, &cv) in cov[y * w..(y + 1) * w].iter().enumerate() {
+                if cv == 0 {
+                    continue;
+                }
+                let px = m.rect.x as usize + x;
+                let c = match shader {
+                    Shader::Solid(c) => *c,
+                    Shader::Function(f) => f(px as f32 + 0.5, py as f32 + 0.5),
+                };
+                blend_over(&mut row[px * 4..px * 4 + 4], c, cv as u32);
             }
         }
     }
@@ -885,7 +962,13 @@ fn wrap(stops: &[(f32, Color)], t: f32, repeating: bool) -> f32 {
     a + (t - a).rem_euclid(b - a)
 }
 
-fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
+/// The colour at `t` of a gradient with `stops` (positions non-decreasing;
+/// before the first stop its colour, after the last the last's),
+/// interpolated premultiplied.
+pub fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
+    if stops.is_empty() {
+        return Color::TRANSPARENT;
+    }
     if t <= stops[0].0 {
         return stops[0].1;
     }

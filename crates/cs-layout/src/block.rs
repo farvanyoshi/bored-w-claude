@@ -674,7 +674,7 @@ pub(crate) fn layout_box<'a>(
     let mut svg_shapes = Vec::new();
     let kind = match (&kind, b.node) {
         (FragKind::Embed, Some(n)) if is_svg(ctx, n) => {
-            let (scene, shapes) = crate::svg::build(ctx.doc, ctx.styles, n, cw, ch);
+            let (scene, shapes) = crate::svg::build(ctx.doc, ctx.styles, ctx.fonts, n, cw, ch);
             svg_shapes = shapes;
             FragKind::Svg(std::sync::Arc::new(scene))
         }

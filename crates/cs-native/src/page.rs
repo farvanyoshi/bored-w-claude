@@ -681,12 +681,19 @@ fn css_request(url: Url) -> Request {
 
 fn image_request(url: Url) -> Request {
     let mut r = Request::get(url);
-    // only formats cs-codec decodes, so content negotiation avoids WebP/AVIF
+    // only formats cs-codec decodes (and SVG), so content negotiation
+    // avoids WebP/AVIF
     r.headers.set(
         "Accept",
-        "image/png,image/jpeg,image/gif,image/bmp;q=0.9,*/*;q=0.5",
+        "image/png,image/jpeg,image/gif,image/svg+xml,image/bmp;q=0.9,*/*;q=0.5",
     );
     r
+}
+
+/// Is an image response an SVG document (by its type, or by sniffing)?
+fn is_svg_image(r: &cs_net::Response) -> bool {
+    let ty = r.content_type().unwrap_or("").trim().to_ascii_lowercase();
+    ty.starts_with("image/svg+xml") || cs_codec::sniff_image(&r.body) == cs_codec::ImageFormat::Svg
 }
 
 /// Pick an `<img>` source: `srcset` density candidates nearest above
@@ -1246,6 +1253,24 @@ impl Page {
                 self.style_dirty = true;
             }
             Res::Image(url) => match result {
+                Ok(r) if r.ok() && !r.body.is_empty() && is_svg_image(&r) => {
+                    // parsed and styled here (it is drawn at whatever size
+                    // it is painted at, so it is not decoded to pixels)
+                    let entry = match cs_paint::SvgImage::parse(&r.body) {
+                        Some(svg) => Img::Loaded(Arc::new(Raster {
+                            width: svg.width.round().max(1.0) as u32,
+                            height: svg.height.round().max(1.0) as u32,
+                            rgba: Vec::new(),
+                            svg: Some(Arc::new(svg)),
+                        })),
+                        None => {
+                            warn = Some(format!("Cannot decode image (not SVG): {url}"));
+                            Img::Failed
+                        }
+                    };
+                    self.images.insert(url, entry);
+                    self.layout_dirty = true;
+                }
                 Ok(r) if r.ok() && !r.body.is_empty() => {
                     let did = decoder.submit(r.body);
                     self.decodes.insert(did, url.clone());
@@ -1275,6 +1300,7 @@ impl Page {
                     width: img.width,
                     height: img.height,
                     rgba: img.data,
+                    svg: None,
                 })),
                 None,
             ),

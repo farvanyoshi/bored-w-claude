@@ -55,13 +55,28 @@ pub struct StyleMap {
     pub styles: Vec<Option<Arc<ComputedStyle>>>,
     pub before: HashMap<NodeId, Arc<ComputedStyle>>,
     pub after: HashMap<NodeId, Arc<ComputedStyle>>,
+    /// Styles of SVG elements inside a `display: none` SVG element (a
+    /// sprite sheet such as `<svg style="display:none"><symbol>`): never
+    /// rendered where they are, but `<use>` and paint servers (gradients,
+    /// clip paths) refer to them. [`Self::get`] does not see these.
+    pub svg_hidden: HashMap<NodeId, Arc<ComputedStyle>>,
 }
 
 impl StyleMap {
     pub fn get(&self, id: NodeId) -> Option<&Arc<ComputedStyle>> {
         self.styles.get(id.index()).and_then(|s| s.as_ref())
     }
+
+    /// The style of an SVG element, also when it sits in a `display: none`
+    /// SVG subtree (see [`Self::svg_hidden`]).
+    pub fn get_svg(&self, id: NodeId) -> Option<&Arc<ComputedStyle>> {
+        self.get(id).or_else(|| self.svg_hidden.get(&id))
+    }
 }
+
+/// SVG elements styled inside `display: none` SVG subtrees, at most, per
+/// document.
+pub const MAX_SVG_HIDDEN: usize = 50_000;
 
 pub struct Cascade {
     sheets: Vec<Sheet>,
@@ -207,10 +222,23 @@ const SVG_PRESENTATION: &[&str] = &[
     "stroke-linejoin",
     "stroke-linecap",
     "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
     "opacity",
     "color",
     "visibility",
     "display",
+    "stop-color",
+    "stop-opacity",
+    "clip-path",
+    "clip-rule",
+    "text-anchor",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "letter-spacing",
+    "word-spacing",
 ];
 
 /// HTML presentational attributes mapped to CSS (WHATWG rendering §15).
@@ -243,7 +271,12 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
         for name in SVG_PRESENTATION {
             if let Some(v) = a(name) {
                 if !v.contains([';', '{', '}', '!', '\\', '/']) {
-                    css.push_str(&format!("{name}: {v};"));
+                    // a presentation attribute's length may be a bare
+                    // number of user units (px)
+                    let bare = matches!(*name, "font-size" | "letter-spacing" | "word-spacing")
+                        && v.trim().parse::<f64>().is_ok_and(|n| n.is_finite());
+                    let unit = if bare { "px" } else { "" };
+                    css.push_str(&format!("{name}: {}{unit};", v.trim()));
                 }
             }
         }
@@ -619,10 +652,18 @@ impl Cascade {
         // pre-order traversal with an explicit stack of (node, parent style,
         // depth); elements nested deeper than MAX_RENDER_DEPTH get no style,
         // so layout and paint (which recurse) stay bounded
-        let mut stack: Vec<(NodeId, Arc<ComputedStyle>, usize)> =
-            vec![(root, Arc::new(initial), 1)];
+        // the last field: the element is inside a display:none SVG
+        // element (its style goes to `svg_hidden`)
+        let mut stack: Vec<(NodeId, Arc<ComputedStyle>, usize, bool)> =
+            vec![(root, Arc::new(initial), 1, false)];
         let mut root_font = 16.0;
-        while let Some((el, parent, depth)) = stack.pop() {
+        while let Some((el, parent, depth, hidden)) = stack.pop() {
+            let is_svg = doc
+                .element(el)
+                .is_some_and(|e| e.ns == cs_dom::Namespace::Svg);
+            if hidden && (!is_svg || map.svg_hidden.len() >= MAX_SVG_HIDDEN) {
+                continue;
+            }
             crate::stats::element_styled();
             let (style, before, after) =
                 self.compute_element(doc, el, &parent, root_font, ctx, state);
@@ -630,19 +671,27 @@ impl Cascade {
                 root_font = style.font_size;
             }
             let style = Arc::new(style);
-            if let Some(b) = before {
-                map.before.insert(el, Arc::new(b));
+            if hidden {
+                map.svg_hidden.insert(el, style.clone());
+            } else {
+                if let Some(b) = before {
+                    map.before.insert(el, Arc::new(b));
+                }
+                if let Some(a) = after {
+                    map.after.insert(el, Arc::new(a));
+                }
+                map.styles[el.index()] = Some(style.clone());
             }
-            if let Some(a) = after {
-                map.after.insert(el, Arc::new(a));
+            if depth >= MAX_RENDER_DEPTH {
+                continue;
             }
-            map.styles[el.index()] = Some(style.clone());
-            if style.display == Display::None || depth >= MAX_RENDER_DEPTH {
+            let hide = hidden || style.display == Display::None;
+            if hide && !is_svg {
                 continue;
             }
             let kids: Vec<NodeId> = doc.element_children(el).collect();
             for k in kids.into_iter().rev() {
-                stack.push((k, style.clone(), depth + 1));
+                stack.push((k, style.clone(), depth + 1, hide));
             }
         }
         map

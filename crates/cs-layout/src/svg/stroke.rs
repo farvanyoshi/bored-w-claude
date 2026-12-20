@@ -129,6 +129,99 @@ pub fn stroke(subs: &[Subpath], pen: &Pen, max_polys: usize) -> Vec<Poly> {
     out
 }
 
+/// Cut `subs` into the dashes of `pattern` (user units, `stroke-dasharray`;
+/// an odd-length list is repeated), starting `offset` into the pattern.
+/// Each dash is an open subpath; a dash of length zero is a subpath of two
+/// equal points (a dot for round and square caps). At most `max_points`
+/// points are produced; a pattern that adds up to nothing leaves the
+/// subpaths whole.
+pub fn dash(subs: &[Subpath], pattern: &[f64], offset: f64, max_points: usize) -> Vec<Subpath> {
+    let mut pat: Vec<f64> = pattern.to_vec();
+    if pat.len() % 2 == 1 {
+        pat.extend_from_slice(pattern);
+    }
+    let total: f64 = pat.iter().sum();
+    if pat.is_empty()
+        || !(total.is_finite() && total > 0.0)
+        || pat.iter().any(|d| !(d.is_finite() && *d >= 0.0))
+        || !offset.is_finite()
+    {
+        return subs.to_vec();
+    }
+    let n = pat.len();
+    let mut out: Vec<Subpath> = Vec::new();
+    let mut points = 0usize;
+    for sp in subs {
+        let mut pts = sp.pts.clone();
+        if sp.closed && pts.len() > 1 {
+            pts.push(pts[0]);
+        }
+        if pts.is_empty() {
+            continue;
+        }
+        // where the pattern starts
+        let mut o = offset.rem_euclid(total);
+        let mut idx = 0;
+        for _ in 0..2 * n {
+            // (at an entry's start a zero-length dash still draws)
+            if o < pat[idx] || o <= 0.0 {
+                break;
+            }
+            o -= pat[idx];
+            idx = (idx + 1) % n;
+        }
+        let mut rem = (pat[idx] - o).max(0.0);
+        let mut cur: Option<Vec<(f64, f64)>> = (idx % 2 == 0).then(|| vec![pts[0]]);
+        for w in pts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let len = (b.0 - a.0).hypot(b.1 - a.1);
+            if !len.is_finite() {
+                break;
+            }
+            let mut t = 0.0;
+            while len - t > rem {
+                t += rem;
+                let k = t / len;
+                let p = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+                match cur.take() {
+                    Some(mut c) => {
+                        c.push(p);
+                        points += c.len();
+                        out.push(Subpath {
+                            pts: c,
+                            closed: false,
+                        });
+                    }
+                    None => cur = Some(vec![p]),
+                }
+                points += 1;
+                if points >= max_points {
+                    return out;
+                }
+                idx = (idx + 1) % n;
+                rem = pat[idx];
+            }
+            rem -= len - t;
+            if let Some(c) = cur.as_mut() {
+                c.push(b);
+                points += 1;
+            }
+        }
+        if let Some(c) = cur {
+            if c.len() >= 2 {
+                out.push(Subpath {
+                    pts: c,
+                    closed: false,
+                });
+            }
+        }
+        if points >= max_points {
+            break;
+        }
+    }
+    out
+}
+
 fn orient(mut p: Poly) -> Poly {
     let mut a = 0.0;
     for i in 0..p.len() {
@@ -231,6 +324,98 @@ fn join(p: (f64, f64), d0: (f64, f64), d1: (f64, f64), hw: f64, pen: &Pen) -> Op
 mod tests {
     use super::*;
     use cs_gfx::raster::{coverage, FillRule};
+
+    fn line(pts: &[(f64, f64)], closed: bool) -> Vec<Subpath> {
+        vec![Subpath {
+            pts: pts.to_vec(),
+            closed,
+        }]
+    }
+
+    fn dashes(subs: &[Subpath]) -> Vec<Vec<(f64, f64)>> {
+        subs.iter().map(|s| s.pts.clone()).collect()
+    }
+
+    #[test]
+    fn dashes_along_a_line() {
+        // a 10 long line, "3 2": on 0-3, off 3-5, on 5-8, off 8-10
+        let d = dash(
+            &line(&[(0.0, 0.0), (10.0, 0.0)], false),
+            &[3.0, 2.0],
+            0.0,
+            1000,
+        );
+        assert_eq!(
+            dashes(&d),
+            vec![vec![(0.0, 0.0), (3.0, 0.0)], vec![(5.0, 0.0), (8.0, 0.0)]]
+        );
+        // an odd list repeats: "4" is "4 4": on 0-4, off 4-8, on 8-10
+        let d = dash(&line(&[(0.0, 0.0), (10.0, 0.0)], false), &[4.0], 0.0, 1000);
+        assert_eq!(
+            dashes(&d),
+            vec![vec![(0.0, 0.0), (4.0, 0.0)], vec![(8.0, 0.0), (10.0, 0.0)]]
+        );
+        // offset 4 into "3 2": starts 1 into the gap, so on 1-4, off 4-6,
+        // on 6-9, off 9-10
+        let d = dash(
+            &line(&[(0.0, 0.0), (10.0, 0.0)], false),
+            &[3.0, 2.0],
+            4.0,
+            1000,
+        );
+        assert_eq!(
+            dashes(&d),
+            vec![vec![(1.0, 0.0), (4.0, 0.0)], vec![(6.0, 0.0), (9.0, 0.0)]]
+        );
+        // a negative offset is taken modulo the pattern (5): -1 is 4
+        let e = dash(
+            &line(&[(0.0, 0.0), (10.0, 0.0)], false),
+            &[3.0, 2.0],
+            -1.0,
+            1000,
+        );
+        assert_eq!(dashes(&e), dashes(&d));
+    }
+
+    #[test]
+    fn dashes_turn_corners_and_close() {
+        // a 4x4 square (perimeter 16), "6 2": on 0-6 (around the first
+        // corner), off 6-8, on 8-14, off 14-16
+        let sq = line(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)], true);
+        let d = dash(&sq, &[6.0, 2.0], 0.0, 1000);
+        assert_eq!(
+            dashes(&d),
+            vec![
+                vec![(0.0, 0.0), (4.0, 0.0), (4.0, 2.0)],
+                vec![(4.0, 4.0), (0.0, 4.0), (0.0, 2.0)],
+            ]
+        );
+        // a zero-length dash is a dot (two equal points); one that would
+        // start exactly at the end is not drawn
+        let d = dash(
+            &line(&[(0.0, 0.0), (10.0, 0.0)], false),
+            &[0.0, 5.0],
+            0.0,
+            1000,
+        );
+        assert_eq!(
+            dashes(&d),
+            vec![vec![(0.0, 0.0), (0.0, 0.0)], vec![(5.0, 0.0), (5.0, 0.0)]]
+        );
+    }
+
+    #[test]
+    fn dashes_are_bounded() {
+        // all zeros, or nothing: the path stays whole
+        let l = line(&[(0.0, 0.0), (10.0, 0.0)], false);
+        assert_eq!(dash(&l, &[0.0, 0.0], 0.0, 1000), l);
+        assert_eq!(dash(&l, &[1.0, f64::NAN], 0.0, 1000), l);
+        // a huge line with tiny dashes stops at the point budget
+        let l = line(&[(0.0, 0.0), (1.0e9, 0.0)], false);
+        let d = dash(&l, &[0.001, 0.001], 0.0, 10_000);
+        let n: usize = d.iter().map(|s| s.pts.len()).sum();
+        assert!(n <= 10_002, "{n} points");
+    }
 
     fn pen(width: f64) -> Pen {
         Pen {

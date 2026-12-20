@@ -28,12 +28,19 @@ use cs_font::{FontDb, FontSpec, LineMetrics};
 use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
 use cs_layout::{Control, FragKind, Fragment, LayoutResult, Rect, Xf};
 
-/// A decoded image (straight-alpha RGBA8).
+pub mod svg_image;
+
+pub use svg_image::SvgImage;
+
+/// A decoded image (straight-alpha RGBA8), or an SVG image.
 #[derive(Clone, Debug)]
 pub struct Raster {
+    /// Pixels; for an SVG image its intrinsic size in CSS px (`rgba` is
+    /// then empty: it is drawn from `svg` at the size it is drawn at).
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    pub svg: Option<Arc<SvgImage>>,
 }
 
 impl Raster {
@@ -1164,7 +1171,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         let _ = ir;
     }
 
-    fn bg_image(&mut self, f: &Fragment, img: &Raster, st: St) {
+    fn bg_image(&mut self, f: &Fragment, img: &Arc<Raster>, st: St) {
         let s = &f.style;
         let box_of = |b: BgBox| {
             let r = f.box_rect();
@@ -1244,7 +1251,14 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
         let clip = self.dev(area, st.fixed).round_out();
         self.canvas.push_clip(clip);
-        let image = img.image();
+        // an SVG image is rendered at the tile's size (every tile is the
+        // same size, give or take rounding, so the rendering is cached)
+        let tile = self.dev(Rect::new(0.0, 0.0, w, h), st.fixed);
+        let Some(px) = self.pixels_for(img, &tile) else {
+            self.canvas.pop_clip();
+            return;
+        };
+        let image = px.image();
         for &y in &ys {
             for &x in &xs {
                 let d = self.dev(Rect::new(x, y, w, h), st.fixed);
@@ -1393,9 +1407,12 @@ impl<'a, 'c> Painter<'a, 'c> {
                     ObjectFit::None => fit(natural),
                     ObjectFit::ScaleDown => fit(natural.min((cb.w / iw).min(cb.h / ih))),
                 };
+                let Some(px) = self.pixels_for(&img, &dst) else {
+                    return;
+                };
                 self.canvas.push_clip(cb.round_out());
                 self.canvas.draw_image_sampled(
-                    &img.image(),
+                    &px.image(),
                     dst,
                     st.alpha,
                     sampling(f.style.image_rendering),
@@ -1428,30 +1445,27 @@ impl<'a, 'c> Painter<'a, 'c> {
         if cb.is_empty() {
             return;
         }
-        let k = self.o.scale;
         if scene.clip {
             self.canvas.push_clip(cb.round_out());
         }
-        for item in &scene.items {
-            let polys: Vec<Vec<(f32, f32)>> = item
-                .polys
-                .iter()
-                .map(|p| {
-                    p.iter()
-                        .map(|&(x, y)| (cb.x + x * k, cb.y + y * k))
-                        .collect()
-                })
-                .collect();
-            let rule = if item.evenodd {
-                cs_gfx::FillRule::EvenOdd
-            } else {
-                cs_gfx::FillRule::NonZero
-            };
-            self.canvas
-                .fill_polygons(&polys, rule, col(item.color, st.alpha));
-        }
+        svg_image::draw_scene(&mut self.canvas, scene, cb.x, cb.y, self.o.scale, st.alpha);
         if scene.clip {
             self.canvas.pop_clip();
+        }
+    }
+
+    /// The pixels to draw `img` with into `dst` (device pixels): an SVG
+    /// image is rendered at that size.
+    fn pixels_for(&self, img: &Arc<Raster>, dst: &RectF) -> Option<Arc<Raster>> {
+        match &img.svg {
+            None => Some(img.clone()),
+            Some(s) => {
+                let (w, h) = (dst.w.round(), dst.h.round());
+                if !(w >= 1.0 && h >= 1.0 && w < 1.0e5 && h < 1.0e5) {
+                    return None;
+                }
+                s.render(self.o.fonts, w as u32, h as u32)
+            }
         }
     }
 
@@ -1729,6 +1743,7 @@ mod tests {
                 255, 0, 0, 255, 0, 255, 0, 255, //
                 0, 0, 255, 255, 255, 255, 0, 255,
             ],
+            svg: None,
         });
         let want = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
         let check = |html: &str| {
@@ -1917,6 +1932,7 @@ mod tests {
             width: 20,
             height: 20,
             rgba: [0, 160, 0, 255].repeat(400),
+            svg: None,
         });
         let f = render(
             "<body style='margin:0;background:#fff'>\
@@ -2804,6 +2820,7 @@ mod tests {
             width: 20,
             height: 10,
             rgba: [0, 160, 0, 255].repeat(200),
+            svg: None,
         });
         // a 20x10 image at (40, 40) turned 90deg about its top left corner
         // covers x 30..40, y 40..60
