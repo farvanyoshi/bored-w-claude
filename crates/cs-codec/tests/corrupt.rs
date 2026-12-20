@@ -73,7 +73,7 @@ fn mutated_fixtures_never_panic() {
         .filter(|p| {
             matches!(
                 p.extension().and_then(|e| e.to_str()),
-                Some("png" | "jpg" | "jpeg" | "gif" | "bmp")
+                Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp")
             )
         })
         .collect();
@@ -97,6 +97,9 @@ fn mutated_fixtures_never_panic() {
                 let _ = cs_codec::decode_image(&bad);
                 if cs_codec::gif::is_gif(&bad) {
                     let _ = cs_codec::gif::decode_frames(&bad, 8);
+                }
+                if cs_codec::webp::is_webp(&bad) {
+                    let _ = cs_codec::webp::decode_frames(&bad, 8);
                 }
             }));
             if r.is_err() {

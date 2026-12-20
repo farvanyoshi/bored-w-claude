@@ -298,6 +298,10 @@ pub enum ReactionKind {
     },
     /// Resume a suspended async function / await.
     Resume { coroutine: ObjRef },
+    /// An async generator's `return(v)` awaiting `v`: a fulfilled `v`
+    /// returns it (resuming the generator when `suspended` at a `yield`),
+    /// a rejection throws it.
+    ReturnAwait { coroutine: ObjRef, suspended: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -588,7 +592,8 @@ impl Object {
                                 v(b, out);
                             }
                         }
-                        ReactionKind::Resume { coroutine } => out.push(*coroutine),
+                        ReactionKind::Resume { coroutine }
+                        | ReactionKind::ReturnAwait { coroutine, .. } => out.push(*coroutine),
                     }
                 }
             }

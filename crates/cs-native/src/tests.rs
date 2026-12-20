@@ -3541,7 +3541,9 @@ fn svg_images_from_files_data_urls_and_backgrounds() {
          <img id=c src='data:image/svg+xml;base64,{b64}' \
          style='position:absolute;left:200px;top:0;width:30px'>\
          <div style='position:absolute;left:300px;top:0;width:40px;height:20px;\
-         background:url(icon.svg)'></div>"
+         background:url(icon.svg)'></div>\
+         <picture><source type='image/avif' srcset=x.avif><source type='image/svg+xml' srcset=icon.svg>\
+         <img id=d src=missing.png style='position:absolute;left:400px;top:0'></picture>"
     );
     let mut h = H::open(&[("index.html", &page), ("icon.svg", icon)]);
     let px = |h: &H, x: u32, y: u32| -> [u8; 3] {
@@ -3568,4 +3570,7 @@ fn svg_images_from_files_data_urls_and_backgrounds() {
     // the background tiles at the intrinsic 20x10
     assert_eq!(px(&h, 305, 5), [255, 0, 0]);
     assert_eq!(px(&h, 335, 15), [255, 0, 0]);
+    // a <picture> source of type image/svg+xml is chosen (AVIF is not)
+    assert_eq!(h.js("d.naturalWidth + ',' + d.naturalHeight"), "20,10");
+    assert_eq!(px(&h, 410, 5), [255, 0, 0]);
 }

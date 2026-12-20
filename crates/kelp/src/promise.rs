@@ -121,7 +121,7 @@ impl Vm {
         self.add_reactions(p, fr, rr);
     }
 
-    fn add_reactions(&mut self, p: ObjRef, fr: Reaction, rr: Reaction) {
+    pub(crate) fn add_reactions(&mut self, p: ObjRef, fr: Reaction, rr: Reaction) {
         let (state, value) = match &mut self.heap.get_mut(p).kind {
             Kind::Promise(pd) => {
                 pd.handled = true;
@@ -163,7 +163,9 @@ impl Vm {
     /// PromiseResolve(%Promise%, v).
     pub fn promise_resolve(&mut self, v: Value) -> Result<ObjRef, Value> {
         if let Some(p) = self.is_promise(&v) {
-            if self.heap.get(p).proto == Some(self.realm.promise_proto) {
+            let ck = self.names.constructor.clone();
+            let ctor = self.get(&v, &ck)?;
+            if matches!(ctor, Value::Obj(c) if c == self.realm.promise_ctor) {
                 return Ok(p);
             }
         }
@@ -179,6 +181,13 @@ impl Vm {
         rejected: bool,
     ) -> Result<(), Value> {
         match r.kind {
+            ReactionKind::ReturnAwait {
+                coroutine,
+                suspended,
+            } => {
+                self.async_gen_return_settled(coroutine, suspended, arg, rejected);
+                Ok(())
+            }
             ReactionKind::Then {
                 handler,
                 capability,

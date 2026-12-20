@@ -109,6 +109,51 @@ pub fn intrinsic_call(vm: &mut Vm, c: &Call) -> JsResult {
     vm.call(&c.arg(0), c.arg(1), args)
 }
 
+fn new_promise(vm: &mut Vm, _c: &Call) -> JsResult {
+    Ok(Value::Obj(vm.new_promise()))
+}
+
+/// resolvePromise(p, v) / rejectPromise(p, e): the capability's functions
+/// for a promise only this file's callers can see.
+fn resolve_promise(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Value::Obj(p) = c.arg(0) {
+        vm.resolve_promise(p, c.arg(1));
+    }
+    Ok(Value::Undefined)
+}
+
+fn reject_promise(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Value::Obj(p) = c.arg(0) {
+        vm.reject_promise(p, c.arg(1));
+    }
+    Ok(Value::Undefined)
+}
+
+/// PromiseResolve(%Promise%, v).
+fn promise_resolve_intrinsic(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Obj(vm.promise_resolve(c.arg(0))?))
+}
+
+/// PerformPromiseThen(p, onFulfilled, onRejected, capability promise).
+fn perform_then(vm: &mut Vm, c: &Call) -> JsResult {
+    let (Value::Obj(p), Value::Obj(cap)) = (c.arg(0), c.arg(3)) else {
+        return Ok(Value::Undefined);
+    };
+    let f = vm.is_callable(&c.arg(1)).then(|| c.arg(1));
+    let r = vm.is_callable(&c.arg(2)).then(|| c.arg(2));
+    vm.perform_then(p, f, r, Some((cap, Value::Undefined, Value::Undefined)));
+    Ok(Value::Undefined)
+}
+
+/// Registers the function that wraps a sync iterator record into an
+/// async-from-sync iterator (used by `for await` and async `yield*`).
+fn set_async_from_sync(vm: &mut Vm, c: &Call) -> JsResult {
+    if let Value::Obj(f) = c.arg(0) {
+        vm.realm.async_from_sync_new = f;
+    }
+    Ok(Value::Undefined)
+}
+
 /// ArraySpeciesCreate(original, length).
 fn array_species_create(vm: &mut Vm, c: &Call) -> JsResult {
     let orig = c.arg(0);
@@ -152,7 +197,7 @@ pub fn install(vm: &mut Vm) {
         }
     };
     let h = vm.new_object();
-    let fns: [(&str, u32, crate::vm::NativeFn); 17] = [
+    let fns: [(&str, u32, crate::vm::NativeFn); 23] = [
         ("classOf", 1, class_of),
         ("toObject", 1, to_object),
         ("toLength", 1, to_length),
@@ -165,6 +210,12 @@ pub fn install(vm: &mut Vm) {
         ("createDataProperty", 3, create_data_property),
         ("arraySpeciesCreate", 2, array_species_create),
         ("call", 2, intrinsic_call),
+        ("newPromise", 0, new_promise),
+        ("resolvePromise", 2, resolve_promise),
+        ("rejectPromise", 2, reject_promise),
+        ("promiseResolve", 1, promise_resolve_intrinsic),
+        ("performThen", 4, perform_then),
+        ("setAsyncFromSync", 1, set_async_from_sync),
         ("taValidate", 1, ta::h_validate),
         ("taSpeciesCreate", 2, ta::h_species_create),
         ("taCreateSameType", 2, ta::h_create_same_type),

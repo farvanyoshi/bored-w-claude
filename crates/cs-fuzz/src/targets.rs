@@ -102,6 +102,13 @@ pub const TARGETS: &[Target] = &[
         run: run_image,
     },
     Target {
+        name: "webp",
+        about: "WebP: VP8, VP8L, ALPH, VP8X and ANMF, mutated inside valid containers; every frame is the canvas size and the first is the still image",
+        weight: 10,
+        generate: gen_webp,
+        run: run_webp,
+    },
+    Target {
         name: "inflate",
         about: "zlib, raw deflate and gzip streams",
         weight: 10,
@@ -182,6 +189,7 @@ struct Seeds {
     js: Vec<Vec<u8>>,
     css: Vec<Vec<u8>>,
     images: Vec<Vec<u8>>,
+    webp: Vec<Vec<u8>>,
     streams: Vec<Vec<u8>>,
     fonts: Vec<Vec<u8>>,
 }
@@ -213,9 +221,11 @@ fn seeds() -> &'static Seeds {
         let mut images = Vec::new();
         files(
             &r.join("tests/fixtures/codec"),
-            &["png", "jpg", "gif", "bmp"],
+            &["png", "jpg", "gif", "bmp", "webp"],
             &mut images,
         );
+        let mut webp = Vec::new();
+        files(&r.join("tests/fixtures/codec"), &["webp"], &mut webp);
         let text: Vec<u8> = (0..5000u32).map(|i| (i * i % 251) as u8).collect();
         let streams = vec![
             cs_codec::zlib::compress(&text, 6),
@@ -237,6 +247,7 @@ fn seeds() -> &'static Seeds {
             js,
             css,
             images,
+            webp,
             streams,
             fonts,
         }
@@ -858,7 +869,195 @@ fn run_image(d: &[u8]) -> Result<(), String> {
     if cs_codec::gif::is_gif(d) {
         let _ = cs_codec::gif::decode_frames(d, 8);
     }
+    if cs_codec::webp::is_webp(d) {
+        let _ = cs_codec::webp::decode_frames(d, 8);
+    }
     Ok(())
+}
+
+/// The chunks of a RIFF/WEBP file (tag, body), sizes trusted as far as
+/// the data goes.
+fn webp_chunks(d: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut p = 12;
+    while p + 8 <= d.len() {
+        let tag = [d[p], d[p + 1], d[p + 2], d[p + 3]];
+        let n = u32::from_le_bytes([d[p + 4], d[p + 5], d[p + 6], d[p + 7]]) as usize;
+        let body = d[p + 8..(p + 8 + n).min(d.len())].to_vec();
+        p += 8 + n + (n & 1);
+        if tag == *b"ANMF" && body.len() > 16 {
+            // the frame's own chunks, as if they were top-level
+            let mut inner = b"RIFF\0\0\0\0WEBP".to_vec();
+            inner.extend_from_slice(&body[16..]);
+            out.extend(webp_chunks(&inner));
+        }
+        out.push((tag, body));
+    }
+    out
+}
+
+fn put_chunk(out: &mut Vec<u8>, tag: &[u8], body: &[u8]) {
+    out.extend_from_slice(tag);
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+    if body.len() & 1 == 1 {
+        out.push(0);
+    }
+}
+
+fn riff(chunks: &[u8]) -> Vec<u8> {
+    let mut d = b"RIFF".to_vec();
+    d.extend_from_slice(&(chunks.len() as u32 + 4).to_le_bytes());
+    d.extend_from_slice(b"WEBP");
+    d.extend_from_slice(chunks);
+    d
+}
+
+fn u24(out: &mut Vec<u8>, v: usize) {
+    out.extend_from_slice(&(v as u32).to_le_bytes()[..3]);
+}
+
+/// WebP inputs: a seed mutated whole; a seed with one chunk's payload
+/// mutated and the sizes fixed up, so the damage reaches the VP8/VP8L/ALPH
+/// decoders; or a new extended file assembled from the seeds' image
+/// chunks, with random canvas, frame rectangles, flags and alpha headers.
+fn gen_webp(rng: &mut Rng) -> Vec<u8> {
+    const TOKENS: &[&[u8]] = &[
+        b"RIFF",
+        b"WEBP",
+        b"VP8 ",
+        b"VP8L",
+        b"VP8X",
+        b"ALPH",
+        b"ANIM",
+        b"ANMF",
+        b"\x9d\x01\x2a",
+        b"\x2f",
+    ];
+    let s = &seeds().webp;
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let seed = rng.pick(s).clone();
+    let chunks = webp_chunks(&seed);
+    match rng.below(3) {
+        0 => {
+            let mut d = seed;
+            mutate(&mut d, rng, TOKENS, s);
+            d
+        }
+        1 => {
+            let k = rng.below(chunks.len().max(1));
+            let mut body = Vec::new();
+            for (i, (tag, b)) in chunks.iter().enumerate() {
+                if tag == b"ANMF" {
+                    continue;
+                }
+                let mut b = b.clone();
+                if i == k {
+                    mutate(&mut b, rng, &[], &[]);
+                }
+                put_chunk(&mut body, tag, &b);
+                if tag == b"VP8 " || tag == b"VP8L" {
+                    break;
+                }
+            }
+            riff(&body)
+        }
+        _ => {
+            let images: Vec<_> = chunks
+                .iter()
+                .chain(webp_chunks(rng.pick(s)).iter())
+                .filter(|(t, _)| t == b"VP8 " || t == b"VP8L")
+                .cloned()
+                .collect();
+            let alphas: Vec<_> = chunks
+                .iter()
+                .filter(|(t, _)| t == b"ALPH")
+                .cloned()
+                .collect();
+            if images.is_empty() {
+                return seed;
+            }
+            let (cw, ch) = (rng.range(1, 80), rng.range(1, 80));
+            let animated = rng.chance(2, 3);
+            let mut body = Vec::new();
+            let mut x = vec![if animated { 0x12 } else { 0x10 }, 0, 0, 0];
+            u24(&mut x, cw - 1);
+            u24(&mut x, ch - 1);
+            put_chunk(&mut body, b"VP8X", &x);
+            let frame = |rng: &mut Rng, out: &mut Vec<u8>| {
+                let (tag, img) = rng.pick(&images).clone();
+                if tag == *b"VP8 " && (rng.chance(1, 2)) {
+                    let mut a = if !alphas.is_empty() && rng.chance(1, 2) {
+                        rng.pick(&alphas).1.clone()
+                    } else {
+                        let mut a = vec![rng.below(256) as u8];
+                        a.extend((0..rng.small() * 50).map(|_| rng.below(256) as u8));
+                        a
+                    };
+                    if rng.chance(1, 3) && !a.is_empty() {
+                        a[0] = rng.below(256) as u8;
+                    }
+                    put_chunk(out, b"ALPH", &a);
+                }
+                put_chunk(out, &tag, &img);
+            };
+            if animated {
+                put_chunk(&mut body, b"ANIM", &[0, 0, 0, 0, 0, 0]);
+                for _ in 0..rng.range(1, 5) {
+                    let mut f = Vec::new();
+                    u24(&mut f, rng.below(cw / 2 + 1));
+                    u24(&mut f, rng.below(ch / 2 + 1));
+                    u24(&mut f, rng.range(1, cw + 1) - 1);
+                    u24(&mut f, rng.range(1, ch + 1) - 1);
+                    u24(&mut f, rng.below(1000));
+                    f.push(rng.below(4) as u8);
+                    frame(rng, &mut f);
+                    put_chunk(&mut body, b"ANMF", &f);
+                }
+            } else {
+                frame(rng, &mut body);
+            }
+            let mut d = riff(&body);
+            if rng.chance(1, 3) {
+                mutate(&mut d, rng, TOKENS, s);
+            }
+            d
+        }
+    }
+}
+
+fn run_webp(d: &[u8]) -> Result<(), String> {
+    run_image(d)?;
+    let dims = cs_codec::webp::dimensions(d);
+    let still = cs_codec::webp::decode(d);
+    let Ok(frames) = cs_codec::webp::decode_frames(d, 8) else {
+        return Ok(());
+    };
+    if frames.len() > 8 {
+        return Err(format!("{} frames, at most 8 asked", frames.len()));
+    }
+    for (i, f) in frames.iter().enumerate() {
+        let (w, h) = (f.image.width, f.image.height);
+        if (w as usize) * (h as usize) * 4 != f.image.data.len() {
+            return Err(format!(
+                "frame {i}: {w}x{h} with {} bytes",
+                f.image.data.len()
+            ));
+        }
+        if let Ok(dm) = dims {
+            if dm != (w, h) {
+                return Err(format!("frame {i} is {w}x{h}, the header says {dm:?}"));
+            }
+        }
+    }
+    match (still, frames.first()) {
+        (Ok(img), Some(f)) if img != f.image => Err("the still image is not frame 1".into()),
+        (Err(e), Some(_)) => Err(format!("frames decode but the still image fails: {e}")),
+        (Ok(_), None) => Err("a still image but no frames".into()),
+        _ => Ok(()),
+    }
 }
 
 fn gen_inflate(rng: &mut Rng) -> Vec<u8> {
