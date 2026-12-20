@@ -692,6 +692,72 @@ mod tests {
         assert_eq!(one.read(&mut br), 2);
     }
 
+    /// A one-symbol simple code: 4 bits, or 11 for an 8-bit symbol.
+    fn simple(w: &mut crate::bits::BitWriter, sym: u32) {
+        w.write(1, 1);
+        w.write(0, 1);
+        if sym < 2 {
+            w.write(0, 1);
+            w.write(sym, 1);
+        } else {
+            w.write(1, 1);
+            w.write(sym, 8);
+        }
+    }
+
+    fn header(w: &mut crate::bits::BitWriter, width: u32, height: u32) {
+        w.write(SIGNATURE as u32, 8);
+        w.write(width - 1, 14);
+        w.write(height - 1, 14);
+        w.write(1, 1);
+        w.write(0, 3);
+    }
+
+    #[test]
+    fn hand_written_streams() {
+        // 2x1, no transforms, no cache, one group: every code has one
+        // symbol, so the pixels take no bits: ARGB 0x40302010
+        let mut w = crate::bits::BitWriter::new();
+        header(&mut w, 2, 1);
+        w.write(0, 1); // no transform
+        w.write(0, 1); // no cache
+        w.write(0, 1); // no meta codes
+        for s in [0x20, 0x30, 0x10, 0x40, 0] {
+            simple(&mut w, s);
+        }
+        let (_, _, px) = decode_argb(&w.finish()).unwrap();
+        assert_eq!(px, vec![0x40302010; 2]);
+    }
+
+    #[test]
+    fn unused_groups_are_read_but_not_kept() {
+        // The entropy image's single pixel names group 65535, so 65536
+        // groups follow (20 bits each); only the last keeps tables.
+        let mut w = crate::bits::BitWriter::new();
+        header(&mut w, 1, 1);
+        w.write(0, 1); // no transform
+        w.write(0, 1); // no cache
+        w.write(1, 1); // meta codes
+        w.write(0, 3); // block bits 2
+        w.write(0, 1); // entropy image: no cache
+        for s in [0xff, 0xff, 0, 0, 0] {
+            simple(&mut w, s); // green 0xff, red 0xff: group 0xffff
+        }
+        for g in 0..=0xffffu32 {
+            let green = if g == 0xffff { 7 } else { 0 };
+            for s in [green, 0, 0, 0, 0] {
+                simple(&mut w, s);
+            }
+        }
+        let data = w.finish();
+        let t = std::time::Instant::now();
+        let (_, _, px) = decode_argb(&data).unwrap();
+        assert_eq!(px, vec![0x0000_0700]);
+        eprintln!("{} bytes, 65536 groups: {:?}", data.len(), t.elapsed());
+        // cut short, it fails cleanly
+        assert!(decode_argb(&data[..data.len() / 2]).is_err());
+    }
+
     #[test]
     fn long_codes_use_second_level_tables() {
         // 2^k symbols of growing length: 1, 2, ..., 14, 15, 15

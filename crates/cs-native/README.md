@@ -52,7 +52,7 @@ containment.
   unhandled-rejection reporting.
 
 **Next:** see the order of work in [HANDOFF.md §4](../../HANDOFF.md).
-Inner scrolling, CSS grid and transforms are done; SVG and WebP remain.
+Inner scrolling, CSS grid, transforms and WebP are done; SVG remains.
 
 **Inner scrolling.** `Page::scroll_offsets` holds the offset of each
 scrolled container, copied into the layout after every relayout

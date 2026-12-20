@@ -8,9 +8,11 @@ as raw RGBA8 (prefixed by u32 BE width and height). Run from the repo root:
     python3 tools/gen_fixtures.py
 
 Requires only the standard library (+ ImageMagick `convert` for the
-interlaced variants, skipped if unavailable).
+interlaced variants, skipped if unavailable). The JPEG/GIF/BMP fixtures
+need Pillow, and the WebP ones Pillow and libwebp's tools (`apt-get install
+webp`); `python3 tools/gen_fixtures.py webp` regenerates only the WebP ones.
 """
-import os, struct, zlib, gzip, subprocess, shutil
+import os, struct, sys, zlib, gzip, subprocess, shutil
 
 OUT = os.path.join(os.path.dirname(__file__), "..", "tests", "fixtures", "codec")
 os.makedirs(OUT, exist_ok=True)
@@ -142,7 +144,7 @@ def main():
     open(f"{OUT}/text.gz", "wb").write(gzip.compress(text, 9))
     print("fixtures written to", os.path.normpath(OUT))
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1:] != ["webp"]:
     main()
 
 
@@ -211,7 +213,7 @@ def pil_fixtures():
     expect("bmp1", Image.open(f"{OUT}/bmp1.bmp"))
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1:] != ["webp"]:
     pil_fixtures()
 
 
