@@ -68,16 +68,18 @@ work branch from `main` and open a new PR for the next stage.
 | PR #7 | stage 4: kelp conformance round 1 (early-error pass `early.rs`, reserved words, strict-mode literal rules; test262 82.5% → 89.6%) and the first audit fixes (failure report, generator start-up, generated Unicode tables; 92.9%) |
 | `claude/kelp-bigint-stacked` | kelp: BigInt (own arbitrary-precision integers in `bigint.rs`), BigInt64Array/BigUint64Array, DataView BigInt methods, on top of Proxy, `with` and direct eval; test262 97.4% → 97.9% (§4.7) |
 | `claude/kelp-completion-values` | kelp: statement completion values (UpdateEmpty) in eval and script code; test262 97.9% → 98.1%, +57 files (§4.7) |
+| `claude/stage6-webp` | stage 6, WebP: a from-scratch decoder in `cs-codec/src/webp/` (VP8 lossy, VP8L lossless, `ALPH`, `VP8X`, `ANMF` animation), byte-identical to `dwebp`; `image/webp` in the image `Accept` header; `<picture>` source selection by `type`; the cs-fuzz `webp` target (§4.6) |
 | PR #8 to #11, and part 4 | the verification pass: everything above checked again, findings F1 to F94, most fixed ([`VERIFICATION.md`](VERIFICATION.md)); the open ones are in §4.10 |
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
 conformance round 1) and the verification pass are complete. Next up:
 stage 5 (stage E, §4.7: TDZ, `with` and direct `eval`, is done). The audit
 follow-ups (§4.9) are all done: A1 the test262 failure report, A2 the
-fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findings the verification pass left open are in §4.10.**
+fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findings the verification pass left open are in §4.10.
+Stage 6 is half done: WebP is in (§4.6 item 5); SVG remains.**
 
 **Tests:** `cargo test --release --workspace --exclude cs-cef
---no-default-features` (what CI runs) passes 470 tests, one of them a doc
+--no-default-features` (what CI runs) passes 584 tests, one of them a doc
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
@@ -109,7 +111,7 @@ fine.
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential pkg-config cmake ninja-build git curl python3 python3-pil \
+sudo apt-get install -y build-essential pkg-config cmake ninja-build git curl python3 python3-pil webp \
   xvfb xterm imagemagick tmux \
   libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libxkbcommon0 \
   libxcomposite1 libxdamage1 libxrandr2 libpango-1.0-0 libasound2t64 libgtk-3-0t64 \
@@ -128,6 +130,9 @@ What each group is for:
   was used: in the container, `python3` was Python 3.13 under `/usr/local`
   with Pillow from pip. The apt package is Pillow 10.2, for Ubuntu's own
   Python 3.12.
+- **`webp`:** `cwebp`, `dwebp`, `img2webp` and `webpmux`, which
+  `tools/gen_fixtures.py` uses for the WebP fixtures (version 1.3.2 was
+  used). Only needed to regenerate them.
 - **`xvfb`, `xterm`, `imagemagick`, `tmux`:** manual checks in real
   terminals (§1.7). The automated tests don't need them.
 - **Fonts:** cs-font does its own font discovery (no fontconfig) under
@@ -272,7 +277,7 @@ cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
 ./target/release/cellsurf --engine native https://example.com
 ```
 
-Per-crate test counts (after audit A2, 2026-12-12, from the native
+Per-crate test counts (after stage 6's WebP, 2026-12-20, from the native
 command above; cs-cef's from its source):
 
 | Crate | Tests |
@@ -280,21 +285,21 @@ command above; cs-cef's from its source):
 | cellsurf | 3 unit + 21 e2e (3 drive Chromium and return early without `CELLSURF_E2E_CEF=1`) |
 | cs-api | 2 |
 | cs-cef | 1 (needs CEF) |
-| cs-codec | 15 + 1 corrupt + 4 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
-| cs-css | 13 |
+| cs-codec | 22 + 1 corrupt + 7 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
+| cs-css | 40 |
 | cs-dom | 2 |
 | cs-font | 4 |
-| cs-gfx | 2 |
-| cs-html | 16 |
-| cs-layout | 19 |
+| cs-gfx | 12 |
+| cs-html | 29 |
+| cs-layout | 130 |
 | cs-mem | 2 |
-| cs-native | 65 + 1 campaign + 1 https |
+| cs-native | 80 + 1 campaign + 1 https |
 | cs-net | 22 + 3 corrupt + 8 server |
-| cs-paint | 5 |
+| cs-paint | 47 |
 | cs-term | 30 + 3 input campaign |
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
-| cs-fuzz | 5 unit + 3 (same seed same log, corpus replay, worker isolation) |
-| cs-xdiff | 3 + 1 differential suite (52 pages) |
+| cs-fuzz | 7 unit + 3 (same seed same log, corpus replay, worker isolation) |
+| cs-xdiff | 5 + 1 differential suite (52 pages) |
 | kelp | 44 unit (+1 ignored) + 5 runner + 25 JS files (+5 more tests in `js.rs`) + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
@@ -568,7 +573,7 @@ name is:
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each) | done (§4.7). TDZ: test262 35,135 → 35,263 files (+128, 93.5% → 93.8%). `with` and direct `eval`: 37,845 → 38,211 files (+366, 96.1% → 97.0%), `language` 96.6% → 98.0%, `annexB` 95.6% → 98.7%, no file regressed | L |
 | 5 | Inner scrolling and CSS grid (done) | §4.6 (1–2) | L |
-| 6 | SVG, WebP (transforms done) | §4.6 (3–5) | L |
+| 6 | SVG (transforms and WebP done) | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | done: §4.7; `dataset`, Storage and the WindowProperties object are Proxies and the end-of-task sync and `endTask` hook are gone (W2). `style` needed no Proxy: CSSOM defines its properties as attributes, which are accessors on `CSSStyleDeclaration.prototype`, and it never had an end-of-task sync | L |
 | 8 | Golden tests, performance, final docs | §4.8 | M |
 
@@ -761,22 +766,62 @@ boxes, see `crates/cs-layout/src/boxes.rs` ~line 504).
 - **Tests:** pixel tests on small SVGs, compared with PIL-generated
   references or hand-checked.
 
-**5. WebP** (`cs-codec`).
-- Today it returns `Unsupported("WebP")`, and image requests avoid WebP via
-  `Accept`.
-- Implement VP8L (lossless) first, which is smaller, then VP8 (lossy):
-  boolean entropy decoder, intra prediction, DCT/WHT, loop filter, alpha
-  (ALPH chunk).
-- Then advertise `image/webp` in `image_request`'s `Accept` header
-  (`page.rs`).
-- Add fixtures (generated with PIL, which can write WebP) to
-  `tests/fixtures/codec` via `tools/gen_fixtures.py`.
+**5. WebP (done)** (`cs-codec/src/webp/`).
+- `mod.rs`: the RIFF container (simple `VP8 `/`VP8L` files and extended
+  `VP8X` ones), `ALPH` (raw or VP8L-compressed, with the horizontal,
+  vertical and gradient filters), and animation: `ANMF` frames composited
+  onto the canvas with libwebp's non-premultiplied blending and
+  dispose-to-background. `webp::decode` (and so `decode_image`) gives the
+  first frame; `webp::decode_frames(data, max)` every frame with its
+  delay, like `gif::decode_frames`.
+- `lossy.rs`: VP8 key frames: the boolean decoder, segment/filter/
+  quantizer headers, up to 8 token partitions, coefficient tokens, 16×16,
+  4×4 and chroma intra prediction (in a scratch block laid out like
+  libwebp's, so the above-right pixels of 4×4 blocks follow the spec's
+  quirk), inverse DCT/WHT, the normal and simple loop filters (run over
+  the whole frame once it is reconstructed, since prediction uses
+  unfiltered pixels), and YUV→RGB with libwebp's fixed-point coefficients
+  and "fancy" bilinear chroma upsampling. Prediction modes are numbered as
+  in libwebp, which the 4×4 mode probability table is indexed by.
+- `lossless.rs`: VP8L: the four transforms, the colour cache, LZ77 with
+  the 2D distance codes, and Huffman codes in two-level tables. The meta
+  prefix codes can name 65,536 groups whatever the image size: all are
+  read (to skip their bits) but only those the entropy image uses keep
+  tables, and all tables together are capped at 32 Mi entries (128 MiB).
+  65,536 groups in 160 KB parse in about 50 ms.
+- `tables.rs`: the coefficient, mode and quantizer tables.
+- Output is byte-identical to `dwebp -pam` on every fixture and on a sweep
+  of 156 cases (every lossless effort, near-lossless, lossy at qualities
+  5 to 100 with both filters, sharpness, segments, alpha methods and
+  filters; sizes from 1×1 to 517×33). Speed is about half of libwebp's
+  (no SIMD): a 3000×2000 lossy file decodes in 0.27 s against dwebp's
+  0.13 s.
+- The page: `image_request` advertises `image/webp`; `<picture>` picks the
+  first `<source>` whose `type` cs-codec decodes (`picture_source` in
+  `page.rs`). Sources with a `media` condition are skipped, because images
+  are requested before layout without a viewport (`sync_resources` has no
+  `MediaContext`); width descriptors pick the narrowest candidate at least
+  640 CSS px wide at the device pixel ratio.
+- Fixtures: `tools/gen_fixtures.py`'s `webp_fixtures()` (needs
+  `apt-get install webp` and Pillow) writes 13 still files and two
+  animations with `cwebp`, `img2webp` and `webpmux`, and their `dwebp`
+  references; animation references are `dwebp`'s decode of each stored
+  rectangle composited in Python the way libwebp does. Run just that part
+  with `python3 tools/gen_fixtures.py webp`.
+- Fuzzing: the cs-fuzz `webp` target (mutation inside valid containers,
+  payload mutation with the sizes fixed up, random reassembly into
+  `VP8X`/`ANMF` files); the `image` target and `tests/corrupt.rs` take the
+  WebP fixtures as seeds too.
+- Not done: playing animations (same page-side work as GIF, below), `ICCP`
+  colour profiles (ignored, as are `EXIF`/`XMP`), the `ANIM` background
+  colour (transparent is used, as Chrome does), alpha dithering and
+  `media` on `<source>`. VP8 inter frames don't occur in WebP.
 
 **Smaller items:**
 - CFF/OpenType-CFF fonts (`cs-font` reads only TrueType `glyf`);
-- animated GIF playback: `cs-codec/src/gif.rs` already decodes every
-  frame with its delay and disposal (`decode_frames`), so only the page
-  side is missing: keep the frames, advance them on a timer, mark paint
+- animated GIF and WebP playback: `cs-codec`'s `gif::decode_frames` and
+  `webp::decode_frames` already give every frame composited, with its
+  delay, so only the page side is missing: keep the frames, advance them on a timer, mark paint
   dirty;
 - `<canvas>` 2D context (stretch);
 - `<iframe>` (an empty box today; a nested `Page` + VM would be needed);

@@ -74,7 +74,7 @@ In words:
 | Crate | Role |
 |---|---|
 | `cs-api` | The `Engine`/`Tab` traits and shared types (`Frame`, `Viewport`, `MouseInput`, `KeyInput`, `TabEvent`, …). |
-| `cs-codec` | base64, CRC-32, Adler-32, DEFLATE encoder + decoder, zlib, gzip, PNG encoder + decoder, JPEG, GIF and BMP decoders. |
+| `cs-codec` | base64, CRC-32, Adler-32, DEFLATE encoder + decoder, zlib, gzip, PNG encoder + decoder, JPEG, GIF, BMP and WebP (VP8, VP8L, alpha, animation) decoders. |
 | `cs-term` | Raw terminal mode, capability probing, input/mouse parsing, Kitty / Sixel / iTerm2 / half-block encoders, tmux passthrough, tile diffing, frame pacing; `VirtualScreen`, a model terminal for tests. |
 | `cellsurf` | The executable: browser shell, CLI, config, bookmarks, history, headless dump modes. |
 

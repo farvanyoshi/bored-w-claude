@@ -128,11 +128,13 @@ now: HTML parsing per the WHATWG tree-construction rules; CSS cascade with
 `@media`/`@supports`/`@import`, `var()`, `calc()`, nesting; block, inline,
 float, flexbox, grid, table and absolute/fixed layout; 2D CSS transforms;
 scrolling inside `overflow: auto | scroll` boxes (wheel, keys, scripts);
-PNG/JPEG/GIF/BMP images,
+PNG/JPEG/GIF/BMP/WebP images (WebP lossy, lossless, alpha; an animation
+shows its first frame; `<picture>` picks the first `<source>` of a type it
+decodes),
 gradients, borders, text decorations, form controls; links, history,
 hover/cursor/status, typing into forms and GET/POST submission,
 find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
-Not yet: subgrid, most of SVG, WebP and 3D transforms. Pages that
+Not yet: subgrid, most of SVG, animated GIF/WebP playback and 3D transforms. Pages that
 need these work in the Chromium engine — press `E` to compare.
 The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
 Find-in-page matches within one word only: a phrase with a space, or one
@@ -230,7 +232,9 @@ an error page while the other tabs carry on. Page input is bounded:
   512 in all;
 - **CSS:** blocks and functions nested deeper than 128 levels are skipped;
   lengths are clamped to ±2^25 px;
-- **images and text:** images over 64 megapixels aren't decoded; a glyph
+- **images and text:** images over 64 megapixels aren't decoded, nor
+  animation frames past 64 megapixels in all, nor a lossless WebP whose
+  Huffman tables would pass 128 MiB; a glyph
   over 2048 × 2048 pixels isn't drawn, and the glyph cache holds at most
   64 MiB;
 - **network:** a response may have 256 MiB of body (64 MiB for `fetch`

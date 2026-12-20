@@ -142,3 +142,108 @@ fn gif_and_bmp_fixtures_match_exactly() {
     assert_eq!(&frames[1].image.data[0..4], &[0, 255, 0, 255]);
     assert_eq!(&frames[2].image.data[0..4], &[0, 0, 255, 255]);
 }
+
+/// Largest and mean per-channel difference between two RGBA buffers.
+fn diff(a: &[u8], b: &[u8]) -> (u8, f64) {
+    let mut sum = 0u64;
+    let mut max = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        let d = x.abs_diff(*y);
+        sum += d as u64;
+        max = max.max(d);
+    }
+    (max, sum as f64 / a.len().max(1) as f64)
+}
+
+#[test]
+fn webp_lossless_fixtures_match_dwebp_exactly() {
+    for name in [
+        "webp_ll",
+        "webp_ll_fast",
+        "webp_ll_alpha",
+        "webp_ll_pal",
+        "webp_ll_2col",
+    ] {
+        let data = fs::read(dir().join(format!("{name}.webp"))).unwrap();
+        assert_eq!(cs_codec::sniff_image(&data), cs_codec::ImageFormat::Webp);
+        let img = cs_codec::decode_image(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (w, h, want) = expected(name);
+        assert_eq!((img.width, img.height), (w, h), "{name}");
+        assert_eq!(cs_codec::image_dimensions(&data).unwrap(), (w, h), "{name}");
+        if let Some(i) = img
+            .data
+            .chunks(4)
+            .zip(want.chunks(4))
+            .position(|(a, b)| a != b)
+        {
+            panic!(
+                "{name}: first mismatch at pixel {i} ({:?} vs {:?})",
+                &img.data[i * 4..i * 4 + 4],
+                &want[i * 4..i * 4 + 4]
+            );
+        }
+    }
+}
+
+#[test]
+fn webp_lossy_fixtures_match_dwebp_within_tolerance() {
+    for name in [
+        "webp_lossy",
+        "webp_lossy_q20",
+        "webp_lossy_simple",
+        "webp_lossy_hq",
+        "webp_lossy_even",
+        "webp_alpha",
+        "webp_alpha_raw",
+        "webp_alpha_fast",
+    ] {
+        let data = fs::read(dir().join(format!("{name}.webp"))).unwrap();
+        let img = cs_codec::decode_image(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (w, h, want) = expected(name);
+        assert_eq!((img.width, img.height), (w, h), "{name}");
+        assert_eq!(cs_codec::image_dimensions(&data).unwrap(), (w, h), "{name}");
+        let (max, mean) = diff(&img.data, &want);
+        assert!(
+            max <= 2 && mean <= 0.05,
+            "{name}: max error {max}, mean {mean:.3}"
+        );
+        // alpha is coded losslessly: it must match exactly
+        let alpha_same = img
+            .data
+            .chunks(4)
+            .zip(want.chunks(4))
+            .all(|(a, b)| a[3] == b[3]);
+        assert!(alpha_same, "{name}: alpha differs");
+    }
+}
+
+#[test]
+fn webp_animation_frames_composite_like_libwebp() {
+    for (name, (w, h), delays) in [
+        ("webp_anim", (30, 20), vec![100, 200, 300]),
+        ("webp_anim_dispose", (24, 16), vec![50, 60, 70]),
+    ] {
+        let data = fs::read(dir().join(format!("{name}.webp"))).unwrap();
+        assert_eq!(cs_codec::image_dimensions(&data).unwrap(), (w, h));
+        let frames = cs_codec::webp::decode_frames(&data, 10).unwrap();
+        assert_eq!(
+            frames.iter().map(|f| f.delay_ms).collect::<Vec<_>>(),
+            delays,
+            "{name}"
+        );
+        for (i, f) in frames.iter().enumerate() {
+            let (ew, eh, want) = expected(&format!("{name}.{}", i + 1));
+            assert_eq!((f.image.width, f.image.height), (ew, eh), "{name}");
+            let (max, mean) = diff(&f.image.data, &want);
+            assert!(
+                max == 0,
+                "{name} frame {}: max error {max}, mean {mean:.3}",
+                i + 1
+            );
+        }
+        // the still decode is the first frame
+        let first = cs_codec::decode_image(&data).unwrap();
+        assert_eq!(first.data, frames[0].image.data, "{name}");
+        assert_eq!(cs_codec::webp::decode_frames(&data, 2).unwrap().len(), 2);
+    }
+}

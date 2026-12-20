@@ -681,17 +681,103 @@ fn css_request(url: Url) -> Request {
 
 fn image_request(url: Url) -> Request {
     let mut r = Request::get(url);
-    // only formats cs-codec decodes, so content negotiation avoids WebP/AVIF
+    // only formats cs-codec decodes, so content negotiation avoids AVIF
     r.headers.set(
         "Accept",
-        "image/png,image/jpeg,image/gif,image/bmp;q=0.9,*/*;q=0.5",
+        "image/webp,image/png,image/jpeg,image/gif,image/bmp;q=0.9,*/*;q=0.5",
     );
     r
 }
 
-/// Pick an `<img>` source: `srcset` density candidates nearest above
-/// `dpr`, else `src`. Returns (url, density).
+/// Image types cs-codec decodes: a `<picture>` `<source>` of another type
+/// is skipped.
+const DECODABLE_TYPES: [&str; 5] = [
+    "image/webp",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/bmp",
+];
+
+/// The first `<source>` of a `<picture>` before `img` whose `type` we
+/// decode and whose `srcset` has a candidate. Sources with a `media`
+/// condition are skipped: images are requested before layout, without a
+/// viewport to evaluate it against, so those fall through to the `<img>`.
+/// Width descriptors (`400w`) pick the narrowest candidate at least 640
+/// CSS pixels wide at `dpr`, else the widest, shown at its natural size.
+fn picture_source(doc: &Document, img: NodeId, dpr: f32) -> Option<(String, f32)> {
+    let p = doc.parent(img).filter(|&p| doc.is(p, "picture"))?;
+    for c in doc.children(p) {
+        if c == img {
+            break;
+        }
+        if !doc.is(c, "source") {
+            continue;
+        }
+        if let Some(t) = doc.attr(c, "type") {
+            let t = t
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !t.is_empty() && !DECODABLE_TYPES.contains(&t.as_str()) {
+                continue;
+            }
+        }
+        if let Some(m) = doc.attr(c, "media").map(str::trim) {
+            if !(m.is_empty() || m.eq_ignore_ascii_case("all") || m.eq_ignore_ascii_case("screen"))
+            {
+                continue;
+            }
+        }
+        let Some(ss) = doc.attr(c, "srcset") else {
+            continue;
+        };
+        let mut dens: Vec<(String, f32)> = Vec::new();
+        let mut widths: Vec<(String, f32)> = Vec::new();
+        for cand in ss.split(", ") {
+            let mut parts = cand.split_whitespace();
+            let Some(u) = parts.next() else { continue };
+            match parts.next() {
+                Some(d) if d.ends_with('w') => {
+                    if let Ok(v) = d.trim_end_matches('w').parse::<f32>() {
+                        widths.push((u.to_string(), v));
+                    }
+                }
+                Some(d) if d.ends_with('x') => {
+                    if let Ok(v) = d.trim_end_matches('x').parse::<f32>() {
+                        dens.push((u.to_string(), v.max(0.1)));
+                    }
+                }
+                _ => dens.push((u.to_string(), 1.0)),
+            }
+        }
+        if !dens.is_empty() {
+            dens.sort_by(|a, b| a.1.total_cmp(&b.1));
+            return dens
+                .iter()
+                .find(|c| c.1 >= dpr - 0.01)
+                .or(dens.last())
+                .cloned();
+        }
+        if !widths.is_empty() {
+            widths.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let want = 640.0 * dpr;
+            let w = widths.iter().find(|c| c.1 >= want).or(widths.last())?;
+            return Some((w.0.clone(), 1.0));
+        }
+    }
+    None
+}
+
+/// Pick an `<img>` source: a `<picture>` source (see [`picture_source`]),
+/// else `srcset` density candidates nearest above `dpr`, else `src`.
+/// Returns (url, density).
 fn pick_src(doc: &Document, n: NodeId, dpr: f32) -> Option<(String, f32)> {
+    if let Some(s) = picture_source(doc, n, dpr) {
+        return Some(s);
+    }
     let src = doc.attr(n, "src").map(str::trim).filter(|s| !s.is_empty());
     if let Some(ss) = doc.attr(n, "srcset") {
         let mut cands: Vec<(String, f32)> = Vec::new();
@@ -1534,5 +1620,53 @@ impl Page {
             }
         });
         r
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    fn first_img(doc: &Document) -> NodeId {
+        let mut stack = vec![doc.root()];
+        while let Some(n) = stack.pop() {
+            if doc.is(n, "img") {
+                return n;
+            }
+            stack.extend(doc.children(n));
+        }
+        panic!("no img");
+    }
+
+    fn pick(html: &str, dpr: f32) -> Option<(String, f32)> {
+        let doc = cs_html::parse_document(html, false);
+        pick_src(&doc, first_img(&doc), dpr)
+    }
+
+    #[test]
+    fn picture_sources_by_type_then_img() {
+        let html = r#"<picture><source type="image/avif" srcset="a.avif">
+            <source type="image/webp" srcset="a.webp 1x, a2.webp 2x">
+            <img src="a.jpg"></picture>"#;
+        assert_eq!(pick(html, 1.0), Some(("a.webp".into(), 1.0)));
+        assert_eq!(pick(html, 2.0), Some(("a2.webp".into(), 2.0)));
+        // nothing decodable: the img
+        let html =
+            r#"<picture><source type="image/avif" srcset="a.avif"><img src="a.jpg"></picture>"#;
+        assert_eq!(pick(html, 1.0), Some(("a.jpg".into(), 1.0)));
+        // media conditions are not evaluated before layout: skipped
+        let html = r#"<picture><source media="(min-width: 900px)" srcset="big.webp">
+            <source srcset="small.png"><img src="a.jpg"></picture>"#;
+        assert_eq!(pick(html, 1.0), Some(("small.png".into(), 1.0)));
+        // width descriptors: the narrowest at least 640 px wide at the dpr
+        let html = r#"<picture><source type="image/webp"
+            srcset="s.webp 320w, m.webp 800w, l.webp 1600w"><img src="a.jpg"></picture>"#;
+        assert_eq!(pick(html, 1.0), Some(("m.webp".into(), 1.0)));
+        assert_eq!(pick(html, 2.0), Some(("l.webp".into(), 1.0)));
+        // an img outside a picture is unchanged
+        assert_eq!(
+            pick(r#"<img src="x.png">"#, 1.0),
+            Some(("x.png".into(), 1.0))
+        );
     }
 }

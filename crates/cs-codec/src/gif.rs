@@ -1,13 +1,8 @@
 //! GIF decoder (87a/89a): LZW, global/local palettes, transparency,
 //! interlacing, and all animation frames with their delays and disposal.
 
+pub use crate::Frame;
 use crate::{CodecError, Result, RgbaImage};
-
-pub struct Frame {
-    pub image: RgbaImage,
-    /// Delay before the next frame, in milliseconds.
-    pub delay_ms: u32,
-}
 
 pub fn is_gif(data: &[u8]) -> bool {
     data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a")
