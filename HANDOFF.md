@@ -79,7 +79,7 @@ fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findi
 Stage 6 is half done: WebP is in (§4.6 item 5); SVG remains.**
 
 **Tests:** `cargo test --release --workspace --exclude cs-cef
---no-default-features` (what CI runs) passes 583 tests, one of them a doc
+--no-default-features` (what CI runs) passes 584 tests, one of them a doc
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
@@ -285,7 +285,7 @@ command above; cs-cef's from its source):
 | cellsurf | 3 unit + 21 e2e (3 drive Chromium and return early without `CELLSURF_E2E_CEF=1`) |
 | cs-api | 2 |
 | cs-cef | 1 (needs CEF) |
-| cs-codec | 21 + 1 corrupt + 7 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
+| cs-codec | 22 + 1 corrupt + 7 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
 | cs-css | 40 |
 | cs-dom | 2 |
 | cs-font | 4 |

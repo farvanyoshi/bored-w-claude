@@ -46,7 +46,10 @@ fn chunks(mut data: &[u8]) -> Result<Vec<Chunk<'_>>> {
         let size = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
         let rest = &data[8..];
         if size > rest.len() {
-            return Err(CodecError::Truncated);
+            // a file cut short: its last chunk gets what is there, so a
+            // partly downloaded lossy image still shows its top rows
+            out.push(Chunk { tag, body: rest });
+            break;
         }
         out.push(Chunk {
             tag,
@@ -345,6 +348,22 @@ mod tests {
         let mut a = vec![1, 1, 1, 1, 1, 1];
         unfilter_alpha(&mut a, 3, 2, 2);
         assert_eq!(a, vec![1, 2, 3, 2, 3, 4]);
+    }
+
+    #[test]
+    fn truncated_files() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/codec");
+        let lossy = std::fs::read(dir.join("webp_lossy.webp")).unwrap();
+        let full = decode(&lossy).unwrap();
+        // most of the token data: the top rows are already right
+        let part = decode(&lossy[..lossy.len() * 3 / 4]).unwrap();
+        assert_eq!((part.width, part.height), (full.width, full.height));
+        assert_eq!(part.data[..61 * 4 * 4], full.data[..61 * 4 * 4]);
+        assert_eq!(dimensions(&lossy[..40]).unwrap(), (61, 37));
+        // lossless data cut short is an error
+        let ll = std::fs::read(dir.join("webp_ll.webp")).unwrap();
+        assert!(decode(&ll[..ll.len() / 2]).is_err());
     }
 
     #[test]
