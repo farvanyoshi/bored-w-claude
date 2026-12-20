@@ -422,3 +422,72 @@ fn text_is_drawn_from_glyph_outlines() {
     let b = bounds(&s.items[0].polys);
     assert!(b.2 > 50.0 && b.2 < 65.0, "{b:?}");
 }
+
+#[test]
+fn id_lookups_follow_mutations() {
+    let mut doc = cs_html::parse_document(
+        "<body><svg><rect id=a width=1 height=1 fill=red></rect>\
+         <rect id=b width=2 height=2 fill=blue></rect><use href=#a></use></svg>",
+        false,
+    );
+    let ctx = MediaContext {
+        width: 800.0,
+        height: 600.0,
+        dpr: 1.0,
+        dark: false,
+    };
+    let svg = doc
+        .descendants(cs_dom::ROOT)
+        .find(|&n| doc.tag(n) == Some("svg"))
+        .unwrap();
+    let used = |doc: &Document| {
+        let styles = Cascade::new().compute(doc, &ctx, &ElementState::default());
+        let (s, _) = build(doc, &styles, fonts(), svg, 100.0, 100.0);
+        s.items.last().and_then(|i| i.solid())
+    };
+    assert_eq!(used(&doc), Some(RED));
+    // the ids move: the use follows (the cached map is per version)
+    let (a, b) = (
+        doc.get_element_by_id("a").unwrap(),
+        doc.get_element_by_id("b").unwrap(),
+    );
+    doc.set_attr(a, "id", "x");
+    doc.set_attr(b, "id", "a");
+    assert_eq!(used(&doc), Some(BLUE));
+    // another document with the same ids
+    let other = cs_html::parse_document(
+        "<body><svg><rect id=a width=1 height=1 fill=green></rect><use href=#a></use></svg>",
+        false,
+    );
+    let svg2 = other
+        .descendants(cs_dom::ROOT)
+        .find(|&n| other.tag(n) == Some("svg"))
+        .unwrap();
+    let styles = Cascade::new().compute(&other, &ctx, &ElementState::default());
+    let (s, _) = build(&other, &styles, fonts(), svg2, 100.0, 100.0);
+    assert_eq!(s.items.last().and_then(|i| i.solid()), Some(GREEN));
+    assert_eq!(used(&doc), Some(BLUE));
+}
+
+#[test]
+fn a_heavy_path_used_many_times_stays_in_budget() {
+    // a 20,000-segment stroked path drawn by 500 uses: it is parsed once,
+    // and the copies stop when the scene's point budget is spent
+    let d: String = (0..20_000)
+        .map(|i| format!("L{} {} ", i % 97, i % 89))
+        .collect();
+    let mut body =
+        format!("<svg><defs><path id=p d='M0 0 {d}' fill=none stroke=black></path></defs>");
+    for _ in 0..500 {
+        body.push_str("<use href=#p></use>");
+    }
+    body.push_str("</svg>");
+    let s = scene(&body);
+    let points: usize = s.items.iter().flat_map(|i| &i.polys).map(|p| p.len()).sum();
+    assert!(
+        !s.items.is_empty() && s.items.len() < 500,
+        "{}",
+        s.items.len()
+    );
+    assert!(points <= MAX_SCENE_POINTS, "{points}");
+}

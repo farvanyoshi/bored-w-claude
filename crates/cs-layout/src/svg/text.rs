@@ -196,7 +196,9 @@ fn glyph_segs(o: &cs_font::ttf::Outline, k: f64, ox: f64, oy: f64, slant: f64) -
 
 /// Lay out the `text` element `el`, drawn with the effective style
 /// `style`, in a viewport of `vp` user units, cutting curves for a
-/// user-to-device `scale`. Runs come in drawing order.
+/// user-to-device `scale`, into at most `max_points` points. Runs come in
+/// drawing order.
+#[allow(clippy::too_many_arguments)]
 pub fn layout(
     doc: &Document,
     styles: &StyleMap,
@@ -205,7 +207,9 @@ pub fn layout(
     style: &Arc<ComputedStyle>,
     vp: (f64, f64),
     scale: f64,
+    max_points: usize,
 ) -> Vec<TextRun> {
+    let max_points = max_points.min(MAX_POINTS);
     let orig = styles.get_svg(el).cloned().unwrap_or_else(|| style.clone());
     let mut col = Collect {
         doc,
@@ -366,7 +370,7 @@ pub fn layout(
         let Some(o) = outline else { continue };
         let k = g.size / font.units_per_em.max(1) as f64;
         let segs = glyph_segs(o, k, g.x, g.y, g.slant);
-        let subs = path::flatten(&segs, scale, MAX_POINTS.saturating_sub(points));
+        let subs = path::flatten(&segs, scale, max_points.saturating_sub(points));
         points += subs.iter().map(|s| s.pts.len()).sum::<usize>();
         if subs.is_empty() {
             continue;
@@ -378,7 +382,7 @@ pub fn layout(
                 subs,
             }),
         }
-        if points >= MAX_POINTS {
+        if points >= max_points {
             break;
         }
     }

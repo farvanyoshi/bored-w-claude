@@ -9,12 +9,14 @@
 //! resources (other images, fonts, stylesheets) are not fetched, and
 //! `:hover` and animations do not apply.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use cs_api::Frame;
 use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
 use cs_dom::{Document, Namespace, NodeId};
 use cs_font::FontDb;
+use cs_gfx::raster::Mask;
 use cs_gfx::{Canvas, Color, FillRule, Shader};
 use cs_layout::svg::{server, SvgFill, SvgScene};
 
@@ -24,14 +26,42 @@ use crate::Raster;
 pub const MAX_SVG_BYTES: usize = 8 << 20;
 /// Pixels one rendering may have; a larger one is drawn at this size and
 /// scaled up.
-pub const MAX_RENDER_PIXELS: u64 = 16 << 20;
+pub const MAX_RENDER_PIXELS: u64 = 4 << 20;
+/// Raster work one scene may cost when drawn: for each item and clip path,
+/// the visible area of its bounds plus the rows each of its edges crosses.
+/// Items past it are not drawn (thousands of screen-sized layers, or
+/// hundreds of thousands of edges each crossing the whole height).
+pub const MAX_SCENE_WORK: u64 = 64 << 20;
 /// Renderings kept per image.
 const CACHE: usize = 4;
 
+type DevPolys = Vec<Vec<(f32, f32)>>;
+
+/// The raster work of `polys` inside `clip` (see [`MAX_SCENE_WORK`]).
+fn work_of(polys: &DevPolys, clip: cs_api::Rect) -> u64 {
+    let (cy0, cy1) = (clip.y as f32, clip.bottom() as f32);
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut rows = 0u64;
+    for p in polys {
+        for (i, &(x, y)) in p.iter().enumerate() {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            let (_, ny) = p[(i + 1) % p.len()];
+            let (a, b) = (y.min(ny).max(cy0), y.max(ny).min(cy1));
+            rows += (b - a).max(0.0) as u64 + 1;
+        }
+    }
+    let w = (x1.min(clip.right() as f32) - x0.max(clip.x as f32)).max(0.0) as u64 + 1;
+    let h = (y1.min(cy1) - y0.max(cy0)).max(0.0) as u64 + 1;
+    rows.saturating_add(w.saturating_mul(h))
+}
+
 /// Draw `scene` with its content box's top left at `(ox, oy)` device
 /// pixels, `k` device pixels per CSS px, every colour's alpha multiplied
-/// by `alpha`.
+/// by `alpha` (at most [`MAX_SCENE_WORK`] of raster work). A clip path's
+/// mask is computed once and shared by the items it clips.
 pub fn draw_scene(canvas: &mut Canvas, scene: &SvgScene, ox: f32, oy: f32, k: f32, alpha: f32) {
+    let clip = canvas.clip();
+    let mut work = 0u64;
     let dev = |p: &Vec<(f32, f32)>| -> Vec<(f32, f32)> {
         p.iter().map(|&(x, y)| (ox + x * k, oy + y * k)).collect()
     };
@@ -42,28 +72,51 @@ pub fn draw_scene(canvas: &mut Canvas, scene: &SvgScene, ox: f32, oy: f32, k: f3
             FillRule::NonZero
         }
     };
+    let fade = |c: cs_css::Color| {
+        Color::rgba(
+            c.r,
+            c.g,
+            c.b,
+            (c.a as f32 * alpha).round().clamp(0.0, 255.0) as u8,
+        )
+    };
+    // clip masks by clip path (its address)
+    let mut masks: HashMap<usize, Option<Mask>> = HashMap::new();
     for item in &scene.items {
-        let polys: Vec<Vec<(f32, f32)>> = item.polys.iter().map(dev).collect();
-        let clips: Vec<Vec<(Vec<Vec<(f32, f32)>>, FillRule)>> = item
-            .clips
-            .iter()
-            .map(|c| {
-                c.parts
-                    .iter()
-                    .map(|(ps, eo)| (ps.iter().map(dev).collect(), rule(*eo)))
-                    .collect()
-            })
-            .collect();
-        let clip_refs: Vec<&[(Vec<Vec<(f32, f32)>>, FillRule)]> =
-            clips.iter().map(|c| c.as_slice()).collect();
-        let fade = |c: cs_css::Color| {
-            Color::rgba(
-                c.r,
-                c.g,
-                c.b,
-                (c.a as f32 * alpha).round().clamp(0.0, 255.0) as u8,
-            )
-        };
+        let polys: DevPolys = item.polys.iter().map(dev).collect();
+        work = work.saturating_add(work_of(&polys, clip));
+        for c in &item.clips {
+            let key = Arc::as_ptr(c) as usize;
+            if masks.contains_key(&key) {
+                continue;
+            }
+            let parts: Vec<(DevPolys, FillRule)> = c
+                .parts
+                .iter()
+                .map(|(ps, eo)| (ps.iter().map(dev).collect::<DevPolys>(), rule(*eo)))
+                .collect();
+            for (p, _) in &parts {
+                work = work.saturating_add(work_of(p, clip));
+            }
+            if work > MAX_SCENE_WORK {
+                break;
+            }
+            masks.insert(key, canvas.clip_mask(&parts));
+        }
+        if work > MAX_SCENE_WORK {
+            break;
+        }
+        let mut clip_refs: Vec<&Mask> = Vec::with_capacity(item.clips.len());
+        let mut hidden = false;
+        for c in &item.clips {
+            match masks.get(&(Arc::as_ptr(c) as usize)) {
+                Some(Some(m)) => clip_refs.push(m),
+                _ => hidden = true, // a clip path that covers nothing
+            }
+        }
+        if hidden {
+            continue;
+        }
         match &item.paint {
             SvgFill::Solid(c) => {
                 canvas.fill_path(
@@ -264,4 +317,83 @@ fn unpremultiply(mut px: Vec<u8>) -> Vec<u8> {
         }
     }
     px
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cs_layout::svg::SvgItem;
+
+    #[test]
+    fn scene_work_is_bounded() {
+        // 100 opaque 2000x2000 squares on a 2000x2000 canvas, item i in
+        // rgb(i, 0, 0). Each costs 4,004 edge rows (1 + 2001 + 1 + 2001)
+        // plus 2001 x 2001 of area: 4,008,005. 64 Mi = 67,108,864 holds
+        // 16 of them (64,128,080); the 17th would pass it, so the last
+        // drawn is item 15.
+        let sq = vec![(0.0, 0.0), (2000.0, 0.0), (2000.0, 2000.0), (0.0, 2000.0)];
+        let scene = SvgScene {
+            width: 2000.0,
+            height: 2000.0,
+            clip: false,
+            items: (0..100)
+                .map(|i| SvgItem {
+                    polys: vec![sq.clone()],
+                    evenodd: false,
+                    paint: SvgFill::Solid(cs_css::Color::rgb(i, 0, 0)),
+                    clips: Vec::new(),
+                })
+                .collect(),
+        };
+        let mut f = Frame::filled(2000, 2000, [255, 255, 255, 255]);
+        draw_scene(&mut Canvas::new(&mut f), &scene, 0.0, 0.0, 1.0, 1.0);
+        assert_eq!(&f.pixels[..4], &[15, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_shared_clip_path_and_transparency() {
+        // two items share one clip path (the left half); drawn on a
+        // transparent frame, the rendering keeps its alpha
+        let clip = Arc::new(cs_layout::svg::SvgClip {
+            parts: vec![(
+                vec![vec![(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]],
+                false,
+            )],
+        });
+        let item = |c: cs_css::Color| SvgItem {
+            polys: vec![vec![(0.0, 0.0), (4.0, 0.0), (4.0, 2.0), (0.0, 2.0)]],
+            evenodd: false,
+            paint: SvgFill::Solid(c),
+            clips: vec![clip.clone()],
+        };
+        let scene = SvgScene {
+            width: 4.0,
+            height: 2.0,
+            clip: false,
+            items: vec![
+                item(cs_css::Color::rgb(0, 0, 255)),
+                item(cs_css::Color {
+                    a: 128,
+                    ..cs_css::Color::rgb(255, 0, 0)
+                }),
+            ],
+        };
+        let mut f = Frame::filled(4, 2, [0, 0, 0, 0]);
+        draw_scene(&mut Canvas::new(&mut f), &scene, 0.0, 0.0, 1.0, 1.0);
+        let px = unpremultiply(f.pixels);
+        // half red over blue: (128 * 255 + 127 * 0) / 255 = 128 red, 127 blue
+        assert_eq!(&px[..4], &[128, 0, 127, 255]);
+        assert_eq!(&px[8..12], &[0, 0, 0, 0], "clipped away: transparent");
+        // half red alone on transparent: alpha 128, colour straight again
+        let mut f = Frame::filled(4, 2, [0, 0, 0, 0]);
+        let red = SvgScene {
+            items: vec![item(cs_css::Color {
+                a: 128,
+                ..cs_css::Color::rgb(255, 0, 0)
+            })],
+            ..scene
+        };
+        draw_scene(&mut Canvas::new(&mut f), &red, 0.0, 0.0, 1.0, 1.0);
+        assert_eq!(&unpremultiply(f.pixels)[..4], &[255, 0, 0, 128]);
+    }
 }

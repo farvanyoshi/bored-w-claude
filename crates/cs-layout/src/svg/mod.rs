@@ -144,10 +144,13 @@ struct Builder<'a> {
     boxes: Vec<SvgBox>,
     points: usize,
     elements: usize,
-    /// Elements by id, built on the first reference.
-    ids: Option<HashMap<&'a str, NodeId>>,
+    /// Elements by id, fetched on the first reference.
+    ids: Option<Arc<HashMap<String, NodeId>>>,
     /// The `use` elements and clip paths being expanded (cycles).
     active: Vec<NodeId>,
+    /// Shape geometry by element: a `use` drawing an element again (or a
+    /// clip path used again) does not parse and flatten it again.
+    geoms: HashMap<NodeId, Option<Arc<Geometry>>>,
 }
 
 /// Build the scene of the `<svg>` element `root`, whose content box is
@@ -186,6 +189,7 @@ pub fn build_with(
         elements: 0,
         ids: None,
         active: Vec::new(),
+        geoms: HashMap::new(),
     };
     let root_style = styles.get_svg(root).cloned();
     let clip = root_style
@@ -242,6 +246,49 @@ fn view_box(doc: &Document, el: NodeId) -> Option<Bounds> {
         &[x, y, w, h] if w > 0.0 && h > 0.0 => Some((x, y, w, h)),
         _ => None,
     }
+}
+
+thread_local! {
+    /// The last id map: (document address, version, node count, map).
+    static IDS: std::cell::RefCell<Option<(usize, u64, usize, Arc<HashMap<String, NodeId>>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The document's elements by id (the first of each id), built once per
+/// document version and shared by every `<svg>` laid out from it (a page
+/// of icons would otherwise walk the whole document once per icon).
+/// Lookups check the element still has the id, and a map that names an
+/// element without it is built again (`fresh`), so a stale map (another
+/// document at the same address, version and size) is noticed when it is
+/// used.
+fn id_map(doc: &Document, fresh: bool) -> Arc<HashMap<String, NodeId>> {
+    let key = (
+        doc as *const Document as usize,
+        doc.version,
+        doc.nodes.len(),
+    );
+    if !fresh {
+        let hit = IDS.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|e| (e.0, e.1, e.2) == key)
+                .map(|e| e.3.clone())
+        });
+        if let Some(m) = hit {
+            return m;
+        }
+    }
+    let mut m = HashMap::new();
+    for n in doc.descendants(cs_dom::ROOT) {
+        if let Some(i) = doc.element(n).and_then(|e| e.id()) {
+            if !m.contains_key(i) {
+                m.insert(i.to_string(), n);
+            }
+        }
+    }
+    let m = Arc::new(m);
+    IDS.with(|c| *c.borrow_mut() = Some((key.0, key.1, key.2, m.clone())));
+    m
 }
 
 /// The element an `href` (or `xlink:href`) names, by its fragment.
@@ -308,24 +355,27 @@ type Geometry = (Vec<Subpath>, Option<Bounds>);
 impl<'a> Builder<'a> {
     fn by_id(&mut self, id: &str) -> Option<NodeId> {
         self.ensure_ids();
-        self.lookup(id)
+        let found = self.lookup(id);
+        if found.is_none() && self.ids.as_ref().is_some_and(|m| m.contains_key(id)) {
+            // a stale map: build it again
+            self.ids = Some(id_map(self.doc, true));
+            return self.lookup(id);
+        }
+        found
     }
 
     fn ensure_ids(&mut self) {
-        let doc = self.doc;
-        self.ids.get_or_insert_with(|| {
-            let mut m = HashMap::new();
-            for n in doc.descendants(cs_dom::ROOT) {
-                if let Some(i) = doc.element(n).and_then(|e| e.id()) {
-                    m.entry(i).or_insert(n);
-                }
-            }
-            m
-        });
+        if self.ids.is_none() {
+            self.ids = Some(id_map(self.doc, false));
+        }
     }
 
     fn lookup(&self, id: &str) -> Option<NodeId> {
-        self.ids.as_ref()?.get(id).copied()
+        let n = *self.ids.as_ref()?.get(id)?;
+        // the map is cached per document version: check it still holds
+        (self.doc.nodes.get(n.index()).is_some()
+            && self.doc.element(n).and_then(|e| e.id()) == Some(id))
+        .then_some(n)
     }
 
     /// The style `el` is drawn with, as a child of `ctx.parent`.
@@ -418,7 +468,7 @@ impl<'a> Builder<'a> {
         let (use_tf, use_size) = via_use.unwrap_or((Tf::ID, None));
 
         // geometry of a shape, or the content space of a group
-        let mut geom: Option<Geometry> = None;
+        let mut geom: Option<Arc<Geometry>> = None;
         let mut extra = Tf::ID;
         let mut inner_vp = vp;
         let mut referenced: Option<NodeId> = None;
@@ -462,7 +512,7 @@ impl<'a> Builder<'a> {
                 false
             }
             _ => {
-                geom = Some(self.shape(tag, e, &style, vp, ctx.ctm.max_scale())?);
+                geom = Some(self.shape_cached(el, &style, vp, ctx.ctm.max_scale())?);
                 false
             }
         };
@@ -517,15 +567,20 @@ impl<'a> Builder<'a> {
             };
             self.children(el, &cctx)
         } else if is_text {
-            let runs = text::layout(
-                self.doc,
-                self.styles,
-                self.fonts,
-                el,
-                &style,
-                vp,
-                ctm.max_scale(),
-            );
+            let runs = if self.points < MAX_SCENE_POINTS {
+                text::layout(
+                    self.doc,
+                    self.styles,
+                    self.fonts,
+                    el,
+                    &style,
+                    vp,
+                    ctm.max_scale(),
+                    MAX_SCENE_POINTS - self.points,
+                )
+            } else {
+                Vec::new()
+            };
             let mut b = None;
             for r in &runs {
                 for s in &r.subs {
@@ -541,17 +596,10 @@ impl<'a> Builder<'a> {
             }
             b
         } else {
-            let (subs, exact) = geom.unwrap_or_default();
-            let mut b = exact;
-            if b.is_none() {
-                for s in &subs {
-                    for &(x, y) in &s.pts {
-                        b = union(b, (x, y, x, y));
-                    }
-                }
-            }
+            let g = geom.unwrap_or_default();
+            let (subs, b) = (&g.0, g.1);
             if b.is_some() {
-                self.paint(&style, &subs, b, ctm, opacity, vp);
+                self.paint(&style, subs, b, ctm, opacity, vp);
             }
             b
         };
@@ -592,6 +640,40 @@ impl<'a> Builder<'a> {
             });
         }
         Some(up)
+    }
+
+    /// [`Self::shape`] of the element `el`, with its bounding box filled
+    /// in, computed once per build (while the point budget lasts).
+    fn shape_cached(
+        &mut self,
+        el: NodeId,
+        style: &ComputedStyle,
+        vp: (f64, f64),
+        scale: f64,
+    ) -> Option<Arc<Geometry>> {
+        if let Some(g) = self.geoms.get(&el) {
+            return g.clone();
+        }
+        let e = self.doc.element(el)?;
+        // past the point budget nothing more is drawn: skip the parsing
+        let g = if self.points >= MAX_SCENE_POINTS {
+            None
+        } else {
+            self.shape(&e.name, e, style, vp, scale)
+                .map(|(subs, exact)| {
+                    let mut b = exact;
+                    if b.is_none() {
+                        for s in &subs {
+                            for &(x, y) in &s.pts {
+                                b = union(b, (x, y, x, y));
+                            }
+                        }
+                    }
+                    Arc::new((subs, b))
+                })
+        };
+        self.geoms.insert(el, g.clone());
+        g
     }
 
     /// The subpaths of a basic shape or path element in its user space
@@ -842,7 +924,12 @@ impl<'a> Builder<'a> {
 
     fn push(&mut self, polys: &[&[(f64, f64)]], ctm: Tf, evenodd: bool, paint: SvgFill) {
         let n: usize = polys.iter().map(|p| p.len()).sum();
-        if n == 0 || self.points + n > MAX_SCENE_POINTS {
+        if n == 0 {
+            return;
+        }
+        if self.points + n > MAX_SCENE_POINTS {
+            // over budget: nothing more is drawn (and no more work done)
+            self.points = MAX_SCENE_POINTS;
             return;
         }
         cs_mem::check_grow(n.saturating_mul(std::mem::size_of::<(f32, f32)>()));
@@ -952,8 +1039,13 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let vp = (100.0, 100.0);
-            let subs: Vec<Subpath> = if ke.name == "text" {
-                text::layout(
+            let text_subs: Vec<Subpath>;
+            let geom;
+            let subs: &[Subpath] = if ke.name == "text" {
+                if self.points >= MAX_SCENE_POINTS {
+                    continue;
+                }
+                text_subs = text::layout(
                     self.doc,
                     self.styles,
                     self.fonts,
@@ -961,13 +1053,18 @@ impl<'a> Builder<'a> {
                     &ks,
                     vp,
                     ktf.max_scale(),
+                    MAX_SCENE_POINTS - self.points,
                 )
                 .into_iter()
                 .flat_map(|r| r.subs)
-                .collect()
+                .collect();
+                &text_subs
             } else {
-                match self.shape(&ke.name, ke, &ks, vp, ktf.max_scale()) {
-                    Some((s, _)) => s,
+                match self.shape_cached(node, &ks, vp, ktf.max_scale()) {
+                    Some(g) => {
+                        geom = g;
+                        &geom.0
+                    }
                     None => continue,
                 }
             };
@@ -977,7 +1074,11 @@ impl<'a> Builder<'a> {
                 .map(|s| s.pts.as_slice())
                 .collect();
             let n: usize = refs.iter().map(|p| p.len()).sum();
-            if n == 0 || self.points + n > MAX_SCENE_POINTS {
+            if n == 0 {
+                continue;
+            }
+            if self.points + n > MAX_SCENE_POINTS {
+                self.points = MAX_SCENE_POINTS;
                 continue;
             }
             self.points += n;

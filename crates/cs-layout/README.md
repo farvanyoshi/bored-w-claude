@@ -41,7 +41,7 @@ only for the `use`).
 
 | file | what |
 |---|---|
-| `svg/mod.rs` | the scene builder: viewports (`viewBox`, `preserveAspectRatio`, nested `svg`, `symbol`), `g`/`a`/`switch`, shapes, `use` (any element; `symbol` and `svg` get the `use`'s size; the copy re-inherits the SVG properties from the `use`, see `reinherit`), paint resolution, strokes and dashes, `clip-path` |
+| `svg/mod.rs` | the scene builder (ids are looked up in a map built once per document version, shared by every `<svg>` of a layout): viewports (`viewBox`, `preserveAspectRatio`, nested `svg`, `symbol`), `g`/`a`/`switch`, shapes, `use` (any element; `symbol` and `svg` get the `use`'s size; the copy re-inherits the SVG properties from the `use`, see `reinherit`), paint resolution, strokes and dashes, `clip-path` |
 | `svg/path.rs` | `d` parsing (every command, both cases, the error rule) and flattening of curves and arcs |
 | `svg/stroke.rs` | strokes as polygons (a quad per segment, wedge joins, cap polygons; one winding, so nonzero unions them) and `dash` (the dash pattern cuts subpaths into open ones) |
 | `svg/server.rs` | `linearGradient`/`radialGradient`: `href` templates, units, `gradientTransform`, `spreadMethod`, the focal point; `offset_at` and `spread` for painting |
@@ -65,9 +65,11 @@ patterns, masks, filters, markers, `image`, `foreignObject`, `textPath`,
 `clip-path` on a child of a clip path, CSS basic shapes in `clip-path`.
 
 Page data is bounded: 100,000 path segments, 500,000 flattened points per
-shape, 2,000,000 per svg, 20,000 elements (those drawn through `use`
-included, so nested references cannot multiply the work; reference cycles
-draw nothing), depth 64, 8 clip paths per item, 10,000 characters per
+shape, 2,000,000 per svg (once they are spent, later shapes are not even
+parsed, and a shape's geometry is computed once per build however many
+`use`s draw it), 20,000 elements (those drawn through `use` included, so
+nested references cannot multiply the work; reference cycles draw
+nothing), depth 64, 8 clip paths per item, 10,000 characters per
 `text`, 16 gradient templates, 256 stops, at most 100 pieces per curve and
 256 per arc; non-finite numbers are rejected and coordinates clamped to
 ±1e6. cs-paint fills the polygons with `cs_gfx::Canvas::fill_path`,

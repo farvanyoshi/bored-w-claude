@@ -30,9 +30,14 @@ an intrinsic size from `width`/`height` (absolute lengths), else from the
 viewBox ratio at 300px wide, else 300x150. A `Raster` with `svg` set has
 that size and no pixels: cs-paint renders it at the device size it is drawn
 at (an `<img>`'s object-fit box, a background tile), so it stays sharp at
-any zoom; the last four renderings are cached and one is at most 16M
-pixels (larger ones are scaled up). Without a `viewBox` the image is
-stretched from its own size, as browsers do.
+any zoom; the last four renderings are cached and one is at most 4M pixels
+(larger ones are scaled up). Without a `viewBox` the image is stretched
+from its own size, as browsers do. Drawing a scene is bounded by
+`MAX_SCENE_WORK` (64Mi): each item and clip path costs the visible area of
+its bounds plus the rows its edges cross, and items past the budget are
+not drawn; a clip path's mask is computed once per draw and shared by the
+items it clips (found by the fuzzer: a 15,000-byte document took 15
+seconds to draw at 5000x5000, and now takes 70ms).
 
 **Transforms.** A transformed box is a stacking context. A pure
 translation just offsets its subtree. Any other matrix paints the subtree
