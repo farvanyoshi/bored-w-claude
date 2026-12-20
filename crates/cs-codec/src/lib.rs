@@ -9,6 +9,7 @@
 //! * [`jpeg`] — baseline + progressive JPEG decoder
 //! * [`gif`] — GIF decoder (LZW, transparency, interlace, animation)
 //! * [`bmp`] — BMP decoder
+//! * [`webp`] — WebP decoder (lossy VP8, lossless VP8L, alpha, animation)
 //!
 //! No external crates are used.
 
@@ -24,6 +25,7 @@ pub mod huffman;
 pub mod inflate;
 pub mod jpeg;
 pub mod png;
+pub mod webp;
 pub mod zlib;
 
 /// A decoded image: tightly packed RGBA8, row-major.
@@ -32,6 +34,13 @@ pub struct RgbaImage {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
+}
+
+/// One frame of an animation, composited onto the canvas.
+pub struct Frame {
+    pub image: RgbaImage,
+    /// Delay before the next frame, in milliseconds.
+    pub delay_ms: u32,
 }
 
 /// Errors produced by the decoders.
@@ -88,7 +97,7 @@ pub fn sniff_image(data: &[u8]) -> ImageFormat {
         ImageFormat::Gif
     } else if bmp::is_bmp(data) {
         ImageFormat::Bmp
-    } else if data.len() > 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+    } else if webp::is_webp(data) {
         ImageFormat::Webp
     } else if data
         .iter()
@@ -113,7 +122,7 @@ pub fn decode_image(data: &[u8]) -> Result<RgbaImage> {
         ImageFormat::Jpeg => jpeg::decode(data),
         ImageFormat::Gif => gif::decode(data),
         ImageFormat::Bmp => bmp::decode(data),
-        ImageFormat::Webp => Err(CodecError::Unsupported("WebP")),
+        ImageFormat::Webp => webp::decode(data),
         ImageFormat::Svg => Err(CodecError::Unsupported("SVG")),
         ImageFormat::Unknown => Err(CodecError::Invalid("unknown image format")),
     }
@@ -125,6 +134,7 @@ pub fn image_dimensions(data: &[u8]) -> Result<(u32, u32)> {
         ImageFormat::Png => png::dimensions(data),
         ImageFormat::Jpeg => jpeg::dimensions(data),
         ImageFormat::Gif => gif::dimensions(data),
+        ImageFormat::Webp => webp::dimensions(data),
         _ => decode_image(data).map(|i| (i.width, i.height)),
     }
 }
