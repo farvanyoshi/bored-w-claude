@@ -21,6 +21,19 @@ drawing goes through `cs-gfx`.
 offscreen group compositing, so where content inside one translucent
 element overlaps itself it blends differently from Chromium.
 
+**SVG (`src/svg_image.rs`).** `draw_scene` draws an inline `<svg>`'s
+scene (solid colours and gradients through `Canvas::fill_path`, with clip
+paths). `SvgImage` is an SVG file used as an image (`<img>`, CSS
+backgrounds, `data:` URLs): parsed with `cs_html::xml`, styled with its own
+`<style>` elements (no external resources, no scripts, no `:hover`), with
+an intrinsic size from `width`/`height` (absolute lengths), else from the
+viewBox ratio at 300px wide, else 300x150. A `Raster` with `svg` set has
+that size and no pixels: cs-paint renders it at the device size it is drawn
+at (an `<img>`'s object-fit box, a background tile), so it stays sharp at
+any zoom; the last four renderings are cached and one is at most 16M
+pixels (larger ones are scaled up). Without a `viewBox` the image is
+stretched from its own size, as browsers do.
+
 **Transforms.** A transformed box is a stacking context. A pure
 translation just offsets its subtree. Any other matrix paints the subtree
 (text and images included) into an offscreen buffer, twice, over black and

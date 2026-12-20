@@ -718,11 +718,13 @@ fn run_svg(d: &[u8]) -> Result<(), String> {
         cascade.add_author_sheet(&doc.text_content(st), &|u| u.to_string(), &media);
     }
     let styles = cascade.compute(&doc, &media, &ElementState::default());
-    let fonts = cs_font::FontDb::from_dirs(&[]);
+    // the reference fonts (when the machine has them), so text is drawn
+    static FONTS: std::sync::OnceLock<cs_font::FontDb> = std::sync::OnceLock::new();
+    let fonts = FONTS.get_or_init(cs_font::FontDb::reference);
     let layout = cs_layout::layout(
         &doc,
         &styles,
-        &fonts,
+        fonts,
         &|_| cs_layout::ImageState::Broken,
         800.0,
         600.0,
@@ -761,7 +763,7 @@ fn run_svg(d: &[u8]) -> Result<(), String> {
         let none = |_: &str| None;
         let images = |_: cs_dom::NodeId| None;
         let o = cs_paint::PaintOptions {
-            fonts: &fonts,
+            fonts,
             scale,
             scroll_x: 0.0,
             scroll_y: scroll,
@@ -773,6 +775,23 @@ fn run_svg(d: &[u8]) -> Result<(), String> {
             current_highlight: None,
         };
         cs_paint::paint(&layout, &mut frame, &o);
+    }
+    // the same markup as an SVG file (an image): parsed as XML, styled,
+    // drawn at a few sizes; the intrinsic size is finite and positive
+    if let Some(at) = s.find("<svg") {
+        if let Some(img) = cs_paint::SvgImage::parse(s[at..].as_bytes()) {
+            let (w, h) = (img.width, img.height);
+            if !(w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0) {
+                return Err(format!("SVG image size {w}x{h}"));
+            }
+            for (w, h) in [(64u32, 48u32), (1, 300), (5000, 5000)] {
+                if let Some(r) = img.render(fonts, w, h) {
+                    if r.rgba.len() != r.width as usize * r.height as usize * 4 {
+                        return Err("an SVG rendering of the wrong size".to_string());
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

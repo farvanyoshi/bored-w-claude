@@ -128,11 +128,13 @@ now: HTML parsing per the WHATWG tree-construction rules; CSS cascade with
 `@media`/`@supports`/`@import`, `var()`, `calc()`, nesting; block, inline,
 float, flexbox, grid, table and absolute/fixed layout; 2D CSS transforms;
 scrolling inside `overflow: auto | scroll` boxes (wheel, keys, scripts);
-PNG/JPEG/GIF/BMP images,
+PNG/JPEG/GIF/BMP images, SVG (inline and as images: shapes, paths,
+gradients, clip paths, `use`/`symbol`, dashes, text),
 gradients, borders, text decorations, form controls; links, history,
 hover/cursor/status, typing into forms and GET/POST submission,
 find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
-Not yet: subgrid, most of SVG, WebP and 3D transforms. Pages that
+Not yet: subgrid, SVG patterns, masks, filters and markers, WebP and 3D
+transforms. Pages that
 need these work in the Chromium engine — press `E` to compare.
 The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
 Find-in-page matches within one word only: a phrase with a space, or one

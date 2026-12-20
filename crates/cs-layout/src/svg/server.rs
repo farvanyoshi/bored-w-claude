@@ -224,7 +224,7 @@ pub(crate) fn gradient(
     } else {
         let d = if bbox_units { 1.0 } else { diag };
         let (cx, cy, r) = (c("cx", w, half(w)), c("cy", h, half(h)), c("r", d, half(d)));
-        if !(r > 0.0) {
+        if r.is_nan() || r <= 0.0 {
             return Some(Resolved::Solid(last_colour));
         }
         let (mut fx, mut fy) = (c("fx", w, cx), c("fy", h, cy));

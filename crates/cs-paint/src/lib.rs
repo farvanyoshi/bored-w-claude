@@ -2869,4 +2869,201 @@ mod tests {
         assert_rgb(&h, 50, 20, [0, 0, 255], "hidden scrolls too");
         assert_rgb(&h, 97, 70, [255, 255, 255], "no thumb");
     }
+
+    fn svg_raster(src: &str) -> Arc<Raster> {
+        let svg = SvgImage::parse(src.as_bytes()).expect("an svg");
+        Arc::new(Raster {
+            width: svg.width.round() as u32,
+            height: svg.height.round() as u32,
+            rgba: Vec::new(),
+            svg: Some(Arc::new(svg)),
+        })
+    }
+
+    #[test]
+    fn svg_linear_gradient_pixels() {
+        // black to white across 100px: pixel x has its centre at x + .5,
+        // so it gets (x + .5) / 100 of the way, times 255
+        let f = render(
+            &format!(
+                "{BOX}<svg width=100 height=10><linearGradient id=g>\
+                 <stop stop-color=#000></stop><stop offset=1 stop-color=#fff></stop>\
+                 </linearGradient><rect width=100 height=10 fill='url(#g)'></rect></svg>"
+            ),
+            120,
+            20,
+            None,
+        );
+        for x in [0u32, 25, 49, 75, 99] {
+            let v = ((x as f32 + 0.5) / 100.0 * 255.0).round() as u8;
+            assert_rgb(&f, x, 5, [v, v, v], &format!("x = {x}"));
+        }
+        assert_rgb(&f, 110, 5, [255, 255, 255], "beyond the svg");
+    }
+
+    #[test]
+    fn svg_radial_gradient_and_spread_pixels() {
+        // red at the centre to blue at r = 50: at 25px out, half way
+        let f = render(
+            &format!(
+                "{BOX}<svg width=100 height=100><radialGradient id=g>\
+                 <stop stop-color=red></stop><stop offset=1 stop-color=blue></stop>\
+                 </radialGradient><rect width=100 height=100 fill='url(#g)'></rect></svg>"
+            ),
+            100,
+            100,
+            None,
+        );
+        // pixel (50, 50) has its centre (50.5, 50.5) at .707 from the
+        // gradient's centre: t = .0141, so 255 * .9859 = 251 red, 4 blue
+        assert_rgb(&f, 50, 50, [251, 0, 4], "the centre");
+        // pixel (75, 50): 25.505 out, t = .5101
+        let t = 25.505f32 / 50.0;
+        let (r, b) = ((255.0 * (1.0 - t)).round() as u8, (255.0 * t).round() as u8);
+        assert_rgb(&f, 75, 50, [r, 0, b], "half way out");
+        assert_rgb(&f, 99, 99, [0, 0, 255], "past the circle: padded");
+        // repeat: a 10px vector over 40px gives four ramps
+        let f = render(
+            &format!(
+                "{BOX}<svg width=40 height=4 style=display:block><linearGradient id=g gradientUnits=userSpaceOnUse \
+                 x2=10 spreadMethod=repeat><stop stop-color=#000></stop>\
+                 <stop offset=1 stop-color=#fff></stop></linearGradient>\
+                 <rect width=40 height=4 fill='url(#g)'></rect></svg>"
+            ),
+            40,
+            4,
+            None,
+        );
+        for x in [2u32, 12, 22, 32] {
+            assert_rgb(&f, x, 2, [64, 64, 64], &format!("ramp at {x}"));
+        }
+    }
+
+    #[test]
+    fn svg_clip_path_pixels() {
+        let f = render(
+            &format!(
+                "{BOX}<svg width=60 height=60><clipPath id=c><rect width=20 height=20></rect>\
+                 <rect x=40 y=40 width=20 height=20></rect></clipPath>\
+                 <rect width=60 height=60 fill=red clip-path='url(#c)'></rect></svg>"
+            ),
+            60,
+            60,
+            None,
+        );
+        assert_rgb(&f, 10, 10, [255, 0, 0], "inside the first part");
+        assert_rgb(&f, 50, 50, [255, 0, 0], "inside the second part");
+        assert_rgb(&f, 30, 30, [255, 255, 255], "clipped away");
+        assert_rgb(&f, 19, 5, [255, 0, 0], "the last pixel column of the part");
+        assert_rgb(&f, 20, 5, [255, 255, 255], "the first one outside");
+    }
+
+    #[test]
+    fn svg_dashes_and_use_pixels() {
+        let f = render(
+            &format!(
+                "{BOX}<svg width=40 height=20><defs><line id=l x2=40 stroke-dasharray='10 10' \
+                 stroke-width=4></line></defs><use href=#l y=10 stroke=blue></use></svg>"
+            ),
+            40,
+            20,
+            None,
+        );
+        // dashes at 0-10 and 20-30, 4px wide around y = 10
+        assert_rgb(&f, 5, 9, [0, 0, 255], "the first dash");
+        assert_rgb(&f, 15, 9, [255, 255, 255], "the gap");
+        assert_rgb(&f, 25, 10, [0, 0, 255], "the second dash");
+        assert_rgb(&f, 5, 13, [255, 255, 255], "below the stroke");
+    }
+
+    #[test]
+    fn svg_image_is_drawn_sharp_at_any_size() {
+        // a 10x10 image with its left half blue, drawn 40x40: a crisp edge
+        let img = svg_raster(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>\
+             <rect width='5' height='10' fill='blue'/></svg>",
+        );
+        assert_eq!((img.width, img.height), (10, 10), "the intrinsic size");
+        let f = render(
+            &format!("{BOX}<img style='display:block;width:40px;height:40px'>"),
+            60,
+            60,
+            Some(img.clone()),
+        );
+        assert_rgb(&f, 0, 0, [0, 0, 255], "top left");
+        assert_rgb(&f, 19, 39, [0, 0, 255], "the last blue column");
+        assert_rgb(&f, 20, 20, [255, 255, 255], "transparent: the page shows");
+        assert_rgb(&f, 45, 5, [255, 255, 255], "beyond the image");
+        // at its own size, and at twice the scale
+        let f = render_at(&format!("{BOX}<img>"), 40, 40, Some(img), 2.0, 0.0);
+        assert_rgb(&f, 9, 19, [0, 0, 255], "the edge at 2x");
+        assert_rgb(&f, 10, 0, [255, 255, 255], "past the edge at 2x");
+    }
+
+    #[test]
+    fn svg_image_viewbox_and_opacity() {
+        // no width/height: 300 wide, the viewBox ratio (2:1) gives 150
+        let img = svg_raster(
+            "<?xml version='1.0'?><svg viewBox='0 0 20 10'>\
+             <circle cx='10' cy='5' r='5' fill='red' fill-opacity='0.5'/></svg>",
+        );
+        assert_eq!((img.width, img.height), (300, 150));
+        let f = render(
+            &format!("{BOX}<img style='display:block;width:60px;height:30px'>"),
+            60,
+            30,
+            Some(img),
+        );
+        // half red over white
+        assert_rgb(&f, 30, 15, [255, 128, 128], "the circle's centre");
+        assert_rgb(&f, 2, 15, [255, 255, 255], "outside the circle");
+    }
+
+    #[test]
+    fn svg_image_as_background() {
+        let img = svg_raster(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>\
+             <rect width='5' height='5' fill='green'/></svg>",
+        );
+        let doc = cs_html::parse_document(
+            &format!("{BOX}<div style='width:40px;height:20px;background-image:url(a.svg)'></div>"),
+            false,
+        );
+        let ctx = MediaContext {
+            width: 40.0,
+            height: 20.0,
+            dpr: 1.0,
+            dark: false,
+        };
+        let styles = Cascade::new().compute(&doc, &ctx, &ElementState::default());
+        let l = cs_layout::layout(
+            &doc,
+            &styles,
+            db(),
+            &|_| cs_layout::ImageState::Broken,
+            40.0,
+            20.0,
+        );
+        let mut f = Frame::new(40, 20);
+        let images = |_: NodeId| None;
+        let bg = |_: &str| Some(img.clone());
+        let o = PaintOptions {
+            fonts: db(),
+            scale: 1.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            images: &images,
+            backgrounds: &bg,
+            focus: None,
+            caret: None,
+            highlights: &[],
+            current_highlight: None,
+        };
+        paint(&l, &mut f, &o);
+        // tiles of 10x10, each with a green 5x5 square
+        for (x, y) in [(2, 2), (12, 2), (32, 12)] {
+            assert_rgb(&f, x, y, [0, 128, 0], &format!("tile square at {x},{y}"));
+        }
+        assert_rgb(&f, 7, 2, [255, 255, 255], "the rest of a tile");
+    }
 }

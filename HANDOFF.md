@@ -568,7 +568,7 @@ name is:
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each) | done (§4.7). TDZ: test262 35,135 → 35,263 files (+128, 93.5% → 93.8%). `with` and direct `eval`: 37,845 → 38,211 files (+366, 96.1% → 97.0%), `language` 96.6% → 98.0%, `annexB` 95.6% → 98.7%, no file regressed | L |
 | 5 | Inner scrolling and CSS grid (done) | §4.6 (1–2) | L |
-| 6 | SVG, WebP (transforms done) | §4.6 (3–5) | L |
+| 6 | SVG, WebP (transforms and SVG done; WebP left) | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | done: §4.7; `dataset`, Storage and the WindowProperties object are Proxies and the end-of-task sync and `endTask` hook are gone (W2). `style` needed no Proxy: CSSOM defines its properties as attributes, which are accessors on `CSSStyleDeclaration.prototype`, and it never had an end-of-task sync | L |
 | 8 | Golden tests, performance, final docs | §4.8 | M |
 
@@ -736,30 +736,65 @@ subtrees and resamples everything else from an offscreen buffer (see the
 cs-paint README). Still missing: 3D transforms, `perspective`,
 `transform-box`, transitions/animations of transforms.
 
-**4. SVG** (inline `<svg>` and `<img src=…svg>`; today both are empty
-boxes, see `crates/cs-layout/src/boxes.rs` ~line 504).
-- **A vector rasteriser in `cs-gfx`:**
-  - paths (move/line/quadratic/cubic, flattened to line segments);
-  - non-zero and even-odd anti-aliased fill;
-  - strokes turned into polygons (miter/round/bevel joins, butt/round/
-    square caps, dashes optional);
-  - `cs-font`'s glyph coverage rasteriser (quadratic outlines) is a
-    starting point.
-- **An SVG renderer:**
-  - `viewBox` + `preserveAspectRatio`, `g` with `transform`;
-  - `rect` (rx/ry), `circle`, `ellipse`, `line`, `polyline`, `polygon`,
-    `path` (the full `d` grammar incl. arcs → cubic Béziers);
-  - `fill`/`stroke`/`stroke-width`/`opacity`/`fill-opacity`/
-    `stroke-opacity`/`fill-rule`, `currentColor`, presentation attributes
-    and the `style` attribute;
-  - `use`/`defs`/`symbol`;
-  - `linearGradient`/`radialGradient` (stretch);
-  - `text` (stretch: `cs-font` glyphs).
-- Inline SVG comes from the cs-dom tree (foreign elements). `<img>` SVG
-  needs an XML parser: a small strict XML tokenizer is enough. Note that
-  `page.rs` (~line 498) skips SVG subtrees when scanning resources.
-- **Tests:** pixel tests on small SVGs, compared with PIL-generated
-  references or hand-checked.
+**4. SVG (done).** Inline `<svg>` and SVG used as an image (`<img
+src=x.svg>`, CSS `background-image`, `data:image/svg+xml` URLs, percent-
+or base64-encoded).
+- **Layout** (`cs-layout/src/svg/`, see its README): the subtree becomes a
+  scene of polygons, each with a paint (a colour or a gradient) and the
+  clip paths that apply. `viewBox` + `preserveAspectRatio`; `rect` (rx/ry),
+  `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path` (the full `d`
+  grammar, arcs flattened through the centre parameterization); `g`, `a`,
+  `switch`, nested `svg`; `transform`; `use` of any element, `symbol`
+  (with the `use`'s size), `defs`; the copy drawn by a `use` re-inherits
+  the SVG properties from the `use` (`reinherit`: a property equal to the
+  original parent's counts as inherited). Fill and stroke: colours,
+  `currentColor`, opacities, `fill-rule`, `stroke-width`, joins, caps,
+  miter limit, `stroke-dasharray`/`-dashoffset` (`stroke::dash` cuts the
+  flattened subpaths, then each dash is stroked). `linearGradient`/
+  `radialGradient`: `href` templates, both unit systems,
+  `gradientTransform`, `spreadMethod`, focal point (`svg/server.rs`).
+  `clipPath`: units, its transform, `clip-rule` per child, `use` and
+  `text` children, nested `clip-path` (intersected). `text`/`tspan`
+  (`svg/text.rs`): SVG white space, `x`/`y`/`dx`/`dy` lists, `text-anchor`
+  per chunk, letter and word spacing, glyph outlines from cs-font's
+  `Font::outline` (quadratic contours) filled and stroked like paths, so
+  transforms, gradients and clips apply to text too.
+- **Styles** (cs-css): `SvgPaint::Url` with its fallback, the new
+  properties (`stroke-dasharray`, `-dashoffset`, `stop-color`,
+  `stop-opacity`, `clip-path` (url), `clip-rule`, `text-anchor`) and more
+  presentation attributes. SVG content of a `display: none` SVG element
+  (the common sprite sheet `<svg style="display:none"><symbol id=…>`) is
+  styled into `StyleMap::svg_hidden`, read with `StyleMap::get_svg`.
+- **Raster** (cs-gfx): `Canvas::fill_path` fills with the existing
+  coverage rasteriser, coloured by a `Shader` (a colour or a per-pixel
+  function: gradients), times each clip path's coverage; it keeps the
+  frame's alpha so SVG images render onto a transparent frame.
+- **SVG images:** `cs_html::xml` parses the file (lenient; the doctype's
+  entities are not expanded); `cs_paint::SvgImage` styles it with its
+  `<style>` elements and knows its intrinsic size (`width`/`height`, else
+  the viewBox ratio at 300px wide, else 300x150). cs-native recognises an
+  SVG response by `Content-Type` or by sniffing and stores a `Raster` whose
+  `svg` is set and whose size is the intrinsic one; cs-paint renders it at
+  the device size it is drawn at (cached, at most 16M pixels), so it is
+  sharp at any zoom. `Accept` for images now lists `image/svg+xml`.
+- **Tests:** scene tests with hand-worked values (`svg/tests.rs`: gradient
+  maps and stops, templates, focal points, spread, fallbacks, `use`
+  inheritance and boxes, symbols, sprite sheets, cycles and a 10^10 `use`
+  bomb, clip paths, dashes, text placement and anchors), stroke and dash
+  unit tests, the XML parser's, cs-css property tests, pixel tests in
+  cs-paint (gradients, spread, clips, dashes, SVG `<img>` at two scales,
+  translucency, backgrounds) and an engine test loading a file, two `data:`
+  URLs and a background (`svg_images_from_files_data_urls_and_backgrounds`).
+  The `svg` fuzz target generates all of the above and also renders each
+  document as an SVG image.
+- **Still missing:** patterns, masks, filters, markers, `<image>` inside
+  SVG, `foreignObject`, `textPath`, `textLength`, per-glyph `rotate`,
+  `dominant-baseline`, vertical and bidirectional text, synthesized bold
+  in SVG text, `clip-path` on a child of a clip path, CSS basic shapes in
+  `clip-path`, group opacity as a real offscreen group (opacity multiplies
+  into the children), external references (`use href=other.svg#id`),
+  scripts, animation (SMIL) and `:hover` inside SVG images, the SVG DOM
+  APIs (`getBBox`, `getTotalLength`, …) in kelp.
 
 **5. WebP** (`cs-codec`).
 - Today it returns `Unsupported("WebP")`, and image requests avoid WebP via
@@ -1105,7 +1140,7 @@ the pages now match.
 | ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
-| W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Left (not drawn): text, `use`/`defs`/`symbol`, gradients and patterns, clipPath, masks, filters, markers, dashes | dom/innerhtml, paint/images | done |
+| W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Stage 6 added text, `use`/`defs`/`symbol`, gradients, clipPath, dashes and SVG images (§4.6 4); left: patterns, masks, filters, markers | dom/innerhtml, paint/images | done |
 | W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). mroot and vertically stretchy fences added later (fences drawn as strokes, no MATH-table variants). Left: large operators, horizontal stretching, `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
 | W8 | **Fixed** (fixed: `template.content` is a detached fragment (`Document::template_contents`), the tree builder has an "in template" mode). Was: `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |

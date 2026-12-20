@@ -3522,3 +3522,50 @@ window.pageEv = 0; addEventListener('scroll', e => { if (e.target === document) 
     // non-scroll containers don't scroll
     assert_eq!(h.js("a.scrollTop = 10; a.scrollTop"), "0");
 }
+
+/// SVG images: a file `<img>`, a `data:` URL (percent-encoded and base64)
+/// and a CSS background, each drawn at the size it is shown at, with the
+/// intrinsic size from `width`/`height` (or the viewBox).
+#[test]
+fn svg_images_from_files_data_urls_and_backgrounds() {
+    let icon = "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" \
+                width=\"20\" height=\"10\"><rect width=\"20\" height=\"10\" fill=\"rgb(255,0,0)\"/></svg>";
+    let b64 = "PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAxIDEnPjxy\
+               ZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnIGZpbGw9J2JsdWUnLz48L3N2Zz4=";
+    let page = format!(
+        "<!doctype html><body style='margin:0'>\
+         <img id=a src=icon.svg style='position:absolute;left:0;top:0;width:40px;height:20px'>\
+         <img id=b src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' \
+         height='8'%3E%3Ccircle cx='4' cy='4' r='4' fill='%2300ff00'/%3E%3C/svg%3E\" \
+         style='position:absolute;left:100px;top:0;width:40px;height:40px'>\
+         <img id=c src='data:image/svg+xml;base64,{b64}' \
+         style='position:absolute;left:200px;top:0;width:30px'>\
+         <div style='position:absolute;left:300px;top:0;width:40px;height:20px;\
+         background:url(icon.svg)'></div>"
+    );
+    let mut h = H::open(&[("index.html", &page), ("icon.svg", icon)]);
+    let px = |h: &H, x: u32, y: u32| -> [u8; 3] {
+        let f = h.tab.frame();
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
+    };
+    h.wait_js(
+        "[a, b, c].every(i => i.complete && i.naturalWidth > 0)",
+        "true",
+    );
+    assert_eq!(
+        h.js("[a.naturalWidth, a.naturalHeight, b.naturalWidth, c.naturalWidth, c.naturalHeight].join()"),
+        "20,10,8,300,300"
+    );
+    // a viewBox-only image keeps its 1:1 ratio at width 30
+    assert_eq!(h.js("c.getBoundingClientRect().height"), "30");
+    h.wait("the images to paint", |h| px(h, 39, 19) == [255, 0, 0]);
+    assert_eq!(px(&h, 41, 5), [255, 255, 255], "beyond the first image");
+    // the circle fills its box: its centre is green, its corner is not
+    assert_eq!(px(&h, 120, 20), [0, 255, 0]);
+    assert_eq!(px(&h, 101, 1), [255, 255, 255]);
+    assert_eq!(px(&h, 215, 15), [0, 0, 255]);
+    // the background tiles at the intrinsic 20x10
+    assert_eq!(px(&h, 305, 5), [255, 0, 0]);
+    assert_eq!(px(&h, 335, 15), [255, 0, 0]);
+}
