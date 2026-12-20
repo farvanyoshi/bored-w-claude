@@ -81,6 +81,23 @@ impl Tf {
         (self.a.hypot(self.b)).max(self.c.hypot(self.d))
     }
 
+    /// The inverse map; `None` when the map is singular or not finite.
+    pub fn invert(&self) -> Option<Tf> {
+        let det = self.a * self.d - self.b * self.c;
+        if !(det.is_finite() && det.abs() > 1e-12) {
+            return None;
+        }
+        let t = Tf {
+            a: self.d / det,
+            b: -self.b / det,
+            c: -self.c / det,
+            d: self.a / det,
+            e: (self.c * self.f - self.d * self.e) / det,
+            f: (self.b * self.e - self.a * self.f) / det,
+        };
+        t.is_finite().then_some(t)
+    }
+
     /// The bounds of the image of the rectangle `(x0, y0, x1, y1)`.
     pub fn bounds_of(&self, r: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
         let ps = [
@@ -252,6 +269,19 @@ mod tests {
 
     fn t(s: &str) -> Tf {
         parse_transform(s).unwrap_or_else(|| panic!("{s:?} did not parse"))
+    }
+
+    #[test]
+    fn inverse() {
+        // translate(10 20) scale(2 4): (1,1) -> (12,24) and back
+        let m = t("translate(10 20) scale(2 4)");
+        let i = m.invert().unwrap();
+        assert_eq!(m.apply(1.0, 1.0), (12.0, 24.0));
+        assert!(close(i.apply(12.0, 24.0), (1.0, 1.0)));
+        // rotate(90) sends (1,0) to (0,1); the inverse sends it back
+        let r = t("rotate(90)").invert().unwrap();
+        assert!(close(r.apply(0.0, 1.0), (1.0, 0.0)));
+        assert!(t("scale(0 1)").invert().is_none(), "singular");
     }
 
     #[test]

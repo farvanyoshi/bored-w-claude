@@ -130,11 +130,13 @@ float, flexbox, grid, table and absolute/fixed layout; 2D CSS transforms;
 scrolling inside `overflow: auto | scroll` boxes (wheel, keys, scripts);
 PNG/JPEG/GIF/BMP/WebP images (WebP lossy, lossless, alpha; an animation
 shows its first frame; `<picture>` picks the first `<source>` of a type it
-decodes),
+decodes), SVG (inline and as images: shapes, paths, gradients, clip paths,
+`use`/`symbol`, dashes, text),
 gradients, borders, text decorations, form controls; links, history,
 hover/cursor/status, typing into forms and GET/POST submission,
 find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
-Not yet: subgrid, most of SVG, animated GIF/WebP playback and 3D transforms. Pages that
+Not yet: subgrid, SVG patterns, masks, filters and markers, animated
+GIF/WebP playback and 3D transforms. Pages that
 need these work in the Chromium engine — press `E` to compare.
 The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
 Find-in-page matches within one word only: a phrase with a space, or one

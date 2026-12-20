@@ -28,30 +28,52 @@ Chromium's (`block.rs` `control_size`: text input `size`, textarea
 `<progress>`); a fieldset's first in-flow `<legend>` is kept in `LBox::legend`
 and laid out over the top border (`Fragment::border_top_inset`, `border_gap`).
 
-**SVG subset (`src/svg/`, A4-W6):** an `<svg>` is a replaced box whose
-fragment (`FragKind::Svg`) carries a scene: polygons with a colour, in CSS
-px from the content box, built at layout time from the subtree and the
-computed `fill`/`stroke` properties (CSS and presentation attributes,
-inherited). Each element with geometry also gets a `FragKind::SvgShape`
-child that paints nothing and holds its box, which is what Chromium's
-`getBoundingClientRect` gives: the fill bounding box (no stroke) taken
-through the element's transform, and for a `<g>` the union of its children.
-Supported: `viewBox` with `preserveAspectRatio`, `rect` (`rx`/`ry`),
-`circle`, `ellipse`, `line`, `polyline`, `polygon`, `path` (M L H V C S Q T
-A Z in both cases; curves and arcs flattened), `g`, `a`, nested `svg`,
-`transform` lists, `fill`, `fill-opacity`, `fill-rule`, `stroke`,
-`stroke-width`, `-opacity`, `-linejoin`, `-linecap`, `-miterlimit`,
+**SVG (`src/svg/`, A4-W6 and stage 6):** an `<svg>` is a replaced box whose
+fragment (`FragKind::Svg`) carries a scene: polygons with a paint (a colour
+or a gradient) and the clip paths that apply, in CSS px from the content
+box, built at layout time from the subtree and the computed SVG properties
+(CSS and presentation attributes, inherited). Each element with geometry
+also gets a `FragKind::SvgShape` child that paints nothing and holds its
+box, which is what Chromium's `getBoundingClientRect` gives: the fill
+bounding box (no stroke) taken through the element's transform, and for a
+`<g>` the union of its children (content drawn through a `use` has a box
+only for the `use`).
+
+| file | what |
+|---|---|
+| `svg/mod.rs` | the scene builder (ids are looked up in a map built once per document version, shared by every `<svg>` of a layout): viewports (`viewBox`, `preserveAspectRatio`, nested `svg`, `symbol`), `g`/`a`/`switch`, shapes, `use` (any element; `symbol` and `svg` get the `use`'s size; the copy re-inherits the SVG properties from the `use`, see `reinherit`), paint resolution, strokes and dashes, `clip-path` |
+| `svg/path.rs` | `d` parsing (every command, both cases, the error rule) and flattening of curves and arcs |
+| `svg/stroke.rs` | strokes as polygons (a quad per segment, wedge joins, cap polygons; one winding, so nonzero unions them) and `dash` (the dash pattern cuts subpaths into open ones) |
+| `svg/server.rs` | `linearGradient`/`radialGradient`: `href` templates, units, `gradientTransform`, `spreadMethod`, the focal point; `offset_at` and `spread` for painting |
+| `svg/text.rs` | `text`/`tspan`: white space, `x`/`y`/`dx`/`dy` lists, `text-anchor` per chunk, `letter-`/`word-spacing`, glyph outlines from cs-font as paths |
+| `svg/transform.rs` | the affine `Tf`, `transform` lists, the viewBox map |
+| `svg/tests.rs` | scenes of small SVGs against hand-worked values |
+
+Paint: `fill`, `stroke` (`none`, colours, `currentColor`, `url(#id)` with
+a fallback), `fill-opacity`, `stroke-opacity`, `fill-rule`, `stroke-width`,
+`-linejoin`, `-linecap`, `-miterlimit`, `-dasharray`, `-dashoffset`,
 `opacity` (multiplied into the colours, so a translucent group with
-overlapping children differs from a real group). Strokes are polygons (a quad
-per segment, wedge joins, cap polygons). Not drawn and without a box: text,
-`use`/`defs`/`symbol`, gradients and patterns (a `url()` paint is its
-fallback colour or none), clipPath, masks, filters, markers, dashes. Page
-data is bounded: 100,000 path segments, 500,000 flattened points per shape,
-2,000,000 per svg, 20,000 elements, depth 64, at most 100 pieces per curve
-and 256 per arc; non-finite numbers are rejected and coordinates clamped to
-±1e6. cs-paint fills the polygons with `cs_gfx::raster` (signed-area
-coverage accumulation), clipped to the content box (`svg:not(:root)` is
-`overflow: hidden`).
+overlapping children differs from a real group). A gradient with one stop,
+a zero-length vector or a zero radius paints its last colour; with no stops,
+or in `objectBoundingBox` units on an empty box, nothing. `clipPath`:
+`clipPathUnits`, the clip path's `transform`, `clip-rule` per child, `use`
+and `text` children, `clip-path` on the clip path itself (intersected); a
+missing reference clips nothing, an empty or self-referencing clip path
+hides the element. SVG elements inside a `display: none` SVG element (a
+sprite sheet) are styled for `use` (`StyleMap::get_svg`). Not drawn:
+patterns, masks, filters, markers, `image`, `foreignObject`, `textPath`,
+`clip-path` on a child of a clip path, CSS basic shapes in `clip-path`.
+
+Page data is bounded: 100,000 path segments, 500,000 flattened points per
+shape, 2,000,000 per svg (once they are spent, later shapes are not even
+parsed, and a shape's geometry is computed once per build however many
+`use`s draw it), 20,000 elements (those drawn through `use` included, so
+nested references cannot multiply the work; reference cycles draw
+nothing), depth 64, 8 clip paths per item, 10,000 characters per
+`text`, 16 gradient templates, 256 stops, at most 100 pieces per curve and
+256 per arc; non-finite numbers are rejected and coordinates clamped to
+±1e6. cs-paint fills the polygons with `cs_gfx::Canvas::fill_path`,
+clipped to the content box (`svg:not(:root)` is `overflow: hidden`).
 
 **CSS transforms** don't change layout. `Fragment::transform` gives a
 box's matrix in its parent's coordinates (`Xf::Degenerate` for singular,
@@ -73,6 +95,7 @@ container's offset, range and whether the user may scroll it.
 **Missing (M9; plan in HANDOFF.md §4.6):**
 - grid: subgrid, baseline alignment (treated as start), grid areas as
   containing blocks of absolutely positioned children;
-- the rest of SVG (see above).
+- the rest of SVG (see above): patterns, masks, filters, markers, `image`,
+  `textPath`, group opacity as a real group.
 
 `cargo test -p cs-layout`

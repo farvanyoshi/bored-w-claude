@@ -681,22 +681,36 @@ fn css_request(url: Url) -> Request {
 
 fn image_request(url: Url) -> Request {
     let mut r = Request::get(url);
-    // only formats cs-codec decodes, so content negotiation avoids AVIF
+    // only formats we decode (cs-codec, and SVG documents), so content
+    // negotiation avoids AVIF
     r.headers.set(
         "Accept",
-        "image/webp,image/png,image/jpeg,image/gif,image/bmp;q=0.9,*/*;q=0.5",
+        "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/bmp;q=0.9,*/*;q=0.5",
     );
     r
 }
 
-/// Image types cs-codec decodes: a `<picture>` `<source>` of another type
-/// is skipped.
-const DECODABLE_TYPES: [&str; 5] = [
+/// Is an image response an SVG document? By sniffing, or by its type when
+/// the bytes are no raster format (a PNG served as SVG is still a PNG).
+fn is_svg_image(r: &cs_net::Response) -> bool {
+    use cs_codec::ImageFormat;
+    let ty = r.content_type().unwrap_or("").trim().to_ascii_lowercase();
+    match cs_codec::sniff_image(&r.body) {
+        ImageFormat::Svg => true,
+        ImageFormat::Unknown => ty.starts_with("image/svg+xml"),
+        _ => false,
+    }
+}
+
+/// Image types we draw (cs-codec's, and SVG documents): a `<picture>`
+/// `<source>` of another type is skipped.
+const DECODABLE_TYPES: [&str; 6] = [
     "image/webp",
     "image/png",
     "image/jpeg",
     "image/gif",
     "image/bmp",
+    "image/svg+xml",
 ];
 
 /// The first `<source>` of a `<picture>` before `img` whose `type` we
@@ -1332,6 +1346,24 @@ impl Page {
                 self.style_dirty = true;
             }
             Res::Image(url) => match result {
+                Ok(r) if r.ok() && !r.body.is_empty() && is_svg_image(&r) => {
+                    // parsed and styled here (it is drawn at whatever size
+                    // it is painted at, so it is not decoded to pixels)
+                    let entry = match cs_paint::SvgImage::parse(&r.body) {
+                        Some(svg) => Img::Loaded(Arc::new(Raster {
+                            width: svg.width.round().max(1.0) as u32,
+                            height: svg.height.round().max(1.0) as u32,
+                            rgba: Vec::new(),
+                            svg: Some(Arc::new(svg)),
+                        })),
+                        None => {
+                            warn = Some(format!("Cannot decode image (not SVG): {url}"));
+                            Img::Failed
+                        }
+                    };
+                    self.images.insert(url, entry);
+                    self.layout_dirty = true;
+                }
                 Ok(r) if r.ok() && !r.body.is_empty() => {
                     let did = decoder.submit(r.body);
                     self.decodes.insert(did, url.clone());
@@ -1361,6 +1393,7 @@ impl Page {
                     width: img.width,
                     height: img.height,
                     rgba: img.data,
+                    svg: None,
                 })),
                 None,
             ),

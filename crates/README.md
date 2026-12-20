@@ -40,12 +40,12 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 |---|---|
 | [`kelp`](kelp/) | the JavaScript engine (parser, bytecode compiler, VM, GC, builtins, RegExp, ES modules) and its test262 runner |
 | [`cs-net`](cs-net/) | URLs, HTTP/1.1, TLS (rustls), cookies, proxies, charsets, fetch worker pool |
-| [`cs-html`](cs-html/) | HTML tokenizer, tree builder (resumable at `</script>`), serializer |
+| [`cs-html`](cs-html/) | HTML tokenizer, tree builder (resumable at `</script>`), serializer; an XML parser for SVG files |
 | [`cs-dom`](cs-dom/) | the arena DOM |
 | [`cs-mem`](cs-mem/) | heap accounting (the binary's counting allocator) and the per-page memory budget |
 | [`cs-css`](cs-css/) | CSS tokenizer, parser, selectors, values, media queries, cascade |
 | [`cs-layout`](cs-layout/) | block, inline, float, positioning, flex, table layout → fragments |
-| [`cs-paint`](cs-paint/) | paints fragments in stacking order |
+| [`cs-paint`](cs-paint/) | paints fragments in stacking order; SVG images |
 | [`cs-font`](cs-font/) | TrueType parsing, glyph rasterizing, font discovery |
 | [`cs-gfx`](cs-gfx/) | 2D drawing on RGBA frames |
 

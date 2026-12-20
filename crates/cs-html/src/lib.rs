@@ -6,12 +6,14 @@
 //!   at every `</script>` so a JS engine can run scripts (and
 //!   `document.write`) during parsing
 //! * [`serialize`]: `innerHTML` / `outerHTML` and a debug dump
+//! * [`xml`]: a small lenient XML parser for SVG files used as images
 
 pub mod builder;
 pub mod entities;
 pub mod serialize;
 pub mod stats;
 pub mod tokenizer;
+pub mod xml;
 
 pub use builder::{Parser, Step};
 use cs_dom::{Document, NodeId};

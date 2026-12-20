@@ -1,6 +1,7 @@
 //! Random SVG: documents of shapes, paths and groups whose numbers are
 //! chosen to hurt (zero, negative, tiny, huge, not a number, percentages,
-//! units), with transforms, viewBoxes and paint properties.
+//! units), with transforms, viewBoxes and paint properties, gradients,
+//! clip paths, `use` and `symbol` (cycles included), dashes and text.
 
 use crate::rng::Rng;
 
@@ -140,6 +141,10 @@ fn paint(rng: &mut Rng) -> String {
         "rgba(0,0,255,.5)",
         "url(#g)",
         "url(#g) blue",
+        "url(#lg)",
+        "url(#rg)",
+        "url(#t1) red",
+        "url(#c)",
         "transparent",
         "bogus",
         "inherit",
@@ -184,7 +189,150 @@ fn paint(rng: &mut Rng) -> String {
     if rng.chance(1, 3) {
         a.push_str(&format!(" transform='{}'", transform(rng)));
     }
+    if rng.chance(1, 5) {
+        let d: Vec<String> = (0..rng.range(0, 5)).map(|_| num(rng)).collect();
+        a.push_str(&format!(
+            " stroke-dasharray='{}' stroke-dashoffset='{}'",
+            d.join(sep(rng)),
+            num(rng)
+        ));
+    }
+    if rng.chance(1, 6) {
+        a.push_str(&format!(
+            " clip-path='url(#{})'",
+            ["c", "cb", "cc", "g", "missing"][rng.below(5)]
+        ));
+    }
+    if rng.chance(1, 8) {
+        a.push_str(&format!(" id='{}'", ["a", "b", "s", "u"][rng.below(4)]));
+    }
     a
+}
+
+fn stops(rng: &mut Rng) -> String {
+    let mut s = String::new();
+    for _ in 0..rng.range(0, 4) {
+        s.push_str(&format!(
+            "<stop offset='{}' stop-color='{}' stop-opacity='{}'></stop>",
+            num(rng),
+            ["red", "blue", "currentColor", "bogus", "#0f08"][rng.below(5)],
+            num(rng)
+        ));
+    }
+    s
+}
+
+/// Paint servers and clip paths (with templates, nesting and cycles).
+fn defs(rng: &mut Rng) -> String {
+    let units = |rng: &mut Rng| ["userSpaceOnUse", "objectBoundingBox", "x"][rng.below(3)];
+    let spread = |rng: &mut Rng| ["pad", "reflect", "repeat"][rng.below(3)];
+    let mut s = String::from("<defs>");
+    s.push_str(&format!(
+        "<linearGradient id='lg' x1='{}' y1='{}' x2='{}' y2='{}' gradientUnits='{}' \
+         spreadMethod='{}' gradientTransform='{}' href='#{}'>{}</linearGradient>",
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        units(rng),
+        spread(rng),
+        transform(rng),
+        ["t1", "rg", "lg"][rng.below(3)],
+        stops(rng)
+    ));
+    s.push_str(&format!(
+        "<radialGradient id='rg' cx='{}' cy='{}' r='{}' fx='{}' fy='{}' gradientUnits='{}' \
+         spreadMethod='{}' xlink:href='#lg'>{}</radialGradient>",
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        units(rng),
+        spread(rng),
+        stops(rng)
+    ));
+    s.push_str(&format!(
+        "<linearGradient id='t1' href='#t1'>{}</linearGradient>",
+        stops(rng)
+    ));
+    s.push_str(&format!(
+        "<clipPath id='c' clipPathUnits='{}' transform='{}' clip-path='url(#{})'>{}{}</clipPath>",
+        units(rng),
+        transform(rng),
+        ["cb", "c", "none"][rng.below(3)],
+        shape(rng),
+        if rng.chance(1, 3) {
+            "<text x='5' y='20' font-size='20'>Clip</text>"
+        } else {
+            ""
+        }
+    ));
+    s.push_str(&format!(
+        "<clipPath id='cb' clipPathUnits='objectBoundingBox'>{}<use href='#a'></use></clipPath>",
+        shape(rng)
+    ));
+    s.push_str(
+        "<clipPath id='cc' clip-path='url(#cc)'><rect width='5' height='5'></rect></clipPath>",
+    );
+    s.push_str(&format!(
+        "<symbol id='s' viewBox='{} {} {} {}' preserveAspectRatio='xMaxYMin slice'>{}</symbol>",
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        shape(rng)
+    ));
+    s.push_str("</defs>");
+    s
+}
+
+fn text(rng: &mut Rng) -> String {
+    let words = [
+        "Hello",
+        "  spaced  out ",
+        "",
+        "\u{5d0}\u{5d1}",
+        "a&amp;b",
+        "x\ny",
+    ];
+    let mut s = format!(
+        "<text x='{}' y='{}' dx='{} {}' font-size='{}' text-anchor='{}' letter-spacing='{}'{}>{}",
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        ["start", "middle", "end"][rng.below(3)],
+        num(rng),
+        paint(rng),
+        words[rng.below(words.len())]
+    );
+    if rng.chance(1, 2) {
+        s.push_str(&format!(
+            "<tspan x='{} {} {}' dy='{}'{}>{}</tspan>",
+            num(rng),
+            num(rng),
+            num(rng),
+            num(rng),
+            paint(rng),
+            words[rng.below(words.len())]
+        ));
+    }
+    s.push_str("</text>");
+    s
+}
+
+fn use_el(rng: &mut Rng) -> String {
+    format!(
+        "<use href='#{}' x='{}' y='{}' width='{}' height='{}'{}></use>",
+        ["a", "b", "s", "u", "lg", "missing", ""][rng.below(7)],
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        paint(rng)
+    )
 }
 
 fn shape(rng: &mut Rng) -> String {
@@ -257,7 +405,14 @@ fn group(rng: &mut Rng, depth: usize) -> String {
                 s.push_str("</svg>");
             }
             2 => s.push_str("<defs><rect width='5' height='5'></rect></defs>"),
-            3 => s.push_str("<text x='1' y='10'>t</text><use href='#a'></use>"),
+            3 => s.push_str(&text(rng)),
+            4 => s.push_str(&use_el(rng)),
+            5 if depth > 0 => {
+                s.push_str(&format!("<g id='u'{}>", paint(rng)));
+                s.push_str(&group(rng, depth - 1));
+                s.push_str(&use_el(rng));
+                s.push_str("</g>");
+            }
             _ => s.push_str(&shape(rng)),
         }
     }
@@ -311,7 +466,15 @@ pub fn document(rng: &mut Rng) -> String {
             attrs.push_str(" style='overflow:visible;width:50%'");
         }
         attrs.push_str(&paint(rng));
-        s.push_str(&format!("<svg{attrs}>{}</svg>", group(rng, 3)));
+        let d = if rng.chance(1, 2) {
+            defs(rng)
+        } else {
+            String::new()
+        };
+        s.push_str(&format!(
+            "<svg xmlns='http://www.w3.org/2000/svg'{attrs}>{d}{}</svg>",
+            group(rng, 3)
+        ));
     }
     s
 }

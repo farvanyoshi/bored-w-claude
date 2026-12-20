@@ -90,14 +90,14 @@ In words:
 |---|---|
 | `kelp` | JavaScript engine: lexer, parser, compiler to bytecode, VM, garbage collector, built-ins, regex engine, ES modules. Its `test262` binary runs the official conformance suite in crash-isolated worker processes and publishes per-directory pass rates (`crates/kelp/test262/RESULTS.md`) and a regression baseline (`baseline.tsv`). |
 | `cs-net` | URL parsing, HTTP/1.1 client, cookies, gzip, proxies; TLS via `rustls`. |
-| `cs-html` | HTML tokenizer + tree builder. |
+| `cs-html` | HTML tokenizer + tree builder; a small XML parser for SVG files. |
 | `cs-dom` | Arena-allocated DOM tree. |
 | `cs-css` | CSS Syntax 3 parser (with nesting), selectors, `@media`/`@supports`, cascade, `var()`/`calc()`, computed values, UA stylesheet. |
-| `cs-layout` | Box tree; block, inline, flex, table, float and positioned layout; hit testing. |
-| `cs-paint` | Paints fragment trees in CSS painting order (stacking contexts, floats, positioned layers) with `cs-gfx`. |
+| `cs-layout` | Box tree; block, inline, flex, table, float and positioned layout; hit testing; inline `<svg>` turned into scenes of polygons with paints and clip paths (`svg/`). |
+| `cs-paint` | Paints fragment trees in CSS painting order (stacking contexts, floats, positioned layers) with `cs-gfx`; SVG files used as images (`SvgImage`: parsed with `cs-html`'s XML parser, rendered at the size they are drawn at). |
 | `cs-font` | TrueType parser and anti-aliased glyph rasterizer. |
-| `cs-gfx` | 2D drawing primitives (blending, clipping, scaling). |
-| `cs-native` | The `Engine`/`Tab` implementation: page loading (render-blocking stylesheets, images decoded on worker threads, incremental parsing around scripts), history, input as DOM events, forms, find, hints, and the Web APIs exposed to kelp (`js/`: a VM per document, the DOM self-hosted in `dom.js`). |
+| `cs-gfx` | 2D drawing primitives (blending, clipping, scaling, anti-aliased polygon fill with shaders and clip masks). |
+| `cs-native` | The `Engine`/`Tab` implementation: page loading (render-blocking stylesheets, images decoded on worker threads (SVG images parsed and styled on the main thread), incremental parsing around scripts), history, input as DOM events, forms, find, hints, and the Web APIs exposed to kelp (`js/`: a VM per document, the DOM self-hosted in `dom.js`). |
 
 ## ES modules in kelp
 

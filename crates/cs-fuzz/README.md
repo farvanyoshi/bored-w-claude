@@ -17,7 +17,7 @@ findings as a regression corpus.
 | `html` | tree builder and serializer; serializing again is stable (not checked for documents with `<plaintext>` or a form nested in a form: the specification says they cannot round-trip) |
 | `css` | style sheets, selectors, declaration values |
 | `layout` | the native engine without scripts; every box is finite |
-| `svg` | random SVG documents (hostile numbers, path data, transforms, viewBoxes) laid out and painted at two scales; every box and every polygon is finite and in range |
+| `svg` | random SVG documents (hostile numbers, path data, transforms, viewBoxes, gradients, clip paths, `use`/`symbol` with cycles, dashes, text) laid out and painted at two scales; every box and every polygon is finite and in range; the same markup parsed as an SVG image and drawn at three sizes |
 | `page` | the native engine with scripts calling the DOM |
 | `image` | PNG, JPEG, GIF, BMP, WebP decoders; sizes agree |
 | `webp` | WebP: VP8, VP8L, ALPH, VP8X and ANMF, mutated inside valid containers (seeds: the WebP fixtures, mutated whole, one chunk mutated with sizes fixed up, or reassembled into random extended files); every frame is the canvas size and the first is the still image |

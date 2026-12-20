@@ -548,7 +548,7 @@ impl<'a> Builder<'a> {
                 return Some(LBox::new(BoxKind::Math, Some(el), style));
             }
             "svg" => {
-                // no SVG rendering yet: reserve its size
+                // a replaced box: block.rs builds its scene (crate::svg)
                 return Some(LBox::new(BoxKind::Embed, Some(el), style));
             }
             _ => {}

@@ -7,8 +7,8 @@
 | `src/values.rs` | lengths, percentages, `calc()`, colours (system colours included). Every length is clamped to ±`MAX_PX` (2^25 px, as Chromium's layout units), so no infinity or NaN reaches layout or scripts |
 | `src/stats.rs` | thread-local work counters for the benchmarks: elements styled, candidate selectors tried (`cs-bench`) |
 | `src/media.rs` | media queries (`MediaContext`) and `@supports` |
-| `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values; negative values are invalid where CSS forbids them (`padding`, `line-height`, sizes, border widths, …) |
-| `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints, author sheets, inline styles, `var()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512) |
+| `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values; negative values are invalid where CSS forbids them (`padding`, `line-height`, sizes, border widths, …). SVG: `fill`/`stroke` (`SvgPaint`: none, colour, `currentColor`, `url(#id)` with its fallback), their opacities, `fill-rule`, `stroke-width`, `-linejoin`, `-linecap`, `-miterlimit`, `-dasharray`, `-dashoffset`, `clip-rule`, `text-anchor` (all inherited), `stop-color`, `stop-opacity`, `clip-path` (an id; basic shapes are invalid) |
+| `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints (SVG presentation attributes too, a bare number being px for `font-size` and the spacings), author sheets, inline styles, `var()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512). SVG elements inside a `display: none` SVG element (sprite sheets) are styled too, into `StyleMap::svg_hidden` (at most `MAX_SVG_HIDDEN`), which only `StyleMap::get_svg` sees |
 
 **Transforms** (`src/transform.rs`): `transform` (translate, scale,
 rotate, skew and matrix with their X/Y variants; 3D functions are reduced

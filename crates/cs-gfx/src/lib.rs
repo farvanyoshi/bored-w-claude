@@ -197,6 +197,26 @@ fn blend(dst: &mut [u8], c: Color, cov: u32) {
     dst[2] = ((c.b as u32 * a + dst[2] as u32 * ia + 127) / 255) as u8;
 }
 
+/// [`blend`], also keeping the destination's alpha (source over): a frame
+/// that starts transparent ends with premultiplied colour channels; an
+/// opaque one stays opaque.
+#[inline]
+fn blend_over(dst: &mut [u8], c: Color, cov: u32) {
+    let a = (c.a as u32 * cov + 127) / 255;
+    if a == 0 {
+        return;
+    }
+    dst[3] = (a + (dst[3] as u32 * (255 - a) + 127) / 255).min(255) as u8;
+    blend(dst, c, cov);
+}
+
+/// How [`Canvas::fill_path`] colours a pixel.
+pub enum Shader<'a> {
+    Solid(Color),
+    /// The colour at a device pixel's centre (a gradient).
+    Function(&'a dyn Fn(f32, f32) -> Color),
+}
+
 pub struct Canvas<'a> {
     pub frame: &'a mut Frame,
     clips: Vec<Rect>,
@@ -278,6 +298,101 @@ impl<'a> Canvas<'a> {
                     let px = (m.rect.x as usize + x) * 4;
                     blend(&mut row[px..px + 4], c, cov as u32);
                 }
+            }
+        }
+    }
+
+    /// The coverage of a clip path over the current clip: the union of
+    /// its parts, each filled by its own rule. `None` when it covers
+    /// nothing.
+    pub fn clip_mask(&self, parts: &[(Vec<raster::Poly>, FillRule)]) -> Option<raster::Mask> {
+        let clip = self.clip();
+        let masks: Vec<raster::Mask> = parts
+            .iter()
+            .filter_map(|(p, r)| raster::coverage(p, *r, clip))
+            .collect();
+        let first = masks.first()?;
+        if masks.len() == 1 {
+            return masks.into_iter().next();
+        }
+        // the union of the parts' rectangles, each pixel the most covered
+        let (mut x0, mut y0) = (first.rect.x, first.rect.y);
+        let (mut x1, mut y1) = (first.rect.right(), first.rect.bottom());
+        for m in &masks {
+            x0 = x0.min(m.rect.x);
+            y0 = y0.min(m.rect.y);
+            x1 = x1.max(m.rect.right());
+            y1 = y1.max(m.rect.bottom());
+        }
+        let rect = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        let w = rect.w as usize;
+        let mut cov = vec![0u8; w * rect.h as usize];
+        for m in &masks {
+            let mw = m.rect.w as usize;
+            for y in 0..m.rect.h as usize {
+                let row = (m.rect.y - y0) as usize + y;
+                let off = row * w + (m.rect.x - x0) as usize;
+                for (d, &v) in cov[off..off + mw]
+                    .iter_mut()
+                    .zip(&m.cov[y * mw..(y + 1) * mw])
+                {
+                    *d = (*d).max(v);
+                }
+            }
+        }
+        Some(raster::Mask { rect, cov })
+    }
+
+    /// Fill polygons like [`Self::fill_polygons`], coloured by `shader`
+    /// and multiplied by the coverage of every mask in `clips` (from
+    /// [`Self::clip_mask`]): an SVG path with a gradient and clip paths.
+    pub fn fill_path(
+        &mut self,
+        polys: &[raster::Poly],
+        rule: FillRule,
+        shader: &Shader,
+        clips: &[&raster::Mask],
+    ) {
+        if let Shader::Solid(c) = shader {
+            if c.a == 0 {
+                return;
+            }
+        }
+        // only where every clip covers something
+        let mut area = self.clip();
+        for c in clips {
+            area = area.intersect(&c.rect);
+        }
+        let Some(m) = raster::coverage(polys, rule, area) else {
+            return;
+        };
+        let w = m.rect.w as usize;
+        let mut cov = m.cov;
+        for clip in clips {
+            for y in 0..m.rect.h as usize {
+                let py = m.rect.y + y as i32;
+                for (x, v) in cov[y * w..(y + 1) * w].iter_mut().enumerate() {
+                    if *v != 0 {
+                        let k = clip.get(m.rect.x + x as i32, py);
+                        *v = ((*v as u32 * k as u32 + 127) / 255) as u8;
+                    }
+                }
+            }
+        }
+        let stride = self.frame.width as usize * 4;
+        for y in 0..m.rect.h as usize {
+            let py = m.rect.y as usize + y;
+            let row = &mut self.frame.pixels[py * stride..][..stride];
+            for (x, &cv) in cov[y * w..(y + 1) * w].iter().enumerate() {
+                if cv == 0 {
+                    continue;
+                }
+                let px = m.rect.x as usize + x;
+                let c = match shader {
+                    Shader::Solid(c) => *c,
+                    Shader::Function(f) => f(px as f32 + 0.5, py as f32 + 0.5),
+                };
+                blend_over(&mut row[px * 4..px * 4 + 4], c, cv as u32);
             }
         }
     }
@@ -885,7 +1000,13 @@ fn wrap(stops: &[(f32, Color)], t: f32, repeating: bool) -> f32 {
     a + (t - a).rem_euclid(b - a)
 }
 
-fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
+/// The colour at `t` of a gradient with `stops` (positions non-decreasing;
+/// before the first stop its colour, after the last the last's),
+/// interpolated premultiplied.
+pub fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
+    if stops.is_empty() {
+        return Color::TRANSPARENT;
+    }
     if t <= stops[0].0 {
         return stops[0].1;
     }
@@ -908,7 +1029,7 @@ fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
                 ]
             };
             let (p, q) = (pm(a.1), pm(b.1));
-            let m: Vec<f32> = (0..4).map(|k| p[k] + (q[k] - p[k]) * f).collect();
+            let m: [f32; 4] = std::array::from_fn(|k| p[k] + (q[k] - p[k]) * f);
             if m[3] <= 0.0 {
                 return Color::TRANSPARENT;
             }

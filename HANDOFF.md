@@ -69,6 +69,7 @@ work branch from `main` and open a new PR for the next stage.
 | `claude/kelp-bigint-stacked` | kelp: BigInt (own arbitrary-precision integers in `bigint.rs`), BigInt64Array/BigUint64Array, DataView BigInt methods, on top of Proxy, `with` and direct eval; test262 97.4% → 97.9% (§4.7) |
 | `claude/kelp-completion-values` | kelp: statement completion values (UpdateEmpty) in eval and script code; test262 97.9% → 98.1%, +57 files (§4.7) |
 | `claude/stage6-webp` | stage 6, WebP: a from-scratch decoder in `cs-codec/src/webp/` (VP8 lossy, VP8L lossless, `ALPH`, `VP8X`, `ANMF` animation), byte-identical to `dwebp`; `image/webp` in the image `Accept` header; `<picture>` source selection by `type`; the cs-fuzz `webp` target (§4.6) |
+| `claude/stage6-svg` | stage 6, SVG: gradients, clip paths, `use`/`symbol` (sprite sheets), dashes, text from glyph outlines; SVG as an image (`<img>`, CSS backgrounds, `data:` URLs) through a small XML parser and `cs_paint::SvgImage`, drawn at the size it is shown (§4.6) |
 | PR #8 to #11, and part 4 | the verification pass: everything above checked again, findings F1 to F94, most fixed ([`VERIFICATION.md`](VERIFICATION.md)); the open ones are in §4.10 |
 
 **M8 (JavaScript and Web APIs in the native engine), stage 4 (kelp
@@ -76,10 +77,10 @@ conformance round 1) and the verification pass are complete. Next up:
 stage 5 (stage E, §4.7: TDZ, `with` and direct `eval`, is done). The audit
 follow-ups (§4.9) are all done: A1 the test262 failure report, A2 the
 fuzzer, A3 the benchmarks, A4 the differential suite against Chromium. The findings the verification pass left open are in §4.10.
-Stage 6 is half done: WebP is in (§4.6 item 5); SVG remains.**
+Stage 6 is done: SVG (§4.6 item 4) and WebP (item 5).**
 
 **Tests:** `cargo test --release --workspace --exclude cs-cef
---no-default-features` (what CI runs) passes 584 tests, one of them a doc
+--no-default-features` (what CI runs) passes 620 tests, one of them a doc
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
@@ -269,7 +270,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 ```bash
 cargo build --release                       # builds everything incl. cs-cef (needs CEF)
 cargo test --workspace --release            # needs CEF; expect all ok
-cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 470 tests
+cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 620 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
     --baseline crates/kelp/test262/baseline.tsv     # ~100 s; must print "no regressions"
@@ -277,7 +278,7 @@ cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
 ./target/release/cellsurf --engine native https://example.com
 ```
 
-Per-crate test counts (after stage 6's WebP, 2026-12-20, from the native
+Per-crate test counts (after stage 6, SVG and WebP, 2026-12-20, from the native
 command above; cs-cef's from its source):
 
 | Crate | Tests |
@@ -286,21 +287,21 @@ command above; cs-cef's from its source):
 | cs-api | 2 |
 | cs-cef | 1 (needs CEF) |
 | cs-codec | 22 + 1 corrupt + 7 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
-| cs-css | 40 |
+| cs-css | 42 |
 | cs-dom | 2 |
 | cs-font | 4 |
 | cs-gfx | 12 |
-| cs-html | 29 |
-| cs-layout | 130 |
+| cs-html | 34 |
+| cs-layout | 148 |
 | cs-mem | 2 |
-| cs-native | 80 + 1 campaign + 1 https |
+| cs-native | 81 + 1 campaign + 1 https |
 | cs-net | 22 + 3 corrupt + 8 server |
-| cs-paint | 47 |
+| cs-paint | 56 |
 | cs-term | 30 + 3 input campaign |
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 7 unit + 3 (same seed same log, corpus replay, worker isolation) |
 | cs-xdiff | 5 + 1 differential suite (52 pages) |
-| kelp | 44 unit (+1 ignored) + 5 runner + 25 JS files (+5 more tests in `js.rs`) + 6 modules + 1 doc test |
+| kelp | 44 unit (+1 ignored) + 5 runner + 31 in `js.rs` (the JS files and more) + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
 10 s, and they need nothing graphical.
@@ -573,7 +574,7 @@ name is:
 | V | Verification pass | done ([`VERIFICATION.md`](VERIFICATION.md)); open findings in §4.10 | L |
 | E | kelp: direct `eval`, `with`, TDZ (one change each) | done (§4.7). TDZ: test262 35,135 → 35,263 files (+128, 93.5% → 93.8%). `with` and direct `eval`: 37,845 → 38,211 files (+366, 96.1% → 97.0%), `language` 96.6% → 98.0%, `annexB` 95.6% → 98.7%, no file regressed | L |
 | 5 | Inner scrolling and CSS grid (done) | §4.6 (1–2) | L |
-| 6 | SVG (transforms and WebP done) | §4.6 (3–5) | L |
+| 6 | SVG and WebP (transforms, SVG and WebP done) | §4.6 (3–5) | L |
 | 7 | kelp round 2: ArrayBuffer and typed arrays, then Proxy (replaces the end-of-task sync for `dataset`, `style` and Storage in `dom.js`) | done: §4.7; `dataset`, Storage and the WindowProperties object are Proxies and the end-of-task sync and `endTask` hook are gone (W2). `style` needed no Proxy: CSSOM defines its properties as attributes, which are accessors on `CSSStyleDeclaration.prototype`, and it never had an end-of-task sync | L |
 | 8 | Golden tests, performance, final docs | §4.8 | M |
 
@@ -741,30 +742,74 @@ subtrees and resamples everything else from an offscreen buffer (see the
 cs-paint README). Still missing: 3D transforms, `perspective`,
 `transform-box`, transitions/animations of transforms.
 
-**4. SVG** (inline `<svg>` and `<img src=…svg>`; today both are empty
-boxes, see `crates/cs-layout/src/boxes.rs` ~line 504).
-- **A vector rasteriser in `cs-gfx`:**
-  - paths (move/line/quadratic/cubic, flattened to line segments);
-  - non-zero and even-odd anti-aliased fill;
-  - strokes turned into polygons (miter/round/bevel joins, butt/round/
-    square caps, dashes optional);
-  - `cs-font`'s glyph coverage rasteriser (quadratic outlines) is a
-    starting point.
-- **An SVG renderer:**
-  - `viewBox` + `preserveAspectRatio`, `g` with `transform`;
-  - `rect` (rx/ry), `circle`, `ellipse`, `line`, `polyline`, `polygon`,
-    `path` (the full `d` grammar incl. arcs → cubic Béziers);
-  - `fill`/`stroke`/`stroke-width`/`opacity`/`fill-opacity`/
-    `stroke-opacity`/`fill-rule`, `currentColor`, presentation attributes
-    and the `style` attribute;
-  - `use`/`defs`/`symbol`;
-  - `linearGradient`/`radialGradient` (stretch);
-  - `text` (stretch: `cs-font` glyphs).
-- Inline SVG comes from the cs-dom tree (foreign elements). `<img>` SVG
-  needs an XML parser: a small strict XML tokenizer is enough. Note that
-  `page.rs` (~line 498) skips SVG subtrees when scanning resources.
-- **Tests:** pixel tests on small SVGs, compared with PIL-generated
-  references or hand-checked.
+**4. SVG (done).** Inline `<svg>` and SVG used as an image (`<img
+src=x.svg>`, CSS `background-image`, `data:image/svg+xml` URLs, percent-
+or base64-encoded).
+- **Layout** (`cs-layout/src/svg/`, see its README): the subtree becomes a
+  scene of polygons, each with a paint (a colour or a gradient) and the
+  clip paths that apply. `viewBox` + `preserveAspectRatio`; `rect` (rx/ry),
+  `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path` (the full `d`
+  grammar, arcs flattened through the centre parameterization); `g`, `a`,
+  `switch`, nested `svg`; `transform`; `use` of any element, `symbol`
+  (with the `use`'s size), `defs`; the copy drawn by a `use` re-inherits
+  the SVG properties from the `use` (`reinherit`: a property equal to the
+  original parent's counts as inherited). Fill and stroke: colours,
+  `currentColor`, opacities, `fill-rule`, `stroke-width`, joins, caps,
+  miter limit, `stroke-dasharray`/`-dashoffset` (`stroke::dash` cuts the
+  flattened subpaths, then each dash is stroked). `linearGradient`/
+  `radialGradient`: `href` templates, both unit systems,
+  `gradientTransform`, `spreadMethod`, focal point (`svg/server.rs`).
+  `clipPath`: units, its transform, `clip-rule` per child, `use` and
+  `text` children, nested `clip-path` (intersected). `text`/`tspan`
+  (`svg/text.rs`): SVG white space, `x`/`y`/`dx`/`dy` lists, `text-anchor`
+  per chunk, letter and word spacing, glyph outlines from cs-font's
+  `Font::outline` (quadratic contours) filled and stroked like paths, so
+  transforms, gradients and clips apply to text too.
+- **Styles** (cs-css): `SvgPaint::Url` with its fallback, the new
+  properties (`stroke-dasharray`, `-dashoffset`, `stop-color`,
+  `stop-opacity`, `clip-path` (url), `clip-rule`, `text-anchor`) and more
+  presentation attributes. SVG content of a `display: none` SVG element
+  (the common sprite sheet `<svg style="display:none"><symbol id=…>`) is
+  styled into `StyleMap::svg_hidden`, read with `StyleMap::get_svg`.
+- **Raster** (cs-gfx): `Canvas::fill_path` fills with the existing
+  coverage rasteriser, coloured by a `Shader` (a colour or a per-pixel
+  function: gradients), times each clip path's coverage; it keeps the
+  frame's alpha so SVG images render onto a transparent frame.
+- **SVG images:** `cs_html::xml` parses the file (lenient; the doctype's
+  entities are not expanded); `cs_paint::SvgImage` styles it with its
+  `<style>` elements and knows its intrinsic size (`width`/`height`, else
+  the viewBox ratio at 300px wide, else 300x150). cs-native recognises an
+  SVG response by `Content-Type` or by sniffing and stores a `Raster` whose
+  `svg` is set and whose size is the intrinsic one; cs-paint renders it at
+  the device size it is drawn at (cached, at most 16M pixels), so it is
+  sharp at any zoom. `Accept` for images now lists `image/svg+xml`.
+- **Tests:** scene tests with hand-worked values (`svg/tests.rs`: gradient
+  maps and stops, templates, focal points, spread, fallbacks, `use`
+  inheritance and boxes, symbols, sprite sheets, cycles and a 10^10 `use`
+  bomb, clip paths, dashes, text placement and anchors), stroke and dash
+  unit tests, the XML parser's, cs-css property tests, pixel tests in
+  cs-paint (gradients, spread, clips, dashes, SVG `<img>` at two scales,
+  translucency, backgrounds) and an engine test loading a file, two `data:`
+  URLs and a background (`svg_images_from_files_data_urls_and_backgrounds`).
+  The `svg` fuzz target generates all of the above and also renders each
+  document as an SVG image. Campaign: seed 1 (900 `svg` inputs), seed 7
+  (1,800 `svg`, 1,200 `layout`, 6,000 `css`, 6,000 `html`) and seed 12
+  (3,000 `svg`). One finding, a hang: a 15 KB document took 15 s to
+  render as a 5000x5000 image (500,000 points of dashes, screen-sized
+  layers, clip masks recomputed per item). Fixed by a raster work budget
+  in `draw_scene` (area plus edge rows, `MAX_SCENE_WORK`), clip masks
+  computed once per draw, a 4M-pixel rendering cap, a per-build geometry
+  cache for `use` copies and a point budget that, once spent, stops all
+  further work; the input is in `corpus/svg/svg-image-raster-work.in`
+  (70 ms now). The reruns of seed 7 and seed 12 found nothing.
+- **Still missing:** patterns, masks, filters, markers, `<image>` inside
+  SVG, `foreignObject`, `textPath`, `textLength`, per-glyph `rotate`,
+  `dominant-baseline`, vertical and bidirectional text, synthesized bold
+  in SVG text, `clip-path` on a child of a clip path, CSS basic shapes in
+  `clip-path`, group opacity as a real offscreen group (opacity multiplies
+  into the children), external references (`use href=other.svg#id`),
+  scripts, animation (SMIL) and `:hover` inside SVG images, the SVG DOM
+  APIs (`getBBox`, `getTotalLength`, …) in kelp.
 
 **5. WebP (done)** (`cs-codec/src/webp/`).
 - `mod.rs`: the RIFF container (simple `VP8 `/`VP8L` files and extended
@@ -1125,7 +1170,7 @@ committed as reference files).
 | # | What | Where it lives | Gate |
 |---|---|---|---|
 | A1 | **test262 failure report** (done in PR #7). `test262 --failures FILE` groups every failing file by directory and normalised message and joins a hand-kept `causes.tsv` (pattern → root cause → fix now / later / won't fix). | `crates/kelp/src/bin/test262.rs`, `crates/kelp/test262/{FAILURES.md,causes.tsv}` | report shows 0 unclassified files |
-| A2 | **Fuzzing** (done). `cs-fuzz`: a deterministic fuzzer (own PRNG, byte mutators, grammar generators for JavaScript, HTML and CSS, the repository's own test files as seeds) for 17 targets: `js-parse`, `js-run`, `js-gc` (runs each program normally and with a collection every 7 allocations, and compares console output and final variable values: finds missing GC roots), `regex`, `json`, `html`, `css`, `layout`, `svg` (added with W6: random SVG documents laid out and painted; 6,300 inputs on seeds 61 to 63 found two bugs, a viewBox ratio of 1e308 giving an infinite width and a transform overflowing to non-finite polygon points, both fixed with corpus inputs), `page`, `image`, `inflate`, `font`, `url`, `cookie`, `http`, `term`. Each input runs in a worker process with the test262 runner's isolation (stack, address-space and memory limits, timeout); a finding is a panic, a dead or hung worker, or a failed oracle (round trips, sizes, finite boxes). `cs-fuzz min` minimises, and `crates/cs-fuzz/corpus/<target>/` keeps the minimised input of every fixed finding; `cargo test` replays it. `corpus/known.tsv` lists unfixed findings with a reason. The log has no times, so one seed gives one log. Campaigns so far: about 60,000 inputs over all targets (seed 11); 222,000 over the non-html targets (seed 21, 20,000 iterations); 21,000 on `js-parse`, `js-run` and `page` after the JS generator was fixed (it made code that did not parse; about 95% of unmutated output parses now); 9,000 `html` inputs on each of seeds 1 to 3; `js-gc`: 9,000 inputs (seed 42) with no output difference; one long program took minutes under constant collection, so only programs under 200,000 steps are compared. All findings were in `html`, five bugs in `cs-html` (F95 to F99 in VERIFICATION.md), each fixed with a unit test and a corpus input; the other targets had none. The `html` oracle (serialize, parse, serialize again must agree) skips two kinds of document the specification says cannot round-trip: those with `<plaintext>`, and a form nested in a form. | `crates/cs-fuzz/`, `crates/cs-fuzz/corpus/` | same seed gives the same log; every finding fixed or listed with a reason |
+| A2 | **Fuzzing** (done). `cs-fuzz`: a deterministic fuzzer (own PRNG, byte mutators, grammar generators for JavaScript, HTML and CSS, the repository's own test files as seeds) for 17 targets: `js-parse`, `js-run`, `js-gc` (runs each program normally and with a collection every 7 allocations, and compares console output and final variable values: finds missing GC roots), `regex`, `json`, `html`, `css`, `layout`, `svg` (added with W6: random SVG documents laid out and painted; 6,300 inputs on seeds 61 to 63 found two bugs, a viewBox ratio of 1e308 giving an infinite width and a transform overflowing to non-finite polygon points, both fixed with corpus inputs; extended in stage 6 with gradients, clip paths, `use`, dashes, text and SVG images, see §4.6 4), `page`, `image`, `inflate`, `font`, `url`, `cookie`, `http`, `term`. Each input runs in a worker process with the test262 runner's isolation (stack, address-space and memory limits, timeout); a finding is a panic, a dead or hung worker, or a failed oracle (round trips, sizes, finite boxes). `cs-fuzz min` minimises, and `crates/cs-fuzz/corpus/<target>/` keeps the minimised input of every fixed finding; `cargo test` replays it. `corpus/known.tsv` lists unfixed findings with a reason. The log has no times, so one seed gives one log. Campaigns so far: about 60,000 inputs over all targets (seed 11); 222,000 over the non-html targets (seed 21, 20,000 iterations); 21,000 on `js-parse`, `js-run` and `page` after the JS generator was fixed (it made code that did not parse; about 95% of unmutated output parses now); 9,000 `html` inputs on each of seeds 1 to 3; `js-gc`: 9,000 inputs (seed 42) with no output difference; one long program took minutes under constant collection, so only programs under 200,000 steps are compared. All findings were in `html`, five bugs in `cs-html` (F95 to F99 in VERIFICATION.md), each fixed with a unit test and a corpus input; the other targets had none. The `html` oracle (serialize, parse, serialize again must agree) skips two kinds of document the specification says cannot round-trip: those with `<plaintext>`, and a form nested in a form. | `crates/cs-fuzz/`, `crates/cs-fuzz/corpus/` | same seed gives the same log; every finding fixed or listed with a reason |
 | A3 | **Benchmarks** (done). Deterministic counters (kelp steps, GC cycles, peak heap objects; HTML tokens; elements styled, selectors tried; boxes and fragments) next to wall-time statistics (min, median, MAD over N samples) for 19 benchmarks: 7 kelp scripts under `bench/js`, HTML parsing, the cascade, 4 layout pages, 6 whole pages through the native engine. `cs-bench check` fails when a counter rises more than 2% over `bench/baseline.json` (or a benchmark or counter is missing or extra) and runs in `cargo test`; layout and page benchmarks use a font built in code, so counters don't depend on the machine's fonts. | `crates/cs-bench/`, `BENCHMARKS.md`, `bench/baseline.json`, `bench/js/` | two runs give identical counters; a counter 2% over the baseline fails |
 | A4 | **Differential suite against Chromium** (done). `cellsurf --dump-console` / `--dump-boxes` next to `--dump-png`, for both engines; 52 pages under `tests/differential/{js,dom,layout,paint}`; `cs-xdiff check` compares console text exactly, boxes within 1px and pixels by mean difference, against Chromium's committed references; known differences in `expected-differences.tsv`. Runs in `cargo test`. | `crates/cs-xdiff/`, `tests/differential/` | fails on an unlisted difference and on a listed one that now matches |
 
@@ -1150,7 +1195,7 @@ the pages now match.
 | ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
-| W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Left (not drawn): text, `use`/`defs`/`symbol`, gradients and patterns, clipPath, masks, filters, markers, dashes | dom/innerhtml, paint/images | done |
+| W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Stage 6 added text, `use`/`defs`/`symbol`, gradients, clipPath, dashes and SVG images (§4.6 4); left: patterns, masks, filters, markers | dom/innerhtml, paint/images | done |
 | W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). mroot and vertically stretchy fences added later (fences drawn as strokes, no MATH-table variants). Left: large operators, horizontal stretching, `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
 | W8 | **Fixed** (fixed: `template.content` is a detached fragment (`Document::template_contents`), the tree builder has an "in template" mode). Was: `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |

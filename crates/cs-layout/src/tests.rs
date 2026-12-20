@@ -872,11 +872,14 @@ fn svg_elements_without_geometry_have_no_box() {
     );
     let all = r.element_boxes();
     for id in [
-        "none", "zero", "nor", "nod", "bad", "empty", "defs", "indefs", "text",
+        "none", "zero", "nor", "nod", "bad", "empty", "defs", "indefs",
     ] {
         let n = d.get_element_by_id(id).unwrap();
         assert!(!all.contains_key(&n), "#{id} has a box");
     }
+    // text has the box of its glyphs' outlines (when there is a font)
+    let text = d.get_element_by_id("text").unwrap();
+    assert_eq!(all.contains_key(&text), has_fonts());
     // visibility:hidden keeps the box (it is only not painted)
     assert!(same(sbox(&d, &r, "ok"), (0.0, 0.0, 10.0, 10.0)));
 }
@@ -920,7 +923,7 @@ fn svg_scene_has_fill_and_stroke_polygons() {
     assert!(s.clip, "svg:not(:root) clips");
     // rect fill, rect stroke, line stroke: no fill for `none`, no circle
     assert_eq!(s.items.len(), 3, "{:?}", s.items);
-    let c = |i: usize| s.items[i].color;
+    let c = |i: usize| s.items[i].solid().unwrap();
     assert_eq!((c(0).r, c(0).b, c(0).a), (0, 255, 64), "blue at 50% x 50%");
     assert_eq!((c(1).r, c(1).a), (255, 128), "currentColor, group opacity");
     assert_eq!((c(2).g, c(2).a), (128, 128));

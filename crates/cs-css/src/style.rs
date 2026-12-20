@@ -10,15 +10,41 @@ use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
 use crate::values::*;
 
-/// The paint of an SVG `fill` or `stroke`. A `url()` reference (gradients
-/// and patterns are not drawn) is its fallback colour, or none.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The paint of an SVG `fill` or `stroke`.
+#[derive(Clone, Debug, PartialEq)]
 pub enum SvgPaint {
     None,
     /// `currentColor`: the element's own `color`, resolved where it is used
     /// (the keyword is inherited, so a child's `color` applies).
     Current,
     Color(Color),
+    /// `url(#id)` (a gradient; the renderer looks it up) with the paint to
+    /// use when the reference does not resolve to one (`none`, a colour or
+    /// `currentColor`).
+    Url(Arc<SvgUrl>),
+}
+
+/// A paint server reference: the fragment of the URL, and the fallback.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SvgUrl {
+    pub id: String,
+    pub fallback: SvgPaint,
+}
+
+/// `text-anchor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAnchor {
+    Start,
+    Middle,
+    End,
+}
+
+/// The element id a `url(...)` names: what follows the last `#` (author
+/// sheets have their URLs made absolute, so `url(#a)` arrives as
+/// `https://page/#a`). `None` without a fragment.
+pub fn url_fragment(u: &str) -> Option<&str> {
+    let (_, f) = u.rsplit_once('#')?;
+    (!f.is_empty()).then_some(f)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -529,6 +555,19 @@ pub struct ComputedStyle {
     pub stroke_linejoin: LineJoin,
     pub stroke_linecap: LineCap,
     pub stroke_miterlimit: f32,
+    /// `stroke-dasharray` in px; `None` for `none` (and for a list that
+    /// is all zeros, which draws a solid line). Inherited.
+    pub stroke_dasharray: Option<Arc<[f32]>>,
+    pub stroke_dashoffset: f32,
+    /// `clip-rule: evenodd` (inherited).
+    pub clip_evenodd: bool,
+    pub text_anchor: TextAnchor,
+    /// `stop-color` and `stop-opacity` of a gradient stop (not inherited).
+    pub stop_color: CColor,
+    pub stop_opacity: f32,
+    /// `clip-path: url(#id)`: the id (not inherited). Basic shapes are not
+    /// supported.
+    pub clip_path: Option<Arc<str>>,
     pub custom: Arc<HashMap<String, Vec<Cv>>>,
 }
 
@@ -634,6 +673,13 @@ impl Default for ComputedStyle {
             stroke_linejoin: LineJoin::Miter,
             stroke_linecap: LineCap::Butt,
             stroke_miterlimit: 4.0,
+            stroke_dasharray: None,
+            stroke_dashoffset: 0.0,
+            clip_evenodd: false,
+            text_anchor: TextAnchor::Start,
+            stop_color: CColor::Rgba(Color::BLACK),
+            stop_opacity: 1.0,
+            clip_path: None,
             custom: Arc::new(HashMap::new()),
         }
     }
@@ -679,6 +725,10 @@ const INHERITED: &[&str] = &[
     "stroke-linejoin",
     "stroke-linecap",
     "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "clip-rule",
+    "text-anchor",
 ];
 
 fn kw(cv: &Cv) -> Option<String> {
@@ -1139,11 +1189,21 @@ fn bg_position(items: &[&Cv], u: &UnitCtx) -> Option<(Lp, Lp)> {
 /// `url()` with an optional fallback (the fallback is all that is drawn).
 fn svg_paint(items: &[&Cv]) -> Option<SvgPaint> {
     let first = *items.first()?;
-    if let Cv::Tok(Token::Url(_)) = first {
-        return Some(match items.get(1).and_then(|c| parse_color(c)) {
-            Some(CColor::Rgba(c)) => SvgPaint::Color(c),
-            Some(CColor::Current) => SvgPaint::Current,
+    if let Some(u) = url_of(first) {
+        let fallback = match items.get(1) {
             None => SvgPaint::None,
+            Some(c) if kw(c).as_deref() == Some("none") => SvgPaint::None,
+            Some(c) => match parse_color(c)? {
+                CColor::Rgba(c) => SvgPaint::Color(c),
+                CColor::Current => SvgPaint::Current,
+            },
+        };
+        return Some(match url_fragment(&u) {
+            Some(id) => SvgPaint::Url(Arc::new(SvgUrl {
+                id: id.to_string(),
+                fallback,
+            })),
+            None => fallback,
         });
     }
     if let Some(k) = kw(first) {
@@ -1159,6 +1219,46 @@ fn svg_paint(items: &[&Cv]) -> Option<SvgPaint> {
         CColor::Current => Some(SvgPaint::Current),
         CColor::Rgba(c) => Some(SvgPaint::Color(c)),
     }
+}
+
+/// The URL of a `url(...)` token or function.
+fn url_of(cv: &Cv) -> Option<String> {
+    match cv {
+        Cv::Tok(Token::Url(u)) => Some(u.clone()),
+        Cv::Func(f, args) if f == "url" => args.iter().find_map(|a| match a {
+            Cv::Tok(Token::Str(s)) => Some(s.clone()),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// Dashes at most kept from a `stroke-dasharray`.
+const MAX_DASHES: usize = 64;
+
+/// `stroke-dasharray`: `none` or lengths (no percentages), separated by
+/// commas or spaces. Outer `None` for invalid; a list of zeros is `none`.
+fn dash_array(items: &[&Cv], u: &UnitCtx) -> Option<Option<Arc<[f32]>>> {
+    if items.len() == 1 && kw(items[0]).as_deref() == Some("none") {
+        return Some(None);
+    }
+    let mut v = Vec::new();
+    for c in items {
+        if matches!(c, Cv::Tok(Token::Comma)) {
+            continue;
+        }
+        let d = match c {
+            Cv::Tok(Token::Number(n, _)) if *n >= 0.0 => clamp_px(*n as f32),
+            c => parse_lp_nonneg(c, u)?.fixed()?,
+        };
+        if v.len() < MAX_DASHES {
+            v.push(d);
+        }
+    }
+    if v.is_empty() {
+        return None;
+    }
+    Some(v.iter().any(|d| *d > 0.0).then(|| v.into()))
 }
 
 /// `fill-opacity` / `stroke-opacity`: a number or percentage, clamped.
@@ -1199,15 +1299,19 @@ impl ComputedStyle {
             break_all: parent.break_all,
             rtl: parent.rtl,
             image_rendering: parent.image_rendering,
-            fill: parent.fill,
+            fill: parent.fill.clone(),
             fill_opacity: parent.fill_opacity,
             fill_evenodd: parent.fill_evenodd,
-            stroke: parent.stroke,
+            stroke: parent.stroke.clone(),
             stroke_opacity: parent.stroke_opacity,
             stroke_width: parent.stroke_width,
             stroke_linejoin: parent.stroke_linejoin,
             stroke_linecap: parent.stroke_linecap,
             stroke_miterlimit: parent.stroke_miterlimit,
+            stroke_dasharray: parent.stroke_dasharray.clone(),
+            stroke_dashoffset: parent.stroke_dashoffset,
+            clip_evenodd: parent.clip_evenodd,
+            text_anchor: parent.text_anchor,
             custom: parent.custom.clone(),
             ..ComputedStyle::default()
         }
@@ -1336,15 +1440,22 @@ impl ComputedStyle {
             "word-spacing" => self.word_spacing = src.word_spacing,
             "visibility" => self.visible = src.visible,
             "image-rendering" => self.image_rendering = src.image_rendering,
-            "fill" => self.fill = src.fill,
+            "fill" => self.fill = src.fill.clone(),
             "fill-opacity" => self.fill_opacity = src.fill_opacity,
             "fill-rule" => self.fill_evenodd = src.fill_evenodd,
-            "stroke" => self.stroke = src.stroke,
+            "stroke" => self.stroke = src.stroke.clone(),
             "stroke-opacity" => self.stroke_opacity = src.stroke_opacity,
             "stroke-width" => self.stroke_width = src.stroke_width,
             "stroke-linejoin" => self.stroke_linejoin = src.stroke_linejoin,
             "stroke-linecap" => self.stroke_linecap = src.stroke_linecap,
             "stroke-miterlimit" => self.stroke_miterlimit = src.stroke_miterlimit,
+            "stroke-dasharray" => self.stroke_dasharray = src.stroke_dasharray.clone(),
+            "stroke-dashoffset" => self.stroke_dashoffset = src.stroke_dashoffset,
+            "clip-rule" => self.clip_evenodd = src.clip_evenodd,
+            "text-anchor" => self.text_anchor = src.text_anchor,
+            "stop-color" => self.stop_color = src.stop_color,
+            "stop-opacity" => self.stop_opacity = src.stop_opacity,
+            "clip-path" => self.clip_path = src.clip_path.clone(),
             "opacity" => self.opacity = src.opacity,
             "transform" => self.transform.list = src.transform.list.clone(),
             "transform-origin" => self.transform.origin = src.transform.origin.clone(),
@@ -2588,6 +2699,34 @@ impl ComputedStyle {
                     Some(self.stroke_miterlimit = (*v as f32).min(1.0e4))
                 }
                 _ => None,
+            }),
+            "stroke-dasharray" => set!(dash_array(&items, u).map(|d| self.stroke_dasharray = d)),
+            "stroke-dashoffset" => set!(match first {
+                Cv::Tok(Token::Number(v, _)) => Some(self.stroke_dashoffset = clamp_px(*v as f32)),
+                c => parse_lp(c, u)
+                    .and_then(|l| l.fixed())
+                    .map(|v| self.stroke_dashoffset = v),
+            }),
+            "clip-rule" => set!(match k0 {
+                Some("nonzero") => Some(self.clip_evenodd = false),
+                Some("evenodd") => Some(self.clip_evenodd = true),
+                _ => None,
+            }),
+            "text-anchor" => set!(match k0 {
+                Some("start") => Some(self.text_anchor = TextAnchor::Start),
+                Some("middle") => Some(self.text_anchor = TextAnchor::Middle),
+                Some("end") => Some(self.text_anchor = TextAnchor::End),
+                _ => None,
+            }),
+            "stop-color" => set!(parse_color(first).map(|c| self.stop_color = c)),
+            "stop-opacity" => set!(svg_opacity(first).map(|v| self.stop_opacity = v)),
+            "clip-path" => set!(if k0 == Some("none") {
+                Some(self.clip_path = None)
+            } else {
+                url_of(first)
+                    .as_deref()
+                    .and_then(url_fragment)
+                    .map(|id| self.clip_path = Some(id.into()))
             }),
             "aspect-ratio" => {
                 let nums: Vec<f32> = items.iter().filter_map(|c| parse_number(c)).collect();
