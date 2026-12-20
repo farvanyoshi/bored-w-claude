@@ -105,6 +105,7 @@ js_tests!(
     date,
     reflect,
     async_iteration,
+    async_yield_star,
     tdz,
     arraybuffer,
     typedarrays,

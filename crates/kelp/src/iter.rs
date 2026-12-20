@@ -55,6 +55,20 @@ impl Vm {
                 ));
             }
         }
+        let (it, next) = self.sync_iterator_parts(v)?;
+        Ok(self.alloc_iter(
+            IterState::Record {
+                iter: it,
+                next,
+                done: false,
+            },
+            None,
+        ))
+    }
+
+    /// The generic GetIterator(v, sync): (iterator, next method), with no
+    /// array or string shortcut.
+    fn sync_iterator_parts(&mut self, v: &Value) -> Result<(Value, Value), Value> {
         if v.is_nullish() {
             let d = self.describe(v);
             return self.type_error(format!("{d} is not iterable"));
@@ -71,14 +85,7 @@ impl Vm {
         }
         let nk = self.names.next.clone();
         let next = self.get(&it, &nk)?;
-        Ok(self.alloc_iter(
-            IterState::Record {
-                iter: it,
-                next,
-                done: false,
-            },
-            None,
-        ))
+        Ok((it, next))
     }
 
     /// GetIterator(v, async): the async iterator record, or v's sync
@@ -91,7 +98,20 @@ impl Vm {
         let ak = PropKey::Sym(self.sym.async_iterator.clone());
         let m = self.get(v, &ak)?;
         if m.is_nullish() {
-            return self.get_iterator(v);
+            // CreateAsyncFromSyncIterator
+            let (it, next) = self.sync_iterator_parts(v)?;
+            let new = Value::Obj(self.realm.async_from_sync_new);
+            let w = self.call(&new, Value::Undefined, &[it, next])?;
+            let nk = self.names.next.clone();
+            let next = self.get(&w, &nk)?;
+            return Ok(self.alloc_iter(
+                IterState::AsyncRecord {
+                    iter: w,
+                    next,
+                    done: false,
+                },
+                None,
+            ));
         }
         if !self.is_callable(&m) {
             let d = self.describe(v);
@@ -113,6 +133,20 @@ impl Vm {
         ))
     }
 
+    /// GetMethod(v, key): None for undefined or null, a TypeError when the
+    /// property isn't callable.
+    pub fn get_method(&mut self, v: &Value, key: &PropKey) -> Result<Option<Value>, Value> {
+        let m = self.get(v, key)?;
+        if m.is_nullish() {
+            return Ok(None);
+        }
+        if !self.is_callable(&m) {
+            let d = self.describe(&m);
+            return self.type_error(format!("{d} is not a function"));
+        }
+        Ok(Some(m))
+    }
+
     /// (iterator, next) of a live async iterator record.
     pub fn async_record(&self, rec: ObjRef) -> Option<(Value, Value)> {
         match &self.heap.get(rec).kind {
@@ -128,10 +162,18 @@ impl Vm {
         }
     }
 
+    pub fn is_async_record(&self, rec: ObjRef) -> bool {
+        matches!(&self.heap.get(rec).kind, Kind::Iter(s) if matches!(&**s, IterState::AsyncRecord { .. }))
+    }
+
     pub fn mark_async_done(&mut self, rec: ObjRef) {
+        self.set_async_done(rec, true);
+    }
+
+    pub fn set_async_done(&mut self, rec: ObjRef, v: bool) {
         if let Kind::Iter(s) = &mut self.heap.get_mut(rec).kind {
             if let IterState::AsyncRecord { done, .. } = &mut **s {
-                *done = true;
+                *done = v;
             }
         }
     }

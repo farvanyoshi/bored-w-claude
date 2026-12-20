@@ -1247,7 +1247,8 @@ impl<'a> Gen<'a> {
             Op::IterNext(_) => Op::IterNext(t),
             Op::AsyncForNext(_) => Op::AsyncForNext(t),
             Op::AsyncForUnwrap(_) => Op::AsyncForUnwrap(t),
-            Op::AsyncIterResult(_) => Op::AsyncIterResult(t),
+            Op::YStarCheck(_) => Op::YStarCheck(t),
+            Op::AsyncIterCloseThrow(_) => Op::AsyncIterCloseThrow(t),
             Op::ForInNext(_) => Op::ForInNext(t),
             o => o,
         };
@@ -2239,7 +2240,19 @@ impl<'a> Gen<'a> {
         self.patch(try_at);
         self.emit(Op::Swap);
         if is_await {
-            self.emit(Op::AsyncIterClose(1));
+            // AsyncIteratorClose with a throw completion: wait for
+            // return() to settle (ignoring how), then rethrow
+            let skip = self.emit(Op::AsyncIterCloseThrow(0));
+            let wait = self.emit(Op::EnterTry(0));
+            self.emit(Op::Await);
+            self.emit(Op::LeaveTry);
+            self.emit(Op::Pop);
+            let rethrow = self.emit(Op::Jump(0));
+            self.patch(wait);
+            self.emit(Op::Pop);
+            self.emit(Op::Pop);
+            self.patch(rethrow);
+            self.patch(skip);
         } else {
             self.emit(Op::IterClose);
         }
@@ -3175,14 +3188,17 @@ impl<'a> Gen<'a> {
                     }
                 }
                 if *delegate && self.is_async {
-                    // [rec recv] loop: p = next(recv); r = await p; done? → r.value
+                    // [rec received mode] loop: forward the request to the inner
+                    // iterator, await its result, yield its value as is
                     self.emit(Op::GetAsyncIter);
                     self.emit(Op::Undef);
+                    self.num(0.0);
                     let top = self.here();
-                    self.emit(Op::AsyncIterSend);
+                    self.emit(Op::YStarCall);
+                    self.emit(Op::Swap);
                     self.emit(Op::Await);
-                    let done = self.emit(Op::AsyncIterResult(0));
-                    self.emit(Op::Yield);
+                    let done = self.emit(Op::YStarCheck(0));
+                    self.emit(Op::YieldDeleg);
                     self.emit(Op::Jump(top));
                     self.patch(done);
                     self.emit(Op::Swap);
