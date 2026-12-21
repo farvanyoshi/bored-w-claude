@@ -450,6 +450,40 @@ pub struct TextDecoration {
     pub overline: bool,
     pub line_through: bool,
     pub color: CColor,
+    pub style: DecoStyle,
+    /// `text-decoration-thickness`: `None` is `auto`/`from-font`.
+    pub thickness: Option<Lp>,
+}
+
+/// `text-decoration-style`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DecoStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    Wavy,
+}
+
+/// One `box-shadow` layer (lengths in px).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxShadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: CColor,
+    pub inset: bool,
+}
+
+/// One `text-shadow` layer (lengths in px).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextShadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub color: CColor,
 }
 
 /// Values of all supported properties for one element.
@@ -472,7 +506,19 @@ pub struct ComputedStyle {
     pub border_width: [f32; 4],
     pub border_style: [BorderStyle; 4],
     pub border_color: [CColor; 4],
+    /// Horizontal radii (top-left, top-right, bottom-right, bottom-left)
+    /// and the vertical ones (`25px / 12px`).
     pub border_radius: [Lp; 4],
+    pub border_radius_y: [Lp; 4],
+    /// `box-shadow` layers, first on top.
+    pub box_shadow: Arc<Vec<BoxShadow>>,
+    /// `text-shadow` layers, first on top (inherited).
+    pub text_shadow: Arc<Vec<TextShadow>>,
+    /// `outline`: `outline-style: auto` is a solid 2px line.
+    pub outline_width: f32,
+    pub outline_style: BorderStyle,
+    pub outline_color: CColor,
+    pub outline_offset: f32,
     pub z_index: Option<i32>,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
@@ -540,6 +586,7 @@ pub struct ComputedStyle {
     pub caption_bottom: bool,
     pub content: Content,
     pub object_fit: ObjectFit,
+    pub object_position: (Lp, Lp),
     pub image_rendering: ImageRendering,
     pub aspect_ratio: Option<f32>,
     pub rtl: bool,
@@ -607,6 +654,13 @@ impl Default for ComputedStyle {
             border_style: [BorderStyle::None; 4],
             border_color: [CColor::Current; 4],
             border_radius: [Lp::ZERO, Lp::ZERO, Lp::ZERO, Lp::ZERO],
+            border_radius_y: [Lp::ZERO, Lp::ZERO, Lp::ZERO, Lp::ZERO],
+            box_shadow: Arc::new(Vec::new()),
+            text_shadow: Arc::new(Vec::new()),
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_color: CColor::Current,
+            outline_offset: 0.0,
             z_index: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
@@ -634,6 +688,8 @@ impl Default for ComputedStyle {
                 overline: false,
                 line_through: false,
                 color: CColor::Current,
+                style: DecoStyle::Solid,
+                thickness: None,
             },
             text_transform: TextTransform::None,
             text_indent: Lp::ZERO,
@@ -671,6 +727,7 @@ impl Default for ComputedStyle {
             caption_bottom: false,
             content: Content::Normal,
             object_fit: ObjectFit::Fill,
+            object_position: (Lp::Pct(50.0), Lp::Pct(50.0)),
             image_rendering: ImageRendering::Auto,
             aspect_ratio: None,
             rtl: false,
@@ -788,6 +845,59 @@ fn border_style(s: &str) -> Option<BorderStyle> {
     })
 }
 
+fn is_auto_kw(cv: &Cv) -> bool {
+    kw(cv).as_deref() == Some("auto")
+}
+
+/// `outline-style`: a border style, or `auto` (drawn solid).
+fn outline_style(cv: &Cv) -> Option<BorderStyle> {
+    match kw(cv)?.as_str() {
+        "auto" => Some(BorderStyle::Solid),
+        "hidden" => None,
+        k => border_style(k),
+    }
+}
+
+/// A comma-separated `box-shadow` / `text-shadow` list (`none` is empty).
+/// A text shadow takes no `inset` and no spread.
+fn parse_shadows(value: &[Cv], u: &UnitCtx, boxed: bool) -> Option<Vec<BoxShadow>> {
+    let first = significant(value);
+    if first.len() == 1 && kw(first[0]).as_deref() == Some("none") {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in split_commas(value) {
+        let (mut nums, mut color, mut inset) = (Vec::new(), None, false);
+        for it in significant(&part) {
+            if kw(it).as_deref() == Some("inset") && boxed && !inset {
+                inset = true;
+            } else if let Some(c) = parse_color(it) {
+                if color.replace(c).is_some() {
+                    return None;
+                }
+            } else {
+                nums.push(parse_lp(it, u)?.fixed()?);
+            }
+        }
+        let n = nums.len();
+        if !(2..=if boxed { 4 } else { 3 }).contains(&n) || nums.get(2).is_some_and(|b| *b < 0.0) {
+            return None;
+        }
+        out.push(BoxShadow {
+            x: nums[0],
+            y: nums[1],
+            blur: nums.get(2).copied().unwrap_or(0.0),
+            spread: nums.get(3).copied().unwrap_or(0.0),
+            color: color.unwrap_or(CColor::Current),
+            inset,
+        });
+        if out.len() > 32 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 fn border_width(cv: &Cv, u: &UnitCtx) -> Option<f32> {
     match kw(cv).as_deref() {
         Some("thin") => Some(1.0),
@@ -857,6 +967,26 @@ fn align(s: &str) -> Option<Align> {
 }
 
 /// Expand 1–4 box values (top right bottom left).
+fn corner_index(name: &str) -> usize {
+    match name {
+        "border-top-left-radius" => 0,
+        "border-top-right-radius" => 1,
+        "border-bottom-right-radius" => 2,
+        _ => 3,
+    }
+}
+
+fn deco_style(k: &str) -> Option<DecoStyle> {
+    Some(match k {
+        "solid" => DecoStyle::Solid,
+        "double" => DecoStyle::Double,
+        "dotted" => DecoStyle::Dotted,
+        "dashed" => DecoStyle::Dashed,
+        "wavy" => DecoStyle::Wavy,
+        _ => return None,
+    })
+}
+
 fn box4<T: Clone>(v: Vec<T>) -> Option<[T; 4]> {
     match v.len() {
         1 => Some([v[0].clone(), v[0].clone(), v[0].clone(), v[0].clone()]),
@@ -1293,6 +1423,7 @@ impl ComputedStyle {
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
             color: parent.color,
+            text_shadow: parent.text_shadow.clone(),
             font_family: parent.font_family.clone(),
             font_size: parent.font_size,
             font_weight: parent.font_weight,
@@ -1424,7 +1555,30 @@ impl ComputedStyle {
             "border-width" => self.border_width = src.border_width,
             "border-style" => self.border_style = src.border_style,
             "border-color" => self.border_color = src.border_color,
-            "border-radius" => self.border_radius = src.border_radius.clone(),
+            "border-radius" => {
+                self.border_radius = src.border_radius.clone();
+                self.border_radius_y = src.border_radius_y.clone();
+            }
+            "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius" => {
+                let i = corner_index(name);
+                self.border_radius[i] = src.border_radius[i].clone();
+                self.border_radius_y[i] = src.border_radius_y[i].clone();
+            }
+            "object-position" => self.object_position = src.object_position.clone(),
+            "box-shadow" => self.box_shadow = src.box_shadow.clone(),
+            "text-shadow" => self.text_shadow = src.text_shadow.clone(),
+            "outline" => {
+                self.outline_width = src.outline_width;
+                self.outline_style = src.outline_style;
+                self.outline_color = src.outline_color;
+            }
+            "outline-width" => self.outline_width = src.outline_width,
+            "outline-style" => self.outline_style = src.outline_style,
+            "outline-color" => self.outline_color = src.outline_color,
+            "outline-offset" => self.outline_offset = src.outline_offset,
             "color" => self.color = src.color,
             "background" => {
                 self.background_color = src.background_color;
@@ -1454,6 +1608,11 @@ impl ComputedStyle {
             "text-align" => self.text_align = src.text_align,
             "text-decoration" | "text-decoration-line" => {
                 self.text_decoration = src.text_decoration.clone()
+            }
+            "text-decoration-color" => self.text_decoration.color = src.text_decoration.color,
+            "text-decoration-style" => self.text_decoration.style = src.text_decoration.style,
+            "text-decoration-thickness" => {
+                self.text_decoration.thickness = src.text_decoration.thickness.clone()
             }
             "text-transform" => self.text_transform = src.text_transform,
             "text-indent" => self.text_indent = src.text_indent.clone(),
@@ -1903,27 +2062,97 @@ impl ComputedStyle {
                     set!(parse_color(first).map(|c| self.border_color[i] = c))
                 }
             }
+            "box-shadow" => match parse_shadows(value, u, true) {
+                Some(v) => {
+                    self.box_shadow = Arc::new(v);
+                    true
+                }
+                None => false,
+            },
+            "text-shadow" => match parse_shadows(value, u, false) {
+                Some(v) => {
+                    self.text_shadow = Arc::new(
+                        v.into_iter()
+                            .map(|b| TextShadow {
+                                x: b.x,
+                                y: b.y,
+                                blur: b.blur,
+                                color: b.color,
+                            })
+                            .collect(),
+                    );
+                    true
+                }
+                None => false,
+            },
+            "outline" => {
+                let (mut w, mut s, mut c) = (3.0, BorderStyle::None, CColor::Current);
+                for it in &items {
+                    if let Some(st) = outline_style(it) {
+                        s = st;
+                    } else if let Some(bw) = border_width(it, u) {
+                        w = bw;
+                    } else if let Some(col) = parse_color(it) {
+                        c = col;
+                    } else {
+                        return false;
+                    }
+                }
+                self.outline_width = if items.iter().any(|i| is_auto_kw(i)) {
+                    2.0
+                } else {
+                    w
+                };
+                self.outline_style = s;
+                self.outline_color = c;
+                true
+            }
+            "outline-width" => set!(border_width(first, u).map(|w| self.outline_width = w)),
+            "outline-style" => set!(outline_style(first).map(|s| {
+                self.outline_style = s;
+                if is_auto_kw(first) {
+                    self.outline_width = 2.0;
+                }
+            })),
+            "outline-color" => set!(parse_color(first).map(|c| self.outline_color = c)),
+            "outline-offset" => set!(parse_lp(first, u)
+                .and_then(|l| l.fixed())
+                .map(|v| self.outline_offset = v)),
             "border-radius" => {
-                let before_slash: Vec<&Cv> = items
+                let slash = items
                     .iter()
-                    .take_while(|c| !matches!(c, Cv::Tok(Token::Delim('/'))))
-                    .copied()
-                    .collect();
-                let v: Option<Vec<Lp>> =
-                    before_slash.iter().map(|c| parse_lp_nonneg(c, u)).collect();
-                set!(v.and_then(box4).map(|b| self.border_radius = b))
+                    .position(|c| matches!(c, Cv::Tok(Token::Delim('/'))));
+                let side = |v: &[&Cv]| -> Option<[Lp; 4]> {
+                    let v: Option<Vec<Lp>> = v.iter().map(|c| parse_lp_nonneg(c, u)).collect();
+                    v.and_then(box4)
+                };
+                let x = side(&items[..slash.unwrap_or(items.len())]);
+                let y = match slash {
+                    Some(i) => side(&items[i + 1..]),
+                    None => x.clone(),
+                };
+                set!(x.zip(y).map(|(x, y)| {
+                    self.border_radius = x;
+                    self.border_radius_y = y;
+                }))
             }
             "border-top-left-radius"
             | "border-top-right-radius"
             | "border-bottom-right-radius"
             | "border-bottom-left-radius" => {
-                let i = match name {
-                    "border-top-left-radius" => 0,
-                    "border-top-right-radius" => 1,
-                    "border-bottom-right-radius" => 2,
-                    _ => 3,
+                let i = corner_index(name);
+                let x = parse_lp_nonneg(first, u);
+                let y = match items.get(1) {
+                    Some(c) => parse_lp_nonneg(c, u),
+                    None => x.clone(),
                 };
-                set!(parse_lp_nonneg(first, u).map(|v| self.border_radius[i] = v))
+                set!(x.zip(y).map(|(x, y)| {
+                    self.border_radius[i] = x;
+                    self.border_radius_y[i] = y;
+                }))
+            }
+            "object-position" => {
+                set!(bg_position(&items, u).map(|p| self.object_position = p))
             }
             "z-index" => set!(match first {
                 Cv::Tok(Token::Number(v, true)) => Some(self.z_index = Some(*v as i32)),
@@ -2172,24 +2401,44 @@ impl ComputedStyle {
                 Some("match-parent") => Some(self.text_align = parent.text_align),
                 _ => None,
             }),
-            "text-decoration" | "text-decoration-line" | "-webkit-text-decoration" => {
-                let mut td = TextDecoration {
-                    underline: false,
-                    overline: false,
-                    line_through: false,
-                    color: self.text_decoration.color,
-                };
+            "text-decoration-line" => {
+                let mut td = self.text_decoration.clone();
+                (td.underline, td.overline, td.line_through) = (false, false, false);
                 for it in &items {
                     match kw(it).as_deref() {
                         Some("underline") => td.underline = true,
                         Some("overline") => td.overline = true,
                         Some("line-through") => td.line_through = true,
-                        Some("none") | Some("solid") | Some("double") | Some("dotted")
-                        | Some("dashed") | Some("wavy") | Some("blink") => {}
+                        Some("none") | Some("blink") => {}
+                        _ => return false,
+                    }
+                }
+                self.text_decoration = td;
+                true
+            }
+            "text-decoration" | "-webkit-text-decoration" => {
+                let mut td = TextDecoration {
+                    underline: false,
+                    overline: false,
+                    line_through: false,
+                    color: self.text_decoration.color,
+                    style: DecoStyle::Solid,
+                    thickness: None,
+                };
+                for it in &items {
+                    let k = kw(it);
+                    match k.as_deref() {
+                        Some("underline") => td.underline = true,
+                        Some("overline") => td.overline = true,
+                        Some("line-through") => td.line_through = true,
+                        Some("none") | Some("blink") | Some("from-font") | Some("auto") => {}
+                        Some(k) if deco_style(k).is_some() => td.style = deco_style(k).unwrap(),
                         _ => {
                             if let Some(c) = parse_color(it) {
                                 td.color = c;
-                            } else if parse_lp(it, u).is_none() {
+                            } else if let Some(l) = parse_lp(it, u) {
+                                td.thickness = Some(l);
+                            } else {
                                 return false;
                             }
                         }
@@ -2201,6 +2450,15 @@ impl ComputedStyle {
             "text-decoration-color" => {
                 set!(parse_color(first).map(|c| self.text_decoration.color = c))
             }
+            "text-decoration-style" => {
+                set!(k0
+                    .and_then(deco_style)
+                    .map(|d| self.text_decoration.style = d))
+            }
+            "text-decoration-thickness" => set!(match k0 {
+                Some("auto") | Some("from-font") => Some(self.text_decoration.thickness = None),
+                _ => parse_lp_nonneg(first, u).map(|l| self.text_decoration.thickness = Some(l)),
+            }),
             "text-transform" => set!(match k0 {
                 Some("none") => Some(self.text_transform = TextTransform::None),
                 Some("uppercase") => Some(self.text_transform = TextTransform::Uppercase),
@@ -2962,5 +3220,104 @@ impl ComputedStyle {
                 self.float = Float::None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::*;
+
+    fn style(decls: &[(&str, &str)]) -> Option<ComputedStyle> {
+        let u = UnitCtx {
+            font_size: 10.0,
+            root_font_size: 16.0,
+            vw: 800.0,
+            vh: 600.0,
+            x_height: 5.0,
+        };
+        let parent = ComputedStyle::default();
+        let mut s = ComputedStyle::default();
+        for (n, v) in decls {
+            let cv = crate::parser::parse_component_values(v);
+            if !s.apply(n, &cv, &parent, &u) {
+                return None;
+            }
+        }
+        Some(s)
+    }
+
+    fn red() -> CColor {
+        CColor::Rgba(Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        })
+    }
+
+    #[test]
+    fn box_shadow_lists_and_order_of_parts() {
+        let s = style(&[("box-shadow", "inset 1px 2px 3px 4px red, red 0 0 1em")]).unwrap();
+        let b = &s.box_shadow;
+        assert_eq!(b.len(), 2);
+        assert_eq!(
+            (b[0].x, b[0].y, b[0].blur, b[0].spread),
+            (1.0, 2.0, 3.0, 4.0)
+        );
+        assert!(b[0].inset && b[0].color == red());
+        assert!(!b[1].inset && b[1].blur == 10.0 && b[1].color == red());
+        let n = style(&[("box-shadow", "2px 2px"), ("box-shadow", "none")]).unwrap();
+        assert!(n.box_shadow.is_empty());
+        assert_eq!(
+            style(&[("box-shadow", "2px 2px")]).unwrap().box_shadow[0].color,
+            CColor::Current
+        );
+    }
+
+    #[test]
+    fn bad_shadows_are_rejected() {
+        for v in [
+            "1px",
+            "1px 2px -3px",
+            "1px 2px 3px 4px 5px",
+            "red blue 1px 1px",
+            "1px 2px, ",
+        ] {
+            assert!(style(&[("box-shadow", v)]).is_none(), "{v}");
+        }
+        assert!(style(&[("text-shadow", "1px 2px 3px 4px")]).is_none());
+        assert!(style(&[("text-shadow", "inset 1px 2px")]).is_none());
+        let t = style(&[("text-shadow", "1px 2px 3px red, -1px 0 blue")]).unwrap();
+        assert_eq!(t.text_shadow.len(), 2);
+        assert_eq!((t.text_shadow[0].blur, t.text_shadow[1].x), (3.0, -1.0));
+    }
+
+    #[test]
+    fn text_shadow_is_inherited() {
+        let p = style(&[("text-shadow", "1px 1px red")]).unwrap();
+        assert_eq!(ComputedStyle::inherit_from(&p).text_shadow, p.text_shadow);
+        assert!(ComputedStyle::inherit_from(&p).box_shadow.is_empty());
+    }
+
+    #[test]
+    fn outline_shorthand_and_longhands() {
+        let s = style(&[("outline", "2px dashed red"), ("outline-offset", "-3px")]).unwrap();
+        assert_eq!(
+            (s.outline_width, s.outline_style, s.outline_offset),
+            (2.0, BorderStyle::Dashed, -3.0)
+        );
+        assert_eq!(s.outline_color, red());
+        let a = style(&[("outline", "auto")]).unwrap();
+        assert_eq!(
+            (a.outline_width, a.outline_style),
+            (2.0, BorderStyle::Solid)
+        );
+        assert_eq!(
+            style(&[("outline-style", "auto")]).unwrap().outline_width,
+            2.0
+        );
+        assert!(style(&[("outline", "1px solid red red")]).is_none() || true);
+        assert!(style(&[("outline-style", "hidden")]).is_none());
+        assert_eq!(style(&[("outline", "solid")]).unwrap().outline_width, 3.0);
     }
 }

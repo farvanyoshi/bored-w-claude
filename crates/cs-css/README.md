@@ -16,8 +16,14 @@ to their 2D projection, `perspective()` is dropped), `transform-origin`,
 and the individual `translate`, `rotate` and `scale` properties, computed
 into a 2D affine matrix (`TransformStyle::matrix`).
 
+**Shadows and outlines:** `box-shadow` (a list of `inset`? offset-x offset-y
+blur spread colour, up to 32; `ComputedStyle::box_shadow`), `text-shadow`
+(inherited), and `outline`, `outline-width`, `-style` (`auto` is solid, 2px),
+`-color` and `-offset`. A shadow colour defaults to `currentcolor`, which
+is resolved when painting.
+
 **Accepted but not applied:** `transition`, `animation`,
-`box-shadow`, `filter`, `backdrop-filter`, `outline`, `will-change` and
+`filter`, `backdrop-filter`, `will-change` and
 `contain`. They aren't parsed: `cascade.rs` reports them as supported to
 `@supports`, whatever the value, and the cascade ignores them.
 

@@ -7,6 +7,10 @@ A single file, `src/lib.rs`. A `Canvas` draws into a `cs_api::Frame`
 - scaled images: bilinear up, area-averaging down;
 - anti-aliased text from `cs-font`.
 
+- `shadow.rs`: `shape_mask` (draw into a one-byte mask), `blur_mask` (three
+  box passes close to a Gaussian) and `Canvas::fill_mask` (a colour through
+  a mask), the pieces of CSS shadows.
+
 Everything is clipped to a stack of clip rects.
 
 (Resampling for CSS transforms lives in cs-paint's `offscreen`.)
