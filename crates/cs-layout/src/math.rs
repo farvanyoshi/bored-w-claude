@@ -19,14 +19,18 @@
 //!   MATH table to pick glyph variants from they are drawn as strokes.
 //!
 //! * `mtable`/`mtr`/`mtd`: a grid, columns as wide as their widest cell,
-//!   cells centred, rows on a shared baseline, the table centred on the
-//!   math axis; `columnspacing`/`rowspacing` (first value only);
+//!   cells centred and on a shared baseline unless `columnalign`/`rowalign`
+//!   say otherwise, the table centred on the math axis;
+//!   `columnspacing`/`rowspacing` (first value only); solid
+//!   `columnlines`/`rowlines`/`frame` with `framespacing`;
 //! * `munder`, `mover`, `munderover`: scripts centred under or over the
-//!   base; `accent`/`accentunder` keep the script at full size and tight.
+//!   base; `accent`/`accentunder` keep the script at full size and tight;
+//!   outside display style, those on a `movablelimits` operator are laid
+//!   out as `msub`/`msup`/`msubsup`.
 //!
-//! Not done: horizontal stretching (accents, arrows), large operators and
-//! `movablelimits`, table alignment attributes, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects,
-//! `mathvariant`, `dir=rtl`, margins on math elements.
+//! Not done: horizontal stretching (accents, arrows), large operators,
+//! dashed table lines, `mmultiscripts`, `menclose`, `mpadded`/`mphantom`
+//! effects, `mathvariant`, `dir=rtl`, margins on math elements.
 
 use std::sync::Arc;
 
@@ -109,8 +113,9 @@ enum MK {
         rule: f32,
     },
     /// Parts placed by hand (`mtable`, `mtr`, `munder`, `mover`): each is
-    /// (part, x from the content's left, baseline shift down).
-    Stack(Vec<(M, f32, f32)>),
+    /// (part, x from the content's left, baseline shift down). Then table
+    /// lines: [x, y below the baseline, width, height].
+    Stack(Vec<(M, f32, f32)>, Vec<[f32; 4]>),
     Scripts {
         base: Box<M>,
         sub: Option<(Box<M>, f32)>,
@@ -263,9 +268,12 @@ fn emit(m: &M, x: f32, base: f32, items: &mut Vec<SvgItem>) -> Fragment {
             });
         }
         MK::Space => {}
-        MK::Stack(parts) => {
+        MK::Stack(parts, rules) => {
             for (k, dx, dy) in parts {
                 f.children.push(emit(k, ix + dx, base + dy, items));
+            }
+            for &[x, y, w, h] in rules {
+                items.push(rect_item(ix + x, base + y, w, h, color));
             }
         }
         MK::Frac {
@@ -464,7 +472,16 @@ impl Lay<'_, '_> {
             "munder" | "mover" | "munderover"
                 if self.nonempty_children(el) >= if tag == "munderover" { 3 } else { 2 } =>
             {
-                self.limits(el, style, &fi, tag, env1)
+                if !env.displaystyle && self.movable_limits(el) {
+                    let as_tag = match tag {
+                        "munder" => "msub",
+                        "mover" => "msup",
+                        _ => "msubsup",
+                    };
+                    self.scripts(el, style, &fi, as_tag, env1)
+                } else {
+                    self.limits(el, style, &fi, tag, env1)
+                }
             }
             "msqrt" => self.sqrt(el, style, &fi, env1),
             "mroot" if self.nonempty_children(el) >= 2 => self.root(el, style, &fi, env1),
@@ -488,6 +505,38 @@ impl Lay<'_, '_> {
                     .is_some_and(|s| s.display != cs_css::style::Display::None)
             })
             .count()
+    }
+
+    /// Whether the base of `el` (its first element child, through
+    /// single-child `mrow`s) is an operator with `movablelimits`: by
+    /// attribute, else the operator dictionary's large non-integrals.
+    fn movable_limits(&self, el: NodeId) -> bool {
+        let doc = self.ctx.doc;
+        let mut base = doc.element_children(el).next();
+        for _ in 0..MAX_DEPTH {
+            let Some(b) = base else {
+                return false;
+            };
+            match doc.tag(b) {
+                Some("mo") => {
+                    if let Some(v) = doc.attr(b, "movablelimits") {
+                        return v.eq_ignore_ascii_case("true");
+                    }
+                    let mut text = String::new();
+                    gather_text(doc, b, &mut text, &mut None, 0);
+                    let mut cs = text.trim().chars();
+                    return matches!(
+                        (cs.next(), cs.next()),
+                        (Some(c), None) if "∏∐∑⋀⋁⋂⋃⨀⨁⨂⨃⨄⨅⨆⨉⫼⫿".contains(c)
+                    );
+                }
+                Some("mrow" | "mstyle") if doc.element_children(b).count() == 1 => {
+                    base = doc.element_children(b).next();
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     fn token(
@@ -613,8 +662,9 @@ impl Lay<'_, '_> {
         )
     }
 
-    /// `mtable`: columns as wide as their widest cell, cells centred, rows
-    /// on a shared baseline; the table's middle sits on the math axis.
+    /// `mtable`: columns as wide as their widest cell, cells aligned by
+    /// `columnalign`/`rowalign` (on the cell, its row, else the table); the
+    /// table's middle sits on the math axis.
     fn table(&mut self, el: NodeId, style: Arc<ComputedStyle>, fi: &FontInfo, env: Env) -> M {
         let env = Env {
             displaystyle: false,
@@ -657,42 +707,131 @@ impl Lay<'_, '_> {
                 colw[i] = colw[i].max(c.w);
             }
         }
-        let attr_len = |n: &str, d: f32| {
-            self.ctx
-                .doc
-                .attr(el, n)
+        let doc = self.ctx.doc;
+        let attr_len = |n: &str| {
+            doc.attr(el, n)
                 .and_then(|v| v.split_whitespace().next().and_then(|v| length(v, em, fi)))
-                .unwrap_or(d)
         };
-        let cgap = attr_len("columnspacing", 0.0);
-        let rgap = attr_len("rowspacing", 0.0);
-        let width: f32 = colw.iter().sum::<f32>() + cgap * ncols.saturating_sub(1) as f32;
-        // rows: baseline-aligned cells
+        // whether the line after column (row) `i` of `n` is solid
+        let solid = |name: &str, i: usize, n: usize| {
+            i + 1 < n && doc.attr(el, name).and_then(|v| nth(v, i)) == Some("solid")
+        };
+        let nrows = rows.len();
+        let vline: Vec<bool> = (0..ncols).map(|i| solid("columnlines", i, ncols)).collect();
+        let hline: Vec<bool> = (0..nrows).map(|i| solid("rowlines", i, nrows)).collect();
+        let frame = doc.attr(el, "frame").map(str::trim) == Some("solid");
+        // drawn lines need room: MathML 3's default spacings
+        let dflt = |drawn: bool, d: f32| if drawn { d } else { 0.0 };
+        let cgap =
+            attr_len("columnspacing").unwrap_or_else(|| dflt(vline.contains(&true), 0.8 * em));
+        let rgap =
+            attr_len("rowspacing").unwrap_or_else(|| dflt(hline.contains(&true), fi.m.x_height));
+        let t = fi.m.underline_thickness.max(1.0);
+        // the content's inset inside the frame
+        let (mut fx, mut fy) = (0.0, 0.0);
+        if frame {
+            let v = doc.attr(el, "framespacing").unwrap_or("");
+            let side = |i: usize, d: f32| {
+                v.split_whitespace()
+                    .nth(i)
+                    .and_then(|v| length(v, em, fi))
+                    .unwrap_or(d)
+                    .max(0.0)
+                    + t
+            };
+            fx = side(0, 0.4 * em);
+            fy = side(1, 0.5 * fi.m.x_height);
+        }
+        let inner: f32 = colw.iter().sum::<f32>() + cgap * ncols.saturating_sub(1) as f32;
+        let width = inner + 2.0 * fx;
         let mut laid: Vec<M> = Vec::new();
         for (r, rs, cells) in rows {
-            let asc = cells.iter().map(|c| c.asc).fold(0.0, f32::max);
-            let desc = cells.iter().map(|c| c.desc).fold(0.0, f32::max);
+            let aligns: Vec<(&str, &str)> = cells
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let find = |n: &str, at: usize| {
+                        doc.attr(c.node, n)
+                            .and_then(|v| nth(v, 0))
+                            .or_else(|| doc.attr(r, n).and_then(|v| nth(v, at)))
+                    };
+                    let row_index = laid.len();
+                    let h = find("columnalign", i)
+                        .or_else(|| doc.attr(el, "columnalign").and_then(|v| nth(v, i)));
+                    let v = find("rowalign", 0)
+                        .or_else(|| doc.attr(el, "rowalign").and_then(|v| nth(v, row_index)));
+                    (h.unwrap_or("center"), v.unwrap_or("baseline"))
+                })
+                .collect();
+            // baseline cells set the baseline; taller others grow the row
+            let (mut asc, mut desc, mut tall) = (0.0f32, 0.0f32, 0.0f32);
+            let mut on_base = false;
+            for (c, (_, v)) in cells.iter().zip(&aligns) {
+                if matches!(*v, "top" | "bottom" | "center") {
+                    tall = tall.max(c.asc + c.desc);
+                } else {
+                    on_base = true;
+                    asc = asc.max(c.asc);
+                    desc = desc.max(c.desc);
+                }
+            }
+            if !on_base {
+                asc = tall;
+            }
+            desc = desc.max(tall - asc);
             let mut x = 0.0;
             let mut parts = Vec::new();
-            for (i, c) in cells.into_iter().enumerate() {
-                let dx = x + (colw[i] - c.w) / 2.0;
+            for (i, (c, (h, v))) in cells.into_iter().zip(aligns).enumerate() {
+                let free = colw[i] - c.w;
+                let dx = x + match h {
+                    "left" => 0.0,
+                    "right" => free,
+                    _ => free / 2.0,
+                };
                 x += colw[i] + cgap;
-                parts.push((c, dx, 0.0));
+                let (top, bottom) = (c.asc - asc, desc - c.desc);
+                let dy = match v {
+                    "top" => top,
+                    "bottom" => bottom,
+                    "center" => (top + bottom) / 2.0,
+                    _ => 0.0,
+                };
+                parts.push((c, dx, dy));
             }
-            laid.push(wrap(r, rs, MK::Stack(parts), width, asc, desc));
+            laid.push(wrap(r, rs, MK::Stack(parts, Vec::new()), inner, asc, desc));
         }
         let h: f32 = laid.iter().map(|r| r.asc + r.desc).sum::<f32>()
-            + rgap * laid.len().saturating_sub(1) as f32;
+            + rgap * laid.len().saturating_sub(1) as f32
+            + 2.0 * fy;
         let axis = fi.m.x_height / 2.0;
         let (asc, desc) = (h / 2.0 + axis, h / 2.0 - axis);
-        let mut top = 0.0;
-        let mut parts = Vec::new();
-        for r in laid {
-            let dy = top + r.asc - asc;
-            top += r.asc + r.desc + rgap;
-            parts.push((r, 0.0, dy));
+        let mut rules = Vec::new();
+        let mut x = fx;
+        for (i, w) in colw.iter().enumerate() {
+            x += w;
+            if vline[i] {
+                rules.push([x + (cgap - t) / 2.0, -asc, t, h]);
+            }
+            x += cgap;
         }
-        wrap(el, style, MK::Stack(parts), width, asc, desc)
+        let mut top = fy;
+        let mut parts = Vec::new();
+        for (i, r) in laid.into_iter().enumerate() {
+            let dy = top + r.asc - asc;
+            top += r.asc + r.desc;
+            if hline[i] {
+                rules.push([0.0, top + (rgap - t) / 2.0 - asc, width, t]);
+            }
+            top += rgap;
+            parts.push((r, fx, dy));
+        }
+        if frame {
+            rules.push([0.0, -asc, width, t]);
+            rules.push([0.0, desc - t, width, t]);
+            rules.push([0.0, -asc, t, h]);
+            rules.push([width - t, -asc, t, h]);
+        }
+        wrap(el, style, MK::Stack(parts, rules), width, asc, desc)
     }
 
     /// `munder`, `mover`, `munderover`: scripts centred under or over the
@@ -771,7 +910,7 @@ impl Lay<'_, '_> {
         for p in parts.iter_mut().skip(1) {
             p.1 = (inner - p.0.w) / 2.0;
         }
-        wrap(el, style, MK::Stack(parts), inner, asc, desc)
+        wrap(el, style, MK::Stack(parts, Vec::new()), inner, asc, desc)
     }
 
     fn scripts(
@@ -1175,6 +1314,11 @@ fn ink(ctx: &Ctx, run: &ShapedRun, spec: &FontSpec) -> (f32, f32) {
         desc = desc.max(-o.y_min * s);
     }
     (asc, desc)
+}
+
+/// The `i`th word of a list attribute; the last one repeats.
+fn nth(v: &str, i: usize) -> Option<&str> {
+    v.split_whitespace().take(i.saturating_add(1)).last()
 }
 
 /// A MathML length: `1.5em`, `3px`, a named space, or a bare number
