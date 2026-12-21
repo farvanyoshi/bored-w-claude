@@ -1253,12 +1253,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                     self.canvas.draw_border(r, widths, colors, styles);
                     self.canvas.pop_clip();
                 }
-            } else if rounded
-                && !skip_bg
-                && f.paint_border.is_none()
-                && (colors.iter().any(|c| *c != colors[0])
-                    || styles.iter().any(|x| *x != styles[0]))
-            {
+            } else if rounded && !skip_bg && f.paint_border.is_none() {
                 self.canvas
                     .draw_rounded_border(r, rrx, rry, w, colors, styles);
             } else {

@@ -13,7 +13,7 @@ no caret, no animation).
 | `transforms`, `gradients`, `borders`, `border-radius`, `backgrounds` | transforms, linear/radial/conic gradients, border styles, radii, background images |
 | `box-shadow`, `text-shadow`, `outline` | offset, blurred, spread, inset and stacked shadows; hard and blurred text shadows; outline styles and offsets |
 | `text-decoration-styles`, `radius-widths`, `object-fit` | decoration style, colour and thickness; curved corners with unequal border widths and elliptical radii; `object-fit` and `object-position` |
-| `radius-outline`, `radius-borders`, `radius-clip` | rounded outlines, rounded borders with differing sides, `overflow` and `<img>` clipped to the radius |
+| `radius-outline`, `radius-borders`, `radius-clip` | rounded outlines, rounded borders that are not one solid colour, `overflow` and `<img>` clipped to the radius |
 | `svg-*`, `img-png/jpeg/gif/webp` | SVG shapes, text, `use`, clipping, SVG as `<img>`; the four raster codecs, scaled and with alpha |
 | `forms`, `form-controls-rich`, `mathml`, `mathml-tables`, `js-dom` | form controls (colour, range, meter), MathML (tables, under/over scripts), a page built by script (DOM calls, `innerHTML`, JSON) |
 

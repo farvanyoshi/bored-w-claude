@@ -1307,12 +1307,10 @@ Then update the README kelp table.
   re-records on purpose; look at each changed PNG first. See
   `tests/golden/README.md`. The pages leave out what the native engine gets
   wrong. Rounded corners (done): outlines follow `border-radius`, grown
-  by `outline-offset`; rounded borders whose sides differ in colour or style
-  follow the curve (`cs-gfx/src/rounded.rs`); `overflow` other than
-  `visible` and `<img>` clip to the padding/content radius. Gaps still open:
-  a rounded border that is dashed, dotted or double with the same colour and
-  style on all sides is drawn square (`border-radius.png` records this);
-  outlines of descendants are not clipped by an ancestor's curve.
+  by `outline-offset`; rounded borders of every style and colour mix follow
+  the curve (`cs-gfx/src/rounded.rs`); `overflow` other than `visible` and
+  `<img>` clip to the padding/content radius. Gap still open: outlines of
+  descendants are not clipped by an ancestor's curve.
   Not done: the optional script that scores both engines side by side.
 - **Performance pass:** profile Wikipedia-sized pages (`--dump-layout`
   timing), the kelp hot paths (`fib`, string building, property access),

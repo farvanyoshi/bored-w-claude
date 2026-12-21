@@ -1,5 +1,4 @@
-//! Borders with rounded corners whose sides differ in colour, style or
-//! width, and rounded outlines: supersampled, one blend per pixel so no
+//! Borders with rounded corners that are not one solid colour, and rounded outlines: supersampled, one blend per pixel so no
 //! seam shows where sides or bands meet.
 
 use crate::{best_dash_gap, blend, rrect_cov, rrect_inside, BorderStyle, Canvas, Color, RectF};
