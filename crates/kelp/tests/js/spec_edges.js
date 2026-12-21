@@ -269,3 +269,25 @@ test("Object.prototype has an immutable prototype", () => {
   eq(Reflect.setPrototypeOf(Object.prototype, {}), false);
   eq(Reflect.setPrototypeOf(Object.prototype, null), true);
 });
+
+test("species returning the source array writes element by element", () => {
+  const mk = () => {
+    const a = [1, 2, 3, 4];
+    a.constructor = { [Symbol.species]: function () { return a; } };
+    return a;
+  };
+  let a = mk();
+  const r = a.slice(1, 3);
+  ok(r === a);
+  eq(Array.from(a), [2, 3]);
+  a = mk();
+  const s = a.splice(1, 2);
+  ok(s === a);
+  eq(a.length, 2);
+  eq(a[0], 2);
+  eq(1 in a, false);
+  a = mk();
+  const c = a.concat([9]);
+  ok(c === a);
+  eq(Array.from(a), [1, 2, 3, 4, 9]);
+});

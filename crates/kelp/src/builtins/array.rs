@@ -63,6 +63,12 @@ fn fast(vm: &Vm, v: &Value) -> Option<ObjRef> {
     .then_some(o)
 }
 
+/// Two distinct fast arrays (a species constructor may return the source).
+fn fast_pair(vm: &Vm, a: &Value, b: &Value) -> Option<(ObjRef, ObjRef)> {
+    let (x, y) = (fast(vm, a)?, fast(vm, b)?);
+    (x != y).then_some((x, y))
+}
+
 fn plain_chain(vm: &Vm, ob: &Object) -> bool {
     // no element lives in `props` (those have their own attributes)
     (ob.props.is_empty() || ob.props.keys().iter().all(|k| k.as_index().is_none()))
@@ -236,7 +242,7 @@ fn slice(vm: &mut Vm, c: &Call) -> JsResult {
     let e = vm.relative_index(&c.arg(1), n, n)?;
     let count = e.saturating_sub(s);
     let a = species(vm, &o, count)?;
-    if let (Some(src), Some(dst)) = (fast(vm, &o), fast(vm, &a)) {
+    if let Some((src, dst)) = fast_pair(vm, &o, &a) {
         if let Kind::Array(el) = &vm.heap.get(src).kind {
             let mut v = if s < e {
                 el[s.min(el.len())..e.min(el.len())].to_vec()
@@ -273,7 +279,7 @@ fn splice(vm: &mut Vm, c: &Call) -> JsResult {
     let count = items.len();
     check_safe_len(vm, n + count - del)?;
     let a = species(vm, &o, del)?;
-    if let (Some(src), Some(dst)) = (fast(vm, &o), fast(vm, &a)) {
+    if let Some((src, dst)) = fast_pair(vm, &o, &a) {
         let removed: Vec<Value> = elems(vm, src).splice(start..start + del, items).collect();
         *elems(vm, dst) = removed;
         return Ok(a);
@@ -333,7 +339,7 @@ fn concat(vm: &mut Vm, c: &Call) -> JsResult {
             if n + len > MAX_SAFE_LEN {
                 return vm.type_error("Invalid array length");
             }
-            if let (Some(src), Some(dst)) = (fast(vm, item), fast(vm, &a)) {
+            if let Some((src, dst)) = fast_pair(vm, item, &a) {
                 if elems(vm, src).len() == len && elems(vm, dst).len() == n {
                     let v = elems(vm, src).clone();
                     elems(vm, dst).extend(v);
