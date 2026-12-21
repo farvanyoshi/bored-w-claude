@@ -3574,3 +3574,34 @@ fn svg_images_from_files_data_urls_and_backgrounds() {
     assert_eq!(h.js("d.naturalWidth + ',' + d.naturalHeight"), "20,10");
     assert_eq!(px(&h, 410, 5), [255, 0, 0]);
 }
+
+/// An SVG `<image>` fetches its `href` like an `<img>` and paints the
+/// raster in its viewport.
+#[test]
+fn svg_image_elements_fetch_and_paint() {
+    let page = "<!doctype html><body style='margin:0'>\
+        <svg width=40 height=20 style='display:block'>\
+        <image width=20 height=20 preserveAspectRatio=none href=red.png />\
+        <image x=20 width=20 height=20 preserveAspectRatio=none xlink:href=missing.png /></svg>";
+    let dir = fixture(&[("index.html", page)]);
+    let px = [255u8, 0, 0, 255].repeat(4);
+    std::fs::write(
+        dir.join("red.png"),
+        cs_codec::png::encode_rgba(2, 2, &px, Default::default()),
+    )
+    .unwrap();
+    let url = format!("file://{}/index.html", dir.display());
+    let mut h = H::open_url(&url, dir, NativeOptions::default());
+    let px = |h: &H, x: u32, y: u32| -> [u8; 3] {
+        let f = h.tab.frame();
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
+    };
+    h.wait("the image to paint", |h| px(h, 10, 10) == [255, 0, 0]);
+    assert_eq!(px(&h, 19, 19), [255, 0, 0]);
+    assert_eq!(
+        px(&h, 30, 10),
+        [255, 255, 255],
+        "a missing image draws nothing"
+    );
+}
