@@ -305,7 +305,7 @@ impl Resolver {
             let st = unlabel(st);
             match st {
                 Stmt::Var(k, decls, _) if *k != VarKind::Var => {
-                    let kind = if *k == VarKind::Const {
+                    let kind = if k.is_const() {
                         DeclKind::Const
                     } else {
                         DeclKind::Let
@@ -544,7 +544,7 @@ impl Resolver {
                 match init {
                     Some(ForInit::Var(k, decls)) => {
                         if *k != VarKind::Var {
-                            let kind = if *k == VarKind::Const {
+                            let kind = if k.is_const() {
                                 DeclKind::Const
                             } else {
                                 DeclKind::Let
@@ -592,7 +592,7 @@ impl Resolver {
                         head_scope.set(hs as u32);
                         let mut names = Vec::new();
                         pattern_names(p, &mut names);
-                        let kind = if *k == VarKind::Const {
+                        let kind = if k.is_const() {
                             DeclKind::Const
                         } else {
                             DeclKind::Let
@@ -619,7 +619,7 @@ impl Resolver {
                                 VarKind::Let => {
                                     self.declare_tdz(ls, &n, DeclKind::Let);
                                 }
-                                VarKind::Const => {
+                                VarKind::Const | VarKind::Using | VarKind::AwaitUsing => {
                                     self.declare_tdz(ls, &n, DeclKind::Const);
                                 }
                             }
@@ -1145,6 +1145,12 @@ enum Ctl<'a> {
     Try {
         finalizer: Option<&'a Block>,
     },
+    /// A scope with `using` declarations: its resource list lives in the
+    /// local `slot`.
+    Using {
+        slot: u32,
+        is_async: bool,
+    },
     Env,
 }
 
@@ -1244,6 +1250,8 @@ impl<'a> Gen<'a> {
             Op::WithPut(c, _) => Op::WithPut(c, t),
             Op::WithDelete(c, _) => Op::WithDelete(c, t),
             Op::EnterTry(_) => Op::EnterTry(t),
+            Op::DisposeAsync(s, _) => Op::DisposeAsync(s, t),
+            Op::DisposeAsyncErr(s, _) => Op::DisposeAsyncErr(s, t),
             Op::IterNext(_) => Op::IterNext(t),
             Op::AsyncForNext(_) => Op::AsyncForNext(t),
             Op::AsyncForUnwrap(_) => Op::AsyncForUnwrap(t),
@@ -1702,10 +1710,81 @@ impl<'a> Gen<'a> {
     // -------------------------------------------------------- statements
 
     fn stmts(&mut self, body: &'a [Stmt]) -> R<()> {
+        let kinds = body.iter().filter_map(|s| match s {
+            Stmt::Var(k, ..) if k.is_using() => Some(*k),
+            _ => None,
+        });
+        let is_async = kinds.clone().any(|k| k == VarKind::AwaitUsing);
+        let frame = (kinds.count() > 0).then(|| self.using_begin(is_async));
         for s in body {
             self.stmt(s)?;
         }
+        if let Some(f) = frame {
+            self.using_end(f);
+        }
         Ok(())
+    }
+
+    /// Start a scope that disposes `using` resources: make the resource
+    /// list and guard the rest of the scope. Pair with `using_end`.
+    fn using_begin(&mut self, is_async: bool) -> (u32, bool, usize) {
+        let slot = self.temp();
+        self.emit(Op::NewArray(0));
+        self.emit(Op::SetLocal(slot));
+        let catch_at = self.emit(Op::EnterTry(0));
+        self.ctl.push(Ctl::Using { slot, is_async });
+        (slot, is_async, catch_at)
+    }
+
+    /// End of a `using` scope: dispose on normal exit, and on a throw
+    /// dispose and rethrow. (`break`, `continue` and `return` dispose
+    /// through `unwind_to`.)
+    fn using_end(&mut self, (slot, is_async, catch_at): (u32, bool, usize)) {
+        self.ctl.pop();
+        self.emit(Op::LeaveTry);
+        self.emit_dispose(slot, is_async, false);
+        let end = self.emit(Op::Jump(0));
+        self.patch(catch_at);
+        let t = self.temp();
+        self.emit(Op::SetLocal(t));
+        self.emit(Op::GetLocal(t));
+        self.emit_dispose(slot, is_async, true);
+        self.emit(Op::GetLocal(t));
+        self.emit(Op::Throw);
+        self.patch(end);
+    }
+
+    fn emit_dispose(&mut self, slot: u32, is_async: bool, err: bool) {
+        match (is_async, err) {
+            (false, false) => {
+                self.emit(Op::Dispose(slot));
+            }
+            (false, true) => {
+                self.emit(Op::DisposeErr(slot));
+            }
+            (true, _) => {
+                let j = self.emit(if err {
+                    Op::DisposeAsyncErr(slot, 0)
+                } else {
+                    Op::DisposeAsync(slot, 0)
+                });
+                self.emit(Op::Await);
+                self.emit(Op::Pop);
+                self.patch(j);
+            }
+        }
+    }
+
+    /// `[v]` → `[v]`: register the value of a `using` declaration with
+    /// the innermost scope that disposes resources.
+    fn using_add(&mut self, kind: VarKind) {
+        let slot = self.ctl.iter().rev().find_map(|c| match c {
+            Ctl::Using { slot, .. } => Some(*slot),
+            _ => None,
+        });
+        if let Some(slot) = slot {
+            self.emit(Op::UsingAdd(slot, (kind == VarKind::AwaitUsing) as u8));
+        }
     }
 
     fn block(&mut self, b: &'a Block) -> R<()> {
@@ -1747,6 +1826,9 @@ impl<'a> Gen<'a> {
                             match &d.target {
                                 Pattern::Ident(n, _) => self.expr_named(init, n)?,
                                 _ => self.expr(init)?,
+                            }
+                            if kind.is_using() {
+                                self.using_add(*kind);
                             }
                             self.bind(&d.target, *kind != VarKind::Var)?;
                         }
@@ -2068,6 +2150,12 @@ impl<'a> Gen<'a> {
         self.enter_scope(s);
         let per_iter = self.r.scopes[s].needs_env
             && matches!(init, Some(ForInit::Var(k, _)) if *k != VarKind::Var);
+        let frame = match init {
+            Some(ForInit::Var(k, _)) if k.is_using() => {
+                Some(self.using_begin(*k == VarKind::AwaitUsing))
+            }
+            _ => None,
+        };
         match init {
             Some(ForInit::Var(k, decls)) => {
                 for d in decls {
@@ -2076,6 +2164,9 @@ impl<'a> Gen<'a> {
                             match &d.target {
                                 Pattern::Ident(n, _) => self.expr_named(i, n)?,
                                 _ => self.expr(i)?,
+                            }
+                            if k.is_using() {
+                                self.using_add(*k);
                             }
                             self.bind(&d.target, *k != VarKind::Var)?;
                         }
@@ -2126,6 +2217,9 @@ impl<'a> Gen<'a> {
             self.patch(e);
         }
         self.end_loop(cont);
+        if let Some(f) = frame {
+            self.using_end(f);
+        }
         self.exit_scope(s);
         self.scope = outer;
         Ok(())
@@ -2133,7 +2227,12 @@ impl<'a> Gen<'a> {
 
     fn for_left_assign(&mut self, left: &'a ForLeft) -> R<()> {
         match left {
-            ForLeft::Decl(k, p) => self.bind(p, *k != VarKind::Var),
+            ForLeft::Decl(k, p) => {
+                if k.is_using() {
+                    self.using_add(*k);
+                }
+                self.bind(p, *k != VarKind::Var)
+            }
             ForLeft::Target(p) => self.destructure(p, false),
         }
     }
@@ -2224,8 +2323,17 @@ impl<'a> Gen<'a> {
         });
         let outer = self.scope;
         self.enter_scope(s);
+        let frame = match left {
+            ForLeft::Decl(k, _) if k.is_using() => {
+                Some(self.using_begin(*k == VarKind::AwaitUsing))
+            }
+            _ => None,
+        };
         self.for_left_assign(left)?;
         self.stmt(body)?;
+        if let Some(f) = frame {
+            self.using_end(f);
+        }
         self.exit_scope(s);
         self.scope = outer;
         self.emit(Op::Jump(top));
@@ -2400,6 +2508,11 @@ impl<'a> Gen<'a> {
                         self.ctl.extend(saved);
                     }
                 }
+                Ctl::Using { slot, is_async } => {
+                    let (slot, is_async) = (*slot, *is_async);
+                    self.emit(Op::LeaveTry);
+                    self.emit_dispose(slot, is_async, false);
+                }
                 Ctl::Loop {
                     for_of: true,
                     is_await: true,
@@ -2484,7 +2597,10 @@ impl<'a> Gen<'a> {
         let needs = self.ctl.iter().any(|c| {
             matches!(
                 c,
-                Ctl::Try { .. } | Ctl::Loop { for_of: true, .. } | Ctl::Loop { for_in: true, .. }
+                Ctl::Try { .. }
+                    | Ctl::Using { .. }
+                    | Ctl::Loop { for_of: true, .. }
+                    | Ctl::Loop { for_in: true, .. }
             )
         });
         if needs {

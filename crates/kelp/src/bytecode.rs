@@ -316,6 +316,20 @@ pub enum Op {
     /// At the start of a `catch` handler in a generator: rethrow the
     /// internal marker that `return()` throws through the generator.
     CatchGuard,
+    /// `using` declarations: `[v]` → `[v]`, adding `v` to the resource
+    /// list in the local. The `u8` is 0 for `using`, 1 for `await using`.
+    UsingAdd(u32, u8),
+    /// Leave a scope normally: dispose the local's resources, in reverse.
+    Dispose(u32),
+    /// A throw completion `[err]` leaves the scope: dispose, then throw
+    /// `err` (or an error suppressing it). A generator's return marker is
+    /// not an error and is left for the caller to rethrow.
+    DisposeErr(u32),
+    /// Like `Dispose`, with awaits: `[]` → `[promise]`, or jumps (nothing
+    /// pushed) when no `await using` resource needs one.
+    DisposeAsync(u32, u32),
+    /// Like `DisposeErr`: `[err]` → `[promise]`, or jumps.
+    DisposeAsyncErr(u32, u32),
     Debugger,
     Nop,
 }

@@ -178,6 +178,39 @@ impl Parser {
         t
     }
 
+    /// The two tokens after the current one.
+    fn peek2(&mut self) -> R<(Token, Token)> {
+        let st = self.lex.state();
+        let a = self.lex.next();
+        let b = a.as_ref().ok().map(|_| self.lex.next());
+        self.lex.restore(st);
+        Ok((a?, b.unwrap()?))
+    }
+
+    /// At `using x` or `await using x` (the binding on the same line):
+    /// which declaration kind starts here. `for_head` applies the
+    /// `for (using of` rule: `using` is then an identifier unless the
+    /// `of` is a binding (`for (using of = null;;)`).
+    fn using_kind(&mut self, for_head: bool) -> R<Option<VarKind>> {
+        if self.tok.escaped {
+            return Ok(None);
+        }
+        let is_ident = |t: &Token, n: &str| !t.escaped && matches!(&t.t, T::Ident(x) if &**x == n);
+        if self.is_name("using") {
+            let (p1, p2) = self.peek2()?;
+            let of = is_ident(&p1, "of");
+            let ok =
+                matches!(p1.t, T::Ident(_)) && !p1.nl && (!(for_head && of) || p2.t == T::P("="));
+            return Ok(ok.then_some(VarKind::Using));
+        }
+        if self.is_name("await") && self.ctx.in_async {
+            let (p1, p2) = self.peek2()?;
+            let ok = is_ident(&p1, "using") && !p1.nl && matches!(p2.t, T::Ident(_)) && !p2.nl;
+            return Ok(ok.then_some(VarKind::AwaitUsing));
+        }
+        Ok(None)
+    }
+
     fn is(&self, p: &str) -> bool {
         matches!(self.tok.t, T::P(x) if x == p)
     }
@@ -364,6 +397,10 @@ impl Parser {
             }
             T::Kw("class") => Ok(Stmt::Class(self.class(true)?)),
             T::Kw("const") => self.lexical_decl(VarKind::Const),
+            T::Ident(n) if matches!(&**n, "using" | "await") => match self.using_kind(false)? {
+                Some(kind) => self.using_decl(kind),
+                None => self.statement(),
+            },
             T::Ident(n) if &**n == "let" && !self.tok.escaped => {
                 let p = self.peek()?;
                 if matches!(p.t, T::Ident(_) | T::P("[") | T::P("{"))
@@ -397,6 +434,49 @@ impl Parser {
         let decls = self.declarators(kind)?;
         self.semi()?;
         Ok(Stmt::Var(kind, decls, line))
+    }
+
+    /// `using` / `await using` declarations: identifiers only, each with
+    /// an initializer.
+    fn using_decl(&mut self, kind: VarKind) -> R<Stmt> {
+        let line = self.tok.line;
+        self.bump()?;
+        if kind == VarKind::AwaitUsing {
+            self.bump()?;
+            if self.module && !self.ctx.in_func {
+                self.has_tla = true;
+            }
+        }
+        let decls = self.using_declarators()?;
+        self.semi()?;
+        Ok(Stmt::Var(kind, decls, line))
+    }
+
+    fn using_declarators(&mut self) -> R<Vec<Declarator>> {
+        let mut v = Vec::new();
+        loop {
+            let target = self.using_binding()?;
+            if !self.eat("=")? {
+                return Err(self.err("Missing initializer in using declaration"));
+            }
+            let init = Some(self.assignment()?);
+            v.push(Declarator { target, init });
+            if !self.eat(",")? {
+                break;
+            }
+        }
+        Ok(v)
+    }
+
+    fn using_binding(&mut self) -> R<Pattern> {
+        if self.is_name("let") {
+            return Err(self.err("let is disallowed as a lexically bound name"));
+        }
+        if self.is("[") || self.is("{") {
+            return Err(self.err("Unexpected binding pattern in using declaration"));
+        }
+        let line = self.tok.line;
+        Ok(Pattern::Ident(self.binding_ident()?, line))
     }
 
     fn declarators(&mut self, kind: VarKind) -> R<Vec<Declarator>> {
@@ -666,13 +746,26 @@ impl Parser {
                     None
                 }
             } else {
-                None
+                self.using_kind(true)?
             };
             if let Some(kind) = decl_kind {
                 self.bump()?;
-                let target = self.binding_target()?;
+                if kind == VarKind::AwaitUsing {
+                    self.bump()?;
+                    if self.module && !self.ctx.in_func {
+                        self.has_tla = true;
+                    }
+                }
+                let target = if kind.is_using() {
+                    self.using_binding()?
+                } else {
+                    self.binding_target()?
+                };
                 if self.is_name("of") || self.is_kw("in") {
                     let of = self.is_name("of");
+                    if kind.is_using() && !of {
+                        return Err(self.err("for-in loops can't declare a using binding"));
+                    }
                     self.bump()?;
                     let right = if of {
                         self.with_in(|p| p.assignment())?
@@ -714,7 +807,11 @@ impl Parser {
                     init: first_init,
                 }];
                 while self.eat(",")? {
-                    let t = self.binding_target()?;
+                    let t = if kind.is_using() {
+                        self.using_binding()?
+                    } else {
+                        self.binding_target()?
+                    };
                     let i = if self.eat("=")? {
                         Some(self.assignment()?)
                     } else {
@@ -723,6 +820,9 @@ impl Parser {
                     decls.push(Declarator { target: t, init: i });
                 }
                 self.no_in = save;
+                if kind.is_using() && decls.iter().any(|d| d.init.is_none()) {
+                    return Err(self.err("Missing initializer in using declaration"));
+                }
                 init = Some(ForInit::Var(kind, decls));
             } else {
                 let save = self.no_in;
@@ -837,7 +937,11 @@ impl Parser {
                 if self.tok.t == T::Eof {
                     return Err(self.unexpected());
                 }
-                body.push(self.statement_list_item()?);
+                let st = self.statement_list_item()?;
+                if matches!(&st, Stmt::Var(k, ..) if k.is_using()) {
+                    return Err(self.err("using declarations are not allowed in a case clause"));
+                }
+                body.push(st);
             }
             cases.push(Case { test, body });
         }
@@ -2691,7 +2795,7 @@ impl Parser {
         for st in body {
             let mut lex: Vec<Name> = Vec::new();
             match st {
-                Stmt::Var(VarKind::Let | VarKind::Const, decls, _) => decls
+                Stmt::Var(k, decls, _) if *k != VarKind::Var => decls
                     .iter()
                     .for_each(|d| crate::compiler::pattern_names(&d.target, &mut lex)),
                 Stmt::Function(f) => lex.extend(f.name.clone()),

@@ -32,7 +32,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 | `src/builtins/base64.rs` | `Uint8Array` base64 and hex: `fromBase64`/`fromHex`, `toBase64`/`toHex`, `setFromBase64`/`setFromHex` |
 | `src/binary.rs` | binary data: ArrayBuffer storage (`Vec<u8>`, detach, resizable), typed array and DataView records, element encoding (clamping, Float32, Float16), canonical numeric index strings, the integer-indexed exotic behaviour `props.rs` calls |
 | `src/builtins/*.rs` | Object, Function, Array, String, Number, BigInt, Boolean, Symbol, errors, Math, JSON, Date, Map/Set/Weak*, Reflect, ArrayBuffer, DataView, typed arrays, iterators, globals |
-| `src/prelude.rs`, `src/prelude.js` | the self-hosted standard library |
+| `src/prelude.rs`, `src/prelude.js` | the self-hosted standard library, including the `using` helpers, `DisposableStack` and `AsyncDisposableStack` |
 | `src/stack.rs` | native stack guard: deep nesting becomes "Maximum call stack size exceeded", never an abort |
 | `src/fxhash.rs` | fast hasher for internal maps |
 | `src/bin/kelp.rs` | CLI: REPL, `file.js`, `main.mjs` / `--module`, `-e`, `--dump-ast`, `--dump-bytecode` |
@@ -46,9 +46,12 @@ assert_eq!(vm.display(&v), "2,4,6");
 iteration, destructuring, optional chaining, RegExp, Map/Set/WeakRef,
 Date, Reflect, **BigInt**, **ArrayBuffer** (resizable, `transfer`),
 **iterator helpers** (`Iterator`, `Iterator.from`/`concat`, `map`/`filter`/`take`/`drop`/`flatMap`/`reduce`/…), **DataView** and the typed arrays (Int8 to Float64, Uint8Clamped, Float16,
-BigInt64 and BigUint64), **ES modules**, the `with` statement, and direct
+BigInt64 and BigUint64), **ES modules**, the `with` statement, direct
 and indirect `eval` with their full scoping rules (sloppy `var` hoisting
-into the caller, Annex B included).
+into the caller, Annex B included), and **explicit resource management**:
+`using` and `await using` (blocks, function bodies, `for` and `for-of`
+heads, module top level), `Symbol.dispose`/`Symbol.asyncDispose`,
+`DisposableStack`, `AsyncDisposableStack` and `SuppressedError`.
 
 **Documented deviations:**
 - Proxy (with `Proxy.revocable`) and Reflect are complete (`builtins/proxy.rs`); no SharedArrayBuffer, Atomics, Intl or Temporal;
@@ -58,6 +61,30 @@ into the caller, Annex B included).
 **Conformance:** 99.0% of runnable test262 files; see
 [`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered
 by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
+
+## `using` declarations
+
+`using x = v` / `await using x = v` are `const` bindings (`VarKind::Using`,
+`AwaitUsing`; identifiers only, an initializer is required). The compiler
+gives every statement list that declares one (`Gen::stmts`) and every
+`for`/`for-of` head a hidden local that holds the scope's resource list
+(`Ctl::Using`, like a `try`/`finally` entry):
+- `UsingAdd` registers the value (the `Symbol.dispose` method is read once,
+  `null` and `undefined` are skipped);
+- every way out runs the disposal: falling off the end (`Dispose`), a throw
+  (`DisposeErr`: dispose, then rethrow, chaining a `SuppressedError` when a
+  disposer throws too), and `break`/`continue`/`return` (`unwind_to`);
+- a generator's `return()` is a normal exit, not an error;
+- in a scope with `await using`, `DisposeAsync`/`DisposeAsyncErr` return a
+  promise that the compiler awaits, and skip the await when no async
+  resource was added (a scope whose `await using` never ran doesn't await).
+
+The three helpers (`addResource`, `disposeSync`, `disposeAsync`) are in
+`prelude.js` and are registered with `setUsingHelpers`; the stacks share
+them. Early errors: `using` is rejected at the top level of scripts and
+eval code, in `switch` clauses, in `for-in`, without an initializer and
+with patterns (`early.rs`, `parser.rs`: `using_kind`). Tests:
+`tests/js/using.js`, `tests/modules/using.mjs`.
 
 ## Embedding rules
 

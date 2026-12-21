@@ -98,6 +98,8 @@ pub fn install(vm: &mut Vm) {
         ("replace", vm.sym.replace.clone()),
         ("search", vm.sym.search.clone()),
         ("split", vm.sym.split.clone()),
+        ("dispose", vm.sym.dispose.clone()),
+        ("asyncDispose", vm.sym.async_dispose.clone()),
     ];
     for (n, s) in wk {
         vm.constant(ctor, n, Value::Sym(s));

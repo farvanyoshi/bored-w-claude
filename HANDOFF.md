@@ -68,6 +68,7 @@ work branch from `main` and open a new PR for the next stage.
 | PR #7 | stage 4: kelp conformance round 1 (early-error pass `early.rs`, reserved words, strict-mode literal rules; test262 82.5% → 89.6%) and the first audit fixes (failure report, generator start-up, generated Unicode tables; 92.9%) |
 | `claude/kelp-bigint-stacked` | kelp: BigInt (own arbitrary-precision integers in `bigint.rs`), BigInt64Array/BigUint64Array, DataView BigInt methods, on top of Proxy, `with` and direct eval; test262 97.4% → 97.9% (§4.7) |
 | `claude/kelp-completion-values` | kelp: statement completion values (UpdateEmpty) in eval and script code; test262 97.9% → 98.1%, +57 files (§4.7) |
+| `claude/w1-using` | kelp: explicit resource management: `using`/`await using`, `Symbol.dispose`/`asyncDispose`, `DisposableStack`, `AsyncDisposableStack`, `SuppressedError`; test262 +423 files (§4.7) |
 | `claude/stage6-webp` | stage 6, WebP: a from-scratch decoder in `cs-codec/src/webp/` (VP8 lossy, VP8L lossless, `ALPH`, `VP8X`, `ANMF` animation), byte-identical to `dwebp`; `image/webp` in the image `Accept` header; `<picture>` source selection by `type`; the cs-fuzz `webp` target (§4.6) |
 | `claude/stage6-svg` | stage 6, SVG: gradients, clip paths, `use`/`symbol` (sprite sheets), dashes, text from glyph outlines; SVG as an image (`<img>`, CSS backgrounds, `data:` URLs) through a small XML parser and `cs_paint::SvgImage`, drawn at the size it is shown (§4.6) |
 | PR #8 to #11, and part 4 | the verification pass: everything above checked again, findings F1 to F94, most fixed ([`VERIFICATION.md`](VERIFICATION.md)); the open ones are in §4.10 |
@@ -84,7 +85,7 @@ Stage 6 is done: SVG (§4.6 item 4) and WebP (item 5).**
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **99.0%** of 41,903 runnable
+**test262** (test262 `91c70759`): **99.0%** of 42,326 runnable
 files, 0 crashes, 0 timeouts.
 - built-ins 99.5%, language 98.7%, annexB 98.7%;
 - module-code 98.9%, top-level-await 98.4%, dynamic-import 98.7%;
@@ -1249,10 +1250,34 @@ has every cause):
   receiver as the spec says. Tests: `tests/js/iterator_helpers.js`. Still
   skipped: `iterator-chunking`, `iterator-includes`,
   `Iterator.prototype.join`.
+- **Explicit resource management (done, +423 files, `statements/using` and
+  `await-using` 100%).** Design (details in `crates/kelp/README.md`):
+  - parser: `VarKind::Using`/`AwaitUsing` (`is_const`, `is_using`); `using x`
+    and `await using x` need the binding on the same line (`using_kind`; in a
+    `for` head `using of` is an identifier unless `=` follows); identifiers
+    only, initializer required. `early.rs` rejects them at the top level of
+    scripts and eval code; the parser rejects them in `switch` clauses and
+    `for-in`. An `await using` at the top level of a module makes it async.
+  - compiler: a statement list with a `using` declaration, and a `for` or
+    `for-of` head with one, get a hidden local holding the resource list and
+    a `Ctl::Using` entry (`using_begin`/`using_end`, `unwind_to`), so
+    `break`, `continue`, `return` and throws all dispose, in reverse order.
+    Ops: `UsingAdd`, `Dispose`, `DisposeErr`, `DisposeAsync`,
+    `DisposeAsyncErr` (the last two push a promise for the compiler to
+    `Await`, or jump past the await when nothing is async). A generator's
+    return marker leaves through `DisposeErr` as a normal exit.
+  - library (`prelude.js`): `addResource`, `disposeSync`, `disposeLoop` (the
+    spec's DisposeResources with its needsAwait/hasAwaited rule), the two
+    stacks (private fields as the internal slots), and
+    `%IteratorPrototype%[@@dispose]`, `%AsyncIteratorPrototype%[@@asyncDispose]`.
+    `SuppressedError` is native (`builtins/error.rs`); the helpers reach the
+    VM through `Intrinsics::using_*`.
+  - left: the 7 cross-realm files stay skipped; each `await using` scope
+    costs a few extra microtask ticks over the spec (the async helper's own
+    promise is awaited), which no test262 file observes.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
-  `crates/kelp/src/bin/test262.rs`: SharedArrayBuffer, Atomics,
-  explicit resource management, Temporal, Intl. Remove a
-  feature from that list when you implement it.
+  `crates/kelp/src/bin/test262.rs`: SharedArrayBuffer, Atomics, Temporal,
+  Intl. Remove a feature from that list when you implement it.
 
 After each round, regenerate and commit the results:
 
