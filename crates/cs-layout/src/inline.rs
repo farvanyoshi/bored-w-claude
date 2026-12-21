@@ -858,7 +858,12 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
             }
             // a text area and a progress bar have no text baseline: the
             // bottom margin edge
-            BoxKind::Control(crate::Control::TextArea(_) | crate::Control::Progress(_)) => None,
+            BoxKind::Control(
+                crate::Control::TextArea(_)
+                | crate::Control::Progress(_)
+                | crate::Control::Meter(..)
+                | crate::Control::Range(_),
+            ) => None,
             // inline math sits on its math baseline
             BoxKind::Math => {
                 let m = crate::block::math_out(self.ctx, b);

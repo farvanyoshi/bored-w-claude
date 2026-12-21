@@ -26,7 +26,7 @@ use cs_css::Color as CssColor;
 use cs_dom::NodeId;
 use cs_font::{FontDb, FontSpec, LineMetrics};
 use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
-use cs_layout::{Control, FragKind, Fragment, LayoutResult, Rect, Xf};
+use cs_layout::{Control, FragKind, Fragment, LayoutResult, MeterZone, Rect, Xf};
 
 pub mod svg_image;
 pub mod svg_layer;
@@ -1623,6 +1623,70 @@ impl<'a, 'c> Painter<'a, 'c> {
                     let fill = RectF::new(inner.x, inner.y, inner.w * done, inner.h);
                     self.canvas
                         .fill_rounded_rect(fill, [(rad - t).max(0.0); 4], accent);
+                    self.canvas.pop_clip();
+                }
+            }
+            Control::Color(c) => {
+                let a = (255.0 * st.alpha) as u8;
+                let edge = Color::rgba(118, 118, 118, a);
+                let r = cb;
+                self.canvas
+                    .fill_rounded_rect(r, [3.0 * self.o.scale; 4], edge);
+                let t = self.o.scale.round().max(1.0);
+                let r1 = r.inset(t, t, t, t);
+                self.canvas.fill_rounded_rect(
+                    r1,
+                    [2.0 * self.o.scale; 4],
+                    Color::rgba(239, 239, 239, a),
+                );
+                // the swatch: a 1px grey frame round the value colour
+                let (dx, dy) = (4.0 * self.o.scale, 4.0 * self.o.scale);
+                let sw = r1.inset(dy, dx, dy, dx);
+                if !sw.is_empty() {
+                    self.canvas.fill_rect(sw, Color::rgba(119, 119, 119, a));
+                    let sw1 = sw.inset(t, t, t, t);
+                    self.canvas.fill_rect(
+                        sw1,
+                        Color::rgba(c.r, c.g, c.b, (c.a as f32 * st.alpha) as u8),
+                    );
+                }
+            }
+            Control::Range(frac) => {
+                let a = (255.0 * st.alpha) as u8;
+                let sc = self.o.scale;
+                let (th, tr) = (4.0 * sc, 8.0 * sc);
+                let ty = cb.y + (cb.h - th) / 2.0;
+                let cx = cb.x + tr + (cb.w - 2.0 * tr).max(0.0) * frac.clamp(0.0, 1.0);
+                let track = RectF::new(cb.x, ty, cb.w, th);
+                self.canvas
+                    .fill_rounded_rect(track, [th / 2.0; 4], Color::rgba(185, 185, 185, a));
+                let done = RectF::new(cb.x, ty, cx - cb.x, th);
+                self.canvas.fill_rounded_rect(done, [th / 2.0; 4], accent);
+                let thumb = RectF::new(cx - tr, cb.y + (cb.h - 2.0 * tr) / 2.0, 2.0 * tr, 2.0 * tr);
+                self.canvas.fill_rounded_rect(thumb, [tr; 4], accent);
+            }
+            Control::Meter(frac, zone) => {
+                let a = (255.0 * st.alpha) as u8;
+                let edge = Color::rgba(118, 118, 118, a);
+                self.canvas
+                    .fill_rounded_rect(cb, [2.0 * self.o.scale; 4], edge);
+                let t = self.o.scale.round().max(1.0);
+                let inner = cb.inset(t, t, t, t);
+                self.canvas
+                    .fill_rounded_rect(inner, [t; 4], Color::rgba(239, 239, 239, a));
+                let fill = match zone {
+                    MeterZone::Optimum => Color::rgba(30, 168, 60, a),
+                    MeterZone::Suboptimal => Color::rgba(255, 196, 0, a),
+                    MeterZone::EvenLessGood => Color::rgba(230, 60, 50, a),
+                };
+                let w = inner.w * frac.clamp(0.0, 1.0);
+                if w > 0.0 && !inner.is_empty() {
+                    self.canvas.push_clip(inner.round_out());
+                    self.canvas.fill_rounded_rect(
+                        RectF::new(inner.x, inner.y, w, inner.h),
+                        [t; 4],
+                        fill,
+                    );
                     self.canvas.pop_clip();
                 }
             }

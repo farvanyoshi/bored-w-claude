@@ -18,8 +18,14 @@
 //!   content stretch vertically, symmetric about the math axis; with no
 //!   MATH table to pick glyph variants from they are drawn as strokes.
 //!
+//! * `mtable`/`mtr`/`mtd`: a grid, columns as wide as their widest cell,
+//!   cells centred, rows on a shared baseline, the table centred on the
+//!   math axis; `columnspacing`/`rowspacing` (first value only);
+//! * `munder`, `mover`, `munderover`: scripts centred under or over the
+//!   base; `accent`/`accentunder` keep the script at full size and tight.
+//!
 //! Not done: horizontal stretching (accents, arrows), large operators and
-//! limits, `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects,
+//! `movablelimits`, table alignment attributes, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects,
 //! `mathvariant`, `dir=rtl`, margins on math elements.
 
 use std::sync::Arc;
@@ -102,6 +108,9 @@ enum MK {
         axis: f32,
         rule: f32,
     },
+    /// Parts placed by hand (`mtable`, `mtr`, `munder`, `mover`): each is
+    /// (part, x from the content's left, baseline shift down).
+    Stack(Vec<(M, f32, f32)>),
     Scripts {
         base: Box<M>,
         sub: Option<(Box<M>, f32)>,
@@ -254,6 +263,11 @@ fn emit(m: &M, x: f32, base: f32, items: &mut Vec<SvgItem>) -> Fragment {
             });
         }
         MK::Space => {}
+        MK::Stack(parts) => {
+            for (k, dx, dy) in parts {
+                f.children.push(emit(k, ix + dx, base + dy, items));
+            }
+        }
         MK::Frac {
             num,
             den,
@@ -446,6 +460,12 @@ impl Lay<'_, '_> {
             "msup" | "msub" | "msubsup" if self.nonempty_children(el) >= 2 => {
                 self.scripts(el, style, &fi, tag, env1)
             }
+            "mtable" => self.table(el, style, &fi, env1),
+            "munder" | "mover" | "munderover"
+                if self.nonempty_children(el) >= if tag == "munderover" { 3 } else { 2 } =>
+            {
+                self.limits(el, style, &fi, tag, env1)
+            }
             "msqrt" => self.sqrt(el, style, &fi, env1),
             "mroot" if self.nonempty_children(el) >= 2 => self.root(el, style, &fi, env1),
             _ => {
@@ -591,6 +611,167 @@ impl Lay<'_, '_> {
             asc,
             desc,
         )
+    }
+
+    /// `mtable`: columns as wide as their widest cell, cells centred, rows
+    /// on a shared baseline; the table's middle sits on the math axis.
+    fn table(&mut self, el: NodeId, style: Arc<ComputedStyle>, fi: &FontInfo, env: Env) -> M {
+        let env = Env {
+            displaystyle: false,
+            ..env
+        };
+        let em = style.font_size;
+        let rows_el: Vec<NodeId> = self
+            .ctx
+            .doc
+            .element_children(el)
+            .filter(|&c| {
+                self.ctx
+                    .styles
+                    .get(c)
+                    .is_some_and(|s| s.display != cs_css::style::Display::None)
+            })
+            .collect();
+        // each row: (mtr node and style, laid-out cells)
+        let mut rows: Vec<(NodeId, Arc<ComputedStyle>, Vec<M>)> = Vec::new();
+        for r in rows_el {
+            let Some(rs) = self.eff_style(r, env.scale) else {
+                continue;
+            };
+            let cells = match self.ctx.doc.tag(r) {
+                Some("mtr" | "mlabeledtr") => self.children(
+                    r,
+                    Env {
+                        depth: env.depth + 1,
+                        ..env
+                    },
+                ),
+                _ => self.element(r, env, (0, 1)).into_iter().collect(),
+            };
+            rows.push((r, rs, cells));
+        }
+        let ncols = rows.iter().map(|r| r.2.len()).max().unwrap_or(0);
+        let mut colw = vec![0.0f32; ncols];
+        for (_, _, cells) in &rows {
+            for (i, c) in cells.iter().enumerate() {
+                colw[i] = colw[i].max(c.w);
+            }
+        }
+        let attr_len = |n: &str, d: f32| {
+            self.ctx
+                .doc
+                .attr(el, n)
+                .and_then(|v| v.split_whitespace().next().and_then(|v| length(v, em, fi)))
+                .unwrap_or(d)
+        };
+        let cgap = attr_len("columnspacing", 0.0);
+        let rgap = attr_len("rowspacing", 0.0);
+        let width: f32 = colw.iter().sum::<f32>() + cgap * ncols.saturating_sub(1) as f32;
+        // rows: baseline-aligned cells
+        let mut laid: Vec<M> = Vec::new();
+        for (r, rs, cells) in rows {
+            let asc = cells.iter().map(|c| c.asc).fold(0.0, f32::max);
+            let desc = cells.iter().map(|c| c.desc).fold(0.0, f32::max);
+            let mut x = 0.0;
+            let mut parts = Vec::new();
+            for (i, c) in cells.into_iter().enumerate() {
+                let dx = x + (colw[i] - c.w) / 2.0;
+                x += colw[i] + cgap;
+                parts.push((c, dx, 0.0));
+            }
+            laid.push(wrap(r, rs, MK::Stack(parts), width, asc, desc));
+        }
+        let h: f32 = laid.iter().map(|r| r.asc + r.desc).sum::<f32>()
+            + rgap * laid.len().saturating_sub(1) as f32;
+        let axis = fi.m.x_height / 2.0;
+        let (asc, desc) = (h / 2.0 + axis, h / 2.0 - axis);
+        let mut top = 0.0;
+        let mut parts = Vec::new();
+        for r in laid {
+            let dy = top + r.asc - asc;
+            top += r.asc + r.desc + rgap;
+            parts.push((r, 0.0, dy));
+        }
+        wrap(el, style, MK::Stack(parts), width, asc, desc)
+    }
+
+    /// `munder`, `mover`, `munderover`: scripts centred under or over the
+    /// base. An `accent` over-script keeps the base's size and sits tight.
+    fn limits(
+        &mut self,
+        el: NodeId,
+        style: Arc<ComputedStyle>,
+        fi: &FontInfo,
+        tag: &str,
+        env: Env,
+    ) -> M {
+        let kids: Vec<NodeId> = self
+            .ctx
+            .doc
+            .element_children(el)
+            .filter(|&c| {
+                self.ctx
+                    .styles
+                    .get(c)
+                    .is_some_and(|s| s.display != cs_css::style::Display::None)
+            })
+            .collect();
+        let flag = |n: &str| {
+            self.ctx
+                .doc
+                .attr(el, n)
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        };
+        let (under_el, over_el) = match tag {
+            "munder" => (Some(kids[1]), None),
+            "mover" => (None, Some(kids[1])),
+            _ => (Some(kids[1]), Some(kids[2])),
+        };
+        let (accent_u, accent_o) = (flag("accentunder"), flag("accent"));
+        let script = |accent: bool| Env {
+            scale: if accent {
+                env.scale
+            } else {
+                env.scale * SCRIPT_SCALE
+            },
+            displaystyle: false,
+            ..env
+        };
+        let Some(base) = self.element(kids[0], env, (0, 1)) else {
+            return wrap(el, style, MK::Row(Vec::new()), 0.0, 0.0, 0.0);
+        };
+        let under = under_el.and_then(|k| self.element(k, script(accent_u), (0, 1)));
+        let over = over_el.and_then(|k| self.element(k, script(accent_o), (0, 1)));
+        let gap = |accent: bool| if accent { 0.0 } else { 0.11 * style.font_size };
+        let _ = fi;
+        let inner = [Some(&base), under.as_ref(), over.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|m| m.w)
+            .fold(0.0, f32::max);
+        let (mut asc, mut desc) = (base.asc, base.desc);
+        let (mut up, mut down) = (0.0, 0.0);
+        if let Some(o) = &over {
+            up = base.asc + gap(accent_o) + o.desc;
+            asc = up + o.asc;
+        }
+        if let Some(u) = &under {
+            down = base.desc + gap(accent_u) + u.asc;
+            desc = down + u.desc;
+        }
+        let mut parts = Vec::new();
+        let bw = base.w;
+        parts.push((base, (inner - bw) / 2.0, 0.0));
+        if let Some(o) = over {
+            parts.push((o, 0.0, -up));
+        }
+        if let Some(u) = under {
+            parts.push((u, 0.0, down));
+        }
+        for p in parts.iter_mut().skip(1) {
+            p.1 = (inner - p.0.w) / 2.0;
+        }
+        wrap(el, style, MK::Stack(parts), inner, asc, desc)
     }
 
     fn scripts(
