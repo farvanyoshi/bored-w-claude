@@ -21,6 +21,7 @@ use cs_net::http::Request;
 use cs_net::url::Url;
 use cs_paint::{PaintOptions, Raster};
 
+use crate::anim::{Animation, Player, FRAME_BUDGET};
 use crate::fetch::{FetchOutcome, FetchPlan, FetchSpec, Step};
 use crate::Decoder;
 
@@ -602,6 +603,8 @@ pub(crate) struct Page {
     pub styles: Option<StyleMap>,
     pub layout: LayoutResult,
     pub images: HashMap<String, Img>,
+    /// Animated images by URL: one player for every use of the image.
+    pub anims: HashMap<String, Player>,
     pub img_nodes: HashMap<NodeId, (String, f32)>,
     pub bg_urls: HashMap<String, String>,
     pub reqs: HashMap<u64, Res>,
@@ -841,6 +844,7 @@ impl Page {
             styles: None,
             layout: LayoutResult::empty(),
             images: HashMap::new(),
+            anims: HashMap::new(),
             img_nodes: HashMap::new(),
             bg_urls: HashMap::new(),
             reqs: HashMap::new(),
@@ -1374,7 +1378,8 @@ impl Page {
                     self.layout_dirty = true;
                 }
                 Ok(r) if r.ok() && !r.body.is_empty() => {
-                    let did = decoder.submit(r.body);
+                    let did =
+                        decoder.submit(r.body, FRAME_BUDGET.saturating_sub(self.anim_bytes()));
                     self.decodes.insert(did, url.clone());
                     self.images.insert(url, Img::Decoding);
                     self.total += 1;
@@ -1392,20 +1397,31 @@ impl Page {
     pub fn on_decoded(
         &mut self,
         id: u64,
-        result: Result<cs_codec::RgbaImage, String>,
+        result: Result<crate::anim::Decoded, String>,
     ) -> Option<String> {
         let url = self.decodes.remove(&id)?;
         self.done += 1;
         let (entry, warn) = match result {
-            Ok(img) if img.width > 0 && img.height > 0 => (
-                Img::Loaded(Arc::new(Raster {
-                    width: img.width,
-                    height: img.height,
-                    rgba: img.data,
-                    svg: None,
-                })),
-                None,
-            ),
+            Ok(d) if d.image.width > 0 && d.image.height > 0 => {
+                if let Some(a) = d.anim {
+                    let a = Arc::new(Animation::new(a));
+                    // the budget is shared by the page's animations: one
+                    // that does not fit stays on its first frame
+                    if self.anim_bytes() + a.bytes <= FRAME_BUDGET {
+                        self.anims.insert(url.clone(), Player::new(a));
+                    }
+                }
+                let img = d.image;
+                (
+                    Img::Loaded(Arc::new(Raster {
+                        width: img.width,
+                        height: img.height,
+                        rgba: img.data,
+                        svg: None,
+                    })),
+                    None,
+                )
+            }
             Ok(_) => (Img::Failed, Some(format!("Empty image: {url}"))),
             Err(e) => (
                 Img::Failed,
@@ -1415,6 +1431,55 @@ impl Page {
         self.images.insert(url, entry);
         self.layout_dirty = true;
         warn
+    }
+
+    /// Bytes of animation frames held.
+    pub fn anim_bytes(&self) -> usize {
+        self.anims.values().map(Player::bytes).sum()
+    }
+
+    /// Move animations on to the frames due at `now`. Only images inside the
+    /// viewport (CSS px, `vw` x `vh` at the scroll position) of an `active`
+    /// tab play; the others are frozen. Returns whether a frame changed (the
+    /// page then needs a repaint).
+    pub fn anim_tick(&mut self, now: u64, active: bool, vw: f32, vh: f32) -> bool {
+        if self.anims.is_empty() {
+            return false;
+        }
+        let mut visible: HashSet<&str> = HashSet::new();
+        if active {
+            let (x0, y0) = (self.scroll_x, self.scroll_y);
+            let nodes = &self.img_nodes;
+            let anims = &self.anims;
+            self.layout.walk(&mut |f| {
+                let Some((u, _)) = f.node.and_then(|n| nodes.get(&n)) else {
+                    return;
+                };
+                if anims.contains_key(u)
+                    && f.rect.x < x0 + vw
+                    && f.rect.x + f.rect.w > x0
+                    && f.rect.y < y0 + vh
+                    && f.rect.y + f.rect.h > y0
+                {
+                    visible.insert(u.as_str());
+                }
+            });
+        }
+        let mut changed = false;
+        for (u, p) in self.anims.iter_mut() {
+            if p.step(now, visible.contains(u.as_str())) {
+                self.images.insert(u.clone(), Img::Loaded(p.frame()));
+                changed = true;
+            }
+        }
+        self.paint_dirty |= changed;
+        changed
+    }
+
+    /// When (on the frame clock) an animation needs the next repaint. None
+    /// for static images, hidden or off-screen ones and finished ones.
+    pub fn anim_next_due(&self) -> Option<u64> {
+        self.anims.values().filter_map(Player::next_due).min()
     }
 
     fn sheet_order(&self) -> Vec<usize> {

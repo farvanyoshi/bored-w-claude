@@ -8,6 +8,7 @@
 //! kelp engine (`js`): one VM per document, a DOM self-hosted in
 //! `js/dom.js`, terminal input dispatched as DOM events.
 
+mod anim;
 mod cors;
 mod fetch;
 mod js;
@@ -58,7 +59,7 @@ pub(crate) struct Shared {
     pub storage: Arc<Mutex<storage::Store>>,
 }
 
-pub type DecodeResult = (u64, Result<cs_codec::RgbaImage, String>);
+pub(crate) type DecodeResult = (u64, Result<anim::Decoded, String>);
 
 thread_local! {
     /// This thread catches its own panics (a worker).
@@ -75,14 +76,14 @@ pub fn panic_is_contained() -> bool {
 
 /// Image decoding on worker threads (large JPEGs take 100+ ms).
 pub(crate) struct Decoder {
-    tx: Mutex<Option<Sender<(u64, Vec<u8>)>>>,
+    tx: Mutex<Option<Sender<(u64, Vec<u8>, usize)>>>,
     results: Arc<Mutex<Vec<DecodeResult>>>,
     next: Mutex<u64>,
 }
 
 impl Decoder {
     pub fn new(threads: usize, waker: Waker) -> Decoder {
-        let (tx, rx) = channel::<(u64, Vec<u8>)>();
+        let (tx, rx) = channel::<(u64, Vec<u8>, usize)>();
         let rx = Arc::new(Mutex::new(rx));
         let results = Arc::new(Mutex::new(Vec::new()));
         for i in 0..threads.max(1) {
@@ -95,11 +96,11 @@ impl Decoder {
                     CONTAINED.with(|c| c.set(true));
                     loop {
                         let job = cs_net::lock(&rx).recv();
-                        let Ok((id, bytes)) = job else { break };
+                        let Ok((id, bytes, budget)) = job else { break };
                         // a decoder panic on a hostile image fails that
                         // image, not the thread
                         let r = std::panic::catch_unwind(|| {
-                            cs_codec::decode_image(&bytes).map_err(|e| format!("{e:?}"))
+                            anim::decode(&bytes, budget).map_err(|e| format!("{e:?}"))
                         })
                         .unwrap_or_else(|p| {
                             Err(format!(
@@ -120,14 +121,15 @@ impl Decoder {
         }
     }
 
-    pub fn submit(&self, bytes: Vec<u8>) -> u64 {
+    /// `budget`: bytes of animation frames the image may keep.
+    pub fn submit(&self, bytes: Vec<u8>, budget: usize) -> u64 {
         let id = {
             let mut n = cs_net::lock(&self.next);
             *n += 1;
             *n
         };
         if let Some(tx) = cs_net::lock(&self.tx).as_ref() {
-            let _ = tx.send((id, bytes));
+            let _ = tx.send((id, bytes, budget));
         }
         id
     }

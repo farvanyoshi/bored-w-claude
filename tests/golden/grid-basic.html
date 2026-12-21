@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><link rel=stylesheet href=base.css>
+<title>grid-basic</title>
+<style>.g{display:grid;gap:6px;border:1px solid #888;padding:4px;margin-bottom:8px}.g>div{background:#9cf;border:1px solid #036;padding:3px}</style>
+<div class=g style="grid-template-columns:60px 1fr 2fr"><div>a</div><div>b</div><div>c</div><div>d</div><div style="grid-column:span 2">e span 2</div></div>
+<div class=g style="grid-template-columns:repeat(3,1fr);grid-template-rows:30px 50px"><div>1</div><div style="grid-row:span 2">2 tall</div><div>3</div><div>4</div><div>5</div></div>
+<div class=g style="grid-template-columns:auto auto;justify-items:center;align-items:end"><div>x</div><div style="height:40px">y</div></div>
