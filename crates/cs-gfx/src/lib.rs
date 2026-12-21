@@ -225,6 +225,59 @@ pub struct Canvas<'a> {
     clips: Vec<Rect>,
 }
 
+/// The pixels under a rounded clip's corners, from
+/// [`Canvas::begin_rounded_clip`].
+pub struct CornerSave {
+    r: RectF,
+    rx: [f32; 4],
+    ry: [f32; 4],
+    boxes: [Rect; 4],
+    saved: Vec<Vec<u8>>,
+}
+
+/// The coverage (0..=255) of pixel (`x`, `y`) by the rounded rectangle `r`
+/// with elliptical corners `rx`/`ry` (top-left, top-right, bottom-right,
+/// bottom-left): 4x4 supersampled near corners, exact elsewhere.
+fn rrect_cov(r: RectF, rx: &[f32; 4], ry: &[f32; 4], x: i32, y: i32) -> u32 {
+    if r.is_empty() {
+        return 0;
+    }
+    let (px, py) = (x as f32, y as f32);
+    // centre of each corner's ellipse, and whether (sx, sy) is in its box
+    let corner = |sx: f32, sy: f32| -> Option<bool> {
+        let cs = [
+            (r.x + rx[0], r.y + ry[0], -1.0, -1.0),
+            (r.right() - rx[1], r.y + ry[1], 1.0, -1.0),
+            (r.right() - rx[2], r.bottom() - ry[2], 1.0, 1.0),
+            (r.x + rx[3], r.bottom() - ry[3], -1.0, 1.0),
+        ];
+        for (i, (cx, cy, kx, ky)) in cs.into_iter().enumerate() {
+            if rx[i] > 0.0 && ry[i] > 0.0 && (sx - cx) * kx > 0.0 && (sy - cy) * ky > 0.0 {
+                let (dx, dy) = ((sx - cx) / rx[i], (sy - cy) / ry[i]);
+                return Some(dx * dx + dy * dy <= 1.0);
+            }
+        }
+        None
+    };
+    let near = (px < r.x + rx[0].max(rx[3]) + 1.0 || px + 1.0 > r.right() - rx[1].max(rx[2]) - 1.0)
+        && (py < r.y + ry[0].max(ry[1]) + 1.0 || py + 1.0 > r.bottom() - ry[2].max(ry[3]) - 1.0);
+    if !near {
+        let cx = ((x + 1) as f32).min(r.right()) - px.max(r.x);
+        let cy = ((y + 1) as f32).min(r.bottom()) - py.max(r.y);
+        return ((cx * cy).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    }
+    let mut n = 0;
+    for sy in 0..4 {
+        for sx in 0..4 {
+            let (ax, ay) = (px + (sx as f32 + 0.5) / 4.0, py + (sy as f32 + 0.5) / 4.0);
+            let inside = corner(ax, ay)
+                .unwrap_or(ax >= r.x && ax <= r.right() && ay >= r.y && ay <= r.bottom());
+            n += inside as u32;
+        }
+    }
+    n * 255 / 16
+}
+
 impl<'a> Canvas<'a> {
     pub fn new(frame: &'a mut Frame) -> Canvas<'a> {
         let b = frame.bounds();
@@ -401,83 +454,135 @@ impl<'a> Canvas<'a> {
     }
 
     /// Fill a rounded rectangle (radii: top-left, top-right, bottom-right,
-    /// bottom-left; elliptical corners use the same radius on both axes).
+    /// bottom-left; circular corners).
     pub fn fill_rounded_rect(&mut self, r: RectF, radii: [f32; 4], c: Color) {
         if radii.iter().all(|&v| v <= 0.0) {
             return self.fill_rect(r, c);
         }
-        if r.is_empty() || c.a == 0 {
+        let m = (r.w.min(r.h) / 2.0).max(0.0);
+        let rad = radii.map(|v| v.clamp(0.0, m));
+        self.fill_rounded_rect_xy(r, rad, rad, c);
+    }
+
+    /// Fill a rounded rectangle with elliptical corners: `rx` and `ry` are
+    /// the horizontal and vertical radii (same corner order), which must
+    /// already fit the rectangle.
+    pub fn fill_rounded_rect_xy(&mut self, r: RectF, rx: [f32; 4], ry: [f32; 4], c: Color) {
+        self.fill_rounded_ring(r, rx, ry, None, c);
+    }
+
+    /// Fill the rounded rectangle `outer` minus `inner` (a rounded
+    /// rectangle too: `(rect, rx, ry)`), as a border does.
+    pub fn fill_rounded_ring(
+        &mut self,
+        outer: RectF,
+        rx: [f32; 4],
+        ry: [f32; 4],
+        inner: Option<(RectF, [f32; 4], [f32; 4])>,
+        c: Color,
+    ) {
+        if outer.is_empty() || c.a == 0 {
             return;
         }
-        // clamp radii so they fit
-        let maxr = (r.w.min(r.h) / 2.0).max(0.0);
-        let rad: Vec<f32> = radii.iter().map(|&v| v.clamp(0.0, maxr)).collect();
-        let ir = r.round_out().intersect(&self.clip());
+        let ir = outer.round_out().intersect(&self.clip());
         let stride = self.frame.width as usize * 4;
         for y in ir.y..ir.bottom() {
             for x in ir.x..ir.right() {
-                // 4x4 supersampling for the corners, exact coverage elsewhere
-                let px = x as f32;
-                let py = y as f32;
-                let in_corner = |sx: f32, sy: f32| -> bool {
-                    let checks = [
-                        (
-                            r.x + rad[0],
-                            r.y + rad[0],
-                            rad[0],
-                            sx < r.x + rad[0] && sy < r.y + rad[0],
-                        ),
-                        (
-                            r.right() - rad[1],
-                            r.y + rad[1],
-                            rad[1],
-                            sx > r.right() - rad[1] && sy < r.y + rad[1],
-                        ),
-                        (
-                            r.right() - rad[2],
-                            r.bottom() - rad[2],
-                            rad[2],
-                            sx > r.right() - rad[2] && sy > r.bottom() - rad[2],
-                        ),
-                        (
-                            r.x + rad[3],
-                            r.bottom() - rad[3],
-                            rad[3],
-                            sx < r.x + rad[3] && sy > r.bottom() - rad[3],
-                        ),
-                    ];
-                    for (cx, cy, rr, inside) in checks {
-                        if inside && rr > 0.0 {
-                            let dx = sx - cx;
-                            let dy = sy - cy;
-                            return dx * dx + dy * dy <= rr * rr;
-                        }
-                    }
-                    sx >= r.x && sx <= r.right() && sy >= r.y && sy <= r.bottom()
-                };
-                let near_corner = (px < r.x + rad[0].max(rad[3]) + 1.0
-                    || px + 1.0 > r.right() - rad[1].max(rad[2]) - 1.0)
-                    && (py < r.y + rad[0].max(rad[1]) + 1.0
-                        || py + 1.0 > r.bottom() - rad[2].max(rad[3]) - 1.0);
-                let cov = if near_corner {
-                    let mut n = 0;
-                    for sy in 0..4 {
-                        for sx in 0..4 {
-                            if in_corner(px + (sx as f32 + 0.5) / 4.0, py + (sy as f32 + 0.5) / 4.0)
-                            {
-                                n += 1;
-                            }
-                        }
-                    }
-                    n * 255 / 16
-                } else {
-                    let cx = ((x + 1) as f32).min(r.right()) - px.max(r.x);
-                    let cy = ((y + 1) as f32).min(r.bottom()) - py.max(r.y);
-                    ((cx * cy).clamp(0.0, 1.0) * 255.0 + 0.5) as u32
-                };
+                let mut cov = rrect_cov(outer, &rx, &ry, x, y);
+                if let (Some((r, irx, iry)), true) = (&inner, cov > 0) {
+                    cov = cov.saturating_sub(rrect_cov(*r, irx, iry, x, y));
+                }
                 if cov > 0 {
                     let i = y as usize * stride + x as usize * 4;
                     blend(&mut self.frame.pixels[i..i + 4], c, cov);
+                }
+            }
+        }
+    }
+
+    /// Run `draw` (which paints inside `r`'s bounds) and then take back
+    /// what it painted outside the rounded rectangle, anti-aliased: a
+    /// gradient or image clipped to rounded corners.
+    pub fn with_rounded_clip(
+        &mut self,
+        r: RectF,
+        rx: [f32; 4],
+        ry: [f32; 4],
+        draw: impl FnOnce(&mut Canvas),
+    ) {
+        let save = self.begin_rounded_clip(r, rx, ry);
+        draw(self);
+        self.end_rounded_clip(save);
+    }
+
+    /// The first half of [`Self::with_rounded_clip`], for drawing that
+    /// can't be a closure: remember the pixels under the corners.
+    pub fn begin_rounded_clip(&self, r: RectF, rx: [f32; 4], ry: [f32; 4]) -> Option<CornerSave> {
+        if rx.iter().chain(&ry).all(|&v| v <= 0.0) {
+            return None;
+        }
+        let clip = self.clip();
+        let boxes = [
+            RectF::new(r.x, r.y, rx[0], ry[0]),
+            RectF::new(r.right() - rx[1], r.y, rx[1], ry[1]),
+            RectF::new(r.right() - rx[2], r.bottom() - ry[2], rx[2], ry[2]),
+            RectF::new(r.x, r.bottom() - ry[3], rx[3], ry[3]),
+        ]
+        .map(|b| b.round_out().intersect(&clip));
+        let stride = self.frame.width as usize * 4;
+        let saved = boxes
+            .iter()
+            .map(|b| {
+                let mut v = Vec::with_capacity((b.w.max(0) * b.h.max(0)) as usize * 4);
+                for y in b.y..b.bottom() {
+                    let i = y as usize * stride + b.x as usize * 4;
+                    v.extend_from_slice(&self.frame.pixels[i..i + b.w as usize * 4]);
+                }
+                v
+            })
+            .collect();
+        Some(CornerSave {
+            r,
+            rx,
+            ry,
+            boxes,
+            saved,
+        })
+    }
+
+    /// Put back what was painted outside the rounded rectangle.
+    pub fn end_rounded_clip(&mut self, save: Option<CornerSave>) {
+        let Some(CornerSave {
+            r,
+            rx,
+            ry,
+            boxes,
+            saved,
+        }) = save
+        else {
+            return;
+        };
+        let stride = self.frame.width as usize * 4;
+        for (n, b) in boxes.iter().enumerate() {
+            for y in b.y..b.bottom() {
+                for x in b.x..b.right() {
+                    // a pixel two boxes share is restored once
+                    if boxes[..n]
+                        .iter()
+                        .any(|o| x >= o.x && x < o.right() && y >= o.y && y < o.bottom())
+                    {
+                        continue;
+                    }
+                    let cov = rrect_cov(r, &rx, &ry, x, y);
+                    if cov == 255 {
+                        continue;
+                    }
+                    let si = ((y - b.y) as usize * b.w as usize + (x - b.x) as usize) * 4;
+                    let i = y as usize * stride + x as usize * 4;
+                    for k in 0..4 {
+                        let (o, d) = (saved[n][si + k] as i32, self.frame.pixels[i + k] as i32);
+                        self.frame.pixels[i + k] = (o + ((d - o) * cov as i32 + 127) / 255) as u8;
+                    }
                 }
             }
         }
@@ -1120,5 +1225,36 @@ mod tests {
             c.fill_rect(RectF::new(v, 0.0, 4.0, 4.0), Color::BLACK);
             c.fill_rect(RectF::new(0.0, 0.0, v, v), Color::BLACK);
         }
+    }
+
+    #[test]
+    fn elliptical_corners_ring_and_clip() {
+        let white = [255, 255, 255, 255];
+        // a 40x20 box with 20x10 elliptical corners is a full ellipse
+        let r = RectF::new(0.0, 0.0, 40.0, 20.0);
+        let mut f = Frame::filled(40, 20, white);
+        Canvas::new(&mut f).fill_rounded_rect_xy(r, [20.0; 4], [10.0; 4], Color::BLACK);
+        assert_eq!(f.get(20, 10), [0, 0, 0, 255]);
+        assert_eq!(f.get(1, 1), white, "outside the ellipse");
+        assert_eq!(f.get(0, 10)[0], 0, "left tip");
+        // the ring leaves the inner rounded rectangle alone
+        let mut f = Frame::filled(40, 20, white);
+        let inner = r.inset(4.0, 4.0, 4.0, 4.0);
+        Canvas::new(&mut f).fill_rounded_ring(
+            r,
+            [20.0; 4],
+            [10.0; 4],
+            Some((inner, [16.0; 4], [6.0; 4])),
+            Color::BLACK,
+        );
+        assert_eq!(f.get(20, 1), [0, 0, 0, 255], "top band");
+        assert_eq!(f.get(20, 10), white, "hole");
+        // a filled box takes back what lies outside the corners
+        let mut f = Frame::filled(40, 20, white);
+        Canvas::new(&mut f)
+            .with_rounded_clip(r, [20.0; 4], [10.0; 4], |c| c.fill_rect(r, Color::BLACK));
+        assert_eq!(f.get(20, 10), [0, 0, 0, 255]);
+        assert_eq!(f.get(1, 1), white, "corner restored");
+        assert_eq!(f.get(38, 18), white, "corner restored");
     }
 }

@@ -46,7 +46,7 @@ use cs_dom::{Document, NodeId};
 use cs_font::{FontDb, FontSpec, LineMetrics, ShapedRun};
 
 pub use boxes::{ImageState, LBox};
-pub use fragment::{Control, Decoration, FragKind, Fragment, MeterZone, Rect, Xf};
+pub use fragment::{Control, DecoLine, Decoration, FragKind, Fragment, MeterZone, Rect, Xf};
 
 /// The result of laying out a document.
 #[derive(Clone, Debug)]

@@ -17,6 +17,22 @@ It draws backgrounds (colours, gradients, images), borders and radii,
 text with decorations, images (`Raster`), and clipping. All
 drawing goes through `cs-gfx`.
 
+**Radii.** `Painter::radii` resolves the horizontal and vertical radii
+(`25px/12px`) and scales them together to fit the box. Inner edges (the
+padding and content clip, the inner border curve) are the outer radii minus
+the adjacent widths, per axis, so unequal widths keep curved corners. A
+border of one colour and all-solid sides is a `fill_rounded_ring`
+(outer minus inner coverage, whatever the widths). Gradients and
+background images are drawn normally, then `Canvas::with_rounded_clip`
+(or `begin`/`end_rounded_clip`) puts back the pixels outside the rounded
+corners. Not rounded: borders whose sides differ in colour or style,
+`overflow: hidden` and `<img>` clipping.
+
+**Decorations and images.** `text-decoration-style` (solid, double, dotted,
+dashed, wavy), colour and thickness are carried per line in
+`cs_layout::DecoLine` and drawn by `deco_line`. `<img>` follows
+`object-fit` and `object-position`.
+
 `opacity` on an HTML element multiplies the colours of what it paints;
 there is no offscreen group compositing for HTML, so where content inside
 one translucent element overlaps itself it blends differently from
