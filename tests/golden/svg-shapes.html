@@ -1,0 +1,18 @@
+<!doctype html><meta charset=utf-8><link rel=stylesheet href=base.css>
+<title>svg-shapes</title>
+<svg width="384" height="250" viewBox="0 0 384 250" style="border:1px solid #888">
+<rect x="10" y="10" width="80" height="50" rx="8" fill="#9cf" stroke="#036" stroke-width="3"/>
+<circle cx="140" cy="35" r="25" fill="#fc9" stroke="#840" stroke-width="2" stroke-dasharray="6 3"/>
+<ellipse cx="210" cy="35" rx="30" ry="20" fill="#9f9" fill-opacity=".6" stroke="#060"/>
+<line x1="260" y1="10" x2="370" y2="60" stroke="#c00" stroke-width="4" stroke-linecap="round"/>
+<polygon points="20,150 60,80 100,150" fill="#f9c" stroke="#a05"/>
+<polyline points="120,150 150,90 180,140 210,80" fill="none" stroke="#06c" stroke-width="3" stroke-linejoin="round"/>
+<path d="M240 150 C 250 80, 300 80, 310 150 S 360 220, 370 150" fill="none" stroke="#60c" stroke-width="3"/>
+<path d="M20 230 L60 180 L100 230 Z" fill="#cf9" stroke="#480" fill-rule="evenodd"/>
+<defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient>
+<radialGradient id="r"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#06c"/></radialGradient>
+<clipPath id="c"><circle cx="330" cy="205" r="30"/></clipPath></defs>
+<rect x="120" y="180" width="100" height="50" fill="url(#g)"/>
+<circle cx="260" cy="205" r="28" fill="url(#r)"/>
+<rect x="300" y="175" width="60" height="60" fill="#fa0" clip-path="url(#c)"/>
+</svg>

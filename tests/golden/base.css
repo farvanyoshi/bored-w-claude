@@ -1,0 +1,5 @@
+/* Shared by every golden page: one font with fixed metrics, no caret and
+   no animation, so a render depends only on the engine. */
+html { background: #fff; color: #000; }
+body { margin: 8px; font: 14px/18px "DejaVu Sans", sans-serif; caret-color: transparent; }
+*, *::before, *::after { animation: none !important; transition: none !important; }

@@ -1,0 +1,17 @@
+<!doctype html><meta charset=utf-8><link rel=stylesheet href=base.css>
+<title>js-dom</title>
+<style>li{margin:2px 0}li.done{text-decoration:line-through;color:#888}#out{border:1px solid #888;padding:4px;background:#f4f8ff}</style>
+<ul id=list></ul><div id=out></div>
+<script>
+var items=['alpha','beta','gamma','delta'];
+var ul=document.getElementById('list');
+items.forEach(function(t,i){var li=document.createElement('li');li.textContent=(i+1)+'. '+t;if(i%2)li.className='done';ul.appendChild(li);});
+ul.insertBefore(document.createElement('li'),ul.firstChild).innerHTML='<b>inserted</b> via innerHTML';
+ul.removeChild(ul.lastChild);
+var sum=0;for(var i=1;i<=10;i++)sum+=i*i;
+var o=document.getElementById('out');
+o.appendChild(document.createTextNode('sum of squares = '+sum+'; items = '+ul.children.length));
+o.style.borderColor='#c00';o.setAttribute('title','set');
+var m={a:1,b:[1,2,3]};o.insertAdjacentHTML('beforeend','<br><code>'+JSON.stringify(m)+'</code>');
+o.insertAdjacentHTML('beforeend','<br>'+[3,1,2].sort().map(function(x){return x*2}).join(','));
+</script>
