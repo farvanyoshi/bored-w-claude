@@ -3819,6 +3819,7 @@ fn frames_over_the_memory_budget_leave_the_first_frame_still() {
     let d = crate::anim::decode(&gif, 64 * 2).unwrap();
     assert!(d.anim.is_none());
     assert_eq!((d.image.width, d.image.height), (4, 4));
+}
 
 #[test]
 fn svg_markers_paint_at_path_vertices() {
@@ -3839,4 +3840,25 @@ fn svg_markers_paint_at_path_vertices() {
     assert_eq!(px(&h, 30, 10), [255, 0, 0]);
     assert_eq!(px(&h, 21, 10), [255, 255, 255], "between the markers");
     assert_eq!(px(&h, 5, 10), [255, 255, 255], "outside the viewport");
+}
+
+/// Group opacity and `<mask>` in an inline svg composite in the page.
+#[test]
+fn svg_group_opacity_and_masks_paint_in_the_page() {
+    let page = "<!doctype html><body style='margin:0'>\
+        <svg width=20 height=20 style='position:absolute;left:0;top:0'>\
+        <g opacity=.5><rect width=12 height=20 fill=red></rect>\
+        <rect x=8 width=12 height=20 fill=red></rect></g></svg>\
+        <svg width=20 height=20 style='position:absolute;left:40px;top:0'>\
+        <mask id=m><rect width=10 height=20 fill=white></rect></mask>\
+        <rect width=20 height=20 fill=red mask=url(#m)></rect></svg>";
+    let mut h = H::open(&[("index.html", page)]);
+    let px = |h: &H, x: u32, y: u32| -> [u8; 3] {
+        let f = h.tab.frame();
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
+    };
+    h.wait("the svgs to paint", |h| px(h, 45, 5) == [255, 0, 0]);
+    assert_eq!(px(&h, 10, 5), [255, 127, 127], "the overlap is not doubled");
+    assert_eq!(px(&h, 55, 5), [255, 255, 255], "outside the mask");
 }
