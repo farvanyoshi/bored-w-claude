@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use cs_css::style::DecoStyle;
 use cs_css::transform::Mat;
 use cs_css::{Color, ComputedStyle};
 use cs_dom::NodeId;
@@ -72,11 +73,20 @@ pub enum Control {
 }
 
 /// Text decoration lines (propagated from decorating ancestors).
+/// One decoration line: its colour, style and thickness (px; `None` is
+/// the font's own).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecoLine {
+    pub color: Color,
+    pub style: DecoStyle,
+    pub thickness: Option<f32>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Decoration {
-    pub underline: Option<Color>,
-    pub overline: Option<Color>,
-    pub line_through: Option<Color>,
+    pub underline: Option<DecoLine>,
+    pub overline: Option<DecoLine>,
+    pub line_through: Option<DecoLine>,
 }
 
 impl Decoration {
@@ -86,15 +96,19 @@ impl Decoration {
     /// Add the decorations `s` declares on top of these.
     pub fn with(mut self, s: &ComputedStyle) -> Decoration {
         let d = &s.text_decoration;
-        let c = s.resolve(d.color);
+        let line = Some(DecoLine {
+            color: s.resolve(d.color),
+            style: d.style,
+            thickness: d.thickness.as_ref().map(|t| t.resolve(s.font_size)),
+        });
         if d.underline {
-            self.underline = Some(c);
+            self.underline = line;
         }
         if d.overline {
-            self.overline = Some(c);
+            self.overline = line;
         }
         if d.line_through {
-            self.line_through = Some(c);
+            self.line_through = line;
         }
         self
     }

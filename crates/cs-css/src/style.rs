@@ -450,6 +450,20 @@ pub struct TextDecoration {
     pub overline: bool,
     pub line_through: bool,
     pub color: CColor,
+    pub style: DecoStyle,
+    /// `text-decoration-thickness`: `None` is `auto`/`from-font`.
+    pub thickness: Option<Lp>,
+}
+
+/// `text-decoration-style`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DecoStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    Wavy,
 }
 
 /// Values of all supported properties for one element.
@@ -472,7 +486,10 @@ pub struct ComputedStyle {
     pub border_width: [f32; 4],
     pub border_style: [BorderStyle; 4],
     pub border_color: [CColor; 4],
+    /// Horizontal radii (top-left, top-right, bottom-right, bottom-left)
+    /// and the vertical ones (`25px / 12px`).
     pub border_radius: [Lp; 4],
+    pub border_radius_y: [Lp; 4],
     pub z_index: Option<i32>,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
@@ -540,6 +557,7 @@ pub struct ComputedStyle {
     pub caption_bottom: bool,
     pub content: Content,
     pub object_fit: ObjectFit,
+    pub object_position: (Lp, Lp),
     pub image_rendering: ImageRendering,
     pub aspect_ratio: Option<f32>,
     pub rtl: bool,
@@ -607,6 +625,7 @@ impl Default for ComputedStyle {
             border_style: [BorderStyle::None; 4],
             border_color: [CColor::Current; 4],
             border_radius: [Lp::ZERO, Lp::ZERO, Lp::ZERO, Lp::ZERO],
+            border_radius_y: [Lp::ZERO, Lp::ZERO, Lp::ZERO, Lp::ZERO],
             z_index: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
@@ -634,6 +653,8 @@ impl Default for ComputedStyle {
                 overline: false,
                 line_through: false,
                 color: CColor::Current,
+                style: DecoStyle::Solid,
+                thickness: None,
             },
             text_transform: TextTransform::None,
             text_indent: Lp::ZERO,
@@ -671,6 +692,7 @@ impl Default for ComputedStyle {
             caption_bottom: false,
             content: Content::Normal,
             object_fit: ObjectFit::Fill,
+            object_position: (Lp::Pct(50.0), Lp::Pct(50.0)),
             image_rendering: ImageRendering::Auto,
             aspect_ratio: None,
             rtl: false,
@@ -857,6 +879,26 @@ fn align(s: &str) -> Option<Align> {
 }
 
 /// Expand 1–4 box values (top right bottom left).
+fn corner_index(name: &str) -> usize {
+    match name {
+        "border-top-left-radius" => 0,
+        "border-top-right-radius" => 1,
+        "border-bottom-right-radius" => 2,
+        _ => 3,
+    }
+}
+
+fn deco_style(k: &str) -> Option<DecoStyle> {
+    Some(match k {
+        "solid" => DecoStyle::Solid,
+        "double" => DecoStyle::Double,
+        "dotted" => DecoStyle::Dotted,
+        "dashed" => DecoStyle::Dashed,
+        "wavy" => DecoStyle::Wavy,
+        _ => return None,
+    })
+}
+
 fn box4<T: Clone>(v: Vec<T>) -> Option<[T; 4]> {
     match v.len() {
         1 => Some([v[0].clone(), v[0].clone(), v[0].clone(), v[0].clone()]),
@@ -1424,7 +1466,19 @@ impl ComputedStyle {
             "border-width" => self.border_width = src.border_width,
             "border-style" => self.border_style = src.border_style,
             "border-color" => self.border_color = src.border_color,
-            "border-radius" => self.border_radius = src.border_radius.clone(),
+            "border-radius" => {
+                self.border_radius = src.border_radius.clone();
+                self.border_radius_y = src.border_radius_y.clone();
+            }
+            "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius" => {
+                let i = corner_index(name);
+                self.border_radius[i] = src.border_radius[i].clone();
+                self.border_radius_y[i] = src.border_radius_y[i].clone();
+            }
+            "object-position" => self.object_position = src.object_position.clone(),
             "color" => self.color = src.color,
             "background" => {
                 self.background_color = src.background_color;
@@ -1454,6 +1508,11 @@ impl ComputedStyle {
             "text-align" => self.text_align = src.text_align,
             "text-decoration" | "text-decoration-line" => {
                 self.text_decoration = src.text_decoration.clone()
+            }
+            "text-decoration-color" => self.text_decoration.color = src.text_decoration.color,
+            "text-decoration-style" => self.text_decoration.style = src.text_decoration.style,
+            "text-decoration-thickness" => {
+                self.text_decoration.thickness = src.text_decoration.thickness.clone()
             }
             "text-transform" => self.text_transform = src.text_transform,
             "text-indent" => self.text_indent = src.text_indent.clone(),
@@ -1904,26 +1963,40 @@ impl ComputedStyle {
                 }
             }
             "border-radius" => {
-                let before_slash: Vec<&Cv> = items
+                let slash = items
                     .iter()
-                    .take_while(|c| !matches!(c, Cv::Tok(Token::Delim('/'))))
-                    .copied()
-                    .collect();
-                let v: Option<Vec<Lp>> =
-                    before_slash.iter().map(|c| parse_lp_nonneg(c, u)).collect();
-                set!(v.and_then(box4).map(|b| self.border_radius = b))
+                    .position(|c| matches!(c, Cv::Tok(Token::Delim('/'))));
+                let side = |v: &[&Cv]| -> Option<[Lp; 4]> {
+                    let v: Option<Vec<Lp>> = v.iter().map(|c| parse_lp_nonneg(c, u)).collect();
+                    v.and_then(box4)
+                };
+                let x = side(&items[..slash.unwrap_or(items.len())]);
+                let y = match slash {
+                    Some(i) => side(&items[i + 1..]),
+                    None => x.clone(),
+                };
+                set!(x.zip(y).map(|(x, y)| {
+                    self.border_radius = x;
+                    self.border_radius_y = y;
+                }))
             }
             "border-top-left-radius"
             | "border-top-right-radius"
             | "border-bottom-right-radius"
             | "border-bottom-left-radius" => {
-                let i = match name {
-                    "border-top-left-radius" => 0,
-                    "border-top-right-radius" => 1,
-                    "border-bottom-right-radius" => 2,
-                    _ => 3,
+                let i = corner_index(name);
+                let x = parse_lp_nonneg(first, u);
+                let y = match items.get(1) {
+                    Some(c) => parse_lp_nonneg(c, u),
+                    None => x.clone(),
                 };
-                set!(parse_lp_nonneg(first, u).map(|v| self.border_radius[i] = v))
+                set!(x.zip(y).map(|(x, y)| {
+                    self.border_radius[i] = x;
+                    self.border_radius_y[i] = y;
+                }))
+            }
+            "object-position" => {
+                set!(bg_position(&items, u).map(|p| self.object_position = p))
             }
             "z-index" => set!(match first {
                 Cv::Tok(Token::Number(v, true)) => Some(self.z_index = Some(*v as i32)),
@@ -2172,24 +2245,44 @@ impl ComputedStyle {
                 Some("match-parent") => Some(self.text_align = parent.text_align),
                 _ => None,
             }),
-            "text-decoration" | "text-decoration-line" | "-webkit-text-decoration" => {
-                let mut td = TextDecoration {
-                    underline: false,
-                    overline: false,
-                    line_through: false,
-                    color: self.text_decoration.color,
-                };
+            "text-decoration-line" => {
+                let mut td = self.text_decoration.clone();
+                (td.underline, td.overline, td.line_through) = (false, false, false);
                 for it in &items {
                     match kw(it).as_deref() {
                         Some("underline") => td.underline = true,
                         Some("overline") => td.overline = true,
                         Some("line-through") => td.line_through = true,
-                        Some("none") | Some("solid") | Some("double") | Some("dotted")
-                        | Some("dashed") | Some("wavy") | Some("blink") => {}
+                        Some("none") | Some("blink") => {}
+                        _ => return false,
+                    }
+                }
+                self.text_decoration = td;
+                true
+            }
+            "text-decoration" | "-webkit-text-decoration" => {
+                let mut td = TextDecoration {
+                    underline: false,
+                    overline: false,
+                    line_through: false,
+                    color: self.text_decoration.color,
+                    style: DecoStyle::Solid,
+                    thickness: None,
+                };
+                for it in &items {
+                    let k = kw(it);
+                    match k.as_deref() {
+                        Some("underline") => td.underline = true,
+                        Some("overline") => td.overline = true,
+                        Some("line-through") => td.line_through = true,
+                        Some("none") | Some("blink") | Some("from-font") | Some("auto") => {}
+                        Some(k) if deco_style(k).is_some() => td.style = deco_style(k).unwrap(),
                         _ => {
                             if let Some(c) = parse_color(it) {
                                 td.color = c;
-                            } else if parse_lp(it, u).is_none() {
+                            } else if let Some(l) = parse_lp(it, u) {
+                                td.thickness = Some(l);
+                            } else {
                                 return false;
                             }
                         }
@@ -2201,6 +2294,15 @@ impl ComputedStyle {
             "text-decoration-color" => {
                 set!(parse_color(first).map(|c| self.text_decoration.color = c))
             }
+            "text-decoration-style" => {
+                set!(k0
+                    .and_then(deco_style)
+                    .map(|d| self.text_decoration.style = d))
+            }
+            "text-decoration-thickness" => set!(match k0 {
+                Some("auto") | Some("from-font") => Some(self.text_decoration.thickness = None),
+                _ => parse_lp_nonneg(first, u).map(|l| self.text_decoration.thickness = Some(l)),
+            }),
             "text-transform" => set!(match k0 {
                 Some("none") => Some(self.text_transform = TextTransform::None),
                 Some("uppercase") => Some(self.text_transform = TextTransform::Uppercase),
