@@ -148,11 +148,12 @@ pub(crate) fn decode(data: &[u8], budget: usize) -> cs_codec::Result<Decoded> {
     let fits = (budget / per_frame.max(1)).min(MAX_FRAMES);
     if fits >= 2 {
         let all = match format {
-            ImageFormat::Gif => cs_codec::gif::decode_frames(data, fits),
-            _ => cs_codec::webp::decode_frames(data, fits),
+            ImageFormat::Gif => cs_codec::gif::decode_frames(data, fits + 1),
+            _ => cs_codec::webp::decode_frames(data, fits + 1),
         };
         if let Ok(frames) = all {
-            if frames.len() >= 2 {
+            // one frame more than fits means it does not: stay still
+            if (2..=fits).contains(&frames.len()) {
                 let loops = if format == ImageFormat::Gif {
                     gif_loops(data)
                 } else {

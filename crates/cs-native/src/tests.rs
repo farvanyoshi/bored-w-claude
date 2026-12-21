@@ -3815,10 +3815,8 @@ fn frames_over_the_memory_budget_leave_the_first_frame_still() {
     assert!(d.anim.is_none());
     let d = crate::anim::decode(&gif, 64 * 3).unwrap();
     assert_eq!(d.anim.unwrap().frames.len(), 3);
+    // over the budget: still, not a cut-short loop of the frames that fit
     let d = crate::anim::decode(&gif, 64 * 2).unwrap();
-    assert_eq!(
-        d.anim.map_or(0, |a| a.frames.len()),
-        2,
-        "a prefix that fits"
-    );
+    assert!(d.anim.is_none());
+    assert_eq!((d.image.width, d.image.height), (4, 4));
 }
