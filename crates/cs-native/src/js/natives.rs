@@ -48,7 +48,7 @@ pub(crate) struct Protos {
 
 // ------------------------------------------------------------ helpers
 
-fn page_mut(vm: &mut Vm) -> &mut Page {
+pub(super) fn page_mut(vm: &mut Vm) -> &mut Page {
     host(vm).page.as_mut().expect("page lent to the VM")
 }
 
@@ -64,7 +64,7 @@ pub(crate) fn node_of(vm: &Vm, v: &Value) -> Option<NodeId> {
     }
 }
 
-fn arg_node(vm: &mut Vm, c: &Call, i: usize) -> Result<NodeId, Value> {
+pub(super) fn arg_node(vm: &mut Vm, c: &Call, i: usize) -> Result<NodeId, Value> {
     match node_of(vm, &c.arg(i)) {
         Some(n) => Ok(n),
         None => vm.type_error("parameter is not of type 'Node'"),
@@ -80,7 +80,7 @@ fn arg_str(vm: &mut Vm, c: &Call, i: usize) -> Result<String, Value> {
     Ok(vm.to_string(&v)?.to_rust())
 }
 
-fn arg_num(vm: &mut Vm, c: &Call, i: usize) -> Result<f64, Value> {
+pub(super) fn arg_num(vm: &mut Vm, c: &Call, i: usize) -> Result<f64, Value> {
     let v = c.arg(i);
     vm.to_number(&v)
 }
@@ -183,7 +183,7 @@ fn array_of(vm: &mut Vm, v: Vec<Value>) -> Value {
     Value::Obj(vm.new_array(v))
 }
 
-fn nums(vm: &mut Vm, v: &[f64]) -> Value {
+pub(super) fn nums(vm: &mut Vm, v: &[f64]) -> Value {
     let v: Vec<Value> = v.iter().map(|&x| Value::Num(x)).collect();
     array_of(vm, v)
 }
@@ -300,7 +300,7 @@ fn log(vm: &mut Vm, level: cs_api::LogLevel, msg: String) {
 }
 
 /// Style and layout up to date (for geometry and computed style).
-fn flush(vm: &mut Vm) {
+pub(super) fn flush(vm: &mut Vm) {
     let st = host(vm);
     let (Some(page), Some(env)) = (st.page.as_mut(), st.env.as_ref()) else {
         return;
@@ -2392,6 +2392,10 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("log", 2, n_log),
         ("now", 0, n_now),
         ("resolveModule", 2, super::modules::n_resolve_module),
+        ("svgBBox", 1, super::svg_dom::n_svg_bbox),
+        ("svgCTM", 2, super::svg_dom::n_svg_ctm),
+        ("svgLength", 1, super::svg_dom::n_svg_length),
+        ("svgPointAt", 2, super::svg_dom::n_svg_point_at),
         ("observing", 2, n_observing),
         ("takeMutations", 0, n_take_mutations),
         ("storageLength", 1, super::store::n_length),

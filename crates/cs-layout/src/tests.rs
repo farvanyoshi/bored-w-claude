@@ -924,9 +924,15 @@ fn svg_scene_has_fill_and_stroke_polygons() {
     // rect fill, rect stroke, line stroke: no fill for `none`, no circle
     assert_eq!(s.items.len(), 3, "{:?}", s.items);
     let c = |i: usize| s.items[i].solid().unwrap();
-    assert_eq!((c(0).r, c(0).b, c(0).a), (0, 255, 64), "blue at 50% x 50%");
-    assert_eq!((c(1).r, c(1).a), (255, 128), "currentColor, group opacity");
-    assert_eq!((c(2).g, c(2).a), (128, 128));
+    // the group's opacity is a layer over the three items, not in them
+    assert_eq!(s.layers.len(), 1);
+    assert_eq!(
+        (s.layers[0].start, s.layers[0].end, s.layers[0].opacity),
+        (0, 3, 0.5)
+    );
+    assert_eq!((c(0).r, c(0).b, c(0).a), (0, 255, 128), "blue at 50%");
+    assert_eq!((c(1).r, c(1).a), (255, 255), "currentColor");
+    assert_eq!((c(2).g, c(2).a), (128, 255));
 }
 
 #[test]

@@ -1027,6 +1027,15 @@ impl Page {
                     }
                 }
             }
+            if e.ns == Namespace::Svg {
+                // an SVG `<image>`: fetched like an `<img>` (see
+                // cs_layout::svg::image)
+                let src = cs_layout::svg::image::href_of(&self.doc, n).map(str::to_string);
+                if let Some(src) = src {
+                    self.want_image(n, &src, 1.0, fetcher);
+                }
+                continue;
+            }
             if e.ns != Namespace::Html {
                 continue;
             }

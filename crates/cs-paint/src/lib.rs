@@ -29,6 +29,8 @@ use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
 use cs_layout::{Control, FragKind, Fragment, LayoutResult, Rect, Xf};
 
 pub mod svg_image;
+pub mod svg_layer;
+pub mod svg_paint;
 
 pub use svg_image::SvgImage;
 
@@ -1448,7 +1450,15 @@ impl<'a, 'c> Painter<'a, 'c> {
         if scene.clip {
             self.canvas.push_clip(cb.round_out());
         }
-        svg_image::draw_scene(&mut self.canvas, scene, cb.x, cb.y, self.o.scale, st.alpha);
+        svg_image::draw_scene_with(
+            &mut self.canvas,
+            scene,
+            cb.x,
+            cb.y,
+            self.o.scale,
+            st.alpha,
+            self.o.images,
+        );
         if scene.clip {
             self.canvas.pop_clip();
         }

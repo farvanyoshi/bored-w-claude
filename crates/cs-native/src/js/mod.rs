@@ -21,6 +21,7 @@ pub(crate) mod modules;
 mod natives;
 mod net;
 mod store;
+mod svg_dom;
 
 #[cfg(test)]
 pub(crate) use net::set_sync_limit;
