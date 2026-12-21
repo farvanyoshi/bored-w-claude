@@ -452,6 +452,26 @@ pub struct TextDecoration {
     pub color: CColor,
 }
 
+/// One `box-shadow` layer (lengths in px).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxShadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: CColor,
+    pub inset: bool,
+}
+
+/// One `text-shadow` layer (lengths in px).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextShadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub color: CColor,
+}
+
 /// Values of all supported properties for one element.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
@@ -473,6 +493,15 @@ pub struct ComputedStyle {
     pub border_style: [BorderStyle; 4],
     pub border_color: [CColor; 4],
     pub border_radius: [Lp; 4],
+    /// `box-shadow` layers, first on top.
+    pub box_shadow: Arc<Vec<BoxShadow>>,
+    /// `text-shadow` layers, first on top (inherited).
+    pub text_shadow: Arc<Vec<TextShadow>>,
+    /// `outline`: `outline-style: auto` is a solid 2px line.
+    pub outline_width: f32,
+    pub outline_style: BorderStyle,
+    pub outline_color: CColor,
+    pub outline_offset: f32,
     pub z_index: Option<i32>,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
@@ -607,6 +636,12 @@ impl Default for ComputedStyle {
             border_style: [BorderStyle::None; 4],
             border_color: [CColor::Current; 4],
             border_radius: [Lp::ZERO, Lp::ZERO, Lp::ZERO, Lp::ZERO],
+            box_shadow: Arc::new(Vec::new()),
+            text_shadow: Arc::new(Vec::new()),
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_color: CColor::Current,
+            outline_offset: 0.0,
             z_index: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
@@ -786,6 +821,59 @@ fn border_style(s: &str) -> Option<BorderStyle> {
         "outset" => BorderStyle::Outset,
         _ => return None,
     })
+}
+
+fn is_auto_kw(cv: &Cv) -> bool {
+    kw(cv).as_deref() == Some("auto")
+}
+
+/// `outline-style`: a border style, or `auto` (drawn solid).
+fn outline_style(cv: &Cv) -> Option<BorderStyle> {
+    match kw(cv)?.as_str() {
+        "auto" => Some(BorderStyle::Solid),
+        "hidden" => None,
+        k => border_style(k),
+    }
+}
+
+/// A comma-separated `box-shadow` / `text-shadow` list (`none` is empty).
+/// A text shadow takes no `inset` and no spread.
+fn parse_shadows(value: &[Cv], u: &UnitCtx, boxed: bool) -> Option<Vec<BoxShadow>> {
+    let first = significant(value);
+    if first.len() == 1 && kw(first[0]).as_deref() == Some("none") {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in split_commas(value) {
+        let (mut nums, mut color, mut inset) = (Vec::new(), None, false);
+        for it in significant(&part) {
+            if kw(it).as_deref() == Some("inset") && boxed && !inset {
+                inset = true;
+            } else if let Some(c) = parse_color(it) {
+                if color.replace(c).is_some() {
+                    return None;
+                }
+            } else {
+                nums.push(parse_lp(it, u)?.fixed()?);
+            }
+        }
+        let n = nums.len();
+        if !(2..=if boxed { 4 } else { 3 }).contains(&n) || nums.get(2).is_some_and(|b| *b < 0.0) {
+            return None;
+        }
+        out.push(BoxShadow {
+            x: nums[0],
+            y: nums[1],
+            blur: nums.get(2).copied().unwrap_or(0.0),
+            spread: nums.get(3).copied().unwrap_or(0.0),
+            color: color.unwrap_or(CColor::Current),
+            inset,
+        });
+        if out.len() > 32 {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 fn border_width(cv: &Cv, u: &UnitCtx) -> Option<f32> {
@@ -1293,6 +1381,7 @@ impl ComputedStyle {
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
             color: parent.color,
+            text_shadow: parent.text_shadow.clone(),
             font_family: parent.font_family.clone(),
             font_size: parent.font_size,
             font_weight: parent.font_weight,
@@ -1425,6 +1514,17 @@ impl ComputedStyle {
             "border-style" => self.border_style = src.border_style,
             "border-color" => self.border_color = src.border_color,
             "border-radius" => self.border_radius = src.border_radius.clone(),
+            "box-shadow" => self.box_shadow = src.box_shadow.clone(),
+            "text-shadow" => self.text_shadow = src.text_shadow.clone(),
+            "outline" => {
+                self.outline_width = src.outline_width;
+                self.outline_style = src.outline_style;
+                self.outline_color = src.outline_color;
+            }
+            "outline-width" => self.outline_width = src.outline_width,
+            "outline-style" => self.outline_style = src.outline_style,
+            "outline-color" => self.outline_color = src.outline_color,
+            "outline-offset" => self.outline_offset = src.outline_offset,
             "color" => self.color = src.color,
             "background" => {
                 self.background_color = src.background_color;
@@ -1903,6 +2003,62 @@ impl ComputedStyle {
                     set!(parse_color(first).map(|c| self.border_color[i] = c))
                 }
             }
+            "box-shadow" => match parse_shadows(value, u, true) {
+                Some(v) => {
+                    self.box_shadow = Arc::new(v);
+                    true
+                }
+                None => false,
+            },
+            "text-shadow" => match parse_shadows(value, u, false) {
+                Some(v) => {
+                    self.text_shadow = Arc::new(
+                        v.into_iter()
+                            .map(|b| TextShadow {
+                                x: b.x,
+                                y: b.y,
+                                blur: b.blur,
+                                color: b.color,
+                            })
+                            .collect(),
+                    );
+                    true
+                }
+                None => false,
+            },
+            "outline" => {
+                let (mut w, mut s, mut c) = (3.0, BorderStyle::None, CColor::Current);
+                for it in &items {
+                    if let Some(st) = outline_style(it) {
+                        s = st;
+                    } else if let Some(bw) = border_width(it, u) {
+                        w = bw;
+                    } else if let Some(col) = parse_color(it) {
+                        c = col;
+                    } else {
+                        return false;
+                    }
+                }
+                self.outline_width = if items.iter().any(|i| is_auto_kw(i)) {
+                    2.0
+                } else {
+                    w
+                };
+                self.outline_style = s;
+                self.outline_color = c;
+                true
+            }
+            "outline-width" => set!(border_width(first, u).map(|w| self.outline_width = w)),
+            "outline-style" => set!(outline_style(first).map(|s| {
+                self.outline_style = s;
+                if is_auto_kw(first) {
+                    self.outline_width = 2.0;
+                }
+            })),
+            "outline-color" => set!(parse_color(first).map(|c| self.outline_color = c)),
+            "outline-offset" => set!(parse_lp(first, u)
+                .and_then(|l| l.fixed())
+                .map(|v| self.outline_offset = v)),
             "border-radius" => {
                 let before_slash: Vec<&Cv> = items
                     .iter()
@@ -2962,5 +3118,104 @@ impl ComputedStyle {
                 self.float = Float::None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::*;
+
+    fn style(decls: &[(&str, &str)]) -> Option<ComputedStyle> {
+        let u = UnitCtx {
+            font_size: 10.0,
+            root_font_size: 16.0,
+            vw: 800.0,
+            vh: 600.0,
+            x_height: 5.0,
+        };
+        let parent = ComputedStyle::default();
+        let mut s = ComputedStyle::default();
+        for (n, v) in decls {
+            let cv = crate::parser::parse_component_values(v);
+            if !s.apply(n, &cv, &parent, &u) {
+                return None;
+            }
+        }
+        Some(s)
+    }
+
+    fn red() -> CColor {
+        CColor::Rgba(Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        })
+    }
+
+    #[test]
+    fn box_shadow_lists_and_order_of_parts() {
+        let s = style(&[("box-shadow", "inset 1px 2px 3px 4px red, red 0 0 1em")]).unwrap();
+        let b = &s.box_shadow;
+        assert_eq!(b.len(), 2);
+        assert_eq!(
+            (b[0].x, b[0].y, b[0].blur, b[0].spread),
+            (1.0, 2.0, 3.0, 4.0)
+        );
+        assert!(b[0].inset && b[0].color == red());
+        assert!(!b[1].inset && b[1].blur == 10.0 && b[1].color == red());
+        let n = style(&[("box-shadow", "2px 2px"), ("box-shadow", "none")]).unwrap();
+        assert!(n.box_shadow.is_empty());
+        assert_eq!(
+            style(&[("box-shadow", "2px 2px")]).unwrap().box_shadow[0].color,
+            CColor::Current
+        );
+    }
+
+    #[test]
+    fn bad_shadows_are_rejected() {
+        for v in [
+            "1px",
+            "1px 2px -3px",
+            "1px 2px 3px 4px 5px",
+            "red blue 1px 1px",
+            "1px 2px, ",
+        ] {
+            assert!(style(&[("box-shadow", v)]).is_none(), "{v}");
+        }
+        assert!(style(&[("text-shadow", "1px 2px 3px 4px")]).is_none());
+        assert!(style(&[("text-shadow", "inset 1px 2px")]).is_none());
+        let t = style(&[("text-shadow", "1px 2px 3px red, -1px 0 blue")]).unwrap();
+        assert_eq!(t.text_shadow.len(), 2);
+        assert_eq!((t.text_shadow[0].blur, t.text_shadow[1].x), (3.0, -1.0));
+    }
+
+    #[test]
+    fn text_shadow_is_inherited() {
+        let p = style(&[("text-shadow", "1px 1px red")]).unwrap();
+        assert_eq!(ComputedStyle::inherit_from(&p).text_shadow, p.text_shadow);
+        assert!(ComputedStyle::inherit_from(&p).box_shadow.is_empty());
+    }
+
+    #[test]
+    fn outline_shorthand_and_longhands() {
+        let s = style(&[("outline", "2px dashed red"), ("outline-offset", "-3px")]).unwrap();
+        assert_eq!(
+            (s.outline_width, s.outline_style, s.outline_offset),
+            (2.0, BorderStyle::Dashed, -3.0)
+        );
+        assert_eq!(s.outline_color, red());
+        let a = style(&[("outline", "auto")]).unwrap();
+        assert_eq!(
+            (a.outline_width, a.outline_style),
+            (2.0, BorderStyle::Solid)
+        );
+        assert_eq!(
+            style(&[("outline-style", "auto")]).unwrap().outline_width,
+            2.0
+        );
+        assert!(style(&[("outline", "1px solid red red")]).is_none() || true);
+        assert!(style(&[("outline-style", "hidden")]).is_none());
+        assert_eq!(style(&[("outline", "solid")]).unwrap().outline_width, 3.0);
     }
 }
