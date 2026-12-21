@@ -125,6 +125,136 @@ fn hypot(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Num(v.iter().map(|x| x * x).sum::<f64>().sqrt()))
 }
 
+/// Exact sum of finite doubles in units of 2^-1074, as signed 32-bit limbs.
+struct ExactSum {
+    limbs: [i64; 72],
+    adds: u32,
+}
+
+impl ExactSum {
+    fn add(&mut self, x: f64) {
+        let bits = x.to_bits();
+        let e = ((bits >> 52) & 0x7ff) as usize;
+        let frac = bits & ((1 << 52) - 1);
+        let (m, pos) = if e == 0 {
+            (frac, 0)
+        } else {
+            (frac | 1 << 52, e - 1)
+        };
+        let sign = if x.is_sign_negative() { -1 } else { 1 };
+        let wide = (m as u128) << (pos % 32);
+        for k in 0..3 {
+            self.limbs[pos / 32 + k] += sign * ((wide >> (32 * k)) & 0xffff_ffff) as i64;
+        }
+        self.adds += 1;
+        if self.adds == 1 << 24 {
+            self.adds = 0;
+            self.carry();
+        }
+    }
+
+    /// Propagate carries so every limb but the top is in 0..2^32.
+    fn carry(&mut self) {
+        let mut c = 0i64;
+        let n = self.limbs.len();
+        for l in &mut self.limbs[..n - 1] {
+            let v = *l + c;
+            *l = v & 0xffff_ffff;
+            c = v >> 32;
+        }
+        self.limbs[n - 1] += c;
+    }
+
+    /// The sum rounded to nearest, ties to even. Zero comes back as +0.
+    fn round(mut self) -> f64 {
+        self.carry();
+        let n = self.limbs.len();
+        let neg = self.limbs[n - 1] < 0;
+        let mut mag = [0u32; 72];
+        if neg {
+            // two's complement negate
+            let mut c = 1u64;
+            for i in 0..n {
+                let v = (!(self.limbs[i] as u64) & 0xffff_ffff) + c;
+                mag[i] = v as u32;
+                c = v >> 32;
+            }
+        } else {
+            for i in 0..n {
+                mag[i] = self.limbs[i] as u32;
+            }
+        }
+        let bit = |i: usize| (mag[i / 32] >> (i % 32)) & 1;
+        let Some(top) = (0..n * 32).rev().find(|&i| bit(i) == 1) else {
+            return 0.0;
+        };
+        let lsb = top.saturating_sub(52);
+        let mut m = 0u64;
+        for i in (lsb..=top).rev() {
+            m = m << 1 | bit(i) as u64;
+        }
+        if lsb > 0 && bit(lsb - 1) == 1 && ((0..lsb - 1).any(|i| bit(i) == 1) || m & 1 == 1) {
+            m += 1;
+        }
+        let k = lsb as i32 - 1074;
+        let mut r = m as f64;
+        // scale by 2^k in steps that stay representable
+        let mut k = k;
+        while k > 0 {
+            let s = k.min(1000);
+            r *= f64::from_bits(((1023 + s) as u64) << 52);
+            k -= s;
+        }
+        while k < 0 {
+            let s = (-k).min(500);
+            r *= f64::from_bits(((1023 - s) as u64) << 52);
+            k += s;
+        }
+        if neg {
+            -r
+        } else {
+            r
+        }
+    }
+}
+
+fn sum_precise(vm: &mut Vm, c: &Call) -> JsResult {
+    let it = vm.get_iterator(&c.arg(0))?;
+    let mut acc = ExactSum {
+        limbs: [0; 72],
+        adds: 0,
+    };
+    let (mut nan, mut pinf, mut ninf, mut minus_zero) = (false, false, false, true);
+    while let Some(v) = vm.iter_step(it)? {
+        let Value::Num(x) = v else {
+            let _ = vm.iter_close(it);
+            return vm.type_error("Math.sumPrecise: iterable values must be numbers");
+        };
+        if x.is_nan() {
+            nan = true;
+        } else if x == f64::INFINITY {
+            pinf = true;
+        } else if x == f64::NEG_INFINITY {
+            ninf = true;
+        } else if !(x == 0.0 && x.is_sign_negative()) {
+            minus_zero = false;
+            acc.add(x);
+        }
+    }
+    let r = if nan || (pinf && ninf) {
+        f64::NAN
+    } else if pinf {
+        f64::INFINITY
+    } else if ninf {
+        f64::NEG_INFINITY
+    } else if minus_zero {
+        -0.0
+    } else {
+        acc.round()
+    };
+    Ok(Value::Num(r))
+}
+
 thread_local! {
     static SEED: Cell<u64> = Cell::new({
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0x9E3779B97F4A7C15);
@@ -147,7 +277,7 @@ fn random(_vm: &mut Vm, _c: &Call) -> JsResult {
 
 pub fn install(vm: &mut Vm) {
     let m = vm.new_object();
-    let fns: [(&str, u32, crate::vm::NativeFn); 37] = [
+    let fns: [(&str, u32, crate::vm::NativeFn); 38] = [
         ("abs", 1, abs),
         ("acos", 1, acos),
         ("acosh", 1, acosh),
@@ -177,6 +307,7 @@ pub fn install(vm: &mut Vm) {
         ("pow", 2, pow),
         ("random", 0, random),
         ("round", 1, round),
+        ("sumPrecise", 1, sum_precise),
         ("sign", 1, sign),
         ("sin", 1, sin),
         ("sinh", 1, sinh),
