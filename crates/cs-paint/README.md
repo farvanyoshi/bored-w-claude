@@ -22,6 +22,19 @@ there is no offscreen group compositing for HTML, so where content inside
 one translucent element overlaps itself it blends differently from
 Chromium. (SVG groups are composited offscreen: see below.)
 
+**Shadows and outlines (`src/shadow.rs`).** `box-shadow` (outer and inset,
+offset, blur, spread, several layers with the first on top, following
+`border-radius`): the shadow shape is drawn into a coverage mask, blurred
+with `cs_gfx::shadow` (a Gaussian of deviation blur/2, as three box
+passes), and the box (outer) or everything outside the padding box (inset)
+is cut away. The mask covers only the visible part plus the blur's reach;
+the deviation is capped at 100 device px. `text-shadow` does the same per
+text run (no shadow for list markers, and text decorations are not shadowed).
+`outline` (solid, dashed, dotted, double, ...; `auto` is a solid 2px line;
+`outline-offset`) is queued while painting and drawn at the end of its
+stacking context, above the content, so it never affects layout; it has
+square corners even with a `border-radius`.
+
 **SVG (`src/svg_image.rs`).** `draw_scene` draws an inline `<svg>`'s
 scene (solid colours and gradients through `Canvas::fill_path`, with clip
 paths). `SvgImage` is an SVG file used as an image (`<img>`, CSS

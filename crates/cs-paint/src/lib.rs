@@ -28,6 +28,7 @@ use cs_font::{FontDb, FontSpec, LineMetrics};
 use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
 use cs_layout::{Control, FragKind, Fragment, LayoutResult, Rect, Xf};
 
+mod shadow;
 pub mod svg_image;
 pub mod svg_layer;
 pub mod svg_paint;
@@ -285,6 +286,8 @@ struct Painter<'a, 'c> {
     /// Offset added to every coordinate (CSS px): a translated subtree, or
     /// the origin of an offscreen buffer.
     off: (f32, f32),
+    /// Outlines waiting for the end of their stacking context.
+    outlines: Vec<shadow::Outline>,
 }
 
 /// The thickness of a scrollbar thumb (CSS px).
@@ -311,6 +314,7 @@ pub fn paint(layout: &LayoutResult, frame: &mut Frame, o: &PaintOptions) {
         fw,
         fh,
         off: (0.0, 0.0),
+        outlines: Vec::new(),
     };
     p.context(
         root,
@@ -536,6 +540,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 fw: w as f32,
                 fh: h as f32,
                 off: (-at.0 / se, -at.1 / se),
+                outlines: Vec::new(),
             };
             // inside, nothing is fixed: a fixed box in a transformed one
             // is contained by it
@@ -659,6 +664,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         let off = (base.0 - f.scroll.0, base.1 - f.scroll.1);
         self.collect(f, st.fixed, inner, off, base, &mut layers, &mut order);
         layers.sort_by_key(|l| (l.z, l.order));
+        let outlines = self.outlines.len();
         self.with_clip(clip, |p| p.own(f, st));
         for l in layers.iter().filter(|l| l.z < 0) {
             self.layer(l, st.alpha);
@@ -667,6 +673,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         for l in layers.iter().filter(|l| l.z >= 0) {
             self.layer(l, st.alpha);
         }
+        self.with_clip(clip, |p| p.flush_outlines(outlines));
     }
 
     fn intersect(&self, a: Option<IRect>, b: IRect) -> IRect {
@@ -929,6 +936,10 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
         let radii = self.radii(f);
         let rounded = radii.iter().any(|v| *v > 0.5);
+        if !s.box_shadow.is_empty() {
+            self.outer_shadows(f, r, radii, st);
+        }
+        self.queue_outline(f, r, st);
         // masked elements (icon sprites) would paint as solid boxes
         let skip_bg =
             (f.node.is_some() && f.node == self.bg_node && matches!(f.kind, FragKind::Box))
@@ -1041,6 +1052,17 @@ impl<'a, 'c> Painter<'a, 'c> {
                     self.canvas.pop_clip();
                 }
             }
+        }
+        if s.box_shadow.iter().any(|b| b.inset) && !skip_bg {
+            let bw = f.border.map(|v| v * self.o.scale);
+            let p = r.inset(bw[0], bw[1], bw[2], bw[3]);
+            let pr = [
+                (radii[0] - bw[0].max(bw[3])).max(0.0),
+                (radii[1] - bw[0].max(bw[1])).max(0.0),
+                (radii[2] - bw[2].max(bw[1])).max(0.0),
+                (radii[3] - bw[2].max(bw[3])).max(0.0),
+            ];
+            self.inset_shadows(f, p, pr, st);
         }
         // borders
         let s_ = self.o.scale;
@@ -1300,6 +1322,9 @@ impl<'a, 'c> Painter<'a, 'c> {
         let x = (f.rect.x - ox) * s;
         let by = (baseline - oy) * s;
         let color = col(f.style.color, st.alpha);
+        if !f.style.text_shadow.is_empty() {
+            self.text_shadows(f, run, font, r, x, by, st);
+        }
         self.canvas
             .draw_run_scaled(self.o.fonts, run, font, x, by, s, color);
         if !deco.is_none() {
@@ -3075,5 +3100,140 @@ mod tests {
             assert_rgb(&f, x, y, [0, 128, 0], &format!("tile square at {x},{y}"));
         }
         assert_rgb(&f, 7, 2, [255, 255, 255], "the rest of a tile");
+    }
+
+    // --- box-shadow, text-shadow, outline ---
+
+    fn page(style: &str) -> Frame {
+        let html = format!(
+            "<body style='margin:0;background:#fff'><div style='margin:30px;width:40px;height:40px;{style}'></div>"
+        );
+        render(&html, 100, 100, None)
+    }
+
+    #[test]
+    fn outer_shadow_is_offset_and_leaves_the_box_clear() {
+        let f = page("box-shadow:10px 10px 0 #f00");
+        assert_rgb(&f, 75, 75, [255, 0, 0], "shadow corner");
+        assert_rgb(&f, 50, 50, [255, 255, 255], "the box is cut out");
+        assert_rgb(&f, 35, 75, [255, 255, 255], "left of the shadow");
+        assert_rgb(&f, 85, 85, [255, 255, 255], "past it");
+    }
+
+    #[test]
+    fn spread_and_several_shadows_stack_in_order() {
+        let f = page("box-shadow:0 0 0 4px #f00, 0 0 0 8px #00f");
+        assert_rgb(&f, 27, 50, [255, 0, 0], "first shadow is on top, nearer");
+        assert_rgb(&f, 23, 50, [0, 0, 255], "second one shows around it");
+        assert_rgb(&f, 19, 50, [255, 255, 255], "outside both");
+        let g = page("box-shadow:0 0 0 -5px #f00;");
+        assert_rgb(
+            &g,
+            50,
+            50,
+            [255, 255, 255],
+            "negative spread beyond the box paints nothing",
+        );
+    }
+
+    #[test]
+    fn blur_fades_the_shadow_about_its_edge() {
+        let f = page("box-shadow:0 0 20px #000");
+        let edge = rgb(&f, 29, 50)[0];
+        assert!((60..200).contains(&edge), "edge {edge}");
+        assert!(rgb(&f, 21, 50)[0] > edge, "fades outwards");
+        assert_rgb(&f, 5, 50, [255, 255, 255], "far outside");
+        assert_eq!(rgb(&f, 50, 50), [255, 255, 255], "box stays clear");
+    }
+
+    #[test]
+    fn shadow_follows_the_border_radius() {
+        let f = page("border-radius:20px;box-shadow:0 0 0 6px #f00");
+        assert_rgb(&f, 50, 26, [255, 0, 0], "top edge");
+        assert_rgb(&f, 25, 25, [255, 255, 255], "square corner stays clear");
+        let sq = page("box-shadow:0 0 0 6px #f00");
+        assert_rgb(&sq, 25, 25, [255, 0, 0], "square box fills the corner");
+    }
+
+    #[test]
+    fn inset_shadow_is_inside_the_padding_box() {
+        let f = page("background:#fff;box-shadow:inset 0 0 0 5px #0a0");
+        assert_rgb(&f, 32, 50, [0, 170, 0], "inside the edge");
+        assert_rgb(&f, 50, 50, [255, 255, 255], "centre");
+        assert_rgb(&f, 28, 50, [255, 255, 255], "nothing outside");
+        let o = page("background:#fff;box-shadow:inset 10px 10px 0 #0a0");
+        assert_rgb(&o, 35, 35, [0, 170, 0], "offset inset: top left covered");
+        assert_rgb(&o, 65, 65, [255, 255, 255], "bottom right clear");
+    }
+
+    #[test]
+    fn shadow_uses_current_color_by_default() {
+        let f = page("color:#00f;box-shadow:5px 5px 0");
+        assert_rgb(&f, 72, 72, [0, 0, 255], "currentcolor");
+    }
+
+    #[test]
+    fn text_shadow_draws_offset_copies() {
+        let html = |sh: &str| {
+            format!("<body style='margin:0;background:#fff'><p style='margin:10px;font:40px sans-serif;color:#000;{sh}'>HI</p>")
+        };
+        let plain = render(&html(""), 100, 100, None);
+        let hard = render(&html("text-shadow:6px 6px 0 #f00"), 100, 100, None);
+        let red = (0..100u32)
+            .flat_map(|y| (0..100u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| rgb(&hard, x, y)[1] < 80 && rgb(&hard, x, y)[0] > 200)
+            .count();
+        assert!(red > 100, "red shadow pixels {red}");
+        assert_eq!(
+            darkest(&plain, 0, 0, 100, 100),
+            darkest(&hard, 0, 0, 100, 100)
+        );
+        let soft = render(&html("text-shadow:0 0 6px #000"), 100, 100, None);
+        assert!(inked(&soft) > inked(&plain) * 3 / 2, "blur spreads the ink");
+        let first_on_top = render(
+            &html("text-shadow:8px 0 0 #00f, 8px 0 0 #f00"),
+            100,
+            100,
+            None,
+        );
+        let blue = (0..100u32)
+            .flat_map(|y| (0..100u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| rgb(&first_on_top, x, y) == [0, 0, 255])
+            .count();
+        assert!(
+            blue > 100 && blue > inked(&plain) / 4,
+            "blue on top: {blue}"
+        );
+    }
+
+    #[test]
+    fn outline_sits_outside_without_changing_layout() {
+        let f = page("outline:3px solid #f00;outline-offset:4px");
+        assert_rgb(&f, 24, 50, [255, 0, 0], "ring");
+        assert_rgb(&f, 28, 50, [255, 255, 255], "gap to the box");
+        assert_rgb(&f, 20, 50, [255, 255, 255], "nothing beyond");
+        let plain = page("");
+        let g = page("background:#888");
+        let h = page("background:#888;outline:3px solid #f00");
+        assert_eq!(rgb(&g, 40, 40), rgb(&h, 40, 40));
+        assert_eq!(rgb(&g, 69, 69), rgb(&h, 69, 69), "the box is not resized");
+        assert_eq!(inked(&plain), 0);
+    }
+
+    #[test]
+    fn outline_styles() {
+        let ring = |st: &str| page(&format!("outline:6px {st} #f00;outline-offset:2px"));
+        // look along the middle of the top band
+        let top = |f: &Frame| runs_h(f, 24, 20, 80, [255, 0, 0]);
+        assert_eq!(top(&ring("solid")).len(), 1);
+        assert!(top(&ring("dashed")).len() > 2, "dashes");
+        assert!(top(&ring("dotted")).len() > 4, "dots");
+        let d = ring("double");
+        assert_rgb(&d, 50, 22, [255, 0, 0], "outer line");
+        assert_rgb(&d, 50, 25, [255, 255, 255], "gap between the lines");
+        assert_rgb(&d, 50, 27, [255, 0, 0], "inner line");
+        let a = page("outline:auto;outline-color:#f00");
+        assert_rgb(&a, 29, 50, [255, 0, 0], "auto is a 2px solid line");
+        assert_rgb(&a, 27, 50, [255, 255, 255], "no wider");
     }
 }
