@@ -14,6 +14,7 @@
 //!   animation that does not fit is shown as its first frame, still.
 //! * Delays of 10 ms or less become 100 ms, as in browsers.
 
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
