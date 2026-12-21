@@ -44,6 +44,7 @@ mark { background-color: mark; color: marktext; }
 q::before { content: "\201C"; }
 q::after { content: "\201D"; }
 svg:not(:root) { overflow: hidden; }
+marker { overflow: hidden; }
 hr { color: gray; border-style: inset; border-width: 1px; margin: 0.5em auto; overflow: hidden; }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0; }
 caption { display: table-caption; text-align: center; }

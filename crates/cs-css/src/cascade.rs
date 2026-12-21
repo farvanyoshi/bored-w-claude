@@ -225,6 +225,7 @@ const SVG_PRESENTATION: &[&str] = &[
     "stroke-dasharray",
     "stroke-dashoffset",
     "opacity",
+    "overflow",
     "color",
     "visibility",
     "display",

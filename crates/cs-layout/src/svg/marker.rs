@@ -252,30 +252,14 @@ fn angle(s: &str) -> Option<f64> {
     r.is_finite().then_some(r)
 }
 
-/// `overflow: visible` (or `auto`) set on the `<marker>` by attribute or
-/// inline style; markers clip to their viewport otherwise (the UA default
-/// is `hidden`, which the UA sheet does not carry for `marker`).
-fn overflow_visible(doc: &Document, el: NodeId, style: &ComputedStyle) -> bool {
+/// `overflow: visible` (or `auto`) on the `<marker>`, from its attribute or
+/// any style; markers clip to their viewport otherwise (the UA sheet's
+/// `marker { overflow: hidden }`).
+fn overflow_visible(style: &ComputedStyle) -> bool {
+    // the UA sheet gives `marker { overflow: hidden }`; the `overflow`
+    // attribute and author styles override it
     use cs_css::style::Overflow;
-    if !matches!(style.overflow_x, Overflow::Visible | Overflow::Auto) {
-        return false;
-    }
-    let vis = |v: &str| matches!(v.trim(), "visible" | "auto");
-    let by_attr = doc
-        .element(el)
-        .and_then(|e| e.attr("overflow"))
-        .is_some_and(vis);
-    let by_style = doc
-        .element(el)
-        .and_then(|e| e.attr("style"))
-        .is_some_and(|s| {
-            s.split(';').any(|d| {
-                d.split_once(':').is_some_and(|(k, v)| {
-                    k.trim().eq_ignore_ascii_case("overflow") && vis(&v.to_ascii_lowercase())
-                })
-            })
-        });
-    by_attr || by_style
+    matches!(style.overflow_x, Overflow::Visible | Overflow::Auto)
 }
 
 impl Builder<'_> {
@@ -356,7 +340,7 @@ impl Builder<'_> {
             let content = frame.then_after(vb);
             let first = self.items.len();
             self.draw_content(*m, content, opacity, vp, depth + 1);
-            if self.items.len() > first && !overflow_visible(self.doc, *m, ms) {
+            if self.items.len() > first && !overflow_visible(ms) {
                 let rect = [
                     (0.0, 0.0),
                     (a.width, 0.0),
