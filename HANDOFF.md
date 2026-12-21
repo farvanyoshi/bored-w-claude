@@ -1294,7 +1294,7 @@ Then update the README kelp table.
 - **README:** a final pass (usage, keys, terminals table, limitations), and
   extend `crates/kelp/README.md` (it has the file map, the deviations and
   the embedding rules) with the engine design and the embedding API.
-- **Golden tests** (done): `tests/golden/` has 38 self-contained pages
+- **Golden tests** (done): `tests/golden/` has 41 self-contained pages
   (box and text shadows, outlines, decoration styles, `object-fit`, text, inline layout, floats, flex, grid, tables, transforms, gradients,
   borders, SVG, PNG/JPEG/GIF/WebP, forms, MathML, overflow, a JS-built DOM)
   and a committed PNG for each, rendered at 400x300 with
@@ -1306,10 +1306,13 @@ Then update the README kelp table.
   --release -p cs-xdiff --test golden` (or `cs-xdiff golden --bless`)
   re-records on purpose; look at each changed PNG first. See
   `tests/golden/README.md`. The pages leave out what the native engine gets
-  wrong, so no reference shows a bug. Gaps still open: outlines with
-  `border-radius` are square; a rounded border whose sides differ in colour
-  or style is drawn square; `overflow: hidden` and `<img>` do not clip to
-  the radius.
+  wrong. Rounded corners (done): outlines follow `border-radius`, grown
+  by `outline-offset`; rounded borders whose sides differ in colour or style
+  follow the curve (`cs-gfx/src/rounded.rs`); `overflow` other than
+  `visible` and `<img>` clip to the padding/content radius. Gaps still open:
+  a rounded border that is dashed, dotted or double with the same colour and
+  style on all sides is drawn square (`border-radius.png` records this);
+  outlines of descendants are not clipped by an ancestor's curve.
   Not done: the optional script that scores both engines side by side.
 - **Performance pass:** profile Wikipedia-sized pages (`--dump-layout`
   timing), the kelp hot paths (`fib`, string building, property access),

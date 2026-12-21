@@ -28,6 +28,8 @@ fn spread_radii((rx, ry): Radii, d: f32, r: RectF) -> Radii {
 /// An outline waiting for the end of its stacking context.
 pub(crate) struct Outline {
     pub border_box: RectF,
+    /// The border box's corner radii, horizontal and vertical.
+    pub radii: ([f32; 4], [f32; 4]),
     pub width: f32,
     pub offset: f32,
     pub style: BorderStyle,
@@ -203,7 +205,13 @@ impl Painter<'_, '_> {
     }
 
     /// Remember `f`'s outline (it paints above the content).
-    pub(crate) fn queue_outline(&mut self, f: &Fragment, border_box: RectF, st: St) {
+    pub(crate) fn queue_outline(
+        &mut self,
+        f: &Fragment,
+        border_box: RectF,
+        radii: ([f32; 4], [f32; 4]),
+        st: St,
+    ) {
         let s = &f.style;
         if !s.outline_style.visible() || s.outline_width <= 0.0 {
             return;
@@ -217,6 +225,7 @@ impl Painter<'_, '_> {
         };
         self.outlines.push(Outline {
             border_box,
+            radii,
             width: (s.outline_width * sc).round().max(1.0),
             offset: s.outline_offset * sc,
             style,
@@ -236,8 +245,16 @@ impl Painter<'_, '_> {
                 o.border_box.h + 2.0 * d,
             );
             if r.w >= 2.0 * o.width && r.h >= 2.0 * o.width {
-                self.canvas
-                    .draw_border(r, [o.width; 4], [o.color; 4], [o.style; 4]);
+                let (w, c, s) = ([o.width; 4], [o.color; 4], [o.style; 4]);
+                // a rounded corner grows with the outline, a square one
+                // stays square
+                let grow = |v: f32| if v > 0.5 { (v + d).max(0.0) } else { 0.0 };
+                let (rx, ry) = (o.radii.0.map(grow), o.radii.1.map(grow));
+                if rx.iter().zip(&ry).any(|(x, y)| *x > 0.5 && *y > 0.5) {
+                    self.canvas.draw_rounded_border(r, rx, ry, w, c, s);
+                } else {
+                    self.canvas.draw_border(r, w, c, s);
+                }
             }
         }
     }
