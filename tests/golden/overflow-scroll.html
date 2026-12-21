@@ -1,0 +1,9 @@
+<!doctype html><meta charset=utf-8><link rel=stylesheet href=base.css>
+<title>overflow-scroll</title>
+<style>.o{width:150px;height:60px;border:1px solid #444;margin:0 8px 8px 0;display:inline-block;vertical-align:top;background:#f4f4f4}</style>
+<div class=o style="overflow:scroll">Scrollable content that is far too long for this small box and keeps going over many wrapped lines so that it overflows.</div>
+<div class=o style="overflow:auto">Auto overflow with a vertical bar when the content is long enough to need one, which this is.</div>
+<div class=o style="overflow:hidden">Hidden overflow clips whatever does not fit without drawing any bar at all, long text here.</div>
+<div class=o style="overflow:auto;white-space:nowrap">A single long line that needs a horizontal scroll bar instead</div>
+<div class=o style="overflow-y:scroll;overflow-x:hidden;border-radius:12px">Rounded clip with a vertical bar and clipped content spilling out of the corner.</div>
+<div class=o style="overflow:auto" id=s>scrolled<br>1<br>2<br>3<br>4<br>5<br>6<br>7<br>8</div><script>document.getElementById('s').scrollTop=24</script>

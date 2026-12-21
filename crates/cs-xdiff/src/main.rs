@@ -5,6 +5,7 @@ use std::process::Command;
 
 const USAGE: &str = "usage:
   cs-xdiff check [FILTER]                    check the native engine against the references
+  cs-xdiff golden [--bless] [FILTER]         check the golden screenshots (CELLSURF_BLESS=1 or --bless re-records them)
   cs-xdiff record --cellsurf BIN [FILTER]    record references with Chromium (cellsurf built with CEF)
 ";
 
@@ -19,6 +20,19 @@ fn main() {
                 "\nreport and images: {}",
                 cs_xdiff::suite::out_dir().display()
             );
+            std::process::exit(if out.passed() { 0 } else { 1 });
+        }
+        Some("golden") => {
+            let bless = args.iter().any(|a| a == "--bless")
+                || std::env::var_os(cs_xdiff::golden::BLESS_VAR).is_some_and(|v| v == "1");
+            let filter = args
+                .iter()
+                .skip(1)
+                .find(|a| *a != "--bless")
+                .map(String::as_str)
+                .unwrap_or("");
+            let out = cs_xdiff::golden::check(filter, bless);
+            print!("{}", out.report());
             std::process::exit(if out.passed() { 0 } else { 1 });
         }
         Some("record") => {

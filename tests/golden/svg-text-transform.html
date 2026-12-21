@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><link rel=stylesheet href=base.css>
+<title>svg-text-transform</title>
+<svg width="384" height="200" viewBox="0 0 384 200" style="border:1px solid #888">
+<text x="10" y="30" font-family="DejaVu Sans" font-size="20" fill="#036">SVG text</text>
+<text x="10" y="60" font-family="Liberation Serif" font-size="18" fill="#a30" text-anchor="start" stroke="#000" stroke-width=".4">serif with stroke</text>
+<g transform="translate(200 20) rotate(20)"><rect width="70" height="40" fill="#9cf" stroke="#036"/><text x="6" y="25" font-size="14">rot</text></g>
+<g transform="translate(20 90) scale(2 1)"><circle cx="30" cy="30" r="25" fill="#fc6" stroke="#840"/></g>
+<symbol id="s" viewBox="0 0 20 20"><path d="M10 1 L12 8 L19 8 L13 12 L15 19 L10 15 L5 19 L7 12 L1 8 L8 8Z" fill="#fc0" stroke="#860"/></symbol>
+<use href="#s" x="150" y="100" width="40" height="40"/><use href="#s" x="200" y="100" width="60" height="60"/>
+</svg>
+<img src="img/shape.svg" width=64 height=64 style="margin:4px;border:1px solid #888"><img src="img/shape.svg" width=32 height=32 style="margin:4px">
