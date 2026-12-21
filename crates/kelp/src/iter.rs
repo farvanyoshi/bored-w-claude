@@ -338,26 +338,34 @@ impl Vm {
                 }
             }
             (4, iter, _, _, Some(next)) => {
-                let r = self.call(&next, iter, &[])?;
-                if !matches!(r, Value::Obj(_)) {
-                    let d = self.describe(&r);
-                    return self.type_error(format!("Iterator result {d} is not an object"));
-                }
-                let dk = self.names.done.clone();
-                let done = self.get(&r, &dk)?;
-                if truthy(&done) {
+                // an abrupt next()/done/value marks the record done: no close
+                let r = self.step_result(&next, iter);
+                if !matches!(r, Ok(Some(_))) {
                     if let Kind::Iter(s) = &mut self.heap.get_mut(it).kind {
                         if let IterState::Record { done, .. } = &mut **s {
                             *done = true;
                         }
                     }
-                    return Ok(None);
                 }
-                let vk = self.names.value.clone();
-                Ok(Some(self.get(&r, &vk)?))
+                r
             }
             _ => Ok(None),
         }
+    }
+
+    /// One `next()` call: the value, or None when done.
+    fn step_result(&mut self, next: &Value, iter: Value) -> Result<Option<Value>, Value> {
+        let r = self.call(next, iter, &[])?;
+        if !matches!(r, Value::Obj(_)) {
+            let d = self.describe(&r);
+            return self.type_error(format!("Iterator result {d} is not an object"));
+        }
+        let dk = self.names.done.clone();
+        if truthy(&self.get(&r, &dk)?) {
+            return Ok(None);
+        }
+        let vk = self.names.value.clone();
+        Ok(Some(self.get(&r, &vk)?))
     }
 
     /// IteratorClose (calls `return` unless the iterator is done).
@@ -379,6 +387,9 @@ impl Vm {
         }
         let rk = self.names.return_.clone();
         let ret = self.get(&iter, &rk)?;
+        if !ret.is_nullish() && !self.is_callable(&ret) {
+            return self.type_error("iterator.return is not a function");
+        }
         if self.is_callable(&ret) {
             let r = self.call(&ret, iter, &[])?;
             if !matches!(r, Value::Obj(_)) {

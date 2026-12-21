@@ -36,14 +36,39 @@ fn is_array(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 fn of(vm: &mut Vm, c: &Call) -> JsResult {
-    Ok(Value::Obj(vm.new_array(c.args.to_vec())))
+    let n = c.args.len();
+    let a = if vm.is_constructor(&c.this) {
+        vm.construct(&c.this, &[idx(n)], None)?
+    } else {
+        check_array_len(vm, n)?;
+        Value::Obj(vm.new_array(vec![Value::Empty; n]))
+    };
+    for (i, v) in c.args.iter().enumerate() {
+        cdp(vm, &a, i, v.clone())?;
+    }
+    set_len(vm, &a, n)?;
+    Ok(a)
 }
 
-/// A dense, writable, extensible array we can edit directly.
+/// A dense, writable, extensible array we can edit directly: its prototype
+/// chain is the intrinsic one and has no indexed properties.
 fn fast(vm: &Vm, v: &Value) -> Option<ObjRef> {
     let o = v.as_obj()?;
     let ob = vm.heap.get(o);
-    (matches!(ob.kind, Kind::Array(_)) && ob.elem_flags == WEC && ob.extensible).then_some(o)
+    (matches!(ob.kind, Kind::Array(_))
+        && ob.elem_flags == WEC
+        && !ob.len_ro
+        && ob.extensible
+        && plain_chain(vm, ob))
+    .then_some(o)
+}
+
+fn plain_chain(vm: &Vm, ob: &Object) -> bool {
+    // no element lives in `props` (those have their own attributes)
+    (ob.props.is_empty() || ob.props.keys().iter().all(|k| k.as_index().is_none()))
+        && !vm.proto_indexed
+        && ob.proto == Some(vm.realm.array_proto)
+        && vm.heap.get(vm.realm.array_proto).proto == Some(vm.realm.object_proto)
 }
 
 fn elems(vm: &mut Vm, o: ObjRef) -> &mut Vec<Value> {
@@ -84,6 +109,20 @@ fn move_elem(vm: &mut Vm, o: &Value, from: usize, to: usize) -> Result<(), Value
     }
 }
 
+/// CreateDataPropertyOrThrow(a, i, v).
+fn cdp(vm: &mut Vm, a: &Value, i: usize, v: Value) -> Result<(), Value> {
+    let ao = a.as_obj().expect("object");
+    if !vm.create_data_property(ao, key(i), v)? {
+        return vm.type_error("Cannot add property to the result array");
+    }
+    Ok(())
+}
+
+/// ArraySpeciesCreate, then the common finish: Set(a, "length", n, true).
+fn species(vm: &mut Vm, o: &Value, n: usize) -> JsResult {
+    crate::prelude::species_create(vm, o, n as f64)
+}
+
 /// A new array of `n` elements must fit an array length (ArrayCreate).
 fn check_array_len(vm: &mut Vm, n: usize) -> Result<(), Value> {
     if n > MAX_ARRAY_LEN {
@@ -108,6 +147,7 @@ fn push(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let o = Value::Obj(vm.to_object(&c.this)?);
     let mut n = vm.length_of(&o)?;
+    check_safe_len(vm, n + c.args.len())?;
     for a in c.args {
         vm.set_elem(&o, &idx(n), a.clone(), true)?;
         n += 1;
@@ -194,29 +234,30 @@ fn slice(vm: &mut Vm, c: &Call) -> JsResult {
     let n = vm.length_of(&o)?;
     let s = vm.relative_index(&c.arg(0), n, 0)?;
     let e = vm.relative_index(&c.arg(1), n, n)?;
-    if let Some(a) = o.as_obj() {
-        if let Kind::Array(el) = &vm.heap.get(a).kind {
-            let v = if s < e {
+    let count = e.saturating_sub(s);
+    let a = species(vm, &o, count)?;
+    if let (Some(src), Some(dst)) = (fast(vm, &o), fast(vm, &a)) {
+        if let Kind::Array(el) = &vm.heap.get(src).kind {
+            let mut v = if s < e {
                 el[s.min(el.len())..e.min(el.len())].to_vec()
             } else {
                 Vec::new()
             };
-            return Ok(Value::Obj(vm.new_array(v)));
+            v.resize(count, Value::Empty);
+            *elems(vm, dst) = v;
+            return Ok(a);
         }
     }
-    let count = e.saturating_sub(s);
-    check_array_len(vm, count)?;
-    let mut out = Vec::with_capacity(count.min(1 << 16));
-    for i in s..s + count {
+    let ob = o.as_obj().unwrap();
+    for (j, i) in (s..s + count).enumerate() {
         vm.tick()?;
-        let has = vm.has_property(o.as_obj().unwrap(), &key(i))?;
-        out.push(if has {
-            vm.get_elem(&o, &idx(i))?
-        } else {
-            Value::Empty
-        });
+        if vm.has_property(ob, &key(i))? {
+            let v = vm.get_elem(&o, &idx(i))?;
+            cdp(vm, &a, j, v)?;
+        }
     }
-    Ok(Value::Obj(vm.new_array(out)))
+    set_len(vm, &a, count)?;
+    Ok(a)
 }
 
 fn splice(vm: &mut Vm, c: &Call) -> JsResult {
@@ -231,24 +272,23 @@ fn splice(vm: &mut Vm, c: &Call) -> JsResult {
     let items: Vec<Value> = c.args.iter().skip(2).cloned().collect();
     let count = items.len();
     check_safe_len(vm, n + count - del)?;
-    check_array_len(vm, del)?;
-    if let Some(a) = fast(vm, &o) {
-        let el = elems(vm, a);
-        let removed: Vec<Value> = el.splice(start..start + del, items).collect();
-        return Ok(Value::Obj(vm.new_array(removed)));
+    let a = species(vm, &o, del)?;
+    if let (Some(src), Some(dst)) = (fast(vm, &o), fast(vm, &a)) {
+        let removed: Vec<Value> = elems(vm, src).splice(start..start + del, items).collect();
+        *elems(vm, dst) = removed;
+        return Ok(a);
     }
     // the spec's algorithm: copy out the deleted run, then move the tail
     // only as far as needed (nothing moves when count == del)
     let ob = o.as_obj().unwrap();
-    let mut removed = Vec::with_capacity(del.min(1 << 16));
-    for k in start..start + del {
+    for k in 0..del {
         vm.tick()?;
-        removed.push(if vm.has_property(ob, &key(k))? {
-            vm.get_elem(&o, &idx(k))?
-        } else {
-            Value::Empty
-        });
+        if vm.has_property(ob, &key(start + k))? {
+            let v = vm.get_elem(&o, &idx(start + k))?;
+            cdp(vm, &a, k, v)?;
+        }
     }
+    set_len(vm, &a, del)?;
     if count < del {
         for k in start..n - del {
             vm.tick()?;
@@ -268,7 +308,7 @@ fn splice(vm: &mut Vm, c: &Call) -> JsResult {
         vm.set_elem(&o, &idx(start + j), v, true)?;
     }
     set_len(vm, &o, n - del + count)?;
-    Ok(Value::Obj(vm.new_array(removed)))
+    Ok(a)
 }
 
 fn is_spreadable(vm: &mut Vm, v: &Value) -> Result<bool, Value> {
@@ -285,27 +325,41 @@ fn is_spreadable(vm: &mut Vm, v: &Value) -> Result<bool, Value> {
 
 fn concat(vm: &mut Vm, c: &Call) -> JsResult {
     let this = Value::Obj(vm.to_object(&c.this)?);
-    let mut out: Vec<Value> = Vec::new();
+    let a = species(vm, &this, 0)?;
+    let mut n = 0usize;
     for item in std::iter::once(&this).chain(c.args.iter()) {
         if is_spreadable(vm, item)? {
-            let o = item.as_obj().unwrap();
-            if let Kind::Array(el) = &vm.heap.get(o).kind {
-                out.extend(el.iter().cloned());
-                continue;
-            }
-            let n = vm.length_of(item)?;
-            if out.len() as f64 + n as f64 > 9007199254740991.0 {
+            let len = vm.length_of(item)?;
+            if n + len > MAX_SAFE_LEN {
                 return vm.type_error("Invalid array length");
             }
-            for i in 0..n {
+            if let (Some(src), Some(dst)) = (fast(vm, item), fast(vm, &a)) {
+                if elems(vm, src).len() == len && elems(vm, dst).len() == n {
+                    let v = elems(vm, src).clone();
+                    elems(vm, dst).extend(v);
+                    n += len;
+                    continue;
+                }
+            }
+            let ob = item.as_obj().unwrap();
+            for i in 0..len {
                 vm.tick()?;
-                out.push(vm.get_elem(item, &idx(i))?);
+                if vm.has_property(ob, &key(i))? {
+                    let v = vm.get_elem(item, &idx(i))?;
+                    cdp(vm, &a, n, v)?;
+                }
+                n += 1;
             }
         } else {
-            out.push(item.clone());
+            if n >= MAX_SAFE_LEN {
+                return vm.type_error("Invalid array length");
+            }
+            cdp(vm, &a, n, item.clone())?;
+            n += 1;
         }
     }
-    Ok(Value::Obj(vm.new_array(out)))
+    set_len(vm, &a, n)?;
+    Ok(a)
 }
 
 fn join(vm: &mut Vm, c: &Call) -> JsResult {
@@ -378,13 +432,36 @@ fn reverse(vm: &mut Vm, c: &Call) -> JsResult {
         return Ok(c.this.clone());
     }
     let o = Value::Obj(vm.to_object(&c.this)?);
+    let ob = o.as_obj().unwrap();
     let n = vm.length_of(&o)?;
-    for i in 0..n / 2 {
+    for lo in 0..n / 2 {
         vm.tick()?;
-        let a = vm.get_elem(&o, &idx(i))?;
-        let b = vm.get_elem(&o, &idx(n - 1 - i))?;
-        vm.set_elem(&o, &idx(i), b, true)?;
-        vm.set_elem(&o, &idx(n - 1 - i), a, true)?;
+        let up = n - 1 - lo;
+        let lo_v = if vm.has_property(ob, &key(lo))? {
+            Some(vm.get_elem(&o, &idx(lo))?)
+        } else {
+            None
+        };
+        let up_v = if vm.has_property(ob, &key(up))? {
+            Some(vm.get_elem(&o, &idx(up))?)
+        } else {
+            None
+        };
+        match (lo_v, up_v) {
+            (Some(l), Some(u)) => {
+                vm.set_elem(&o, &idx(lo), u, true)?;
+                vm.set_elem(&o, &idx(up), l, true)?;
+            }
+            (None, Some(u)) => {
+                vm.set_elem(&o, &idx(lo), u, true)?;
+                vm.delete_value(&o, &key(up), true)?;
+            }
+            (Some(l), None) => {
+                vm.delete_value(&o, &key(lo), true)?;
+                vm.set_elem(&o, &idx(up), l, true)?;
+            }
+            (None, None) => {}
+        }
     }
     Ok(o)
 }
@@ -392,6 +469,9 @@ fn reverse(vm: &mut Vm, c: &Call) -> JsResult {
 fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
     let o = Value::Obj(vm.to_object(&c.this)?);
     let n = vm.length_of(&o)?;
+    if n == 0 {
+        return Ok(Value::Num(-1.0));
+    }
     let x = c.arg(0);
     let mut from = if c.args.len() > 1 {
         vm.to_integer(&c.arg(1))?
@@ -404,16 +484,20 @@ fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
     let a = o.as_obj().unwrap();
     for i in from as usize..n {
         vm.tick()?;
-        let v = match &vm.heap.get(a).kind {
-            Kind::Array(el) => el.get(i).cloned().unwrap_or(Value::Empty),
-            _ => {
+        let direct = match &vm.heap.get(a).kind {
+            Kind::Array(el) => el.get(i).filter(|v| !matches!(v, Value::Empty)).cloned(),
+            _ => None,
+        };
+        let v = match direct {
+            Some(v) => v,
+            None => {
                 if !vm.has_property(a, &key(i))? {
                     continue;
                 }
                 vm.get_elem(&o, &idx(i))?
             }
         };
-        if !matches!(v, Value::Empty) && v.strict_eq(&x) {
+        if v.strict_eq(&x) {
             return Ok(Value::Num(i as f64));
         }
     }
@@ -423,6 +507,9 @@ fn index_of(vm: &mut Vm, c: &Call) -> JsResult {
 fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
     let o = Value::Obj(vm.to_object(&c.this)?);
     let n = vm.length_of(&o)? as i64;
+    if n == 0 {
+        return Ok(Value::Num(-1.0));
+    }
     let x = c.arg(0);
     let mut from = if c.args.len() > 1 {
         vm.to_integer(&c.arg(1))? as i64
@@ -449,6 +536,9 @@ fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
 fn includes(vm: &mut Vm, c: &Call) -> JsResult {
     let o = Value::Obj(vm.to_object(&c.this)?);
     let n = vm.length_of(&o)?;
+    if n == 0 {
+        return Ok(Value::Bool(false));
+    }
     let x = c.arg(0);
     let mut from = if c.args.len() > 1 {
         vm.to_integer(&c.arg(1))?
@@ -495,20 +585,24 @@ fn at(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn copy_within(vm: &mut Vm, c: &Call) -> JsResult {
     let o = Value::Obj(vm.to_object(&c.this)?);
+    let ob = o.as_obj().unwrap();
     let n = vm.length_of(&o)?;
     let t = vm.relative_index(&c.arg(0), n, 0)?;
     let s = vm.relative_index(&c.arg(1), n, 0)?;
     let e = vm.relative_index(&c.arg(2), n, n)?;
     let count = e.saturating_sub(s).min(n - t);
-    let vals: Vec<Value> = (0..count)
-        .map(|k| {
-            vm.tick()?;
-            vm.get_elem(&o, &idx(s + k))
-        })
-        .collect::<Result<_, _>>()?;
-    for (k, v) in vals.into_iter().enumerate() {
+    // copy backwards when the ranges overlap with the target ahead
+    let back = s < t && t < s + count;
+    for k in 0..count {
         vm.tick()?;
-        vm.set_elem(&o, &idx(t + k), v, true)?;
+        let k = if back { count - 1 - k } else { k };
+        let (from, to) = (s + k, t + k);
+        if vm.has_property(ob, &key(from))? {
+            let v = vm.get_elem(&o, &idx(from))?;
+            vm.set_elem(&o, &idx(to), v, true)?;
+        } else {
+            vm.delete_value(&o, &key(to), true)?;
+        }
     }
     Ok(o)
 }

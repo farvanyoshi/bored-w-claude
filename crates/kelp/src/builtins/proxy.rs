@@ -160,7 +160,7 @@ impl Vm {
             if self.heap.get(o).proto == proto {
                 return Ok(true);
             }
-            if !self.heap.get(o).extensible {
+            if !self.heap.get(o).extensible || o == self.realm.object_proto {
                 return Ok(false);
             }
             let mut cur = proto;
