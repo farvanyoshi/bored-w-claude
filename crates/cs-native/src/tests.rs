@@ -3819,4 +3819,24 @@ fn frames_over_the_memory_budget_leave_the_first_frame_still() {
     let d = crate::anim::decode(&gif, 64 * 2).unwrap();
     assert!(d.anim.is_none());
     assert_eq!((d.image.width, d.image.height), (4, 4));
+
+#[test]
+fn svg_markers_paint_at_path_vertices() {
+    // a 4x4 red marker centred on each end of a thin line, clipped to its
+    // viewport; the page is otherwise white
+    let page = "<body style='margin:0'><svg width=40 height=20 style='display:block'>\
+        <marker id=m markerWidth=4 markerHeight=4 refX=2 refY=2 viewBox='0 0 4 4' \
+        markerUnits=userSpaceOnUse><rect width=4 height=4 fill=red></rect></marker>\
+        <line x1=10 y1=10 x2=30 y2=10 stroke=white marker-start=url(#m) marker-end=url(#m) />\
+        </svg>";
+    let mut h = H::open(&[("index.html", page)]);
+    let px = |h: &H, x: u32, y: u32| -> [u8; 3] {
+        let f = h.tab.frame();
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
+    };
+    h.wait("the markers to paint", |h| px(h, 10, 10) == [255, 0, 0]);
+    assert_eq!(px(&h, 30, 10), [255, 0, 0]);
+    assert_eq!(px(&h, 21, 10), [255, 255, 255], "between the markers");
+    assert_eq!(px(&h, 5, 10), [255, 255, 255], "outside the viewport");
 }
