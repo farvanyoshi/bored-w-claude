@@ -48,12 +48,39 @@ pub(super) fn n_svg_ctm(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 /// The viewport position (CSS px) of the content box of the outermost
-/// `<svg>` holding `el`, for `getScreenCTM`.
-///
-/// Neutral version: the origin.
+/// `<svg>` holding `el`, for `getScreenCTM`: its box in the document, less
+/// the page's scroll and that of the scroll containers around it.
 fn screen_origin(p: &crate::page::Page, el: cs_dom::NodeId) -> (f64, f64) {
-    let _ = (p, el);
-    (0.0, 0.0)
+    let svg = std::iter::once(el)
+        .chain(p.doc.ancestors(el))
+        .filter(|&a| p.doc.tag(a) == Some("svg"))
+        .last();
+    let (Some(svg), Some(root)) = (svg, p.layout.root.as_ref()) else {
+        return (0.0, 0.0);
+    };
+    // (x, y, fixed): the content box, and the scroll of the containers
+    fn find(
+        f: &cs_layout::Fragment,
+        n: cs_dom::NodeId,
+        sx: f32,
+        sy: f32,
+    ) -> Option<(f32, f32, bool)> {
+        if f.node == Some(n) && matches!(f.kind, cs_layout::FragKind::Svg(_)) {
+            let x = f.rect.x + f.border[3] + f.padding[3] - sx;
+            let y = f.rect.y + f.border[0] + f.padding[0] - sy;
+            return Some((x, y, f.fixed));
+        }
+        let (sx, sy) = (sx + f.scroll.0, sy + f.scroll.1);
+        f.children.iter().find_map(|c| {
+            let (sx, sy) = if c.fixed { (0.0, 0.0) } else { (sx, sy) };
+            find(c, n, sx, sy).map(|(x, y, fx)| (x, y, fx || c.fixed))
+        })
+    }
+    match find(root, svg, 0.0, 0.0) {
+        Some((x, y, fixed)) if fixed => (x as f64, y as f64),
+        Some((x, y, _)) => ((x - p.scroll_x) as f64, (y - p.scroll_y) as f64),
+        None => (0.0, 0.0),
+    }
 }
 
 /// `svgLength(el)`: `getTotalLength()`, or null.

@@ -1783,6 +1783,115 @@
   reflect(HTMLElement.prototype, [["title"], ["lang"], ["dir"], ["accessKey", "accesskey"], ["hidden", "hidden", "bool"], ["draggable", "draggable", "bool"], ["spellcheck", "spellcheck", "bool"], ["translate", "translate", "bool"], ["autofocus", "autofocus", "bool"], ["nonce"], ["popover"], ["enterKeyHint", "enterkeyhint"], ["inputMode", "inputmode"]]);
   defineHandlers(HTMLElement.prototype, EVENT_NAMES);
 
+  // ---- SVG DOM: matrices, points, rects, lengths (work package 4)
+  class SVGMatrix {
+    constructor(a = 1, b = 0, c = 0, d = 1, e = 0, f = 0) { this.a = a; this.b = b; this.c = c; this.d = d; this.e = e; this.f = f; }
+    multiply(m) {
+      return new SVGMatrix(this.a * m.a + this.c * m.b, this.b * m.a + this.d * m.b, this.a * m.c + this.c * m.d,
+        this.b * m.c + this.d * m.d, this.a * m.e + this.c * m.f + this.e, this.b * m.e + this.d * m.f + this.f);
+    }
+    inverse() {
+      const det = this.a * this.d - this.b * this.c;
+      if (!Number.isFinite(det) || Math.abs(det) < 1e-12) throw domError("InvalidStateError", "The matrix is not invertible.");
+      return new SVGMatrix(this.d / det, -this.b / det, -this.c / det, this.a / det,
+        (this.c * this.f - this.d * this.e) / det, (this.b * this.e - this.a * this.f) / det);
+    }
+    translate(x, y) { return this.multiply(new SVGMatrix(1, 0, 0, 1, x, y)); }
+    scale(k) { return this.multiply(new SVGMatrix(k, 0, 0, k, 0, 0)); }
+    scaleNonUniform(x, y) { return this.multiply(new SVGMatrix(x, 0, 0, y, 0, 0)); }
+    rotate(deg) {
+      const r = (deg * Math.PI) / 180, s = Math.sin(r), c = Math.cos(r);
+      return this.multiply(new SVGMatrix(c, s, -s, c, 0, 0));
+    }
+    flipX() { return this.multiply(new SVGMatrix(-1, 0, 0, 1, 0, 0)); }
+    flipY() { return this.multiply(new SVGMatrix(1, 0, 0, -1, 0, 0)); }
+    skewX(deg) { return this.multiply(new SVGMatrix(1, 0, Math.tan((deg * Math.PI) / 180), 1, 0, 0)); }
+    skewY(deg) { return this.multiply(new SVGMatrix(1, Math.tan((deg * Math.PI) / 180), 0, 1, 0, 0)); }
+  }
+  class SVGPoint {
+    constructor(x = 0, y = 0) { this.x = x; this.y = y; }
+    matrixTransform(m) { return new SVGPoint(m.a * this.x + m.c * this.y + m.e, m.b * this.x + m.d * this.y + m.f); }
+  }
+  class SVGRect {
+    constructor(x = 0, y = 0, width = 0, height = 0) { this.x = x; this.y = y; this.width = width; this.height = height; }
+  }
+  const matrixOf = (v) => (v ? new SVGMatrix(v[0], v[1], v[2], v[3], v[4], v[5]) : null);
+  const SVG_GEOMETRY = new Set(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]);
+  const SVG_VIEWBOX = new Set(["svg", "symbol", "marker", "pattern", "view"]);
+  const SVG_TRANSFORMABLE = new Set(["svg", "g", "a", "switch", "use", "image", "foreignObject", "text", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]);
+  // a `transform` list as matrices, in order ([] when it does not parse)
+  function parseTransformList(str) {
+    const out = [];
+    const re = /\s*,?\s*(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)/gy;
+    str = String(str || "");
+    let m, end = 0;
+    while ((m = re.exec(str))) {
+      end = re.lastIndex;
+      const a = m[2].trim().split(/[\s,]+/).filter(Boolean).map(Number);
+      if (a.some((n) => !Number.isFinite(n))) return [];
+      const I = new SVGMatrix();
+      let t;
+      switch (m[1]) {
+        case "matrix": if (a.length !== 6) return []; t = new SVGMatrix(...a); break;
+        case "translate": if (a.length < 1 || a.length > 2) return []; t = I.translate(a[0], a[1] || 0); break;
+        case "scale": if (a.length < 1 || a.length > 2) return []; t = I.scaleNonUniform(a[0], a.length > 1 ? a[1] : a[0]); break;
+        case "rotate": if (a.length !== 1 && a.length !== 3) return []; t = a.length === 3 ? I.translate(a[1], a[2]).rotate(a[0]).translate(-a[1], -a[2]) : I.rotate(a[0]); break;
+        case "skewX": if (a.length !== 1) return []; t = I.skewX(a[0]); break;
+        default: if (a.length !== 1) return []; t = I.skewY(a[0]);
+      }
+      out.push(t);
+    }
+    return str.slice(end).trim() ? [] : out;
+  }
+  // which elements have which length attributes, and the axis a percentage uses
+  const SVG_LENGTHS = {
+    x: ["x", ["svg", "rect", "image", "use", "foreignObject", "text", "mask", "pattern", "filter"]],
+    y: ["y", ["svg", "rect", "image", "use", "foreignObject", "text", "mask", "pattern", "filter"]],
+    width: ["x", ["svg", "rect", "image", "use", "foreignObject", "mask", "pattern", "filter", "symbol"]],
+    height: ["y", ["svg", "rect", "image", "use", "foreignObject", "mask", "pattern", "filter", "symbol"]],
+    rx: ["x", ["rect", "ellipse"]], ry: ["y", ["rect", "ellipse"]],
+    cx: ["x", ["circle", "ellipse"]], cy: ["y", ["circle", "ellipse"]], r: ["d", ["circle"]],
+    x1: ["x", ["line"]], y1: ["y", ["line"]], x2: ["x", ["line"]], y2: ["y", ["line"]],
+  };
+  const SVG_UNIT_PX = { "": 1, px: 1, pt: 4 / 3, pc: 16, mm: 96 / 25.4, cm: 96 / 2.54, in: 96, q: 96 / 101.6 };
+  const SVG_UNIT_TYPE = { "": 1, "%": 2, em: 3, ex: 4, px: 5, cm: 6, mm: 7, in: 8, pt: 9, pc: 10 };
+  // the size percentages resolve against: the nearest svg's viewBox, else its width and height
+  function svgViewport(el) {
+    for (let p = N.parent(el); p; p = N.parent(p)) {
+      if (N.type(p) !== 1 || N.local(p) !== "svg") continue;
+      const v = (N.attr(p, "viewBox") || "").trim().split(/[\s,]+/).map(Number);
+      if (v.length === 4 && v[2] > 0 && v[3] > 0 && v.every(Number.isFinite)) return [v[2], v[3]];
+      return [parseFloat(N.attr(p, "width")) || 0, parseFloat(N.attr(p, "height")) || 0];
+    }
+    return [0, 0];
+  }
+  function svgLengthValue(el, name, axis, str) {
+    const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-z%]*)\s*$/i.exec(str || "");
+    if (!m) return 0;
+    const n = parseFloat(m[1]), u = m[2].toLowerCase();
+    if (u === "%") {
+      const [w, h] = svgViewport(el);
+      return (n / 100) * (axis === "x" ? w : axis === "y" ? h : Math.hypot(w, h) / Math.SQRT2);
+    }
+    if (u === "em" || u === "ex") {
+      let fs = 16;
+      try { fs = parseFloat(window.getComputedStyle(el).fontSize) || 16; } catch (e) { /* default size */ }
+      return n * fs * (u === "ex" ? 0.5 : 1);
+    }
+    return u in SVG_UNIT_PX ? n * SVG_UNIT_PX[u] : 0;
+  }
+  function animatedLength(el, name, axis) {
+    const len = {
+      get value() { return svgLengthValue(el, name, axis, N.attr(el, name)); },
+      set value(v) { N.setAttr(el, name, String(Number(v))); },
+      get valueAsString() { return N.attr(el, name) || "0"; },
+      set valueAsString(v) { N.setAttr(el, name, String(v)); },
+      get valueInSpecifiedUnits() { return parseFloat(N.attr(el, name)) || 0; },
+      get unitType() { const m = /[a-z%]+\s*$/i.exec(N.attr(el, name) || ""); return SVG_UNIT_TYPE[m ? m[0].toLowerCase() : ""] || 0; },
+    };
+    return { baseVal: len, animVal: len };
+  }
+
   class SVGElement extends Element {
     get style() { return styleOf(this); }
     get dataset() { return datasetOf(this); }
@@ -1795,11 +1904,56 @@
       return null;
     }
     getBBox() {
-      // user space (N.svgBBox, work package 4); else the client rect
+      // user space (N.svgBBox); zeros for what draws nothing
       const b = N.svgBBox(this);
-      if (b) return { x: b[0], y: b[1], width: b[2], height: b[3] };
-      const r = this.getBoundingClientRect();
-      return { x: r.x, y: r.y, width: r.width, height: r.height };
+      return b ? new SVGRect(b[0], b[1], b[2], b[3]) : new SVGRect();
+    }
+    getCTM() { return matrixOf(N.svgCTM(this, false)); }
+    getScreenCTM() { return matrixOf(N.svgCTM(this, true)); }
+    createSVGPoint() { return new SVGPoint(); }
+    createSVGMatrix() { return new SVGMatrix(); }
+    createSVGRect() { return new SVGRect(); }
+    getTotalLength() {
+      if (!SVG_GEOMETRY.has(N.local(this))) throw new TypeError("getTotalLength is not a function");
+      return N.svgLength(this) || 0;
+    }
+    getPointAtLength(d) {
+      if (!SVG_GEOMETRY.has(N.local(this))) throw new TypeError("getPointAtLength is not a function");
+      const p = N.svgPointAt(this, Number(d));
+      return p ? new SVGPoint(p[0], p[1]) : new SVGPoint();
+    }
+    get transform() {
+      const el = this;
+      if (!SVG_TRANSFORMABLE.has(N.local(el))) return undefined;
+      const list = () => parseTransformList(N.attr(el, "transform"));
+      const baseVal = {
+        get numberOfItems() { return list().length; },
+        consolidate() {
+          const l = list();
+          if (!l.length) return null;
+          return { type: 1, angle: 0, matrix: l.reduce((a, m) => a.multiply(m)) };
+        },
+      };
+      return { baseVal, animVal: baseVal };
+    }
+    get viewBox() {
+      const el = this;
+      if (!SVG_VIEWBOX.has(N.local(el))) return undefined;
+      const get = () => (N.attr(el, "viewBox") || "").trim().split(/[\s,]+/).map(Number);
+      const baseVal = new SVGRect();
+      ["x", "y", "width", "height"].forEach((k, i) => {
+        Object.defineProperty(baseVal, k, {
+          get() { const v = get(); return v.length === 4 && v.every(Number.isFinite) ? v[i] : 0; },
+          set(x) {
+            const v = get();
+            const c = v.length === 4 && v.every(Number.isFinite) ? v : [0, 0, 0, 0];
+            c[i] = Number(x);
+            N.setAttr(el, "viewBox", c.join(" "));
+          },
+          enumerable: true, configurable: true,
+        });
+      });
+      return { baseVal, animVal: baseVal };
     }
     focus() { focusElement(this); }
     blur() {
@@ -1807,6 +1961,13 @@
     }
   }
   defineHandlers(SVGElement.prototype, EVENT_NAMES);
+  for (const [name, [axis, tags]] of Object.entries(SVG_LENGTHS)) {
+    const set = new Set(tags);
+    Object.defineProperty(SVGElement.prototype, name, {
+      get() { return set.has(N.local(this)) ? animatedLength(this, name, axis) : undefined; },
+      configurable: true, enumerable: true,
+    });
+  }
 
   // ---------------------------------------------------------- element classes
 
@@ -3715,7 +3876,7 @@
     DOMException, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent,
     SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent,
     MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
-    HTMLElement, SVGElement, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
+    HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
     HTMLDocument, NodeList, RadioNodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
     DOMRect, DOMRectReadOnly, Range, Selection, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
     History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, ResizeObserver, AbortController,
