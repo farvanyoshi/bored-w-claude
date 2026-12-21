@@ -1087,8 +1087,7 @@ has every cause):
   - `Object.prototype` has an immutable prototype.
   - Tests: `tests/js/spec_edges.js`. Left: arrays are dense (length past
     50,000,000 isn't supported, ~10 files), `sort` with holes and prototype
-    accessors (2), array destructuring doesn't close its iterator (the
-    `dstr` files), mapped `arguments`, and the class-element failures.
+    accessors (2), mapped `arguments`, and the class-element failures.
 - **Direct `eval` (done; `language/eval-code` 100%, `annexB/language`
   100%).** `eval(...)` and `(eval)(...)` (spread allowed, not `eval?.()`)
   compile to `CallEval(argc, site)`. The site (`compiler::EvalSite`) is a

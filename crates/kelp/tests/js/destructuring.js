@@ -107,3 +107,65 @@ test("tagged templates", () => {
   const obj = { m(s, v) { return this === obj && v; } };
   eq(obj.m`x${5}`, 5);
 });
+
+function tracked(n, onReturn) {
+  const log = [];
+  let i = 0;
+  const it = {
+    [Symbol.iterator]() { return this; },
+    next() { log.push("next"); return { done: i >= n, value: i++ }; },
+    return() { log.push("return"); return onReturn ? onReturn() : {}; },
+  };
+  return [it, log];
+}
+
+test("array patterns close an unfinished iterator", () => {
+  let [it, log] = tracked(9);
+  const [a] = it;
+  eq(log, ["next", "return"]);
+  [it, log] = tracked(9);
+  (([]) => 0)(it);
+  eq(log, ["return"]);
+  [it, log] = tracked(1);
+  let b, c;
+  [b, c] = it;
+  eq(log, ["next", "next"]);
+  [it, log] = tracked(2);
+  [...b] = it;
+  eq(log, ["next", "next", "next"]);
+  [it] = tracked(9, () => 1);
+  throws(TypeError, () => { [b] = it; });
+});
+
+test("array patterns close on abrupt completion", () => {
+  const boom = () => { throw new RangeError(); };
+  const bad = () => { throw new TypeError(); };
+  let [it, log] = tracked(9, bad);
+  throws(RangeError, () => { const [, { [boom()]: x }] = it; });
+  eq(log, ["next", "next", "return"]);
+  // the target is evaluated before next(); return()'s error is dropped
+  [it, log] = tracked(9, bad);
+  throws(RangeError, () => { [{}[boom()]] = it; });
+  eq(log, ["return"]);
+  [it, log] = tracked(9);
+  throws(RangeError, () => { [...{}[boom()]] = it; });
+  eq(log, ["return"]);
+});
+
+test("a throwing next() or value does not close", () => {
+  for (const step of [() => { throw new RangeError(); }, () => ({ get value() { throw new RangeError(); } })]) {
+    let closed = false;
+    const it = { [Symbol.iterator]() { return this; }, next: step, return() { closed = true; return {}; } };
+    throws(RangeError, () => { const [a] = it; });
+    eq(closed, false);
+  }
+});
+
+test("generator return() inside a pattern closes, keeping return()'s error", () => {
+  const [it, log] = tracked(9, () => { throw new RangeError(); });
+  function* g() { [{}[yield]] = it; }
+  const gen = g();
+  gen.next();
+  throws(RangeError, () => gen.return());
+  eq(log, ["return"]);
+});

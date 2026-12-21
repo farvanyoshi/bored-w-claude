@@ -2776,7 +2776,12 @@ impl Vm {
                     }
                     Op::IterCloseThrow => {
                         let rec = pop!().as_obj().unwrap();
-                        let _ = self.iter_close(rec);
+                        // a generator's return() is not a throw completion
+                        if self.is_return_marker(top!()) {
+                            tri!(self.iter_close(rec));
+                        } else {
+                            let _ = self.iter_close(rec);
+                        }
                     }
                     Op::IterDrop => {
                         self.stack.pop();
