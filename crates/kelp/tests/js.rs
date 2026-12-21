@@ -115,6 +115,8 @@ js_tests!(
     eval_code,
     bigint,
     completion,
+    small_builtins,
+    iterator_helpers,
 );
 
 /// Every native that builds a string keeps to the VM's length limit

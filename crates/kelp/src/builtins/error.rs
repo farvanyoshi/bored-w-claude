@@ -114,6 +114,12 @@ fn capture_stack_trace(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Undefined)
 }
 
+fn is_error(vm: &mut Vm, c: &Call) -> JsResult {
+    Ok(Value::Bool(
+        matches!(c.arg(0), Value::Obj(o) if matches!(vm.heap.get(o).kind, Kind::Error)),
+    ))
+}
+
 pub fn install(vm: &mut Vm) {
     let g = vm.global;
     let ep = vm.realm.error_proto;
@@ -122,6 +128,7 @@ pub fn install(vm: &mut Vm) {
     vm.hidden(ep, "message", Value::str(""));
     vm.method(ep, "toString", 0, to_string);
     vm.method(ctor, "captureStackTrace", 1, capture_stack_trace);
+    vm.method(ctor, "isError", 1, is_error);
     vm.hidden(ctor, "stackTraceLimit", Value::Num(10.0));
     vm.hidden(g, "Error", Value::Obj(ctor));
     let subs: [(&str, fn(&mut Vm, &Call) -> JsResult, ErrKind); 7] = [
