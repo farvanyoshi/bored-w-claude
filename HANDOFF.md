@@ -84,9 +84,9 @@ Stage 6 is done: SVG (§4.6 item 4) and WebP (item 5).**
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **99.0%** of 41,403 runnable
+**test262** (test262 `91c70759`): **99.0%** of 41,903 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 99.4%, language 98.7%, annexB 98.7%;
+- built-ins 99.5%, language 98.7%, annexB 98.7%;
 - module-code 98.9%, top-level-await 98.4%, dynamic-import 98.7%;
 - eval-code (direct and indirect) 100%, `with` 100%, statement completion
   values complete;
@@ -1020,6 +1020,30 @@ has every cause):
     (3: the tests use `1n` as one of the bad values). BigInts work as
     `with` object properties, through Proxy traps and in direct eval
     (`tests/js/bigint.js`).
+- **Small builtins (done, +533 files; 98.4% -> 98.5%).** The features
+  `regexp-modifiers`, `Array.fromAsync`, `promise-try`, `Error.isError`,
+  `Math.sumPrecise`, `uint8array-base64` and `upsert` are off the
+  runner's skip list. Where they live:
+  - `(?ims-ims:…)`: `Node::Mod` in `regex.rs` (parsed by
+    `Parser::modifier_group`, which also switches the parse-time
+    `ignore_case`; the compiler swaps `ignore_case`/`multiline`/`dot_all`
+    around the inner node). Matching no longer reads the regex-wide
+    `ignore_case`: `Class`, `BackRef`, `WordB` and string tries carry it
+    per instruction. Early errors: repeated letter, a letter in both
+    lists, both lists empty (`(?-:`), other letters, a missing `:`.
+  - `Math.sumPrecise` (`math.rs`): exact sum in 2^-1074 units on 32-bit
+    limbs (not Shewchuk partials, which overflow on `[1e308, 1e308,
+    -1e308]`), rounded to nearest-even once.
+  - `Uint8Array` base64/hex: `builtins/base64.rs`, a direct port of the
+    proposal's FromBase64/FromHex (`setFrom*` writes the bytes decoded
+    before a SyntaxError).
+  - `Error.isError` (`error.rs`), `Promise.try`, `Array.fromAsync`,
+    `Map`/`WeakMap` `getOrInsert[Computed]` and subclass-aware
+    `Promise.resolve`/`reject`/`withResolvers` in `prelude.js`. The
+    prelude's `createDataProperty` now goes through the Proxy-aware
+    `create_data_property` for non-arrays (fromAsync needs the
+    non-configurable-element failure).
+  - tests: `tests/js/small_builtins.js`, `regex::tests::modifiers`.
 - **Statement completion values (done, +57 files; 97.9% -> 98.1%).**
   What `eval` (direct and indirect) returns, as the spec's UpdateEmpty
   defines it. Only code that tracks completions (eval code, and scripts

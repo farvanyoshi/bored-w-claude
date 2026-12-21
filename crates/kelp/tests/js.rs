@@ -116,6 +116,7 @@ js_tests!(
     bigint,
     completion,
     spec_edges,
+    small_builtins,
     iterator_helpers,
 );
 
