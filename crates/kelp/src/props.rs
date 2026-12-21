@@ -32,11 +32,7 @@ impl Vm {
                         }
                     }
                 } else if *key == self.names.length {
-                    let w = if obj.elem_flags & WRITABLE != 0 {
-                        WRITABLE
-                    } else {
-                        0
-                    };
+                    let w = if obj.len_ro { 0 } else { WRITABLE };
                     return Some(Prop::data(Value::Num(el.len() as f64), w));
                 }
             }
@@ -409,10 +405,11 @@ impl Vm {
         Ok(self.define_own(r, key, Prop::data(val, WEC)))
     }
 
-    /// The new length for `array.length = v` (RangeError unless a uint32).
+    /// ArraySetLength's coercion: the value is coerced twice (observable),
+    /// and a RangeError unless it is a uint32.
     pub fn array_length_value(&mut self, v: &Value) -> Result<f64, Value> {
-        let n = self.to_number(v)?;
-        if n < 0.0 || n.fract() != 0.0 || n > u32::MAX as f64 || n.is_nan() {
+        let n = self.to_uint32(v)? as f64;
+        if n != self.to_number(v)? {
             return self.throw(ErrKind::Range, "Invalid array length");
         }
         Ok(n)
@@ -465,15 +462,18 @@ impl Vm {
                         return Ok(());
                     }
                 }
+                let (ap, pi) = (self.realm.array_proto, self.proto_indexed);
                 let obj = self.heap.get_mut(*o);
                 if obj.elem_flags == WEC {
+                    // growing or filling a hole must consult the prototypes
+                    let plain = !pi && !obj.len_ro && obj.proto == Some(ap);
                     let ext = obj.extensible;
                     if let Kind::Array(el) = &mut obj.kind {
                         if i < el.len() && !matches!(el[i], Value::Empty) {
                             el[i] = val;
                             return Ok(());
                         }
-                        if i == el.len() && ext {
+                        if i == el.len() && ext && plain {
                             el.push(val);
                             return Ok(());
                         }
@@ -490,6 +490,10 @@ impl Vm {
         if self.heap.get(o).lazy && Self::is_lazy_key(&key) {
             self.materialize(o);
         }
+        if (o == self.realm.array_proto || o == self.realm.object_proto) && key.as_index().is_some()
+        {
+            self.proto_indexed = true;
+        }
         if matches!(self.heap.get(o).kind, Kind::TypedArray(_)) {
             if let Some(n) = canonical_numeric(&key) {
                 // integer-indexed exotic [[DefineOwnProperty]] (a complete
@@ -505,11 +509,12 @@ impl Vm {
         let obj = self.heap.get_mut(o);
         let ext = obj.extensible;
         let elem_flags = obj.elem_flags;
+        let len_ro = obj.len_ro;
         if let Kind::Array(el) = &mut obj.kind {
             if let Some(i) = key.as_index() {
                 let i = i as usize;
                 if i < MAX_DENSE {
-                    if i >= el.len() && !ext {
+                    if i >= el.len() && (!ext || len_ro) {
                         return false;
                     }
                     match p.slot {
@@ -550,29 +555,45 @@ impl Vm {
                 if let Slot::Data(Value::Num(n)) = &p.slot {
                     let n = *n;
                     if n >= 0.0 && n.fract() == 0.0 && n <= u32::MAX as f64 {
-                        if elem_flags & WRITABLE == 0 && n as usize != el.len() {
+                        if len_ro && n as usize != el.len() {
                             return false;
                         }
-                        let n = n as usize;
+                        let mut n = n as usize;
+                        let mut blocked = false;
                         if n < el.len() {
-                            el.truncate(n);
-                            let stale: Vec<PropKey> = obj
+                            // deletion stops at the last non-configurable element
+                            let stale: Vec<(PropKey, usize, bool)> = obj
                                 .props
                                 .keys()
                                 .iter()
-                                .filter(|k| k.as_index().map(|i| i as usize >= n).unwrap_or(false))
-                                .cloned()
+                                .filter_map(|k| {
+                                    let i = k.as_index()? as usize;
+                                    (i >= n).then(|| {
+                                        (
+                                            k.clone(),
+                                            i,
+                                            obj.props.get(k).is_some_and(|p| !p.configurable()),
+                                        )
+                                    })
+                                })
                                 .collect();
-                            for k in stale {
-                                obj.props.remove(&k);
+                            if let Some(m) = stale.iter().filter(|s| s.2).map(|s| s.1).max() {
+                                n = m + 1;
+                                blocked = true;
+                            }
+                            el.truncate(n);
+                            for (k, i, _) in stale {
+                                if i >= n {
+                                    obj.props.remove(&k);
+                                }
                             }
                         } else if n <= MAX_DENSE {
                             el.resize(n, Value::Empty);
                         }
                         if p.flags & WRITABLE == 0 {
-                            obj.elem_flags &= !WRITABLE;
+                            obj.len_ro = true;
                         }
-                        return true;
+                        return !blocked;
                     }
                 }
                 return false;
@@ -590,6 +611,10 @@ impl Vm {
         }
         if let Some(existing) = obj.props.get_mut(&key) {
             if !existing.configurable() {
+                // a complete descriptor may not flip configurable or enumerable
+                if p.configurable() || p.enumerable() != existing.enumerable() {
+                    return false;
+                }
                 return match (&existing.slot, &p.slot) {
                     (Slot::Data(_), Slot::Data(_)) if existing.writable() => {
                         existing.slot = p.slot;

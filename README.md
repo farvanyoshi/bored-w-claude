@@ -305,11 +305,11 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 17,945 | 98.3% |
-| `language` | 23,241 | 98.6% |
+| `built-ins` | 17,945 | 99.5% |
+| `language` | 23,241 | 98.7% |
 | `annexB` | 1,024 | 98.7% |
 | `harness` (the suite checking its own helpers) | 116 | 97.4% |
-| **total** | **42,326** | **98.5%** |
+| **total** | **42,326** | **99.0%** |
 
 Module tests run too: `language/module-code` passes 98.9%, top-level
 `await` 98.4%, dynamic `import()` 98.7%. Direct and indirect `eval`

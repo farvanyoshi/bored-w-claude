@@ -809,14 +809,14 @@
         let index = 0;
         for (const next of iterable) {
           const i = index++;
-          values[i] = undefined;
+          createDataProperty(values, i, undefined);
           const p = call(resolveFn, C, next);
           let called = false;
           remaining++;
           p.then((x) => {
             if (called) return;
             called = true;
-            values[i] = x;
+            createDataProperty(values, i, x);
             if (--remaining === 0) call(cap.resolve, undefined, values);
           }, cap.reject);
         }
@@ -837,7 +837,7 @@
         let index = 0;
         for (const next of iterable) {
           const i = index++;
-          values[i] = undefined;
+          createDataProperty(values, i, undefined);
           const p = call(resolveFn, C, next);
           let called = false;
           remaining++;
@@ -845,13 +845,13 @@
             (x) => {
               if (called) return;
               called = true;
-              values[i] = { status: "fulfilled", value: x };
+              createDataProperty(values, i, { status: "fulfilled", value: x });
               if (--remaining === 0) call(cap.resolve, undefined, values);
             },
             (e) => {
               if (called) return;
               called = true;
-              values[i] = { status: "rejected", reason: e };
+              createDataProperty(values, i, { status: "rejected", reason: e });
               if (--remaining === 0) call(cap.resolve, undefined, values);
             },
           );
@@ -873,14 +873,14 @@
         let index = 0;
         for (const next of iterable) {
           const i = index++;
-          errors[i] = undefined;
+          createDataProperty(errors, i, undefined);
           const p = call(resolveFn, C, next);
           let called = false;
           remaining++;
           p.then(cap.resolve, (e) => {
             if (called) return;
             called = true;
-            errors[i] = e;
+            createDataProperty(errors, i, e);
             if (--remaining === 0) call(cap.reject, undefined, new AggregateError_(errors, "All promises were rejected"));
           });
         }
@@ -914,11 +914,11 @@
       let thenFinally = onFinally;
       let catchFinally = onFinally;
       if (typeof onFinally === "function") {
-        thenFinally = (value) => promiseResolve(C, call(onFinally, undefined)).then(() => value);
-        catchFinally = (reason) =>
+        thenFinally = (0, (value) => promiseResolve(C, call(onFinally, undefined)).then(() => value)); // (0, …): no inferred name
+        catchFinally = (0, (reason) =>
           promiseResolve(C, call(onFinally, undefined)).then(() => {
             throw reason;
-          });
+          }));
       }
       return promise.then(thenFinally, catchFinally);
     },

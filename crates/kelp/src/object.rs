@@ -502,6 +502,8 @@ pub struct Object {
     pub extensible: bool,
     /// Attribute flags of array elements (frozen/sealed arrays).
     pub elem_flags: u8,
+    /// Arrays: `length` is not writable.
+    pub len_ro: bool,
     /// Functions: `name`/`length`/`prototype` not yet materialized.
     pub lazy: bool,
 }
@@ -514,6 +516,7 @@ impl Object {
             kind,
             extensible: true,
             elem_flags: WEC,
+            len_ro: false,
             lazy: false,
         }
     }

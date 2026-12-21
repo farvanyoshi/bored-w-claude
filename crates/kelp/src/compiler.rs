@@ -2362,7 +2362,7 @@ impl<'a> Gen<'a> {
             self.patch(rethrow);
             self.patch(skip);
         } else {
-            self.emit(Op::IterClose);
+            self.emit(Op::IterCloseThrow);
         }
         self.emit(Op::Throw);
         self.patch(done);

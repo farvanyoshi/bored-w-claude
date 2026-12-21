@@ -24,7 +24,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 | `src/vm.rs` | the VM: ops, calls (no Rust recursion for JS→JS), exceptions, generators/async, the `Host` hooks (console, time, modules, embedder data), GC roots; `Vm::stats()` returns the deterministic work counters (`Stats`: steps, collections, peak heap objects) that `cs-bench` gates on |
 | `src/object.rs`, `src/value.rs`, `src/props.rs` | the heap and objects (`Kind`), values and UTF-16 strings (ropes), property access semantics |
 | `src/conv.rs`, `src/numfmt.rs`, `src/iter.rs` | conversions and operators (ToNumeric, ToBigInt, the Number/BigInt operator rules in `numeric_op`), exact number ↔ string, iteration protocol |
-| `src/promise.rs` | promises, microtask jobs, `await` support |
+| `src/promise.rs` | promises, microtask jobs, `await` support, NewPromiseCapability and species (`then`, `resolve`, `reject`, `withResolvers`) |
 | `src/module.rs` | ES modules: records, loading through a host loader, linking (`export *` rules), namespaces, evaluation driver (TLA), `import()`, `import.meta`, `file_loader`, `run_module_file` |
 | `src/regex.rs`, `src/regexp.rs` | the backtracking RegExp engine (explicit stack, step budget) and the RegExp/String protocol |
 | `src/unicode_data.rs` | generated Unicode 17.0.0 tables behind `\p{…}` (`tools/gen_unicode.py`; don't edit by hand) |
@@ -58,7 +58,7 @@ heads, module top level), `Symbol.dispose`/`Symbol.asyncDispose`,
 - a BigInt is at most 2^20 bits (`bigint::MAX_BITS`; V8 allows 2^30): past it is `RangeError: Maximum BigInt size exceeded`;
 - an ArrayBuffer is at most 1 GiB (`binary::MAX_BUFFER_LEN`), and the embedder's `Vm::would_exceed` can lower that.
 
-**Conformance:** 98.5% of runnable test262 files; see
+**Conformance:** 99.0% of runnable test262 files; see
 [`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered
 by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
 
