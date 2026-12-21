@@ -9,7 +9,7 @@ use cs_css::style::{Content, ContentItem, Display, Float, ListStyleType, Positio
 use cs_css::{ComputedStyle, StyleMap};
 use cs_dom::{Document, NodeData, NodeId};
 
-use crate::fragment::Control;
+use crate::fragment::{Control, MeterZone};
 
 /// What the embedder knows about an image.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -454,13 +454,48 @@ impl<'a> Builder<'a> {
                         ));
                     }
                     "file" => Control::Button("Choose file…".into()),
-                    "color" | "range" | "date" | "time" | "datetime-local" | "month" | "week" => {
-                        Control::Text {
-                            value,
-                            placeholder: false,
-                            password: false,
-                        }
+                    "color" => {
+                        let v = value.trim().strip_prefix('#').unwrap_or("");
+                        let rgb = (v.len() == 6)
+                            .then(|| u32::from_str_radix(v, 16).ok())
+                            .flatten()
+                            .unwrap_or(0);
+                        let c = cs_css::Color {
+                            r: (rgb >> 16) as u8,
+                            g: (rgb >> 8) as u8,
+                            b: rgb as u8,
+                            a: 255,
+                        };
+                        Control::Color(c)
                     }
+                    "range" => {
+                        let num = |n: &str| {
+                            attr(n)
+                                .and_then(|v| v.trim().parse::<f32>().ok())
+                                .filter(|v| v.is_finite())
+                        };
+                        let min = num("min").unwrap_or(0.0);
+                        let max = num("max").unwrap_or(100.0).max(min);
+                        let v = self
+                            .doc
+                            .values
+                            .get(&el)
+                            .and_then(|v| v.trim().parse::<f32>().ok())
+                            .or_else(|| num("value"))
+                            .unwrap_or(min + (max - min) / 2.0)
+                            .clamp(min, max);
+                        let frac = if max > min {
+                            (v - min) / (max - min)
+                        } else {
+                            0.0
+                        };
+                        Control::Range(frac)
+                    }
+                    "date" | "time" | "datetime-local" | "month" | "week" => Control::Text {
+                        value,
+                        placeholder: false,
+                        password: false,
+                    },
                     _ => {
                         if value.is_empty() {
                             Control::Text {
@@ -535,6 +570,54 @@ impl<'a> Builder<'a> {
                     .unwrap_or(1.0);
                 let frac = value.map(|v| (v.min(max) / max).clamp(0.0, 1.0));
                 let mut b = LBox::new(BoxKind::Control(Control::Progress(frac)), Some(el), style);
+                b.atomic = true;
+                return Some(b);
+            }
+            "meter" => {
+                let num = |n: &str| {
+                    attr(n)
+                        .and_then(|v| v.trim().parse::<f32>().ok())
+                        .filter(|v| v.is_finite())
+                };
+                let min = num("min").unwrap_or(0.0);
+                let max = num("max").unwrap_or(1.0).max(min);
+                let v = num("value").unwrap_or(0.0).clamp(min, max);
+                let low = num("low").unwrap_or(min).clamp(min, max);
+                let high = num("high").unwrap_or(max).clamp(low, max);
+                let opt = num("optimum")
+                    .unwrap_or(min + (max - min) / 2.0)
+                    .clamp(min, max);
+                let zone = if opt < low {
+                    if v < low {
+                        MeterZone::Optimum
+                    } else if v <= high {
+                        MeterZone::Suboptimal
+                    } else {
+                        MeterZone::EvenLessGood
+                    }
+                } else if opt > high {
+                    if v > high {
+                        MeterZone::Optimum
+                    } else if v >= low {
+                        MeterZone::Suboptimal
+                    } else {
+                        MeterZone::EvenLessGood
+                    }
+                } else if (low..=high).contains(&v) {
+                    MeterZone::Optimum
+                } else {
+                    MeterZone::Suboptimal
+                };
+                let frac = if max > min {
+                    (v - min) / (max - min)
+                } else {
+                    0.0
+                };
+                let mut b = LBox::new(
+                    BoxKind::Control(Control::Meter(frac, zone)),
+                    Some(el),
+                    style,
+                );
                 b.atomic = true;
                 return Some(b);
             }

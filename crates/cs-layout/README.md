@@ -25,7 +25,7 @@ of positioned `Fragment`s in CSS px.
 **Form controls and fieldsets:** controls are replaced boxes sized like
 Chromium's (`block.rs` `control_size`: text input `size`, textarea
 `cols`/`rows`, select = widest option, checkbox/radio 13px on the baseline,
-`<progress>`); a fieldset's first in-flow `<legend>` is kept in `LBox::legend`
+`<progress>`, colour 50x27, range 129x16, `<meter>` 5em x 1em; `Control::Color`, `Range` and `Meter` carry the swatch, thumb fraction and meter region for cs-paint); a fieldset's first in-flow `<legend>` is kept in `LBox::legend`
 and laid out over the top border (`Fragment::border_top_inset`, `border_gap`).
 
 **SVG (`src/svg/`, A4-W6 and stage 6):** an `<svg>` is a replaced box whose
