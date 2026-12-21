@@ -1523,4 +1523,422 @@
       defineProperty(proto, key, { value: o[key], writable: true, enumerable: false, configurable: true });
     }
   }
+
+  // ---------------------------------------------------- iterator helpers
+  // `Iterator`, `Iterator.from`/`concat` and the %Iterator.prototype% helper
+  // methods. A helper is an IteratorHelper whose `step` yields the next value
+  // (or DONE) and whose `close` closes whatever it currently holds.
+  {
+    const IteratorProto = Object.getPrototypeOf(Object.getPrototypeOf([][iteratorSymbol]()));
+    const DONE = {};
+    const isPrototypeOf = Object.prototype.isPrototypeOf;
+    const tagSymbol = Symbol.toStringTag;
+
+    function Iterator() {
+      if (new.target === undefined || new.target === Iterator) {
+        throw new TypeError_("Abstract class Iterator not directly constructable");
+      }
+    }
+    defineProperty(Iterator, "prototype", { value: IteratorProto, writable: false, enumerable: false, configurable: false });
+    defineProperty(globalThis, "Iterator", { value: Iterator, writable: true, enumerable: false, configurable: true });
+
+    // SetterThatIgnoresPrototypeProperties
+    function ignoringSetter(home, key, v) {
+      if (!isObject(this)) throw new TypeError_("setter called on a non-object");
+      if (this === home) throw new TypeError_("Cannot assign to read only property of Iterator.prototype");
+      if (getOwnPropertyDescriptor(this, key) === undefined) createDataProperty(this, key, v);
+      else this[key] = v;
+    }
+    const accessors = {
+      get constructor() {
+        return Iterator;
+      },
+      set constructor(v) {
+        call(ignoringSetter, this, IteratorProto, "constructor", v);
+      },
+      get [tagSymbol]() {
+        return "Iterator";
+      },
+      set [tagSymbol](v) {
+        call(ignoringSetter, this, IteratorProto, tagSymbol, v);
+      },
+    };
+    for (const k of ["constructor", tagSymbol]) {
+      const d = getOwnPropertyDescriptor(accessors, k);
+      defineProperty(IteratorProto, k, { get: d.get, set: d.set, enumerable: false, configurable: true });
+    }
+
+    // IteratorClose with a normal or return completion: errors propagate.
+    function closeStrict(iter) {
+      const ret = iter.return;
+      if (ret === undefined || ret === null) return;
+      if (typeof ret !== "function") throw notCallable(ret);
+      if (!isObject(call(ret, iter))) throw new TypeError_("Iterator return() result is not an object");
+    }
+
+    // GetIteratorDirect
+    function direct(iter) {
+      return { iter, next: iter.next };
+    }
+
+    // GetIteratorFlattenable
+    function flattenable(obj, strings) {
+      if (!isObject(obj) && !(strings && typeof obj === "string")) {
+        throw new TypeError_(`${describe(obj)} is not an object`);
+      }
+      const m = obj[iteratorSymbol];
+      let iter = obj;
+      if (m !== undefined && m !== null) {
+        if (typeof m !== "function") throw notCallable(m);
+        iter = call(m, obj);
+      }
+      if (!isObject(iter)) throw new TypeError_("Result of the Symbol.iterator method is not an object");
+      return direct(iter);
+    }
+
+    // IteratorStep: the result object, or DONE.
+    function stepResult(rec) {
+      const r = call(rec.next, rec.iter);
+      if (!isObject(r)) throw new TypeError_(`Iterator result ${describe(r)} is not an object`);
+      return r.done ? DONE : r;
+    }
+
+    // IteratorStepValue
+    function stepValue(rec) {
+      const r = stepResult(rec);
+      return r === DONE ? DONE : r.value;
+    }
+
+    // Common prologue: `this` must be an object; a bad argument closes it.
+    function thisObj(o) {
+      if (!isObject(o)) throw new TypeError_("Iterator helper called on a non-object");
+      return o;
+    }
+    function fnArg(o, f) {
+      if (typeof f !== "function") {
+        const e = notCallable(f);
+        closeIterator(o);
+        throw e;
+      }
+    }
+    function limitArg(o, limit) {
+      let n;
+      try {
+        n = +limit;
+        if (n !== n) throw new RangeError_("limit must be a number");
+        if (n > MAX_SAFE_INTEGER && n !== Infinity) throw new RangeError_("limit is too large");
+        n = toIntegerOrInfinity(n);
+        if (n < 0) throw new RangeError_("limit must not be negative");
+      } catch (e) {
+        closeIterator(o);
+        throw e;
+      }
+      return n;
+    }
+
+    // Run `f` with the iterator closed (quietly) if it throws.
+    function guarded(rec, f, a, b, c) {
+      try {
+        return call(f, undefined, a, b, c);
+      } catch (e) {
+        closeIterator(rec.iter);
+        throw e;
+      }
+    }
+
+    // %IteratorHelperPrototype%. States: 0 start, 1 suspended, 2 running, 3 done.
+    class IteratorHelper {
+      #state = 0;
+      #step;
+      #close;
+      constructor(step, close) {
+        this.#step = step;
+        this.#close = close;
+      }
+      next() {
+        const st = this.#state;
+        if (st === 2) throw new TypeError_("Iterator helper is already running");
+        if (st === 3) return { value: undefined, done: true };
+        this.#state = 2;
+        let v;
+        try {
+          v = this.#step();
+        } catch (e) {
+          this.#state = 3;
+          throw e;
+        }
+        if (v === DONE) {
+          this.#state = 3;
+          return { value: undefined, done: true };
+        }
+        this.#state = 1;
+        return { value: v, done: false };
+      }
+      return() {
+        const st = this.#state;
+        if (st === 2) throw new TypeError_("Iterator helper is already running");
+        if (st === 3) return { value: undefined, done: true };
+        this.#state = 2;
+        try {
+          this.#close();
+        } finally {
+          this.#state = 3;
+        }
+        return { value: undefined, done: true };
+      }
+    }
+    Object.setPrototypeOf(IteratorHelper.prototype, IteratorProto);
+    delete IteratorHelper.prototype.constructor;
+    defineProperty(IteratorHelper.prototype, tagSymbol, { value: "Iterator Helper", writable: false, enumerable: false, configurable: true });
+
+    // %WrapForValidIteratorPrototype%
+    class WrapForValidIterator {
+      #rec;
+      constructor(rec) {
+        this.#rec = rec;
+      }
+      next() {
+        const rec = this.#rec;
+        return call(rec.next, rec.iter);
+      }
+      return() {
+        const iter = this.#rec.iter;
+        const ret = iter.return;
+        if (ret === undefined || ret === null) return { value: undefined, done: true };
+        if (typeof ret !== "function") throw notCallable(ret);
+        return call(ret, iter);
+      }
+    }
+    Object.setPrototypeOf(WrapForValidIterator.prototype, IteratorProto);
+    delete WrapForValidIterator.prototype.constructor;
+
+    // Helpers whose only live iterator is the underlying one.
+    function simple(rec, step) {
+      return new IteratorHelper(step, () => closeStrict(rec.iter));
+    }
+
+    install(Iterator, {
+      from(o) {
+        const rec = flattenable(o, true);
+        return call(isPrototypeOf, IteratorProto, rec.iter) ? rec.iter : new WrapForValidIterator(rec);
+      },
+      concat(...items) {
+        const list = [];
+        for (const item of items) {
+          if (!isObject(item)) throw new TypeError_(`${describe(item)} is not an object`);
+          const m = item[iteratorSymbol];
+          if (m === undefined || m === null) throw new TypeError_(`${describe(item)} is not iterable`);
+          if (typeof m !== "function") throw notCallable(m);
+          list.push(item, m);
+        }
+        let i = 0;
+        let cur = null;
+        return new IteratorHelper(
+          () => {
+            for (;;) {
+              if (cur === null) {
+                if (i >= list.length) return DONE;
+                const it = call(list[i + 1], list[i]);
+                if (!isObject(it)) throw new TypeError_("Result of the Symbol.iterator method is not an object");
+                i += 2;
+                cur = direct(it);
+              }
+              let v;
+              try {
+                v = stepValue(cur);
+              } catch (e) {
+                cur = null;
+                i = list.length;
+                throw e;
+              }
+              if (v !== DONE) return v;
+              cur = null;
+            }
+          },
+          () => {
+            const c = cur;
+            cur = null;
+            if (c !== null) closeStrict(c.iter);
+          },
+        );
+      },
+    });
+    // Iterator.concat has length 0 (rest parameter); Iterator.from has length 1.
+
+    install(IteratorProto, {
+      map(mapper) {
+        const o = thisObj(this);
+        fnArg(o, mapper);
+        const rec = direct(o);
+        let n = 0;
+        return simple(rec, () => {
+          const v = stepValue(rec);
+          return v === DONE ? DONE : guarded(rec, mapper, v, n++);
+        });
+      },
+      filter(predicate) {
+        const o = thisObj(this);
+        fnArg(o, predicate);
+        const rec = direct(o);
+        let n = 0;
+        return simple(rec, () => {
+          for (;;) {
+            const v = stepValue(rec);
+            if (v === DONE) return DONE;
+            if (guarded(rec, predicate, v, n++)) return v;
+          }
+        });
+      },
+      take(limit) {
+        const o = thisObj(this);
+        let remaining = limitArg(o, limit);
+        const rec = direct(o);
+        return simple(rec, () => {
+          if (remaining === 0) {
+            closeStrict(rec.iter);
+            return DONE;
+          }
+          if (remaining !== Infinity) remaining--;
+          return stepValue(rec);
+        });
+      },
+      drop(limit) {
+        const o = thisObj(this);
+        let remaining = limitArg(o, limit);
+        const rec = direct(o);
+        return simple(rec, () => {
+          while (remaining > 0) {
+            if (remaining !== Infinity) remaining--;
+            if (stepResult(rec) === DONE) return DONE;
+          }
+          return stepValue(rec);
+        });
+      },
+      flatMap(mapper) {
+        const o = thisObj(this);
+        fnArg(o, mapper);
+        const rec = direct(o);
+        let n = 0;
+        let inner = null;
+        // an error from the inner iterator or the mapper closes the outer one
+        const outerFail = (e) => {
+          closeIterator(o);
+          throw e;
+        };
+        return new IteratorHelper(
+          () => {
+            for (;;) {
+              if (inner === null) {
+                const v = stepValue(rec);
+                if (v === DONE) return DONE;
+                try {
+                  inner = flattenable(call(mapper, undefined, v, n++), false);
+                } catch (e) {
+                  outerFail(e);
+                }
+              }
+              let iv;
+              try {
+                iv = stepValue(inner);
+              } catch (e) {
+                inner = null;
+                outerFail(e);
+              }
+              if (iv !== DONE) return iv;
+              inner = null;
+            }
+          },
+          () => {
+            const c = inner;
+            inner = null;
+            if (c !== null) {
+              try {
+                closeStrict(c.iter);
+              } catch (e) {
+                outerFail(e);
+              }
+            }
+            closeStrict(o);
+          },
+        );
+      },
+      reduce(reducer, initialValue = undefined) {
+        const o = thisObj(this);
+        fnArg(o, reducer);
+        const rec = direct(o);
+        let acc;
+        let n = 0;
+        if (arguments.length < 2) {
+          acc = stepValue(rec);
+          if (acc === DONE) throw new TypeError_("Reduce of empty iterator with no initial value");
+          n = 1;
+        } else {
+          acc = initialValue;
+        }
+        for (;;) {
+          const v = stepValue(rec);
+          if (v === DONE) return acc;
+          acc = guarded(rec, reducer, acc, v, n++);
+        }
+      },
+      toArray() {
+        const rec = direct(thisObj(this));
+        const out = [];
+        for (;;) {
+          const v = stepValue(rec);
+          if (v === DONE) return out;
+          createDataProperty(out, out.length, v);
+        }
+      },
+      forEach(fn) {
+        const o = thisObj(this);
+        fnArg(o, fn);
+        const rec = direct(o);
+        for (let n = 0; ; n++) {
+          const v = stepValue(rec);
+          if (v === DONE) return undefined;
+          guarded(rec, fn, v, n);
+        }
+      },
+      some(predicate) {
+        const o = thisObj(this);
+        fnArg(o, predicate);
+        const rec = direct(o);
+        for (let n = 0; ; n++) {
+          const v = stepValue(rec);
+          if (v === DONE) return false;
+          if (guarded(rec, predicate, v, n)) {
+            closeStrict(o);
+            return true;
+          }
+        }
+      },
+      every(predicate) {
+        const o = thisObj(this);
+        fnArg(o, predicate);
+        const rec = direct(o);
+        for (let n = 0; ; n++) {
+          const v = stepValue(rec);
+          if (v === DONE) return true;
+          if (!guarded(rec, predicate, v, n)) {
+            closeStrict(o);
+            return false;
+          }
+        }
+      },
+      find(predicate) {
+        const o = thisObj(this);
+        fnArg(o, predicate);
+        const rec = direct(o);
+        for (let n = 0; ; n++) {
+          const v = stepValue(rec);
+          if (v === DONE) return undefined;
+          if (guarded(rec, predicate, v, n)) {
+            closeStrict(o);
+            return v;
+          }
+        }
+      },
+    });
+  }
 });

@@ -305,11 +305,11 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 17,078 | 98.0% |
+| `built-ins` | 17,528 | 98.0% |
 | `language` | 23,158 | 98.6% |
 | `annexB` | 1,024 | 98.7% |
 | `harness` (the suite checking its own helpers) | 116 | 97.4% |
-| **total** | **41,376** | **98.4%** |
+| **total** | **41,826** | **98.4%** |
 
 Module tests run too: `language/module-code` passes 98.9%, top-level
 `await` 98.4%, dynamic `import()` 98.7%. Direct and indirect `eval`
@@ -323,8 +323,8 @@ Explicit resource management (`using` and `await using`, `Symbol.dispose`,
 `DisposableStack`, `AsyncDisposableStack`, `SuppressedError`) is in: every
 test262 file that uses it and runs passes (7 need a second realm).
 
-**Skipped:** 7,506 more files use features kelp doesn't have yet:
-SharedArrayBuffer and Atomics, Temporal, Intl, iterator helpers,
+**Skipped:** 7,056 more files use features kelp doesn't have yet:
+SharedArrayBuffer and Atomics, Temporal, Intl, the newer iterator proposals,
 ShadowRealm, decorators, `import defer`, source-phase imports and so on.
 
 **No test crashes or hangs.** The biggest groups of failures

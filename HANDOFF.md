@@ -85,7 +85,7 @@ Stage 6 is done: SVG (§4.6 item 4) and WebP (item 5).**
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **98.4%** of 41,376 runnable
+**test262** (test262 `91c70759`): **98.4%** of 41,826 runnable
 files, 0 crashes, 0 timeouts.
 - built-ins 98.0%, language 98.6%, annexB 98.7%;
 - module-code 98.9%, top-level-await 98.4%, dynamic-import 98.7%;
@@ -301,7 +301,7 @@ command above; cs-cef's from its source):
 | cs-term | 30 + 3 input campaign |
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 7 unit + 3 (same seed same log, corpus replay, worker isolation) |
-| cs-xdiff | 6 + 1 differential suite (52 pages) + 1 golden suite (30 pages) |
+| cs-xdiff | 6 + 1 differential suite (52 pages) + 1 golden suite (32 pages) |
 | kelp | 44 unit (+1 ignored) + 5 runner + 31 in `js.rs` (the JS files and more) + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
@@ -1185,6 +1185,18 @@ has every cause):
     define (4 files); several Array methods (`copyWithin`, `reverse`,
     `of`, species `create-proxy`) differ from the spec's step order;
     `with` is rejected, so the `*-using-with` files fail.
+- **Iterator helpers and `Iterator.concat`: done** (+450 files, 98.4% overall,
+  `built-ins/Iterator` 451 of 451 runnable). Self-hosted in `prelude.js`:
+  the `Iterator` constructor (abstract; `prototype` is the existing
+  %IteratorPrototype%, with the spec's accessor `constructor` and
+  `@@toStringTag`), `Iterator.from` (a private wrapper class for iterators
+  that don't inherit from it), `Iterator.concat`, and `map`, `filter`,
+  `take`, `drop`, `flatMap`, `reduce`, `toArray`, `forEach`, `some`,
+  `every`, `find`. Helpers are one private `IteratorHelper` class whose
+  `step`/`close` closures hold the state; argument validation closes the
+  receiver as the spec says. Tests: `tests/js/iterator_helpers.js`. Still
+  skipped: `iterator-chunking`, `iterator-includes`,
+  `Iterator.prototype.join`.
 - **Explicit resource management (done, +423 files, `statements/using` and
   `await-using` 100%).** Design (details in `crates/kelp/README.md`):
   - parser: `VarKind::Using`/`AwaitUsing` (`is_const`, `is_using`); `using x`
@@ -1211,9 +1223,8 @@ has every cause):
     costs a few extra microtask ticks over the spec (the async helper's own
     promise is awaited), which no test262 file observes.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
-  `crates/kelp/src/bin/test262.rs`: SharedArrayBuffer, Atomics,
-  iterator helpers, Temporal, Intl. Remove a feature from that list when
-  you implement it.
+  `crates/kelp/src/bin/test262.rs`: SharedArrayBuffer, Atomics, Temporal,
+  Intl. Remove a feature from that list when you implement it.
 
 After each round, regenerate and commit the results:
 
@@ -1230,7 +1241,7 @@ Then update the README kelp table.
 - **README:** a final pass (usage, keys, terminals table, limitations), and
   extend `crates/kelp/README.md` (it has the file map, the deviations and
   the embedding rules) with the engine design and the embedding API.
-- **Golden tests** (done): `tests/golden/` has 30 self-contained pages
+- **Golden tests** (done): `tests/golden/` has 32 self-contained pages
   (text, inline layout, floats, flex, grid, tables, transforms, gradients,
   borders, SVG, PNG/JPEG/GIF/WebP, forms, MathML, overflow, a JS-built DOM)
   and a committed PNG for each, rendered at 400x300 with
@@ -1245,9 +1256,7 @@ Then update the README kelp table.
   wrong, so no reference shows a bug. Gaps found while writing them (not
   fixed): `box-shadow`, `outline`/`outline-offset` and `text-shadow` are not
   drawn; `text-decoration-style` and `-color` are ignored (wavy and dotted
-  draw as a solid black line); `<input type=color>` and `type=range` render
-  as text inputs and `<meter>` draws nothing; `<mtable>`, `<munder>` and
-  `<mover>` are not laid out as tables and under/over scripts; `<image>`
+  draw as a solid black line); `<image>`
   inside inline SVG draws nothing (even a data URI); `object-fit` is
   ignored (the image is stretched); with `border-width: 6px 2px` and a
   `border-radius` the corners come out square; a gradient background is not
@@ -1292,13 +1301,13 @@ the pages now match.
 
 | # | Difference from Chromium | Pages | Stage |
 |---|---|---|---|
-| W1 | ~~form controls: intrinsic sizes, baselines, `option` block, `<progress>`~~ fixed (text input `avg*size + (max-avg)`, textarea `cols`/`rows`, select widest option, checkbox/radio on the baseline, `<progress>` drawn) | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | done |
+| W1 | ~~form controls: intrinsic sizes, baselines, `option` block, `<progress>`~~ fixed (text input `avg*size + (max-avg)`, textarea `cols`/`rows`, select widest option, checkbox/radio on the baseline, `<progress>` drawn; later `<input type=color>` 50x27 swatch, `type=range` 129x16 track and thumb, `<meter>` 5em x 1em bar coloured by its low/high/optimum region, no Chromium reference page for these three) | dom/forms, paint/form-controls, layout/display-misc, layout/fieldset | done |
 | W2 | **Fixed**: form controls on the form (`form.a`, `form[0]`) and in `form.elements`/`document.forms`, with `RadioNodeList`, via kelp's `Vm::named_get` hook (`HostData::legacy_named`, set on form wrappers; overrides the prototype like `LegacyOverrideBuiltIns`). `element.dataset` is a Proxy DOMStringMap (`[LegacyOverrideBuiltIns]`; get, set, delete, `in`, keys and descriptors map names to `data-*` attributes with HTML's rules in the natives `dataAttr`/`dataGet`/`dataKeys`; a `-` followed by a lowercase letter throws SyntaxError on set), live both ways. Named access on `window`: a Proxy WindowProperties object between `Window.prototype` and `EventTarget.prototype` (ids of HTML elements, names of embed/form/iframe/img/object; the visibility algorithm lets real properties and variables win; several matches give an HTMLCollection snapshot, like the engine's other collections; a named iframe gives the element, as there are no nested browsing contexts), its names cached per `doc.version` (`natives::WindowNames`). Storage moved to Proxy too; the end-of-task sync is gone. Costs (release, 100k iterations): a `dataset` read 0.9 µs (`getAttribute` 0.6 µs), a missed global 3 µs on a 10,000-element page with the cache (200 µs without); the page benchmarks' `js.steps` rose 0.7%. The dom/attributes lines are gone from the TSV | dom/attributes | done |
 | ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
 | W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Stage 6 added text, `use`/`defs`/`symbol`, gradients, clipPath, dashes and SVG images (§4.6 4); part 2 added patterns, `<image>`, masks, group opacity, markers and the SVG DOM (§4.6 4); left: filters | dom/innerhtml, paint/images | done |
-| W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). mroot and vertically stretchy fences added later (fences drawn as strokes, no MATH-table variants). Left: large operators, horizontal stretching, `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
+| W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). mroot and vertically stretchy fences added later (fences drawn as strokes, no MATH-table variants). `mtable`/`mtr`/`mtd` (grid, widest-cell columns, centred cells, axis-aligned) and `munder`/`mover`/`munderover` (centred scripts, `accent`) added later. Left: large operators and `movablelimits`, horizontal stretching, table alignment attributes, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
 | W8 | **Fixed** (fixed: `template.content` is a detached fragment (`Document::template_contents`), the tree builder has an "in template" mode). Was: `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
 | W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |
