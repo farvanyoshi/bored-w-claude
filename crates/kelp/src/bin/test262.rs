@@ -52,7 +52,6 @@ const SUITE_DIRS: [&str; 4] = [
 /// skipped too.)
 const UNSUPPORTED_FEATURES: &[&str] = &[
     // binary data
-    "uint8array-base64",
     "immutable-arraybuffer",
     "SharedArrayBuffer",
     "Atomics",
@@ -62,19 +61,13 @@ const UNSUPPORTED_FEATURES: &[&str] = &[
     "Temporal",
     "ShadowRealm",
     "decorators",
-    "Array.fromAsync",
     "iterator-chunking",
     "iterator-includes",
     "Iterator.prototype.join",
     "joint-iteration",
     "json-parse-with-source",
-    "Math.sumPrecise",
-    "promise-try",
     "await-dictionary",
-    "upsert",
-    "Error.isError",
     "error-stack-accessor",
-    "regexp-modifiers",
     "regexp-duplicate-named-groups",
     "legacy-regexp",
     "caller",

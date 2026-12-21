@@ -4,6 +4,7 @@
 
 pub mod array;
 pub mod arraybuffer;
+pub mod base64;
 pub mod bigint;
 pub mod collections;
 pub mod date;
@@ -218,6 +219,7 @@ pub fn install(vm: &mut Vm) {
     crate::promise::install(vm);
     arraybuffer::install(vm);
     typedarray::install(vm);
+    base64::install(vm);
     global::install(vm);
     crate::prelude::install(vm);
 }
