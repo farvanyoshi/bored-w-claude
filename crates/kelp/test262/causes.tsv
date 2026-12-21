@@ -27,13 +27,6 @@ tdz	*	No temporal dead zone (TDZ) errors	next	Left over: a `let` in a function b
 # ---- statements and expressions
 language/arguments-object/mapped	*	Mapped `arguments` objects don't follow `defineProperty` changes	later
 language/expressions/compound-assignment	*	Compound assignment evaluates the target reference too late	later	`x op= y` must resolve where `x` lives before evaluating `y`.
-iter-rtrn-close	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
-iter-thrw-close	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
-iter-list-rtrn-close	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
-iter-list-thrw-close	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
-iter-rest-rtrn-close	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
-iter-rest-thrw-close	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
-iterator-return	*	Destructuring assignment doesn't close the iterator on abrupt exits	later
 
 # ---- built-ins
 built-ins/Object/defineProperty	*	`Object.defineProperty` on array `length` and indices misses rules	later

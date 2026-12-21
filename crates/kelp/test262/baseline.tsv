@@ -390,8 +390,8 @@ language/expressions/arrow-function/dstr	231	0	0	0	0
 language/expressions/arrow-function/forbidden-ext	5	0	0	0	0
 language/expressions/arrow-function/syntax	45	0	0	0	0
 language/expressions/assignment	103	6	0	0	0
-language/expressions/assignment/destructuring	3	5	0	0	0
-language/expressions/assignment/dstr	346	22	0	0	0
+language/expressions/assignment/destructuring	6	2	0	0	0
+language/expressions/assignment/dstr	367	1	0	0	0
 language/expressions/assignmenttargettype	320	0	4	0	0
 language/expressions/async-arrow-function	53	2	0	0	0
 language/expressions/async-arrow-function/forbidden-ext	5	0	0	0	0
@@ -572,7 +572,7 @@ language/statements/for-await-of	1234	0	0	0	0
 language/statements/for-in	86	0	0	0	0
 language/statements/for-in/dstr	32	1	0	0	0
 language/statements/for-of	180	2	0	0	0
-language/statements/for-of/dstr	547	22	0	0	0
+language/statements/for-of/dstr	568	1	0	0	0
 language/statements/for/dstr	285	0	0	0	0
 language/statements/function	251	5	0	0	0
 language/statements/function/dstr	186	0	0	0	0
