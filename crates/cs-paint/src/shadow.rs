@@ -8,6 +8,23 @@ use cs_gfx::shadow::{blur_mask, shape_mask};
 use cs_gfx::{BorderStyle, Color, RectF};
 use cs_layout::Fragment;
 
+/// Horizontal and vertical corner radii (see `Painter::radii`).
+pub(crate) type Radii = ([f32; 4], [f32; 4]);
+
+/// The radii of the box `r`, which is the box with `radii` grown by `d` on
+/// every side (shrunk if negative). Square corners stay square, and the
+/// curves are scaled down together to fit `r`.
+fn spread_radii((rx, ry): Radii, d: f32, r: RectF) -> Radii {
+    let grown = |v: f32| if v > 0.0 { (v + d).max(0.0) } else { 0.0 };
+    let (rx, ry) = (rx.map(grown), ry.map(grown));
+    let fit = |len: f32, sum: f32| if sum > len { len.max(0.0) / sum } else { 1.0 };
+    let k = fit(r.w, rx[0] + rx[1])
+        .min(fit(r.w, rx[3] + rx[2]))
+        .min(fit(r.h, ry[0] + ry[3]))
+        .min(fit(r.h, ry[1] + ry[2]));
+    (rx.map(|v| v * k), ry.map(|v| v * k))
+}
+
 /// An outline waiting for the end of its stacking context.
 pub(crate) struct Outline {
     pub border_box: RectF,
@@ -41,7 +58,7 @@ impl Painter<'_, '_> {
 
     /// Outer shadows of the box `r` (device px, with corner `radii`),
     /// painted below its background, outside its border box.
-    pub(crate) fn outer_shadows(&mut self, f: &Fragment, r: RectF, radii: [f32; 4], st: St) {
+    pub(crate) fn outer_shadows(&mut self, f: &Fragment, r: RectF, radii: Radii, st: St) {
         let s = self.o.scale;
         for sh in f.style.box_shadow.iter().rev().filter(|b| !b.inset) {
             let c = col(f.style.resolve(sh.color), st.alpha);
@@ -56,14 +73,14 @@ impl Painter<'_, '_> {
                 continue;
             }
             let sigma = (sh.blur * s / 2.0).min(MAX_SIGMA);
-            let sradii = radii.map(|v| if v > 0.0 { (v + sp).max(0.0) } else { 0.0 });
+            let (srx, sry) = spread_radii(radii, sp, sr);
             let Some(a) = self.mask_area(grow(sr.round_out(), (sigma * 3.0).ceil() as i32), sigma)
             else {
                 continue;
             };
             let (w, h) = (a.w as usize, a.h as usize);
             let mut m = shape_mask(w, h, |cv| {
-                cv.fill_rounded_rect(shifted(sr, a.x, a.y), sradii, WHITE)
+                cv.fill_rounded_rect_xy(shifted(sr, a.x, a.y), srx, sry, WHITE)
             });
             if m.is_empty() {
                 continue;
@@ -71,7 +88,7 @@ impl Painter<'_, '_> {
             blur_mask(&mut m, w, h, sigma);
             // the box itself is cut out
             let hole = shape_mask(w, h, |cv| {
-                cv.fill_rounded_rect(shifted(r, a.x, a.y), radii, WHITE)
+                cv.fill_rounded_rect_xy(shifted(r, a.x, a.y), radii.0, radii.1, WHITE)
             });
             for (v, k) in m.iter_mut().zip(&hole) {
                 *v = (*v as u32 * (255 - *k as u32) / 255) as u8;
@@ -82,7 +99,7 @@ impl Painter<'_, '_> {
 
     /// Inset shadows, painted inside the padding box `p` (device px) over
     /// the background and under the content and border.
-    pub(crate) fn inset_shadows(&mut self, f: &Fragment, p: RectF, radii: [f32; 4], st: St) {
+    pub(crate) fn inset_shadows(&mut self, f: &Fragment, p: RectF, radii: Radii, st: St) {
         let s = self.o.scale;
         let list: Vec<&BoxShadow> = f
             .style
@@ -103,7 +120,7 @@ impl Painter<'_, '_> {
                 p.w - 2.0 * sp,
                 p.h - 2.0 * sp,
             );
-            let hradii = radii.map(|v| if v > 0.0 { (v - sp).max(0.0) } else { 0.0 });
+            let (hrx, hry) = spread_radii(radii, -sp, hole);
             let sigma = (sh.blur * s / 2.0).min(MAX_SIGMA);
             let Some(a) = self.mask_area(p.round_out(), sigma) else {
                 continue;
@@ -112,7 +129,7 @@ impl Painter<'_, '_> {
             let mut m = shape_mask(w, h, |cv| {
                 cv.fill_rect(RectF::new(0.0, 0.0, w as f32, h as f32), WHITE);
                 if hole.w > 0.0 && hole.h > 0.0 {
-                    cv.fill_rounded_rect(shifted(hole, a.x, a.y), hradii, BLACK);
+                    cv.fill_rounded_rect_xy(shifted(hole, a.x, a.y), hrx, hry, BLACK);
                 }
             });
             if m.is_empty() {
@@ -121,7 +138,7 @@ impl Painter<'_, '_> {
             blur_mask(&mut m, w, h, sigma);
             // only inside the padding box
             let inside = shape_mask(w, h, |cv| {
-                cv.fill_rounded_rect(shifted(p, a.x, a.y), radii, WHITE)
+                cv.fill_rounded_rect_xy(shifted(p, a.x, a.y), radii.0, radii.1, WHITE)
             });
             for (v, k) in m.iter_mut().zip(&inside) {
                 *v = (*v as u32 * *k as u32 / 255) as u8;
