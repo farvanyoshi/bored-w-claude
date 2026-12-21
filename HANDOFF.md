@@ -1216,16 +1216,18 @@ Then update the README kelp table.
   --release -p cs-xdiff --test golden` (or `cs-xdiff golden --bless`)
   re-records on purpose; look at each changed PNG first. See
   `tests/golden/README.md`. The pages leave out what the native engine gets
-  wrong, so no reference shows a bug. Gaps found while writing them (not
-  fixed): `box-shadow`, `outline`/`outline-offset` and `text-shadow` are not
-  drawn; `text-decoration-style` and `-color` are ignored (wavy and dotted
-  draw as a solid black line); `<input type=color>` and `type=range` render
-  as text inputs and `<meter>` draws nothing; `<mtable>`, `<munder>` and
-  `<mover>` are not laid out as tables and under/over scripts; `<image>`
-  inside inline SVG draws nothing (even a data URI); `object-fit` is
-  ignored (the image is stretched); with `border-width: 6px 2px` and a
-  `border-radius` the corners come out square; a gradient background is not
-  clipped to an elliptical `border-radius` (`25px/12px`).
+  wrong, so no reference shows a bug. Gaps found while writing them:
+  `box-shadow`, `outline`/`outline-offset` and `text-shadow` are not drawn
+  (P1 works on these); `<input type=color>` and `type=range` render as text
+  inputs and `<meter>` draws nothing; `<mtable>`, `<munder>` and `<mover>`
+  are not laid out as tables and under/over scripts (P3); `<image>` inside
+  inline SVG draws nothing (even a data URI). Fixed since: `text-decoration-
+  style/-color/-thickness`, `border-radius` with unequal border widths,
+  elliptical radii (`25px/12px`) for backgrounds, gradients and borders,
+  and `object-fit`/`object-position` (the pages `text-decoration-styles`,
+  `radius-widths` and `object-fit`). Still open there: a rounded border
+  whose sides differ in colour or style is drawn square, and `overflow:
+  hidden` and `<img>` do not clip to the radius.
   Not done: the optional script that scores both engines side by side.
 - **Performance pass:** profile Wikipedia-sized pages (`--dump-layout`
   timing), the kelp hot paths (`fib`, string building, property access),
