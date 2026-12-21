@@ -62,7 +62,6 @@ const UNSUPPORTED_FEATURES: &[&str] = &[
     "Temporal",
     "ShadowRealm",
     "decorators",
-    "explicit-resource-management",
     "Array.fromAsync",
     "iterator-helpers",
     "iterator-chunking",

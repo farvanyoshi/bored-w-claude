@@ -14,6 +14,21 @@ pub enum VarKind {
     Var,
     Let,
     Const,
+    /// `using x = v`: a `const` whose value is disposed when the scope exits.
+    Using,
+    /// `await using x = v`: like `Using`, but disposal awaits.
+    AwaitUsing,
+}
+
+impl VarKind {
+    /// Immutable bindings (`const`, `using`, `await using`).
+    pub fn is_const(self) -> bool {
+        matches!(self, VarKind::Const | VarKind::Using | VarKind::AwaitUsing)
+    }
+
+    pub fn is_using(self) -> bool {
+        matches!(self, VarKind::Using | VarKind::AwaitUsing)
+    }
 }
 
 #[derive(Debug)]

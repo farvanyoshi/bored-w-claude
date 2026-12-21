@@ -38,6 +38,7 @@
     promiseResolve: intrinsicPromiseResolve,
     performThen,
     setAsyncFromSync,
+    setUsingHelpers,
   } = internal;
 
   const Array_ = Array;
@@ -1250,5 +1251,276 @@
       Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}.prototype)),
     );
     setAsyncFromSync((iter, next) => new AsyncFromSyncIterator(iter, next));
+  }
+  // ------------------------------------------------ explicit resource management
+
+  // A resource list is a flat array of [value, method, kind] triples:
+  //   kind 0: `method` is the sync dispose method;
+  //   kind 1: async dispose method, its result is awaited;
+  //   kind 2: a sync method used by `await using` (result ignored, one await);
+  //   kind 3: `await using x = null`: no method, only the await.
+  {
+    const SuppressedError_ = SuppressedError;
+    const ReferenceError_ = ReferenceError;
+    const disposeSymbol = Symbol.dispose;
+    const asyncDisposeSymbol = Symbol.asyncDispose;
+
+    function getMethod(v, key) {
+      const f = v[key];
+      if (f === undefined || f === null) return undefined;
+      if (typeof f !== "function") throw notCallable(f);
+      return f;
+    }
+
+    // AddDisposableResource; `hint` is 0 (sync) or 1 (async).
+    function addResource(list, value, hint) {
+      if (value === undefined || value === null) {
+        if (hint === 1) list.push(undefined, undefined, 3);
+        return;
+      }
+      if (!isObject(value)) throw new TypeError_(`${describe(value)} is not an object`);
+      let method;
+      let kind = hint;
+      if (hint === 1) {
+        method = getMethod(value, asyncDisposeSymbol);
+        if (method === undefined) {
+          method = getMethod(value, disposeSymbol);
+          kind = 2;
+        }
+      } else {
+        method = getMethod(value, disposeSymbol);
+      }
+      if (method === undefined) throw new TypeError_(`${describe(value)} is not disposable`);
+      list.push(value, method, kind);
+    }
+
+    // DisposeResources for resources that don't await.
+    function disposeSync(list, hasError, error) {
+      let i = list.length;
+      while (i > 0) {
+        i -= 3;
+        try {
+          call(list[i + 1], list[i]);
+        } catch (e) {
+          if (hasError) error = new SuppressedError_(e, error);
+          else (hasError = true), (error = e);
+        }
+      }
+      list.length = 0;
+      if (hasError) throw error;
+    }
+
+    async function disposeLoop(list, hasError, error) {
+      let needsAwait = false;
+      let hasAwaited = false;
+      let i = list.length;
+      while (i > 0) {
+        i -= 3;
+        const kind = list[i + 2];
+        if (kind === 3) {
+          needsAwait = true;
+          continue;
+        }
+        try {
+          if (kind === 0) {
+            call(list[i + 1], list[i]);
+          } else if (kind === 1) {
+            const r = call(list[i + 1], list[i]);
+            hasAwaited = true;
+            await r;
+          } else {
+            let threw = false;
+            let thrown;
+            try {
+              call(list[i + 1], list[i]);
+            } catch (e) {
+              (threw = true), (thrown = e);
+            }
+            hasAwaited = true;
+            await undefined;
+            if (threw) throw thrown;
+          }
+        } catch (e) {
+          if (hasError) error = new SuppressedError_(e, error);
+          else (hasError = true), (error = e);
+        }
+      }
+      list.length = 0;
+      if (needsAwait && !hasAwaited) await undefined;
+      if (hasError) throw error;
+    }
+
+    // Leaving an `await using` scope: nothing is awaited (and nothing is
+    // returned) unless some resource is an async one.
+    function disposeAsync(list, hasError, error) {
+      for (let i = 2; i < list.length; i += 3) {
+        if (list[i] !== 0) return disposeLoop(list, hasError, error);
+      }
+      disposeSync(list, hasError, error);
+      return undefined;
+    }
+
+    setUsingHelpers(addResource, disposeSync, disposeAsync);
+
+    // The stacks' constructors (`this` is already made from
+    // new.target.prototype, or Object.prototype when that isn't an object).
+    const ObjectPrototype = Object_.prototype;
+    function fixProto(self, newTarget, C) {
+      if (newTarget !== C && Object.getPrototypeOf(self) === ObjectPrototype && !isObject(newTarget.prototype)) {
+        Object.setPrototypeOf(self, C.prototype);
+      }
+    }
+
+    class DisposableStack {
+      #list = [];
+      #disposed = false;
+      constructor() {
+        fixProto(this, new.target, DisposableStack);
+      }
+      use(value) {
+        const list = this.#list;
+        if (this.#disposed) throw new ReferenceError_("DisposableStack is already disposed");
+        addResource(list, value, 0);
+        return value;
+      }
+      adopt(value, onDispose) {
+        const list = this.#list;
+        if (this.#disposed) throw new ReferenceError_("DisposableStack is already disposed");
+        if (typeof onDispose !== "function") throw notCallable(onDispose);
+        list.push(undefined, () => void call(onDispose, undefined, value), 0);
+        return value;
+      }
+      defer(onDispose) {
+        const list = this.#list;
+        if (this.#disposed) throw new ReferenceError_("DisposableStack is already disposed");
+        if (typeof onDispose !== "function") throw notCallable(onDispose);
+        list.push(undefined, () => void call(onDispose, undefined), 0);
+      }
+      move() {
+        const list = this.#list;
+        if (this.#disposed) throw new ReferenceError_("DisposableStack is already disposed");
+        const other = new DisposableStack();
+        other.#list = list;
+        this.#list = [];
+        this.#disposed = true;
+        return other;
+      }
+      dispose() {
+        const list = this.#list;
+        if (this.#disposed) return undefined;
+        this.#disposed = true;
+        this.#list = [];
+        disposeSync(list, false, undefined);
+      }
+      get disposed() {
+        return this.#disposed;
+      }
+    }
+
+    class AsyncDisposableStack {
+      #list = [];
+      #disposed = false;
+      constructor() {
+        fixProto(this, new.target, AsyncDisposableStack);
+      }
+      use(value) {
+        const list = this.#list;
+        if (this.#disposed) throw new ReferenceError_("AsyncDisposableStack is already disposed");
+        addResource(list, value, 1);
+        return value;
+      }
+      adopt(value, onDisposeAsync) {
+        const list = this.#list;
+        if (this.#disposed) throw new ReferenceError_("AsyncDisposableStack is already disposed");
+        if (typeof onDisposeAsync !== "function") throw notCallable(onDisposeAsync);
+        list.push(undefined, () => call(onDisposeAsync, undefined, value), 1);
+        return value;
+      }
+      defer(onDisposeAsync) {
+        const list = this.#list;
+        if (this.#disposed) throw new ReferenceError_("AsyncDisposableStack is already disposed");
+        if (typeof onDisposeAsync !== "function") throw notCallable(onDisposeAsync);
+        list.push(undefined, () => call(onDisposeAsync, undefined), 1);
+      }
+      move() {
+        const list = this.#list;
+        if (this.#disposed) throw new ReferenceError_("AsyncDisposableStack is already disposed");
+        const other = new AsyncDisposableStack();
+        other.#list = list;
+        this.#list = [];
+        this.#disposed = true;
+        return other;
+      }
+      disposeAsync() {
+        let list;
+        try {
+          list = this.#list;
+        } catch (e) {
+          const cap = newPromise();
+          rejectPromise(cap, e);
+          return cap;
+        }
+        if (this.#disposed) {
+          const cap = newPromise();
+          resolvePromise(cap, undefined);
+          return cap;
+        }
+        this.#disposed = true;
+        this.#list = [];
+        return disposeLoop(list, false, undefined);
+      }
+      get disposed() {
+        return this.#disposed;
+      }
+    }
+
+    for (const [C, name, dispose, key] of [
+      [DisposableStack, "DisposableStack", "dispose", disposeSymbol],
+      [AsyncDisposableStack, "AsyncDisposableStack", "disposeAsync", asyncDisposeSymbol],
+    ]) {
+      const proto = C.prototype;
+      defineProperty(proto, key, {
+        value: proto[dispose],
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+      defineProperty(proto, Symbol.toStringTag, { value: name, configurable: true });
+      defineProperty(globalThis, name, { value: C, writable: true, enumerable: false, configurable: true });
+    }
+
+    // %IteratorPrototype%[@@dispose]() and %AsyncIteratorPrototype%[@@asyncDispose]()
+    const IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][iteratorSymbol]()));
+    const AsyncIteratorPrototype = Object.getPrototypeOf(
+      Object.getPrototypeOf(async function* () {}.prototype),
+    );
+    const iterDispose = {
+      [disposeSymbol]() {
+        const ret = getMethod(this, "return");
+        if (ret !== undefined) call(ret, this);
+      },
+    };
+    const asyncIterDispose = {
+      [asyncDisposeSymbol]() {
+        const cap = newPromise();
+        try {
+          const ret = getMethod(this, "return");
+          if (ret === undefined) {
+            resolvePromise(cap, undefined);
+          } else {
+            performThen(intrinsicPromiseResolve(call(ret, this)), () => undefined, undefined, cap);
+          }
+        } catch (e) {
+          rejectPromise(cap, e);
+        }
+        return cap;
+      },
+    };
+    for (const [proto, key, o] of [
+      [IteratorPrototype, disposeSymbol, iterDispose],
+      [AsyncIteratorPrototype, asyncDisposeSymbol, asyncIterDispose],
+    ]) {
+      defineProperty(proto, key, { value: o[key], writable: true, enumerable: false, configurable: true });
+    }
   }
 });

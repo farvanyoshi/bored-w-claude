@@ -66,6 +66,33 @@ fn aggregate_error_ctor(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Obj(e))
 }
 
+/// SuppressedError(error, suppressed, message): `message`, `error` and
+/// `suppressed` are own, non-enumerable, in that order.
+fn suppressed_error_ctor(vm: &mut Vm, c: &Call) -> JsResult {
+    let nt = c.new_target.unwrap_or(c.callee);
+    let default = vm.realm.suppressed_error_proto;
+    let proto = vm.proto_from_ctor(nt, default)?;
+    let msg = c.arg(2);
+    let m = if msg.is_undefined() {
+        None
+    } else {
+        Some(vm.to_string(&msg)?)
+    };
+    let e = vm.make_error(proto, "");
+    if let Some(m) = m {
+        let k = vm.names.message.clone();
+        vm.heap
+            .get_mut(e)
+            .props
+            .insert(k, Prop::data(Value::Str(m), WC));
+    }
+    for (name, v) in [("error", c.arg(0)), ("suppressed", c.arg(1))] {
+        let k = PropKey::Str(JsStr::new(name));
+        vm.heap.get_mut(e).props.insert(k, Prop::data(v, WC));
+    }
+    Ok(Value::Obj(e))
+}
+
 fn to_string(vm: &mut Vm, c: &Call) -> JsResult {
     let Value::Obj(_) = &c.this else {
         return vm.type_error("Error.prototype.toString called on non-object");
@@ -133,6 +160,12 @@ pub fn install(vm: &mut Vm) {
         ("URIError", uri_error_ctor, ErrKind::Uri),
         ("AggregateError", aggregate_error_ctor, ErrKind::Aggregate),
     ];
+    let sp = vm.realm.suppressed_error_proto;
+    let sc = vm.make_ctor("SuppressedError", 3, suppressed_error_ctor, sp);
+    vm.heap.get_mut(sc).proto = Some(ctor);
+    vm.hidden(sp, "name", Value::str("SuppressedError"));
+    vm.hidden(sp, "message", Value::str(""));
+    vm.hidden(g, "SuppressedError", Value::Obj(sc));
     for (name, f, kind) in subs {
         let p = match kind {
             ErrKind::Type => vm.realm.type_error_proto,

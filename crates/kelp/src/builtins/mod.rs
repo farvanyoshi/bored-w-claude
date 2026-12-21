@@ -172,6 +172,7 @@ pub fn install(vm: &mut Vm) {
     vm.realm.eval_error_proto = ord(vm, ep);
     vm.realm.uri_error_proto = ord(vm, ep);
     vm.realm.aggregate_error_proto = ord(vm, ep);
+    vm.realm.suppressed_error_proto = ord(vm, ep);
     vm.realm.iterator_proto = ord(vm, op);
     let ip = vm.realm.iterator_proto;
     vm.realm.array_iter_proto = ord(vm, ip);

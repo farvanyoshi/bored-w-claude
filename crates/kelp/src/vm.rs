@@ -193,6 +193,10 @@ intrinsics!(
     regexp_exec,
     weakref_proto,
     finalization_registry_proto,
+    suppressed_error_proto,
+    using_add,
+    using_dispose,
+    using_dispose_async,
 );
 
 /// Well-known symbols.
@@ -210,6 +214,8 @@ pub struct WellKnown {
     pub replace: Sym,
     pub search: Sym,
     pub split: Sym,
+    pub dispose: Sym,
+    pub async_dispose: Sym,
 }
 
 /// Frequently used property keys.
@@ -467,6 +473,8 @@ impl Vm {
             replace: s("Symbol.replace"),
             search: s("Symbol.search"),
             split: s("Symbol.split"),
+            dispose: s("Symbol.dispose"),
+            async_dispose: s("Symbol.asyncDispose"),
         };
         let mut vm = Vm {
             heap: Heap::default(),
@@ -1378,6 +1386,16 @@ impl Vm {
         let mut o = Object::new(None, Kind::Ordinary);
         o.props.insert(k, Prop::data(v, 0));
         Value::Obj(self.heap.alloc(o))
+    }
+
+    /// The `(hasError, error)` arguments of the dispose helpers for the
+    /// completion that leaves a `using` scope: a generator's return
+    /// marker is a normal exit, not an error.
+    fn completion_error(&self, err: Option<Value>) -> (Value, Value) {
+        match err {
+            Some(e) if !self.is_return_marker(&e) => (Value::Bool(true), e),
+            _ => (Value::Bool(false), Value::Undefined),
+        }
     }
 
     fn is_return_marker(&self, e: &Value) -> bool {
@@ -3024,6 +3042,30 @@ impl Vm {
                         if self.is_return_marker(top!()) {
                             let m = pop!();
                             tri!(Err::<(), Value>(m));
+                        }
+                    }
+                    Op::UsingAdd(slot, hint) => {
+                        let v = top!().clone();
+                        let list = self.stack[base + slot as usize].clone();
+                        let f = Value::Obj(self.realm.using_add);
+                        let h = Value::Num(hint as f64);
+                        tri!(self.call(&f, Value::Undefined, &[list, v, h]));
+                    }
+                    Op::Dispose(slot) | Op::DisposeErr(slot) => {
+                        let err = matches!(op, Op::DisposeErr(_)).then(|| pop!());
+                        let list = self.stack[base + slot as usize].clone();
+                        let (has_err, err) = self.completion_error(err);
+                        let f = Value::Obj(self.realm.using_dispose);
+                        tri!(self.call(&f, Value::Undefined, &[list, has_err, err]));
+                    }
+                    Op::DisposeAsync(slot, t) | Op::DisposeAsyncErr(slot, t) => {
+                        let err = matches!(op, Op::DisposeAsyncErr(..)).then(|| pop!());
+                        let list = self.stack[base + slot as usize].clone();
+                        let (has_err, err) = self.completion_error(err);
+                        let f = Value::Obj(self.realm.using_dispose_async);
+                        match tri!(self.call(&f, Value::Undefined, &[list, has_err, err])) {
+                            p @ Value::Obj(_) => self.stack.push(p),
+                            _ => pc = t as usize,
                         }
                     }
                     Op::Debugger | Op::Nop => {}

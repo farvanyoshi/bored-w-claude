@@ -154,6 +154,17 @@ fn set_async_from_sync(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Undefined)
 }
 
+/// Registers the helpers behind `using` declarations: add a resource,
+/// dispose a scope's resources, and the async version.
+fn set_using_helpers(vm: &mut Vm, c: &Call) -> JsResult {
+    if let (Value::Obj(a), Value::Obj(d), Value::Obj(s)) = (c.arg(0), c.arg(1), c.arg(2)) {
+        vm.realm.using_add = a;
+        vm.realm.using_dispose = d;
+        vm.realm.using_dispose_async = s;
+    }
+    Ok(Value::Undefined)
+}
+
 /// ArraySpeciesCreate(original, length).
 fn array_species_create(vm: &mut Vm, c: &Call) -> JsResult {
     let orig = c.arg(0);
@@ -197,7 +208,7 @@ pub fn install(vm: &mut Vm) {
         }
     };
     let h = vm.new_object();
-    let fns: [(&str, u32, crate::vm::NativeFn); 23] = [
+    let fns: [(&str, u32, crate::vm::NativeFn); 24] = [
         ("classOf", 1, class_of),
         ("toObject", 1, to_object),
         ("toLength", 1, to_length),
@@ -216,6 +227,7 @@ pub fn install(vm: &mut Vm) {
         ("promiseResolve", 1, promise_resolve_intrinsic),
         ("performThen", 4, perform_then),
         ("setAsyncFromSync", 1, set_async_from_sync),
+        ("setUsingHelpers", 3, set_using_helpers),
         ("taValidate", 1, ta::h_validate),
         ("taSpeciesCreate", 2, ta::h_species_create),
         ("taCreateSameType", 2, ta::h_create_same_type),

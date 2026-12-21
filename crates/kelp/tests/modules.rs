@@ -143,3 +143,25 @@ fn without_a_loader_import_rejects() {
         other => panic!("{:?}", other.map(|r| r.map(|v| vm.display(&v)))),
     }
 }
+
+#[test]
+fn using_at_the_top_level_of_a_module() {
+    for stress in [None, Some(97)] {
+        let (mut vm, out) = vm_with_console(stress);
+        let path = dir().join("using.mjs");
+        vm.run_module_file(path.to_str().unwrap())
+            .unwrap_or_else(|e| panic!("{}", vm.error_text(&e)));
+        assert_eq!(*out.borrow(), "body true null\ndispose b\ndispose a\n");
+    }
+    // modules only: scripts and eval code reject top-level declarations
+    let (mut vm, _out) = vm_with_console(None);
+    for src in ["using x = null;", "await using x = null;", "{ using x; }"] {
+        let e = vm.eval_script(src, "s.js", false).err();
+        let e = e.unwrap_or_else(|| panic!("{src}: ran as a script"));
+        assert!(vm.error_text(&e).starts_with("SyntaxError"), "{src}");
+    }
+    assert!(vm
+        .module_compile("using x = null;", "file:///u.mjs")
+        .is_ok());
+    assert!(vm.module_compile("using x;", "file:///u.mjs").is_err());
+}

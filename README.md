@@ -305,11 +305,11 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 16,845 | 98.0% |
-| `language` | 22,968 | 98.6% |
+| `built-ins` | 17,078 | 98.0% |
+| `language` | 23,158 | 98.6% |
 | `annexB` | 1,024 | 98.7% |
 | `harness` (the suite checking its own helpers) | 116 | 97.4% |
-| **total** | **40,953** | **98.4%** |
+| **total** | **41,376** | **98.4%** |
 
 Module tests run too: `language/module-code` passes 98.9%, top-level
 `await` 98.4%, dynamic `import()` 98.7%. Direct and indirect `eval`
@@ -319,7 +319,11 @@ completion values (what `eval` returns for loops, `if`, `switch`, `try`,
 BigInt64Array, BigUint64Array and the DataView BigInt methods) passes
 1,150 of 1,154 of the files that use it.
 
-**Skipped:** 7,929 more files use features kelp doesn't have yet:
+Explicit resource management (`using` and `await using`, `Symbol.dispose`,
+`DisposableStack`, `AsyncDisposableStack`, `SuppressedError`) is in: every
+test262 file that uses it and runs passes (7 need a second realm).
+
+**Skipped:** 7,506 more files use features kelp doesn't have yet:
 SharedArrayBuffer and Atomics, Temporal, Intl, iterator helpers,
 ShadowRealm, decorators, `import defer`, source-phase imports and so on.
 

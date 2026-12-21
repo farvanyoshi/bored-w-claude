@@ -30,12 +30,29 @@ type R = Result<(), SyntaxError>;
 
 /// Check a script.
 pub fn check_program(p: &Program) -> R {
+    no_top_level_using(&p.body)?;
     let mut c = Checker::new(p.strict);
     c.body(&p.body, &[], true)
 }
 
+/// `using` declarations are not allowed at the top level of a script or
+/// of eval code (modules and bodies are fine).
+fn no_top_level_using(body: &[Stmt]) -> R {
+    match body
+        .iter()
+        .find(|s| matches!(s, Stmt::Var(k, ..) if k.is_using()))
+    {
+        Some(Stmt::Var(_, _, line)) => Err(fail(
+            "using declarations are not allowed at the top level of a script",
+            *line,
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Check direct eval code, which may use what its caller allows.
 pub fn check_eval(p: &Program, o: &crate::parser::EvalOpts) -> R {
+    no_top_level_using(&p.body)?;
     let mut c = Checker::new(p.strict);
     c.home = Home {
         super_prop: o.super_prop,
@@ -228,7 +245,7 @@ impl Checker {
         let mut out = Vec::new();
         for s in stmts {
             match s {
-                Stmt::Var(VarKind::Let | VarKind::Const, decls, line) => {
+                Stmt::Var(k, decls, line) if *k != VarKind::Var => {
                     let mut names = Vec::new();
                     for d in decls {
                         bound_names(&d.target, &mut names);
@@ -1219,6 +1236,64 @@ mod tests {
             "while (0) { l: function f() {} }",
             "if (1) let\nx;",
             "var async; if (1) async\nfunction f() {}",
+        ] {
+            assert!(!rejected(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn using_declarations() {
+        for bad in [
+            "using x = null;",
+            "await using x = null;",
+            "eval('x'); using x = null;",
+            "{ using x; }",
+            "{ using x = null, y; }",
+            "{ using [] = null; }",
+            "{ using {} = null; }",
+            "{ using x = null, [] = null; }",
+            "{ using let = null; }",
+            "{ using x = null; var x; }",
+            "{ using x = null; let x; }",
+            "{ using x = null; function x() {} }",
+            "for (using x in []) ;",
+            "for (using x;;) ;",
+            "for (using x = null, y;;) ;",
+            "switch (0) { case 0: using x = null; }",
+            "switch (0) { default: using x = null; }",
+            "if (1) using x = null;",
+            "l: using x = null;",
+            "while (0) using x = null;",
+            "function f() { await using x = null; }",
+            "async function f() { for (await using x in []) ; }",
+            "async function f() { switch (0) { case 0: await using x = null; } }",
+            "async function f() { await using x; }",
+            "'use strict'; { using f = null; var f; }",
+            "class C { static { using await = null; } }",
+            "async function f() { using await = null; }",
+        ] {
+            assert!(rejected(bad), "{bad}");
+        }
+        for good in [
+            "{ using x = null; }",
+            "{ using x = null, y = null; }",
+            "function f() { using x = null; }",
+            "(function* () { using x = null; })",
+            "class C { static { using x = null; } }",
+            "class C { static { (() => { using await = null; }); } }",
+            "async function f() { { await using x = null; } }",
+            "async function f() { for (await using of of []) ; }",
+            "for (using x = null;;) break;",
+            "for (using of = null;;) break;",
+            "for (using x of []) ;",
+            "var using, of; for (using of of [0]) ;",
+            "var using; { using\nx = 1; }",
+            "var using = [], x; { using[x] = null; }",
+            "var using; using in {};",
+            "var using; using instanceof Object;",
+            "var await; await\nusing\nx;",
+            "var using; { using\nlet = 1; }",
+            "async function f() { for await (using x of []) ; }",
         ] {
             assert!(!rejected(good), "{good}");
         }
