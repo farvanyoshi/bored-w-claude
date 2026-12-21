@@ -300,7 +300,7 @@ command above; cs-cef's from its source):
 | cs-term | 30 + 3 input campaign |
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 7 unit + 3 (same seed same log, corpus replay, worker isolation) |
-| cs-xdiff | 6 + 1 differential suite (52 pages) + 1 golden suite (35 pages) |
+| cs-xdiff | 6 + 1 differential suite (52 pages) + 1 golden suite (38 pages) |
 | kelp | 44 unit (+1 ignored) + 5 runner + 31 in `js.rs` (the JS files and more) + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
@@ -1240,8 +1240,8 @@ Then update the README kelp table.
 - **README:** a final pass (usage, keys, terminals table, limitations), and
   extend `crates/kelp/README.md` (it has the file map, the deviations and
   the embedding rules) with the engine design and the embedding API.
-- **Golden tests** (done): `tests/golden/` has 35 self-contained pages
-  (box and text shadows, outlines, text, inline layout, floats, flex, grid, tables, transforms, gradients,
+- **Golden tests** (done): `tests/golden/` has 38 self-contained pages
+  (box and text shadows, outlines, decoration styles, `object-fit`, text, inline layout, floats, flex, grid, tables, transforms, gradients,
   borders, SVG, PNG/JPEG/GIF/WebP, forms, MathML, overflow, a JS-built DOM)
   and a committed PNG for each, rendered at 400x300 with
   `cs_font::FontDb::reference()`. `crates/cs-xdiff/src/golden.rs` and
@@ -1255,7 +1255,7 @@ Then update the README kelp table.
   wrong, so no reference shows a bug. Gaps still open: outlines with
   `border-radius` are square; a rounded border whose sides differ in colour
   or style is drawn square; `overflow: hidden` and `<img>` do not clip to
-  the radius; `<image>` inside inline SVG draws nothing (even a data URI).
+  the radius.
   Not done: the optional script that scores both engines side by side.
 - **Performance pass:** profile Wikipedia-sized pages (`--dump-layout`
   timing), the kelp hot paths (`fib`, string building, property access),
