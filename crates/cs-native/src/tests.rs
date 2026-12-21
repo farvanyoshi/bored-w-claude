@@ -3574,3 +3574,24 @@ fn svg_images_from_files_data_urls_and_backgrounds() {
     assert_eq!(h.js("d.naturalWidth + ',' + d.naturalHeight"), "20,10");
     assert_eq!(px(&h, 410, 5), [255, 0, 0]);
 }
+
+/// Group opacity and `<mask>` in an inline svg composite in the page.
+#[test]
+fn svg_group_opacity_and_masks_paint_in_the_page() {
+    let page = "<!doctype html><body style='margin:0'>\
+        <svg width=20 height=20 style='position:absolute;left:0;top:0'>\
+        <g opacity=.5><rect width=12 height=20 fill=red></rect>\
+        <rect x=8 width=12 height=20 fill=red></rect></g></svg>\
+        <svg width=20 height=20 style='position:absolute;left:40px;top:0'>\
+        <mask id=m><rect width=10 height=20 fill=white></rect></mask>\
+        <rect width=20 height=20 fill=red mask=url(#m)></rect></svg>";
+    let mut h = H::open(&[("index.html", page)]);
+    let px = |h: &H, x: u32, y: u32| -> [u8; 3] {
+        let f = h.tab.frame();
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
+    };
+    h.wait("the svgs to paint", |h| px(h, 45, 5) == [255, 0, 0]);
+    assert_eq!(px(&h, 10, 5), [255, 127, 127], "the overlap is not doubled");
+    assert_eq!(px(&h, 55, 5), [255, 255, 255], "outside the mask");
+}
