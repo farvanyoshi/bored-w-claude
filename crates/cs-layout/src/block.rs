@@ -1153,6 +1153,9 @@ fn control_size(ctx: &Ctx, b: &LBox, c: &Control) -> (f32, f32) {
             (w, lh * rows)
         }
         Control::Progress(_) => (s.font_size * 10.0, s.font_size),
+        Control::Color(_) => (50.0, 27.0),
+        Control::Range(_) => (129.0, 16.0),
+        Control::Meter(..) => (s.font_size * 5.0, s.font_size),
     }
 }
 

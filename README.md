@@ -309,7 +309,7 @@ with a per-directory table):
 | `language` | 22,968 | 98.7% |
 | `annexB` | 1,024 | 98.7% |
 | `harness` (the suite checking its own helpers) | 116 | 97.4% |
-| **total** | **40,953** | **99.0%** |
+| **total** | **41,403** | **99.0%** |
 
 Module tests run too: `language/module-code` passes 98.9%, top-level
 `await` 98.4%, dynamic `import()` 98.7%. Direct and indirect `eval`
