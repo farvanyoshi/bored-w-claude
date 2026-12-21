@@ -8,6 +8,7 @@
 
 pub mod layer;
 pub mod raster;
+pub mod shadow;
 
 pub use layer::Layer;
 pub use raster::FillRule;
