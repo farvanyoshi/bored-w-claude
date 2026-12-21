@@ -69,6 +69,20 @@ pub enum Control {
     TextArea(String),
     /// `<progress>`: the fraction done, or `None` when indeterminate.
     Progress(Option<f32>),
+    /// `<input type=color>`: a swatch of the value.
+    Color(Color),
+    /// `<input type=range>`: the thumb position, 0 to 1.
+    Range(f32),
+    /// `<meter>`: the filled fraction and the region it falls in.
+    Meter(f32, MeterZone),
+}
+
+/// Which region of a `<meter>` the value is in (sets the bar's colour).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeterZone {
+    Optimum,
+    Suboptimal,
+    EvenLessGood,
 }
 
 /// Text decoration lines (propagated from decorating ancestors).

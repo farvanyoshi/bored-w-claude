@@ -45,7 +45,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 **Supported:** ES2023 plus RegExp modifiers (`(?i:…)`, `(?-s:…)`), `Array.fromAsync`, `Promise.try`, `Error.isError`, `Math.sumPrecise`, `Uint8Array` base64/hex and `Map`/`WeakMap` `getOrInsert[Computed]`, including classes, generators, async/await, async
 iteration, destructuring, optional chaining, RegExp, Map/Set/WeakRef,
 Date, Reflect, **BigInt**, **ArrayBuffer** (resizable, `transfer`),
-**DataView** and the typed arrays (Int8 to Float64, Uint8Clamped, Float16,
+**iterator helpers** (`Iterator`, `Iterator.from`/`concat`, `map`/`filter`/`take`/`drop`/`flatMap`/`reduce`/…), **DataView** and the typed arrays (Int8 to Float64, Uint8Clamped, Float16,
 BigInt64 and BigUint64), **ES modules**, the `with` statement, and direct
 and indirect `eval` with their full scoping rules (sloppy `var` hoisting
 into the caller, Annex B included).

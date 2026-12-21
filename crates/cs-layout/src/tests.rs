@@ -1454,3 +1454,119 @@ fn scroll_containers_report_their_scrollable_overflow() {
     r.apply_scroll(&mut offs);
     assert!(offs.is_empty());
 }
+
+#[test]
+fn color_range_and_meter_have_chromium_sizes() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay(
+        "<body style='margin:0;font:16px/20px sans-serif'><input id=c type=color value='#ff8000'>\
+         <input id=r type=range><meter id=m value=.3></meter>",
+        800.0,
+    );
+    let c = frag(&d, &r, "c");
+    assert!(
+        near(c.rect.w, 50.0) && near(c.rect.h, 27.0),
+        "color {:?}",
+        c.rect
+    );
+    let FragKind::Control(Control::Color(col)) = &c.kind else {
+        panic!("{:?}", c.kind)
+    };
+    assert_eq!((col.r, col.g, col.b), (255, 128, 0));
+    let rg = frag(&d, &r, "r");
+    assert!(
+        near(rg.rect.w, 129.0) && near(rg.rect.h, 16.0),
+        "range {:?}",
+        rg.rect
+    );
+    assert!(matches!(&rg.kind, FragKind::Control(Control::Range(f)) if near(*f, 0.5)));
+    let m = frag(&d, &r, "m");
+    assert!(
+        near(m.rect.w, 80.0) && near(m.rect.h, 16.0),
+        "meter {:?}",
+        m.rect
+    );
+}
+
+#[test]
+fn range_value_and_meter_regions() {
+    use crate::MeterZone::*;
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = lay(
+        "<input id=a type=range min=10 max=20 value=15><input id=b type=range min=0 max=10 value=99>\
+         <meter id=m1 min=0 max=10 low=3 high=7 optimum=9 value=8></meter>\
+         <meter id=m2 min=0 max=10 low=3 high=7 optimum=9 value=5></meter>\
+         <meter id=m3 min=0 max=10 low=3 high=7 optimum=9 value=1></meter>\
+         <meter id=m4 min=0 max=10 low=3 high=7 optimum=5 value=9></meter>\
+         <meter id=m5 min=0 max=10 low=3 high=7 optimum=1 value=9></meter>",
+        800.0,
+    );
+    let rangev = |id| match frag(&d, &r, id).kind {
+        FragKind::Control(Control::Range(f)) => f,
+        ref k => panic!("{k:?}"),
+    };
+    assert!(near(rangev("a"), 0.5) && near(rangev("b"), 1.0));
+    let zone = |id| match frag(&d, &r, id).kind {
+        FragKind::Control(Control::Meter(_, z)) => z,
+        ref k => panic!("{k:?}"),
+    };
+    assert_eq!(zone("m1"), Optimum);
+    assert_eq!(zone("m2"), Suboptimal);
+    assert_eq!(zone("m3"), EvenLessGood);
+    assert_eq!(zone("m4"), Suboptimal);
+    assert_eq!(zone("m5"), EvenLessGood);
+}
+
+#[test]
+fn mtable_columns_are_the_widest_cell_and_cells_are_centred() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page(
+        "<math><mtable id=t><mtr><mtd id=a><mn>1</mn></mtd><mtd id=b><mn>22222</mn></mtd></mtr>\
+         <mtr><mtd id=c><mn>333333</mn></mtd><mtd id=e><mn>4</mn></mtd></mtr></mtable></math>",
+    );
+    let (a, b, c, e, t) = (
+        boxes(&d, &r, "a"),
+        boxes(&d, &r, "b"),
+        boxes(&d, &r, "c"),
+        boxes(&d, &r, "e"),
+        boxes(&d, &r, "t"),
+    );
+    // column 0 is as wide as `c`, column 1 as `b`
+    assert!(
+        (a.x + a.w / 2.0 - (c.x + c.w / 2.0)).abs() < 0.5,
+        "col 0 centred"
+    );
+    assert!(
+        (b.x + b.w / 2.0 - (e.x + e.w / 2.0)).abs() < 0.5,
+        "col 1 centred"
+    );
+    assert!(near(t.w, c.w.max(a.w) + b.w.max(e.w)), "table {t:?}");
+    assert!(c.y > a.y + a.h - 0.5, "second row below the first");
+}
+
+#[test]
+fn munder_mover_centre_their_scripts() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page(
+        "<math><munderover id=u><mo id=b>∑</mo><mi id=lo>i</mi><mi id=hi>n</mi></munderover>\
+         <mover id=v accent=true><mi id=vb>xxxxxx</mi><mo id=va>^</mo></mover></math>",
+    );
+    let (b, lo, hi) = (boxes(&d, &r, "b"), boxes(&d, &r, "lo"), boxes(&d, &r, "hi"));
+    let mid = b.x + b.w / 2.0;
+    assert!((lo.x + lo.w / 2.0 - mid).abs() < 0.5 && (hi.x + hi.w / 2.0 - mid).abs() < 0.5);
+    assert!(
+        hi.bottom() <= b.y + 0.5 && lo.y >= b.bottom() - 0.5,
+        "over/under"
+    );
+    let (vb, va) = (boxes(&d, &r, "vb"), boxes(&d, &r, "va"));
+    assert!((va.x + va.w / 2.0 - (vb.x + vb.w / 2.0)).abs() < 0.5);
+    assert!(va.bottom() <= vb.y + 0.5);
+}
