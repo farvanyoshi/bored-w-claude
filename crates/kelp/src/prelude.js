@@ -448,6 +448,84 @@
     },
   });
 
+  const asyncIteratorSymbol = Symbol.asyncIterator;
+  let asyncFromSync; // set where AsyncFromSyncIterator is defined
+
+  async function closeAsync(iter) {
+    try {
+      const ret = iter.return;
+      if (ret !== undefined && ret !== null) await call(ret, iter);
+    } catch (_) {
+      // the original error wins
+    }
+  }
+
+  install(Array_, {
+    fromAsync(asyncItems, mapfn = undefined, thisArg = undefined) {
+      const C = this;
+      const run = async () => {
+        const mapping = mapfn !== undefined;
+        if (mapping && typeof mapfn !== "function") throw notCallable(mapfn);
+        const usingAsync = asyncItems[asyncIteratorSymbol];
+        let usingSync;
+        if (usingAsync === undefined || usingAsync === null) {
+          usingSync = asyncItems[iteratorSymbol];
+          if (usingSync === null) usingSync = undefined;
+        }
+        if (usingAsync !== undefined && usingAsync !== null) {
+          if (typeof usingAsync !== "function") throw notCallable(usingAsync);
+        } else if (usingSync !== undefined && typeof usingSync !== "function") {
+          throw notCallable(usingSync);
+        }
+        if (usingSync !== undefined || (usingAsync !== undefined && usingAsync !== null)) {
+          const A = isConstructor(C) ? new C() : [];
+          let iter;
+          let next;
+          if (usingSync === undefined) {
+            iter = call(usingAsync, asyncItems);
+            if (!isObject(iter)) throw new TypeError_("Result of the Symbol.asyncIterator method is not an object");
+            next = iter.next;
+          } else {
+            const sync = call(usingSync, asyncItems);
+            if (!isObject(sync)) throw new TypeError_("Result of the Symbol.iterator method is not an object");
+            next = sync.next;
+            iter = asyncFromSync(sync, next);
+            next = iter.next;
+          }
+          let k = 0;
+          for (;;) {
+            const r = await call(next, iter);
+            if (!isObject(r)) throw new TypeError_(`Iterator result ${describe(r)} is not an object`);
+            if (r.done) {
+              A.length = k;
+              return A;
+            }
+            let v = r.value;
+            try {
+              if (mapping) v = await call(mapfn, thisArg, v, k);
+              createDataProperty(A, k, v);
+            } catch (e) {
+              await closeAsync(iter);
+              throw e;
+            }
+            k++;
+          }
+        }
+        const arrayLike = toObject(asyncItems);
+        const len = toLength(arrayLike);
+        const A = isConstructor(C) ? new C(len) : new Array_(len);
+        for (let k = 0; k < len; k++) {
+          let v = await arrayLike[k];
+          if (mapping) v = await call(mapfn, thisArg, v, k);
+          createDataProperty(A, k, v);
+        }
+        A.length = len;
+        return A;
+      };
+      return run();
+    },
+  });
+
   // ------------------------------------------------------------ typed arrays
   //
   // The natives (at, set, slice, subarray, …) are in builtins/typedarray.rs;
@@ -845,6 +923,49 @@
     },
   });
 
+  // resolve, reject and withResolvers honour a subclass `this`.
+  const promiseResolveNative = Promise_.resolve;
+  const promiseRejectNative = Promise_.reject;
+  const promiseWithResolversNative = Promise_.withResolvers;
+  install(Promise_, {
+    resolve(x) {
+      if (!isObject(this)) throw new TypeError_("PromiseResolve called on non-object");
+      if (this === Promise_) return call(promiseResolveNative, this, x);
+      if (isPromise(x) && x.constructor === this) return x;
+      const cap = newPromiseCapability(this);
+      call(cap.resolve, undefined, x);
+      return cap.promise;
+    },
+    reject(r) {
+      if (this === Promise_) return call(promiseRejectNative, this, r);
+      const cap = newPromiseCapability(this);
+      call(cap.reject, undefined, r);
+      return cap.promise;
+    },
+    withResolvers() {
+      if (this === Promise_) return call(promiseWithResolversNative, this);
+      const { promise, resolve, reject } = newPromiseCapability(this);
+      return { promise, resolve, reject };
+    },
+  });
+
+  install(Promise_, {
+    try(callbackfn, ...args) {
+      const C = this;
+      if (!isObject(C)) throw new TypeError_("Promise.try called on a non-object");
+      const cap = newPromiseCapability(C);
+      try {
+        const v = call(callbackfn, undefined, ...args);
+        // a promise of this constructor passes through unwrapped
+        if (isPromise(v) && v.constructor === C) return v;
+        call(cap.resolve, undefined, v);
+      } catch (e) {
+        call(cap.reject, undefined, e);
+      }
+      return cap.promise;
+    },
+  });
+
   // ---------------------------------------------------------------- Map and Set
 
   const Map_ = Map;
@@ -882,6 +1003,51 @@
       for (let r = iterNext(it); !r.done; r = iterNext(it)) {
         call(callbackfn, thisArg, r.value, r.value, this);
       }
+    },
+  });
+
+  const WeakMap_ = WeakMap;
+  const mapHas = Map.prototype.has;
+  const wmGet = WeakMap.prototype.get;
+  const wmSet = WeakMap.prototype.set;
+  const wmHas = WeakMap.prototype.has;
+  const canHoldWeakly = (k) => isObject(k) || (typeof k === "symbol" && Symbol.keyFor(k) === undefined);
+
+  install(Map_.prototype, {
+    getOrInsert(key, value) {
+      requireClass(this, "Map", "getOrInsert");
+      if (key === 0) key = 0; // -0 → +0
+      if (call(mapHas, this, key)) return call(mapGet, this, key);
+      call(mapSet, this, key, value);
+      return value;
+    },
+    getOrInsertComputed(key, callbackfn) {
+      requireClass(this, "Map", "getOrInsertComputed");
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      if (key === 0) key = 0;
+      if (call(mapHas, this, key)) return call(mapGet, this, key);
+      const value = call(callbackfn, undefined, key);
+      call(mapSet, this, key, value);
+      return value;
+    },
+  });
+
+  install(WeakMap_.prototype, {
+    getOrInsert(key, value) {
+      requireClass(this, "WeakMap", "getOrInsert");
+      if (!canHoldWeakly(key)) throw new TypeError_(`Invalid value used as weak map key: ${describe(key)}`);
+      if (call(wmHas, this, key)) return call(wmGet, this, key);
+      call(wmSet, this, key, value);
+      return value;
+    },
+    getOrInsertComputed(key, callbackfn) {
+      requireClass(this, "WeakMap", "getOrInsertComputed");
+      if (!canHoldWeakly(key)) throw new TypeError_(`Invalid value used as weak map key: ${describe(key)}`);
+      if (typeof callbackfn !== "function") throw notCallable(callbackfn);
+      if (call(wmHas, this, key)) return call(wmGet, this, key);
+      const value = call(callbackfn, undefined, key);
+      call(wmSet, this, key, value);
+      return value;
     },
   });
 
@@ -1249,7 +1415,8 @@
       AsyncFromSyncIterator.prototype,
       Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}.prototype)),
     );
-    setAsyncFromSync((iter, next) => new AsyncFromSyncIterator(iter, next));
+    asyncFromSync = (iter, next) => new AsyncFromSyncIterator(iter, next);
+    setAsyncFromSync(asyncFromSync);
   }
 
   // ---------------------------------------------------- iterator helpers

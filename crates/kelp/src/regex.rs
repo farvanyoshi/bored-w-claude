@@ -219,6 +219,15 @@ impl CharSet {
 
 // ------------------------------------------------------------------ AST
 
+/// Flag changes of a modifier group: `Some(on)` for each of `i`, `m`, `s`
+/// it adds or removes.
+#[derive(Debug, Clone, Copy, Default)]
+struct Mods {
+    i: Option<bool>,
+    m: Option<bool>,
+    s: Option<bool>,
+}
+
 #[derive(Debug, Clone)]
 enum Node {
     Empty,
@@ -228,6 +237,8 @@ enum Node {
     Seq(Vec<Node>),
     Alt(Vec<Node>),
     Group(Box<Node>, u32),
+    /// `(?ims-ims:…)`: the inner node under changed flags.
+    Mod(Box<Node>, Mods),
     Repeat {
         node: Box<Node>,
         min: u32,
@@ -698,6 +709,53 @@ impl<'a> Parser<'a> {
         c
     }
 
+    /// After `(?` when a modifier follows: `ims` then optionally `-ims`, `:`.
+    fn modifier_group(&mut self) -> PResult<Node> {
+        let mut mods = Mods::default();
+        let mut seen = [false; 3];
+        let mut on = true;
+        let mut any = false;
+        loop {
+            let Some(c) = self.peek().and_then(char::from_u32) else {
+                return Err("Invalid group".into());
+            };
+            self.i += 1;
+            let slot = match c {
+                'i' => (&mut mods.i, 0),
+                'm' => (&mut mods.m, 1),
+                's' => (&mut mods.s, 2),
+                '-' if on => {
+                    on = false;
+                    // the removal list is mandatory
+                    if !any
+                        && !matches!(self.peek().and_then(char::from_u32), Some('i' | 'm' | 's'))
+                    {
+                        return Err("Invalid group".into());
+                    }
+                    continue;
+                }
+                ':' => break,
+                _ => return Err("Invalid group".into()),
+            };
+            if std::mem::replace(&mut seen[slot.1], true) {
+                return Err("Repeated flag in regular expression modifiers".into());
+            }
+            *slot.0 = Some(on);
+            any = true;
+        }
+        let old = self.ignore_case;
+        if let Some(i) = mods.i {
+            self.ignore_case = i;
+        }
+        let inner = self.disjunction();
+        self.ignore_case = old;
+        let inner = inner?;
+        if !self.eat(')') {
+            return Err("Unterminated group".into());
+        }
+        Ok(Node::Mod(Box::new(inner), mods))
+    }
+
     fn atom(&mut self) -> PResult<Node> {
         let c = self.peek().unwrap();
         let ch = char::from_u32(c).unwrap_or('\u{fffd}');
@@ -709,6 +767,12 @@ impl<'a> Parser<'a> {
             '(' => {
                 self.i += 1;
                 if self.eat('?') {
+                    if matches!(
+                        self.peek().and_then(char::from_u32),
+                        Some('i' | 'm' | 's' | '-')
+                    ) {
+                        return self.modifier_group();
+                    }
                     if self.eat(':') {
                         let inner = self.disjunction()?;
                         if !self.eat(')') {
@@ -1416,7 +1480,8 @@ enum Inst {
     Eol,
     BolM,
     EolM,
-    WordB(bool),
+    /// (want a boundary, ignore case)
+    WordB(bool, bool),
     /// Continue at .0; on failure resume at .1.
     Split(u32, u32),
     Jmp(u32),
@@ -1427,7 +1492,8 @@ enum Inst {
     Mark(u32),
     /// Fail when an iteration consumed nothing.
     Progress(u32),
-    BackRef(u32),
+    /// (group, ignore case)
+    BackRef(u32, bool),
     Look(u32),
     /// A `v`-mode class with strings: index into `Regex::tries`.
     Strs(u32),
@@ -1443,6 +1509,7 @@ struct Trie {
     singles: CharSet,
     /// The empty string is a member.
     empty: bool,
+    ignore_case: bool,
 }
 
 #[derive(Debug)]
@@ -1458,6 +1525,7 @@ struct ClassInst {
     negated: bool,
     /// Unicode ignore-case: `set` is case folded; compare the folded input.
     exact: bool,
+    ignore_case: bool,
 }
 
 /// A compiled regular expression.
@@ -1503,7 +1571,7 @@ fn can_be_empty(n: &Node) -> bool {
         Node::Strs(v) => v.strs.iter().any(|s| s.is_empty()),
         Node::Seq(v) => v.iter().all(can_be_empty),
         Node::Alt(v) => v.iter().any(can_be_empty),
-        Node::Group(x, _) => can_be_empty(x),
+        Node::Group(x, _) | Node::Mod(x, _) => can_be_empty(x),
         Node::Repeat { node, min, .. } => *min == 0 || can_be_empty(node),
     }
 }
@@ -1619,6 +1687,7 @@ impl<'a> Compiler<'a> {
                     nodes,
                     singles: vs.set.clone(),
                     empty,
+                    ignore_case: self.flags.ignore_case,
                 });
                 let idx = self.tries.len() as u32 - 1;
                 self.emit(s, Inst::Strs(idx))?;
@@ -1634,6 +1703,7 @@ impl<'a> Compiler<'a> {
                     set,
                     negated: *neg,
                     exact,
+                    ignore_case: self.flags.ignore_case,
                 });
                 let idx = self.classes.len() as u32 - 1;
                 self.emit(s, Inst::Class(idx))?;
@@ -1679,6 +1749,16 @@ impl<'a> Compiler<'a> {
                 self.emit(s, Inst::Save(first))?;
                 self.node(s, x)?;
                 self.emit(s, Inst::Save(second))?;
+            }
+            Node::Mod(x, m) => {
+                let old = self.flags;
+                let f = &mut self.flags;
+                f.ignore_case = m.i.unwrap_or(f.ignore_case);
+                f.multiline = m.m.unwrap_or(f.multiline);
+                f.dot_all = m.s.unwrap_or(f.dot_all);
+                let r = self.node(s, x);
+                self.flags = old;
+                r?;
             }
             Node::Repeat {
                 node,
@@ -1773,7 +1853,7 @@ impl<'a> Compiler<'a> {
                 )?;
             }
             Node::WordB(b) => {
-                self.emit(s, Inst::WordB(*b))?;
+                self.emit(s, Inst::WordB(*b, self.flags.ignore_case))?;
             }
             Node::Look {
                 node,
@@ -1786,13 +1866,13 @@ impl<'a> Compiler<'a> {
                 self.emit(s, Inst::Look(sub as u32))?;
             }
             Node::BackRef(n) => {
-                self.emit(s, Inst::BackRef(*n))?;
+                self.emit(s, Inst::BackRef(*n, self.flags.ignore_case))?;
             }
             Node::NamedRef(name) => {
                 let Some(&(_, idx)) = self.names.iter().find(|(n, _)| n == name) else {
                     return Err("Invalid named capture referenced".into());
                 };
-                self.emit(s, Inst::BackRef(idx))?;
+                self.emit(s, Inst::BackRef(idx, self.flags.ignore_case))?;
             }
         }
         Ok(())
@@ -2026,13 +2106,13 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    fn is_word(&self, pos: usize) -> bool {
+    fn is_word(&self, pos: usize, ic: bool) -> bool {
         let Some(&c) = self.input.get(pos) else {
             return false;
         };
         let c = c as u32;
         matches!(c, 0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a)
-            || (self.re.flags.ignore_case && self.unicode && (c == 0x17f || c == 0x212a))
+            || (ic && self.unicode && (c == 0x17f || c == 0x212a))
     }
 
     fn class_match(&self, ci: &ClassInst, c: u32) -> bool {
@@ -2040,7 +2120,7 @@ impl<'a> Matcher<'a> {
             return ci.set.contains(simple_fold(c)) != ci.negated;
         }
         let mut hit = ci.set.contains(c);
-        if !hit && self.re.flags.ignore_case {
+        if !hit && ci.ignore_case {
             if let Some(ch) = char::from_u32(c) {
                 let f = fold(c, self.unicode);
                 hit = ci.set.contains(f)
@@ -2130,9 +2210,9 @@ impl<'a> Matcher<'a> {
                 Inst::Eol => pos == self.input.len(),
                 Inst::BolM => pos == 0 || is_line_term(self.input[pos - 1]),
                 Inst::EolM => pos == self.input.len() || is_line_term(self.input[pos]),
-                Inst::WordB(want) => {
-                    let a = pos > 0 && self.is_word(pos - 1);
-                    let b = self.is_word(pos);
+                Inst::WordB(want, ic) => {
+                    let a = pos > 0 && self.is_word(pos - 1, ic);
+                    let b = self.is_word(pos, ic);
                     (a != b) == want
                 }
                 Inst::Split(a, b) => {
@@ -2164,7 +2244,7 @@ impl<'a> Matcher<'a> {
                     true
                 }
                 Inst::Progress(r) => regs[r as usize] != pos,
-                Inst::BackRef(n) => {
+                Inst::BackRef(n, ic) => {
                     let (a, b) = (caps[2 * n as usize], caps[2 * n as usize + 1]);
                     if a == UNSET || b == UNSET {
                         true
@@ -2179,7 +2259,7 @@ impl<'a> Matcher<'a> {
                         };
                         match range {
                             Some((st, en)) => {
-                                let eq = if self.re.flags.ignore_case {
+                                let eq = if ic {
                                     inp[a..b].iter().zip(&inp[st..en]).all(|(&x, &y)| {
                                         x == y || fold(x as u32, fold_u) == fold(y as u32, fold_u)
                                     })
@@ -2218,7 +2298,7 @@ impl<'a> Matcher<'a> {
                 }
                 Inst::Strs(ti) => {
                     let t = &self.re.tries[ti as usize];
-                    let ic = self.re.flags.ignore_case;
+                    let ic = t.ignore_case;
                     // candidate ends, shortest first
                     let mut ends: Vec<usize> = Vec::new();
                     if t.empty {
@@ -2357,6 +2437,33 @@ mod tests {
                 Some("c".into())
             ]
         );
+    }
+
+    #[test]
+    fn modifiers() {
+        assert_eq!(m("(?i:a)b", "Ab").as_deref(), Some("Ab"));
+        assert_eq!(m("(?i:a)b", "AB"), None);
+        assert_eq!(m("(?-i:a)b", "AB"), None);
+        assert_eq!(
+            find("(?-i:a)b", "i", "aB").unwrap()[0].as_deref(),
+            Some("aB")
+        );
+        assert_eq!(find("(?s:.)", "", "\n").unwrap()[0].as_deref(), Some("\n"));
+        assert_eq!(
+            find("(?m:^b)", "", "a\nb").unwrap()[0].as_deref(),
+            Some("b")
+        );
+        assert_eq!(m("(?m-s:^.$)", "x").as_deref(), Some("x"));
+        assert_eq!(
+            find("(a)(?i:\\1)", "", "aA").unwrap()[0].as_deref(),
+            Some("aA")
+        );
+        assert!(find("(?:a)", "", "a").is_some());
+        for bad in [
+            "(?-:a)", "(?ii:a)", "(?i-i:a)", "(?x:a)", "(?i)", "(?i", "(?I:a)",
+        ] {
+            assert!(Regex::new(&u(bad), Flags::default()).is_err(), "{bad}");
+        }
     }
 
     #[test]

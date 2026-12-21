@@ -29,6 +29,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 | `src/regex.rs`, `src/regexp.rs` | the backtracking RegExp engine (explicit stack, step budget) and the RegExp/String protocol |
 | `src/unicode_data.rs` | generated Unicode 17.0.0 tables behind `\p{…}` (`tools/gen_unicode.py`; don't edit by hand) |
 | `src/bigint.rs` | arbitrary-precision integers behind BigInt: sign and 32-bit limbs, schoolbook multiplication, Knuth division, two's complement bitwise operators, `asIntN`/`asUintN`, correctly rounded Number conversion, radix parsing and divide-and-conquer formatting, the `MAX_BITS` size cap |
+| `src/builtins/base64.rs` | `Uint8Array` base64 and hex: `fromBase64`/`fromHex`, `toBase64`/`toHex`, `setFromBase64`/`setFromHex` |
 | `src/binary.rs` | binary data: ArrayBuffer storage (`Vec<u8>`, detach, resizable), typed array and DataView records, element encoding (clamping, Float32, Float16), canonical numeric index strings, the integer-indexed exotic behaviour `props.rs` calls |
 | `src/builtins/*.rs` | Object, Function, Array, String, Number, BigInt, Boolean, Symbol, errors, Math, JSON, Date, Map/Set/Weak*, Reflect, ArrayBuffer, DataView, typed arrays, iterators, globals |
 | `src/prelude.rs`, `src/prelude.js` | the self-hosted standard library |
@@ -41,7 +42,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 
 ## Language and deviations
 
-**Supported:** ES2023 including classes, generators, async/await, async
+**Supported:** ES2023 plus RegExp modifiers (`(?i:…)`, `(?-s:…)`), `Array.fromAsync`, `Promise.try`, `Error.isError`, `Math.sumPrecise`, `Uint8Array` base64/hex and `Map`/`WeakMap` `getOrInsert[Computed]`, including classes, generators, async/await, async
 iteration, destructuring, optional chaining, RegExp, Map/Set/WeakRef,
 Date, Reflect, **BigInt**, **ArrayBuffer** (resizable, `transfer`),
 **iterator helpers** (`Iterator`, `Iterator.from`/`concat`, `map`/`filter`/`take`/`drop`/`flatMap`/`reduce`/…), **DataView** and the typed arrays (Int8 to Float64, Uint8Clamped, Float16,
@@ -54,7 +55,7 @@ into the caller, Annex B included).
 - a BigInt is at most 2^20 bits (`bigint::MAX_BITS`; V8 allows 2^30): past it is `RangeError: Maximum BigInt size exceeded`;
 - an ArrayBuffer is at most 1 GiB (`binary::MAX_BUFFER_LEN`), and the embedder's `Vm::would_exceed` can lower that.
 
-**Conformance:** 98.4% of runnable test262 files; see
+**Conformance:** 98.5% of runnable test262 files; see
 [`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered
 by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
 
