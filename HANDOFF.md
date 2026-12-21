@@ -655,6 +655,19 @@ M10 (polish).
 - A user name and password given to `XMLHttpRequest.open` are not sent.
 - XML responses are parsed with the HTML parser (as `DOMParser` does).
 
+### 4.E Animated GIF and WebP (done)
+
+`crates/cs-native/src/anim.rs`: the decoder worker keeps all frames of a
+GIF/WebP that fit a 64 MiB per-page budget (else the first frame, still).
+`Page::anims` holds one `Player` per URL, so repeated uses share one decode
+and one position; a player swaps `Page::images[url]` for its current frame,
+so layout and cs-paint are unchanged. Delays of 10 ms or less become 100 ms;
+loop counts come from NETSCAPE2.0 (repeats after the first play, none = once)
+and WebP `ANIM` (plays, 0 = forever). Players run only for `<img>`s inside the
+viewport of the active tab; otherwise they freeze (their time left is kept)
+and `next_wakeup` asks for nothing. Time is a `FrameClock` (`TabCore::clock`;
+tests use `ManualClock`). Not done: CSS background images stay on frame 1.
+
 ### 4.D Storage, MutationObserver, and small APIs (done)
 
 **What works:**

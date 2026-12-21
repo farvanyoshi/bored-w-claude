@@ -69,7 +69,7 @@ pub(crate) struct TabCore {
     history: Vec<HistEntry>,
     index: usize,
     nav: Option<PendingNav>,
-    page: Option<Page>,
+    pub(crate) page: Option<Page>,
     url: String,
     title: String,
     loading: bool,
@@ -113,6 +113,10 @@ pub(crate) struct TabCore {
     /// Engine failures since the last navigation (only the first two are
     /// reported, so a failure that keeps happening can't flood the shell).
     failures: u32,
+    /// Time for animated images; tests inject their own.
+    pub(crate) clock: Arc<dyn crate::anim::FrameClock>,
+    /// Is this the tab being shown? Animated images pause when not.
+    active: bool,
 }
 
 thread_local! {
@@ -233,6 +237,8 @@ impl TabCore {
             storage_seen,
             showing_failure: false,
             failures: 0,
+            clock: Arc::new(crate::anim::SystemClock::new()),
+            active: true,
         }
     }
 
@@ -743,6 +749,7 @@ impl TabCore {
             }
         }
         self.pump_frames();
+        self.tick_anims();
         self.render();
         self.notice_scroll();
         self.update_loading();
@@ -770,6 +777,12 @@ impl TabCore {
         if let Some(j) = self.js_wakeup() {
             t = Some(t.map_or(j, |x| x.min(j)));
         }
+        // the next frame of a visible animated image
+        if let Some(due) = p.anim_next_due() {
+            let wait = Duration::from_millis(due.saturating_sub(self.clock.now_ms()));
+            let at = Instant::now() + wait;
+            t = Some(t.map_or(at, |x| x.min(at)));
+        }
         // localStorage waiting to be saved
         let flush = self
             .shared
@@ -781,6 +794,16 @@ impl TabCore {
             t = Some(t.map_or(f, |x| x.min(f)));
         }
         t
+    }
+
+    /// Advance animated images to the clock's time (see [`crate::anim`]).
+    fn tick_anims(&mut self) {
+        let (vw, vh) = self.css_size();
+        let now = self.clock.now_ms();
+        let active = self.active;
+        if let Some(p) = self.page.as_mut() {
+            p.anim_tick(now, active, vw, vh);
+        }
     }
 
     fn update_loading(&mut self) {
@@ -2586,9 +2609,13 @@ impl Tab for NativeTab {
     }
 
     fn set_active(&mut self, active: bool) {
-        if active {
-            self.core.borrow_mut().contained(|c| c.mark_paint());
-        }
+        self.core.borrow_mut().contained(|c| {
+            c.active = active;
+            c.tick_anims(); // freezes or resumes the animated images
+            if active {
+                c.mark_paint();
+            }
+        });
     }
 
     fn mouse(&mut self, ev: &MouseInput) {

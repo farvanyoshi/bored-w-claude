@@ -3574,3 +3574,251 @@ fn svg_images_from_files_data_urls_and_backgrounds() {
     assert_eq!(h.js("d.naturalWidth + ',' + d.naturalHeight"), "20,10");
     assert_eq!(px(&h, 410, 5), [255, 0, 0]);
 }
+
+// ---------------------------------------------------------------------
+// Animated images: frame advance, loop count, pausing, sharing, no repaints
+// for still images. The tab's frame clock is a `ManualClock`.
+
+/// A 4x4 GIF with one solid frame per entry of `frames` (palette indexes
+/// 0 red, 1 green, 2 blue, 3 white) and a delay of `delay_ms` for each.
+/// `loops`: the NETSCAPE2.0 repeat count, if any.
+fn test_gif(frames: &[u8], delay_ms: u32, loops: Option<u16>) -> Vec<u8> {
+    let mut g = b"GIF89a\x04\x00\x04\x00\x81\x00\x00".to_vec();
+    g.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]);
+    if let Some(n) = loops {
+        g.extend_from_slice(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01");
+        g.extend_from_slice(&n.to_le_bytes());
+        g.push(0);
+    }
+    for &c in frames {
+        g.extend_from_slice(&[0x21, 0xF9, 4, 0]);
+        g.extend_from_slice(&((delay_ms / 10) as u16).to_le_bytes());
+        g.extend_from_slice(&[0, 0]);
+        g.extend_from_slice(&[0x2C, 0, 0, 0, 0, 4, 0, 4, 0, 0, 2]);
+        // LZW, 3-bit codes: a clear code before every pair of pixels
+        let mut codes = Vec::new();
+        for _ in 0..8 {
+            codes.extend_from_slice(&[4, c as u32, c as u32]);
+        }
+        codes.push(5);
+        let (mut bits, mut n, mut data) = (0u32, 0, Vec::new());
+        for code in codes {
+            bits |= code << n;
+            n += 3;
+            while n >= 8 {
+                data.push(bits as u8);
+                bits >>= 8;
+                n -= 8;
+            }
+        }
+        if n > 0 {
+            data.push(bits as u8);
+        }
+        g.push(data.len() as u8);
+        g.extend_from_slice(&data);
+        g.push(0);
+    }
+    g.push(0x3B);
+    g
+}
+
+const RED: [u8; 3] = [255, 0, 0];
+const GREEN: [u8; 3] = [0, 255, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+
+struct AnimHarness {
+    h: H,
+    clock: Arc<crate::anim::ManualClock>,
+}
+
+impl AnimHarness {
+    /// Open a page of `<img src=a.gif>`s with the given extra HTML.
+    fn open(gif: Vec<u8>, body: &str) -> AnimHarness {
+        Self::open_with(gif, body, true)
+    }
+
+    /// `paint`: wait for the image to show at the top left.
+    fn open_with(gif: Vec<u8>, body: &str, paint: bool) -> AnimHarness {
+        let page = format!("<!doctype html><body style='margin:0'>{body}");
+        let dir = fixture(&[("index.html", &page)]);
+        std::fs::write(dir.join("a.gif"), gif).unwrap();
+        let url = format!("file://{}/index.html", dir.display());
+        let waker: Waker = Arc::new(|| {});
+        let mut engine = NativeEngine::new(NativeOptions::default(), waker);
+        let vp = Viewport {
+            width: 800,
+            height: 600,
+            scale: 1.0,
+        };
+        let clock = Arc::new(crate::anim::ManualClock::default());
+        let mut core = TabCore::new(engine.shared.clone(), vp);
+        core.clock = clock.clone();
+        let core = Rc::new(RefCell::new(core));
+        engine.tabs.push(Rc::downgrade(&core));
+        let mut tab = NativeTab::new(core.clone());
+        tab.navigate(&url);
+        let mut h = H {
+            engine,
+            core,
+            tab,
+            events: Vec::new(),
+            dir,
+        };
+        h.wait("page to settle", |h| h.core.borrow().is_settled());
+        if paint {
+            h.wait("the image to paint", |h| h.px(5, 5) != [255, 255, 255]);
+        }
+        AnimHarness { h, clock }
+    }
+
+    fn at(&mut self, ms: u64) {
+        self.clock.advance(ms);
+        self.h.pump();
+    }
+
+    fn wakeup(&self) -> bool {
+        self.h.core.borrow().next_wakeup().is_some()
+    }
+}
+
+impl H {
+    fn px(&self, x: u32, y: u32) -> [u8; 3] {
+        let f = self.tab.frame();
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
+    }
+}
+
+const ONE_IMG: &str =
+    "<img src=a.gif style='position:absolute;left:0;top:0;width:40px;height:40px'>";
+
+#[test]
+fn animated_gif_advances_with_the_clock_and_stops_after_its_loops() {
+    // NETSCAPE repeat 1 = two plays in all
+    let mut a = AnimHarness::open(test_gif(&[0, 1, 2], 100, Some(1)), ONE_IMG);
+    assert_eq!(a.h.px(5, 5), RED);
+    assert!(a.wakeup(), "a visible animation wants its next frame");
+    a.at(99);
+    assert_eq!(a.h.px(5, 5), RED, "not yet");
+    for (i, want) in [GREEN, BLUE, RED, GREEN, BLUE].into_iter().enumerate() {
+        a.at(if i == 0 { 1 } else { 100 });
+        assert_eq!(a.h.px(5, 5), want);
+    }
+    a.at(100);
+    assert_eq!(a.h.px(5, 5), BLUE, "the last frame stays");
+    assert!(!a.wakeup(), "a finished animation schedules nothing");
+    a.at(100_000);
+    assert_eq!(a.h.px(5, 5), BLUE);
+}
+
+#[test]
+fn animated_gif_without_a_loop_extension_plays_once_and_with_zero_forever() {
+    let mut once = AnimHarness::open(test_gif(&[0, 1], 100, None), ONE_IMG);
+    once.at(100);
+    assert_eq!(once.h.px(5, 5), GREEN);
+    once.at(100);
+    assert_eq!(once.h.px(5, 5), GREEN);
+    assert!(!once.wakeup());
+
+    let mut forever = AnimHarness::open(test_gif(&[0, 1], 100, Some(0)), ONE_IMG);
+    for i in 0..9 {
+        forever.at(100);
+        assert_eq!(forever.h.px(5, 5), if i % 2 == 0 { GREEN } else { RED });
+    }
+    assert!(forever.wakeup());
+}
+
+#[test]
+fn very_short_gif_delays_are_100ms() {
+    let mut a = AnimHarness::open(test_gif(&[0, 1], 10, Some(0)), ONE_IMG);
+    a.at(99);
+    assert_eq!(a.h.px(5, 5), RED);
+    a.at(1);
+    assert_eq!(a.h.px(5, 5), GREEN);
+}
+
+#[test]
+fn animation_pauses_while_the_tab_is_in_the_background() {
+    let mut a = AnimHarness::open(test_gif(&[0, 1, 2], 100, Some(0)), ONE_IMG);
+    a.at(50);
+    a.h.tab.set_active(false);
+    assert!(!a.wakeup(), "a hidden tab schedules no repaints");
+    a.at(60_000);
+    assert_eq!(a.h.px(5, 5), RED, "no frame while hidden");
+    a.h.tab.set_active(true);
+    assert!(a.wakeup());
+    a.at(49);
+    assert_eq!(a.h.px(5, 5), RED, "the 50 ms left on the frame run again");
+    a.at(1);
+    assert_eq!(a.h.px(5, 5), GREEN);
+}
+
+#[test]
+fn off_screen_animations_do_not_run_or_schedule() {
+    let below =
+        "<img src=a.gif style='position:absolute;left:0;top:3000px;width:40px;height:40px'>";
+    let mut a = AnimHarness::open(
+        test_gif(&[0, 1], 100, Some(0)),
+        &format!("{ONE_IMG}{below}"),
+    );
+    assert!(a.wakeup(), "the one in view runs");
+    let mut b = AnimHarness::open_with(
+        test_gif(&[0, 1], 100, Some(0)),
+        &format!("{below}<p>x"),
+        false,
+    );
+    b.h.wait("the image to decode", |h| {
+        h.core
+            .borrow()
+            .page
+            .as_ref()
+            .is_some_and(|p| !p.anims.is_empty())
+    });
+    b.at(10_000);
+    assert!(!b.wakeup(), "nothing animated is in view");
+    assert_eq!(b.h.core.borrow().page.as_ref().unwrap().anims.len(), 1);
+    a.at(100);
+    assert_eq!(a.h.px(5, 5), GREEN);
+}
+
+#[test]
+fn one_image_used_twice_shares_one_decode_and_one_position() {
+    let two = "<img src=a.gif style='position:absolute;left:0;top:0;width:40px;height:40px'>\
+               <img src=a.gif style='position:absolute;left:100px;top:0;width:40px;height:40px'>";
+    let mut a = AnimHarness::open(test_gif(&[0, 1], 100, Some(0)), two);
+    assert_eq!(
+        a.h.core.borrow().page.as_ref().unwrap().anims.len(),
+        1,
+        "one player for the URL"
+    );
+    assert_eq!((a.h.px(5, 5), a.h.px(105, 5)), (RED, RED));
+    a.at(100);
+    assert_eq!((a.h.px(5, 5), a.h.px(105, 5)), (GREEN, GREEN));
+}
+
+#[test]
+fn a_still_image_schedules_no_repaints() {
+    // a one-frame GIF is a still image
+    let mut a = AnimHarness::open(test_gif(&[0], 100, Some(0)), ONE_IMG);
+    assert!(a.h.core.borrow().page.as_ref().unwrap().anims.is_empty());
+    assert!(!a.wakeup());
+    a.at(10_000);
+    assert_eq!(a.h.px(5, 5), RED);
+    assert!(!a.wakeup());
+}
+
+#[test]
+fn frames_over_the_memory_budget_leave_the_first_frame_still() {
+    // 4x4x4 = 64 bytes a frame: a budget of 100 bytes holds one frame
+    let gif = test_gif(&[0, 1, 2], 100, Some(0));
+    let d = crate::anim::decode(&gif, 100).unwrap();
+    assert!(d.anim.is_none());
+    let d = crate::anim::decode(&gif, 64 * 3).unwrap();
+    assert_eq!(d.anim.unwrap().frames.len(), 3);
+    let d = crate::anim::decode(&gif, 64 * 2).unwrap();
+    assert_eq!(
+        d.anim.map_or(0, |a| a.frames.len()),
+        2,
+        "a prefix that fits"
+    );
+}
