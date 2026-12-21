@@ -525,9 +525,10 @@ fn layers_are_sorted_outer_first() {
 }
 
 #[test]
-fn features_not_built_yet_draw_nothing_new() {
-    // the skeleton's neutral stubs: patterns fall back, image and markers
-    // draw nothing; group opacity is a layer and an empty mask hides
+fn empty_resources_and_images_in_one_scene() {
+    // an empty pattern paints nothing (not its fallback), an empty mask
+    // hides what it masks, a marker with no content draws nothing; the
+    // group drew nothing, so it has no layer; the image is one item
     let s = scene(
         "<svg width=10 height=10><pattern id=p width=1 height=1></pattern>\
          <marker id=m></marker><mask id=k></mask>\
@@ -535,11 +536,9 @@ fn features_not_built_yet_draw_nothing_new() {
          <rect width=5 height=5 mask=url(#k)></rect></g>\
          <image href=a.png width=5 height=5></image></svg>",
     );
-    // the masked rect is hidden by the empty mask; the pattern rect is
-    // alone in its group, so its opacity folds into the colour
     assert!(s.layers.is_empty());
     assert_eq!(s.items.len(), 1);
-    assert_eq!(s.items[0].solid().map(|c| (c.r, c.a)), Some((255, 128)));
+    assert!(matches!(s.items[0].paint, SvgFill::Image(_)));
 }
 
 #[test]
