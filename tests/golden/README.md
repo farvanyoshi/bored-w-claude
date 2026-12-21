@@ -1,6 +1,6 @@
 # Golden screenshot tests
 
-41 small self-contained pages (`NAME.html`) and the PNG the native engine
+42 small self-contained pages (`NAME.html`) and the PNG the native engine
 must render for each (`NAME.png`). No network, no clock, no outside files:
 images are under `img/`, the stylesheet is `base.css` (DejaVu Sans 14px/18px,
 no caret, no animation).
@@ -15,7 +15,7 @@ no caret, no animation).
 | `text-decoration-styles`, `radius-widths`, `object-fit` | decoration style, colour and thickness; curved corners with unequal border widths and elliptical radii; `object-fit` and `object-position` |
 | `radius-outline`, `radius-borders`, `radius-clip` | rounded outlines, rounded borders that are not one solid colour, `overflow` and `<img>` clipped to the radius |
 | `svg-*`, `img-png/jpeg/gif/webp` | SVG shapes, text, `use`, clipping, SVG as `<img>`; the four raster codecs, scaled and with alpha |
-| `forms`, `form-controls-rich`, `mathml`, `mathml-tables`, `js-dom` | form controls (colour, range, meter), MathML (tables, under/over scripts), a page built by script (DOM calls, `innerHTML`, JSON) |
+| `forms`, `form-controls-rich`, `mathml`, `mathml-tables`, `mathml-align`, `js-dom` | form controls (colour, range, meter), MathML (tables, alignment and lines, under/over scripts, movable limits), a page built by script (DOM calls, `innerHTML`, JSON) |
 
 ## How a page is checked
 

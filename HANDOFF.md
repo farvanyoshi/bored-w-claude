@@ -301,7 +301,7 @@ command above; cs-cef's from its source):
 | cs-term | 30 + 3 input campaign |
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 7 unit + 3 (same seed same log, corpus replay, worker isolation) |
-| cs-xdiff | 6 + 1 differential suite (52 pages) + 1 golden suite (38 pages) |
+| cs-xdiff | 6 + 1 differential suite (52 pages) + 1 golden suite (42 pages) |
 | kelp | 44 unit (+1 ignored) + 5 runner + 31 in `js.rs` (the JS files and more) + 6 modules + 1 doc test |
 
 The e2e tests spawn the real binary in a pty. Once built they take about
@@ -1087,8 +1087,7 @@ has every cause):
   - `Object.prototype` has an immutable prototype.
   - Tests: `tests/js/spec_edges.js`. Left: arrays are dense (length past
     50,000,000 isn't supported, ~10 files), `sort` with holes and prototype
-    accessors (2), array destructuring doesn't close its iterator (the
-    `dstr` files), mapped `arguments`, and the class-element failures.
+    accessors (2), mapped `arguments`, and the class-element failures.
 - **Direct `eval` (done; `language/eval-code` 100%, `annexB/language`
   100%).** `eval(...)` and `(eval)(...)` (spread allowed, not `eval?.()`)
   compile to `CallEval(argc, site)`. The site (`compiler::EvalSite`) is a
@@ -1294,7 +1293,7 @@ Then update the README kelp table.
 - **README:** a final pass (usage, keys, terminals table, limitations), and
   extend `crates/kelp/README.md` (it has the file map, the deviations and
   the embedding rules) with the engine design and the embedding API.
-- **Golden tests** (done): `tests/golden/` has 41 self-contained pages
+- **Golden tests** (done): `tests/golden/` has 42 self-contained pages
   (box and text shadows, outlines, decoration styles, `object-fit`, text, inline layout, floats, flex, grid, tables, transforms, gradients,
   borders, SVG, PNG/JPEG/GIF/WebP, forms, MathML, overflow, a JS-built DOM)
   and a committed PNG for each, rendered at 400x300 with
@@ -1357,7 +1356,7 @@ the pages now match.
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
 | W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Stage 6 added text, `use`/`defs`/`symbol`, gradients, clipPath, dashes and SVG images (§4.6 4); part 2 added patterns, `<image>`, masks, group opacity, markers and the SVG DOM (§4.6 4); left: filters | dom/innerhtml, paint/images | done |
-| W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). mroot and vertically stretchy fences added later (fences drawn as strokes, no MATH-table variants). `mtable`/`mtr`/`mtd` (grid, widest-cell columns, centred cells, axis-aligned) and `munder`/`mover`/`munderover` (centred scripts, `accent`) added later. Left: large operators and `movablelimits`, horizontal stretching, table alignment attributes, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
+| W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). mroot and vertically stretchy fences added later (fences drawn as strokes, no MATH-table variants). `mtable`/`mtr`/`mtd` (grid, widest-cell columns, centred cells, axis-aligned) and `munder`/`mover`/`munderover` (centred scripts, `accent`) added later. `movablelimits` (inline under/over become scripts) and table `rowalign`/`columnalign`/solid `columnlines`/`rowlines`/`frame` added later. Left: large operators, horizontal stretching, dashed table lines, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
 | W8 | **Fixed** (fixed: `template.content` is a detached fragment (`Document::template_contents`), the tree builder has an "in template" mode). Was: `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
 | W10 | **Fixed** (fixed: `:has()` with relative selectors in cs-css). Was: no `:has()` | dom/selectors | 5 |

@@ -2624,48 +2624,8 @@ impl<'a> Gen<'a> {
         match p {
             Pattern::Ident(n, _) => self.store_var(n, init),
             Pattern::Member(e) => {
-                // [v] → target ← v
-                match &**e {
-                    Expr::Member { obj, prop, .. } => {
-                        self.expr(obj)?;
-                        match prop {
-                            MemberProp::Name(n) => {
-                                self.emit(Op::Swap);
-                                let c = self.name_const(n);
-                                self.emit(Op::SetProp(c));
-                            }
-                            MemberProp::Computed(k) => {
-                                // [v obj key] → [obj key v]
-                                self.expr(k)?;
-                                self.emit(Op::ToPropKey);
-                                self.emit(Op::Rot3);
-                                self.emit(Op::Rot3);
-                                self.emit(Op::SetElem);
-                            }
-                            MemberProp::Private(n) => {
-                                self.get_var(&format!("#{n}").into());
-                                self.emit(Op::Rot3);
-                                self.emit(Op::Rot3);
-                                self.emit(Op::SetElem);
-                            }
-                        }
-                        self.emit(Op::Pop);
-                    }
-                    Expr::SuperMember(prop) => {
-                        match prop {
-                            MemberProp::Name(n) => {
-                                let c = self.name_const(n);
-                                self.emit(Op::Const(c));
-                            }
-                            MemberProp::Computed(k) => self.expr(k)?,
-                            MemberProp::Private(_) => self.err("invalid super access"),
-                        }
-                        self.emit(Op::Swap);
-                        self.emit(Op::SuperSetElem);
-                        self.emit(Op::Pop);
-                    }
-                    _ => self.err("Invalid destructuring target"),
-                }
+                let r = self.member_ref(e)?;
+                self.member_put(e, r)?;
             }
             Pattern::Object { props, rest } => {
                 self.emit(Op::RequireObjectCoercible);
@@ -2723,31 +2683,129 @@ impl<'a> Gen<'a> {
             }
             Pattern::Array { elems, rest } => {
                 self.emit(Op::GetIter);
+                let try_at = self.emit(Op::EnterTry(0));
                 for el in elems {
-                    self.emit(Op::IterValue);
                     match el {
                         None => {
+                            self.emit(Op::IterValue);
                             self.emit(Op::Pop);
                         }
-                        Some(pe) => {
-                            if let Some(d) = &pe.default {
-                                let j = self.emit(Op::JumpIfNotUndefKeep(0));
-                                match &pe.target {
-                                    Pattern::Ident(n, _) => self.expr_named(d, n)?,
-                                    _ => self.expr(d)?,
-                                }
-                                self.patch(j);
-                            }
-                            self.destructure(&pe.target, init)?;
-                        }
+                        Some(pe) => self.element(&pe.target, pe.default.as_ref(), false, init)?,
                     }
                 }
                 if let Some(r) = rest {
-                    self.emit(Op::IterRest);
-                    self.destructure(r, init)?;
+                    self.element(r, None, true, init)?;
                 }
+                self.emit(Op::LeaveTry);
                 self.emit(Op::IterClose);
+                let done = self.emit(Op::Jump(0));
+                // abrupt completion: close the iterator, rethrow
+                self.patch(try_at);
+                self.emit(Op::Swap);
+                self.emit(Op::IterCloseThrow);
+                self.emit(Op::Throw);
+                self.patch(done);
             }
+        }
+        Ok(())
+    }
+
+    /// One array pattern element (or rest) from the iterator record on the
+    /// stack top. A member target is evaluated before the iterator steps.
+    fn element(
+        &mut self,
+        target: &'a Pattern,
+        default: Option<&'a Expr>,
+        rest: bool,
+        init: bool,
+    ) -> R<()> {
+        let member = match target {
+            Pattern::Member(e) => Some((e, self.member_ref(e)?)),
+            _ => None,
+        };
+        self.emit(if rest { Op::IterRest } else { Op::IterValue });
+        if let Some(d) = default {
+            let j = self.emit(Op::JumpIfNotUndefKeep(0));
+            match target {
+                Pattern::Ident(n, _) => self.expr_named(d, n)?,
+                _ => self.expr(d)?,
+            }
+            self.patch(j);
+        }
+        match member {
+            Some((e, r)) => self.member_put(e, r),
+            None => self.destructure(target, init),
+        }
+    }
+
+    /// Evaluate a member target's base and key into temporaries.
+    fn member_ref(&mut self, e: &'a Expr) -> R<[Option<u32>; 2]> {
+        let mut r = [None; 2];
+        let prop = match e {
+            Expr::Member { obj, prop, .. } => {
+                self.expr(obj)?;
+                r[0] = Some(self.spill());
+                prop
+            }
+            Expr::SuperMember(prop) => prop,
+            _ => {
+                self.err("Invalid destructuring target");
+                return Ok(r);
+            }
+        };
+        match prop {
+            MemberProp::Computed(k) => {
+                self.expr(k)?;
+                r[1] = Some(self.spill());
+            }
+            MemberProp::Private(_) if r[0].is_none() => self.err("invalid super access"),
+            _ => {}
+        }
+        Ok(r)
+    }
+
+    fn spill(&mut self) -> u32 {
+        let t = self.temp();
+        self.emit(Op::SetLocal(t));
+        t
+    }
+
+    /// Store the value on the stack top through `member_ref`'s result.
+    fn member_put(&mut self, e: &'a Expr, [obj, key]: [Option<u32>; 2]) -> R<()> {
+        match e {
+            Expr::Member { prop, .. } => {
+                let Some(obj) = obj else { return Ok(()) };
+                self.emit(Op::GetLocal(obj));
+                if let MemberProp::Name(n) = prop {
+                    self.emit(Op::Swap);
+                    let c = self.name_const(n);
+                    self.emit(Op::SetProp(c));
+                } else {
+                    // [v obj key] → [obj key v]
+                    if let Some(k) = key {
+                        self.emit(Op::GetLocal(k));
+                        self.emit(Op::ToPropKey);
+                    } else if let MemberProp::Private(n) = prop {
+                        self.get_var(&format!("#{n}").into());
+                    }
+                    self.emit(Op::Rot3);
+                    self.emit(Op::Rot3);
+                    self.emit(Op::SetElem);
+                }
+                self.emit(Op::Pop);
+            }
+            Expr::SuperMember(prop) => {
+                if let Some(k) = key {
+                    self.emit(Op::GetLocal(k));
+                } else if let MemberProp::Name(n) = prop {
+                    let c = self.name_const(n);
+                    self.emit(Op::Const(c));
+                }
+                self.emit(Op::Swap);
+                self.emit(Op::SuperSetElem);
+                self.emit(Op::Pop);
+            }
+            _ => {}
         }
         Ok(())
     }

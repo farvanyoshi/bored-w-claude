@@ -268,7 +268,8 @@ pub enum Op {
     IterRest,
     /// rec → (closes the iterator unless it is done)
     IterClose,
-    /// IteratorClose for a throw completion: errors from `return` are ignored.
+    /// IteratorClose for the exception or return marker below the record:
+    /// errors from `return` are ignored for a throw completion.
     IterCloseThrow,
     /// rec → (no close)
     IterDrop,

@@ -1556,7 +1556,7 @@ fn munder_mover_centre_their_scripts() {
         return;
     }
     let (d, r) = math_page(
-        "<math><munderover id=u><mo id=b>∑</mo><mi id=lo>i</mi><mi id=hi>n</mi></munderover>\
+        "<math display=block><munderover id=u><mo id=b>∑</mo><mi id=lo>i</mi><mi id=hi>n</mi></munderover>\
          <mover id=v accent=true><mi id=vb>xxxxxx</mi><mo id=va>^</mo></mover></math>",
     );
     let (b, lo, hi) = (boxes(&d, &r, "b"), boxes(&d, &r, "lo"), boxes(&d, &r, "hi"));
@@ -1569,4 +1569,73 @@ fn munder_mover_centre_their_scripts() {
     let (vb, va) = (boxes(&d, &r, "vb"), boxes(&d, &r, "va"));
     assert!((va.x + va.w / 2.0 - (vb.x + vb.w / 2.0)).abs() < 0.5);
     assert!(va.bottom() <= vb.y + 0.5);
+}
+
+#[test]
+fn movablelimits_become_scripts_outside_display_style() {
+    if !has_fonts() {
+        return;
+    }
+    let body = "<munderover><mo id=b>∑</mo><mi id=lo>i</mi><mi id=hi>n</mi></munderover>\
+        <munder><mrow><mo id=l movablelimits=true>lim</mo></mrow><mi id=n>n</mi></munder>\
+        <mover><mo id=o movablelimits=false>∑</mo><mi id=k>k</mi></mover>";
+    let (d, r) = math_page(&format!("<math>{body}</math>"));
+    let at = |id| boxes(&d, &r, id);
+    assert!(at("lo").x >= at("b").right() - 0.5 && at("hi").x >= at("b").right() - 0.5);
+    assert!(at("hi").y < at("lo").y);
+    assert!(at("n").x >= at("l").right() - 0.5);
+    assert!(
+        at("k").bottom() <= at("o").y + 0.5,
+        "movablelimits=false stays over"
+    );
+    let (d, r) = math_page(&format!("<math display=block>{body}</math>"));
+    let at = |id| boxes(&d, &r, id);
+    assert!(at("lo").y >= at("b").bottom() - 0.5 && at("n").y >= at("l").bottom() - 0.5);
+}
+
+#[test]
+fn mtable_rowalign_and_columnalign() {
+    if !has_fonts() {
+        return;
+    }
+    let (d, r) = math_page(
+        "<math><mtable columnalign='left right' rowalign=top>\
+         <mtr><mtd id=a><mn>1</mn></mtd><mtd id=b><mn>2</mn></mtd>\
+         <mtd><mfrac><mn>1</mn><mn>2</mn></mfrac></mtd></mtr>\
+         <mtr rowalign=bottom><mtd id=c><mn>333333</mn></mtd><mtd id=e><mn>444444</mn></mtd>\
+         <mtd id=f><mfrac><mn>1</mn><mn>2</mn></mfrac></mtd><mtd id=g columnalign=left><mn>5</mn></mtd>\
+         </mtr></mtable></math>",
+    );
+    let at = |id| boxes(&d, &r, id);
+    let (a, b, c, e) = (at("a"), at("b"), at("c"), at("e"));
+    assert!(near(a.x, c.x), "left: {a:?} {c:?}");
+    assert!(near(b.right(), e.right()), "right: {b:?} {e:?}");
+    assert!(near(a.y, b.y), "top");
+    assert!(
+        near(c.bottom(), at("f").bottom()) && near(at("g").bottom(), c.bottom()),
+        "bottom"
+    );
+}
+
+#[test]
+fn mtable_lines_and_frame_make_room() {
+    if !has_fonts() {
+        return;
+    }
+    let table = |attrs: &str| {
+        let (d, r) = math_page(&format!(
+            "<math><mtable id=t {attrs}><mtr><mtd id=a><mn>1</mn></mtd><mtd id=b><mn>2</mn></mtd></mtr>\
+             <mtr><mtd id=c><mn>3</mn></mtd></mtr></mtable></math>"
+        ));
+        let at = |id| boxes(&d, &r, id);
+        (at("t"), at("a"), at("b"), at("c"))
+    };
+    let (t0, a0, b0, c0) = table("");
+    let (t, a, b, c) = table("frame=solid columnlines=solid rowlines=solid");
+    assert!(b.x - a.right() > b0.x - a0.right() + 5.0, "column gap");
+    assert!(c.y - a.bottom() > c0.y - a0.bottom() + 3.0, "row gap");
+    assert!(a.x - t.x > a0.x - t0.x + 5.0, "frame inset");
+    assert!(t.h > t0.h && t.w > t0.w);
+    let (none, ..) = table("frame=none columnlines=none");
+    assert!(near(none.w, t0.w) && near(none.h, t0.h));
 }
