@@ -1184,9 +1184,21 @@ has every cause):
     define (4 files); several Array methods (`copyWithin`, `reverse`,
     `of`, species `create-proxy`) differ from the spec's step order;
     `with` is rejected, so the `*-using-with` files fail.
+- **Iterator helpers and `Iterator.concat`: done** (+450 files, 98.4% overall,
+  `built-ins/Iterator` 451 of 451 runnable). Self-hosted in `prelude.js`:
+  the `Iterator` constructor (abstract; `prototype` is the existing
+  %IteratorPrototype%, with the spec's accessor `constructor` and
+  `@@toStringTag`), `Iterator.from` (a private wrapper class for iterators
+  that don't inherit from it), `Iterator.concat`, and `map`, `filter`,
+  `take`, `drop`, `flatMap`, `reduce`, `toArray`, `forEach`, `some`,
+  `every`, `find`. Helpers are one private `IteratorHelper` class whose
+  `step`/`close` closures hold the state; argument validation closes the
+  receiver as the spec says. Tests: `tests/js/iterator_helpers.js`. Still
+  skipped: `iterator-chunking`, `iterator-includes`,
+  `Iterator.prototype.join`.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
   `crates/kelp/src/bin/test262.rs`: SharedArrayBuffer, Atomics,
-  iterator helpers, explicit resource management, Temporal, Intl. Remove a
+  explicit resource management, Temporal, Intl. Remove a
   feature from that list when you implement it.
 
 After each round, regenerate and commit the results:
