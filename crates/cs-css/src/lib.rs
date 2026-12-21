@@ -585,4 +585,39 @@ mod tests {
             assert_eq!(values::named_color(name), Some(want), "{name}");
         }
     }
+
+    #[test]
+    fn decoration_style_thickness_radii_and_object_position() {
+        use crate::style::DecoStyle;
+        let (doc, m) = styles(
+            "div,a,,;div,b,,;div,c,,",
+            "#a { text-decoration: underline wavy red 3px; border-radius: 25px / 12px 6px; \
+                  object-position: left 10px } \
+             #b { text-decoration: underline dotted; text-decoration-style: dashed; \
+                  text-decoration-thickness: 2px; border-top-left-radius: 4px 9px } \
+             #c { text-decoration: overline double; text-decoration-line: line-through }",
+        );
+        let get = |id: &str| m.get(doc.get_element_by_id(id).unwrap()).unwrap();
+        let a = get("a");
+        assert!(a.text_decoration.underline);
+        assert_eq!(a.text_decoration.style, DecoStyle::Wavy);
+        assert_eq!(a.text_decoration.thickness, Some(Lp::Px(3.0)));
+        assert_eq!(a.border_radius, [25.0, 25.0, 25.0, 25.0].map(Lp::Px));
+        assert_eq!(
+            a.border_radius_y,
+            [Lp::Px(12.0), Lp::Px(6.0), Lp::Px(12.0), Lp::Px(6.0)]
+        );
+        assert_eq!(a.object_position, (Lp::Pct(0.0), Lp::Px(10.0)));
+        let b = get("b");
+        assert_eq!(b.text_decoration.style, DecoStyle::Dashed);
+        assert_eq!(b.text_decoration.thickness, Some(Lp::Px(2.0)));
+        assert_eq!(
+            (&b.border_radius[0], &b.border_radius_y[0]),
+            (&Lp::Px(4.0), &Lp::Px(9.0))
+        );
+        // -line changes the lines only, and keeps the style
+        let c = get("c");
+        assert!(c.text_decoration.line_through && !c.text_decoration.overline);
+        assert_eq!(c.text_decoration.style, DecoStyle::Double);
+    }
 }

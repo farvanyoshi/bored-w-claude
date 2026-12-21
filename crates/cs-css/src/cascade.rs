@@ -162,10 +162,8 @@ fn accepts(name: &str, value: &[Cv]) -> bool {
         "transform"
             | "transition"
             | "animation"
-            | "box-shadow"
             | "filter"
             | "backdrop-filter"
-            | "outline"
             | "will-change"
             | "contain"
     ) || s.apply(name, value, &p, &u)

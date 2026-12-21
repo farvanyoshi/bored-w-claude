@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use cs_api::{Frame, Rect as IRect};
 use cs_css::style::{
-    BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, Float, ImageRendering, ObjectFit,
-    RadialSize, StopPos, Stops,
+    BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, DecoStyle, Float, ImageRendering,
+    ObjectFit, RadialSize, StopPos, Stops,
 };
 use cs_css::transform::Mat;
 use cs_css::Color as CssColor;
@@ -28,6 +28,7 @@ use cs_font::{FontDb, FontSpec, LineMetrics};
 use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
 use cs_layout::{Control, FragKind, Fragment, LayoutResult, MeterZone, Rect, Xf};
 
+mod shadow;
 pub mod svg_image;
 pub mod svg_layer;
 pub mod svg_paint;
@@ -153,6 +154,75 @@ fn resolve_stops(stops: &Stops, alpha: f32, line: f32, scale: f32) -> Vec<(f32, 
         .zip(pos)
         .map(|((c, _), p)| (p.unwrap_or(0.0), col(*c, alpha)))
         .collect()
+}
+
+/// One text decoration line of thickness `th` starting at `(x, y)` (its
+/// top), `w` long. `dir` is the side a second line goes: 1 below, -1 above,
+/// 0 both sides of `y` (line-through).
+fn deco_line(
+    c: &mut Canvas,
+    style: DecoStyle,
+    (x, y): (f32, f32),
+    w: f32,
+    th: f32,
+    dir: f32,
+    k: Color,
+) {
+    let bar = |c: &mut Canvas, x0: f32, len: f32, y: f32| {
+        let len = len.min(x + w - x0);
+        if len > 0.0 {
+            c.fill_rect(RectF::new(x0, y, len, th), k);
+        }
+    };
+    match style {
+        DecoStyle::Solid => bar(c, x, w, y),
+        DecoStyle::Double => {
+            let off = if dir == 0.0 { th } else { 2.0 * th * dir };
+            let first = if dir == 0.0 { y - th } else { y };
+            bar(c, x, w, first);
+            bar(c, x, w, if dir == 0.0 { y + th } else { y + off });
+        }
+        DecoStyle::Dotted | DecoStyle::Dashed => {
+            let (on, off) = if style == DecoStyle::Dotted {
+                (th, th)
+            } else {
+                (3.0 * th, 2.0 * th)
+            };
+            let mut x0 = x;
+            while x0 < x + w && x0 - x < 1e5 {
+                let len = on.min(x + w - x0);
+                if style == DecoStyle::Dotted {
+                    c.fill_rounded_rect(RectF::new(x0, y, len, th), [th / 2.0; 4], k);
+                } else {
+                    bar(c, x0, len, y);
+                }
+                x0 += on + off;
+            }
+        }
+        DecoStyle::Wavy => {
+            // a sine of amplitude 1.5 thicknesses (below the line top for an
+            // underline) and wavelength 6 thicknesses, a column at a time
+            let (amp, wl) = (1.5 * th, 6.0 * th);
+            let mut x0 = x;
+            while x0 < x + w {
+                let mid = x0 + 0.5;
+                let dy = amp * ((mid - x) / wl * std::f32::consts::TAU).sin();
+                bar(c, x0, 1.0, y + amp + dy);
+                x0 += 1.0;
+            }
+        }
+    }
+}
+
+/// Corner radii (horizontal, vertical) shrunk by the insets (top, right,
+/// bottom, left) of an inner edge: the inner border or clip curve.
+fn shrink_radii(rx: [f32; 4], ry: [f32; 4], d: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+    let h = [d[3], d[1], d[1], d[3]];
+    let v = [d[0], d[0], d[2], d[2]];
+    (
+        std::array::from_fn(|i| (rx[i] - h[i]).max(0.0)),
+        std::array::from_fn(|i| (ry[i] - v[i]).max(0.0)),
+    )
 }
 
 /// The radii of a radial gradient's ending shape, in device pixels, for the
@@ -285,6 +355,8 @@ struct Painter<'a, 'c> {
     /// Offset added to every coordinate (CSS px): a translated subtree, or
     /// the origin of an offscreen buffer.
     off: (f32, f32),
+    /// Outlines waiting for the end of their stacking context.
+    outlines: Vec<shadow::Outline>,
 }
 
 /// The thickness of a scrollbar thumb (CSS px).
@@ -311,6 +383,7 @@ pub fn paint(layout: &LayoutResult, frame: &mut Frame, o: &PaintOptions) {
         fw,
         fh,
         off: (0.0, 0.0),
+        outlines: Vec::new(),
     };
     p.context(
         root,
@@ -536,6 +609,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 fw: w as f32,
                 fh: h as f32,
                 off: (-at.0 / se, -at.1 / se),
+                outlines: Vec::new(),
             };
             // inside, nothing is fixed: a fixed box in a transformed one
             // is contained by it
@@ -659,6 +733,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         let off = (base.0 - f.scroll.0, base.1 - f.scroll.1);
         self.collect(f, st.fixed, inner, off, base, &mut layers, &mut order);
         layers.sort_by_key(|l| (l.z, l.order));
+        let outlines = self.outlines.len();
         self.with_clip(clip, |p| p.own(f, st));
         for l in layers.iter().filter(|l| l.z < 0) {
             self.layer(l, st.alpha);
@@ -667,6 +742,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         for l in layers.iter().filter(|l| l.z >= 0) {
             self.layer(l, st.alpha);
         }
+        self.with_clip(clip, |p| p.flush_outlines(outlines));
     }
 
     fn intersect(&self, a: Option<IRect>, b: IRect) -> IRect {
@@ -890,15 +966,25 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
     }
 
-    fn radii(&self, f: &Fragment) -> [f32; 4] {
+    /// The border box's corner radii (horizontal, vertical), in device
+    /// pixels, scaled down together to fit the box (CSS Backgrounds 5.5).
+    fn radii(&self, f: &Fragment) -> ([f32; 4], [f32; 4]) {
         let s = &f.style;
         let br = f.box_rect();
-        let m = br.w.min(br.h) / 2.0;
-        let mut r = [0.0; 4];
-        for (i, v) in r.iter_mut().enumerate() {
-            *v = s.border_radius[i].resolve(br.w).clamp(0.0, m) * self.o.scale;
+        let mut rx = [0.0f32; 4];
+        let mut ry = [0.0f32; 4];
+        for i in 0..4 {
+            rx[i] = s.border_radius[i].resolve(br.w).max(0.0);
+            ry[i] = s.border_radius_y[i].resolve(br.h).max(0.0);
         }
-        r
+        // the corner order is tl, tr, br, bl: sums along each side
+        let fit = |len: f32, sum: f32| if sum > len { len / sum } else { 1.0 };
+        let k = fit(br.w, rx[0] + rx[1])
+            .min(fit(br.w, rx[3] + rx[2]))
+            .min(fit(br.h, ry[0] + ry[3]))
+            .min(fit(br.h, ry[1] + ry[2]));
+        let sc = k * self.o.scale;
+        (rx.map(|v| v * sc), ry.map(|v| v * sc))
     }
 
     fn decorations(&mut self, f: &Fragment, st: St) {
@@ -927,8 +1013,12 @@ impl<'a, 'c> Painter<'a, 'c> {
             r.y += inset;
             r.h = (r.h - inset).max(0.0);
         }
-        let radii = self.radii(f);
-        let rounded = radii.iter().any(|v| *v > 0.5);
+        let (rrx, rry) = self.radii(f);
+        let rounded = rrx.iter().zip(&rry).any(|(x, y)| *x > 0.5 && *y > 0.5);
+        if !s.box_shadow.is_empty() {
+            self.outer_shadows(f, r, (rrx, rry), st);
+        }
+        self.queue_outline(f, r, st);
         // masked elements (icon sprites) would paint as solid boxes
         let skip_bg =
             (f.node.is_some() && f.node == self.bg_node && matches!(f.kind, FragKind::Box))
@@ -956,7 +1046,8 @@ impl<'a, 'c> Painter<'a, 'c> {
                 self.canvas.fill_rounded_rect(r, [rad; 4], bc);
             } else {
                 // a translucent fill must not let the frame show through
-                self.ring(r, [rad; 4], inner, ir, bc);
+                self.canvas
+                    .fill_rounded_ring(r, [rad; 4], [rad; 4], Some((inner, ir, ir)), bc);
             }
             self.canvas.fill_rounded_rect(inner, ir, fill);
             if self.o.focus.is_some() && f.node == self.o.focus {
@@ -985,17 +1076,12 @@ impl<'a, 'c> Painter<'a, 'c> {
             };
             let ci = inset_for(s.background_clip);
             let clip_r = r.inset(ci[0], ci[1], ci[2], ci[3]);
-            let cradii = [
-                (radii[0] - ci[0].max(ci[3])).max(0.0),
-                (radii[1] - ci[0].max(ci[1])).max(0.0),
-                (radii[2] - ci[2].max(ci[1])).max(0.0),
-                (radii[3] - ci[2].max(ci[3])).max(0.0),
-            ];
+            let (crx, cry) = shrink_radii(rrx, rry, ci);
             let oi = inset_for(s.background_origin);
             let origin = r.inset(oi[0], oi[1], oi[2], oi[3]);
             if !bg.is_transparent() {
                 if rounded {
-                    self.canvas.fill_rounded_rect(clip_r, cradii, bg_c);
+                    self.canvas.fill_rounded_rect_xy(clip_r, crx, cry, bg_c);
                 } else {
                     self.canvas.fill_rect(clip_r, bg_c);
                 }
@@ -1004,7 +1090,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 BgImage::None => {}
                 BgImage::Url(u) => {
                     if let Some(img) = (self.o.backgrounds)(u) {
-                        self.bg_image(f, &img, st);
+                        self.bg_image(f, &img, st, (r, rrx, rry));
                     }
                 }
                 BgImage::Linear(g) => {
@@ -1017,8 +1103,9 @@ impl<'a, 'c> Painter<'a, 'c> {
                     let line = origin.w * a.sin().abs() + origin.h * a.cos().abs();
                     let stops = resolve_stops(&g.stops, st.alpha, line, sc);
                     self.canvas.push_clip(clip_r.round_out());
-                    self.canvas
-                        .linear_gradient(origin, angle, &stops, g.repeating);
+                    self.canvas.with_rounded_clip(clip_r, crx, cry, |c| {
+                        c.linear_gradient(origin, angle, &stops, g.repeating)
+                    });
                     self.canvas.pop_clip();
                 }
                 BgImage::Radial(g) => {
@@ -1027,8 +1114,9 @@ impl<'a, 'c> Painter<'a, 'c> {
                     let (rx, ry) = radial_radii(g, origin, (cx, cy), sc);
                     let stops = resolve_stops(&g.stops, st.alpha, rx, sc);
                     self.canvas.push_clip(clip_r.round_out());
-                    self.canvas
-                        .radial_gradient(origin, (cx, cy), rx, ry, &stops, g.repeating);
+                    self.canvas.with_rounded_clip(clip_r, crx, cry, |c| {
+                        c.radial_gradient(origin, (cx, cy), rx, ry, &stops, g.repeating)
+                    });
                     self.canvas.pop_clip();
                 }
                 BgImage::Conic(g) => {
@@ -1036,11 +1124,18 @@ impl<'a, 'c> Painter<'a, 'c> {
                     let cy = origin.y + g.at.1.resolve(origin.h / sc) * sc;
                     let stops = resolve_stops(&g.stops, st.alpha, 0.0, sc);
                     self.canvas.push_clip(clip_r.round_out());
-                    self.canvas
-                        .conic_gradient(origin, (cx, cy), g.from, &stops, g.repeating);
+                    self.canvas.with_rounded_clip(clip_r, crx, cry, |c| {
+                        c.conic_gradient(origin, (cx, cy), g.from, &stops, g.repeating)
+                    });
                     self.canvas.pop_clip();
                 }
             }
+        }
+        if s.box_shadow.iter().any(|b| b.inset) && !skip_bg {
+            let bw = f.border.map(|v| v * self.o.scale);
+            let p = r.inset(bw[0], bw[1], bw[2], bw[3]);
+            let pr = shrink_radii(rrx, rry, bw);
+            self.inset_shadows(f, p, pr, st);
         }
         // borders
         let s_ = self.o.scale;
@@ -1078,20 +1173,14 @@ impl<'a, 'c> Painter<'a, 'c> {
                 colors[i] = c;
                 styles[i] = bs;
             }
-            let uniform = colors.iter().all(|c| *c == colors[0])
-                && w.iter().all(|v| *v == w[0])
+            // one colour, all solid: a rounded ring, whatever the widths
+            let ring = colors.iter().all(|c| *c == colors[0])
                 && styles.iter().all(|x| *x == BorderStyle::Solid);
-            if rounded && uniform && !skip_bg {
-                // ring = outer rounded rect minus the inner one
+            if rounded && ring && !skip_bg {
                 let inner = r.inset(w[0], w[1], w[2], w[3]);
-                let ir = radii.map(|v| (v - w[0]).max(0.0));
-                // (bg_c carries the layer's opacity: below 1 it is translucent)
-                if bg_c.a == 255 {
-                    self.canvas.fill_rounded_rect(r, radii, colors[0]);
-                    self.canvas.fill_rounded_rect(inner, ir, bg_c);
-                } else {
-                    self.ring(r, radii, inner, ir, colors[0]);
-                }
+                let (irx, iry) = shrink_radii(rrx, rry, w);
+                self.canvas
+                    .fill_rounded_ring(r, rrx, rry, Some((inner, irx, iry)), colors[0]);
             } else if let Some((g0, g1)) = f.border_gap.filter(|_| w[0] > 0.0) {
                 // the legend interrupts the top border: draw the sides
                 // left and right of it whole, and under it without the top
@@ -1140,40 +1229,14 @@ impl<'a, 'c> Painter<'a, 'c> {
         }
     }
 
-    /// A rounded ring over a non-opaque background, one scanline at a time.
-    fn ring(&mut self, outer: RectF, or: [f32; 4], inner: RectF, ir: [f32; 4], c: Color) {
-        // top, bottom bands and the side columns as straight pieces, corners via rounded fills
-        // clipped against the inner rect's complement
-        let clip = self.canvas.clip();
-        let bands = [
-            RectF::new(outer.x, outer.y, outer.w, (inner.y - outer.y).max(0.0)),
-            RectF::new(
-                outer.x,
-                inner.bottom(),
-                outer.w,
-                (outer.bottom() - inner.bottom()).max(0.0),
-            ),
-            RectF::new(outer.x, inner.y, (inner.x - outer.x).max(0.0), inner.h),
-            RectF::new(
-                inner.right(),
-                inner.y,
-                (outer.right() - inner.right()).max(0.0),
-                inner.h,
-            ),
-        ];
-        for b in bands {
-            let cr = b.round_out().intersect(&clip);
-            if cr.is_empty() {
-                continue;
-            }
-            self.canvas.push_clip(cr);
-            self.canvas.fill_rounded_rect(outer, or, c);
-            self.canvas.pop_clip();
-        }
-        let _ = ir;
-    }
-
-    fn bg_image(&mut self, f: &Fragment, img: &Arc<Raster>, st: St) {
+    /// `outer`: the border box in device pixels with its corner radii.
+    fn bg_image(
+        &mut self,
+        f: &Fragment,
+        img: &Arc<Raster>,
+        st: St,
+        outer: (RectF, [f32; 4], [f32; 4]),
+    ) {
         let s = &f.style;
         let box_of = |b: BgBox| {
             let r = f.box_rect();
@@ -1252,12 +1315,23 @@ impl<'a, 'c> Painter<'a, 'c> {
             return;
         }
         let clip = self.dev(area, st.fixed).round_out();
+        // the painting area's own rounded edge
+        let sc = self.o.scale;
+        let ci: [f32; 4] = std::array::from_fn(|i| match s.background_clip {
+            BgBox::Border => 0.0,
+            BgBox::Padding => f.border[i] * sc,
+            BgBox::Content => (f.border[i] + f.padding[i]) * sc,
+        });
+        let (crx, cry) = shrink_radii(outer.1, outer.2, ci);
+        let carea = outer.0.inset(ci[0], ci[1], ci[2], ci[3]);
+        let corners = self.canvas.begin_rounded_clip(carea, crx, cry);
         self.canvas.push_clip(clip);
         // an SVG image is rendered at the tile's size (every tile is the
         // same size, give or take rounding, so the rendering is cached)
         let tile = self.dev(Rect::new(0.0, 0.0, w, h), st.fixed);
         let Some(px) = self.pixels_for(img, &tile) else {
             self.canvas.pop_clip();
+            self.canvas.end_rounded_clip(corners);
             return;
         };
         let image = px.image();
@@ -1275,6 +1349,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             }
         }
         self.canvas.pop_clip();
+        self.canvas.end_rounded_clip(corners);
     }
 
     fn text(&mut self, f: &Fragment, st: St) {
@@ -1300,26 +1375,40 @@ impl<'a, 'c> Painter<'a, 'c> {
         let x = (f.rect.x - ox) * s;
         let by = (baseline - oy) * s;
         let color = col(f.style.color, st.alpha);
+        if !f.style.text_shadow.is_empty() {
+            self.text_shadows(f, run, font, r, x, by, st);
+        }
         self.canvas
             .draw_run_scaled(self.o.fonts, run, font, x, by, s, color);
         if !deco.is_none() {
             let m = self.metrics(font);
             let th = (m.underline_thickness * s).round().max(1.0);
             let w = f.rect.w * s;
-            let mut line = |c: Option<cs_css::Color>, y: f32| {
-                if let Some(c) = c {
-                    self.canvas
-                        .fill_rect(RectF::new(x, (y * s).round(), w, th), col(c, st.alpha));
+            let mut line = |d: Option<cs_layout::DecoLine>, y: f32, dir: f32| {
+                if let Some(d) = d {
+                    let th = d.thickness.map_or(th, |t| (t * s).round().max(1.0));
+                    let c = col(d.color, st.alpha);
+                    deco_line(
+                        &mut self.canvas,
+                        d.style,
+                        (x, (y * s).round()),
+                        w,
+                        th,
+                        dir,
+                        c,
+                    );
                 }
             };
             line(
                 deco.underline,
                 baseline - oy + m.underline_position.max(1.0 / s),
+                1.0,
             );
-            line(deco.overline, baseline - oy - m.ascent);
+            line(deco.overline, baseline - oy - m.ascent, -1.0);
             line(
                 deco.line_through,
                 baseline - oy - m.x_height.max(font.size * 0.25) * 0.55,
+                0.0,
             );
         }
     }
@@ -1393,10 +1482,12 @@ impl<'a, 'c> Painter<'a, 'c> {
                 if iw <= 0.0 || ih <= 0.0 || cb.is_empty() {
                     return;
                 }
+                let (px, py) = &f.style.object_position;
+                let sc = self.o.scale;
                 let fit = |k: f32| {
                     RectF::new(
-                        cb.x + (cb.w - iw * k) / 2.0,
-                        cb.y + (cb.h - ih * k) / 2.0,
+                        cb.x + px.resolve((cb.w - iw * k) / sc) * sc,
+                        cb.y + py.resolve((cb.h - ih * k) / sc) * sc,
                         iw * k,
                         ih * k,
                     )
@@ -3139,5 +3230,237 @@ mod tests {
             assert_rgb(&f, x, y, [0, 128, 0], &format!("tile square at {x},{y}"));
         }
         assert_rgb(&f, 7, 2, [255, 255, 255], "the rest of a tile");
+    }
+
+    // --- box-shadow, text-shadow, outline ---
+
+    fn page(style: &str) -> Frame {
+        let html = format!(
+            "<body style='margin:0;background:#fff'><div style='margin:30px;width:40px;height:40px;{style}'></div>"
+        );
+        render(&html, 100, 100, None)
+    }
+
+    #[test]
+    fn outer_shadow_is_offset_and_leaves_the_box_clear() {
+        let f = page("box-shadow:10px 10px 0 #f00");
+        assert_rgb(&f, 75, 75, [255, 0, 0], "shadow corner");
+        assert_rgb(&f, 50, 50, [255, 255, 255], "the box is cut out");
+        assert_rgb(&f, 35, 75, [255, 255, 255], "left of the shadow");
+        assert_rgb(&f, 85, 85, [255, 255, 255], "past it");
+    }
+
+    #[test]
+    fn spread_and_several_shadows_stack_in_order() {
+        let f = page("box-shadow:0 0 0 4px #f00, 0 0 0 8px #00f");
+        assert_rgb(&f, 27, 50, [255, 0, 0], "first shadow is on top, nearer");
+        assert_rgb(&f, 23, 50, [0, 0, 255], "second one shows around it");
+        assert_rgb(&f, 19, 50, [255, 255, 255], "outside both");
+        let g = page("box-shadow:0 0 0 -5px #f00;");
+        assert_rgb(
+            &g,
+            50,
+            50,
+            [255, 255, 255],
+            "negative spread beyond the box paints nothing",
+        );
+    }
+
+    #[test]
+    fn blur_fades_the_shadow_about_its_edge() {
+        let f = page("box-shadow:0 0 20px #000");
+        let edge = rgb(&f, 29, 50)[0];
+        assert!((60..200).contains(&edge), "edge {edge}");
+        assert!(rgb(&f, 21, 50)[0] > edge, "fades outwards");
+        assert_rgb(&f, 5, 50, [255, 255, 255], "far outside");
+        assert_eq!(rgb(&f, 50, 50), [255, 255, 255], "box stays clear");
+    }
+
+    #[test]
+    fn shadow_follows_the_border_radius() {
+        let f = page("border-radius:20px;box-shadow:0 0 0 6px #f00");
+        assert_rgb(&f, 50, 26, [255, 0, 0], "top edge");
+        assert_rgb(&f, 25, 25, [255, 255, 255], "square corner stays clear");
+        let sq = page("box-shadow:0 0 0 6px #f00");
+        assert_rgb(&sq, 25, 25, [255, 0, 0], "square box fills the corner");
+    }
+
+    #[test]
+    fn shadow_follows_elliptical_radii() {
+        let f = page("border-radius:20px/4px;box-shadow:0 0 0 6px #f00");
+        // a circular 26px corner would leave this white
+        assert_rgb(&f, 38, 25, [255, 0, 0], "flat ellipse reaches further");
+        assert_rgb(&f, 24, 24, [255, 255, 255], "corner is still curved");
+    }
+
+    #[test]
+    fn inset_shadow_is_inside_the_padding_box() {
+        let f = page("background:#fff;box-shadow:inset 0 0 0 5px #0a0");
+        assert_rgb(&f, 32, 50, [0, 170, 0], "inside the edge");
+        assert_rgb(&f, 50, 50, [255, 255, 255], "centre");
+        assert_rgb(&f, 28, 50, [255, 255, 255], "nothing outside");
+        let o = page("background:#fff;box-shadow:inset 10px 10px 0 #0a0");
+        assert_rgb(&o, 35, 35, [0, 170, 0], "offset inset: top left covered");
+        assert_rgb(&o, 65, 65, [255, 255, 255], "bottom right clear");
+    }
+
+    #[test]
+    fn shadow_uses_current_color_by_default() {
+        let f = page("color:#00f;box-shadow:5px 5px 0");
+        assert_rgb(&f, 72, 72, [0, 0, 255], "currentcolor");
+    }
+
+    #[test]
+    fn text_shadow_draws_offset_copies() {
+        let html = |sh: &str| {
+            format!("<body style='margin:0;background:#fff'><p style='margin:10px;font:40px sans-serif;color:#000;{sh}'>HI</p>")
+        };
+        let plain = render(&html(""), 100, 100, None);
+        let hard = render(&html("text-shadow:6px 6px 0 #f00"), 100, 100, None);
+        let red = (0..100u32)
+            .flat_map(|y| (0..100u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| rgb(&hard, x, y)[1] < 80 && rgb(&hard, x, y)[0] > 200)
+            .count();
+        assert!(red > 100, "red shadow pixels {red}");
+        assert_eq!(
+            darkest(&plain, 0, 0, 100, 100),
+            darkest(&hard, 0, 0, 100, 100)
+        );
+        let soft = render(&html("text-shadow:0 0 6px #000"), 100, 100, None);
+        assert!(inked(&soft) > inked(&plain) * 3 / 2, "blur spreads the ink");
+        let first_on_top = render(
+            &html("text-shadow:8px 0 0 #00f, 8px 0 0 #f00"),
+            100,
+            100,
+            None,
+        );
+        let blue = (0..100u32)
+            .flat_map(|y| (0..100u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| rgb(&first_on_top, x, y) == [0, 0, 255])
+            .count();
+        assert!(
+            blue > 100 && blue > inked(&plain) / 4,
+            "blue on top: {blue}"
+        );
+    }
+
+    #[test]
+    fn outline_sits_outside_without_changing_layout() {
+        let f = page("outline:3px solid #f00;outline-offset:4px");
+        assert_rgb(&f, 24, 50, [255, 0, 0], "ring");
+        assert_rgb(&f, 28, 50, [255, 255, 255], "gap to the box");
+        assert_rgb(&f, 20, 50, [255, 255, 255], "nothing beyond");
+        let plain = page("");
+        let g = page("background:#888");
+        let h = page("background:#888;outline:3px solid #f00");
+        assert_eq!(rgb(&g, 40, 40), rgb(&h, 40, 40));
+        assert_eq!(rgb(&g, 69, 69), rgb(&h, 69, 69), "the box is not resized");
+        assert_eq!(inked(&plain), 0);
+    }
+
+    #[test]
+    fn outline_styles() {
+        let ring = |st: &str| page(&format!("outline:6px {st} #f00;outline-offset:2px"));
+        // look along the middle of the top band
+        let top = |f: &Frame| runs_h(f, 24, 20, 80, [255, 0, 0]);
+        assert_eq!(top(&ring("solid")).len(), 1);
+        assert!(top(&ring("dashed")).len() > 2, "dashes");
+        assert!(top(&ring("dotted")).len() > 4, "dots");
+        let d = ring("double");
+        assert_rgb(&d, 50, 22, [255, 0, 0], "outer line");
+        assert_rgb(&d, 50, 25, [255, 255, 255], "gap between the lines");
+        assert_rgb(&d, 50, 27, [255, 0, 0], "inner line");
+        let a = page("outline:auto;outline-color:#f00");
+        assert_rgb(&a, 29, 50, [255, 0, 0], "auto is a 2px solid line");
+        assert_rgb(&a, 27, 50, [255, 255, 255], "no wider");
+    }
+
+    #[test]
+    fn unequal_border_widths_keep_the_corners_round() {
+        // 6px top/bottom and 2px sides with a 20px radius: the corner is
+        // curved (white outside), and the inner edge curves too
+        let f = render(
+            "<body style='margin:0'><div style='width:76px;height:36px;background:#fff;\
+             border:solid #000;border-width:6px 2px;border-radius:20px'></div>",
+            80,
+            50,
+            None,
+        );
+        assert_rgb(&f, 0, 0, [255, 255, 255], "square corner is gone");
+        assert_rgb(&f, 40, 2, [0, 0, 0], "top border");
+        assert_rgb(&f, 1, 24, [0, 0, 0], "side border");
+        assert_rgb(&f, 5, 8, [0, 0, 0], "inner corner curve is border");
+        assert_rgb(&f, 40, 20, [255, 255, 255], "inside");
+    }
+
+    #[test]
+    fn gradients_are_clipped_to_elliptical_radii() {
+        let f = render(
+            "<body style='margin:0'><div style='width:100px;height:40px;\
+             background:linear-gradient(#f00,#f00);border-radius:25px/12px'></div>",
+            100,
+            40,
+            None,
+        );
+        assert_rgb(&f, 0, 0, [255, 255, 255], "corner outside the ellipse");
+        assert_rgb(&f, 50, 20, [255, 0, 0], "centre");
+        // (3, 6) is inside a circle of radius 12 but outside the ellipse
+        assert_rgb(
+            &f,
+            2,
+            3,
+            [255, 255, 255],
+            "ellipse is tighter than a circle",
+        );
+    }
+
+    #[test]
+    fn decoration_line_styles() {
+        // lit pixels of a 2px line style over 60px: (rows lit, columns lit in the first row)
+        let lit = |style: DecoStyle| {
+            let mut f = Frame::filled(60, 20, [255, 255, 255, 255]);
+            let mut c = Canvas::new(&mut f);
+            deco_line(&mut c, style, (0.0, 4.0), 60.0, 2.0, 1.0, Color::BLACK);
+            let dark = |x, y| f.get(x, y)[0] < 128;
+            let rows = (0..20).filter(|&y| (0..60).any(|x| dark(x, y))).count();
+            let cols = (0..60).filter(|&x| dark(x, 4)).count();
+            (rows, cols)
+        };
+        assert_eq!(lit(DecoStyle::Solid), (2, 60));
+        assert_eq!(lit(DecoStyle::Double), (4, 60), "two 2px bars");
+        let (dotted_rows, dotted) = lit(DecoStyle::Dotted);
+        let (_, dashed) = lit(DecoStyle::Dashed);
+        assert_eq!(dotted_rows, 2);
+        assert!((25..=35).contains(&dotted), "{dotted}");
+        assert!(dashed > dotted && dashed < 60, "{dashed}");
+        let (wavy_rows, _) = lit(DecoStyle::Wavy);
+        assert!(wavy_rows > 4, "the wave moves up and down: {wavy_rows}");
+    }
+
+    #[test]
+    fn object_position_places_a_contained_image() {
+        // a 2x1 image contained in a 40x40 box: 40x20, at the top or bottom
+        let img = Arc::new(Raster {
+            width: 2,
+            height: 1,
+            rgba: [0u8, 0, 255, 255].repeat(2),
+            svg: None,
+        });
+        let at = |pos: &str| {
+            render(
+                &format!(
+                    "<body style='margin:0'><img style='width:40px;height:40px;display:block;\
+                     object-fit:contain;object-position:{pos}'>"
+                ),
+                40,
+                40,
+                Some(img.clone()),
+            )
+        };
+        let (top, bottom) = (at("50% 0"), at("50% 100%"));
+        assert_rgb(&top, 20, 5, [0, 0, 255], "top: image");
+        assert_rgb(&top, 20, 35, [255, 255, 255], "top: empty below");
+        assert_rgb(&bottom, 20, 35, [0, 0, 255], "bottom: image");
+        assert_rgb(&bottom, 20, 5, [255, 255, 255], "bottom: empty above");
     }
 }

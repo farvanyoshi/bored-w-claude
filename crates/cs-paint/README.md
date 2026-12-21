@@ -17,10 +17,39 @@ It draws backgrounds (colours, gradients, images), borders and radii,
 text with decorations, images (`Raster`), and clipping. All
 drawing goes through `cs-gfx`.
 
+**Radii.** `Painter::radii` resolves the horizontal and vertical radii
+(`25px/12px`) and scales them together to fit the box. Inner edges (the
+padding and content clip, the inner border curve) are the outer radii minus
+the adjacent widths, per axis, so unequal widths keep curved corners. A
+border of one colour and all-solid sides is a `fill_rounded_ring`
+(outer minus inner coverage, whatever the widths). Gradients and
+background images are drawn normally, then `Canvas::with_rounded_clip`
+(or `begin`/`end_rounded_clip`) puts back the pixels outside the rounded
+corners. Not rounded: borders whose sides differ in colour or style,
+`overflow: hidden` and `<img>` clipping.
+
+**Decorations and images.** `text-decoration-style` (solid, double, dotted,
+dashed, wavy), colour and thickness are carried per line in
+`cs_layout::DecoLine` and drawn by `deco_line`. `<img>` follows
+`object-fit` and `object-position`.
+
 `opacity` on an HTML element multiplies the colours of what it paints;
 there is no offscreen group compositing for HTML, so where content inside
 one translucent element overlaps itself it blends differently from
 Chromium. (SVG groups are composited offscreen: see below.)
+
+**Shadows and outlines (`src/shadow.rs`).** `box-shadow` (outer and inset,
+offset, blur, spread, several layers with the first on top, following
+`border-radius`): the shadow shape is drawn into a coverage mask, blurred
+with `cs_gfx::shadow` (a Gaussian of deviation blur/2, as three box
+passes), and the box (outer) or everything outside the padding box (inset)
+is cut away. The mask covers only the visible part plus the blur's reach;
+the deviation is capped at 100 device px. `text-shadow` does the same per
+text run (no shadow for list markers, and text decorations are not shadowed).
+`outline` (solid, dashed, dotted, double, ...; `auto` is a solid 2px line;
+`outline-offset`) is queued while painting and drawn at the end of its
+stacking context, above the content, so it never affects layout; it has
+square corners even with a `border-radius`.
 
 **SVG (`src/svg_image.rs`).** `draw_scene` draws an inline `<svg>`'s
 scene (solid colours and gradients through `Canvas::fill_path`, with clip
