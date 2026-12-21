@@ -9,9 +9,11 @@ committed as reference files; CI checks the native engine against them.
 | `src/dump.rs` | headless dumps from any engine: pixels, console messages, element boxes. `cellsurf --dump-png/--dump-console/--dump-boxes` uses it too, so references and checks come from the same code |
 | `src/probe.js` | the box probe both engines run after a page settles: one `path, x, y, width, height, display` line per element of the body |
 | `src/compare.rs` | console text exactly, boxes within 1 CSS px, pixels by mean difference and share of changed pixels |
+| `src/golden.rs` | the golden screenshot tests: the native engine against its own committed PNGs in `tests/golden` (see its README) |
 | `src/suite.rs` | the pages, the references, `expected-differences.tsv`, the check and its report |
 | `src/main.rs` | the `cs-xdiff` command: `record` and `check` |
 | `tests/suite.rs` | runs the check in `cargo test` |
+| `tests/golden.rs` | runs the golden check in `cargo test`; `CELLSURF_BLESS=1` re-records the PNGs |
 
 ## The pages
 
@@ -48,6 +50,10 @@ dump is an error, not a missing box.
 # target/xdiff/report.md, and per page NAME.native.{png,console,boxes}
 # and NAME.diff.png (differing pixels in red)
 cargo run --release -p cs-xdiff -- check [FILTER]
+
+# golden screenshots of the native engine (also part of cargo test);
+# --bless (or CELLSURF_BLESS=1) re-records them: look at each PNG first
+cargo run --release -p cs-xdiff -- golden [--bless] [FILTER]
 
 # record Chromium's references (needs cellsurf built with CEF); only
 # after adding a page or changing one, then commit the .ref.* files

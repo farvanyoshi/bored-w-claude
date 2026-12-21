@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><link rel=stylesheet href=base.css>
+<title>float-clear</title>
+<style>.f{float:left;width:60px;height:60px;margin:0 6px 6px 0;background:#8ac;border:1px solid #024}</style>
+<div class=f>a</div><div class=f style="height:30px">b</div><p style="clear:left;background:#fe9">clear:left drops below both floats</p>
+<div class=f style="float:right">r</div><p style="clear:both;background:#e9f">clear:both below the right float</p>
+<div style="display:flow-root;border:1px solid #888"><div class=f>x</div></div>
