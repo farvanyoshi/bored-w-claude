@@ -45,10 +45,7 @@ built-ins/Function/prototype/toString	*	`Function.prototype.toString` source tex
 built-ins/GeneratorFunction	*	Function constructor and instance details	later
 built-ins/AsyncFunction	*	Function constructor and instance details	later
 
-create-species	*	Array methods skip `Symbol.species` and constructor checks	later
-create-ctor	*	Array methods skip `Symbol.species` and constructor checks	later
-built-ins/Array	*	Array methods: property order, holes, non-writable `length` and other observable details	later
-built-ins/Promise	*	Promise: capability checks, iterator closing and subclass details	later
+built-ins/Array	*	Arrays are dense: a length past 50,000,000 (up to 2^32 - 1) isn't supported; `sort` with holes and prototype accessors	later
 built-ins/RegExp	*	RegExp: a repeat count too large to unroll (`b{9007199254740991}`)	later
 built-ins/Object	*	Object static methods: key order and accessor side effects	later
 built-ins/String	*	String methods: argument coercion order and RegExp checks	later

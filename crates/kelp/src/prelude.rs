@@ -161,23 +161,23 @@ fn set_async_from_sync(vm: &mut Vm, c: &Call) -> JsResult {
 
 /// ArraySpeciesCreate(original, length).
 fn array_species_create(vm: &mut Vm, c: &Call) -> JsResult {
-    let orig = c.arg(0);
     let n = vm.to_integer(&c.arg(1))?.max(0.0);
+    species_create(vm, &c.arg(0), n)
+}
+
+pub fn species_create(vm: &mut Vm, orig: &Value, n: f64) -> JsResult {
     let plain = |vm: &mut Vm| -> JsResult {
-        if n > 50_000_000.0 {
+        if n > u32::MAX as f64 || n > 50_000_000.0 {
             return vm.throw(crate::vm::ErrKind::Range, "Invalid array length");
         }
         Ok(Value::Obj(vm.new_array(vec![Value::Empty; n as usize])))
     };
-    if !vm.is_array(&orig)? {
+    if !vm.is_array(orig)? {
         return plain(vm);
     }
     let ck = vm.names.constructor.clone();
-    let mut ctor = vm.get(&orig, &ck)?;
-    if let Value::Obj(co) = &ctor {
-        if *co == vm.realm.array_ctor {
-            return plain(vm);
-        }
+    let mut ctor = vm.get(orig, &ck)?;
+    if let Value::Obj(_) = &ctor {
         let sk = PropKey::Sym(vm.sym.species.clone());
         ctor = vm.get(&ctor, &sk)?;
         if ctor.is_nullish() {
@@ -186,6 +186,7 @@ fn array_species_create(vm: &mut Vm, c: &Call) -> JsResult {
     }
     match &ctor {
         Value::Undefined => plain(vm),
+        Value::Obj(co) if *co == vm.realm.array_ctor => plain(vm),
         _ if vm.is_constructor(&ctor) => vm.construct(&ctor, &[Value::Num(n)], None),
         _ => vm.type_error("object.constructor[Symbol.species] is not a constructor"),
     }

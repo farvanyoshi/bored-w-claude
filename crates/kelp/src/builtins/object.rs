@@ -88,6 +88,12 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
             return typed_array_define(vm, o, n, d);
         }
     }
+    let mut d = d;
+    if key == vm.names.length && matches!(vm.heap.get(o).kind, Kind::Array(_)) {
+        if let Some(v) = &d.value {
+            d.value = Some(Value::Num(vm.array_length_value(v)?));
+        }
+    }
     let existing = vm.get_own(o, &key);
     let is_accessor = d.get.is_some() || d.set.is_some();
     let fobj = |v: &Option<Value>| v.as_ref().and_then(|x| x.as_obj());
@@ -542,6 +548,7 @@ fn set_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Value> {
     let ob = vm.heap.get_mut(o);
     ob.extensible = false;
     if is_array {
+        ob.len_ro |= frozen;
         ob.elem_flags = if frozen {
             ENUMERABLE
         } else {
@@ -631,13 +638,27 @@ fn is(_vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 fn from_entries(vm: &mut Vm, c: &Call) -> JsResult {
-    let items = vm.iterate_to_vec(&c.arg(0))?;
+    if c.arg(0).is_nullish() {
+        return vm.type_error("Object.fromEntries requires an iterable");
+    }
+    let it = vm.get_iterator(&c.arg(0))?;
     let o = vm.new_object();
-    for e in items {
-        let k = vm.get_elem(&e, &Value::Num(0.0))?;
-        let v = vm.get_elem(&e, &Value::Num(1.0))?;
-        let pk = vm.to_property_key(&k)?;
-        vm.define_data(o, pk, v);
+    while let Some(e) = vm.iter_step(it)? {
+        let r = (|| {
+            if !matches!(e, Value::Obj(_)) {
+                let d = vm.describe(&e);
+                return vm.type_error(format!("Iterator value {d} is not an entry object"));
+            }
+            let k = vm.get_elem(&e, &Value::Num(0.0))?;
+            let v = vm.get_elem(&e, &Value::Num(1.0))?;
+            let pk = vm.to_property_key(&k)?;
+            vm.define_data(o, pk, v);
+            Ok(())
+        })();
+        if let Err(err) = r {
+            let _ = vm.iter_close(it);
+            return Err(err);
+        }
     }
     Ok(Value::Obj(o))
 }

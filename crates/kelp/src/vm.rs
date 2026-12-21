@@ -378,6 +378,9 @@ pub struct Vm {
     /// [`MAX_STRING_LEN`] unless the embedder lowers it.
     pub max_string_len: usize,
     pub terminating: bool,
+    /// Array.prototype or Object.prototype has had an index key defined: the
+    /// array fast paths (which ignore the prototype chain) are off.
+    pub proto_indexed: bool,
     /// The embedder's memory budget: true when the process is over it.
     /// Checked with the deadline: over it, a collection is asked for, and
     /// if that does not help the script is stopped with "Out of memory".
@@ -496,6 +499,7 @@ impl Vm {
             deadline: None,
             max_string_len: MAX_STRING_LEN,
             terminating: false,
+            proto_indexed: false,
             over_memory: None,
             would_exceed: None,
             memory_pressed: 0,
@@ -2752,6 +2756,10 @@ impl Vm {
                         let rec = pop!().as_obj().unwrap();
                         tri!(self.iter_close(rec));
                     }
+                    Op::IterCloseThrow => {
+                        let rec = pop!().as_obj().unwrap();
+                        let _ = self.iter_close(rec);
+                    }
                     Op::IterDrop => {
                         self.stack.pop();
                     }
@@ -3144,6 +3152,7 @@ impl Vm {
             let ob = self.heap.get_mut(o);
             ob.extensible = false;
             ob.elem_flags = ENUMERABLE;
+            ob.len_ro = true;
         }
         self.templates.insert(key, arr);
         arr

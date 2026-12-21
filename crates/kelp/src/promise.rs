@@ -331,14 +331,85 @@ fn this_promise(vm: &mut Vm, c: &Call, method: &str) -> Result<ObjRef, Value> {
     }
 }
 
+/// SpeciesConstructor(o, %Promise%).
+fn species_ctor(vm: &mut Vm, o: &Value) -> JsResult {
+    let dflt = Value::Obj(vm.realm.promise_ctor);
+    let ck = vm.names.constructor.clone();
+    let c = vm.get(o, &ck)?;
+    if c.is_undefined() {
+        return Ok(dflt);
+    }
+    if !matches!(c, Value::Obj(_)) {
+        return vm.type_error("object.constructor is not an object");
+    }
+    let sk = PropKey::Sym(vm.sym.species.clone());
+    let s = vm.get(&c, &sk)?;
+    if s.is_undefined() || matches!(s, Value::Null) {
+        Ok(dflt)
+    } else if vm.is_constructor(&s) {
+        Ok(s)
+    } else {
+        vm.type_error("object.constructor[Symbol.species] is not a constructor")
+    }
+}
+
+fn capability_executor(vm: &mut Vm, c: &Call) -> JsResult {
+    let rec = match &vm.heap.get(c.callee).kind {
+        Kind::Native(n) => n.data.as_obj().unwrap(),
+        _ => unreachable!(),
+    };
+    let (res, rej) = match &vm.heap.get(rec).kind {
+        Kind::Array(el) => (el[0].clone(), el[1].clone()),
+        _ => unreachable!(),
+    };
+    if !res.is_undefined() || !rej.is_undefined() {
+        return vm
+            .type_error("Promise executor has already been invoked with non-undefined arguments");
+    }
+    if let Kind::Array(el) = &mut vm.heap.get_mut(rec).kind {
+        el[0] = c.arg(0);
+        el[1] = c.arg(1);
+    }
+    Ok(Value::Undefined)
+}
+
+/// NewPromiseCapability(C): (promise, resolve, reject).
+fn new_capability(vm: &mut Vm, ctor: &Value) -> Result<(ObjRef, Value, Value), Value> {
+    if !vm.is_constructor(ctor) {
+        let d = vm.describe(ctor);
+        return vm.type_error(format!("{d} is not a constructor"));
+    }
+    let rec = vm.new_array(vec![Value::Undefined, Value::Undefined]);
+    let exec = vm.native_with_data("", 2, capability_executor, Value::Obj(rec));
+    let p = vm.construct(ctor, &[Value::Obj(exec)], None)?;
+    let (res, rej) = match &vm.heap.get(rec).kind {
+        Kind::Array(el) => (el[0].clone(), el[1].clone()),
+        _ => unreachable!(),
+    };
+    if !vm.is_callable(&res) || !vm.is_callable(&rej) {
+        return vm.type_error("Promise resolve or reject function is not callable");
+    }
+    Ok((p.as_obj().unwrap(), res, rej))
+}
+
+fn is_intrinsic(vm: &Vm, c: &Value) -> bool {
+    matches!(c, Value::Obj(o) if *o == vm.realm.promise_ctor)
+}
+
 fn promise_then(vm: &mut Vm, c: &Call) -> JsResult {
     let p = this_promise(vm, c, "then")?;
-    let derived = vm.new_promise();
+    let sp = species_ctor(vm, &c.this)?;
+    let cap = if is_intrinsic(vm, &sp) {
+        (vm.new_promise(), Value::Undefined, Value::Undefined)
+    } else {
+        new_capability(vm, &sp)?
+    };
+    let derived = cap.0;
     let f = c.arg(0);
     let r = c.arg(1);
     let f = vm.is_callable(&f).then_some(f);
     let r = vm.is_callable(&r).then_some(r);
-    vm.perform_then(p, f, r, Some((derived, Value::Undefined, Value::Undefined)));
+    vm.perform_then(p, f, r, Some(cap));
     Ok(Value::Obj(derived))
 }
 
@@ -348,29 +419,55 @@ fn promise_catch(vm: &mut Vm, c: &Call) -> JsResult {
     vm.call(&then, c.this.clone(), &[Value::Undefined, c.arg(0)])
 }
 
+/// The receiver of a Promise static: an object, else a TypeError.
+fn static_this(vm: &mut Vm, c: &Call, name: &str) -> Result<Value, Value> {
+    if !matches!(c.this, Value::Obj(_)) {
+        return vm.type_error(format!("Promise.{name} called on a non-object"));
+    }
+    Ok(c.this.clone())
+}
+
 fn promise_resolve_static(vm: &mut Vm, c: &Call) -> JsResult {
+    let this = static_this(vm, c, "resolve")?;
     let v = c.arg(0);
     if let Some(p) = vm.is_promise(&v) {
         let ck = vm.names.constructor.clone();
         let ctor = vm.get(&v, &ck)?;
-        if ctor.strict_eq(&c.this) {
+        if ctor.strict_eq(&this) {
             return Ok(Value::Obj(p));
         }
     }
-    let p = vm.new_promise();
-    vm.resolve_promise(p, v);
+    if is_intrinsic(vm, &this) {
+        let p = vm.new_promise();
+        vm.resolve_promise(p, v);
+        return Ok(Value::Obj(p));
+    }
+    let (p, res, _) = new_capability(vm, &this)?;
+    vm.call(&res, Value::Undefined, &[v])?;
     Ok(Value::Obj(p))
 }
 
 fn promise_reject_static(vm: &mut Vm, c: &Call) -> JsResult {
-    let p = vm.new_promise();
-    vm.reject_promise(p, c.arg(0));
+    let this = static_this(vm, c, "reject")?;
+    if is_intrinsic(vm, &this) {
+        let p = vm.new_promise();
+        vm.reject_promise(p, c.arg(0));
+        return Ok(Value::Obj(p));
+    }
+    let (p, _, rej) = new_capability(vm, &this)?;
+    vm.call(&rej, Value::Undefined, &[c.arg(0)])?;
     Ok(Value::Obj(p))
 }
 
-fn promise_with_resolvers(vm: &mut Vm, _c: &Call) -> JsResult {
-    let p = vm.new_promise();
-    let (res, rej) = vm.resolving_functions(p);
+fn promise_with_resolvers(vm: &mut Vm, c: &Call) -> JsResult {
+    let this = static_this(vm, c, "withResolvers")?;
+    let (p, res, rej) = if is_intrinsic(vm, &this) {
+        let p = vm.new_promise();
+        let (res, rej) = vm.resolving_functions(p);
+        (p, res, rej)
+    } else {
+        new_capability(vm, &this)?
+    };
     let o = vm.new_object();
     vm.define_data(o, "promise".into(), Value::Obj(p));
     vm.define_data(o, "resolve".into(), res);

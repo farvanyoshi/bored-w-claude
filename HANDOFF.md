@@ -84,9 +84,9 @@ Stage 6 is done: SVG (§4.6 item 4) and WebP (item 5).**
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **98.5%** of 41,903 runnable
+**test262** (test262 `91c70759`): **99.0%** of 41,903 runnable
 files, 0 crashes, 0 timeouts.
-- built-ins 98.2%, language 98.6%, annexB 98.7%;
+- built-ins 99.5%, language 98.7%, annexB 98.7%;
 - module-code 98.9%, top-level-await 98.4%, dynamic-import 98.7%;
 - eval-code (direct and indirect) 100%, `with` 100%, statement completion
   values complete;
@@ -1059,6 +1059,35 @@ has every cause):
   a normal exit, so an abrupt exit from the `finally` carries its own
   value or `undefined`. Function code has no register and is unchanged.
   Tests: `tests/js/completion.js`. Nothing of this cause is left.
+- **Common failure causes (done, +253 files; 98.4% -> 99.0%, 675 -> 422
+  failing files).** No new features, only spec behaviour the failure list
+  showed most often:
+  - `for-of`/`iter_step`: an abrupt `next()`, `done` or `value` marks the
+    iterator done, so it is not closed (this was the "no close" Promise
+    combinator failures); a throw completion closes with `IterCloseThrow`,
+    which ignores errors from `return()`; a non-callable `return` is a
+    TypeError on `break`.
+  - Promise: `then`, `resolve`, `reject` and `withResolvers` build their
+    result through NewPromiseCapability on the receiver (`promise.rs`,
+    species constructor included; the intrinsic constructor keeps the
+    fast path); combinators use CreateDataProperty for their result array.
+  - `Object.fromEntries` streams the iterator and closes it on a bad entry.
+  - Arrays: the natives' fast paths now require a plain prototype chain
+    (`Vm::proto_indexed`: an index key was defined on Array.prototype or
+    Object.prototype) and no indexed `props` entries; `slice`, `splice`,
+    `concat` and `Array.of` follow ArraySpeciesCreate and
+    CreateDataPropertyOrThrow; `copyWithin` and `reverse` use the spec's
+    HasProperty/delete steps; `push` checks 2^53 - 1; `indexOf` and friends
+    check the length first. `length` has its own `Object::len_ro` bit (a
+    non-writable length no longer freezes the elements), is coerced twice
+    and RangeErrors before the TypeError, and shrinking stops at a
+    non-configurable element. `define_own` refuses to flip `configurable`
+    or `enumerable` of a non-configurable property.
+  - `Object.prototype` has an immutable prototype.
+  - Tests: `tests/js/spec_edges.js`. Left: arrays are dense (length past
+    50,000,000 isn't supported, ~10 files), `sort` with holes and prototype
+    accessors (2), array destructuring doesn't close its iterator (the
+    `dstr` files), mapped `arguments`, and the class-element failures.
 - **Direct `eval` (done; `language/eval-code` 100%, `annexB/language`
   100%).** `eval(...)` and `(eval)(...)` (spread allowed, not `eval?.()`)
   compile to `CallEval(argc, site)`. The site (`compiler::EvalSite`) is a
