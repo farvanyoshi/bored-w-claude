@@ -3893,3 +3893,106 @@ fn svg_image_elements_fetch_and_paint() {
         "a missing image draws nothing"
     );
 }
+
+#[test]
+fn svg_dom_bbox_ctm_lengths_and_points() {
+    let page = "<body style='margin:8px'><svg id=s width=100 height=100 viewBox='0 0 50 50'>\
+        <g id=g transform='translate(10 0)'>\
+        <rect id=r x=10 y=20 width=30 height=40 transform='scale(2)'></rect>\
+        <circle id=c r=5></circle></g>\
+        <path id=p d='M0 0 L30 40'></path><path id=q d='M0 0 H10 V10'></path>\
+        <circle id=k r=10></circle><rect id=z width=10 height=20></rect>\
+        <text id=t x=2 y=20 font-size=10>Hi</text><defs id=d></defs></svg>\
+        <div style='height:2000px'></div></body>";
+    let mut h = H::open(&[("index.html", page)]);
+    let j = |h: &mut H, c: &str| h.js(&format!("(() => {{ {c} }})()"));
+    let id = "const $ = i => document.getElementById(i);";
+    // getBBox ignores the element's own transform; a group unions its children
+    let bb = "const b = $('r').getBBox(); return [b.x, b.y, b.width, b.height].join()";
+    assert_eq!(j(&mut h, &format!("{id} {bb}")), "10,20,30,40");
+    let bb = "const b = $('g').getBBox(); return [b.x, b.y, b.width, b.height].join()";
+    assert_eq!(j(&mut h, &format!("{id} {bb}")), "-5,-5,85,125");
+    // what draws nothing has a zero box, and the box is an SVGRect
+    let bb = "const b = $('d').getBBox(); return [b.x, b.y, b.width, b.height].join() + (b instanceof SVGRect)";
+    assert_eq!(j(&mut h, &format!("{id} {bb}")), "0,0,0,0true");
+    // text: the glyph box
+    let bb = "const b = $('t').getBBox(); return b.x >= 1 && b.x < 6 && b.width > 5 && b.y < 20 && b.height > 4";
+    assert_eq!(j(&mut h, &format!("{id} {bb}")), "true");
+    // getCTM: viewBox 2x, translate(10 0) and scale(2) -> [4 0 0 4 20 0]
+    let m = "const m = $('r').getCTM(); return [m.a, m.b, m.c, m.d, m.e, m.f].join()";
+    assert_eq!(j(&mut h, &format!("{id} {m}")), "4,0,0,4,20,0");
+    // getScreenCTM adds the svg's content box (body margin 8)
+    let m = "const m = $('r').getScreenCTM(); return [m.a, m.d, m.e, m.f].join()";
+    assert_eq!(j(&mut h, &format!("{id} {m}")), "4,4,28,8");
+    // ... less the page's scroll
+    h.js("window.scrollTo(0, 5)");
+    assert_eq!(j(&mut h, &format!("{id} {m}")), "4,4,28,3");
+    h.js("window.scrollTo(0, 0)");
+    // matrices and points
+    let t = "const m = $('r').getCTM(); const p = $('s').createSVGPoint(); p.x = 1; p.y = 2; \
+        const q = p.matrixTransform(m); const i = m.inverse().multiply(m); \
+        return [q.x, q.y, i.a, i.d, i.e, i.f].join()";
+    assert_eq!(j(&mut h, &format!("{id} {t}")), "24,8,1,1,0,0");
+    let t = "try { new SVGMatrix(0, 0, 0, 0, 1, 1).inverse(); return 'no'; } catch (e) { return e.name; }";
+    assert_eq!(j(&mut h, t), "InvalidStateError");
+    // lengths
+    assert_eq!(
+        j(&mut h, &format!("{id} return $('p').getTotalLength()")),
+        "50"
+    );
+    assert_eq!(
+        j(&mut h, &format!("{id} return $('q').getTotalLength()")),
+        "20"
+    );
+    assert_eq!(
+        j(&mut h, &format!("{id} return $('z').getTotalLength()")),
+        "60"
+    );
+    let l = "return Math.abs($('k').getTotalLength() - 62.83) < 0.05";
+    assert_eq!(j(&mut h, &format!("{id} {l}")), "true");
+    let p = "const a = $('p').getPointAtLength(25), b = $('p').getPointAtLength(99); \
+        return [a.x, a.y, b.x, b.y].join()";
+    assert_eq!(j(&mut h, &format!("{id} {p}")), "15,20,30,40");
+    // a group has neither
+    let e = "try { $('g').getTotalLength(); return 'no'; } catch (e) { return e.name; }";
+    assert_eq!(j(&mut h, &format!("{id} {e}")), "TypeError");
+}
+
+#[test]
+fn svg_dom_animated_lengths_view_box_and_transform_list() {
+    let page = "<body><svg id=s width=200 height=100 viewBox='0 0 50 25'>\
+        <rect id=r x=10 y=20 width=30 height=40 rx=25% transform='translate(5 6) scale(2)'></rect>\
+        <circle id=c cx=1in r=3pt></circle><g id=g></g></svg></body>";
+    let mut h = H::open(&[("index.html", page)]);
+    let id = "const $ = i => document.getElementById(i);";
+    let w = "return [$('r').width.baseVal.value, $('r').x.baseVal.value, $('r').height.animVal.value].join()";
+    assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "30,10,40");
+    // units, and a percentage of the viewBox
+    let w = "return [$('c').cx.baseVal.value, $('c').r.baseVal.value, $('r').rx.baseVal.value, $('c').cx.baseVal.unitType, $('r').rx.baseVal.unitType].join()";
+    assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "96,4,12.5,8,2");
+    // absent: 0; elements without the attribute: undefined
+    let w = "return [$('c').x === undefined, $('g').width === undefined, $('c').cy.baseVal.value].join()";
+    assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "true,true,0");
+    // setting the value sets the attribute
+    let w = "$('r').width.baseVal.value = 7; $('r').x.baseVal.valueAsString = '3px'; \
+        return [$('r').getAttribute('width'), $('r').getAttribute('x'), $('r').width.baseVal.value].join()";
+    assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "7,3px,7");
+    // viewBox.baseVal, live in both directions
+    let w = "const v = $('s').viewBox.baseVal; const a = [v.x, v.y, v.width, v.height].join(); \
+        v.width = 80; return a + ';' + $('s').getAttribute('viewBox') + ';' + ($('g').viewBox === undefined);";
+    assert_eq!(
+        h.js(&format!("(() => {{ {id} {w} }})()")),
+        "0,0,50,25;0 0 80 25;true"
+    );
+    // transform.baseVal.consolidate(): translate(5 6) scale(2)
+    let w = "const t = $('r').transform.baseVal; const m = t.consolidate().matrix; \
+        return [t.numberOfItems, m.a, m.d, m.e, m.f].join()";
+    assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "2,2,2,5,6");
+    let w = "$('r').setAttribute('transform', 'rotate(90 10 10)'); const m = $('r').transform.baseVal.consolidate().matrix; \
+        return [m.a, m.b, m.c, m.d, m.e, m.f].map(v => Math.round(v)).join()";
+    assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,1,-1,0,20,0");
+    // a bad list has no items; none gives null
+    let w = "$('r').setAttribute('transform', 'bogus(1)'); const t = $('r').transform.baseVal; \
+        return t.numberOfItems + ',' + t.consolidate()";
+    assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,null");
+}
