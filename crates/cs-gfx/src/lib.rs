@@ -6,8 +6,10 @@
 //! area-averaging down) and anti-aliased text from `cs-font`. All drawing
 //! is clipped to a stack of clip rectangles.
 
+pub mod layer;
 pub mod raster;
 
+pub use layer::Layer;
 pub use raster::FillRule;
 
 use cs_api::{Frame, Rect};

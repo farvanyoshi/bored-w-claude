@@ -47,6 +47,8 @@ only for the `use`).
 | `svg/server.rs` | `linearGradient`/`radialGradient`: `href` templates, units, `gradientTransform`, `spreadMethod`, the focal point; `offset_at` and `spread` for painting |
 | `svg/text.rs` | `text`/`tspan`: white space, `x`/`y`/`dx`/`dy` lists, `text-anchor` per chunk, `letter-`/`word-spacing`, glyph outlines from cs-font as paths |
 | `svg/transform.rs` | the affine `Tf`, `transform` lists, the viewBox map |
+| `svg/model.rs` | data shared by the part 2 features: `SvgPattern`, `SvgImageRef`, `SvgLayer`, `SvgMask`, the parsed attributes of `pattern`/`mask`/`marker`/`image` |
+| `svg/pattern.rs`, `svg/image.rs`, `svg/group.rs`, `svg/marker.rs`, `svg/dom.rs` | patterns, `<image>`, group opacity and masks, markers, SVG DOM geometry: stubs being filled in (`docs/svg2-plan.md`) |
 | `svg/tests.rs` | scenes of small SVGs against hand-worked values |
 
 Paint: `fill`, `stroke` (`none`, colours, `currentColor`, `url(#id)` with

@@ -568,6 +568,16 @@ pub struct ComputedStyle {
     /// `clip-path: url(#id)`: the id (not inherited). Basic shapes are not
     /// supported.
     pub clip_path: Option<Arc<str>>,
+    /// `mask: url(#id)`: the id (not inherited). Only a reference to an
+    /// SVG `<mask>` element is supported.
+    pub mask: Option<Arc<str>>,
+    /// `mask-type: alpha` on a `<mask>` (not inherited; default luminance).
+    pub mask_type_alpha: bool,
+    /// `marker-start`, `marker-mid`, `marker-end`: the ids (inherited; the
+    /// `marker` shorthand sets all three).
+    pub marker_start: Option<Arc<str>>,
+    pub marker_mid: Option<Arc<str>>,
+    pub marker_end: Option<Arc<str>>,
     pub custom: Arc<HashMap<String, Vec<Cv>>>,
 }
 
@@ -680,6 +690,11 @@ impl Default for ComputedStyle {
             stop_color: CColor::Rgba(Color::BLACK),
             stop_opacity: 1.0,
             clip_path: None,
+            mask: None,
+            mask_type_alpha: false,
+            marker_start: None,
+            marker_mid: None,
+            marker_end: None,
             custom: Arc::new(HashMap::new()),
         }
     }
@@ -729,6 +744,10 @@ const INHERITED: &[&str] = &[
     "stroke-dashoffset",
     "clip-rule",
     "text-anchor",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "marker",
 ];
 
 fn kw(cv: &Cv) -> Option<String> {
@@ -1312,6 +1331,9 @@ impl ComputedStyle {
             stroke_dashoffset: parent.stroke_dashoffset,
             clip_evenodd: parent.clip_evenodd,
             text_anchor: parent.text_anchor,
+            marker_start: parent.marker_start.clone(),
+            marker_mid: parent.marker_mid.clone(),
+            marker_end: parent.marker_end.clone(),
             custom: parent.custom.clone(),
             ..ComputedStyle::default()
         }
@@ -1456,6 +1478,15 @@ impl ComputedStyle {
             "stop-color" => self.stop_color = src.stop_color,
             "stop-opacity" => self.stop_opacity = src.stop_opacity,
             "clip-path" => self.clip_path = src.clip_path.clone(),
+            "mask-type" => self.mask_type_alpha = src.mask_type_alpha,
+            "marker-start" => self.marker_start = src.marker_start.clone(),
+            "marker-mid" => self.marker_mid = src.marker_mid.clone(),
+            "marker-end" => self.marker_end = src.marker_end.clone(),
+            "marker" => {
+                self.marker_start = src.marker_start.clone();
+                self.marker_mid = src.marker_mid.clone();
+                self.marker_end = src.marker_end.clone();
+            }
             "opacity" => self.opacity = src.opacity,
             "transform" => self.transform.list = src.transform.list.clone(),
             "transform-origin" => self.transform.origin = src.transform.origin.clone(),
@@ -1468,7 +1499,10 @@ impl ComputedStyle {
                 self.appearance = src.appearance
             }
             "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" => {
-                self.has_mask = src.has_mask
+                self.has_mask = src.has_mask;
+                if name == "mask" {
+                    self.mask = src.mask.clone();
+                }
             }
             "overflow" => {
                 self.overflow_x = src.overflow_x;
@@ -2290,6 +2324,13 @@ impl ComputedStyle {
             | "-webkit-mask-image"
             | "-webkit-mask-box-image" => {
                 self.has_mask = k0 != Some("none");
+                if name == "mask" {
+                    // an SVG `<mask>` reference (other mask layers: none)
+                    self.mask = match (items.len(), url_of(first)) {
+                        (1, Some(u)) => url_fragment(&u).map(Into::into),
+                        _ => None,
+                    };
+                }
                 true
             }
             "flex-direction" | "-webkit-flex-direction" => set!(match k0 {
@@ -2727,6 +2768,31 @@ impl ComputedStyle {
                     .as_deref()
                     .and_then(url_fragment)
                     .map(|id| self.clip_path = Some(id.into()))
+            }),
+            "mask-type" => set!(match k0 {
+                Some("luminance") => Some(self.mask_type_alpha = false),
+                Some("alpha") => Some(self.mask_type_alpha = true),
+                _ => None,
+            }),
+            "marker-start" | "marker-mid" | "marker-end" | "marker" => set!({
+                let v: Option<Option<Arc<str>>> = if k0 == Some("none") {
+                    Some(None)
+                } else {
+                    url_of(first)
+                        .as_deref()
+                        .and_then(url_fragment)
+                        .map(|id| Some(id.into()))
+                };
+                v.map(|v| match name {
+                    "marker-start" => self.marker_start = v,
+                    "marker-mid" => self.marker_mid = v,
+                    "marker-end" => self.marker_end = v,
+                    _ => {
+                        self.marker_start = v.clone();
+                        self.marker_mid = v.clone();
+                        self.marker_end = v;
+                    }
+                })
             }),
             "aspect-ratio" => {
                 let nums: Vec<f32> = items.iter().filter_map(|c| parse_number(c)).collect();

@@ -158,6 +158,7 @@ pub(crate) fn layout_root(ctx: &Ctx, root: NodeId, style: &Arc<ComputedStyle>) -
             height: asc + desc,
             clip: false,
             items,
+            layers: Vec::new(),
         };
         frags.push(Fragment::new(
             None,

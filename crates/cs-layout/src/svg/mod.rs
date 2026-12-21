@@ -30,7 +30,13 @@
 //! the elements it draws against [`MAX_ELEMENTS`], so nested references
 //! cannot multiply the work.
 
+pub mod dom;
+pub mod group;
+pub mod image;
+pub mod marker;
+pub mod model;
 pub mod path;
+pub mod pattern;
 pub mod server;
 pub mod stroke;
 pub mod text;
@@ -49,6 +55,7 @@ use path::{Seg, Subpath};
 use stroke::{Pen, Poly};
 use transform::{parse_transform, viewbox_transform, Tf};
 
+pub use model::{SvgImageRef, SvgLayer, SvgMask, SvgPattern};
 pub use server::{GradShape, Spread, SvgGradient};
 
 /// Elements visited in one `<svg>` (those drawn through `use` included).
@@ -69,6 +76,10 @@ pub const MAX_CLIPS: usize = 8;
 pub enum SvgFill {
     Solid(Color),
     Gradient(Arc<SvgGradient>),
+    /// A `<pattern>` (see [`pattern`]).
+    Pattern(Arc<SvgPattern>),
+    /// An `<image>`'s raster (see [`image`]).
+    Image(Arc<SvgImageRef>),
 }
 
 /// The geometry of a clip path in the content box's space: the union of
@@ -94,7 +105,7 @@ impl SvgItem {
     pub fn solid(&self) -> Option<Color> {
         match self.paint {
             SvgFill::Solid(c) => Some(c),
-            SvgFill::Gradient(_) => None,
+            _ => None,
         }
     }
 }
@@ -108,6 +119,9 @@ pub struct SvgScene {
     /// Clip to the content box (`overflow` is not visible).
     pub clip: bool,
     pub items: Vec<SvgItem>,
+    /// Ranges of `items` composited as groups (group opacity, masks),
+    /// sorted by start, then by end descending (see [`SvgLayer`]).
+    pub layers: Vec<SvgLayer>,
 }
 
 /// The box of one element with geometry, relative to the content box.
@@ -118,11 +132,11 @@ pub struct SvgBox {
     pub rect: Rect,
 }
 
-type Bounds = (f64, f64, f64, f64);
+use model::Bounds;
 
 /// The drawing state handed down the tree.
 #[derive(Clone)]
-struct Ctx {
+pub(crate) struct Ctx {
     /// User space to the content box.
     ctm: Tf,
     opacity: f64,
@@ -136,11 +150,14 @@ struct Ctx {
     in_use: bool,
 }
 
-struct Builder<'a> {
+pub(crate) struct Builder<'a> {
     doc: &'a Document,
     styles: &'a StyleMap,
     fonts: &'a FontDb,
     items: Vec<SvgItem>,
+    /// Layers over `items`, in the order they end (sorted when the scene
+    /// is done).
+    layers: Vec<SvgLayer>,
     boxes: Vec<SvgBox>,
     points: usize,
     elements: usize,
@@ -179,18 +196,7 @@ pub fn build_with(
     default_view_box: Option<(f64, f64, f64, f64)>,
 ) -> (SvgScene, Vec<SvgBox>) {
     let (w, h) = (width.max(0.0) as f64, height.max(0.0) as f64);
-    let mut b = Builder {
-        doc,
-        styles,
-        fonts,
-        items: Vec::new(),
-        boxes: Vec::new(),
-        points: 0,
-        elements: 0,
-        ids: None,
-        active: Vec::new(),
-        geoms: HashMap::new(),
-    };
+    let mut b = Builder::new(doc, styles, fonts);
     let root_style = styles.get_svg(root).cloned();
     let clip = root_style
         .as_ref()
@@ -217,15 +223,28 @@ pub fn build_with(
         };
         b.children(root, &ctx);
     }
+    let layers = sort_layers(std::mem::take(&mut b.layers));
     (
         SvgScene {
             width: width.max(0.0),
             height: height.max(0.0),
             clip,
             items: b.items,
+            layers,
         },
         b.boxes,
     )
+}
+
+/// Layers in the order the painter walks them: by start, an enclosing
+/// layer (ending later) before the layers it holds; empty ones dropped.
+pub(crate) fn sort_layers(mut layers: Vec<SvgLayer>) -> Vec<SvgLayer> {
+    layers.retain(|l| l.end > l.start);
+    // stable: of two layers over the same items, the one pushed later
+    // (the outer one, pushed when its element ends) comes first
+    layers.reverse();
+    layers.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    layers
 }
 
 /// An attribute by its SVG (camel-case) name, or the lower-case name the
@@ -337,6 +356,9 @@ fn reinherit(own: &ComputedStyle, was: &ComputedStyle, now: &ComputedStyle) -> C
         stroke_dashoffset,
         clip_evenodd,
         text_anchor,
+        marker_start,
+        marker_mid,
+        marker_end,
         visible,
         font_family,
         font_size,
@@ -353,6 +375,22 @@ fn reinherit(own: &ComputedStyle, was: &ComputedStyle, now: &ComputedStyle) -> C
 type Geometry = (Vec<Subpath>, Option<Bounds>);
 
 impl<'a> Builder<'a> {
+    pub(crate) fn new(doc: &'a Document, styles: &'a StyleMap, fonts: &'a FontDb) -> Self {
+        Builder {
+            doc,
+            styles,
+            fonts,
+            items: Vec::new(),
+            layers: Vec::new(),
+            boxes: Vec::new(),
+            points: 0,
+            elements: 0,
+            ids: None,
+            active: Vec::new(),
+            geoms: HashMap::new(),
+        }
+    }
+
     fn by_id(&mut self, id: &str) -> Option<NodeId> {
         self.ensure_ids();
         let found = self.lookup(id);
@@ -389,6 +427,69 @@ impl<'a> Builder<'a> {
             Some(was) if Arc::ptr_eq(was, &ctx.parent) => Some(own.clone()),
             Some(was) => Some(Arc::new(reinherit(own, was, &ctx.parent))),
             None => Some(own.clone()),
+        }
+    }
+
+    /// Draw the children of the resource element `el` (a `pattern`, `mask`
+    /// or `marker`) as content: with `ctm` as their parent's user space,
+    /// `opacity`, the viewport `vp` for percentages, inheriting from `el`'s
+    /// own style, recording no boxes. The union of their bounds in that
+    /// space. `el` is marked active while it draws: a reference back to it
+    /// from inside draws nothing.
+    // used by patterns, masks and markers (docs/svg2-plan.md)
+    #[allow(dead_code)]
+    pub(crate) fn draw_content(
+        &mut self,
+        el: NodeId,
+        ctm: Tf,
+        opacity: f64,
+        vp: (f64, f64),
+        depth: usize,
+    ) -> Option<Bounds> {
+        if self.active.contains(&el) || depth >= MAX_DEPTH || !ctm.is_finite() {
+            return None;
+        }
+        let parent = self.styles.get_svg(el)?.clone();
+        let ctx = Ctx {
+            ctm,
+            opacity,
+            vp,
+            depth,
+            parent,
+            in_use: true,
+        };
+        self.active.push(el);
+        let b = self.children(el, &ctx);
+        self.active.pop();
+        b
+    }
+
+    /// [`Self::draw_content`] into a scene of its own (a pattern tile, a
+    /// mask) of `width` by `height`, instead of the scene being built.
+    // used by patterns, masks and markers (docs/svg2-plan.md)
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sub_scene(
+        &mut self,
+        el: NodeId,
+        ctm: Tf,
+        opacity: f64,
+        vp: (f64, f64),
+        depth: usize,
+        width: f32,
+        height: f32,
+    ) -> SvgScene {
+        let items = std::mem::take(&mut self.items);
+        let layers = std::mem::take(&mut self.layers);
+        self.draw_content(el, ctm, opacity, vp, depth);
+        let sub_items = std::mem::replace(&mut self.items, items);
+        let sub_layers = std::mem::replace(&mut self.layers, layers);
+        SvgScene {
+            width,
+            height,
+            clip: false,
+            items: sub_items,
+            layers: sort_layers(sub_layers),
         }
     }
 
@@ -464,7 +565,9 @@ impl<'a> Builder<'a> {
         let own = attr("transform")
             .and_then(parse_transform)
             .unwrap_or(Tf::ID);
-        let opacity = ctx.opacity * style.opacity as f64;
+        // group opacity and masks (see [`group`])
+        let plan = self.layer_begin(el, tag, &style, ctx);
+        let opacity = plan.opacity;
         let (use_tf, use_size) = via_use.unwrap_or((Tf::ID, None));
 
         // geometry of a shape, or the content space of a group
@@ -473,6 +576,7 @@ impl<'a> Builder<'a> {
         let mut inner_vp = vp;
         let mut referenced: Option<NodeId> = None;
         let mut is_text = false;
+        let mut is_image = false;
         let group = match tag {
             "g" | "a" | "switch" => true,
             "svg" | "symbol" => {
@@ -509,6 +613,10 @@ impl<'a> Builder<'a> {
             }
             "text" => {
                 is_text = true;
+                false
+            }
+            "image" => {
+                is_image = true;
                 false
             }
             _ => {
@@ -595,11 +703,15 @@ impl<'a> Builder<'a> {
                 }
             }
             b
+        } else if is_image {
+            self.image(el, &style, ctm, opacity, vp)
         } else {
             let g = geom.unwrap_or_default();
             let (subs, b) = (&g.0, g.1);
             if b.is_some() {
                 self.paint(&style, subs, b, ctm, opacity, vp);
+                // markers go over the fill and stroke (see [`marker`])
+                self.markers(el, tag, &style, ctm, opacity, vp, ctx.depth);
             }
             b
         };
@@ -620,6 +732,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        // opacity and mask composite everything drawn, clipped
+        self.layer_end(plan, first_item, ctm, local, ctx.depth);
         let local = local?;
         // the page box, and the box in the parent's space
         let page = ctm.bounds_of(local);
@@ -842,10 +956,16 @@ impl<'a> Builder<'a> {
                         this.lookup(i)
                     })
                 });
+                // a pattern (see [`pattern`])
+                let pattern = match (&resolved, target) {
+                    (None, Some(t)) => self.pattern_paint(t, bbox, ctm, alpha),
+                    _ => None,
+                };
                 match resolved {
                     Some(server::Resolved::Gradient(g)) => Some(SvgFill::Gradient(Arc::new(g))),
                     Some(server::Resolved::Solid(c)) => solid(c),
                     Some(server::Resolved::Nothing) => None,
+                    None if pattern.is_some() => pattern.flatten(),
                     // not a paint server: the fallback
                     None => match &u.fallback {
                         SvgPaint::Url(_) => None,

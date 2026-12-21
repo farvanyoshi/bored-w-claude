@@ -491,3 +491,97 @@ fn a_heavy_path_used_many_times_stays_in_budget() {
     );
     assert!(points <= MAX_SCENE_POINTS, "{points}");
 }
+
+#[test]
+fn layers_are_sorted_outer_first() {
+    let l = |start, end, opacity| SvgLayer {
+        start,
+        end,
+        opacity,
+        mask: None,
+    };
+    // pushed as their elements end: inner before outer
+    let got = sort_layers(vec![
+        l(1, 2, 0.1),
+        l(0, 3, 0.2),
+        l(3, 5, 0.3),
+        l(4, 4, 0.4),
+        l(5, 7, 0.5),
+        l(5, 7, 0.6),
+    ]);
+    let got: Vec<(usize, usize, f32)> = got.iter().map(|l| (l.start, l.end, l.opacity)).collect();
+    assert_eq!(
+        got,
+        [
+            (0, 3, 0.2),
+            (1, 2, 0.1),
+            (3, 5, 0.3),
+            // the same items: the later pushed (outer) first; the empty one
+            // is dropped
+            (5, 7, 0.6),
+            (5, 7, 0.5),
+        ]
+    );
+}
+
+#[test]
+fn features_not_built_yet_draw_nothing_new() {
+    // the skeleton's neutral stubs: no layers, patterns fall back, image
+    // and markers draw nothing
+    let s = scene(
+        "<svg width=10 height=10><pattern id=p width=1 height=1></pattern>\
+         <marker id=m></marker><mask id=k></mask>\
+         <g opacity=.5><rect width=5 height=5 fill='url(#p) red' marker-end=url(#m)></rect>\
+         <rect width=5 height=5 mask=url(#k)></rect></g>\
+         <image href=a.png width=5 height=5></image></svg>",
+    );
+    assert!(s.layers.is_empty());
+    assert_eq!(s.items.len(), 2);
+    assert_eq!(s.items[0].solid().map(|c| (c.r, c.a)), Some((255, 128)));
+}
+
+#[test]
+fn resource_content_draws_into_a_scene_of_its_own() {
+    // the helper patterns and masks build on: a mask's two children drawn
+    // at scale 2 into their own scene, the main scene untouched
+    let doc = cs_html::parse_document(
+        "<svg><mask id=m fill=blue><rect width=5 height=5></rect>\
+         <circle r=1 fill=red></circle><mask id=n></mask></mask></svg>",
+        false,
+    );
+    let styles = Cascade::new().compute(
+        &doc,
+        &MediaContext {
+            width: 800.0,
+            height: 600.0,
+            dpr: 1.0,
+            dark: false,
+        },
+        &ElementState::default(),
+    );
+    let m = doc.get_element_by_id("m").unwrap();
+    let mut b = Builder::new(&doc, &styles, fonts());
+    let tf = Tf {
+        a: 2.0,
+        b: 0.0,
+        c: 0.0,
+        d: 2.0,
+        e: 0.0,
+        f: 0.0,
+    };
+    let s = b.sub_scene(m, tf, 1.0, (100.0, 100.0), 0, 10.0, 10.0);
+    assert!(
+        b.items.is_empty() && b.boxes.is_empty(),
+        "no boxes, no items"
+    );
+    assert_eq!((s.width, s.items.len()), (10.0, 2));
+    assert_eq!(s.items[0].solid(), Some(Color::rgb(0, 0, 255)), "inherits");
+    let xs: Vec<f32> = s.items[0].polys[0].iter().map(|p| p.0).collect();
+    assert_eq!(xs.iter().cloned().fold(0.0, f32::max), 10.0, "5 at scale 2");
+    // a reference back to the element being drawn draws nothing
+    b.active.push(m);
+    assert!(b
+        .sub_scene(m, tf, 1.0, (100.0, 100.0), 0, 1.0, 1.0)
+        .items
+        .is_empty());
+}

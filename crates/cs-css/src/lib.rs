@@ -188,6 +188,28 @@ mod tests {
     }
 
     #[test]
+    fn svg_mask_and_marker_properties() {
+        let (doc, m) = styles(
+            "p,a,,;p,b,,;p,c,,",
+            "body { marker: url(#m) } \
+             #a { mask: url(#k); mask-type: alpha; marker-mid: none } \
+             #b { mask: url(#k); mask: none; marker-end: url(\"#e\"); mask-type: bogus } \
+             #c { mask: linear-gradient(red, blue) }",
+        );
+        let get = |id| m.get(doc.get_element_by_id(id).unwrap()).unwrap().clone();
+        let a = get("a");
+        assert_eq!((a.mask.as_deref(), a.mask_type_alpha), (Some("k"), true));
+        assert_eq!(a.marker_start.as_deref(), Some("m"), "inherited");
+        assert_eq!(a.marker_mid, None);
+        assert_eq!(a.marker_end.as_deref(), Some("m"));
+        let b = get("b");
+        assert_eq!((b.mask.clone(), b.mask_type_alpha), (None, false));
+        assert_eq!(b.marker_end.as_deref(), Some("e"));
+        assert_eq!(b.marker_mid.as_deref(), Some("m"));
+        assert_eq!(get("c").mask, None, "CSS mask images are not supported");
+    }
+
+    #[test]
     fn svg_presentation_attributes_and_hidden_sprites() {
         let doc = cs_html::parse_document(
             "<svg style='display:none'><symbol id=s><path id=p fill=red font-size=12 \

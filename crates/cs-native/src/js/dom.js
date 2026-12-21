@@ -1795,6 +1795,9 @@
       return null;
     }
     getBBox() {
+      // user space (N.svgBBox, work package 4); else the client rect
+      const b = N.svgBBox(this);
+      if (b) return { x: b[0], y: b[1], width: b[2], height: b[3] };
       const r = this.getBoundingClientRect();
       return { x: r.x, y: r.y, width: r.width, height: r.height };
     }
