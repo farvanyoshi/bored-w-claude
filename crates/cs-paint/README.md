@@ -17,9 +17,10 @@ It draws backgrounds (colours, gradients, images), borders and radii,
 text with decorations, images (`Raster`), and clipping. All
 drawing goes through `cs-gfx`.
 
-`opacity` multiplies the colours of what an element paints; there is no
-offscreen group compositing, so where content inside one translucent
-element overlaps itself it blends differently from Chromium.
+`opacity` on an HTML element multiplies the colours of what it paints;
+there is no offscreen group compositing for HTML, so where content inside
+one translucent element overlaps itself it blends differently from
+Chromium. (SVG groups are composited offscreen: see below.)
 
 **SVG (`src/svg_image.rs`).** `draw_scene` draws an inline `<svg>`'s
 scene (solid colours and gradients through `Canvas::fill_path`, with clip
@@ -37,7 +38,13 @@ from its own size, as browsers do. Drawing a scene is bounded by
 its bounds plus the rows its edges cross, and items past the budget are
 not drawn; a clip path's mask is computed once per draw and shared by the
 items it clips (found by the fuzzer: a 15,000-byte document took 15
-seconds to draw at 5000x5000, and now takes 70ms).
+seconds to draw at 5000x5000, and now takes 70ms). `SceneDraw` walks the
+items and their nested `SvgLayer`s: `svg_layer.rs` draws a layer into a
+`cs_gfx::Layer` and composites it with its opacity and mask (luminance or
+alpha, limited to the mask region; a layer over 16M pixels falls back to
+folded opacity without its mask); `svg_paint.rs` fills patterns (a tile
+rendered at device resolution, at most 4M pixels, then sampled repeated)
+and `<image>` rasters (bilinear, nearest for `pixelated`).
 
 **Transforms.** A transformed box is a stacking context. A pure
 translation just offsets its subtree. Any other matrix paints the subtree

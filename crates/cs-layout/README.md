@@ -48,14 +48,19 @@ only for the `use`).
 | `svg/text.rs` | `text`/`tspan`: white space, `x`/`y`/`dx`/`dy` lists, `text-anchor` per chunk, `letter-`/`word-spacing`, glyph outlines from cs-font as paths |
 | `svg/transform.rs` | the affine `Tf`, `transform` lists, the viewBox map |
 | `svg/model.rs` | data shared by the part 2 features: `SvgPattern`, `SvgImageRef`, `SvgLayer`, `SvgMask`, the parsed attributes of `pattern`/`mask`/`marker`/`image` |
-| `svg/pattern.rs`, `svg/image.rs`, `svg/group.rs`, `svg/marker.rs`, `svg/dom.rs` | patterns, `<image>`, group opacity and masks, markers, SVG DOM geometry: stubs being filled in (`docs/svg2-plan.md`) |
+| `svg/pattern.rs` | `<pattern>` paint servers: `href` templates (attributes and children), both unit systems, `patternContentUnits`, `viewBox`, `patternTransform`; one tile's content built as a scene of its own (`Builder::sub_scene`), nested patterns included |
+| `svg/image.rs` | `<image>`: `href`/`xlink:href` (cs-native fetches it, `href_of`), `x`/`y`/`width`/`height` with `auto` sizes, `preserveAspectRatio`, `image-rendering`; an item whose polygon is the viewport, painted from the raster |
+| `svg/group.rs` | group compositing: `opacity` below 1 on an element that draws more than one item makes an `SvgLayer` (one item: folded into its colour); `mask` (`maskUnits`, `maskContentUnits`, the mask region, `mask-type`) |
+| `svg/marker.rs` | markers: vertices and `auto` angles (SVG 2 §11.6.2, closed subpaths), `orient` (angle, `auto`, `auto-start-reverse`), `markerUnits`, `refX`/`refY`, `viewBox`, clipped to the marker viewport unless `overflow` is visible; at most 20,000 per shape |
+| `svg/dom.rs` | SVG DOM geometry without a layout: `bbox` (getBBox), `ctm` (getCTM/getScreenCTM), `total_length`, `point_at_length` |
 | `svg/tests.rs` | scenes of small SVGs against hand-worked values |
 
 Paint: `fill`, `stroke` (`none`, colours, `currentColor`, `url(#id)` with
 a fallback), `fill-opacity`, `stroke-opacity`, `fill-rule`, `stroke-width`,
 `-linejoin`, `-linecap`, `-miterlimit`, `-dasharray`, `-dashoffset`,
-`opacity` (multiplied into the colours, so a translucent group with
-overlapping children differs from a real group). A gradient with one stop,
+`opacity` (a group drawn offscreen and composited when the element draws
+more than one item, else multiplied into the colour), patterns, `<image>`,
+masks and markers (see the table). A gradient with one stop,
 a zero-length vector or a zero radius paints its last colour; with no stops,
 or in `objectBoundingBox` units on an empty box, nothing. `clipPath`:
 `clipPathUnits`, the clip path's `transform`, `clip-rule` per child, `use`
@@ -63,8 +68,9 @@ and `text` children, `clip-path` on the clip path itself (intersected); a
 missing reference clips nothing, an empty or self-referencing clip path
 hides the element. SVG elements inside a `display: none` SVG element (a
 sprite sheet) are styled for `use` (`StyleMap::get_svg`). Not drawn:
-patterns, masks, filters, markers, `image`, `foreignObject`, `textPath`,
-`clip-path` on a child of a clip path, CSS basic shapes in `clip-path`.
+filters, `foreignObject`, `textPath`, `clip-path` on a child of a clip
+path, CSS basic shapes in `clip-path`, a mask's own `mask` and
+`transform`, an SVG file as an `<image>` raster.
 
 Page data is bounded: 100,000 path segments, 500,000 flattened points per
 shape, 2,000,000 per svg (once they are spent, later shapes are not even
@@ -97,7 +103,6 @@ container's offset, range and whether the user may scroll it.
 **Missing (M9; plan in HANDOFF.md §4.6):**
 - grid: subgrid, baseline alignment (treated as start), grid areas as
   containing blocks of absolutely positioned children;
-- the rest of SVG (see above): patterns, masks, filters, markers, `image`,
-  `textPath`, group opacity as a real group.
+- the rest of SVG (see above): filters, `textPath`, `foreignObject`.
 
 `cargo test -p cs-layout`

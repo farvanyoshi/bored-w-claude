@@ -1,7 +1,10 @@
 //! Random SVG: documents of shapes, paths and groups whose numbers are
 //! chosen to hurt (zero, negative, tiny, huge, not a number, percentages,
 //! units), with transforms, viewBoxes and paint properties, gradients,
-//! clip paths, `use` and `symbol` (cycles included), dashes and text.
+//! clip paths, `use` and `symbol` (cycles included), dashes and text;
+//! patterns (templates, units, nesting, cycles), masks (units, regions,
+//! `mask-type`, self-references), markers (units, `orient`, viewBoxes,
+//! overflow, self-references), group opacity and `<image>`.
 
 use crate::rng::Rng;
 
@@ -145,6 +148,11 @@ fn paint(rng: &mut Rng) -> String {
         "url(#rg)",
         "url(#t1) red",
         "url(#c)",
+        "url(#p)",
+        "url(#p) green",
+        "url(#pt)",
+        "url(#pp) blue",
+        "url(#k)",
         "transparent",
         "bogus",
         "inherit",
@@ -203,10 +211,128 @@ fn paint(rng: &mut Rng) -> String {
             ["c", "cb", "cc", "g", "missing"][rng.below(5)]
         ));
     }
+    if rng.chance(1, 6) {
+        a.push_str(&format!(
+            " mask='url(#{})'",
+            ["k", "ka", "kk", "missing", "c", "p"][rng.below(6)]
+        ));
+    }
+    if rng.chance(1, 6) {
+        let m = ["m", "mm", "missing", "k", "none"];
+        a.push_str(&match rng.below(3) {
+            0 => format!(" marker-start='url(#{})'", rng.pick(&m)),
+            1 => format!(
+                " marker-mid='url(#{})' marker-end='url(#{})'",
+                rng.pick(&m),
+                rng.pick(&m)
+            ),
+            _ => format!(" style='marker: url(#{})'", rng.pick(&m)),
+        });
+    }
     if rng.chance(1, 8) {
         a.push_str(&format!(" id='{}'", ["a", "b", "s", "u"][rng.below(4)]));
     }
     a
+}
+
+/// Patterns, masks and markers: units, templates, nesting and cycles.
+fn resources(rng: &mut Rng) -> String {
+    let units = |rng: &mut Rng| ["userSpaceOnUse", "objectBoundingBox", "x"][rng.below(3)];
+    let mut s = String::new();
+    s.push_str(&format!(
+        "<pattern id='p' x='{}' y='{}' width='{}' height='{}' patternUnits='{}' \
+         patternContentUnits='{}' viewBox='{} {} {} {}' preserveAspectRatio='{}' \
+         patternTransform='{}'>{}{}</pattern>",
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        units(rng),
+        units(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        ["none", "xMidYMid slice", "xMaxYMin meet"][rng.below(3)],
+        transform(rng),
+        shape(rng),
+        if rng.chance(1, 3) {
+            "<circle r='3' fill='url(#pp)'></circle>"
+        } else {
+            ""
+        }
+    ));
+    s.push_str(&format!(
+        "<pattern id='pt' href='#{}' width='{}' height='{}'></pattern>",
+        ["p", "pt", "pp", "lg"][rng.below(4)],
+        num(rng),
+        num(rng)
+    ));
+    s.push_str(
+        "<pattern id='pp' xlink:href='#pp' width='10' height='10' patternUnits='userSpaceOnUse'>\
+         <rect width='5' height='5' fill='url(#p)'></rect></pattern>",
+    );
+    s.push_str(&format!(
+        "<mask id='k' x='{}' y='{}' width='{}' height='{}' maskUnits='{}' \
+         maskContentUnits='{}'>{}<g opacity='{}'>{}{}</g></mask>",
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        units(rng),
+        units(rng),
+        shape(rng),
+        num(rng),
+        shape(rng),
+        shape(rng)
+    ));
+    s.push_str(&format!(
+        "<mask id='ka' style='mask-type: {}'>{}</mask>",
+        ["alpha", "luminance", "x"][rng.below(3)],
+        shape(rng)
+    ));
+    s.push_str(
+        "<mask id='kk' mask='url(#kk)'><rect width='9' height='9' fill='white' \
+         mask='url(#kk)'></rect></mask>",
+    );
+    s.push_str(&format!(
+        "<marker id='m' markerUnits='{}' orient='{}' refX='{}' refY='{}' markerWidth='{}' \
+         markerHeight='{}' viewBox='{} {} {} {}' overflow='{}'>{}</marker>",
+        ["strokeWidth", "userSpaceOnUse", "x"][rng.below(3)],
+        ["auto", "auto-start-reverse", "45", "-1e308", "junk"][rng.below(5)],
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        num(rng),
+        ["visible", "hidden", "auto"][rng.below(3)],
+        shape(rng)
+    ));
+    s.push_str(
+        "<marker id='mm'><path d='M0 0 L5 5 L0 5' marker-mid='url(#mm)' \
+         marker-end='url(#m)'></path></marker>",
+    );
+    s
+}
+
+/// An `<image>` (layout only: nothing is fetched).
+fn image(rng: &mut Rng) -> String {
+    format!(
+        "<image {}='{}' x='{}' y='{}' width='{}' height='{}' preserveAspectRatio='{}' \
+         style='image-rendering: {}'{}></image>",
+        ["href", "xlink:href"][rng.below(2)],
+        ["a.png", "", "#a", "data:image/png;base64,AAAA"][rng.below(4)],
+        num(rng),
+        num(rng),
+        ["auto", "10", "0", "-5", "50%"][rng.below(5)],
+        num(rng),
+        ["none", "xMidYMid meet", "xMinYMax slice", "junk"][rng.below(4)],
+        ["pixelated", "auto", "crisp-edges"][rng.below(3)],
+        paint(rng)
+    )
 }
 
 fn stops(rng: &mut Rng) -> String {
@@ -283,6 +409,9 @@ fn defs(rng: &mut Rng) -> String {
         num(rng),
         shape(rng)
     ));
+    if rng.chance(2, 3) {
+        s.push_str(&resources(rng));
+    }
     s.push_str("</defs>");
     s
 }
@@ -407,6 +536,7 @@ fn group(rng: &mut Rng, depth: usize) -> String {
             2 => s.push_str("<defs><rect width='5' height='5'></rect></defs>"),
             3 => s.push_str(&text(rng)),
             4 => s.push_str(&use_el(rng)),
+            6 if rng.chance(1, 2) => s.push_str(&image(rng)),
             5 if depth > 0 => {
                 s.push_str(&format!("<g id='u'{}>", paint(rng)));
                 s.push_str(&group(rng, depth - 1));

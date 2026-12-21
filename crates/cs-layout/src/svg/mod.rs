@@ -15,10 +15,10 @@
 //! `spreadMethod`, `href` templates, focal point) as fill and stroke paint;
 //! `clipPath` (units, the clip rule of each child, nested clip paths);
 //! `text` and `tspan` (`x`/`y`/`dx`/`dy` lists, `text-anchor`, the font
-//! properties) drawn from the font's outlines (see [`text`]). Not
-//! supported (not drawn): patterns, masks, filters, markers, `image`,
-//! `foreignObject`, `textPath`; `opacity` on a group multiplies into its
-//! children instead of compositing the group as a whole.
+//! properties) drawn from the font's outlines (see [`text`]); patterns
+//! ([`pattern`]), `<image>` ([`image`]), group opacity and masks as
+//! layers ([`group`]), markers ([`marker`]). Not supported (not drawn):
+//! filters, `foreignObject`, `textPath`.
 //!
 //! The boxes are what `getBoundingClientRect` reports in Chromium: the
 //! bounds of the element's untransformed fill bounding box taken through

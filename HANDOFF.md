@@ -815,14 +815,62 @@ or base64-encoded).
   cache for `use` copies and a point budget that, once spent, stops all
   further work; the input is in `corpus/svg/svg-image-raster-work.in`
   (70 ms now). The reruns of seed 7 and seed 12 found nothing.
-- **Still missing:** patterns, masks, filters, markers, `<image>` inside
-  SVG, `foreignObject`, `textPath`, `textLength`, per-glyph `rotate`,
-  `dominant-baseline`, vertical and bidirectional text, synthesized bold
-  in SVG text, `clip-path` on a child of a clip path, CSS basic shapes in
-  `clip-path`, group opacity as a real offscreen group (opacity multiplies
-  into the children), external references (`use href=other.svg#id`),
-  scripts, animation (SMIL) and `:hover` inside SVG images, the SVG DOM
-  APIs (`getBBox`, `getTotalLength`, …) in kelp.
+- **Part 2 (done; plan in `docs/svg2-plan.md`, built as four parallel
+  packages on a shared skeleton):** the scene gained `SvgFill::Pattern`
+  and `SvgFill::Image` paints and `SvgScene::layers` (ranges of items
+  composited as a group); cs-gfx gained offscreen `Layer`s and
+  `Canvas::composite`; cs-paint's `SceneDraw` walks nested layers.
+  - *Patterns* (`svg/pattern.rs`, `cs-paint/src/svg_paint.rs`): `href`
+    templates, both unit systems, `patternContentUnits`, `viewBox`,
+    `patternTransform`, nested patterns, fill and stroke; the tile is
+    rendered at device resolution (at most 4M pixels, else scaled down)
+    and sampled repeated. An empty pattern paints nothing, not its
+    fallback.
+  - *`<image>`* (`svg/image.rs`): `href`/`xlink:href`, fetched by
+    cs-native like an `<img>`; `auto` sizes, `preserveAspectRatio`,
+    `image-rendering`.
+  - *Group opacity and masks* (`svg/group.rs`, `cs-paint/src/svg_layer.rs`):
+    opacity below 1 on an element that draws more than one item is an
+    offscreen group (one item: folded into its colour); `mask` with
+    `maskUnits`, `maskContentUnits`, the region and `mask-type`
+    (luminance in sRGB, as browsers do). CSS `mask: url(#id)` and
+    `mask-type` are new properties.
+  - *Markers* (`svg/marker.rs`): `marker-start`/`-mid`/`-end` and the
+    `marker` shorthand (inherited, new properties), vertices and `auto`
+    angles with the bisector rule, `orient` incl. `auto-start-reverse`,
+    `markerUnits`, `refX`/`refY`, `viewBox`, clipped to the viewport
+    unless `overflow` is visible (UA `marker { overflow: hidden }`;
+    `overflow` is now an SVG presentation attribute).
+  - *SVG DOM* (`svg/dom.rs`, `cs-native/src/js/svg_dom.rs`, `dom.js`):
+    `getBBox` (user space; an element that draws nothing gives a zero
+    rect), `getCTM`, `getScreenCTM`, `createSVGPoint` and
+    `matrixTransform`, `getTotalLength`, `getPointAtLength`, the length
+    `.baseVal` properties (`x.baseVal.value`, settable), `viewBox.baseVal`,
+    `transform.baseVal.consolidate()`.
+  - *Fuzzing:* the `svg` generator makes patterns (templates, units,
+    nesting, cycles), masks (units, regions, `mask-type`,
+    self-references), markers (units, `orient`, viewBoxes, overflow,
+    self-references), group opacity and `<image>`. Campaign: seed 31
+    (900 `svg`, 600 `layout`), seeds 32 and 33 (6,000 `svg` and 4,000
+    `layout` each): no findings.
+  - *Known gaps:* `userSpaceOnUse` percentages in patterns resolve against
+    100 and in masks against the nearest `svg`'s viewBox or size; a mask's
+    own `mask` and `transform` are ignored, a self-referencing mask hides
+    the element, a layer over 16M pixels falls back to folded opacity
+    without its mask, and masks and pattern tiles are rebuilt for each
+    use; pattern downscaling is bilinear only and anisotropic pattern
+    transforms are resampled; an SVG file as an `<image>` draws nothing;
+    a lone trailing moveto gets no marker, a marker's own `opacity` is
+    ignored, percentage marker sizes are invalid; `getScreenCTM` ignores
+    CSS transforms on ancestors, a CSS-sized outer `svg` is not resolved
+    for its viewBox, the text bbox comes from outline points, `animVal`
+    is `baseVal` and the `baseVal` lists cannot be changed.
+- **Still missing:** filters, `foreignObject`, `textPath`, `textLength`,
+  per-glyph `rotate`, `dominant-baseline`, vertical and bidirectional
+  text, synthesized bold in SVG text, `clip-path` on a child of a clip
+  path, CSS basic shapes in `clip-path`, external references
+  (`use href=other.svg#id`), scripts, animation (SMIL) and `:hover`
+  inside SVG images.
 
 **5. WebP (done)** (`cs-codec/src/webp/`).
 - `mod.rs`: the RIFF container (simple `VP8 `/`VP8L` files and extended
@@ -1223,7 +1271,7 @@ the pages now match.
 | ~~W3~~ | ~~`border-collapse`: rows and cells are not inset by half the collapsed border~~ fixed: conflict resolution at box build (`table::collapse_borders`), half borders in layout, lines painted once | layout/table | 5 |
 | ~~W4~~ | ~~the `<caption>` is inside the table's border box~~ fixed: captions sit outside the grid box (`Fragment::caps`) | layout/table-caption | 5 |
 | W5 | ~~the `<legend>` is inside the fieldset~~ fixed (rendered legend over the top border, `Fragment::border_top_inset`/`border_gap`) | layout/fieldset | done |
-| W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Stage 6 added text, `use`/`defs`/`symbol`, gradients, clipPath, dashes and SVG images (§4.6 4); left: patterns, masks, filters, markers | dom/innerhtml, paint/images | done |
+| W6 | ~~no SVG geometry~~ **fixed**: a minimal SVG renderer (`cs-layout/src/svg/`, `cs-gfx/src/raster.rs`): viewBox/`preserveAspectRatio`, rect/circle/ellipse/line/polyline/polygon/path (all commands), `g`/`a`/nested `svg`, `transform`, fill/stroke and their opacities from attributes or CSS, strokes as polygons; every shape's box is its transformed fill bounding box, as Chromium's `getBoundingClientRect` reports; both W6 lines are removed from the TSV and the boxes match exactly. Stage 6 added text, `use`/`defs`/`symbol`, gradients, clipPath, dashes and SVG images (§4.6 4); part 2 added patterns, `<image>`, masks, group opacity, markers and the SVG DOM (§4.6 4); left: filters | dom/innerhtml, paint/images | done |
 | W7 | ~~no MathML display types or layout~~ **fixed** (MathML Core basics: `display: math` / `block math` and single-char `mi` italic from the UA sheet (`ua.css`, a cascade hint), `BoxKind::Math` laid out by `cs-layout/src/math.rs`: tokens from glyph ink extents, `mrow`, `mfrac` with a rule, `msup`/`msub`/`msubsup`, `msqrt` with a drawn radical, `mspace`, `mo` spacing from `lspace`/`rspace` or a small operator table; anything else is an `mrow`; heuristics from ascent/x-height, no OpenType MATH table; the W7 line is gone from the TSV and `<math><mi>x</mi></math>` matches Chromium's 8.92x8 within 0.1px). mroot and vertically stretchy fences added later (fences drawn as strokes, no MATH-table variants). Left: large operators, horizontal stretching, `mtable`, `mmultiscripts`, `menclose`, `mpadded`/`mphantom` effects, `mathvariant`, margins | dom/innerhtml | done |
 | W8 | **Fixed** (fixed: `template.content` is a detached fragment (`Document::template_contents`), the tree builder has an "in template" mode). Was: `<template>` children are parsed into the element, not `.content` | dom/innerhtml | 5 |
 | W9 | **Fixed** (fixed: `innerText` runs the rendered-text collection steps on the computed styles (`cs-native/src/js/innertext.rs`); the setter writes text and `<br>`). Was: `innerText` is `textContent` (no rendered-text algorithm) | dom/text | 5 |
