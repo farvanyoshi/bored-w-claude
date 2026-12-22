@@ -1,0 +1,91 @@
+# Release downloads (docs/install.md). A version tag publishes them; a manual
+# run, or a pull request that touches the release files, is a dry run that
+# builds and tests everything and keeps it as workflow artifacts.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - install.sh
+      - tools/package.sh
+      - tools/test-install.sh
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_STRIP: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      matrix:
+        include:
+          # the oldest runners GitHub offers, so that the program runs on old glibc
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Toolchain (pinned in rust-toolchain.toml)
+        run: (rustup show active-toolchain || rustup toolchain install) && rustc --version
+      - name: Build
+        run: cargo build --release --locked -p cellsurf --no-default-features --target ${{ matrix.target }}
+      - run: tools/package.sh ${{ matrix.target }} dist
+      - run: tools/test-install.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cellsurf-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  assemble:
+    name: checksums
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: cellsurf-*
+          merge-multiple: true
+      - run: cp install.sh dist/ && cd dist && sha256sum cellsurf-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - name: Every file is there
+        run: test "$(ls dist | wc -l)" -eq 6
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/*
+
+  publish:
+    name: publish
+    needs: assemble
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -38,6 +38,10 @@ the full software stack. Inspired by
 > current state, how to set up an identical environment, and a step-by-step
 > plan for everything left to do.
 
+## Installing
+
+One command, on Linux and macOS: see [`docs/install.md`](docs/install.md).
+
 ## Building
 
 Requirements: Rust (rustup installs the version pinned in
