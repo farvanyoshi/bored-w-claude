@@ -16,6 +16,8 @@ use cs_api::{
 use crate::tab::TabCore;
 use crate::{NativeEngine, NativeOptions, NativeTab};
 
+mod canvas;
+mod components;
 mod messaging;
 mod sockets;
 mod streaming;
@@ -1382,10 +1384,10 @@ fn detached_documents_and_deep_trees() {
         h.js("new XMLSerializer().serializeToString(document.getElementById('main'))"),
         "<p id=\"main\">main</p>"
     );
-    // nodes of a detached document aren't rendered or connected
+    // nodes of another document are connected, to that document
     assert_eq!(
         h.js("document.implementation.createHTMLDocument('x').body.isConnected"),
-        "false"
+        "true"
     );
     // a script-built tree deeper than the render limit doesn't crash anything
     let r = h.js("(() => { let root = document.createElement('div'), cur = root; for (let i = 0; i < 5000; i++) { const d = document.createElement('div'); cur.appendChild(d); cur = d; } cur.textContent = 'leaf'; document.body.appendChild(root); return [root.innerHTML.length, root.cloneNode(true).textContent, cur.getBoundingClientRect().width, root.getBoundingClientRect().width > 0].join(); })()");
@@ -3312,6 +3314,15 @@ fn template_contents_are_a_separate_fragment() {
 }
 
 #[test]
+fn noscript_is_hidden_when_scripts_run() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<style>noscript{display:block}</style><body>a<noscript><p>turn on JavaScript</p></noscript> b",
+    )]);
+    assert_eq!(h.js("document.body.innerText"), "a b");
+}
+
+#[test]
 fn inner_text_is_the_rendered_text() {
     let mut h = H::open(&[(
         "index.html",
@@ -4288,4 +4299,52 @@ fn pages_use_the_http_cache() {
     }
     let bad = "try { new Request('/', {cache: 'x'}); 'no error' } catch (e) { e.name }";
     assert_eq!(h.js(bad), "TypeError");
+}
+
+#[test]
+fn geometry_follows_layout_and_scrolling() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<body style='margin:0'><div id=s style='height:20px;overflow:auto'>\
+<div id=a style='height:30px;width:10px'></div></div>",
+    )]);
+    let rect = "[a.getBoundingClientRect().top, a.offsetWidth].join()";
+    assert_eq!(h.js(rect), "0,10");
+    h.js("s.scrollTop = 7");
+    assert_eq!(h.js(rect), "-7,10");
+    h.js("a.style.width = '12px'");
+    assert_eq!(h.js(rect), "-7,12");
+}
+
+#[test]
+fn links_say_when_they_have_loaded() {
+    let mut h = H::open(&[
+        (
+            "index.html",
+            "<head></head><body><p>x</p><script>
+globalThis.got = [];
+for (const [rel, href] of [['stylesheet', 'a.css'], ['stylesheet', 'no.css'], ['preload', 'a.css?2']]) {
+  const l = document.createElement('link');
+  l.rel = rel; l.href = href; l.as = 'style';
+  l.onload = () => got.push(rel + ' ' + href + ' load');
+  l.onerror = () => got.push(rel + ' ' + href + ' error');
+  document.head.appendChild(l);
+}
+</script>",
+        ),
+        ("a.css", "p { color: red }"),
+    ]);
+    assert_eq!(
+        h.js("got.sort().join(', ')"),
+        "preload a.css?2 load, stylesheet a.css load, stylesheet no.css error"
+    );
+}
+
+#[test]
+fn svg_interfaces_answer_instanceof() {
+    let mut h = H::open(&[("index.html", "<body><svg><a id=l></a></svg><a id=h></a>")]);
+    assert_eq!(
+        h.js("const l = document.getElementById('l'), h = document.getElementById('h'); [l instanceof SVGAElement, l instanceof SVGElement, h instanceof SVGAElement, l instanceof SVGSVGElement].join()"),
+        "true,true,false,false"
+    );
 }

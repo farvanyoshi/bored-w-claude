@@ -291,3 +291,98 @@ test("species returning the source array writes element by element", () => {
   ok(c === a);
   eq(Array.from(a), [1, 2, 3, 4, 9]);
 });
+
+// ---- set methods, builtin receivers, string coercion order
+test("Set methods read each iterator value once and iterate this live", () => {
+  const seen = [];
+  const other = {
+    size: 4,
+    has() { return false; },
+    keys() {
+      let i = 0;
+      const vals = ["a", "b", "c", "d"];
+      return { next() { return { done: i >= vals.length, get value() { seen.push(vals[i]); return vals[i++]; } }; } };
+    },
+  };
+  const u = new Set(["a", "d"]).union(other);
+  eq([...u], ["a", "d", "b", "c"]);
+  eq(seen, ["a", "b", "c", "d"]);
+  const base = new Set(["a", "b", "c"]);
+  const evil = { size: 3, has(v) { if (v === "a") base.delete("c"); return ["x", "a", "b"].includes(v); }, keys() { throw 1; } };
+  ok(base.isSubsetOf(evil));
+  eq([...base], ["a", "b"]);
+});
+
+test("WeakRef and FinalizationRegistry check their receiver", () => {
+  const unregister = FinalizationRegistry.prototype.unregister;
+  let threw = false;
+  try { unregister.call({}, {}); } catch (e) { threw = e instanceof TypeError; }
+  ok(threw);
+  const fr = new FinalizationRegistry(() => {});
+  const token = {};
+  fr.register({}, undefined, token);
+  ok(unregister.call(fr, token) === true);
+  ok(fr.unregister(token) === false);
+});
+
+test("Date extended years: -000000 rejected, negative years padded to 4 digits", () => {
+  ok(Number.isNaN(Date.parse("-000000-03-31T00:45Z")));
+  ok(new Date(Date.UTC(-1, 0, 1)).toUTCString().includes(" -0001 "));
+});
+
+test("String methods: IsRegExp via Symbol.match, split converts separator first", () => {
+  const sv = { get [Symbol.match]() { throw new RangeError("m"); } };
+  let threw = false;
+  try { "abc".startsWith(sv); } catch (e) { threw = e instanceof RangeError; }
+  ok(threw);
+  let calls = 0;
+  "abc".split({ toString() { calls++; return ","; } }, 0);
+  eq(calls, 1);
+  eq("ab".padStart.length, 1);
+});
+
+test("Object.keys lists lazily created function keys before later keys", () => {
+  const fn = () => {};
+  fn.a = 1;
+  Object.defineProperty(fn, "length", { enumerable: true });
+  eq(Object.keys(fn), ["length", "a"]);
+});
+
+// Member references: evaluation order.
+{
+  let key = { toString() { throw new Error("key converted"); } };
+  let caught;
+  try { null[key] += 1; } catch (e) { caught = e; }
+  if (!(caught instanceof TypeError)) throw new Error("null base must be a TypeError first");
+  let seen = 0;
+  let o = { m() { return super[{ toString() { seen++; return "x"; } }] ||= 5; }, __proto__: { x: 0 } };
+  if (o.m() !== 5 || seen !== 1 || o.x !== 5) throw new Error("super ||=");
+}
+
+// Private methods belong to instances, and only to them.
+{
+  class A { #m() { return 1; } static #s() { return 2; } static s(t) { return t.#s(); } call(o) { return o.#m(); } }
+  const a = new A();
+  if (a.call(a) !== 1 || A.s(A) !== 2) throw new Error("private call");
+  for (const bad of [() => a.call(Object.create(a)), () => a.call(A.prototype), () => A.s(class extends A {})]) {
+    let ok = false;
+    try { bad(); } catch (e) { ok = e instanceof TypeError; }
+    if (!ok) throw new Error("private element was inherited");
+  }
+}
+
+// Sloppy functions with plain parameters: `arguments` aliases them.
+{
+  const f = function (a, b) { a = a || {}; arguments[1] = 7; return [arguments[0] === a, b, arguments.length]; };
+  if (String(f(0, 1)) !== "true,7,2") throw new Error("mapped arguments");
+  const g = function (a) { a = 2; return arguments[0]; };
+  if (g() !== undefined || g(1) !== 2) throw new Error("unpassed arguments are not mapped");
+  const s = function (a) { "use strict"; a = 2; return arguments[0]; };
+  if (s(1) !== 1) throw new Error("strict arguments are a copy");
+  const d = function (a) { delete arguments[0]; arguments[0] = 3; return a; };
+  if (d(1) !== 1) throw new Error("delete unmaps");
+}
+
+if (eval("String.raw`a\rb`") !== "a\nb") throw new Error("CR in template");
+if (Math.round(-9007199254740991) !== -9007199254740991 || Math.round(2.5) !== 3 || Math.round(-2.5) !== -2) throw new Error("round");
+{ function f() {} Object.defineProperty(f, "length", { value: 3.7 }); if (f.bind().length !== 3) throw new Error("bind length"); }

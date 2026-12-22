@@ -567,6 +567,25 @@ impl Checker {
                 ));
             }
         }
+        // arrow parameters are parsed in the enclosing context
+        if f.is_arrow()
+            && f.params.iter().any(|p| {
+                pattern_contains(&p.target, true, true)
+                    || (p.default.as_ref()).is_some_and(|d| contains_yield_await(d, true, true))
+            })
+        {
+            return self.err("Yield and await expressions are not allowed in arrow parameters");
+        }
+        // a "use strict" body also constrains the function's own name
+        if f.strict && f.kind == FnKind::Normal {
+            if let Some(n) = f.name.as_ref().filter(|n| {
+                matches!(&***n, "eval" | "arguments") || STRICT_RESERVED.contains(&&***n)
+            }) {
+                return self.err(format!(
+                    "Unexpected '{n}' as a function name in strict mode"
+                ));
+            }
+        }
         if f.is_gen || f.is_async {
             for d in f.params.iter().filter_map(|p| p.default.as_ref()) {
                 if contains_yield_await(d, f.is_gen, f.is_async) {

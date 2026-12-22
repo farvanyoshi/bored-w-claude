@@ -7,6 +7,8 @@ A single file, `src/lib.rs`.
   hold them.
 - Every mutation bumps `Document::version`, so the engine knows when to
   restyle and relayout.
+- `is_defined` is the `:defined` state: the embedder calls `set_defined` when
+  a custom element is upgraded.
 - It provides tree navigation (`children`, `descendants`, ancestors),
   mutation (insert, remove), attributes, text content, iterative
   `deep_clone`, and cross-document `import`.

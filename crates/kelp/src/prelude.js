@@ -1110,7 +1110,10 @@
       const rec = getSetRecord(other);
       const out = copySet(this);
       const k = keysOf(rec);
-      for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) call(setAdd, out, r.value === 0 ? 0 : r.value);
+      for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+        const v = r.value;
+        call(setAdd, out, v === 0 ? 0 : v);
+      }
       return out;
     },
     intersection(other) {
@@ -1118,11 +1121,16 @@
       const rec = getSetRecord(other);
       const out = new Set_();
       if (call(setSize, this) <= rec.size) {
-        for (const v of setList(this)) if (call(rec.has, rec.set, v)) call(setAdd, out, v);
+        const it = call(setValues, this);
+        for (let r = iterNext(it); !r.done; r = iterNext(it)) {
+          const v = r.value;
+          if (call(rec.has, rec.set, v)) call(setAdd, out, v);
+        }
       } else {
         const k = keysOf(rec);
         for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
-          const v = r.value === 0 ? 0 : r.value;
+          const v0 = r.value;
+          const v = v0 === 0 ? 0 : v0;
           if (call(setHas, this, v)) call(setAdd, out, v);
         }
       }
@@ -1133,10 +1141,17 @@
       const rec = getSetRecord(other);
       const out = copySet(this);
       if (call(setSize, this) <= rec.size) {
-        for (const v of setList(this)) if (call(rec.has, rec.set, v)) call(setDelete, out, v);
+        const it = call(setValues, this);
+        for (let r = iterNext(it); !r.done; r = iterNext(it)) {
+          const v = r.value;
+          if (call(rec.has, rec.set, v)) call(setDelete, out, v);
+        }
       } else {
         const k = keysOf(rec);
-        for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) call(setDelete, out, r.value);
+        for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
+          const v = r.value;
+          call(setDelete, out, v);
+        }
       }
       return out;
     },
@@ -1146,7 +1161,8 @@
       const out = copySet(this);
       const k = keysOf(rec);
       for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {
-        const v = r.value === 0 ? 0 : r.value;
+        const v0 = r.value;
+        const v = v0 === 0 ? 0 : v0;
         if (call(setHas, this, v)) call(setDelete, out, v);
         else call(setAdd, out, v);
       }
@@ -1156,7 +1172,10 @@
       requireClass(this, "Set", "isSubsetOf");
       const rec = getSetRecord(other);
       if (call(setSize, this) > rec.size) return false;
-      for (const v of setList(this)) if (!call(rec.has, rec.set, v)) return false;
+      const it = call(setValues, this);
+      for (let r = iterNext(it); !r.done; r = iterNext(it)) {
+        if (!call(rec.has, rec.set, r.value)) return false;
+      }
       return true;
     },
     isSupersetOf(other) {
@@ -1176,7 +1195,10 @@
       requireClass(this, "Set", "isDisjointFrom");
       const rec = getSetRecord(other);
       if (call(setSize, this) <= rec.size) {
-        for (const v of setList(this)) if (call(rec.has, rec.set, v)) return false;
+        const it = call(setValues, this);
+        for (let r = iterNext(it); !r.done; r = iterNext(it)) {
+          if (call(rec.has, rec.set, r.value)) return false;
+        }
       } else {
         const k = keysOf(rec);
         for (let r = call(k.next, k.it); !r.done; r = call(k.next, k.it)) {

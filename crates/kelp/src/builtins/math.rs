@@ -58,13 +58,16 @@ unary!(round, |x| {
     if !x.is_finite() || x == 0.0 {
         return x;
     }
-    if x > 0.0 && x < 0.5 {
-        return 0.0;
-    }
     if (-0.5..0.0).contains(&x) {
         return -0.0;
     }
-    (x + 0.5).floor()
+    // adding 0.5 first would round, past 2^52
+    let f = x.floor();
+    if x - f >= 0.5 {
+        f + 1.0
+    } else {
+        f
+    }
 });
 unary!(clz32, |x| {
     let n = crate::conv::f64_to_int32(x) as u32;
@@ -122,7 +125,8 @@ fn hypot(vm: &mut Vm, c: &Call) -> JsResult {
     if v.iter().any(|x| x.is_infinite()) {
         return Ok(Value::Num(f64::INFINITY));
     }
-    Ok(Value::Num(v.iter().map(|x| x * x).sum::<f64>().sqrt()))
+    // fold from +0: an empty sum is +0, not the -0 that iter().sum() yields
+    Ok(Value::Num(v.iter().fold(0.0, |acc, x| acc + x * x).sqrt()))
 }
 
 /// Exact sum of finite doubles in units of 2^-1074, as signed 32-bit limbs.

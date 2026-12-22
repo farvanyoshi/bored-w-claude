@@ -151,7 +151,7 @@ pub enum FragKind {
         node: NodeId,
     },
     Control(Control),
-    /// iframe/video/canvas/object: an empty replaced box.
+    /// iframe/video/object: an empty replaced box.
     Embed,
     /// An `<svg>`: what to draw inside its content box. Its shapes follow
     /// as `SvgShape` children.
@@ -179,6 +179,18 @@ pub enum Xf {
     /// and cannot be hit.
     Degenerate,
     M(Mat),
+}
+
+/// A line box, as `-webkit-line-clamp` and multi-column layout see it.
+#[derive(Clone, Debug)]
+pub(crate) struct Line {
+    pub top: f32,
+    pub bottom: f32,
+    pub baseline: f32,
+    /// Where the room for it ends.
+    pub right: f32,
+    /// Which children of the block container are on it.
+    pub kids: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +229,13 @@ pub struct Fragment {
     /// Scroll offset of a scroll container: its children are shown moved
     /// by minus this. Set by the embedder ([`crate::LayoutResult::apply_scroll`]).
     pub scroll: (f32, f32),
+    /// `position: sticky`: how the box is moved now.
+    pub sticky: Option<Box<crate::sticky::Sticky>>,
+    /// This box or one inside it is sticky.
+    pub(crate) has_sticky: bool,
+    /// The lines of a block container relative to its top left corner; only
+    /// recorded where `Ctx::lines` asks for them.
+    pub(crate) lines: Vec<Line>,
 }
 
 impl Fragment {
@@ -245,16 +264,20 @@ impl Fragment {
             fixed: false,
             positioned: false,
             scroll: (0.0, 0.0),
+            sticky: None,
+            has_sticky: false,
+            lines: Vec::new(),
         }
     }
 
+    /// Move this box and what is in it, except fixed boxes.
     pub fn translate(&mut self, dx: f32, dy: f32) {
         self.rect.translate(dx, dy);
         match &mut self.kind {
             FragKind::Text { baseline, .. } | FragKind::Marker { baseline, .. } => *baseline += dy,
             _ => {}
         }
-        for c in &mut self.children {
+        for c in self.children.iter_mut().filter(|c| !c.fixed) {
             c.translate(dx, dy);
         }
     }
@@ -370,16 +393,22 @@ impl Fragment {
     }
 
     /// The overflow as a parent sees it (through this box's transform).
+    /// A sticky box counts where it would be if it were static, so that
+    /// scrolling never changes how far there is to scroll.
     pub fn overflow_in_parent(&self) -> Rect {
         let r = self.overflow_rect();
-        match self.transform() {
+        let mut o = match self.transform() {
             Xf::None => r,
             Xf::Degenerate => Rect::new(self.rect.x, self.rect.y, 0.0, 0.0),
             Xf::M(m) => {
                 let (x0, y0, x1, y1) = m.bounds(r.x, r.y, r.w, r.h);
                 Rect::new(x0, y0, x1 - x0, y1 - y0)
             }
+        };
+        if let Some(s) = &self.sticky {
+            o.translate(-s.shift.0, -s.shift.1);
         }
+        o
     }
 
     /// The deepest node under (x, y) in document coordinates; `scroll_y`

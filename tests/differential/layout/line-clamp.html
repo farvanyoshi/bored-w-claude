@@ -1,0 +1,28 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>line-clamp and text-overflow</title>
+<style>
+body{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;align-items:start}
+.c{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;background:#eee}
+.e{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#def}
+p{margin:10px 0}b,i{background:#fd8}
+</style>
+<div class=c>The quick brown fox jumps over the lazy dog and runs away from here to there and back</div>
+<div class=c>one line</div>
+<div class=c>The quick brown fox jumps over the lazy</div>
+<div class=c><p>one line</p><p>second para with more words than fit in here</p><p>third</p></div>
+<div class=c><p>one</p><p>two</p><p>three</p></div>
+<div class=c style="padding:5px;border:1px solid"><div>one</div><div>two <b>words</b></div></div>
+<div class=c>one two three <span style="display:inline-block;width:150px;height:30px;background:#f88"></span> four five six seven eight nine</div>
+<div class=c><div style="overflow:hidden">The quick brown fox jumps over the lazy dog and runs</div>next line text</div>
+<div class=c>Supercalifragilisticexpialidocious Supercalifragilisticexpialidocious Supercalifragilisticexpialidocious</div>
+<div class=c style="text-align:justify">The quick brown fox jumps over the lazy dog and runs away from here to there and back</div>
+<div class=c style="height:90px">The quick brown fox jumps over the lazy dog and runs away from here to there and back</div>
+<div class=c>The <b>quick brown <i>fox jumps over the lazy dog and runs</i> away</b> from here to there and back</div>
+<div class=e>The quick brown fox jumps over the lazy dog</div>
+<div class=e>It fits</div>
+<div class=e>The <b>quick brown fox jumps over the</b> lazy <i>dog</i></div>
+<div class=e>The quick brown fox <span style="display:inline-block;width:120px;height:10px;background:#f88"></span> dog</div>
+<div class=e style="font-size:24px">Big text that goes on and on</div>
+<div style="display:flex"><div>Label</div><div class=e style="flex:1;min-width:0;margin-left:8px">The quick brown fox jumps over</div></div>
+<div class=e style="white-space:normal">Pneumonoultramicroscopicsilicovolcanoconiosis and more</div>
+<div class=e style="width:12px">Wide</div>
+<div class=e style="padding:4px;border:2px solid">Padding around the ellipsis here</div>

@@ -258,3 +258,37 @@ fn a_worker_out_of_memory_ends_alone() {
     assert!(console.contains("used too much memory"), "{console}");
     assert_eq!(h.js("1 + 1"), "2");
 }
+
+#[test]
+fn a_worker_filters_pixels() {
+    let (mut h, ..) = open_with(
+        r#"
+const c = document.createElement('canvas'); c.width = 2; c.height = 1;
+const g = c.getContext('2d'); g.fillStyle = '#102030'; g.fillRect(0, 0, 2, 1);
+const pixels = g.getImageData(0, 0, 2, 1);
+const w = new Worker('/w.js');
+w.onmessage = (e) => {
+  const d = e.data;
+  if (typeof d === 'string') { out.worker = d; return; }
+  g.putImageData(d, 0, 0);
+  out.done = [d instanceof ImageData, d.width, d.height, [...g.getImageData(1, 0, 1, 1).data].join('+')].join();
+};
+w.postMessage(pixels, [pixels.data.buffer]);
+out.moved = pixels.data.length;
+"#,
+        &[(
+            "/w.js",
+            JS,
+            r#"
+onmessage = (e) => { const d = e.data; for (let i = 0; i < d.data.length; i += 4) d.data[i] = 255; postMessage(d); };
+const c = new OffscreenCanvas(1, 1), g = c.getContext('2d');
+g.fillStyle = 'rgb(1, 2, 3)'; g.fillRect(0, 0, 1, 1);
+postMessage([typeof HTMLCanvasElement, [...g.getImageData(0, 0, 1, 1).data].join('+')].join());
+"#,
+        )],
+    );
+    h.wait_js("out.done", "true,2,1,255+32+48+255");
+    assert_eq!(h.js("out.moved"), "0");
+    h.wait_js("out.worker", "undefined,1+2+3+255");
+    assert!(h.console().is_empty(), "{:?}", h.console());
+}

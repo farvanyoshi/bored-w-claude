@@ -40,20 +40,7 @@ pub type DevPolys = Vec<Vec<(f32, f32)>>;
 
 /// The raster work of `polys` inside `clip` (see [`MAX_SCENE_WORK`]).
 pub fn work_of(polys: &DevPolys, clip: cs_api::Rect) -> u64 {
-    let (cy0, cy1) = (clip.y as f32, clip.bottom() as f32);
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    let mut rows = 0u64;
-    for p in polys {
-        for (i, &(x, y)) in p.iter().enumerate() {
-            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-            let (_, ny) = p[(i + 1) % p.len()];
-            let (a, b) = (y.min(ny).max(cy0), y.max(ny).min(cy1));
-            rows += (b - a).max(0.0) as u64 + 1;
-        }
-    }
-    let w = (x1.min(clip.right() as f32) - x0.max(clip.x as f32)).max(0.0) as u64 + 1;
-    let h = (y1.min(cy1) - y0.max(cy0)).max(0.0) as u64 + 1;
-    rows.saturating_add(w.saturating_mul(h))
+    cs_gfx::raster::work(polys, clip)
 }
 
 /// Draw `scene` with its content box's top left at `(ox, oy)` device

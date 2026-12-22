@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use cs_css::style::{BorderStyle, Display, VerticalAlign};
+use cs_css::style::{BorderStyle, Display, Position, VerticalAlign};
 use cs_css::values::CColor;
 use cs_css::ComputedStyle;
 use cs_dom::Document;
@@ -13,6 +13,7 @@ use cs_dom::Document;
 use crate::block::{layout_box, shift, Constraints, ContentOut, Laid, WidthMode};
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::{FragKind, Fragment, Rect};
+use crate::sticky::Sticky;
 use crate::{intrinsic, Ctx};
 
 struct Cell<'a> {
@@ -472,9 +473,11 @@ pub(crate) fn layout<'a>(
     let grid_bottom = if nr > 0 { yy } else { grid_top };
 
     // backgrounds of row groups and rows (painted below the cells)
-    let anon = Arc::new(ComputedStyle::anonymous(ts));
     let gx = hs;
     let gw = (col_x[nc] - hs - hs).max(0.0);
+    // a sticky row or row group moves its cells: they become its children
+    // (`parent` is the path to the fragment that takes a row's cells)
+    let mut parent: Vec<Vec<usize>> = vec![Vec::new(); nr];
     for grp in &g.groups {
         if let Some(gb) = grp.b {
             if grp.end > grp.start {
@@ -486,6 +489,11 @@ pub(crate) fn layout<'a>(
                 );
                 let mut f = Fragment::new(gb.node, gb.style.clone(), FragKind::Box, r);
                 f.border = gb.style.border_width;
+                if gb.style.position == Position::Sticky {
+                    f.sticky = Sticky::of(&gb.style, cw);
+                    f.positioned = true;
+                    parent[grp.start..grp.end].fill(vec![out.children.len()]);
+                }
                 out.children.push(f);
             }
         }
@@ -495,10 +503,17 @@ pub(crate) fn layout<'a>(
             let rect = Rect::new(gx, row_y[r], gw, heights[r]);
             let mut f = Fragment::new(rb.node, rb.style.clone(), FragKind::Box, rect);
             f.border = rb.style.border_width;
-            out.children.push(f);
+            let sticky = rb.style.position == Position::Sticky;
+            if sticky {
+                f.sticky = Sticky::of(&rb.style, cw);
+                f.positioned = true;
+            }
+            let at = put(&mut out.children, &parent[r], f);
+            if sticky {
+                parent[r].push(at);
+            }
         }
     }
-    let _ = anon;
 
     // cells
     let collapse = ts.border_collapse;
@@ -545,7 +560,7 @@ pub(crate) fn layout<'a>(
             // the line is centred on the grid line, which is the cell's edge
             f.paint_offset = [-bd[3], -bd[0]];
         }
-        out.children.push(f);
+        put(&mut out.children, &parent[c.row], f);
     }
 
     // captions below
@@ -565,6 +580,19 @@ pub(crate) fn layout<'a>(
         out.empty = false;
     }
     out
+}
+
+/// Add `f` (table coordinates) to the fragment at `path` under `top`, or to
+/// `top` itself when the path is empty; returns its index there.
+fn put(top: &mut Vec<Fragment>, path: &[usize], mut f: Fragment) -> usize {
+    let mut v = top;
+    for &i in path {
+        let p = &mut v[i];
+        shift(&mut f, -p.rect.x, -p.rect.y);
+        v = &mut p.children;
+    }
+    v.push(f);
+    v.len() - 1
 }
 
 // ---- collapsing border model (CSS 2.1 §17.6.2) ----

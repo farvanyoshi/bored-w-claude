@@ -16,7 +16,10 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
+pub(crate) mod canvas;
 mod clone;
+mod custom;
+pub(crate) mod geometry;
 mod innertext;
 mod messaging;
 pub(crate) mod modules;
@@ -57,6 +60,7 @@ const MAX_TIMERS_PER_PUMP: usize = 64;
 
 const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
+const CANVAS_JS: &str = include_str!("canvas.js");
 const STREAMS_JS: &str = include_str!("streams.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
 const MESSAGING_JS: &str = include_str!("messaging.js");
@@ -208,6 +212,9 @@ pub(crate) struct HostState {
     /// does, so observers hear before later promise jobs run.
     pub deliver_mutations: Option<ObjRef>,
     pub mutations_queued: bool,
+    pub custom: custom::CustomElements,
+    /// Boxes measured for IntersectionObserver and ResizeObserver.
+    pub geometry: geometry::Geometry,
     /// The named properties of `window`, rebuilt when the document changes.
     pub window_names: natives::WindowNames,
 }
@@ -261,6 +268,16 @@ struct Hooks {
     report_error: ObjRef,
     /// `()` hand recorded mutations to MutationObservers
     deliver_mutations: ObjRef,
+    /// `(depth) -> depth`: queue ResizeObserver entries for targets deeper
+    /// than `depth`; the shallowest depth queued, -1 for none, -2 when
+    /// only shallower ones changed
+    gather_resizes: ObjRef,
+    /// `()` queue IntersectionObserver entries
+    gather_intersections: ObjRef,
+    /// `() -> more`: call one observer that has entries
+    notify_observer: ObjRef,
+    /// `()` the ResizeObserver loop was cut short
+    resize_loop_error: ObjRef,
     /// `(key, oldValue, newValue, url)` another tab changed localStorage
     storage_event: ObjRef,
     /// `()` the viewport changed: `change` on media query lists
@@ -290,6 +307,10 @@ pub(crate) struct Js {
     pub modules_pending: bool,
     /// Tasks may take as long as they like (in a worker).
     pub endless: bool,
+    /// The page defined custom elements (the parser's must be upgraded).
+    pub custom_elements: bool,
+    /// When IntersectionObservers and ResizeObservers are due.
+    pub observers: geometry::Schedule,
 }
 
 // `dom.js` compiled once per thread (the code is shared by every VM).
@@ -308,7 +329,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -391,6 +412,8 @@ impl Js {
             mutations_lost: false,
             deliver_mutations: None,
             mutations_queued: false,
+            custom: Default::default(),
+            geometry: Default::default(),
             window_names: Default::default(),
         }));
         let n = natives::install(&mut vm);
@@ -430,6 +453,10 @@ impl Js {
             enter_worker: get("enterWorker")?,
             report_error: get("reportError")?,
             deliver_mutations: get("deliverMutations")?,
+            gather_resizes: get("gatherResizes")?,
+            gather_intersections: get("gatherIntersections")?,
+            notify_observer: get("notifyObserver")?,
+            resize_loop_error: get("resizeLoopError")?,
             storage_event: get("storageEvent")?,
             media_changed: get("mediaChanged")?,
             unhandled_rejection: get("unhandledRejection")?,
@@ -449,6 +476,8 @@ impl Js {
             frames_pending: false,
             modules_pending: false,
             endless: false,
+            custom_elements: false,
+            observers: Default::default(),
         })
     }
 
@@ -458,6 +487,8 @@ impl Js {
         self.next_due = st.timers.iter().map(|t| t.due).min();
         self.frames_pending = !st.rafs.is_empty();
         self.modules_pending = st.modules.is_dirty();
+        self.custom_elements = st.custom.active();
+        (self.observers.active, self.observers.dirty) = st.geometry.wanted();
     }
 
     /// Lend `page` (and the tab facts) to the VM.
@@ -534,6 +565,7 @@ impl Js {
             self.vm.run_jobs();
         }
         host(&mut self.vm).mutations.clear();
+        host(&mut self.vm).custom.reset();
         self.report_rejections();
         if self.vm.terminating {
             self.vm.terminating = false;

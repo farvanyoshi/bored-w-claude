@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ast::FnKind;
+use crate::builtins::proxy::is_private;
 use crate::bytecode::{Code, Op};
 use crate::conv::f64_to_int32;
 use crate::object::*;
@@ -191,6 +192,7 @@ intrinsics!(
     fn_apply,
     intrinsic_call,
     async_from_sync_new,
+    intl_hooks,
     regexp_ctor,
     regexp_exec,
     weakref_proto,
@@ -255,6 +257,8 @@ pub struct Names {
     pub gen_return: PropKey,
     /// Private key holding a WeakRef's symbol target.
     pub weakref_target: PropKey,
+    /// Private key holding a FinalizationRegistry's `[[Cells]]` (a weak token set).
+    pub fr_cells: PropKey,
 }
 
 /// How a suspended coroutine is resumed.
@@ -415,10 +419,13 @@ pub struct Vm {
     pub resume_mode: ResumeMode,
     /// Compiled patterns by (source, flags).
     pub regex_cache: crate::fxhash::FxHashMap<(JsStr, JsStr), Rc<crate::regex::Regex>>,
+    /// The legacy `RegExp.$1`-style statics: the last successful match.
+    pub regexp_statics: crate::regexp::Statics,
     /// Module records (`crate::module`) and the URL → id map.
     pub modules: Vec<crate::module::ModuleRecord>,
     pub module_map: HashMap<String, crate::module::ModuleId>,
-    pub(crate) module_driver: Option<ObjRef>,
+    /// Orders pending async module evaluations.
+    pub(crate) module_async_count: u64,
 }
 
 fn names() -> Names {
@@ -454,6 +461,7 @@ fn names() -> Names {
         errors: k("errors"),
         gen_return: PropKey::Sym(Sym::private(JsStr::new("generator return"))),
         weakref_target: PropKey::Sym(Sym::private(JsStr::new("weakref target"))),
+        fr_cells: PropKey::Sym(Sym::private(JsStr::new("finalization registry cells"))),
     }
 }
 
@@ -523,9 +531,10 @@ impl Vm {
             join_stack: Vec::new(),
             resume_mode: ResumeMode::Next,
             regex_cache: crate::fxhash::map(),
+            regexp_statics: Default::default(),
             modules: Vec::new(),
             module_map: HashMap::new(),
-            module_driver: None,
+            module_async_count: 0,
         };
         crate::builtins::install(&mut vm);
         vm
@@ -1777,14 +1786,31 @@ impl Vm {
                             tri!(self.set_prop(g, k, v, &Value::Obj(g)));
                         }
                     }
-                    Op::DeclareLex(c, is_const) => {
+                    Op::CheckGlobalLex(c) => {
                         let name = Self::const_str(&code, c);
-                        if self.global_lex.contains_key(&name) {
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if self.global_lex.contains_key(&name)
+                            || self.get_own(g, &k).is_some_and(|p| !p.configurable())
+                        {
                             tri!(self.throw::<()>(
                                 ErrKind::Syntax,
                                 format!("Identifier '{name}' has already been declared")
                             ));
                         }
+                    }
+                    Op::DeclareFnGlobal(c) => {
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if self.get_own(g, &k).is_none_or(|p| p.configurable()) {
+                            self.heap
+                                .get_mut(g)
+                                .props
+                                .insert(k, Prop::data(Value::Undefined, WRITABLE | ENUMERABLE));
+                        }
+                    }
+                    Op::DeclareLex(c, is_const) => {
+                        let name = Self::const_str(&code, c);
                         let slot = self.lex_slots.len() as u32;
                         self.lex_slots.push((Value::Empty, is_const == 1));
                         self.lex_names.push(name.clone());
@@ -1878,12 +1904,18 @@ impl Vm {
                         self.stack.push(v);
                     }
                     Op::DynamicImport => {
+                        let opts = pop!();
                         let spec = pop!();
                         let referrer = match code.module {
                             Some(m) => self.modules[m as usize].url.clone(),
-                            None => code.file.to_string(),
+                            // eval code resolves like the code that called it
+                            None => (self.frames[..=fi].iter().rev())
+                                .map(|f| &f.code.file)
+                                .find(|f| &***f != "eval")
+                                .unwrap_or(&code.file)
+                                .to_string(),
                         };
-                        let p = self.dynamic_import(spec, referrer);
+                        let p = self.dynamic_import(spec, opts, referrer);
                         self.stack.push(Value::Obj(p));
                     }
                     Op::NewTarget => {
@@ -1913,6 +1945,22 @@ impl Vm {
                         );
                         self.stack.push(Value::Obj(a));
                     }
+                    Op::MapArgument(i, slot) => {
+                        let a = top!().as_obj().unwrap();
+                        let n = self.frames[fi].args.as_ref().map_or(0, |a| a.len());
+                        let env = self.frames[fi].env;
+                        if let (true, Some(env)) = ((i as usize) < n, env) {
+                            if let Kind::Arguments(map) = &mut self.heap.get_mut(a).kind {
+                                let m = map.get_or_insert_with(|| {
+                                    Box::new(ArgMap {
+                                        env,
+                                        slots: vec![None; n],
+                                    })
+                                });
+                                m.slots[i as usize] = Some(slot);
+                            }
+                        }
+                    }
                     Op::RestArgs(n) => {
                         let args = self.frames[fi]
                             .args
@@ -1932,7 +1980,7 @@ impl Vm {
                                 });
                         if let Some(ff) = fields {
                             let this = self.frames[fi].this.clone();
-                            tri!(self.call(&Value::Obj(ff), this, &[]));
+                            tri!(self.init_instance(ff, this));
                         }
                     }
                     Op::NewObject => {
@@ -2031,6 +2079,16 @@ impl Vm {
                         }
                         self.define_own(o, k, Prop::data(v, WEC));
                     }
+                    Op::DefineField => {
+                        let v = pop!();
+                        let kv = pop!();
+                        let k = tri!(self.to_property_key(&kv));
+                        let o = top!().as_obj().unwrap();
+                        if let Value::Obj(f) = &v {
+                            self.name_anonymous(*f, &k, "");
+                        }
+                        tri!(self.define_field(o, k, v));
+                    }
                     Op::DefineMethod(c, e) => {
                         let f = pop!();
                         let o = top!().as_obj().unwrap();
@@ -2047,7 +2105,13 @@ impl Vm {
                         if let Value::Obj(fo) = &f {
                             self.name_anonymous(*fo, &k, "");
                         }
-                        self.define_own(o, k, Prop::data(f, if e == 1 { WEC } else { WC }));
+                        tri!(self.check_static_key(o, &k));
+                        let flags = match e {
+                            1 => WEC,
+                            _ if is_private(&k) => 0,
+                            _ => WC,
+                        };
+                        self.define_own(o, k, Prop::data(f, flags));
                     }
                     Op::DefineGetter(c, e) | Op::DefineSetter(c, e) => {
                         let f = pop!();
@@ -2065,12 +2129,32 @@ impl Vm {
                         let kv = pop!();
                         let k = tri!(self.to_property_key(&kv));
                         let o = top!().as_obj().unwrap();
+                        tri!(self.check_static_key(o, &k));
                         self.set_home(&f, o);
                         let is_get = matches!(op, Op::DefineGetterElem(_));
                         if let Value::Obj(fo) = &f {
                             self.name_anonymous(*fo, &k, if is_get { "get " } else { "set " });
                         }
                         self.define_accessor(o, k, f.as_obj(), is_get, e == 1);
+                    }
+                    Op::PrivateMethod(kind) => {
+                        let f = pop!();
+                        let kv = pop!();
+                        let k = tri!(self.to_property_key(&kv));
+                        let n = self.stack.len();
+                        let proto = self.stack[n - 1].as_obj().unwrap();
+                        let ctor = self.stack[n - 3].as_obj().unwrap();
+                        self.set_home(&f, proto);
+                        if let Value::Obj(fo) = &f {
+                            self.name_anonymous(*fo, &k, ["", "get ", "set "][kind as usize]);
+                        }
+                        let t = self.private_methods(ctor);
+                        match kind {
+                            0 => {
+                                self.define_own(t, k, Prop::data(f, 0));
+                            }
+                            _ => self.define_accessor(t, k, f.as_obj(), kind == 1, false),
+                        }
                     }
                     Op::CopyDataProps => {
                         let src = pop!();
@@ -2105,6 +2189,16 @@ impl Vm {
                                 "Cannot destructure '{d}' as it is {d}."
                             )));
                         }
+                    }
+                    Op::ToPropKeyBase => {
+                        let kv = pop!();
+                        let o = top!().clone();
+                        if o.is_nullish() {
+                            tri!(self
+                                .type_error::<()>("Cannot read properties of null or undefined"));
+                        }
+                        let k = tri!(self.to_property_key(&kv));
+                        self.stack.push(k.to_value());
                     }
                     Op::ToPropKey => {
                         let v = pop!();
@@ -2335,7 +2429,7 @@ impl Vm {
                             _ => None,
                         });
                         if let Some(ff) = fields {
-                            tri!(self.call(&Value::Obj(ff), r.clone(), &[]));
+                            tri!(self.init_instance(ff, r.clone()));
                         }
                         self.stack.push(r);
                     }
@@ -2343,37 +2437,48 @@ impl Vm {
                         if let Value::Empty = self.frames[fi].this {
                             tri!(self.this_uninitialised::<()>());
                         }
-                        let k = match op {
-                            Op::SuperGet(c) => Self::const_key(&code, c),
-                            _ => {
-                                let kv = pop!();
-                                tri!(self.to_property_key(&kv))
-                            }
+                        let kv = match op {
+                            Op::SuperGet(c) => Self::const_key(&code, c).to_value(),
+                            _ => pop!(),
                         };
-                        let home = tri!(self.home_proto(fi));
-                        let this = self.frames[fi].this.clone();
-                        let v = match home {
-                            Some(p) => tri!(self.get_prop(p, &k, &this)),
-                            None => Value::Undefined,
-                        };
+                        let home = tri!(self.super_base(fi));
+                        let (_, _, v) = tri!(self.super_get(fi, home, &kv));
                         self.stack.push(v);
                     }
-                    Op::SuperSetElem => {
+                    Op::SuperRef => {
                         if let Value::Empty = self.frames[fi].this {
                             tri!(self.this_uninitialised::<()>());
                         }
+                        let kv = pop!();
+                        let home = tri!(self.super_base(fi));
+                        self.stack.push(home);
+                        self.stack.push(kv);
+                    }
+                    Op::SuperRefGet => {
+                        let kv = pop!();
+                        let home = top!().clone();
+                        let (_, k, v) = tri!(self.super_get(fi, home, &kv));
+                        self.stack.push(k.to_value());
+                        self.stack.push(v);
+                    }
+                    Op::SuperPut => {
                         let v = pop!();
                         let kv = pop!();
+                        let home = pop!();
+                        let Some(p) = home.as_obj() else {
+                            tri!(self.type_error::<()>("Cannot set property of null super base"));
+                            unreachable!()
+                        };
                         let k = tri!(self.to_property_key(&kv));
-                        let home = tri!(self.home_proto(fi));
                         let this = self.frames[fi].this.clone();
-                        if let Some(p) = home {
-                            let ok = tri!(self.set_prop(p, k, v.clone(), &this));
-                            if !ok && code.strict {
-                                tri!(self.type_error::<()>("Cannot assign to read only property"));
-                            }
+                        let ok = tri!(self.set_prop(p, k, v.clone(), &this));
+                        if !ok && code.strict {
+                            tri!(self.type_error::<()>("Cannot assign to read only property"));
                         }
                         self.stack.push(v);
+                    }
+                    Op::ThrowDeleteSuper => {
+                        tri!(self.throw::<()>(ErrKind::Reference, "Cannot delete a super property"));
                     }
                     Op::Return => {
                         let mut v = pop!();
@@ -2729,6 +2834,9 @@ impl Vm {
                     Op::ThrowRef(c) => {
                         let n = Self::const_str(&code, c);
                         tri!(self.throw::<()>(ErrKind::Reference, format!("{n} is not defined")));
+                    }
+                    Op::ThrowAssignCall => {
+                        tri!(self.throw::<()>(ErrKind::Reference, "Invalid assignment target"));
                     }
                     Op::ThrowConst(_) => {
                         tri!(self.type_error::<()>("Assignment to constant variable."));
@@ -3142,7 +3250,8 @@ impl Vm {
         Ok(())
     }
 
-    fn home_proto(&mut self, fi: usize) -> Result<Option<ObjRef>, Value> {
+    /// The object `super.x` reads from: the home object's prototype, or null.
+    fn super_base(&mut self, fi: usize) -> Result<Value, Value> {
         let home = self.frames[fi]
             .func
             .and_then(|f| match &self.heap.get(f).kind {
@@ -3150,9 +3259,98 @@ impl Vm {
                 _ => None,
             });
         match home {
-            Some(h) => Ok(self.heap.get(h).proto),
+            Some(h) => Ok(self.heap.get(h).proto.map_or(Value::Null, Value::Obj)),
             None => self.throw(ErrKind::Syntax, "'super' keyword unexpected here"),
         }
+    }
+
+    fn super_get(
+        &mut self,
+        fi: usize,
+        home: Value,
+        kv: &Value,
+    ) -> Result<(ObjRef, PropKey, Value), Value> {
+        let Some(p) = home.as_obj() else {
+            return self.type_error("Cannot read property of null super base");
+        };
+        let k = self.to_property_key(kv)?;
+        let this = self.frames[fi].this.clone();
+        let v = self.get_prop(p, &k, &this)?;
+        Ok((p, k, v))
+    }
+
+    /// A computed `static [k]()` may not replace a constructor's `prototype`.
+    fn check_static_key(&mut self, o: ObjRef, k: &PropKey) -> Result<(), Value> {
+        if *k == self.names.prototype
+            && matches!(self.heap.get(o).kind, Kind::Closure(_))
+            && self
+                .heap
+                .get(o)
+                .props
+                .get(k)
+                .is_some_and(|p| !p.configurable())
+        {
+            return self.type_error("Cannot redefine property: prototype");
+        }
+        Ok(())
+    }
+
+    /// DefineField: private fields are added once; public ones go through
+    /// `[[DefineOwnProperty]]`, which may refuse.
+    fn define_field(&mut self, o: ObjRef, k: PropKey, v: Value) -> Result<(), Value> {
+        if is_private(&k) {
+            let obj = self.heap.get(o);
+            if obj.props.contains(&k) || !obj.extensible {
+                return self.type_error("Cannot add private field to this object");
+            }
+            self.heap
+                .get_mut(o)
+                .props
+                .insert(k, Prop::data(v, WRITABLE));
+        } else if !self.create_data_property(o, k, v)? {
+            return self.type_error("Cannot define class field");
+        }
+        Ok(())
+    }
+
+    /// The object collecting a class's private methods.
+    fn private_methods(&mut self, ctor: ObjRef) -> ObjRef {
+        let ff = match &self.heap.get(ctor).kind {
+            Kind::Closure(c) => c.fields.expect("class with private methods"),
+            _ => unreachable!("class constructor"),
+        };
+        if let Kind::Closure(c) = &self.heap.get(ff).kind {
+            if let Some(t) = c.fields {
+                return t;
+            }
+        }
+        let t = self.new_object();
+        if let Kind::Closure(c) = &mut self.heap.get_mut(ff).kind {
+            c.fields = Some(t);
+        }
+        t
+    }
+
+    /// InitializeInstanceElements: private methods, then the fields.
+    fn init_instance(&mut self, ff: ObjRef, this: Value) -> Result<(), Value> {
+        let methods = match &self.heap.get(ff).kind {
+            Kind::Closure(c) => c.fields,
+            _ => None,
+        };
+        if let (Some(t), Value::Obj(o)) = (methods, &this) {
+            for k in self.heap.get(t).props.keys().to_vec() {
+                let p = self.heap.get(t).props.get(&k).cloned();
+                let target = self.heap.get(*o);
+                if target.props.contains(&k) || !target.extensible {
+                    return self.type_error("Cannot add private methods to this object");
+                }
+                if let Some(p) = p {
+                    self.heap.get_mut(*o).props.insert(k, p);
+                }
+            }
+        }
+        self.call(&Value::Obj(ff), this, &[])?;
+        Ok(())
     }
 
     fn set_home(&mut self, f: &Value, home: ObjRef) {
@@ -3218,7 +3416,7 @@ impl Vm {
 
     fn make_arguments(&mut self, args: Vec<Value>, callee: Option<ObjRef>) -> ObjRef {
         let p = self.realm.object_proto;
-        let o = self.heap.alloc(Object::new(Some(p), Kind::Arguments));
+        let o = self.heap.alloc(Object::new(Some(p), Kind::Arguments(None)));
         let n = args.len();
         for (i, v) in args.into_iter().enumerate() {
             self.heap

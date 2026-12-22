@@ -5,7 +5,7 @@
 
 function installMessaging(N, G, D) {
   "use strict";
-  const { I, hidden, define, domError, illegal, fire, EventTarget, MessageEvent, DOMException, defineHandlers, isNode, classes, blobOf } = D;
+  const { I, hidden, define, domError, illegal, fire, EventTarget, MessageEvent, DOMException, defineHandlers, isNode, classes, blobOf, ImageData } = D;
   const { Blob, File } = classes;
   const own = Object.prototype.hasOwnProperty;
 
@@ -125,11 +125,13 @@ function installMessaging(N, G, D) {
     if (v instanceof MessagePort) return s.id;
     if (v instanceof File) return ["File", s.bin, s.type, s.name, s.lastModified];
     if (v instanceof Blob) return ["Blob", s.bin, s.type];
+    if (v instanceof ImageData) return ["ImageData", v.data, s.w, s.colorSpace];
     return null;
   };
   const revive = (tag, a, b, c, d) => {
     if (tag === "MessagePort") return newPort(a);
     if (tag === "Blob") return blobOf(a, b);
+    if (tag === "ImageData") return new ImageData(a, b, undefined, { colorSpace: c });
     if (tag === "File") {
       const f = new File([], c, { type: b, lastModified: d });
       f[I].bin = a;

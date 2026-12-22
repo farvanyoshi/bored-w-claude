@@ -394,7 +394,7 @@ impl Writer {
                 });
                 Node::Array(len)
             }
-            Kind::Ordinary | Kind::Arguments | Kind::Error => {
+            Kind::Ordinary | Kind::Arguments(_) | Kind::Error => {
                 let error = matches!(vm.heap.get(o).kind, Kind::Error);
                 let proto = vm.heap.get(o).proto;
                 if proto.is_some() && proto != Some(vm.realm.object_proto) {
@@ -451,8 +451,11 @@ impl Writer {
         let parts = vm.array_items(d);
         self.nodes.push(Node::Platform(parts.len() as u32));
         for p in &parts {
-            if matches!(p, Value::Obj(_)) {
-                return Err(no_clone(vm, p));
+            // (objects can't nest here, but for the pixels of an ImageData)
+            if let Value::Obj(o) = p {
+                if !matches!(vm.heap.get(*o).kind, Kind::TypedArray(_)) {
+                    return Err(no_clone(vm, p));
+                }
             }
             self.value(vm, p)?;
         }

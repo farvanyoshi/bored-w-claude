@@ -1,0 +1,29 @@
+# The fixed list of popular sites (goal point 3), read by sites.py.
+# Columns, tab-separated: id, category, URL, text the page must show
+# ("|" separates strings, all required, any case), least characters of
+# visible text, least visible links. Change a row only when a site moves.
+google	search	https://www.google.com/search?q=rust+programming+language	Images|memory	500	10
+bing	search	https://www.bing.com/search?q=rust+programming+language	rust-lang.org	500	10
+duckduckgo	search	https://duckduckgo.com/html/?q=rust+programming+language	rust-lang.org	500	10
+bbc	news	https://www.bbc.com/news	BBC|News	1500	30
+apnews	news	https://apnews.com/	World|Politics	1500	30
+npr	news	https://www.npr.org/	NPR|News	1500	30
+cnn	news	https://www.cnn.com/	CNN|World	1500	30
+youtube	video	https://www.youtube.com/watch?v=aqz-KE-bpKQ	Big Buck Bunny|Blender	300	5
+vimeo	video	https://vimeo.com/76979871	Vimeo Player	200	5
+twitch	video	https://www.twitch.tv/directory	Browse|Sort by	300	10
+amazon	shopping	https://www.amazon.com/s?k=usb+cable	results|USB	1000	20
+ebay	shopping	https://www.ebay.com/sch/i.html?_nkw=usb+cable	results|USB	1000	20
+etsy	shopping	https://www.etsy.com/search?q=mug	results|mug	500	20
+wikipedia	docs	https://en.wikipedia.org/wiki/Web_browser	web browser|History	3000	50
+mdn	docs	https://developer.mozilla.org/en-US/docs/Web/HTML	HTML|Reference	1000	30
+python	docs	https://docs.python.org/3/library/functions.html	Built-in Functions|abs(	3000	50
+rust-book	docs	https://doc.rust-lang.org/book/	Foreword|Getting Started	500	20
+github	code	https://github.com/rust-lang/rust	rust-lang|README	500	20
+stackoverflow	code	https://stackoverflow.com/questions/11227809	sorted array|Answer	2000	30
+crates	code	https://crates.io/crates/serde	serde|Documentation	300	5
+hackernews	forum	https://news.ycombinator.com/	Hacker News|comments	1000	50
+lobsters	forum	https://lobste.rs/	Lobsters|comments	1000	30
+reddit	social	https://www.reddit.com/r/rust/	r/rust|This Week in Rust	500	10
+bluesky	social	https://bsky.app/profile/bsky.app	Bluesky|followers	300	5
+mastodon	social	https://mastodon.social/@Mastodon	Mastodon|Followers	300	5
