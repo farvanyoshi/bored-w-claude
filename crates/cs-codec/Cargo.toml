@@ -1,6 +1,6 @@
 [package]
 name = "cs-codec"
-description = "From-scratch codecs: base64, CRC32, Adler32, DEFLATE (inflate + deflate), zlib, gzip, PNG, JPEG, GIF, BMP, WebP"
+description = "From-scratch codecs: base64, CRC32, Adler32, DEFLATE (inflate + deflate), zlib, gzip, Brotli, PNG, JPEG, GIF, BMP, WebP"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

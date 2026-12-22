@@ -33,7 +33,7 @@ fn png_fixtures_match_expected_rgba() {
 }
 
 #[test]
-fn zlib_and_deflate_streams_from_cpython() {
+fn zlib_deflate_and_brotli_streams() {
     let d = dir();
     let text = fs::read(d.join("text.bin")).unwrap();
     for lvl in [1, 6, 9] {
@@ -50,6 +50,14 @@ fn zlib_and_deflate_streams_from_cpython() {
     }
     let g = fs::read(d.join("text.gz")).unwrap();
     assert_eq!(cs_codec::gzip::decompress(&g).unwrap(), text);
+    for name in ["text", "words"] {
+        let want = fs::read(d.join(format!("{name}.bin"))).unwrap();
+        let br = fs::read(d.join(format!("{name}.br"))).unwrap();
+        assert!(
+            cs_codec::brotli::decompress(&br).unwrap() == want,
+            "{name}.br"
+        );
+    }
     // our compressor should be in the same ballpark as zlib -6
     let ours = cs_codec::zlib::compress(&text, 6);
     let theirs = fs::read(d.join("text.l6.zlib")).unwrap();

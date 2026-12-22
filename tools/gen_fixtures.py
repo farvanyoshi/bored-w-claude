@@ -11,6 +11,7 @@ Requires only the standard library (+ ImageMagick `convert` for the
 interlaced variants, skipped if unavailable). The JPEG/GIF/BMP fixtures
 need Pillow, and the WebP ones Pillow and libwebp's tools (`apt-get install
 webp`); `python3 tools/gen_fixtures.py webp` regenerates only the WebP ones.
+The Brotli ones need the `brotli` module (`pip install brotli`).
 """
 import os, struct, sys, zlib, gzip, subprocess, shutil
 
@@ -144,8 +145,32 @@ def main():
     open(f"{OUT}/text.gz", "wb").write(gzip.compress(text, 9))
     print("fixtures written to", os.path.normpath(OUT))
 
+def brotli_fixtures():
+    """text.br, and words.br: static dictionary words under many transforms."""
+    try:
+        import brotli
+    except ImportError:
+        print("no brotli module; skipping the Brotli fixtures")
+        return
+    text = open(f"{OUT}/text.bin", "rb").read()
+    open(f"{OUT}/text.br", "wb").write(brotli.compress(text, quality=5))
+    words = open(f"{OUT}/../../../crates/cs-codec/src/brotli_dictionary.bin", "rb").read()
+    bits = [10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5]
+    out, start = [], 0
+    for n, b in enumerate(bits, 4):
+        for i in range(24):
+            at = start + n * (i * 37 % (1 << b))
+            w = words[at:at + n]
+            w = [w, w.capitalize(), w.upper(), w[1:], w[:-1], w[2:], w[:-3], w][i % 8]
+            out.append(w + [b" ", b", ", b'="', b" of ", b"\n"][i % 5])
+        start += n << b
+    text = b"".join(out)
+    open(f"{OUT}/words.bin", "wb").write(text)
+    open(f"{OUT}/words.br", "wb").write(brotli.compress(text))
+
 if __name__ == "__main__" and sys.argv[1:] != ["webp"]:
     main()
+    brotli_fixtures()
 
 
 def pil_fixtures():
