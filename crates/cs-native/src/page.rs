@@ -24,6 +24,7 @@ use cs_net::url::Url;
 use cs_paint::{PaintOptions, Raster};
 
 use crate::anim::{Animation, Player, FRAME_BUDGET};
+use crate::geometry::Geometry;
 use crate::webfont::{self, WebFonts};
 use crate::Decoder;
 
@@ -37,6 +38,8 @@ const MAX_CONTAINER_PASSES: usize = 4;
 pub(crate) enum Res {
     Sheet(usize),
     Image(String),
+    /// A `<link rel=preload as=style>`, fetched only to say when it is in.
+    Preload(NodeId),
     /// A web font file.
     Font(String),
     Script(NodeId),
@@ -606,6 +609,13 @@ pub(crate) struct Page {
     /// Text mode: the width of a character (CSS px).
     pub text_cell: Option<f32>,
     pub layout: LayoutResult,
+    /// `layout` indexed by element, made when first asked for.
+    geometry: Option<Geometry>,
+    /// `<link>`s that finished loading (true) or failed, for the tab to
+    /// fire their `load` and `error` events.
+    pub link_events: Vec<(NodeId, bool)>,
+    /// Links already preloaded or refused.
+    linked: HashSet<NodeId>,
     pub images: HashMap<String, Img>,
     /// Animated images by URL: one player for every use of the image.
     pub anims: HashMap<String, Player>,
@@ -845,12 +855,19 @@ impl Page {
             url,
             base,
             doc,
-            cascade: Cascade::new(),
+            cascade: if scripting {
+                Cascade::with_scripting()
+            } else {
+                Cascade::new()
+            },
             sheets: Vec::new(),
             sheets_dirty: true,
             styles: None,
             text_cell: None,
             layout: LayoutResult::empty(),
+            geometry: None,
+            link_events: Vec::new(),
+            linked: HashSet::new(),
             images: HashMap::new(),
             anims: HashMap::new(),
             img_nodes: HashMap::new(),
@@ -1073,6 +1090,10 @@ impl Page {
                 "link" => {
                     let rel = self.doc.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
                     let rels: Vec<&str> = rel.split_whitespace().collect();
+                    if rels.contains(&"preload") {
+                        self.preload_style(n, fetcher);
+                        continue;
+                    }
                     if !rels.contains(&"stylesheet")
                         || rels.contains(&"alternate")
                         || self.doc.attr(n, "disabled").is_some()
@@ -1086,6 +1107,9 @@ impl Page {
                         continue;
                     };
                     if !self.may_load(&u) {
+                        if self.linked.len() < MAX_SHEETS && self.linked.insert(n) {
+                            self.link_events.push((n, false));
+                        }
                         continue;
                     }
                     let media = self.doc.attr(n, "media").map(str::to_string);
@@ -1153,6 +1177,23 @@ impl Page {
         if changed {
             self.sheets_dirty = true;
             self.style_dirty = true;
+        }
+    }
+
+    /// Pages load styles late with `<link rel=preload as=style>` and turn
+    /// it into a stylesheet from its `load` handler.
+    fn preload_style(&mut self, n: NodeId, fetcher: &Fetcher) {
+        let style = self.doc.attr(n, "as") == Some("style");
+        let Some(Ok(u)) = self.doc.attr(n, "href").map(|h| self.base.join(h.trim())) else {
+            return;
+        };
+        if !style || self.linked.len() >= MAX_SHEETS || !self.linked.insert(n) {
+            return;
+        }
+        if self.may_load(&u) {
+            self.submit(fetcher, css_request(u), Res::Preload(n));
+        } else {
+            self.link_events.push((n, false));
         }
     }
 
@@ -1323,6 +1364,7 @@ impl Page {
                     Res::Font(u) => u.clone(),
                     Res::Script(n) => self.doc.attr(*n, "src").unwrap_or("").to_string(),
                     Res::Module(u, _) => u.clone(),
+                    Res::Preload(n) => self.doc.attr(*n, "href").unwrap_or("").to_string(),
                 }
             )),
             _ => None,
@@ -1355,12 +1397,19 @@ impl Page {
                     _ => None,
                 };
                 if let Some(s) = self.sheets.get_mut(i) {
+                    if let Some(n) = s.node.filter(|&n| !s.is_import && self.doc.is(n, "link")) {
+                        self.link_events.push((n, css.is_some()));
+                    }
                     s.css = css;
                     s.pending = false;
                 }
                 self.scan_imports(i, fetcher);
                 self.sheets_dirty = true;
                 self.style_dirty = true;
+            }
+            Res::Preload(n) => {
+                let ok = result.is_ok_and(|r| r.ok());
+                self.link_events.push((n, ok));
             }
             Res::Font(url) => match result {
                 Ok(r) if r.ok() => {
@@ -1670,6 +1719,7 @@ impl Page {
         self.layout = cs_layout::layout(&self.doc, styles, &fonts, &state, vw, vh);
         self.layout.apply_scroll(&mut self.scroll_offsets);
         self.moves += 1;
+        self.geometry = None;
         self.layout_dirty = false;
         self.paint_dirty = true;
         self.clamp_scroll(vw, vh);
@@ -1735,11 +1785,21 @@ impl Page {
         self.scroll_offsets.insert(n, to);
         self.layout.apply_scroll(&mut self.scroll_offsets);
         self.moves += 1;
+        self.geometry = None;
         self.paint_dirty = true;
         if !self.scrolled_elements.contains(&n) && self.scrolled_elements.len() < 1024 {
             self.scrolled_elements.push(n);
         }
         true
+    }
+
+    /// The fragments by element, and the layout they are in.
+    pub fn geometry(&mut self) -> (&Geometry, &LayoutResult) {
+        let layout = &self.layout;
+        (
+            self.geometry.get_or_insert_with(|| Geometry::new(layout)),
+            layout,
+        )
     }
 
     pub fn max_scroll(&self, vw: f32, vh: f32) -> (f32, f32) {

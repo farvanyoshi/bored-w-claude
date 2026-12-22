@@ -296,6 +296,7 @@ impl TabCore {
                 }
             }
         }
+        self.pump_links();
         self.pump_modules();
         self.run_ready_scripts();
         self.check_ready_states();
@@ -423,6 +424,21 @@ impl TabCore {
                 self.pump_modules();
             }
             ScriptKind::Classic | ScriptKind::Other => {}
+        }
+    }
+
+    /// Fire `load` and `error` at `<link>`s that finished. Loaders of
+    /// late CSS chunks wait for these before they go on.
+    fn pump_links(&mut self) {
+        let done = self
+            .page
+            .as_mut()
+            .map(|p| std::mem::take(&mut p.link_events));
+        for (n, ok) in done.unwrap_or_default() {
+            let ty = if ok { "load" } else { "error" };
+            if self.js_wants(ty) {
+                self.js_task(|js| js.simple(Some(n), ty, false, false));
+            }
         }
     }
 
@@ -683,6 +699,13 @@ impl TabCore {
     /// When timers, animation frames or observers need the tab next.
     pub(super) fn js_wakeup(&self) -> Option<Instant> {
         let js = self.js.as_ref()?;
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| !p.link_events.is_empty())
+        {
+            return Some(Instant::now());
+        }
         if js.modules_pending || js.requests_ready() {
             // for pump_modules or pump_requests
             return Some(Instant::now());
