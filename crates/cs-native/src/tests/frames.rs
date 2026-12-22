@@ -902,3 +902,20 @@ fn attachments_in_frames() {
     assert_eq!(h.frame(&[1], "stays"), "1");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Blending and filters on a frame's root stop at the edges of the frame.
+#[test]
+fn effects_stay_in_their_frame() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<body style="margin:0;background:#ff0"><style>iframe { position:absolute; top:50px; width:100px; height:100px; border:0 }</style>
+<iframe style="left:0" srcdoc="<html style='filter:invert(1)'><body style='margin:0;background:#f00'>"></iframe>
+<iframe style="left:200px" srcdoc="<body style='margin:0'><div style='height:50px;background:#0ff;mix-blend-mode:multiply'>"></iframe>"#,
+    )]);
+    h.wait("both frames", |h| h.core.borrow().is_settled());
+    assert_eq!(h.pixel(50, 20), [255, 255, 0]);
+    assert_eq!(h.pixel(150, 100), [255, 255, 0]);
+    // not multiplied with the page's yellow
+    assert_eq!(h.pixel(250, 75), [0, 255, 255]);
+    assert_eq!(h.pixel(250, 125), [255, 255, 0]);
+}

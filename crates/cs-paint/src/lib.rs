@@ -422,11 +422,14 @@ fn paint_with(
     let (fw, fh) = (frame.width as f32, frame.height as f32);
     let mut canvas = Canvas::new(frame);
     canvas.clear(Color::rgba(canvas_bg.r, canvas_bg.g, canvas_bg.b, 255));
-    paint_at(layout, canvas, o, (0.0, 0.0), (fw, fh), 1.0, text)
+    let mut budget = effects::group_budget(fw as usize * fh as usize);
+    let work = (&mut budget, 0, true);
+    paint_at(layout, canvas, o, (0.0, 0.0), (fw, fh), 1.0, text, work)
 }
 
 /// Paint `layout` with its viewport's corner at `off` (CSS px) of a canvas
-/// of `size` device pixels.
+/// of `size` device pixels. Its effects may cost `budget`, at `depth` layers;
+/// filters on its root need the canvas to be its own (`own`).
 fn paint_at(
     layout: &LayoutResult,
     canvas: Canvas,
@@ -435,6 +438,7 @@ fn paint_at(
     size: (f32, f32),
     alpha: f32,
     text: Option<TextSink>,
+    (budget, depth, own): (&mut usize, u8, bool),
 ) -> Option<TextSink> {
     let Some(root) = &layout.root else {
         return text;
@@ -452,8 +456,8 @@ fn paint_at(
         text,
         root: std::ptr::from_ref(root),
         blends: effects::any_blend(root),
-        budget: effects::group_budget(fw as usize * fh as usize),
-        depth: 0,
+        budget: *budget,
+        depth,
     };
     p.context(
         root,
@@ -463,7 +467,8 @@ fn paint_at(
         },
         None,
     );
-    if p.text.is_none() {
+    *budget = p.budget;
+    if own && p.text.is_none() {
         let filters = p.root_filters(root);
         cs_gfx::filter::apply(p.canvas.frame, &filters, cs_gfx::filter::Edge::Mirror);
     }
@@ -1699,16 +1704,46 @@ impl<'a, 'c> Painter<'a, 'c> {
         let save = self.canvas.begin_rounded_clip(cb, rx, ry);
         let size = (self.fw, self.fh);
         let canvas = &mut self.canvas;
+        let budget = &mut self.budget;
+        let depth = self.depth + 1;
         let mut text = self.text.take();
         let mut painted = false;
         frames(n, scale, &mut |layout, o| {
             painted = true;
-            let mut c = canvas.nested(clip);
-            if layout.background_node.is_some() {
-                c.fill_rect(cb, col(layout.canvas_background, st.alpha));
-            }
+            let bg = layout.background_node.is_some();
+            let bg = bg.then(|| col(layout.canvas_background, st.alpha));
             let off = (cb.x / scale, cb.y / scale);
-            text = paint_at(layout, c, o, off, size, st.alpha, text.take());
+            // blending and filters on its root stop at the frame's edges
+            let area = canvas.clip().intersect(&clip);
+            let layer = layout.root.as_ref().filter(|_| text.is_none());
+            let layer = layer.and_then(|r| effects::frame_layer(r, area, budget, depth));
+            if let Some(mut layer) = layer {
+                let (x, y) = (area.x as f32, area.y as f32);
+                let mut c = layer.canvas();
+                if let Some(bg) = bg {
+                    c.fill_rect(RectF::new(cb.x - x, cb.y - y, cb.w, cb.h), bg);
+                }
+                let off = (off.0 - x / scale, off.1 - y / scale);
+                let size = (area.w as f32, area.h as f32);
+                paint_at(
+                    layout,
+                    c,
+                    o,
+                    off,
+                    size,
+                    st.alpha,
+                    None,
+                    (budget, depth, true),
+                );
+                canvas.composite(&layer, 1.0, None);
+                return;
+            }
+            let mut c = canvas.nested(clip);
+            if let Some(bg) = bg {
+                c.fill_rect(cb, bg);
+            }
+            let work = (&mut *budget, depth, false);
+            text = paint_at(layout, c, o, off, size, st.alpha, text.take(), work);
         });
         self.text = text;
         self.canvas.end_rounded_clip(save);

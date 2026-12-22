@@ -30,6 +30,26 @@ pub(crate) fn group_budget(pixels: usize) -> usize {
     pixels.saturating_mul(24).max(32 << 20)
 }
 
+/// The layer that the page of a frame needs, if it blends or its `root` has a
+/// filter and there is budget for it. It covers `area` of the canvas.
+pub(crate) fn frame_layer(
+    root: &Fragment,
+    area: cs_api::Rect,
+    budget: &mut usize,
+    depth: u8,
+) -> Option<Layer> {
+    if root.style.filter.is_empty() && !any_blend(root) {
+        return None;
+    }
+    let pixels = area.w.max(0) as usize * area.h.max(0) as usize;
+    let cost = pixels.saturating_mul(2 + root.style.filter.len().min(MAX_FILTERS));
+    if cost > *budget || depth >= MAX_GROUP_DEPTH || cs_mem::would_exceed(pixels * 16) {
+        return None;
+    }
+    *budget -= cost;
+    Layer::new(area)
+}
+
 /// Does `f` paint as a stacking context of its own because of an effect?
 pub(crate) fn has_effects(f: &Fragment) -> bool {
     let s = &f.style;
