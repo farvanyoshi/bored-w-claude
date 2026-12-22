@@ -4016,6 +4016,71 @@ fn svg_dom_animated_lengths_view_box_and_transform_list() {
     assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,null");
 }
 
+/// Text mode: text comes as runs on the cell grid, follows edits, zoom and
+/// resizing, and goes back to pixels when turned off.
+#[test]
+fn text_mode_reports_text_and_can_be_left() {
+    let mut h = H::open(&[(
+        "a.html",
+        "<style>@font-face { font-family: web; src: url(web.woff2) }</style>\
+         <body style='margin:0;background:#fff;font-family:web'><h1 style='margin:0'>Title</h1>\
+         <table cellspacing=0><tr><td>ab<td>cd</table><input id=i value=typed>\
+         <script>i.focus()</script>",
+    )]);
+    let cells = cs_api::TextCells {
+        width: 10,
+        height: 20,
+        char_width: |_| 1,
+    };
+    // the heading's black pixels
+    let dark = |h: &H| {
+        let f = h.tab.frame();
+        let top = f.pixels.chunks(4).take(800 * 30);
+        top.filter(|p| p[2] < 80).count()
+    };
+    let find = |h: &H, t: &str| {
+        h.tab
+            .text_runs()
+            .iter()
+            .find(|r| r.text.trim() == t)
+            .cloned()
+    };
+    assert!(h.tab.text_runs().is_empty());
+    let drawn = dark(&h);
+    h.tab.set_text_cells(Some(cells));
+    h.wait("text", |h| find(h, "Title").is_some());
+    assert!(!h.tab.take_damage().is_empty());
+    assert!(dark(&h) == 0, "the glyphs are not in the frame");
+    let t = find(&h, "Title").unwrap();
+    assert_eq!((t.x, t.y, t.bold), (0.0, 0.0, true));
+    // cells of a table do not run together
+    let (a, b) = (find(&h, "ab").unwrap(), find(&h, "cd").unwrap());
+    assert!(b.x >= a.x + 30.0, "{} {}", a.x, b.x);
+    // the caret, after the text of the focused field
+    let caret = h
+        .tab
+        .text_runs()
+        .iter()
+        .find(|r| r.reverse)
+        .cloned()
+        .unwrap();
+    let field = find(&h, "typed").unwrap();
+    assert_eq!((caret.x, caret.y), (field.x + 50.0, field.y));
+    h.tab.insert_text("!");
+    h.wait("the edit", |h| find(h, "typed!").is_some());
+    // zoomed text still fits the cells
+    h.tab.set_zoom(2.0);
+    h.wait("zoom", |h| {
+        find(h, "typed!").is_some_and(|r| r.y != field.y)
+    });
+    let (a, b) = (find(&h, "ab").unwrap(), find(&h, "cd").unwrap());
+    assert!(b.x >= a.x + 30.0 && b.x < a.x + 60.0, "{} {}", a.x, b.x);
+    h.tab.set_zoom(1.0);
+    h.tab.set_text_cells(None);
+    h.wait("pixels", |h| dark(h) > drawn / 2);
+    assert!(h.tab.text_runs().is_empty());
+}
+
 // --------------------------------------------------------------- web fonts
 
 const SCRIPT_FONT: &[u8] = include_bytes!("../../../tests/golden/fonts/script-small.woff");
@@ -4216,4 +4281,35 @@ fn pages_use_the_http_cache() {
     }
     let bad = "try { new Request('/', {cache: 'x'}); 'no error' } catch (e) { e.name }";
     assert_eq!(h.js(bad), "TypeError");
+}
+
+/// Text that changes leaves the styles alone, except where a style sheet
+/// can tell (`:empty`, the text of `<style>`); the layout follows always.
+#[test]
+fn text_changes_and_styles() {
+    let page = |css: &str| {
+        format!(
+            "<!doctype html><style id=s>{css}</style><p id=p>one</p><div id=d></div>\
+             <script>const $=i=>document.getElementById(i),w=()=>getComputedStyle($('d')).color;\
+             const h=()=>$('p').offsetHeight</script>"
+        )
+    };
+    let plain = page("p{font:20px/20px serif;width:100px}");
+    let mut h = H::open(&[("a.html", &plain)]);
+    h.js("h()");
+    cs_css::stats::reset();
+    assert_eq!(
+        h.js("$('p').firstChild.data='some words that need several lines'; h() > 20"),
+        "true"
+    );
+    assert_eq!(h.js("$('p').textContent='x'; h()"), "20");
+    assert_eq!(cs_css::stats::elements_styled(), 0, "no restyle");
+    h.js("$('s').firstChild.data='div{color:rgb(1,2,3)}'");
+    assert_eq!(h.js("w()"), "rgb(1, 2, 3)");
+
+    let empty = page("div:not(:empty){color:rgb(0,255,0)}");
+    let mut h = H::open(&[("a.html", &empty)]);
+    let was = h.js("w()");
+    assert_eq!(h.js("$('d').append('x'); w()"), "rgb(0, 255, 0)");
+    assert_eq!(h.js("$('d').firstChild.data=''; w()"), was);
 }

@@ -390,3 +390,76 @@ fn supports_the_new_features() {
         assert_eq!(supports_declaration(name, value), want, "{name}: {value}");
     }
 }
+
+fn ids(doc: &Document, m: &StyleMap, ids: &[&str]) -> Vec<Arc<ComputedStyle>> {
+    let of = |i: &&str| m.get(doc.get_element_by_id(i).unwrap()).unwrap().clone();
+    ids.iter().map(of).collect()
+}
+
+/// Equal elements share a style, also from one pass to the next.
+#[test]
+fn styles_are_shared_and_kept() {
+    let html = "<ul><li id=a>1<li id=b>2<li id=c class=x>3<li id=d style=color:red>4\
+                <li id=e style=color:red>5</ul><ol><li id=f>6</ol>";
+    let mut doc = cs_html::parse_document(html, false);
+    let ctx = MediaContext::default();
+    let mut c = Cascade::new();
+    c.add_author_sheet(".x{color:lime} .y li{color:blue}", &|u| u.into(), &ctx);
+    let state = ElementState::default();
+    let all = ["a", "b", "c", "d", "e", "f"];
+    let m = c.compute(&doc, &ctx, &state);
+    let before = ids(&doc, &m, &all);
+    assert!(Arc::ptr_eq(&before[0], &before[1]));
+    assert!(Arc::ptr_eq(&before[3], &before[4]));
+    assert_eq!((before[2].color, before[3].color), (LIME, RED));
+    // the parent's style differs
+    assert!(!Arc::ptr_eq(&before[0], &before[5]));
+
+    crate::stats::reset();
+    let b = doc.get_element_by_id("b").unwrap();
+    doc.set_attr(b, "class", "x");
+    let after = ids(&doc, &c.compute(&doc, &ctx, &state), &all);
+    assert_eq!(crate::stats::styles_built(), 0, "li.x was known already");
+    for i in [0, 2, 3, 4, 5] {
+        assert!(Arc::ptr_eq(&before[i], &after[i]), "{}", all[i]);
+    }
+    assert!(Arc::ptr_eq(&after[1], &after[2]));
+
+    // a class on an ancestor that a selector asks for
+    let ul = doc.parent(b).unwrap();
+    doc.set_attr(ul, "class", "y");
+    let after = ids(&doc, &c.compute(&doc, &ctx, &state), &all);
+    assert_eq!((after[0].color, after[1].color), (BLUE, BLUE));
+    assert_ne!(after[5].color, BLUE);
+
+    // another viewport: nothing old may stay
+    let wide = MediaContext {
+        width: 999.0,
+        ..ctx
+    };
+    let li = c.compute(&doc, &wide, &state);
+    assert!(!Arc::ptr_eq(&ids(&doc, &li, &all)[0], &after[0]));
+}
+
+/// The ancestor filter rules out no selector that matches.
+#[test]
+fn ancestors_beyond_siblings() {
+    let body = "<div class=a><p>1</p><section><b>2</b><i id=t>3</i></section></div>";
+    for sel in [
+        ".a p ~ section b + i",
+        ".a > p + section > i",
+        "DIV.a I",
+        ":is(.a, .z) i",
+        ":is(b, i):last-child",
+        ":where(#t)",
+        ":is(:is(i, u), .q)",
+        "html body .a i",
+    ] {
+        let s = style_of(&format!("{sel}{{color:lime}}"), body, &[]);
+        assert_eq!(s.color, LIME, "{sel}");
+    }
+    for sel in [".b i", "p i", ":is(.b) i", "#x i"] {
+        let s = style_of(&format!("{sel}{{color:lime}}"), body, &[]);
+        assert_ne!(s.color, LIME, "{sel}");
+    }
+}

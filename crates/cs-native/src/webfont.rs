@@ -338,9 +338,10 @@ impl WebFonts {
         changed
     }
 
-    /// The fonts to lay out and paint the page with.
+    /// The fonts to lay out and paint the page with: in text mode always
+    /// `system`, whose characters are the terminal's.
     pub fn db(&mut self, system: &Arc<FontDb>) -> Arc<FontDb> {
-        if self.rules.is_empty() {
+        if self.rules.is_empty() || system.grid_line().is_some() {
             return system.clone();
         }
         if let Some(db) = &self.db {

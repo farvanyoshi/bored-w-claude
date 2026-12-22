@@ -38,6 +38,10 @@ the full software stack. Inspired by
 > current state, how to set up an identical environment, and a step-by-step
 > plan for everything left to do.
 
+## Installing
+
+One command, on Linux and macOS: see [`docs/install.md`](docs/install.md).
+
 ## Building
 
 Requirements: Rust (rustup installs the version pinned in
@@ -396,7 +400,7 @@ cellsurf --demo                                                  # terminal self
 cargo test --workspace                 # unit + pty end-to-end tests (needs CEF)
 cargo test --workspace --exclude cs-cef --no-default-features   # the same without Chromium, as CI runs it
 cargo test -p kelp                     # JS engine: tests/js/*.js and the tests/modules graph (also under GC stress) + the test262 runner's own tests
-CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the three Chromium e2e tests
+CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the four Chromium e2e tests
 python3 tools/gen_fixtures.py          # regenerate codec fixtures
 ```
 

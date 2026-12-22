@@ -17,6 +17,7 @@ mod storage;
 mod tab;
 #[cfg(test)]
 mod tests;
+mod textruns;
 mod webfont;
 
 // tests of the memory budget (F9) need heap bytes counted

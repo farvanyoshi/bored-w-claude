@@ -651,6 +651,34 @@ mod tests {
     }
 
     use super::*;
+    /// Text changes count apart from those that styles depend on.
+    #[test]
+    fn structure_and_empties() {
+        let mut d = Document::new();
+        let p = d.create_element("p", Namespace::Html, vec![]);
+        d.append_child(ROOT, p);
+        let style = d.create_element("style", Namespace::Html, vec![]);
+        d.append_child(ROOT, style);
+        let (a, b) = (d.create_text("a"), d.create_text("b"));
+        // (structure, empties) changed by a step
+        let mut step = |f: &dyn Fn(&mut Document)| {
+            let was = (d.version, d.structure, d.empties);
+            f(&mut d);
+            assert!(d.version > was.0);
+            (d.structure > was.1, d.empties > was.2)
+        };
+        assert_eq!(step(&|d| d.append_child(p, a)), (false, true));
+        assert_eq!(step(&|d| d.append_child(p, b)), (false, false));
+        assert_eq!(step(&|d| d.set_text(a, "c")), (false, false));
+        assert_eq!(step(&|d| d.append_text(a, "d")), (false, false));
+        assert_eq!(step(&|d| d.set_text(a, "")), (false, true));
+        assert_eq!(step(&|d| d.detach(b)), (false, true));
+        assert_eq!(step(&|d| d.set_attr(p, "class", "x")), (true, false));
+        assert_eq!(step(&|d| d.append_child(style, b)), (true, true));
+        assert_eq!(step(&|d| d.set_text(b, "p{}")), (true, false));
+        assert_eq!(step(&|d| d.detach(p)), (true, false));
+    }
+
     #[test]
     fn tree_ops() {
         let mut d = Document::new();

@@ -18,7 +18,37 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// (name, unit, ceiling)
-const BUDGETS: &[(&str, &str, f64)] = &[];
+const BUDGETS: &[(&str, &str, f64)] = &[
+    // code and data of the binary, without symbols
+    ("binary", "MiB", 10.0),
+    // the start page: complete on screen, and CPU time until it quits
+    ("startup", "ms", 500.0),
+    ("startup-cpu", "ms", 400.0),
+    ("startup-memory", "MiB", 50.0),
+    // an article of 3,000 elements
+    ("load", "ms", 600.0),
+    ("load-memory", "MiB", 60.0),
+    ("load-bytes/kitty", "KiB", 260.0),
+    ("load-bytes/sixel", "KiB", 540.0),
+    ("load-bytes/iterm2", "KiB", 310.0),
+    ("load-bytes/blocks", "KiB", 20.0),
+    // one wheel notch
+    ("scroll/kitty", "ms", 80.0),
+    ("scroll/sixel", "ms", 100.0),
+    ("scroll/iterm2", "ms", 80.0),
+    ("scroll/blocks", "ms", 60.0),
+    ("scroll-bytes/kitty", "KiB", 250.0),
+    ("scroll-bytes/sixel", "KiB", 580.0),
+    ("scroll-bytes/iterm2", "KiB", 290.0),
+    ("scroll-bytes/blocks", "KiB", 13.0),
+    // nothing going on
+    ("idle-cpu", "ms/s", 3.0),
+    ("idle-wakeups", "/s", 5.0),
+    // 12,000 elements, 1,500 rules; then one word changes
+    ("app-load", "ms", 900.0),
+    ("app-change", "ms", 250.0),
+    ("app-memory", "MiB", 110.0),
+];
 
 const COLS: u16 = 120;
 const ROWS: u16 = 40;
@@ -26,11 +56,14 @@ const CW: u16 = 10;
 const CH: u16 = 20;
 /// Ends every frame the shell draws (synchronized output off).
 const FRAME_END: &[u8] = b"\x1b[?2026l";
+/// Starts a tile of the page (the probe sends a query, `a=q`).
+const KITTY_TILE: &[u8] = b"\x1b_Ga=T";
 
 struct Term {
     master: std::fs::File,
     child: Child,
     started: Instant,
+    last: Duration,
     raw: Vec<u8>,
     answered: bool,
 }
@@ -88,6 +121,7 @@ impl Term {
             master: unsafe { std::fs::File::from_raw_fd(master) },
             child,
             started,
+            last: Duration::ZERO,
             raw: Vec::new(),
             answered: false,
         }
@@ -136,9 +170,13 @@ impl Term {
         }
     }
 
-    /// Read until nothing arrives for `d`.
-    fn quiet(&mut self, d: Duration) {
-        while self.read(d) {}
+    /// Read until nothing arrives for `d`. Returns how long after the start
+    /// the last output came (ms).
+    fn quiet(&mut self, d: Duration) -> f64 {
+        while self.read(d) {
+            self.last = self.started.elapsed();
+        }
+        self.last.as_secs_f64() * 1e3
     }
 
     /// Send input and time the frame it leads to; (ms, bytes).
@@ -295,9 +333,8 @@ fn budgets_hold() {
     let (mut wall, mut cpu, mut peak) = (vec![], vec![], vec![]);
     for _ in 0..5 {
         let mut t = Term::spawn("kitty", "", &home);
-        t.frame_with(0, b"\x1b_G");
-        wall.push(t.started.elapsed().as_secs_f64() * 1e3);
-        t.quiet(settle);
+        t.frame_with(0, KITTY_TILE);
+        wall.push(t.quiet(settle));
         let u = t.quit();
         cpu.push(u.cpu_ms);
         peak.push(u.peak_mib);
@@ -310,8 +347,7 @@ fn budgets_hold() {
     for protocol in ["kitty", "sixel", "iterm2", "blocks"] {
         let mut t = Term::spawn(protocol, &article, &home);
         t.frame_with(0, b"READY");
-        let load = t.started.elapsed().as_secs_f64() * 1e3;
-        t.quiet(settle);
+        let load = t.quiet(settle);
         got.push((
             format!("load-bytes/{protocol}"),
             t.raw.len() as f64 / 1024.0,
@@ -337,8 +373,7 @@ fn budgets_hold() {
     // the application: load it, then change one word at a time
     let mut t = Term::spawn("kitty", &application, &home);
     t.frame_with(0, b"READY");
-    got.push(("app-load".into(), t.started.elapsed().as_secs_f64() * 1e3));
-    t.quiet(settle);
+    got.push(("app-load".into(), t.quiet(settle)));
     let mut ms = Vec::new();
     for _ in 0..9 {
         t.send(b"\x1b[<0;900;500M");

@@ -23,14 +23,21 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("js/tree", include_str!("../../../bench/js/tree.js")),
 ];
 
-/// Pages of `tests/differential` loaded whole, with their scripts.
+/// Pages loaded whole, with their scripts.
 const PAGES: &[(&str, &str)] = &[
-    ("page/dom-forms", "dom/forms.html"),
-    ("page/dom-innerhtml", "dom/innerhtml.html"),
-    ("page/js-json", "js/json.html"),
-    ("page/js-regexp", "js/regexp.html"),
-    ("page/layout-floats", "layout/floats.html"),
-    ("page/layout-table", "layout/table.html"),
+    ("page/changes", "bench/page/changes.html"),
+    ("page/dom-forms", "tests/differential/dom/forms.html"),
+    (
+        "page/dom-innerhtml",
+        "tests/differential/dom/innerhtml.html",
+    ),
+    ("page/js-json", "tests/differential/js/json.html"),
+    ("page/js-regexp", "tests/differential/js/regexp.html"),
+    (
+        "page/layout-floats",
+        "tests/differential/layout/floats.html",
+    ),
+    ("page/layout-table", "tests/differential/layout/table.html"),
 ];
 
 /// Every benchmark, in the order `cs-bench run` prints them.
@@ -158,11 +165,11 @@ fn layout_job(html: String) -> Result<Job, String> {
     }))
 }
 
-/// Load a page from `tests/differential` through the native engine until it
+/// Load a page of the repository through the native engine until it
 /// is settled: parse, scripts, cascade, layout.
 fn page_job(file: &'static str) -> Result<Job, String> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/differential")
+        .join("../..")
         .join(file);
     let path = path
         .canonicalize()
