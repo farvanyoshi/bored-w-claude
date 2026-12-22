@@ -64,6 +64,7 @@ pub(crate) fn end_line(
             text: "…".into(),
             deco: Default::default(),
             text_node: None,
+            before: None,
         },
         rect,
     ));
