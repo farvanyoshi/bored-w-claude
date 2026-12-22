@@ -2,6 +2,7 @@
 //! routing, overlays (hints, menus, dialogs, console) and the frame loop.
 //! It only talks to page engines through the `cs_api` traits.
 
+mod dialogs;
 mod guard;
 mod hints;
 mod lineedit;
@@ -9,13 +10,16 @@ pub mod overlay;
 pub mod store;
 mod view;
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use cs_api::{
     CursorShape, DialogKind, DialogRequest, DialogResponse, Engine, HintKind, HintTarget, Key,
-    KeyInput, LogLevel, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent,
-    Viewport,
+    KeyInput, LogLevel, Modifiers, MouseButton, MouseInput, MouseKind, Permission, Rect, Tab,
+    TabEvent, Viewport,
 };
 use cs_term::color::ColorDepth;
 use cs_term::input::Event;
@@ -26,6 +30,7 @@ use cs_term::width::{str_width, truncate};
 
 use crate::args::fixup_url;
 use crate::session::{Session, SessionEvent};
+use dialogs::{Area, Asked, Asker, Decisions, Dialog, Outcome};
 use lineedit::{EditResult, LineEdit};
 use overlay::{theme, CellRect, Hit, Line, Overlay};
 use store::{Bookmarks, Config, History};
@@ -45,6 +50,8 @@ pub struct ShellOptions {
     pub zoom: f32,
     pub scale: Option<f32>,
     pub homepage: String,
+    /// Remember between runs what sites may use.
+    pub remember: bool,
 }
 
 struct TabEntry {
@@ -63,10 +70,9 @@ struct TabEntry {
     gesture: guard::Gesture,
     /// A page opened it, so its page may close it.
     by_page: bool,
-    /// Dialogs its pages have shown.
-    dialogs: u32,
-    /// The site whose dialogs the user doesn't want to see any more.
-    muted: Option<String>,
+    asked: Rc<RefCell<Asked>>,
+    /// What the user let sites use, or not, until the tab leaves the site.
+    answers: Vec<(String, Permission, bool)>,
 }
 
 impl TabEntry {
@@ -86,8 +92,8 @@ impl TabEntry {
             console: VecDeque::new(),
             gesture: guard::Gesture::default(),
             by_page: false,
-            dialogs: 0,
-            muted: None,
+            asked: Rc::default(),
+            answers: Vec::new(),
         }
     }
 
@@ -130,8 +136,16 @@ enum MenuAction {
     BookmarkPage,
     OtherEngine,
     ViewSource,
-    DeleteBookmark(usize),
+    /// Of the list that the menu shows.
+    Delete(usize),
     Close,
+}
+
+/// Lists whose items `x` deletes.
+#[derive(Clone, Copy, PartialEq)]
+enum List {
+    Bookmarks,
+    Permissions,
 }
 
 struct Menu {
@@ -140,7 +154,7 @@ struct Menu {
     selected: usize,
     /// Anchor cell (top-left) — None = centered.
     anchor: Option<(u32, u32)>,
-    is_bookmarks: bool,
+    list: Option<List>,
     scroll: usize,
 }
 
@@ -163,21 +177,6 @@ enum Prompt {
     Command(LineEdit),
 }
 
-struct Dialog {
-    req: DialogRequest,
-    edit: LineEdit,
-}
-
-impl Dialog {
-    /// Whether the answer is text.
-    fn is_typed(&self) -> bool {
-        matches!(
-            self.req.kind,
-            DialogKind::Prompt { .. } | DialogKind::Password
-        )
-    }
-}
-
 struct Console {
     open: bool,
     edit: LineEdit,
@@ -196,7 +195,8 @@ struct MouseState {
 }
 
 pub struct Shell {
-    session: Session,
+    session: Rc<RefCell<Session>>,
+    asker: Rc<Asker>,
     engines: Vec<Box<dyn Engine>>,
     make_engine: Box<dyn FnMut(&str) -> Result<Box<dyn Engine>, String>>,
     default_engine: String,
@@ -215,6 +215,10 @@ pub struct Shell {
     hints: Option<HintState>,
     menu: Option<Menu>,
     dialogs: VecDeque<(usize, Dialog)>,
+    decisions: Decisions,
+    /// Where the file picker starts.
+    folder: PathBuf,
+    last_notification: Option<Instant>,
     console: Console,
     help: bool,
     message: Option<(String, Instant, bool)>,
@@ -350,9 +354,12 @@ impl Shell {
         session.set_graphics_teardown(&renderer.teardown_bytes());
         let bookmarks = Bookmarks::load();
         let default_engine = engine.name().to_string();
+        let session = Rc::new(RefCell::new(session));
+        let decided = crate::paths::data_dir().join("permissions");
         let mut shell = Shell {
+            asker: Rc::new(Asker::new(session.clone(), colors)),
             session,
-            engines: vec![engine],
+            engines: Vec::new(),
             make_engine,
             default_engine,
             tabs: Vec::new(),
@@ -370,6 +377,9 @@ impl Shell {
             hints: None,
             menu: None,
             dialogs: VecDeque::new(),
+            decisions: Decisions::load(opts.remember.then_some(decided)),
+            folder: std::env::current_dir().unwrap_or_else(|_| "/".into()),
+            last_notification: None,
             console: Console {
                 open: false,
                 edit: LineEdit::default(),
@@ -402,6 +412,7 @@ impl Shell {
             show_stats: false,
             last_stats: String::new(),
         };
+        shell.add_engine(engine);
         let url = opts.start_url.unwrap_or_else(|| shell.home_url());
         shell.open_tab(&url, None, true);
         shell
@@ -422,7 +433,7 @@ impl Shell {
         let scale = self
             .scale_override
             .or_else(|| self.config.num::<f32>("scale"))
-            .unwrap_or_else(|| (self.session.cell_h as f32 / 18.0).clamp(1.0, 3.0));
+            .unwrap_or_else(|| (self.session.borrow().cell_h as f32 / 18.0).clamp(1.0, 3.0));
         Viewport {
             width: w,
             height: h,
@@ -435,8 +446,17 @@ impl Shell {
             return Ok(i);
         }
         let e = (self.make_engine)(name)?;
-        self.engines.push(e);
+        self.add_engine(e);
         Ok(self.engines.len() - 1)
+    }
+
+    fn add_engine(&mut self, mut e: Box<dyn Engine>) {
+        let asker = self.asker.clone();
+        e.set_ask(Rc::new(move |req| asker.ask(req)));
+        for (origin, what, allowed) in &self.decisions.items {
+            e.set_permission(origin, *what, Some(*allowed));
+        }
+        self.engines.push(e);
     }
 
     /// Open what a link or script of the page in tab `i` names.
@@ -523,7 +543,11 @@ impl Shell {
         if self.active < self.tabs.len() && self.active != i {
             self.tabs[self.active].tab.set_active(false);
         }
+        if let Some(d) = self.dialog() {
+            d.hidden();
+        }
         self.active = i;
+        *self.asker.asked.borrow_mut() = self.tabs[i].asked.clone();
         self.tabs[i].tab.set_active(true);
         self.hints = None;
         self.insert = false;
@@ -542,6 +566,7 @@ impl Shell {
         self.closed
             .push((entry.url.clone(), entry.tab.engine_name()));
         entry.tab.close();
+        self.forget(std::mem::take(&mut entry.answers));
         drop(entry);
         self.dialogs.retain(|(t, _)| *t != i);
         for d in self.dialogs.iter_mut() {
@@ -595,7 +620,10 @@ impl Shell {
                         .saturating_sub(self.last_frame.elapsed()),
                 );
             }
-            let events = self.session.poll(Some(timeout));
+            let mut events = self.asker.take_later();
+            if events.is_empty() {
+                events = self.session.borrow_mut().poll(Some(timeout));
+            }
             let mut last_move: Option<TermMouse> = None;
             for ev in events {
                 match ev {
@@ -616,10 +644,20 @@ impl Shell {
             if let Some(m) = last_move {
                 self.on_mouse(m);
             }
+            let own = self.dialog().is_some_and(|d| !d.from_script());
+            if let Some(t) = self.tabs.get(self.active) {
+                t.asked.borrow_mut().busy = own;
+            }
             for e in self.engines.iter_mut() {
                 e.pump();
             }
             self.collect_tab_events();
+            let drawn = self.asker.take_drawn();
+            if !drawn.is_empty() {
+                self.prev_overlays.extend(drawn);
+                self.overlay_dirty = true;
+                self.chrome_dirty = true;
+            }
             if let Some((_, t, _)) = &self.message {
                 if t.elapsed() > Duration::from_secs(4) {
                     self.message = None;
@@ -635,7 +673,7 @@ impl Shell {
 
     fn shutdown(mut self) {
         // Give the user their terminal back first; Chromium shutdown can take a moment.
-        self.session.finish();
+        self.session.borrow_mut().finish();
         for t in self.tabs.iter_mut() {
             t.tab.close();
         }
@@ -668,11 +706,12 @@ impl Shell {
         // Kitty keeps images until told otherwise: remove the old tiles
         let old = self.renderer.teardown_bytes();
         if !old.is_empty() {
-            self.session.write(&old);
+            self.session.borrow().write(&old);
         }
-        self.vp = self.session.viewport(TOP_ROWS, BOTTOM_ROWS);
+        self.vp = self.session.borrow().viewport(TOP_ROWS, BOTTOM_ROWS);
         self.renderer = PageView::new(self.vp.clone(), self.colors);
         self.session
+            .borrow()
             .set_graphics_teardown(&self.renderer.teardown_bytes());
         let vp = self.viewport();
         for t in self.tabs.iter_mut() {
@@ -723,6 +762,11 @@ impl Shell {
         let active = i == self.active;
         match ev {
             TabEvent::UrlChanged(u) => {
+                let t = &mut self.tabs[i];
+                if site(&t.url) != site(&u) {
+                    let answers = std::mem::take(&mut t.answers);
+                    self.forget(answers);
+                }
                 let t = &mut self.tabs[i];
                 t.url = u.clone();
                 t.find = None;
@@ -800,38 +844,22 @@ impl Shell {
                     self.overlay_dirty = true;
                 }
             }
-            TabEvent::Dialog(req) => {
-                let waiting = self.dialogs.iter().filter(|(t, _)| *t == i).count();
-                let t = &mut self.tabs[i];
-                let from_script = matches!(
-                    req.kind,
-                    DialogKind::Alert | DialogKind::Confirm | DialogKind::Prompt { .. }
-                );
-                if from_script {
-                    let muted = t.muted.as_ref() == Some(&site(&req.origin));
-                    if muted || waiting >= guard::MAX_DIALOGS {
-                        t.tab.respond_dialog(req.id, DialogResponse::Cancel);
-                        return;
-                    }
-                    t.dialogs += 1;
-                }
-                if !active {
-                    let host = site(&req.origin);
-                    self.flash(format!("tab {} ({host}) is asking something", i + 1));
-                }
-                let default = match &req.kind {
-                    DialogKind::Prompt { default } => default.clone(),
-                    _ => String::new(),
-                };
-                self.dialogs.push_back((
-                    i,
-                    Dialog {
-                        req,
-                        edit: LineEdit::new(&default),
-                    },
-                ));
+            TabEvent::Dialog(req) => self.on_dialog(i, req),
+            TabEvent::DialogGone(id) => {
+                self.dialogs.retain(|(t, d)| *t != i || d.req.id != id);
                 self.overlay_dirty = true;
                 self.chrome_dirty = true;
+            }
+            TabEvent::Notification {
+                origin,
+                title,
+                body,
+            } => self.notify(&origin, &title, &body),
+            TabEvent::Notice(text) => {
+                self.tabs[i].log(LogLevel::Info, text.clone());
+                if active {
+                    self.flash(text);
+                }
             }
             TabEvent::OpenTab { url, background } => {
                 let t = &mut self.tabs[i];
@@ -940,7 +968,7 @@ impl Shell {
 
     fn on_paste(&mut self, text: &str) {
         if let Some(d) = self.dialog() {
-            d.edit.insert_str(text);
+            d.paste(text);
             self.overlay_dirty = true;
         } else if let Some(u) = self.url_edit.as_mut() {
             u.edit.insert_str(guard::pasted_address(text));
@@ -1010,7 +1038,7 @@ impl Shell {
     fn copy(&mut self, text: &str) {
         let mut out = Vec::new();
         text::clipboard(&mut out, text);
-        self.session.write(&out);
+        self.session.borrow().write(&out);
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
         self.flash(format!("copied {}", truncate(&line, 70)));
     }
@@ -1247,11 +1275,48 @@ impl Shell {
             items,
             selected: 0,
             anchor: None,
-            is_bookmarks: true,
+            list: Some(List::Bookmarks),
             scroll: 0,
         });
         self.overlay_dirty = true;
         self.chrome_dirty = true;
+    }
+
+    /// What sites may use: decided for good, then this tab's answers.
+    fn show_permissions(&mut self) {
+        let word = |allowed| if allowed { "may" } else { "may not" };
+        let line = |(o, p, a): &(String, Permission, bool), when| {
+            let text = format!("{o}  —  {} {}{when}", word(*a), p.allows());
+            (text, MenuAction::Close)
+        };
+        let here = self.tabs[self.active].answers.iter();
+        let always = self.decisions.items.iter().map(|d| line(d, ""));
+        let items: Vec<_> = always
+            .chain(here.map(|d| line(d, "  (this time)")))
+            .collect();
+        if items.is_empty() {
+            return self.flash("no site has been allowed or refused anything");
+        }
+        self.menu = Some(Menu {
+            title: " What sites may use — x delete, to be asked again · Esc close ".into(),
+            items,
+            selected: 0,
+            anchor: None,
+            list: Some(List::Permissions),
+            scroll: 0,
+        });
+        self.overlay_dirty = true;
+        self.chrome_dirty = true;
+    }
+
+    fn delete_permission(&mut self, i: usize) {
+        let always = self.decisions.items.len();
+        if let Some((origin, what, _)) = self.decisions.remove(i) {
+            self.tell_engines(&origin, what);
+        } else if i - always < self.tab().answers.len() {
+            let answer = self.tab().answers.remove(i - always);
+            self.forget(vec![answer]);
+        }
     }
 
     fn reopen_in_other_engine(&mut self) {
@@ -1435,13 +1500,14 @@ impl Shell {
             }
             "protocol" => match cs_term::probe::Protocol::parse(arg) {
                 Some(p) => {
-                    self.session.set_protocol(p);
+                    self.session.borrow_mut().set_protocol(p);
                     self.on_resize();
                     self.flash(format!("graphics protocol: {}", p.name()));
                 }
                 None => self.flash_error("usage: :protocol kitty|sixel|iterm2|blocks"),
             },
             "bookmarks" | "bm" => self.show_bookmarks(),
+            "permissions" => self.show_permissions(),
             "stats" => {
                 self.show_stats = !self.show_stats;
                 self.chrome_dirty = true;
@@ -1513,54 +1579,147 @@ impl Shell {
         self.overlay_dirty = true;
     }
 
-    fn dialog_key(&mut self, k: KeyInput) {
-        let Some(d) = self.dialog() else { return };
-        let r = if d.is_typed() {
-            d.edit.key(&k)
-        } else {
-            match k.key {
-                Key::Enter | Key::Char('y') | Key::Char('o') => EditResult::Submit,
-                Key::Escape | Key::Char('n') | Key::Char('c') => EditResult::Cancel,
-                Key::Char('x') => return self.mute_dialogs(),
-                _ => EditResult::Unhandled,
+    fn on_dialog(&mut self, i: usize, req: DialogRequest) {
+        let waiting = self.dialogs.iter().filter(|(t, _)| *t == i).count();
+        let from = site(&req.origin);
+        let t = &mut self.tabs[i];
+        let mut again = false;
+        match &req.kind {
+            DialogKind::Alert | DialogKind::Confirm | DialogKind::Prompt { .. } => {
+                let mut asked = t.asked.borrow_mut();
+                if asked.muted.as_ref() == Some(&from) {
+                    return t.tab.respond_dialog(req.id, DialogResponse::Cancel);
+                }
+                asked.count += 1;
+                again = asked.count > 1;
             }
-        };
-        match r {
-            EditResult::Submit => self.finish_dialog(true),
-            EditResult::Cancel => self.finish_dialog(false),
+            DialogKind::Permission(wants) => {
+                let answers = |p: &Permission| {
+                    let mut here = t.answers.iter();
+                    let here = here.find(|(o, q, _)| *o == from && q == p).map(|a| a.2);
+                    self.decisions.get(&from, *p).or(here)
+                };
+                let answers: Vec<_> = wants.iter().map(answers).collect();
+                let refused = answers.contains(&Some(false));
+                if refused || !answers.contains(&None) {
+                    let r = self.permission(wants, !refused);
+                    return self.tabs[i].tab.respond_dialog(req.id, r);
+                }
+            }
             _ => {}
+        }
+        if waiting >= guard::MAX_DIALOGS {
+            return t.tab.respond_dialog(req.id, DialogResponse::Cancel);
+        }
+        let d = Dialog::new(req, &t.url, again, &self.folder);
+        if i != self.active {
+            self.flash(format!("tab {} ({from}) is asking something", i + 1));
+        }
+        self.dialogs.push_back((i, d));
+        self.overlay_dirty = true;
+        self.chrome_dirty = true;
+    }
+
+    /// The answer to a request for `wants`.
+    fn permission(&mut self, wants: &[Permission], allowed: bool) -> DialogResponse {
+        if !allowed {
+            return DialogResponse::Cancel;
+        }
+        let place = self.config.get("location").and_then(guard::place);
+        if wants.contains(&Permission::Location) && place.is_none() {
+            self.flash("cellsurf doesn't know where you are: set `location = 52.5, 13.4` in the config file to tell sites");
+        }
+        DialogResponse::Accept(place)
+    }
+
+    fn dialog_key(&mut self, k: KeyInput) {
+        if let Some(o) = self.dialog().map(|d| d.key(&k)) {
+            self.dialog_outcome(o);
+        }
+    }
+
+    fn dialog_outcome(&mut self, o: Outcome) {
+        match o {
+            Outcome::Stay => {}
+            Outcome::Answer { response, always } => self.finish_dialog(response, always),
+            Outcome::Mute => self.mute_dialogs(),
         }
         self.overlay_dirty = true;
     }
 
-    /// Refuse this dialog and all others of its site in this tab.
+    /// Refuse this dialog and all others of its site's scripts in this tab.
     fn mute_dialogs(&mut self) {
-        let Some(site) = self.dialog().map(|d| site(&d.req.origin)) else {
+        let Some(from) = self.dialog().map(|d| site(&d.req.origin)) else {
             return;
         };
         while self
             .dialog()
-            .is_some_and(|d| self::site(&d.req.origin) == site)
+            .is_some_and(|d| d.from_script() && site(&d.req.origin) == from)
         {
-            self.finish_dialog(false);
+            self.finish_dialog(DialogResponse::Cancel, false);
         }
-        self.tab().muted = Some(site);
+        self.tab().asked.borrow_mut().muted = Some(from);
     }
 
-    fn finish_dialog(&mut self, ok: bool) {
+    fn finish_dialog(&mut self, mut response: DialogResponse, always: bool) {
         let front = self.dialogs.iter().position(|(t, _)| *t == self.active);
         if let Some((tab, d)) = front.and_then(|i| self.dialogs.remove(i)) {
-            let resp = if ok {
-                DialogResponse::Accept(d.is_typed().then(|| d.edit.value()))
-            } else {
-                DialogResponse::Cancel
-            };
+            if let DialogKind::Permission(wants) = &d.req.kind {
+                let allowed = response != DialogResponse::Cancel;
+                let from = site(&d.req.origin);
+                for &p in wants {
+                    if always {
+                        self.decisions.set(&from, p, allowed);
+                        self.tell_engines(&from, p);
+                    } else {
+                        self.tabs[tab].answers.push((from.clone(), p, allowed));
+                    }
+                }
+                response = self.permission(wants, allowed);
+            }
+            if let DialogResponse::Files(files) = &response {
+                if let Some(dir) = files.first().and_then(|f| f.parent()) {
+                    self.folder = dir.to_path_buf();
+                }
+            }
             if let Some(t) = self.tabs.get_mut(tab) {
-                t.tab.respond_dialog(d.req.id, resp);
+                t.tab.respond_dialog(d.req.id, response);
             }
         }
         self.overlay_dirty = true;
         self.chrome_dirty = true;
+    }
+
+    /// Engines remember what a site may use: tell them what holds from now.
+    fn tell_engines(&mut self, origin: &str, what: Permission) {
+        let decided = self.decisions.get(origin, what);
+        for e in &mut self.engines {
+            e.set_permission(origin, what, decided);
+        }
+    }
+
+    /// Answers "for this time" of a tab that no longer hold.
+    fn forget(&mut self, answers: Vec<(String, Permission, bool)>) {
+        for a in answers {
+            if !self.tabs.iter().any(|t| t.answers.contains(&a)) {
+                self.tell_engines(&a.0, a.1);
+            }
+        }
+    }
+
+    /// Show a site's notification, here and on the desktop if the terminal
+    /// can pass it on.
+    fn notify(&mut self, origin: &str, title: &str, body: &str) {
+        let now = Instant::now();
+        let last = self.last_notification;
+        if last.is_some_and(|t| now - t < guard::NOTIFICATION_EVERY) {
+            return;
+        }
+        self.last_notification = Some(now);
+        let text = guard::notification(origin, title, body);
+        let osc = format!("\x1b]9;{text}\x1b\\");
+        self.session.borrow().write(osc.as_bytes());
+        self.flash(text);
     }
 
     fn menu_key(&mut self, k: KeyInput) {
@@ -1572,9 +1731,9 @@ impl Shell {
             Key::Up | Key::Char('k') | Key::BackTab => m.selected = (m.selected + n - 1) % n.max(1),
             Key::Home => m.selected = 0,
             Key::End => m.selected = n.saturating_sub(1),
-            Key::Char('x') | Key::Delete if m.is_bookmarks => {
+            Key::Char('x') | Key::Delete if m.list.is_some() => {
                 let i = m.selected;
-                let action = MenuAction::DeleteBookmark(i);
+                let action = MenuAction::Delete(i);
                 self.menu_action(action);
                 return;
             }
@@ -1611,10 +1770,14 @@ impl Shell {
                 let u = format!("view-source:{}", self.tab().url);
                 self.open_tab(&u, None, true);
             }
-            MenuAction::DeleteBookmark(i) => {
-                self.bookmarks.remove(i);
-                self.menu = None;
-                self.show_bookmarks();
+            MenuAction::Delete(i) => {
+                if self.menu.take().and_then(|m| m.list) == Some(List::Permissions) {
+                    self.delete_permission(i);
+                    self.show_permissions();
+                } else {
+                    self.bookmarks.remove(i);
+                    self.show_bookmarks();
+                }
                 if let Some(m) = self.menu.as_mut() {
                     m.selected = i.min(m.items.len().saturating_sub(1));
                 }
@@ -1669,7 +1832,7 @@ impl Shell {
             items,
             selected: 0,
             anchor: Some((col, row)),
-            is_bookmarks: false,
+            list: None,
             scroll: 0,
         });
         self.overlay_dirty = true;
@@ -1773,7 +1936,7 @@ impl Shell {
 
     fn current_overlays(&mut self) -> Vec<Overlay> {
         let mut v = Vec::new();
-        let cols = self.session.cols;
+        let cols = self.session.borrow().cols;
         let top = self.vp.origin_row;
         let vrows = self.vp.rows;
         // URL suggestions dropdown
@@ -1956,78 +2119,12 @@ impl Shell {
             });
         }
         // dialog (topmost)
-        let again = self.tabs[self.active].dialogs > 1;
-        if let Some(d) = self.dialog() {
-            let w = (cols * 2 / 3).clamp(30.min(cols), 90.min(cols));
-            let inner = w.saturating_sub(4) as usize;
-            let mut body: Vec<String> = Vec::new();
-            for para in d.req.message.lines() {
-                let mut line = String::new();
-                for word in para.split(' ') {
-                    if str_width(&line) + str_width(word) + 1 > inner && !line.is_empty() {
-                        body.push(std::mem::take(&mut line));
-                    }
-                    if !line.is_empty() {
-                        line.push(' ');
-                    }
-                    line.push_str(word);
-                }
-                body.push(line);
-            }
-            body.truncate(vrows.saturating_sub(6).max(1) as usize);
-            let title = match d.req.kind {
-                DialogKind::Alert => "Alert",
-                DialogKind::Confirm => "Confirm",
-                DialogKind::Prompt { .. } => "Prompt",
-                DialogKind::Password => "Password",
-                DialogKind::BeforeUnload => "Leave page?",
-            };
-            let head = format!(" {title} — ");
-            let room = (w as usize).saturating_sub(str_width(&head) + 1);
-            let origin = guard::address_line(&site(&d.req.origin), room);
-            let mut lines = vec![
-                Line::plain(format!("{head}{origin}"), theme::MENU_TITLE),
-                Line::plain("", theme::MENU),
-            ];
-            for b in body {
-                lines.push(Line::plain(format!("  {b}"), theme::MENU));
-            }
-            lines.push(Line::plain("", theme::MENU));
-            if d.is_typed() {
-                let (txt, cur) = if d.req.kind == DialogKind::Password {
-                    // a dot for each character, and the caret after the last
-                    let n = d.edit.value().chars().count().min(inner.saturating_sub(1));
-                    ("•".repeat(n), n)
-                } else {
-                    d.edit.view(inner)
-                };
-                lines.push(caret_line("  ", &txt, cur, theme::URL_EDIT));
-                lines.push(Line::plain("", theme::MENU));
-            }
-            lines
-                .push(Line::plain("   [  OK  ]  (Enter)", theme::MENU_SEL).with_hit(Hit::DialogOk));
-            if !matches!(d.req.kind, DialogKind::Alert) {
-                lines.push(
-                    Line::plain("   [Cancel]  (Esc)", theme::MENU).with_hit(Hit::DialogCancel),
-                );
-            }
-            let typed = d.is_typed();
-            if again && d.req.kind != DialogKind::BeforeUnload && d.req.kind != DialogKind::Password
-            {
-                let key = if typed { "" } else { "  (x)" };
-                lines.push(
-                    Line::plain(format!("   [No more from this site]{key}"), theme::MENU)
-                        .with_hit(Hit::DialogMute),
-                );
-            }
-            let h = lines.len() as u32;
-            let col = (cols.saturating_sub(w)) / 2;
-            let row = top + (vrows.saturating_sub(h)) / 2;
-            v.push(Overlay {
-                rect: CellRect { col, row, w, h },
-                lines,
-            });
-        }
+        let area = Area {
+            cols,
+            top,
+            rows: vrows,
+        };
+        v.extend(self.dialog().map(|d| d.view(area)));
         v
     }
 
@@ -2035,7 +2132,7 @@ impl Shell {
         if self.tabs.is_empty() {
             return;
         }
-        let (col, row, vx, vy) = self.session.mouse_position(&m, &self.vp);
+        let (col, row, vx, vy) = self.session.borrow().mouse_position(&m, &self.vp);
         let (vx, vy) = self.renderer.mouse(vx, vy);
         let in_viewport = m.kind != TermMouseKind::Leave
             && row >= self.vp.origin_row
@@ -2072,7 +2169,10 @@ impl Shell {
                 if let TermMouseKind::Press(TermButton::Left) = m.kind {
                     self.overlay_click(hit, m.mods);
                 } else if let TermMouseKind::Wheel { dy, .. } = m.kind {
-                    if self.console.open {
+                    if let Some(d) = self.dialog() {
+                        d.wheel(dy);
+                        self.overlay_dirty = true;
+                    } else if self.console.open {
                         self.console.scroll = if dy < 0 {
                             self.console.scroll + 3
                         } else {
@@ -2209,9 +2309,11 @@ impl Shell {
                     self.menu_action(a);
                 }
             }
-            Hit::DialogOk => self.finish_dialog(true),
-            Hit::DialogCancel => self.finish_dialog(false),
-            Hit::DialogMute => self.mute_dialogs(),
+            Hit::Dialog(p) => {
+                if let Some(o) = self.dialog().map(|d| d.press(p)) {
+                    self.dialog_outcome(o);
+                }
+            }
             Hit::Suggestion(i) => {
                 if let Some(u) = self.url_edit.as_mut() {
                     u.selected = Some(i);
@@ -2291,7 +2393,9 @@ impl Shell {
                 .push(Rect::new(0, 0, i32::MAX / 2, i32::MAX / 2));
             self.full_redraw = false;
         }
-        let overlays = if self.overlay_dirty || !self.damage.is_empty() {
+        // (dialogs cover part of the toolbar)
+        let over_chrome = self.chrome_dirty && self.asking();
+        let overlays = if self.overlay_dirty || over_chrome || !self.damage.is_empty() {
             Some(self.current_overlays())
         } else {
             None
@@ -2313,8 +2417,12 @@ impl Shell {
             );
             self.chrome_dirty = true;
         }
+        if self.chrome_dirty {
+            self.draw_chrome(&mut out);
+            self.chrome_dirty = false;
+        }
         if let Some(overlays) = overlays {
-            if stats.tiles_encoded > 0 || self.overlay_dirty {
+            if stats.tiles_encoded > 0 || self.overlay_dirty || over_chrome {
                 for o in &overlays {
                     o.draw(&mut out);
                 }
@@ -2322,10 +2430,6 @@ impl Shell {
             }
         }
         self.overlay_dirty = false;
-        if self.chrome_dirty {
-            self.draw_chrome(&mut out);
-            self.chrome_dirty = false;
-        }
         let shape = if self.mouse.in_viewport {
             self.tabs[self.active].cursor
         } else {
@@ -2341,12 +2445,12 @@ impl Shell {
             self.title_sent = title;
         }
         out.extend_from_slice(b"\x1b[?2026l");
-        self.session.write(&self.colors.convert(out));
+        self.session.borrow().write(&self.colors.convert(out));
         self.last_frame = Instant::now();
     }
 
     fn draw_chrome(&mut self, out: &mut Vec<u8>) {
-        let cols = self.session.cols;
+        let cols = self.session.borrow().cols;
         // Row 0: tab strip
         self.tab_regions.clear();
         let n = self.tabs.len() as u32;
@@ -2454,8 +2558,8 @@ impl Shell {
         } else {
             let shown = if is_start_page(&t.url) { "" } else { &t.url };
             let (lock, shown) = match shown.strip_prefix("https://") {
-                Some(_) => ("🔒", shown),
-                None => (" ", shown),
+                Some(_) if !t.tab.failed() => ("🔒", shown),
+                _ => (" ", shown),
             };
             let room = field_w.saturating_sub(2 + str_width(lock));
             // (https goes without saying, next to the lock)
@@ -2474,7 +2578,7 @@ impl Shell {
         text::write_spans(out, 1, 0, cols, &sp, theme::BAR);
 
         // Last row: status line
-        let row = self.session.rows - 1;
+        let row = self.session.borrow().rows - 1;
         let mode = self.mode_name();
         let mode_style = match mode {
             "NORMAL" => theme::MODE_NORMAL,
@@ -2506,7 +2610,7 @@ impl Shell {
         }
         right.push_str(&format!(
             "{}  {}/{} ",
-            self.session.protocol.name(),
+            self.session.borrow().protocol.name(),
             self.active + 1,
             self.tabs.len()
         ));
@@ -2606,7 +2710,8 @@ NORMAL mode
   B / b            bookmark page / bookmarks       y  copy selection or URL
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
-  :                command (open, tabopen, engine, zoom, protocol, js, q)
+  :                command (open, tabopen, engine, zoom, protocol, js,
+                   permissions, q)
   q / Ctrl-Q       quit
 Mouse
   click, double-click, drag, wheel go to the page; middle-click opens a

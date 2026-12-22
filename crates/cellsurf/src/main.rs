@@ -188,6 +188,7 @@ fn main() {
             .map_or(1.0, shell::zoom_factor),
         scale: (args.scale != 1.0).then_some(args.scale),
         homepage: config.get("homepage").unwrap_or("start").to_string(),
+        remember: !args.temp_profile,
     };
     let args2 = args.clone();
     let make = Box::new(move |name: &str| {
