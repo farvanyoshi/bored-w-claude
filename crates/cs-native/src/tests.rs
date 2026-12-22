@@ -3447,6 +3447,25 @@ document.getElementById('r').addEventListener('click', () => log.push('r'));</sc
     assert_eq!(h.js("log.join()"), "r");
 }
 
+/// Where the page has no box (below a short body, or outside the window
+/// during a drag), pointer events go to the root element.
+#[test]
+fn pointer_events_off_every_box_reach_the_root_element() {
+    let mut h = H::open(&[(
+        "a.html",
+        "<style>body{margin:0;height:20px}</style><script>var log=[];\
+         for (const t of ['mousedown','mousemove','mouseup','click'])\
+           document.addEventListener(t, e => log.push(t + ':' + e.target.localName))</script>",
+    )]);
+    h.mouse(MouseKind::Down(MouseButton::Left), 50.0, 300.0, 1);
+    h.mouse(MouseKind::Move, 50.0, -40.0, 1);
+    h.mouse(MouseKind::Up(MouseButton::Left), 50.0, 300.0, 1);
+    assert_eq!(
+        h.js("log.join()"),
+        "mousedown:html,mousemove:html,mouseup:html,click:html"
+    );
+}
+
 /// Inner scrolling: the wheel scrolls the innermost scroll container under
 /// the pointer until it can't move, then the page; scripts read and set the
 /// offsets; the content is painted and hit-tested where it scrolled to; the
@@ -4001,6 +4020,136 @@ fn svg_dom_animated_lengths_view_box_and_transform_list() {
     let w = "$('r').setAttribute('transform', 'bogus(1)'); const t = $('r').transform.baseVal; \
         return t.numberOfItems + ',' + t.consolidate()";
     assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,null");
+}
+
+// --------------------------------------------------------------- web fonts
+
+const SCRIPT_FONT: &[u8] = include_bytes!("../../../tests/golden/fonts/script-small.woff");
+const CFF_FONT: &[u8] = include_bytes!("../../../tests/golden/fonts/sans-cff.otf");
+
+#[test]
+fn web_fonts_load_when_text_needs_them() {
+    let cors = "Access-Control-Allow-Origin: *\r\n";
+    let font = |key, extra, bytes| route(key, "font/woff", extra, "").bytes(bytes);
+    let (other, other_seen) = serve(vec![
+        font("/open.woff", cors, SCRIPT_FONT),
+        font("/closed.woff", "", SCRIPT_FONT),
+    ]);
+    let page = format!(
+        r#"<!doctype html><style>
+@font-face {{ font-family: Own; src: url(/broken.woff), url(/own.otf) }}
+@font-face {{ font-family: Own; src: url(/greek.woff); unicode-range: U+370-3FF }}
+@font-face {{ font-family: Open; src: url(http://127.0.0.1:{other}/open.woff) }}
+@font-face {{ font-family: Closed; src: url(http://127.0.0.1:{other}/closed.woff) }}
+@font-face {{ font-family: Unused; src: url(/unused.woff) }}
+@media print {{ @font-face {{ font-family: Print; src: url(/print.woff) }} }}
+span {{ font: 40px monospace }}</style>
+<span id=mono>Woof</span> <span id=own style="font-family: Own, monospace">Woof</span>
+<span id=open style="font-family: Open, monospace">Woof</span>
+<span id=closed style="font-family: Closed, monospace">Woof</span>
+<span id=print style="font-family: Print, monospace">Woof</span>
+<p style="font-family: Unused"></p>"#
+    );
+    let (port, seen) = serve(vec![
+        route("/", "text/html", "Set-Cookie: sid=1\r\n", &page),
+        font("/broken.woff", "", b"wOFF, but nothing more"),
+        font("/own.otf", "", CFF_FONT),
+    ]);
+    let mut h = H::open_url(
+        &format!("http://127.0.0.1:{port}/"),
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.js("window.w = id => document.getElementById(id).getBoundingClientRect().width; 0");
+    h.wait_js("w('own') !== w('mono') && w('open') !== w('mono')", "true");
+    h.wait("fonts", |h| h.core.borrow().is_settled());
+    assert_eq!(h.js("w('open') !== w('own')"), "true");
+    // refused by CORS, or for another medium: the next family is used
+    assert_eq!(h.js("w('closed') === w('mono')"), "true");
+    assert_eq!(h.js("w('print') === w('mono')"), "true");
+    let console = h.console().join("\n");
+    assert!(console.contains("blocked by CORS policy"), "{console}");
+    assert!(
+        console.contains("Failed to decode downloaded font"),
+        "{console}"
+    );
+    let cross = hit(&other_seen, "GET /open.woff").headers;
+    assert!(
+        cross.contains(&format!("origin: http://127.0.0.1:{port}\r\n")),
+        "{cross}"
+    );
+    assert!(!cross.contains("cookie:"), "{cross}");
+    let asked = |path: &str| seen.lock().unwrap().iter().any(|h| h.line.contains(path));
+    for unused in ["greek", "unused", "print"] {
+        assert!(!asked(unused), "{unused}");
+    }
+    // text that needs another file of the family, and a rule added later
+    h.js("document.getElementById('own').textContent = 'αβγ'; 0");
+    h.wait("the Greek file", |_| asked("greek"));
+    h.js("const s = document.createElement('style'); s.textContent = '@font-face { font-family: Late; src: url(/own.otf) } #mono { font-family: Late, monospace }'; window.was = w('mono'); document.head.append(s); 0");
+    h.wait_js("w('mono') !== was", "true");
+}
+
+/// A login cookie outlives the engine when there is a cookie file; a
+/// session cookie does not.
+#[test]
+fn cookies_are_kept_between_runs() {
+    let file = std::env::temp_dir().join(format!("cs-native-cookies-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let (port, seen) = serve(vec![
+        route(
+            "/login",
+            "text/html",
+            "Set-Cookie: id=42; Max-Age=3600; HttpOnly\r\nSet-Cookie: tab=1\r\n",
+            "in",
+        ),
+        route("/next", "text/html", "", "next"),
+    ]);
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let opts = || NativeOptions {
+        cookie_file: Some(file.clone()),
+        ..NativeOptions::default()
+    };
+    drop(H::open_url(&url("/login"), fixture(&[]), opts()));
+    drop(H::open_url(&url("/next"), fixture(&[]), opts()));
+    let seen = seen.lock().unwrap();
+    let next = &seen.iter().find(|h| h.line == "GET /next").unwrap().headers;
+    assert!(next.contains("id=42") && !next.contains("tab=1"), "{next}");
+    let _ = std::fs::remove_file(&file);
+}
+
+#[test]
+fn find_in_page_matches_phrases() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<!doctype html><body style='width:120px'>\
+<p>hello <b>brave</b> <a href=#>new</a> world of many wrapping words</p>\
+<p>bold<b>face</b> and e-mail-address-that-wraps&nbsp;here</p>\
+<div>before <span style='float:right'>aside note</span> after</div>\
+<p>line one<br>line two</p><p>ends here</p><p>starts there</p>",
+    )]);
+    h.run_for(Duration::from_millis(30));
+    for (query, want) in [
+        ("hello brave new world", 1),
+        ("Brave New", 1),
+        ("of many wrapping words", 1),
+        ("boldface", 1),
+        ("bold face", 0),
+        ("e-mail-address-that-wraps here", 1),
+        ("before after", 1),
+        ("aside note", 1),
+        ("line", 2),
+        ("one line", 0),
+        ("here starts", 0),
+    ] {
+        h.tab.find(query, true, false);
+        h.run_for(Duration::from_millis(10));
+        let total = h.events.iter().rev().find_map(|e| match e {
+            TabEvent::FindResult { total, .. } => Some(*total),
+            _ => None,
+        });
+        assert_eq!(total, Some(want), "{query}");
+    }
 }
 
 /// A page and its stylesheet come from the HTTP cache when they may:

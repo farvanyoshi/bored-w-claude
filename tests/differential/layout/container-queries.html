@@ -1,0 +1,31 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>container queries</title>
+<style>
+.c{container-type:inline-size;border:2px solid #888;padding:5px;margin:4px}
+p{margin:2px;height:18px;width:50px;background:#cde}
+@container (width > 300px){.w{width:200px}}
+@container (100px <= width <= 300px){.w{width:100px}}
+@container not (min-width: 20em){.em{width:120px}}
+@container (width > 300px) and (height > 1px){.both{width:300px}}
+@container side (inline-size < 300px){.named{width:150px}}
+@container (width > 1px) or (nope: 1){.unknown{width:300px}}
+@container style(--wide: yes){.st{width:180px}}
+.q{width:50cqw;padding-left:10cqi;height:5cqh}
+.size{container:box / size;height:80px;width:400px}
+@container box (height >= 80px) and (orientation: landscape){.tall{width:220px}}
+@container (width > 1px){.none{width:300px}}
+.flex{display:flex} .flex>.c{flex:1} .flex>.c+.c{flex:2}
+.side{container-name:side}
+.fit{float:left;background:#fdd} .bfc{margin:0}
+.chain{container-type:inline-size;width:500px}
+@container (width > 450px){.mid{width:250px}} .mid{container-type:inline-size;width:400px;background:#dfd}
+@container (width < 260px){.leaf{width:77px}}
+.auto{container-type:size;background:#fdd}
+</style>
+<p class="w none">no container
+<div class=c style=width:400px><p class=w>wide<p class=em>em<p class=both>both<p class=unknown>unknown</div>
+<div class=flex><div class="c side"><p class=w>flex<p class=named>named</div><div class=c style=--wide:yes><p class=w>flex 2<p class=st>style()<p class=named>named</div></div>
+<div class=size><p class=tall>size<p class=q>units</div>
+<div class="c fit">shrinks</div><div style=clear:both></div>
+<div class=chain><div class=mid><p class=leaf>chain</div></div>
+<div class=auto><p>size, auto height</div>
+<div class="c bfc" style=width:200px;border:0;padding:0><p style=margin-top:20px class=q>own margins</div>

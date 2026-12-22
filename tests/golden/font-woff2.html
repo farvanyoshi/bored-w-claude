@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Web font: WOFF2</title>
+<link rel="stylesheet" href="base.css">
+<style>
+@font-face {
+  font-family: Script;
+  src: url(fonts/none.eot) format("embedded-opentype"), url(fonts/script.woff2) format("woff2");
+}
+@font-face { font-family: Missing; src: url(fonts/missing.woff2) }
+/* two files under one name: digits come from the second */
+@font-face { font-family: Mixed; src: url(fonts/script.woff2) }
+@font-face { font-family: Mixed; src: url(fonts/sans-cff.otf); unicode-range: U+30-39 }
+@font-face { font-family: Small; src: local("No Such Font"), url(fonts/script-small.woff) format(woff); size-adjust: 60% }
+p { margin: 4px 0; font: 26px/36px Script, sans-serif }
+</style>
+<p>Fast foxes jump, café</p>
+<p style="font-size: 14px; line-height: 20px">Small print stays legible; Ω falls back</p>
+<p><b>Bold</b> and <i>italic</i> are made up</p>
+<p style="font-family: Mixed">Room 1024, floor 7</p>
+<p style="font-family: Small">Woof <span style="font-family: Script">Woof</span></p>
+<p style="font-family: Missing, monospace; font-size: 16px">Missing file: monospace</p>

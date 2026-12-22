@@ -8,10 +8,14 @@ use std::sync::Arc;
 
 use cs_dom::{Document, NodeData, NodeId};
 
+use crate::color::{bind_current, uses_current};
 use crate::media::{self, MediaContext};
-use crate::parser::{parse_inline_style, parse_stylesheet, split_commas, Cv, Declaration, Rule};
-use crate::selector::{matches, parse_selector_list, ElementState, PseudoElement, Selector};
-use crate::style::{ComputedStyle, Display};
+use crate::parser::{parse_inline_style, parse_stylesheet, Cv, Declaration, Keyframes, Rule};
+use crate::selector::{
+    matches, matches_any, parse_scoped_list, parse_selector_list, ElementState, PseudoElement,
+    Selector,
+};
+use crate::style::{ComputedStyle, ContainerType, Display};
 use crate::tokenizer::Token;
 use crate::values::{parse_legacy_color, x_height_ratio, UnitCtx, DEFAULT_X_HEIGHT};
 
@@ -26,13 +30,104 @@ pub enum Origin {
 struct Sheet {
     rules: Vec<Rule>,
     origin: Origin,
+    source: SheetSource,
+}
+
+/// Where an author sheet comes from (see [`Cascade::add_sheet`]).
+#[derive(Clone, Debug, Default)]
+pub struct SheetSource {
+    /// The cascade layer of an `@import ... layer(a.b)`: `["a", "b"]`.
+    pub layer: Vec<String>,
+    /// The scoping root of an `@scope` without one: the parent of the
+    /// `<style>` or `<link>` element.
+    pub scope_root: Option<NodeId>,
+    /// Only take the `@layer a, b;` statements the sheet starts with. A
+    /// sheet's imports come before its rules, but these come before both.
+    pub leading_layers_only: bool,
 }
 
 struct CompiledRule {
     selector: Selector,
     decls: Arc<Vec<Declaration>>,
     origin: Origin,
+    /// The rank of the cascade layer (a later layer is higher, and rules
+    /// outside any layer are the highest).
+    layer: u32,
     order: u32,
+    cond: Option<Arc<Cond>>,
+}
+
+/// What a rule depends on besides its selector: the `@container` and
+/// `@scope` rules around it, innermost first.
+struct Cond {
+    outer: Option<Arc<Cond>>,
+    kind: CondKind,
+}
+
+enum CondKind {
+    Container {
+        name: Option<String>,
+        query: Vec<Cv>,
+        /// The axes the query is about.
+        inline: bool,
+        block: bool,
+    },
+    Scope {
+        start: Option<Vec<Selector>>,
+        end: Option<Vec<Selector>>,
+        /// The scoping root without `start`.
+        implicit: Option<NodeId>,
+    },
+}
+
+/// The cascade layers of the author sheets: a tree, node 0 being the rules
+/// outside any layer.
+struct Layers(Vec<(Option<String>, Vec<u32>)>);
+
+impl Layers {
+    /// The layer `name` inside `parent`, new unless it exists already (an
+    /// anonymous one is always new).
+    fn child(&mut self, parent: u32, name: Option<&str>) -> u32 {
+        if name.is_some() {
+            for &k in &self.0[parent as usize].1 {
+                if self.0[k as usize].0.as_deref() == name {
+                    return k;
+                }
+            }
+        }
+        let id = self.0.len() as u32;
+        self.0.push((name.map(str::to_string), Vec::new()));
+        self.0[parent as usize].1.push(id);
+        id
+    }
+
+    fn path(&mut self, parent: u32, name: &[String]) -> u32 {
+        name.iter().fold(parent, |p, n| self.child(p, Some(n)))
+    }
+
+    /// Ranks by node: sublayers in order of appearance, then the layer's
+    /// own rules.
+    fn ranks(&self) -> Vec<u32> {
+        let mut out = vec![0; self.0.len()];
+        let mut next = 0;
+        let mut stack = vec![(0u32, false)];
+        while let Some((n, done)) = stack.pop() {
+            if done {
+                out[n as usize] = next;
+                next += 1;
+            } else {
+                stack.push((n, true));
+                stack.extend(self.0[n as usize].1.iter().rev().map(|&k| (k, false)));
+            }
+        }
+        out
+    }
+}
+
+/// A custom property registered with `@property`.
+struct Registered {
+    inherits: bool,
+    initial: Option<Vec<Cv>>,
 }
 
 #[derive(Default)]
@@ -42,12 +137,70 @@ struct Compiled {
     by_class: HashMap<String, Vec<u32>>,
     by_tag: HashMap<String, Vec<u32>>,
     universal: Vec<u32>,
+    keyframes: HashMap<String, Arc<Keyframes>>,
+    registered: HashMap<String, Registered>,
 }
 
-/// Styles for a document.
+/// Cascade ranks (the first sort key), lowest first.
+mod rank {
+    pub const USER_AGENT: u8 = 0;
+    /// Presentational attributes.
+    pub const HINT: u8 = 1;
+    pub const AUTHOR: u8 = 2;
+    pub const INLINE: u8 = 3;
+    pub const ANIMATION: u8 = 4;
+    pub const AUTHOR_IMPORTANT: u8 = 5;
+    pub const INLINE_IMPORTANT: u8 = 6;
+    pub const USER_AGENT_IMPORTANT: u8 = 7;
+}
+
+/// A declaration that applies to the element, with its place in the
+/// cascade.
+#[derive(Clone, Copy)]
+struct Hit<'a> {
+    rank: u8,
+    /// Layer rank; reversed for important declarations.
+    layer: u32,
+    specificity: (u32, u32, u32),
+    /// `u32::MAX` minus the distance to the scoping root; 0 outside scopes.
+    proximity: u32,
+    order: u32,
+    decl: &'a Declaration,
+}
+
+impl Hit<'_> {
+    fn level(&self) -> (u8, u32) {
+        (self.rank, self.layer)
+    }
+
+    /// For `revert` and `revert-layer`: the level that declarations must be
+    /// below to count.
+    fn rolls_back_to(&self) -> Option<(u8, u32)> {
+        match single_keyword(&self.decl.value)?.as_str() {
+            "revert" if self.rank != rank::ANIMATION => Some((rank::HINT, 0)),
+            "revert-layer" => Some(match self.rank {
+                // the normal declarations of the layer are dropped too
+                rank::AUTHOR_IMPORTANT => (rank::AUTHOR, u32::MAX - self.layer),
+                rank::INLINE_IMPORTANT => (rank::INLINE, 0),
+                _ => self.level(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn single_keyword(v: &[Cv]) -> Option<String> {
+    let mut it = v.iter().filter(|c| !c.is_ws());
+    match (it.next(), it.next()) {
+        (Some(c), None) => c.ident().map(|s| s.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
 /// Elements nested deeper than this are not rendered (see [`Cascade::compute`]).
 pub const MAX_RENDER_DEPTH: usize = 512;
 
+/// Styles for a document.
 #[derive(Default)]
 pub struct StyleMap {
     /// Indexed by `NodeId::index()`; None for non-elements and elements
@@ -60,6 +213,9 @@ pub struct StyleMap {
     /// rendered where they are, but `<use>` and paint servers (gradients,
     /// clip paths) refer to them. [`Self::get`] does not see these.
     pub svg_hidden: HashMap<NodeId, Arc<ComputedStyle>>,
+    /// The query containers (`container-type` other than `normal`). Their
+    /// sizes come from layout: see [`Cascade::set_container_sizes`].
+    pub containers: Vec<NodeId>,
 }
 
 impl StyleMap {
@@ -82,6 +238,7 @@ pub struct Cascade {
     sheets: Vec<Sheet>,
     compiled: Option<(MediaContext, Compiled)>,
     inline_cache: HashMap<String, Arc<Vec<Declaration>>>,
+    container_sizes: HashMap<NodeId, (f32, f32)>,
 }
 
 impl Default for Cascade {
@@ -124,11 +281,20 @@ fn resolve_rule_urls(rules: &mut [Rule], resolve: &dyn Fn(&str) -> String) {
                     resolve_urls(&mut d.value, resolve);
                 }
             }
-            Rule::Media { rules, .. } | Rule::Supports { rules, .. } | Rule::Group { rules } => {
-                resolve_rule_urls(rules, resolve)
+            Rule::Media { rules, .. }
+            | Rule::Supports { rules, .. }
+            | Rule::Layer { rules, .. }
+            | Rule::Container { rules, .. }
+            | Rule::Scope { rules, .. } => resolve_rule_urls(rules, resolve),
+            Rule::Keyframes(k) => {
+                for (_, decls) in k.frames.iter_mut() {
+                    for d in Arc::make_mut(decls) {
+                        resolve_urls(&mut d.value, resolve);
+                    }
+                }
             }
             Rule::Import { url, .. } => *url = resolve(url),
-            Rule::Other => {}
+            Rule::LayerOrder(_) | Rule::Property { .. } | Rule::Other => {}
         }
     }
 }
@@ -155,46 +321,54 @@ fn accepts(name: &str, value: &[Cv]) -> bool {
         vw: 1000.0,
         vh: 800.0,
         x_height: DEFAULT_X_HEIGHT,
+        ..Default::default()
     };
     // properties we parse but treat as no-ops are still "supported"
-    matches!(
-        name,
-        "transform"
-            | "transition"
-            | "animation"
-            | "filter"
-            | "backdrop-filter"
-            | "will-change"
-            | "contain"
-    ) || s.apply(name, value, &p, &u)
+    matches!(name, "will-change" | "contain") || s.apply(name, value, &p, &u)
 }
 
-fn substitute(value: &[Cv], custom: &HashMap<String, Vec<Cv>>, depth: u32) -> Option<Vec<Cv>> {
+/// Component values one `var()` substitution may produce: a chain of
+/// properties that each use the next one twice grows exponentially.
+const MAX_SUBSTITUTED: usize = 65_536;
+
+/// Replace `var()` and `env()`. `None` when a reference has no value.
+fn substitute(value: &[Cv], custom: &HashMap<String, Vec<Cv>>) -> Option<Vec<Cv>> {
+    let mut left = MAX_SUBSTITUTED;
+    expand(value, custom, 0, &mut left)
+}
+
+fn expand(
+    value: &[Cv],
+    custom: &HashMap<String, Vec<Cv>>,
+    depth: u32,
+    left: &mut usize,
+) -> Option<Vec<Cv>> {
     if depth > 16 {
         return None;
     }
+    *left = left.checked_sub(value.len())?;
     let mut out = Vec::with_capacity(value.len());
     for cv in value {
         match cv {
-            Cv::Func(f, args) if f == "var" => {
-                let parts = split_commas(args);
-                let name = parts.first()?.iter().find_map(|c| c.ident())?.to_string();
-                match custom.get(&name) {
-                    Some(v) => out.extend(substitute(v, custom, depth + 1)?),
-                    None => {
-                        if parts.len() < 2 {
-                            return None;
-                        }
-                        // fallback = everything after the first comma
-                        let comma = args
-                            .iter()
-                            .position(|c| matches!(c, Cv::Tok(Token::Comma)))?;
-                        out.extend(substitute(&args[comma + 1..], custom, depth + 1)?);
-                    }
+            Cv::Func(f, args) if f == "var" || f == "env" => {
+                let comma = args.iter().position(|c| *c == Cv::Tok(Token::Comma));
+                let head = &args[..comma.unwrap_or(args.len())];
+                let name = head.iter().find_map(|c| c.ident())?;
+                if f == "env" && name.starts_with("safe-area-inset-") {
+                    // a terminal has no notch
+                    out.push(Cv::Tok(Token::Dimension(0.0, "px".into())));
+                    continue;
+                }
+                match custom.get(name).filter(|_| f == "var") {
+                    Some(v) => out.extend(expand(v, custom, depth + 1, left)?),
+                    // the fallback is everything after the first comma
+                    None => out.extend(expand(&args[comma? + 1..], custom, depth + 1, left)?),
                 }
             }
-            Cv::Func(f, args) => out.push(Cv::Func(f.clone(), substitute(args, custom, depth)?)),
-            Cv::Block(c, args) => out.push(Cv::Block(*c, substitute(args, custom, depth)?)),
+            Cv::Func(f, args) => {
+                out.push(Cv::Func(f.clone(), expand(args, custom, depth, left)?));
+            }
+            Cv::Block(c, args) => out.push(Cv::Block(*c, expand(args, custom, depth, left)?)),
             other => out.push(other.clone()),
         }
     }
@@ -203,7 +377,7 @@ fn substitute(value: &[Cv], custom: &HashMap<String, Vec<Cv>>, depth: u32) -> Op
 
 fn has_var(v: &[Cv]) -> bool {
     v.iter().any(|c| match c {
-        Cv::Func(f, args) => f == "var" || has_var(args),
+        Cv::Func(f, args) => f == "var" || f == "env" || has_var(args),
         Cv::Block(_, args) => has_var(args),
         _ => false,
     })
@@ -526,9 +700,11 @@ impl Cascade {
             sheets: vec![Sheet {
                 rules: parse_stylesheet(UA_CSS),
                 origin: Origin::UserAgent,
+                source: SheetSource::default(),
             }],
             compiled: None,
             inline_cache: HashMap::new(),
+            container_sizes: HashMap::new(),
         }
     }
 
@@ -541,21 +717,61 @@ impl Cascade {
         resolve: &dyn Fn(&str) -> String,
         ctx: &MediaContext,
     ) -> Vec<String> {
+        self.add_sheet(css, resolve, ctx, SheetSource::default())
+    }
+
+    /// [`Self::add_author_sheet`] for a sheet in a cascade layer or with a
+    /// scoping root.
+    pub fn add_sheet(
+        &mut self,
+        css: &str,
+        resolve: &dyn Fn(&str) -> String,
+        ctx: &MediaContext,
+        source: SheetSource,
+    ) -> Vec<String> {
         let mut rules = parse_stylesheet(css);
+        if source.leading_layers_only {
+            let n = rules
+                .iter()
+                .take_while(|r| matches!(r, Rule::LayerOrder(_) | Rule::Other))
+                .count();
+            rules.truncate(n);
+        }
         resolve_rule_urls(&mut rules, resolve);
         let imports = rules
             .iter()
             .filter_map(|r| match r {
-                Rule::Import { url, media } if media::evaluate(media, ctx) => Some(url.clone()),
+                Rule::Import {
+                    url,
+                    media,
+                    supports,
+                    ..
+                } if media::evaluate(media, ctx)
+                    && supports.as_deref().is_none_or(supports_condition) =>
+                {
+                    Some(url.clone())
+                }
                 _ => None,
             })
             .collect();
         self.sheets.push(Sheet {
             rules,
             origin: Origin::Author,
+            source,
         });
         self.compiled = None;
         imports
+    }
+
+    /// The content box sizes of the query containers
+    /// ([`StyleMap::containers`]), from the last layout. The next
+    /// [`Self::compute`] uses them for `@container` and the `cq*` units. A
+    /// container without a size matches no size query. Returns whether they
+    /// changed.
+    pub fn set_container_sizes(&mut self, sizes: HashMap<NodeId, (f32, f32)>) -> bool {
+        let changed = sizes != self.container_sizes;
+        self.container_sizes = sizes;
+        changed
     }
 
     pub fn clear_author_sheets(&mut self) {
@@ -575,63 +791,30 @@ impl Cascade {
         if matches!(&self.compiled, Some((c, _)) if c == ctx) {
             return;
         }
-        let mut c = Compiled::default();
-        let mut order = 0u32;
-        fn walk(
-            rules: &[Rule],
-            origin: Origin,
-            ctx: &MediaContext,
-            c: &mut Compiled,
-            order: &mut u32,
-        ) {
-            for r in rules {
-                match r {
-                    Rule::Style { prelude, decls } => {
-                        let Some(sels) = parse_selector_list(prelude) else {
-                            continue;
-                        };
-                        if decls.is_empty() {
-                            continue;
-                        }
-                        let decls = Arc::new(decls.clone());
-                        for s in sels {
-                            let idx = c.rules.len() as u32;
-                            let key = s.key();
-                            if let Some(id) = &key.id {
-                                c.by_id.entry(id.clone()).or_default().push(idx);
-                            } else if let Some(cl) = key.classes.first() {
-                                c.by_class.entry(cl.clone()).or_default().push(idx);
-                            } else if let Some(t) = &key.tag {
-                                c.by_tag.entry(t.clone()).or_default().push(idx);
-                            } else {
-                                c.universal.push(idx);
-                            }
-                            c.rules.push(CompiledRule {
-                                selector: s,
-                                decls: decls.clone(),
-                                origin,
-                                order: *order,
-                            });
-                            *order += 1;
-                        }
-                    }
-                    Rule::Media { query, rules } => {
-                        if media::evaluate(query, ctx) {
-                            walk(rules, origin, ctx, c, order);
-                        }
-                    }
-                    Rule::Supports { condition, rules } => {
-                        if media::supports(condition, &accepts) {
-                            walk(rules, origin, ctx, c, order);
-                        }
-                    }
-                    Rule::Group { rules } => walk(rules, origin, ctx, c, order),
-                    _ => {}
-                }
-            }
-        }
+        let mut w = Walk {
+            ctx,
+            out: Compiled::default(),
+            layers: Layers(vec![(None, Vec::new())]),
+            keyframes: Vec::new(),
+            order: 0,
+            origin: Origin::UserAgent,
+            scope_root: None,
+        };
         for s in &self.sheets {
-            walk(&s.rules, s.origin, ctx, &mut c, &mut order);
+            w.origin = s.origin;
+            w.scope_root = s.source.scope_root;
+            let layer = w.layers.path(0, &s.source.layer);
+            w.rules(&s.rules, layer, None);
+        }
+        let ranks = w.layers.ranks();
+        let mut c = w.out;
+        for r in &mut c.rules {
+            r.layer = ranks[r.layer as usize];
+        }
+        // the last @keyframes of the highest layer wins
+        w.keyframes.sort_by_key(|(layer, _)| ranks[*layer as usize]);
+        for (_, k) in w.keyframes {
+            c.keyframes.insert(k.name.clone(), k);
         }
         self.compiled = Some((*ctx, c));
     }
@@ -670,7 +853,10 @@ impl Cascade {
             }
             crate::stats::element_styled();
             let (style, before, after) =
-                self.compute_element(doc, el, &parent, root_font, ctx, state);
+                self.compute_element(doc, el, &parent, root_font, ctx, state, &map);
+            if style.container_type != ContainerType::Normal && !hidden {
+                map.containers.push(el);
+            }
             if el == root {
                 root_font = style.font_size;
             }
@@ -713,7 +899,7 @@ impl Cascade {
         d
     }
 
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::too_many_arguments)]
     fn compute_element(
         &mut self,
         doc: &Document,
@@ -722,10 +908,12 @@ impl Cascade {
         root_font: f32,
         ctx: &MediaContext,
         state: &ElementState,
+        map: &StyleMap,
     ) -> (ComputedStyle, Option<ComputedStyle>, Option<ComputedStyle>) {
         let Some(e) = doc.element(el) else {
             return (ComputedStyle::inherit_from(parent), None, None);
         };
+        let inline = e.attr("style").map(|s| self.inline_decls(s));
         let compiled = &self.compiled.as_ref().unwrap().1;
         // candidate rules
         let mut cands: Vec<u32> = compiled.universal.clone();
@@ -745,97 +933,100 @@ impl Cascade {
         cands.sort_unstable();
         cands.dedup();
         crate::stats::add_selectors_tried(cands.len());
-        // (rank, specificity, order, decls, pseudo)
-        type M = (
-            u8,
-            (u32, u32, u32),
-            u32,
-            Arc<Vec<Declaration>>,
-            Option<PseudoElement>,
-        );
-        let mut matched: Vec<M> = Vec::new();
-        for &i in &cands {
-            let r = &compiled.rules[i as usize];
-            if matches(&r.selector, doc, el, state) {
-                let normal_rank = if r.origin == Origin::UserAgent { 0 } else { 2 };
-                matched.push((
-                    normal_rank,
-                    r.selector.specificity,
-                    r.order,
-                    r.decls.clone(),
-                    r.selector.pseudo_element,
-                ));
-            }
+        struct Matched {
+            rank: u8,
+            layer: u32,
+            specificity: (u32, u32, u32),
+            proximity: u32,
+            order: u32,
+            decls: Arc<Vec<Declaration>>,
+            pseudo: Option<PseudoElement>,
+            cond: Option<Arc<Cond>>,
         }
-        let hints = presentational_hints(doc, el);
-        if !hints.is_empty() {
-            matched.push((1, (0, 0, 0), 0, Arc::new(parse_inline_style(&hints)), None));
-        }
-        if let Some(s) = e.attr("style") {
-            let d = self.inline_decls(s);
-            matched.push((3, (0, 0, 0), u32::MAX, d, None));
-        }
-        // expand to individual declarations with importance ranks
-        let mut decls: Vec<(
-            u8,
-            (u32, u32, u32),
-            u32,
-            usize,
-            &Declaration,
-            Option<PseudoElement>,
-        )> = Vec::new();
-        for (mi, m) in matched.iter().enumerate() {
-            for d in m.3.iter() {
-                let rank = if d.important {
-                    match m.0 {
-                        0 => 6, // UA !important beats everything
-                        3 => 5, // inline !important
-                        _ => 4,
-                    }
-                } else {
-                    m.0
-                };
-                decls.push((rank, m.1, m.2, mi, d, m.4));
-            }
-        }
-        decls.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
-
-        let mut style = ComputedStyle::inherit_from(parent);
-        self.apply_decls(
-            &mut style,
-            parent,
-            decls.iter().filter(|d| d.5.is_none()).map(|d| d.4),
+        // the ancestors queried by a rule for the element itself
+        let above = Containers {
+            sizes: &self.container_sizes,
+            doc,
+            map,
+            own: None,
+            first: doc.parent(el),
             root_font,
             ctx,
-        );
-        // generated content
-        let pseudo = |which: PseudoElement,
-                      base: &ComputedStyle,
-                      this: &mut Self|
-         -> Option<ComputedStyle> {
-            if !decls.iter().any(|d| d.5 == Some(which)) {
-                return None;
-            }
-            let mut ps = ComputedStyle::inherit_from(base);
-            this.apply_decls(
-                &mut ps,
-                base,
-                decls.iter().filter(|d| d.5 == Some(which)).map(|d| d.4),
-                root_font,
-                ctx,
-            );
-            match &ps.content {
-                crate::style::Content::Items(v)
-                    if !v.is_empty() || ps.display != Display::Inline => {}
-                _ => return None,
-            }
-            if ps.display == Display::None {
-                return None;
-            }
-            Some(ps)
         };
-        let before = pseudo(PseudoElement::Before, &style, self);
-        let after = pseudo(PseudoElement::After, &style, self);
+        let mut matched: Vec<Matched> = Vec::new();
+        for &i in &cands {
+            let r = &compiled.rules[i as usize];
+            let cond = r.cond.as_deref();
+            let Some(proximity) = rule_matches(&r.selector, cond, doc, el, state) else {
+                continue;
+            };
+            if r.selector.pseudo_element.is_none() && !above.satisfy(cond) {
+                continue;
+            }
+            let ua = r.origin == Origin::UserAgent;
+            matched.push(Matched {
+                rank: if ua { rank::USER_AGENT } else { rank::AUTHOR },
+                layer: if ua { 0 } else { r.layer },
+                specificity: r.selector.specificity,
+                proximity,
+                order: r.order,
+                decls: r.decls.clone(),
+                pseudo: r.selector.pseudo_element,
+                cond: r.cond.clone(),
+            });
+        }
+        let mut units = UnitCtx {
+            root_font_size: root_font,
+            vw: ctx.width,
+            vh: ctx.height,
+            ..Default::default()
+        };
+        (units.cqw, units.cqh) = above.unit_sizes();
+        let own = |rank: u8, decls: Arc<Vec<Declaration>>| Matched {
+            rank,
+            layer: 0,
+            specificity: (0, 0, 0),
+            proximity: 0,
+            order: 0,
+            decls,
+            pseudo: None,
+            cond: None,
+        };
+        let hints = presentational_hints(doc, el);
+        if !hints.is_empty() {
+            matched.push(own(rank::HINT, Arc::new(parse_inline_style(&hints))));
+        }
+        if let Some(d) = inline {
+            matched.push(own(rank::INLINE, d));
+        }
+        // expand to individual declarations with importance ranks
+        let hits_of = |which: Option<PseudoElement>, conds: Option<&Containers>| {
+            let mut hits: Vec<Hit> = Vec::new();
+            for m in matched.iter().filter(|m| m.pseudo == which) {
+                if conds.is_some_and(|c| !c.satisfy(m.cond.as_deref())) {
+                    continue;
+                }
+                hits.extend(m.decls.iter().map(|decl| {
+                    let (rank, layer) = match (decl.important, m.rank) {
+                        (false, r) => (r, m.layer),
+                        (true, rank::USER_AGENT) => (rank::USER_AGENT_IMPORTANT, 0),
+                        (true, rank::INLINE) => (rank::INLINE_IMPORTANT, 0),
+                        (true, _) => (rank::AUTHOR_IMPORTANT, u32::MAX - m.layer),
+                    };
+                    Hit {
+                        rank,
+                        layer,
+                        specificity: m.specificity,
+                        proximity: m.proximity,
+                        order: m.order,
+                        decl,
+                    }
+                }));
+            }
+            hits.sort_by_key(|h| (h.level(), h.specificity, h.proximity, h.order));
+            hits
+        };
+        let style = compiled.style_from(hits_of(None, None), parent, &units);
         // replaced elements and others never generate content
         if matches!(
             e.name.as_str(),
@@ -843,45 +1034,534 @@ impl Cascade {
         ) {
             return (style, None, None);
         }
+        // generated content
+        let pseudo = |which: PseudoElement| -> Option<ComputedStyle> {
+            if !matched.iter().any(|m| m.pseudo == Some(which)) {
+                return None;
+            }
+            // the element itself can be the container
+            let around = Containers {
+                own: Some((el, &style)),
+                first: Some(el),
+                ..above
+            };
+            let hits = hits_of(Some(which), Some(&around));
+            if hits.is_empty() {
+                return None;
+            }
+            let mut units = units;
+            (units.cqw, units.cqh) = around.unit_sizes();
+            let ps = compiled.style_from(hits, &style, &units);
+            match &ps.content {
+                crate::style::Content::Items(v)
+                    if !v.is_empty() || ps.display != Display::Inline => {}
+                _ => return None,
+            }
+            (ps.display != Display::None).then_some(ps)
+        };
+        let before = pseudo(PseudoElement::Before);
+        let after = pseudo(PseudoElement::After);
         (style, before, after)
     }
+}
 
-    fn apply_decls<'a>(
+/// Does the rule's selector match `el` within its `@scope`s? Returns the
+/// scope proximity (see [`Hit::proximity`]).
+fn rule_matches(
+    sel: &Selector,
+    cond: Option<&Cond>,
+    doc: &Document,
+    el: NodeId,
+    state: &ElementState,
+) -> Option<u32> {
+    if !cond.is_some_and(Cond::is_scoped) {
+        return matches(sel, doc, el, state).then_some(0);
+    }
+    let mut found = None;
+    in_scope(cond, doc, el, state, &mut |hops| {
+        if matches(sel, doc, el, state) {
+            found = Some(u32::MAX - hops);
+        }
+        found.is_some()
+    });
+    state.scope.set(None);
+    found
+}
+
+/// Call `f` for each scoping root `el` is in scope of, nearest first, with
+/// `:scope` set to that root, until it returns true. Without a scope, `f`
+/// is called once.
+fn in_scope(
+    cond: Option<&Cond>,
+    doc: &Document,
+    el: NodeId,
+    state: &ElementState,
+    f: &mut dyn FnMut(u32) -> bool,
+) -> bool {
+    let mut c = cond;
+    let (start, end, implicit, outer) = loop {
+        let Some(k) = c else {
+            state.scope.set(None);
+            return f(0);
+        };
+        if let CondKind::Scope {
+            start,
+            end,
+            implicit,
+        } = &k.kind
+        {
+            break (start, end, *implicit, k.outer.as_deref());
+        }
+        c = k.outer.as_deref();
+    };
+    let chain = || {
+        std::iter::once(el)
+            .chain(doc.ancestors(el))
+            .filter(|&n| doc.is_element(n))
+    };
+    for (hops, root) in chain().enumerate() {
+        let is_root = in_scope(outer, doc, root, state, &mut |_| match start {
+            Some(list) => matches_any(list, doc, root, state),
+            None => implicit.or(doc.document_element()) == Some(root),
+        });
+        if !is_root {
+            continue;
+        }
+        state.scope.set(Some(root));
+        let limited = end.as_ref().is_some_and(|list| {
+            chain()
+                .take(hops + 1)
+                .any(|n| matches_any(list, doc, n, state))
+        });
+        if !limited && f(hops as u32) {
+            return true;
+        }
+    }
+    false
+}
+
+impl Cond {
+    fn is_scoped(&self) -> bool {
+        matches!(self.kind, CondKind::Scope { .. })
+            || self.outer.as_ref().is_some_and(|o| o.is_scoped())
+    }
+}
+
+/// The query containers around an element.
+struct Containers<'a> {
+    sizes: &'a HashMap<NodeId, (f32, f32)>,
+    doc: &'a Document,
+    map: &'a StyleMap,
+    /// A pseudo-element's own element, which has no entry in `map` yet.
+    own: Option<(NodeId, &'a ComputedStyle)>,
+    /// The nearest candidate.
+    first: Option<NodeId>,
+    root_font: f32,
+    ctx: &'a MediaContext,
+}
+
+impl Containers<'_> {
+    /// The nearest element for which `ok` holds, and its style.
+    fn find(&self, ok: impl Fn(&ComputedStyle) -> bool) -> Option<(NodeId, &ComputedStyle)> {
+        let mut cur = self.first;
+        while let Some(n) = cur {
+            let style = match self.own {
+                Some((o, s)) if o == n => Some(s),
+                _ => self.map.get(n).map(|s| &**s),
+            };
+            if let Some(s) = style.filter(|s| ok(s)) {
+                return Some((n, s));
+            }
+            cur = self.doc.parent(n);
+        }
+        None
+    }
+
+    /// Do all the `@container` rules in `cond` hold?
+    fn satisfy(&self, mut cond: Option<&Cond>) -> bool {
+        while let Some(c) = cond {
+            cond = c.outer.as_deref();
+            let CondKind::Container {
+                name,
+                query,
+                inline,
+                block,
+            } = &c.kind
+            else {
+                continue;
+            };
+            let found = self.find(|s| {
+                let named = name
+                    .as_ref()
+                    .is_none_or(|n| s.container_names.as_ref().is_some_and(|l| l.contains(n)));
+                named
+                    && (!inline || s.container_type != ContainerType::Normal)
+                    && (!block || s.container_type == ContainerType::Size)
+            });
+            let Some((node, s)) = found else {
+                return false;
+            };
+            if query.is_empty() {
+                continue;
+            }
+            let size = match self.sizes.get(&node) {
+                Some(size) => *size,
+                None if *inline || *block => return false,
+                None => (0.0, 0.0),
+            };
+            let units = UnitCtx {
+                font_size: s.font_size,
+                root_font_size: self.root_font,
+                vw: self.ctx.width,
+                vh: self.ctx.height,
+                ..Default::default()
+            };
+            if !media::evaluate_container(query, size, units, &|q| style_query(q, s)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// What `100cqw` and `100cqh` are.
+    fn unit_sizes(&self) -> (f32, f32) {
+        let viewport = (self.ctx.width, self.ctx.height);
+        if self.sizes.is_empty() {
+            return viewport;
+        }
+        let size = |t: fn(ContainerType) -> bool| {
+            let (n, _) = self.find(|s| t(s.container_type))?;
+            self.sizes.get(&n)
+        };
+        (
+            size(|t| t != ContainerType::Normal).map_or(viewport.0, |s| s.0),
+            size(|t| t == ContainerType::Size).map_or(viewport.1, |s| s.1),
+        )
+    }
+}
+
+/// `style(--name)` or `style(--name: value)` (other properties: false).
+fn style_query(q: &[Cv], s: &ComputedStyle) -> bool {
+    let items: Vec<&Cv> = q.iter().filter(|c| !c.is_ws()).collect();
+    let Some(name) = items.first().and_then(|c| c.ident()) else {
+        return false;
+    };
+    let Some(have) = s.custom.get(name) else {
+        return false;
+    };
+    match items.get(1) {
+        None => true,
+        Some(Cv::Tok(Token::Colon)) => {
+            let want: Vec<Cv> = items[2..].iter().map(|c| (*c).clone()).collect();
+            let want = substitute(&want, &s.custom).unwrap_or_default();
+            have.iter().filter(|c| !c.is_ws()).eq(want.iter())
+        }
+        _ => false,
+    }
+}
+
+/// Collects the rules that apply in a media context.
+struct Walk<'a> {
+    ctx: &'a MediaContext,
+    /// `CompiledRule::layer` is a node of `layers` at first.
+    out: Compiled,
+    layers: Layers,
+    keyframes: Vec<(u32, Arc<Keyframes>)>,
+    order: u32,
+    origin: Origin,
+    scope_root: Option<NodeId>,
+}
+
+impl Walk<'_> {
+    fn rules(&mut self, rules: &[Rule], layer: u32, cond: Option<&Arc<Cond>>) {
+        for r in rules {
+            match r {
+                Rule::Style { prelude, decls } => self.style(prelude, decls, layer, cond),
+                Rule::Media { query, rules } => {
+                    if media::evaluate(query, self.ctx) {
+                        self.rules(rules, layer, cond);
+                    }
+                }
+                Rule::Supports { condition, rules } => {
+                    if supports_condition(condition) {
+                        self.rules(rules, layer, cond);
+                    }
+                }
+                Rule::LayerOrder(names) => {
+                    for n in names {
+                        self.layers.path(layer, n);
+                    }
+                }
+                Rule::Layer { name, rules } => {
+                    let layer = match name {
+                        Some(n) => self.layers.path(layer, n),
+                        None => self.layers.child(layer, None),
+                    };
+                    self.rules(rules, layer, cond);
+                }
+                Rule::Container { name, query, rules } => {
+                    let (inline, block) = media::container_axes(query);
+                    let kind = CondKind::Container {
+                        name: name.clone(),
+                        query: query.clone(),
+                        inline,
+                        block,
+                    };
+                    self.conditional(kind, rules, layer, cond);
+                }
+                Rule::Scope { start, end, rules } => {
+                    let start = match start {
+                        Some(s) => match parse_selector_list(s) {
+                            Some(l) => Some(l),
+                            None => continue,
+                        },
+                        None => None,
+                    };
+                    let end = match end {
+                        Some(s) => match parse_scoped_list(s) {
+                            Some(l) => Some(l),
+                            None => continue,
+                        },
+                        None => None,
+                    };
+                    let kind = CondKind::Scope {
+                        start,
+                        end,
+                        implicit: self.scope_root,
+                    };
+                    self.conditional(kind, rules, layer, cond);
+                }
+                Rule::Keyframes(k) => self.keyframes.push((layer, Arc::new(k.clone()))),
+                Rule::Property {
+                    name,
+                    inherits,
+                    initial,
+                } => {
+                    let r = Registered {
+                        inherits: *inherits,
+                        initial: initial.clone(),
+                    };
+                    self.out.registered.insert(name.clone(), r);
+                }
+                Rule::Import { .. } | Rule::Other => {}
+            }
+        }
+    }
+
+    fn conditional(
+        &mut self,
+        kind: CondKind,
+        rules: &[Rule],
+        layer: u32,
+        outer: Option<&Arc<Cond>>,
+    ) {
+        let cond = Arc::new(Cond {
+            outer: outer.cloned(),
+            kind,
+        });
+        self.rules(rules, layer, Some(&cond));
+    }
+
+    fn style(
+        &mut self,
+        prelude: &[Cv],
+        decls: &[Declaration],
+        layer: u32,
+        cond: Option<&Arc<Cond>>,
+    ) {
+        if decls.is_empty() {
+            return;
+        }
+        let sels = if cond.is_some_and(|c| c.is_scoped()) {
+            parse_scoped_list(prelude)
+        } else {
+            parse_selector_list(prelude)
+        };
+        let decls = Arc::new(decls.to_vec());
+        let c = &mut self.out;
+        for s in sels.unwrap_or_default() {
+            let idx = c.rules.len() as u32;
+            let key = s.key();
+            if let Some(id) = &key.id {
+                c.by_id.entry(id.clone()).or_default().push(idx);
+            } else if let Some(cl) = key.classes.first() {
+                c.by_class.entry(cl.clone()).or_default().push(idx);
+            } else if let Some(t) = &key.tag {
+                c.by_tag.entry(t.clone()).or_default().push(idx);
+            } else {
+                c.universal.push(idx);
+            }
+            c.rules.push(CompiledRule {
+                selector: s,
+                decls: decls.clone(),
+                origin: self.origin,
+                layer,
+                order: self.order,
+                cond: cond.cloned(),
+            });
+            self.order += 1;
+        }
+    }
+}
+
+pub fn supports_condition(cond: &[Cv]) -> bool {
+    media::supports(cond, &accepts)
+}
+
+impl Compiled {
+    /// The style `hits` (in cascade order) give an element or
+    /// pseudo-element, with its animations at rest.
+    fn style_from(&self, hits: Vec<Hit>, parent: &ComputedStyle, base: &UnitCtx) -> ComputedStyle {
+        let mut style = ComputedStyle::inherit_from(parent);
+        self.apply_decls(&mut style, parent, &hits, base);
+        let frames = self.resting_frames(&style);
+        if !frames.is_empty() {
+            let mut hits: Vec<Hit> = hits.clone();
+            let at = hits.partition_point(|h| h.rank < rank::ANIMATION);
+            let animated = frames
+                .iter()
+                .flat_map(|d| d.iter())
+                .filter(|d| !crate::effects::handles_motion(crate::effects::unprefixed(&d.name)));
+            hits.splice(
+                at..at,
+                animated.map(|decl| Hit {
+                    rank: rank::ANIMATION,
+                    layer: 0,
+                    specificity: (0, 0, 0),
+                    proximity: 0,
+                    order: 0,
+                    decl,
+                }),
+            );
+            style = ComputedStyle::inherit_from(parent);
+            self.apply_decls(&mut style, parent, &hits, base);
+        }
+        style
+    }
+
+    /// The keyframe declarations the element's animations come to rest at
+    /// (nothing plays yet). Between two keyframes, the earlier one counts.
+    fn resting_frames(&self, style: &ComputedStyle) -> Vec<Arc<Vec<Declaration>>> {
+        let mut out = Vec::new();
+        if self.keyframes.is_empty() || !style.motion().is_animated() {
+            return out;
+        }
+        for a in style.motion().animations() {
+            let k = a.name.as_deref().and_then(|n| self.keyframes.get(n));
+            let (Some(k), Some(p)) = (k, a.resting_progress()) else {
+                continue;
+            };
+            let mut frames: Vec<&(f32, Arc<Vec<Declaration>>)> = k
+                .frames
+                .iter()
+                // at either end only that keyframe has a say: what others
+                // set goes back to the element's own value there
+                .filter(|(o, _)| {
+                    if p == 0.0 || p == 1.0 {
+                        *o == p
+                    } else {
+                        *o <= p
+                    }
+                })
+                .collect();
+            frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+            out.extend(frames.into_iter().map(|(_, d)| d.clone()));
+        }
+        out
+    }
+
+    /// The custom properties of an element.
+    fn custom_properties(
+        &self,
+        parent: &ComputedStyle,
+        hits: &[Hit],
+    ) -> Arc<HashMap<String, Vec<Cv>>> {
+        let from_parent = |n: &str| -> Option<&Vec<Cv>> {
+            match self.registered.get(n) {
+                Some(r) if !r.inherits => r.initial.as_ref(),
+                Some(r) => parent.custom.get(n).or(r.initial.as_ref()),
+                None => parent.custom.get(n),
+            }
+        };
+        let resets: Vec<&String> = self
+            .registered
+            .keys()
+            .filter(|n| from_parent(n) != parent.custom.get(*n))
+            .collect();
+        let customs = || hits.iter().filter(|h| h.decl.name.starts_with("--"));
+        if resets.is_empty() && customs().next().is_none() {
+            return parent.custom.clone();
+        }
+        let mut map = (*parent.custom).clone();
+        let set = |map: &mut HashMap<String, Vec<Cv>>, n: &String, v: Option<Vec<Cv>>| match v {
+            Some(v) => {
+                map.insert(n.clone(), v);
+            }
+            None => {
+                map.remove(n);
+            }
+        };
+        for n in resets {
+            set(&mut map, n, from_parent(n).cloned());
+        }
+        let mut names: Vec<&String> = Vec::new();
+        for (i, h) in hits.iter().enumerate() {
+            let n = &h.decl.name;
+            if !n.starts_with("--") {
+                continue;
+            }
+            names.push(n);
+            let v = match single_keyword(&h.decl.value).as_deref() {
+                Some("initial") => self.registered.get(n).and_then(|r| r.initial.clone()),
+                Some("inherit") => parent.custom.get(n).cloned(),
+                Some("unset" | "revert") => from_parent(n).cloned(),
+                Some("revert-layer") => {
+                    let level = h.rolls_back_to().unwrap_or(h.level());
+                    hits[..i]
+                        .iter()
+                        .rev()
+                        .find(|o| o.decl.name == *n && o.level() < level)
+                        .map(|o| &o.decl.value)
+                        .or(from_parent(n))
+                        .cloned()
+                }
+                _ => Some(h.decl.value.clone()),
+            };
+            set(&mut map, n, v);
+        }
+        // resolve var() references inside custom properties
+        names.sort_unstable();
+        names.dedup();
+        if names
+            .iter()
+            .any(|n| map.get(*n).is_some_and(|v| has_var(v)))
+        {
+            let snapshot = map.clone();
+            for n in names {
+                if let Some(v) = snapshot.get(n).filter(|v| has_var(v)) {
+                    let v = substitute(v, &snapshot).or_else(|| from_parent(n).cloned());
+                    set(&mut map, n, v);
+                }
+            }
+        }
+        Arc::new(map)
+    }
+
+    /// Apply declarations in cascade order. `base` has the units that do
+    /// not depend on the element.
+    fn apply_decls(
         &self,
         style: &mut ComputedStyle,
         parent: &ComputedStyle,
-        decls: impl Iterator<Item = &'a Declaration> + Clone,
-        root_font: f32,
-        ctx: &MediaContext,
+        hits: &[Hit],
+        base: &UnitCtx,
     ) {
         // 1. custom properties
-        let customs: Vec<&Declaration> =
-            decls.clone().filter(|d| d.name.starts_with("--")).collect();
-        if !customs.is_empty() {
-            let mut map = (*parent.custom).clone();
-            for d in &customs {
-                map.insert(d.name.clone(), d.value.clone());
-            }
-            // resolve var() references inside custom properties
-            let snapshot = map.clone();
-            for d in &customs {
-                if has_var(&d.value) {
-                    match substitute(&d.value, &snapshot, 0) {
-                        Some(v) => {
-                            map.insert(d.name.clone(), v);
-                        }
-                        None => {
-                            map.remove(&d.name);
-                        }
-                    }
-                }
-            }
-            style.custom = Arc::new(map);
-        }
-        let custom = style.custom.clone();
+        let custom = self.custom_properties(parent, hits);
+        style.custom = custom.clone();
         let value_of = |d: &Declaration| -> Option<Vec<Cv>> {
             if has_var(&d.value) {
-                substitute(&d.value, &custom, 0)
+                substitute(&d.value, &custom)
             } else {
                 Some(d.value.clone())
             }
@@ -889,19 +1569,26 @@ impl Cascade {
         // 2. font-size first (em units in other properties depend on it)
         let u0 = UnitCtx {
             font_size: parent.font_size,
-            root_font_size: root_font,
-            vw: ctx.width,
-            vh: ctx.height,
             x_height: x_height_ratio(&parent.font_family, parent.font_weight, parent.italic),
+            ..*base
         };
-        let fs_decls: Vec<&Declaration> = decls
-            .clone()
-            .filter(|d| d.name == "font-size" || d.name == "font")
-            .collect();
-        for d in fs_decls.iter().rev() {
+        let mut below = (u8::MAX, 0);
+        for h in hits.iter().rev() {
+            let name = match h.decl.name.as_str() {
+                n @ ("font-size" | "font") => n,
+                "all" => "font-size",
+                _ => continue,
+            };
+            if h.level() >= below {
+                continue;
+            }
+            if let Some(b) = h.rolls_back_to() {
+                below = b;
+                continue;
+            }
             let mut scratch = style.clone();
-            if let Some(v) = value_of(d) {
-                if scratch.apply(&d.name, &v, parent, &u0) {
+            if let Some(v) = value_of(h.decl) {
+                if scratch.apply(name, &v, parent, &u0) {
                     style.font_size = scratch.font_size;
                     break;
                 }
@@ -909,29 +1596,63 @@ impl Cascade {
         }
         // 2b. the font (`ex` depends on it, whatever the declaration order)
         let mut font = style.clone();
-        for d in decls.clone().filter(|d| {
+        for h in hits.iter().filter(|h| {
             matches!(
-                d.name.as_str(),
+                h.decl.name.as_str(),
                 "font" | "font-family" | "font-weight" | "font-style"
             )
         }) {
-            if let Some(v) = value_of(d) {
-                font.apply(&d.name, &v, parent, &u0);
+            if let Some(v) = value_of(h.decl) {
+                font.apply(&h.decl.name, &v, parent, &u0);
             }
         }
-        let x_height = x_height_ratio(&font.font_family, font.font_weight, font.italic);
-        // 3. everything in cascade order
         let u = UnitCtx {
             font_size: style.font_size,
-            x_height,
+            x_height: x_height_ratio(&font.font_family, font.font_weight, font.italic),
             ..u0
         };
-        for d in decls {
-            if d.name.starts_with("--") {
+        // 2c. `color`, only when a colour function uses `currentcolor`
+        let color = std::cell::OnceCell::new();
+        let current = |name: &str| {
+            if name == "color" {
+                return parent.color;
+            }
+            *color.get_or_init(|| {
+                let mut s = font.clone();
+                for h in hits.iter().filter(|h| h.decl.name == "color") {
+                    if let Some(v) = value_of(h.decl) {
+                        s.apply("color", &bind_current(&v, parent.color), parent, &u);
+                    }
+                }
+                s.color
+            })
+        };
+        // 3. everything in cascade order. `revert` and `revert-layer` go
+        // back to the style as it was before an origin or layer
+        let rolls_back = hits.iter().any(|h| h.rolls_back_to().is_some());
+        let mut history: Vec<((u8, u32), ComputedStyle)> = Vec::new();
+        for h in hits {
+            let name = h.decl.name.as_str();
+            if name.starts_with("--") {
                 continue;
             }
-            if let Some(v) = value_of(d) {
-                style.apply(&d.name, &v, parent, &u);
+            if rolls_back {
+                if history.last().is_none_or(|(l, _)| *l != h.level()) {
+                    history.push((h.level(), style.clone()));
+                }
+                if let Some(to) = h.rolls_back_to() {
+                    let then = history.iter().find(|(l, _)| *l >= to);
+                    if let Some((_, then)) = then {
+                        style.copy_property(name, then);
+                        continue;
+                    }
+                }
+            }
+            if let Some(mut v) = value_of(h.decl) {
+                if uses_current(&v) {
+                    v = bind_current(&v, current(name));
+                }
+                style.apply(name, &v, parent, &u);
             }
         }
         style.finish();
@@ -957,3 +1678,6 @@ pub fn text_style<'a>(
         _ => styles.get(text),
     }
 }
+
+#[cfg(test)]
+mod tests;
