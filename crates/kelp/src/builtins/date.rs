@@ -474,6 +474,10 @@ fn parse_loose(s: &str) -> Option<(f64, bool)> {
 
 fn parse_date(vm: &Vm, s: &str) -> f64 {
     let s = s.trim();
+    // "-000000" is not a valid extended year; the loose parser must not accept it either.
+    if s.starts_with("-000000") {
+        return f64::NAN;
+    }
     let r = parse_iso(s).or_else(|| parse_loose(s));
     match r {
         Some((t, true)) => time_clip(vm.utc_time(t)),
@@ -486,7 +490,7 @@ fn parse_date(vm: &Vm, s: &str) -> f64 {
 
 fn year_str(y: i64) -> String {
     if y < 0 {
-        format!("-{:06}", -y)
+        format!("-{:04}", -y)
     } else {
         format!("{y:04}")
     }

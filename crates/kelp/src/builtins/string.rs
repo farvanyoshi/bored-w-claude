@@ -164,13 +164,23 @@ fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
     ))
 }
 
+/// IsRegExp (7.2.8): a `Symbol.match` property wins over the internal slot.
+fn is_regexp(vm: &mut Vm, v: &Value) -> Result<bool, Value> {
+    let Value::Obj(o) = v else {
+        return Ok(false);
+    };
+    let m = vm.get(v, &PropKey::Sym(vm.sym.match_.clone()))?;
+    if !m.is_undefined() {
+        return Ok(crate::vm::truthy(&m));
+    }
+    Ok(matches!(vm.heap.get(*o).kind, Kind::RegExp(_)))
+}
+
 fn reject_regexp(vm: &mut Vm, v: &Value, name: &str) -> Result<(), Value> {
-    if let Value::Obj(o) = v {
-        if matches!(vm.heap.get(*o).kind, Kind::RegExp(_)) {
-            return vm.type_error(format!(
-                "First argument to String.prototype.{name} must not be a regular expression"
-            ));
-        }
+    if is_regexp(vm, v)? {
+        return vm.type_error(format!(
+            "First argument to String.prototype.{name} must not be a regular expression"
+        ));
     }
     Ok(())
 }
@@ -411,14 +421,17 @@ fn split(vm: &mut Vm, c: &Call) -> JsResult {
     };
     let sepv = c.arg(0);
     let mut out: Vec<Value> = Vec::new();
+    if sepv.is_undefined() {
+        if lim != 0 {
+            out.push(Value::Str(s));
+        }
+        return Ok(Value::Obj(vm.new_array(out)));
+    }
+    // ToString(separator) happens before the limit-zero early exit.
+    let sep = vm.to_string(&sepv)?;
     if lim == 0 {
         return Ok(Value::Obj(vm.new_array(out)));
     }
-    if sepv.is_undefined() {
-        out.push(Value::Str(s));
-        return Ok(Value::Obj(vm.new_array(out)));
-    }
-    let sep = vm.to_string(&sepv)?;
     let u = s.units();
     if sep.is_empty() {
         for i in 0..u.len().min(lim as usize) {
@@ -536,13 +549,14 @@ fn replace_impl(vm: &mut Vm, c: &Call, all: bool) -> JsResult {
         return vm.type_error("String.prototype.replace called on null or undefined");
     }
     let pat = c.arg(0);
-    if all {
-        if let Value::Obj(o) = &pat {
-            if let Kind::RegExp(r) = &vm.heap.get(*o).kind {
-                if !r.flags.to_rust().contains('g') {
-                    return vm.type_error("replaceAll must be called with a global RegExp");
-                }
-            }
+    if all && is_regexp(vm, &pat)? {
+        let flags = vm.get_str(&pat, "flags")?;
+        if flags.is_nullish() {
+            return vm.type_error("replaceAll: searchValue flags must not be null or undefined");
+        }
+        let flags = vm.to_string(&flags)?;
+        if !flags.units().contains(&(b'g' as u16)) {
+            return vm.type_error("replaceAll must be called with a global RegExp");
         }
     }
     let sym = vm.sym.replace.clone();
@@ -770,8 +784,8 @@ pub fn install(vm: &mut Vm) {
     let te = vm.method(sp, "trimEnd", 0, trim_end);
     vm.hidden(sp, "trimLeft", Value::Obj(ts));
     vm.hidden(sp, "trimRight", Value::Obj(te));
-    vm.method(sp, "padStart", 2, pad_start);
-    vm.method(sp, "padEnd", 2, pad_end);
+    vm.method(sp, "padStart", 1, pad_start);
+    vm.method(sp, "padEnd", 1, pad_end);
     vm.method(sp, "repeat", 1, repeat);
     vm.method(sp, "concat", 1, concat);
     vm.method(sp, "split", 2, split);

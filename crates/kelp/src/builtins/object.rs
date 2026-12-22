@@ -88,6 +88,8 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
             return typed_array_define(vm, o, n, d);
         }
     }
+    // keep lazily-created own keys (name, length, prototype) ahead of new ones
+    vm.materialize(o);
     let mut d = d;
     if key == vm.names.length && matches!(vm.heap.get(o).kind, Kind::Array(_)) {
         if let Some(v) = &d.value {

@@ -291,3 +291,59 @@ test("species returning the source array writes element by element", () => {
   ok(c === a);
   eq(Array.from(a), [1, 2, 3, 4, 9]);
 });
+
+// ---- set methods, builtin receivers, string coercion order
+test("Set methods read each iterator value once and iterate this live", () => {
+  const seen = [];
+  const other = {
+    size: 4,
+    has() { return false; },
+    keys() {
+      let i = 0;
+      const vals = ["a", "b", "c", "d"];
+      return { next() { return { done: i >= vals.length, get value() { seen.push(vals[i]); return vals[i++]; } }; } };
+    },
+  };
+  const u = new Set(["a", "d"]).union(other);
+  eq([...u], ["a", "d", "b", "c"]);
+  eq(seen, ["a", "b", "c", "d"]);
+  const base = new Set(["a", "b", "c"]);
+  const evil = { size: 3, has(v) { if (v === "a") base.delete("c"); return ["x", "a", "b"].includes(v); }, keys() { throw 1; } };
+  ok(base.isSubsetOf(evil));
+  eq([...base], ["a", "b"]);
+});
+
+test("WeakRef and FinalizationRegistry check their receiver", () => {
+  const unregister = FinalizationRegistry.prototype.unregister;
+  let threw = false;
+  try { unregister.call({}, {}); } catch (e) { threw = e instanceof TypeError; }
+  ok(threw);
+  const fr = new FinalizationRegistry(() => {});
+  const token = {};
+  fr.register({}, undefined, token);
+  ok(unregister.call(fr, token) === true);
+  ok(fr.unregister(token) === false);
+});
+
+test("Date extended years: -000000 rejected, negative years padded to 4 digits", () => {
+  ok(Number.isNaN(Date.parse("-000000-03-31T00:45Z")));
+  ok(new Date(Date.UTC(-1, 0, 1)).toUTCString().includes(" -0001 "));
+});
+
+test("String methods: IsRegExp via Symbol.match, split converts separator first", () => {
+  const sv = { get [Symbol.match]() { throw new RangeError("m"); } };
+  let threw = false;
+  try { "abc".startsWith(sv); } catch (e) { threw = e instanceof RangeError; }
+  ok(threw);
+  let calls = 0;
+  "abc".split({ toString() { calls++; return ","; } }, 0);
+  eq(calls, 1);
+  eq("ab".padStart.length, 1);
+});
+
+test("Object.keys lists lazily created function keys before later keys", () => {
+  const fn = () => {};
+  fn.a = 1;
+  Object.defineProperty(fn, "length", { enumerable: true });
+  eq(Object.keys(fn), ["length", "a"]);
+});

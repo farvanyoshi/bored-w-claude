@@ -253,6 +253,8 @@ pub struct Names {
     pub gen_return: PropKey,
     /// Private key holding a WeakRef's symbol target.
     pub weakref_target: PropKey,
+    /// Private key holding a FinalizationRegistry's [[Cells]] (a weak token set).
+    pub fr_cells: PropKey,
 }
 
 /// How a suspended coroutine is resumed.
@@ -450,6 +452,7 @@ fn names() -> Names {
         errors: k("errors"),
         gen_return: PropKey::Sym(Sym::private(JsStr::new("generator return"))),
         weakref_target: PropKey::Sym(Sym::private(JsStr::new("weakref target"))),
+        fr_cells: PropKey::Sym(Sym::private(JsStr::new("finalization registry cells"))),
     }
 }
 
