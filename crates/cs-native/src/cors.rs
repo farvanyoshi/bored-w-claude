@@ -70,6 +70,9 @@ pub(crate) fn can_rewrite_url(current: &Url, target: &Url) -> bool {
 pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
     match target.scheme.as_str() {
         "http" | "https" => {
+            if target.has_bad_port() {
+                return Err(format!("Not allowed to use the port of {target}"));
+            }
             if page.scheme == "https" && !target.is_potentially_trustworthy() {
                 return Err(format!(
                     "Mixed Content: the page at '{page}' was loaded over HTTPS, but requested an insecure resource '{target}'. This request has been blocked."
@@ -84,6 +87,37 @@ pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
         "file" | "blob" => Err(format!("Not allowed to load local resource: {target}")),
         other => Err(format!("URL scheme \"{other}\" is not supported.")),
     }
+}
+
+/// May a page at `page` open a WebSocket to `target`?
+pub(crate) fn may_connect(page: &Url, target: &Url) -> Result<(), String> {
+    if target.has_bad_port() {
+        return Err("not allowed to use this port".into());
+    }
+    if page.scheme == "https" && !target.is_potentially_trustworthy() {
+        return Err(format!(
+            "Mixed Content: the page at '{page}' was loaded over HTTPS, but attempted to connect to an insecure endpoint. This request has been blocked."
+        ));
+    }
+    Ok(())
+}
+
+/// Do cookies go along when a page at `page` opens a WebSocket to `target`?
+/// There is no CORS for WebSockets, so a server that trusts the cookies
+/// alone would let any site act for the user: only hosts that belong
+/// together get them (as browsers do for cookies without `SameSite=None`).
+/// Without a list of public suffixes, that is hosts with the same last two
+/// labels.
+pub(crate) fn socket_cookies(page: &Url, target: &Url) -> bool {
+    fn site(u: &Url) -> &str {
+        let host = u.host_str();
+        let ip = host.starts_with('[') || host.ends_with(|c: char| c.is_ascii_digit());
+        match host.rmatch_indices('.').nth(1) {
+            Some((i, _)) if !ip => &host[i + 1..],
+            _ => host,
+        }
+    }
+    matches!(page.scheme.as_str(), "http" | "https") && site(page) == site(target)
 }
 
 /// May a page at `page` use `target` as a subresource named in its

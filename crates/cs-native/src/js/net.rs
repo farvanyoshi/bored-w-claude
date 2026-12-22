@@ -55,7 +55,7 @@ fn elem_str(vm: &mut Vm, v: &Value, i: usize) -> Result<String, Value> {
 }
 
 /// `[method, url, [name, value, …], body | null, mode, credentials, redirect,
-/// cache, keepalive]`
+/// cache, keepalive, own headers]`
 fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
     let method = elem_str(vm, desc, 0)?;
     let url = elem_str(vm, desc, 1)?;
@@ -98,6 +98,7 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
         "only-if-cached" => CacheMode::OnlyIfCached,
         _ => CacheMode::Default,
     };
+    let own_headers = matches!(elem(vm, desc, 9)?, Value::Bool(true));
     Ok(FetchSpec {
         method,
         url,
@@ -107,6 +108,7 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
         credentials,
         redirect,
         cache,
+        own_headers,
     })
 }
 

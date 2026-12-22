@@ -309,7 +309,11 @@ impl Writer {
 
     fn describe(&self, vm: &mut Vm, v: &Value) -> Result<Value, Value> {
         match self.hooks {
-            Some(h) => vm.call(&Value::Obj(h.describe), Value::Undefined, std::slice::from_ref(v)),
+            Some(h) => vm.call(
+                &Value::Obj(h.describe),
+                Value::Undefined,
+                std::slice::from_ref(v),
+            ),
             None => Ok(Value::Undefined),
         }
     }

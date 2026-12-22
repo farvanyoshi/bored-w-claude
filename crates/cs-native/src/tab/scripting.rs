@@ -472,13 +472,16 @@ impl TabCore {
         }
     }
 
-    /// Deliver what message ports received, but let the page draw and take
+    /// Deliver what message ports and WebSockets received, but let the page draw and take
     /// input between long runs of messages.
     pub(super) fn pump_messages(&mut self) {
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(8)
-            && self.js.as_ref().is_some_and(Js::messages_ready)
-            && self.js_task(|js| js.deliver_message()) == Some(true)
+            && self
+                .js
+                .as_ref()
+                .is_some_and(|js| js.messages_ready() || js.sockets_ready())
+            && self.js_task(|js| js.deliver_message() | js.socket_event()) == Some(true)
         {}
     }
 
@@ -653,7 +656,7 @@ impl TabCore {
     /// When timers or animation frames need the tab next.
     pub(super) fn js_wakeup(&self) -> Option<Instant> {
         let js = self.js.as_ref()?;
-        if js.modules_pending || js.requests_ready() || js.messages_ready() {
+        if js.modules_pending || js.requests_ready() || js.messages_ready() || js.sockets_ready() {
             // for their pumps
             return Some(Instant::now());
         }

@@ -23,6 +23,7 @@ pub(crate) mod modules;
 mod natives;
 mod net;
 mod requests;
+mod sockets;
 mod store;
 mod svg_dom;
 
@@ -58,6 +59,8 @@ const NET_JS: &str = include_str!("net.js");
 const STREAMS_JS: &str = include_str!("streams.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
 const MESSAGING_JS: &str = include_str!("messaging.js");
+const WEBSOCKET_JS: &str = include_str!("websocket.js");
+const EVENTSOURCE_JS: &str = include_str!("eventsource.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -184,6 +187,7 @@ pub(crate) struct HostState {
     pub client: Arc<Client>,
     /// Message ports, and what dom.js adds to the clone algorithm.
     pub messaging: messaging::Messaging,
+    pub sockets: sockets::Sockets,
     pub clone_hooks: Option<clone::Hooks>,
     /// `blob:` URLs made here, revoked when the page ends.
     pub blob_urls: HashSet<String>,
@@ -241,6 +245,8 @@ struct Hooks {
     fetch_body: ObjRef,
     /// `(port id, data, ports)`: a message arrived
     message: ObjRef,
+    /// `(socket id, kind, …)`: news about a WebSocket
+    socket: ObjRef,
     /// `()` hand recorded mutations to MutationObservers
     deliver_mutations: ObjRef,
     /// `(key, oldValue, newValue, url)` another tab changed localStorage
@@ -288,7 +294,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{MESSAGING_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -359,7 +365,8 @@ impl Js {
             console: console.clone(),
             modules: modules::ModState::default(),
             requests: requests::Requests::new(client.clone(), waker.clone()),
-            messaging: messaging::Messaging::new(waker),
+            messaging: messaging::Messaging::new(waker.clone()),
+            sockets: sockets::Sockets::new(client.clone(), waker),
             clone_hooks: None,
             client,
             blob_urls: HashSet::new(),
@@ -402,6 +409,7 @@ impl Js {
             fetch_done: get("fetchDone")?,
             fetch_body: get("fetchBody")?,
             message: get("message")?,
+            socket: get("socket")?,
             deliver_mutations: get("deliverMutations")?,
             storage_event: get("storageEvent")?,
             media_changed: get("mediaChanged")?,

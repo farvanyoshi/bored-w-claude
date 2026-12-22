@@ -17,6 +17,7 @@ use crate::tab::TabCore;
 use crate::{NativeEngine, NativeOptions, NativeTab};
 
 mod messaging;
+mod sockets;
 mod streaming;
 
 struct H {

@@ -62,6 +62,9 @@ pub(crate) struct FetchSpec {
     pub credentials: Credentials,
     pub redirect: Redirect,
     pub cache: CacheMode,
+    /// The browser itself chose the headers (EventSource): they need no
+    /// preflight.
+    pub own_headers: bool,
 }
 
 /// What the script gets back.
@@ -74,8 +77,23 @@ pub(crate) struct FetchResponse {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub redirected: bool,
-    /// `Response.type`: basic, cors, opaque or opaqueredirect.
+    /// `Response.type`: basic, cors, opaque or opaqueredirect; "error" for
+    /// a request of the browser's own that didn't get through.
     pub kind: &'static str,
+}
+
+impl FetchResponse {
+    fn empty(url: &Url) -> FetchResponse {
+        FetchResponse {
+            url: url.without_fragment().to_string(),
+            status: 0,
+            status_text: String::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            redirected: false,
+            kind: "opaqueredirect",
+        }
+    }
 }
 
 /// The outcome of a request: the response, or why it failed (for the
@@ -110,6 +128,7 @@ pub(crate) struct FetchPlan {
     credentials: Credentials,
     redirect: Redirect,
     cache: CacheMode,
+    own_headers: bool,
     stage: Stage,
     hops: u8,
     /// Some hop left the page's origin: from then on every response needs
@@ -137,6 +156,7 @@ impl FetchPlan {
             credentials: spec.credentials,
             redirect: spec.redirect,
             cache: spec.cache,
+            own_headers: spec.own_headers,
             stage: Stage::Main,
             hops: 0,
             cross: false,
@@ -195,7 +215,10 @@ impl FetchPlan {
                 }
                 Mode::NoCors => {}
                 Mode::Cors => {
-                    let names = cors::unsafe_header_names(&self.headers);
+                    let names = match self.own_headers {
+                        true => Vec::new(),
+                        false => cors::unsafe_header_names(&self.headers),
+                    };
                     if !cors::simple_method(&self.method) || !names.is_empty() {
                         self.stage = Stage::Preflight;
                         return Step::Send(Box::new(self.preflight(&names)));
@@ -251,6 +274,12 @@ impl FetchPlan {
     pub fn on_response(&mut self, result: Result<Response, NetError>) -> Step {
         let resp = match result {
             Ok(r) => r,
+            // the script asks again after a while (EventSource)
+            Err(_) if self.own_headers => {
+                let mut r = FetchResponse::empty(&self.url);
+                r.kind = "error";
+                return Step::Done(Box::new(Ok(r)));
+            }
             Err(e) => return fail(format!("{} {}: {}", self.method, self.url, e.message)),
         };
         if self.stage == Stage::Preflight {
@@ -289,15 +318,7 @@ impl FetchPlan {
                 "{} was redirected, but the request's redirect mode is \"error\".",
                 self.url
             )),
-            Redirect::Manual => Step::Done(Box::new(Ok(FetchResponse {
-                url: self.url.without_fragment().to_string(),
-                status: 0,
-                status_text: String::new(),
-                headers: Vec::new(),
-                body: Vec::new(),
-                redirected: false,
-                kind: "opaqueredirect",
-            }))),
+            Redirect::Manual => Step::Done(Box::new(Ok(FetchResponse::empty(&self.url)))),
             Redirect::Follow => {
                 if self.hops >= MAX_REDIRECTS {
                     return fail(format!("{}: too many redirects", self.url));
@@ -377,6 +398,7 @@ mod tests {
             credentials: Credentials::SameOrigin,
             redirect: Redirect::Follow,
             cache: CacheMode::Default,
+            own_headers: false,
         }
     }
 

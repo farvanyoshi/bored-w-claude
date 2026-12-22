@@ -3824,7 +3824,10 @@
     History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, ResizeObserver, AbortController,
     AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver,
   };
-  for (const [k, v] of Object.entries(classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  for (const [k, v] of Object.entries(classes)) {
+    Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+    if (v.prototype && !Object.hasOwn(v.prototype, Symbol.toStringTag)) Object.defineProperty(v.prototype, Symbol.toStringTag, { value: k, configurable: true });
+  }
   G.webkitURL = URL;
 
   // fetch and friends live in net.js, streams (set up on first use) in
@@ -3839,6 +3842,8 @@
   const { Crypto, crypto } = installCrypto(N, D);
   const messaging = installMessaging(N, G, Object.assign({ MessageEvent, DOMException, isNode, classes: net.classes, blobOf: net.blobOf }, D));
   D.clone = messaging.clone;
+  const websocket = installWebSocket(N, G, Object.assign({ MessageEvent, classes: net.classes, blobOf: net.blobOf }, D));
+  const eventsource = installEventSource(N, G, Object.assign({ MessageEvent, streaming: net.streaming }, D));
   Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
   Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
   for (const k of STREAM_CLASSES) {
@@ -3846,7 +3851,7 @@
     Object.defineProperty(G, k, { get: () => become(streams().classes[k])[k], set: become, configurable: true });
   }
   for (const [k, f] of Object.entries(Object.assign({}, net.methods, messaging.methods))) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
-  for (const [k, v] of Object.entries(Object.assign({}, net.classes, messaging.classes))) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  for (const [k, v] of Object.entries(Object.assign({}, net.classes, messaging.classes, websocket.classes, eventsource.classes))) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
 
   N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
@@ -3951,6 +3956,7 @@
     fetchDone: net.hooks.fetchDone,
     fetchBody: net.hooks.fetchBody,
     message: messaging.message,
+    socket: websocket.socket,
     // import.meta for a module: its URL and resolve() through the import map
     importMeta(meta, url, base) {
       Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });

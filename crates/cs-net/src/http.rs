@@ -4,7 +4,7 @@
 //! (CONNECT tunnels and absolute-form requests), plus `data:`, `blob:`, `file:` and
 //! `about:` URLs so callers can load any resource the same way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -522,6 +522,8 @@ pub struct Client {
     pub h2_cleartext: bool,
     /// What `blob:` URLs stand for.
     pub blobs: Blobs,
+    /// Servers a WebSocket handshake is under way with.
+    pub(crate) ws_turns: (Mutex<HashSet<String>>, Condvar),
 }
 
 pub const DEFAULT_USER_AGENT: &str =
@@ -546,6 +548,7 @@ impl Client {
             tls: None,
             h2_cleartext: false,
             blobs: Blobs::default(),
+            ws_turns: Default::default(),
         }
     }
 
@@ -640,20 +643,21 @@ impl Client {
         }
     }
 
-    /// A connection to the server of `url`, its TLS handshake done; `h2`
-    /// offers HTTP/2.
+    /// A connection to the server of `url`, its TLS handshake done.
     #[allow(clippy::type_complexity)]
-    fn dial(
+    pub(crate) fn dial(
         &self,
         url: &Url,
-        h2: bool,
+        to: Purpose,
     ) -> Result<(TcpStream, Option<rustls::ClientConnection>), NetError> {
         let host = url.host_str().trim_matches(['[', ']']).to_string();
         let port = url.port_or_default().unwrap_or(80);
         let proxy = self.proxy.for_url(&url.scheme, url.host_str());
         let mut tcp = match proxy {
-            Some((p, true)) => self.tunnel(p, &host, port)?,
-            Some((p, false)) => self.tcp(&p.host, p.port)?,
+            Some((p, tunnel)) if tunnel || to == Purpose::WebSocket => {
+                self.tunnel(p, &host, port)?
+            }
+            Some((p, _)) => self.tcp(&p.host, p.port)?,
             None => self.tcp(&host, port)?,
         };
         let mut tls = None;
@@ -662,7 +666,7 @@ impl Client {
                 NetError::new(ErrorKind::Tls, format!("invalid TLS server name {host}"))
             })?;
             let mut config = self.tls.clone().unwrap_or_else(crate::tls::client_config);
-            if !h2 {
+            if to != Purpose::Any {
                 Arc::make_mut(&mut config).alpn_protocols = vec![b"http/1.1".to_vec()];
             }
             let mut conn = rustls::ClientConnection::new(config, name)
@@ -678,7 +682,7 @@ impl Client {
     }
 
     fn connect(&self, url: &Url, slot: Slot, h2: bool) -> Result<Link, NetError> {
-        let (tcp, tls) = self.dial(url, h2)?;
+        let (tcp, tls) = self.dial(url, if h2 { Purpose::Any } else { Purpose::Http1 })?;
         let speaks_h2 = match &tls {
             Some(t) => t.alpn_protocol() == Some(b"h2"),
             None => self.h2_cleartext,
@@ -1153,31 +1157,10 @@ impl Client {
         req: &Request,
     ) -> Result<(Head, Framed), NetError> {
         let mut interim = 0;
-        let (status, status_text, version11, headers) = loop {
+        let (head, version11) = loop {
             let head = conn.read_head()?;
-            let text = String::from_utf8_lossy(&head);
-            let mut lines = text.split("\r\n");
-            let status_line = lines.next().unwrap_or("");
-            let mut parts = status_line.splitn(3, ' ');
-            let version = parts.next().unwrap_or("");
-            if !version.starts_with("HTTP/") {
-                return Err(NetError::new(
-                    ErrorKind::Protocol,
-                    format!("bad status line: {status_line}"),
-                ));
-            }
-            let status: u16 = parts
-                .next()
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(|| NetError::new(ErrorKind::Protocol, "bad status code"))?;
-            let reason = parts.next().unwrap_or("").to_string();
-            let mut headers = Headers::default();
-            for l in lines {
-                if let Some((k, v)) = l.split_once(':') {
-                    headers.0.push((k.trim().to_string(), v.trim().to_string()));
-                }
-            }
-            if (100..200).contains(&status) && status != 101 {
+            let (head, version11) = parse_head(&head)?;
+            if (100..200).contains(&head.status) && head.status != 101 {
                 // 100 Continue, 103 Early Hints; a server could send them
                 // for ever
                 interim += 1;
@@ -1189,16 +1172,44 @@ impl Client {
                 }
                 continue;
             }
-            break (status, reason, version == "HTTP/1.1", headers);
+            break (head, version11);
         };
-        let framed = Framed::new(req, status, &headers, version11);
-        let head = Head {
-            status,
-            status_text,
-            headers,
-        };
+        let framed = Framed::new(req, head.status, &head.headers, version11);
         Ok((head, framed))
     }
+}
+
+/// The head of an HTTP/1 response, and whether that is version 1.1.
+pub(crate) fn parse_head(head: &[u8]) -> Result<(Head, bool), NetError> {
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let mut parts = status_line.splitn(3, ' ');
+    let version = parts.next().unwrap_or("");
+    if !version.starts_with("HTTP/") {
+        return Err(NetError::new(
+            ErrorKind::Protocol,
+            format!("bad status line: {status_line}"),
+        ));
+    }
+    let status: u16 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| NetError::new(ErrorKind::Protocol, "bad status code"))?;
+    let status_text = parts.next().unwrap_or("").to_string();
+    let mut headers = Headers::default();
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            headers.0.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    let version11 = version == "HTTP/1.1";
+    let head = Head {
+        status,
+        status_text,
+        headers,
+    };
+    Ok((head, version11))
 }
 
 impl Drop for Client {
@@ -1235,7 +1246,17 @@ fn cache_mode(req: &Request) -> CacheMode {
 }
 
 /// `host[:port]`, without a scheme's usual port.
-fn authority(url: &Url) -> String {
+/// What a new connection is for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Purpose {
+    /// Requests, over HTTP/2 if the server speaks it.
+    Any,
+    Http1,
+    /// Goes through any proxy as a tunnel.
+    WebSocket,
+}
+
+pub(crate) fn authority(url: &Url) -> String {
     match url.port {
         Some(p) => format!("{}:{p}", url.host_str()),
         None => url.host_str().to_string(),
