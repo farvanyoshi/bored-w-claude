@@ -1937,6 +1937,22 @@ impl Vm {
                         );
                         self.stack.push(Value::Obj(a));
                     }
+                    Op::MapArgument(i, slot) => {
+                        let a = top!().as_obj().unwrap();
+                        let n = self.frames[fi].args.as_ref().map_or(0, |a| a.len());
+                        let env = self.frames[fi].env;
+                        if let (true, Some(env)) = ((i as usize) < n, env) {
+                            if let Kind::Arguments(map) = &mut self.heap.get_mut(a).kind {
+                                let m = map.get_or_insert_with(|| {
+                                    Box::new(ArgMap {
+                                        env,
+                                        slots: vec![None; n],
+                                    })
+                                });
+                                m.slots[i as usize] = Some(slot);
+                            }
+                        }
+                    }
                     Op::RestArgs(n) => {
                         let args = self.frames[fi]
                             .args
@@ -3386,7 +3402,7 @@ impl Vm {
 
     fn make_arguments(&mut self, args: Vec<Value>, callee: Option<ObjRef>) -> ObjRef {
         let p = self.realm.object_proto;
-        let o = self.heap.alloc(Object::new(Some(p), Kind::Arguments));
+        let o = self.heap.alloc(Object::new(Some(p), Kind::Arguments(None)));
         let n = args.len();
         for (i, v) in args.into_iter().enumerate() {
             self.heap

@@ -214,10 +214,10 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
             }
         }
     };
-    // arrays and strings go through their exotic [[DefineOwnProperty]]
+    // arrays, strings and mapped arguments go through define_own
     let exotic = match &vm.heap.get(o).kind {
         Kind::Array(_) => key.as_index().is_some() || key == vm.names.length,
-        Kind::String(_) => true,
+        Kind::String(_) | Kind::Arguments(Some(_)) => true,
         _ => false,
     };
     if exotic {
@@ -719,7 +719,7 @@ pub fn object_to_string(vm: &mut Vm, c: &Call) -> JsResult {
                     Kind::String(_) => "String",
                     Kind::Date(_) => "Date",
                     Kind::RegExp(_) => "RegExp",
-                    Kind::Arguments => "Arguments",
+                    Kind::Arguments(_) => "Arguments",
                     _ => "Object",
                 }
             };

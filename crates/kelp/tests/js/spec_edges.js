@@ -370,3 +370,15 @@ test("Object.keys lists lazily created function keys before later keys", () => {
     if (!ok) throw new Error("private element was inherited");
   }
 }
+
+// Sloppy functions with plain parameters: `arguments` aliases them.
+{
+  const f = function (a, b) { a = a || {}; arguments[1] = 7; return [arguments[0] === a, b, arguments.length]; };
+  if (String(f(0, 1)) !== "true,7,2") throw new Error("mapped arguments");
+  const g = function (a) { a = 2; return arguments[0]; };
+  if (g() !== undefined || g(1) !== 2) throw new Error("unpassed arguments are not mapped");
+  const s = function (a) { "use strict"; a = 2; return arguments[0]; };
+  if (s(1) !== 1) throw new Error("strict arguments are a copy");
+  const d = function (a) { delete arguments[0]; arguments[0] = 3; return a; };
+  if (d(1) !== 1) throw new Error("delete unmaps");
+}

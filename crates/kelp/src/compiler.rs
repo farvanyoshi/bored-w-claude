@@ -115,6 +115,8 @@ struct Scope {
     eval_sloppy: bool,
     /// Function scopes: the kind of function.
     fn_kind: Option<FnKind>,
+    /// Function scopes: `arguments` aliases the parameters.
+    mapped: bool,
 }
 
 pub struct CompileError {
@@ -223,6 +225,7 @@ impl Resolver {
             dyn_obj: None,
             eval_sloppy: false,
             fn_kind: None,
+            mapped: false,
         });
         id
     }
@@ -720,6 +723,7 @@ impl Resolver {
         let created = created.unwrap_or_else(|| self.tick());
         self.strict_stack.push(f.strict);
         let fs = self.new_scope(ScopeKind::Function, Some(parent), f.is_arrow());
+        self.scopes[fs].mapped = !f.strict && !f.is_arrow() && f.simple_params();
         self.scopes[fs].create_seq = created;
         self.scopes[fs].fn_kind = Some(f.kind);
         f.scope.set(fs as u32);
@@ -1089,12 +1093,20 @@ impl Resolver {
                 self.scopes[s].nlocals = self.scopes[s].nlocals.max(np);
             }
             let module = self.scopes[s].is_module;
+            let mapped = self.scopes[s].mapped
+                && self.scopes[s]
+                    .names
+                    .get("arguments")
+                    .is_some_and(|&a| self.scopes[s].vars[a].kind == DeclKind::Arguments);
             for vi in 0..self.scopes[s].vars.len() {
                 let loc = if global {
                     Loc::Global
                 } else if let Some(i) = self.scopes[s].vars[vi].import_index {
                     Loc::Import(i)
-                } else if self.scopes[s].vars[vi].captured || module {
+                } else if self.scopes[s].vars[vi].captured
+                    || module
+                    || (mapped && self.scopes[s].vars[vi].param_index.is_some())
+                {
                     let k = self.scopes[s].env_size;
                     self.scopes[s].env_size += 1;
                     self.scopes[s].needs_env = true;
@@ -3155,6 +3167,23 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
+    /// Alias `arguments[i]` to the parameter at `i` (the last one of a name).
+    fn map_arguments(&mut self, params: &'a [PatElem]) {
+        self.get_var(&"arguments".into());
+        for (i, p) in params.iter().enumerate() {
+            let Pattern::Ident(n, _) = &p.target else {
+                continue;
+            };
+            let later = params[i + 1..]
+                .iter()
+                .any(|q| matches!(&q.target, Pattern::Ident(m, _) if m == n));
+            if let (false, Some(Loc::Env(k))) = (later, self.lookup(n).map(|(_, v)| v.loc)) {
+                self.emit(Op::MapArgument(i as u16, k));
+            }
+        }
+        self.emit(Op::Pop);
+    }
+
     fn binop(&mut self, op: BinOp) {
         self.emit(match op {
             BinOp::Add => Op::Add,
@@ -4167,6 +4196,11 @@ fn compile_function(
             }
         }
     }
+    let mapped = r.scopes[fs].mapped
+        && r.scopes[fs]
+            .names
+            .get("arguments")
+            .is_some_and(|&a| r.scopes[fs].vars[a].kind == DeclKind::Arguments);
     g.in_params = true;
     for (i, p) in f.params.iter().enumerate() {
         match (&p.target, &p.default) {
@@ -4197,6 +4231,9 @@ fn compile_function(
                 g.bind(target, true)?;
             }
         }
+    }
+    if mapped {
+        g.map_arguments(&f.params);
     }
     let nparams = f.params.len() as u32;
     if let Some(r) = &f.rest {

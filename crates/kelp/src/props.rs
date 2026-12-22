@@ -24,6 +24,16 @@ impl Vm {
         }
         let obj = self.heap.get(o);
         match &obj.kind {
+            Kind::Arguments(Some(_)) => {
+                if let Some((env, slot)) = self.mapped_argument(o, key) {
+                    let Kind::Env(e) = &self.heap.get(env).kind else {
+                        unreachable!("argument map")
+                    };
+                    let v = e.slots[slot].clone();
+                    let flags = self.heap.get(o).props.get(key)?.flags;
+                    return Some(Prop::data(v, flags));
+                }
+            }
             Kind::Array(el) => {
                 if let Some(i) = key.as_index() {
                     if let Some(v) = el.get(i as usize) {
@@ -519,8 +529,47 @@ impl Vm {
         self.put(v, pk, val, strict)
     }
 
+    /// The parameter `arguments[key]` aliases, if it still does.
+    fn mapped_argument(&self, o: ObjRef, key: &PropKey) -> Option<(ObjRef, usize)> {
+        let Kind::Arguments(Some(m)) = &self.heap.get(o).kind else {
+            return None;
+        };
+        let slot = (*m.slots.get(key.as_index()? as usize)?)?;
+        Some((m.env, slot as usize))
+    }
+
+    fn unmap_argument(&mut self, o: ObjRef, key: &PropKey) {
+        if let Kind::Arguments(Some(m)) = &mut self.heap.get_mut(o).kind {
+            if let Some(s) = key.as_index().and_then(|i| m.slots.get_mut(i as usize)) {
+                *s = None;
+            }
+        }
+    }
+
     /// `[[DefineOwnProperty]]` (descriptor already complete).
     pub fn define_own(&mut self, o: ObjRef, key: PropKey, p: Prop) -> bool {
+        // a mapped argument writes through to its parameter, and stops being
+        // mapped once it is no longer a writable data property
+        if let Some((env, slot)) = self.mapped_argument(o, &key) {
+            let allowed = self.heap.get(o).props.get(&key).is_some_and(|old| {
+                old.configurable() || (!p.configurable() && p.enumerable() == old.enumerable())
+            });
+            if allowed {
+                // the stored value may be stale: the parameter holds it
+                if let Kind::Env(e) = &mut self.heap.get_mut(env).kind {
+                    let current = e.slots[slot].clone();
+                    if let Slot::Data(v) = &p.slot {
+                        e.slots[slot] = v.clone();
+                    }
+                    if let Some(old) = self.heap.get_mut(o).props.get_mut(&key) {
+                        old.slot = Slot::Data(current);
+                    }
+                }
+                if !matches!(p.slot, Slot::Data(_)) || !p.writable() {
+                    self.unmap_argument(o, &key);
+                }
+            }
+        }
         // any new key must follow the lazily-created name/length/prototype
         if self.heap.get(o).lazy {
             self.materialize(o);
@@ -716,7 +765,11 @@ impl Vm {
         if matches!(self.heap.get(o).kind, Kind::Proxy(_)) && !is_private(key) {
             return self.proxy_delete(o, key);
         }
-        Ok(self.ordinary_delete(o, key))
+        let deleted = self.ordinary_delete(o, key);
+        if deleted {
+            self.unmap_argument(o, key);
+        }
+        Ok(deleted)
     }
 
     fn ordinary_delete(&mut self, o: ObjRef, key: &PropKey) -> bool {

@@ -175,6 +175,13 @@ pub struct Bound {
     pub args: Vec<Value>,
 }
 
+/// Mapped `arguments`: index `i` is slot `slots[i]` of `env`.
+#[derive(Debug)]
+pub struct ArgMap {
+    pub env: ObjRef,
+    pub slots: Vec<Option<u16>>,
+}
+
 #[derive(Debug)]
 pub struct Env {
     pub slots: Vec<Value>,
@@ -433,7 +440,8 @@ pub enum Kind {
     Symbol(Sym),
     /// A BigInt wrapper (`Object(1n)`).
     BigInt(std::rc::Rc<crate::bigint::BigInt>),
-    Arguments,
+    /// Sloppy functions with plain parameters alias them (`ArgMap`).
+    Arguments(Option<Box<ArgMap>>),
     Env(Box<Env>),
     Date(f64),
     RegExp(Box<crate::regexp::RegExpObj>),
@@ -474,7 +482,7 @@ impl Kind {
             Kind::String(_) => "String",
             Kind::Symbol(_) => "Symbol",
             Kind::BigInt(_) => "BigInt",
-            Kind::Arguments => "Arguments",
+            Kind::Arguments(_) => "Arguments",
             Kind::Env(_) => "Env",
             Kind::Date(_) => "Date",
             Kind::RegExp(_) => "RegExp",
@@ -567,6 +575,7 @@ impl Object {
                 v(&b.this, out);
                 b.args.iter().for_each(|x| v(x, out));
             }
+            Kind::Arguments(m) => out.extend(m.as_ref().map(|m| m.env)),
             Kind::Env(e) => {
                 e.slots.iter().for_each(|x| v(x, out));
                 out.extend(e.parent);
