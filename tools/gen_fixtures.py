@@ -397,5 +397,26 @@ def webp_fixtures():
     shutil.rmtree(tmp)
 
 
+def archives():
+    """bzip2'd tar archives, GNU and pax, three 100 kB blocks each, with a
+    name too long for the ustar header and every byte value in use."""
+    import bz2, io, tarfile
+    big = b"".join(bytes([i * i % 256]) * (i % 700) for i in range(700))
+    for fmt, name in ((tarfile.GNU_FORMAT, "gnu"), (tarfile.PAX_FORMAT, "pax")):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w", format=fmt) as t:
+            for path, data, mode in (("top/Release", None, 0o755), ("top/Release/run", b"#!\n", 0o755),
+                                     ("top/Resources/" + "long name/" * 20 + "big", big, 0o644),
+                                     ("top/include/empty", b"", 0o644), ("top/LICENSE.txt", b"free", 0o644)):
+                info = tarfile.TarInfo(path)
+                info.mode = mode
+                info.type = tarfile.DIRTYPE if data is None else tarfile.REGTYPE
+                info.size = len(data or b"")
+                t.addfile(info, io.BytesIO(data or b""))
+        with open(f"{OUT}/{name}.tar.bz2", "wb") as f:
+            f.write(bz2.compress(raw.getvalue(), 1))
+
+
 if __name__ == "__main__":
+    archives()
     webp_fixtures()

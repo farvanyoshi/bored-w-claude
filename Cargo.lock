@@ -296,6 +296,8 @@ version = "0.1.0"
 dependencies = [
  "cef",
  "cs-api",
+ "cs-codec",
+ "cs-net",
  "libc",
 ]
 
