@@ -123,8 +123,8 @@ sudo apt-get install -y python3-xlib
 ```
 
 What each group is for:
-- **`build-essential`, `cmake`, `ninja-build`:** the `cef-dll-sys` build
-  script. The versions used were gcc 13.3, cmake 3.28 and ninja 1.11.
+- **`build-essential`:** the C compiler that `ring` (TLS) needs. `cmake`
+  and `ninja-build` are no longer used.
 - **`libnss3` … `libgtk-3-0t64`:** Chromium's runtime libraries (the CEF
   engine only).
 - **`python3-pil`:** `tools/gen_fixtures.py` regenerates the codec fixtures
@@ -168,23 +168,16 @@ git checkout claude/friendly-dirac-656yjf
 
 ### 1.5 CEF (Chromium) binaries
 
-- The `cef` cargo feature is on by default. `cargo build`, and
-  `cargo test --workspace`, compile `cs-cef`, which needs CEF **156.0.15**
-  (~330 MB).
-- `.cargo/config.toml` sets `CEF_PATH=.cache/cef` relative to the repo, and
-  `.cache/` is git-ignored.
-
-```bash
-./tools/fetch-cef.sh            # curl-based download; honours HTTPS_PROXY and the system CA store
-```
-
-- Without the script, the first build downloads CEF by itself. That fails
-  behind TLS-intercepting proxies, which is why the script exists.
+- The `cef` cargo feature is on by default. Building needs no Chromium:
+  cellsurf opens the library at run time (`crates/cs-cef/src/loader.rs`)
+  and downloads it when it is first used (`crates/cs-cef/src/install.rs`),
+  CEF **156.0.15**, 333 MB on Linux x86-64.
+- `.cargo/config.toml` sets `CELLSURF_CHROMIUM=.cache/chromium` for
+  `cargo run` and `cargo test`; `.cache/` is git-ignored. Get it ahead of
+  time with `cargo run --release -- --install-chromium`.
+- The download honours `HTTPS_PROXY` and the system's certificates.
 - To build the native engine only, with no Chromium at all:
-  `cargo build --release --no-default-features`. To test without it, run
-  what CI runs: `cargo test --release --workspace --exclude cs-cef
-  --no-default-features` (`cs-cef` is a workspace member and always needs
-  CEF).
+  `cargo build --release --no-default-features`.
 - The CEF engine runs with `--no-sandbox` (required as root in containers);
   this is documented in `crates/cs-cef/README.md`.
 
@@ -250,7 +243,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 
 | Variable | Effect |
 |---|---|
-| `CEF_PATH` | where CEF lives (default `.cache/cef` via `.cargo/config.toml`) |
+| `CELLSURF_CHROMIUM` | where Chromium is installed (default `~/.cellsurf/chromium`; `.cache/chromium` under cargo, via `.cargo/config.toml`) |
 | `CELLSURF_HOME` | data directory instead of `~/.cellsurf` (config, bookmarks, history, logs, profiles) |
 | `CELLSURF_E2E_CEF=1` | also run the Chromium e2e test (`cargo test -p cellsurf --test e2e`) |
 | `CELLSURF_NET_TESTS=1` | run live-network tests in cs-net |
@@ -269,7 +262,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 ### 1.10 Check the setup
 
 ```bash
-cargo build --release                       # builds everything incl. cs-cef (needs CEF)
+cargo build --release                       # builds everything incl. cs-cef
 cargo test --workspace --release            # needs CEF; expect all ok
 cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 620 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
@@ -1317,8 +1310,6 @@ Then update the README kelp table.
 - **Performance pass:** profile Wikipedia-sized pages (`--dump-layout`
   timing), the kelp hot paths (`fib`, string building, property access),
   and the tile encoder.
-- **Packaging notes:** macOS CEF app bundles (stretch); native-only builds
-  for macOS.
 
 ---
 

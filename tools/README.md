@@ -2,7 +2,8 @@
 
 | Script | What it does |
 |---|---|
-| `fetch-cef.sh` | downloads CEF 156 (Chromium Embedded Framework, ~330 MB) into `.cache/cef` with curl, which honours `HTTPS_PROXY` and the system CA store; cef-dll-sys's own downloader fails behind TLS-intercepting proxies. Overrides: `CEF_VERSION`, `CEF_PATH`, `CEF_DOWNLOAD_URL` |
+| `fetch-cef.sh` | downloads Chromium into `.cache/chromium`, where `cargo run` and `cargo test` look for it (the same as `cargo run --release -- --install-chromium`) |
+| `clean-check.sh` | checks a cellsurf program on a machine without Chromium: a page in the native engine, then the download and the page in Chromium. The "Clean install" workflow runs it on Linux and macOS |
 | `gen_unicode.py` | regenerates `crates/kelp/src/unicode_data.rs` (the property tables behind `\p{…}` in regular expressions) from the Unicode Character Database files, which it expects in a directory you download first; the commands are in its header |
 | `gen_normalize.py` | regenerates `crates/kelp/src/normalize_data.rs` (the decomposition, combining-class and composition tables behind `String.prototype.normalize`) from UnicodeData.txt and DerivedNormalizationProps.txt; the commands are in its header |
 | `gen_fixtures.py` | regenerates `tests/fixtures/codec/` (PNG/BMP/… plus raw RGBA references) with PIL, and WebP files with libwebp's tools (`cwebp`, `img2webp`, `webpmux`, `dwebp` for the references; `apt-get install webp`), for cs-codec's fixture tests |

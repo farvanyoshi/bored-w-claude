@@ -461,24 +461,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn debugging_symbols_are_cut_off() {
+        use std::os::unix::fs::PermissionsExt;
         // a real executable: cut it, and it must still run
         let mut exe = fs::read("/bin/true").unwrap();
-        if let Some(end) = loaded_size(&mut exe) {
-            assert!(end < exe.len() as u64);
-            exe.truncate(end as usize);
-            let dir = temp("elf");
-            let path = dir.join("true");
-            fs::write(&path, exe).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(std::process::Command::new(&path)
-                .status()
-                .unwrap()
-                .success());
-            fs::remove_dir_all(dir).unwrap();
-        } else {
-            assert!(!cfg!(target_os = "linux"));
-        }
+        let end = loaded_size(&mut exe).unwrap();
+        assert!(end < exe.len() as u64);
+        exe.truncate(end as usize);
+        let dir = temp("elf");
+        let path = dir.join("true");
+        fs::write(&path, exe).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(std::process::Command::new(&path)
+            .status()
+            .unwrap()
+            .success());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
