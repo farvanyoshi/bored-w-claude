@@ -10,10 +10,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cs_api::Frame;
+use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::BgImage;
 use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
 use cs_dom::{Document, Namespace, NodeId, ROOT};
+use cs_font::ttf::Font;
 use cs_font::FontDb;
 use cs_layout::{ImageState, LayoutResult, Rect};
 use cs_net::fetch::{FetchResult, Fetcher};
@@ -23,12 +25,15 @@ use cs_paint::{PaintOptions, Raster};
 
 use crate::anim::{Animation, Player, FRAME_BUDGET};
 use crate::fetch::{FetchOutcome, FetchPlan, FetchSpec, Step};
+use crate::webfont::{self, WebFonts};
 use crate::Decoder;
 
 /// Stylesheets may hold back the first render for this long.
 const BLOCKING_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_SHEETS: usize = 120;
 const MAX_IMAGES: usize = 400;
+/// How often one layout may change what `@container` rules apply.
+const MAX_CONTAINER_PASSES: usize = 4;
 
 /// Requests of one page that scripts may have in flight.
 const MAX_JS_FETCHES: usize = 64;
@@ -36,6 +41,8 @@ const MAX_JS_FETCHES: usize = 64;
 pub(crate) enum Res {
     Sheet(usize),
     Image(String),
+    /// A web font file.
+    Font(String),
     Script(NodeId),
     /// A module file: (URL as requested, type: "" or "json").
     Module(String, String),
@@ -53,6 +60,8 @@ pub(crate) struct Sheet {
     pub pending: bool,
     pub imports: Vec<usize>,
     pub is_import: bool,
+    /// The cascade layer an `@import ... layer(a.b)` puts it in.
+    pub layer: Vec<String>,
     /// The `<style>`/`<link>` element (None for `@import`ed sheets).
     pub node: Option<NodeId>,
     /// Inline text or link URL, to notice changes.
@@ -609,6 +618,7 @@ pub(crate) struct Page {
     pub bg_urls: HashMap<String, String>,
     pub reqs: HashMap<u64, Res>,
     pub decodes: HashMap<u64, String>,
+    pub fonts: WebFonts,
     pub scroll_x: f32,
     pub scroll_y: f32,
     /// The scroll position scripts were last told about: a `scroll` event
@@ -852,6 +862,7 @@ impl Page {
             bg_urls: HashMap::new(),
             reqs: HashMap::new(),
             decodes: HashMap::new(),
+            fonts: WebFonts::default(),
             scroll_x: 0.0,
             scroll_y: 0.0,
             scroll_fired: (0.0, 0.0),
@@ -1079,6 +1090,7 @@ impl Page {
                                 pending: false,
                                 imports: Vec::new(),
                                 is_import: false,
+                                layer: Vec::new(),
                                 node: Some(n),
                                 source: css,
                                 disabled: false,
@@ -1131,6 +1143,7 @@ impl Page {
                                 pending: true,
                                 imports: Vec::new(),
                                 is_import: false,
+                                layer: Vec::new(),
                                 node: Some(n),
                                 source: key,
                                 disabled: false,
@@ -1223,12 +1236,22 @@ impl Page {
         let mut found = Vec::new();
         for r in parse_stylesheet(css) {
             match r {
-                Rule::Import { url, media } => found.push((url, cs_css::parser::to_css(&media))),
-                Rule::Style { .. } | Rule::Media { .. } | Rule::Supports { .. } => break,
-                _ => {}
+                Rule::Import {
+                    url,
+                    media,
+                    layer,
+                    supports,
+                } => {
+                    if supports.as_deref().is_none_or(supports_condition) {
+                        found.push((url, cs_css::parser::to_css(&media), layer));
+                    }
+                }
+                Rule::LayerOrder(_) if found.is_empty() => {}
+                Rule::Other => {}
+                _ => break,
             }
         }
-        for (url, media) in found {
+        for (url, media, layer) in found {
             let Ok(u) = base.join(&url) else { continue };
             if self.sheets.len() >= MAX_SHEETS {
                 break;
@@ -1237,6 +1260,13 @@ impl Page {
                 continue;
             }
             let media = (!media.trim().is_empty()).then_some(media);
+            let mut path = self.sheets[i].layer.clone();
+            match layer {
+                Some(Some(name)) => path.extend(name),
+                // no name can start like this, so nothing else is in it
+                Some(None) => path.push(format!("\0{}", self.sheets.len())),
+                None => {}
+            }
             self.sheets.push(Sheet {
                 base: u.clone(),
                 css: None,
@@ -1244,6 +1274,7 @@ impl Page {
                 pending: true,
                 imports: Vec::new(),
                 is_import: true,
+                layer: path,
                 node: None,
                 source: String::new(),
                 disabled: false,
@@ -1303,6 +1334,9 @@ impl Page {
                     )),
                 }
             }
+            Ok(r) if matches!(res, Res::Font(_)) => crate::cors::font_response(&self.url, &r)
+                .map(|()| r)
+                .map_err(|why| cs_net::http::NetError::new(cs_net::http::ErrorKind::Protocol, why)),
             other => other,
         };
         let mut warn = match &result {
@@ -1319,7 +1353,7 @@ impl Page {
                         .get(*i)
                         .map(|s| s.base.to_string())
                         .unwrap_or_default(),
-                    Res::Image(u) => u.clone(),
+                    Res::Image(u) | Res::Font(u) => u.clone(),
                     Res::Script(n) => self.doc.attr(*n, "src").unwrap_or("").to_string(),
                     Res::Module(u, _) => u.clone(),
                     Res::JsFetch(_) => String::new(),
@@ -1363,6 +1397,14 @@ impl Page {
                 self.sheets_dirty = true;
                 self.style_dirty = true;
             }
+            Res::Font(url) => match result {
+                Ok(r) if r.ok() => {
+                    let did = decoder.submit_font(r.body);
+                    self.decodes.insert(did, url);
+                    self.total += 1;
+                }
+                _ => self.font_done(&url, None, fetcher),
+            },
             Res::Image(url) => match result {
                 Ok(r) if r.ok() && !r.body.is_empty() && is_svg_image(&r) => {
                     // parsed and styled here (it is drawn at whatever size
@@ -1398,14 +1440,26 @@ impl Page {
         warn
     }
 
-    /// Handle a decoded image; returns a console warning when decoding failed.
+    /// Handle a decoded image or font; returns a console warning when
+    /// decoding failed.
     pub fn on_decoded(
         &mut self,
         id: u64,
-        result: Result<crate::anim::Decoded, String>,
+        result: crate::Decoded,
+        fetcher: &Fetcher,
     ) -> Option<String> {
         let url = self.decodes.remove(&id)?;
         self.done += 1;
+        let result = match result {
+            crate::Decoded::Image(r) => r,
+            crate::Decoded::Font(f) => {
+                let warn = f
+                    .is_none()
+                    .then(|| format!("Failed to decode downloaded font: {url}"));
+                self.font_done(&url, f, fetcher);
+                return warn;
+            }
+        };
         let (entry, warn) = match result {
             Ok(d) if d.image.width > 0 && d.image.height > 0 => {
                 if let Some(a) = d.anim {
@@ -1436,6 +1490,36 @@ impl Page {
         self.images.insert(url, entry);
         self.layout_dirty = true;
         warn
+    }
+
+    /// Fetch the web fonts that the last layout lacked.
+    pub fn load_fonts(&mut self, fetcher: &Fetcher) {
+        let mut fonts = std::mem::take(&mut self.fonts);
+        let ready = fonts.load_wanted(&mut |u| self.fetch_font(u, fetcher));
+        self.fonts = fonts;
+        self.style_dirty |= ready;
+    }
+
+    fn fetch_font(&mut self, url: &str, fetcher: &Fetcher) -> bool {
+        let req = Url::parse(url)
+            .map_err(|e| e.to_string())
+            .and_then(|u| crate::cors::font_request(&self.url, &u));
+        match req {
+            Ok(r) => self.submit(fetcher, r, Res::Font(url.to_string())),
+            Err(why) => {
+                self.blocked.push(why);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn font_done(&mut self, url: &str, font: Option<Arc<Font>>, fetcher: &Fetcher) {
+        let mut fonts = std::mem::take(&mut self.fonts);
+        fonts.file_done(url, font, &mut |u| self.fetch_font(u, fetcher));
+        self.fonts = fonts;
+        // sizes in `ex` depend on the font too
+        self.style_dirty = true;
     }
 
     /// Bytes of animation frames held.
@@ -1487,15 +1571,20 @@ impl Page {
         self.anims.values().filter_map(Player::next_due).min()
     }
 
-    fn sheet_order(&self) -> Vec<usize> {
-        fn visit(p: &Page, i: usize, out: &mut Vec<usize>, seen: &mut HashSet<usize>) {
+    /// The sheets in cascade order. One with imports comes twice: before
+    /// them with only its leading `@layer` statements (true), and after.
+    fn sheet_order(&self) -> Vec<(usize, bool)> {
+        fn visit(p: &Page, i: usize, out: &mut Vec<(usize, bool)>, seen: &mut HashSet<usize>) {
             if !seen.insert(i) {
                 return;
+            }
+            if !p.sheets[i].imports.is_empty() {
+                out.push((i, true));
             }
             for &j in &p.sheets[i].imports {
                 visit(p, j, out, seen);
             }
-            out.push(i);
+            out.push((i, false));
         }
         // top-level sheets in document order
         let pos: HashMap<NodeId, usize> = self
@@ -1528,7 +1617,8 @@ impl Page {
     fn rebuild_cascade(&mut self, media: &MediaContext) {
         self.cascade.clear_author_sheets();
         let mut hover = false;
-        for i in self.sheet_order() {
+        let mut font_rules = Vec::new();
+        for (i, leading_layers_only) in self.sheet_order() {
             let s = &self.sheets[i];
             let Some(css) = &s.css else { continue };
             if !media_matches(&s.media, media) {
@@ -1536,7 +1626,15 @@ impl Page {
             }
             hover |= css.contains(":hover");
             let base = s.base.clone();
-            self.cascade.add_author_sheet(
+            if !leading_layers_only {
+                webfont::collect(css, &base, media, &mut font_rules);
+            }
+            let source = SheetSource {
+                layer: s.layer.clone(),
+                scope_root: s.node.and_then(|n| self.doc.parent(n)),
+                leading_layers_only,
+            };
+            self.cascade.add_sheet(
                 css,
                 &|u: &str| {
                     base.join(u)
@@ -1544,9 +1642,11 @@ impl Page {
                         .unwrap_or_else(|_| u.to_string())
                 },
                 media,
+                source,
             );
         }
         self.has_hover_rules = hover;
+        self.fonts.set_rules(font_rules);
     }
 
     /// Recompute styles; queues background images.
@@ -1556,7 +1656,9 @@ impl Page {
             self.sheets_dirty = false;
         }
         self.styled_version = self.doc.version;
+        let styling = webfont::Styling::new(self.fonts.current());
         let styles = self.cascade.compute(&self.doc, media, state);
+        drop(styling);
         let mut bgs: Vec<String> = Vec::new();
         for s in styles
             .styles
@@ -1579,7 +1681,9 @@ impl Page {
         self.layout_dirty = true;
     }
 
-    pub fn relayout(&mut self, fonts: &FontDb, vw: f32, vh: f32) {
+    /// `fonts` are the system's (so in `paint`): the page adds its own.
+    pub fn relayout(&mut self, fonts: &Arc<FontDb>, vw: f32, vh: f32) {
+        let fonts = self.fonts.db(fonts);
         let Some(styles) = &self.styles else { return };
         let images = &self.images;
         let nodes = &self.img_nodes;
@@ -1595,12 +1699,48 @@ impl Page {
                 None => ImageState::Broken,
             }
         };
-        self.layout = cs_layout::layout(&self.doc, styles, fonts, &state, vw, vh);
+        self.layout = cs_layout::layout(&self.doc, styles, &fonts, &state, vw, vh);
         self.layout.apply_scroll(&mut self.scroll_offsets);
         self.moves += 1;
         self.layout_dirty = false;
         self.paint_dirty = true;
         self.clamp_scroll(vw, vh);
+    }
+
+    /// [`Self::relayout`], and again while the sizes it gives to query
+    /// containers change what `@container` rules apply.
+    #[allow(clippy::too_many_arguments)]
+    pub fn relayout_settled(
+        &mut self,
+        state: &ElementState,
+        media: &MediaContext,
+        fetcher: &Fetcher,
+        fonts: &Arc<FontDb>,
+        vw: f32,
+        vh: f32,
+    ) {
+        self.relayout(fonts, vw, vh);
+        for _ in 0..MAX_CONTAINER_PASSES {
+            let containers = match &self.styles {
+                Some(s) if !s.containers.is_empty() => &s.containers,
+                _ => return,
+            };
+            let mut left: HashSet<NodeId> = containers.iter().copied().collect();
+            let mut sizes = HashMap::with_capacity(left.len());
+            self.layout.walk(&mut |f| {
+                if let Some(n) = f.node.filter(|n| left.remove(n)) {
+                    let (b, p) = (f.border, f.padding);
+                    let w = f.rect.w - b[1] - b[3] - p[1] - p[3];
+                    let h = f.rect.h - b[0] - b[2] - p[0] - p[2];
+                    sizes.insert(n, (w.max(0.0), h.max(0.0)));
+                }
+            });
+            if !self.cascade.set_container_sizes(sizes) {
+                return;
+            }
+            self.restyle(state, media, fetcher);
+            self.relayout(fonts, vw, vh);
+        }
     }
 
     /// Scroll the scroll container `n` to (x, y) (each clamped; a non-finite
@@ -1651,13 +1791,14 @@ impl Page {
     pub fn paint(
         &mut self,
         frame: &mut Frame,
-        fonts: &FontDb,
+        fonts: &Arc<FontDb>,
         scale: f32,
         focus: Option<NodeId>,
         caret: Option<usize>,
         highlights: &[Rect],
-        current: Option<Rect>,
+        current: &[Rect],
     ) {
+        let fonts = &self.fonts.db(fonts);
         let images = &self.images;
         let nodes = &self.img_nodes;
         let bg_urls = &self.bg_urls;

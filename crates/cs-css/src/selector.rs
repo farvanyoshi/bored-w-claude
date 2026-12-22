@@ -1,6 +1,7 @@
 //! Selectors Level 4 (the commonly used subset): parsing, specificity and
 //! right-to-left matching against the DOM.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use cs_dom::{Document, Namespace, NodeData, NodeId};
@@ -49,6 +50,8 @@ pub enum PseudoElement {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PseudoClass {
     Root,
+    /// The scoping root ([`ElementState::scope`]), or the document element.
+    Scope,
     Empty,
     FirstChild,
     LastChild,
@@ -128,6 +131,34 @@ pub fn parse_selector_list(cvs: &[Cv]) -> Option<Vec<Selector>> {
     } else {
         Some(out)
     }
+}
+
+/// Parse the selectors of a rule in `@scope`: one that starts with a
+/// combinator or has neither `:scope` nor `&` is relative to the scoping
+/// root (Cascade 6, section 2.5.1).
+pub fn parse_scoped_list(cvs: &[Cv]) -> Option<Vec<Selector>> {
+    fn names_scope(cvs: &[Cv]) -> bool {
+        cvs.iter().enumerate().any(|(i, c)| match c {
+            Cv::Tok(Token::Delim('&')) => true,
+            Cv::Tok(Token::Ident(s)) => {
+                i > 0 && cvs[i - 1] == Cv::Tok(Token::Colon) && s.eq_ignore_ascii_case("scope")
+            }
+            Cv::Func(_, a) => names_scope(a),
+            _ => false,
+        })
+    }
+    split_commas(cvs)
+        .into_iter()
+        .map(|p| {
+            let relative = matches!(p.first()?, Cv::Tok(Token::Delim('>' | '+' | '~')));
+            if !relative && names_scope(&p) {
+                return parse_selector(&p);
+            }
+            let mut full = vec![Cv::Tok(Token::Delim('&')), Cv::Tok(Token::Whitespace)];
+            full.extend(p);
+            parse_selector(&full)
+        })
+        .collect()
 }
 
 /// Forgiving list (used by :is/:where): invalid entries are skipped.
@@ -332,7 +363,8 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                 i += 2;
             }
             Cv::Tok(Token::Delim('&')) => {
-                // a lone & outside nesting: treat as :root-less universal
+                // outside nesting `&` is `:where(:scope)`
+                cur.pseudos.push(PseudoClass::Scope);
                 cur_empty = false;
                 i += 1;
             }
@@ -392,7 +424,7 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                                 "placeholder-shown" => PseudoClass::PlaceholderShown,
                                 "target" => PseudoClass::Target,
                                 "defined" => PseudoClass::Defined,
-                                "scope" => PseudoClass::Root,
+                                "scope" => PseudoClass::Scope,
                                 "indeterminate" | "default" | "valid" | "invalid" | "in-range"
                                 | "out-of-range" | "autofill" | "user-invalid" | "user-valid"
                                 | "playing" | "paused" | "fullscreen" | "modal"
@@ -571,6 +603,9 @@ pub struct ElementState {
     /// The focused element and its ancestors.
     pub focus_within: HashSet<NodeId>,
     pub target: Option<NodeId>,
+    /// What `:scope` matches: the root of an `@scope` rule, or the element a
+    /// script queries from. The document element when unset.
+    pub scope: Cell<Option<NodeId>>,
 }
 
 fn prev_element(doc: &Document, n: NodeId) -> Option<NodeId> {
@@ -800,6 +835,10 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
     for p in &c.pseudos {
         let ok = match p {
             PseudoClass::Root => doc.parent(el) == Some(doc.root()),
+            PseudoClass::Scope => match st.scope.get() {
+                Some(s) => s == el,
+                None => doc.parent(el) == Some(doc.root()),
+            },
             PseudoClass::Empty => doc.children(el).all(|k| match &doc.node(k).data {
                 NodeData::Comment(_) => true,
                 NodeData::Text(t) => t.is_empty(),

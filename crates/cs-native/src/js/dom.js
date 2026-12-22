@@ -968,7 +968,7 @@
   }
 
   const CSS_PROPS = [
-    "align-content", "align-items", "align-self", "animation", "animation-delay", "animation-direction", "animation-duration",
+    "align-content", "align-items", "align-self", "all", "animation", "animation-delay", "animation-direction", "animation-duration",
     "animation-fill-mode", "animation-iteration-count", "animation-name", "animation-play-state", "animation-timing-function",
     "appearance", "aspect-ratio", "backdrop-filter", "backface-visibility", "background", "background-attachment", "background-clip",
     "background-color", "background-image", "background-origin", "background-position", "background-position-x",
@@ -979,12 +979,12 @@
     "border-top-color", "border-top-left-radius", "border-top-right-radius", "border-top-style", "border-top-width", "border-width",
     "bottom", "box-shadow", "box-sizing", "break-after", "break-before", "break-inside", "caption-side", "caret-color", "clear", "clip", "clip-path",
     "color", "column-count", "column-fill", "column-gap", "column-rule", "column-rule-color", "column-rule-style",
-    "column-rule-width", "column-span", "column-width", "columns", "contain", "content", "content-visibility", "counter-increment", "counter-reset",
+    "column-rule-width", "column-span", "column-width", "columns", "contain", "container", "container-name", "container-type", "content", "content-visibility", "counter-increment", "counter-reset",
     "cursor", "direction", "display", "empty-cells", "fill", "filter", "flex", "flex-basis", "flex-direction", "flex-flow", "flex-grow",
     "flex-shrink", "flex-wrap", "float", "font", "font-family", "font-feature-settings", "font-size", "font-stretch", "font-style",
     "font-variant", "font-weight", "gap", "grid", "grid-area", "grid-auto-columns", "grid-auto-flow", "grid-auto-rows", "grid-column",
     "grid-column-end", "grid-column-start", "grid-gap", "grid-row", "grid-row-end", "grid-row-start", "grid-template",
-    "grid-template-areas", "grid-template-columns", "grid-template-rows", "height", "hyphens", "inline-size", "inset", "isolation",
+    "grid-template-areas", "grid-template-columns", "grid-template-rows", "height", "hyphens", "inline-size", "inset", "inset-block", "inset-inline", "isolation",
     "justify-content", "justify-items", "justify-self", "left", "letter-spacing", "line-height", "list-style", "list-style-image",
     "list-style-position", "list-style-type", "margin", "margin-block", "margin-bottom", "margin-inline", "margin-left", "margin-right",
     "margin-top", "mask", "max-block-size", "max-height", "max-inline-size", "max-width", "min-block-size", "min-height",
@@ -995,7 +995,7 @@
     "right", "rotate", "row-gap", "scale", "scroll-behavior", "scroll-margin", "scroll-padding", "scroll-snap-type", "scrollbar-width",
     "stroke", "stroke-width", "tab-size", "table-layout", "text-align", "text-align-last", "text-decoration", "text-decoration-color",
     "text-decoration-line", "text-decoration-style", "text-indent", "text-overflow", "text-rendering", "text-shadow", "text-transform",
-    "text-underline-offset", "top", "touch-action", "transform", "transform-origin", "transform-style", "transition", "transition-delay",
+    "text-underline-offset", "top", "touch-action", "transform", "transform-origin", "transform-style", "transition", "transition-behavior", "transition-delay",
     "transition-duration", "transition-property", "transition-timing-function", "translate", "unicode-bidi", "user-select",
     "vertical-align", "visibility", "-webkit-box-orient", "-webkit-line-clamp", "white-space", "width", "will-change", "word-break", "word-spacing", "word-wrap", "writing-mode",
     "z-index", "zoom",
@@ -1237,8 +1237,7 @@
     constructor() { illegal(); }
     getPropertyValue(p) {
       p = String(p);
-      if (p.startsWith("--")) return "";
-      return N.computed(this[I].el, dashed(p).toLowerCase(), this[I].pseudo);
+      return N.computed(this[I].el, p.startsWith("--") ? p : dashed(p).toLowerCase(), this[I].pseudo);
     }
     getPropertyPriority() { return ""; }
     setProperty() { throw domError("NoModificationAllowedError", "These styles are computed, and therefore read-only."); }

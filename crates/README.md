@@ -46,7 +46,7 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 | [`cs-css`](cs-css/) | CSS tokenizer, parser, selectors, values, media queries, cascade |
 | [`cs-layout`](cs-layout/) | block, inline, float, positioning, flex, table layout → fragments |
 | [`cs-paint`](cs-paint/) | paints fragments in stacking order; SVG images |
-| [`cs-font`](cs-font/) | TrueType parsing, glyph rasterizing, font discovery |
+| [`cs-font`](cs-font/) | TrueType, CFF and WOFF parsing, variable fonts, glyph rasterizing, font discovery and `@font-face` matching |
 | [`cs-gfx`](cs-gfx/) | 2D drawing on RGBA frames |
 
 **Dependency rule:** only `libc`, `rustls` and `cef` come from outside.

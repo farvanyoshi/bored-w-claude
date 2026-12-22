@@ -24,6 +24,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/custom.rs` | custom elements: definitions, which elements are upgraded, and the queue of reactions the mutating primitives fill and `dom.js` runs (`runReactions`) |
 | `src/js/geometry.rs` | `IntersectionObserver` and `ResizeObserver`: one layout walk measures all targets (`measure`), when the observers are due (`Schedule`), the rounds of a frame (`Js::run_observers`) |
 | `src/js/modules.rs` | module scripts: import maps, module graphs, `import()` / `import.meta` hooks, module script evaluation |
+| `src/webfont.rs` | `@font-face`: a small parser for the rules, and `WebFonts`, a page's font files, fetched when a layout first needs them |
 | `src/cors.rs` | the network policy for requests pages make themselves: mixed content, the `file:` rule, same-origin, the CORS check and preflight check, forbidden and safelisted headers, module request/response helpers |
 | `src/fetch.rs` | one script request as a state machine without I/O (`FetchPlan`): preflight, hop-by-hop redirects, credentials, what the script may see |
 | `src/js/net.rs` | natives behind `fetch` and XHR (`fetchStart`, `fetchCancel`, the blocking `fetchSync`, `formEntries`, UTF-8 and charset helpers) and `Js::fetch_done` |
@@ -43,6 +44,8 @@ containment.
 **Works:**
 - HTML, CSS (cascade, `@media`, `var()`, `calc()`, nesting);
 - block, inline, float, flex, table and positioned layout;
+- web fonts (WOFF2, WOFF, TrueType, OpenType/CFF, variable), shown as with
+  `font-display: swap`: at most 400 files and 128 MiB a page;
 - images, forms, links, history, find, hints;
 - scripts in document order, the DOM, events from the terminal, timers,
   `location`/`history`, cookies;

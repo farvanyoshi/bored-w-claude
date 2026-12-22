@@ -117,7 +117,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "font",
-        about: "TrueType/OpenType parsing and outlines (system fonts as seeds)",
+        about: "TrueType/OpenType/CFF/WOFF parsing, instances and outlines (system fonts and tests/golden/fonts as seeds)",
         weight: 5,
         generate: gen_font,
         run: run_font,
@@ -241,6 +241,14 @@ fn seeds() -> &'static Seeds {
         ] {
             if let Ok(b) = std::fs::read(p) {
                 fonts.push(b);
+            }
+        }
+        let web = r.join("tests/golden/fonts");
+        files(&web, &["ttf", "otf", "woff", "woff2"], &mut fonts);
+        // unpacked too, so that mutations reach what compression hides
+        for f in fonts.clone() {
+            if f.starts_with(b"wOF") {
+                fonts.extend(cs_font::woff::unpack(f));
             }
         }
         Seeds {
@@ -622,7 +630,7 @@ fn run_css(d: &[u8]) -> Result<(), String> {
     fn walk(rules: &[cs_css::parser::Rule]) {
         for r in rules {
             match r {
-                cs_css::parser::Rule::Style { prelude, decls } => {
+                cs_css::parser::Rule::Style { prelude, decls, .. } => {
                     let _ = cs_css::selector::parse_selector_list(prelude);
                     for dcl in decls {
                         let v: String = cs_css::parser::to_css(&dcl.value);
@@ -631,7 +639,9 @@ fn run_css(d: &[u8]) -> Result<(), String> {
                 }
                 cs_css::parser::Rule::Media { rules, .. }
                 | cs_css::parser::Rule::Supports { rules, .. }
-                | cs_css::parser::Rule::Group { rules } => walk(rules),
+                | cs_css::parser::Rule::Layer { rules, .. }
+                | cs_css::parser::Rule::Container { rules, .. }
+                | cs_css::parser::Rule::Scope { rules, .. } => walk(rules),
                 _ => {}
             }
         }
@@ -784,7 +794,7 @@ fn run_svg(d: &[u8]) -> Result<(), String> {
             focus: None,
             caret: None,
             highlights: &[],
-            current_highlight: None,
+            current_highlight: &[],
         };
         cs_paint::paint(&layout, &mut frame, &o);
     }
@@ -1091,6 +1101,11 @@ fn gen_font(rng: &mut Rng) -> Vec<u8> {
             b"head",
             b"hhea",
             b"hmtx",
+            b"CFF ",
+            b"CFF2",
+            b"fvar",
+            b"gvar",
+            b"HVAR",
             b"kern",
             b"GPOS",
             b"maxp",
@@ -1103,9 +1118,14 @@ fn gen_font(rng: &mut Rng) -> Vec<u8> {
 }
 
 fn run_font(d: &[u8]) -> Result<(), String> {
-    let data: std::sync::Arc<[u8]> = d.into();
-    let _ = cs_font::ttf::Font::face_count(&data);
-    if let Some(f) = cs_font::ttf::Font::parse(data, 0) {
+    let _ = cs_font::ttf::Font::face_count(d);
+    let font = cs_font::woff::unpack(d.to_vec())
+        .and_then(|data| cs_font::ttf::Font::parse(data.into(), 0));
+    if let Some(f) = font {
+        let v = f.instance(&[(*b"wght", 650.0), (*b"SOFT", 30.0)]);
+        for g in 0..8 {
+            let _ = (v.outline(g), v.advance(g));
+        }
         for c in ['a', 'W', 'é', '中', '\u{1F600}', ' ', '\u{0}', '\u{FFFF}'] {
             let g = f.glyph_index(c);
             let _ = (f.advance(g), f.left_side_bearing(g), f.kerning(g, g));

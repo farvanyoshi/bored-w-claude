@@ -1,0 +1,18 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>@scope and nesting</title>
+<style>
+p,div{margin:2px} p{height:18px;width:50px;background:#cde}
+@scope (.card){ p{width:100px} :scope{padding:4px;border:1px solid} & > .last{width:150px} }
+@scope (.card) to (.slot){ .in{width:200px} .slot{padding-left:30px} }
+@scope (.outer){ .t{width:120px} } @scope (.inner){ .t{width:160px} }
+@scope (.inner){ .u{width:120px} } @scope (.outer){ .u{width:160px} }
+@scope (.kid){ > p{width:90px} }
+@scope (.kid) to (:scope > div){ .deep{width:240px} }
+.n{ p{width:110px} & + p{width:130px} .m &{padding-left:20px} &:is(div) > .k{ width:140px; &.k2{width:170px} } @media all{ border:1px solid red } }
+</style>
+<div class=card><p>a<p class=last>b<p class=in>c<div class=slot><p class=in>limited</div></div>
+<div class=outer><div class=inner><p class=t>near<p class=u>near</div></div>
+<div class=inner><div class=outer><p class=t>near<p class=u>near</div></div>
+<div class=kid><p>child<div><p class=deep>limit<div><p>no</div></div></div>
+<div><style>@scope{p{width:210px} :scope{padding-left:40px}}</style><p>implicit</div>
+<div class=m><div class=n><p>nested<p class=k>k<p class="k k2">k2</div><p>sibling</div>
+<p>outside

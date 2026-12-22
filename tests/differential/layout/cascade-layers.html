@@ -1,0 +1,28 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>cascade layers</title>
+<style>@layer low, high;
+@import url("data:text/css,.imp{width:200px}") layer(high.sub);
+@import url("data:text/css,.anon{width:200px}") layer;
+@import url("data:text/css,.sup{width:300px}") supports(display: nope);</style>
+<style>
+p{margin:4px;height:18px;background:#cde}
+@layer high{.order{width:200px}}
+@layer low{#order{width:100px} .imp{width:100px} #bang{width:200px!important} #bang2{width:300px}}
+@layer high{.bang{width:100px!important}}
+@layer low{.unlayered{width:100px!important} #free{width:100px}}
+.unlayered{width:200px!important} .free{width:200px}
+@layer a{.nest{width:200px} @layer b{#nest{width:100px}}}
+@layer c.d{.dots{width:100px}} @layer c{@layer e{.dots{width:200px}} @layer d{#dots{width:300px}}}
+@layer{#two{width:100px}} @layer{.two{width:200px}}
+#anon{width:260px}
+@layer r1{.rl{width:200px}} @layer r2{.rl{width:100px} #rl{width:revert-layer}}
+.rl2{width:100px} #rl2{width:revert-layer}
+@layer r1{.rl2{width:200px}}
+.rev{display:inline;margin:0} #rev{display:revert;margin:revert}
+@layer bad name{.bad{width:100px}} .bad{width:200px}
+.in{@layer x{width:100px} width:200px}
+</style>
+<p id=order class=order>order<p class=imp>import layer<p id=anon class=anon>import<p class=sup>supports
+<p id=bang class=bang>important<p id=bang2 class=bang2>low<p class=unlayered>unlayered !important<p id=free class=free>unlayered
+<p id=nest class=nest>nested<p id=dots class=dots>dots<p id=two class=two>anonymous
+<p id=rl class=rl>revert-layer<p id=rl2 class=rl2>revert-layer, no layer<p id=rev class=rev>revert
+<p class=bad>bad name<p class=in>nested in a rule

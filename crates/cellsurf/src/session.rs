@@ -4,9 +4,9 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use cs_term::input::{Event, InputParser};
+use cs_term::input::{Event, InputParser, Response};
 use cs_term::mouse::TermMouse;
-use cs_term::probe::{self, Caps, Protocol};
+use cs_term::probe::{self, Caps, Protocol, TmuxInfo};
 use cs_term::render::RenderConfig;
 use cs_term::tty::{self, SignalPipe, Tty};
 
@@ -36,6 +36,13 @@ pub struct Session {
     pub cols: u32,
     pub rows: u32,
     pub pixel_mouse: bool,
+    /// The terminal's real cell size, which pixel mouse reports count in
+    /// (`--cell` changes only what is drawn).
+    mouse_cell: (u32, u32),
+    /// The cell size before a resize, until the terminal tells the new one.
+    last_cell: Option<(u32, u32)>,
+    /// No protocol was asked for: follow what the terminal says.
+    auto_protocol: bool,
     pub dither: bool,
     sig: SignalPipe,
     pending_since: Option<Instant>,
@@ -57,7 +64,8 @@ impl Session {
         let mut parser = InputParser::new();
         let (caps, early) = probe::probe(&t, &mut parser, Duration::from_millis(700));
         let protocol = opts.protocol.unwrap_or_else(|| caps.best_protocol());
-        let pixel_mouse = caps.sgr_pixels;
+        // pixel reports are no use without knowing how big a cell is
+        let pixel_mouse = caps.sgr_pixels && caps.cell_size().is_some();
         t.set_leave_sequence(&leave_sequence(pixel_mouse));
         let mut s = Session {
             tty: t,
@@ -69,6 +77,9 @@ impl Session {
             cols: 80,
             rows: 24,
             pixel_mouse,
+            mouse_cell: (1, 1),
+            last_cell: None,
+            auto_protocol: opts.protocol.is_none(),
             dither: opts.dither,
             sig,
             pending_since: None,
@@ -89,19 +100,47 @@ impl Session {
         Ok(s)
     }
 
+    /// The window or its font changed size: use the new cell count now, and
+    /// ask for the cell size, whose answer arrives as input. Until then the
+    /// old one stands, unless the kernel knows better.
+    fn on_winch(&mut self) {
+        self.last_cell = self.caps.cell_size().or(self.last_cell);
+        if let Some(info) = self.caps.in_tmux.then(TmuxInfo::query).flatten() {
+            self.caps.tmux = info;
+        }
+        self.caps.winsize = self.tty.size();
+        self.caps.cell_px_reply = None;
+        self.caps.window_px_reply = None;
+        self.caps.sixel_max = None;
+        self.update_geometry();
+        self.write(probe::SIZE_QUERY);
+    }
+
+    /// A reply that came after start-up. True if the picture changes.
+    fn on_reply(&mut self, r: Response) -> bool {
+        let before = (self.protocol, self.cell_w, self.cell_h);
+        let late = !self.caps.answered;
+        probe::apply(&mut self.caps, r);
+        if late && self.caps.answered && self.auto_protocol {
+            // a slow connection: the answers missed the probe's deadline
+            self.protocol = self.caps.best_protocol();
+        }
+        self.update_geometry();
+        before != (self.protocol, self.cell_w, self.cell_h)
+    }
+
     /// Re-read the terminal size (after SIGWINCH).
     pub fn update_geometry(&mut self) {
         let ws = self.tty.size();
         self.caps.winsize = ws;
         self.cols = ws.cols.max(10) as u32;
         self.rows = ws.rows.max(4) as u32;
-        let (cw, ch) = self
-            .forced_cell
-            .or_else(|| self.caps.cell_size())
-            .unwrap_or(match self.protocol {
-                Protocol::Blocks => (8, 16),
-                _ => (10, 20),
-            });
+        let real = self.caps.cell_size().or(self.last_cell);
+        self.mouse_cell = real.unwrap_or((1, 1));
+        let (cw, ch) = self.forced_cell.or(real).unwrap_or(match self.protocol {
+            Protocol::Blocks => (8, 16),
+            _ => (10, 20),
+        });
         self.cell_w = cw.clamp(2, 128);
         self.cell_h = ch.clamp(4, 256);
     }
@@ -120,8 +159,12 @@ impl Session {
             dither: self.dither,
             color_registers: self.caps.color_registers.unwrap_or(256),
             threads: 0,
-            tmux: self.caps.in_tmux,
+            // without passthrough tmux draws Sixel itself, if it can
+            tmux: (self.caps.in_tmux
+                && (self.caps.tmux.passthrough || self.protocol != Protocol::Sixel))
+                .then_some(self.caps.tmux.origin),
             kitty_placeholders: self.protocol == Protocol::Kitty && self.caps.kitty_placeholders(),
+            kitty_keeps_covered: self.caps.kitty_keeps_covered(),
         }
     }
 
@@ -136,6 +179,7 @@ impl Session {
     /// Switch the graphics protocol (callers then rebuild their renderer).
     pub fn set_protocol(&mut self, p: Protocol) {
         self.protocol = p;
+        self.auto_protocol = false;
         self.update_geometry();
     }
 
@@ -146,9 +190,11 @@ impl Session {
     /// Absolute terminal pixel → (0-based cell, pixel within viewport).
     pub fn mouse_position(&self, m: &TermMouse, vp: &RenderConfig) -> (u32, u32, f32, f32) {
         if self.pixel_mouse {
-            let (x, y) = (m.x as f32, m.y as f32);
-            let col = m.x / self.cell_w.max(1);
-            let row = m.y / self.cell_h.max(1);
+            let (cw, ch) = self.mouse_cell;
+            let (col, row) = (m.x / cw.max(1), m.y / ch.max(1));
+            // terminal pixels to page pixels (the same without --cell)
+            let x = m.x as f32 * self.cell_w as f32 / cw.max(1) as f32;
+            let y = m.y as f32 * self.cell_h as f32 / ch.max(1) as f32;
             let vx = x - (vp.origin_col * self.cell_w) as f32;
             let vy = y - (vp.origin_row * self.cell_h) as f32;
             (col, row, vx, vy)
@@ -190,7 +236,7 @@ impl Session {
         if fds[1].revents & libc::POLLIN != 0 {
             let (resized, term) = self.sig.drain();
             if resized {
-                self.update_geometry();
+                self.on_winch();
                 out.push(SessionEvent::Resized);
             }
             if term {
@@ -206,7 +252,14 @@ impl Session {
                 Ok(0) if fds[0].revents & libc::POLLHUP != 0 => out.push(SessionEvent::Terminate),
                 Ok(_) => {
                     for ev in self.parser.feed(&buf) {
-                        out.push(SessionEvent::Input(ev));
+                        match ev {
+                            Event::Response(r) => {
+                                if self.on_reply(r) {
+                                    out.push(SessionEvent::Resized);
+                                }
+                            }
+                            ev => out.push(SessionEvent::Input(ev)),
+                        }
                     }
                 }
                 Err(_) => out.push(SessionEvent::Terminate),
@@ -230,6 +283,10 @@ impl Session {
     }
 
     pub fn finish(&mut self) {
+        // (a terminal that never answered won't now)
+        if self.caps.answered {
+            self.tty.leave(Duration::from_millis(1500));
+        }
         self.tty.restore();
     }
 }

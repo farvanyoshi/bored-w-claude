@@ -17,6 +17,7 @@ mod storage;
 mod tab;
 #[cfg(test)]
 mod tests;
+mod webfont;
 
 // tests of the memory budget (F9) need heap bytes counted
 #[cfg(test)]
@@ -28,7 +29,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cs_api::{Engine, Tab, Viewport, Waker};
 use cs_font::FontDb;
@@ -48,7 +49,13 @@ pub struct NativeOptions {
     /// Where `localStorage` is saved, one file per site. None keeps it in
     /// memory only (e.g. `--temp-profile`).
     pub storage_dir: Option<PathBuf>,
+    /// Where cookies with an expiry date are kept between runs. None keeps
+    /// every cookie in memory only.
+    pub cookie_file: Option<PathBuf>,
 }
+
+/// The cookie file is rewritten at most this often.
+const SAVE_COOKIES_EVERY: Duration = Duration::from_secs(1);
 
 pub(crate) struct Shared {
     pub client: Arc<Client>,
@@ -59,7 +66,44 @@ pub(crate) struct Shared {
     pub storage: Arc<Mutex<storage::Store>>,
 }
 
-pub(crate) type DecodeResult = (u64, Result<anim::Decoded, String>);
+/// Work for a decoder thread.
+enum Job {
+    /// An image, and how many bytes of animation frames it may keep.
+    Image(Vec<u8>, usize),
+    Font(Vec<u8>),
+}
+
+pub(crate) enum Decoded {
+    Image(Result<anim::Decoded, String>),
+    /// `None`: no font we can read.
+    Font(Option<Arc<cs_font::ttf::Font>>),
+}
+
+impl Job {
+    fn run(self) -> Decoded {
+        // a decoder panic on a hostile file fails that file, not the thread
+        match self {
+            Job::Image(bytes, budget) => {
+                let r = std::panic::catch_unwind(|| {
+                    anim::decode(&bytes, budget).map_err(|e| format!("{e:?}"))
+                });
+                Decoded::Image(r.unwrap_or_else(|p| {
+                    let why = cs_net::panic_text(p.as_ref());
+                    Err(format!("internal error: {why}"))
+                }))
+            }
+            Job::Font(bytes) => {
+                let r = std::panic::catch_unwind(|| {
+                    let data = cs_font::woff::unpack(bytes)?;
+                    cs_font::ttf::Font::parse(data.into(), 0).map(Arc::new)
+                });
+                Decoded::Font(r.unwrap_or(None))
+            }
+        }
+    }
+}
+
+pub(crate) type DecodeResult = (u64, Decoded);
 
 thread_local! {
     /// This thread catches its own panics (a worker).
@@ -74,16 +118,16 @@ pub fn panic_is_contained() -> bool {
     in_js_task() || tab::in_page_work() || CONTAINED.with(|c| c.get()) || cs_net::fetch::in_worker()
 }
 
-/// Image decoding on worker threads (large JPEGs take 100+ ms).
+/// Image and font decoding on worker threads (large JPEGs take 100+ ms).
 pub(crate) struct Decoder {
-    tx: Mutex<Option<Sender<(u64, Vec<u8>, usize)>>>,
+    tx: Mutex<Option<Sender<(u64, Job)>>>,
     results: Arc<Mutex<Vec<DecodeResult>>>,
     next: Mutex<u64>,
 }
 
 impl Decoder {
     pub fn new(threads: usize, waker: Waker) -> Decoder {
-        let (tx, rx) = channel::<(u64, Vec<u8>, usize)>();
+        let (tx, rx) = channel::<(u64, Job)>();
         let rx = Arc::new(Mutex::new(rx));
         let results = Arc::new(Mutex::new(Vec::new()));
         for i in 0..threads.max(1) {
@@ -96,18 +140,8 @@ impl Decoder {
                     CONTAINED.with(|c| c.set(true));
                     loop {
                         let job = cs_net::lock(&rx).recv();
-                        let Ok((id, bytes, budget)) = job else { break };
-                        // a decoder panic on a hostile image fails that
-                        // image, not the thread
-                        let r = std::panic::catch_unwind(|| {
-                            anim::decode(&bytes, budget).map_err(|e| format!("{e:?}"))
-                        })
-                        .unwrap_or_else(|p| {
-                            Err(format!(
-                                "internal error: {}",
-                                cs_net::panic_text(p.as_ref())
-                            ))
-                        });
+                        let Ok((id, job)) = job else { break };
+                        let r = job.run();
                         cs_net::lock(&results).push((id, r));
                         waker();
                     }
@@ -123,13 +157,21 @@ impl Decoder {
 
     /// `budget`: bytes of animation frames the image may keep.
     pub fn submit(&self, bytes: Vec<u8>, budget: usize) -> u64 {
+        self.start(Job::Image(bytes, budget))
+    }
+
+    pub fn submit_font(&self, bytes: Vec<u8>) -> u64 {
+        self.start(Job::Font(bytes))
+    }
+
+    fn start(&self, job: Job) -> u64 {
         let id = {
             let mut n = cs_net::lock(&self.next);
             *n += 1;
             *n
         };
         if let Some(tx) = cs_net::lock(&self.tx).as_ref() {
-            let _ = tx.send((id, bytes, budget));
+            let _ = tx.send((id, job));
         }
         id
     }
@@ -149,6 +191,9 @@ impl Drop for Decoder {
 pub struct NativeEngine {
     shared: Arc<Shared>,
     tabs: Vec<Weak<RefCell<tab::TabCore>>>,
+    /// `NativeOptions::cookie_file`, unless it could not be read.
+    cookie_file: Option<PathBuf>,
+    cookies_saved: Instant,
 }
 
 impl NativeEngine {
@@ -173,11 +218,24 @@ impl NativeEngine {
                     weight,
                     italic,
                 };
-                db.metrics(&spec).x_height / 100.0
+                let page = webfont::styling_fonts();
+                page.as_ref().unwrap_or(&db).metrics(&spec).x_height / 100.0
             });
         }
         let storage = Arc::new(Mutex::new(storage::Store::new(opts.storage_dir.clone())));
+        let mut cookie_file = opts.cookie_file.clone();
+        if let Some(path) = &cookie_file {
+            if let Err(e) = cs_net::lock(&client.cookies).load(path) {
+                eprintln!("cookies: {}: {e}", path.display());
+                // unreadable, not corrupt: leave the file as it is
+                if e.kind() != std::io::ErrorKind::InvalidData {
+                    cookie_file = None;
+                }
+            }
+        }
         NativeEngine {
+            cookie_file,
+            cookies_saved: Instant::now(),
             shared: Arc::new(Shared {
                 client: Arc::new(client),
                 fonts,
@@ -186,6 +244,27 @@ impl NativeEngine {
                 storage,
             }),
             tabs: Vec::new(),
+        }
+    }
+
+    /// When the changed cookies are next to be saved.
+    fn cookies_due(&self) -> Option<Instant> {
+        self.cookie_file.as_ref()?;
+        cs_net::lock(&self.shared.client.cookies)
+            .changed()
+            .then(|| self.cookies_saved + SAVE_COOKIES_EVERY)
+    }
+
+    fn save_cookies(&mut self) {
+        let Some(path) = &self.cookie_file else {
+            return;
+        };
+        let mut jar = cs_net::lock(&self.shared.client.cookies);
+        if jar.changed() {
+            if let Err(e) = jar.save(path) {
+                eprintln!("cookies: can't save {}: {e}", path.display());
+            }
+            self.cookies_saved = Instant::now();
         }
     }
 
@@ -219,6 +298,9 @@ impl Engine for NativeEngine {
                 c.contained(|c| c.process());
             }
         }
+        if self.cookies_due().is_some_and(|at| at <= Instant::now()) {
+            self.save_cookies();
+        }
     }
 
     fn next_wakeup(&self) -> Option<Instant> {
@@ -226,11 +308,19 @@ impl Engine for NativeEngine {
             .iter()
             .filter_map(|w| w.upgrade())
             .filter_map(|t| t.try_borrow().ok().and_then(|c| c.next_wakeup()))
+            .chain(self.cookies_due())
             .min()
     }
 
     fn shutdown(&mut self) {
         self.tabs.clear();
+        self.save_cookies();
+    }
+}
+
+impl Drop for NativeEngine {
+    fn drop(&mut self) {
+        self.save_cookies();
     }
 }
 
