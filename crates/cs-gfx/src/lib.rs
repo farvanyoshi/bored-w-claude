@@ -303,6 +303,16 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A canvas on the same pixels that draws only within `clip` (and this
+    /// one's clip).
+    pub fn nested(&mut self, clip: Rect) -> Canvas<'_> {
+        let clip = self.clip().intersect(&clip);
+        Canvas {
+            frame: self.frame,
+            clips: vec![clip],
+        }
+    }
+
     pub fn clip(&self) -> Rect {
         *self.clips.last().unwrap()
     }

@@ -36,7 +36,7 @@ pub struct Outline {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Cmap {
+pub(crate) enum Cmap {
     Format4(usize),
     Format12(usize),
     Format6(usize),
@@ -79,6 +79,117 @@ pub struct Font {
     pub monospace: bool,
     pub underline_position: i16,
     pub underline_thickness: i16,
+}
+
+impl Cmap {
+    /// The best subtable of the `cmap` table `t`.
+    pub(crate) fn find(t: &[u8]) -> Option<Cmap> {
+        let n = u16_at(t, 2)? as usize;
+        let mut best: Option<(u8, Cmap)> = None;
+        for i in 0..n {
+            let rec = 4 + 8 * i;
+            let (pid, eid) = (u16_at(t, rec)?, u16_at(t, rec + 2)?);
+            let off = u32_at(t, rec + 4)? as usize;
+            let fmt = u16_at(t, off)?;
+            let score = match (pid, eid, fmt) {
+                (3, 10, 12) | (0, 4, 12) | (0, 6, 12) => 5,
+                (3, 1, 4) | (0, 3, 4) | (0, _, 4) => 4,
+                (_, _, 12) => 3,
+                (_, _, 6) => 2,
+                (1, 0, 0) | (_, _, 0) => 1,
+                _ => 0,
+            };
+            if score == 0 {
+                continue;
+            }
+            let c = match fmt {
+                12 => Cmap::Format12(off),
+                4 => Cmap::Format4(off),
+                6 => Cmap::Format6(off),
+                _ => Cmap::Format0(off),
+            };
+            if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+                best = Some((score, c));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// The glyph for a character (0: none), given the `cmap` table `d`.
+    pub(crate) fn lookup(self, d: &[u8], cp: u32) -> Option<u16> {
+        match self {
+            Cmap::Format4(o) => {
+                if cp > 0xFFFF {
+                    return Some(0);
+                }
+                let segx2 = u16_at(d, o + 6)? as usize;
+                let ends = o + 14;
+                let starts = ends + segx2 + 2;
+                let deltas = starts + segx2;
+                let ranges = deltas + segx2;
+                // binary search on end codes
+                let (mut lo, mut hi) = (0usize, segx2 / 2);
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let end = u16_at(d, ends + mid * 2)? as u32;
+                    if end < cp {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let i = lo;
+                if i >= segx2 / 2 {
+                    return Some(0);
+                }
+                let start = u16_at(d, starts + i * 2)? as u32;
+                if cp < start {
+                    return Some(0);
+                }
+                let delta = u16_at(d, deltas + i * 2)?;
+                let ro = u16_at(d, ranges + i * 2)? as usize;
+                if ro == 0 {
+                    return Some((cp as u16).wrapping_add(delta));
+                }
+                let addr = ranges + i * 2 + ro + (cp - start) as usize * 2;
+                let g = u16_at(d, addr)?;
+                Some(if g == 0 { 0 } else { g.wrapping_add(delta) })
+            }
+            Cmap::Format12(o) => {
+                let n = u32_at(d, o + 12)? as usize;
+                let (mut lo, mut hi) = (0usize, n);
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let g = o + 16 + mid * 12;
+                    let (s, e) = (u32_at(d, g)?, u32_at(d, g + 4)?);
+                    if cp < s {
+                        hi = mid;
+                    } else if cp > e {
+                        lo = mid + 1;
+                    } else {
+                        return Some(u32_at(d, g + 8)?.wrapping_add(cp - s) as u16);
+                    }
+                }
+                Some(0)
+            }
+            Cmap::Format6(o) => {
+                let first = u16_at(d, o + 6)? as u32;
+                let count = u16_at(d, o + 8)? as u32;
+                if cp >= first && cp < first + count {
+                    u16_at(d, o + 10 + (cp - first) as usize * 2)
+                } else {
+                    Some(0)
+                }
+            }
+            Cmap::Format0(o) => {
+                if cp < 256 {
+                    u8_at(d, o + 6 + cp as usize).map(|g| g as u16)
+                } else {
+                    Some(0)
+                }
+            }
+        }
+    }
 }
 
 impl Font {
@@ -284,37 +395,7 @@ impl Font {
     }
 
     fn find_cmap(&self) -> Option<Cmap> {
-        let t = self.table(b"cmap")?;
-        let n = u16_at(t, 2)? as usize;
-        let mut best: Option<(u8, Cmap)> = None;
-        for i in 0..n {
-            let rec = 4 + 8 * i;
-            let (pid, eid) = (u16_at(t, rec)?, u16_at(t, rec + 2)?);
-            let off = u32_at(t, rec + 4)? as usize;
-            let fmt = u16_at(t, off)?;
-            let base = self.tables[b"cmap"].0 + off;
-            let score = match (pid, eid, fmt) {
-                (3, 10, 12) | (0, 4, 12) | (0, 6, 12) => 5,
-                (3, 1, 4) | (0, 3, 4) | (0, _, 4) => 4,
-                (_, _, 12) => 3,
-                (_, _, 6) => 2,
-                (1, 0, 0) | (_, _, 0) => 1,
-                _ => 0,
-            };
-            if score == 0 {
-                continue;
-            }
-            let c = match fmt {
-                12 => Cmap::Format12(base),
-                4 => Cmap::Format4(base),
-                6 => Cmap::Format6(base),
-                _ => Cmap::Format0(base),
-            };
-            if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
-                best = Some((score, c));
-            }
-        }
-        best.map(|b| b.1)
+        Cmap::find(self.table(b"cmap")?)
     }
 
     /// Glyph id for a character (0 = .notdef / missing).
@@ -327,79 +408,9 @@ impl Font {
     }
 
     fn lookup(&self, cp: u32) -> Option<u16> {
-        let d = &self.data[..];
-        match self.cmap? {
-            Cmap::Format4(o) => {
-                if cp > 0xFFFF {
-                    return Some(0);
-                }
-                let segx2 = u16_at(d, o + 6)? as usize;
-                let ends = o + 14;
-                let starts = ends + segx2 + 2;
-                let deltas = starts + segx2;
-                let ranges = deltas + segx2;
-                // binary search on end codes
-                let (mut lo, mut hi) = (0usize, segx2 / 2);
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    let end = u16_at(d, ends + mid * 2)? as u32;
-                    if end < cp {
-                        lo = mid + 1;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                let i = lo;
-                if i >= segx2 / 2 {
-                    return Some(0);
-                }
-                let start = u16_at(d, starts + i * 2)? as u32;
-                if cp < start {
-                    return Some(0);
-                }
-                let delta = u16_at(d, deltas + i * 2)?;
-                let ro = u16_at(d, ranges + i * 2)? as usize;
-                if ro == 0 {
-                    return Some((cp as u16).wrapping_add(delta));
-                }
-                let addr = ranges + i * 2 + ro + (cp - start) as usize * 2;
-                let g = u16_at(d, addr)?;
-                Some(if g == 0 { 0 } else { g.wrapping_add(delta) })
-            }
-            Cmap::Format12(o) => {
-                let n = u32_at(d, o + 12)? as usize;
-                let (mut lo, mut hi) = (0usize, n);
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    let g = o + 16 + mid * 12;
-                    let (s, e) = (u32_at(d, g)?, u32_at(d, g + 4)?);
-                    if cp < s {
-                        hi = mid;
-                    } else if cp > e {
-                        lo = mid + 1;
-                    } else {
-                        return Some(u32_at(d, g + 8)?.wrapping_add(cp - s) as u16);
-                    }
-                }
-                Some(0)
-            }
-            Cmap::Format6(o) => {
-                let first = u16_at(d, o + 6)? as u32;
-                let count = u16_at(d, o + 8)? as u32;
-                if cp >= first && cp < first + count {
-                    u16_at(d, o + 10 + (cp - first) as usize * 2)
-                } else {
-                    Some(0)
-                }
-            }
-            Cmap::Format0(o) => {
-                if cp < 256 {
-                    u8_at(d, o + 6 + cp as usize).map(|g| g as u16)
-                } else {
-                    Some(0)
-                }
-            }
-        }
+        // to the end of the file: some fonts give the table too short a length
+        let table = self.data.get(self.tables.get(b"cmap")?.0..)?;
+        self.cmap?.lookup(table, cp)
     }
 
     /// Horizontal advance in font units.

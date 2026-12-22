@@ -155,7 +155,7 @@ x.open('GET', 'http://insecure.invalid/x');
 x.onload = () => { out.xhr = 'loaded'; };
 x.onerror = () => { out.xhr = 'error'; };
 x.send();
-</script><img src="http://insecure.invalid/i.png">"#,
+</script><img src="http://insecure.invalid/i.png"><iframe src="http://insecure.invalid/frame"></iframe>"#,
     )
     .unwrap();
     std::fs::write(dir.join("data.txt"), "secure").unwrap();
@@ -208,7 +208,7 @@ x.send();
         })
         .filter(|m| m.contains("Mixed Content"))
         .collect();
-    for what in ["data.txt", "/x", "i.png"] {
+    for what in ["data.txt", "/x", "i.png", "/frame"] {
         assert!(
             console.iter().any(|m| m.contains(what)),
             "no Mixed Content message for {what}: {console:?}"
