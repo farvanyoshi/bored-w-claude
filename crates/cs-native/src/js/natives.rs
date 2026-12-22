@@ -2176,6 +2176,13 @@ fn n_clear_timer(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Undefined)
 }
 
+/// Must `document.fonts.ready` wait? Then its hook runs when it is due.
+fn n_await_fonts(vm: &mut Vm, _: &Call) -> JsResult {
+    let p = page_mut(vm);
+    p.fonts_awaited = !p.fonts_settled() || p.doc.version != p.styled_version;
+    Ok(Value::Bool(p.fonts_awaited))
+}
+
 fn n_raf(vm: &mut Vm, c: &Call) -> JsResult {
     let Some(f) = c.arg(0).as_obj().filter(|_| vm.is_callable(&c.arg(0))) else {
         return vm.type_error("requestAnimationFrame callback is not a function");
@@ -2545,6 +2552,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("setTimer", 3, n_set_timer),
         ("clearTimer", 1, n_clear_timer),
         ("raf", 1, n_raf),
+        ("awaitFonts", 0, n_await_fonts),
         ("cancelRaf", 1, n_cancel_raf),
         ("want", 2, n_want),
         ("ua", 0, n_ua),
