@@ -865,6 +865,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 let context = c.style.z_index.is_some()
                     || c.style.opacity < 1.0
                     || c.fixed
+                    || c.sticky.is_some()
                     || !matches!(c.transform(), Xf::None);
                 out.push(Layer {
                     z: c.style.z_index.unwrap_or(0),

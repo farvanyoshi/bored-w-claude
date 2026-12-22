@@ -73,7 +73,7 @@ pub fn decompress_partial(data: &[u8], limit: usize) -> Result<(Vec<u8>, usize)>
     Ok((out, br.byte_position()))
 }
 
-fn fixed_decoders() -> (&'static Decoder, &'static Decoder) {
+pub(crate) fn fixed_decoders() -> (&'static Decoder, &'static Decoder) {
     use std::sync::OnceLock;
     static FIXED: OnceLock<(Decoder, Decoder)> = OnceLock::new();
     let (l, d) = FIXED.get_or_init(|| {
@@ -89,7 +89,7 @@ fn fixed_decoders() -> (&'static Decoder, &'static Decoder) {
     (l, d)
 }
 
-fn read_dynamic_tables(br: &mut BitReader) -> Result<(Decoder, Decoder)> {
+pub(crate) fn read_dynamic_tables(br: &mut BitReader) -> Result<(Decoder, Decoder)> {
     let hlit = br.bits(5) as usize + 257;
     let hdist = br.bits(5) as usize + 1;
     let hclen = br.bits(4) as usize + 4;

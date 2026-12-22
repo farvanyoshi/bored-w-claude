@@ -23,6 +23,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 | `src/compiler.rs`, `src/bytecode.rs` | resolver (scopes, captured variables → heap `Env`s, module bindings, imports, object environments for `with` and sloppy `eval`) and code generator; `compile_program`, `compile_module`, `compile_eval` (eval code against a direct eval call site's `EvalSite`) |
 | `src/vm.rs` | the VM: ops, calls (no Rust recursion for JS→JS), exceptions, generators/async, the `Host` hooks (console, time, modules, embedder data), GC roots; `Vm::stats()` returns the deterministic work counters (`Stats`: steps, collections, peak heap objects) that `cs-bench` gates on |
 | `src/object.rs`, `src/value.rs`, `src/props.rs` | the heap and objects (`Kind`), values and UTF-16 strings (ropes), property access semantics |
+| `src/builtins/intl.rs`, `src/intl.js`, `src/intl_data.txt`, `src/tzif.rs` | `Intl` (below): natives (collation, zones, tables), the formatters, locale data, time zone files |
 | `src/conv.rs`, `src/numfmt.rs`, `src/iter.rs` | conversions and operators (ToNumeric, ToBigInt, the Number/BigInt operator rules in `numeric_op`), exact number ↔ string, iteration protocol |
 | `src/promise.rs` | promises, microtask jobs, `await` support, NewPromiseCapability and species (`then`, `resolve`, `reject`, `withResolvers`) |
 | `src/module.rs` | ES modules: records, loading through a host loader, linking (`export *` rules), namespaces, evaluation driver (TLA), `import()`, `import.meta`, `file_loader`, `run_module_file` |
@@ -54,13 +55,33 @@ heads, module top level), `Symbol.dispose`/`Symbol.asyncDispose`,
 `DisposableStack`, `AsyncDisposableStack` and `SuppressedError`.
 
 **Documented deviations:**
-- Proxy (with `Proxy.revocable`) and Reflect are complete (`builtins/proxy.rs`); no SharedArrayBuffer, Atomics, Intl or Temporal;
+- Proxy (with `Proxy.revocable`) and Reflect are complete (`builtins/proxy.rs`); no SharedArrayBuffer, Atomics or Temporal;
+- `Intl` is partial and approximate (see below);
 - a BigInt is at most 2^20 bits (`bigint::MAX_BITS`; V8 allows 2^30): past it is `RangeError: Maximum BigInt size exceeded`;
 - an ArrayBuffer is at most 1 GiB (`binary::MAX_BUFFER_LEN`), and the embedder's `Vm::would_exceed` can lower that.
 
-**Conformance:** 99.1% of runnable test262 files; see
+**Conformance:** 99.9% of runnable test262 files; see
 [`test262/RESULTS.md`](test262/RESULTS.md). The improvement plan, ordered
 by payoff, is in [HANDOFF.md §4.7](../../HANDOFF.md).
+
+## `Intl`
+
+`src/intl.js`, compiled on first use. Locales: en-US (the default), en-GB,
+en-IN, de, fr, es, es-MX, it, pt-BR, nl, sv, pl, ru, tr, ja, ko, zh-CN and
+zh-TW; other regions of those languages use the nearest, other languages
+fall back to en-US (`PluralRules` also knows ar, he, hi, uk, cs, da and a
+few more). `src/intl_data.txt` holds one JSON line per locale, parsed when
+first asked for; `node tools/gen_intl.js` writes it from Node's ICU.
+`timeZone` takes IANA names (from `/usr/share/zoneinfo`), UTC and fixed
+offsets.
+
+Still English or missing: units, currency names, eras and time zone names;
+collation is root order plus the letters of sv, fi, da, nb, es, pl and tr
+(no pinyin or kana order); no `DisplayNames`, `Locale`, `DurationFormat` or
+`supportedValuesOf`; `formatRange` only joins the two ends.
+
+`test262/intl402.txt` lists the 616 `intl402` files that pass; the gate and
+CI require all of them.
 
 ## `using` declarations
 

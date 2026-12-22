@@ -3,6 +3,8 @@
 //! * [`base64`] — RFC 4648 encode/decode
 //! * [`crc32`], [`adler32`] — checksums used by PNG, gzip and zlib
 //! * [`inflate`] — RFC 1951 DEFLATE decoder (stored/fixed/dynamic blocks)
+//! * [`inflate_stream`] — the same for raw, zlib and gzip data that arrives in
+//!   pieces
 //! * [`deflate`] — RFC 1951 encoder: LZ77 hash chains + dynamic Huffman
 //! * [`zlib`], [`gzip`] — RFC 1950 / RFC 1952 container formats
 //! * [`zstd`] — Zstandard decoder (RFC 8878)
@@ -26,6 +28,7 @@ pub mod gif;
 pub mod gzip;
 pub mod huffman;
 pub mod inflate;
+pub mod inflate_stream;
 pub mod jpeg;
 pub mod png;
 pub mod webp;

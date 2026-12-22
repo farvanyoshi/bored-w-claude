@@ -273,6 +273,10 @@ impl TabCore {
                         }
                     };
                     p.sync_resources(&self.fetcher, dpr);
+                    if self.js.as_ref().is_some_and(|j| j.custom_elements) {
+                        self.js_task(|js| js.upgrade_parsed());
+                    }
+                    let Some(p) = self.page.as_mut() else { return };
                     match step {
                         Step::Script(n) => self.parser_script(n),
                         Step::Done => {
@@ -292,6 +296,7 @@ impl TabCore {
                 }
             }
         }
+        self.pump_links();
         self.pump_modules();
         self.run_ready_scripts();
         self.check_ready_states();
@@ -422,6 +427,21 @@ impl TabCore {
         }
     }
 
+    /// Fire `load` and `error` at `<link>`s that finished. Loaders of
+    /// late CSS chunks wait for these before they go on.
+    fn pump_links(&mut self) {
+        let done = self
+            .page
+            .as_mut()
+            .map(|p| std::mem::take(&mut p.link_events));
+        for (n, ok) in done.unwrap_or_default() {
+            let ty = if ok { "load" } else { "error" };
+            if self.js_wants(ty) {
+                self.js_task(|js| js.simple(Some(n), ty, false, false));
+            }
+        }
+    }
+
     /// Move module loading forward: hand module files that arrived to the
     /// VM (which compiles them and finds what else each graph needs) and
     /// fetch what it asks for. Graphs that are complete become runnable
@@ -457,20 +477,17 @@ impl TabCore {
         }
     }
 
-    /// Tell scripts about their requests (`fetch`, XHR) that finished,
-    /// each in a task of its own.
-    pub(super) fn pump_fetches(&mut self) {
+    /// Tell scripts what became of their requests (`fetch`, XHR), each
+    /// piece of news in a task of its own.
+    pub(super) fn pump_requests(&mut self) {
         for _ in 0..8 {
-            let done = self
-                .page
-                .as_mut()
-                .map(|p| std::mem::take(&mut p.js_fetch_done))
-                .unwrap_or_default();
-            if done.is_empty() {
+            let Some(js) = self.js.as_mut() else { return };
+            let events = js.take_request_events();
+            if events.is_empty() {
                 return;
             }
-            for (id, outcome) in done {
-                self.js_task(|js| js.fetch_done(id, outcome));
+            for e in events {
+                self.js_task(|js| js.request_event(e));
             }
         }
     }
@@ -643,23 +660,62 @@ impl TabCore {
         }
     }
 
-    /// When timers or animation frames need the tab next.
+    /// Fire `load` and `error` at images that finished.
+    pub(super) fn pump_images(&mut self) {
+        let done = self.page.as_mut().map(|p| p.take_image_events());
+        for (n, ok) in done.unwrap_or_default() {
+            let ty = if ok { "load" } else { "error" };
+            if self.js_wants(ty) {
+                self.js_task(|js| js.simple(Some(n), ty, false, false));
+            }
+        }
+    }
+
+    /// What the page's geometry is now, once it is laid out.
+    fn geometry(&self) -> Option<crate::js::geometry::Key> {
+        let p = self.page.as_ref()?;
+        let (vw, vh) = self.css_size();
+        (p.rendered && !p.style_dirty && !p.layout_dirty)
+            .then_some((p.moves, [p.scroll_x, p.scroll_y, vw, vh]))
+    }
+
+    /// When resize and intersection observers have to run next.
+    fn observers_due(&self) -> Option<Instant> {
+        self.js.as_ref()?.observers.due(self.geometry()?)
+    }
+
+    /// Run the page's observers if its geometry changed since they last
+    /// ran; true when they ran.
+    pub(super) fn pump_observers(&mut self) -> bool {
+        if self.observers_due().is_none_or(|t| t > Instant::now()) {
+            return false;
+        }
+        let Some(now) = self.geometry() else {
+            return false;
+        };
+        self.js_task(|js| js.run_observers(now)).is_some()
+    }
+
+    /// When timers, animation frames or observers need the tab next.
     pub(super) fn js_wakeup(&self) -> Option<Instant> {
         let js = self.js.as_ref()?;
-        if js.modules_pending {
-            // an `import()` is waiting for pump_modules
-            return Some(Instant::now());
-        }
         if self
             .page
             .as_ref()
-            .is_some_and(|p| !p.js_fetch_done.is_empty())
+            .is_some_and(|p| !p.link_events.is_empty())
         {
-            // a request was refused at once; its script is still to be told
+            return Some(Instant::now());
+        }
+        if js.modules_pending || js.requests_ready() {
+            // for pump_modules or pump_requests
+            return Some(Instant::now());
+        }
+        if self.page.as_ref().is_some_and(|p| p.image_events_due()) {
             return Some(Instant::now());
         }
         let frame = js.frames_pending.then(|| js.last_frame + FRAME);
-        [js.next_due, frame, self.script_deadline()]
+        let deadline = self.script_deadline();
+        [js.next_due, frame, deadline, self.observers_due()]
             .into_iter()
             .flatten()
             .min()

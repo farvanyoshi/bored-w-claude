@@ -863,8 +863,15 @@ impl Url {
         s
     }
 
-    /// `scheme://host[:port]` (or "null" for opaque origins).
+    /// `scheme://host[:port]` (or "null" for opaque origins). A `blob:` URL
+    /// has the origin of the http(s) URL within it.
     pub fn origin(&self) -> String {
+        if self.scheme == "blob" {
+            return match Url::parse(&self.path) {
+                Ok(u) if matches!(u.scheme.as_str(), "http" | "https") => u.origin(),
+                _ => "null".into(),
+            };
+        }
         match (&self.host, self.is_special() && self.scheme != "file") {
             (Some(h), true) => match self.port {
                 Some(p) => format!("{}://{}:{}", self.scheme, h, p),
@@ -878,6 +885,10 @@ impl Url {
     /// wss URLs, `file:`, `data:` and `about:` URLs, and URLs with an origin
     /// on a loopback host ([`is_loopback_host`]).
     pub fn is_potentially_trustworthy(&self) -> bool {
+        if self.scheme == "blob" {
+            return Url::parse(&self.path)
+                .is_ok_and(|u| u.scheme != "blob" && u.is_potentially_trustworthy());
+        }
         matches!(
             self.scheme.as_str(),
             "https" | "wss" | "file" | "data" | "about"

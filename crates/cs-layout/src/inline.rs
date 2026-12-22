@@ -16,8 +16,8 @@ use cs_font::ShapedRun;
 
 use crate::block::{self, shift, Constraints, ContentOut, Floats, Laid, WidthMode};
 use crate::boxes::{BlockKind, BoxKind, LBox};
-use crate::fragment::{Decoration, FragKind, Fragment, Rect};
-use crate::{intrinsic, Ctx, FontInfo};
+use crate::fragment::{Decoration, FragKind, Fragment, Line, Rect};
+use crate::{ellipsis, intrinsic, Ctx, FontInfo};
 
 /// Used line height for a style.
 pub(crate) fn line_height(s: &ComputedStyle, fi: &FontInfo) -> f32 {
@@ -1230,6 +1230,31 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         }
         cont.reverse();
         self.open = cont;
+        if s.text_overflow_ellipsis
+            && s.overflow_x != Overflow::Visible
+            && line_end > self.right + 0.01
+        {
+            let all = 0..line_frags.len();
+            ellipsis::end_line(
+                self.ctx,
+                self.root.node,
+                s,
+                &mut line_frags,
+                all,
+                self.right,
+                baseline,
+            );
+        }
+        if self.ctx.lines.get() > 0 {
+            let at = self.out.children.len();
+            self.out.lines.push(Line {
+                top: line_top,
+                bottom: line_top + height,
+                baseline,
+                right: self.right,
+                kids: at..at + line_frags.len(),
+            });
+        }
         self.out.children.extend(line_frags);
         if self.out.first_baseline.is_none() {
             self.out.first_baseline = Some(baseline);
@@ -1279,6 +1304,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         f.border = bor;
         f.padding = pad;
         f.positioned = s.position != Position::Static;
+        f.sticky = crate::sticky::Sticky::of(s, self.cw);
         if s.border_style.iter().all(|st| *st == BorderStyle::None) {
             f.border = [0.0; 4];
         }
