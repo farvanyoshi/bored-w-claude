@@ -119,6 +119,7 @@ js_tests!(
     spec_edges,
     small_builtins,
     iterator_helpers,
+    early_errors,
 );
 
 /// Every native that builds a string keeps to the VM's length limit

@@ -167,6 +167,8 @@ pub struct Lexer {
     /// The number or string being read uses a form strict code rejects:
     /// a leading zero, an octal escape, `\8` or `\9`.
     legacy: bool,
+    /// Lexing a module, which has no HTML-like comments.
+    pub module: bool,
 }
 
 impl Lexer {
@@ -177,6 +179,7 @@ impl Lexer {
             line: 1,
             line_start: 0,
             legacy: false,
+            module: false,
         };
         // hashbang comment
         if l.src.starts_with(&['#', '!']) {
@@ -218,6 +221,7 @@ impl Lexer {
     /// Skip whitespace and comments; returns whether a line terminator was seen.
     fn skip_trivia(&mut self) -> Result<bool, SyntaxError> {
         let mut nl = false;
+        let first = self.pos == 0;
         loop {
             if self.at_end() {
                 return Ok(nl);
@@ -256,16 +260,21 @@ impl Lexer {
                         nl = true;
                     }
                 }
-            } else if c == '<' && self.peek(1) == '!' && self.peek(2) == '-' && self.peek(3) == '-'
+            } else if !self.module
+                && c == '<'
+                && self.peek(1) == '!'
+                && self.peek(2) == '-'
+                && self.peek(3) == '-'
             {
                 // Annex B HTML-like comment
                 while !self.at_end() && !is_line_term(self.src[self.pos]) {
                     self.pos += 1;
                 }
-            } else if c == '-'
+            } else if !self.module
+                && c == '-'
                 && self.peek(1) == '-'
                 && self.peek(2) == '>'
-                && (nl || self.pos == 0)
+                && (nl || first)
             {
                 while !self.at_end() && !is_line_term(self.src[self.pos]) {
                     self.pos += 1;
