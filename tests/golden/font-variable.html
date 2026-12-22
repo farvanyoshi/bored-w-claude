@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Web font: variable fonts</title>
+<link rel="stylesheet" href="base.css">
+<style>
+@font-face { font-family: Flex; font-weight: 100 900; src: url(fonts/serif-variable.woff2) format("woff2-variations") }
+@font-face { font-family: Soft; font-weight: 100 900; src: url(fonts/serif-variable.woff2); font-variation-settings: "SOFT" 100 }
+@font-face { font-family: Auto; src: url(fonts/serif-variable.woff2) }
+@font-face { font-family: Fixed; font-weight: 400; src: url(fonts/serif-variable.woff2) }
+@font-face { font-family: Cff2; font-weight: 400 900; src: url(fonts/sans-cff2.otf) }
+p { margin: 0; font: 24px/32px Flex }
+</style>
+<p style="font-weight: 100">Weight 100 Hamburg</p>
+<p style="font-weight: 300">Weight 300 Hamburg</p>
+<p>Weight 400 Hamburg</p>
+<p style="font-weight: 600">Weight 600 Hamburg</p>
+<p style="font-weight: 900">Weight 900 Hamburg</p>
+<p style="font: 900 40px/48px Flex">Sharp <span style="font-family: Soft">Soft</span></p>
+<p style="font-family: Fixed; font-weight: 900">Held at 400, <span style="font-family: Auto">really bold</span></p>
+<p style="font: 30px/40px Cff2">HOSg <span style="font-weight: 650">HOSg</span> <span style="font-weight: 900">HOSg</span></p>
