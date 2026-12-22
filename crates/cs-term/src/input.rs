@@ -354,7 +354,10 @@ fn parse_csi(b: &[u8]) -> Parsed {
     // b = ESC [ ...
     let mut i = 2;
     let start = i;
-    while i < b.len() && (0x30..=0x3f).contains(&b[i]) {
+    // a pointer dragged out of the window can have negative SGR-Pixels
+    // coordinates: there "-" is part of a number
+    let mouse = b.get(2) == Some(&b'<');
+    while i < b.len() && ((0x30..=0x3f).contains(&b[i]) || mouse && b[i] == b'-') {
         i += 1;
     }
     let params_end = i;
@@ -706,6 +709,29 @@ mod tests {
         assert_eq!(m[2].kind, TermMouseKind::Motion);
         assert_eq!(m[3].kind, TermMouseKind::Wheel { dx: 0, dy: 1 });
         assert!(m[4].mods.ctrl && m[4].mods.shift);
+    }
+
+    #[test]
+    fn sgr_mouse_at_the_edges() {
+        let mut p = InputParser::new();
+        // dragged out to the left and above; kitty's "left the window";
+        // a wheel "release", which some terminals send
+        let ev = p.feed(b"\x1b[<32;-12;-3M\x1b[<291;5;5M\x1b[<64;5;5m\x1b[<0;-1;7m");
+        let m: Vec<_> = ev
+            .iter()
+            .map(|e| match e {
+                Event::Mouse(m) => (m.kind, m.x, m.y),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            m,
+            [
+                (TermMouseKind::Drag(TermButton::Left), 0, 0),
+                (TermMouseKind::Leave, 0, 0),
+                (TermMouseKind::Release(TermButton::Left), 0, 6),
+            ]
+        );
     }
 
     #[test]
