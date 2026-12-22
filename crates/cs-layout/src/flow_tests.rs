@@ -336,3 +336,49 @@ fn columns_stay_bounded() {
     scrolled(&format!("<div style='columns:2'>{deep}"), &[]);
     assert!(started.elapsed().as_secs() < 60);
 }
+
+#[test]
+fn sizing_keywords_for_widths() {
+    let (d, r) = scrolled(
+        "<style>i{display:inline-block;width:30px;height:10px}body{margin:0;width:200px}</style>\
+         <div id=a style='width:max-content'><i></i><i></i></div>\
+         <div id=b style='width:min-content'><i></i><i></i></div>\
+         <div id=c style='width:fit-content;margin:auto'><i></i><i></i></div>\
+         <div id=e style='max-width:max-content'><i></i><i></i></div>\
+         <div id=f style='width:0;min-width:min-content'><i></i><i></i></div>\
+         <div style='display:flex'><div id=g style='flex:1;max-width:max-content'><i></i></div>\
+         <div id=h style='width:stretch;flex:none'><i></i></div></div>\
+         <div style='display:grid'><div id=j style='width:fit-content'><i></i></div></div>",
+        &[],
+    );
+    for (id, x, w) in [
+        ("a", 0.0, 60.0),
+        ("b", 0.0, 30.0),
+        ("c", 70.0, 60.0),
+        ("e", 0.0, 60.0),
+        ("f", 0.0, 30.0),
+        ("g", 0.0, 30.0),
+        ("h", 30.0, 200.0),
+        ("j", 0.0, 30.0),
+    ] {
+        let b = pieces(&d, &r, id)[0];
+        assert_eq!((b[0], b[2]), (x, w), "#{id}");
+    }
+}
+
+#[test]
+fn inside_markers_and_details() {
+    let (d, r) = scrolled(
+        "<style>ul{list-style-position:inside;padding:0;margin:0}</style>\
+         <ul><li><i id=a>x</i><li id=b><p id=p style='margin:0'>y</ul>\
+         <details id=c>hidden<summary id=s><i id=t>z</i></summary>hidden</details>",
+        &[],
+    );
+    // 16px text: a gap of 1em after a 5px bullet
+    at(&d, &r, "a", 22.0, boxes(&d, &r, "a").y);
+    // the marker has a line of its own above a block
+    let (b, p) = (boxes(&d, &r, "b"), boxes(&d, &r, "p"));
+    assert!(p.y > b.y + 10.0);
+    assert!(near(boxes(&d, &r, "t").x, 16.96));
+    assert_eq!(boxes(&d, &r, "c").h, boxes(&d, &r, "s").h);
+}

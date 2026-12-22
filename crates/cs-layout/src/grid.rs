@@ -1321,7 +1321,7 @@ impl Ctx<'_> {
 fn col_contrib<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Contrib {
     let (mn, mx) = intrinsic::outer_sizes(ctx, b);
     let s = &b.style;
-    let minimum = if s.width.is_auto() && s.overflow_x != Overflow::Visible && !b.is_replaced() {
+    let minimum = if s.width_is_auto() && s.overflow_x != Overflow::Visible && !b.is_replaced() {
         let pb = hsum(&padding(s, 0.0)) + hsum(&s.border_width);
         let m = margins(s, 0.0);
         pb + m[1].unwrap_or(0.0) + m[3].unwrap_or(0.0)
@@ -1430,10 +1430,10 @@ fn measure_items<'a>(
 /// How to lay out an item in its columns, what the size also depends on (see
 /// `measure_item`), and whether its rows are a subgrid.
 #[inline(never)]
-fn item_constraints(
-    ctx: &Ctx,
+fn item_constraints<'a>(
+    ctx: &Ctx<'a>,
     s: &ComputedStyle,
-    it: &Item,
+    it: &Item<'a>,
     cols: &[Track],
     xs: &[f32],
 ) -> (Constraints, u64, bool) {
@@ -1454,9 +1454,9 @@ fn item_constraints(
         // always as wide as its tracks
         let m = m[1].unwrap_or(0.0) + m[3].unwrap_or(0.0);
         WidthMode::Exact((aw - m).max(pbh))
-    } else if js == Align::Stretch && cs.width.is_auto() && m[1].is_some() && m[3].is_some() {
+    } else if js == Align::Stretch && cs.width_is_auto() && m[1].is_some() && m[3].is_some() {
         let avail = (aw - m[1].unwrap_or(0.0) - m[3].unwrap_or(0.0) - pbh).max(0.0);
-        WidthMode::Exact(block::clamp_width(cs, avail, Some(aw), pbh) + pbh)
+        WidthMode::Exact(block::used_clamp_width(ctx, it.b, avail, aw, avail, pbh) + pbh)
     } else {
         WidthMode::Shrink(aw)
     };

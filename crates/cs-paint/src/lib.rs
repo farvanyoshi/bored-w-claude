@@ -1558,6 +1558,19 @@ impl<'a, 'c> Painter<'a, 'c> {
                 self.canvas
                     .fill_rounded_rect(inner, [inner.w / 2.0; 4], self.canvas_bg);
             }
+            Some(m @ ('▾' | '▸')) => {
+                let at = |x: f32, y: f32| (r.x + r.w * x, r.y + r.h * y);
+                let p = match m {
+                    '▾' => vec![at(0.0, 0.07), at(1.0, 0.07), at(0.5, 0.93)],
+                    _ => vec![at(0.07, 0.0), at(0.93, 0.5), at(0.07, 1.0)],
+                };
+                self.canvas.fill_path(
+                    &[p],
+                    cs_gfx::FillRule::NonZero,
+                    &cs_gfx::Shader::Solid(c),
+                    &[],
+                );
+            }
             Some(_) => self.canvas.fill_rect(r, c),
             None => {
                 let s = self.o.scale;

@@ -5,7 +5,7 @@ of positioned `Fragment`s in CSS px.
 
 | File | Contents |
 |---|---|
-| `src/boxes.rs` | box tree: anonymous boxes, `display: contents`, generated content, replaced elements (images; a canvas is one the size of its bitmap; iframes are empty boxes for now; `<svg>` see below), list markers |
+| `src/boxes.rs` | box tree: anonymous boxes, `display: contents`, generated content, replaced elements (images; a canvas is one the size of its bitmap; iframes are empty boxes for now; `<svg>` see below), list markers (`inside_marker`: text, or an empty inline box the shape is drawn in) |
 | `src/block.rs` | block formatting: widths/heights, margin collapsing, floats and clearance, relative/absolute/fixed positioning, the empty-block memo |
 | `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |

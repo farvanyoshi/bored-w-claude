@@ -1,0 +1,17 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>min-content, max-content, fit-content and stretch widths</title>
+<style>body{width:400px}.x>*{background:#eee;margin-bottom:4px}span{display:inline-block;width:60px;height:10px}</style>
+<div class=x>
+<div style="width:max-content">hello you there</div><div style="width:min-content">hello you there</div><div style="width:fit-content">hello</div>
+<div style="width:fit-content">hello you there and a lot more text that does not fit on one line of this page</div>
+<div style="width:fit-content;margin:0 auto;padding:0 10px;border:1px solid">centered</div>
+<div style="width:-webkit-fill-available;float:left">fill</div><div style="clear:both;width:stretch;display:inline-block">fill</div>
+<div style="min-width:max-content;width:50px">hello you there</div><div style="min-width:fit-content;width:50px">hello you there</div><div style="min-width:min-content;width:5px">hello you there</div>
+<div style="max-width:max-content">hello</div><div style="max-width:min-content">hello you</div><div style="max-width:fit-content;width:900px">hello you</div>
+<div style="width:max-content;max-width:100px">hello you there</div><div style="box-sizing:border-box;width:max-content;padding:5px">hello</div>
+</div>
+<div class=x style="display:flex"><div style="width:max-content">hello you</div><div style="flex:1;min-width:max-content">hello you there my friend what is</div><div style="width:min-content;flex-shrink:0">hello you</div><div style="flex:1;max-width:min-content">to it</div></div>
+<div class=x style="display:flex;flex-direction:column"><div style="width:fit-content">hello</div><div style="width:min-content">hello you</div><div style="max-width:max-content">hello</div></div>
+<div class=x style="display:grid;grid-template-columns:1fr auto"><div style="width:fit-content">hello</div><div style="width:min-content">hello you</div><div style="min-width:max-content">hello there</div><div style="max-width:max-content">h</div></div>
+<div class=x style="position:relative;height:90px"><div style="position:absolute;left:0;right:0;width:fit-content;margin:auto">hello</div><div style="position:absolute;top:22px;width:max-content;max-width:90px">hello you there</div><div style="position:absolute;top:22px;left:300px;width:max-content">hello you there my friend</div><div style="position:absolute;top:66px;left:100px;width:stretch">hello</div></div>
+<div class=x style="float:left"><div style="width:min-content">hello you</div><div style="width:max-content"><span></span><span></span></div><table style="width:max-content"><td>hello you</table></div>
+<div style="clear:both;columns:2;width:max-content;column-gap:10px">hello there</div>

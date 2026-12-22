@@ -2,10 +2,10 @@
 //! collapsing (§8.3.1), floats and clearance (§9.5), relative and absolute
 //! positioning (§9.3, §10.3.7, §10.6.4), replaced elements and list markers.
 
-use cs_css::style::{Clear, ContainerType, Display, Float, LineHeight, Overflow, Position};
+use cs_css::style::{Clear, ContainerType, Display, Float, LineHeight, Overflow, Position, SizeKw};
 use cs_css::ComputedStyle;
 
-use crate::boxes::{BlockKind, BoxKind, LBox};
+use crate::boxes::{drawn_marker, marker_size, BlockKind, BoxKind, LBox};
 use crate::fragment::{Control, FragKind, Fragment, Line, Rect};
 use crate::{absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, table, Ctx};
 
@@ -75,6 +75,53 @@ pub(crate) fn spec_width(s: &ComputedStyle, cb_w: Option<f32>, pbh: f32) -> Opti
     } else {
         w.max(0.0)
     })
+}
+
+/// A sizing keyword as a content-box width, with `avail` for the content.
+#[inline(never)]
+fn keyword_width<'a>(ctx: &Ctx<'a>, b: &'a LBox, k: SizeKw, avail: f32) -> f32 {
+    let (mn, mx) = intrinsic::content_sizes(ctx, b);
+    match k {
+        SizeKw::MinContent => mn,
+        SizeKw::MaxContent => mx,
+        SizeKw::FitContent => mx.min(avail).max(mn),
+        SizeKw::Stretch => avail.max(0.0),
+    }
+}
+
+/// `spec_width`, also for the sizing keywords.
+pub(crate) fn used_spec_width<'a>(
+    ctx: &Ctx<'a>,
+    b: &'a LBox,
+    cb_w: f32,
+    avail: f32,
+    pbh: f32,
+) -> Option<f32> {
+    match b.style.width_kw.width {
+        Some(k) => Some(keyword_width(ctx, b, k, avail)),
+        None => spec_width(&b.style, Some(cb_w), pbh),
+    }
+}
+
+/// `clamp_width`, also for the sizing keywords.
+pub(crate) fn used_clamp_width<'a>(
+    ctx: &Ctx<'a>,
+    b: &'a LBox,
+    w: f32,
+    cb_w: f32,
+    avail: f32,
+    pbh: f32,
+) -> f32 {
+    let (s, kw) = (&b.style, b.style.width_kw);
+    let mut w = w;
+    if let Some(k) = kw.max {
+        w = w.min(keyword_width(ctx, b, k, avail));
+    }
+    w = clamp_width(s, w, Some(cb_w), pbh);
+    if let Some(k) = kw.min {
+        w = w.max(keyword_width(ctx, b, k, avail));
+    }
+    w
 }
 
 pub(crate) fn spec_height(s: &ComputedStyle, cb_h: Option<f32>, pbv: f32) -> Option<f32> {
@@ -580,37 +627,37 @@ pub(crate) fn layout_box<'a>(
         WidthMode::Shrink(avail) => {
             let ml = m[3].unwrap_or(0.0);
             let mr = m[1].unwrap_or(0.0);
+            let room = avail - ml - mr - pbh;
             let w = if let Some((w, _)) = rsize {
                 w
-            } else if let Some(w) = spec_width(s, Some(c.cb_w), pbh) {
-                clamp_width(s, w, Some(c.cb_w), pbh)
             } else {
-                let (mn, mx) = intrinsic::content_sizes(ctx, b);
-                clamp_width(s, mx.min(avail - ml - mr - pbh).max(mn), Some(c.cb_w), pbh)
+                let w = used_spec_width(ctx, b, c.cb_w, room, pbh)
+                    .unwrap_or_else(|| keyword_width(ctx, b, SizeKw::FitContent, room));
+                used_clamp_width(ctx, b, w, c.cb_w, room, pbh)
             };
             (w, ml, mr)
         }
         WidthMode::Fill(avail) => {
             let (ml0, mr0) = (m[3].unwrap_or(0.0), m[1].unwrap_or(0.0));
+            let room = avail - ml0 - mr0 - pbh;
             let spec = if let Some((w, _)) = rsize.filter(|_| !block_math) {
                 Some(w)
-            } else if let Some(w) = spec_width(s, Some(c.cb_w), pbh) {
+            } else if let Some(w) = used_spec_width(ctx, b, c.cb_w, room, pbh) {
                 Some(if is_table {
                     w.max(intrinsic::content_sizes(ctx, b).0)
                 } else {
                     w
                 })
             } else if is_table {
-                let (mn, mx) = intrinsic::content_sizes(ctx, b);
-                Some(mx.min(avail - ml0 - mr0 - pbh).max(mn))
+                Some(keyword_width(ctx, b, SizeKw::FitContent, room))
             } else {
                 None
             };
-            let tentative = spec.unwrap_or((avail - ml0 - mr0 - pbh).max(0.0));
+            let tentative = spec.unwrap_or(room.max(0.0));
             let used = if replaced {
                 tentative
             } else {
-                clamp_width(s, tentative, Some(c.cb_w), pbh)
+                used_clamp_width(ctx, b, tentative, c.cb_w, room, pbh)
             };
             if spec.is_none() && (used - tentative).abs() < 0.01 {
                 (used, ml0, mr0)
@@ -997,13 +1044,17 @@ fn marker(
     let half_leading = crate::inline::leading_above(lh, &fi);
     let baseline = first_baseline.unwrap_or(content_y + half_leading + fi.m.ascent);
     let em = s.font_size;
-    let bullet = match text {
-        "•" | "◦" | "▪" => text.chars().next(),
-        _ => None,
-    };
-    let rect = if bullet.is_some() {
-        let d = (em * 0.33).max(3.0);
-        let cx = content_x - em * 0.9;
+    let bullet = drawn_marker(text);
+    let rect = if let Some(shape) = bullet {
+        let d = marker_size(shape, em);
+        // an inside marker is in a box of its own, on the baseline
+        let inside = b.node.is_none();
+        let baseline = if inside { content_y } else { baseline };
+        let cx = if inside {
+            content_x + d / 2.0
+        } else {
+            content_x - em * 0.9
+        };
         let cy = baseline - fi.m.x_height.max(em * 0.4) / 2.0;
         Rect::new(cx - d / 2.0, cy - d / 2.0, d, d)
     } else {
@@ -1388,30 +1439,27 @@ pub(crate) fn layout_abs<'a>(ctx: &Ctx<'a>, b: &'a LBox, cb: Rect, stat: (f32, f
     let replaced = b.is_replaced();
 
     // width
+    let (ml0, mr0) = (m[3].unwrap_or(0.0), m[1].unwrap_or(0.0));
+    let room = cb.w - left.unwrap_or(0.0) - right.unwrap_or(0.0) - ml0 - mr0 - pbh;
+    let room = if left.is_none() && right.is_none() {
+        (cb.x + cb.w - stat.0 - ml0 - mr0 - pbh).max(room.min(cb.w))
+    } else {
+        room
+    };
     let spec_w = if replaced {
         Some(replaced_size(ctx, b, Some(cb.w), Some(cb.h)).0)
     } else {
-        spec_width(s, Some(cb.w), pbh)
+        used_spec_width(ctx, b, cb.w, room, pbh)
     };
-    let (ml0, mr0) = (m[3].unwrap_or(0.0), m[1].unwrap_or(0.0));
     let cw = match (spec_w, left, right) {
         (Some(w), _, _) => w,
-        (None, Some(l), Some(r)) => (cb.w - l - r - ml0 - mr0 - pbh).max(0.0),
-        (None, l, r) => {
-            let avail = cb.w - l.unwrap_or(0.0) - r.unwrap_or(0.0) - ml0 - mr0 - pbh;
-            let avail = if l.is_none() && r.is_none() {
-                (cb.x + cb.w - stat.0 - ml0 - mr0 - pbh).max(avail.min(cb.w))
-            } else {
-                avail
-            };
-            let (mn, mx) = intrinsic::content_sizes(ctx, b);
-            mx.min(avail).max(mn)
-        }
+        (None, Some(_), Some(_)) => room.max(0.0),
+        _ => keyword_width(ctx, b, SizeKw::FitContent, room),
     };
     let cw = if replaced {
         cw
     } else {
-        clamp_width(s, cw, Some(cb.w), pbh)
+        used_clamp_width(ctx, b, cw, cb.w, room, pbh)
     };
     let bw = cw + pbh;
     let (ml, mr) = match (left, right, m[3], m[1]) {

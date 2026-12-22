@@ -75,6 +75,8 @@ progress { display: inline-block; vertical-align: -0.2em; box-sizing: border-box
 button, input[type=submit], input[type=button], input[type=reset], summary, label[for], select { cursor: default; }
 input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=password], input[type=tel], input[type=number], textarea { cursor: text; }
 summary { display: block; }
+details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 details:not([open]) > :not(summary) { display: none; }
 ruby { display: inline; }
 rt { font-size: 50%; }

@@ -1,6 +1,8 @@
 //! Intrinsic sizes (CSS Sizing 3): min-content and max-content widths of
 //! boxes, and their margin-box contributions to a parent.
 
+use cs_css::style::SizeKw;
+
 use crate::block::{self, has_block_children, hsum, padding};
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::{flex, grid, inline, multicol, table, Ctx};
@@ -78,6 +80,24 @@ pub(crate) fn outer_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     } else {
         content_sizes(ctx, b)
     };
+    if s.width_kw != Default::default() && !b.is_replaced() {
+        let (lo, hi) = content_sizes(ctx, b);
+        // `fit-content` and `stretch` have no space to go by yet
+        let at = |k: Option<SizeKw>| match k {
+            Some(SizeKw::MinContent) => Some(lo),
+            Some(SizeKw::MaxContent) => Some(hi),
+            _ => None,
+        };
+        if let Some(w) = at(s.width_kw.width) {
+            (mn, mx) = (w, w);
+        }
+        if let Some(w) = at(s.width_kw.max) {
+            (mn, mx) = (mn.min(w), mx.min(w));
+        }
+        if let Some(w) = at(s.width_kw.min) {
+            (mn, mx) = (mn.max(w), mx.max(w));
+        }
+    }
     let adj = |v: f32| if s.border_box { (v - pb).max(0.0) } else { v };
     if let Some(v) = s.max_width.as_ref().and_then(|l| l.fixed()) {
         mn = mn.min(adj(v));
