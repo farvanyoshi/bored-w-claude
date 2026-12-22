@@ -2154,6 +2154,20 @@
     });
   }
 
+  // Frameworks ask `instanceof SVGAElement` and the like. These elements
+  // share SVGElement's prototype, so the answer comes from the tag.
+  const SVG_CLASSES = {};
+  for (const [name, tag] of [
+    ["SVGSVGElement", "svg"], ["SVGAElement", "a"], ["SVGGElement", "g"], ["SVGPathElement", "path"],
+    ["SVGRectElement", "rect"], ["SVGCircleElement", "circle"], ["SVGLineElement", "line"],
+    ["SVGTextElement", "text"], ["SVGUseElement", "use"], ["SVGImageElement", "image"],
+  ]) {
+    const C = class extends SVGElement {};
+    Object.defineProperty(C, "name", { value: name, configurable: true });
+    Object.defineProperty(C, Symbol.hasInstance, { value: (o) => o instanceof SVGElement && N.local(o) === tag });
+    SVG_CLASSES[name] = C;
+  }
+
   // ---------------------------------------------------------- element classes
 
   const TAGS = [];
@@ -4262,7 +4276,7 @@
     DOMRect, DOMRectReadOnly, Range, Selection, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
     History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, IntersectionObserverEntry,
     ResizeObserver, ResizeObserverEntry, ResizeObserverSize, CustomElementRegistry, CustomStateSet, ElementInternals, AbortController,
-    AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver,
+    AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver, ...SVG_CLASSES,
   };
   for (const [k, v] of Object.entries(classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   G.webkitURL = URL;

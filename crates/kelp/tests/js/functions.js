@@ -218,3 +218,11 @@ test("new.target", () => {
   ok(new F() instanceof F);
   eq(F(), false);
 });
+
+test("arrow parameters with templates and regexps in their defaults", () => {
+  const nested = (e, t = { m: `a ${e} b ${`n ${e} )`} )` }) => t.m;
+  eq(nested(2), "a 2 b n 2 ) )");
+  const slash = (a = `${(() => ({ b: 1 }))().b}`, r = /\)`/g) => a + r.source;
+  eq(slash(), "1\\)`");
+  eq((`)=>${1}`, (4) / 2 + 1), 3);
+});

@@ -1291,19 +1291,41 @@ impl Parser {
     /// Is the `(` at the current token the start of arrow parameters?
     fn paren_is_arrow(&mut self) -> R<bool> {
         let st = self.lex.state();
-        let mut depth = 1i32;
+        // one entry per open bracket: true for a template's `${`
+        let mut open = vec![false];
         let mut ok = false;
-        loop {
-            let t = match self.lex.next() {
-                Ok(t) => t,
-                Err(_) => break,
-            };
+        // whether a `/` here starts a regular expression, not a division
+        let mut operand = true;
+        while let Ok(mut t) = self.lex.next() {
+            if operand && matches!(t.t, T::P("/" | "/=")) {
+                match self.lex.rescan_regex(&t) {
+                    Ok(r) => t = r,
+                    Err(_) => break,
+                }
+            }
+            // a `}` closing a substitution goes on with the template's text,
+            // where brackets and backticks are not tokens
+            if t.t == T::P("}") && open.last() == Some(&true) {
+                match self.lex.rescan_template(&t) {
+                    Ok(r) => t = r,
+                    Err(_) => break,
+                }
+                if matches!(t.t, T::Template { tail: true, .. }) {
+                    open.pop();
+                    operand = false;
+                } else {
+                    operand = true;
+                }
+                continue;
+            }
+            operand = matches!(t.t, T::P(p) if !matches!(p, ")" | "]" | "}"))
+                || matches!(t.t, T::Template { tail: false, .. });
             match t.t {
-                T::P("(") | T::P("[") | T::P("{") => depth += 1,
-                T::Template { tail: false, .. } => depth += 1,
+                T::P("(") | T::P("[") | T::P("{") => open.push(false),
+                T::Template { tail: false, .. } => open.push(true),
                 T::P(")") | T::P("]") | T::P("}") => {
-                    depth -= 1;
-                    if depth == 0 {
+                    open.pop();
+                    if open.is_empty() {
                         if let Ok(n) = self.lex.next() {
                             ok = n.t == T::P("=>") && !n.nl;
                         }

@@ -13,6 +13,7 @@ mod cors;
 mod csp;
 mod fetch;
 mod frame;
+mod geometry;
 mod images;
 mod js;
 mod origin;

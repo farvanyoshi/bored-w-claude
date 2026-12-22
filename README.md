@@ -38,6 +38,10 @@ the full software stack. Inspired by
 > current state, how to set up an identical environment, and a step-by-step
 > plan for everything left to do.
 
+## Installing
+
+One command, on Linux and macOS: see [`docs/install.md`](docs/install.md).
+
 ## Building
 
 Requirements: Rust (rustup installs the version pinned in
@@ -196,8 +200,9 @@ of about 80 primitives in Rust. It covers:
   `--temp-profile` nothing is written to disk.
 - **Cookies:** those with an expiry date (which is what keeps you logged
   in) are saved to `~/.cellsurf/native-cookies`, readable by you only, and
-  not encrypted. Session cookies are forgotten on exit. When two cellsurfs
-  run at once, the last to save wins.
+  not encrypted. Session cookies are forgotten on exit. Cellsurfs running at
+  once share the file without losing each other's logins, though each sees
+  the others' only after a restart.
 - **Observers:** `MutationObserver` reports changes scripts make to the
   document (child lists, attributes, text).
 - **Errors:** uncaught errors and unhandled promise rejections appear in

@@ -861,3 +861,41 @@ fn floods_of_messages_end() {
     let m: usize = h.frame(&[1], "m").parse().unwrap();
     assert!(m <= 10_000, "{m}");
 }
+
+/// A file in a frame is saved, never shown, and only after a click.
+#[test]
+fn attachments_in_frames() {
+    let file = "Content-Disposition: attachment; filename=f.html\r\n";
+    let (port, _) = serve(vec![
+        route("/", "text/html", "", &format!("{FRAME}<iframe src=/file></iframe><iframe src=/link></iframe>")),
+        route("/file", "text/html", file, "<script>ran = 1</script>evil"),
+        route("/link", "text/html", "", "<script>stays = 1; location = '/file';</script><body style='margin:0'><a href=/file style='display:block;height:50px'>get</a>"),
+    ]);
+    let dir = std::env::temp_dir().join(format!("cs-native-frame-dl-{}", std::process::id()));
+    let opts = NativeOptions {
+        download_dir: dir.clone(),
+        ..NativeOptions::default()
+    };
+    let mut h = H::open_url(&format!("http://127.0.0.1:{port}/"), fixture(&[]), opts);
+    h.wait("both refusals", |h| {
+        h.console()
+            .iter()
+            .filter(|m| m.contains("Blocked a download"))
+            .count()
+            == 2
+    });
+    assert!(!h.texts().contains("evil"));
+    assert!(!dir.exists());
+    h.press(20.0, 120.0);
+    h.wait("the file", |h| {
+        h.events
+            .iter()
+            .any(|e| matches!(e, TabEvent::Download(d) if d.complete))
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir.join("f.html")).unwrap(),
+        "<script>ran = 1</script>evil"
+    );
+    assert_eq!(h.frame(&[1], "stays"), "1");
+    let _ = std::fs::remove_dir_all(&dir);
+}

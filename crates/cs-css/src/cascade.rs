@@ -697,6 +697,18 @@ impl Cascade {
         }
     }
 
+    /// The cascade of a document whose scripts run: `<noscript>` is hidden
+    /// (its content is raw text there and would show as markup).
+    pub fn with_scripting() -> Cascade {
+        let mut c = Cascade::new();
+        c.sheets.push(Sheet {
+            rules: parse_stylesheet("noscript { display: none !important }"),
+            origin: Origin::UserAgent,
+            source: SheetSource::default(),
+        });
+        c
+    }
+
     /// Add an author stylesheet. Relative URLs are resolved with
     /// `resolve`. Returns the absolute URLs of `@import`ed sheets whose
     /// media query matches (the caller fetches and adds them).
