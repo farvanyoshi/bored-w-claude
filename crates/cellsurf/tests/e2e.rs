@@ -1286,6 +1286,81 @@ fn chromium_text_without_graphics() {
     read_an_article_without_graphics("cef", &[("COLORTERM", "truecolor")]);
 }
 
+/// Text is drawn up to half a cell from where the page has it. A click on it
+/// must still reach the element it belongs to, on every line of a tight page.
+fn click_everything_without_graphics(engine: &str) {
+    const LINES: usize = 8;
+    let mut page = "<!doctype html><title>start</title><style>p{margin:3px}</style>".to_string();
+    for i in 0..LINES {
+        page += &format!(
+            "<p><label id=lab{i}>lab{i}</label> <a href=#x id=lnk{i}>lnk{i}</a> \
+             <input type=checkbox id=box{i}> <button id=btn{i}>btn{i}</button>"
+        );
+    }
+    page +=
+        "<script>onmousedown=e=>{document.title='hit '+(e.target.id||e.target.tagName)}</script>";
+    let port = serve(vec![("/", page)]);
+    let home = temp_home(&format!("click-{engine}"));
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", engine, "--headless", "--temp-profile", &url];
+    let mut t = Term::spawn_as(Profile::Plain, &args, &home, &[]);
+    let last = format!("btn{}", LINES - 1);
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        find_text(s, &last).is_some()
+    });
+    let mut targets = Vec::new();
+    for word in ["lab", "lnk", "btn"] {
+        for i in 0..LINES {
+            let id = format!("{word}{i}");
+            let at = find_text(&t.screen, &id).unwrap_or_else(|| panic!("no {id}"));
+            targets.push((id, at));
+        }
+    }
+    let boxes: Vec<_> = (2..t.screen.rows - 1)
+        .filter_map(|r| {
+            let col = t.screen.row_text(r).chars().position(|c| c == '☐')?;
+            Some((col as u32 * CW as u32 + 5, r as u32 * CH as u32 + 10))
+        })
+        .collect();
+    assert_eq!(boxes.len(), LINES, "checkboxes");
+    targets.extend((0..).map(|i| format!("box{i}")).zip(boxes));
+    let mut missed = Vec::new();
+    for (id, (x, y)) in targets {
+        t.click(x, y);
+        let want = format!("hit {id}");
+        let end = Instant::now() + Duration::from_secs(3);
+        while !t.screen.row_text(0).contains(&want) && Instant::now() < end {
+            t.pump(Duration::from_millis(20));
+        }
+        if !t.screen.row_text(0).contains(&want) {
+            missed.push(format!("{id}: {}", t.screen.row_text(0).trim_end()));
+        }
+    }
+    assert!(missed.is_empty(), "{engine}: {missed:#?}");
+    t.send(b"\x1b");
+    t.pump(Duration::from_millis(100));
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(20)),
+        "cellsurf did not exit"
+    );
+}
+
+#[test]
+fn native_engine_clicks_land_without_graphics() {
+    click_everything_without_graphics("native");
+}
+
+/// The same in Chromium (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_clicks_land_without_graphics() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    click_everything_without_graphics("cef");
+}
+
 /// A signal ends cellsurf the way `q` does: the last thing the terminal
 /// receives is the sequence that restores it.
 #[test]

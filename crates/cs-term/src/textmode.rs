@@ -54,6 +54,8 @@ pub struct TextRenderer {
     pixels: Vec<Cell>,
     /// What the terminal shows (`None`: unknown).
     shown: Vec<Option<Cell>>,
+    /// For cells with text, where on the page the middle of it is.
+    spots: Vec<Option<(f32, f32)>>,
 }
 
 impl TextRenderer {
@@ -62,6 +64,7 @@ impl TextRenderer {
         TextRenderer {
             pixels: vec![Cell::pixels([255; 3], [255; 3]); n],
             shown: vec![None; n],
+            spots: vec![None; n],
             cfg,
             depth,
         }
@@ -74,6 +77,20 @@ impl TextRenderer {
             height: cfg.cell_h,
             char_width,
         }
+    }
+
+    /// The page's point for a pointer at pixel (`x`, `y`) of the grid: text
+    /// can be drawn up to half a cell from where the page has it, so on text
+    /// this is the middle of the character, elsewhere that of the cell.
+    pub fn page_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let (cw, ch) = (self.cfg.cell_w as f32, self.cfg.cell_h as f32);
+        let (col, row) = ((x / cw).floor(), (y / ch).floor());
+        let inside =
+            col >= 0.0 && row >= 0.0 && col < self.cfg.cols as f32 && row < self.cfg.rows as f32;
+        inside
+            .then(|| self.spots[row as usize * self.cfg.cols as usize + col as usize])
+            .flatten()
+            .unwrap_or(((col + 0.5) * cw, (row + 0.5) * ch))
     }
 
     /// Forget what the terminal shows; everything is redrawn next frame.
@@ -106,9 +123,12 @@ impl TextRenderer {
         let checked = self.sample(frame, damage);
         let mut cells = self.pixels.clone();
         let mut ends = vec![(i32::MIN, f32::MIN); self.cfg.rows as usize];
+        let mut spots = std::mem::take(&mut self.spots);
+        spots.fill(None);
         for r in runs {
-            self.place(frame, r, &mut cells, &mut ends);
+            self.place(frame, r, &mut cells, &mut spots, &mut ends);
         }
+        self.spots = spots;
         let changed = self.write(cells, out);
         RenderStats {
             tiles_total: self.shown.len(),
@@ -141,7 +161,14 @@ impl TextRenderer {
 
     /// Put a run on the grid. `ends`: for each row, the column after the
     /// last character put there and the pixel it ended at.
-    fn place(&self, frame: &Frame, run: &TextRun, cells: &mut [Cell], ends: &mut [(i32, f32)]) {
+    fn place(
+        &self,
+        frame: &Frame,
+        run: &TextRun,
+        cells: &mut [Cell],
+        spots: &mut [Option<(f32, f32)>],
+        ends: &mut [(i32, f32)],
+    ) {
         let (cw, ch) = (self.cfg.cell_w as f32, self.cfg.cell_h as f32);
         let mid = run.y + ch / 2.0;
         // pages often put things exactly between two cells: off by a hair
@@ -155,6 +182,7 @@ impl TextRenderer {
         let row = row as usize;
         let cols = self.cfg.cols as i32;
         let cells = &mut cells[row * cols as usize..][..cols as usize];
+        let spots = &mut spots[row * cols as usize..][..cols as usize];
         let mut col = (run.x / cw + 0.5 - HAIR).floor() as i32;
         // characters wider in the terminal than on the page (the engine's
         // font did not fit the grid) push the next ones along
@@ -204,6 +232,7 @@ impl TextRenderer {
                     ch as i32,
                 );
                 self.put(cells, col as usize, c, average(frame, area), run);
+                spots[col as usize..(col + w) as usize].fill(Some((mx, mid)));
             }
             col += w;
             x += w as f32 * step;
@@ -423,6 +452,20 @@ mod tests {
             t.raw()
         );
         assert_eq!(t.vs.pixel(5, 45), [0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn a_pointer_on_text_points_at_it_on_the_page() {
+        let mut t = T::new(ColorDepth::Full);
+        // drawn in row 1 (y 20 to 40), columns 2 to 7
+        t.draw(&frame(), &[run(23.0, 11.0, "a link")]);
+        assert_eq!(t.row(1), "  a link");
+        assert_eq!(t.r.page_point(21.0, 38.0), (28.0, 21.0));
+        // elsewhere: the middle of the cell
+        assert_eq!(t.r.page_point(12.0, 38.0), (15.0, 30.0));
+        assert_eq!(t.r.page_point(-3.0, 500.0), (-5.0, 510.0));
+        t.draw(&frame(), &[]);
+        assert_eq!(t.r.page_point(21.0, 38.0), (25.0, 30.0));
     }
 
     #[test]
