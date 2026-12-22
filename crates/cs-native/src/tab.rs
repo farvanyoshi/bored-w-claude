@@ -17,10 +17,12 @@ use std::time::{Duration, Instant};
 
 use cs_api::{
     CursorShape, DialogResponse, DownloadInfo, Frame, FrameGuard, HintKind, HintTarget, Key,
-    KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, Viewport,
+    KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, TextCells,
+    TextRun, Viewport,
 };
 use cs_css::{ElementState, MediaContext};
 use cs_dom::NodeId;
+use cs_font::FontDb;
 use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
 use cs_net::cache::CacheMode;
 use cs_net::fetch::{FetchResult, Fetcher};
@@ -29,7 +31,8 @@ use cs_net::url::Url;
 use find::{fold, FindText};
 
 use crate::js::{mods_bits, Js, FRAME};
-use crate::page::{DocInit, Page};
+use crate::page::{DocInit, Look, Page};
+use crate::textruns::TextMode;
 use crate::{Decoder, Shared};
 
 const NOTCH: f32 = 100.0;
@@ -152,6 +155,8 @@ pub(crate) struct TabCore {
     pub(crate) clock: Arc<dyn crate::anim::FrameClock>,
     /// Is this the tab being shown? Animated images pause when not.
     active: bool,
+    /// Text mode, when on.
+    text: Option<TextMode>,
 }
 
 thread_local! {
@@ -282,6 +287,15 @@ impl TabCore {
             failures: 0,
             clock: Arc::new(crate::anim::SystemClock::new()),
             active: true,
+            text: None,
+        }
+    }
+
+    /// The fonts to lay out and measure text with.
+    pub(crate) fn fonts(&self) -> Arc<FontDb> {
+        match &self.text {
+            Some(t) => t.fonts.clone(),
+            None => self.shared.fonts.clone(),
         }
     }
 
@@ -939,12 +953,15 @@ impl TabCore {
         let state = self.element_state();
         let media = self.media();
         let (vw, vh) = self.css_size();
-        let fonts = self.shared.fonts.clone();
+        let scale = self.scale();
+        let fonts = self.fonts();
         let throttled = p.rendered
             && needs_layout
             && p.loading()
             && self.last_render.elapsed() < RELAYOUT_THROTTLE;
+        let text_cell = self.text.as_ref().map(|t| t.cells.width as f32 / scale);
         let page = self.page.as_mut().unwrap();
+        page.text_cell = text_cell;
         let timing = std::env::var_os("CELLSURF_TIMING").is_some();
         if !throttled {
             if page.style_dirty || page.sheets_dirty {
@@ -1001,7 +1018,7 @@ impl TabCore {
                 None
             };
             let t = Instant::now();
-            page.paint(
+            let runs = page.paint(
                 &mut self.frame,
                 &fonts,
                 scale,
@@ -1009,7 +1026,11 @@ impl TabCore {
                 caret,
                 &self.find_matches.concat(),
                 current,
+                self.text.as_ref().map(|t| t.cells),
             );
+            if let Some(t) = self.text.as_mut() {
+                t.runs = Arc::new(runs);
+            }
             if timing {
                 eprintln!("[native] paint {:?}", t.elapsed());
             }
@@ -1515,9 +1536,9 @@ impl TabCore {
     fn place_caret(&mut self, n: NodeId, x: f32) {
         let s = self.scale();
         let v = self.value_of(n);
-        let Some(p) = self.page.as_ref() else { return };
-        let fonts = p.fonts.current();
-        let fonts = fonts.as_ref().unwrap_or(&self.shared.fonts);
+        let fonts = self.fonts();
+        let Some(p) = self.page.as_mut() else { return };
+        let fonts = p.fonts.db(&fonts);
         let Some(style) = p.styles.as_ref().and_then(|st| st.get(n)).cloned() else {
             return;
         };
@@ -2591,6 +2612,10 @@ impl TabCore {
     }
 
     fn relayout_all(&mut self) {
+        // the grid is in CSS px, which zooming and resizing change
+        if let Some(t) = self.text.take() {
+            self.text = Some(TextMode::new(t.cells, self.scale(), &self.shared.fonts));
+        }
         if let Some(p) = self.page.as_mut() {
             p.sheets_dirty = true;
             p.style_dirty = true;
@@ -2787,6 +2812,22 @@ impl Tab for NativeTab {
         let mut c = self.core.borrow_mut();
         c.contained(|c| c.process());
         std::mem::take(&mut c.events)
+    }
+
+    fn set_text_cells(&mut self, cells: Option<TextCells>) {
+        self.core.borrow_mut().contained(|c| {
+            if c.text.as_ref().map(|t| t.cells) != cells {
+                c.text = cells.map(|t| TextMode::new(t, c.scale(), &c.shared.fonts));
+                c.relayout_all();
+            }
+        });
+    }
+
+    fn text_runs(&self) -> Arc<Vec<TextRun>> {
+        let c = self.core.borrow();
+        c.text
+            .as_ref()
+            .map_or_else(Arc::default, |t| t.runs.clone())
     }
 
     fn close(&mut self) {

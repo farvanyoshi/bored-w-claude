@@ -290,9 +290,9 @@ command above; cs-cef's from its source):
 
 | Crate | Tests |
 |---|---|
-| cellsurf | 3 unit + 26 e2e (3 drive Chromium and return early without `CELLSURF_E2E_CEF=1`) |
+| cellsurf | 3 unit + 33 e2e (7 drive Chromium and return early without `CELLSURF_E2E_CEF=1`) |
 | cs-api | 2 |
-| cs-cef | 1 (needs CEF) |
+| cs-cef | 3 (needs CEF) |
 | cs-codec | 22 + 1 corrupt + 7 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
 | cs-css | 42 |
 | cs-dom | 2 |
@@ -408,9 +408,12 @@ feature has to keep these invariants:
   under `KELP_GC_STRESS=7`.
 - **test262:** fetches test262 at the pinned commit and runs the
   `--baseline` gate.
+- **chromium:** downloads CEF (~330 MB, cached), then runs clippy and the
+  tests of `cs-cef` and the end-to-end tests with `CELLSURF_E2E_CEF=1`.
 
-CI leaves out `cs-cef` (the CEF download is ~330 MB) and builds everything
-else with `--no-default-features`. Run the CEF tests locally.
+The other jobs leave out `cs-cef` and build with `--no-default-features`.
+Without the CEF download, `cargo clippy -p cs-cef --features cef/dox`
+still type-checks the crate; `tools/gate.sh` runs that.
 
 ### Git
 

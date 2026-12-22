@@ -195,6 +195,7 @@ fn blend(dst: &mut [u8], c: Color, cov: u32) {
         dst[0] = c.r;
         dst[1] = c.g;
         dst[2] = c.b;
+        dst[3] = 255;
         return;
     }
     let ia = 255 - a;

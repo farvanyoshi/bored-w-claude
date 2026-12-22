@@ -215,6 +215,8 @@ pub(crate) struct FontInfo {
     pub key: u64,
     pub spec: Arc<FontSpec>,
     pub m: LineMetrics,
+    /// Text mode: the height of a row ([`FontDb::grid_line`]).
+    pub grid_line: Option<f32>,
 }
 
 pub(crate) struct AbsBox<'a> {
@@ -269,6 +271,7 @@ impl<'a> Ctx<'a> {
             key,
             spec: Arc::new(spec),
             m,
+            grid_line: self.fonts.grid_line(),
         };
         self.font_cache.borrow_mut().insert(key, f.clone());
         f

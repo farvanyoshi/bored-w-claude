@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cs_api::{Frame, Rect as IRect};
+use cs_api::{Frame, Rect as IRect, TextCells, TextRun};
 use cs_css::style::{
     BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, DecoStyle, Float, ImageRendering,
     ObjectFit, Overflow, RadialSize, StopPos, Stops,
@@ -32,8 +32,10 @@ mod shadow;
 pub mod svg_image;
 pub mod svg_layer;
 pub mod svg_paint;
+mod text_mode;
 
 pub use svg_image::SvgImage;
+use text_mode::{Look, TextSink};
 
 /// A decoded image (straight-alpha RGBA8), or an SVG image.
 #[derive(Clone, Debug)]
@@ -368,6 +370,8 @@ struct Painter<'a, 'c> {
     off: (f32, f32),
     /// Outlines waiting for the end of their stacking context.
     outlines: Vec<shadow::Outline>,
+    /// Text mode: where text goes instead of the canvas.
+    text: Option<TextSink>,
 }
 
 /// The thickness of a scrollbar thumb (CSS px).
@@ -380,11 +384,32 @@ const MAX_OFFSCREEN_SIDE: i64 = 8192;
 
 /// Paint `layout` into `frame`.
 pub fn paint(layout: &LayoutResult, frame: &mut Frame, o: &PaintOptions) {
+    paint_with(layout, frame, o, None);
+}
+
+/// Paint `layout` (laid out with [`FontDb::on_grid`] fonts) into `frame`
+/// without its text, and return the text that can be seen.
+pub fn paint_text_mode(
+    layout: &LayoutResult,
+    frame: &mut Frame,
+    o: &PaintOptions,
+    cells: TextCells,
+) -> Vec<TextRun> {
+    paint_with(layout, frame, o, Some(TextSink::new(cells)))
+        .map_or_else(Vec::new, |t| t.finish(frame))
+}
+
+fn paint_with(
+    layout: &LayoutResult,
+    frame: &mut Frame,
+    o: &PaintOptions,
+    text: Option<TextSink>,
+) -> Option<TextSink> {
     let canvas_bg = col(layout.canvas_background, 1.0);
     let (fw, fh) = (frame.width as f32, frame.height as f32);
     let mut canvas = Canvas::new(frame);
     canvas.clear(Color::rgba(canvas_bg.r, canvas_bg.g, canvas_bg.b, 255));
-    paint_at(layout, canvas, o, (0.0, 0.0), (fw, fh), 1.0);
+    paint_at(layout, canvas, o, (0.0, 0.0), (fw, fh), 1.0, text)
 }
 
 /// Paint `layout` with its viewport's corner at `off` (CSS px) of a canvas
@@ -396,8 +421,11 @@ fn paint_at(
     off: (f32, f32),
     size: (f32, f32),
     alpha: f32,
-) {
-    let Some(root) = &layout.root else { return };
+    text: Option<TextSink>,
+) -> Option<TextSink> {
+    let Some(root) = &layout.root else {
+        return text;
+    };
     let mut p = Painter {
         canvas,
         o,
@@ -408,6 +436,7 @@ fn paint_at(
         fh: size.1,
         off,
         outlines: Vec::new(),
+        text,
     };
     p.context(
         root,
@@ -426,6 +455,7 @@ fn paint_at(
         };
         p.canvas.fill_rect(r, c);
     }
+    p.text
 }
 
 impl<'a, 'c> Painter<'a, 'c> {
@@ -576,6 +606,17 @@ impl<'a, 'c> Painter<'a, 'c> {
                 self.context_body(f, st, clip);
                 self.off = old;
             }
+            Xf::M(m) if self.text.is_some() && m.det() > 0.05 && text_mode::has_text(f) => {
+                // characters cannot be turned or scaled: move the box's
+                // middle to where it belongs and keep the text readable
+                let r = f.rect;
+                let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                let (x, y) = m.apply(cx, cy);
+                let old = self.off;
+                self.off = (old.0 + x - cx, old.1 + y - cy);
+                self.context_body(f, st, clip);
+                self.off = old;
+            }
             Xf::M(m) => self.with_clip(clip, |p| p.offscreen(f, st, &m)),
         }
     }
@@ -663,6 +704,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                 fh: h as f32,
                 off: (-at.0 / se, -at.1 / se),
                 outlines: Vec::new(),
+                text: None,
             };
             // inside, nothing is fixed: a fixed box in a transformed one
             // is contained by it
@@ -760,7 +802,10 @@ impl<'a, 'c> Painter<'a, 'c> {
                 }
                 let inv_a = 1.0 - c[3] / 255.0;
                 let i = (y as usize * fw + x as usize) * 4;
-                let d = &mut self.canvas.frame.pixels[i..i + 3];
+                let d = &mut self.canvas.frame.pixels[i..i + 4];
+                if c[3] > 254.0 {
+                    d[3] = 255;
+                }
                 for ch in 0..3 {
                     d[ch] = (c[ch] + d[ch] as f32 * inv_a + 0.5).min(255.0) as u8;
                 }
@@ -1432,6 +1477,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             font,
             baseline,
             deco,
+            text,
             ..
         } = &f.kind
         else {
@@ -1449,6 +1495,15 @@ impl<'a, 'c> Painter<'a, 'c> {
         let x = (f.rect.x - ox) * s;
         let by = (baseline - oy) * s;
         let color = col(f.style.color, st.alpha);
+        if self.text.is_some() {
+            let look = Look {
+                underline: deco.underline.is_some(),
+                strike: deco.line_through.is_some(),
+                ..Look::of(f)
+            };
+            self.put_text(text, x, (f.rect.y - oy) * s, color, look);
+            return;
+        }
         if !f.style.text_shadow.is_empty() {
             self.text_shadows(f, run, font, r, x, by, st);
         }
@@ -1505,6 +1560,15 @@ impl<'a, 'c> Painter<'a, 'c> {
             return;
         }
         let c = col(f.style.color, st.alpha);
+        if let Some((cw, ch)) = self.cell() {
+            let y = r.y + (r.h - ch) / 2.0;
+            let x = match bullet {
+                Some(_) => r.x + (r.w - cw) / 2.0,
+                None => r.x,
+            };
+            self.put_text(text, x, y, c, Look::of(f));
+            return;
+        }
         match bullet {
             Some('•') => self.canvas.fill_rounded_rect(r, [r.w / 2.0; 4], c),
             Some('◦') => {
@@ -1631,6 +1695,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         let save = self.canvas.begin_rounded_clip(cb, rx, ry);
         let size = (self.fw, self.fh);
         let canvas = &mut self.canvas;
+        let mut text = self.text.take();
         let mut painted = false;
         frames(n, scale, &mut |layout, o| {
             painted = true;
@@ -1639,8 +1704,9 @@ impl<'a, 'c> Painter<'a, 'c> {
                 c.fill_rect(cb, col(layout.canvas_background, st.alpha));
             }
             let off = (cb.x / scale, cb.y / scale);
-            paint_at(layout, c, o, off, size, st.alpha);
+            text = paint_at(layout, c, o, off, size, st.alpha, text.take());
         });
+        self.text = text;
         self.canvas.end_rounded_clip(save);
         painted
     }
@@ -1693,6 +1759,9 @@ impl<'a, 'c> Painter<'a, 'c> {
     }
 
     fn control(&mut self, f: &Fragment, c: &Control, cb: RectF, st: St) {
+        if self.text_control(f, c, cb, st) {
+            return;
+        }
         let s = &f.style;
         let spec = self.spec_for(f);
         let m = self.o.fonts.metrics(&spec);
