@@ -1,0 +1,19 @@
+[package]
+name = "cs-wpt"
+description = "web-platform-tests runner and score for cellsurf's native engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wpt"
+path = "src/main.rs"
+
+[dependencies]
+cs-api.workspace = true
+cs-font.workspace = true
+cs-mem.workspace = true
+cs-native.workspace = true
+
+[lints]
+workspace = true
