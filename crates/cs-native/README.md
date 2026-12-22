@@ -24,10 +24,14 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/modules.rs` | module scripts: import maps, module graphs, `import()` / `import.meta` hooks, module script evaluation |
 | `src/cors.rs` | the network policy for requests pages make themselves: mixed content, the `file:` rule, same-origin, the CORS check and preflight check, forbidden and safelisted headers, module request/response helpers |
 | `src/fetch.rs` | one script request as a state machine without I/O (`FetchPlan`): preflight, hop-by-hop redirects, credentials, what the script may see |
-| `src/js/net.rs` | natives behind `fetch` and XHR (`fetchStart`, `fetchCancel`, the blocking `fetchSync`, `formEntries`, UTF-8 and charset helpers) and `Js::fetch_done` |
+| `src/js/net.rs` | natives behind `fetch` and XHR (`fetchStart`, `fetchPull`, `fetchCollect`, `fetchCancel`, the blocking `fetchSync`, `blobUrl`, `formEntries`, `randomBytes`, UTF-8 and charset helpers) and what tells the page about its requests |
+| `src/js/requests.rs` | a page's requests under way: one thread each, which follows the `FetchPlan` and reads the body ahead of the script by at most 1 MiB |
 | `src/js/net.js` | `Headers`, `Request`, `Response`, `fetch`, `XMLHttpRequest`, `Blob`/`File`, `FormData` (multipart), `FileReader`, `TextEncoder`/`TextDecoder`, `sendBeacon`; compiled together with `dom.js` |
+| `src/js/streams.js` | the Streams Standard and the text codec streams, set up when a page first uses them |
+| `src/js/crypto.js` | `crypto.getRandomValues` and `crypto.randomUUID` |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
+| `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
 | `src/tests.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
@@ -47,7 +51,10 @@ containment.
 - module scripts, import maps, `import()` and `import.meta`, with CORS for
   cross-origin modules;
 - `fetch` and `XMLHttpRequest` (async and sync) with the same-origin policy,
-  CORS and preflights; `FormData`, `Blob`, `FileReader`, text codecs;
+  CORS and preflights; bodies as streams, `FormData`, `Blob`, `FileReader`,
+  text codecs; `blob:` URLs, `<a download>`;
+- the Streams Standard (byte streams included); `crypto.getRandomValues`
+  and `randomUUID`;
 - `localStorage` (persistent, shared by tabs, `storage` events) and
   `sessionStorage`; `MutationObserver`; `matchMedia` change events;
   unhandled-rejection reporting.
@@ -85,7 +92,9 @@ A container that moved gets a `scroll` event that does not bubble.
 | the parser waiting for a blocking script | 15 s, then the script is skipped | `tab/scripting.rs` `SCRIPT_TIMEOUT` |
 | style sheets holding back the first render | 3 s | `page.rs` `BLOCKING_TIMEOUT` |
 | style sheets / images per page | 120 / 400 | `page.rs` `MAX_SHEETS`, `MAX_IMAGES` |
-| script requests in flight per page | 64 | `page.rs` `MAX_JS_FETCHES` |
+| script requests at once per page | 64, 6 per origin; more wait, and beyond 1024 they fail | `js/requests.rs` |
+| a response body the script isn't reading | 1 MiB is read ahead | `js/requests.rs` `READ_AHEAD` |
+| `<a download>` at once | 10 | `tab.rs` `MAX_DOWNLOADS` |
 | a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |
 | `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |
 

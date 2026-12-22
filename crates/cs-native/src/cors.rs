@@ -8,6 +8,7 @@
 //!   loopback hosts;
 //! * a `file:` page may read `file:` URLs in its own directory tree only,
 //!   and no other page may read `file:` URLs at all;
+//! * a `blob:` URL works only for pages of the origin that made it;
 //! * a cross-origin response is readable only when its
 //!   `Access-Control-Allow-Origin` names the page's origin (or `*` when no
 //!   credentials were sent), checked on the final URL after redirects;
@@ -78,7 +79,9 @@ pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
         }
         "data" => Ok(()),
         "file" if page.scheme == "file" && within_dir(page, target) => Ok(()),
-        "file" => Err(format!("Not allowed to load local resource: {target}")),
+        // a blob: URL belongs to the origin that made it
+        "blob" if same_origin(page, target) => Ok(()),
+        "file" | "blob" => Err(format!("Not allowed to load local resource: {target}")),
         other => Err(format!("URL scheme \"{other}\" is not supported.")),
     }
 }
@@ -103,6 +106,8 @@ pub(crate) fn same_origin(page: &Url, target: &Url) -> bool {
         // data: responses are readable (as in Fetch); file: is checked by may_request
         "data" | "about" => true,
         "file" => page.scheme == "file",
+        // only who made a blob:null URL knows it: it can't be guessed
+        "blob" => page.origin() == target.origin(),
         _ => {
             let o = page.origin();
             o != "null" && o == target.origin()

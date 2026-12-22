@@ -1,6 +1,6 @@
 //! HTTP/1.1 client: keep-alive connection pool, chunked transfer coding,
 //! gzip/deflate content coding, redirects, cookies, proxies (CONNECT
-//! tunnels and absolute-form requests), plus `data:`, `file:` and
+//! tunnels and absolute-form requests), plus `data:`, `blob:`, `file:` and
 //! `about:` URLs so callers can load any resource the same way.
 
 use std::collections::HashMap;
@@ -9,8 +9,10 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::blob::Blobs;
 use crate::cookies::CookieJar;
 use crate::proxy::{ProxyAddr, ProxyConfig};
+use crate::stream::{Cancel, Framed};
 use crate::url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +53,7 @@ impl std::fmt::Display for NetError {
 
 impl std::error::Error for NetError {}
 
-fn io_err(e: std::io::Error) -> NetError {
+pub(crate) fn io_err(e: std::io::Error) -> NetError {
     let kind = match e.kind() {
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => ErrorKind::Timeout,
         _ => ErrorKind::Io,
@@ -188,7 +190,7 @@ impl Response {
 
 // ---------------------------------------------------------------- streams
 
-enum Stream {
+pub(crate) enum Stream {
     Plain(TcpStream),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
 }
@@ -222,8 +224,8 @@ impl Write for Stream {
 }
 
 /// A connection with a read buffer.
-struct Conn {
-    stream: Stream,
+pub(crate) struct Conn {
+    pub(crate) stream: Stream,
     buf: Vec<u8>,
     pos: usize,
 }
@@ -249,7 +251,7 @@ impl Conn {
     }
 
     /// Read up to and including CRLF CRLF (the response head).
-    fn read_head(&mut self) -> Result<Vec<u8>, NetError> {
+    pub(crate) fn read_head(&mut self) -> Result<Vec<u8>, NetError> {
         loop {
             if let Some(i) = self.buf[self.pos..]
                 .windows(4)
@@ -274,7 +276,7 @@ impl Conn {
         }
     }
 
-    fn read_line(&mut self) -> Result<String, NetError> {
+    pub(crate) fn read_line(&mut self) -> Result<String, NetError> {
         // a chunk-size or trailer line; real ones are a few bytes
         let too_long = || NetError::new(ErrorKind::Protocol, "line too long in a chunked body");
         loop {
@@ -298,30 +300,32 @@ impl Conn {
         }
     }
 
-    fn read_exact_into(&mut self, mut n: usize, out: &mut Vec<u8>) -> Result<(), NetError> {
-        while n > 0 {
-            if self.pos == self.buf.len() && self.fill()? == 0 {
-                return Err(NetError::new(ErrorKind::Protocol, "unexpected end of body"));
-            }
-            let take = n.min(self.buf.len() - self.pos);
-            out.extend_from_slice(&self.buf[self.pos..self.pos + take]);
-            self.pos += take;
-            n -= take;
+    /// Up to `max` bytes, as soon as there are any; empty at the end.
+    pub(crate) fn read_some(&mut self, max: usize) -> Result<Vec<u8>, NetError> {
+        if self.pos == self.buf.len() {
+            self.fill()?;
         }
-        Ok(())
+        let n = max.min(self.buf.len() - self.pos);
+        self.pos += n;
+        Ok(self.buf[self.pos - n..self.pos].to_vec())
     }
 
-    fn read_to_end_into(&mut self, out: &mut Vec<u8>, limit: usize) -> Result<(), NetError> {
-        loop {
-            out.extend_from_slice(&self.buf[self.pos..]);
-            self.pos = self.buf.len();
-            if out.len() > limit {
-                return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
-            }
-            if self.fill()? == 0 {
-                return Ok(());
-            }
+    fn send(&mut self, parts: &[&[u8]]) -> Result<(), NetError> {
+        for p in parts {
+            self.stream.write_all(p).map_err(io_err)?;
         }
+        self.stream.flush().map_err(io_err)
+    }
+
+    pub(crate) fn socket(&self) -> &TcpStream {
+        match &self.stream {
+            Stream::Plain(s) => s,
+            Stream::Tls(s) => &s.sock,
+        }
+    }
+
+    pub(crate) fn set_read_timeout(&self, t: Option<Duration>) {
+        let _ = self.socket().set_read_timeout(t);
     }
 }
 
@@ -331,7 +335,7 @@ const MAX_LINE: usize = 8 * 1024;
 const MAX_INTERIM: usize = 32;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct PoolKey {
+pub(crate) struct PoolKey {
     scheme: String,
     host: String,
     port: u16,
@@ -346,6 +350,8 @@ pub struct Client {
     pub user_agent: String,
     pub timeout: Duration,
     pub max_body: usize,
+    /// What `blob:` URLs stand for.
+    pub blobs: Blobs,
 }
 
 pub const DEFAULT_USER_AGENT: &str =
@@ -366,6 +372,7 @@ impl Client {
             user_agent: DEFAULT_USER_AGENT.into(),
             timeout: Duration::from_secs(30),
             max_body: 256 << 20,
+            blobs: Blobs::default(),
         }
     }
 
@@ -433,10 +440,11 @@ impl Client {
         ))
     }
 
-    fn send_once(&self, req: &Request) -> Result<Response, NetError> {
+    pub(crate) fn send_once(&self, req: &Request) -> Result<Response, NetError> {
         match req.url.scheme.as_str() {
             "http" | "https" => self.http(req),
             "data" => crate::data::load_data_url(&req.url),
+            "blob" => self.blobs.load(&req.url),
             "file" => load_file(&req.url, self.max_body),
             // test-only: a request that makes the worker panic
             #[cfg(test)]
@@ -459,7 +467,7 @@ impl Client {
         }
     }
 
-    fn connect(&self, url: &Url) -> Result<Conn, NetError> {
+    pub(crate) fn connect(&self, url: &Url) -> Result<Conn, NetError> {
         let host = url.host_str().trim_matches(['[', ']']).to_string();
         let port = url.port_or_default().unwrap_or(80);
         let proxy = self.proxy.for_url(&url.scheme, url.host_str());
@@ -468,7 +476,7 @@ impl Client {
             Some((p, false)) => self.tcp(&p.host, p.port)?,
             None => self.tcp(&host, port)?,
         };
-        if url.scheme == "https" {
+        if matches!(url.scheme.as_str(), "https" | "wss") {
             let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| {
                 NetError::new(ErrorKind::Tls, format!("invalid TLS server name {host}"))
             })?;
@@ -563,7 +571,15 @@ impl Client {
         Ok(s)
     }
 
-    fn http(&self, req: &Request) -> Result<Response, NetError> {
+    /// Send `req` and read the head of the response, waiting at most
+    /// `patience` for each piece of it. The body is still to be read from
+    /// the connection.
+    pub(crate) fn exchange(
+        &self,
+        req: &Request,
+        cancel: &Cancel,
+        patience: Duration,
+    ) -> Result<(Conn, PoolKey, Response), NetError> {
         let url = &req.url;
         let key = PoolKey {
             scheme: url.scheme.clone(),
@@ -612,57 +628,69 @@ impl Client {
 
         // Try a pooled connection first; on failure retry once on a new one.
         for attempt in 0..2 {
-            let reused;
-            let mut conn = {
-                let pooled = if attempt == 0 {
-                    crate::lock(&self.pool).get_mut(&key).and_then(|v| v.pop())
-                } else {
-                    None
-                };
-                match pooled {
-                    Some(c) => {
-                        reused = true;
-                        c
-                    }
-                    None => {
-                        reused = false;
-                        self.connect(url)?
-                    }
-                }
+            let pooled = if attempt == 0 {
+                crate::lock(&self.pool).get_mut(&key).and_then(|v| v.pop())
+            } else {
+                None
             };
-            let sent = conn
-                .stream
-                .write_all(head.as_bytes())
-                .and_then(|_| conn.stream.write_all(&req.body))
-                .and_then(|_| conn.stream.flush());
-            if let Err(e) = sent {
-                if reused {
-                    continue;
-                }
-                return Err(io_err(e));
-            }
-            let result = self.read_response(&mut conn, req);
-            match result {
-                Ok((resp, keep)) => {
-                    if keep {
-                        let mut pool = crate::lock(&self.pool);
-                        let v = pool.entry(key.clone()).or_default();
-                        if v.len() < 6 {
-                            v.push(conn);
-                        }
-                    }
-                    return Ok(resp);
-                }
-                Err(e) if reused && e.kind != ErrorKind::TooLarge => continue,
+            let reused = pooled.is_some();
+            let mut conn = match pooled {
+                Some(c) => c,
+                None => self.connect(url)?,
+            };
+            conn.set_read_timeout(Some(patience));
+            cancel.attach(&conn)?;
+            let head = conn
+                .send(&[head.as_bytes(), &req.body])
+                .and_then(|_| self.read_response_head(&mut conn, req));
+            match head {
+                Ok(head) => return Ok((conn, key, head)),
+                Err(_) if reused => continue,
                 Err(e) => return Err(e),
             }
         }
         Err(NetError::new(ErrorKind::Io, "request failed"))
     }
 
-    fn read_response(&self, conn: &mut Conn, req: &Request) -> Result<(Response, bool), NetError> {
+    fn http(&self, req: &Request) -> Result<Response, NetError> {
+        let cancel = Cancel::default();
+        let (mut conn, key, mut resp) = self.exchange(req, &cancel, self.timeout)?;
+        let mut framed = Framed::new(req, &resp)?;
+        let mut body = Vec::new();
+        if framed.length().is_some_and(|n| n > self.max_body) {
+            return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
+        }
+        while let Some(chunk) = framed.next(&mut conn)? {
+            if chunk.len() > self.max_body - body.len() {
+                return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        if framed.reusable() {
+            self.keep(key, conn);
+        }
+        resp.body = decode_body(&resp.headers, body, self.max_body)?;
+        Ok(resp)
+    }
+
+    /// Put a connection whose response was read to its end back in the pool.
+    pub(crate) fn keep(&self, key: PoolKey, conn: Conn) {
+        conn.set_read_timeout(Some(self.timeout));
+        let mut pool = crate::lock(&self.pool);
+        let v = pool.entry(key).or_default();
+        if v.len() < 6 {
+            v.push(conn);
+        }
+    }
+
+    /// Read a response up to its body (and store its cookies).
+    pub(crate) fn read_response_head(
+        &self,
+        conn: &mut Conn,
+        req: &Request,
+    ) -> Result<Response, NetError> {
         let mut interim = 0;
-        let (status, status_text, version11, headers) = loop {
+        let (status, status_text, version11, mut headers) = loop {
             let head = conn.read_head()?;
             let text = String::from_utf8_lossy(&head);
             let mut lines = text.split("\r\n");
@@ -706,78 +734,48 @@ impl Client {
                 jar.set_from_header(&req.url, sc, false);
             }
         }
-        let conn_close = headers
-            .get("connection")
-            .map(|v| v.to_ascii_lowercase().contains("close"))
-            .unwrap_or(!version11);
-        let mut body = Vec::new();
-        let mut keep = !conn_close;
-        let no_body = req.method == "HEAD" || status == 204 || status == 304;
-        if !no_body {
-            let chunked = headers
-                .get("transfer-encoding")
-                .map(|v| v.to_ascii_lowercase().contains("chunked"))
-                .unwrap_or(false);
-            if chunked {
-                loop {
-                    let line = conn.read_line()?;
-                    let size_str = line.split(';').next().unwrap_or("").trim();
-                    let size = usize::from_str_radix(size_str, 16).map_err(|_| {
-                        NetError::new(ErrorKind::Protocol, format!("bad chunk size {size_str:?}"))
-                    })?;
-                    if size == 0 {
-                        // trailers
-                        while !conn.read_line()?.is_empty() {}
-                        break;
-                    }
-                    // (written so that a huge size can't wrap the sum)
-                    if size > self.max_body.saturating_sub(body.len()) {
-                        return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
-                    }
-                    conn.read_exact_into(size, &mut body)?;
-                    conn.read_line()?;
-                }
-            } else if let Some(len) = headers
-                .get("content-length")
-                .and_then(|v| v.trim().parse::<usize>().ok())
-            {
-                if len > self.max_body {
-                    return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
-                }
-                conn.read_exact_into(len, &mut body)?;
-            } else {
-                conn.read_to_end_into(&mut body, self.max_body)?;
-                keep = false;
-            }
+        // how HTTP/1.0 says what 1.1 implies, for `Framed`
+        if !version11 && !headers.has("connection") {
+            headers.0.push(("connection".into(), "close".into()));
         }
-        let body = match headers
+        Ok(Response {
+            url: req.url.clone(),
+            status,
+            status_text,
+            headers,
+            body: Vec::new(),
+            redirected: false,
+        })
+    }
+}
+
+/// Undo the `Content-Encoding` of a whole body.
+pub(crate) fn decode_body(
+    headers: &Headers,
+    body: Vec<u8>,
+    limit: usize,
+) -> Result<Vec<u8>, NetError> {
+    if body.is_empty() {
+        return Ok(body);
+    }
+    Ok(
+        match headers
             .get("content-encoding")
             .map(|v| v.trim().to_ascii_lowercase())
         {
             Some(ref e) if e == "gzip" || e == "x-gzip" => {
-                cs_codec::gzip::decompress_limit(&body, self.max_body)
+                cs_codec::gzip::decompress_limit(&body, limit)
                     .map_err(|e| NetError::new(ErrorKind::Protocol, format!("gzip: {e}")))?
             }
             Some(ref e) if e == "deflate" => if cs_codec::zlib::looks_like_zlib(&body) {
-                cs_codec::zlib::decompress_limit(&body, self.max_body)
+                cs_codec::zlib::decompress_limit(&body, limit)
             } else {
-                cs_codec::inflate::decompress_partial(&body, self.max_body).map(|(v, _)| v)
+                cs_codec::inflate::decompress_partial(&body, limit).map(|(v, _)| v)
             }
             .map_err(|e| NetError::new(ErrorKind::Protocol, format!("deflate: {e}")))?,
             _ => body,
-        };
-        Ok((
-            Response {
-                url: req.url.clone(),
-                status,
-                status_text,
-                headers,
-                body,
-                redirected: false,
-            },
-            keep,
-        ))
-    }
+        },
+    )
 }
 
 /// Guess a MIME type from a file name.

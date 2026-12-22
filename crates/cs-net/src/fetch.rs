@@ -19,6 +19,14 @@ pub fn in_worker() -> bool {
     CONTAINED.with(|c| c.get())
 }
 
+/// Run `f` on a thread that serves one request: a panic in it is caught (the
+/// message is returned), and [`in_worker`] says so meanwhile.
+pub fn contained<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+    CONTAINED.with(|c| c.set(true));
+    catch_unwind(AssertUnwindSafe(f))
+        .map_err(|p| format!("internal error: {}", crate::panic_text(p.as_ref())))
+}
+
 pub type FetchResult = (u64, Result<Response, NetError>);
 
 pub struct Fetcher {

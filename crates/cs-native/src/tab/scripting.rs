@@ -456,20 +456,17 @@ impl TabCore {
         }
     }
 
-    /// Tell scripts about their requests (`fetch`, XHR) that finished,
-    /// each in a task of its own.
-    pub(super) fn pump_fetches(&mut self) {
+    /// Tell scripts what became of their requests (`fetch`, XHR), each
+    /// piece of news in a task of its own.
+    pub(super) fn pump_requests(&mut self) {
         for _ in 0..8 {
-            let done = self
-                .page
-                .as_mut()
-                .map(|p| std::mem::take(&mut p.js_fetch_done))
-                .unwrap_or_default();
-            if done.is_empty() {
+            let Some(js) = self.js.as_mut() else { return };
+            let events = js.take_request_events();
+            if events.is_empty() {
                 return;
             }
-            for (id, outcome) in done {
-                self.js_task(|js| js.fetch_done(id, outcome));
+            for e in events {
+                self.js_task(|js| js.request_event(e));
             }
         }
     }
@@ -645,16 +642,8 @@ impl TabCore {
     /// When timers or animation frames need the tab next.
     pub(super) fn js_wakeup(&self) -> Option<Instant> {
         let js = self.js.as_ref()?;
-        if js.modules_pending {
-            // an `import()` is waiting for pump_modules
-            return Some(Instant::now());
-        }
-        if self
-            .page
-            .as_ref()
-            .is_some_and(|p| !p.js_fetch_done.is_empty())
-        {
-            // a request was refused at once; its script is still to be told
+        if js.modules_pending || js.requests_ready() {
+            // for pump_modules or pump_requests
             return Some(Instant::now());
         }
         let frame = js.frames_pending.then(|| js.last_frame + FRAME);

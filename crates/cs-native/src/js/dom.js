@@ -3136,8 +3136,8 @@
         return null;
       }
     }
-    static createObjectURL() { throw domError("NotSupportedError", "Blob URLs are not supported by the native engine."); }
-    static revokeObjectURL() {}
+    static createObjectURL(blob) { return net.createObjectURL(blob); }
+    static revokeObjectURL(url) { N.blobRevoke(String(url)); }
   }
   PARTS.forEach((part, i) => {
     Object.defineProperty(URL.prototype, part, {
@@ -3731,20 +3731,6 @@
     upgrade() {},
   };
 
-  const crypto = {
-    randomUUID() {
-      const h = "0123456789abcdef";
-      let s = "";
-      for (let i = 0; i < 36; i++) {
-        if (i === 8 || i === 13 || i === 18 || i === 23) s += "-";
-        else if (i === 14) s += "4";
-        else if (i === 19) s += h[(Math.random() * 4) | 8];
-        else s += h[(Math.random() * 16) | 0];
-      }
-      return s;
-    },
-  };
-
   const props = {
     window: { get: () => G },
     self: { get: () => G, set() {} },
@@ -3770,7 +3756,6 @@
     sessionStorage: { get: () => openStorage(sessionStorage) },
     performance: { get: () => performance },
     customElements: { get: () => customElements },
-    crypto: { get: () => crypto },
     innerWidth: { get: () => Math.round(vp()[0]) },
     innerHeight: { get: () => Math.round(vp()[1]) },
     outerWidth: { get: () => Math.round(vp()[0]) },
@@ -3885,8 +3870,22 @@
   for (const [k, v] of Object.entries(classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   G.webkitURL = URL;
 
-  // fetch and friends live in net.js
-  const net = installNet(N, G, { I, hidden, define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser });
+  // fetch and friends live in net.js, streams (set up on first use) in
+  // streams.js, random numbers in crypto.js
+  let streamsApi = null;
+  const streams = () => streamsApi || (streamsApi = installStreams(N, G, D));
+  streams.used = () => streamsApi !== null;
+  // (pages may replace `Promise` and its methods before then)
+  const then = Reflect.apply.bind(null, Promise.prototype.then);
+  const D = { I, hidden, Promise, then: (p, f, g) => then(p, [f, g]), define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams };
+  const net = installNet(N, G, D);
+  const { Crypto, crypto } = installCrypto(N, D);
+  Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
+  Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
+  for (const k of STREAM_CLASSES) {
+    const become = (value) => Object.defineProperty(G, k, { value, writable: true, configurable: true });
+    Object.defineProperty(G, k, { get: () => become(streams().classes[k])[k], set: become, configurable: true });
+  }
   for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
   for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
@@ -3991,6 +3990,7 @@
       return !fire(G, new PromiseRejectionEvent("unhandledrejection", { promise, reason, cancelable: true }));
     },
     fetchDone: net.hooks.fetchDone,
+    fetchBody: net.hooks.fetchBody,
     // import.meta for a module: its URL and resolve() through the import map
     importMeta(meta, url, base) {
       Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });

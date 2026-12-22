@@ -13,10 +13,12 @@
 
 function installNet(N, G, D) {
   "use strict";
-  const { I, hidden, define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser } = D;
+  const { I, hidden, define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams } = D;
 
   // ---------------------------------------------------------- Headers
 
+  // largest body put together for a script (as in fetch.rs)
+  const MAX_BODY = 64 * 1024 * 1024;
   const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
   // headers the browser controls (the engine drops them too)
   const FORBIDDEN = new Set([
@@ -32,7 +34,7 @@ function installNet(N, G, D) {
   };
   const headerValue = (v) => {
     v = String(v).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
-    if (/[\u0000\r\n]/.test(v)) throw new TypeError("Invalid header value");
+    if (/[^\u0001-\u0009\u000b\u000c\u000e-\u00ff]/.test(v)) throw new TypeError("Invalid header value");
     return v;
   };
   // may `name` be changed? (throws for immutable headers)
@@ -48,13 +50,13 @@ function installNet(N, G, D) {
   const fillHeaders = (h, init) => {
     if (init instanceof Headers) {
       for (const [k, v] of init[I].list) appendHeader(h, k, v);
-    } else if (typeof init === "object" && typeof init[Symbol.iterator] === "function") {
+    } else if (init !== null && typeof init === "object" && typeof init[Symbol.iterator] === "function") {
       for (const pair of init) {
         const p = [...pair];
         if (p.length !== 2) throw new TypeError("Failed to construct 'Headers': Invalid value");
         appendHeader(h, p[0], p[1]);
       }
-    } else if (typeof init === "object") {
+    } else if (init !== null && typeof init === "object") {
       for (const k of Object.keys(init)) appendHeader(h, k, init[k]);
     } else {
       throw new TypeError("Failed to construct 'Headers': The provided value is not of type '(record or sequence)'.");
@@ -75,7 +77,7 @@ function installNet(N, G, D) {
   class Headers {
     constructor(init) {
       hidden(this, I, { list: [], guard: "none" });
-      if (init !== undefined && init !== null) fillHeaders(this, init);
+      if (init !== undefined) fillHeaders(this, init);
     }
     append(name, value) { appendHeader(this, name, value); }
     delete(name) {
@@ -125,15 +127,20 @@ function installNet(N, G, D) {
 
   // Blob and File hold their bytes as a binary string.
   class Blob {
-    constructor(parts, options) {
-      let bin = "";
+    constructor(parts = undefined, options = undefined) {
+      const items = [];
       if (parts !== undefined) {
         if (parts === null || typeof parts !== "object" || typeof parts[Symbol.iterator] !== "function") {
           throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
         }
-        for (const p of parts) bin += p instanceof Blob ? p[I].bin : N.bufferToBinary(p) ?? N.utf8Encode(String(p));
+        for (const p of parts) items.push(p instanceof Blob ? [p[I].bin] : [N.bufferToBinary(p) ?? String(p), !ArrayBuffer.isView(p) && !(p instanceof ArrayBuffer)]);
       }
-      let type = options && options.type !== undefined ? String(options.type) : "";
+      options = options === undefined || options === null ? {} : options;
+      if (typeof options !== "object" && typeof options !== "function") throw new TypeError("Failed to construct 'Blob': The provided value is not of type 'BlobPropertyBag'.");
+      const endings = options.endings === undefined ? "transparent" : String(options.endings);
+      if (endings !== "transparent" && endings !== "native") throw new TypeError("Failed to construct 'Blob': The provided value '" + endings + "' is not a valid enum value of type EndingType.");
+      let type = options.type === undefined ? "" : String(options.type);
+      const bin = items.map(([b, text]) => (text ? N.utf8Encode(endings === "native" ? b.replace(/\r\n?/g, "\n") : b) : b)).join("");
       type = /[^ -~]/.test(type) ? "" : type.toLowerCase();
       hidden(this, I, { bin, type });
     }
@@ -143,7 +150,10 @@ function installNet(N, G, D) {
       const n = this[I].bin.length;
       const at = (v, fallback) => {
         if (v === undefined) return fallback;
-        v = Math.trunc(+v) || 0;
+        // ([Clamp]: to the nearest, halves to the even one)
+        v = +v || 0;
+        const r = Math.round(v);
+        v = r - v === 0.5 && r % 2 !== 0 ? r - 1 : r;
         return v < 0 ? Math.max(n + v, 0) : Math.min(v, n);
       };
       const a = at(start, 0), b = at(end, n);
@@ -154,7 +164,17 @@ function installNet(N, G, D) {
     text() { return Promise.resolve(N.utf8Decode(this[I].bin)); }
     arrayBuffer() { return Promise.resolve(N.binaryToBuffer(this[I].bin)); }
     bytes() { return Promise.resolve(N.binaryToBytes(this[I].bin)); }
+    stream() { return binaryStream(this[I].bin); }
   }
+  // a byte stream of a binary string
+  const binaryStream = (bin) => {
+    let at = 0;
+    return streams().byteSource((push, close) => {
+      if (at >= bin.length) close();
+      else push(N.binaryToBytes(bin.slice(at, (at += 65536))));
+      return Promise.resolve();
+    }, () => Promise.resolve());
+  };
   const blobOf = (bin, type) => {
     const b = new Blob([], { type });
     b[I].bin = bin;
@@ -278,28 +298,73 @@ function installNet(N, G, D) {
     throw badForm();
   };
 
-  // A body is `{ bin, used }`: a binary string or null, read at most once.
+  // A body is read at most once. It is one of
+  // * `{ bin }`: a binary string, or null for no body;
+  // * `{ net }`: a response still arriving (see "response bodies");
+  // * `{ stream }`: a stream, the page's own or one made from the above
+  //   when the page asked for `body`.
   const BODY = Symbol("body");
-  // BodyInit -> [binary string or null, default Content-Type or null]
+  // BodyInit -> [body, default Content-Type or null]
   const extractBody = (body) => {
-    if (body === undefined || body === null) return [null, null];
-    if (body instanceof Blob) return [body[I].bin, body.type || null];
-    if (body instanceof FormData) return encodeMultipart(body);
-    if (body instanceof URLSearchParams) return [N.utf8Encode(String(body)), "application/x-www-form-urlencoded;charset=UTF-8"];
+    if (body === undefined || body === null) return [{ bin: null }, null];
+    if (body instanceof Blob) return [{ bin: body[I].bin }, body.type || null];
+    if (body instanceof FormData) {
+      const [bin, type] = encodeMultipart(body);
+      return [{ bin }, type];
+    }
+    if (body instanceof URLSearchParams) return [{ bin: N.utf8Encode(String(body)) }, "application/x-www-form-urlencoded;charset=UTF-8"];
     const raw = N.bufferToBinary(body);
-    if (raw !== undefined) return [raw, null];
-    return [N.utf8Encode(String(body)), "text/plain;charset=UTF-8"];
+    if (raw !== undefined) return [{ bin: raw }, null];
+    // (a page without streams has none to pass)
+    if (typeof body === "object" && streams.used() && streams().isStream(body)) {
+      if (streams().locked(body) || streams().disturbed(body)) throw new TypeError("The body stream is locked or was already read");
+      return [{ stream: body }, null];
+    }
+    return [{ bin: N.utf8Encode(String(body)) }, "text/plain;charset=UTF-8"];
+  };
+  const isNull = (b) => b.bin === null;
+  const isUsed = (b) => !!b.used || (!!b.stream && streams().disturbed(b.stream));
+  const unusable = (b) => isUsed(b) || (!!b.stream && streams().locked(b.stream));
+  const bodyStream = (b) => {
+    if (b.stream) return b.stream;
+    if (isNull(b)) return null;
+    b.stream = b.net ? netStream(b.net) : binaryStream(b.bin);
+    // read before anyone asked for the stream
+    if (b.used) streams().spend(b.stream);
+    b.bin = b.net = undefined;
+    return b.stream;
+  };
+  // the bytes of a body, as a promise for a binary string
+  const readBody = (b) => {
+    b.used = true;
+    if (b.net) return netCollect(b.net);
+    if (!b.stream) return Promise.resolve(b.bin === null ? "" : b.bin);
+    const parts = [];
+    let size = 0;
+    return streams().drain(b.stream, (chunk) => {
+      if (!(chunk instanceof Uint8Array)) throw new TypeError("The body stream gave a chunk that is not a Uint8Array");
+      size += chunk.length;
+      if (size > MAX_BODY) throw new TypeError("The body is too large");
+      parts.push(N.bufferToBinary(chunk));
+    }).then(() => parts.join(""));
   };
   const consume = (o) => {
     const b = o[BODY];
-    if (b.used) return Promise.reject(new TypeError("Failed to read the body: body stream already read"));
-    if (b.bin !== null) b.used = true;
-    return Promise.resolve(b.bin === null ? "" : b.bin);
+    if (unusable(b)) return Promise.reject(new TypeError("Failed to read the body: body stream already read"));
+    if (isNull(b)) return Promise.resolve("");
+    return readBody(b);
+  };
+  // split a body for clone(): both halves can be read
+  const cloneBody = (b) => {
+    if (!b.net && !b.stream) return { bin: b.bin };
+    const [one, two] = streams().tee(bodyStream(b));
+    b.stream = one;
+    return { stream: two };
   };
   const contentType = (o) => o[I].headers.get("content-type") || "";
   const bodyMixin = {
-    get body() { return null; },
-    get bodyUsed() { return this[BODY].used; },
+    get body() { return bodyStream(this[BODY]); },
+    get bodyUsed() { return isUsed(this[BODY]); },
     text() { return consume(this).then((bin) => N.utf8Decode(bin)); },
     json() { return consume(this).then((bin) => JSON.parse(N.utf8Decode(bin))); },
     arrayBuffer() { return consume(this).then((bin) => N.binaryToBuffer(bin)); },
@@ -328,26 +393,51 @@ function installNet(N, G, D) {
     encode(s) {
       return N.binaryToBytes(N.utf8Encode(s === undefined ? "" : String(s)));
     }
-  }
-  const LABELS = { "utf-8": "utf-8", utf8: "utf-8", "unicode-1-1-utf-8": "utf-8", "utf-16le": "utf-16le", "utf-16": "utf-16le", "utf-16be": "utf-16be", "windows-1252": "windows-1252", latin1: "windows-1252", "iso-8859-1": "windows-1252", ascii: "windows-1252", "us-ascii": "windows-1252" };
-  class TextDecoder {
-    constructor(label) {
-      const enc = LABELS[label === undefined ? "utf-8" : String(label).trim().toLowerCase()];
-      if (!enc) throw new RangeError("Failed to construct 'TextDecoder': The encoding label provided ('" + label + "') is invalid.");
-      hidden(this, I, enc);
+    encodeInto(s, to) {
+      s = String(s);
+      if (!(to instanceof Uint8Array)) throw new TypeError("Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'.");
+      // no unit takes less than one byte
+      let bytes = this.encode(s.slice(0, to.length + 1));
+      let n = Math.min(bytes.length, to.length);
+      while (n < bytes.length && (bytes[n] & 0xc0) === 0x80) n--;
+      if (n < bytes.length) bytes = bytes.subarray(0, n);
+      to.set(bytes);
+      let read = 0;
+      for (const b of bytes) if ((b & 0xc0) !== 0x80) read += b >= 0xf0 ? 2 : 1;
+      return { read, written: n };
     }
-    get encoding() { return this[I]; }
-    get fatal() { return false; }
-    get ignoreBOM() { return false; }
-    // takes an ArrayBuffer or a view of one (or an array of byte values, or a binary string)
-    decode(input) {
-      if (input === undefined || input === null) return "";
-      let bin = typeof input === "string" ? input : N.bufferToBinary(input);
-      if (bin === undefined) {
-        bin = "";
-        for (let i = 0; i < input.length; i += 4096) bin += String.fromCharCode.apply(null, Array.prototype.slice.call(input, i, i + 4096).map((b) => b & 255));
+  }
+  const LABELS = {};
+  for (const [enc, labels] of [
+    ["utf-8", "unicode-1-1-utf-8 unicode11utf8 unicode20utf8 utf-8 utf8 x-unicode20utf8"],
+    ["utf-16le", "csunicode iso-10646-ucs-2 ucs-2 unicode unicodefeff utf-16 utf-16le"],
+    ["utf-16be", "unicodefffe utf-16be"],
+    ["windows-1252", "ansi_x3.4-1968 ascii cp1252 cp819 csisolatin1 ibm819 iso-8859-1 iso-ir-100 iso8859-1 iso88591 iso_8859-1 iso_8859-1:1987 l1 latin1 us-ascii windows-1252 x-cp1252"],
+  ]) for (const l of labels.split(" ")) LABELS[l] = enc;
+  class TextDecoder {
+    constructor(label, options) {
+      const enc = LABELS[label === undefined ? "utf-8" : String(label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "").toLowerCase()];
+      if (!enc) throw new RangeError("Failed to construct 'TextDecoder': The encoding label provided ('" + label + "') is invalid.");
+      // `rest`: the bytes of a character cut off by the end of a chunk
+      hidden(this, I, { enc, fatal: !!(options && options.fatal), ignoreBOM: !!(options && options.ignoreBOM), rest: "", started: false });
+    }
+    get encoding() { return this[I].enc; }
+    get fatal() { return this[I].fatal; }
+    get ignoreBOM() { return this[I].ignoreBOM; }
+    decode(input, options) {
+      const s = this[I];
+      const more = !!(options && options.stream);
+      let bin = "";
+      if (input !== undefined) {
+        bin = N.bufferToBinary(input);
+        if (bin === undefined) throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
       }
-      return N.decodeText(bin, "text/plain;charset=" + this[I]);
+      if (s.rest) bin = s.rest + bin;
+      const out = N.decodeChunk(bin, s.enc, more, s.fatal, s.ignoreBOM || s.started);
+      s.rest = more && out ? bin.slice(bin.length - out[1]) : "";
+      s.started = more && !!out && (s.started || bin.length > out[1]);
+      if (!out) throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+      return out[0];
     }
   }
 
@@ -405,16 +495,18 @@ function installNet(N, G, D) {
     return v;
   };
 
+  const REFERRER_POLICIES = ["", "no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url"];
+
   class Request {
     constructor(input, init) {
       init = init === undefined || init === null ? {} : init;
       let s;
-      let body = [null, null];
+      let body = [{ bin: null }, null];
       if (input instanceof Request) {
-        if (input[BODY].used) throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a Request object that has already been used.");
+        if (unusable(input[BODY]) && !(init.body !== undefined && init.body !== null)) throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a Request object that has already been used.");
         s = Object.assign({}, input[I]);
         s.headers = guarded(input[I].headers, "request");
-        body = [input[BODY].bin, null];
+        body = [input[BODY], null];
       } else {
         let url;
         try {
@@ -439,21 +531,40 @@ function installNet(N, G, D) {
       if (init.mode !== undefined) s.mode = oneOf(init.mode, ["cors", "no-cors", "same-origin"], "RequestMode");
       if (init.credentials !== undefined) s.credentials = oneOf(init.credentials, ["omit", "same-origin", "include"], "RequestCredentials");
       if (init.redirect !== undefined) s.redirect = oneOf(init.redirect, ["follow", "error", "manual"], "RequestRedirect");
-      if (init.cache !== undefined) s.cache = String(init.cache);
-      if (init.referrer !== undefined) s.referrer = String(init.referrer);
-      if (init.referrerPolicy !== undefined) s.referrerPolicy = String(init.referrerPolicy);
+      if (init.cache !== undefined) s.cache = oneOf(init.cache, ["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"], "RequestCache");
+      if (s.cache === "only-if-cached" && s.mode !== "same-origin") throw new TypeError("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
+      if (init.referrer !== undefined) {
+        const r = String(init.referrer);
+        try {
+          s.referrer = r === "" ? "" : new URL(r, N.base()).href;
+        } catch (e) {
+          throw new TypeError("Failed to construct 'Request': Referrer '" + r + "' is not a valid URL.");
+        }
+        if (r !== "" && new URL(r, N.base()).origin !== G.location.origin) s.referrer = "about:client";
+      }
+      if (init.referrerPolicy !== undefined) s.referrerPolicy = oneOf(init.referrerPolicy, REFERRER_POLICIES, "ReferrerPolicy");
+      if (init.priority !== undefined) oneOf(init.priority, ["high", "low", "auto"], "RequestPriority");
+      if (init.duplex !== undefined) oneOf(init.duplex, ["half"], "RequestDuplex");
+      if (init.window !== undefined && init.window !== null) throw new TypeError("Failed to construct 'Request': 'window' can only be null");
+      if (s.mode === "no-cors" && !["GET", "HEAD", "POST"].includes(s.method)) throw new TypeError("Failed to construct 'Request': '" + s.method + "' is unsupported in no-cors mode.");
       if (init.integrity !== undefined) s.integrity = String(init.integrity);
       if (init.keepalive !== undefined) s.keepalive = !!init.keepalive;
       if (init.signal !== undefined) s.signal = init.signal === null ? null : init.signal;
       if (init.headers !== undefined) s.headers = guarded(init.headers, "request");
       if (init.body !== undefined && init.body !== null) {
         body = extractBody(init.body);
+        if (body[0].stream && init.duplex !== "half") throw new TypeError("Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body");
         if (body[1] !== null && !s.headers.has("content-type")) s.headers.append("content-type", body[1]);
       }
-      if (body[0] !== null && (s.method === "GET" || s.method === "HEAD")) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
+      if (!isNull(body[0]) && (s.method === "GET" || s.method === "HEAD")) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
       hidden(this, I, s);
-      hidden(this, BODY, { bin: body[0], used: false });
-      if (input instanceof Request && body[0] !== null && init.body === undefined) input[BODY].used = true;
+      const own = !(input instanceof Request && body[0] === input[BODY]);
+      hidden(this, BODY, own || isNull(body[0]) ? body[0] : Object.assign({}, body[0]));
+      if (!own && !isNull(body[0])) {
+        // the bytes are this request's now
+        if (input[BODY].stream) this[BODY].stream = streams().pass(input[BODY].stream);
+        else input[BODY].used = true;
+      }
     }
     get url() { return this[I].url; }
     get method() { return this[I].method; }
@@ -467,16 +578,17 @@ function installNet(N, G, D) {
     get integrity() { return this[I].integrity; }
     get keepalive() { return this[I].keepalive; }
     get destination() { return ""; }
+    get duplex() { return "half"; }
     get signal() {
       const s = this[I];
       if (!s.signal) s.signal = new G.AbortController().signal;
       return s.signal;
     }
     clone() {
-      if (this[BODY].used) throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used");
+      if (unusable(this[BODY])) throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used");
       const r = Object.create(Request.prototype);
       hidden(r, I, Object.assign({}, this[I], { headers: guarded(this[I].headers, "request") }));
-      hidden(r, BODY, { bin: this[BODY].bin, used: false });
+      hidden(r, BODY, cloneBody(this[BODY]));
       return r;
     }
   }
@@ -485,10 +597,10 @@ function installNet(N, G, D) {
   // ---------------------------------------------------------- Response
 
   const NULL_BODY = [101, 103, 204, 205, 304];
-  const makeResponse = (s, bin, headers) => {
+  const makeResponse = (s, body, headers) => {
     const r = Object.create(Response.prototype);
     hidden(r, I, Object.assign({ type: "default", url: "", redirected: false, status: 200, statusText: "" }, s, { headers }));
-    hidden(r, BODY, { bin, used: false });
+    hidden(r, BODY, body);
     return r;
   };
 
@@ -500,20 +612,20 @@ function installNet(N, G, D) {
       const statusText = init.statusText === undefined ? "" : String(init.statusText);
       if (/[^\t -~\u0080-ÿ]/.test(statusText)) throw new TypeError("Failed to construct 'Response': Invalid statusText");
       const headers = guarded(init.headers, "none");
-      const [bin, type] = extractBody(body);
-      if (bin !== null && NULL_BODY.includes(status)) throw new TypeError("Failed to construct 'Response': Response with null body status cannot have body");
+      const [content, type] = extractBody(body);
+      if (!isNull(content) && NULL_BODY.includes(status)) throw new TypeError("Failed to construct 'Response': Response with null body status cannot have body");
       if (type !== null && !headers.has("content-type")) headers.append("content-type", type);
       hidden(this, I, { type: "default", url: "", redirected: false, status, statusText, headers });
-      hidden(this, BODY, { bin, used: false });
+      hidden(this, BODY, content);
     }
     static error() {
-      return makeResponse({ type: "error", status: 0 }, null, guarded(null, "immutable"));
+      return makeResponse({ type: "error", status: 0 }, { bin: null }, guarded(null, "immutable"));
     }
     static redirect(url, status) {
       status = status === undefined ? 302 : status >>> 0;
       const target = new URL(String(url), N.base()).href;
       if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
-      return makeResponse({ status }, null, guarded([["location", target]], "immutable"));
+      return makeResponse({ status }, { bin: null }, guarded([["location", target]], "immutable"));
     }
     static json(data, init) {
       const text = JSON.stringify(data);
@@ -530,8 +642,8 @@ function installNet(N, G, D) {
     get statusText() { return this[I].statusText; }
     get headers() { return this[I].headers; }
     clone() {
-      if (this[BODY].used) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      return makeResponse(this[I], this[BODY].bin, guarded(this[I].headers, this[I].headers[I].guard));
+      if (unusable(this[BODY])) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
+      return makeResponse(this[I], cloneBody(this[BODY]), guarded(this[I].headers, this[I].headers[I].guard));
     }
   }
   define(Response.prototype, bodyMixin);
@@ -542,14 +654,15 @@ function installNet(N, G, D) {
   const pending = new Map();
 
   // Start the request described by a Request's state; `done` is called
-  // once unless it is cancelled. Returns the id.
+  // once unless it is cancelled: with everything (`whole`) or as soon as
+  // the head of the response is there. Returns the id.
   const requestDescriptor = (s, bin) => {
     const flat = [];
     for (const [k, v] of s.headers[I].list) flat.push(k, v);
-    return [s.method, s.url, flat, bin, s.mode, s.credentials, s.redirect];
+    return [s.method, s.url, flat, bin, s.mode, s.credentials, s.redirect, !!s.keepalive];
   };
-  const startRequest = (s, bin, done) => {
-    const id = N.fetchStart(requestDescriptor(s, bin));
+  const startRequest = (s, bin, whole, done) => {
+    const id = N.fetchStart(requestDescriptor(s, bin), whole);
     pending.set(id, done);
     return id;
   };
@@ -563,6 +676,75 @@ function installNet(N, G, D) {
     return out;
   };
 
+  // --- response bodies
+  //
+  // A body still arriving is `{ id, failed }`. The engine buffers a little
+  // and then holds the server back until the page reads. Bodies nobody can
+  // read any more are given up (`arriving` holds them weakly).
+  const arriving = new Map();
+  // id -> (kind, data): 0 a piece (Uint8Array), 1 the end (all of it as a
+  // binary string after fetchCollect), 2 failed (a message), 3 aborted (the reason)
+  const readers = new Map();
+  const newNet = (id) => {
+    if (arriving.size >= 16) {
+      for (const [k, ref] of arriving) {
+        if (ref.deref() || readers.has(k)) continue;
+        arriving.delete(k);
+        N.fetchCancel(k);
+      }
+    }
+    const net = { id, failed: null, stop: null };
+    arriving.set(id, new WeakRef(net));
+    return net;
+  };
+  const endNet = (net) => {
+    readers.delete(net.id);
+    arriving.delete(net.id);
+    if (net.stop) net.stop();
+  };
+  const failNet = (net, e) => {
+    net.failed = [e];
+    const waiting = readers.get(net.id);
+    N.fetchCancel(net.id);
+    endNet(net);
+    if (waiting) waiting(3, e);
+  };
+  const netError = (kind, data) => (kind === 3 ? data : new TypeError("Failed to read the response body: " + data));
+  const netCollect = (net) =>
+    new Promise((resolve, reject) => {
+      if (net.failed) return reject(net.failed[0]);
+      readers.set(net.id, (kind, data) => {
+        endNet(net);
+        if (kind === 1) resolve(data);
+        else reject(netError(kind, data));
+      });
+      N.fetchCollect(net.id);
+    });
+  const netStream = (net) => {
+    const stream = streams().byteSource(
+      (push, close) =>
+        new Promise((resolve, reject) => {
+          if (net.failed) return reject(net.failed[0]);
+          readers.set(net.id, (kind, data) => {
+            readers.delete(net.id);
+            if (kind === 0) push(data);
+            else endNet(net);
+            if (kind === 1) close();
+            if (kind >= 2) reject(netError(kind, data));
+            else resolve();
+          });
+          N.fetchPull(net.id);
+        }),
+      () => {
+        N.fetchCancel(net.id);
+        endNet(net);
+        return Promise.resolve();
+      },
+    );
+    net.fail = (e) => streams().error(stream, e);
+    return stream;
+  };
+
   function fetch(input, init) {
     return new Promise((resolve, reject) => {
       const request = new Request(input, init);
@@ -570,19 +752,49 @@ function installNet(N, G, D) {
       const signal = s.signal;
       if (signal && signal.aborted) return reject(signal.reason);
       const body = request[BODY];
-      let id = 0;
+      let id = 0, net = null, aborted = false;
       const onAbort = () => {
-        cancelRequest(id);
-        reject(signal.reason);
+        aborted = true;
+        if (!net) {
+          if (id) cancelRequest(id);
+          return reject(signal.reason);
+        }
+        if (net.fail) net.fail(signal.reason);
+        failNet(net, signal.reason);
       };
-      id = startRequest(s, body.bin, (ok, status, statusText, url, redirected, type, headers, bin) => {
+      const unlisten = () => {
         if (signal) signal.removeEventListener("abort", onAbort);
-        if (!ok) return reject(new TypeError("Failed to fetch"));
-        const noBody = type === "opaque" || type === "opaqueredirect" || NULL_BODY.includes(status) || s.method === "HEAD";
-        resolve(makeResponse({ type, url, redirected, status, statusText }, noBody ? null : bin, guarded(pairs(headers), "immutable")));
-      });
-      if (body.bin !== null) body.used = true;
+      };
+      const start = (bin) => {
+        if (aborted) return;
+        id = startRequest(s, bin, false, (ok, status, statusText, url, redirected, type, headers) => {
+          if (!ok) {
+            unlisten();
+            return reject(new TypeError("Failed to fetch"));
+          }
+          const noBody = type === "opaque" || type === "opaqueredirect" || NULL_BODY.includes(status) || s.method === "HEAD";
+          if (noBody) {
+            unlisten();
+            N.fetchCancel(id);
+          } else {
+            net = newNet(id);
+            net.stop = unlisten;
+          }
+          resolve(makeResponse({ type, url, redirected, status, statusText }, noBody ? { bin: null } : { net }, guarded(pairs(headers), "immutable")));
+          // the response alone keeps its body alive
+          if (net && !signal) net = null;
+        });
+      };
       if (signal) signal.addEventListener("abort", onAbort);
+      if (body.stream) {
+        readBody(body).then(start, (e) => {
+          unlisten();
+          reject(e);
+        });
+      } else {
+        if (!isNull(body)) body.used = true;
+        start(body.bin);
+      }
     });
   }
 
@@ -721,8 +933,9 @@ function installNet(N, G, D) {
       let bin = null;
       if (s.method !== "GET" && s.method !== "HEAD" && body !== undefined && body !== null) {
         const [b, type] = extractBody(body);
-        bin = b;
+        bin = b.bin;
         if (type !== null && !s.headers.has("content-type")) s.headers.append("content-type", type);
+        if (b.stream) throw new TypeError("Failed to execute 'send' on 'XMLHttpRequest': streams are not supported");
       }
       const request = { method: s.method, url: s.url, headers: s.headers, mode: "cors", credentials: s.withCredentials ? "include" : "same-origin", redirect: "follow" };
       s.failed = false;
@@ -748,7 +961,7 @@ function installNet(N, G, D) {
       xhrProgress(this, "loadstart");
       // a listener may have aborted or reopened it
       if (s.state !== 1 || !s.sending) return;
-      s.id = startRequest(request, bin, (...r) => {
+      s.id = startRequest(request, bin, true, (...r) => {
         s.id = 0;
         if (s.timer) G.clearTimeout(s.timer);
         s.timer = 0;
@@ -853,8 +1066,17 @@ function installNet(N, G, D) {
     }
   }
 
+  // URL.createObjectURL
+  const createObjectURL = (blob) => {
+    if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+    return N.blobUrl(blob[I].bin, blob[I].type);
+  };
+
+  const classes = { Headers, Request, Response, Blob, File, FormData, FileReader, TextEncoder, TextDecoder, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload };
+  for (const [name, C] of Object.entries(classes)) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   return {
-    classes: { Headers, Request, Response, Blob, File, FormData, FileReader, TextEncoder, TextDecoder, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload },
+    createObjectURL,
+    classes,
     methods: { fetch },
     sendBeacon,
     hooks: {
@@ -865,6 +1087,11 @@ function installNet(N, G, D) {
         if (!done) return;
         pending.delete(id);
         done(ok, status, statusText, url, redirected, type, headers, bin);
+      },
+      // more of the body of `id` (see `readers`)
+      fetchBody(id, kind, data) {
+        const f = readers.get(id);
+        if (f) f(kind, data);
       },
     },
   };

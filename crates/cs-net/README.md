@@ -8,6 +8,8 @@ our own parser.
 |---|---|
 | `src/url.rs` | WHATWG-style URL parsing and joining (IPv4 and IPv6 hosts parsed and written as the URL Standard says), percent-encoding, IDNA (punycode only, without the UTS #46 mapping), `origin()`, `is_loopback_host`, `is_potentially_trustworthy` |
 | `src/http.rs` | `Request`/`Response`/`Headers`; `Client::fetch` (HTTP/1.1 keep-alive pool, chunked, gzip/deflate, redirects to http(s) only, cookies, CONNECT proxies, `data:`/`file:`/`about:`); `referrer_for` (the default Referer policy); `DEFAULT_USER_AGENT`; `mime_from_path` |
+| `src/stream.rs` | `Client::open`: a response whose `Body` is read piece by piece, and which a `Cancel` ends from another thread |
+| `src/blob.rs` | the bytes behind `blob:` URLs (`Client::blobs`) |
 | `src/cookies.rs` | cookie jar (RFC 6265 subset; `HttpOnly` hidden from scripts; no public-suffix list) |
 | `src/charset.rs` | UTF-8, UTF-16, windows-1252 and ISO-8859-15 decoding and HTML charset sniffing (BOM, `Content-Type`, a simplified `<meta charset>` prescan) |
 | `src/data.rs` | `data:` URLs |

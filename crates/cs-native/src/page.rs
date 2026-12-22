@@ -22,7 +22,6 @@ use cs_net::url::Url;
 use cs_paint::{PaintOptions, Raster};
 
 use crate::anim::{Animation, Player, FRAME_BUDGET};
-use crate::fetch::{FetchOutcome, FetchPlan, FetchSpec, Step};
 use crate::Decoder;
 
 /// Stylesheets may hold back the first render for this long.
@@ -30,18 +29,12 @@ const BLOCKING_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_SHEETS: usize = 120;
 const MAX_IMAGES: usize = 400;
 
-/// Requests of one page that scripts may have in flight.
-const MAX_JS_FETCHES: usize = 64;
-
 pub(crate) enum Res {
     Sheet(usize),
     Image(String),
     Script(NodeId),
     /// A module file: (URL as requested, type: "" or "json").
     Module(String, String),
-    /// One HTTP exchange of a script's `fetch`/XHR (its id). Not counted
-    /// in the load progress: `load` doesn't wait for these.
-    JsFetch(u64),
 }
 
 pub(crate) struct Sheet {
@@ -648,10 +641,6 @@ pub(crate) struct Page {
     /// Module files that arrived (or failed): (URL, type, text or reason),
     /// waiting for `Js::modules_pump`.
     pub module_src: Vec<(String, String, Result<String, String>)>,
-    /// Script requests under way, by id (see [`crate::fetch`]).
-    pub js_fetches: HashMap<u64, FetchPlan>,
-    /// Finished script requests, waiting for the tab to tell the script.
-    pub js_fetch_done: Vec<(u64, FetchOutcome)>,
     pub dcl_fired: bool,
     pub load_fired: bool,
     /// Event types with inline `on…` attributes in the document.
@@ -881,8 +870,6 @@ impl Page {
             deferred: VecDeque::new(),
             async_scripts: Vec::new(),
             module_src: Vec::new(),
-            js_fetches: HashMap::new(),
-            js_fetch_done: Vec::new(),
             dcl_fired: !scripting,
             load_fired: !scripting,
             inline_handlers: HashSet::new(),
@@ -947,37 +934,6 @@ impl Page {
                 Some(warn)
             }
         }
-    }
-
-    /// Start a request for a script (`fetch`, XHR). The outcome arrives in
-    /// `js_fetch_done`, possibly at once when the policy refuses it.
-    pub fn start_js_fetch(&mut self, fetcher: &Fetcher, id: u64, spec: FetchSpec) {
-        if self.js_fetches.len() >= MAX_JS_FETCHES {
-            let why = format!("More than {MAX_JS_FETCHES} requests at once; this one was refused");
-            self.js_fetch_done.push((id, Err(why)));
-            return;
-        }
-        let (plan, step) = FetchPlan::start(spec, &self.url);
-        self.js_fetches.insert(id, plan);
-        self.advance_js_fetch(fetcher, id, step);
-    }
-
-    fn advance_js_fetch(&mut self, fetcher: &Fetcher, id: u64, step: Step) {
-        match step {
-            Step::Send(req) => {
-                let rid = fetcher.submit(*req);
-                self.reqs.insert(rid, Res::JsFetch(id));
-            }
-            Step::Done(result) => {
-                self.js_fetches.remove(&id);
-                self.js_fetch_done.push((id, *result));
-            }
-        }
-    }
-
-    /// Forget a script request (aborted); a late response is dropped.
-    pub fn cancel_js_fetch(&mut self, id: u64) {
-        self.js_fetches.remove(&id);
     }
 
     /// Change the document's address without loading anything
@@ -1276,15 +1232,6 @@ impl Page {
         decoder: &Decoder,
     ) -> Option<String> {
         let res = self.reqs.remove(&id)?;
-        if let Res::JsFetch(fid) = res {
-            // absent when the script aborted it meanwhile
-            if let Some(mut plan) = self.js_fetches.remove(&fid) {
-                let step = plan.on_response(result);
-                self.js_fetches.insert(fid, plan);
-                self.advance_js_fetch(fetcher, fid, step);
-            }
-            return None;
-        }
         self.done += 1;
         // A redirect may have led somewhere this page may not load from
         // (an https page's script ending on http): check the final URL.
@@ -1317,7 +1264,6 @@ impl Page {
                     Res::Image(u) => u.clone(),
                     Res::Script(n) => self.doc.attr(*n, "src").unwrap_or("").to_string(),
                     Res::Module(u, _) => u.clone(),
-                    Res::JsFetch(_) => String::new(),
                 }
             )),
             _ => None,
@@ -1331,7 +1277,6 @@ impl Page {
                 };
                 self.script_src.insert(n, r);
             }
-            Res::JsFetch(_) => {}
             Res::Module(url, kind) => {
                 let r = match result {
                     Ok(resp) => crate::cors::module_response(&self.url, &resp, &kind),
