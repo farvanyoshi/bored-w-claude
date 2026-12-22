@@ -1,27 +1,83 @@
 //! Where cellsurf keeps its files (~/.cellsurf by default).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// The user's home directory; without one, a new private directory for
+/// this run (a fixed name in `/tmp` could be somebody else's).
+pub fn home() -> &'static Path {
+    static HOME: OnceLock<PathBuf> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let set = std::env::var_os("HOME").filter(|h| !h.is_empty());
+        set.map(PathBuf::from)
+            .or_else(home_from_passwd)
+            .or_else(|| temp_dir().ok())
+            .unwrap_or_else(|| "/nonexistent".into())
+    })
+}
+
+fn home_from_passwd() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: called once, before other threads look at the user database;
+    // the entry is copied before anything else can overwrite it.
+    unsafe {
+        let entry = libc::getpwuid(libc::getuid());
+        if entry.is_null() || (*entry).pw_dir.is_null() {
+            return None;
+        }
+        let dir = std::ffi::CStr::from_ptr((*entry).pw_dir).to_bytes();
+        let dir = PathBuf::from(std::ffi::OsStr::from_bytes(dir));
+        dir.is_dir().then_some(dir)
+    }
+}
+
+/// A new empty directory that only this user can enter.
+fn temp_dir() -> std::io::Result<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let template = std::env::temp_dir().join("cellsurf-XXXXXX");
+    let mut name = template.as_os_str().as_bytes().to_vec();
+    name.push(0);
+    // SAFETY: `name` is a writable string with a NUL at its end.
+    if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    name.pop();
+    Ok(std::ffi::OsString::from_vec(name).into())
+}
 
 pub fn data_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("CELLSURF_HOME") {
-        return PathBuf::from(d);
+    match std::env::var_os("CELLSURF_HOME") {
+        Some(d) => PathBuf::from(d),
+        None => home().join(".cellsurf"),
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join(".cellsurf")
+}
+
+/// Make the data directory, for this user's eyes only: it holds the history,
+/// cookies and what sites stored. One that `CELLSURF_HOME` names and that
+/// exists is left as it is.
+pub fn prepare_data_dir() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = data_dir();
+    if let Some(parent) = dir.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    if std::env::var_os("CELLSURF_HOME").is_none() {
+        // (earlier versions left it open to others)
+        let shared = |m: &std::fs::Metadata| m.is_dir() && m.permissions().mode() & 0o077 != 0;
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| shared(&m)) {
+            let _ = std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o700));
+        }
+    }
 }
 
 pub fn download_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Downloads")
+    home().join("Downloads")
 }
 
 /// Is the Chromium profile at `dir` locked by a running process?
 #[cfg_attr(not(feature = "cef"), allow(dead_code))]
-fn profile_in_use(dir: &std::path::Path) -> bool {
+fn profile_in_use(dir: &Path) -> bool {
     // Chromium's SingletonLock is a symlink to "<hostname>-<pid>".
     match std::fs::read_link(dir.join("SingletonLock")) {
         Ok(target) => {
@@ -38,17 +94,17 @@ fn profile_in_use(dir: &std::path::Path) -> bool {
 /// The Chromium profile to use. A persistent profile is shared between
 /// runs; if another cellsurf is using it, fall back to a temporary one.
 #[cfg_attr(not(feature = "cef"), allow(dead_code))]
-pub fn cef_profile(explicit: Option<&str>, temp: bool) -> PathBuf {
+pub fn cef_profile(explicit: Option<&str>, temp: bool) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
-        return PathBuf::from(p);
+        return Ok(PathBuf::from(p));
     }
     let persistent = data_dir().join("cef-profile");
     if !temp && !profile_in_use(&persistent) {
-        return persistent;
+        return Ok(persistent);
     }
-    let tmp = std::env::temp_dir().join(format!("cellsurf-{}", std::process::id()));
+    let tmp = temp_dir().map_err(|e| format!("can't make a temporary profile: {e}"))?;
     TEMP_PROFILE.with(|t| *t.borrow_mut() = Some(tmp.clone()));
-    tmp
+    Ok(tmp)
 }
 
 thread_local! {
@@ -66,7 +122,7 @@ pub fn cleanup_temp_profile() {
 
 /// Point stdout and stderr at `log` (appending). Returns a handle to the
 /// original stderr for reporting fatal errors after the UI is gone.
-pub fn redirect_stdio(log: &std::path::Path) -> Option<std::fs::File> {
+pub fn redirect_stdio(log: &Path) -> Option<std::fs::File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -97,5 +153,27 @@ pub fn report(stderr: &Option<std::fs::File>, msg: &str) {
             let _ = writeln!(f, "{msg}");
         }
         None => eprintln!("{msg}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_temporary_directory_is_private_and_new() {
+        let (a, b) = (temp_dir().unwrap(), temp_dir().unwrap());
+        assert_ne!(a, b);
+        for d in [&a, &b] {
+            let mode = std::fs::metadata(d).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+            std::fs::remove_dir(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_user_database_knows_a_home() {
+        assert!(home_from_passwd().is_none_or(|d| d.is_absolute()));
     }
 }
