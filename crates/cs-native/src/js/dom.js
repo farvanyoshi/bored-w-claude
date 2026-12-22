@@ -975,8 +975,9 @@
     "border-color", "border-image", "border-left", "border-left-color", "border-left-style", "border-left-width", "border-radius",
     "border-right", "border-right-color", "border-right-style", "border-right-width", "border-spacing", "border-style", "border-top",
     "border-top-color", "border-top-left-radius", "border-top-right-radius", "border-top-style", "border-top-width", "border-width",
-    "bottom", "box-shadow", "box-sizing", "break-after", "break-before", "caption-side", "caret-color", "clear", "clip", "clip-path",
-    "color", "column-count", "column-gap", "columns", "contain", "content", "content-visibility", "counter-increment", "counter-reset",
+    "bottom", "box-shadow", "box-sizing", "break-after", "break-before", "break-inside", "caption-side", "caret-color", "clear", "clip", "clip-path",
+    "color", "column-count", "column-fill", "column-gap", "column-rule", "column-rule-color", "column-rule-style",
+    "column-rule-width", "column-span", "column-width", "columns", "contain", "content", "content-visibility", "counter-increment", "counter-reset",
     "cursor", "direction", "display", "empty-cells", "fill", "filter", "flex", "flex-basis", "flex-direction", "flex-flow", "flex-grow",
     "flex-shrink", "flex-wrap", "float", "font", "font-family", "font-feature-settings", "font-size", "font-stretch", "font-style",
     "font-variant", "font-weight", "gap", "grid", "grid-area", "grid-auto-columns", "grid-auto-flow", "grid-auto-rows", "grid-column",
@@ -994,7 +995,7 @@
     "text-decoration-line", "text-decoration-style", "text-indent", "text-overflow", "text-rendering", "text-shadow", "text-transform",
     "text-underline-offset", "top", "touch-action", "transform", "transform-origin", "transform-style", "transition", "transition-delay",
     "transition-duration", "transition-property", "transition-timing-function", "translate", "unicode-bidi", "user-select",
-    "vertical-align", "visibility", "white-space", "width", "will-change", "word-break", "word-spacing", "word-wrap", "writing-mode",
+    "vertical-align", "visibility", "-webkit-box-orient", "-webkit-line-clamp", "white-space", "width", "will-change", "word-break", "word-spacing", "word-wrap", "writing-mode",
     "z-index", "zoom",
   ];
   const camel = (p) => p.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
