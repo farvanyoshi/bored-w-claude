@@ -187,7 +187,7 @@ pub fn fixup_url(input: &str) -> String {
     }
     if s.starts_with('/') || s.starts_with("./") || s.starts_with("~/") {
         let path = if let Some(rest) = s.strip_prefix("~/") {
-            format!("{}/{}", std::env::var("HOME").unwrap_or_default(), rest)
+            format!("{}/{rest}", crate::paths::home().display())
         } else if s.starts_with("./") {
             std::env::current_dir()
                 .map(|d| d.join(&s[2..]).to_string_lossy().into_owned())

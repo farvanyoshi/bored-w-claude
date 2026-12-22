@@ -53,7 +53,12 @@ impl CefEngine {
         if opts.sandbox {
             crate::sandbox::check()?;
         }
-        let _ = std::fs::create_dir_all(&opts.profile_dir);
+        use std::os::unix::fs::DirBuilderExt;
+        let mut private = std::fs::DirBuilder::new();
+        let _ = private
+            .recursive(true)
+            .mode(0o700)
+            .create(&opts.profile_dir);
         if let Some(parent) = opts.log_file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }

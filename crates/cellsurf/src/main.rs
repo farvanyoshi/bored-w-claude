@@ -75,6 +75,7 @@ fn main() {
         return;
     }
 
+    paths::prepare_data_dir();
     if args.dump_png.is_some() || args.dump_console.is_some() || args.dump_boxes.is_some() {
         let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
         // Chromium and its child processes write their own diagnostics
@@ -225,7 +226,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                 std::env::var_os("DISPLAY").is_none()
                     && std::env::var_os("WAYLAND_DISPLAY").is_none()
             });
-            let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile);
+            let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile)?;
             let opts = cs_cef::CefOptions {
                 profile_dir: profile,
                 log_file: paths::data_dir().join("cef.log"),

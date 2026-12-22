@@ -3025,3 +3025,96 @@ fn drags_and_releases_outside_the_page() {
     t.mouse(0, 500, 90, false);
     title(&mut t, "d90 m-27 u-27 d45 u45");
 }
+
+/// A page can't fill the window with tabs or dialogs, close the user's tab
+/// or ask something over another page.
+#[test]
+fn a_page_cannot_take_over_the_window() {
+    let home = temp_home("takeover");
+    let port = serve(vec![
+        (
+            "/",
+            r##"<!doctype html><title>grabby</title><body style="margin:0"><script>
+window.close();
+for (let i = 0; i < 5; i++) window.open('/pop#load' + i);
+</script><div style="height:200px;background:#0a0" onclick="window.open('/pop#a');window.open('/pop#b')">two</div>
+<div style="height:200px;background:#00a" onclick="for (let i = 0; i < 500; i++) alert('again ' + i)">loop</div>"##
+                .to_string(),
+        ),
+        (
+            "/pop",
+            "<!doctype html><title>popped</title><script>setTimeout(() => alert('from behind'), 1500)</script>"
+                .to_string(),
+        ),
+    ]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(&["--engine", "native", &url], &home);
+    let s10 = Duration::from_secs(10);
+    let last = ROWS as usize - 1;
+    t.wait_for("the pop-ups being blocked", s10, |s| {
+        s.row_text(last).contains("blocked a pop-up")
+    });
+    t.pump(Duration::from_millis(500));
+    assert!(tab_position(&t.screen, 1, 1), "{}", t.screen.row_text(last));
+    // a click opens one tab, however many the page asks for
+    t.click(100, 100);
+    t.wait_for("one new tab", s10, |s| {
+        tab_position(s, 2, 2) && tabs_show(s, "popped")
+    });
+    // back on the first tab: the other one's alert has to wait
+    t.send(b"K");
+    t.wait_for("the first tab", s10, |s| tab_position(s, 1, 2));
+    t.wait_for("a note about the other tab", s10, |s| {
+        s.row_text(last).contains("tab 2") && s.row_text(last).contains("asking")
+    });
+    assert!(!anywhere(&t.screen, "from behind"), "over another page");
+    t.send(b"J");
+    t.wait_for("its alert, once it is shown", s10, |s| {
+        anywhere(s, "from behind") && anywhere(s, &format!("Alert — http://127.0.0.1:{port}"))
+    });
+    t.send(b"\r");
+    t.wait_for("the alert to go", s10, |s| !anywhere(s, "from behind"));
+    // the user can stop a loop of alerts
+    t.send(b"K");
+    t.wait_for("the first tab again", s10, |s| tab_position(s, 1, 2));
+    t.click(100, 300);
+    t.wait_for("the first alert", s10, |s| anywhere(s, "again 0"));
+    t.send(b"\r");
+    t.wait_for("the second, with a way out", s10, |s| {
+        anywhere(s, "again 1") && anywhere(s, "No more from this site")
+    });
+    t.send(b"x");
+    t.wait_for("quiet", s10, |s| {
+        !anywhere(s, "again") && s.row_text(last).contains("NORMAL")
+    });
+    t.click(100, 300);
+    t.pump(Duration::from_millis(700));
+    assert!(!anywhere(&t.screen, "again"), "dialogs came back");
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(5)));
+}
+
+/// What the browser keeps about its user is for the user alone.
+#[test]
+fn the_profile_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home("private");
+    let dir = home.join(".cellsurf");
+    let png = home.join("out.png");
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_cellsurf"))
+            .args(["--engine", "native", "--wait", "10", "--dump-png"])
+            .arg(&png)
+            .arg("about:blank")
+            .env("HOME", &home)
+            .env_remove("CELLSURF_HOME")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777
+    };
+    assert_eq!(run(), 0o700, "a new directory");
+    std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(run(), 0o700, "one an earlier version made");
+    std::fs::remove_dir_all(&home).unwrap();
+}
