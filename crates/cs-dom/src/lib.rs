@@ -83,6 +83,12 @@ pub struct Document {
     pub nodes: Vec<Node>,
     /// Incremented on every mutation.
     pub version: u64,
+    /// Incremented like `version`, except when only text changed that
+    /// neither a selector nor a style sheet can see. Text can matter to
+    /// `:empty`: see `empties`.
+    pub structure: u64,
+    /// Incremented when text may have made an element `:empty`, or not.
+    pub empties: u64,
     pub quirks: bool,
     /// Whether the parser ran with scripting enabled (the `noscript`
     /// serialization rule depends on it).
@@ -128,6 +134,8 @@ impl Document {
                 data: NodeData::Document,
             }],
             version: 0,
+            structure: 0,
+            empties: 0,
             quirks: false,
             scripting: false,
             values: HashMap::new(),
@@ -181,7 +189,7 @@ impl Document {
     /// The custom element `id` was upgraded.
     pub fn set_defined(&mut self, id: NodeId) {
         if self.defined.insert(id) {
-            self.version += 1;
+            self.changed(); // `:defined` matches it now
         }
     }
 
@@ -289,7 +297,7 @@ impl Document {
             if name == "class" {
                 e.classes = value.split_ascii_whitespace().map(String::from).collect();
             }
-            self.version += 1;
+            self.changed();
         }
     }
 
@@ -299,7 +307,7 @@ impl Document {
             if name == "class" {
                 e.classes.clear();
             }
-            self.version += 1;
+            self.changed();
         }
     }
 
@@ -312,12 +320,52 @@ impl Document {
 
     pub fn set_text(&mut self, id: NodeId, text: &str) {
         if let NodeData::Text(t) | NodeData::Comment(t) = &mut self.nodes[id.index()].data {
+            let empties = t.is_empty() != text.is_empty();
             let old = std::mem::replace(t, text.to_string());
-            self.version += 1;
+            self.text_changed(self.parent(id), empties);
             if self.ranges.any() {
                 self.ranges_replaced(id, 0, utf16_len(&old), utf16_len(text));
             }
         }
+    }
+
+    fn changed(&mut self) {
+        self.version += 1;
+        self.structure += 1;
+    }
+
+    /// Text below `parent` changed; `empties`: between some and none.
+    pub(crate) fn text_changed(&mut self, parent: Option<NodeId>, empties: bool) {
+        self.version += 1;
+        self.empties += empties as u64;
+        // the text of a style sheet
+        if parent.is_some_and(|p| self.tag(p) == Some("style")) {
+            self.structure += 1;
+        }
+    }
+
+    /// `child` came to or went from `parent`.
+    fn child_changed(&mut self, parent: NodeId, child: NodeId) {
+        if self.text(child).is_none() {
+            return self.changed();
+        }
+        // is there anything else to make it non-empty?
+        let others = |k: &NodeId| match &self.node(*k).data {
+            NodeData::Comment(_) => false,
+            NodeData::Text(t) => *k != child && !t.is_empty(),
+            _ => true,
+        };
+        let empties = !self.children(parent).any(|k| others(&k));
+        self.text_changed(Some(parent), empties);
+    }
+
+    /// Does `:empty` match the element?
+    pub fn is_empty(&self, id: NodeId) -> bool {
+        self.children(id).all(|k| match &self.node(k).data {
+            NodeData::Comment(_) => true,
+            NodeData::Text(t) => t.is_empty(),
+            _ => false,
+        })
     }
 
     /// Append to an existing text node's data.
@@ -326,8 +374,9 @@ impl Document {
             if t.len() + text.len() > t.capacity() {
                 cs_mem::check_grow((t.len() + text.len()).max(2 * t.capacity()));
             }
+            let empties = t.is_empty();
             t.push_str(text);
-            self.version += 1;
+            self.text_changed(self.parent(id), empties);
         }
     }
 
@@ -351,7 +400,7 @@ impl Document {
         n.parent = None;
         n.prev_sibling = None;
         n.next_sibling = None;
-        self.version += 1;
+        self.child_changed(p, id);
     }
 
     /// Insert `child` into `parent` before `reference` (append if None).
@@ -403,7 +452,7 @@ impl Document {
                 }
             }
         }
-        self.version += 1;
+        self.child_changed(parent, child);
         self.ranges_inserted(parent, child);
     }
 
@@ -638,6 +687,34 @@ mod tests {
     }
 
     use super::*;
+    /// Text changes count apart from those that styles depend on.
+    #[test]
+    fn structure_and_empties() {
+        let mut d = Document::new();
+        let p = d.create_element("p", Namespace::Html, vec![]);
+        d.append_child(ROOT, p);
+        let style = d.create_element("style", Namespace::Html, vec![]);
+        d.append_child(ROOT, style);
+        let (a, b) = (d.create_text("a"), d.create_text("b"));
+        // (structure, empties) changed by a step
+        let mut step = |f: &dyn Fn(&mut Document)| {
+            let was = (d.version, d.structure, d.empties);
+            f(&mut d);
+            assert!(d.version > was.0);
+            (d.structure > was.1, d.empties > was.2)
+        };
+        assert_eq!(step(&|d| d.append_child(p, a)), (false, true));
+        assert_eq!(step(&|d| d.append_child(p, b)), (false, false));
+        assert_eq!(step(&|d| d.set_text(a, "c")), (false, false));
+        assert_eq!(step(&|d| d.append_text(a, "d")), (false, false));
+        assert_eq!(step(&|d| d.set_text(a, "")), (false, true));
+        assert_eq!(step(&|d| d.detach(b)), (false, true));
+        assert_eq!(step(&|d| d.set_attr(p, "class", "x")), (true, false));
+        assert_eq!(step(&|d| d.append_child(style, b)), (true, true));
+        assert_eq!(step(&|d| d.set_text(b, "p{}")), (true, false));
+        assert_eq!(step(&|d| d.detach(p)), (true, false));
+    }
+
     #[test]
     fn tree_ops() {
         let mut d = Document::new();

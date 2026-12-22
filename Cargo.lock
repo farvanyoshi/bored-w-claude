@@ -427,6 +427,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-wpt"
+version = "0.1.0"
+dependencies = [
+ "cs-api",
+ "cs-font",
+ "cs-mem",
+ "cs-native",
+]
+
+[[package]]
 name = "cs-xdiff"
 version = "0.1.0"
 dependencies = [

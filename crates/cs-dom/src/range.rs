@@ -243,8 +243,10 @@ impl Document {
         };
         let a = byte_at(t, at);
         let b = byte_at(t, at + count).max(a);
+        let was = t.is_empty();
         t.replace_range(a..b, with);
-        self.version += 1;
+        let empties = was != t.is_empty();
+        self.text_changed(self.parent(n), empties);
         self.ranges_replaced(n, at, count, utf16_len(with));
     }
 
@@ -286,7 +288,7 @@ impl Document {
         if let NodeData::Text(t) = &mut self.nodes[n.index()].data {
             *t = head;
         }
-        self.version += 1;
+        self.text_changed(self.parent(n), at == 0);
         self.move_points(|q| match q.node == n && q.offset > at {
             true => Point::new(n, at),
             false => q,
