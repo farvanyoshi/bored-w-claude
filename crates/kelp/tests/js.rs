@@ -103,6 +103,7 @@ js_tests!(
     regexp,
     collections,
     date,
+    intl,
     reflect,
     async_iteration,
     async_yield_star,
