@@ -61,13 +61,14 @@ pub fn reset(out: &mut Vec<u8>) {
 
 /// Would a terminal obey `c` rather than show it, or let it reorder the
 /// text around it? C0 and C1 controls and DEL; the bidirectional controls
-/// and the line and paragraph separators.
+/// and the line and paragraph separators; kitty's image placeholder, which
+/// would show a piece of an image of the page elsewhere.
 fn is_unsafe(c: char) -> bool {
     let cp = c as u32;
     cp < 0x20
         || (0x7f..=0x9f).contains(&cp)
         || matches!(cp, 0x061c | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069)
-        || matches!(cp, 0x2028 | 0x2029)
+        || matches!(cp, 0x2028 | 0x2029 | 0x10eeee)
 }
 
 /// Text from outside the program (a page's title, a link, a console
@@ -162,10 +163,17 @@ pub fn pointer_shape(out: &mut Vec<u8>, name: &str) {
     out.extend_from_slice(format!("\x1b]22;{name}\x1b\\").as_bytes());
 }
 
-/// Copy text to the system clipboard (`OSC 52`).
+/// Copy text to the system clipboard (`OSC 52`), without control characters
+/// other than line breaks and tabs: it gets pasted into shells and editors,
+/// which obey them.
 pub fn clipboard(out: &mut Vec<u8>, text: &str) {
+    let clean: String = text
+        .replace("\r\n", "\n")
+        .chars()
+        .filter(|&c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect();
     out.extend_from_slice(b"\x1b]52;c;");
-    cs_codec::base64::encode_into(text.as_bytes(), out);
+    cs_codec::base64::encode_into(clean.as_bytes(), out);
     out.extend_from_slice(b"\x1b\\");
 }
 

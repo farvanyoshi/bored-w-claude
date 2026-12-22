@@ -56,9 +56,12 @@ impl Term {
         home: &std::path::Path,
         env: &[(&str, &str)],
     ) -> Term {
+        // openpty isn't thread-safe on macOS
+        static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
         let mut master: RawFd = -1;
         let mut slave: RawFd = -1;
-        let ws = libc::winsize {
+        let mut ws = libc::winsize {
             ws_row: ROWS,
             ws_col: COLS,
             ws_xpixel: COLS * CW,
@@ -69,8 +72,8 @@ impl Term {
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                &ws,
+                std::ptr::null_mut(),
+                &raw mut ws,
             )
         };
         assert_eq!(r, 0, "openpty failed");
@@ -79,6 +82,9 @@ impl Term {
             libc::fcntl(master, libc::F_SETFL, fl | libc::O_NONBLOCK);
         }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cellsurf"));
+        if is_root() {
+            cmd.arg("--no-sandbox"); // Chromium can't make one as root
+        }
         cmd.args(args)
             .env("CELLSURF_HOME", home)
             .env(
@@ -108,6 +114,7 @@ impl Term {
         }
         let child = cmd.spawn().expect("spawn cellsurf");
         unsafe { libc::close(slave) };
+        drop(opening);
         Term {
             master: unsafe { std::fs::File::from_raw_fd(master) },
             child,
@@ -161,7 +168,8 @@ impl Term {
                     self.screen.feed(data);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10))
+                    // a Mac's pty holds a few KB: a long wait starves a big picture
+                    std::thread::sleep(Duration::from_millis(1))
                 }
                 Err(_) => break,
             }
@@ -268,8 +276,13 @@ impl Term {
 impl Drop for Term {
     fn drop(&mut self) {
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        // on macOS a process doesn't end before its output has been read
+        self.wait_exit(Duration::from_secs(5));
     }
+}
+
+fn is_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
 }
 
 fn temp_home(name: &str) -> std::path::PathBuf {
@@ -499,6 +512,117 @@ fn chromium_engine_clicks_dialogs_and_navigation() {
     );
 }
 
+/// The processes that run pages are confined: a namespace of their own and
+/// a system call filter (needs CEF: `CELLSURF_E2E_CEF=1`, and an ordinary
+/// user, as Chromium has no sandbox for root).
+#[test]
+#[cfg(target_os = "linux")]
+fn chromium_pages_run_in_a_sandbox() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") || is_root() {
+        eprintln!("skipped: needs CELLSURF_E2E_CEF=1 and a user other than root");
+        return;
+    }
+    let port = serve(vec![("/", "<!doctype html><title>confined</title>".into())]);
+    let home = temp_home("cef-sandbox");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(
+        &["--engine", "cef", "--headless", "--temp-profile", &url],
+        &home,
+    );
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        s.row_text(0).contains("confined")
+    });
+    let us = t.child.id().to_string();
+    let field = |status: &str, name: &str| -> Vec<String> {
+        let line = status.lines().find_map(|l| l.strip_prefix(name));
+        let words = line.unwrap_or("").split_whitespace();
+        words.map(String::from).collect()
+    };
+    let mut renderers = 0;
+    for p in std::fs::read_dir("/proc").unwrap().flatten() {
+        let read = |f: &str| std::fs::read_to_string(p.path().join(f)).unwrap_or_default();
+        let cmdline = read("cmdline");
+        if !cmdline.contains("--type=") {
+            continue;
+        }
+        // ours, not another test's
+        let mut pid = p.file_name().into_string().unwrap();
+        while pid != us && pid != "0" && !pid.is_empty() {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
+            pid = field(&status.unwrap_or_default(), "PPid:").concat();
+        }
+        if pid != us {
+            continue;
+        }
+        assert!(!cmdline.contains("--no-sandbox"), "{cmdline}");
+        // renderers are forked from the "zygote", which lives in a process
+        // namespace of its own, each into one more
+        let status = read("status");
+        if field(&status, "NSpid:").len() > 2 {
+            renderers += 1;
+            assert_eq!(field(&status, "Seccomp:"), ["2"], "a filter: {status}");
+        }
+    }
+    assert!(renderers > 0, "no confined renderer found");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A page can't have the desktop start a program for a link it doesn't know
+/// (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_starts_no_programs() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let page = r#"<!doctype html><title>links</title>
+<p><a href="mailto:a@b.example">mail</a><p><a href="ssh://-oProxyCommand=x/">shell</a>
+<p><a href="/next">next</a>"#;
+    let port = serve(vec![
+        ("/", page.into()),
+        ("/next", "<!doctype html><title>went on</title>".into()),
+    ]);
+    let home = temp_home("cef-programs");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let mark = home.join("started");
+    for name in ["xdg-open", "gio", "kde-open", "sensible-browser", "open"] {
+        let f = bin.join(name);
+        std::fs::write(
+            &f,
+            format!("#!/bin/sh\necho \"$0 $@\" >> {}\n", mark.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&f, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn_as(
+        Profile::Kitty,
+        &["--engine", "cef", "--headless", "--temp-profile", &url],
+        &home,
+        &[("PATH", &path)],
+    );
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        s.row_text(0).contains("links")
+    });
+    for key in [b"a", b"s", b"d"] {
+        t.send(b"f");
+        t.wait_for("hint labels", Duration::from_secs(10), |s| {
+            s.row_text(ROWS as usize - 1).contains("type a hint label")
+        });
+        t.send(key);
+        t.pump(Duration::from_millis(500));
+    }
+    t.wait_for("the last link's page", Duration::from_secs(15), |s| {
+        s.row_text(0).contains("went on")
+    });
+    let started = std::fs::read_to_string(&mark).unwrap_or_default();
+    assert_eq!(started, "", "a page started a program");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A failed load keeps its address and `r` tries it again; the zoom asked
 /// for at start applies to the first page and to other hosts (needs CEF:
 /// `CELLSURF_E2E_CEF=1`).
@@ -588,11 +712,19 @@ fn chromium_downloads_and_odd_hints() {
     ]);
     let home = temp_home("cef-odd");
     let url = format!("http://127.0.0.1:{port}/");
+    let (proxy, asked) = refusing_proxy();
+    let proxy = format!("http://127.0.0.1:{proxy}");
     let mut t = Term::spawn_as(
         Profile::Kitty,
         &["--engine", "cef", "--headless", "--temp-profile", &url],
         &home,
-        &[("HOME", home.to_str().unwrap())],
+        &[
+            ("HOME", home.to_str().unwrap()),
+            ("HTTPS_PROXY", &proxy),
+            ("https_proxy", &proxy),
+            ("NO_PROXY", "127.0.0.1"),
+            ("no_proxy", "127.0.0.1"),
+        ],
     );
     t.wait_for("the page", Duration::from_secs(30), |s| {
         s.row_text(0).contains("odd links")
@@ -613,6 +745,9 @@ fn chromium_downloads_and_odd_hints() {
         let saved = std::fs::read_to_string(home.join("Downloads").join(name));
         assert_eq!(saved.unwrap(), "the notes", "{name}");
     }
+    // nobody is told what was downloaded
+    let asked = asked.lock().unwrap().clone();
+    assert!(!asked.iter().any(|t| t.contains("sb-ssl")), "{asked:?}");
     hint(&mut t, b"s");
     t.wait_for("the SVG link's page", Duration::from_secs(15), |s| {
         s.row_text(0).contains("from the svg")
@@ -968,20 +1103,11 @@ fn native_engine_menus_cover_kitty_tiles() {
     );
 }
 
-/// Chromium in dump mode prints nothing over the user's terminal, and starts
-/// no traffic of its own beyond the two requests it cannot be talked out of
-/// (README, "Chromium engine"): no network-time checks, no downloads, no
-/// DNS-over-HTTPS probing (needs CEF: `CELLSURF_E2E_CEF=1`).
-#[test]
-fn chromium_is_quiet_and_keeps_to_itself() {
-    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
-        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
-        return;
-    }
-    // a proxy that records each request's target and refuses it
+/// A proxy that records each request's target and refuses it.
+fn refusing_proxy() -> (u16, Arc<Mutex<Vec<String>>>) {
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = proxy.local_addr().unwrap().port();
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let log = seen.clone();
     std::thread::spawn(move || {
         for conn in proxy.incoming() {
@@ -1002,6 +1128,20 @@ fn chromium_is_quiet_and_keeps_to_itself() {
             );
         }
     });
+    (port, seen)
+}
+
+/// Chromium in dump mode prints nothing over the user's terminal, and starts
+/// no traffic of its own beyond the two requests it cannot be talked out of
+/// (README, "Chromium engine"): no network-time checks, no downloads, no
+/// DNS-over-HTTPS probing (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_is_quiet_and_keeps_to_itself() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    let (port, seen) = refusing_proxy();
     let home = temp_home("cef-quiet");
     let page = home.join("page.html");
     std::fs::write(&page, "<!doctype html><title>quiet</title><p>hello</p>").unwrap();
@@ -1018,6 +1158,7 @@ fn chromium_is_quiet_and_keeps_to_itself() {
             "--dump-png",
         ])
         .arg(&png)
+        .args(is_root().then_some("--no-sandbox"))
         .arg(format!("file://{}", page.display()))
         .env("CELLSURF_HOME", home.join(".cellsurf"))
         .env("HOME", &home)
@@ -1522,12 +1663,14 @@ fn click_everything_without_graphics(engine: &str) {
         }
     }
     assert!(missed.is_empty(), "{engine}: {missed:#?}");
-    t.send(b"\x1b");
-    t.pump(Duration::from_millis(100));
+    t.wait_for("NORMAL mode", Duration::from_secs(5), |s| {
+        s.row_text(ROWS as usize - 1).contains("NORMAL")
+    });
     t.send(b"q");
     assert!(
         t.wait_exit(Duration::from_secs(20)),
-        "cellsurf did not exit"
+        "cellsurf did not exit: {}",
+        t.screen.row_text(ROWS as usize - 1)
     );
 }
 
@@ -2800,11 +2943,9 @@ fn late_answers_still_pick_the_protocol() {
         });
         t.answer();
         t.pump(Duration::from_millis(500));
-        assert!(
-            t.screen.row_text(0).contains(want),
-            "{want}: {}",
-            t.screen.row_text(0)
-        );
+        t.wait_for(want, Duration::from_secs(10), |s| {
+            s.row_text(0).contains(want)
+        });
     }
 }
 
@@ -2889,4 +3030,97 @@ fn drags_and_releases_outside_the_page() {
     t.mouse(0, 500, 90, true);
     t.mouse(0, 500, 90, false);
     title(&mut t, "d90 m-27 u-27 d45 u45");
+}
+
+/// A page can't fill the window with tabs or dialogs, close the user's tab
+/// or ask something over another page.
+#[test]
+fn a_page_cannot_take_over_the_window() {
+    let home = temp_home("takeover");
+    let port = serve(vec![
+        (
+            "/",
+            r##"<!doctype html><title>grabby</title><body style="margin:0"><script>
+window.close();
+for (let i = 0; i < 5; i++) window.open('/pop#load' + i);
+</script><div style="height:200px;background:#0a0" onclick="window.open('/pop#a');window.open('/pop#b')">two</div>
+<div style="height:200px;background:#00a" onclick="for (let i = 0; i < 500; i++) alert('again ' + i)">loop</div>"##
+                .to_string(),
+        ),
+        (
+            "/pop",
+            "<!doctype html><title>popped</title><script>setTimeout(() => alert('from behind'), 1500)</script>"
+                .to_string(),
+        ),
+    ]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(&["--engine", "native", &url], &home);
+    let s10 = Duration::from_secs(10);
+    let last = ROWS as usize - 1;
+    t.wait_for("the pop-ups being blocked", s10, |s| {
+        s.row_text(last).contains("blocked a pop-up")
+    });
+    t.pump(Duration::from_millis(500));
+    assert!(tab_position(&t.screen, 1, 1), "{}", t.screen.row_text(last));
+    // a click opens one tab, however many the page asks for
+    t.click(100, 100);
+    t.wait_for("one new tab", s10, |s| {
+        tab_position(s, 2, 2) && tabs_show(s, "popped")
+    });
+    // back on the first tab: the other one's alert has to wait
+    t.send(b"K");
+    t.wait_for("the first tab", s10, |s| tab_position(s, 1, 2));
+    t.wait_for("a note about the other tab", s10, |s| {
+        s.row_text(last).contains("tab 2") && s.row_text(last).contains("asking")
+    });
+    assert!(!anywhere(&t.screen, "from behind"), "over another page");
+    t.send(b"J");
+    t.wait_for("its alert, once it is shown", s10, |s| {
+        anywhere(s, "from behind") && anywhere(s, &format!("Alert — http://127.0.0.1:{port}"))
+    });
+    t.send(b"\r");
+    t.wait_for("the alert to go", s10, |s| !anywhere(s, "from behind"));
+    // the user can stop a loop of alerts
+    t.send(b"K");
+    t.wait_for("the first tab again", s10, |s| tab_position(s, 1, 2));
+    t.click(100, 300);
+    t.wait_for("the first alert", s10, |s| anywhere(s, "again 0"));
+    t.send(b"\r");
+    t.wait_for("the second, with a way out", s10, |s| {
+        anywhere(s, "again 1") && anywhere(s, "No more from this site")
+    });
+    t.send(b"x");
+    t.wait_for("quiet", s10, |s| {
+        !anywhere(s, "again") && s.row_text(last).contains("NORMAL")
+    });
+    t.click(100, 300);
+    t.pump(Duration::from_millis(700));
+    assert!(!anywhere(&t.screen, "again"), "dialogs came back");
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(5)));
+}
+
+/// What the browser keeps about its user is for the user alone.
+#[test]
+fn the_profile_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home("private");
+    let dir = home.join(".cellsurf");
+    let png = home.join("out.png");
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_cellsurf"))
+            .args(["--engine", "native", "--wait", "10", "--dump-png"])
+            .arg(&png)
+            .arg("about:blank")
+            .env("HOME", &home)
+            .env_remove("CELLSURF_HOME")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777
+    };
+    assert_eq!(run(), 0o700, "a new directory");
+    std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(run(), 0o700, "one an earlier version made");
+    std::fs::remove_dir_all(&home).unwrap();
 }
