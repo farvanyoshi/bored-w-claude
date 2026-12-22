@@ -117,7 +117,12 @@ const RESERVED_STRICT: &[&str] = &[
 
 impl Parser {
     pub fn new(src: &str) -> R<Parser> {
+        Parser::with_goal(src, false)
+    }
+
+    fn with_goal(src: &str, module: bool) -> R<Parser> {
         let mut lex = Lexer::new(src);
+        lex.module = module;
         let tok = lex.next()?;
         Ok(Parser {
             lex,
@@ -567,7 +572,7 @@ impl Parser {
                 Ok(Stmt::DoWhile(body, test))
             }
             T::Kw("return") => {
-                if !self.ctx.in_func {
+                if !self.ctx.in_func || self.ctx.in_static {
                     return Err(self.err("Illegal return statement"));
                 }
                 self.bump()?;
@@ -642,6 +647,8 @@ impl Parser {
                 }
             }
             T::Kw("export") => Err(self.err("Unexpected token 'export'")),
+            // after a label
+            T::Kw("class") | T::Kw("const") => Err(self.unexpected()),
             T::Ident(name) => {
                 let p = self.peek()?;
                 if matches!(p.t, T::P(":")) && !(self.ctx.in_async && &*name == "await") {
@@ -820,19 +827,62 @@ impl Parser {
                     decls.push(Declarator { target: t, init: i });
                 }
                 self.no_in = save;
+                // Annex B: `for (var a = 0 in x)` assigns, then loops
+                if self.is_kw("in")
+                    && kind == VarKind::Var
+                    && !self.strict
+                    && decls.len() == 1
+                    && decls[0].init.is_some()
+                {
+                    let Pattern::Ident(name, line) = &decls[0].target else {
+                        return Err(self.unexpected());
+                    };
+                    let target = Box::new(Pattern::Ident(name.clone(), *line));
+                    self.bump()?;
+                    let right = self.with_in(|p| p.expression())?;
+                    self.expect(")")?;
+                    let body = Box::new(self.sub_statement(false)?);
+                    let Declarator { target: var, init } = decls.remove(0);
+                    let assign = Expr::Assign {
+                        op: AssignOp::Assign,
+                        target,
+                        value: Box::new(init.unwrap()),
+                    };
+                    return Ok(Stmt::ForIn {
+                        left: ForLeft::Decl(kind, var),
+                        right: Expr::Seq(vec![assign, right]),
+                        body,
+                        scope,
+                        head_scope: ScopeCell::default(),
+                    });
+                }
                 if kind.is_using() && decls.iter().any(|d| d.init.is_none()) {
                     return Err(self.err("Missing initializer in using declaration"));
                 }
                 init = Some(ForInit::Var(kind, decls));
             } else {
+                let async_first = self.is_name("async") && !self.tok.escaped;
                 let save = self.no_in;
                 self.no_in = true;
                 let e = self.expression()?;
                 self.no_in = save;
                 if self.is_name("of") || self.is_kw("in") {
                     let of = self.is_name("of");
+                    if of
+                        && !is_await
+                        && async_first
+                        && matches!(&e, Expr::Ident(n, _) if &**n == "async")
+                    {
+                        return Err(
+                            self.err("The left-hand side of a for-of loop may not be 'async'")
+                        );
+                    }
                     self.bump()?;
-                    let target = self.to_pattern(e)?;
+                    let target = if !self.strict && is_call(&e) {
+                        Pattern::Member(Box::new(e))
+                    } else {
+                        self.to_pattern(e)?
+                    };
                     let right = if of {
                         self.with_in(|p| p.assignment())?
                     } else {
@@ -926,7 +976,11 @@ impl Parser {
             let test = if self.eat_kw("case")? {
                 let e = self.with_in(|p| p.expression())?;
                 Some(e)
-            } else if self.eat_kw("default")? {
+            } else if self.is_kw("default") {
+                if cases.iter().any(|c: &Case| c.test.is_none()) {
+                    return Err(self.err("More than one default clause in switch statement"));
+                }
+                self.bump()?;
                 None
             } else {
                 return Err(self.unexpected());
@@ -1150,6 +1204,7 @@ impl Parser {
             if !is_decl {
                 self.ctx.in_gen = is_gen;
                 self.ctx.in_async = is_async;
+                self.ctx.in_static = false;
             }
             let n = self.binding_ident();
             self.ctx = save;
@@ -1423,14 +1478,16 @@ impl Parser {
             if self.eat(";")? {
                 continue;
             }
-            let mstart = self.tok.start;
-            let mline = self.tok.line;
+            let mut mstart = self.tok.start;
+            let mut mline = self.tok.line;
             let mut is_static = false;
             if self.is_name("static") {
                 let p = self.peek()?;
                 if !matches!(p.t, T::P("(") | T::P("=") | T::P(";") | T::P("}")) {
                     self.bump()?;
                     is_static = true;
+                    // `static` is not part of the method's source text
+                    (mstart, mline) = (self.tok.start, self.tok.line);
                     if self.is("{") {
                         // static initialization block
                         let save_ctx = self.ctx;
@@ -1463,7 +1520,11 @@ impl Parser {
             }
             if !is_async && !is_gen && (self.is_name("get") || self.is_name("set")) {
                 let p = self.peek()?;
-                if !matches!(p.t, T::P("(") | T::P("=") | T::P(";") | T::P("}")) {
+                // `get` then `*` on the next line: a field named `get`
+                if !matches!(
+                    p.t,
+                    T::P("(") | T::P("=") | T::P(";") | T::P("}") | T::P("*")
+                ) {
                     kind = if self.is_name("get") {
                         MemberKind::Getter
                     } else {
@@ -1702,6 +1763,9 @@ impl Parser {
         if let T::P(p) = self.tok.t {
             if let Some(op) = assign_op(p) {
                 let target = match op {
+                    AssignOp::Op(_) | AssignOp::Assign if !self.strict && is_call(&lhs) => {
+                        Pattern::Member(Box::new(lhs))
+                    }
                     AssignOp::Assign => self.to_pattern(lhs)?,
                     _ => match lhs {
                         Expr::Ident(n, l) => Pattern::Ident(n, l),
@@ -1824,7 +1888,11 @@ impl Parser {
         if let Some(op) = op {
             self.bump()?;
             let e = self.unary()?;
-            if op == UnOp::Delete && self.strict && matches!(e, Expr::Ident(..)) {
+            let mut target = &e;
+            while let Expr::Paren(x) = target {
+                target = x;
+            }
+            if op == UnOp::Delete && self.strict && matches!(target, Expr::Ident(..)) {
                 return Err(self.err("Delete of an unqualified identifier in strict mode."));
             }
             return Ok(Expr::Unary(op, Box::new(e)));
@@ -1833,7 +1901,7 @@ impl Parser {
             let inc = self.is("++");
             self.bump()?;
             let t = self.unary()?;
-            check_simple_target(&t).map_err(|m| self.err(m))?;
+            check_simple_target(&t, self.strict).map_err(|m| self.err(m))?;
             return Ok(Expr::Update {
                 inc,
                 prefix: true,
@@ -1854,7 +1922,7 @@ impl Parser {
     fn postfix(&mut self) -> R<Expr> {
         let e = self.lhs()?;
         if (self.is("++") || self.is("--")) && !self.tok.nl {
-            check_simple_target(&e).map_err(|m| self.err(m))?;
+            check_simple_target(&e, self.strict).map_err(|m| self.err(m))?;
             let inc = self.is("++");
             self.bump()?;
             return Ok(Expr::Update {
@@ -2229,6 +2297,14 @@ impl Parser {
             if !self.eat(",")? {
                 break;
             }
+            if spread && self.is("]") {
+                // `[...x,]` is a fine literal but not a pattern: a
+                // one-item sequence is not an assignment target
+                if let Some(a) = elems.last_mut().and_then(|e| e.as_mut()) {
+                    let x = std::mem::replace(&mut a.expr, Expr::Null);
+                    a.expr = Expr::Seq(vec![x]);
+                }
+            }
         }
         self.no_in = save;
         self.expect("]")?;
@@ -2361,11 +2437,23 @@ impl Parser {
     }
 }
 
-fn check_simple_target(e: &Expr) -> Result<(), &'static str> {
+fn check_simple_target(e: &Expr, strict: bool) -> Result<(), &'static str> {
     match e {
         Expr::Ident(..) | Expr::Member { .. } | Expr::SuperMember(_) => Ok(()),
-        Expr::Paren(inner) => check_simple_target(inner),
+        // Annex B: sloppy `f()++` is a ReferenceError when it runs
+        Expr::Call { .. } if !strict => Ok(()),
+        Expr::Paren(inner) => check_simple_target(inner, strict),
         _ => Err("Invalid left-hand side expression in update operation"),
+    }
+}
+
+/// Is `e` a call, which sloppy code may (Annex B) write as the target of
+/// an assignment or a for-in/of head, to fail when it runs?
+fn is_call(e: &Expr) -> bool {
+    match e {
+        Expr::Call { .. } => true,
+        Expr::Paren(inner) => is_call(inner),
+        _ => false,
     }
 }
 
@@ -2383,7 +2471,7 @@ fn prop_display_name(k: &PropName) -> Option<Name> {
 /// Parse an ES module (always strict; `import`/`export`, top-level `await`).
 pub fn parse_module(src: &str) -> Result<Module, SyntaxError> {
     let _entry = crate::stack::Entry::new();
-    let mut p = Parser::new(src)?;
+    let mut p = Parser::with_goal(src, true)?;
     p.module = true;
     p.strict = true;
     p.ctx.in_async = true;

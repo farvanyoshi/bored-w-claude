@@ -416,7 +416,8 @@ pub struct Vm {
     /// Module records (`crate::module`) and the URL → id map.
     pub modules: Vec<crate::module::ModuleRecord>,
     pub module_map: HashMap<String, crate::module::ModuleId>,
-    pub(crate) module_driver: Option<ObjRef>,
+    /// Orders pending async module evaluations.
+    pub(crate) module_async_count: u64,
 }
 
 fn names() -> Names {
@@ -523,7 +524,7 @@ impl Vm {
             regex_cache: crate::fxhash::map(),
             modules: Vec::new(),
             module_map: HashMap::new(),
-            module_driver: None,
+            module_async_count: 0,
         };
         crate::builtins::install(&mut vm);
         vm
@@ -1775,14 +1776,31 @@ impl Vm {
                             tri!(self.set_prop(g, k, v, &Value::Obj(g)));
                         }
                     }
-                    Op::DeclareLex(c, is_const) => {
+                    Op::CheckGlobalLex(c) => {
                         let name = Self::const_str(&code, c);
-                        if self.global_lex.contains_key(&name) {
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if self.global_lex.contains_key(&name)
+                            || self.get_own(g, &k).is_some_and(|p| !p.configurable())
+                        {
                             tri!(self.throw::<()>(
                                 ErrKind::Syntax,
                                 format!("Identifier '{name}' has already been declared")
                             ));
                         }
+                    }
+                    Op::DeclareFnGlobal(c) => {
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if self.get_own(g, &k).is_none_or(|p| p.configurable()) {
+                            self.heap
+                                .get_mut(g)
+                                .props
+                                .insert(k, Prop::data(Value::Undefined, WRITABLE | ENUMERABLE));
+                        }
+                    }
+                    Op::DeclareLex(c, is_const) => {
+                        let name = Self::const_str(&code, c);
                         let slot = self.lex_slots.len() as u32;
                         self.lex_slots.push((Value::Empty, is_const == 1));
                         self.lex_names.push(name.clone());
@@ -1876,12 +1894,18 @@ impl Vm {
                         self.stack.push(v);
                     }
                     Op::DynamicImport => {
+                        let opts = pop!();
                         let spec = pop!();
                         let referrer = match code.module {
                             Some(m) => self.modules[m as usize].url.clone(),
-                            None => code.file.to_string(),
+                            // eval code resolves like the code that called it
+                            None => (self.frames[..=fi].iter().rev())
+                                .map(|f| &f.code.file)
+                                .find(|f| &***f != "eval")
+                                .unwrap_or(&code.file)
+                                .to_string(),
                         };
-                        let p = self.dynamic_import(spec, referrer);
+                        let p = self.dynamic_import(spec, opts, referrer);
                         self.stack.push(Value::Obj(p));
                     }
                     Op::NewTarget => {
@@ -2727,6 +2751,9 @@ impl Vm {
                     Op::ThrowRef(c) => {
                         let n = Self::const_str(&code, c);
                         tri!(self.throw::<()>(ErrKind::Reference, format!("{n} is not defined")));
+                    }
+                    Op::ThrowAssignCall => {
+                        tri!(self.throw::<()>(ErrKind::Reference, "Invalid assignment target"));
                     }
                     Op::ThrowConst(_) => {
                         tri!(self.type_error::<()>("Assignment to constant variable."));

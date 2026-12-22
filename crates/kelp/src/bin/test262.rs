@@ -118,7 +118,7 @@ fn parse_meta(src: &str) -> Meta {
     let Some(len) = src[start..].find("---*/") else {
         return meta;
     };
-    let yaml = &src[start + 5..start + len];
+    let yaml = &src[start + 5..start + len].replace('\r', "\n");
     let lines: Vec<&str> = yaml.lines().collect();
     let mut i = 0;
     while i < lines.len() {

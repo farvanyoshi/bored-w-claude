@@ -776,6 +776,15 @@ impl Resolver {
         for st in &f.body {
             self.stmt(st, fs);
         }
+        // `var arguments` in the body starts as the arguments object
+        if !f.is_arrow() {
+            if let Some(&vi) = self.scopes[fs].names.get("arguments") {
+                let v = &mut self.scopes[fs].vars[vi];
+                if v.kind == DeclKind::Var {
+                    v.kind = DeclKind::Arguments;
+                }
+            }
+        }
         if f.named_expr {
             if let Some(n) = &f.name {
                 if !self.scopes[fs].names.contains_key(n) {
@@ -1052,7 +1061,14 @@ impl Resolver {
                     && !self.scopes[c].is_arrow
                     && !self.scopes[c].is_module
                 {
-                    let vi = self.declare(c, &name, DeclKind::Arguments);
+                    // a body `let arguments` doesn't hide the object from
+                    // parameter expressions: they get their own binding
+                    let key = if hidden {
+                        "%arguments".into()
+                    } else {
+                        name.clone()
+                    };
+                    let vi = self.declare(c, &key, DeclKind::Arguments);
                     if self.scopes[c].func != ref_func {
                         self.scopes[c].vars[vi].captured = true;
                     }
@@ -1109,6 +1125,14 @@ fn is_eval_callee(e: &Expr) -> bool {
     match e {
         Expr::Ident(n, _) => &**n == "eval",
         Expr::Paren(x) => is_eval_callee(x),
+        _ => false,
+    }
+}
+
+fn is_call_target(e: &Expr) -> bool {
+    match e {
+        Expr::Call { .. } => true,
+        Expr::Paren(x) => is_call_target(x),
         _ => false,
     }
 }
@@ -1362,6 +1386,11 @@ impl<'a> Gen<'a> {
                 let in_param_expr = (self.in_params && c == func) || ctx.contains(&c);
                 if !(in_param_expr && !param_visible(v.kind)) {
                     return Some((c, v));
+                }
+                if name == "arguments" {
+                    if let Some(&vi) = self.r.scopes[c].names.get("%arguments") {
+                        return Some((c, &self.r.scopes[c].vars[vi]));
+                    }
                 }
             }
             cur = self.r.scopes[c].parent;
@@ -1823,6 +1852,16 @@ impl<'a> Gen<'a> {
                 for d in decls {
                     match &d.init {
                         Some(init) => {
+                            // in `with`, `var x = …` finds `x` before the initializer
+                            if let Pattern::Ident(n, _) = &d.target {
+                                let ws = self.with_scopes(n);
+                                if *kind == VarKind::Var && !ws.is_empty() {
+                                    let t = self.with_ref_temp(n, &ws);
+                                    self.expr_named(init, n)?;
+                                    self.with_store(n, &ws, Some(t));
+                                    continue;
+                                }
+                            }
                             match &d.target {
                                 Pattern::Ident(n, _) => self.expr_named(init, n)?,
                                 _ => self.expr(init)?,
@@ -2623,6 +2662,7 @@ impl<'a> Gen<'a> {
     fn destructure(&mut self, p: &'a Pattern, init: bool) -> R<()> {
         match p {
             Pattern::Ident(n, _) => self.store_var(n, init),
+            Pattern::Member(e) if is_call_target(e) => self.call_target(e)?,
             Pattern::Member(e) => {
                 let r = self.member_ref(e)?;
                 self.member_put(e, r)?;
@@ -3398,9 +3438,11 @@ impl<'a> Gen<'a> {
             }
             Expr::Import(spec, opts) => {
                 self.expr(spec)?;
-                if let Some(o) = opts {
-                    self.expr(o)?;
-                    self.emit(Op::Pop);
+                match opts {
+                    Some(o) => self.expr(o)?,
+                    None => {
+                        self.emit(Op::Undef);
+                    }
                 }
                 self.emit(Op::DynamicImport);
             }
@@ -3484,6 +3526,9 @@ impl<'a> Gen<'a> {
 
     fn update(&mut self, inc: bool, prefix: bool, target: &'a Expr) -> R<()> {
         let step = if inc { Op::Inc } else { Op::Dec };
+        if is_call_target(target) {
+            return self.call_target(target);
+        }
         match target {
             Expr::Ident(n, _) if !self.with_scopes(n).is_empty() => {
                 let ws = self.with_scopes(n);
@@ -3594,7 +3639,19 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
+    /// Annex B: run the call, then throw.
+    fn call_target(&mut self, call: &'a Expr) -> R<()> {
+        self.expr(call)?;
+        self.emit(Op::ThrowAssignCall);
+        Ok(())
+    }
+
     fn assign(&mut self, op: AssignOp, target: &'a Pattern, value: &'a Expr) -> R<()> {
+        if let Pattern::Member(m) = target {
+            if is_call_target(m) {
+                return self.call_target(m);
+            }
+        }
         match (op, target) {
             (AssignOp::Assign, Pattern::Ident(n, _)) if !self.with_scopes(n).is_empty() => {
                 let ws = self.with_scopes(n);
@@ -4073,11 +4130,13 @@ fn compile_function(
     let simple = f.simple_params();
     // The arguments object exists before parameter defaults run.
     let mut needs_args = f.rest.is_some();
-    if let Some(&vi) = r.scopes[fs].names.get("arguments") {
-        if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
-            needs_args = true;
-            g.emit(Op::CreateArguments(!simple));
-            g.store_var(&"arguments".into(), true);
+    for key in ["arguments", "%arguments"] {
+        if let Some(&vi) = r.scopes[fs].names.get(key) {
+            if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
+                needs_args = true;
+                g.emit(Op::CreateArguments(!simple));
+                g.store_var(&key.into(), true);
+            }
         }
     }
     // the function's own name (visible to the parameter expressions)
@@ -4203,12 +4262,27 @@ pub fn compile_program(
         .map(|(n, &i)| (n.clone(), sc.vars[i].kind))
         .collect();
     decls.sort_by(|a, b| a.0.cmp(&b.0));
+    // every check comes before any declaration
+    for (n, k) in &decls {
+        let c = g.name_const(n);
+        match k {
+            DeclKind::Let | DeclKind::Const | DeclKind::Class => {
+                g.emit(Op::CheckGlobalLex(c));
+            }
+            DeclKind::Var | DeclKind::Function if !sc.vars[sc.names[n]].annexb => {
+                g.emit(Op::EvalCheckGlobal(c, *k == DeclKind::Function));
+            }
+            _ => {}
+        }
+    }
     for (n, k) in decls {
         let c = g.name_const(&n);
         match k {
             DeclKind::Var | DeclKind::Function => {
                 if sc.vars[sc.names[&n]].annexb {
                     g.emit(Op::DeclareVarAnnexB(c));
+                } else if k == DeclKind::Function {
+                    g.emit(Op::DeclareFnGlobal(c));
                 } else {
                     g.emit(Op::DeclareVar(c));
                 }

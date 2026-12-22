@@ -531,7 +531,7 @@ fn set_integrity_generic(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Val
 }
 
 fn set_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Value> {
-    if vm.is_proxy(o) {
+    if vm.is_proxy(o) || matches!(vm.heap.get(o).kind, Kind::Namespace(_)) {
         return set_integrity_generic(vm, o, frozen);
     }
     let keys = vm.own_keys(o)?;
