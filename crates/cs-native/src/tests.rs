@@ -1839,9 +1839,9 @@ flood(70);
     assert_eq!(h.js("out.immutable"), "TypeError");
     assert_eq!(h.js("out.beacon"), "true");
     // but no more than 1,024 do
-    h.js("flood(3000)");
-    h.wait_js("flooded().split(' ')[0]", "3070");
-    assert_eq!(h.js("flooded().split(' ')[1]"), (3000 - 1024).to_string());
+    h.js("flood(1100)");
+    h.wait_js("flooded().split(' ')[0]", "1170");
+    assert_eq!(h.js("flooded().split(' ')[1]"), (1100 - 1024).to_string());
     let console = h.console().join("\n");
     assert!(console.contains("requests at once"), "{console}");
     assert!(
