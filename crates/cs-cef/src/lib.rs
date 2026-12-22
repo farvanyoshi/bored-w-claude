@@ -31,6 +31,7 @@ mod keys;
 mod loader;
 #[cfg(target_os = "macos")]
 mod macos;
+mod sandbox;
 mod system;
 mod tab;
 mod textmode;
@@ -38,6 +39,7 @@ mod textmode;
 pub use engine::{CefEngine, CefOptions};
 pub use install::{download_size, install, installed, Progress};
 pub use loader::load;
+pub use sandbox::check as check_sandbox;
 
 /// If this process is a Chromium subprocess (renderer, GPU, utility...),
 /// run it to completion and return its exit code. Returns `None` in the

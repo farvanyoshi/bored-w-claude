@@ -16,7 +16,8 @@ use cs_net::http::Client;
 use cs_net::url::Url;
 use kelp::{Call, JsResult, JsStr, Value, Vm};
 
-use super::{host, natives, Js};
+use super::requests::Event;
+use super::{host, natives, HostState, Js};
 use crate::fetch::{Credentials, FetchOutcome, FetchPlan, FetchSpec, Mode, Redirect, Step};
 
 /// How long a synchronous XMLHttpRequest may block the page.
@@ -53,7 +54,8 @@ fn elem_str(vm: &mut Vm, v: &Value, i: usize) -> Result<String, Value> {
     Ok(vm.to_string(&x)?.to_rust())
 }
 
-/// `[method, url, [name, value, …], body | null, mode, credentials, redirect]`
+/// `[method, url, [name, value, …], body | null, mode, credentials, redirect,
+/// cache, keepalive]`
 fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
     let method = elem_str(vm, desc, 0)?;
     let url = elem_str(vm, desc, 1)?;
@@ -108,27 +110,96 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
     })
 }
 
-/// `fetchStart(desc) -> id`: the outcome comes back through the
-/// `fetchDone` hook, in a later task.
+/// `fetchStart(desc, whole) -> id`: the outcome comes back through the
+/// `fetchDone` hook, in a later task: with `whole` when all of the response
+/// is there, else with its head.
 pub(crate) fn n_fetch_start(vm: &mut Vm, c: &Call) -> JsResult {
     let spec = spec_from(vm, &c.arg(0))?;
+    let keepalive = matches!(elem(vm, &c.arg(0), 8)?, Value::Bool(true));
+    let whole = matches!(c.arg(1), Value::Bool(true));
     let st = host(vm);
-    st.next_fetch += 1;
-    let id = st.next_fetch;
-    let fetcher = st.env.as_ref().map(|e| e.fetcher.clone());
-    if let (Some(page), Some(fetcher)) = (st.page.as_mut(), fetcher) {
-        page.start_js_fetch(&fetcher, id, spec);
-    }
+    let page = match st.page.as_ref() {
+        Some(p) => p.url.clone(),
+        None => return vm.type_error("no page to make the request for"),
+    };
+    let id = st.requests.start(spec, &page, whole, keepalive);
     Ok(Value::Num(id as f64))
 }
 
 /// `fetchCancel(id)`: the script no longer wants the answer.
 pub(crate) fn n_fetch_cancel(vm: &mut Vm, c: &Call) -> JsResult {
     let id = vm.to_number(&c.arg(0))? as u64;
-    if let Some(page) = host(vm).page.as_mut() {
-        page.cancel_js_fetch(id);
+    host(vm).requests.cancel(id);
+    Ok(Value::Undefined)
+}
+
+/// `fetchPull(id)`: the next piece of the body, please (`fetchBody` hook).
+pub(crate) fn n_fetch_pull(vm: &mut Vm, c: &Call) -> JsResult {
+    let id = vm.to_number(&c.arg(0))? as u64;
+    host(vm).requests.pull(id);
+    Ok(Value::Undefined)
+}
+
+/// `fetchCollect(id)`: all of the body at once, when it is there.
+pub(crate) fn n_fetch_collect(vm: &mut Vm, c: &Call) -> JsResult {
+    let id = vm.to_number(&c.arg(0))? as u64;
+    host(vm).requests.collect(id);
+    Ok(Value::Undefined)
+}
+
+/// `blobUrl(binary string, type) -> url`: a new `blob:` URL of this page.
+pub(crate) fn n_blob_url(vm: &mut Vm, c: &Call) -> JsResult {
+    let bytes = bytes_of(vm, &c.arg(0))?;
+    let mime = vm.to_string(&c.arg(1))?.to_rust();
+    let mut id = String::new();
+    for (i, b) in random(vm, 16)?.into_iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            id.push('-');
+        }
+        let b = match i {
+            6 => b & 0x0F | 0x40,
+            8 => b & 0x3F | 0x80,
+            _ => b,
+        };
+        id.push_str(&format!("{b:02x}"));
+    }
+    let st = host(vm);
+    let origin = st.page.as_ref().map(|p| p.url.origin());
+    let url = format!("blob:{}/{id}", origin.unwrap_or_else(|| "null".into()));
+    st.client.blobs.insert(url.clone(), bytes, mime);
+    st.blob_urls.insert(url.clone());
+    Ok(Value::str(&url))
+}
+
+/// `blobRevoke(url)`: only a page's own URLs can be revoked.
+pub(crate) fn n_blob_revoke(vm: &mut Vm, c: &Call) -> JsResult {
+    let url = vm.to_string(&c.arg(0))?.to_rust();
+    let st = host(vm);
+    if st.blob_urls.remove(&url) {
+        st.client.blobs.revoke(&url);
     }
     Ok(Value::Undefined)
+}
+
+/// Random bytes from the operating system.
+fn random(vm: &mut Vm, n: usize) -> Result<Vec<u8>, Value> {
+    use std::io::Read;
+    let mut bytes = vec![0; n];
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
+    match read {
+        Ok(()) => Ok(bytes),
+        Err(e) => vm.throw(
+            kelp::ErrKind::Error,
+            format!("no random numbers from the system: {e}"),
+        ),
+    }
+}
+
+/// `randomBytes(n) -> Uint8Array` (n is at most 65,536).
+pub(crate) fn n_random_bytes(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = vm.to_number(&c.arg(0))?.clamp(0.0, 65536.0) as usize;
+    let bytes = random(vm, n)?;
+    Ok(Value::Obj(vm.new_uint8_array(bytes)?))
 }
 
 /// `utf8Encode(string) -> binary string` (lone surrogates become U+FFFD).
@@ -173,6 +244,31 @@ pub(crate) fn n_decode_text(vm: &mut Vm, c: &Call) -> JsResult {
         .and_then(Encoding::for_label)
         .unwrap_or(Encoding::Utf8);
     Ok(Value::str(&charset::decode(&bytes, enc)))
+}
+
+/// `decodeChunk(binary string, encoding, more, fatal, keepBom) -> [text, n]`
+/// or null for invalid data when `fatal`. With `more`, the last `n` bytes
+/// are the start of a character: they weren't decoded.
+pub(crate) fn n_decode_chunk(vm: &mut Vm, c: &Call) -> JsResult {
+    let bytes = bytes_of(vm, &c.arg(0))?;
+    let enc = vm.to_string(&c.arg(1))?.to_rust();
+    let enc = Encoding::for_label(&enc).unwrap_or(Encoding::Utf8);
+    let flag = |i| matches!(c.arg(i), Value::Bool(true));
+    let rest = if flag(2) {
+        charset::incomplete(&bytes, enc)
+    } else {
+        0
+    };
+    let whole = &bytes[..bytes.len() - rest];
+    if flag(3) && !charset::is_valid(whole, enc) {
+        return Ok(Value::Null);
+    }
+    let mut text = charset::decode(whole, enc);
+    if flag(4) && charset::has_bom(whole, enc) {
+        text.insert(0, '\u{FEFF}');
+    }
+    let out = vec![Value::str(&text), Value::Num(rest as f64)];
+    Ok(Value::Obj(vm.new_array(out)))
 }
 
 /// An outcome as script values: `ok, status, statusText, url, redirected,
@@ -280,15 +376,50 @@ pub(crate) fn n_form_entries(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 impl Js {
-    /// Tell the script how its request `id` ended.
-    pub fn fetch_done(&mut self, id: u64, outcome: FetchOutcome) {
-        let (values, why) = outcome_values(&mut self.vm, outcome);
-        if let Some(why) = why {
-            self.log(LogLevel::Error, why);
-        }
-        let mut args = vec![Value::Num(id as f64)];
-        args.extend(values);
-        let f = Value::Obj(self.hooks.fetch_done);
+    /// Is there news about this page's requests?
+    pub fn requests_ready(&self) -> bool {
+        let st = self.vm.host.data.as_ref();
+        st.and_then(|d| d.downcast_ref::<HostState>())
+            .is_some_and(|st| st.requests.ready())
+    }
+
+    pub fn take_request_events(&mut self) -> Vec<Event> {
+        host(&mut self.vm).requests.take()
+    }
+
+    /// The user stopped the page.
+    pub fn stop_requests(&mut self) {
+        host(&mut self.vm).requests.stop();
+    }
+
+    /// Tell the script about one of its requests.
+    pub fn request_event(&mut self, e: Event) {
+        let body =
+            |kind: f64, id: u64, data: Value| vec![Value::Num(id as f64), Value::Num(kind), data];
+        let args = match e {
+            Event::Done(id, outcome) => {
+                let (values, why) = outcome_values(&mut self.vm, outcome);
+                if let Some(why) = why {
+                    self.log(LogLevel::Error, why);
+                }
+                let mut args = vec![Value::Num(id as f64)];
+                args.extend(values);
+                let f = Value::Obj(self.hooks.fetch_done);
+                self.call_hook(f, &args, "fetch");
+                return;
+            }
+            Event::Data(id, bytes) => match self.vm.new_uint8_array(bytes) {
+                Ok(a) => body(0.0, id, Value::Obj(a)),
+                Err(e) => body(3.0, id, e),
+            },
+            Event::End(id, bytes) => body(1.0, id, binary(&bytes)),
+            Event::Failed(id, why) => {
+                let args = body(2.0, id, Value::str(&why));
+                self.log(LogLevel::Error, why);
+                args
+            }
+        };
+        let f = Value::Obj(self.hooks.fetch_body);
         self.call_hook(f, &args, "fetch");
     }
 }

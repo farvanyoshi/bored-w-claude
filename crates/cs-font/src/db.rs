@@ -476,6 +476,11 @@ impl FontDb {
         self.grid.as_ref().map_or(self, |g| &g.outlines)
     }
 
+    /// The same, to keep: `db` itself unless it is a cell grid.
+    pub fn real(db: &Arc<FontDb>) -> Arc<FontDb> {
+        db.grid.as_ref().map_or(db, |g| &g.outlines).clone()
+    }
+
     /// The database that `face` belongs to, when that is not this one.
     fn owner(&self, face: usize) -> Option<&FontDb> {
         self.web

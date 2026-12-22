@@ -16,6 +16,23 @@ pub struct RegExpObj {
     pub source: JsStr,
     pub flags: JsStr,
     pub re: Rc<Regex>,
+    /// False for instances of subclasses: their matches leave the statics alone.
+    pub legacy: bool,
+}
+
+/// The input and captures of the last successful match (`RegExp.$1` etc).
+pub struct Statics {
+    input: JsStr,
+    caps: Caps,
+}
+
+impl Default for Statics {
+    fn default() -> Self {
+        Statics {
+            input: JsStr::empty(),
+            caps: Vec::new(),
+        }
+    }
 }
 
 const CACHE_MAX: usize = 512;
@@ -58,7 +75,12 @@ pub fn new_regexp(
     let p = proto.unwrap_or(vm.realm.regexp_proto);
     let o = vm.alloc(Object::new(
         Some(p),
-        Kind::RegExp(Box::new(RegExpObj { source, flags, re })),
+        Kind::RegExp(Box::new(RegExpObj {
+            source,
+            flags,
+            re,
+            legacy: true,
+        })),
     ));
     let k = vm.names.last_index.clone();
     vm.heap
@@ -108,6 +130,18 @@ fn get_last_index(vm: &mut Vm, r: &Value) -> Result<f64, Value> {
 
 type Caps = Vec<Option<(usize, usize)>>;
 
+fn legacy_enabled(vm: &Vm, r: ObjRef) -> bool {
+    matches!(&vm.heap.get(r).kind, Kind::RegExp(x) if x.legacy)
+}
+
+/// Make `caps` of `s` the legacy statics' match.
+fn record_match(vm: &mut Vm, s: &JsStr, caps: &Caps) {
+    vm.regexp_statics = Statics {
+        input: s.clone(),
+        caps: caps.clone(),
+    };
+}
+
 /// Run the matcher the way RegExpBuiltinExec does, updating lastIndex.
 fn builtin_match(vm: &mut Vm, r: ObjRef, s: &JsStr) -> Result<Option<Caps>, Value> {
     let re = matcher(vm, r);
@@ -140,6 +174,9 @@ fn builtin_match(vm: &mut Vm, r: ObjRef, s: &JsStr) -> Result<Option<Caps>, Valu
         Some(c) => {
             if global || sticky {
                 set_last_index(vm, &rv, c[0].unwrap().1)?;
+            }
+            if legacy_enabled(vm, r) {
+                record_match(vm, s, &c);
             }
             Ok(Some(c))
         }
@@ -406,6 +443,9 @@ fn to_string(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn compile_method(vm: &mut Vm, c: &Call) -> JsResult {
     let r = this_regexp(vm, &c.this, "compile")?;
+    if !legacy_enabled(vm, r) {
+        return vm.type_error("RegExp.prototype.compile called on a subclass instance");
+    }
     let (src, fl) = match (&c.arg(0), &c.arg(1)) {
         (Value::Obj(p), f) if matches!(vm.heap.get(*p).kind, Kind::RegExp(_)) => {
             if !f.is_undefined() {
@@ -506,7 +546,103 @@ fn regexp_ctor(vm: &mut Vm, c: &Call) -> JsResult {
         Some(nt) => vm.proto_from_ctor(nt, rp)?,
         None => rp,
     };
-    Ok(Value::Obj(new_regexp(vm, p, f, Some(proto))?))
+    let o = new_regexp(vm, p, f, Some(proto))?;
+    if c.new_target.is_some_and(|nt| nt != vm.realm.regexp_ctor) {
+        if let Kind::RegExp(x) = &mut vm.heap.get_mut(o).kind {
+            x.legacy = false;
+        }
+    }
+    Ok(Value::Obj(o))
+}
+
+/// The legacy statics, by the number in their getter's data: `$1`-`$9`
+/// are 0-8, then `input`, `lastMatch`, `lastParen`, `leftContext`,
+/// `rightContext`.
+const INPUT: usize = 9;
+
+fn legacy_receiver(vm: &mut Vm, c: &Call) -> Result<(), Value> {
+    if matches!(c.this, Value::Obj(o) if o == vm.realm.regexp_ctor) {
+        Ok(())
+    } else {
+        vm.type_error("RegExp legacy static called on an incompatible receiver")
+    }
+}
+
+fn legacy_data(vm: &Vm, f: ObjRef) -> usize {
+    match &vm.heap.get(f).kind {
+        Kind::Native(n) => match n.data {
+            Value::Num(x) => x as usize,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+fn legacy_get(vm: &mut Vm, c: &Call) -> JsResult {
+    legacy_receiver(vm, c)?;
+    let which = legacy_data(vm, c.callee);
+    let st = &vm.regexp_statics;
+    let input = st.input.clone();
+    if which == INPUT {
+        return Ok(Value::Str(input));
+    }
+    // A span of the input: group `g` of the last match (0 is the whole
+    // match). Groups that did not take part are empty.
+    let span = |g: usize| match st.caps.get(g).copied().flatten() {
+        Some((a, b)) => input.slice(a, b),
+        None => JsStr::empty(),
+    };
+    let whole = st.caps.first().copied().flatten().unwrap_or((0, 0));
+    let (a, b) = whole;
+    Ok(Value::Str(match which {
+        0..=8 => span(which + 1),
+        10 => span(0),
+        11 if st.caps.len() > 1 => span(st.caps.len() - 1),
+        11 => JsStr::empty(),
+        12 => input.slice(0, a),
+        _ => input.slice(b, input.len()),
+    }))
+}
+
+fn legacy_set(vm: &mut Vm, c: &Call) -> JsResult {
+    legacy_receiver(vm, c)?;
+    vm.regexp_statics.input = vm.to_string(&c.arg(0))?;
+    Ok(Value::Undefined)
+}
+
+pub fn install_legacy(vm: &mut Vm, ctor: ObjRef) {
+    let names: [&[&str]; 14] = [
+        &["$1"],
+        &["$2"],
+        &["$3"],
+        &["$4"],
+        &["$5"],
+        &["$6"],
+        &["$7"],
+        &["$8"],
+        &["$9"],
+        &["input", "$_"],
+        &["lastMatch", "$&"],
+        &["lastParen", "$+"],
+        &["leftContext", "$`"],
+        &["rightContext", "$'"],
+    ];
+    for (i, aliases) in names.into_iter().enumerate() {
+        for name in aliases {
+            let g =
+                vm.native_with_data(&format!("get {name}"), 0, legacy_get, Value::Num(i as f64));
+            let set = (i == INPUT).then(|| {
+                vm.native_with_data(&format!("set {name}"), 1, legacy_set, Value::Num(i as f64))
+            });
+            vm.heap.get_mut(ctor).props.insert(
+                PropKey::Str(JsStr::new(name)),
+                Prop {
+                    slot: Slot::Accessor(Some(g), set),
+                    flags: CONFIGURABLE,
+                },
+            );
+        }
+    }
 }
 
 fn regexp_escape(vm: &mut Vm, c: &Call) -> JsResult {
@@ -992,6 +1128,9 @@ fn symbol_split(vm: &mut Vm, c: &Call) -> JsResult {
             if ms >= size {
                 break;
             }
+            if legacy_enabled(vm, splitter.as_obj().unwrap()) {
+                record_match(vm, &s, &caps);
+            }
             let e = e.min(size);
             if e == p {
                 q = advance(u, ms, unicode);
@@ -1075,6 +1214,7 @@ pub fn install(vm: &mut Vm) {
     let rp = vm.realm.regexp_proto;
     let ctor = vm.make_ctor("RegExp", 2, regexp_ctor, rp);
     vm.realm.regexp_ctor = ctor;
+    install_legacy(vm, ctor);
     vm.realm.regexp_exec = vm.method(rp, "exec", 1, exec);
     vm.method(rp, "test", 1, test);
     vm.method(rp, "toString", 0, to_string);

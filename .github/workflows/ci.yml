@@ -73,6 +73,15 @@ jobs:
       - run: cargo clippy -p cs-cef -p cellsurf --all-targets --release -- -D warnings
       - run: cargo test -p cs-cef --release
       - run: cargo run --release -- --install-chromium
+      # Ubuntu's AppArmor rule keeps programs from making a sandbox. Chromium
+      # must then refuse to start and say why, not run unconfined.
+      - name: No sandbox, no Chromium
+        run: |
+          cargo build --release -p cellsurf
+          if target/release/cellsurf --engine cef --dump-png x.png about:blank 2> why.txt; then exit 1; fi
+          cat why.txt; grep -q "can't confine" why.txt
+      - name: The advice it gives works
+        run: grep "^ *echo 'abi" why.txt | bash
       - name: End-to-end tests, the Chromium ones included
         run: cargo test -p cellsurf --release --test e2e
         env:
@@ -104,3 +113,5 @@ jobs:
           git checkout -q FETCH_HEAD
       - name: No directory may lose passes
         run: cargo run --release -p kelp --bin test262 -- --root "$RUNNER_TEMP/test262" --baseline crates/kelp/test262/baseline.tsv
+      - name: Listed Intl tests pass
+        run: cargo run --release -p kelp --bin test262 -- --root "$RUNNER_TEMP/test262" --list crates/kelp/test262/intl402.txt

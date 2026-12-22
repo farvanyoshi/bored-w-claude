@@ -1,0 +1,86 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>custom-elements</title>
+<style>:defined { color: green } x-parsed:not(:defined), x-never { display: block; height: 7px } x-late { display: block; height: 20px }</style>
+<x-late id=late a=1 b=2><p>child</p></x-late>
+<x-never id=never></x-never>
+<button is=x-button id=ib>b</button>
+<div id=host></div>
+<template id=tpl><x-late id=intpl></x-late></template>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+const attempt = (name, f) => { try { log(name, f()); } catch (e) { log(name, 'threw', e.name); } };
+const make = (tag, extra) => class extends HTMLElement {
+  static get observedAttributes() { return ['a', 'c']; }
+  constructor() { super(); log(tag, 'ctor', this.id, this.isConnected, this.childNodes.length); if (extra) extra(this); }
+  connectedCallback() { log(tag, 'connected', this.id, this.parentNode && this.parentNode.nodeName); }
+  disconnectedCallback() { log(tag, 'disconnected', this.id, this.isConnected); }
+  adoptedCallback(a, b) { log(tag, 'adopted', this.id, a === document, b === document); }
+  attributeChangedCallback(...a) { log(tag, 'attr', this.id, ...a); }
+};
+const host = document.getElementById('host');
+log('before', late.matches(':defined'), late instanceof HTMLElement, late.constructor === HTMLElement);
+customElements.whenDefined('x-late').then((C) => log('whenDefined', C === Late));
+const Late = make('late');
+customElements.define('x-late', Late);
+log('after define', late.matches(':defined'), late instanceof Late, never.matches(':defined'));
+log('get', customElements.get('x-late') === Late, customElements.get('x-no'), customElements.getName(Late), customElements.getName(HTMLElement));
+late.setAttribute('a', '3'); late.setAttribute('b', '4'); late.a = 5; late.removeAttribute('a'); late.toggleAttribute('c');
+
+log('-- create');
+const n = document.createElement('x-late'); n.id = 'n'; n.setAttribute('c', 'x');
+log(n.outerHTML, n.matches(':defined'));
+host.append(n); host.append(n); n.remove();
+const viaNew = new Late(); viaNew.id = 'new'; log(viaNew.localName, viaNew.nodeName);
+
+log('-- innerHTML');
+host.innerHTML = '<x-late id=i1 a=q><x-late id=i2></x-late></x-late>';
+host.innerHTML = '';
+const div = document.createElement('div'); div.innerHTML = '<x-late id=off a=1></x-late>';
+log('offscreen', div.firstChild instanceof Late); customElements.upgrade(div); log('upgraded', div.firstChild instanceof Late);
+
+log('-- template and clone');
+const frag = tpl.content.cloneNode(true); log('clone inert', frag.firstChild instanceof Late);
+host.append(frag);
+const imported = document.importNode(tpl.content, true); log('import', imported.firstChild instanceof Late);
+const c2 = late.cloneNode(true); log('clone', c2 instanceof Late, c2.outerHTML);
+
+log('-- replace');
+const r = document.createElement('x-late'); r.id = 'r';
+host.replaceChildren(r); const r2 = document.createElement('x-late'); r2.id = 'r2'; r.replaceWith(r2); r2.outerHTML = '<x-late id=r3></x-late>';
+const other = document.implementation.createHTMLDocument(''); other.body.append(document.getElementById('r3'));
+log('other doc', other.createElement('x-late') instanceof Late);
+
+log('-- failures');
+attempt('not defined', () => new (class extends HTMLElement {})());
+attempt('plain', () => new HTMLElement());
+attempt('div', () => new HTMLDivElement());
+attempt('wrong base', () => { class W extends HTMLButtonElement {} customElements.define('x-wrong', W); return new W(); });
+attempt('name', () => customElements.define('nohyphen', class extends HTMLElement {}));
+attempt('upper', () => customElements.define('x-Up', class extends HTMLElement {}));
+attempt('reserved', () => customElements.define('font-face', class extends HTMLElement {}));
+attempt('twice', () => customElements.define('x-late', class extends HTMLElement {}));
+attempt('ctor twice', () => customElements.define('x-late2', Late));
+attempt('arrow', () => customElements.define('x-arrow', () => {}));
+attempt('extends custom', () => customElements.define('x-e', class extends HTMLElement {}, { extends: 'x-late' }));
+attempt('extends unknown', () => customElements.define('x-e', class extends HTMLElement {}, { extends: 'bgsound' }));
+attempt('bad callback', () => { const C = class extends HTMLElement {}; C.prototype.connectedCallback = 1; customElements.define('x-e', C); });
+customElements.whenDefined('bad').catch((e) => log('whenDefined bad', e.name));
+
+log('-- built-ins');
+class XB extends HTMLButtonElement { constructor() { super(); log('button ctor', this.id); } connectedCallback() { log('button connected', this.id); } }
+customElements.define('x-button', XB, { extends: 'button' });
+log(ib instanceof XB, ib.type, ib.matches(':defined'));
+const b = document.createElement('button', { is: 'x-button' }); log(b instanceof XB, new XB().localName, document.createElement('x-button') instanceof XB);
+class XS extends HTMLElement {} customElements.define('x-sec', XS, { extends: 'section' }); log(new XS().nodeName);
+
+log('-- nested');
+customElements.define('x-outer', class extends HTMLElement {
+  static observedAttributes = ['v'];
+  connectedCallback() { log('outer in'); this.innerHTML = '<x-inner></x-inner>'; this.setAttribute('v', '1'); log('outer out'); }
+  attributeChangedCallback() { log('outer attr'); }
+});
+customElements.define('x-inner', class extends HTMLElement { connectedCallback() { log('inner', this.parentNode.localName); this.parentNode.setAttribute('v', '2'); } });
+host.innerHTML = '<x-outer></x-outer>';
+const s = document.createElement('script'); s.textContent = "log('script runs')";
+const wrap = document.createElement('div'); wrap.append(document.createElement('x-late'), s); wrap.firstChild.id = 'ws'; host.append(wrap);
+host.remove(); log('sync end');
+</script>

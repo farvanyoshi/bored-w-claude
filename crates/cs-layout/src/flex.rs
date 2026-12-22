@@ -7,8 +7,8 @@ use cs_css::style::{Align, FlexDirection, FlexWrap, Justify, Overflow};
 use cs_css::{ComputedStyle, LpAuto};
 
 use crate::block::{
-    self, hsum, layout_box, margins, padding, rel_offset, spec_height, spec_width, vsum,
-    Constraints, ContentOut, Laid, WidthMode,
+    self, finish_item, hsum, layout_box, margins, measure_item, padding, rel_offset, spec_height,
+    spec_width, vsum, Constraints, ContentOut, Laid, WidthMode,
 };
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::Fragment;
@@ -227,6 +227,7 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 fn layout_row<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
@@ -331,7 +332,7 @@ fn layout_row<'a>(
     for it in items.iter_mut() {
         let mut c = Constraints::new(cw, ch, WidthMode::Exact(it.target));
         c.bfc_root = true;
-        let laid = layout_box(ctx, it.b, &c, None, false);
+        let laid = measure_item(ctx, it.b, c, 0);
         it.cross = laid.frag.rect.h;
         it.laid = Some(laid);
     }
@@ -455,7 +456,8 @@ fn layout_row<'a>(
                     _ => mt,
                 },
             };
-            let laid = it.laid.take().unwrap();
+            let mut laid = it.laid.take().unwrap();
+            finish_item(ctx, it.b, &mut laid);
             let mut f = laid.frag;
             let (dx, dy) = rel_offset(&it.b.style, cw, ch);
             f.rect.x = x + dx;
@@ -475,6 +477,7 @@ fn layout_row<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 fn layout_column<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
@@ -509,7 +512,7 @@ fn layout_column<'a>(
         };
         let mut cons = Constraints::new(cw, ch, mode);
         cons.bfc_root = true;
-        let laid = layout_box(ctx, c, &cons, None, false);
+        let laid = measure_item(ctx, c, cons, 0);
         let content_h = laid.frag.rect.h;
         let basis = match &cs.flex_basis {
             LpAuto::Lp(l) => match ch {
@@ -652,7 +655,8 @@ fn layout_column<'a>(
                 pos + mt
             };
             pos += mt + it.target + mb + gap + between;
-            let laid = it.laid.take().unwrap();
+            let mut laid = it.laid.take().unwrap();
+            finish_item(ctx, it.b, &mut laid);
             let w = laid.frag.rect.w;
             let al = align_of(s, &it.b.style);
             let x_in = match (it.m[3], it.m[1]) {

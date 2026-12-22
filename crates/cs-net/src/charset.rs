@@ -106,6 +106,61 @@ pub fn decode(bytes: &[u8], enc: Encoding) -> String {
     }
 }
 
+fn bom(enc: Encoding) -> &'static [u8] {
+    match enc {
+        Encoding::Utf8 => &[0xEF, 0xBB, 0xBF],
+        Encoding::Utf16Le => &[0xFF, 0xFE],
+        Encoding::Utf16Be => &[0xFE, 0xFF],
+        _ => &[],
+    }
+}
+
+/// Does `bytes` start with the byte order mark that [`decode`] drops?
+pub fn has_bom(bytes: &[u8], enc: Encoding) -> bool {
+    !bom(enc).is_empty() && bytes.starts_with(bom(enc))
+}
+
+/// How many bytes at the end of `bytes` are the start of a character whose
+/// rest may still arrive.
+pub fn incomplete(bytes: &[u8], enc: Encoding) -> usize {
+    match enc {
+        Encoding::Utf8 => (1..=bytes.len().min(3))
+            .find(|&n| bytes[bytes.len() - n] & 0xC0 != 0x80)
+            .filter(|&n| {
+                std::str::from_utf8(&bytes[bytes.len() - n..])
+                    .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+            })
+            .unwrap_or(0),
+        Encoding::Utf16Le | Encoding::Utf16Be => {
+            let odd = bytes.len() % 2;
+            let even = &bytes[..bytes.len() - odd];
+            let high = if enc == Encoding::Utf16Le { 1 } else { 0 };
+            let lead = even.len() >= 2 && even[even.len() - 2 + high] & 0xFC == 0xD8;
+            odd + if lead { 2 } else { 0 }
+        }
+        _ => 0,
+    }
+}
+
+/// Does every byte of `bytes` belong to a character?
+pub fn is_valid(bytes: &[u8], enc: Encoding) -> bool {
+    match enc {
+        Encoding::Utf8 => std::str::from_utf8(bytes).is_ok(),
+        Encoding::Utf16Le | Encoding::Utf16Be => {
+            let units = bytes.chunks_exact(2).map(|c| {
+                let u = u16::from_le_bytes([c[0], c[1]]);
+                if enc == Encoding::Utf16Le {
+                    u
+                } else {
+                    u.swap_bytes()
+                }
+            });
+            bytes.len() % 2 == 0 && char::decode_utf16(units).all(|c| c.is_ok())
+        }
+        _ => true,
+    }
+}
+
 /// `charset=` parameter of a Content-Type value.
 pub fn content_type_charset(ct: &str) -> Option<&str> {
     ct.split(';').skip(1).find_map(|p| {
@@ -187,6 +242,37 @@ pub fn sniff_html(bytes: &[u8], content_type: Option<&str>) -> Encoding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text cut anywhere and decoded piece by piece reads as it does whole.
+    #[test]
+    fn decoding_in_pieces() {
+        let text = "a\u{e9}\u{20ac}\u{1f600}z";
+        let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for (enc, bytes) in [
+            (Encoding::Utf8, text.as_bytes()),
+            (Encoding::Utf16Le, &le),
+            (Encoding::Utf16Be, &be),
+        ] {
+            assert!(is_valid(bytes, enc));
+            for i in 0..=bytes.len() {
+                let rest = incomplete(&bytes[..i], enc);
+                let (a, b) = bytes.split_at(i - rest);
+                assert_eq!(decode(a, enc) + &decode(b, enc), text, "{enc:?} at {i}");
+            }
+        }
+        // what can't become a character isn't waited for
+        for bad in [
+            &b"\xff"[..],
+            b"\xc0",
+            b"\xe0\x80",
+            b"\xf5\x80",
+            b"\x80\x80\x80\x80",
+        ] {
+            assert_eq!(incomplete(bad, Encoding::Utf8), 0, "{bad:x?}");
+            assert!(!is_valid(bad, Encoding::Utf8));
+        }
+    }
     #[test]
     fn decoding() {
         assert_eq!(decode(b"caf\xe9 \x80", Encoding::Windows1252), "café €");

@@ -18,8 +18,12 @@ fn percent(p: Progress) -> Option<u64> {
 }
 
 /// Before the screen is taken over: download Chromium if needed, telling
-/// how far it is with `say`, and load it.
-pub fn prepare(say: &dyn Fn(&str)) -> Result<PathBuf, String> {
+/// how far it is with `say`, and load it. With `sandbox`, a machine that
+/// can't have one is told so before the download.
+pub fn prepare(sandbox: bool, say: &dyn Fn(&str)) -> Result<PathBuf, String> {
+    if sandbox {
+        cs_cef::check_sandbox()?;
+    }
     let root = crate::paths::chromium_dir();
     if let Some(dir) = cs_cef::installed(&root) {
         return load(dir);
@@ -46,7 +50,10 @@ pub fn prepare(say: &dyn Fn(&str)) -> Result<PathBuf, String> {
 
 /// While browsing: like [`prepare`], but downloads in the background. Until
 /// that is done this is an error that says how far it is.
-pub fn ready() -> Result<PathBuf, String> {
+pub fn ready(sandbox: bool) -> Result<PathBuf, String> {
+    if sandbox {
+        cs_cef::check_sandbox()?;
+    }
     static DOWNLOAD: Mutex<Option<Result<Progress, String>>> = Mutex::new(None);
     let lock = || DOWNLOAD.lock().unwrap_or_else(|e| e.into_inner());
     let root = crate::paths::chromium_dir();

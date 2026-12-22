@@ -19,6 +19,7 @@ pub struct Args {
     pub dump_png: Option<String>,
     pub dump_console: Option<String>,
     pub dump_boxes: Option<String>,
+    pub dump_text: Option<String>,
     pub dump_layout: Option<String>,
     pub size: (u32, u32),
     pub scale: f32,
@@ -30,6 +31,7 @@ pub struct Args {
     pub no_js: bool,
     #[cfg(feature = "cef")]
     pub install_chromium: bool,
+    pub no_sandbox: bool,
 }
 
 pub const USAGE: &str = "\
@@ -53,10 +55,13 @@ usage: cellsurf [OPTIONS] [URL]
   --no-js                    don't run page JavaScript (native engine)
   --install-chromium         download the Chromium engine now and exit (it is
                              otherwise downloaded when it is first used)
+  --no-sandbox               run Chromium unconfined (only for pages you trust)
   --headless / --no-headless force/forbid Chromium's headless display mode
   --dump-png FILE            render URL headlessly to a PNG and exit
   --dump-console FILE        also (or only) write its console messages, one per line
   --dump-boxes FILE          also (or only) write its element boxes (cs-xdiff's probe)
+  --dump-text FILE           also (or only) write its title, visible link count
+                             and visible text
   --dump-layout FILE         write the native engine's fragment tree for URL
   --size WxH                 viewport for --dump-png (default 1280x800)
   --scale F                  device pixel ratio for --dump-png (default 1)
@@ -87,6 +92,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         dump_png: None,
         dump_console: None,
         dump_boxes: None,
+        dump_text: None,
         dump_layout: None,
         size: (1280, 800),
         scale: 1.0,
@@ -98,6 +104,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         no_js: false,
         #[cfg(feature = "cef")]
         install_chromium: false,
+        no_sandbox: false,
     };
     let mut it = argv.peekable();
     while let Some(arg) = it.next() {
@@ -135,6 +142,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--dump-png" => a.dump_png = Some(val("--dump-png")?),
             "--dump-console" => a.dump_console = Some(val("--dump-console")?),
             "--dump-boxes" => a.dump_boxes = Some(val("--dump-boxes")?),
+            "--dump-text" => a.dump_text = Some(val("--dump-text")?),
             "--dump-layout" => a.dump_layout = Some(val("--dump-layout")?),
             "--size" => a.size = pair(&val("--size")?).ok_or("--size expects WxH")?,
             "--scale" => {
@@ -151,6 +159,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             #[cfg(feature = "cef")]
             "--install-chromium" => a.install_chromium = true,
             "--no-js" => a.no_js = true,
+            "--no-sandbox" => a.no_sandbox = true,
             "--profile" => a.profile = Some(val("--profile")?),
             "--headless" => a.headless = Some(true),
             "--no-headless" => a.headless = Some(false),
@@ -191,7 +200,7 @@ pub fn fixup_url(input: &str) -> String {
     }
     if s.starts_with('/') || s.starts_with("./") || s.starts_with("~/") {
         let path = if let Some(rest) = s.strip_prefix("~/") {
-            format!("{}/{}", std::env::var("HOME").unwrap_or_default(), rest)
+            format!("{}/{rest}", crate::paths::home().display())
         } else if s.starts_with("./") {
             std::env::current_dir()
                 .map(|d| d.join(&s[2..]).to_string_lossy().into_owned())

@@ -509,7 +509,6 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
             | "embed"
             | "object"
             | "video"
-            | "canvas"
             | "hr"
             | "pre"
             | "image"
@@ -520,17 +519,7 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
     }
     if matches!(
         tag,
-        "table"
-            | "td"
-            | "th"
-            | "tr"
-            | "img"
-            | "iframe"
-            | "embed"
-            | "object"
-            | "video"
-            | "canvas"
-            | "image"
+        "table" | "td" | "th" | "tr" | "img" | "iframe" | "embed" | "object" | "video" | "image"
     ) {
         if let Some(h) = a("height").and_then(len) {
             css.push_str(&format!("height: {h};"));
@@ -706,6 +695,18 @@ impl Cascade {
             inline_cache: HashMap::new(),
             container_sizes: HashMap::new(),
         }
+    }
+
+    /// The cascade of a document whose scripts run: `<noscript>` is hidden
+    /// (its content is raw text there and would show as markup).
+    pub fn with_scripting() -> Cascade {
+        let mut c = Cascade::new();
+        c.sheets.push(Sheet {
+            rules: parse_stylesheet("noscript { display: none !important }"),
+            origin: Origin::UserAgent,
+            source: SheetSource::default(),
+        });
+        c
     }
 
     /// Add an author stylesheet. Relative URLs are resolved with

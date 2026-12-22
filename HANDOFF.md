@@ -85,13 +85,25 @@ Stage 6 is done: SVG (§4.6 item 4) and WebP (item 5).**
 test; with Chromium, `cargo test --workspace --release` adds cs-cef's one
 unit test. §1.10 has the per-crate counts.
 
-**test262** (test262 `91c70759`): **99.0%** of 42,326 runnable
-files, 0 crashes, 0 timeouts.
-- built-ins 99.5%, language 98.7%, annexB 98.7%;
-- module-code 98.9%, top-level-await 98.4%, dynamic-import 98.7%;
-- eval-code (direct and indirect) 100%, `with` 100%, statement completion
-  values complete;
-- BigInt: 1,150 of the 1,154 files tagged `BigInt` pass.
+**test262** (test262 `91c70759`): **99.9%** of 42,345 runnable files, 50
+failing, 0 crashes, 0 timeouts (2026-12-22). Every failing file and its
+cause: `crates/kelp/test262/FAILURES.md`. Skipped features, by how much
+real sites use them:
+
+1. `regexp-duplicate-named-groups`: a syntax error kills the whole script.
+2. `json-parse-with-source`, `iterator-includes`, `Iterator.prototype.join`,
+   `iterator-chunking`, `joint-iteration`, `await-dictionary`: new library
+   methods that pages still feature-test.
+3. `SharedArrayBuffer`/`Atomics`: needs cross-origin isolation; rare.
+4. `Temporal`: new; most sites still use `Date`.
+5. `caller`, `IsHTMLDDA` (`document.all`), `cross-realm`: old pages and
+   iframes.
+6. `tail-call-optimization`, `decorators`, `ShadowRealm`, `import defer`,
+   source-phase imports, `import` text/bytes, immutable ArrayBuffer:
+   little or no use.
+
+`Intl` is partial (en-US only; no `Locale`, `DisplayNames`,
+`DurationFormat`), which matters more to real pages than any of the above.
 
 ---
 
@@ -178,8 +190,8 @@ git checkout claude/friendly-dirac-656yjf
 - The download honours `HTTPS_PROXY` and the system's certificates.
 - To build the native engine only, with no Chromium at all:
   `cargo build --release --no-default-features`.
-- The CEF engine runs with `--no-sandbox` (required as root in containers);
-  this is documented in `crates/cs-cef/README.md`.
+- The CEF engine runs in Chromium's sandbox, which root can't have: as root
+  in a container pass `--no-sandbox` (the e2e tests do). It is documented in `crates/cs-cef/README.md`.
 
 ### 1.6 test262 (JavaScript conformance suite)
 
@@ -1277,8 +1289,8 @@ has every cause):
     costs a few extra microtask ticks over the spec (the async helper's own
     promise is awaited), which no test262 file observes.
 - **Bigger features**, skipped by the runner via `UNSUPPORTED_FEATURES` in
-  `crates/kelp/src/bin/test262.rs`: SharedArrayBuffer, Atomics, Temporal,
-  Intl. Remove a feature from that list when you implement it.
+  `crates/kelp/src/bin/test262.rs` (ranked in section 0). Remove a feature
+  from that list when you implement it.
 
 After each round, regenerate and commit the results:
 
@@ -1453,7 +1465,7 @@ development.
 ## 6. Facts learned along the way
 
 - **CEF in containers:**
-  - Chromium needs `--no-sandbox` as root;
+  - Chromium needs `--no-sandbox` as root (cellsurf's option of that name);
   - without a display it runs with `ozone-platform=headless`;
   - its child processes inherit stdout/stderr, so cellsurf redirects both
     to the log before starting CEF, to keep the screen clean.

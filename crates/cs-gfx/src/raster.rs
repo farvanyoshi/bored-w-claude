@@ -43,9 +43,39 @@ pub enum FillRule {
     EvenOdd,
 }
 
+/// The raster work of `polys` inside `clip`: the visible area of their
+/// bounds plus the rows each edge crosses. Callers that draw what a page
+/// asks for refuse a shape whose work is out of proportion.
+pub fn work(polys: &[Poly], clip: Rect) -> u64 {
+    let (cy0, cy1) = (clip.y as f32, clip.bottom() as f32);
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut rows = 0u64;
+    for p in polys {
+        for (i, &(x, y)) in p.iter().enumerate() {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            let (_, ny) = p[(i + 1) % p.len()];
+            let (a, b) = (y.min(ny).max(cy0), y.max(ny).min(cy1));
+            rows += (b - a).max(0.0) as u64 + 1;
+        }
+    }
+    let w = (x1.min(clip.right() as f32) - x0.max(clip.x as f32)).max(0.0) as u64 + 1;
+    let h = (y1.min(cy1) - y0.max(cy0)).max(0.0) as u64 + 1;
+    rows.saturating_add(w.saturating_mul(h))
+}
+
 /// The coverage of `polys` inside `clip`; `None` if nothing is covered
 /// (or there is nothing to cover).
 pub fn coverage(polys: &[Poly], rule: FillRule, clip: Rect) -> Option<Mask> {
+    coverage_spans(polys, rule, clip).map(|(m, _)| m)
+}
+
+/// The columns of a mask's row that may be covered, `start..end` from the
+/// mask's left edge; the row is zero outside them.
+pub type Span = (u32, u32);
+
+/// [`coverage`], with the span of every row, so a long thin diagonal costs
+/// its length and not its bounding box.
+pub fn coverage_spans(polys: &[Poly], rule: FillRule, clip: Rect) -> Option<(Mask, Vec<Span>)> {
     if clip.is_empty() {
         return None;
     }
@@ -81,6 +111,7 @@ pub fn coverage(polys: &[Poly], rule: FillRule, clip: Rect) -> Option<Mask> {
     let (w, h) = (rect.w as usize, rect.h as usize);
     let stride = w + 2;
     let mut acc = vec![0.0f32; stride * h];
+    let mut spans: Vec<Span> = vec![(u32::MAX, 0); h];
     let (ox, oy) = (rect.x as f32, rect.y as f32);
     for p in polys {
         if p.len() < 3 || p.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
@@ -92,6 +123,7 @@ pub fn coverage(polys: &[Poly], rule: FillRule, clip: Rect) -> Option<Mask> {
             let (bx, by) = p[(i + 1) % n];
             edge(
                 &mut acc,
+                &mut spans,
                 stride,
                 w,
                 h,
@@ -103,8 +135,15 @@ pub fn coverage(polys: &[Poly], rule: FillRule, clip: Rect) -> Option<Mask> {
     let mut cov = vec![0u8; w * h];
     let mut any = false;
     for y in 0..h {
-        let row = &acc[y * stride..y * stride + w];
-        let out = &mut cov[y * w..(y + 1) * w];
+        // past the last cell an edge touched the sum is back to zero
+        let (a, b) = (spans[y].0 as usize, (spans[y].1 as usize).min(w));
+        if a >= b {
+            spans[y] = (0, 0);
+            continue;
+        }
+        spans[y].1 = b as u32;
+        let row = &acc[y * stride + a..y * stride + b];
+        let out = &mut cov[y * w + a..y * w + b];
         let mut sum = 0.0f32;
         for (o, &a) in out.iter_mut().zip(row) {
             sum += a;
@@ -114,7 +153,7 @@ pub fn coverage(polys: &[Poly], rule: FillRule, clip: Rect) -> Option<Mask> {
             *o = v;
         }
     }
-    any.then_some(Mask { rect, cov })
+    any.then_some((Mask { rect, cov }, spans))
 }
 
 fn clamp(v: f32) -> f32 {
@@ -136,8 +175,17 @@ fn fold(sum: f32, rule: FillRule) -> f32 {
     }
 }
 
-/// Add one edge's area to `acc` (coordinates relative to the buffer).
-fn edge(acc: &mut [f32], stride: usize, w: usize, h: usize, p0: (f32, f32), p1: (f32, f32)) {
+/// Add one edge's area to `acc` (coordinates relative to the buffer) and
+/// widen the spans of the rows it crosses.
+fn edge(
+    acc: &mut [f32],
+    spans: &mut [Span],
+    stride: usize,
+    w: usize,
+    h: usize,
+    p0: (f32, f32),
+    p1: (f32, f32),
+) {
     if p0.1 == p1.1 {
         return;
     }
@@ -170,6 +218,9 @@ fn edge(acc: &mut [f32], stride: usize, w: usize, h: usize, p0: (f32, f32), p1: 
         let a_i = a_floor as usize;
         let b_ceil = b.ceil();
         let b_i = b_ceil as usize;
+        let sp = &mut spans[y];
+        sp.0 = sp.0.min(a_i as u32);
+        sp.1 = sp.1.max(b_i.max(a_i + 1) as u32 + 1);
         if b_i <= a_i + 1 {
             let xmf = 0.5 * (a + b) - a_floor;
             acc[line + a_i] += d - d * xmf;
@@ -320,6 +371,27 @@ mod tests {
         // degenerate: fewer than three points, zero area
         assert!(coverage(&[vec![(1.0, 1.0), (5.0, 5.0)]], FillRule::NonZero, clip).is_none());
         assert!(coverage(&[rect(3.0, 3.0, 0.0, 9.0)], FillRule::NonZero, clip).is_none());
+    }
+
+    #[test]
+    fn spans_hold_every_covered_pixel() {
+        let clip = Rect::new(10, 0, 60, 80);
+        let shapes = [
+            vec![star()],
+            vec![vec![(0.0, 0.0), (90.0, 79.0), (90.0, 80.0), (0.0, 1.0)]],
+            vec![rect(-5.0, 3.0, 200.0, 4.5), rect(30.5, 20.0, 1.0, 9.0)],
+        ];
+        for polys in shapes {
+            let (m, spans) = coverage_spans(&polys, FillRule::NonZero, clip).unwrap();
+            assert_eq!(spans.len(), m.rect.h as usize);
+            for (y, &(a, b)) in spans.iter().enumerate() {
+                assert!(b as i32 <= m.rect.w);
+                for x in 0..m.rect.w as u32 {
+                    let v = m.cov[y * m.rect.w as usize + x as usize];
+                    assert!(v == 0 || (a..b).contains(&x), "({x}, {y}) outside {a}..{b}");
+                }
+            }
+        }
     }
 
     #[test]

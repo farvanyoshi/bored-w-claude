@@ -164,13 +164,23 @@ fn last_index_of(vm: &mut Vm, c: &Call) -> JsResult {
     ))
 }
 
+/// IsRegExp (7.2.8): a `Symbol.match` property wins over the internal slot.
+fn is_regexp(vm: &mut Vm, v: &Value) -> Result<bool, Value> {
+    let Value::Obj(o) = v else {
+        return Ok(false);
+    };
+    let m = vm.get(v, &PropKey::Sym(vm.sym.match_.clone()))?;
+    if !m.is_undefined() {
+        return Ok(crate::vm::truthy(&m));
+    }
+    Ok(matches!(vm.heap.get(*o).kind, Kind::RegExp(_)))
+}
+
 fn reject_regexp(vm: &mut Vm, v: &Value, name: &str) -> Result<(), Value> {
-    if let Value::Obj(o) = v {
-        if matches!(vm.heap.get(*o).kind, Kind::RegExp(_)) {
-            return vm.type_error(format!(
-                "First argument to String.prototype.{name} must not be a regular expression"
-            ));
-        }
+    if is_regexp(vm, v)? {
+        return vm.type_error(format!(
+            "First argument to String.prototype.{name} must not be a regular expression"
+        ));
     }
     Ok(())
 }
@@ -411,14 +421,17 @@ fn split(vm: &mut Vm, c: &Call) -> JsResult {
     };
     let sepv = c.arg(0);
     let mut out: Vec<Value> = Vec::new();
+    if sepv.is_undefined() {
+        if lim != 0 {
+            out.push(Value::Str(s));
+        }
+        return Ok(Value::Obj(vm.new_array(out)));
+    }
+    // ToString(separator) happens before the limit-zero early exit.
+    let sep = vm.to_string(&sepv)?;
     if lim == 0 {
         return Ok(Value::Obj(vm.new_array(out)));
     }
-    if sepv.is_undefined() {
-        out.push(Value::Str(s));
-        return Ok(Value::Obj(vm.new_array(out)));
-    }
-    let sep = vm.to_string(&sepv)?;
     let u = s.units();
     if sep.is_empty() {
         for i in 0..u.len().min(lim as usize) {
@@ -536,13 +549,14 @@ fn replace_impl(vm: &mut Vm, c: &Call, all: bool) -> JsResult {
         return vm.type_error("String.prototype.replace called on null or undefined");
     }
     let pat = c.arg(0);
-    if all {
-        if let Value::Obj(o) = &pat {
-            if let Kind::RegExp(r) = &vm.heap.get(*o).kind {
-                if !r.flags.to_rust().contains('g') {
-                    return vm.type_error("replaceAll must be called with a global RegExp");
-                }
-            }
+    if all && is_regexp(vm, &pat)? {
+        let flags = vm.get_str(&pat, "flags")?;
+        if flags.is_nullish() {
+            return vm.type_error("replaceAll: searchValue flags must not be null or undefined");
+        }
+        let flags = vm.to_string(&flags)?;
+        if !flags.units().contains(&(b'g' as u16)) {
+            return vm.type_error("replaceAll must be called with a global RegExp");
         }
     }
     let sym = vm.sym.replace.clone();
@@ -675,26 +689,15 @@ fn search(vm: &mut Vm, c: &Call) -> JsResult {
     regexp_delegate(vm, c, s, "search", "")
 }
 
-fn collation_key(c: char) -> (String, u8) {
-    let base: String = c.to_lowercase().collect();
-    (base, if c.is_uppercase() { 1 } else { 0 })
-}
-
 fn locale_compare(vm: &mut Vm, c: &Call) -> JsResult {
-    let a = this_str(vm, c, "localeCompare")?.to_rust();
-    let b = vm.to_string(&c.arg(0))?.to_rust();
-    let ka: Vec<(String, u8)> = a.chars().map(collation_key).collect();
-    let kb: Vec<(String, u8)> = b.chars().map(collation_key).collect();
-    let base_a: Vec<&String> = ka.iter().map(|k| &k.0).collect();
-    let base_b: Vec<&String> = kb.iter().map(|k| &k.0).collect();
-    let ord = base_a
-        .cmp(&base_b)
-        .then_with(|| ka.iter().map(|k| k.1).cmp(kb.iter().map(|k| k.1)));
-    Ok(Value::Num(match ord {
-        std::cmp::Ordering::Less => -1.0,
-        std::cmp::Ordering::Equal => 0.0,
-        std::cmp::Ordering::Greater => 1.0,
-    }))
+    let a = this_str(vm, c, "localeCompare")?;
+    let b = vm.to_string(&c.arg(0))?;
+    if !c.arg(1).is_undefined() || !c.arg(2).is_undefined() {
+        let args = [Value::Str(a), Value::Str(b), c.arg(1), c.arg(2)];
+        return super::intl::delegate(vm, "compare", &args);
+    }
+    let ord = super::intl::collate(a.units(), b.units(), false, 3, false, false, "");
+    Ok(Value::Num(f64::from(ord as i8)))
 }
 
 fn normalize(vm: &mut Vm, c: &Call) -> JsResult {
@@ -770,8 +773,8 @@ pub fn install(vm: &mut Vm) {
     let te = vm.method(sp, "trimEnd", 0, trim_end);
     vm.hidden(sp, "trimLeft", Value::Obj(ts));
     vm.hidden(sp, "trimRight", Value::Obj(te));
-    vm.method(sp, "padStart", 2, pad_start);
-    vm.method(sp, "padEnd", 2, pad_end);
+    vm.method(sp, "padStart", 1, pad_start);
+    vm.method(sp, "padEnd", 1, pad_end);
     vm.method(sp, "repeat", 1, repeat);
     vm.method(sp, "concat", 1, concat);
     vm.method(sp, "split", 2, split);
