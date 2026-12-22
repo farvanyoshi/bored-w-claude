@@ -569,31 +569,45 @@ impl TabCore {
         p.paint_dirty = true;
     }
 
+    /// Save a response the engine doesn't show; the page that says so.
     fn download(&mut self, r: &cs_net::http::Response) -> String {
-        let dir = self.shared.opts.download_dir.clone();
-        let mut name = r.url.file_name();
-        if name.is_empty() {
-            name = "download".into();
-        }
-        let _ = std::fs::create_dir_all(&dir);
-        let mut path = dir.join(&name);
-        let mut k = 1;
-        while path.exists() && k < 1000 {
-            path = dir.join(format!("{k}-{name}"));
-            k += 1;
-        }
-        let ok = std::fs::write(&path, &r.body).is_ok();
-        let path_s = path.display().to_string();
+        use cs_net::download;
+        let saved = download::save(
+            &self.shared.opts.download_dir,
+            &download::name_for(r),
+            &r.body,
+        );
+        let (url, size) = (r.url.to_string(), r.body.len());
+        let (path, text) = match &saved {
+            Ok(p) => {
+                let path = p.display().to_string();
+                let text = format!(
+                    "Saved <code>{}</code> ({size} bytes, {}) to <code>{}</code>.",
+                    esc(&url),
+                    esc(&r.mime()),
+                    esc(&path)
+                );
+                (path, text)
+            }
+            Err(e) => (
+                String::new(),
+                format!(
+                    "Could not save <code>{}</code>: {}",
+                    esc(&url),
+                    esc(&e.to_string())
+                ),
+            ),
+        };
         self.events.push(TabEvent::Download(DownloadInfo {
             id: 1,
-            url: r.url.to_string(),
-            path: path_s.clone(),
-            received: r.body.len() as i64,
-            total: r.body.len() as i64,
-            complete: ok,
-            canceled: !ok,
+            url,
+            path,
+            received: size as i64,
+            total: size as i64,
+            complete: saved.is_ok(),
+            canceled: saved.is_err(),
         }));
-        path_s
+        format!("<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>{text}</p>")
     }
 
     fn finish_nav(&mut self, (_, res): FetchResult) {
@@ -602,9 +616,9 @@ impl TabCore {
             Ok(r) => {
                 let mime = r.mime();
                 let url = r.url.clone();
-                let html = if mime.is_empty()
-                    || mime == "text/html"
-                    || mime == "application/xhtml+xml"
+                let html = if cs_net::download::is_attachment(&r) {
+                    self.download(&r)
+                } else if mime.is_empty() || mime == "text/html" || mime == "application/xhtml+xml"
                 {
                     r.text()
                 } else if mime.starts_with("image/") {
@@ -616,8 +630,7 @@ impl TabCore {
                 {
                     format!("<!doctype html><pre style=\"white-space:pre-wrap;word-wrap:break-word;margin:8px\">{}</pre>", esc(&r.text()))
                 } else {
-                    let path = self.download(&r);
-                    format!("<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>Saved <code>{}</code> ({} bytes, {}) to <code>{}</code>.</p>", esc(&url.to_string()), r.body.len(), esc(&mime), esc(&path))
+                    self.download(&r)
                 };
                 (url, html)
             }
