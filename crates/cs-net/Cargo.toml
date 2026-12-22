@@ -1,6 +1,6 @@
 [package]
 name = "cs-net"
-description = "From-scratch networking for the native engine: URLs, HTTP/1.1, cookies, proxies, charsets"
+description = "From-scratch networking for the native engine: URLs, HTTP/1.1 and HTTP/2, HTTP cache, cookies, proxies, charsets"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,8 +1,11 @@
 //! # cs-net — networking for the native engine, written from scratch
 //!
 //! * [`url`]: WHATWG-style URL parsing/resolution, percent-encoding, IDNA
-//! * [`http`]: HTTP/1.1 client (keep-alive pool, chunked, gzip/deflate,
-//!   redirects, cookies, CONNECT proxies) plus data:/file:/about: loading
+//! * [`http`]: HTTP client (HTTP/1.1 with a keep-alive pool, HTTP/2, content
+//!   codings, redirects, cookies, CONNECT proxies) plus data:/file:/about:
+//!   loading
+//! * [`hpack`]: HTTP/2's header compression
+//! * [`cache`]: the HTTP cache (in memory)
 //! * [`cookies`]: cookie jar (RFC 6265 subset)
 //! * [`charset`]: UTF-8 / UTF-16 / windows-1252 / ISO-8859-15 decoding and
 //!   sniffing
@@ -14,16 +17,20 @@
 //! certificates are loaded from the system bundle by [`tls`].
 
 pub mod blob;
+pub mod cache;
 pub mod charset;
 pub mod cookies;
 pub mod data;
 pub mod fetch;
+mod h2;
+pub mod hpack;
 pub mod http;
 pub mod proxy;
 pub mod stream;
 pub mod tls;
 pub mod url;
 
+pub use cache::CacheMode;
 pub use http::{Client, Headers, NetError, Request, Response};
 pub use url::Url;
 

@@ -92,7 +92,7 @@ A container that moved gets a `scroll` event that does not bubble.
 | the parser waiting for a blocking script | 15 s, then the script is skipped | `tab/scripting.rs` `SCRIPT_TIMEOUT` |
 | style sheets holding back the first render | 3 s | `page.rs` `BLOCKING_TIMEOUT` |
 | style sheets / images per page | 120 / 400 | `page.rs` `MAX_SHEETS`, `MAX_IMAGES` |
-| script requests at once per page | 64, 6 per origin; more wait, and beyond 1024 they fail | `js/requests.rs` |
+| script requests at once per page | 64; more wait, and beyond 1024 they fail (cs-net limits the connections to one server) | `js/requests.rs` |
 | a response body the script isn't reading | 1 MiB is read ahead | `js/requests.rs` `READ_AHEAD` |
 | `<a download>` at once | 10 | `tab.rs` `MAX_DOWNLOADS` |
 | a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |

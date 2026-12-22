@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use cs_codec::inflate_stream::{Format, InflateStream};
 
-use crate::http::{decode_body, Client, Conn, ErrorKind, Headers, NetError, PoolKey};
-use crate::http::{Request, Response};
+use crate::h2;
+use crate::http::{codings, decode_body, Begun, Client, Conn, ErrorKind, Headers, NetError};
+use crate::http::{Request, Response, Store, Wire};
 
 /// How long the head of a streamed response may take (servers hold requests
 /// open until they have something to say: long polling).
@@ -24,15 +25,30 @@ pub struct Cancel(Arc<Mutex<Target>>);
 #[derive(Default)]
 struct Target {
     canceled: bool,
-    socket: Option<TcpStream>,
+    stop: Option<Stop>,
+}
+
+/// What ends a request.
+pub(crate) enum Stop {
+    /// Closing its connection.
+    Socket(TcpStream),
+    /// Resetting its stream.
+    Http2(Arc<h2::Connection>, u32),
 }
 
 impl Cancel {
     pub fn cancel(&self) {
-        let mut t = crate::lock(&self.0);
-        t.canceled = true;
-        if let Some(s) = t.socket.take() {
-            let _ = s.shutdown(Shutdown::Both);
+        let stop = {
+            let mut t = crate::lock(&self.0);
+            t.canceled = true;
+            t.stop.take()
+        };
+        match stop {
+            Some(Stop::Socket(s)) => {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+            Some(Stop::Http2(conn, id)) => conn.cancel(id),
+            None => {}
         }
     }
 
@@ -40,18 +56,18 @@ impl Cancel {
         crate::lock(&self.0).canceled
     }
 
-    /// From now on `cancel` closes this connection.
-    pub(crate) fn attach(&self, conn: &Conn) -> Result<(), NetError> {
+    /// What `cancel` does from now on.
+    pub(crate) fn attach(&self, stop: Stop) -> Result<(), NetError> {
         let mut t = crate::lock(&self.0);
         if t.canceled {
             return Err(NetError::new(ErrorKind::Io, "canceled"));
         }
-        t.socket = conn.socket().try_clone().ok();
+        t.stop = Some(stop);
         Ok(())
     }
 
     fn detach(&self) {
-        crate::lock(&self.0).socket = None;
+        crate::lock(&self.0).stop = None;
     }
 }
 
@@ -72,14 +88,14 @@ pub(crate) struct Framed {
 }
 
 impl Framed {
-    pub(crate) fn new(req: &Request, resp: &Response) -> Result<Framed, NetError> {
+    pub(crate) fn new(req: &Request, status: u16, headers: &Headers, version11: bool) -> Framed {
         let has = |name: &str, what: &str| {
-            resp.headers
+            headers
                 .get(name)
                 .is_some_and(|v| v.to_ascii_lowercase().contains(what))
         };
-        let length = resp.headers.get("content-length");
-        let framing = if req.method == "HEAD" || matches!(resp.status, 204 | 304) {
+        let length = headers.get("content-length");
+        let framing = if req.method == "HEAD" || matches!(status, 204 | 304) {
             Framing::Done
         } else if has("transfer-encoding", "chunked") {
             Framing::Chunked(0, false)
@@ -88,8 +104,12 @@ impl Framed {
         } else {
             Framing::Close
         };
-        let keep = !has("connection", "close") && !matches!(framing, Framing::Close);
-        Ok(Framed { framing, keep })
+        let close = match headers.get("connection") {
+            Some(_) => has("connection", "close"),
+            None => !version11,
+        };
+        let keep = !close && !matches!(framing, Framing::Close);
+        Framed { framing, keep }
     }
 
     /// The body's size, when the head gave it.
@@ -158,20 +178,18 @@ enum Coding {
     Whole(Headers, Vec<u8>),
 }
 
-struct Wire {
-    client: Arc<Client>,
-    conn: Conn,
-    key: PoolKey,
-    framed: Framed,
-    cancel: Cancel,
-}
-
 /// The body of a response from [`Client::open`].
 pub struct Body {
+    client: Arc<Client>,
     wire: Option<Box<Wire>>,
+    cancel: Cancel,
     coding: Coding,
-    /// A body that was there at once (`data:`, `file:`, `blob:`).
-    ready: Vec<u8>,
+    /// Bytes to hand out: a body that was there at once, or one decoded as
+    /// a whole.
+    ready: Arc<Vec<u8>>,
+    at: usize,
+    /// The response goes into the cache with the bytes read so far.
+    store: Option<(Box<Store>, Vec<u8>)>,
 }
 
 impl Client {
@@ -183,52 +201,77 @@ impl Client {
         req: &Request,
         cancel: &Cancel,
     ) -> Result<(Response, Body), NetError> {
+        let body = |ready| Body {
+            client: self.clone(),
+            wire: None,
+            cancel: cancel.clone(),
+            coding: Coding::Identity,
+            ready,
+            at: 0,
+            store: None,
+        };
         if !matches!(req.url.scheme.as_str(), "http" | "https") {
             let mut head = self.send_once(req)?;
-            let body = Body {
-                wire: None,
-                coding: Coding::Identity,
-                ready: std::mem::take(&mut head.body),
-            };
-            return Ok((head, body));
+            let ready = Arc::new(std::mem::take(&mut head.body));
+            return Ok((head, body(ready)));
         }
-        let (conn, key, head) = self.exchange(req, cancel, HEAD_PATIENCE)?;
+        let mut req = req.clone();
+        if !req.headers.has("accept-encoding") {
+            // only what can be decoded as it arrives
+            req.headers.set("Accept-Encoding", "gzip, deflate");
+        }
+        let (head, mut wire, store) = match self.begin(&req, cancel, HEAD_PATIENCE)? {
+            Begun::Stored(head, bytes) => {
+                return Ok((head.response(&req.url, Vec::new()), body(bytes)))
+            }
+            Begun::Wire(head, wire, store) => (head, wire, store),
+        };
         // a stream may be silent for as long as it likes
-        conn.set_read_timeout(None);
-        let framed = Framed::new(req, &head)?;
-        let coding = head.headers.get("content-encoding").unwrap_or("").trim();
-        let coding = match coding.to_ascii_lowercase().as_str() {
-            "" | "identity" => Coding::Identity,
-            "gzip" | "x-gzip" => {
+        wire.set_patience(None);
+        let coding = match &codings(&head.headers)?[..] {
+            [] => Coding::Identity,
+            [c] if c == "gzip" || c == "x-gzip" => {
                 Coding::Inflate(Box::new(InflateStream::new(Format::Gzip)), "gzip")
             }
-            "deflate" => {
+            [c] if c == "deflate" => {
                 Coding::Inflate(Box::new(InflateStream::new(Format::ZlibOrRaw)), "deflate")
             }
             _ => Coding::Whole(head.headers.clone(), Vec::new()),
         };
         let body = Body {
-            wire: Some(Box::new(Wire {
-                client: self.clone(),
-                conn,
-                key,
-                framed,
-                cancel: cancel.clone(),
-            })),
+            wire: Some(wire),
             coding,
-            ready: Vec::new(),
+            store: store.map(|s| (s, Vec::new())),
+            ..body(Arc::default())
         };
-        Ok((head, body))
+        Ok((head.response(&req.url, Vec::new()), body))
     }
 }
 
 impl Body {
     /// The next piece of the decoded body; None at its end.
     pub fn read(&mut self) -> Result<Option<Vec<u8>>, NetError> {
+        let piece = self.decoded()?;
+        match (&piece, &mut self.store) {
+            (Some(p), Some(s)) if s.1.len() + p.len() <= crate::cache::MAX_ENTRY => {
+                s.1.extend_from_slice(p);
+            }
+            (Some(_), store) => *store = None,
+            (None, store) => {
+                if let Some(s) = store.take() {
+                    self.client.store(*s.0, Arc::new(s.1));
+                }
+            }
+        }
+        Ok(piece)
+    }
+
+    fn decoded(&mut self) -> Result<Option<Vec<u8>>, NetError> {
         loop {
-            if !self.ready.is_empty() {
-                let rest = self.ready.split_off(self.ready.len().min(CHUNK));
-                return Ok(Some(std::mem::replace(&mut self.ready, rest)));
+            if self.at < self.ready.len() {
+                let from = self.at;
+                self.at = self.ready.len().min(from + CHUNK);
+                return Ok(Some(self.ready[from..self.at].to_vec()));
             }
             if let Coding::Inflate(z, name) = &mut self.coding {
                 let v = z.read(CHUNK).map_err(|e| bad_data(name, e))?;
@@ -236,29 +279,33 @@ impl Body {
                     return Ok(Some(v));
                 }
             }
-            let Some(w) = &mut self.wire else {
+            let Some(wire) = &mut self.wire else {
                 return Ok(None);
             };
-            match w.framed.next(&mut w.conn)? {
+            let limit = self.client.max_body;
+            match wire.next()? {
                 Some(piece) => match &mut self.coding {
                     Coding::Identity => return Ok(Some(piece)),
                     Coding::Inflate(z, _) => z.feed(&piece),
                     Coding::Whole(_, all) => {
-                        if all.len() + piece.len() > w.client.max_body {
+                        if all.len() + piece.len() > limit {
                             return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
                         }
                         all.extend_from_slice(&piece);
                     }
                 },
                 None => {
-                    let limit = w.client.max_body;
-                    self.release();
+                    self.cancel.detach();
+                    if let Some(w) = self.wire.take() {
+                        w.release();
+                    }
                     match &mut self.coding {
                         Coding::Identity => {}
                         Coding::Inflate(z, _) if z.is_empty() => {}
                         Coding::Inflate(z, name) => z.finish().map_err(|e| bad_data(name, e))?,
                         Coding::Whole(headers, all) => {
-                            self.ready = decode_body(headers, std::mem::take(all), limit)?;
+                            let all = decode_body(headers, std::mem::take(all), limit)?;
+                            (self.ready, self.at) = (Arc::new(all), 0);
                         }
                     }
                 }
@@ -269,21 +316,10 @@ impl Body {
     /// Read past what is left if that is little, so that the connection can
     /// be used again; else close it.
     pub fn discard(mut self) {
-        let short = |w: &Wire| w.framed.length().is_some_and(|n| n <= CHUNK);
-        if self.wire.as_deref().is_some_and(short) {
-            self.coding = Coding::Identity;
-            if let Some(w) = &self.wire {
-                w.conn.set_read_timeout(Some(Duration::from_secs(5)));
-            }
-            while let Ok(Some(_)) = self.read() {}
-        }
-    }
-
-    fn release(&mut self) {
-        if let Some(w) = self.wire.take() {
-            w.cancel.detach();
-            if w.framed.reusable() {
-                w.client.keep(w.key, w.conn);
+        if let Some(w) = &mut self.wire {
+            if w.left().is_some_and(|n| n <= CHUNK) {
+                w.set_patience(Some(Duration::from_secs(5)));
+                while let Ok(Some(_)) = self.read() {}
             }
         }
     }

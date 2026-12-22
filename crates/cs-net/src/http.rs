@@ -1,18 +1,21 @@
-//! HTTP/1.1 client: keep-alive connection pool, chunked transfer coding,
-//! gzip/deflate content coding, redirects, cookies, proxies (CONNECT
-//! tunnels and absolute-form requests), plus `data:`, `blob:`, `file:` and
+//! The HTTP client: HTTP/2 where the server offers it (see `h2.rs`)
+//! and HTTP/1.1 with keep-alive connections elsewhere, a cache
+//! ([`crate::cache`]), content codings, redirects, cookies, proxies
+//! (CONNECT tunnels and absolute-form requests), plus `data:`, `blob:`, `file:` and
 //! `about:` URLs so callers can load any resource the same way.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::blob::Blobs;
+use crate::cache::{self, Cache, CacheMode};
 use crate::cookies::CookieJar;
+use crate::h2;
 use crate::proxy::{ProxyAddr, ProxyConfig};
-use crate::stream::{Cancel, Framed};
+use crate::stream::{Cancel, Framed, Stop};
 use crate::url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +102,11 @@ pub struct Request {
     /// With `with_cookies`: only while the URL (after redirects) has this
     /// origin (fetch's `credentials: "same-origin"`).
     pub cookie_origin: Option<String>,
+    /// How the cache is used.
+    pub cache: CacheMode,
+    /// The origin of the page the request is for, whose cached responses it
+    /// may use; `None` for a page itself (each origin has its own).
+    pub partition: Option<String>,
 }
 
 impl Request {
@@ -111,6 +119,8 @@ impl Request {
             follow_redirects: true,
             with_cookies: true,
             cookie_origin: None,
+            cache: CacheMode::Default,
+            partition: None,
         }
     }
 
@@ -190,7 +200,7 @@ impl Response {
 
 // ---------------------------------------------------------------- streams
 
-pub(crate) enum Stream {
+enum Stream {
     Plain(TcpStream),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
 }
@@ -223,11 +233,13 @@ impl Write for Stream {
     }
 }
 
-/// A connection with a read buffer.
+/// An HTTP/1.1 connection with a read buffer.
 pub(crate) struct Conn {
-    pub(crate) stream: Stream,
+    stream: Stream,
     buf: Vec<u8>,
     pos: usize,
+    /// When it was last put in the pool.
+    since: Instant,
 }
 
 impl Conn {
@@ -236,6 +248,7 @@ impl Conn {
             stream,
             buf: Vec::with_capacity(16 * 1024),
             pos: 0,
+            since: Instant::now(),
         }
     }
 
@@ -251,7 +264,7 @@ impl Conn {
     }
 
     /// Read up to and including CRLF CRLF (the response head).
-    pub(crate) fn read_head(&mut self) -> Result<Vec<u8>, NetError> {
+    fn read_head(&mut self) -> Result<Vec<u8>, NetError> {
         loop {
             if let Some(i) = self.buf[self.pos..]
                 .windows(4)
@@ -261,7 +274,7 @@ impl Conn {
                 self.pos += i + 4;
                 return Ok(head);
             }
-            if self.buf.len() - self.pos > 128 * 1024 {
+            if self.buf.len() - self.pos > MAX_HEAD {
                 return Err(NetError::new(
                     ErrorKind::Protocol,
                     "response head too large",
@@ -310,13 +323,6 @@ impl Conn {
         Ok(self.buf[self.pos - n..self.pos].to_vec())
     }
 
-    fn send(&mut self, parts: &[&[u8]]) -> Result<(), NetError> {
-        for p in parts {
-            self.stream.write_all(p).map_err(io_err)?;
-        }
-        self.stream.flush().map_err(io_err)
-    }
-
     pub(crate) fn socket(&self) -> &TcpStream {
         match &self.stream {
             Stream::Plain(s) => s,
@@ -331,8 +337,16 @@ impl Conn {
 
 /// Longest line accepted in a chunked body (chunk sizes and trailers).
 const MAX_LINE: usize = 8 * 1024;
+/// Largest response head (HTTP/2: header list) accepted.
+pub(crate) const MAX_HEAD: usize = 128 * 1024;
 /// Interim (1xx) responses accepted before the final one.
-const MAX_INTERIM: usize = 32;
+pub(crate) const MAX_INTERIM: usize = 32;
+/// Content codings accepted on one response.
+const MAX_CODINGS: usize = 4;
+/// HTTP/1.1 connections to one server at a time.
+const MAX_PER_HOST: usize = 6;
+/// An idle HTTP/1.1 connection is dropped after this long.
+const IDLE: Duration = Duration::from_secs(90);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PoolKey {
@@ -341,15 +355,171 @@ pub(crate) struct PoolKey {
     port: u16,
 }
 
+/// The connections to one server.
+#[derive(Default)]
+struct Host {
+    idle: Vec<Conn>,
+    /// HTTP/1.1 connections in use or being made.
+    active: usize,
+    h2: Option<Arc<h2::Connection>>,
+    /// The first connection is being made: it will tell which protocol the
+    /// server speaks.
+    asking: bool,
+    /// It speaks HTTP/1.1.
+    http1: bool,
+    /// It asked not to be spoken to in HTTP/2.
+    refuses_h2: bool,
+}
+
+/// The connections of a [`Client`].
+#[derive(Default)]
+pub(crate) struct Pool {
+    hosts: Mutex<HashMap<PoolKey, Host>>,
+    /// Woken when a connection becomes available or its protocol known.
+    freed: Condvar,
+}
+
+impl Pool {
+    /// Keep an HTTP/1.1 connection for the next request, and forget the
+    /// connections nobody has used for a while.
+    fn keep(&self, key: &PoolKey, mut conn: Conn) {
+        conn.since = Instant::now();
+        let mut hosts = crate::lock(&self.hosts);
+        let h = hosts.entry(key.clone()).or_default();
+        if h.idle.len() < MAX_PER_HOST {
+            h.idle.push(conn);
+        }
+        hosts.retain(|_, h| {
+            h.idle.retain(|c| c.since.elapsed() < IDLE);
+            if h.h2.as_ref().is_some_and(|c| !c.usable()) {
+                h.h2 = None;
+            }
+            // (what is known about a server's protocol is worth keeping,
+            // but not for ever)
+            h.active > 0 || h.h2.is_some() || !h.idle.is_empty()
+        });
+    }
+}
+
+/// A connection to send a request on.
+enum Link {
+    Http1 {
+        conn: Conn,
+        reused: bool,
+        slot: Slot,
+    },
+    Http2 {
+        conn: Arc<h2::Connection>,
+        reused: bool,
+    },
+}
+
+/// A place among a host's HTTP/1.1 connections, given back when dropped.
+pub(crate) struct Slot {
+    pool: Arc<Pool>,
+    key: PoolKey,
+    asking: bool,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(h) = crate::lock(&self.pool.hosts).get_mut(&self.key) {
+            h.active -= 1;
+            if self.asking {
+                h.asking = false;
+            }
+        }
+        self.pool.freed.notify_all();
+    }
+}
+
+/// A response up to its body.
+pub(crate) struct Head {
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Headers,
+}
+
+impl Head {
+    pub fn response(self, url: &Url, body: Vec<u8>) -> Response {
+        Response {
+            url: url.clone(),
+            status: self.status,
+            status_text: self.status_text,
+            headers: self.headers,
+            body,
+            redirected: false,
+        }
+    }
+}
+
+/// Where the body of a response comes from.
+pub(crate) enum Wire {
+    Http1(Conn, Framed, Slot),
+    Http2(h2::Reader),
+}
+
+impl Wire {
+    /// How long the server may be silent.
+    pub fn set_patience(&mut self, t: Option<Duration>) {
+        match self {
+            Wire::Http1(conn, ..) => conn.set_read_timeout(t),
+            Wire::Http2(r) => r.patience = t,
+        }
+    }
+
+    /// The next bytes of the body as sent; None at its end.
+    pub fn next(&mut self) -> Result<Option<Vec<u8>>, NetError> {
+        match self {
+            Wire::Http1(conn, framed, _) => framed.next(conn),
+            Wire::Http2(r) => r.read(),
+        }
+    }
+
+    /// Bytes still to come, if that is known.
+    pub fn left(&self) -> Option<usize> {
+        match self {
+            Wire::Http1(_, framed, _) => framed.length(),
+            Wire::Http2(_) => None,
+        }
+    }
+
+    /// The body has been read: keep the connection for the next request.
+    pub fn release(self) {
+        if let Wire::Http1(conn, framed, slot) = self {
+            if framed.reusable() {
+                slot.pool.keep(&slot.key, conn);
+            }
+        }
+    }
+}
+
+/// What becomes of a response in the cache once its body is there.
+pub(crate) struct Store {
+    pub key: cache::Key,
+    pub entry: cache::Entry,
+}
+
+/// A response whose body is still to be read, or one from the cache.
+pub(crate) enum Begun {
+    Wire(Head, Box<Wire>, Option<Box<Store>>),
+    Stored(Head, Arc<Vec<u8>>),
+}
+
 // ----------------------------------------------------------------- client
 
 pub struct Client {
-    pool: Mutex<HashMap<PoolKey, Vec<Conn>>>,
+    pool: Arc<Pool>,
+    pub cache: Mutex<Cache>,
     pub cookies: Arc<Mutex<CookieJar>>,
     proxy: ProxyConfig,
     pub user_agent: String,
     pub timeout: Duration,
     pub max_body: usize,
+    /// Instead of the system's certificates (tests).
+    pub tls: Option<Arc<rustls::ClientConfig>>,
+    /// Speak HTTP/2 to `http:` servers too, unasked (tests).
+    pub h2_cleartext: bool,
     /// What `blob:` URLs stand for.
     pub blobs: Blobs,
 }
@@ -366,12 +536,15 @@ impl Default for Client {
 impl Client {
     pub fn new() -> Client {
         Client {
-            pool: Mutex::new(HashMap::new()),
+            pool: Arc::default(),
+            cache: Mutex::default(),
             cookies: Arc::new(Mutex::new(CookieJar::new())),
             proxy: ProxyConfig::from_env(),
             user_agent: DEFAULT_USER_AGENT.into(),
             timeout: Duration::from_secs(30),
             max_body: 256 << 20,
+            tls: None,
+            h2_cleartext: false,
             blobs: Blobs::default(),
         }
     }
@@ -467,31 +640,131 @@ impl Client {
         }
     }
 
-    pub(crate) fn connect(&self, url: &Url) -> Result<Conn, NetError> {
+    /// A connection to the server of `url`, its TLS handshake done; `h2`
+    /// offers HTTP/2.
+    #[allow(clippy::type_complexity)]
+    fn dial(
+        &self,
+        url: &Url,
+        h2: bool,
+    ) -> Result<(TcpStream, Option<rustls::ClientConnection>), NetError> {
         let host = url.host_str().trim_matches(['[', ']']).to_string();
         let port = url.port_or_default().unwrap_or(80);
         let proxy = self.proxy.for_url(&url.scheme, url.host_str());
-        let tcp = match proxy {
+        let mut tcp = match proxy {
             Some((p, true)) => self.tunnel(p, &host, port)?,
             Some((p, false)) => self.tcp(&p.host, p.port)?,
             None => self.tcp(&host, port)?,
         };
-        if matches!(url.scheme.as_str(), "https" | "wss") {
+        let mut tls = None;
+        if url.scheme == "https" {
             let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| {
                 NetError::new(ErrorKind::Tls, format!("invalid TLS server name {host}"))
             })?;
-            let conn = rustls::ClientConnection::new(crate::tls::client_config(), name)
+            let mut config = self.tls.clone().unwrap_or_else(crate::tls::client_config);
+            if !h2 {
+                Arc::make_mut(&mut config).alpn_protocols = vec![b"http/1.1".to_vec()];
+            }
+            let mut conn = rustls::ClientConnection::new(config, name)
                 .map_err(|e| NetError::new(ErrorKind::Tls, e.to_string()))?;
-            let mut s = rustls::StreamOwned::new(conn, tcp);
             // complete the handshake now to report TLS errors clearly
-            while s.conn.is_handshaking() {
-                s.conn
-                    .complete_io(&mut s.sock)
+            while conn.is_handshaking() {
+                conn.complete_io(&mut tcp)
                     .map_err(|e| NetError::new(ErrorKind::Tls, format!("{host}: {e}")))?;
             }
-            Ok(Conn::new(Stream::Tls(Box::new(s))))
-        } else {
-            Ok(Conn::new(Stream::Plain(tcp)))
+            tls = Some(conn);
+        }
+        Ok((tcp, tls))
+    }
+
+    fn connect(&self, url: &Url, slot: Slot, h2: bool) -> Result<Link, NetError> {
+        let (tcp, tls) = self.dial(url, h2)?;
+        let speaks_h2 = match &tls {
+            Some(t) => t.alpn_protocol() == Some(b"h2"),
+            None => self.h2_cleartext,
+        };
+        if speaks_h2 && h2 {
+            let conn = h2::Connection::start(tcp, tls, self.timeout).map_err(io_err)?;
+            if let Some(h) = crate::lock(&self.pool.hosts).get_mut(&slot.key) {
+                h.h2 = Some(conn.clone());
+            }
+            return Ok(Link::Http2 {
+                conn,
+                reused: false,
+            });
+        }
+        let stream = match tls {
+            Some(conn) => Stream::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))),
+            None => Stream::Plain(tcp),
+        };
+        if let Some(h) = crate::lock(&self.pool.hosts).get_mut(&slot.key) {
+            h.http1 = true;
+            h.asking = false;
+        }
+        self.pool.freed.notify_all();
+        Ok(Link::Http1 {
+            conn: Conn::new(stream),
+            reused: false,
+            slot,
+        })
+    }
+
+    /// A connection for a request to `url`: a shared HTTP/2 one, an idle
+    /// one (unless `fresh`), or a new one once there is room for it.
+    fn link(
+        &self,
+        key: &PoolKey,
+        url: &Url,
+        fresh: bool,
+        cancel: &Cancel,
+    ) -> Result<Link, NetError> {
+        let started = Instant::now();
+        let mut hosts = crate::lock(&self.pool.hosts);
+        loop {
+            if cancel.is_canceled() {
+                return Err(NetError::new(ErrorKind::Io, "canceled"));
+            }
+            let h = hosts.entry(key.clone()).or_default();
+            if h.h2.as_ref().is_some_and(|c| !c.usable()) {
+                h.h2 = None;
+            }
+            if let Some(conn) = &h.h2 {
+                return Ok(Link::Http2 {
+                    conn: conn.clone(),
+                    reused: true,
+                });
+            }
+            let idle = if fresh { None } else { h.idle.pop() };
+            // a server that keeps every connection busy may hold up a
+            // request only for so long
+            let patient = started.elapsed() < self.timeout;
+            if idle.is_none() && patient && (h.asking || h.active >= MAX_PER_HOST) {
+                hosts = self
+                    .pool
+                    .freed
+                    .wait_timeout(hosts, Duration::from_secs(1))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+                continue;
+            }
+            h.active += 1;
+            let asking = idle.is_none() && !h.http1;
+            h.asking |= asking;
+            let h2 = !h.refuses_h2;
+            drop(hosts);
+            let slot = Slot {
+                pool: self.pool.clone(),
+                key: key.clone(),
+                asking,
+            };
+            return match idle {
+                Some(conn) => Ok(Link::Http1 {
+                    conn,
+                    reused: true,
+                    slot,
+                }),
+                None => self.connect(url, slot, h2),
+            };
         }
     }
 
@@ -571,21 +844,269 @@ impl Client {
         Ok(s)
     }
 
-    /// Send `req` and read the head of the response, waiting at most
-    /// `patience` for each piece of it. The body is still to be read from
-    /// the connection.
-    pub(crate) fn exchange(
+    /// A whole response.
+    fn http(&self, req: &Request) -> Result<Response, NetError> {
+        let (head, body) = match self.begin(req, &Cancel::default(), self.timeout)? {
+            Begun::Stored(head, body) => (head, body.to_vec()),
+            Begun::Wire(head, mut wire, store) => {
+                let too_large = || NetError::new(ErrorKind::TooLarge, "body too large");
+                if wire.left().is_some_and(|n| n > self.max_body) {
+                    return Err(too_large());
+                }
+                let mut body = Vec::new();
+                while let Some(piece) = wire.next()? {
+                    if piece.len() > self.max_body - body.len() {
+                        return Err(too_large());
+                    }
+                    body.extend_from_slice(&piece);
+                }
+                wire.release();
+                let mut body = decode_body(&head.headers, body, self.max_body)?;
+                if let Some(s) = store {
+                    let shared = Arc::new(body);
+                    self.store(*s, shared.clone());
+                    body = Arc::try_unwrap(shared).unwrap_or_else(|b| b.to_vec());
+                }
+                (head, body)
+            }
+        };
+        Ok(head.response(&req.url, body))
+    }
+
+    /// Answer a request from the cache, or send it and read the head of
+    /// the response, waiting at most `patience` for each piece of it.
+    pub(crate) fn begin(
         &self,
         req: &Request,
         cancel: &Cancel,
         patience: Duration,
-    ) -> Result<(Conn, PoolKey, Response), NetError> {
+    ) -> Result<Begun, NetError> {
+        let mut headers = self.request_headers(req);
+        let stored = |e: &cache::Entry, headers: Headers| {
+            let (status, status_text) = (e.status, e.status_text.clone());
+            let head = Head {
+                status,
+                status_text,
+                headers,
+            };
+            Begun::Stored(head, e.body.clone())
+        };
+
+        let mode = cache_mode(req);
+        let key = cache::Key {
+            url: req.url.without_fragment().to_string(),
+            partition: req.partition.clone().unwrap_or_else(|| req.url.origin()),
+            cookies: req.cookies_allowed(),
+        };
+        let mut old = None;
+        if !matches!(mode, CacheMode::NoStore | CacheMode::Reload) {
+            old = crate::lock(&self.cache).get(&key, &headers);
+            if let Some(e) = &old {
+                let any_age = matches!(mode, CacheMode::ForceCache | CacheMode::OnlyIfCached);
+                if any_age || mode == CacheMode::Default && e.is_fresh(SystemTime::now()) {
+                    return Ok(stored(e, e.headers.clone()));
+                }
+            }
+        }
+        if mode == CacheMode::OnlyIfCached {
+            return Err(NetError::new(ErrorKind::NotFound, "not in the cache"));
+        }
+        // what `Vary` compares later: the request without our additions
+        let plain = headers.clone();
+        if let Some(e) = &old {
+            for (k, v) in e.conditions() {
+                headers.set(k, v);
+            }
+        }
+        // caches on the way are to act alike
+        if mode == CacheMode::Reload && !headers.has("cache-control") {
+            headers.set("Cache-Control", "no-cache");
+        } else if mode == CacheMode::NoCache && !headers.has("cache-control") {
+            headers.set("Cache-Control", "max-age=0");
+        }
+
+        let asked = SystemTime::now();
+        let (head, mut wire) = self.exchange(req, &headers, cancel, patience)?;
+        if req.cookies_allowed() {
+            let mut jar = crate::lock(&self.cookies);
+            for sc in head.headers.get_all("set-cookie") {
+                jar.set_from_header(&req.url, sc, false);
+            }
+        }
+        let entry = |status, text: &str, headers: &Headers, body| {
+            cache::Entry::new(
+                &plain,
+                status,
+                text,
+                headers,
+                body,
+                asked,
+                SystemTime::now(),
+            )
+        };
+        if let Some(e) = old.filter(|_| head.status == 304) {
+            // (it has no body)
+            if let Ok(None) = wire.next() {
+                wire.release();
+            }
+            let headers = e.updated(&head.headers);
+            match entry(e.status, &e.status_text, &headers, e.body.clone()) {
+                Some(new) => crate::lock(&self.cache).put(key, new),
+                None => crate::lock(&self.cache).remove(&key),
+            }
+            return Ok(stored(&e, headers));
+        }
+        let mut store = None;
+        if mode != CacheMode::NoStore {
+            match entry(
+                head.status,
+                &head.status_text,
+                &head.headers,
+                Arc::default(),
+            ) {
+                Some(entry) => store = Some(Box::new(Store { key, entry })),
+                // (a server error doesn't make the old copy wrong)
+                None if head.status < 500 => crate::lock(&self.cache).remove(&key),
+                None => {}
+            }
+        } else if !matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS") && head.status < 400 {
+            crate::lock(&self.cache).invalidate(&key.url);
+        }
+        Ok(Begun::Wire(head, Box::new(wire), store))
+    }
+
+    /// The decoded body of a response to store has arrived.
+    pub(crate) fn store(&self, s: Store, body: Arc<Vec<u8>>) {
+        let Store { key, mut entry } = s;
+        let mut cache = crate::lock(&self.cache);
+        if body.len() > cache::MAX_ENTRY {
+            return cache.remove(&key);
+        }
+        entry.body = body;
+        cache.put(key, entry);
+    }
+
+    /// Every header of a request but those of the connection.
+    fn request_headers(&self, req: &Request) -> Headers {
+        let mut h = Headers::default();
+        let mut add = |k: &str, v: &str| {
+            if !req.headers.has(k) {
+                h.0.push((k.into(), v.into()));
+            }
+        };
+        add("User-Agent", &self.user_agent);
+        add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/png,image/jpeg,image/gif,*/*;q=0.8");
+        add("Accept-Language", "en-US,en;q=0.9");
+        // the newer codings only where no old proxy can stumble over them
+        add(
+            "Accept-Encoding",
+            if req.url.is_potentially_trustworthy() {
+                "gzip, deflate, br, zstd"
+            } else {
+                "gzip, deflate"
+            },
+        );
+        if req.cookies_allowed() {
+            if let Some(c) = crate::lock(&self.cookies).header_for(&req.url, false) {
+                add("Cookie", &c);
+            }
+        }
+        if !req.body.is_empty() || matches!(req.method.as_str(), "POST" | "PUT" | "PATCH") {
+            add("Content-Length", &req.body.len().to_string());
+        }
+        // (a line break in a value would start a header of its own)
+        let sound = |s: &str| !s.contains(['\r', '\n', '\0']);
+        let own = req.headers.0.iter();
+        h.0.extend(own.filter(|(k, v)| sound(k) && sound(v)).cloned());
+        h
+    }
+
+    /// Send a request, over a connection kept from earlier if there is one;
+    /// where such a connection turns out to be gone, on a new one.
+    fn exchange(
+        &self,
+        req: &Request,
+        headers: &Headers,
+        cancel: &Cancel,
+        patience: Duration,
+    ) -> Result<(Head, Wire), NetError> {
         let url = &req.url;
         let key = PoolKey {
             scheme: url.scheme.clone(),
             host: url.host_str().to_string(),
             port: url.port_or_default().unwrap_or(0),
         };
+        let repeatable = matches!(
+            req.method.as_str(),
+            "GET" | "HEAD" | "OPTIONS" | "PUT" | "DELETE"
+        );
+        let mut fresh = false;
+        let mut last = NetError::new(ErrorKind::Io, "request failed");
+        for _ in 0..3 {
+            match self.link(&key, url, fresh, cancel)? {
+                Link::Http1 {
+                    mut conn,
+                    reused,
+                    slot,
+                } => {
+                    conn.set_read_timeout(Some(patience));
+                    cancel.attach(Stop::Socket(conn.socket().try_clone().map_err(io_err)?))?;
+                    match self.http1(&mut conn, req, headers) {
+                        Ok((head, framed)) => {
+                            return Ok((head, Wire::Http1(conn, framed, slot)));
+                        }
+                        // The server may close a kept connection just as the
+                        // next request goes out. A request that changes
+                        // something is only repeated if that is what happened.
+                        Err((e, answered))
+                            if reused
+                                && e.kind != ErrorKind::TooLarge
+                                && (repeatable || !answered && e.kind != ErrorKind::Timeout) =>
+                        {
+                            last = e;
+                        }
+                        Err((e, _)) => return Err(e),
+                    }
+                }
+                Link::Http2 { conn, reused } => {
+                    let list = h2_headers(req, headers);
+                    let head_only = req.method == "HEAD";
+                    match conn.request(&list, &req.body, head_only, cancel, patience) {
+                        Ok((status, headers, reader)) => {
+                            let head = Head {
+                                status,
+                                status_text: String::new(),
+                                headers,
+                            };
+                            return Ok((head, Wire::Http2(reader)));
+                        }
+                        Err(h2::Error::Unprocessed(e)) => last = e,
+                        Err(h2::Error::Lost(e)) if reused && repeatable => last = e,
+                        Err(h2::Error::Http11Required) => {
+                            last = NetError::new(ErrorKind::Protocol, "HTTP/1.1 required");
+                            if let Some(h) = crate::lock(&self.pool.hosts).get_mut(&key) {
+                                h.refuses_h2 = true;
+                                h.h2 = None;
+                            }
+                        }
+                        Err(h2::Error::Lost(e) | h2::Error::Failed(e)) => return Err(e),
+                    }
+                }
+            }
+            fresh = true;
+        }
+        Err(last)
+    }
+
+    /// One HTTP/1.1 exchange, up to the body of the response, or an error
+    /// and whether any of the response came.
+    fn http1(
+        &self,
+        conn: &mut Conn,
+        req: &Request,
+        headers: &Headers,
+    ) -> Result<(Head, Framed), (NetError, bool)> {
+        let url = &req.url;
         let proxy_direct = matches!(
             self.proxy.for_url(&url.scheme, url.host_str()),
             Some((_, false))
@@ -595,102 +1116,44 @@ impl Client {
         } else {
             url.path_and_query()
         };
-        let host_header = match url.port {
-            Some(p) => format!("{}:{p}", url.host_str()),
-            None => url.host_str().to_string(),
-        };
         let mut head = format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\n",
-            req.method, target, host_header
+            "{} {target} HTTP/1.1\r\nHost: {}\r\n",
+            req.method,
+            authority(url)
         );
-        let mut add = |k: &str, v: &str| {
-            if !req.headers.has(k) {
-                head.push_str(&format!("{k}: {v}\r\n"));
-            }
-        };
-        add("User-Agent", &self.user_agent);
-        add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/png,image/jpeg,image/gif,*/*;q=0.8");
-        add("Accept-Language", "en-US,en;q=0.9");
-        add("Accept-Encoding", "gzip, deflate");
-        add("Connection", "keep-alive");
-        if req.cookies_allowed() {
-            if let Some(c) = crate::lock(&self.cookies).header_for(url, false) {
-                add("Cookie", &c);
-            }
+        if !headers.has("connection") {
+            head.push_str("Connection: keep-alive\r\n");
         }
-        if !req.body.is_empty() || matches!(req.method.as_str(), "POST" | "PUT" | "PATCH") {
-            add("Content-Length", &req.body.len().to_string());
-        }
-        for (k, v) in &req.headers.0 {
+        for (k, v) in &headers.0 {
             head.push_str(&format!("{k}: {v}\r\n"));
         }
         head.push_str("\r\n");
-
-        // Try a pooled connection first; on failure retry once on a new one.
-        for attempt in 0..2 {
-            let pooled = if attempt == 0 {
-                crate::lock(&self.pool).get_mut(&key).and_then(|v| v.pop())
-            } else {
-                None
-            };
-            let reused = pooled.is_some();
-            let mut conn = match pooled {
-                Some(c) => c,
-                None => self.connect(url)?,
-            };
-            conn.set_read_timeout(Some(patience));
-            cancel.attach(&conn)?;
-            let head = conn
-                .send(&[head.as_bytes(), &req.body])
-                .and_then(|_| self.read_response_head(&mut conn, req));
-            match head {
-                Ok(head) => return Ok((conn, key, head)),
-                Err(_) if reused => continue,
-                Err(e) => return Err(e),
+        conn.stream
+            .write_all(head.as_bytes())
+            .and_then(|_| conn.stream.write_all(&req.body))
+            .and_then(|_| conn.stream.flush())
+            .map_err(|e| (io_err(e), false))?;
+        let answered = match conn.pos < conn.buf.len() {
+            true => Ok(1),
+            false => conn.fill(),
+        };
+        match answered {
+            Ok(0) => {
+                let why = "connection closed before response";
+                Err((NetError::new(ErrorKind::Protocol, why), false))
             }
-        }
-        Err(NetError::new(ErrorKind::Io, "request failed"))
-    }
-
-    fn http(&self, req: &Request) -> Result<Response, NetError> {
-        let cancel = Cancel::default();
-        let (mut conn, key, mut resp) = self.exchange(req, &cancel, self.timeout)?;
-        let mut framed = Framed::new(req, &resp)?;
-        let mut body = Vec::new();
-        if framed.length().is_some_and(|n| n > self.max_body) {
-            return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
-        }
-        while let Some(chunk) = framed.next(&mut conn)? {
-            if chunk.len() > self.max_body - body.len() {
-                return Err(NetError::new(ErrorKind::TooLarge, "body too large"));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        if framed.reusable() {
-            self.keep(key, conn);
-        }
-        resp.body = decode_body(&resp.headers, body, self.max_body)?;
-        Ok(resp)
-    }
-
-    /// Put a connection whose response was read to its end back in the pool.
-    pub(crate) fn keep(&self, key: PoolKey, conn: Conn) {
-        conn.set_read_timeout(Some(self.timeout));
-        let mut pool = crate::lock(&self.pool);
-        let v = pool.entry(key).or_default();
-        if v.len() < 6 {
-            v.push(conn);
+            Ok(_) => self.read_response_head(conn, req).map_err(|e| (e, true)),
+            Err(e) => Err((e, false)),
         }
     }
 
-    /// Read a response up to its body (and store its cookies).
-    pub(crate) fn read_response_head(
+    fn read_response_head(
         &self,
         conn: &mut Conn,
         req: &Request,
-    ) -> Result<Response, NetError> {
+    ) -> Result<(Head, Framed), NetError> {
         let mut interim = 0;
-        let (status, status_text, version11, mut headers) = loop {
+        let (status, status_text, version11, headers) = loop {
             let head = conn.read_head()?;
             let text = String::from_utf8_lossy(&head);
             let mut lines = text.split("\r\n");
@@ -728,54 +1191,133 @@ impl Client {
             }
             break (status, reason, version == "HTTP/1.1", headers);
         };
-        if req.cookies_allowed() {
-            let mut jar = crate::lock(&self.cookies);
-            for sc in headers.get_all("set-cookie") {
-                jar.set_from_header(&req.url, sc, false);
-            }
-        }
-        // how HTTP/1.0 says what 1.1 implies, for `Framed`
-        if !version11 && !headers.has("connection") {
-            headers.0.push(("connection".into(), "close".into()));
-        }
-        Ok(Response {
-            url: req.url.clone(),
+        let framed = Framed::new(req, status, &headers, version11);
+        let head = Head {
             status,
             status_text,
             headers,
-            body: Vec::new(),
-            redirected: false,
-        })
+        };
+        Ok((head, framed))
     }
 }
 
-/// Undo the `Content-Encoding` of a whole body.
+impl Drop for Client {
+    fn drop(&mut self) {
+        // their reading threads would hold on to them
+        for h in crate::lock(&self.pool.hosts).values() {
+            if let Some(c) = &h.h2 {
+                c.close();
+            }
+        }
+    }
+}
+
+/// How a request uses the cache: as asked, unless its method or headers
+/// have no use for it.
+fn cache_mode(req: &Request) -> CacheMode {
+    let own = |k: &str| {
+        let k = k.to_ascii_lowercase();
+        k == "range" || k == "authorization" || k.starts_with("if-")
+    };
+    if req.method != "GET" || req.headers.0.iter().any(|(k, _)| own(k)) {
+        return CacheMode::NoStore;
+    }
+    if req.cache == CacheMode::Default {
+        let cc = cache::Directives::of(&req.headers);
+        if cc.has("no-store") {
+            return CacheMode::NoStore;
+        }
+        if cc.has("no-cache") || cc.has("max-age") || req.headers.has("pragma") {
+            return CacheMode::NoCache;
+        }
+    }
+    req.cache
+}
+
+/// `host[:port]`, without a scheme's usual port.
+fn authority(url: &Url) -> String {
+    match url.port {
+        Some(p) => format!("{}:{p}", url.host_str()),
+        None => url.host_str().to_string(),
+    }
+}
+
+/// A request's header list as HTTP/2 wants it.
+fn h2_headers(req: &Request, headers: &Headers) -> Vec<(String, String)> {
+    let mut out = vec![
+        (":method".into(), req.method.clone()),
+        (":scheme".into(), req.url.scheme.clone()),
+        (":authority".into(), authority(&req.url)),
+        (":path".into(), req.url.path_and_query()),
+    ];
+    for (k, v) in &headers.0 {
+        let k = k.to_ascii_lowercase();
+        // about the connection, which isn't HTTP/1.1's
+        let hop = matches!(
+            k.as_str(),
+            "connection"
+                | "host"
+                | "keep-alive"
+                | "proxy-connection"
+                | "te"
+                | "transfer-encoding"
+                | "upgrade"
+        );
+        if !hop {
+            out.push((k, v.clone()));
+        }
+    }
+    out
+}
+
+/// The content codings of a response, in the order they were applied.
+pub(crate) fn codings(headers: &Headers) -> Result<Vec<String>, NetError> {
+    let all: Vec<String> = headers
+        .get_all("content-encoding")
+        .flat_map(|v| v.split(','))
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty() && c != "identity")
+        .collect();
+    if all.len() > MAX_CODINGS {
+        let why = "too many content codings";
+        return Err(NetError::new(ErrorKind::Protocol, why));
+    }
+    Ok(all)
+}
+
+/// Undo a response's content codings, the last one applied first.
 pub(crate) fn decode_body(
     headers: &Headers,
     body: Vec<u8>,
-    limit: usize,
+    max: usize,
 ) -> Result<Vec<u8>, NetError> {
-    if body.is_empty() {
-        return Ok(body);
+    let all = codings(headers)?;
+    let mut body = body;
+    for coding in all.iter().rev() {
+        // a response without a body (to HEAD, say) still names its coding
+        if body.is_empty() {
+            break;
+        }
+        body = match coding.as_str() {
+            "gzip" | "x-gzip" => cs_codec::gzip::decompress_limit(&body, max),
+            "deflate" if cs_codec::zlib::looks_like_zlib(&body) => {
+                cs_codec::zlib::decompress_limit(&body, max)
+            }
+            "deflate" => cs_codec::inflate::decompress_partial(&body, max).map(|(v, _)| v),
+            "br" => cs_codec::brotli::decompress_limited(&body, max),
+            "zstd" => cs_codec::zstd::decompress_limit(&body, max),
+            // not one we asked for: hand it on as it is
+            _ => return Ok(body),
+        }
+        .map_err(|e| {
+            let kind = match e {
+                cs_codec::CodecError::TooLarge => ErrorKind::TooLarge,
+                _ => ErrorKind::Protocol,
+            };
+            NetError::new(kind, format!("{coding}: {e}"))
+        })?;
     }
-    Ok(
-        match headers
-            .get("content-encoding")
-            .map(|v| v.trim().to_ascii_lowercase())
-        {
-            Some(ref e) if e == "gzip" || e == "x-gzip" => {
-                cs_codec::gzip::decompress_limit(&body, limit)
-                    .map_err(|e| NetError::new(ErrorKind::Protocol, format!("gzip: {e}")))?
-            }
-            Some(ref e) if e == "deflate" => if cs_codec::zlib::looks_like_zlib(&body) {
-                cs_codec::zlib::decompress_limit(&body, limit)
-            } else {
-                cs_codec::inflate::decompress_partial(&body, limit).map(|(v, _)| v)
-            }
-            .map_err(|e| NetError::new(ErrorKind::Protocol, format!("deflate: {e}")))?,
-            _ => body,
-        },
-    )
+    Ok(body)
 }
 
 /// Guess a MIME type from a file name.

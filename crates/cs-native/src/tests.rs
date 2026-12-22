@@ -4000,3 +4000,75 @@ fn svg_dom_animated_lengths_view_box_and_transform_list() {
         return t.numberOfItems + ',' + t.consolidate()";
     assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,null");
 }
+
+/// A page and its stylesheet come from the HTTP cache when they may:
+/// reloading checks the page only, a hard reload loads everything anew,
+/// and going back asks for nothing.
+#[test]
+fn pages_use_the_http_cache() {
+    let css = "Cache-Control: max-age=600\r\n";
+    let html = "Cache-Control: no-cache\r\nETag: \"p\"\r\n";
+    let page = "<link rel=stylesheet href=/s.css><p>page";
+    let (port, seen) = serve(vec![
+        route("/s.css", "text/css", css, "p { color: red }"),
+        route("/a", "text/html", html, page),
+        route("/b", "text/html", html, page),
+    ]);
+    let base = format!("http://127.0.0.1:{port}");
+    let mut h = H::open_url(&format!("{base}/a"), fixture(&[]), NativeOptions::default());
+    let mut from = 0;
+    // the paths asked for since the last call, and the last request's head
+    let mut asked = move || {
+        let s = seen.lock().unwrap();
+        let new = s[from..].iter().map(|h| h.line.replace("GET ", ""));
+        let new: Vec<String> = new.collect();
+        from = s.len();
+        (new.join(" "), s[from - 1].headers.clone())
+    };
+    let settle = |h: &mut H| h.wait("the page", |h| h.core.borrow().is_settled());
+    assert_eq!(asked().0, "/a /s.css");
+    h.tab.navigate(&format!("{base}/b"));
+    settle(&mut h);
+    assert_eq!(asked().0, "/b");
+    h.tab.go_back();
+    settle(&mut h);
+    assert_eq!(asked().0, "");
+    assert_eq!(h.js("location.pathname"), "/a");
+    h.tab.reload(false);
+    settle(&mut h);
+    let (paths, head) = asked();
+    assert_eq!(paths, "/a");
+    assert!(head.contains("if-none-match: \"p\"\r\n"), "{head}");
+    h.tab.reload(true);
+    settle(&mut h);
+    let (paths, head) = asked();
+    assert_eq!(paths, "/a /s.css");
+    assert!(head.contains("cache-control: no-cache\r\n"), "{head}");
+    h.js("location.reload()");
+    settle(&mut h);
+    assert_eq!(asked().0, "/a");
+
+    // scripts say what they want
+    let mut fetch = |h: &mut H, mode: &str| {
+        h.js(&format!(
+            "window.r = ''; fetch('/s.css', {{cache: '{mode}', mode: 'same-origin'}}).then(x => r = x.status, e => r = e.name); 1"
+        ));
+        let start = Instant::now();
+        while h.js("r").is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{mode}");
+        }
+        asked().0
+    };
+    for (mode, want) in [
+        ("default", ""),
+        ("no-store", "/s.css"),
+        ("reload", "/s.css"),
+        ("no-cache", "/s.css"),
+        ("force-cache", ""),
+        ("only-if-cached", ""),
+    ] {
+        assert_eq!(fetch(&mut h, mode), want, "{mode}");
+    }
+    let bad = "try { new Request('/', {cache: 'x'}); 'no error' } catch (e) { e.name }";
+    assert_eq!(h.js(bad), "TypeError");
+}

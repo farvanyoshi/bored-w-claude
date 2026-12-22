@@ -659,7 +659,7 @@ function installNet(N, G, D) {
   const requestDescriptor = (s, bin) => {
     const flat = [];
     for (const [k, v] of s.headers[I].list) flat.push(k, v);
-    return [s.method, s.url, flat, bin, s.mode, s.credentials, s.redirect, !!s.keepalive];
+    return [s.method, s.url, flat, bin, s.mode, s.credentials, s.redirect, s.cache, !!s.keepalive];
   };
   const startRequest = (s, bin, whole, done) => {
     const id = N.fetchStart(requestDescriptor(s, bin), whole);

@@ -21,6 +21,7 @@ use cs_api::{
 use cs_css::{ElementState, MediaContext};
 use cs_dom::NodeId;
 use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
+use cs_net::cache::CacheMode;
 use cs_net::fetch::{FetchResult, Fetcher};
 use cs_net::http::{referrer_for, Request};
 use cs_net::url::Url;
@@ -76,6 +77,8 @@ fn safe_file_name(name: &str) -> String {
 
 struct PendingNav {
     id: u64,
+    /// A hard reload: what the page loads isn't taken from the cache either.
+    fresh: bool,
     url: Url,
     kind: NavKind,
     restore: Option<f32>,
@@ -97,6 +100,8 @@ pub(crate) struct TabCore {
     nav: Option<PendingNav>,
     /// Files being fetched for `<a download>`, by request, with their names.
     downloads: HashMap<u64, String>,
+    /// How the next navigation uses the HTTP cache.
+    nav_cache: CacheMode,
     pub(crate) page: Option<Page>,
     url: String,
     title: String,
@@ -216,7 +221,13 @@ fn is_text_input_type(t: &str) -> bool {
 
 impl TabCore {
     pub fn new(shared: Arc<Shared>, viewport: Viewport) -> TabCore {
-        let fetcher = Rc::new(Fetcher::new(shared.client.clone(), 6, shared.waker.clone()));
+        // many requests can share an HTTP/2 connection; HTTP/1.1 servers
+        // are held to six by the client
+        let fetcher = Rc::new(Fetcher::new(
+            shared.client.clone(),
+            24,
+            shared.waker.clone(),
+        ));
         let decoder = Decoder::new(2, shared.waker.clone());
         let (tab_id, storage_seen) = {
             let mut s = shared.storage.lock().unwrap_or_else(|e| e.into_inner());
@@ -235,6 +246,7 @@ impl TabCore {
             index: 0,
             nav: None,
             downloads: HashMap::new(),
+            nav_cache: CacheMode::Default,
             page: None,
             url: String::new(),
             title: String::new(),
@@ -476,6 +488,7 @@ impl TabCore {
         restore: Option<f32>,
         referrer: bool,
     ) {
+        let cache = std::mem::take(&mut self.nav_cache);
         let url = url.trim();
         let parsed = match &self.page {
             Some(p) => p.base.join(url).or_else(|_| Url::parse(url)),
@@ -549,9 +562,16 @@ impl TabCore {
         if let Some(r) = &referrer {
             req.headers.set("Referer", r);
         }
+        // back and forward show what is stored, however old
+        req.cache = match kind {
+            NavKind::History(_) => CacheMode::ForceCache,
+            _ => cache,
+        };
+        self.fetcher.bypass_cache(false);
         let id = self.fetcher.submit(req);
         self.nav = Some(PendingNav {
             id,
+            fresh: cache == CacheMode::Reload,
             url: u.clone(),
             kind,
             restore,
@@ -673,6 +693,7 @@ impl TabCore {
         let scripting = self.js.is_some();
         #[cfg(test)]
         test_panic(&final_url.to_string(), "parse");
+        self.fetcher.bypass_cache(nav.fresh);
         let mut page = Page::new(final_url.clone(), &html, &self.fetcher, dpr, scripting);
         self.doc_seq += 1;
         let entry = HistEntry {
@@ -2617,7 +2638,7 @@ impl Tab for NativeTab {
         self.core.borrow_mut().contained(|c| c.go(1));
     }
 
-    fn reload(&mut self, _ignore_cache: bool) {
+    fn reload(&mut self, ignore_cache: bool) {
         self.core.borrow_mut().contained(|c| {
             let url = c
                 .history
@@ -2628,6 +2649,10 @@ impl Tab for NativeTab {
                 return;
             }
             let y = c.page.as_ref().map(|p| p.scroll_y);
+            c.nav_cache = match ignore_cache {
+                true => CacheMode::Reload,
+                false => CacheMode::NoCache,
+            };
             c.start_nav(&url, None, NavKind::Replace, y, true);
         });
     }

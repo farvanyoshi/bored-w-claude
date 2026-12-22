@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cs_api::LogLevel;
+use cs_net::cache::CacheMode;
 use cs_net::charset::{self, Encoding};
 use cs_net::http::Client;
 use cs_net::url::Url;
@@ -54,7 +55,7 @@ fn elem_str(vm: &mut Vm, v: &Value, i: usize) -> Result<String, Value> {
 }
 
 /// `[method, url, [name, value, …], body | null, mode, credentials, redirect,
-/// keepalive]`
+/// cache, keepalive]`
 fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
     let method = elem_str(vm, desc, 0)?;
     let url = elem_str(vm, desc, 1)?;
@@ -89,6 +90,14 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
         "manual" => Redirect::Manual,
         _ => Redirect::Follow,
     };
+    let cache = match elem_str(vm, desc, 7)?.as_str() {
+        "no-store" => CacheMode::NoStore,
+        "reload" => CacheMode::Reload,
+        "no-cache" => CacheMode::NoCache,
+        "force-cache" => CacheMode::ForceCache,
+        "only-if-cached" => CacheMode::OnlyIfCached,
+        _ => CacheMode::Default,
+    };
     Ok(FetchSpec {
         method,
         url,
@@ -97,6 +106,7 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
         mode,
         credentials,
         redirect,
+        cache,
     })
 }
 
@@ -105,7 +115,7 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
 /// is there, else with its head.
 pub(crate) fn n_fetch_start(vm: &mut Vm, c: &Call) -> JsResult {
     let spec = spec_from(vm, &c.arg(0))?;
-    let keepalive = matches!(elem(vm, &c.arg(0), 7)?, Value::Bool(true));
+    let keepalive = matches!(elem(vm, &c.arg(0), 8)?, Value::Bool(true));
     let whole = matches!(c.arg(1), Value::Bool(true));
     let st = host(vm);
     let page = match st.page.as_ref() {

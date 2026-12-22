@@ -6,9 +6,8 @@
 //! wants it; a thread whose inbox is full stops reading, which holds the
 //! server back. Dropping [`Requests`] ends every request.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
 
 use cs_net::http::Client;
 use cs_net::lock;
@@ -21,8 +20,6 @@ use crate::fetch::{FetchOutcome, FetchPlan, FetchSpec, Step, MAX_BODY};
 const MAX_RUNNING: usize = 64;
 /// Requests whose answer the script may be waiting for; more are refused.
 const MAX_OPEN: usize = 1024;
-/// Connections to one origin at once, as in other browsers.
-const MAX_PER_ORIGIN: usize = 6;
 /// Bytes read ahead of a script that isn't reading.
 const READ_AHEAD: usize = 1 << 20;
 
@@ -89,55 +86,10 @@ struct Queue {
     threads: usize,
 }
 
-/// Requests under way by origin: more than [`MAX_PER_ORIGIN`] wait.
-#[derive(Default)]
-struct Gate {
-    busy: Mutex<HashMap<String, usize>>,
-    changed: Condvar,
-}
-
-struct Slot<'a>(&'a Gate, String);
-
-impl Gate {
-    fn enter(&self, url: &Url, cancel: &Cancel) -> Option<Slot<'_>> {
-        let origin = url.origin();
-        let mut busy = lock(&self.busy);
-        loop {
-            if cancel.is_canceled() {
-                return None;
-            }
-            let n = busy.entry(origin.clone()).or_default();
-            if *n < MAX_PER_ORIGIN || origin == "null" {
-                *n += 1;
-                return Some(Slot(self, origin));
-            }
-            busy = self
-                .changed
-                .wait_timeout(busy, Duration::from_secs(1))
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
-    }
-}
-
-impl Drop for Slot<'_> {
-    fn drop(&mut self) {
-        let mut busy = lock(&self.0.busy);
-        if let Some(n) = busy.get_mut(&self.1) {
-            *n -= 1;
-            if *n == 0 {
-                busy.remove(&self.1);
-            }
-        }
-        self.0.changed.notify_all();
-    }
-}
-
 pub(crate) struct Requests {
     client: Arc<Client>,
     waker: cs_api::Waker,
     inboxes: Arc<Inboxes>,
-    gate: Arc<Gate>,
     next: u64,
 }
 
@@ -147,7 +99,6 @@ impl Requests {
             client,
             waker,
             inboxes: Arc::default(),
-            gate: Arc::default(),
             next: 0,
         }
     }
@@ -201,7 +152,6 @@ impl Requests {
                     client: self.client.clone(),
                     waker: self.waker.clone(),
                     inboxes: self.inboxes.clone(),
-                    gate: self.gate.clone(),
                     cancel,
                 };
                 self.launch(job, plan, step);
@@ -249,7 +199,6 @@ impl Requests {
             i.cancel.cancel();
         }
         self.inboxes.room.notify_all();
-        self.gate.changed.notify_all();
     }
 
     pub fn cancel_all(&mut self) {
@@ -259,7 +208,6 @@ impl Requests {
             }
         }
         self.inboxes.room.notify_all();
-        self.gate.changed.notify_all();
     }
 
     /// The user stopped the page: what is under way fails.
@@ -269,7 +217,6 @@ impl Requests {
                 i.cancel.cancel();
             }
         }
-        self.gate.changed.notify_all();
     }
 
     /// The script wants the next piece of the body of `id`.
@@ -363,7 +310,6 @@ struct Job {
     client: Arc<Client>,
     waker: cs_api::Waker,
     inboxes: Arc<Inboxes>,
-    gate: Arc<Gate>,
     cancel: Cancel,
 }
 
@@ -392,20 +338,16 @@ impl Job {
     }
 
     fn exchange(&self, mut plan: FetchPlan, mut step: Step) {
-        let mut open: Option<(Slot<'_>, Body)> = None;
+        let mut open: Option<Body> = None;
         loop {
             match step {
                 Step::Send(req) => {
-                    if let Some((_slot, body)) = open.take() {
+                    if let Some(body) = open.take() {
                         body.discard();
                     }
-                    let Some(slot) = self.gate.enter(&req.url, &self.cancel) else {
-                        self.post(|i| i.fail("the request was stopped".into()));
-                        return;
-                    };
                     step = match self.client.open(&req, &self.cancel) {
                         Ok((head, body)) => {
-                            open = Some((slot, body));
+                            open = Some(body);
                             plan.on_response(Ok(head))
                         }
                         Err(e) => plan.on_response(Err(e)),
@@ -417,7 +359,7 @@ impl Job {
                         return;
                     }
                     let end = match open {
-                        Some((_slot, body)) if readable => self.read(body),
+                        Some(body) if readable => self.read(body),
                         _ => Ok(()),
                     };
                     self.post(|i| i.end = Some(end));
