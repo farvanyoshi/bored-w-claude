@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::raster;
 use crate::ttf::Font;
+use crate::variation;
+use crate::web::Web;
+use crate::FontSpec;
 
 /// Glyphs whose bitmap would have more pixels than this (2048 × 2048) are
 /// not drawn. No screen shows a bigger glyph whole, and a page can ask for
@@ -27,9 +30,34 @@ pub struct FaceInfo {
     pub index: u32,
     pub family: String,
     pub weight: u16,
+    /// The weights a variable face covers (else `weight` twice).
+    pub weights: (u16, u16),
     pub italic: bool,
     pub monospace: bool,
+    /// Full and PostScript names, lowercase (what `local()` matches).
+    pub names: Vec<String>,
 }
+
+/// A font chosen for some text: its face id, and what the text asked for
+/// that the face lacks.
+#[derive(Clone)]
+pub(crate) struct Pick {
+    pub face: usize,
+    pub font: Arc<Font>,
+    pub synth: Synthesis,
+    pub monospace: bool,
+}
+
+/// Instances of variable fonts, by source face and axis settings.
+#[derive(Default)]
+struct Instances {
+    ids: HashMap<(usize, Vec<([u8; 4], i32)>), usize>,
+    fonts: Vec<Arc<Font>>,
+}
+
+/// Instances kept: past this many, a page animating an axis gets the
+/// nearest thing at hand.
+const MAX_INSTANCES: usize = 512;
 
 /// An anti-aliased glyph image. `left`/`top` position the bitmap relative
 /// to the pen position on the baseline (top = pixels above the baseline).
@@ -57,12 +85,20 @@ struct GlyphCache {
     bytes: usize,
 }
 
+/// Fonts by face id. The system's are shared by every page; a page with
+/// `@font-face` rules has a database of its own on top
+/// ([`FontDb::with_web_faces`]), which hands ids below [`WEB_ID`] on.
 pub struct FontDb {
     pub faces: Vec<FaceInfo>,
+    pub(crate) web: Option<Web>,
+    instances: Mutex<Instances>,
     loaded: Mutex<HashMap<usize, Option<Arc<Font>>>>,
     glyphs: Mutex<GlyphCache>,
     fallback: Mutex<HashMap<(char, bool), Option<usize>>>,
 }
+
+/// Face ids of a page's own fonts start here.
+const WEB_ID: usize = 1 << 31;
 
 fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
     f.seek(SeekFrom::Start(off)).ok()?;
@@ -99,8 +135,9 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
             ),
         );
     }
-    if !tables.contains_key(b"glyf") || !tables.contains_key(b"cmap") {
-        return None; // CFF / bitmap-only fonts are not supported
+    let outlines = [b"glyf", b"CFF ", b"CFF2"];
+    if !outlines.iter().any(|t| tables.contains_key(*t)) || !tables.contains_key(b"cmap") {
+        return None; // bitmap-only fonts are not supported
     }
     let mut weight = 400;
     let mut italic = false;
@@ -117,11 +154,19 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
             monospace |= be32(&post, 12).unwrap_or(0) != 0;
         }
     }
+    let mut weights = (weight, weight);
+    if let Some(&(o, l)) = tables.get(b"fvar") {
+        let axes = variation::axes(&read_at(f, o, l.min(4096))?).unwrap_or_default();
+        if let Some(a) = axes.iter().find(|a| &a.tag == b"wght") {
+            weights = (a.min as u16, a.max as u16);
+        }
+    }
     let (o, l) = *tables.get(b"name")?;
     let name = read_at(f, o, l.min(256 * 1024))?;
     let count = be16(&name, 2)? as usize;
     let storage = be16(&name, 4)? as usize;
     let mut best: Option<(u8, String)> = None;
+    let mut names = Vec::new();
     for i in 0..count {
         let r = 6 + 12 * i;
         let (pid, eid, lang, nid) = (
@@ -130,7 +175,7 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
             be16(&name, r + 4)?,
             be16(&name, r + 6)?,
         );
-        if nid != 1 && nid != 16 {
+        if !matches!(nid, 1 | 4 | 6 | 16) {
             continue;
         }
         let (len, off) = (be16(&name, r + 8)? as usize, be16(&name, r + 10)? as usize);
@@ -148,6 +193,10 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
             (1, 0) => bytes.iter().map(|&b| b as char).collect(),
             _ => continue,
         };
+        if matches!(nid, 4 | 6) {
+            names.push(s.to_lowercase());
+            continue;
+        }
         // typographic family (16) beats legacy family (1); English beats others
         let score = (if nid == 16 { 4 } else { 0 }) + if lang == 0x409 || pid == 1 { 2 } else { 1 };
         if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
@@ -160,8 +209,10 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
         index,
         family,
         weight,
+        weights,
         italic,
         monospace,
+        names,
     })
 }
 
@@ -329,6 +380,11 @@ fn alias(name: &str) -> Option<&'static str> {
     })
 }
 
+/// A family name as names are compared: unquoted, lowercase.
+pub(crate) fn family_name(name: &str) -> String {
+    name.trim().trim_matches(['"', '\'']).to_lowercase()
+}
+
 impl FontDb {
     /// Scan the system font directories.
     pub fn system() -> FontDb {
@@ -362,12 +418,98 @@ impl FontDb {
         for f in &files {
             scan_file(f, &mut faces);
         }
+        FontDb::new(faces, None)
+    }
+
+    pub(crate) fn new(faces: Vec<FaceInfo>, web: Option<Web>) -> FontDb {
         FontDb {
             faces,
-            loaded: Mutex::new(HashMap::new()),
-            glyphs: Mutex::new(GlyphCache::default()),
-            fallback: Mutex::new(HashMap::new()),
+            web,
+            instances: Mutex::default(),
+            loaded: Mutex::default(),
+            glyphs: Mutex::default(),
+            fallback: Mutex::default(),
         }
+    }
+
+    /// The database that `face` belongs to, when that is not this one.
+    fn owner(&self, face: usize) -> Option<&FontDb> {
+        self.web
+            .as_ref()
+            .filter(|_| face < WEB_ID)
+            .map(|w| &*w.base)
+    }
+
+    /// The id of an instance made earlier, or of the one `make` returns.
+    pub(crate) fn instance(
+        &self,
+        source: usize,
+        settings: &[([u8; 4], f32)],
+        make: impl FnOnce() -> Font,
+    ) -> (usize, Arc<Font>) {
+        let first = if self.web.is_some() {
+            WEB_ID
+        } else {
+            self.faces.len()
+        };
+        let fixed = settings.iter().map(|&(t, v)| (t, (v * 100.0) as i32));
+        let key = (source, fixed.collect());
+        let mut all = self.instances.lock().unwrap();
+        let known = all.ids.get(&key).copied().or_else(|| {
+            let full = all.fonts.len() >= MAX_INSTANCES;
+            let mut same = all.ids.iter().filter(|(k, _)| full && k.0 == source);
+            same.next().map(|(_, &i)| i)
+        });
+        let i = known.unwrap_or_else(|| {
+            all.fonts.push(Arc::new(make()));
+            let i = all.fonts.len() - 1;
+            all.ids.insert(key, i);
+            i
+        });
+        (first + i, all.fonts[i].clone())
+    }
+
+    /// System face `i` for text of `spec`: the right instance, when it is
+    /// variable.
+    pub(crate) fn pick_system(&self, i: usize, spec: &FontSpec) -> Option<Pick> {
+        let info = self.faces.get(i)?;
+        let mut font = self.font(i)?;
+        let mut face = i;
+        let mut italic = info.italic;
+        if !font.axes.is_empty() {
+            let mut settings = vec![
+                (*b"wght", spec.weight as f32),
+                (*b"opsz", spec.size.round()),
+            ];
+            if spec.italic && !italic {
+                settings.extend([(*b"ital", 1.0), (*b"slnt", -14.0)]);
+                italic = font.axis(b"ital").or(font.axis(b"slnt")).is_some();
+            }
+            settings.retain(|s| font.axis(&s.0).is_some());
+            (face, font) = self.instance(i, &settings, || font.instance(&settings));
+        }
+        Some(Pick {
+            face,
+            font,
+            synth: Synthesis {
+                bold: spec.weight >= 600 && info.weights.1 < 550,
+                italic: spec.italic && !italic,
+            },
+            monospace: info.monospace,
+        })
+    }
+
+    /// The system font `local(name)` names, by full or PostScript name (or
+    /// one with the same metrics).
+    pub fn local_font(&self, name: &str) -> Option<Arc<Font>> {
+        let name = name.trim().to_lowercase();
+        let named = |f: &FaceInfo| f.names.contains(&name);
+        let i = self
+            .faces
+            .iter()
+            .position(named)
+            .or_else(|| self.best_in_family(alias(&name)?, 400, false))?;
+        self.font(i)
     }
 
     /// Bytes of coverage held by the glyph cache.
@@ -378,6 +520,16 @@ impl FontDb {
     }
 
     pub fn font(&self, face: usize) -> Option<Arc<Font>> {
+        if let Some(db) = self.owner(face) {
+            return db.font(face);
+        }
+        if let Some(i) = face.checked_sub(if self.web.is_some() {
+            WEB_ID
+        } else {
+            self.faces.len()
+        }) {
+            return self.instances.lock().unwrap().fonts.get(i).cloned();
+        }
         let mut loaded = self.loaded.lock().unwrap();
         if let Some(f) = loaded.get(&face) {
             return f.clone();
@@ -398,46 +550,36 @@ impl FontDb {
             .enumerate()
             .filter(|(_, f)| f.family.to_lowercase() == fam)
             .min_by_key(|(_, f)| {
-                let w = (f.weight as i32 - weight as i32).abs()
+                let nearest = weight.clamp(f.weights.0, f.weights.1.max(f.weights.0));
+                let w = (nearest as i32 - weight as i32).abs()
                     // CSS rule: for bold requests prefer heavier, for light prefer lighter
-                    + if (weight >= 600) != (f.weight >= 600) { 300 } else { 0 };
+                    + if (weight >= 600) != (nearest >= 600) { 300 } else { 0 };
                 w + if f.italic != italic { 1000 } else { 0 }
             })
             .map(|(i, _)| i)
     }
 
+    /// The face for one name of a CSS font-family list.
+    pub(crate) fn in_family(&self, name: &str, weight: u16, italic: bool) -> Option<usize> {
+        let f = family_name(name);
+        let generic = generic_candidates(&f);
+        if !generic.is_empty() {
+            return generic
+                .iter()
+                .find_map(|c| self.best_in_family(c, weight, italic));
+        }
+        self.best_in_family(&f, weight, italic)
+            .or_else(|| self.best_in_family(alias(&f)?, weight, italic))
+    }
+
     /// Resolve a CSS font-family list to a face.
-    pub fn query(&self, families: &[String], weight: u16, italic: bool) -> Option<usize> {
-        for fam in families {
-            let f = fam.trim().trim_matches(['"', '\'']).to_lowercase();
-            let gen = generic_candidates(&f);
-            if !gen.is_empty() {
-                for c in gen {
-                    if let Some(i) = self.best_in_family(c, weight, italic) {
-                        return Some(i);
-                    }
-                }
-                continue;
-            }
-            if let Some(i) = self.best_in_family(&f, weight, italic) {
-                return Some(i);
-            }
-            if let Some(a) = alias(&f) {
-                if let Some(i) = self.best_in_family(a, weight, italic) {
-                    return Some(i);
-                }
-            }
-        }
-        for c in generic_candidates("sans-serif") {
-            if let Some(i) = self.best_in_family(c, weight, italic) {
-                return Some(i);
-            }
-        }
-        if self.faces.is_empty() {
-            None
-        } else {
-            Some(0)
-        }
+    pub(crate) fn query(&self, families: &[String], weight: u16, italic: bool) -> Option<usize> {
+        families
+            .iter()
+            .map(String::as_str)
+            .chain(["sans-serif"])
+            .find_map(|f| self.in_family(f, weight, italic))
+            .or((!self.faces.is_empty()).then_some(0))
     }
 
     /// A face containing `c`, for when the primary face lacks it.
@@ -489,6 +631,9 @@ impl FontDb {
         subpixel: f32,
         synth: Synthesis,
     ) -> Option<Arc<GlyphBitmap>> {
+        if let Some(db) = self.owner(face) {
+            return db.glyph(face, gid, px, subpixel, synth);
+        }
         let q = ((subpixel.fract() * 4.0).round() as u8) % 4;
         let key = (face, gid, (px * 64.0).round() as u32, q, synth);
         if let Some(g) = self.glyphs.lock().unwrap().map.get(&key) {

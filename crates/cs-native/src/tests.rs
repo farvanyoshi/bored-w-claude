@@ -3996,3 +3996,71 @@ fn svg_dom_animated_lengths_view_box_and_transform_list() {
         return t.numberOfItems + ',' + t.consolidate()";
     assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,null");
 }
+
+// --------------------------------------------------------------- web fonts
+
+const SCRIPT_FONT: &[u8] = include_bytes!("../../../tests/golden/fonts/script-small.woff");
+const CFF_FONT: &[u8] = include_bytes!("../../../tests/golden/fonts/sans-cff.otf");
+
+#[test]
+fn web_fonts_load_when_text_needs_them() {
+    let cors = "Access-Control-Allow-Origin: *\r\n";
+    let font = |key, extra, bytes| route(key, "font/woff", extra, "").bytes(bytes);
+    let (other, other_seen) = serve(vec![
+        font("/open.woff", cors, SCRIPT_FONT),
+        font("/closed.woff", "", SCRIPT_FONT),
+    ]);
+    let page = format!(
+        r#"<!doctype html><style>
+@font-face {{ font-family: Own; src: url(/broken.woff), url(/own.otf) }}
+@font-face {{ font-family: Own; src: url(/greek.woff); unicode-range: U+370-3FF }}
+@font-face {{ font-family: Open; src: url(http://127.0.0.1:{other}/open.woff) }}
+@font-face {{ font-family: Closed; src: url(http://127.0.0.1:{other}/closed.woff) }}
+@font-face {{ font-family: Unused; src: url(/unused.woff) }}
+@media print {{ @font-face {{ font-family: Print; src: url(/print.woff) }} }}
+span {{ font: 40px monospace }}</style>
+<span id=mono>Woof</span> <span id=own style="font-family: Own, monospace">Woof</span>
+<span id=open style="font-family: Open, monospace">Woof</span>
+<span id=closed style="font-family: Closed, monospace">Woof</span>
+<span id=print style="font-family: Print, monospace">Woof</span>
+<p style="font-family: Unused"></p>"#
+    );
+    let (port, seen) = serve(vec![
+        route("/", "text/html", "Set-Cookie: sid=1\r\n", &page),
+        font("/broken.woff", "", b"wOFF, but nothing more"),
+        font("/own.otf", "", CFF_FONT),
+    ]);
+    let mut h = H::open_url(
+        &format!("http://127.0.0.1:{port}/"),
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.js("window.w = id => document.getElementById(id).getBoundingClientRect().width; 0");
+    h.wait_js("w('own') !== w('mono') && w('open') !== w('mono')", "true");
+    h.wait("fonts", |h| h.core.borrow().is_settled());
+    assert_eq!(h.js("w('open') !== w('own')"), "true");
+    // refused by CORS, or for another medium: the next family is used
+    assert_eq!(h.js("w('closed') === w('mono')"), "true");
+    assert_eq!(h.js("w('print') === w('mono')"), "true");
+    let console = h.console().join("\n");
+    assert!(console.contains("blocked by CORS policy"), "{console}");
+    assert!(
+        console.contains("Failed to decode downloaded font"),
+        "{console}"
+    );
+    let cross = hit(&other_seen, "GET /open.woff").headers;
+    assert!(
+        cross.contains(&format!("origin: http://127.0.0.1:{port}\r\n")),
+        "{cross}"
+    );
+    assert!(!cross.contains("cookie:"), "{cross}");
+    let asked = |path: &str| seen.lock().unwrap().iter().any(|h| h.line.contains(path));
+    for unused in ["greek", "unused", "print"] {
+        assert!(!asked(unused), "{unused}");
+    }
+    // text that needs another file of the family, and a rule added later
+    h.js("document.getElementById('own').textContent = 'αβγ'; 0");
+    h.wait("the Greek file", |_| asked("greek"));
+    h.js("const s = document.createElement('style'); s.textContent = '@font-face { font-family: Late; src: url(/own.otf) } #mono { font-family: Late, monospace }'; window.was = w('mono'); document.head.append(s); 0");
+    h.wait_js("w('mono') !== was", "true");
+}
