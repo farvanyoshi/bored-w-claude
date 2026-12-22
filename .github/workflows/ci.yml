@@ -71,3 +71,25 @@ jobs:
           git checkout -q FETCH_HEAD
       - name: No directory may lose passes
         run: cargo run --release -p kelp --bin test262 -- --root "$RUNNER_TEMP/test262" --baseline crates/kelp/test262/baseline.tsv
+
+  wpt:
+    name: web-platform-tests baseline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fonts the scores were measured with
+        run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core fonts-liberation
+      - name: Toolchain (pinned in rust-toolchain.toml)
+        run: (rustup show active-toolchain || rustup toolchain install) && rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-wpt-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Fetch web-platform-tests at the pinned commit
+        run: crates/cs-wpt/fetch.sh "$RUNNER_TEMP/wpt"
+      - name: No test may lose passes
+        run: cargo run --release -p cs-wpt -- --root "$RUNNER_TEMP/wpt" --baseline crates/cs-wpt/baseline.tsv

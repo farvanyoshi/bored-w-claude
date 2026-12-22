@@ -6,12 +6,15 @@
 #   tools/gate.sh --push BRANCH   # check, then push HEAD to origin/BRANCH
 #
 # TEST262 points at a test262 checkout at the commit pinned in
-# .github/workflows/ci.yml (default: ~/tc39/test262).
+# .github/workflows/ci.yml (default: ~/tc39/test262). CS_WPT points at a
+# web-platform-tests checkout made by crates/cs-wpt/fetch.sh (default:
+# ~/w3c/wpt).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NATIVE=(--workspace --exclude cs-cef --no-default-features)
 TEST262=${TEST262:-$HOME/tc39/test262}
+CS_WPT=${CS_WPT:-$HOME/w3c/wpt}
 
 step() { printf '\n== %s\n' "$*"; }
 
@@ -29,6 +32,9 @@ step "test262 baseline"
 [ -d "$TEST262/test" ] || { echo "no test262 checkout at $TEST262"; exit 1; }
 cargo run --release -p kelp --bin test262 -- --root "$TEST262" \
     --baseline crates/kelp/test262/baseline.tsv
+step "web-platform-tests baseline"
+[ -d "$CS_WPT/resources" ] || { echo "no checkout at $CS_WPT; run crates/cs-wpt/fetch.sh"; exit 1; }
+cargo run --release -p cs-wpt -- --root "$CS_WPT" --baseline crates/cs-wpt/baseline.tsv
 
 step "all checks passed"
 if [ "${1:-}" = "--push" ]; then
