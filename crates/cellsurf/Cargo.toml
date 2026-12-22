@@ -4,7 +4,6 @@ description = "A mouse-aware terminal web browser (Kitty / Sixel / iTerm2 / half
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-build = "build.rs"
 
 [features]
 default = ["cef"]

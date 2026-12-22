@@ -71,8 +71,24 @@ pub fn prepare_data_dir() {
     }
 }
 
+/// Where Chromium is installed.
+#[cfg(feature = "cef")]
+pub fn chromium_dir() -> PathBuf {
+    std::env::var_os("CELLSURF_CHROMIUM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir().join("chromium"))
+}
+
 pub fn download_dir() -> PathBuf {
     home().join("Downloads")
+}
+
+/// `path` as people write it: `~` for the home directory.
+pub fn tidy(path: &str) -> String {
+    match Path::new(path).strip_prefix(home()) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.to_string(),
+    }
 }
 
 /// Is the Chromium profile at `dir` locked by a running process?
