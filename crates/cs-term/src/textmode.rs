@@ -81,7 +81,9 @@ impl TextRenderer {
 
     /// The page's point for a pointer at pixel (`x`, `y`) of the grid: text
     /// can be drawn up to half a cell from where the page has it, so on text
-    /// this is the middle of the character, elsewhere that of the cell.
+    /// this is the middle of the character, elsewhere that of the cell. (Just
+    /// left of it, so that a selection starts or ends before the character
+    /// pointed at, not by chance on either side of it.)
     pub fn page_point(&self, x: f32, y: f32) -> (f32, f32) {
         let (cw, ch) = (self.cfg.cell_w as f32, self.cfg.cell_h as f32);
         let (col, row) = ((x / cw).floor(), (y / ch).floor());
@@ -90,7 +92,8 @@ impl TextRenderer {
         inside
             .then(|| self.spots[row as usize * self.cfg.cols as usize + col as usize])
             .flatten()
-            .unwrap_or(((col + 0.5) * cw, (row + 0.5) * ch))
+            .map(|(x, y)| (x - cw / 8.0, y))
+            .unwrap_or(((col + 0.375) * cw, (row + 0.5) * ch))
     }
 
     /// Forget what the terminal shows; everything is redrawn next frame.
@@ -461,12 +464,12 @@ mod tests {
         // drawn in row 1 (y 20 to 40), columns 2 to 7
         t.draw(&frame(), &[run(23.0, 11.0, "a link")]);
         assert_eq!(t.row(1), "  a link");
-        assert_eq!(t.r.page_point(21.0, 38.0), (28.0, 21.0));
-        // elsewhere: the middle of the cell
-        assert_eq!(t.r.page_point(12.0, 38.0), (15.0, 30.0));
-        assert_eq!(t.r.page_point(-3.0, 500.0), (-5.0, 510.0));
+        assert_eq!(t.r.page_point(21.0, 38.0), (26.75, 21.0));
+        // elsewhere: near the middle of the cell
+        assert_eq!(t.r.page_point(12.0, 38.0), (13.75, 30.0));
+        assert_eq!(t.r.page_point(-3.0, 500.0), (-6.25, 510.0));
         t.draw(&frame(), &[]);
-        assert_eq!(t.r.page_point(21.0, 38.0), (25.0, 30.0));
+        assert_eq!(t.r.page_point(21.0, 38.0), (23.75, 30.0));
     }
 
     #[test]

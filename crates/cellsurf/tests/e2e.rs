@@ -96,6 +96,8 @@ impl Term {
             .env_remove("TMUX")
             .env_remove("COLORTERM")
             .env_remove("CELLSURF_KITTY_PLACEHOLDERS")
+            // the clipboard to use is the terminal's, not this computer's
+            .env("SSH_TTY", "/dev/pts/e2e")
             .envs(env.iter().copied())
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
@@ -3117,4 +3119,186 @@ fn the_profile_is_private() {
     std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
     assert_eq!(run(), 0o700, "one an earlier version made");
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// What the terminal was told to put on its clipboard, in order.
+fn clipboard(raw: &[u8]) -> Vec<String> {
+    let start = b"\x1b]52;c;";
+    let at = (0..raw.len()).filter(|&i| raw[i..].starts_with(start));
+    at.filter_map(|i| {
+        let rest = &raw[i + start.len()..];
+        let end = rest.iter().position(|&b| b == 0x1b || b == 0x07)?;
+        let text = cs_codec::base64::decode(&rest[..end])?;
+        Some(String::from_utf8(text).expect("UTF-8"))
+    })
+    .collect()
+}
+
+/// Select across elements by dragging, by double-click and with the keys,
+/// copy in every way there is, and edit rich text; in one graphics mode.
+fn select_and_copy(engine: &str, mode: &str, profile: Profile) {
+    let page = r#"<!doctype html><title>start</title>
+<body style="margin:0;font:20px/40px monospace;background:white;color:black">
+<div>first <b>bold</b> line</div>
+<div>second <i>line</i></div>
+<button style="font:inherit" onclick="navigator.clipboard.writeText('from the button')">copy-it</button>
+<div id=rich contenteditable style="width:300px">rich <b>text</b></div>
+<div oncopy="event.clipboardData.setData('text/plain','from the listener');event.preventDefault()">listener</div>
+<script>
+navigator.clipboard.writeText('stolen').catch(() => {});
+setTimeout(() => navigator.clipboard.readText().then(t => document.title = 'read ' + t, () => document.title = 'refused'), 200);
+</script>"#;
+    let port = serve(vec![("/", page.to_string())]);
+    let home = temp_home(&format!("copy-{engine}-{mode}"));
+    let url = format!("http://127.0.0.1:{port}/");
+    #[rustfmt::skip]
+    let args = ["--engine", engine, "--protocol", mode, "--headless", "--temp-profile", "--scale", "1", &url];
+    let mut t = Term::spawn_as(profile, &args, &home, &[("COLORTERM", "truecolor")]);
+    let text_mode = mode == "blocks";
+    t.wait_for("a refusal to read", Duration::from_secs(30), |s| {
+        s.row_text(0).contains("refused") && (!text_mode || find_text(s, "listener").is_some())
+    });
+    t.pump(Duration::from_millis(500));
+    // the middle of a word on a line of the page: where the text is drawn in
+    // text mode, else by its place (characters are 12 CSS pixels wide)
+    let sc = CH as f32 / 18.0;
+    let place = |t: &Term, word: &str, line: u32, col: f32| match text_mode {
+        true => find_text(&t.screen, word).unwrap_or_else(|| panic!("no {word}")),
+        false => {
+            let (x, y) = (col * 12.0 * sc, (line as f32 * 40.0 + 20.0) * sc);
+            (x as u32, 40 + y as u32)
+        }
+    };
+    let what = format!("{engine}, {mode}");
+    let copied = |t: &mut Term, want: &str, how: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        let words = |s: &String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        while clipboard(&t.raw).last().map(words).as_deref() != Some(want) {
+            if Instant::now() > end {
+                let _ = std::fs::write(std::env::temp_dir().join("copy.png"), t.screen.to_png());
+                panic!("{what}: {how}: {want:?} not in {:?}", clipboard(&t.raw));
+            }
+            t.pump(Duration::from_millis(50));
+        }
+    };
+
+    // drag from the start of the first line past the end of the second
+    let first = place(&t, "first", 0, 2.5);
+    let second = place(&t, "second", 1, 3.0);
+    let probe = (30, first.1 as usize - 6);
+    let before = t.screen.pixel(probe.0, probe.1);
+    let drawn = t.raw.len();
+    t.mouse(35, 1, first.1, true);
+    t.mouse(0, 1, first.1, true);
+    t.pump(Duration::from_millis(100));
+    for x in [100, 200, 400] {
+        t.mouse(32, x, second.1, true);
+        t.pump(Duration::from_millis(50));
+    }
+    t.mouse(0, 400, second.1, false);
+    t.pump(Duration::from_millis(500));
+    if text_mode {
+        // black text on white, reversed
+        let reversed = contains(&t.raw[drawn..], b"48;2;0;0;0");
+        assert!(reversed, "{what}: no selection drawn");
+    } else {
+        let after = t.screen.pixel(probe.0, probe.1);
+        assert_ne!(before, after, "{what}: no selection drawn");
+    }
+    t.send(b"y");
+    copied(&mut t, "first bold line second line", "drag, y");
+
+    // a double-click selects the word
+    let (x, y) = place(&t, "bold", 0, 8.0);
+    t.click(x, y);
+    t.click(x, y);
+    t.pump(Duration::from_millis(500));
+    t.send(b"y");
+    copied(&mut t, "bold", "double-click, y");
+
+    // `y` copies what is selected, whatever the page's listener would say
+    let (x, y) = place(&t, "listener", 4, 4.0);
+    t.pump(Duration::from_millis(500));
+    t.click(x, y);
+    t.click(x, y);
+    t.pump(Duration::from_millis(500));
+    t.send(b"y");
+    copied(&mut t, "listener", "double-click, y");
+
+    // the keyboard: to the top, a word, and the rest of the line
+    let select = |s: &VirtualScreen| s.row_text(ROWS as usize - 1).contains("SELECT");
+    t.send(b"v");
+    t.wait_for("SELECT mode", Duration::from_secs(5), select);
+    for keys in [" ", "g", "v", "w"] {
+        t.send(keys.as_bytes());
+        t.pump(Duration::from_millis(200));
+    }
+    t.send(b"y");
+    copied(&mut t, "first", "v g v w y");
+    t.send(b"v");
+    t.wait_for("SELECT mode", Duration::from_secs(5), select);
+    for keys in ["g", "v", "$", "j", "$"] {
+        t.send(keys.as_bytes());
+        t.pump(Duration::from_millis(200));
+    }
+    t.send(b"y");
+    copied(&mut t, "first bold line second line", "v g v $ j $ y");
+    assert!(!select(&t.screen), "{what}: y leaves SELECT mode");
+
+    // the page's Copy button
+    let (x, y) = place(&t, "copy-it", 2, 3.0);
+    t.click(x, y);
+    copied(&mut t, "from the button", "Copy button");
+
+    // rich text
+    let (x, y) = place(&t, "rich", 3, 2.0);
+    t.click(x, y);
+    t.wait_for("INSERT mode", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("INSERT")
+    });
+    for keys in ["\x1b[F", "!", "\x1b[200~ pasted\x1b[201~", "\x01", "\x03"] {
+        t.send(keys.as_bytes());
+        t.pump(Duration::from_millis(300));
+    }
+    copied(&mut t, "rich text! pasted", "type, paste, Ctrl-A, Ctrl-C");
+    t.send(b"\x18");
+    t.pump(Duration::from_millis(500));
+    t.send(b"new\x01");
+    t.pump(Duration::from_millis(500));
+    t.send(b"\x03");
+    copied(&mut t, "new", "cut, type, Ctrl-A, Ctrl-C");
+
+    let all = clipboard(&t.raw);
+    assert!(!all.contains(&"stolen".to_string()), "{what}: {all:?}");
+    t.send(b"\x1b");
+    t.pump(Duration::from_millis(200));
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(20)), "{what}: did not exit");
+}
+
+/// Each graphics mode, and the terminal that has it.
+const MODES: [(&str, Profile); 4] = [
+    ("sixel", Profile::Xterm),
+    ("kitty", Profile::Kitty),
+    ("iterm2", Profile::Xterm),
+    ("blocks", Profile::Plain),
+];
+
+#[test]
+fn native_engine_selects_and_copies_in_every_graphics_mode() {
+    for (mode, profile) in MODES {
+        select_and_copy("native", mode, profile);
+    }
+}
+
+/// The same in Chromium (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_selects_and_copies_in_every_graphics_mode() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    for (mode, profile) in MODES {
+        select_and_copy("cef", mode, profile);
+    }
 }

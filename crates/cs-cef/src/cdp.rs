@@ -74,7 +74,7 @@ fn caret_script(c: Caret) -> String {
             format!("{start} for (let i = 0; i < {times}; i++) s.modify('{how}', '{way}', '{name}'); {mark}")
         }
     };
-    format!("{{ const s = getSelection(); {run} }}")
+    format!("{{ const s = getSelection(); {run}; s.toString() }}")
 }
 
 /// What a protocol reply is for.
@@ -86,6 +86,7 @@ enum Call {
     Eval(u64),
     Describe(u64),
     Ignore,
+    Caret,
 }
 
 #[derive(Default)]
@@ -148,6 +149,11 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
     let push = |ev| shared.borrow_mut().events.push(ev);
     match call {
         Call::Ignore => {}
+        // (Chromium only tells of selections that the mouse or a key made)
+        Call::Caret => {
+            let selected = reply.and_then(|r| text(&r, &["result", "value"]));
+            shared.borrow_mut().selected = selected.unwrap_or_default();
+        }
         Call::FrameTree(job) => {
             let frame = reply.and_then(|r| text(&r, &["frameTree", "frame", "id"]));
             if let Some(frame) = frame {
@@ -167,7 +173,7 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
             };
             let (then, script) = match job {
                 Job::Hints => (Call::Hints, bridge::HINTS.to_string()),
-                Job::Caret(c) => (Call::Ignore, caret_script(c)),
+                Job::Caret(c) => (Call::Caret, caret_script(c)),
                 Job::Text => {
                     let sh = shared.borrow();
                     let script = crate::textmode::snippet(&sh.env.token, sh.text_cells);
