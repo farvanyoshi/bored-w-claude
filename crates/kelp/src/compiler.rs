@@ -3434,9 +3434,11 @@ impl<'a> Gen<'a> {
             }
             Expr::Import(spec, opts) => {
                 self.expr(spec)?;
-                if let Some(o) = opts {
-                    self.expr(o)?;
-                    self.emit(Op::Pop);
+                match opts {
+                    Some(o) => self.expr(o)?,
+                    None => {
+                        self.emit(Op::Undef);
+                    }
                 }
                 self.emit(Op::DynamicImport);
             }

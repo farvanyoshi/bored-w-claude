@@ -120,7 +120,7 @@ fn settle_native(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Undefined)
 }
 
-/// A queued `import()`: data = [specifier, referrer, promise].
+/// A queued `import()`: data = [specifier, referrer, promise, type].
 fn dynamic_import_job(vm: &mut Vm, c: &Call) -> JsResult {
     let data = match &vm.heap.get(c.callee).kind {
         Kind::Native(n) => n.data.clone(),
@@ -131,9 +131,11 @@ fn dynamic_import_job(vm: &mut Vm, c: &Call) -> JsResult {
     let Value::Obj(p) = vm.get_elem(&data, &Value::Num(2.0))? else {
         return Ok(Value::Undefined);
     };
+    let kind = vm.get_elem(&data, &Value::Num(3.0))?;
     let spec = vm.to_string(&spec)?.to_rust();
     let referrer = vm.to_string(&referrer)?.to_rust();
-    let r = vm.load_module_graph(&spec, &referrer);
+    let kind = vm.to_string(&kind)?.to_rust();
+    let r = vm.load_graph(&spec, &referrer, &kind);
     vm.finish_dynamic_import(p, r);
     Ok(Value::Undefined)
 }
@@ -634,7 +636,16 @@ impl Vm {
         specifier: &str,
         referrer: &str,
     ) -> Result<ModuleId, Value> {
-        let root = self.load_one(specifier, referrer, "")?;
+        self.load_graph(specifier, referrer, "")
+    }
+
+    fn load_graph(
+        &mut self,
+        specifier: &str,
+        referrer: &str,
+        kind: &str,
+    ) -> Result<ModuleId, Value> {
+        let root = self.load_one(specifier, referrer, kind)?;
         let mut queue = vec![root];
         let mut seen = std::collections::HashSet::new();
         while let Some(m) = queue.pop() {
@@ -684,10 +695,18 @@ impl Vm {
 
     /// `import()`: hand the request to the host, or queue a load through
     /// `Host::load_module`; returns the promise.
-    pub(crate) fn dynamic_import(&mut self, specifier: Value, referrer: String) -> ObjRef {
+    pub(crate) fn dynamic_import(
+        &mut self,
+        specifier: Value,
+        options: Value,
+        referrer: String,
+    ) -> ObjRef {
         let p = self.new_promise();
-        let spec = match self.to_string(&specifier) {
-            Ok(s) => s.to_rust(),
+        let request = self
+            .to_string(&specifier)
+            .and_then(|s| Ok((s.to_rust(), self.import_type(&options)?)));
+        let (spec, kind) = match request {
+            Ok(r) => r,
             Err(e) => {
                 self.reject_promise(p, e);
                 return p;
@@ -700,6 +719,7 @@ impl Vm {
                 Value::str(&spec),
                 Value::str(&referrer),
                 Value::Obj(p),
+                Value::str(&kind),
             ]));
             let f = self.native_with_data("", 0, dynamic_import_job, data);
             self.jobs.push_back(crate::vm::Job::Callback {
@@ -714,6 +734,42 @@ impl Vm {
             self.reject_promise(p, e);
         }
         p
+    }
+
+    /// The `type` attribute in the second argument of `import()` (""
+    /// without one). Attributes must be strings, and `type` is the only
+    /// one supported.
+    fn import_type(&mut self, options: &Value) -> Result<String, Value> {
+        if matches!(options, Value::Undefined) {
+            return Ok(String::new());
+        }
+        if !matches!(options, Value::Obj(_)) {
+            return self.type_error("The second argument to import() must be an object");
+        }
+        let with = self.get_str(options, "with")?;
+        let o = match with {
+            Value::Undefined => return Ok(String::new()),
+            Value::Obj(o) => o,
+            _ => return self.type_error("The 'with' option of import() must be an object"),
+        };
+        let mut entries = Vec::new();
+        for k in self.own_keys(o)? {
+            let PropKey::Str(name) = &k else { continue };
+            if self.get_own_checked(o, &k)?.is_some_and(|p| p.enumerable()) {
+                entries.push((name.to_rust(), self.get_prop(o, &k, &Value::Obj(o))?));
+            }
+        }
+        let mut kind = String::new();
+        for (name, value) in entries {
+            let Value::Str(value) = value else {
+                return self.type_error(format!("Import attribute '{name}' must be a string"));
+            };
+            if name != "type" {
+                return self.type_error(format!("Unsupported import attribute '{name}'"));
+            }
+            kind = value.to_rust();
+        }
+        Ok(kind)
     }
 
     /// Settle an `import()` promise once the host has loaded the graph:

@@ -1890,12 +1890,18 @@ impl Vm {
                         self.stack.push(v);
                     }
                     Op::DynamicImport => {
+                        let opts = pop!();
                         let spec = pop!();
                         let referrer = match code.module {
                             Some(m) => self.modules[m as usize].url.clone(),
-                            None => code.file.to_string(),
+                            // eval code resolves like the code that called it
+                            None => (self.frames[..=fi].iter().rev())
+                                .map(|f| &f.code.file)
+                                .find(|f| &***f != "eval")
+                                .unwrap_or(&code.file)
+                                .to_string(),
                         };
-                        let p = self.dynamic_import(spec, referrer);
+                        let p = self.dynamic_import(spec, opts, referrer);
                         self.stack.push(Value::Obj(p));
                     }
                     Op::NewTarget => {
