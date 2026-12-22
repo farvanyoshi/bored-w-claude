@@ -1,0 +1,17 @@
+<!doctype html><link rel="stylesheet" href="base.css"><title>Multi-column layout</title>
+<style>
+.n{columns:3 120px;column-gap:20px;column-rule:1px solid #999;margin-bottom:12px}
+h2{column-span:all;font-size:18px;margin:8px 0;background:#def}
+p{margin:0 0 8px}
+.c{break-inside:avoid;border:2px solid #36c;border-radius:6px;padding:4px;margin-bottom:8px}
+.l{columns:2;padding:0 0 0 20px;margin:0 0 12px;background:#eee}
+.x{border:2px solid #a40;border-radius:8px;background:#fed;padding:4px}
+</style>
+<div class="n">
+<p>The text of a newspaper runs down one column and goes on at the top of the next, so lines stay short.</p>
+<h2>A heading across all columns</h2>
+<p>Then the columns start again below it, as short as they can be.</p>
+</div>
+<ul class="l"><li>one</li><li>two</li><li>three</li><li>four</li><li>five</li></ul>
+<div class="n" style="column-rule-style:dotted"><div class="x">A box that is split has its border open where it goes on in the next column</div></div>
+<div class="n"><div class="c">Cards</div><div class="c">are<br>kept</div><div class="c">in one</div><div class="c">piece</div></div>

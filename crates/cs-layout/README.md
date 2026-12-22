@@ -10,6 +10,7 @@ of positioned `Fragment`s in CSS px.
 | `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |
 | `src/sticky.rs` | `position: sticky`: layout leaves the box in place, `update` moves it (and what is in it) for the current scroll offsets |
+| `src/multicol.rs` | multi-column layout: the content is laid out as one tall column, then cut where breaks are allowed (`break-*`, `column-fill`, `column-span: all`, `column-rule`, orphans and widows of 2); at most 1,000 columns per row |
 | `src/ellipsis.rs` | `text-overflow: ellipsis` and `-webkit-line-clamp`: hides the end of a laid-out line and adds the "…" |
 | `src/grid.rs` | CSS grid: explicit grid (auto-fill/auto-fit, named lines, areas), placement and auto-placement (row/column, dense), the track sizing algorithm (fixed, %, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()`, spanning items), item and content alignment |
 | `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
@@ -107,6 +108,10 @@ them, so painting, hit testing and `element_boxes` see them where they show.
 Like Chromium, the insets count from inside the scroll container's padding, a
 grid item is held by its grid (not its area), and a table row, row group or
 cell by its table. A sticky inline box that wraps moves line by line.
+
+**Columns.** Because the content is laid out before it is cut, a float still
+shortens the lines that move to the next column, a multi-column box inside
+another one is not cut itself, and an absolutely positioned box is not cut.
 
 **Missing (M9; plan in HANDOFF.md §4.6):**
 - grid: subgrid, baseline alignment (treated as start), grid areas as

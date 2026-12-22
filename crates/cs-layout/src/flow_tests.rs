@@ -208,3 +208,131 @@ fn text_overflow_hides_what_the_ellipsis_replaces() {
     assert_eq!(shown(&d, &r, "d"), ["W…"]);
     assert_eq!(shown(&d, &r, "e"), ["The quick brown fox jumps over"]);
 }
+
+/// The rects (x, y, w, h) of the pieces of the element with this id.
+fn pieces(d: &Document, r: &LayoutResult, id: &str) -> Vec<[f32; 4]> {
+    let n = d.get_element_by_id(id).unwrap();
+    let mut out = Vec::new();
+    r.walk(&mut |f| {
+        if f.node == Some(n) && matches!(f.kind, FragKind::Box) {
+            out.push([f.rect.x, f.rect.y, f.rect.w, f.rect.h].map(f32::round));
+        }
+    });
+    out
+}
+
+const COLS: &str = "<style>.m{columns:3;column-gap:20px;width:600px;line-height:20px}\
+                    p{margin:0 0 10px}.b{height:30px}</style>";
+
+#[test]
+fn columns_balance_and_break_between_lines() {
+    let (d, r) = scrolled(
+        &format!(
+            "{COLS}<div class=m id=a><p id=p>1<br>2<br>3<br>4<br>5<br>6<br>7</div>\
+             <div class=m id=b><div class=b></div><div class=b id=b2></div>\
+             <div class=b id=b3></div><div class=b></div></div>\
+             <div class=m id=c style='column-fill:auto;height:50px'><p id=q>1<br>2<br>3</div>\
+             <div class=m id=e style='height:20px'><p id=o>1<br>2<br>3<br>4<br>5</div>"
+        ),
+        &[],
+    );
+    assert_eq!(
+        pieces(&d, &r, "p"),
+        [
+            [0.0, 0.0, 187.0, 60.0],
+            [207.0, 0.0, 187.0, 60.0],
+            [413.0, 0.0, 187.0, 40.0]
+        ]
+    );
+    let y = frag(&d, &r, "a").rect.h;
+    assert_eq!(
+        pieces(&d, &r, "b2"),
+        [[0.0, y + 30.0, 187.0, 10.0], [207.0, y, 187.0, 20.0]]
+    );
+    assert_eq!(
+        pieces(&d, &r, "b3"),
+        [[207.0, y + 20.0, 187.0, 20.0], [413.0, y, 187.0, 10.0]]
+    );
+    let y = y + frag(&d, &r, "b").rect.h;
+    // three lines: two stay, one moves
+    let q = pieces(&d, &r, "q");
+    assert_eq!((q[0][3], q[1][3]), (50.0, 20.0));
+    assert_eq!(q[1][1], y);
+    // what does not fit makes more columns to the right
+    let o = pieces(&d, &r, "o");
+    assert_eq!((o.len(), o[4][0]), (5, 827.0));
+}
+
+#[test]
+fn breaks_spanners_and_whole_boxes_in_columns() {
+    let (d, r) = scrolled(
+        &format!(
+            "{COLS}<div class=m id=a><p id=a1>1<p id=a2 style='break-before:column'>2</div>\
+             <div class=m id=b><section><p id=b1>1<h3 id=h style='column-span:all;height:40px;\
+             margin:5px 0'>x</h3><p id=b2>2<p id=b3>3</section></div>\
+             <div class=m id=c><div id=c1 style='overflow:hidden;height:90px'></div>\
+             <p id=c2>1<p>2</div>\
+             <div class=m id=e><div style='break-inside:avoid'><p>1<p>2</div>\
+             <div id=e2 style='break-inside:avoid'><p>1<p>2</div></div>"
+        ),
+        &[],
+    );
+    at(&d, &r, "a1", 0.0, 0.0);
+    at(&d, &r, "a2", 206.67, 0.0);
+    let y = frag(&d, &r, "a").rect.h;
+    at(&d, &r, "b1", 0.0, y);
+    assert_eq!(pieces(&d, &r, "h"), [[0.0, y + 25.0, 600.0, 40.0]]);
+    at(&d, &r, "b2", 0.0, y + 70.0);
+    at(&d, &r, "b3", 206.67, y + 70.0);
+    let y = y + frag(&d, &r, "b").rect.h;
+    assert_eq!(pieces(&d, &r, "c1"), [[0.0, y, 187.0, 90.0]]);
+    at(&d, &r, "c2", 206.67, y);
+    let y = y + frag(&d, &r, "c").rect.h;
+    at(&d, &r, "e2", 206.67, y);
+}
+
+#[test]
+fn a_split_box_keeps_its_border_open() {
+    let (d, r) = scrolled(
+        &format!(
+            "{COLS}<div class=m><div id=a style='border:3px solid;padding:4px'>\
+             1<br>2<br>3<br>4<br>5<br>6</div></div>\
+             <div style='float:left;columns:2;column-gap:10px' id=f><i>wide</i></div>"
+        ),
+        &[],
+    );
+    let a = pieces(&d, &r, "a");
+    assert_eq!(a.len(), 3);
+    let f = frag(&d, &r, "a");
+    assert_eq!((f.border[0], f.border[2]), (3.0, 0.0));
+    assert_eq!((f.padding[0], f.padding[2]), (4.0, 0.0));
+    // a float is as wide as its columns
+    let w = boxes(&d, &r, "f").w;
+    assert!(w > 60.0 && w < 200.0, "{w}");
+}
+
+#[test]
+fn columns_stay_bounded() {
+    let many = |s: &str, n: usize| s.repeat(n);
+    let started = std::time::Instant::now();
+    for body in [
+        // one tall box, and many tall ones side by side
+        "<div style='height:1e9px'></div>".to_string(),
+        many(
+            "<div style='float:left;width:0;height:100000px'></div>",
+            3000,
+        ),
+        many("<h3 style='column-span:all'>x</h3><p>y", 3000),
+        many("<p style='break-before:column'>x", 5000),
+        many("<div style='margin-bottom:-9px'>x</div>", 5000),
+    ] {
+        for css in ["height:40px", "column-fill:auto", "columns:1000 1px"] {
+            scrolled(&format!("{COLS}<div class=m style='{css}'>{body}"), &[]);
+        }
+    }
+    let deep = many("<div style='columns:2;padding:1px'>", 400) + "x";
+    scrolled(&deep, &[]);
+    let deep = many("<div style='padding:1px'>", 505) + "x";
+    scrolled(&format!("<div style='columns:2'>{deep}"), &[]);
+    assert!(started.elapsed().as_secs() < 60);
+}

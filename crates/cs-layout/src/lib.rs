@@ -14,6 +14,7 @@
 //!   justify/align, auto margins, gaps, order)
 //! * `table`: tables (auto column widths from min/max content, colspan,
 //!   rowspan, border-spacing, a simple collapsed-border model)
+//! * `multicol`: multi-column layout, by cutting one tall column into pieces
 //! * `intrinsic`: min-content / max-content widths
 //! * `sticky`: `position: sticky`, applied after layout and on every scroll
 //!
@@ -34,6 +35,7 @@ mod grid;
 mod inline;
 mod intrinsic;
 mod math;
+mod multicol;
 mod sticky;
 pub mod svg;
 mod table;
@@ -259,6 +261,9 @@ pub(crate) struct Ctx<'a> {
     next_id: Cell<u32>,
     /// Above 0: block containers record their lines.
     pub lines: Cell<u32>,
+    /// The width of the multi-column container whose block formatting
+    /// context is being laid out (`column-span: all` boxes take it).
+    pub span_w: Cell<Option<f32>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -359,6 +364,7 @@ pub fn layout(
         deco: RefCell::new(Vec::new()),
         next_id: Cell::new(0),
         lines: Cell::new(0),
+        span_w: Cell::new(None),
     };
     let mut root = block::layout_root(&ctx, &root_box);
     absolutize(&mut root, 0.0, 0.0);
@@ -434,7 +440,15 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) {
                         FragKind::InlineBox => f.rect,
                         _ => f.padding_box(),
                     };
-                    cbs.entry(n).and_modify(|r| *r = r.union(&pb)).or_insert(pb);
+                    // a block cut into columns: its first piece
+                    let inline = matches!(f.kind, FragKind::InlineBox);
+                    cbs.entry(n)
+                        .and_modify(|r| {
+                            if inline {
+                                *r = r.union(&pb)
+                            }
+                        })
+                        .or_insert(pb);
                 }
             }
             for c in &f.children {

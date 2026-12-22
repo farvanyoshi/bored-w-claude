@@ -7,7 +7,7 @@ use cs_css::ComputedStyle;
 
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::{Control, FragKind, Fragment, Line, Rect};
-use crate::{absolutize, ellipsis, flex, grid, inline, intrinsic, table, Ctx};
+use crate::{absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, table, Ctx};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative one.
@@ -140,6 +140,9 @@ pub(crate) fn is_bfc_root(b: &LBox) -> bool {
         || s.overflow_x != Overflow::Visible
         || s.overflow_y != Overflow::Visible
         || s.container_type != ContainerType::Normal
+        || s.columns
+            .as_ref()
+            .is_some_and(|c| c.is_container() || c.span_all)
         || matches!(
             s.display,
             Display::FlowRoot
@@ -165,7 +168,7 @@ pub(crate) fn is_bfc_root(b: &LBox) -> bool {
         )
 }
 
-fn is_flow_container(b: &LBox) -> bool {
+pub(crate) fn is_flow_container(b: &LBox) -> bool {
     matches!(
         b.kind,
         BoxKind::Block(
@@ -605,8 +608,19 @@ pub(crate) fn layout_box<'a>(
             BoxKind::Block(BlockKind::Grid) => grid::layout(ctx, b, cw, definite_h),
             BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, cw + pbh, definite_h),
             _ => {
+                let span_w = ctx.span_w.get();
+                if own_bfc {
+                    ctx.span_w.set(None);
+                }
                 let clamp = s.line_clamp.filter(|_| own_bfc);
-                ctx.lines.set(ctx.lines.get() + clamp.is_some() as u32);
+                let cols = multicol::Columns::of(s, cw);
+                if cols.is_some() {
+                    ctx.span_w.set(Some(cw));
+                }
+                let record = clamp.is_some() || cols.is_some();
+                ctx.lines.set(ctx.lines.get() + record as u32);
+                // the content is laid out as one column, then cut
+                let one = cols.as_ref().map_or(cw, |c| c.w);
                 let mut own = Floats::default();
                 let (floats, bx, by): (&mut Floats, f32, f32) = match bfc {
                     Some(p) if !own_bfc => (p.floats, p.cb_x + ml + content_x, p.y + content_y),
@@ -616,7 +630,7 @@ pub(crate) fn layout_box<'a>(
                     layout_blocks(
                         ctx,
                         b,
-                        cw,
+                        one,
                         definite_h,
                         floats,
                         bx,
@@ -624,7 +638,7 @@ pub(crate) fn layout_box<'a>(
                         absorbed && collapse_top,
                     )
                 } else {
-                    inline::layout(ctx, b, cw, definite_h, floats, bx, by)
+                    inline::layout(ctx, b, one, definite_h, floats, bx, by)
                 };
                 if own_bfc {
                     let fb = floats.bottom();
@@ -633,8 +647,16 @@ pub(crate) fn layout_box<'a>(
                         r.mb_pending = Margin::default();
                     }
                 }
+                ctx.span_w.set(span_w);
+                ctx.lines.set(ctx.lines.get() - record as u32);
+                if let Some(cols) = cols {
+                    let max = s.max_height.as_ref().and_then(|_| {
+                        let m = clamp_height(s, f32::MAX, c.cb_h, pbv);
+                        (m < f32::MAX).then_some(m)
+                    });
+                    multicol::cut(b, cw, cols, definite_h, max, &mut r);
+                }
                 if let Some(n) = clamp {
-                    ctx.lines.set(ctx.lines.get() - 1);
                     ellipsis::clamp(ctx, b, &mut r, n);
                 }
                 r
@@ -998,8 +1020,17 @@ fn layout_blocks<'a>(
             avail = r - l;
         }
         let collapse = !cleared && collapses_top(child, cw);
+        // a box across all columns, laid out under everything before it
+        let span = ctx.span_w.get().filter(|_| cs.column_style().span_all);
+        if span.is_some() {
+            y = y.max(floats.bottom() - by);
+            x_off = 0.0;
+        }
         let laid = {
-            let cons = Constraints::new(cw, ch, WidthMode::Fill(avail));
+            let cons = match span {
+                Some(w) => Constraints::new(w, ch, WidthMode::Fill(w)),
+                None => Constraints::new(cw, ch, WidthMode::Fill(avail)),
+            };
             let pos = if child_bfc {
                 None
             } else {
