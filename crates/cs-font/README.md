@@ -8,7 +8,7 @@
 | `src/woff.rs` | WOFF and WOFF2 (with its `glyf`/`loca`/`hmtx` transforms) unpacked to a plain font file |
 | `src/web.rs` | `@font-face` fonts on top of the system's: face matching, `unicode-range`, metric overrides, and the list of fonts that text needed but lacked |
 | `src/raster.rs` | anti-aliased coverage rasterizer for quadratic outlines |
-| `src/db.rs` | `FontDb`: our own system font discovery (no fontconfig; scans the usual font directories, plus `CELLSURF_FONT_DIRS`, a `:`-separated list), CSS family matching, per-character fallback, glyph caches |
+| `src/db.rs` | `FontDb`: our own system font discovery (no fontconfig; scans the usual font directories, plus `CELLSURF_FONT_DIRS`, a `:`-separated list), CSS family matching, per-character fallback, glyph caches; `FontDb::on_grid` stands in for real fonts in text mode (every character is one or two terminal cells) |
 | `src/lib.rs` | `FontSpec`, `shape()` (text → `ShapedRun` of positioned glyphs), line metrics |
 
 **Limits:** a glyph whose bitmap would exceed `MAX_GLYPH_PIXELS` (2048 × 2048

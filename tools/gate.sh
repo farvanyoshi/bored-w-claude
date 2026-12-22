@@ -22,6 +22,8 @@ step fmt
 cargo fmt --all -- --check
 step clippy
 cargo clippy "${NATIVE[@]}" --all-targets --release -- -D warnings
+# type-checks the Chromium engine without the CEF download
+cargo clippy -p cs-cef --features cef/dox --all-targets --release -- -D warnings
 step tests
 cargo test "${NATIVE[@]}" --release --no-fail-fast
 step docs
