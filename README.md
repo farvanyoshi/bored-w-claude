@@ -72,16 +72,21 @@ else appears.
 
 | Terminal | Protocol picked | Notes |
 |---|---|---|
-| kitty, Ghostty, WezTerm, Konsole (anything that answers Kitty's graphics query) | Kitty | 24-bit RGB tiles, kept by the terminal; menus and dialogs cover them without re-sending pixels |
+| kitty, Ghostty, WezTerm, Konsole (anything that answers Kitty's graphics query) | Kitty | 24-bit RGB tiles, kept by the terminal; menus and dialogs cover them without re-sending pixels (WezTerm loses covered tiles, so there they are sent again) |
 | xterm (`-ti vt340`), foot, mlterm, contour, Windows Terminal, VS Code | Sixel | SGR-Pixels mouse where supported |
 | iTerm2, mintty | iTerm2 | PNG tiles, cell-unit placement |
-| tmux 3.3+ inside kitty/Ghostty/WezTerm with `set -g allow-passthrough on` | Kitty (Unicode placeholders) | tmux keeps the placeholder text in place; otherwise tmux gets Sixel (if built with it) or half-blocks |
+| tmux 3.3+ inside kitty/Ghostty with `set -g allow-passthrough on` | Kitty (Unicode placeholders) | tmux keeps the placeholder text in place |
+| the same inside WezTerm, iTerm2, mintty (iTerm2) or a terminal tmux knows has Sixel | iTerm2 / Sixel | drawn around tmux, which wipes them when it repaints the pane (switching windows): add `set -g focus-events on` so that cellsurf redraws |
+| tmux without passthrough | half-blocks | tmux's own Sixel support keeps only a few images, too few for a page; `--protocol sixel` tries it anyway |
 | anything else with 24-bit color | half-blocks | `▀` with fg/bg colors |
 
 Detection uses DA1, XTVERSION, `CSI 16 t`, XTSMGRAPHICS and DECRQM probes
 plus Kitty's graphics query (`ESC _ G i=31,…,a=q`), all answered before a DA1
 sentinel. Inside tmux, which keeps such queries to itself, cellsurf asks tmux
-for the attached client's terminal and its `allow-passthrough` setting.
+for the attached client's terminal, its `allow-passthrough` setting and where
+the pane is. After a resize the cell size is asked for again, so changing the
+font size works. The name a terminal gives (XTVERSION) beats environment
+variables, which other terminals started from it inherit.
 Override with `--protocol` or `:protocol kitty|sixel|iterm2|blocks` at
 runtime; `CELLSURF_KITTY_PLACEHOLDERS=1` forces Kitty's placeholder mode
 outside tmux. For xterm use

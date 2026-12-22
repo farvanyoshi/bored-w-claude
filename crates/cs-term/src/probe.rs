@@ -66,37 +66,104 @@ pub struct Caps {
     /// The terminal answered the Kitty graphics query with OK.
     pub kitty_graphics: bool,
     pub in_tmux: bool,
-    /// Inside tmux: the attached client's terminal (`client_termname` and
-    /// `client_termtype`, lowercased) …
-    pub tmux_client: String,
-    /// … and whether `allow-passthrough` is on for us.
-    pub tmux_passthrough: bool,
+    /// Inside tmux: what it says about the attached client and our pane.
+    pub tmux: TmuxInfo,
     pub answered: bool,
 }
 
+/// What tmux knows about its client's terminal and our pane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TmuxInfo {
+    /// `client_termname` and `client_termtype`, lowercased.
+    pub client: String,
+    /// `client_termfeatures` lists `sixel`.
+    pub sixel: bool,
+    /// `allow-passthrough` is on for our pane.
+    pub passthrough: bool,
+    /// The pane's top left cell in the outer terminal (0-based).
+    pub origin: (u32, u32),
+}
+
+impl TmuxInfo {
+    /// Ask the tmux server (None if it can't be reached).
+    pub fn query() -> Option<TmuxInfo> {
+        let format = "#{client_termname} #{client_termtype}|#{client_termfeatures}|\
+                      #{allow-passthrough}|#{pane_left}|#{pane_top}|#{status}|#{status-position}";
+        let mut args = vec!["display-message", "-p"];
+        let pane = std::env::var("TMUX_PANE").unwrap_or_default();
+        if !pane.is_empty() {
+            args.extend(["-t", &pane]);
+        }
+        args.push(format);
+        run_with_timeout("tmux", &args, Duration::from_millis(400)).map(|s| TmuxInfo::parse(&s))
+    }
+
+    fn parse(reply: &str) -> TmuxInfo {
+        let s = reply.trim().to_lowercase();
+        // from the right: the terminal's own name comes first
+        let mut f = s.rsplitn(7, '|');
+        let mut next = || f.next().unwrap_or("");
+        let (position, status) = (next(), next());
+        let status_rows = match status {
+            "off" | "" => 0,
+            n => n.parse().unwrap_or(1),
+        };
+        let top: u32 = next().parse().unwrap_or(0);
+        let left: u32 = next().parse().unwrap_or(0);
+        let passthrough = matches!(next(), "on" | "all");
+        let sixel = next().split(',').any(|f| f == "sixel");
+        TmuxInfo {
+            client: next().to_string(),
+            sixel,
+            passthrough,
+            origin: (left, top + if position == "top" { status_rows } else { 0 }),
+        }
+    }
+
+    fn client_is(&self, names: &[&str]) -> bool {
+        names.iter().any(|t| self.client.contains(t))
+    }
+}
+
 impl Caps {
+    /// Sixel images reach the terminal. tmux built with Sixel claims it in
+    /// DA1 whatever terminal it runs in, keeps only a handful of images and
+    /// drops them when text touches their lines, so there the images must
+    /// go around it.
     pub fn sixel(&self) -> bool {
-        self.da1.contains(&4)
+        if self.in_tmux {
+            self.tmux.passthrough && self.tmux.sixel
+        } else {
+            // the first parameter is the conformance level, not a feature
+            self.da1.iter().skip(1).any(|&p| p == 4)
+        }
     }
 
     fn version_lower(&self) -> String {
         self.version.clone().unwrap_or_default().to_lowercase()
     }
 
+    /// The terminal shows iTerm2 images. Its own name decides; environment
+    /// variables, which programs started from it inherit, only count when
+    /// it doesn't give one.
     pub fn iterm2(&self) -> bool {
-        let v = self.version_lower();
-        self.iterm2_env || v.contains("iterm2") || v.contains("wezterm") || v.contains("mintty")
+        const NAMES: [&str; 3] = ["iterm2", "wezterm", "mintty"];
+        if self.in_tmux {
+            return self.tmux.passthrough && self.tmux.client_is(&NAMES);
+        }
+        match &self.version {
+            Some(_) => NAMES.iter().any(|t| self.version_lower().contains(t)),
+            None => self.iterm2_env,
+        }
     }
 
     /// Kitty graphics can reach the terminal: the query was answered or,
     /// inside tmux (which keeps the query to itself), the attached client
-    /// is a Kitty-protocol terminal and passthrough is enabled.
+    /// knows Unicode placeholders and passthrough is enabled. (WezTerm and
+    /// Konsole have Kitty graphics but no placeholders.)
     pub fn kitty(&self) -> bool {
         if self.in_tmux {
-            self.tmux_passthrough
-                && ["kitty", "ghostty", "wezterm"]
-                    .iter()
-                    .any(|t| self.tmux_client.contains(t))
+            self.tmux.passthrough && self.tmux.client_is(&["kitty", "ghostty"])
         } else {
             self.kitty_graphics
         }
@@ -111,9 +178,20 @@ impl Caps {
                 .unwrap_or(false)
     }
 
+    /// Text drawn over a Kitty image leaves it intact, as the protocol
+    /// says. WezTerm keeps images in the text cells, so there (and in
+    /// terminals we don't know) covered tiles are sent again.
+    pub fn kitty_keeps_covered(&self) -> bool {
+        self.in_tmux
+            || ["kitty", "ghostty", "konsole"]
+                .iter()
+                .any(|t| self.version_lower().starts_with(t))
+    }
+
     /// Best protocol for this terminal: Kitty, then iTerm2, Sixel, blocks.
+    /// iTerm2 also answers the Kitty query, but gets its own protocol.
     pub fn best_protocol(&self) -> Protocol {
-        if self.kitty() {
+        if self.kitty() && !self.version_lower().starts_with("iterm2") {
             Protocol::Kitty
         } else if self.iterm2() {
             Protocol::Iterm2
@@ -166,21 +244,7 @@ pub fn env_hints(caps: &mut Caps) {
         || !get("WEZTERM_EXECUTABLE").is_empty();
     caps.in_tmux = !get("TMUX").is_empty();
     if caps.in_tmux {
-        if let Some(s) = run_with_timeout(
-            "tmux",
-            &[
-                "display-message",
-                "-p",
-                "#{client_termname}|#{client_termtype}|#{allow-passthrough}",
-            ],
-            Duration::from_millis(400),
-        ) {
-            let s = s.trim().to_lowercase();
-            let mut parts = s.rsplitn(2, '|');
-            let passthrough = parts.next().unwrap_or("");
-            caps.tmux_client = parts.next().unwrap_or("").to_string();
-            caps.tmux_passthrough = matches!(passthrough, "on" | "all");
-        }
+        caps.tmux = TmuxInfo::query().unwrap_or_default();
     }
 }
 
@@ -237,10 +301,43 @@ pub fn probe(tty: &Tty, parser: &mut InputParser, timeout: Duration) -> (Caps, V
     if !caps.in_tmux {
         q.extend_from_slice(crate::kitty::QUERY); // Kitty graphics? (APC, ignored elsewhere)
     }
-    q.extend_from_slice(b"\x1b[c"); // DA1 — sentinel, always answered
-    let _ = tty.write_all(&q);
-
     let mut other = Vec::new();
+    ask(tty, parser, timeout, &q, &mut caps, &mut other);
+    // A terminal window opened from a tmux pane inherits $TMUX, and tmux at
+    // the other end of an ssh connection doesn't set it here: the name the
+    // terminal gives is the truth.
+    if caps.version.is_some() {
+        let named_tmux = caps.version_lower().starts_with("tmux");
+        if caps.in_tmux && !named_tmux {
+            caps.answered = false;
+            ask(
+                tty,
+                parser,
+                timeout,
+                crate::kitty::QUERY,
+                &mut caps,
+                &mut other,
+            );
+        }
+        caps.in_tmux = named_tmux;
+    }
+    (caps, other)
+}
+
+/// Queries whose answers change with the window or font size.
+pub const SIZE_QUERY: &[u8] = b"\x1b[16t\x1b[14t\x1b[?2;1;0S";
+
+/// Send `q` and DA1, and collect replies until DA1's (or the timeout).
+fn ask(
+    tty: &Tty,
+    parser: &mut InputParser,
+    timeout: Duration,
+    q: &[u8],
+    caps: &mut Caps,
+    other: &mut Vec<Event>,
+) {
+    // DA1 — sentinel, always answered
+    let _ = tty.write_all(&[q, b"\x1b[c"].concat());
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::new();
     while !caps.answered {
@@ -257,12 +354,11 @@ pub fn probe(tty: &Tty, parser: &mut InputParser, timeout: Duration) -> (Caps, V
         }
         for ev in parser.feed(&buf) {
             match ev {
-                Event::Response(r) => apply(&mut caps, r),
+                Event::Response(r) => apply(caps, r),
                 e => other.push(e),
             }
         }
     }
-    (caps, other)
 }
 
 /// Fold one reply into the capabilities.
@@ -369,12 +465,74 @@ mod tests {
             !caps.kitty(),
             "the query never reaches the outer terminal inside tmux"
         );
-        caps.tmux_client = "xterm-kitty|kitty 0.36.1".into();
+        caps.tmux.client = "xterm-kitty kitty 0.36.1".into();
         assert!(!caps.kitty(), "passthrough off");
-        caps.tmux_passthrough = true;
+        caps.tmux.passthrough = true;
         assert!(caps.kitty() && caps.kitty_placeholders());
         assert_eq!(caps.best_protocol(), Protocol::Kitty);
-        caps.tmux_client = "xterm-256color|".into();
+        caps.tmux.client = "xterm-256color ".into();
         assert!(!caps.kitty());
+        // Kitty graphics without placeholders: its iTerm2 images instead
+        caps.tmux.client = "xterm-256color wezterm 20240203".into();
+        assert_eq!(caps.best_protocol(), Protocol::Iterm2);
+    }
+
+    /// Replies as tmux 3.4 gives them inside xterm, foot and kitty.
+    #[test]
+    fn tmux_info_and_sixel() {
+        let xterm = TmuxInfo::parse(
+            "xterm|XTerm(390)|256,bpaste,RGB,sixel,title|on|40|3|2|top\n"
+                .replacen('|', " ", 1)
+                .as_str(),
+        );
+        assert_eq!(xterm.client, "xterm xterm(390)");
+        assert!(xterm.sixel && xterm.passthrough);
+        assert_eq!(xterm.origin, (40, 5));
+        let kitty = TmuxInfo::parse("xterm-kitty |bpaste,RGB|off|0|0|on|bottom");
+        assert!(!kitty.sixel && !kitty.passthrough);
+        assert_eq!(kitty.origin, (0, 0));
+        assert_eq!(TmuxInfo::parse(""), TmuxInfo::default());
+        // tmux says "Sixel" in DA1 for any client: only the client counts
+        let mut caps = Caps {
+            in_tmux: true,
+            da1: vec![1, 2, 4],
+            iterm2_env: true,
+            tmux: kitty,
+            ..Caps::default()
+        };
+        assert_eq!(caps.best_protocol(), Protocol::Blocks);
+        caps.tmux = xterm;
+        assert_eq!(caps.best_protocol(), Protocol::Sixel);
+        caps.tmux.passthrough = false;
+        assert_eq!(caps.best_protocol(), Protocol::Blocks);
+    }
+
+    #[test]
+    fn the_terminals_name_beats_inherited_variables() {
+        // xterm started from a WezTerm window
+        let mut caps = Caps {
+            iterm2_env: true,
+            da1: vec![63, 1, 2, 4],
+            version: Some("XTerm(390)".into()),
+            ..Caps::default()
+        };
+        assert_eq!(caps.best_protocol(), Protocol::Sixel);
+        caps.version = None;
+        assert_eq!(caps.best_protocol(), Protocol::Iterm2);
+        // iTerm2 3.7 answers the Kitty query too
+        caps.version = Some("iTerm2 3.7.7".into());
+        caps.kitty_graphics = true;
+        assert_eq!(caps.best_protocol(), Protocol::Iterm2);
+        // a VT132 (conformance level 4) has no Sixel
+        let vt132 = Caps {
+            da1: vec![4, 6],
+            ..Caps::default()
+        };
+        assert_eq!(vt132.best_protocol(), Protocol::Blocks);
+        // which terminals keep a Kitty image under text
+        for (v, keeps) in [("kitty(0.32.2)", true), ("WezTerm 2024", false)] {
+            caps.version = Some(v.into());
+            assert_eq!(caps.kitty_keeps_covered(), keeps, "{v}");
+        }
     }
 }
