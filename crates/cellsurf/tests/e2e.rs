@@ -53,7 +53,7 @@ impl Term {
     ) -> Term {
         let mut master: RawFd = -1;
         let mut slave: RawFd = -1;
-        let ws = libc::winsize {
+        let mut ws = libc::winsize {
             ws_row: ROWS,
             ws_col: COLS,
             ws_xpixel: COLS * CW,
@@ -64,8 +64,8 @@ impl Term {
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                &ws,
+                std::ptr::null_mut(),
+                &raw mut ws,
             )
         };
         assert_eq!(r, 0, "openpty failed");
