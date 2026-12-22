@@ -13,8 +13,8 @@ use cs_net::http::Client;
 use cs_net::lock;
 use cs_net::stream::{Body, Cancel};
 
-use crate::origin::Origin;
 use crate::fetch::{FetchOutcome, FetchPlan, FetchSpec, Step, MAX_BODY};
+use crate::origin::Origin;
 
 /// Requests that may be in flight at once; more wait for their turn.
 const MAX_RUNNING: usize = 64;

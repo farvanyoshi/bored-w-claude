@@ -18,6 +18,7 @@ use crate::{NativeEngine, NativeOptions, NativeTab};
 
 mod canvas;
 mod components;
+mod frames;
 mod streaming;
 
 struct H {
@@ -699,8 +700,8 @@ fn window_named_properties() {
         "true"
     );
     assert_eq!(
-        h.js("f1.tagName + pic.tagName + fr.tagName + typeof notnamed"),
-        "FORMIMGIFRAMEundefined"
+        h.js("f1.tagName + pic.tagName + typeof notnamed + (fr === document.querySelector('iframe').contentWindow)"),
+        "FORMIMGundefinedtrue"
     );
     assert_eq!(
         h.js(

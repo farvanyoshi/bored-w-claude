@@ -878,7 +878,11 @@ impl Page {
     pub fn new(
         url: Url,
         init: DocInit,
-        html: &str, fetcher: &Fetcher, dpr: f32, scripting: bool) -> Page {
+        html: &str,
+        fetcher: &Fetcher,
+        dpr: f32,
+        scripting: bool,
+    ) -> Page {
         let (doc, parser) = if scripting {
             (Document::new(), Some(cs_html::Parser::new(html, true)))
         } else {

@@ -206,7 +206,11 @@ mod tests {
         Url::parse(s).unwrap()
     }
     fn headers(h: &[(&str, &str)]) -> Headers {
-        Headers(h.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+        Headers(
+            h.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
     }
     fn csp(v: &str) -> Csp {
         Csp::from_headers(&headers(&[("Content-Security-Policy", v)]))

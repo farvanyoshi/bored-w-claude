@@ -731,10 +731,7 @@ mod tests {
         // another site's page can't store or replace the others
         j.set(&u, "lax=2", false, true);
         j.set(&u, "other=2; SameSite=None; Secure", false, true);
-        assert_eq!(
-            j.get(&u, false, true).as_deref(),
-            Some("none=1; other=2")
-        );
+        assert_eq!(j.get(&u, false, true).as_deref(), Some("none=1; other=2"));
         assert!(j.header_for(&u, false).unwrap().contains("lax=1"));
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }

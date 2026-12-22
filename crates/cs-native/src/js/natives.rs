@@ -291,7 +291,7 @@ fn n_take_mutations(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(array_of(vm, out))
 }
 
-fn push_action(vm: &mut Vm, a: Action) {
+pub(super) fn push_action(vm: &mut Vm, a: Action) {
     host(vm).actions.push(a);
 }
 
@@ -1311,15 +1311,32 @@ fn window_names(vm: &mut Vm) -> &WindowNames {
     &st.window_names
 }
 
-/// `N.windowNamed(name)`: `undefined`, the one element, or an array of
-/// them (dom.js makes that an HTMLCollection).
+/// `N.windowNamed(name)`: `undefined`, the number of the window of a frame
+/// with that name (or at that place), the one element, or an array of them
+/// (dom.js makes that an HTMLCollection).
 fn n_window_named(vm: &mut Vm, c: &Call) -> JsResult {
     let name = arg_str(vm, c, 0)?;
+    if name.bytes().all(|b| b.is_ascii_digit()) {
+        let d = doc(vm);
+        let n = name.parse::<usize>().ok().and_then(|i| {
+            let mut all = d.descendants(ROOT).filter(|&n| d.is(n, "iframe"));
+            all.nth(i)
+        });
+        let win = n.and_then(|n| super::frames::window_of(vm, n));
+        return Ok(win.map_or(Value::Undefined, |w| Value::Num(w as f64)));
+    }
     let found = window_names(vm)
         .elements
         .get(&name)
         .cloned()
         .unwrap_or_default();
+    let d = doc(vm);
+    let frame = found
+        .iter()
+        .find(|&&n| d.is(n, "iframe") && d.attr(n, "name") == Some(name.as_str()));
+    if let Some(w) = frame.and_then(|&n| super::frames::window_of(vm, n)) {
+        return Ok(Value::Num(w as f64));
+    }
     Ok(match found.len() {
         0 => Value::Undefined,
         1 => wrap_opt(vm, found.first().copied()),
@@ -2073,7 +2090,7 @@ fn n_history_length(vm: &mut Vm, _c: &Call) -> JsResult {
         host(vm)
             .env
             .as_ref()
-            .map(|e| e.history_len.max(1))
+            .map(|e| e.tree.borrow().history_len.max(1))
             .unwrap_or(1) as f64,
     ))
 }
@@ -2149,14 +2166,6 @@ fn n_alert(vm: &mut Vm, c: &Call) -> JsResult {
         arg_str(vm, c, 0)?
     };
     push_action(vm, Action::Alert(m));
-    Ok(Value::Undefined)
-}
-
-fn n_open(vm: &mut Vm, c: &Call) -> JsResult {
-    let u = arg_str(vm, c, 0)?;
-    if let Ok(t) = page_mut(vm).base.join(u.trim()) {
-        push_action(vm, Action::OpenTab(t.to_string()));
-    }
     Ok(Value::Undefined)
 }
 
@@ -2501,7 +2510,6 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("active", 0, n_active),
         ("focusable", 1, n_focusable),
         ("alert", 1, n_alert),
-        ("open", 1, n_open),
         ("close", 0, n_close),
         ("log", 2, n_log),
         ("now", 0, n_now),
@@ -2555,5 +2563,6 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         vm.method(o, name, len, f);
     }
     super::canvas::install(vm, o);
+    super::frames::install(vm, o);
     o
 }

@@ -16,7 +16,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-
 /// Bytes one origin may store in one area.
 pub(crate) const QUOTA: usize = 5 << 20;
 /// Changes kept for tabs that haven't seen them yet.

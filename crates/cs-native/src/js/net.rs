@@ -35,18 +35,18 @@ pub(crate) fn set_sync_limit(d: Duration) {
 }
 
 /// Bytes as a binary string.
-fn binary(bytes: &[u8]) -> Value {
+pub(super) fn binary(bytes: &[u8]) -> Value {
     Value::Str(JsStr::from_units(bytes.iter().map(|&b| b as u16).collect()))
 }
 
 /// A binary string's bytes (units above 255 are cut to their low byte;
 /// `net.js` never makes any).
-fn bytes_of(vm: &mut Vm, v: &Value) -> Result<Vec<u8>, Value> {
+pub(super) fn bytes_of(vm: &mut Vm, v: &Value) -> Result<Vec<u8>, Value> {
     let s = vm.to_string(v)?;
     Ok(s.units().iter().map(|&u| u as u8).collect())
 }
 
-fn elem(vm: &mut Vm, v: &Value, i: usize) -> JsResult {
+pub(super) fn elem(vm: &mut Vm, v: &Value, i: usize) -> JsResult {
     vm.get_elem(v, &Value::Num(i as f64))
 }
 
@@ -303,7 +303,12 @@ fn outcome_values(vm: &mut Vm, outcome: FetchOutcome) -> (Vec<Value>, Option<Str
 
 /// Run a request to its end on this thread: every HTTP exchange happens
 /// on a helper thread so the wait can be cut off at `limit`.
-fn run_blocking(spec: FetchSpec, page: &Origin, client: Arc<Client>, limit: Duration) -> FetchOutcome {
+fn run_blocking(
+    spec: FetchSpec,
+    page: &Origin,
+    client: Arc<Client>,
+    limit: Duration,
+) -> FetchOutcome {
     let target = spec.url.to_string();
     let until = Instant::now() + limit;
     let (mut plan, mut step) = FetchPlan::start(spec, page);

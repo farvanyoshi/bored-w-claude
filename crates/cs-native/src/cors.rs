@@ -225,7 +225,11 @@ pub(crate) fn module_request(page: &Origin, url: &Url, kind: &str) -> Result<Req
 }
 
 /// Check a module script response and return its text (always UTF-8).
-pub(crate) fn module_response(page: &Origin, resp: &Response, kind: &str) -> Result<String, String> {
+pub(crate) fn module_response(
+    page: &Origin,
+    resp: &Response,
+    kind: &str,
+) -> Result<String, String> {
     may_request(page, &resp.url)?;
     if !same_origin(page, &resp.url) {
         cors_check(resp, &page.serialized(), false)?;
@@ -558,7 +562,10 @@ mod tests {
             "/home/me/site/..%2fsecret.txt",
         ] {
             let target = file.join(sneaky).unwrap();
-            assert!(may_request(&o(&file), &target).is_err(), "{sneaky} -> {target}");
+            assert!(
+                may_request(&o(&file), &target).is_err(),
+                "{sneaky} -> {target}"
+            );
         }
         for fine in [
             "js/a.mjs",
@@ -568,7 +575,10 @@ mod tests {
             "js/..a/b",
         ] {
             let target = file.join(fine).unwrap();
-            assert!(may_request(&o(&file), &target).is_ok(), "{fine} -> {target}");
+            assert!(
+                may_request(&o(&file), &target).is_ok(),
+                "{fine} -> {target}"
+            );
         }
         // a page whose own path needs decoding still reads its siblings
         let spaced = u("file:///home/me/my%20site/index.html");
@@ -635,7 +645,9 @@ mod tests {
             "https://b.example/m.js",
             &[("content-type", "text/javascript")],
         );
-        assert!(module_response(&o(&page), &x, "").unwrap_err().contains("CORS"));
+        assert!(module_response(&o(&page), &x, "")
+            .unwrap_err()
+            .contains("CORS"));
     }
 
     #[test]

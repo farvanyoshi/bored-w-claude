@@ -71,7 +71,10 @@ pub(crate) enum Mail {
         data: Data,
     },
     /// A message for a `MessagePort` of the window.
-    Port { id: u32, data: Data },
+    Port {
+        id: u32,
+        data: Data,
+    },
     Navigate {
         url: String,
         replace: bool,
@@ -79,7 +82,10 @@ pub(crate) enum Mail {
         from: Box<Initiator>,
     },
     /// `document.write` into the window: its whole new document.
-    Write { html: String, from: Box<Initiator> },
+    Write {
+        html: String,
+        from: Box<Initiator>,
+    },
     /// A step in its history.
     Go(i32),
     Focus,
@@ -260,7 +266,10 @@ impl Tree {
         for p in gone {
             self.close_port(p);
         }
-        let mail = self.windows.get_mut(&id).map(|w| std::mem::take(&mut w.inbox));
+        let mail = self
+            .windows
+            .get_mut(&id)
+            .map(|w| std::mem::take(&mut w.inbox));
         for m in mail.unwrap_or_default() {
             self.took(&m);
         }
@@ -293,6 +302,10 @@ impl Tree {
         if let Some(w) = self.windows.get_mut(&id) {
             w.url = url.clone();
         }
+    }
+
+    pub fn url(&self, id: WinId) -> Option<&Url> {
+        self.windows.get(&id).map(|w| &w.url)
     }
 
     pub fn is_open(&self, id: WinId) -> bool {
@@ -405,7 +418,11 @@ impl Tree {
         }
         if url.scheme == "blob" {
             let own = self.windows.get(&id).map(|w| &w.origin);
-            if ![Some(&p.origin), own].iter().flatten().any(|o| cors::same_origin(o, url)) {
+            if ![Some(&p.origin), own]
+                .iter()
+                .flatten()
+                .any(|o| cors::same_origin(o, url))
+            {
                 return Err(format!("Not allowed to load local resource: {url}"));
             }
         } else {
@@ -466,8 +483,7 @@ impl Tree {
                 clicked || self.same(from, to)
             }
         } else {
-            !s.on
-                && (self.same(from, to) || self.ancestors(to).any(|(a, _)| self.same(from, a)))
+            !s.on && (self.same(from, to) || self.ancestors(to).any(|(a, _)| self.same(from, a)))
         };
         if ok {
             return Ok(());
