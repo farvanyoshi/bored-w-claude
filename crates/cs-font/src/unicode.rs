@@ -102,14 +102,90 @@ pub(crate) fn is_ignorable(c: char) -> bool {
                 | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
-/// Does `c` belong to the character before it?
+/// How `c` is shown: 0, not an emoji; 1, an emoji that is text by default;
+/// 2, one that is a picture by default.
+pub(crate) fn emoji(c: char) -> u8 {
+    if matches!(c, '\u{B0}'..='\u{2010}' | '\u{3300}'..='\u{1F000}') {
+        return 0;
+    }
+    look_up(ucd::EMOJI, c)
+}
+
+/// One of the pairs of letters that make a flag.
+pub(crate) fn is_flag_letter(c: char) -> bool {
+    matches!(c, '\u{1F1E6}'..='\u{1F1FF}')
+}
+
+const VS15: char = '\u{FE0E}';
+const VS16: char = '\u{FE0F}';
+const KEYCAP: char = '\u{20E3}';
+const ZWJ: char = '\u{200D}';
+
+/// How the character that `text` starts with asks to be shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Presentation {
+    Text,
+    /// A picture, unless a font that was asked for by name has it as text.
+    Emoji,
+    /// A picture.
+    Color,
+}
+
+pub(crate) fn presentation(text: &str) -> Presentation {
+    let mut next = text.chars();
+    let c = next.next().unwrap_or_default();
+    let after = next.next().unwrap_or_default();
+    if c < '\u{A9}' && !matches!(after, VS16 | KEYCAP) {
+        return Presentation::Text;
+    }
+    let by_default = match emoji(c) {
+        0 => return Presentation::Text,
+        1 => Presentation::Text,
+        _ => Presentation::Emoji,
+    };
+    match after {
+        VS15 => Presentation::Text,
+        VS16 | KEYCAP | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}' => {
+            Presentation::Color
+        }
+        ZWJ if next.next().is_some_and(|c| emoji(c) != 0) => Presentation::Color,
+        _ if is_flag_letter(c) && is_flag_letter(after) => Presentation::Color,
+        _ => by_default,
+    }
+}
+
+/// Does `c` belong to the character before it? (The second letter of a
+/// flag does too, but that takes more than `prev` to know.)
 pub(crate) fn continues(prev: Option<char>, c: char) -> bool {
     if c < '\u{300}' {
         return false;
     }
-    let pictures = '\u{1F000}'..='\u{1FAFF}';
     is_mark(c)
-        || matches!(c, '\u{200C}' | '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}')
-        || prev == Some('\u{200D}')
-            && (pictures.contains(&c) || matches!(c, '\u{2190}'..='\u{2BFF}'))
+        || matches!(c, '\u{200C}' | ZWJ | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}')
+        || prev == Some(ZWJ) && emoji(c) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Presentation::*;
+
+    #[test]
+    fn emoji_and_text() {
+        for (text, want) in [
+            ("a", Text),
+            ("1", Text),
+            ("1\u{FE0F}\u{20E3}", Color),
+            ("❤", Text),
+            ("❤\u{FE0F}", Color),
+            ("😀", Emoji),
+            ("😀\u{FE0E}", Text),
+            ("👍🏽", Color),
+            ("👩\u{200D}💻", Color),
+            ("👩\u{200D}a", Emoji),
+            ("🇺🇸", Color),
+            ("🇺a", Emoji),
+        ] {
+            assert_eq!(super::presentation(text), want, "{text}");
+        }
+    }
 }

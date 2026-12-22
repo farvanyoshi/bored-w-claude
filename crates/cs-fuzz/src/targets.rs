@@ -117,7 +117,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "font",
-        about: "TrueType/OpenType/CFF/WOFF parsing, instances and outlines (system fonts and tests/golden/fonts as seeds)",
+        about: "TrueType/OpenType/CFF/WOFF parsing, instances, outlines, shaping and colour glyphs (system fonts and tests/golden/fonts as seeds)",
         weight: 5,
         generate: gen_font,
         run: run_font,
@@ -1111,6 +1111,11 @@ fn gen_font(rng: &mut Rng) -> Vec<u8> {
             b"GPOS",
             b"GSUB",
             b"GDEF",
+            b"COLR",
+            b"CPAL",
+            b"CBDT",
+            b"CBLC",
+            b"sbix",
             b"liga",
             b"kern",
             b"DFLT",
@@ -1146,7 +1151,8 @@ fn run_font(d: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Shape some text in `font`: every glyph has its place in the text.
+/// Shape some text in `font` and draw it: every glyph has its place in the
+/// text.
 fn shape_with(font: cs_font::ttf::Font) -> Result<(), String> {
     use cs_font::{FontDb, FontSpec, WebFace, WebState};
     static NONE: std::sync::OnceLock<std::sync::Arc<FontDb>> = std::sync::OnceLock::new();
@@ -1155,6 +1161,7 @@ fn shape_with(font: cs_font::ttf::Font) -> Result<(), String> {
     db.set_web_state(0, WebState::Ready(font.into()));
     for text in [
         "office AVATAR To. 3⁄4 -> => home arrow_back",
+        "ABCDEFGHIJKLMNOPQRST😀👍🏽",
         "e\u{301}a\u{308}\u{304} q\u{307}\u{323} f\u{200c}i f\u{200d}i",
     ] {
         for size in [16.0, 1e6] {
@@ -1165,6 +1172,17 @@ fn shape_with(font: cs_font::ttf::Font) -> Result<(), String> {
                 .find(|g| g.cluster >= text.len() || !g.x.is_finite() || !g.offset.0.is_finite())
             {
                 return Err(format!("{g:?} in {text:?} at {size} px"));
+            }
+            for g in run.glyphs.iter().take(24) {
+                let Some(image) = db.glyph(g.face, g.gid, size, 0.0, g.synth) else {
+                    continue;
+                };
+                let n = image.coverage.len();
+                if n != (image.width * image.height) as usize
+                    || n > 0 && image.colors.is_some() && image.color_at(n - 1, [0; 3]).is_none()
+                {
+                    return Err(format!("the image of {g:?} at {size} px"));
+                }
             }
         }
     }

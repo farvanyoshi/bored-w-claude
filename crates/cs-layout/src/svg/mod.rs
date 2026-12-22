@@ -55,7 +55,7 @@ use path::{Seg, Subpath};
 use stroke::{Pen, Poly};
 use transform::{parse_transform, viewbox_transform, Tf};
 
-pub use model::{SvgImageRef, SvgLayer, SvgMask, SvgPattern};
+pub use model::{SvgImageRef, SvgLayer, SvgMask, SvgPattern, SvgPixels};
 pub use server::{GradShape, Spread, SvgGradient};
 
 /// Elements visited in one `<svg>` (those drawn through `use` included).
@@ -696,10 +696,14 @@ impl<'a> Builder<'a> {
                         b = union(b, (x, y, x, y));
                     }
                 }
+                for p in &r.pictures {
+                    b = union(b, p.1);
+                }
             }
             if b.is_some() {
                 for r in &runs {
                     self.paint(&r.style, &r.subs, b, ctm, opacity, vp);
+                    self.pictures(r, ctm, opacity);
                 }
             }
             b

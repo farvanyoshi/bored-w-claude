@@ -12,8 +12,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cs_api::Rect;
-use cs_font::GlyphBitmap;
+use cs_font::color::Colors;
+use cs_font::{GlyphBitmap, MAX_GLYPH_PIXELS};
 
+use crate::canvas2d_paint::{apply, Affine};
 use crate::raster::{self, coverage_spans, FillRule, Mask, Poly, Span};
 use crate::Color;
 
@@ -317,9 +319,12 @@ impl Cover {
 /// A shape in device pixels.
 pub enum Shape {
     Polys(Vec<Poly>, FillRule),
-    /// Glyph images with the pixel their pen position falls on.
-    Glyphs(Vec<(Arc<GlyphBitmap>, i32, i32)>),
+    /// Outlines (non-zero rule) and glyph images.
+    Text(Vec<Poly>, Vec<PlacedGlyph>),
 }
+
+/// A glyph image with the pixel its pen position falls on.
+pub type PlacedGlyph = (Arc<GlyphBitmap>, i32, i32);
 
 impl Shape {
     pub fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Shape {
@@ -358,32 +363,42 @@ impl Shape {
             let r = r.intersect(&within);
             return (!r.is_empty()).then_some(Cover::Rect(r));
         }
-        match self {
-            Shape::Polys(p, rule) => {
-                let area = within.w.max(0) as u64 * within.h.max(0) as u64;
-                if raster::work(p, within) > area + MAX_SHAPE_WORK {
-                    return None;
-                }
-                let (m, s) = coverage_spans(p, *rule, within)?;
-                Some(Cover::Mask(m, s))
+        let filled = |p: &[Poly], rule| {
+            let area = within.w.max(0) as u64 * within.h.max(0) as u64;
+            if raster::work(p, within) > area + MAX_SHAPE_WORK {
+                return None;
             }
-            Shape::Glyphs(gs) => glyph_cover(gs, within),
+            coverage_spans(p, rule, within)
+        };
+        match self {
+            Shape::Polys(p, rule) => filled(p, *rule).map(|(m, s)| Cover::Mask(m, s)),
+            Shape::Text(p, gs) => {
+                let outlines = if p.is_empty() {
+                    None
+                } else {
+                    filled(p, FillRule::NonZero)
+                };
+                glyph_cover(outlines.map(|o| o.0), gs, within)
+            }
         }
     }
 }
 
-fn glyph_cover(gs: &[(Arc<GlyphBitmap>, i32, i32)], within: Rect) -> Option<Cover> {
-    let place = |(g, x, y): &(Arc<GlyphBitmap>, i32, i32)| {
-        Rect::new(
-            x.saturating_add(g.left),
-            y.saturating_sub(g.top),
-            g.width as i32,
-            g.height as i32,
-        )
-    };
+/// Where a glyph image goes.
+fn place((g, x, y): &PlacedGlyph) -> Rect {
+    Rect::new(
+        x.saturating_add(g.left),
+        y.saturating_sub(g.top),
+        g.width as i32,
+        g.height as i32,
+    )
+}
+
+/// The coverage of glyph images and `more`.
+fn glyph_cover(more: Option<Mask>, gs: &[PlacedGlyph], within: Rect) -> Option<Cover> {
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    for g in gs {
-        let r = place(g).intersect(&within);
+    let images = gs.iter().map(|g| place(g).intersect(&within));
+    for r in images.chain(more.as_ref().map(|m| m.rect)) {
         if !r.is_empty() {
             (x0, y0) = (x0.min(r.x), y0.min(r.y));
             (x1, y1) = (x1.max(r.right()), y1.max(r.bottom()));
@@ -395,11 +410,11 @@ fn glyph_cover(gs: &[(Arc<GlyphBitmap>, i32, i32)], within: Rect) -> Option<Cove
     let rect = Rect::new(x0, y0, x1 - x0, y1 - y0);
     let w = rect.w as usize;
     let mut cov = vec![0u8; w * rect.h as usize];
-    for g in gs {
-        let at = place(g);
+    let images = gs.iter().map(|g| (place(g), &g.0.coverage));
+    for (at, from) in images.chain(more.as_ref().map(|m| (m.rect, &m.cov))) {
         let r = at.intersect(&rect);
         for y in r.y..r.bottom() {
-            let src = &g.0.coverage[(y - at.y) as usize * at.w as usize..][..at.w as usize];
+            let src = &from[(y - at.y) as usize * at.w as usize..][..at.w as usize];
             let dst = &mut cov[(y - rect.y) as usize * w..][..w];
             for x in r.x..r.right() {
                 let o = &mut dst[(x - rect.x) as usize];
@@ -409,6 +424,100 @@ fn glyph_cover(gs: &[(Arc<GlyphBitmap>, i32, i32)], within: Rect) -> Option<Cove
     }
     let spans = vec![(0, rect.w as u32); rect.h as usize];
     Some(Cover::Mask(Mask { rect, cov }, spans))
+}
+
+/// The image of a colour glyph under a transform of the pixels around its
+/// pen position.
+pub fn transformed(g: &GlyphBitmap, m: Affine) -> Option<PlacedGlyph> {
+    let colors = g.colors.as_ref()?;
+    let (left, top) = (g.left as f64, -g.top as f64);
+    let (w, h) = (g.width as f64, g.height as f64);
+    let corners =
+        [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| apply(&m, left + x, top + y));
+    let least = |v: [f64; 4]| v.into_iter().fold(f64::MAX, f64::min).floor();
+    let (x0, y0) = (least(corners.map(|c| c.0)), least(corners.map(|c| c.1)));
+    let x1 = -least(corners.map(|c| -c.0));
+    let y1 = -least(corners.map(|c| -c.1));
+    let near = [x0, y0, x1, y1].iter().all(|v| v.abs() < 1e6);
+    if !near || (x1 - x0) * (y1 - y0) > MAX_GLYPH_PIXELS as f64 {
+        return None;
+    }
+    let det = m[0] * m[3] - m[1] * m[2];
+    if det.abs() < 1e-9 || x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let back = |x: f64, y: f64| {
+        let (x, y) = (x - m[4], y - m[5]);
+        ((m[3] * x - m[2] * y) / det, (m[0] * y - m[1] * x) / det)
+    };
+    let (dw, dh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let inked = !colors.ink.is_empty();
+    let mut out = Colors::default();
+    let mut coverage = Vec::with_capacity(dw * dh);
+    let (gw, gh) = (g.width as i64, g.height as i64);
+    for i in 0..dw * dh {
+        let (x, y) = back(x0 + (i % dw) as f64 + 0.5, y0 + (i / dw) as f64 + 0.5);
+        let (x, y) = (x - left - 0.5, y - top - 0.5);
+        let (fx, fy) = (x - x.floor(), y - y.floor());
+        let (x, y) = (x.floor() as i64, y.floor() as i64);
+        let mut sum = [0.0; 5];
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (x, y) = (x + dx, y + dy);
+            if (0..gw).contains(&x) && (0..gh).contains(&y) {
+                let i = (y * gw + x) as usize;
+                let k =
+                    (if dx == 0 { 1.0 - fx } else { fx }) * (if dy == 0 { 1.0 - fy } else { fy });
+                let [red, green, blue] = colors.rgb[i];
+                let ink = if inked { colors.ink[i] } else { 0 };
+                for (s, v) in sum.iter_mut().zip([red, green, blue, g.coverage[i], ink]) {
+                    *s += k * v as f64;
+                }
+            }
+        }
+        let [r, g, b, a, ink] = sum.map(|v| (v + 0.5) as u8);
+        out.rgb.push([r, g, b]);
+        coverage.push(a);
+        if inked {
+            out.ink.push(ink);
+        }
+    }
+    let image = GlyphBitmap {
+        width: dw as u32,
+        height: dh as u32,
+        left: 0,
+        top: 0,
+        coverage,
+        colors: Some(out),
+    };
+    Some((Arc::new(image), x0 as i32, y0 as i32))
+}
+
+/// The paint of text: colour glyphs in their own colours, the rest in
+/// `ink`.
+pub struct TextPaint<'a> {
+    pub ink: &'a dyn Paint,
+    pub glyphs: &'a [PlacedGlyph],
+}
+
+impl Paint for TextPaint<'_> {
+    fn row(&self, x: i32, y: i32, out: &mut [Px]) {
+        self.ink.row(x, y, out);
+        let row = Rect::new(x, y, out.len() as i32, 1);
+        for g in self.glyphs.iter().filter(|g| g.0.colors.is_some()) {
+            let at = place(g);
+            let r = at.intersect(&row);
+            for x in r.x..r.right() {
+                let i = (y - at.y) as usize * at.w as usize + (x - at.x) as usize;
+                let o = &mut out[(x - row.x) as usize];
+                let [red, green, blue, _] = unpremul(*o);
+                if let Some(p) = g.0.color_at(i, [red, green, blue]).filter(|p| p[3] > 0) {
+                    // the cover has the glyph's alpha
+                    let [r, g, b, _] = unpremul(p);
+                    *o = scale([r, g, b, 255], o[3]);
+                }
+            }
+        }
+    }
 }
 
 /// The clip region: a rectangle, with partial coverage when it isn't one.

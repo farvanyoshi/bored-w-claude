@@ -1509,7 +1509,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             self.text_shadows(f, run, font, r, x, by, st);
         }
         self.canvas
-            .draw_run_scaled(self.o.fonts, run, font, x, by, s, color);
+            .draw_run_scaled(self.o.fonts, run, font, x, by, s, color, false);
         if !deco.is_none() {
             let m = self.metrics(font);
             let th = (m.underline_thickness * s).round().max(1.0);

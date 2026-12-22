@@ -12,8 +12,10 @@ use crate::ttf::{Font, Outline, Point};
 /// have at most so many pixels a side; bigger ones are scaled up.
 const MAX_SIZE: f32 = 512.0;
 const MAX_SIDE: u32 = 1024;
-/// Pixels that drawing one `COLR` glyph may visit, and paints.
-const MAX_WORK: usize = 1 << 26;
+/// Pixels that drawing one `COLR` glyph may visit: so many, and more for
+/// each pixel it has.
+const MIN_WORK: usize = 1 << 22;
+const WORK_PER_PIXEL: usize = 256;
 const MAX_PAINTS: usize = 4096;
 const MAX_DEPTH: u32 = 32;
 /// Work charged for each paint besides its pixels.
@@ -148,7 +150,7 @@ impl Font {
             palette,
             w,
             h,
-            work: MAX_WORK,
+            work: MIN_WORK + WORK_PER_PIXEL * w * h,
             paints: MAX_PAINTS,
             open: vec![gid],
         };
@@ -375,7 +377,9 @@ fn weights(from: usize, to: usize, k: f32, shift: f32) -> Vec<(usize, Vec<f32>)>
             // what falls outside the picture is empty
             let all: f32 = {
                 let (a, b) = ((at - reach).ceil() as i64, (at + reach).floor() as i64);
-                (a..=b).map(|j| (1.0 - (j as f32 - at).abs() / reach).max(0.0)).sum()
+                (a..=b)
+                    .map(|j| (1.0 - (j as f32 - at).abs() / reach).max(0.0))
+                    .sum()
             };
             ws.iter_mut().for_each(|w| *w /= all.max(1e-6));
             (first, ws)
@@ -594,7 +598,11 @@ impl Painter<'_> {
             }
             14 | 15 => [1.0, 0.0, 0.0, 1.0, int(4)?, int(6)?],
             16 | 17 => [fixed(4)?, 0.0, 0.0, fixed(6)?, 0.0, 0.0],
-            18 | 19 => around([fixed(4)?, 0.0, 0.0, fixed(6)?, 0.0, 0.0], int(8)?, int(10)?),
+            18 | 19 => around(
+                [fixed(4)?, 0.0, 0.0, fixed(6)?, 0.0, 0.0],
+                int(8)?,
+                int(10)?,
+            ),
             20 | 21 => [fixed(4)?, 0.0, 0.0, fixed(4)?, 0.0, 0.0],
             22 | 23 => around([fixed(4)?, 0.0, 0.0, fixed(4)?, 0.0, 0.0], int(6)?, int(8)?),
             24..=27 => {
@@ -695,7 +703,11 @@ impl Painter<'_> {
                 // the third point turns the lines of equal colour
                 let (qx, qy) = (int(4)? - x0, int(5)? - y0);
                 let q = qx * qx + qy * qy;
-                let k = if q > 0.0 { (dx * qx + dy * qy) / q } else { 0.0 };
+                let k = if q > 0.0 {
+                    (dx * qx + dy * qy) / q
+                } else {
+                    0.0
+                };
                 let (dx, dy) = (dx - k * qx, dy - k * qy);
                 let d = dx * dx + dy * dy;
                 if d == 0.0 {
@@ -777,9 +789,16 @@ fn blend(mode: u8, s: Px, d: Px) -> Px {
         _ => (1.0, 1.0 - sa),
     };
     let mut out: Px = std::array::from_fn(|i| (s[i] * fs + d[i] * fd).min(1.0));
-    if (13..=23).contains(&mode) && sa > 0.0 && da > 0.0 {
+    if (13..=27).contains(&mode) && sa > 0.0 && da > 0.0 {
+        let (front, back) = ([0, 1, 2].map(|i| s[i] / sa), [0, 1, 2].map(|i| d[i] / da));
+        let hsl = match mode {
+            24 => with_lum(with_sat(front, sat(back)), lum(back)),
+            25 => with_lum(with_sat(back, sat(front)), lum(back)),
+            26 => with_lum(front, lum(back)),
+            _ => with_lum(back, lum(front)),
+        };
         for i in 0..3 {
-            let (a, b) = (s[i] / sa, d[i] / da);
+            let (a, b) = (front[i], back[i]);
             let hard = |a: f32, b: f32| {
                 if a <= 0.5 {
                     2.0 * a * b
@@ -808,10 +827,33 @@ fn blend(mode: u8, s: Px, d: Px) -> Px {
                 }
                 21 => (a - b).abs(),
                 22 => a + b - 2.0 * a * b,
-                _ => a * b,
+                23 => a * b,
+                _ => hsl[i],
             };
             out[i] = s[i] * (1.0 - da) + d[i] * (1.0 - sa) + sa * da * v;
         }
     }
     out
+}
+
+fn lum(c: [f32; 3]) -> f32 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+fn sat(c: [f32; 3]) -> f32 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+fn with_sat(c: [f32; 3], s: f32) -> [f32; 3] {
+    let low = c[0].min(c[1]).min(c[2]);
+    let k = if sat(c) > 0.0 { s / sat(c) } else { 0.0 };
+    c.map(|v| (v - low) * k)
+}
+
+fn with_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+    let c = c.map(|v| v + l - lum(c));
+    let (low, high) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+    // towards grey until every channel fits
+    let k = (l / (l - low).max(1e-6)).min((1.0 - l) / (high - l).max(1e-6));
+    c.map(|v| l + (v - l) * k.clamp(0.0, 1.0))
 }

@@ -230,6 +230,7 @@ fn local_bounds(b: &mut Builder, el: NodeId, vp: (f64, f64), depth: usize) -> Op
             let mut r = None;
             for run in &runs {
                 r = union(r, points_bounds(&run.subs));
+                r = run.pictures.iter().fold(r, |r, p| union(r, Some(p.1)));
             }
             r
         }

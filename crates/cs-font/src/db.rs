@@ -122,7 +122,7 @@ pub struct FontDb {
     instances: Mutex<Instances>,
     loaded: Mutex<HashMap<usize, Option<Arc<Font>>>>,
     glyphs: Mutex<GlyphCache>,
-    fallback: Mutex<HashMap<(char, bool), Option<usize>>>,
+    fallback: Mutex<HashMap<(char, bool, bool), Option<usize>>>,
     /// The `cmap` tables that fallback has looked at, by face.
     cmaps: Mutex<HashMap<usize, Vec<u8>>>,
     pub(crate) grid: Option<Grid>,
@@ -409,8 +409,16 @@ pub fn generic_candidates(name: &str) -> &'static [&'static str] {
             "Courier New",
             "Courier",
         ],
+        "emoji" => &[
+            "Noto Color Emoji",
+            "Apple Color Emoji",
+            "Twemoji",
+            "Twitter Color Emoji",
+            "JoyPixels",
+            "DejaVu Sans",
+        ],
         "cursive" | "fantasy" | "sans-serif" | "system-ui" | "ui-sans-serif" | "-apple-system"
-        | "blinkmacsystemfont" | "emoji" | "math" | "fangsong" | "ui-rounded" => &[
+        | "blinkmacsystemfont" | "math" | "fangsong" | "ui-rounded" => &[
             "Liberation Sans",
             "Arimo",
             "Arial",
@@ -682,9 +690,11 @@ impl FontDb {
             .or((!self.faces.is_empty()).then_some(0))
     }
 
-    /// A face containing `c`, for when the primary face lacks it.
-    pub fn fallback_for(&self, c: char, mono: bool) -> Option<usize> {
-        if let Some(r) = self.fallback.lock().unwrap().get(&(c, mono)) {
+    /// A face containing `c`, for when the primary face lacks it: if it can,
+    /// one with colour glyphs for `color`, and one without them otherwise.
+    pub fn fallback_for(&self, c: char, mono: bool, color: bool) -> Option<usize> {
+        let key = (c, mono, color);
+        if let Some(r) = self.fallback.lock().unwrap().get(&key) {
             return *r;
         }
         let mut order: Vec<usize> = (0..self.faces.len()).collect();
@@ -702,6 +712,7 @@ impl FontDb {
                 5
             };
             (
+                (f.color != color) as u8,
                 pref,
                 f.italic as u8,
                 (f.weight as i32 - 400).abs(),
@@ -712,7 +723,7 @@ impl FontDb {
         let found = order
             .into_iter()
             .find(|&i| self.covers(i, c) && self.font(i).is_some_and(|f| f.has_glyph(c)));
-        self.fallback.lock().unwrap().insert((c, mono), found);
+        self.fallback.lock().unwrap().insert(key, found);
         found
     }
 

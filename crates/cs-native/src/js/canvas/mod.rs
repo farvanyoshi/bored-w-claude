@@ -31,7 +31,7 @@ use std::sync::Arc;
 use cs_api::Rect;
 use cs_css::style::{LineCap, LineJoin};
 use cs_dom::{Document, NodeId, ROOT};
-use cs_gfx::canvas2d::{mul, unpremul, BlendOp, Clip, Cover, Paint, Pixmap, Px, Shape};
+use cs_gfx::canvas2d::{mul, unpremul, BlendOp, Clip, Cover, Paint, Pixmap, Px, Shape, TextPaint};
 use cs_gfx::canvas2d_paint::{box_for, Affine, Gradient, GradientPaint, ImagePaint};
 use cs_gfx::raster::Mask;
 use cs_gfx::{shadow, Color};
@@ -294,6 +294,14 @@ impl Canvas {
 
     /// Paint `shape` with everything the state says about compositing.
     fn draw(&mut self, shape: &Shape, paint: &dyn Paint) {
+        let text;
+        let paint = match shape {
+            Shape::Text(_, glyphs) if glyphs.iter().any(|g| g.0.colors.is_some()) => {
+                text = TextPaint { ink: paint, glyphs };
+                &text
+            }
+            _ => paint,
+        };
         let Some(held) = &mut self.held else { return };
         let (st, pix) = (&self.state, &mut held.pix);
         let alpha = (st.alpha * 255.0).round() as u8;

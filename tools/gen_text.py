@@ -4,7 +4,7 @@ text needs, from the Unicode Character Database. Download its files first:
 
     V=17.0.0; D=.cache/ucd-$V; mkdir -p $D
     for f in Scripts.txt PropertyValueAliases.txt UnicodeData.txt \\
-             CompositionExclusions.txt \\
+             CompositionExclusions.txt emoji/emoji-data.txt \\
              extracted/DerivedGeneralCategory.txt; do
       curl -sS -o $D/$(basename $f) https://www.unicode.org/Public/$V/ucd/$f
     done
@@ -84,6 +84,19 @@ table(
     "MARKS",
     "Combining marks: 1 for `Mn`, 2 for `Mc` and `Me`.",
     merge([(a, b, marks[v]) for a, b, v in gc if v in marks]),
+)
+
+emoji = {}
+for f in lines("emoji-data.txt"):
+    a, _, b = f[0].partition("..")
+    level = ["Emoji", "Emoji_Presentation"].index(f[1]) + 1 if f[1] in (
+        "Emoji", "Emoji_Presentation") else 0
+    for c in range(int(a, 16), int(b or a, 16) + 1):
+        emoji[c] = max(emoji.get(c, 0), level)
+table(
+    "EMOJI",
+    "Emoji: 1 for the ones that are text by default, 2 for the others.",
+    merge([(c, c, v) for c, v in emoji.items() if v]),
 )
 
 data = [f for f in lines("UnicodeData.txt")]

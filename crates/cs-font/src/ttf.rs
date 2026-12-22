@@ -236,7 +236,9 @@ impl Font {
                 (Some(t), _) => (t, false),
                 (_, Some(t)) => (t, true),
                 // a font of pictures
-                _ if tables.contains_key(b"CBDT") || tables.contains_key(b"sbix") => (&(0, 0), false),
+                _ if tables.contains_key(b"CBDT") || tables.contains_key(b"sbix") => {
+                    (&(0, 0), false)
+                }
                 _ => return None,
             };
             if t.1 > 0 {
