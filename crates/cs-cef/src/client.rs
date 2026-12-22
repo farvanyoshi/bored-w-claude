@@ -2,16 +2,19 @@
 //! tab's [`Shared`] state; callbacks only record what happened (pixels,
 //! events) and never call back into CEF while holding the borrow.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use cef::*;
 use cs_api::{
-    CursorShape, DialogKind, DialogRequest, DownloadInfo, Frame as CsFrame, LogLevel,
-    Rect as CsRect, TabEvent, TextCells, TextRun, Viewport,
+    CursorShape, DialogKind, DownloadInfo, Frame as CsFrame, LogLevel, Rect as CsRect, TabEvent,
+    TextCells, TextRun, Viewport,
 };
+
+use crate::cdp::{self, Cdp};
+use crate::dialogs::{AuthQueue, OsrDialogHandler, Pending};
 
 /// State shared between a tab and its CEF handlers (main thread only).
 pub struct TabShared {
@@ -29,11 +32,13 @@ pub struct TabShared {
     pub url: String,
     pub title: String,
     pub closed: bool,
-    pub token: String,
-    pub dialogs: HashMap<u64, JsdialogCallback>,
+    pub env: Rc<Env>,
+    pub cdp: Cdp,
+    pub dialogs: HashMap<u64, Pending>,
     pub next_dialog: u64,
+    /// Sign-ins that servers ask for, from another thread.
+    pub auth: Arc<AuthQueue>,
     pub painted: bool,
-    pub download_dir: std::path::PathBuf,
     /// Zoom factor. Chromium keeps zoom per host, so it is applied again at
     /// every navigation.
     pub zoom: f32,
@@ -45,18 +50,47 @@ pub struct TabShared {
     /// Text mode: the grid, and the page's text.
     pub text_cells: Option<TextCells>,
     pub text: Arc<Vec<TextRun>>,
+    /// Whether an editable element has the focus.
+    pub editable: bool,
+    /// The text selected in the page.
+    pub selected: String,
+    pub drag: Option<Drag>,
+    /// The shell asked for the tab to close.
+    pub closing: bool,
+}
+
+/// What all tabs of an engine share.
+pub struct Env {
+    /// Marks text mode's reports in the console (see [`crate::textmode`]).
+    pub token: String,
+    pub download_dir: std::path::PathBuf,
+    pub fps: u32,
+    pub waker: cs_api::Waker,
+    /// Tabs that pages opened and the shell has not taken yet.
+    pub popups: RefCell<Vec<(u64, Shared)>>,
+    pub next_popup: Cell<u64>,
+}
+
+/// The most popups that may wait for the shell.
+const MAX_POPUPS: usize = 20;
+
+/// A drag that started in the page. Chromium leaves it to us to report the
+/// pointer to the page as a drop target.
+pub struct Drag {
+    pub data: DragData,
+    pub allowed: DragOperationsMask,
+    /// What the page under the pointer would do with a drop.
+    pub op: DragOperationsMask,
+    pub entered: bool,
 }
 
 pub type Shared = Rc<RefCell<TabShared>>;
 
 impl TabShared {
-    pub fn new(
-        viewport: Viewport,
-        url: &str,
-        token: String,
-        download_dir: std::path::PathBuf,
-    ) -> TabShared {
+    pub fn new(viewport: Viewport, url: &str, env: Rc<Env>) -> TabShared {
+        let auth = Arc::new(AuthQueue::new(env.waker.clone()));
         TabShared {
+            auth,
             viewport,
             view: CsFrame::new(viewport.width, viewport.height),
             frame: CsFrame::new(viewport.width, viewport.height),
@@ -74,17 +108,21 @@ impl TabShared {
             url: url.to_string(),
             title: String::new(),
             closed: false,
-            token,
+            env,
+            cdp: Cdp::default(),
             dialogs: HashMap::new(),
             next_dialog: 1,
             painted: false,
-            download_dir,
             zoom: 1.0,
             active: true,
             pending_url: None,
             error_page: false,
             text_cells: None,
             text: Arc::default(),
+            editable: false,
+            selected: String::new(),
+            drag: None,
+            closing: false,
         }
     }
 
@@ -121,7 +159,7 @@ fn s(v: Option<&CefString>) -> String {
 
 /// `dir/name`, or `dir/stem (n).ext` when that is taken: Chromium would
 /// overwrite the file.
-fn unused_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+pub fn unused_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     let first = dir.join(name);
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => name.split_at(i),
@@ -131,6 +169,27 @@ fn unused_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
         .chain((1..).map(|n| dir.join(format!("{stem} ({n}){ext}"))))
         .find(|p| !p.exists())
         .unwrap()
+}
+
+/// Whether `url` is for another program: a scheme that is not Chromium's.
+fn for_another_program(url: &str) -> bool {
+    const OWN: [&str; 13] = [
+        "http",
+        "https",
+        "file",
+        "data",
+        "blob",
+        "about",
+        "javascript",
+        "view-source",
+        "filesystem",
+        "chrome",
+        "chrome-extension",
+        "chrome-untrusted",
+        "devtools",
+    ];
+    let scheme = url.split(':').next().unwrap_or("");
+    !OWN.iter().any(|s| scheme.eq_ignore_ascii_case(s))
 }
 
 fn cursor_shape(t: CursorType) -> CursorShape {
@@ -213,6 +272,9 @@ wrap_render_handler! {
         fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
             let mut sh = self.shared.borrow_mut();
             sh.popup_visible = show != 0;
+            // the arrow keys and Enter choose in a drop-down list
+            let keys = show != 0 || sh.editable;
+            sh.events.push(TabEvent::EditableFocus(keys));
             if show == 0 {
                 let r = sh.popup_rect;
                 sh.popup = CsFrame::default();
@@ -282,7 +344,47 @@ wrap_render_handler! {
 
         fn on_virtual_keyboard_requested(&self, _browser: Option<&mut Browser>, input_mode: TextInputMode) {
             let editable = input_mode != TextInputMode::NONE;
-            self.shared.borrow_mut().events.push(TabEvent::EditableFocus(editable));
+            let mut sh = self.shared.borrow_mut();
+            sh.editable = editable;
+            let keys = editable || sh.popup_visible;
+            sh.events.push(TabEvent::EditableFocus(keys));
+        }
+
+        fn on_text_selection_changed(
+            &self,
+            _browser: Option<&mut Browser>,
+            selected_text: Option<&CefString>,
+            _selected_range: Option<&Range>
+        ) {
+            // a selected image or button counts as U+FFFC
+            self.shared.borrow_mut().selected = s(selected_text).replace('\u{fffc}', "");
+        }
+
+        fn start_dragging(
+            &self,
+            _browser: Option<&mut Browser>,
+            drag_data: Option<&mut DragData>,
+            allowed_ops: DragOperationsMask,
+            _x: ::std::os::raw::c_int,
+            _y: ::std::os::raw::c_int
+        ) -> ::std::os::raw::c_int {
+            // a copy we may change: a page is not given the contents of a
+            // file (a dragged image) that comes from a page
+            let Some(data) = drag_data.and_then(|d| ImplDragData::clone(d)) else { return 0 };
+            data.reset_file_contents();
+            self.shared.borrow_mut().drag = Some(Drag {
+                data,
+                allowed: allowed_ops,
+                op: DragOperationsMask::default(),
+                entered: false,
+            });
+            1
+        }
+
+        fn update_drag_cursor(&self, _browser: Option<&mut Browser>, operation: DragOperationsMask) {
+            if let Some(d) = &mut self.shared.borrow_mut().drag {
+                d.op = operation;
+            }
         }
     }
 }
@@ -301,6 +403,7 @@ wrap_display_handler! {
                 let zoom = {
                     let mut sh = self.shared.borrow_mut();
                     sh.error_page = failed.is_some();
+                    sh.selected.clear();
                     let u = failed.unwrap_or(shown);
                     sh.url = u.clone();
                     sh.events.push(TabEvent::UrlChanged(u));
@@ -334,13 +437,9 @@ wrap_display_handler! {
         ) -> ::std::os::raw::c_int {
             let msg = s(message);
             let mut sh = self.shared.borrow_mut();
-            if let Some(rest) = msg.strip_prefix(sh.token.as_str()) {
+            if let Some(rest) = msg.strip_prefix(sh.env.token.as_str()) {
                 if let Some(runs) = crate::textmode::parse(rest) {
                     sh.show_text(runs);
-                    return 1;
-                }
-                if let Some(ev) = crate::bridge::parse(rest) {
-                    sh.events.push(ev);
                 }
                 return 1;
             }
@@ -394,16 +493,17 @@ wrap_load_handler! {
             frame: Option<&mut Frame>,
             _transition_type: TransitionType
         ) {
-            let Some(f) = frame.filter(|f| f.is_main() != 0) else { return };
-            let script = {
+            if frame.is_none_or(|f| f.is_main() == 0) {
+                return;
+            }
+            {
                 let mut sh = self.shared.borrow_mut();
                 if sh.text_cells.is_none() {
                     return;
                 }
                 sh.show_text(Vec::new());
-                crate::textmode::snippet(&sh.token, sh.text_cells)
-            };
-            f.execute_java_script(Some(&CefString::from(script.as_str())), Some(&CefString::from("cellsurf://text")), 1);
+            }
+            cdp::run(&self.shared, cdp::Job::Text);
         }
 
         fn on_loading_state_change(
@@ -458,20 +558,44 @@ wrap_life_span_handler! {
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
             target_disposition: WindowOpenDisposition,
-            _user_gesture: ::std::os::raw::c_int,
+            user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
-            _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut BrowserSettings>,
+            window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>,
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>
         ) -> ::std::os::raw::c_int {
             let url = s(target_url);
-            if !url.is_empty() {
-                let background = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
-                self.shared.borrow_mut().events.push(TabEvent::OpenTab { url, background });
+            let mut sh = self.shared.borrow_mut();
+            let env = sh.env.clone();
+            let mut popups = env.popups.borrow_mut();
+            let (Some(info), Some(client), Some(settings)) = (window_info, client, settings) else {
+                return 1;
+            };
+            if user_gesture == 0 || popups.len() >= MAX_POPUPS {
+                sh.events.push(TabEvent::Console {
+                    level: LogLevel::Warn,
+                    message: format!("blocked a pop-up the user did not ask for: {url}"),
+                    source: String::new(),
+                    line: 0,
+                });
+                return 1;
             }
-            1 // cancel: the shell opens a tab of its own
+            // Chromium makes the tab, so that the two pages can talk to each
+            // other (sign-in windows need it); the shell then takes it
+            let mut popup = TabShared::new(sh.viewport, &url, env.clone());
+            popup.text_cells = sh.text_cells;
+            let popup = Rc::new(RefCell::new(popup));
+            info.windowless_rendering_enabled = 1;
+            settings.windowless_frame_rate = env.fps as i32;
+            *client = Some(make_client(&popup));
+            let id = env.next_popup.get();
+            env.next_popup.set(id + 1);
+            popups.push((id, popup));
+            let background = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
+            sh.events.push(TabEvent::Popup { id, background });
+            0
         }
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
@@ -483,6 +607,7 @@ wrap_life_span_handler! {
             };
             // what the shell asked for before the browser existed
             if let Some(h) = b.host() {
+                cdp::attach(&self.shared, &h);
                 crate::tab::apply_zoom(&h, zoom);
                 if !active {
                     h.was_hidden(1);
@@ -498,10 +623,15 @@ wrap_life_span_handler! {
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            cdp::detach(&self.shared);
             let mut sh = self.shared.borrow_mut();
             sh.closed = true;
             sh.browser = None;
+            sh.drag = None;
             sh.dialogs.clear();
+            if !sh.closing {
+                sh.events.push(TabEvent::CloseRequested); // window.close()
+            }
         }
     }
 }
@@ -530,11 +660,7 @@ wrap_jsdialog_handler! {
             } else {
                 DialogKind::Alert
             };
-            let mut sh = self.shared.borrow_mut();
-            let id = sh.next_dialog;
-            sh.next_dialog += 1;
-            sh.dialogs.insert(id, cb.clone());
-            sh.events.push(TabEvent::Dialog(DialogRequest { id, kind, message: s(message_text), origin: s(origin_url) }));
+            self.shared.borrow_mut().ask(kind, s(message_text), s(origin_url), Pending::Js(cb.clone()));
             1
         }
 
@@ -547,11 +673,8 @@ wrap_jsdialog_handler! {
         ) -> ::std::os::raw::c_int {
             let Some(cb) = callback else { return 0 };
             let mut sh = self.shared.borrow_mut();
-            let id = sh.next_dialog;
-            sh.next_dialog += 1;
-            sh.dialogs.insert(id, cb.clone());
             let origin = sh.url.clone();
-            sh.events.push(TabEvent::Dialog(DialogRequest { id, kind: DialogKind::BeforeUnload, message: s(message_text), origin }));
+            sh.ask(DialogKind::BeforeUnload, s(message_text), origin, Pending::Js(cb.clone()));
             1
         }
     }
@@ -605,9 +728,49 @@ wrap_find_handler! {
 wrap_request_handler! {
     pub struct OsrRequestHandler {
         shared: Shared,
+        auth: Arc<AuthQueue>,
     }
 
     impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: ::std::os::raw::c_int,
+            _is_redirect: ::std::os::raw::c_int
+        ) -> ::std::os::raw::c_int {
+            let Some(request) = request else { return 0 };
+            let url = CefString::from(&request.url()).to_string();
+            let mut sh = self.shared.borrow_mut();
+            // a page's link to another program: the page stays
+            if !sh.painted || !for_another_program(&url) {
+                return 0;
+            }
+            if frame.is_some_and(|f| f.is_main() != 0) {
+                let text = "no program is set up for this link".into();
+                sh.events.push(TabEvent::LoadError { url, code: -302, text });
+            }
+            1
+        }
+
+        // On Chromium's IO thread: `shared` must not be touched here.
+        fn auth_credentials(
+            &self,
+            _browser: Option<&mut Browser>,
+            _origin_url: Option<&CefString>,
+            is_proxy: ::std::os::raw::c_int,
+            host: Option<&CefString>,
+            port: ::std::os::raw::c_int,
+            realm: Option<&CefString>,
+            _scheme: Option<&CefString>,
+            callback: Option<&mut AuthCallback>
+        ) -> ::std::os::raw::c_int {
+            let Some(cb) = callback else { return 0 };
+            self.auth.push(is_proxy != 0, format!("{}:{port}", s(host)), s(realm), cb.clone());
+            1
+        }
+
         fn on_render_process_terminated(
             &self,
             _browser: Option<&mut Browser>,
@@ -644,7 +807,7 @@ wrap_download_handler! {
             callback: Option<&mut BeforeDownloadCallback>
         ) -> ::std::os::raw::c_int {
             let Some(cb) = callback else { return 0 };
-            let dir = self.shared.borrow().download_dir.clone();
+            let dir = self.shared.borrow().env.download_dir.clone();
             let _ = std::fs::create_dir_all(&dir);
             let mut name = s(suggested_name).replace(['/', '\\'], "_");
             if name.is_empty() {
@@ -683,6 +846,7 @@ wrap_client! {
         load: LoadHandler,
         life_span: LifeSpanHandler,
         jsdialog: JsdialogHandler,
+        dialog: DialogHandler,
         context_menu: ContextMenuHandler,
         find: FindHandler,
         request: RequestHandler,
@@ -695,6 +859,7 @@ wrap_client! {
         fn load_handler(&self) -> Option<LoadHandler> { Some(self.load.clone()) }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(self.life_span.clone()) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(self.jsdialog.clone()) }
+        fn dialog_handler(&self) -> Option<DialogHandler> { Some(self.dialog.clone()) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.context_menu.clone()) }
         fn find_handler(&self) -> Option<FindHandler> { Some(self.find.clone()) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(self.request.clone()) }
@@ -704,15 +869,17 @@ wrap_client! {
 
 /// Build a client whose handlers all share `shared`.
 pub fn make_client(shared: &Shared) -> Client {
+    let auth = shared.borrow().auth.clone();
     OsrClient::new(
         OsrRenderHandler::new(shared.clone()),
         OsrDisplayHandler::new(shared.clone()),
         OsrLoadHandler::new(shared.clone()),
         OsrLifeSpanHandler::new(shared.clone()),
         OsrJsDialogHandler::new(shared.clone()),
+        OsrDialogHandler::new(shared.clone()),
         OsrContextMenuHandler::new(shared.clone()),
         OsrFindHandler::new(shared.clone()),
-        OsrRequestHandler::new(shared.clone()),
+        OsrRequestHandler::new(shared.clone(), auth),
         OsrDownloadHandler::new(shared.clone()),
     )
 }
