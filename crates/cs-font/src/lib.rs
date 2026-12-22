@@ -170,20 +170,20 @@ impl FontDb {
         let mut x = 0.0f32;
         let mut prev: Option<(usize, u16)> = None;
         for (i, c) in text.char_indices() {
-            let other = if c.is_control() {
-                None
-            } else {
-                match &chain {
-                    Some(chain) => chain.pick(c),
-                    None if primary.font.has_glyph(c) => None,
-                    None => system.fallback(c, spec, &primary),
-                }
+            let mut gid = primary.font.glyph_index(c);
+            let other = match &chain {
+                _ if c.is_control() => None,
+                Some(chain) => chain.pick(c),
+                None if gid != 0 => None,
+                None => system.fallback(c, spec, &primary),
             };
+            if let Some(p) = &other {
+                gid = p.font.glyph_index(c);
+            }
             let db::Pick {
                 face, font, synth, ..
             } = other.as_ref().unwrap_or(&primary);
             let (face, synth) = (*face, *synth);
-            let gid = font.glyph_index(c);
             let scale = spec.size / font.units_per_em as f32;
             if let Some((pf, pg)) = prev {
                 if pf == face {
