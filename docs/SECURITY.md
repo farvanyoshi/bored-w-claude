@@ -61,8 +61,9 @@ terminal emulator, and a hostile certificate authority.
   `shell/store.rs`).
 - **The internet is kept out of the local network** (`cs-net/src/space.rs`):
   the address connected to is judged, not its name, on every redirect, kept
-  connection and cached copy, for pages, frames and downloads. Ports of mail, chat and similar services are
-  refused. Chromium has the same rule, and cellsurf grants no exceptions.
+  connection and cached copy, for pages, frames and downloads. Ports of mail,
+  chat and similar services are refused. Chromium has the same rule, and
+  cellsurf grants no exceptions.
 - **Cookies follow RFC 6265bis** (`cs-net/src/cookies.rs`, `psl.rs`): the
   public-suffix list, `SameSite` with Lax as the default, `__Host-` and
   `__Secure-` names; scripts can't replace `HttpOnly` cookies nor plain http
@@ -78,14 +79,16 @@ terminal emulator, and a hostile certificate authority.
 
 Each rule has a regression test: `crates/cs-native/tests/security.rs` and
 `src/tests/policy.rs`, `crates/cs-net/tests/policy.rs`, the unit tests next
-to the code, and the terminal tests in `crates/cellsurf/tests/e2e.rs`. `cs-fuzz` covers the parsers.
+to the code, and the terminal tests in `crates/cellsurf/tests/e2e.rs`.
+`cs-fuzz` covers the parsers, and frames and policies.
 
 ## Open
 
 Found in the audit of 2026-12-22 and not fixed yet, worst first:
 
-1. The native engine runs with all of the user's rights.
-2. On macOS Chromium's processes aren't confined yet.
+1. On macOS neither Chromium's processes nor cellsurf itself are confined.
+2. The native engine runs pages in cellsurf's own process: on Linux it can't
+   write elsewhere, but could still read the user's files.
 3. Following a link may lead to a device of the local network, as in other
    browsers; such a page's requests are its own.
 4. Of a Content Security Policy these parts have no effect: `style=`
