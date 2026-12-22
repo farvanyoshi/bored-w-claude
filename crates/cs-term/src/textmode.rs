@@ -386,7 +386,8 @@ mod tests {
             dither: false,
             color_registers: 256,
             threads: 1,
-            tmux: false,
+            tmux: None,
+            kitty_keeps_covered: false,
             kitty_placeholders: false,
         }
     }
