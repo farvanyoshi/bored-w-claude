@@ -396,6 +396,16 @@ impl Parser {
             || (self.open.len() == 1 && self.context.is_some_and(|c| doc.is(c, "template")))
     }
 
+    /// Is the current node one of these table parts, or the root of a
+    /// fragment parsed for one (`tbody.innerHTML = '<tr>…'`)?
+    fn in_part(&self, doc: &Document, names: &[&str]) -> bool {
+        self.cur_in(doc, names)
+            || (self.open.len() == 1
+                && self
+                    .context
+                    .is_some_and(|c| names.iter().any(|n| doc.is(c, n))))
+    }
+
     fn cur_in(&self, doc: &Document, names: &[&str]) -> bool {
         self.open
             .last()
@@ -1538,9 +1548,9 @@ impl Parser {
                         self.mode = Mode::InTableBody;
                     }
                     "tr" => {
-                        if !self.cur_in(doc, &["tbody", "thead", "tfoot"]) {
+                        if !self.in_part(doc, &["tbody", "thead", "tfoot"]) {
                             self.clear_to(doc, &["table", "tbody", "thead", "tfoot"]);
-                            if !self.cur_in(doc, &["tbody", "thead", "tfoot"])
+                            if !self.in_part(doc, &["tbody", "thead", "tfoot"])
                                 && !self.at_template_root(doc)
                             {
                                 self.insert_element(doc, "tbody", Vec::new(), Namespace::Html);
@@ -1550,14 +1560,14 @@ impl Parser {
                         self.mode = Mode::InRow;
                     }
                     "td" | "th" => {
-                        if !self.cur_is(doc, "tr") {
+                        if !self.in_part(doc, &["tr"]) {
                             self.clear_to(doc, &["table", "tbody", "thead", "tfoot", "tr"]);
-                            if !self.cur_in(doc, &["tbody", "thead", "tfoot", "tr"])
+                            if !self.in_part(doc, &["tbody", "thead", "tfoot", "tr"])
                                 && !self.at_template_root(doc)
                             {
                                 self.insert_element(doc, "tbody", Vec::new(), Namespace::Html);
                             }
-                            if !self.cur_is(doc, "tr") && !self.at_template_root(doc) {
+                            if !self.in_part(doc, &["tr"]) && !self.at_template_root(doc) {
                                 self.insert_element(doc, "tr", Vec::new(), Namespace::Html);
                             }
                         }

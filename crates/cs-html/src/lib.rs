@@ -371,6 +371,27 @@ mod tests {
     }
 
     #[test]
+    fn table_part_fragments_get_no_extra_wrappers() {
+        for (tag, html, want) in [
+            (
+                "tbody",
+                "<tr><td>a<tr><td>b",
+                "<tr><td>a</td></tr><tr><td>b</td></tr>",
+            ),
+            ("thead", "<td>a", "<tr><td>a</td></tr>"),
+            ("tr", "<td>a<th>b", "<td>a</td><th>b</th>"),
+            ("table", "<tr><td>a", "<tbody><tr><td>a</td></tr></tbody>"),
+        ] {
+            let mut doc = parse_document("", false);
+            let ctx = doc.create_element(tag, cs_dom::Namespace::Html, Vec::new());
+            for k in parse_fragment(&mut doc, ctx, html) {
+                doc.append_child(ctx, k);
+            }
+            assert_eq!(serialize::inner_html(&doc, ctx), want, "in <{tag}>");
+        }
+    }
+
+    #[test]
     fn template_contents_are_a_fragment() {
         let doc = parse_document(
             "<body><template id=t><p>in<b>x</b></template><i>after</i>",
