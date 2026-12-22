@@ -342,15 +342,15 @@ fn downloads_stay_in_the_download_directory() {
         files.sort();
         files
     };
-    h.wait("the file", |h| saved(h) == ["_.notetxt.exe"]);
+    h.wait("the file", |h| saved(h) == ["_note_txt.exe"]);
     assert_eq!(h.url(), url, "saving doesn't leave the page");
     assert_eq!(
-        std::fs::read(dir.join("a/b/_.notetxt.exe")).unwrap(),
+        std::fs::read(dir.join("a/b/_note_txt.exe")).unwrap(),
         b"mine"
     );
     h.click("#e");
     h.wait("the second file", |h| {
-        saved(h) == ["_.._evil.bin", "_.notetxt.exe"]
+        saved(h) == ["_note_txt.exe", "evil.bin"]
     });
     assert!(!dir.join("evil.bin").exists());
 }

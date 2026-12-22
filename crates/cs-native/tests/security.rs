@@ -1,0 +1,157 @@
+//! What a hostile site may not do, end to end through the engine's public
+//! interface. The threat model is in `docs/SECURITY.md`.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cs_api::{Engine, Tab, TabEvent, Viewport, Waker};
+use cs_native::{NativeEngine, NativeOptions};
+
+/// A loopback server that answers `GET path` with `(path, headers, body)`.
+fn serve(pages: Vec<(&'static str, &'static str, &'static str)>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut chunk) {
+                    Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let head = String::from_utf8_lossy(&buf).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/");
+            let answer = match pages.iter().find(|p| p.0 == path) {
+                Some((_, headers, body)) => format!(
+                    "HTTP/1.1 200 OK\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+                None => "HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            };
+            let _ = s.write_all(answer.as_bytes());
+        }
+    });
+    port
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cs-native-sec-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn open(opts: NativeOptions, url: &str) -> (NativeEngine, Box<dyn Tab>) {
+    let waker: Waker = Arc::new(|| {});
+    let mut engine = NativeEngine::new(opts, waker);
+    let vp = Viewport {
+        width: 400,
+        height: 300,
+        scale: 1.0,
+    };
+    let tab = engine.create_tab(url, vp).expect("tab");
+    (engine, tab)
+}
+
+/// Pump until an event satisfies `want`; every event seen.
+fn until(
+    engine: &mut NativeEngine,
+    tab: &mut Box<dyn Tab>,
+    want: impl Fn(&TabEvent) -> bool,
+) -> Vec<TabEvent> {
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    loop {
+        engine.pump();
+        seen.extend(tab.poll_events());
+        if seen.iter().any(&want) {
+            return seen;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "nothing happened; events: {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Every file under `dir`, relative to it.
+fn files(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                todo.push(e.path());
+            } else {
+                let p = e.path();
+                out.push(p.strip_prefix(dir).unwrap().display().to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A download lands in the download directory whatever its address says.
+#[test]
+fn a_download_cannot_leave_its_directory() {
+    let home = temp_dir("traversal");
+    let binary = "Content-Type: application/octet-stream\r\n";
+    let port = serve(vec![
+        ("/%2e%2e%2f.bashrc", binary, "evil"),
+        ("/a/..%2F..%2f.profile", binary, "evil"),
+    ]);
+    let downloads = home.join("Downloads");
+    let absolute = home.join("abs").display().to_string().replace('/', "%2F");
+    let absolute: &'static str = Box::leak(format!("/{absolute}").into_boxed_str());
+    let port2 = serve(vec![(absolute, binary, "evil")]);
+    for url in [
+        format!("http://127.0.0.1:{port}/%2e%2e%2f.bashrc"),
+        format!("http://127.0.0.1:{port}/a/..%2F..%2f.profile"),
+        format!("http://127.0.0.1:{port2}{absolute}"),
+    ] {
+        let opts = NativeOptions {
+            download_dir: downloads.clone(),
+            ..Default::default()
+        };
+        let (mut engine, mut tab) = open(opts, &url);
+        until(
+            &mut engine,
+            &mut tab,
+            |e| matches!(e, TabEvent::Download(d) if d.complete),
+        );
+    }
+    let all = files(&home);
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all.iter().all(|f| f.starts_with("Downloads/")), "{all:?}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// What a site marks as a file to save is not run as a page of the site
+/// (it may be something a user of the site uploaded).
+#[test]
+fn an_attachment_is_saved_not_shown() {
+    let home = temp_dir("attachment");
+    let port = serve(vec![(
+        "/upload",
+        "Content-Type: text/html\r\nContent-Disposition: attachment; filename=\"../a.html\"\r\n",
+        "<title>ran</title><script>document.title = 'script ran'</script>",
+    )]);
+    let opts = NativeOptions {
+        download_dir: home.join("Downloads"),
+        ..Default::default()
+    };
+    let (mut engine, mut tab) = open(opts, &format!("http://127.0.0.1:{port}/upload"));
+    let events = until(&mut engine, &mut tab, |e| {
+        matches!(e, TabEvent::TitleChanged(_))
+    });
+    assert!(events.contains(&TabEvent::TitleChanged("Download".into())));
+    assert_eq!(files(&home), ["Downloads/a.html"]);
+    let _ = std::fs::remove_dir_all(&home);
+}
