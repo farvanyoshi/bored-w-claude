@@ -14,6 +14,8 @@ use cs_net::http::ErrorKind;
 use cs_net::stream::Cancel;
 use cs_net::{Client, NetError, Request, Response, Url};
 
+mod tls;
+
 const DATA: u8 = 0;
 const HEADERS: u8 = 1;
 const PRIORITY: u8 = 2;
@@ -764,55 +766,17 @@ fn mutated_conversations_never_panic() {
 /// Over TLS the server chooses: HTTP/2 if it can, HTTP/1.1 otherwise.
 #[test]
 fn negotiation_over_tls() {
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    let dir = std::env::temp_dir().join(format!("cs-net-h2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let made = std::process::Command::new("openssl")
-        .args("req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes".split(' '))
-        .args("-days 2 -subj /CN=localhost -keyout key.pem -out cert.pem".split(' '))
-        .args(["-addext", "subjectAltName=DNS:localhost"])
-        .args(["-addext", "basicConstraints=critical,CA:FALSE"])
-        .current_dir(&dir)
-        .output();
-    if !made.is_ok_and(|o| o.status.success()) {
+    let Some(local) = tls::Local::new("h2") else {
         eprintln!("skipped: no openssl");
         return;
-    }
-    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
-    let cert = cs_net::tls::pem_certificates(&read("cert.pem")).remove(0);
-    let key: String = read("key.pem")
-        .lines()
-        .filter(|l| !l.starts_with('-'))
-        .collect();
-    let key = cs_codec::base64::decode(key.as_bytes()).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    let cert = CertificateDer::from(cert);
-
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(cert.clone()).unwrap();
-    let mut ours = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    ours.alpn_protocols = cs_net::tls::client_config().alpn_protocols.clone();
-    let ours = Arc::new(ours);
+    };
 
     for (offers, want) in [
         (&[b"h2".to_vec(), b"http/1.1".to_vec()][..], "two"),
         (&[b"http/1.1".to_vec()][..], "one"),
         (&[][..], "one"),
     ] {
-        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.clone()));
-        let mut theirs = rustls::ServerConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert.clone()], key)
-            .unwrap();
-        theirs.alpn_protocols = offers.to_vec();
-        let theirs = Arc::new(theirs);
+        let theirs = local.server(offers);
         let (url, conns) = listen(move |_, mut s| {
             let mut c = rustls::ServerConnection::new(theirs.clone()).unwrap();
             while c.is_handshaking() {
@@ -840,7 +804,7 @@ fn negotiation_over_tls() {
         });
         let url = Url::parse(&format!("https://localhost:{}/", url.port.unwrap())).unwrap();
         let mut c = Client::new();
-        c.tls = Some(ours.clone());
+        c.tls = Some(local.client.clone());
         // all at once: they wait to learn what the server speaks
         std::thread::scope(|t| {
             for _ in 0..12 {

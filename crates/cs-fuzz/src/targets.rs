@@ -166,6 +166,13 @@ pub const TARGETS: &[Target] = &[
         run: net::run_h2,
     },
     Target {
+        name: "ws",
+        about: "WebSocket frames from a local server, whole, cut up and wrong; no message over the limit",
+        weight: 2,
+        generate: net::gen_ws,
+        run: net::run_ws,
+    },
+    Target {
         name: "hpack",
         about: "HTTP/2 header blocks; what is decoded survives a round trip, within the limit",
         weight: 10,

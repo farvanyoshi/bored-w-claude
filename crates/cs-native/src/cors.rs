@@ -161,7 +161,7 @@ pub(crate) fn cors_check(resp: &Response, origin: &str, credentials: bool) -> Re
     }
 }
 
-fn is_js_mime(m: &str) -> bool {
+pub(crate) fn is_js_mime(m: &str) -> bool {
     matches!(
         m,
         "text/javascript"

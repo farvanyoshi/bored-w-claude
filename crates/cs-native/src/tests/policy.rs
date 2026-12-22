@@ -48,6 +48,7 @@ fn a_public_page_cannot_reach_this_computer() {
     let service = || {
         let names = [
             "/img", "/css", "/js", "/mod", "/fetch", "/xhr", "/sync", "/bg", "/frame", "/self",
+            "/ws", "/events", "/work", "/import",
         ];
         serve(names.iter().map(|n| route(n, HTML, any, "")).collect())
     };
@@ -63,6 +64,14 @@ fetch("http://127.0.0.1:{port}/fetch", {{ mode: "no-cors" }}).then(end("ok"), en
 var x = new XMLHttpRequest(); x.open("GET", "http://127.0.0.1:{port}/xhr"); x.onload = end("ok"); x.onerror = end("no"); x.send();
 x = new XMLHttpRequest(); x.open("GET", "http://127.0.0.1:{port}/sync", false);
 try {{ x.send(); end("ok")(); }} catch (e) {{ end("no")(); }}
+new WebSocket("ws://127.0.0.1:{port}/ws").onclose = end("ws");
+new EventSource("http://127.0.0.1:{port}/events").onerror = end("events");
+const code = `(async () => {{
+  try {{ importScripts("http://127.0.0.1:{port}/import"); }} catch {{}}
+  await fetch("http://127.0.0.1:{port}/work", {{ mode: "no-cors" }}).catch(() => 0);
+  postMessage("work");
+}})()`;
+new Worker(URL.createObjectURL(new Blob([code]))).onmessage = (e) => end(e.data)();
 </script>"#
         )
     };
@@ -72,14 +81,14 @@ try {{ x.send(); end("ok")(); }} catch (e) {{ end("no")(); }}
         "http://evil.example/",
         vec![route("http://evil.example/", HTML, "", &body)],
     );
-    h.wait_js("done.join()", "no,no,no");
+    h.wait_js("done.sort().join()", "events,no,no,no,work,ws");
     assert_eq!(lines(&seen), Vec::<String>::new());
 
     let (port, seen) = service();
     let (own, _) = serve(vec![route("/", HTML, "", &page(port))]);
     let mut h = open(&format!("http://127.0.0.1:{own}/"));
-    h.wait_js("done.join()", "ok,ok,ok");
-    h.wait("all requests", |_| lines(&seen).len() == 10);
+    h.wait_js("done.sort().join()", "events,ok,ok,ok,work,ws");
+    h.wait("all requests", |_| lines(&seen).len() == 14);
 }
 
 #[test]
@@ -137,6 +146,112 @@ fetch("http://127.0.0.1:{other}/x").then(() => log.push("fetched"), () => log.pu
     ] {
         assert!(said.contains(what), "{what}: {said}");
     }
+}
+
+/// Sockets need `connect-src` and workers `worker-src`. A worker that the
+/// page made of its own text has the page's policy, any other its own.
+#[test]
+fn a_policy_covers_sockets_and_workers() {
+    let any = "Access-Control-Allow-Origin: *\r\n";
+    let (other, seen) = serve(vec![
+        route("/x", HTML, any, ""),
+        route("/lib.js", JS, any, "libs.push('other')"),
+        route("/lib.mjs", JS, any, "export default 1"),
+        route("/ws", HTML, "", ""),
+        route("/events", "text/event-stream", any, "data: 1\n\n"),
+    ]);
+    let tries = format!(
+        r#"const out = [], libs = [];
+const say = () => postMessage([out, ...libs].join());
+try {{ eval("1"); out.push("eval"); }} catch (e) {{ out.push(e.name); }}
+try {{ importScripts("http://127.0.0.1:{other}/lib.js"); }} catch (e) {{ out.push(e.name); }}
+fetch("http://127.0.0.1:{other}/x").then(() => out.push("fetched"), () => out.push("no fetch")).then(say);"#
+    );
+    let module = format!(
+        r#"let out; try {{ eval("1"); out = "eval"; }} catch (e) {{ out = e.name; }}
+import("http://127.0.0.1:{other}/lib.mjs").then(() => "imported", () => "no import").then((s) => postMessage(out + "," + s));"#
+    );
+    let page = format!(
+        r#"<script>
+var out = {{}};
+const run = (name, url, options) => {{
+  const w = new Worker(url, options);
+  w.onmessage = (e) => out[name] = e.data;
+  w.onerror = () => out[name] = "refused";
+}};
+const blob = URL.createObjectURL(new Blob([{tries:?}]));
+run("blob", blob); run("own", "/own.js"); run("free", "/free.js"); run("module", "/module.mjs", {{ type: "module" }});
+run("data", "data:text/javascript,postMessage(1)"); run("path", "/other/own.js"); run("moved", "/moved.js");
+new WebSocket("ws://127.0.0.1:{other}/ws").onclose = () => out.ws = "closed";
+new WebSocket(`ws://${{location.host}}/ws`).onclose = () => out.own_ws = "closed";
+new EventSource("http://127.0.0.1:{other}/events").onerror = () => out.events = "refused";
+</script>"#
+    );
+    let csp = "Content-Security-Policy: script-src 'unsafe-inline'; connect-src 'self'; worker-src blob: http://127.0.0.1:*/own.js http://127.0.0.1:*/free.js http://127.0.0.1:*/module.mjs http://127.0.0.1:*/moved.js\r\n";
+    let own = "Content-Security-Policy: script-src 'self'; connect-src 'none'\r\n";
+    let away = format!("Location: http://127.0.0.1:{other}/lib.js\r\n");
+    let (port, asked) = serve(vec![
+        route("/", HTML, csp, &page),
+        route("/own.js", JS, own, &tries),
+        route("/free.js", JS, "", &tries),
+        route("/module.mjs", JS, own, &module),
+        route("/other/own.js", JS, "", &tries),
+        route("/moved.js", JS, &away, "").status(302),
+        route("/ws", HTML, "", ""),
+    ]);
+    let mut h = open(&format!("http://127.0.0.1:{port}/"));
+    h.wait_js(
+        "Object.keys(out).sort().map((k) => k + ': ' + out[k]).join('\\n')",
+        "blob: EvalError,NetworkError,no fetch
+data: refused
+events: refused
+free: eval,fetched,other
+module: EvalError,no import
+moved: refused
+own: EvalError,NetworkError,no fetch
+own_ws: closed
+path: refused
+ws: closed",
+    );
+    assert!(!lines(&asked).contains(&"GET /other/own.js".to_string()));
+    assert!(lines(&asked).contains(&"GET /ws".to_string()));
+    // (by /free.js, and once by the redirect)
+    assert_eq!(lines(&seen), ["GET /lib.js", "GET /lib.js", "GET /x"]);
+}
+
+/// A page can't use a socket with the cookies its user has on another site.
+#[test]
+fn sockets_to_other_sites_carry_no_cookies() {
+    let (a, seen) = serve(vec![
+        route("/set", HTML, "Set-Cookie: s=1\r\n", "a"),
+        route("/ws", HTML, "", ""),
+    ]);
+    let (b, _) = serve(vec![route("/", HTML, "", "b")]);
+    let mut h = open(&format!("http://127.0.0.1:{a}/set"));
+    let ask =
+        format!("var end = 0; new WebSocket('ws://127.0.0.1:{a}/ws').onclose = () => end = 1; 0");
+    let cookies = |h: &mut H| {
+        h.js(&ask);
+        h.wait_js("end", "1");
+        let s = seen.lock().unwrap();
+        let last = s.last().unwrap();
+        assert_eq!(last.line, "GET /ws");
+        let from = last
+            .headers
+            .lines()
+            .find_map(|l| l.strip_prefix("origin: "));
+        (
+            last.headers.contains("cookie: s=1"),
+            from.unwrap().to_string(),
+        )
+    };
+    assert_eq!(cookies(&mut h), (true, format!("http://127.0.0.1:{a}")));
+    let other = format!("http://localhost:{b}");
+    h.tab.navigate(&format!("{other}/"));
+    h.wait("the other site", |h| {
+        h.core.borrow().is_settled() && h.tab.url().starts_with("http://localhost")
+    });
+    assert_eq!(cookies(&mut h), (false, other));
 }
 
 /// Scripts and styles are taken for what the server says they are, and

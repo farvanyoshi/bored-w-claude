@@ -11,6 +11,8 @@ our own parser.
 | `src/stream.rs` | `Client::open`: a response whose `Body` is read piece by piece, and which a `Cancel` ends from another thread |
 | `src/blob.rs` | the bytes behind `blob:` URLs (`Client::blobs`) |
 | `src/h2.rs` | HTTP/2 (RFC 9113): a connection shared by all requests to a server, with a reading thread of its own; flow control both ways |
+| `src/ws.rs` | WebSocket (RFC 6455, no extensions): `Client::websocket` shakes hands; a thread per connection writes, the caller reads |
+| `src/duplex.rs` | a plain or TLS connection that one thread reads while another writes (for `h2.rs` and `ws.rs`) |
 | `src/hpack.rs` | HTTP/2 header compression (RFC 7541) |
 | `src/cache.rs` | the HTTP cache (RFC 9111), in memory: freshness, revalidation, `Vary`, and `CacheMode` (Fetch's `Request.cache`) |
 | `src/cookies.rs` | cookie jar (RFC 6265 subset; `HttpOnly` hidden from scripts; no public-suffix list) |
@@ -23,6 +25,7 @@ our own parser.
 | `examples/fetch.rs` | `cargo run -p cs-net --example fetch URL` |
 | `tests/server.rs` | local HTTP server tests, including hostile servers and a seeded campaign of mutated responses (`HTTP_ROUNDS=n` for more than the default 60 per seed); live HTTPS-through-proxy test gated by `CELLSURF_NET_TESTS=1` |
 | `tests/h2.rs` | HTTP/2 against scripted servers: multiplexing, windows, connections going away, some 40 attacks, a seeded campaign (also `HTTP_ROUNDS`), and negotiation over TLS (needs `openssl`) |
+| `tests/ws.rs` | WebSocket against scripted servers: handshakes, fragments, broken frames, endings, TLS (needs `openssl`) |
 | `tests/cache.rs` | the cache, content codings, and HTTP/1.1 connection limits and retries |
 | `tests/corrupt.rs` | seeded mutations of `data:` URLs, IP-address hosts and text in every encoding: an error or a result, never a panic (300 rounds per seed; `CORRUPT_ROUNDS=n` for more) |
 
@@ -49,6 +52,9 @@ before any answer). A POST that timed out is never repeated.
 - HTTP/2 connections are closed after 10,000 frames in a row that bring no
   request forward, 64 CONTINUATION frames for one header block, or 1 MiB
   of replies the server doesn't read.
+- WebSocket: one handshake at a time per server; the caller sets the
+  largest message; one answer to a ping waits at most; 10 s for the
+  server's goodbye.
 - At most four content codings on one response.
 - Response bodies: 256 MiB (`Client::max_body`), checked without overflow;
   compressed bodies are inflated up to the same limit.

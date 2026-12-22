@@ -17,16 +17,20 @@
 //!   the VM returns.
 
 pub(crate) mod canvas;
+pub(crate) mod clone;
 mod custom;
 mod frames;
 pub(crate) mod geometry;
 mod innertext;
+mod messaging;
 pub(crate) mod modules;
 mod natives;
 mod net;
 mod requests;
+mod sockets;
 mod store;
 mod svg_dom;
+pub(crate) mod worker;
 
 #[cfg(test)]
 pub(crate) use net::set_sync_limit;
@@ -61,6 +65,10 @@ const CANVAS_JS: &str = include_str!("canvas.js");
 const STREAMS_JS: &str = include_str!("streams.js");
 const FRAMES_JS: &str = include_str!("frames.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
+const MESSAGING_JS: &str = include_str!("messaging.js");
+const WEBSOCKET_JS: &str = include_str!("websocket.js");
+const EVENTSOURCE_JS: &str = include_str!("eventsource.js");
+const WORKER_JS: &str = include_str!("worker.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -195,6 +203,13 @@ pub(crate) struct HostState {
     /// The requests scripts started (`fetch`, XHR).
     pub requests: requests::Requests,
     pub client: Arc<Client>,
+    /// Message ports, and what dom.js adds to the clone algorithm.
+    pub messaging: messaging::Messaging,
+    pub sockets: sockets::Sockets,
+    pub workers: worker::Workers,
+    /// In a worker: what it needs to talk to its owner.
+    pub own: Option<worker::Own>,
+    pub clone_hooks: Option<clone::Hooks>,
     /// `blob:` URLs made here, revoked when the page ends.
     pub blob_urls: HashSet<String>,
     /// Nodes MutationObservers watch (with how many registrations), and
@@ -252,6 +267,17 @@ struct Hooks {
     fetch_done: ObjRef,
     /// `(id, kind, data)`: more of the body of a script's request
     fetch_body: ObjRef,
+    /// `(port id, data, ports)`: a message arrived
+    message: ObjRef,
+    /// `(socket id, kind, …)`: news about a WebSocket
+    socket: ObjRef,
+    /// `(worker id, …)`: news about a worker of this page
+    worker: ObjRef,
+    /// `(port, name, isModule, secure)` make this global a worker's, then
+    /// `()` let messages in
+    enter_worker: ObjRef,
+    /// `(error)`: nobody caught it
+    report_error: ObjRef,
     /// `()` hand recorded mutations to MutationObservers
     deliver_mutations: ObjRef,
     /// `(depth) -> depth`: queue ResizeObserver entries for targets deeper
@@ -266,10 +292,8 @@ struct Hooks {
     resize_loop_error: ObjRef,
     /// `(key, oldValue, newValue, url)` another tab changed localStorage
     storage_event: ObjRef,
-    /// `(from, origin, json, buffers, ports)`: `postMessage` to this page
-    message: ObjRef,
-    /// `(id, json, buffers, ports)`: a message for a port
-    port_message: ObjRef,
+    /// `(from, origin, data, ports)`: `postMessage` to this page
+    window_message: ObjRef,
     /// `()` the viewport changed: `change` on media query lists
     media_changed: ObjRef,
     /// `(promise, reason) -> handled` a rejection nobody handles
@@ -295,6 +319,8 @@ pub(crate) struct Js {
     /// Module graphs were added (an `import()`, a module script) and need
     /// the tab's `pump_modules`.
     pub modules_pending: bool,
+    /// Tasks may take as long as they like (in a worker).
+    pub endless: bool,
     /// The page defined custom elements (the parser's must be upgraded).
     pub custom_elements: bool,
     /// When IntersectionObservers and ResizeObservers are due.
@@ -317,7 +343,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{FRAMES_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{FRAMES_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -387,7 +413,12 @@ impl Js {
             wanted: HashMap::new(),
             console: console.clone(),
             modules: modules::ModState::default(),
-            requests: requests::Requests::new(client.clone(), waker),
+            requests: requests::Requests::new(client.clone(), waker.clone()),
+            messaging: messaging::Messaging::new(waker.clone()),
+            sockets: sockets::Sockets::new(client.clone(), waker.clone()),
+            workers: worker::Workers::new(waker),
+            own: None,
+            clone_hooks: None,
             client,
             blob_urls: HashSet::new(),
             observed: HashMap::new(),
@@ -430,14 +461,18 @@ impl Js {
             hover: get("hover")?,
             fetch_done: get("fetchDone")?,
             fetch_body: get("fetchBody")?,
+            message: get("message")?,
+            socket: get("socket")?,
+            worker: get("worker")?,
+            enter_worker: get("enterWorker")?,
+            report_error: get("reportError")?,
             deliver_mutations: get("deliverMutations")?,
             gather_resizes: get("gatherResizes")?,
             gather_intersections: get("gatherIntersections")?,
             notify_observer: get("notifyObserver")?,
             resize_loop_error: get("resizeLoopError")?,
             storage_event: get("storageEvent")?,
-            message: get("message")?,
-            port_message: get("portMessage")?,
+            window_message: get("windowMessage")?,
             media_changed: get("mediaChanged")?,
             unhandled_rejection: get("unhandledRejection")?,
         };
@@ -455,6 +490,7 @@ impl Js {
             next_due: None,
             frames_pending: false,
             modules_pending: false,
+            endless: false,
             custom_elements: false,
             observers: Default::default(),
         })
@@ -493,7 +529,7 @@ impl Js {
     }
 
     fn start_task(&mut self) {
-        self.vm.deadline = Some(Instant::now() + task_budget());
+        self.vm.deadline = (!self.endless).then(|| Instant::now() + task_budget());
         self.vm.terminating = false;
     }
 
@@ -512,8 +548,21 @@ impl Js {
             self.log(LogLevel::Error, msg);
             return;
         }
-        let text = self.vm.error_text(e);
-        self.log(LogLevel::Error, format!("Uncaught {text}"));
+        self.uncaught(e);
+    }
+
+    /// Nobody caught `e`: scripts hear of it (`window.onerror`), and the
+    /// console unless they prevent it.
+    fn uncaught(&mut self, e: &Value) {
+        // (only a Rust local holds it while the handlers run)
+        let pin = self.vm.persist(e.clone());
+        let f = Value::Obj(self.hooks.report_error);
+        let r = self.vm.call(&f, Value::Undefined, std::slice::from_ref(e));
+        if r.is_err() {
+            let text = self.vm.error_text(e);
+            self.log(LogLevel::Error, format!("Uncaught {text}"));
+        }
+        self.vm.unpersist(pin);
     }
 
     /// Finish a task: microtasks (promise jobs), MutationObserver
@@ -562,8 +611,7 @@ impl Js {
                 };
                 // a module script that failed is an ordinary uncaught error
                 if host(&mut self.vm).modules.is_evaluation(p) {
-                    let text = self.vm.error_text(&reason);
-                    self.log(LogLevel::Error, format!("Uncaught {text}"));
+                    self.uncaught(&reason);
                     continue;
                 }
                 let f = Value::Obj(self.hooks.unhandled_rejection);

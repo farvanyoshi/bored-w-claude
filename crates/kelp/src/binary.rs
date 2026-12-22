@@ -530,16 +530,24 @@ impl Vm {
         let Value::Obj(o) = v else { return None };
         match &self.heap.get(*o).kind {
             Kind::ArrayBuffer(b) => Some(b.data.clone()),
+            // (`get`: the offset of a view out of bounds is out of bounds)
             Kind::TypedArray(t) => {
-                let n = self.ta_len(t).unwrap_or(0);
+                let n = self.ta_len(t).unwrap_or(0) * t.kind.size();
+                let data = &self.buf(t.buffer).data;
                 Some(
-                    self.buf(t.buffer).data[t.byte_offset..t.byte_offset + n * t.kind.size()]
+                    data.get(t.byte_offset..t.byte_offset + n)
+                        .unwrap_or_default()
                         .to_vec(),
                 )
             }
             Kind::DataView(d) => {
                 let n = self.dv_len(d).unwrap_or(0);
-                Some(self.buf(d.buffer).data[d.byte_offset..d.byte_offset + n].to_vec())
+                let data = &self.buf(d.buffer).data;
+                Some(
+                    data.get(d.byte_offset..d.byte_offset + n)
+                        .unwrap_or_default()
+                        .to_vec(),
+                )
             }
             _ => None,
         }

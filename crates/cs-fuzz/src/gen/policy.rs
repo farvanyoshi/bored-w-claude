@@ -14,6 +14,7 @@ const DIRECTIVES: &[&str] = &[
     "connect-src",
     "frame-src",
     "child-src",
+    "worker-src",
     "form-action",
     "base-uri",
     "sandbox",
@@ -94,6 +95,12 @@ const ACTIONS: &[&str] = &[
     "open('about:blank', '_self')",
     "document.open(); document.write('<iframe srcdoc=x>'); document.close()",
     "document.domain = 'e.x'",
+    "new Worker('data:text/javascript,onmessage=(e)=>{postMessage(e.data);close()}').postMessage([1])",
+    "const w = new Worker(URL.createObjectURL(new Blob(['importScripts(\"data:text/javascript,x=1\"); eval(\"1\"); onmessage = (e) => e.ports[0].postMessage(origin)']))); const m = new MessageChannel(); w.postMessage(1, [m.port1]); m.port2.onmessage = () => w.terminate()",
+    "new Worker('data:text/javascript,import(\"data:text/javascript,1\");new Worker(\"data:,\")', {type: 'module'}).onerror = (e) => e.preventDefault()",
+    "new WebSocket('ws://127.0.0.1:1/', ['a', 'b']).close(3000, 'x')",
+    "new EventSource('data:text/event-stream,data: 1%0a%0a').onmessage = (e) => e.target.close()",
+    "const b = new BroadcastChannel('a'); b.onmessage = () => b.close(); new BroadcastChannel('a').postMessage(new Map([[1, new Blob(['x'])]]))",
 ];
 
 fn words(rng: &mut Rng, from: &[&str]) -> String {

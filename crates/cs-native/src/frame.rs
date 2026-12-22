@@ -16,6 +16,7 @@ use cs_net::url::Url;
 
 use crate::cors;
 use crate::csp::{Csp, Use};
+use crate::js::clone::Message;
 use crate::origin::{Origin, Sandbox};
 
 pub(crate) type WinId = u32;
@@ -31,7 +32,6 @@ const ROOM: usize = 16 << 20;
 /// Mail waiting in one tab.
 const MAX_MAIL: usize = 10_000;
 const MAX_MAIL_BYTES: usize = 64 << 20;
-const MAX_PORTS: usize = 100_000;
 /// How long a click or key press counts as the user's wish.
 const ACTIVATION: Duration = Duration::from_secs(5);
 
@@ -44,21 +44,6 @@ pub(crate) struct Initiator {
     pub base: Url,
 }
 
-/// A message as it travels: the structured clone in dom.js's JSON form,
-/// its binary parts, and the ports that move with it.
-#[derive(Clone, Default)]
-pub(crate) struct Data {
-    pub json: String,
-    pub buffers: Vec<Vec<u8>>,
-    pub ports: Vec<u32>,
-}
-
-impl Data {
-    fn bytes(&self) -> usize {
-        self.json.len() + self.buffers.iter().map(Vec::len).sum::<usize>()
-    }
-}
-
 /// A form's body and its content type.
 pub(crate) type Post = (Vec<u8>, String);
 
@@ -68,12 +53,7 @@ pub(crate) enum Mail {
         from: WinId,
         origin: String,
         to: Option<String>,
-        data: Data,
-    },
-    /// A message for a `MessagePort` of the window.
-    Port {
-        id: u32,
-        data: Data,
+        data: Message,
     },
     Navigate {
         url: String,
@@ -94,7 +74,7 @@ pub(crate) enum Mail {
 impl Mail {
     fn bytes(&self) -> usize {
         match self {
-            Mail::Message { data, .. } | Mail::Port { data, .. } => data.bytes(),
+            Mail::Message { data, .. } => data.bytes(),
             Mail::Write { html, .. } => html.len(),
             Mail::Navigate { url, post, .. } => {
                 url.len() + post.as_ref().map_or(0, |(b, _)| b.len())
@@ -118,15 +98,6 @@ struct Window {
     inbox: VecDeque<Mail>,
 }
 
-struct Port {
-    /// The other end, None once it is closed.
-    peer: Option<u32>,
-    owner: WinId,
-    /// Messages from before `start()`.
-    queue: Vec<Data>,
-    started: bool,
-}
-
 /// Where a link or form with a `target` goes.
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub(crate) enum Dest {
@@ -138,8 +109,6 @@ pub(crate) enum Dest {
 pub(crate) struct Tree {
     windows: BTreeMap<WinId, Window>,
     next: WinId,
-    ports: BTreeMap<u32, Port>,
-    next_port: u32,
     waiting: usize,
     waiting_bytes: usize,
     /// The window the user last clicked or typed in.
@@ -169,8 +138,6 @@ impl Default for Tree {
         Tree {
             windows: BTreeMap::from([(TOP, top)]),
             next: TOP + 1,
-            ports: BTreeMap::new(),
-            next_port: 1,
             waiting: 0,
             waiting_bytes: 0,
             touched: None,
@@ -254,18 +221,8 @@ impl Tree {
         }
     }
 
-    /// The document in `id` ends: so do its ports, and what was sent to it
-    /// is lost.
+    /// The document in `id` ends: what was sent to it is lost.
     fn leave(&mut self, id: WinId) {
-        let gone: Vec<u32> = self
-            .ports
-            .iter()
-            .filter(|(_, p)| p.owner == id)
-            .map(|(&k, _)| k)
-            .collect();
-        for p in gone {
-            self.close_port(p);
-        }
         let mail = self
             .windows
             .get_mut(&id)
@@ -541,25 +498,29 @@ impl Tree {
         self.waiting > 0
     }
 
-    /// `postMessage` from the page in `from` to that in `to`. `target` is
-    /// the origin it is for: `*`, `/` (the sender's own) or a URL.
+    /// The origin a message from the page in `from` is for: `target` is
+    /// `*` (None: any), `/` (the sender's own) or a URL.
+    pub fn meant_for(&self, from: WinId, target: &str) -> Result<Option<String>, PostError> {
+        Ok(match target {
+            "*" => None,
+            "/" => self.windows.get(&from).map(|w| w.origin.serialized()),
+            url => Some(Url::parse(url).map_err(|_| PostError::Origin)?.origin()),
+        })
+    }
+
+    /// `postMessage` from the page in `from` to that in `to`, if that is of
+    /// the origin `meant` (see [`Tree::meant_for`]).
     pub fn post(
         &mut self,
         from: WinId,
         to: WinId,
-        target: &str,
-        data: Data,
+        meant: Option<String>,
+        data: Message,
     ) -> Result<(), PostError> {
         let origin = match self.windows.get(&from) {
             Some(w) => w.origin.serialized(),
             None => return Ok(()),
         };
-        let meant = match target {
-            "*" => None,
-            "/" => Some(origin.clone()),
-            url => Some(Url::parse(url).map_err(|_| PostError::Origin)?.origin()),
-        };
-        self.hand_over(&data.ports, to);
         let m = Mail::Message {
             from,
             origin,
@@ -569,108 +530,6 @@ impl Tree {
         match self.send(to, m) {
             true => Ok(()),
             false => Err(PostError::Full),
-        }
-    }
-
-    // ------------------------------------------------------------ ports
-
-    /// Two connected ports of `owner`.
-    pub fn channel(&mut self, owner: WinId) -> Option<(u32, u32)> {
-        if self.ports.len() + 2 > MAX_PORTS {
-            return None;
-        }
-        let a = self.next_port;
-        self.next_port += 2;
-        for (id, peer) in [(a, a + 1), (a + 1, a)] {
-            let p = Port {
-                peer: Some(peer),
-                owner,
-                queue: Vec::new(),
-                started: false,
-            };
-            self.ports.insert(id, p);
-        }
-        Some((a, a + 1))
-    }
-
-    pub fn owns_port(&self, win: WinId, id: u32) -> bool {
-        self.ports.get(&id).is_some_and(|p| p.owner == win)
-    }
-
-    /// The ports move to `to`, with what was sent to them.
-    fn hand_over(&mut self, ports: &[u32], to: WinId) {
-        for &id in ports {
-            let Some(owner) = self.ports.get(&id).map(|p| p.owner) else {
-                continue;
-            };
-            let mut moved = Vec::new();
-            if let Some(w) = self.windows.get_mut(&owner) {
-                for m in std::mem::take(&mut w.inbox) {
-                    match m {
-                        Mail::Port { id: i, data } if i == id => moved.push(data),
-                        m => w.inbox.push_back(m),
-                    }
-                }
-            }
-            self.waiting -= moved.len();
-            if let Some(p) = self.ports.get_mut(&id) {
-                moved.append(&mut p.queue);
-                self.waiting += moved.len();
-                p.queue = moved;
-                p.owner = to;
-                p.started = false;
-            }
-        }
-    }
-
-    /// Send `data` out of the port `id`; false if there is no room.
-    pub fn port_send(&mut self, id: u32, data: Data) -> bool {
-        let Some(peer) = self.ports.get(&id).and_then(|p| p.peer) else {
-            return true;
-        };
-        let Some((owner, started)) = self.ports.get(&peer).map(|p| (p.owner, p.started)) else {
-            return true;
-        };
-        self.hand_over(&data.ports, owner);
-        if started {
-            return self.send(owner, Mail::Port { id: peer, data });
-        }
-        let size = data.bytes();
-        if self.waiting >= MAX_MAIL || self.waiting_bytes + size > MAX_MAIL_BYTES {
-            return false;
-        }
-        if let Some(p) = self.ports.get_mut(&peer) {
-            p.queue.push(data);
-            self.waiting += 1;
-            self.waiting_bytes += size;
-        }
-        true
-    }
-
-    /// Deliver what the port `id` got, now and from now on.
-    pub fn port_start(&mut self, id: u32) {
-        let Some(p) = self.ports.get_mut(&id).filter(|p| !p.started) else {
-            return;
-        };
-        p.started = true;
-        let owner = p.owner;
-        let queue = std::mem::take(&mut p.queue);
-        let mail = queue.into_iter().map(|data| Mail::Port { id, data });
-        // (counted already)
-        if let Some(w) = self.windows.get_mut(&owner) {
-            w.inbox.extend(mail);
-        }
-    }
-
-    pub fn close_port(&mut self, id: u32) {
-        let Some(p) = self.ports.remove(&id) else {
-            return;
-        };
-        self.waiting -= p.queue.len();
-        self.waiting_bytes -= p.queue.iter().map(Data::bytes).sum::<usize>();
-        // the other end keeps what it got
-        if let Some(q) = p.peer.and_then(|q| self.ports.get_mut(&q)) {
-            q.peer = None;
         }
     }
 }
