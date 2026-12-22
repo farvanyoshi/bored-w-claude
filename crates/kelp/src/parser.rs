@@ -873,7 +873,9 @@ impl Parser {
                         && async_first
                         && matches!(&e, Expr::Ident(n, _) if &**n == "async")
                     {
-                        return Err(self.err("The left-hand side of a for-of loop may not be 'async'"));
+                        return Err(
+                            self.err("The left-hand side of a for-of loop may not be 'async'")
+                        );
                     }
                     self.bump()?;
                     let target = if !self.strict && is_call(&e) {

@@ -581,7 +581,9 @@ impl Checker {
             if let Some(n) = f.name.as_ref().filter(|n| {
                 matches!(&***n, "eval" | "arguments") || STRICT_RESERVED.contains(&&***n)
             }) {
-                return self.err(format!("Unexpected '{n}' as a function name in strict mode"));
+                return self.err(format!(
+                    "Unexpected '{n}' as a function name in strict mode"
+                ));
             }
         }
         if f.is_gen || f.is_async {

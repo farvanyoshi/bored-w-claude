@@ -1063,7 +1063,11 @@ impl Resolver {
                 {
                     // a body `let arguments` doesn't hide the object from
                     // parameter expressions: they get their own binding
-                    let key = if hidden { "%arguments".into() } else { name.clone() };
+                    let key = if hidden {
+                        "%arguments".into()
+                    } else {
+                        name.clone()
+                    };
                     let vi = self.declare(c, &key, DeclKind::Arguments);
                     if self.scopes[c].func != ref_func {
                         self.scopes[c].vars[vi].captured = true;

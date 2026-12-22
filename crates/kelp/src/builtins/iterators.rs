@@ -1,8 +1,8 @@
 //! %IteratorPrototype%, the built-in iterator prototypes and generators.
 
+use crate::builtins::function::dynamic_function;
 use crate::object::*;
 use crate::value::*;
-use crate::builtins::function::dynamic_function;
 use crate::vm::{Call, JsResult, NativeFn, ResumeMode, Vm};
 
 impl Vm {
@@ -284,10 +284,7 @@ pub fn install(vm: &mut Vm) {
         let ctor = vm.make_ctor(name, 1, f, proto);
         vm.heap.get_mut(ctor).proto = Some(fc);
         let back = |v| Prop::data(Value::Obj(v), CONFIGURABLE);
-        vm.heap
-            .get_mut(proto)
-            .props
-            .insert(ck.clone(), back(ctor));
+        vm.heap.get_mut(proto).props.insert(ck.clone(), back(ctor));
         if let Some(i) = instances {
             vm.heap.get_mut(i).props.insert(ck.clone(), back(proto));
         }

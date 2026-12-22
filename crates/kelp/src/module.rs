@@ -740,8 +740,7 @@ impl Vm {
     fn ready_ancestors(&mut self, m: ModuleId, out: &mut Vec<ModuleId>) {
         for p in self.modules[m as usize].eval.parents.clone() {
             let root = self.modules[p as usize].eval.root;
-            if out.contains(&p)
-                || matches!(self.modules[root as usize].status, Status::Errored(_))
+            if out.contains(&p) || matches!(self.modules[root as usize].status, Status::Errored(_))
             {
                 continue;
             }
