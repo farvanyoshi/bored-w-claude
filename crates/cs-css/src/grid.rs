@@ -821,6 +821,7 @@ mod tests {
             vw: 800.0,
             vh: 600.0,
             x_height: 0.5,
+            ..Default::default()
         }
     }
 
