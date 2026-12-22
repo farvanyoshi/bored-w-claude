@@ -43,6 +43,8 @@ pub(crate) struct TextItem<'a> {
     pub breaks: Vec<usize>,
     pub deco: Decoration,
     pub dom: Option<NodeId>,
+    /// The white space between the previous text and this one.
+    pub before: Option<char>,
 }
 
 impl<'a> TextItem<'a> {
@@ -357,10 +359,18 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
     };
     c.walk(b, deco);
     c.trim_last_space();
+    let mut before = None;
     c.raw
         .into_iter()
         .filter_map(|r| match r {
-            Raw::Other(i) => Some(i),
+            Raw::Other(i) => {
+                match i {
+                    Item::Break(_) => before = Some('\n'),
+                    Item::Atomic(_) => before = None,
+                    _ => {}
+                }
+                Some(i)
+            }
             Raw::Text(t) => {
                 if t.text.is_empty() {
                     return None;
@@ -384,6 +394,7 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
                     ));
                 }
                 let breaks = compute_breaks(&t.text, s);
+                let gap = std::mem::replace(&mut before, t.text.ends_with(' ').then_some(' '));
                 Some(Item::Text(TextItem {
                     b: t.b,
                     text: t.text,
@@ -392,6 +403,7 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
                     breaks,
                     deco: t.deco,
                     dom: t.dom,
+                    before: gap,
                 }))
             }
         })
@@ -1318,6 +1330,10 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 text: t.text[a..b].to_string(),
                 deco: t.deco,
                 text_node: t.dom,
+                before: match a {
+                    0 => t.before,
+                    _ => t.text[..a].ends_with(' ').then_some(' '),
+                },
             },
             rect,
         )

@@ -294,6 +294,7 @@ pub fn check(filter: &str) -> Outcome {
             user_agent: None,
             disable_javascript: false,
             storage_dir: None,
+            cookie_file: None,
         },
         std::sync::Arc::new(|| {}),
         std::sync::Arc::new(cs_font::FontDb::reference()),

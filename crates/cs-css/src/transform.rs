@@ -244,7 +244,7 @@ fn angle(cv: &Cv) -> Option<f32> {
             }
         }
         Cv::Tok(Token::Number(v, _)) if *v == 0.0 => 0.0,
-        _ => return None,
+        _ => crate::values::parse_angle(cv)?.to_radians() as f64,
     };
     let v = v as f32;
     // a huge angle is only its remainder (and keeps sin/cos exact enough)
@@ -255,14 +255,14 @@ fn num(cv: &Cv) -> Option<f32> {
     match cv {
         Cv::Tok(Token::Number(v, _)) => Some(*v as f32).filter(|v| v.is_finite()),
         Cv::Tok(Token::Percentage(p)) => Some(*p as f32 / 100.0),
-        _ => None,
+        _ => plain_num(cv),
     }
 }
 
 fn plain_num(cv: &Cv) -> Option<f32> {
     match cv {
         Cv::Tok(Token::Number(v, _)) => Some(*v as f32).filter(|v| v.is_finite()),
-        _ => None,
+        _ => crate::values::parse_number(cv),
     }
 }
 
@@ -516,6 +516,7 @@ mod tests {
             vw: 800.0,
             vh: 600.0,
             x_height: 0.5,
+            ..Default::default()
         }
     }
 

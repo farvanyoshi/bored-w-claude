@@ -1,0 +1,31 @@
+<!doctype html><title>animations at rest</title>
+<style>
+/* no base.css: it turns animations off. Every animation here is over before
+   the page settles, so both engines show the state it ends in. */
+body{margin:8px;background:#fff;font:16px/20px "DejaVu Sans"}
+div{width:60px;height:40px;margin:4px;background:#ccc;animation:1ms both}
+@keyframes w{from{width:10px}to{width:200px}}
+@keyframes bg{from{background:red}to{background:#393}}
+@keyframes mid{50%{background:red}}
+@keyframes op{to{opacity:.4;background:#00f}}
+@keyframes three{0%{width:10px}40%{width:100px}100%{width:150px}}
+@keyframes v{to{width:var(--w);background:color-mix(in srgb,currentcolor,#fff)}}
+@keyframes dup{to{width:10px}} @keyframes dup{to{width:120px}}
+@keyframes move{to{transform:translateX(100px)}}
+@keyframes fade-in{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:none}}
+@layer a{@keyframes lay{to{width:90px}}} @keyframes lay{to{width:180px}} @layer a{.lay{animation-name:lay}}
+@keyframes imp{to{width:10px!important;height:20px}}
+</style>
+<div style="animation-name:w"></div>
+<div style="animation-name:bg,w"></div>
+<div style="animation-name:mid"></div>
+<div style="animation-name:op"></div>
+<div style="animation-name:three;animation-direction:reverse"></div>
+<div style="animation-name:three;animation-direction:alternate;animation-iteration-count:2"></div>
+<div style="animation-name:v;--w:140px;color:#a00"></div>
+<div style="animation-name:dup"></div>
+<div style="animation-name:move"></div>
+<div style="animation-name:fade-in"></div>
+<div class=lay></div>
+<div style="animation-name:w;animation-fill-mode:none"></div>
+<div style="animation-name:w;width:80px!important"></div>

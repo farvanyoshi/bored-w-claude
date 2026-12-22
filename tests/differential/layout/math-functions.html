@@ -1,0 +1,17 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>math functions</title>
+<style>
+p{margin:1px;height:16px;background:#cde;font-size:10px;line-height:16px} body{width:700px;--n:3}
+</style>
+<body>
+<script>
+for (const v of ['round(103px, 10px)', 'round(up, 101px, 10px)', 'round(down, 109px, 10px)', 'round(to-zero, -109px + 300px, 20px)',
+  'mod(-30px, 200px)', 'rem(230px, 200px)', 'calc(100px * sin(30deg))', 'calc(100px * cos(0))', 'calc(100px * tan(45deg))',
+  'calc(100px * sin(asin(0.5)))', 'calc(1px * atan2(1, 0) / 1deg)', 'calc(1px * pow(2, 7))', 'calc(1px * sqrt(10000))',
+  'hypot(30px, 40px)', 'calc(100px * log(8, 2))', 'calc(10px * exp(1))', 'abs(-120px)', 'calc(100px * sign(-1px) + 300px)',
+  'calc(100px * pi)', 'calc(100px * e)', 'clamp(100px, 50%, 200px)', 'clamp(none, 50%, 200px)', 'min(50%, 200px, 30em)', 'max(10%, 5em)',
+  'calc(100% - round(33%, 10px))', 'calc(1px * var(--n) * 40)', 'calc((1em + 5%) * 2)', 'calc(100px * (1 - -1))', 'calc(100px + 10)',
+  'calc(100px+10px)', 'min(infinity * 1px, 20em)', 'calc(NaN * 1px)', 'calc(-1 * infinity * 1px)', 'min(1px, 2)', 'calc(100px / 0.5)',
+  'calc(1in / 1px * 1px)', 'calc(100px * progress(5, 0, 10))', 'calc(100px * progress(9em, 1em, 5em))'])
+  document.body.insertAdjacentHTML('beforeend', `<p style="width:min(600px, 100%);width:${v}">${v}`);
+</script>
+<p style="width:100px;margin-left:calc(3 * max(1em, 5px));opacity:calc(1/2);z-index:calc(1.5);flex-grow:calc(1 + 1);line-height:calc(1.2 * 1)">others

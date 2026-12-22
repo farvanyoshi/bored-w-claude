@@ -1,0 +1,28 @@
+info	color oklch(0.7 0.1 200)=1 | oklch(0.7, 0.1, 200)=0 | color-mix(in oklab, red 20%, blue)=1 | color-mix(red, blue)=1 | color(srgb 1 0 0)=1 | color(foo 1 0 0)=0 | rgb(from red r g b)=1 | light-dark(red, blue)=1
+info	width round(up, 10px, 3px)=1 | round(10px)=0 | calc(1px * sin(1deg))=1 | calc(1px * sin(1px))=0 | calc(1px+1px)=0 | hypot(1px, 2px)=1 | 10cqw=1 | calc(1px * 1px)=0 | clamp(1px, 2px, 3px)=1
+info	animation a 1s=1 | 1s 2s a both=1 | 1s 1s 1s=0 | a -1s=1 | steps(2, jump-none) a 1s=1 | cubic-bezier(2, 0, 0, 0) a=0 | none, a 1s=1
+info	animation-iteration-count infinite=1 | 2.5=1 | -1=0
+info	animation-timing-function linear(0, 0.5, 1)=1 | steps(0)=0 | ease-in, step-end=1
+info	transition opacity 1s=1 | all 1s ease 2s=1 | none, opacity 1s=0 | opacity 1s 1s 1s=0
+info	transition-property none=1 | all, width=1 | none, width=0 | --x=1
+info	filter blur(4px)=1 | blur(red)=0 | blur(-1px)=0 | drop-shadow(1px 1px red) invert()=1 | brightness(50%) contrast(2)=1 | hue-rotate(20deg)=1 | url(#f)=1 | nope(1)=0
+info	backdrop-filter blur(4px)=1 | none=1
+info	clip-path circle(50%)=1 | circle(at)=0 | inset(1px 2px round 3px)=1 | polygon(0 0, 1px 1px)=1 | polygon(0)=0 | ellipse(1px 2px at left)=1 | path("M0 0L1 1")=1 | border-box=1 | circle(1px) padding-box=1
+info	container-type inline-size=1 | size=1 | block-size=0
+info	container a / size=1 | a b=1 | none / size=1 | / size=0
+info	container-name none a=0 | a b=1
+info	column-count 2=1 | 0=0 | auto=1
+info	columns 2 10px=1 | 2 2=0
+info	grid-template-rows subgrid=1 | subgrid [a] [b]=1 | subgrid 1px=0
+info	-webkit-line-clamp 2=1 | none=1 | 0=0
+info	position sticky=1
+info	all revert-layer=1 | red=0
+info	x / x,y /  / 
+info	true true r
+info	width 42px
+info	z-index 3
+info	container-type size
+info	container-name a B
+info	--x a calc(1px + 2px)
+info	width auto
+info	opacity 0.25
