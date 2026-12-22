@@ -3996,3 +3996,5 @@ fn svg_dom_animated_lengths_view_box_and_transform_list() {
         return t.numberOfItems + ',' + t.consolidate()";
     assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,null");
 }
+
+mod canvas;

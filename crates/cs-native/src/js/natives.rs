@@ -75,7 +75,7 @@ fn opt_node(vm: &Vm, v: &Value) -> Option<NodeId> {
     node_of(vm, v)
 }
 
-fn arg_str(vm: &mut Vm, c: &Call, i: usize) -> Result<String, Value> {
+pub(super) fn arg_str(vm: &mut Vm, c: &Call, i: usize) -> Result<String, Value> {
     let v = c.arg(i);
     Ok(vm.to_string(&v)?.to_rust())
 }
@@ -593,6 +593,14 @@ fn n_attr(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(opt_s(doc(vm).attr(n, &name)))
 }
 
+/// What elements do when a script sets or removes an attribute.
+fn attr_changed(vm: &mut Vm, n: NodeId, name: &str) {
+    super::canvas::attr_changed(vm, n, name);
+    if matches!(name, "src" | "srcset" | "crossorigin") {
+        page_mut(vm).image_source_set(n);
+    }
+}
+
 fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let name = arg_str(vm, c, 1)?;
@@ -618,6 +626,7 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
     if name == "type" {
         page::resanitize_input(doc(vm), n);
     }
+    attr_changed(vm, n, &name);
     if let Some(old) = old {
         record(
             vm,
@@ -641,6 +650,7 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
         if name == "type" {
             page::resanitize_input(doc(vm), n);
         }
+        attr_changed(vm, n, &name);
         if observed(vm) {
             record(
                 vm,
@@ -2290,8 +2300,11 @@ fn n_natural(vm: &mut Vm, c: &Call) -> JsResult {
     let size = p
         .img_nodes
         .get(&n)
-        .and_then(|(u, _)| match p.images.get(u) {
-            Some(crate::page::Img::Loaded(r)) => Some([r.width as f64, r.height as f64, 1.0]),
+        .and_then(|(u, density)| match p.images.get(u) {
+            Some(crate::page::Img::Loaded(r)) => {
+                let side = |v: u32| (v as f64 / *density as f64).round();
+                Some([side(r.width), side(r.height), 1.0])
+            }
             Some(crate::page::Img::Failed) => Some([0.0, 0.0, 1.0]),
             _ => None,
         });
@@ -2434,5 +2447,6 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     for &(name, len, f) in fns {
         vm.method(o, name, len, f);
     }
+    super::canvas::install(vm, o);
     o
 }
