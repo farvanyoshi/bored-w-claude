@@ -27,6 +27,15 @@ pub fn download_dir() -> PathBuf {
     home.join("Downloads")
 }
 
+/// `path` as people write it: `~` for the home directory.
+pub fn tidy(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() && rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_string(),
+    }
+}
+
 /// Is the Chromium profile at `dir` locked by a running process?
 #[cfg_attr(not(feature = "cef"), allow(dead_code))]
 fn profile_in_use(dir: &std::path::Path) -> bool {

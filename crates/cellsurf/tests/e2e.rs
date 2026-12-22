@@ -165,7 +165,8 @@ impl Term {
                     self.screen.feed(data);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10))
+                    // a Mac's pty holds a few KB: a long wait starves a big picture
+                    std::thread::sleep(Duration::from_millis(1))
                 }
                 Err(_) => break,
             }
@@ -1527,12 +1528,14 @@ fn click_everything_without_graphics(engine: &str) {
         }
     }
     assert!(missed.is_empty(), "{engine}: {missed:#?}");
-    t.send(b"\x1b");
-    t.pump(Duration::from_millis(100));
+    t.wait_for("NORMAL mode", Duration::from_secs(5), |s| {
+        s.row_text(ROWS as usize - 1).contains("NORMAL")
+    });
     t.send(b"q");
     assert!(
         t.wait_exit(Duration::from_secs(20)),
-        "cellsurf did not exit"
+        "cellsurf did not exit: {}",
+        t.screen.row_text(ROWS as usize - 1)
     );
 }
 

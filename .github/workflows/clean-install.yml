@@ -49,10 +49,6 @@ jobs:
           certs='apt-get update -q && apt-get install -y -q ca-certificates &&'
           check ubuntu:24.04 "$certs"
           check debian:12 "$certs"
-      - name: TEMPORARY openSUSE
-        if: matrix.arch == 'x86-64'
-        continue-on-error: true
-        run: docker run --rm -v "$PWD:/src:ro" opensuse/leap:15.6 bash -c "/src/tools/clean-check.sh /src/target/release/cellsurf" 2>&1 | cut -c1-200
 
   macos:
     name: clean macOS
@@ -71,6 +67,6 @@ jobs:
         timeout-minutes: 12
         run: |
           cargo run --release -- --install-chromium
-          for i in 1 2 3; do cargo test --release -p cellsurf --test e2e; done # TEMPORARY loop
+          cargo test --release -p cellsurf --test e2e
         env:
           CELLSURF_E2E_CEF: 1

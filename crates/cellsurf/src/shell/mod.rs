@@ -792,13 +792,13 @@ impl Shell {
             }
             TabEvent::Download(d) => {
                 if d.complete {
-                    self.flash(format!("downloaded {}", d.path));
+                    self.flash(format!("downloaded {}", crate::paths::tidy(&d.path)));
                 } else if d.canceled {
                     self.flash_error(format!("download canceled: {}", d.url));
                 } else if d.total > 0 {
                     self.flash(format!(
                         "downloading {} — {}%",
-                        d.path,
+                        crate::paths::tidy(&d.path),
                         d.received * 100 / d.total.max(1)
                     ));
                 }
