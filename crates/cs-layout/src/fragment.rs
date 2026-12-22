@@ -270,6 +270,16 @@ impl Fragment {
         )
     }
 
+    pub fn content_box(&self) -> Rect {
+        let (b, p) = (self.border, self.padding);
+        Rect::new(
+            self.rect.x + b[3] + p[3],
+            self.rect.y + b[0] + p[0],
+            (self.rect.w - b[1] - b[3] - p[1] - p[3]).max(0.0),
+            (self.rect.h - b[0] - b[2] - p[0] - p[2]).max(0.0),
+        )
+    }
+
     pub fn padding_box(&self) -> Rect {
         let r = self.box_rect();
         Rect::new(
@@ -418,6 +428,32 @@ impl Fragment {
             }
         }
         None
+    }
+
+    /// See [`crate::LayoutResult::point_in`].
+    pub fn point_in(&self, n: NodeId, x: f32, y: f32, scroll_y: f32) -> Option<(f32, f32)> {
+        let (mut px, mut py) = if self.fixed {
+            (x, y - scroll_y)
+        } else {
+            (x, y)
+        };
+        match self.transform() {
+            Xf::None => {}
+            Xf::Degenerate => return None,
+            Xf::M(m) => (px, py) = m.inverse()?.apply(px, py),
+        }
+        if self.node == Some(n) {
+            let b = self.content_box();
+            return Some((px - b.x, py - b.y));
+        }
+        self.children.iter().find_map(|c| {
+            let (cx, cy) = if c.fixed {
+                (x, y)
+            } else {
+                (px + self.scroll.0, py + self.scroll.1)
+            };
+            c.point_in(n, cx, cy, scroll_y)
+        })
     }
 
     /// Visit every fragment (pre-order).

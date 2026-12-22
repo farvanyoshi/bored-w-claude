@@ -56,6 +56,11 @@ impl Raster {
     }
 }
 
+/// Paints the pages in frames: `(element, scale, paint)` calls `paint` with
+/// the page shown by a frame element, at `scale` device pixels per CSS px,
+/// or not at all.
+pub type Frames<'a> = dyn Fn(NodeId, f32, &mut dyn FnMut(&LayoutResult, &PaintOptions)) + 'a;
+
 pub struct PaintOptions<'a> {
     pub fonts: &'a FontDb,
     /// Device pixels per CSS px (includes zoom).
@@ -74,6 +79,7 @@ pub struct PaintOptions<'a> {
     /// Find-in-page matches (document coordinates).
     pub highlights: &'a [Rect],
     pub current_highlight: &'a [Rect],
+    pub frames: Option<&'a Frames<'a>>,
 }
 
 fn col(c: CssColor, alpha: f32) -> Color {
@@ -378,23 +384,36 @@ pub fn paint(layout: &LayoutResult, frame: &mut Frame, o: &PaintOptions) {
     let (fw, fh) = (frame.width as f32, frame.height as f32);
     let mut canvas = Canvas::new(frame);
     canvas.clear(Color::rgba(canvas_bg.r, canvas_bg.g, canvas_bg.b, 255));
+    paint_at(layout, canvas, o, (0.0, 0.0), (fw, fh), 1.0);
+}
+
+/// Paint `layout` with its viewport's corner at `off` (CSS px) of a canvas
+/// of `size` device pixels.
+fn paint_at(
+    layout: &LayoutResult,
+    canvas: Canvas,
+    o: &PaintOptions,
+    off: (f32, f32),
+    size: (f32, f32),
+    alpha: f32,
+) {
     let Some(root) = &layout.root else { return };
     let mut p = Painter {
         canvas,
         o,
         bg_node: layout.background_node,
-        canvas_bg,
+        canvas_bg: col(layout.canvas_background, 1.0),
         metrics: HashMap::new(),
-        fw,
-        fh,
-        off: (0.0, 0.0),
+        fw: size.0,
+        fh: size.1,
+        off,
         outlines: Vec::new(),
     };
     p.context(
         root,
         St {
             fixed: false,
-            alpha: 1.0,
+            alpha,
         },
         None,
     );
@@ -630,6 +649,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             caret: self.o.caret,
             highlights: &[],
             current_highlight: &[],
+            frames: self.o.frames,
         };
         let pass = |backdrop: u8| -> Frame {
             let mut fr = Frame::filled(w, h, [backdrop, backdrop, backdrop, 255]);
@@ -1576,8 +1596,8 @@ impl<'a, 'c> Painter<'a, 'c> {
             FragKind::Control(c) => self.control(f, c, cb, st),
             FragKind::Svg(scene) => self.svg(scene, cb, st),
             FragKind::Embed => {
-                if let Some(n) = f.node {
-                    let _ = n;
+                if f.node.is_some_and(|n| self.embedded(f, n, cb, st)) {
+                    return;
                 }
                 let s = &f.style;
                 if s.background_color == cs_css::values::CColor::Rgba(cs_css::Color::TRANSPARENT)
@@ -1592,6 +1612,37 @@ impl<'a, 'c> Painter<'a, 'c> {
             }
             _ => {}
         }
+    }
+
+    /// The page in the frame element `n`, whose content box is `cb`; false
+    /// if there is none. A page without a background shows what is behind.
+    fn embedded(&mut self, f: &Fragment, n: NodeId, cb: RectF, st: St) -> bool {
+        let Some(frames) = self.o.frames else {
+            return false;
+        };
+        let clip = cb.round_out();
+        if self.canvas.clip().intersect(&clip).is_empty() {
+            return true;
+        }
+        let scale = self.o.scale;
+        let (rx, ry) = self.radii(f);
+        let inset = std::array::from_fn(|i| (f.border[i] + f.padding[i]) * scale);
+        let (rx, ry) = shrink_radii(rx, ry, inset);
+        let save = self.canvas.begin_rounded_clip(cb, rx, ry);
+        let size = (self.fw, self.fh);
+        let canvas = &mut self.canvas;
+        let mut painted = false;
+        frames(n, scale, &mut |layout, o| {
+            painted = true;
+            let mut c = canvas.nested(clip);
+            if layout.background_node.is_some() {
+                c.fill_rect(cb, col(layout.canvas_background, st.alpha));
+            }
+            let off = (cb.x / scale, cb.y / scale);
+            paint_at(layout, c, o, off, size, st.alpha);
+        });
+        self.canvas.end_rounded_clip(save);
+        painted
     }
 
     /// An `<svg>`'s polygons, from the content box's origin.
@@ -1911,6 +1962,7 @@ mod tests {
             caret: None,
             highlights: &[],
             current_highlight: &[],
+            frames: None,
         };
         paint(&l, &mut frame, &o);
         let px = |x: u32, y: u32| {
@@ -2072,6 +2124,7 @@ mod tests {
             caret: None,
             highlights: &[],
             current_highlight: &[],
+            frames: None,
         };
         paint(&l, &mut frame, &o);
         frame
@@ -3284,6 +3337,7 @@ mod tests {
             caret: None,
             highlights: &[],
             current_highlight: &[],
+            frames: None,
         };
         paint(&l, &mut f, &o);
         // tiles of 10x10, each with a green 5x5 square

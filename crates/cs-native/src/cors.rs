@@ -19,6 +19,8 @@
 use cs_net::http::{Request, Response};
 use cs_net::url::Url;
 
+use crate::origin::Origin;
+
 /// Is `target` in the directory tree of the `file:` page `page`?
 ///
 /// The loader percent-decodes a path before it opens the file
@@ -67,18 +69,21 @@ pub(crate) fn can_rewrite_url(current: &Url, target: &Url) -> bool {
 }
 
 /// May a page at `page` send a request to `target` at all?
-pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
+pub(crate) fn may_request(page: &Origin, target: &Url) -> Result<(), String> {
     match target.scheme.as_str() {
         "http" | "https" => {
-            if page.scheme == "https" && !target.is_potentially_trustworthy() {
+            if page.secure && !target.is_potentially_trustworthy() {
                 return Err(format!(
-                    "Mixed Content: the page at '{page}' was loaded over HTTPS, but requested an insecure resource '{target}'. This request has been blocked."
+                    "Mixed Content: the page at '{}' was loaded over HTTPS, but requested an insecure resource '{target}'. This request has been blocked.",
+                    page.url
                 ));
             }
             Ok(())
         }
         "data" => Ok(()),
-        "file" if page.scheme == "file" && within_dir(page, target) => Ok(()),
+        "file" if !page.opaque && page.url.scheme == "file" && within_dir(&page.url, target) => {
+            Ok(())
+        }
         // a blob: URL belongs to the origin that made it
         "blob" if same_origin(page, target) => Ok(()),
         "file" | "blob" => Err(format!("Not allowed to load local resource: {target}")),
@@ -93,23 +98,23 @@ pub(crate) fn may_request(page: &Url, target: &Url) -> Result<(), String> {
 /// for local files: a `file:` page may use scripts, styles and images from
 /// anywhere on disk, as in every browser, while a web page may use none.
 /// For http(s) targets the mixed-content rule is the same.
-pub(crate) fn may_load(page: &Url, target: &Url) -> Result<(), String> {
+pub(crate) fn may_load(page: &Origin, target: &Url) -> Result<(), String> {
     match target.scheme.as_str() {
-        "file" if page.scheme == "file" => Ok(()),
+        "file" if page.url.scheme == "file" => Ok(()),
         _ => may_request(page, target),
     }
 }
 
 /// Do responses from `target` count as the page's own (no CORS check)?
-pub(crate) fn same_origin(page: &Url, target: &Url) -> bool {
+pub(crate) fn same_origin(page: &Origin, target: &Url) -> bool {
     match target.scheme.as_str() {
         // data: responses are readable (as in Fetch); file: is checked by may_request
         "data" | "about" => true,
-        "file" => page.scheme == "file",
+        "file" => !page.opaque && page.url.scheme == "file",
         // only who made a blob:null URL knows it: it can't be guessed
-        "blob" => page.origin() == target.origin(),
+        "blob" => page.serialized() == target.origin(),
         _ => {
-            let o = page.origin();
+            let o = page.serialized();
             o != "null" && o == target.origin()
         }
     }
@@ -177,31 +182,31 @@ fn is_json_mime(m: &str) -> bool {
 
 /// The request for a web font (CORS mode, as CSS Fonts asks for: a server
 /// may keep its fonts to its own pages).
-pub(crate) fn font_request(page: &Url, url: &Url) -> Result<Request, String> {
+pub(crate) fn font_request(page: &Origin, url: &Url) -> Result<Request, String> {
     may_load(page, url)?;
     let mut r = Request::get(url.clone());
     r.headers.set(
         "Accept",
         "font/woff2,font/woff;q=0.9,font/ttf;q=0.8,font/otf;q=0.8,*/*;q=0.5",
     );
-    r.cookie_origin = Some(page.origin());
+    r.cookie_origin = Some(page.serialized());
     if !same_origin(page, url) {
-        r.headers.set("Origin", &page.origin());
+        r.headers.set("Origin", &page.serialized());
     }
     Ok(r)
 }
 
 /// May the page use this response as a font?
-pub(crate) fn font_response(page: &Url, resp: &Response) -> Result<(), String> {
+pub(crate) fn font_response(page: &Origin, resp: &Response) -> Result<(), String> {
     may_load(page, &resp.url)?;
     if !same_origin(page, &resp.url) {
-        cors_check(resp, &page.origin(), false)?;
+        cors_check(resp, &page.serialized(), false)?;
     }
     Ok(())
 }
 
 /// The request for a module script (CORS mode, credentials same-origin).
-pub(crate) fn module_request(page: &Url, url: &Url, kind: &str) -> Result<Request, String> {
+pub(crate) fn module_request(page: &Origin, url: &Url, kind: &str) -> Result<Request, String> {
     may_request(page, url)?;
     let mut r = Request::get(url.clone());
     r.headers.set(
@@ -212,18 +217,18 @@ pub(crate) fn module_request(page: &Url, url: &Url, kind: &str) -> Result<Reques
             "*/*"
         },
     );
-    r.cookie_origin = Some(page.origin());
+    r.cookie_origin = Some(page.serialized());
     if !same_origin(page, url) {
-        r.headers.set("Origin", &page.origin());
+        r.headers.set("Origin", &page.serialized());
     }
     Ok(r)
 }
 
 /// Check a module script response and return its text (always UTF-8).
-pub(crate) fn module_response(page: &Url, resp: &Response, kind: &str) -> Result<String, String> {
+pub(crate) fn module_response(page: &Origin, resp: &Response, kind: &str) -> Result<String, String> {
     may_request(page, &resp.url)?;
     if !same_origin(page, &resp.url) {
-        cors_check(resp, &page.origin(), false)?;
+        cors_check(resp, &page.serialized(), false)?;
     }
     if !resp.ok() {
         return Err(format!("HTTP {} {}", resp.status, resp.status_text));
@@ -437,6 +442,10 @@ pub(crate) fn exposed_response_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn o(page: &Url) -> Origin {
+        Origin::of(page)
+    }
     use cs_net::http::Headers;
 
     fn u(s: &str) -> Url {
@@ -466,26 +475,26 @@ mod tests {
         let local = u("file:///home/me/site/index.html");
         let blank = u("about:blank");
         // local files: for local pages only, from any directory
-        assert!(may_load(&local, &u("file:///home/me/shared/site.css")).is_ok());
-        assert!(may_load(&local, &u("file:///usr/share/x.png")).is_ok());
+        assert!(may_load(&o(&local), &u("file:///home/me/shared/site.css")).is_ok());
+        assert!(may_load(&o(&local), &u("file:///usr/share/x.png")).is_ok());
         for page in [&web, &secure, &blank, &u("data:text/html,x")] {
-            let e = may_load(page, &u("file:///home/me/shared/site.css")).unwrap_err();
+            let e = may_load(&o(page), &u("file:///home/me/shared/site.css")).unwrap_err();
             assert!(e.contains("Not allowed to load local resource"), "{e}");
         }
         // the web: mixed content is refused, the rest is fine
-        assert!(may_load(&web, &u("http://b.example/x.js")).is_ok());
-        assert!(may_load(&web, &u("https://b.example/x.js")).is_ok());
-        assert!(may_load(&secure, &u("https://b.example/x.js")).is_ok());
-        assert!(may_load(&secure, &u("http://b.example/x.js"))
+        assert!(may_load(&o(&web), &u("http://b.example/x.js")).is_ok());
+        assert!(may_load(&o(&web), &u("https://b.example/x.js")).is_ok());
+        assert!(may_load(&o(&secure), &u("https://b.example/x.js")).is_ok());
+        assert!(may_load(&o(&secure), &u("http://b.example/x.js"))
             .unwrap_err()
             .contains("Mixed Content"));
-        assert!(may_load(&secure, &u("http://localhost:8000/x.js")).is_ok());
-        assert!(may_load(&local, &u("https://b.example/x.js")).is_ok());
-        assert!(may_load(&blank, &u("http://b.example/x.png")).is_ok());
+        assert!(may_load(&o(&secure), &u("http://localhost:8000/x.js")).is_ok());
+        assert!(may_load(&o(&local), &u("https://b.example/x.js")).is_ok());
+        assert!(may_load(&o(&blank), &u("http://b.example/x.png")).is_ok());
         // data: everywhere; anything else nowhere
-        assert!(may_load(&web, &u("data:image/png;base64,AAAA")).is_ok());
-        assert!(may_load(&web, &u("javascript:alert(1)")).is_err());
-        assert!(may_load(&web, &u("ftp://b.example/x.png")).is_err());
+        assert!(may_load(&o(&web), &u("data:image/png;base64,AAAA")).is_ok());
+        assert!(may_load(&o(&web), &u("javascript:alert(1)")).is_err());
+        assert!(may_load(&o(&web), &u("ftp://b.example/x.png")).is_err());
     }
 
     #[test]
@@ -515,24 +524,24 @@ mod tests {
     #[test]
     fn mixed_content_and_files() {
         let https = u("https://a.example/x/page.html");
-        assert!(may_request(&https, &u("http://b.example/m.js")).is_err());
-        assert!(may_request(&https, &u("http://localhost:8000/m.js")).is_ok());
-        assert!(may_request(&https, &u("http://127.0.0.1:8000/m.js")).is_ok());
-        assert!(may_request(&https, &u("http://[::1]:8000/m.js")).is_ok());
-        assert!(may_request(&https, &u("https://b.example/m.js")).is_ok());
+        assert!(may_request(&o(&https), &u("http://b.example/m.js")).is_err());
+        assert!(may_request(&o(&https), &u("http://localhost:8000/m.js")).is_ok());
+        assert!(may_request(&o(&https), &u("http://127.0.0.1:8000/m.js")).is_ok());
+        assert!(may_request(&o(&https), &u("http://[::1]:8000/m.js")).is_ok());
+        assert!(may_request(&o(&https), &u("https://b.example/m.js")).is_ok());
         // names that only look like loopback addresses go over the network
         for name in [
             "http://127.0.0.1.attacker.example/m.js",
             "http://127.attacker.example/m.js",
             "http://localhost.attacker.example/m.js",
         ] {
-            assert!(may_request(&https, &u(name)).is_err(), "{name}");
-            assert!(may_load(&https, &u(name)).is_err(), "{name}");
+            assert!(may_request(&o(&https), &u(name)).is_err(), "{name}");
+            assert!(may_load(&o(&https), &u(name)).is_err(), "{name}");
         }
-        assert!(may_request(&https, &u("file:///etc/passwd")).is_err());
+        assert!(may_request(&o(&https), &u("file:///etc/passwd")).is_err());
         let file = u("file:///home/me/site/index.html");
-        assert!(may_request(&file, &u("file:///home/me/site/js/a.mjs")).is_ok());
-        assert!(may_request(&file, &file.join("../secret.txt").unwrap()).is_err());
+        assert!(may_request(&o(&file), &u("file:///home/me/site/js/a.mjs")).is_ok());
+        assert!(may_request(&o(&file), &file.join("../secret.txt").unwrap()).is_err());
         // however the path is spelled: the loader decodes it before opening
         for sneaky in [
             "..%2fsecret.txt",
@@ -549,7 +558,7 @@ mod tests {
             "/home/me/site/..%2fsecret.txt",
         ] {
             let target = file.join(sneaky).unwrap();
-            assert!(may_request(&file, &target).is_err(), "{sneaky} -> {target}");
+            assert!(may_request(&o(&file), &target).is_err(), "{sneaky} -> {target}");
         }
         for fine in [
             "js/a.mjs",
@@ -559,15 +568,15 @@ mod tests {
             "js/..a/b",
         ] {
             let target = file.join(fine).unwrap();
-            assert!(may_request(&file, &target).is_ok(), "{fine} -> {target}");
+            assert!(may_request(&o(&file), &target).is_ok(), "{fine} -> {target}");
         }
         // a page whose own path needs decoding still reads its siblings
         let spaced = u("file:///home/me/my%20site/index.html");
-        assert!(may_request(&spaced, &spaced.join("data.json").unwrap()).is_ok());
-        assert!(may_request(&spaced, &u("file:///home/me/my site/data.json")).is_ok());
-        assert!(may_request(&spaced, &u("file:///home/me/other/data.json")).is_err());
-        assert!(may_request(&file, &u("file:///etc/passwd")).is_err());
-        assert!(may_request(&file, &u("data:text/javascript,1")).is_ok());
+        assert!(may_request(&o(&spaced), &spaced.join("data.json").unwrap()).is_ok());
+        assert!(may_request(&o(&spaced), &u("file:///home/me/my site/data.json")).is_ok());
+        assert!(may_request(&o(&spaced), &u("file:///home/me/other/data.json")).is_err());
+        assert!(may_request(&o(&file), &u("file:///etc/passwd")).is_err());
+        assert!(may_request(&o(&file), &u("data:text/javascript,1")).is_ok());
     }
 
     #[test]
@@ -605,10 +614,10 @@ mod tests {
     #[test]
     fn module_requests_and_responses() {
         let page = u("https://a.example/index.html");
-        let same = module_request(&page, &u("https://a.example/m.js"), "").unwrap();
+        let same = module_request(&o(&page), &u("https://a.example/m.js"), "").unwrap();
         assert!(!same.headers.has("origin"));
         assert!(same.cookies_allowed());
-        let cross = module_request(&page, &u("https://b.example/m.js"), "").unwrap();
+        let cross = module_request(&o(&page), &u("https://b.example/m.js"), "").unwrap();
         assert_eq!(cross.headers.get("origin"), Some("https://a.example"));
         assert!(!cross.cookies_allowed());
         // MIME type is enforced, CORS on the final URL
@@ -616,17 +625,17 @@ mod tests {
             "https://a.example/m.js",
             &[("content-type", "text/javascript")],
         );
-        assert!(module_response(&page, &js, "").is_ok());
-        assert!(module_response(&page, &js, "json").is_err());
+        assert!(module_response(&o(&page), &js, "").is_ok());
+        assert!(module_response(&o(&page), &js, "json").is_err());
         let txt = resp("https://a.example/m.js", &[("content-type", "text/plain")]);
-        assert!(module_response(&page, &txt, "")
+        assert!(module_response(&o(&page), &txt, "")
             .unwrap_err()
             .contains("MIME type"));
         let x = resp(
             "https://b.example/m.js",
             &[("content-type", "text/javascript")],
         );
-        assert!(module_response(&page, &x, "").unwrap_err().contains("CORS"));
+        assert!(module_response(&o(&page), &x, "").unwrap_err().contains("CORS"));
     }
 
     #[test]

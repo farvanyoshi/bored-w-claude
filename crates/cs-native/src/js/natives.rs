@@ -2340,21 +2340,43 @@ fn n_url_parse(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(array_of(vm, v))
 }
 
+/// Whose cookies the page's scripts see, and whether it is in a frame of
+/// another site; None where there are none, an error for documents that
+/// aren't their own origin.
+fn cookie_url(vm: &mut Vm) -> Result<Option<(Url, bool)>, Value> {
+    let o = &page_mut(vm).origin;
+    if !matches!(o.url.scheme.as_str(), "http" | "https" | "data") {
+        return Ok(None);
+    }
+    if !o.opaque {
+        return Ok(Some((o.url.clone(), o.cross_site())));
+    }
+    Err(dom_err(
+        vm,
+        "SecurityError",
+        "Cookies are disabled for this document: it has no origin.",
+    ))
+}
+
 fn n_cookie(vm: &mut Vm, _c: &Call) -> JsResult {
-    let url = page_mut(vm).url.clone();
+    let Some((url, cross)) = cookie_url(vm)? else {
+        return Ok(s(""));
+    };
     let v = host(vm)
         .env
         .as_ref()
-        .and_then(|e| cs_net::lock(&e.client.cookies).header_for(&url, true))
+        .and_then(|e| cs_net::lock(&e.client.cookies).get(&url, true, cross))
         .unwrap_or_default();
     Ok(s(&v))
 }
 
 fn n_set_cookie(vm: &mut Vm, c: &Call) -> JsResult {
     let v = arg_str(vm, c, 0)?;
-    let url = page_mut(vm).url.clone();
+    let Some((url, cross)) = cookie_url(vm)? else {
+        return Ok(Value::Undefined);
+    };
     if let Some(e) = host(vm).env.as_ref() {
-        cs_net::lock(&e.client.cookies).set_from_header(&url, &v, true);
+        cs_net::lock(&e.client.cookies).set(&url, &v, true, cross);
     }
     Ok(Value::Undefined)
 }

@@ -7,6 +7,7 @@
 //! * [`hpack`]: HTTP/2's header compression
 //! * [`cache`]: the HTTP cache (in memory)
 //! * [`cookies`]: cookie jar (RFC 6265bis subset), saved between runs
+//! * [`site`]: which URLs belong to one site (`SameSite` cookies)
 //! * [`charset`]: UTF-8 / UTF-16 / windows-1252 / ISO-8859-15 decoding and
 //!   sniffing
 //! * [`fetch`]: background worker pool
@@ -26,6 +27,7 @@ mod h2;
 pub mod hpack;
 pub mod http;
 pub mod proxy;
+pub mod site;
 pub mod stream;
 pub mod tls;
 pub mod url;

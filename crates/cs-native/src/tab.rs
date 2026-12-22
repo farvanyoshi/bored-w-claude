@@ -29,7 +29,7 @@ use cs_net::url::Url;
 use find::{fold, FindText};
 
 use crate::js::{mods_bits, Js, FRAME};
-use crate::page::Page;
+use crate::page::{DocInit, Page};
 use crate::{Decoder, Shared};
 
 const NOTCH: f32 = 100.0;
@@ -428,7 +428,7 @@ impl TabCore {
             let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 #[cfg(test)]
                 test_panic(&self.url, "error-page");
-                Page::new(url, &html, &self.fetcher, dpr, false)
+                Page::new(url.clone(), DocInit::of(&url), &html, &self.fetcher, dpr, false)
             }));
             IN_TAB.with(|c| c.set(outer));
             if let Ok(page) = built {
@@ -449,8 +449,8 @@ impl TabCore {
         let target = p.base.join(url.trim()).or_else(|_| Url::parse(url.trim()));
         match target {
             Ok(t)
-                if (t.scheme == "file" && p.url.scheme != "file")
-                    || (t.scheme == "blob" && !crate::cors::same_origin(&p.url, &t)) =>
+                if (t.scheme == "file" && (p.origin.url.scheme != "file" || p.origin.opaque))
+                    || (t.scheme == "blob" && !crate::cors::same_origin(&p.origin, &t)) =>
             {
                 self.events.push(TabEvent::Console {
                     level: cs_api::LogLevel::Error,
@@ -558,7 +558,7 @@ impl TabCore {
             req.body = body;
         }
         let referrer = match &self.page {
-            Some(p) if referrer => referrer_for(&p.url, &u),
+            Some(p) if referrer => referrer_for(&p.origin.url, &u),
             _ => None,
         };
         if let Some(r) = &referrer {
@@ -696,7 +696,7 @@ impl TabCore {
         #[cfg(test)]
         test_panic(&final_url.to_string(), "parse");
         self.fetcher.bypass_cache(nav.fresh);
-        let mut page = Page::new(final_url.clone(), &html, &self.fetcher, dpr, scripting);
+        let mut page = Page::new(final_url.clone(), DocInit::of(&final_url), &html, &self.fetcher, dpr, scripting);
         self.doc_seq += 1;
         let entry = HistEntry {
             url: final_url.to_string(),
@@ -1678,8 +1678,8 @@ impl TabCore {
         let p = self.page.as_ref()?;
         let name = p.doc.attr(self.link_element(link)?, "download")?;
         let u = Url::parse(url).ok()?;
-        let own = crate::cors::same_origin(&p.url, &u);
-        (own && crate::cors::may_request(&p.url, &u).is_ok()).then(|| name.to_string())
+        let own = crate::cors::same_origin(&p.origin, &u);
+        (own && crate::cors::may_request(&p.origin, &u).is_ok()).then(|| name.to_string())
     }
 
     fn follow(&mut self, link: NodeId, mods: Modifiers) {

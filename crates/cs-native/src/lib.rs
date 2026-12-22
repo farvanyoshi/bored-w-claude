@@ -10,9 +10,11 @@
 
 mod anim;
 mod cors;
+mod csp;
 mod fetch;
 mod images;
 mod js;
+mod origin;
 mod page;
 mod storage;
 mod tab;

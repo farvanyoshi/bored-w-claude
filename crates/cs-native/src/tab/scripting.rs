@@ -215,7 +215,7 @@ impl TabCore {
                 let origin = self
                     .page
                     .as_ref()
-                    .map(|p| p.url.origin())
+                    .map(|p| p.origin.serialized())
                     .unwrap_or_default();
                 self.events.push(TabEvent::Dialog(DialogRequest {
                     id: self.next_dialog,
@@ -483,7 +483,7 @@ impl TabCore {
         let origin = self
             .page
             .as_ref()
-            .and_then(|p| crate::storage::storage_origin(&p.url));
+            .and_then(|p| p.origin.storage_key());
         let (changes, errors) = {
             let mut store = self
                 .shared

@@ -16,7 +16,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use cs_net::url::Url;
 
 /// Bytes one origin may store in one area.
 pub(crate) const QUOTA: usize = 5 << 20;
@@ -27,17 +26,6 @@ const FLUSH_EVERY: Duration = Duration::from_millis(500);
 
 fn cost(k: &str, v: &str) -> usize {
     2 * (k.encode_utf16().count() + v.encode_utf16().count())
-}
-
-/// The key of the storage of a page at `url`: its origin, one shared key
-/// for all `file:` pages, or None for pages without a usable origin
-/// (`data:`, `about:blank`), which get no storage.
-pub(crate) fn storage_origin(url: &Url) -> Option<String> {
-    if url.scheme == "file" {
-        return Some("file://".into());
-    }
-    let o = url.origin();
-    (o != "null").then_some(o)
 }
 
 /// One storage area: ordered key/value pairs.
@@ -396,24 +384,5 @@ mod tests {
         drop(s);
         assert!(!dir.join("https%3A%2F%2Fa.example%3A8443.tsv").exists());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn which_pages_get_storage() {
-        let u = |s: &str| Url::parse(s).unwrap();
-        assert_eq!(
-            storage_origin(&u("https://a.example/x?y")),
-            Some("https://a.example".into())
-        );
-        assert_eq!(
-            storage_origin(&u("http://a.example:8080/")),
-            Some("http://a.example:8080".into())
-        );
-        assert_eq!(
-            storage_origin(&u("file:///home/me/a.html")),
-            Some("file://".into())
-        );
-        assert_eq!(storage_origin(&u("data:text/html,x")), None);
-        assert_eq!(storage_origin(&u("about:blank")), None);
     }
 }
