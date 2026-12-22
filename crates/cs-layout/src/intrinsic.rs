@@ -15,6 +15,7 @@ pub(crate) fn content_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
         (w, w)
     } else {
         match b.kind {
+            _ if block::is_size_contained(b) => (0.0, 0.0),
             BoxKind::Block(BlockKind::Flex) => flex::intrinsic(ctx, b),
             BoxKind::Block(BlockKind::Grid) => grid::intrinsic(ctx, b),
             BoxKind::Block(BlockKind::Table) => table::intrinsic(ctx, b),
