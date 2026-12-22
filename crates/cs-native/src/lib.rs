@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cs_api::{Engine, Tab, Viewport, Waker};
 use cs_font::FontDb;
@@ -48,7 +48,13 @@ pub struct NativeOptions {
     /// Where `localStorage` is saved, one file per site. None keeps it in
     /// memory only (e.g. `--temp-profile`).
     pub storage_dir: Option<PathBuf>,
+    /// Where cookies with an expiry date are kept between runs. None keeps
+    /// every cookie in memory only.
+    pub cookie_file: Option<PathBuf>,
 }
+
+/// The cookie file is rewritten at most this often.
+const SAVE_COOKIES_EVERY: Duration = Duration::from_secs(1);
 
 pub(crate) struct Shared {
     pub client: Arc<Client>,
@@ -149,6 +155,9 @@ impl Drop for Decoder {
 pub struct NativeEngine {
     shared: Arc<Shared>,
     tabs: Vec<Weak<RefCell<tab::TabCore>>>,
+    /// `NativeOptions::cookie_file`, unless it could not be read.
+    cookie_file: Option<PathBuf>,
+    cookies_saved: Instant,
 }
 
 impl NativeEngine {
@@ -177,7 +186,19 @@ impl NativeEngine {
             });
         }
         let storage = Arc::new(Mutex::new(storage::Store::new(opts.storage_dir.clone())));
+        let mut cookie_file = opts.cookie_file.clone();
+        if let Some(path) = &cookie_file {
+            if let Err(e) = cs_net::lock(&client.cookies).load(path) {
+                eprintln!("cookies: {}: {e}", path.display());
+                // unreadable, not corrupt: leave the file as it is
+                if e.kind() != std::io::ErrorKind::InvalidData {
+                    cookie_file = None;
+                }
+            }
+        }
         NativeEngine {
+            cookie_file,
+            cookies_saved: Instant::now(),
             shared: Arc::new(Shared {
                 client: Arc::new(client),
                 fonts,
@@ -186,6 +207,27 @@ impl NativeEngine {
                 storage,
             }),
             tabs: Vec::new(),
+        }
+    }
+
+    /// When the changed cookies are next to be saved.
+    fn cookies_due(&self) -> Option<Instant> {
+        self.cookie_file.as_ref()?;
+        cs_net::lock(&self.shared.client.cookies)
+            .changed()
+            .then(|| self.cookies_saved + SAVE_COOKIES_EVERY)
+    }
+
+    fn save_cookies(&mut self) {
+        let Some(path) = &self.cookie_file else {
+            return;
+        };
+        let mut jar = cs_net::lock(&self.shared.client.cookies);
+        if jar.changed() {
+            if let Err(e) = jar.save(path) {
+                eprintln!("cookies: can't save {}: {e}", path.display());
+            }
+            self.cookies_saved = Instant::now();
         }
     }
 
@@ -219,6 +261,9 @@ impl Engine for NativeEngine {
                 c.contained(|c| c.process());
             }
         }
+        if self.cookies_due().is_some_and(|at| at <= Instant::now()) {
+            self.save_cookies();
+        }
     }
 
     fn next_wakeup(&self) -> Option<Instant> {
@@ -226,11 +271,19 @@ impl Engine for NativeEngine {
             .iter()
             .filter_map(|w| w.upgrade())
             .filter_map(|t| t.try_borrow().ok().and_then(|c| c.next_wakeup()))
+            .chain(self.cookies_due())
             .min()
     }
 
     fn shutdown(&mut self) {
         self.tabs.clear();
+        self.save_cookies();
+    }
+}
+
+impl Drop for NativeEngine {
+    fn drop(&mut self) {
+        self.save_cookies();
     }
 }
 
