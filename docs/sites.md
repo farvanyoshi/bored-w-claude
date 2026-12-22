@@ -4,9 +4,10 @@ The list is `tools/sites.tsv`; `tools/sites.py` runs it (see its header for
 what "pass" means). Results depend on the live sites and on the network they
 are loaded from, so rerun before relying on them.
 
-## Run of 2026-12-22 (main 7baed74)
+## Run of 2026-12-22
 
-Loaded from a cloud datacenter.
+Loaded from a cloud datacenter. Chromium on main 7baed74; native rerun after
+IndexedDB was added.
 
 | Site | Native | Chromium |
 |---|---|---|
@@ -52,7 +53,7 @@ Loaded from a cloud datacenter.
 
 | Site | Problem |
 |---|---|
-| bluesky | no `indexedDB`, and scripts exceed the 3 s budget |
+| bluesky | the profile header loads but the posts stay as placeholders: scripts exceed the 3 s budget |
 | hackernews | quirks mode: tables should not inherit `<center>`'s text alignment, and the table itself should be centred |
 | amazon, npr, bing | load time, mostly style computation |
 | twitch | category thumbnails stay blank |
