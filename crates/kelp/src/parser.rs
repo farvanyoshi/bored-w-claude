@@ -1671,7 +1671,12 @@ impl Parser {
         };
         ctor.name = name.clone().or_else(|| Some("".into()));
         ctor.span = (start, end);
-        if !inst_fields.is_empty() {
+        // the initializer also installs the private methods and accessors
+        if !inst_fields.is_empty()
+            || members
+                .iter()
+                .any(|m| !m.is_static && matches!(m.key, PropName::Private(_)))
+        {
             ctor.fields = Some(Rc::new(synth(inst_fields, FnKind::FieldInit)));
         }
         let static_init = if static_stmts.is_empty() {

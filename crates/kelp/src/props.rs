@@ -94,8 +94,57 @@ impl Vm {
         Ok(self.get_own(o, key))
     }
 
+    /// PrivateGet: only the object itself has the element.
+    fn private_get(&mut self, o: ObjRef, key: &PropKey, receiver: &Value) -> JsResult {
+        match self.heap.get(o).props.get(key).map(|p| p.slot.clone()) {
+            Some(Slot::Data(v)) => Ok(v),
+            Some(Slot::Accessor(Some(g), _)) => self.call(&Value::Obj(g), receiver.clone(), &[]),
+            Some(Slot::Accessor(None, _)) => self.type_error("Private accessor has no getter"),
+            None => self.private_missing("read", "from", key),
+        }
+    }
+
+    fn private_set(
+        &mut self,
+        o: ObjRef,
+        key: PropKey,
+        val: Value,
+        receiver: &Value,
+    ) -> Result<bool, Value> {
+        match self.heap.get(o).props.get(&key).cloned() {
+            Some(p) => match p.slot {
+                Slot::Data(_) if !p.writable() => self.type_error("Private method is not writable"),
+                Slot::Data(_) => {
+                    if let Some(q) = self.heap.get_mut(o).props.get_mut(&key) {
+                        q.slot = Slot::Data(val);
+                    }
+                    Ok(true)
+                }
+                Slot::Accessor(_, Some(s)) => {
+                    self.call(&Value::Obj(s), receiver.clone(), &[val])?;
+                    Ok(true)
+                }
+                Slot::Accessor(_, None) => self.type_error("Private accessor has no setter"),
+            },
+            None => self.private_missing("write", "to", &key),
+        }
+    }
+
+    fn private_missing<T>(&mut self, verb: &str, prep: &str, key: &PropKey) -> Result<T, Value> {
+        let d = match key {
+            PropKey::Sym(s) => s.desc().map(|d| d.to_rust()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        self.type_error(format!(
+            "Cannot {verb} private member {d} {prep} an object whose class did not declare it"
+        ))
+    }
+
     /// `[[Get]]` on an object with `receiver` for accessors.
     pub fn get_prop(&mut self, o: ObjRef, key: &PropKey, receiver: &Value) -> JsResult {
+        if is_private(key) {
+            return self.private_get(o, key, receiver);
+        }
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
@@ -170,14 +219,6 @@ impl Vm {
             depth += 1;
             if depth > 10_000 {
                 break;
-            }
-        }
-        if let PropKey::Sym(s) = key {
-            if s.is_private() {
-                let d = s.desc().map(|d| d.to_rust()).unwrap_or_default();
-                return self.type_error(format!(
-                    "Cannot read private member {d} from an object whose class did not declare it"
-                ));
             }
         }
         Ok(Value::Undefined)
@@ -294,13 +335,15 @@ impl Vm {
             // module namespaces are read-only views
             return Ok(false);
         }
+        if is_private(&key) {
+            return self.private_set(o, key, val, receiver);
+        }
         let recv = receiver.as_obj();
-        let private = matches!(&key, PropKey::Sym(s) if s.is_private());
         let mut val = val;
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
-            if !private && matches!(self.heap.get(c).kind, Kind::Proxy(_)) {
+            if matches!(self.heap.get(c).kind, Kind::Proxy(_)) {
                 return self.proxy_set(c, key, val, receiver);
             }
             if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
@@ -317,9 +360,6 @@ impl Vm {
             if let Some(p) = self.get_own(c, &key) {
                 match p.slot {
                     Slot::Data(_) => {
-                        if private && Some(c) != recv {
-                            return self.type_error("Private method is not writable");
-                        }
                         if !p.writable() {
                             return Ok(false);
                         }
@@ -353,17 +393,8 @@ impl Vm {
                 break;
             }
         }
-        if private {
-            let d = match &key {
-                PropKey::Sym(s) => s.desc().map(|d| d.to_rust()).unwrap_or_default(),
-                _ => String::new(),
-            };
-            return self.type_error(format!(
-                "Cannot write private member {d} to an object whose class did not declare it"
-            ));
-        }
         let Some(r) = recv else { return Ok(false) };
-        if !private && matches!(self.heap.get(r).kind, Kind::Proxy(_)) {
+        if matches!(self.heap.get(r).kind, Kind::Proxy(_)) {
             // the receiver is a proxy: its [[GetOwnProperty]] and
             // [[DefineOwnProperty]] traps decide
             return match self.get_own_checked(r, &key)? {
@@ -766,10 +797,13 @@ impl Vm {
 
     /// `[[HasProperty]]`.
     pub fn has_property(&mut self, o: ObjRef, key: &PropKey) -> Result<bool, Value> {
+        if is_private(key) {
+            return Ok(self.heap.get(o).props.contains(key));
+        }
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
-            if matches!(self.heap.get(c).kind, Kind::Proxy(_)) && !is_private(key) {
+            if matches!(self.heap.get(c).kind, Kind::Proxy(_)) {
                 return self.proxy_has(c, key);
             }
             if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {

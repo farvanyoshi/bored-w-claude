@@ -2,7 +2,9 @@
 //! context dependent, so the parser asks for them explicitly with
 //! [`Lexer::rescan_regex`] and [`Lexer::rescan_template`].
 
+use crate::unicode_data::{Prop, BINARY};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum T {
@@ -104,45 +106,36 @@ const PUNCTS: &[&str] = &[
     "&", "|", "^", "!", "~", "?", ":", "=", ".", "@",
 ];
 
-/// Unicode's Other_ID_Start: not letters, but allowed to start identifiers.
-fn other_id_start(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x1885 | 0x1886 | 0x2118 | 0x212E | 0x309B | 0x309C
-    )
-}
-
-/// Other_ID_Continue and connector punctuation (Pc).
-fn other_id_continue(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x00B7 | 0x0387 | 0x1369..=0x1371 | 0x19DA | 0x30FB | 0xFF65
-            | 0x203F | 0x2040 | 0x2054 | 0xFE33 | 0xFE34 | 0xFE4D..=0xFE4F | 0xFF3F
-    )
+/// Whether `c` has a binary Unicode property (the generated tables are
+/// sorted, inclusive ranges).
+fn has_property(c: char, cache: &OnceLock<&'static Prop>, name: &str) -> bool {
+    let p = cache.get_or_init(|| {
+        BINARY
+            .iter()
+            .find(|p| p.names.contains(&name))
+            .expect("property table")
+    });
+    let c = c as u32;
+    let i = p.ranges.partition_point(|&(_, to)| to < c);
+    p.ranges.get(i).is_some_and(|&(from, _)| from <= c)
 }
 
 pub fn is_id_start(c: char) -> bool {
+    static ID_START: OnceLock<&Prop> = OnceLock::new();
     c == '$'
         || c == '_'
         || c.is_ascii_alphabetic()
-        || (!c.is_ascii() && (c.is_alphabetic() || other_id_start(c)))
+        || (!c.is_ascii() && has_property(c, &ID_START, "ID_Start"))
 }
 
 pub fn is_id_part(c: char) -> bool {
+    static ID_CONTINUE: OnceLock<&Prop> = OnceLock::new();
     c == '$'
         || c == '_'
         || c.is_ascii_alphanumeric()
         || c == '\u{200C}'
         || c == '\u{200D}'
-        || (!c.is_ascii()
-            && (c.is_alphanumeric()
-                || is_combining(c)
-                || other_id_start(c)
-                || other_id_continue(c)))
-}
-
-fn is_combining(c: char) -> bool {
-    matches!(c as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E)
+        || (!c.is_ascii() && has_property(c, &ID_CONTINUE, "ID_Continue"))
 }
 
 fn is_line_term(c: char) -> bool {

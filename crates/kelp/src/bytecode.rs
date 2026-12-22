@@ -201,6 +201,11 @@ pub enum Op {
     SuperPut,
     /// [k] → [home k]: the base of `super[k]`, taken before the key is converted.
     SuperRef,
+    /// [this key value] → [this]: define a class field.
+    DefineField,
+    /// [ctor proto name fn] → [ctor proto]: a method (0), getter (1) or
+    /// setter (2) that every instance gets as a private element.
+    PrivateMethod(u8),
     /// [home k] → [home key value].
     SuperRefGet,
     ThrowDeleteSuper,

@@ -148,7 +148,8 @@ pub struct Closure {
     pub env: Option<ObjRef>,
     /// `[[HomeObject]]` for `super` lookups.
     pub home: Option<ObjRef>,
-    /// Class constructors: the instance field initializer.
+    /// Class constructors: the instance field initializer. On that
+    /// initializer: the object holding the class's private methods.
     pub fields: Option<ObjRef>,
     /// Arrow functions: lexical `this` and `new.target`.
     pub this_val: Option<Value>,

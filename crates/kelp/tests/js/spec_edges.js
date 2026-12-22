@@ -347,3 +347,26 @@ test("Object.keys lists lazily created function keys before later keys", () => {
   Object.defineProperty(fn, "length", { enumerable: true });
   eq(Object.keys(fn), ["length", "a"]);
 });
+
+// Member references: evaluation order.
+{
+  let key = { toString() { throw new Error("key converted"); } };
+  let caught;
+  try { null[key] += 1; } catch (e) { caught = e; }
+  if (!(caught instanceof TypeError)) throw new Error("null base must be a TypeError first");
+  let seen = 0;
+  let o = { m() { return super[{ toString() { seen++; return "x"; } }] ||= 5; }, __proto__: { x: 0 } };
+  if (o.m() !== 5 || seen !== 1 || o.x !== 5) throw new Error("super ||=");
+}
+
+// Private methods belong to instances, and only to them.
+{
+  class A { #m() { return 1; } static #s() { return 2; } static s(t) { return t.#s(); } call(o) { return o.#m(); } }
+  const a = new A();
+  if (a.call(a) !== 1 || A.s(A) !== 2) throw new Error("private call");
+  for (const bad of [() => a.call(Object.create(a)), () => a.call(A.prototype), () => A.s(class extends A {})]) {
+    let ok = false;
+    try { bad(); } catch (e) { ok = e instanceof TypeError; }
+    if (!ok) throw new Error("private element was inherited");
+  }
+}

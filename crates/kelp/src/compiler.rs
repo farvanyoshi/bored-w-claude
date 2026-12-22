@@ -2012,18 +2012,19 @@ impl<'a> Gen<'a> {
                         self.expr(k)?;
                         self.emit(Op::ToPropKey);
                         self.value_or_undef(value.as_ref(), None)?;
-                        self.emit(Op::DefineElem);
+                        self.emit(Op::DefineField);
                     }
                     PropName::Private(n) => {
                         self.get_var(&format!("#{n}").into());
                         self.value_or_undef(value.as_ref(), Some(&format!("#{n}")))?;
-                        self.emit(Op::DefineElem);
+                        self.emit(Op::DefineField);
                     }
                     k => {
                         let name = static_key(k);
-                        self.value_or_undef(value.as_ref(), Some(&name))?;
                         let c = self.name_const(&name);
-                        self.emit(Op::DefineProp(c));
+                        self.emit(Op::Const(c));
+                        self.value_or_undef(value.as_ref(), Some(&name))?;
+                        self.emit(Op::DefineField);
                     }
                 }
                 self.emit(Op::Pop);
@@ -4003,6 +4004,7 @@ impl<'a> Gen<'a> {
                     let idx = self.class_fn(cs, c, &m.func, Some(&format!("#{n}")))?;
                     self.emit(Op::Closure(idx));
                     self.emit(match m.kind {
+                        k if !m.is_static => Op::PrivateMethod(k as u8),
                         MemberKind::Method => Op::DefineMethodElem(0),
                         MemberKind::Getter => Op::DefineGetterElem(0),
                         MemberKind::Setter => Op::DefineSetterElem(0),

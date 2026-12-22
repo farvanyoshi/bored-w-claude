@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::ast::FnKind;
+use crate::builtins::proxy::is_private;
 use crate::bytecode::{Code, Op};
 use crate::conv::f64_to_int32;
 use crate::object::*;
@@ -1955,7 +1956,7 @@ impl Vm {
                                 });
                         if let Some(ff) = fields {
                             let this = self.frames[fi].this.clone();
-                            tri!(self.call(&Value::Obj(ff), this, &[]));
+                            tri!(self.init_instance(ff, this));
                         }
                     }
                     Op::NewObject => {
@@ -2054,6 +2055,16 @@ impl Vm {
                         }
                         self.define_own(o, k, Prop::data(v, WEC));
                     }
+                    Op::DefineField => {
+                        let v = pop!();
+                        let kv = pop!();
+                        let k = tri!(self.to_property_key(&kv));
+                        let o = top!().as_obj().unwrap();
+                        if let Value::Obj(f) = &v {
+                            self.name_anonymous(*f, &k, "");
+                        }
+                        tri!(self.define_field(o, k, v));
+                    }
                     Op::DefineMethod(c, e) => {
                         let f = pop!();
                         let o = top!().as_obj().unwrap();
@@ -2070,7 +2081,13 @@ impl Vm {
                         if let Value::Obj(fo) = &f {
                             self.name_anonymous(*fo, &k, "");
                         }
-                        self.define_own(o, k, Prop::data(f, if e == 1 { WEC } else { WC }));
+                        tri!(self.check_static_key(o, &k));
+                        let flags = match e {
+                            1 => WEC,
+                            _ if is_private(&k) => 0,
+                            _ => WC,
+                        };
+                        self.define_own(o, k, Prop::data(f, flags));
                     }
                     Op::DefineGetter(c, e) | Op::DefineSetter(c, e) => {
                         let f = pop!();
@@ -2088,12 +2105,32 @@ impl Vm {
                         let kv = pop!();
                         let k = tri!(self.to_property_key(&kv));
                         let o = top!().as_obj().unwrap();
+                        tri!(self.check_static_key(o, &k));
                         self.set_home(&f, o);
                         let is_get = matches!(op, Op::DefineGetterElem(_));
                         if let Value::Obj(fo) = &f {
                             self.name_anonymous(*fo, &k, if is_get { "get " } else { "set " });
                         }
                         self.define_accessor(o, k, f.as_obj(), is_get, e == 1);
+                    }
+                    Op::PrivateMethod(kind) => {
+                        let f = pop!();
+                        let kv = pop!();
+                        let k = tri!(self.to_property_key(&kv));
+                        let n = self.stack.len();
+                        let proto = self.stack[n - 1].as_obj().unwrap();
+                        let ctor = self.stack[n - 3].as_obj().unwrap();
+                        self.set_home(&f, proto);
+                        if let Value::Obj(fo) = &f {
+                            self.name_anonymous(*fo, &k, ["", "get ", "set "][kind as usize]);
+                        }
+                        let t = self.private_methods(ctor);
+                        match kind {
+                            0 => {
+                                self.define_own(t, k, Prop::data(f, 0));
+                            }
+                            _ => self.define_accessor(t, k, f.as_obj(), kind == 1, false),
+                        }
                     }
                     Op::CopyDataProps => {
                         let src = pop!();
@@ -2133,7 +2170,8 @@ impl Vm {
                         let kv = pop!();
                         let o = top!().clone();
                         if o.is_nullish() {
-                            tri!(self.type_error::<()>("Cannot read properties of null or undefined"));
+                            tri!(self
+                                .type_error::<()>("Cannot read properties of null or undefined"));
                         }
                         let k = tri!(self.to_property_key(&kv));
                         self.stack.push(k.to_value());
@@ -2367,7 +2405,7 @@ impl Vm {
                             _ => None,
                         });
                         if let Some(ff) = fields {
-                            tri!(self.call(&Value::Obj(ff), r.clone(), &[]));
+                            tri!(self.init_instance(ff, r.clone()));
                         }
                         self.stack.push(r);
                     }
@@ -3209,6 +3247,80 @@ impl Vm {
         let this = self.frames[fi].this.clone();
         let v = self.get_prop(p, &k, &this)?;
         Ok((p, k, v))
+    }
+
+    /// A computed `static [k]()` may not replace a constructor's `prototype`.
+    fn check_static_key(&mut self, o: ObjRef, k: &PropKey) -> Result<(), Value> {
+        if *k == self.names.prototype
+            && matches!(self.heap.get(o).kind, Kind::Closure(_))
+            && self
+                .heap
+                .get(o)
+                .props
+                .get(k)
+                .is_some_and(|p| !p.configurable())
+        {
+            return self.type_error("Cannot redefine property: prototype");
+        }
+        Ok(())
+    }
+
+    /// DefineField: private fields are added once; public ones go through
+    /// `[[DefineOwnProperty]]`, which may refuse.
+    fn define_field(&mut self, o: ObjRef, k: PropKey, v: Value) -> Result<(), Value> {
+        if is_private(&k) {
+            let obj = self.heap.get(o);
+            if obj.props.contains(&k) || !obj.extensible {
+                return self.type_error("Cannot add private field to this object");
+            }
+            self.heap
+                .get_mut(o)
+                .props
+                .insert(k, Prop::data(v, WRITABLE));
+        } else if !self.create_data_property(o, k, v)? {
+            return self.type_error("Cannot define class field");
+        }
+        Ok(())
+    }
+
+    /// The object collecting a class's private methods.
+    fn private_methods(&mut self, ctor: ObjRef) -> ObjRef {
+        let ff = match &self.heap.get(ctor).kind {
+            Kind::Closure(c) => c.fields.expect("class with private methods"),
+            _ => unreachable!("class constructor"),
+        };
+        if let Kind::Closure(c) = &self.heap.get(ff).kind {
+            if let Some(t) = c.fields {
+                return t;
+            }
+        }
+        let t = self.new_object();
+        if let Kind::Closure(c) = &mut self.heap.get_mut(ff).kind {
+            c.fields = Some(t);
+        }
+        t
+    }
+
+    /// InitializeInstanceElements: private methods, then the fields.
+    fn init_instance(&mut self, ff: ObjRef, this: Value) -> Result<(), Value> {
+        let methods = match &self.heap.get(ff).kind {
+            Kind::Closure(c) => c.fields,
+            _ => None,
+        };
+        if let (Some(t), Value::Obj(o)) = (methods, &this) {
+            for k in self.heap.get(t).props.keys().to_vec() {
+                let p = self.heap.get(t).props.get(&k).cloned();
+                let target = self.heap.get(*o);
+                if target.props.contains(&k) || !target.extensible {
+                    return self.type_error("Cannot add private methods to this object");
+                }
+                if let Some(p) = p {
+                    self.heap.get_mut(*o).props.insert(k, p);
+                }
+            }
+        }
+        self.call(&Value::Obj(ff), this, &[])?;
+        Ok(())
     }
 
     fn set_home(&mut self, f: &Value, home: ObjRef) {
