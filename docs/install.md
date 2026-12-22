@@ -26,12 +26,21 @@ on your `PATH`.
 Set them on `sh`: `... | CELLSURF_VERSION=v0.1.0 sh`.
 
 Run the same command again to upgrade. To uninstall, delete
-`~/.local/bin/cellsurf`.
+`~/.local/bin/cellsurf` and `~/.cellsurf` (settings, cookies, Chromium).
 
-The downloads hold the native engine only. It draws text with the system's
+Chromium is not in the download: cellsurf fetches it (135 to 431 MB) the first
+time it needs it, or when you run `cellsurf --install-chromium`, checks its
+SHA-256 and puts it in `~/.cellsurf/chromium`. If Linux libraries it needs are
+missing, cellsurf prints the command that installs them.
+
+Chromium confines web pages in a sandbox. Ubuntu 23.10 and later let only
+programs they know make one, so there `cellsurf --engine cef` first prints a
+command to run once. Until then, and as root, plain `cellsurf` uses the native
+engine.
+
+`cellsurf --engine native` works without it. It draws text with the system's
 fonts; if a minimal Linux system has none, install some (Debian and Ubuntu:
-`apt install fonts-dejavu-core fonts-liberation`). For the Chromium engine,
-build from source (see the README).
+`apt install fonts-dejavu-core fonts-liberation`).
 
 ## Making a release
 

@@ -277,8 +277,8 @@ no end-of-task sync. The window's names are cached per document version
 Only these crates are used:
 
 * `libc` — raw operating-system bindings (terminal modes, `poll`, signals).
-* `cef` — Rust bindings to CEF; its build script downloads the Chromium
-  binaries (CEF engine only, optional cargo feature `cef`).
+* `cef` — Rust bindings to CEF; CEF engine only, optional cargo feature
+  `cef`. cs-cef downloads and loads the Chromium binaries itself.
 * `rustls` — TLS for the native engine's HTTPS (writing cryptography by hand
   would be unsafe).
 

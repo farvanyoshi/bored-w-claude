@@ -46,7 +46,7 @@ jobs:
       - name: Toolchain (pinned in rust-toolchain.toml)
         run: (rustup show active-toolchain || rustup toolchain install) && rustc --version
       - name: Build
-        run: cargo build --release --locked -p cellsurf --no-default-features --target ${{ matrix.target }}
+        run: cargo build --release --locked -p cellsurf --target ${{ matrix.target }}
       - run: tools/package.sh ${{ matrix.target }} dist
       - run: tools/test-install.sh dist
       - uses: actions/upload-artifact@v4
