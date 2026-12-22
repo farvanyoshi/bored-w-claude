@@ -1221,16 +1221,6 @@
     get cssFloat() { return this.getPropertyValue("float"); }
     set cssFloat(v) { this.setProperty("float", v); }
   }
-  for (const p of CSS_PROPS) {
-    const acc = {
-      configurable: true,
-      enumerable: true,
-      get() { return this.getPropertyValue(p); },
-      set(v) { this.setProperty(p, v); },
-    };
-    Object.defineProperty(CSSStyleDeclaration.prototype, camel(p), acc);
-    if (camel(p) !== p) Object.defineProperty(CSSStyleDeclaration.prototype, p, acc);
-  }
   const styleOf = (el) => {
     let cache = el[CACHE];
     if (!cache) hidden(el, CACHE, (cache = {}));
@@ -1256,10 +1246,19 @@
     item(i) { return CSS_PROPS[i >>> 0] || ""; }
     get cssFloat() { return this.getPropertyValue("float"); }
   }
+  // one loop for both classes: this runs on every page
   for (const p of CSS_PROPS) {
-    const acc = { configurable: true, enumerable: true, get() { return this.getPropertyValue(p); } };
-    Object.defineProperty(CSSComputedStyle.prototype, camel(p), acc);
-    if (camel(p) !== p) Object.defineProperty(CSSComputedStyle.prototype, p, acc);
+    const get = function () { return this.getPropertyValue(p); };
+    const set = function (v) { this.setProperty(p, v); };
+    const c = camel(p);
+    const style = { configurable: true, enumerable: true, get, set };
+    const computed = { configurable: true, enumerable: true, get };
+    Object.defineProperty(CSSStyleDeclaration.prototype, c, style);
+    Object.defineProperty(CSSComputedStyle.prototype, c, computed);
+    if (c !== p) {
+      Object.defineProperty(CSSStyleDeclaration.prototype, p, style);
+      Object.defineProperty(CSSComputedStyle.prototype, p, computed);
+    }
   }
 
   // dataset: a DOMStringMap ([LegacyOverrideBuiltIns], named getter,
