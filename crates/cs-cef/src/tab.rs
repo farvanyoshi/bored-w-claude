@@ -15,12 +15,12 @@ use crate::keys;
 
 pub struct CefTab {
     shared: Shared,
-    zoom: f32,
     next_eval: u64,
     buttons: u32,
-    pending_url: Option<String>,
-    active: bool,
 }
+
+/// How every error page's address starts; the failed URL follows the `#`.
+const ERROR_PAGE: &str = "data:text/html;charset=utf-8,%3C%21doctype%20html%3E%3Cmeta%20charset%3Dutf-8%3E%3Ctitle%3EError%3C%2Ftitle%3E";
 
 /// A small HTML page shown when a navigation fails.
 pub fn error_page(url: &str, code: i32, text: &str) -> String {
@@ -30,14 +30,31 @@ pub fn error_page(url: &str, code: i32, text: &str) -> String {
             .replace('>', "&gt;")
     };
     let html = format!(
-        "<!doctype html><meta charset=utf-8><title>Error</title>\
-         <body style='font:16px sans-serif;margin:3em;color:#333'>\
+        "<body style='font:16px sans-serif;margin:3em;color:#333'>\
          <h2>Could not load page</h2><p><code>{}</code></p><p>{} (error {})</p></body>",
         esc(url),
         esc(text),
         code
     );
-    format!("data:text/html;charset=utf-8,{}", percent_encode(&html))
+    format!(
+        "{ERROR_PAGE}{}#{}",
+        percent_encode(&html),
+        percent_encode(url)
+    )
+}
+
+/// The URL that failed, if `shown` is the address of an [`error_page`].
+pub fn failed_url(shown: &str) -> Option<String> {
+    let (_, url) = shown.strip_prefix(ERROR_PAGE)?.split_once('#')?;
+    Some(bridge::percent_decode(url))
+}
+
+/// Chromium zoom levels are logarithmic: factor = 1.2^level.
+pub fn apply_zoom(host: &BrowserHost, zoom: f32) {
+    let level = (zoom as f64).ln() / 1.2f64.ln();
+    if (host.zoom_level() - level).abs() > 1e-3 {
+        host.set_zoom_level(level);
+    }
 }
 
 fn percent_encode(s: &str) -> String {
@@ -56,11 +73,8 @@ impl CefTab {
     pub(crate) fn new(shared: Shared) -> CefTab {
         CefTab {
             shared,
-            zoom: 1.0,
             next_eval: 1,
             buttons: 0,
-            pending_url: None,
-            active: true,
         }
     }
 
@@ -104,13 +118,6 @@ impl CefTab {
             modifiers: m,
         }
     }
-
-    /// Called by the engine once the browser exists.
-    pub(crate) fn flush_pending(&mut self) {
-        if let Some(url) = self.pending_url.take() {
-            self.navigate(&url);
-        }
-    }
 }
 
 impl Tab for CefTab {
@@ -132,7 +139,7 @@ impl Tab for CefTab {
                 self.shared.borrow_mut().url = url.to_string();
                 f.load_url(Some(&CefString::from(url)));
             }
-            None => self.pending_url = Some(url.to_string()),
+            None => self.shared.borrow_mut().pending_url = Some(url.to_string()),
         }
     }
 
@@ -149,6 +156,13 @@ impl Tab for CefTab {
     }
 
     fn reload(&mut self, ignore_cache: bool) {
+        let failed = {
+            let sh = self.shared.borrow();
+            sh.error_page.then(|| sh.url.clone())
+        };
+        if let Some(url) = failed {
+            return self.navigate(&url);
+        }
         if let Some(b) = self.browser() {
             if ignore_cache {
                 b.reload_ignore_cache();
@@ -181,7 +195,7 @@ impl Tab for CefTab {
     }
 
     fn set_active(&mut self, active: bool) {
-        self.active = active;
+        self.shared.borrow_mut().active = active;
         if let Some(h) = self.host() {
             h.was_hidden(if active { 0 } else { 1 });
             h.set_focus(if active { 1 } else { 0 });
@@ -252,15 +266,15 @@ impl Tab for CefTab {
     }
 
     fn set_zoom(&mut self, zoom: f32) {
-        self.zoom = zoom.clamp(0.25, 5.0);
+        let zoom = zoom.clamp(0.25, 5.0);
+        self.shared.borrow_mut().zoom = zoom;
         if let Some(h) = self.host() {
-            // Chromium zoom levels are logarithmic: factor = 1.2^level.
-            h.set_zoom_level((self.zoom as f64).ln() / 1.2f64.ln());
+            apply_zoom(&h, zoom);
         }
     }
 
     fn zoom(&self) -> f32 {
-        self.zoom
+        self.shared.borrow().zoom
     }
 
     fn find(&mut self, query: &str, forward: bool, find_next: bool) {
@@ -346,4 +360,18 @@ pub(crate) fn new_shared(
         token,
         download_dir,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{error_page, failed_url};
+
+    #[test]
+    fn error_pages_name_the_failed_url() {
+        let url = "https://a.b/c?d=é#e%20f";
+        let page = error_page(url, -105, "ERR_NAME_NOT_RESOLVED");
+        assert_eq!(failed_url(&page).as_deref(), Some(url));
+        assert_eq!(failed_url("data:text/html,x#y"), None);
+        assert_eq!(failed_url(url), None);
+    }
 }

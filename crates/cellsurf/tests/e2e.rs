@@ -375,6 +375,11 @@ fn demo_mode_draws_kitty_unicode_placeholders() {
 fn serve(pages: Vec<(&'static str, String)>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    serve_on(listener, pages);
+    port
+}
+
+fn serve_on(listener: TcpListener, pages: Vec<(&'static str, String)>) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let pages = pages.clone();
@@ -396,7 +401,6 @@ fn serve(pages: Vec<(&'static str, String)>) -> u16 {
             });
         }
     });
-    port
 }
 
 #[test]
@@ -460,6 +464,70 @@ fn chromium_engine_clicks_dialogs_and_navigation() {
     t.send(b"H");
     t.wait_for("back to page one", Duration::from_secs(15), |s| {
         tab(s, "e2e ready") || tab(s, "clicked")
+    });
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(20)),
+        "cellsurf did not exit"
+    );
+}
+
+/// A failed load keeps its address and `r` tries it again; the zoom asked
+/// for at start applies to the first page and to other hosts (needs CEF:
+/// `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_retries_failed_loads_and_keeps_zoom() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    let page = r#"<!doctype html><title>x</title><a href="/" id=a>other host</a>
+<script>a.port=location.port;a.hostname=location.hostname=='localhost'?'127.0.0.1':'localhost';
+setInterval(()=>document.title=location.hostname[0]+' ratio '+devicePixelRatio,100)</script>"#;
+    // a port nobody listens on yet
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let home = temp_home("cef-retry");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(
+        &[
+            "--engine",
+            "cef",
+            "--headless",
+            "--temp-profile",
+            "--scale",
+            "1",
+            "--zoom",
+            "200",
+            &url,
+        ],
+        &home,
+    );
+    let shows =
+        |s: &VirtualScreen, want: &str| (0..ROWS as usize).any(|r| s.row_text(r).contains(want));
+    t.wait_for("the error page", Duration::from_secs(30), |s| {
+        s.row_text(0).contains("Error")
+    });
+    assert!(
+        t.screen.row_text(1).contains(&format!("127.0.0.1:{port}")),
+        "address bar: {}",
+        t.screen.row_text(1)
+    );
+    serve_on(
+        TcpListener::bind(("127.0.0.1", port)).unwrap(),
+        vec![("/", page.to_string())],
+    );
+    t.send(b"r");
+    t.wait_for("the page, zoomed", Duration::from_secs(15), |s| {
+        s.row_text(0).contains("1 ratio 2")
+    });
+    // the only hint is the link to the other host name
+    t.send(b"f");
+    t.wait_for("hint labels", Duration::from_secs(10), |s| shows(s, "hint"));
+    t.send(b"a");
+    t.wait_for("the other host, zoomed", Duration::from_secs(15), |s| {
+        s.row_text(0).contains("l ratio 2")
     });
     t.send(b"q");
     assert!(

@@ -69,9 +69,10 @@ for(var i=0;i<els.length&&out.length<400;i++){{var e=els[i];var rs=e.getClientRe
  var st=getComputedStyle(e);if(st.visibility==='hidden'||st.display==='none'||parseFloat(st.opacity)===0)continue;
  var cx=Math.min(Math.max(r.left+Math.min(r.width,24)/2,0),vw-1),cy=Math.min(Math.max(r.top+r.height/2,0),vh-1);
  var top=document.elementFromPoint(cx,cy);if(top&&top!==e&&!e.contains(top)&&!top.contains(e))continue;
- var tag=e.tagName;var kind=tag==='A'?'link':(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||e.isContentEditable)?'input':'button';
- var txt=(e.innerText||e.value||e.placeholder||e.title||e.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim().slice(0,60);
- out.push([Math.round(r.left*dpr),Math.round(r.top*dpr),Math.round(r.width*dpr),Math.round(r.height*dpr),kind,encodeURIComponent(e.href||''),encodeURIComponent(txt)].join(','));
+ var tag=e.tagName.toUpperCase();var kind=tag==='A'?'link':(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||e.isContentEditable)?'input':'button';
+ var txt=String(e.innerText||e.value||e.placeholder||e.title||e.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim().slice(0,60).toWellFormed();
+ var href=(e.href&&e.href.baseVal!==undefined)?new URL(e.href.baseVal,document.baseURI).href:String(e.href||'');
+ out.push([Math.round(r.left*dpr),Math.round(r.top*dpr),Math.round(r.width*dpr),Math.round(r.height*dpr),kind,encodeURIComponent(href.toWellFormed()),encodeURIComponent(txt)].join(','));
 }}
 console.debug(T+'|hints|0|1|'+out.join(';'));
 }})();"#,
@@ -79,14 +80,15 @@ console.debug(T+'|hints|0|1|'+out.join(';'));
     )
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
             }
@@ -167,6 +169,7 @@ mod tests {
             }
             _ => panic!(),
         }
+        assert_eq!(percent_decode("%é%4a%4"), "%éJ%4");
         assert_eq!(js_string("a\"b\n"), "\"a\\\"b\\n\"");
     }
 }

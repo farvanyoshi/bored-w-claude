@@ -1,6 +1,8 @@
 //! [`CefEngine`]: CEF initialization, the external message pump, tab
 //! creation and orderly shutdown.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
 use std::rc::Weak;
 use std::sync::{Arc, Mutex};
@@ -94,11 +96,9 @@ impl CefEngine {
         if ok != 1 {
             return Err(format!("CEF failed to initialize (see {log})"));
         }
-        let token = format!(
-            "\u{1}cellsurf-{:x}-{:x}",
-            std::process::id(),
-            Instant::now().elapsed().as_nanos() ^ 0x5eed_cafe
-        );
+        // std's hash keys come from the system's random source
+        let random = || RandomState::new().build_hasher().finish();
+        let token = format!("\u{1}cellsurf-{:016x}{:016x}", random(), random());
         Ok(CefEngine {
             pump,
             last_pump: Instant::now() - MAX_PUMP_INTERVAL,
@@ -147,9 +147,7 @@ impl Engine for CefEngine {
             return Err("CEF refused to create a browser".into());
         }
         self.tabs.push(std::rc::Rc::downgrade(&shared));
-        let mut tab = CefTab::new(shared);
-        tab.flush_pending();
-        Ok(Box::new(tab))
+        Ok(Box::new(CefTab::new(shared)))
     }
 
     fn pump(&mut self) {

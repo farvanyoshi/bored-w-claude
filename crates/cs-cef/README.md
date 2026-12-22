@@ -34,6 +34,7 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 - cellsurf's cargo feature `cef` (on by default) gates this crate.
 
 **Tests:** `cargo test -p cs-cef` (unit), and
-`CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e` (end to end: three
-tests drive Chromium, and they return early without the variable). CI
-has no CEF: it never builds this crate, and its e2e run skips those three.
+`CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e` (end to end: four
+tests drive Chromium, and they return early without the variable). CI's
+`chromium` job runs both. Without the CEF download,
+`cargo clippy -p cs-cef --features cef/dox` type-checks the crate.
