@@ -327,6 +327,7 @@ mod tests {
         );
         let mut frame = Frame::new(400, 200);
         let o = PaintOptions {
+            frames: None,
             fonts: &fonts,
             scale: 1.0,
             scroll_x: 0.0,
