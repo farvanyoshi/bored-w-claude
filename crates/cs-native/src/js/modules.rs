@@ -269,6 +269,12 @@ fn error_message(e: &ModError) -> (ErrKind, String) {
     }
 }
 
+impl std::fmt::Display for ModError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&error_message(self).1)
+    }
+}
+
 impl Js {
     /// Read an import map's entries object (`imports` or one scope).
     fn import_entries(&mut self, v: &Value, base: &Url) -> Result<Entries, Value> {

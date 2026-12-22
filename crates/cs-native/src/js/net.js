@@ -961,7 +961,7 @@ function installNet(N, G, D) {
       const request = { method: s.method, url: s.url, headers: s.headers, mode: "cors", credentials: s.withCredentials ? "include" : "same-origin", redirect: "follow" };
       s.failed = false;
       if (!s.async) {
-        if (!syncWarned) {
+        if (!syncWarned && "document" in G) {
           syncWarned = true;
           N.log("warn", "Synchronous XMLHttpRequest on the main thread is deprecated: the page is blocked while it waits.");
         }

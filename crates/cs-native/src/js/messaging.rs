@@ -177,7 +177,7 @@ impl Messaging {
         self.next
     }
 
-    fn pair(&mut self) -> (Port, Port) {
+    pub fn pair(&mut self) -> (Port, Port) {
         if self.channels.len() >= 2 * self.ports.len() + 16 {
             self.channels.retain(|c| c.strong_count() > 0);
         }

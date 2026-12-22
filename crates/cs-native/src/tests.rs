@@ -19,6 +19,7 @@ use crate::{NativeEngine, NativeOptions, NativeTab};
 mod messaging;
 mod sockets;
 mod streaming;
+mod workers;
 
 struct H {
     engine: NativeEngine,

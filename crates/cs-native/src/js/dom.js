@@ -14,6 +14,7 @@
 (function (N, G) {
   "use strict";
 
+  const builtins = Object.getOwnPropertyNames(G);
   const I = Symbol("internal");
   const LISTENERS = Symbol("listeners");
   const HANDLERS = Symbol("handlers");
@@ -65,7 +66,27 @@
       return "<error>";
     }
   };
-  const reportError = (e) => N.log("error", "Uncaught " + errorText(e));
+  // What nobody caught: `error` fires at the global object, and unless a
+  // handler prevents it, a worker's owner and the console hear of it.
+  let unhandled = null, reporting = false;
+  const uncaught = (e) => {
+    // (an error in a handler for errors only goes to the console)
+    if (reporting) return false;
+    reporting = true;
+    try {
+      const at = /(?:\(| at )([^\s()]+?):(\d+)(?::(\d+))?\)?$/m.exec((e && typeof e === "object" && typeof e.stack === "string" && e.stack) || "") || ["", "", 0, 0];
+      const message = "Uncaught " + errorText(e).split("\n    at ")[0];
+      const init = { message, filename: at[1], lineno: +at[2], colno: +(at[3] || 0), error: e, cancelable: true };
+      if (!fire(G, new ErrorEvent("error", init))) return true;
+      if (unhandled) unhandled(message, init.filename, init.lineno, init.colno);
+      return false;
+    } finally {
+      reporting = false;
+    }
+  };
+  const reportError = (e) => {
+    if (!uncaught(e)) N.log("error", "Uncaught " + errorText(e));
+  };
 
   // ---------------------------------------------------------- events
 
@@ -497,7 +518,9 @@
       if (h) {
         let r;
         try {
-          r = h.call(node, ev);
+          // window.onerror gets five arguments, and `true` means handled
+          if (node === G && ev instanceof ErrorEvent && s.type === "error") r = h.call(node, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) !== true;
+          else r = h.call(node, ev);
         } catch (e) {
           reportError(e);
         }
@@ -3843,6 +3866,7 @@
   D.clone = messaging.clone;
   const websocket = installWebSocket(N, G, Object.assign({ MessageEvent, classes: net.classes, blobOf: net.blobOf }, D));
   const eventsource = installEventSource(N, G, Object.assign({ MessageEvent, streaming: net.streaming }, D));
+  const worker = installWorker(N, G, Object.assign({ ErrorEvent, Navigator, classes: messaging.classes, ports: messaging.ports, builtins, streamClasses: STREAM_CLASSES, onUnhandled: (f) => { unhandled = f; } }, D));
   Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
   Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
   for (const k of STREAM_CLASSES) {
@@ -3956,6 +3980,9 @@
     fetchBody: net.hooks.fetchBody,
     message: messaging.message,
     socket: websocket.socket,
+    worker: worker.worker,
+    enterWorker: worker.enterWorker,
+    uncaught,
     // import.meta for a module: its URL and resolve() through the import map
     importMeta(meta, url, base) {
       Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });

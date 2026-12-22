@@ -187,6 +187,18 @@ function installMessaging(N, G, D) {
       },
     },
     clone: (v) => N.clone(v, []),
+    // for workers: messages for port `id` are events at `target`
+    ports: {
+      listen(id, target) {
+        receivers.set(id, (init) => deliver(target, init));
+        N.portStart(id);
+      },
+      close(id) {
+        receivers.delete(id);
+        N.portClose(id);
+      },
+      transferList,
+    },
     // a message for port `id`; `ports` is null when it couldn't be read
     message(id, data, ports) {
       const f = receivers.get(id);

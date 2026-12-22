@@ -32,6 +32,11 @@ pub fn in_js_task() -> bool {
     IN_JS.with(|c| c.get())
 }
 
+/// This thread runs nothing but JavaScript (a worker), and contains panics.
+pub(crate) fn only_js_here() {
+    IN_JS.with(|c| c.set(true));
+}
+
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     p.downcast_ref::<&str>()
         .map(|s| s.to_string())
@@ -472,7 +477,7 @@ impl TabCore {
         }
     }
 
-    /// Deliver what message ports and WebSockets received, but let the page draw and take
+    /// Deliver what message ports, WebSockets and workers sent, but let the page draw and take
     /// input between long runs of messages.
     pub(super) fn pump_messages(&mut self) {
         let start = Instant::now();
@@ -480,8 +485,9 @@ impl TabCore {
             && self
                 .js
                 .as_ref()
-                .is_some_and(|js| js.messages_ready() || js.sockets_ready())
-            && self.js_task(|js| js.deliver_message() | js.socket_event()) == Some(true)
+                .is_some_and(|js| js.messages_ready() || js.sockets_ready() || js.workers_ready())
+            && self.js_task(|js| js.deliver_message() | js.socket_event() | js.worker_event())
+                == Some(true)
         {}
     }
 
@@ -656,7 +662,12 @@ impl TabCore {
     /// When timers or animation frames need the tab next.
     pub(super) fn js_wakeup(&self) -> Option<Instant> {
         let js = self.js.as_ref()?;
-        if js.modules_pending || js.requests_ready() || js.messages_ready() || js.sockets_ready() {
+        if js.modules_pending
+            || js.requests_ready()
+            || js.messages_ready()
+            || js.sockets_ready()
+            || js.workers_ready()
+        {
             // for their pumps
             return Some(Instant::now());
         }

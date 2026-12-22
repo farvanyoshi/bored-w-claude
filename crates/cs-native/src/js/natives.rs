@@ -1926,6 +1926,19 @@ fn n_url(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(s(&page_mut(vm).url.to_string()))
 }
 
+/// `sameOrigin(url)`: is it of this page's origin?
+fn n_same_origin(vm: &mut Vm, c: &Call) -> JsResult {
+    let u = arg_str(vm, c, 0)?;
+    let page = &page_mut(vm).url;
+    let same = cs_net::Url::parse(&u).is_ok_and(|u| crate::cors::same_origin(page, &u));
+    Ok(Value::Bool(same))
+}
+
+/// `origin()`: what requests are judged by (`location` may be a `blob:` URL).
+fn n_origin(vm: &mut Vm, _c: &Call) -> JsResult {
+    Ok(s(&page_mut(vm).url.origin()))
+}
+
 fn n_base(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(s(&page_mut(vm).base.to_string()))
 }
@@ -2442,6 +2455,13 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("portClose", 1, super::messaging::n_port_close),
         ("broadcastOpen", 1, super::messaging::n_broadcast_open),
         ("broadcastPost", 3, super::messaging::n_broadcast_post),
+        ("sameOrigin", 1, n_same_origin),
+        ("origin", 0, n_origin),
+        ("workerStart", 4, super::worker::n_start),
+        ("workerStop", 1, super::worker::n_stop),
+        ("workerClose", 0, super::worker::n_close),
+        ("workerError", 4, super::worker::n_error),
+        ("importScript", 1, super::worker::n_import_script),
         ("socketOpen", 2, super::sockets::n_open),
         ("socketSend", 2, super::sockets::n_send),
         ("socketWritten", 1, super::sockets::n_written),

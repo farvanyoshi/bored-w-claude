@@ -8,6 +8,7 @@ mod find;
 mod scripting;
 
 pub use scripting::in_js_task;
+pub(crate) use scripting::only_js_here;
 
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};

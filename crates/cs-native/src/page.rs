@@ -1263,6 +1263,9 @@ impl Page {
         fetcher: &Fetcher,
         decoder: &Decoder,
     ) -> Option<String> {
+        if let Some(Res::Module(..)) = self.reqs.get(&id) {
+            return self.on_module((id, result));
+        }
         let res = self.reqs.remove(&id)?;
         self.done += 1;
         // A redirect may have led somewhere this page may not load from
@@ -1312,16 +1315,7 @@ impl Page {
                 };
                 self.script_src.insert(n, r);
             }
-            Res::Module(url, kind) => {
-                let r = match result {
-                    Ok(resp) => crate::cors::module_response(&self.url, &resp, &kind),
-                    Err(e) => Err(e.message),
-                };
-                if let (Err(why), None) = (&r, &warn) {
-                    warn = Some(format!("Failed to load module script {url}: {why}"));
-                }
-                self.module_src.push((url, kind, r));
-            }
+            Res::Module(..) => {} // see on_module
             Res::Sheet(i) => {
                 let css = match result {
                     Ok(r) if r.ok() => Some(cs_net::charset::decode(
@@ -1378,6 +1372,22 @@ impl Page {
                 }
             },
         }
+        warn
+    }
+
+    /// Handle a finished request for a module file, like [`Page::on_fetch`].
+    pub fn on_module(&mut self, (id, result): FetchResult) -> Option<String> {
+        let Some(Res::Module(url, kind)) = self.reqs.remove(&id) else {
+            return None;
+        };
+        self.done += 1;
+        let r = match result {
+            Ok(resp) => crate::cors::module_response(&self.url, &resp, &kind),
+            Err(e) => Err(e.message),
+        };
+        let warn = r.as_ref().err();
+        let warn = warn.map(|why| format!("Failed to load module script {url}: {why}"));
+        self.module_src.push((url, kind, r));
         warn
     }
 

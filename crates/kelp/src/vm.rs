@@ -9,6 +9,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ast::FnKind;
@@ -380,6 +382,8 @@ pub struct Vm {
     /// Instruction budget and deadline for the current task.
     pub budget: Option<u64>,
     pub deadline: Option<Instant>,
+    /// Set from another thread: the running script ends as at its deadline.
+    pub interrupt: Option<Arc<AtomicBool>>,
     /// The longest string scripts may build, in code units:
     /// [`MAX_STRING_LEN`] unless the embedder lowers it.
     pub max_string_len: usize,
@@ -505,6 +509,7 @@ impl Vm {
             host: Host::default(),
             budget: None,
             deadline: None,
+            interrupt: None,
             max_string_len: MAX_STRING_LEN,
             terminating: false,
             proto_indexed: false,
@@ -3102,6 +3107,12 @@ impl Vm {
     }
 
     fn check_limits(&mut self) -> Result<(), Value> {
+        if let Some(stop) = &self.interrupt {
+            if stop.load(Ordering::Relaxed) {
+                self.terminating = true;
+                return self.throw(ErrKind::Range, "Script was stopped");
+            }
+        }
         if let Some(d) = self.deadline {
             if Instant::now() > d {
                 self.terminating = true;

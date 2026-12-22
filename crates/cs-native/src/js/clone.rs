@@ -199,13 +199,14 @@ impl Writer {
         for t in transfer {
             let o = match t {
                 Value::Obj(o) if !self.seen.contains_key(o) => *o,
-                _ => {
+                Value::Obj(_) => {
                     return Err(dom_err(
                         vm,
                         "DataCloneError",
-                        "A value in the transfer list is not an object or appears twice.",
+                        "An object appears twice in the transfer list.",
                     ))
                 }
+                _ => return vm.type_error("A value in the transfer list is not an object."),
             };
             let ok = match &vm.heap.get(o).kind {
                 Kind::ArrayBuffer(b) => !b.detached,
