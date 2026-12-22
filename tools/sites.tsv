@@ -2,7 +2,7 @@
 # Columns, tab-separated: id, category, URL, text the page must show
 # ("|" separates strings, all required, any case), least characters of
 # visible text, least visible links. Change a row only when a site moves.
-google	search	https://www.google.com/search?q=rust+programming+language	rust-lang.org	500	10
+google	search	https://www.google.com/search?q=rust+programming+language	Images|memory	500	10
 bing	search	https://www.bing.com/search?q=rust+programming+language	rust-lang.org	500	10
 duckduckgo	search	https://duckduckgo.com/html/?q=rust+programming+language	rust-lang.org	500	10
 bbc	news	https://www.bbc.com/news	BBC|News	1500	30

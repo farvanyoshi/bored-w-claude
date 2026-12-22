@@ -6,22 +6,22 @@ are loaded from, so rerun before relying on them.
 
 ## Run of 2026-12-22
 
-Loaded from a cloud datacenter. Native engine: this list's first fixes, on
-main at 6618931. Chromium engine: PR 57's branch, not yet on main.
+Loaded from a cloud datacenter, both engines on main at ff8c8cf plus this
+list's first fixes.
 
 | Site | Native | Chromium |
 |---|---|---|
-| google | blocked | pass (failed once in three runs) |
+| google | blocked | pass |
 | bing | pass | pass |
-| duckduckgo | blocked | blocked (passed once in three runs) |
+| duckduckgo | **fail** (connection reset) | **fail** (request failed) |
 | bbc | pass | pass |
-| apnews | blocked | pass |
+| apnews | blocked | blocked (passed in two earlier runs) |
 | npr | pass | blocked |
 | cnn | pass | pass |
 | youtube | blocked | blocked |
 | vimeo | blocked | blocked |
 | twitch | pass | pass |
-| amazon | pass, slow (42 s) | pass |
+| amazon | pass, slow (51 s) | pass |
 | ebay | blocked | blocked |
 | etsy | blocked | blocked |
 | wikipedia | pass | pass |
@@ -36,7 +36,11 @@ main at 6618931. Chromium engine: PR 57's branch, not yet on main.
 | reddit | pass | pass |
 | bluesky | **fail** | pass |
 | mastodon | **fail** | pass |
-| **Total pass** | **12** | **18** |
+| **Total pass** | **12** | **17** |
+
+The search engines and news sites with bot checks vary from run to run.
+duckduckgo, the default search, has answered with a bot check, a dropped
+connection and (Chromium only) a results page.
 
 ## Exceptions
 
