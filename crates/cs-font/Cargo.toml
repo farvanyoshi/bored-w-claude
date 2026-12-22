@@ -1,11 +1,12 @@
 [package]
 name = "cs-font"
-description = "From-scratch TrueType parsing, anti-aliased glyph rasterization and font discovery"
+description = "From-scratch TrueType, CFF and WOFF parsing, anti-aliased glyph rasterization and font discovery"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cs-codec = { path = "../cs-codec" }
 
 [lints]
 workspace = true
