@@ -4207,3 +4207,18 @@ fn pages_use_the_http_cache() {
     let bad = "try { new Request('/', {cache: 'x'}); 'no error' } catch (e) { e.name }";
     assert_eq!(h.js(bad), "TypeError");
 }
+
+#[test]
+fn geometry_follows_layout_and_scrolling() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<body style='margin:0'><div id=s style='height:20px;overflow:auto'>\
+<div id=a style='height:30px;width:10px'></div></div>",
+    )]);
+    let rect = "[a.getBoundingClientRect().top, a.offsetWidth].join()";
+    assert_eq!(h.js(rect), "0,10");
+    h.js("s.scrollTop = 7");
+    assert_eq!(h.js(rect), "-7,10");
+    h.js("a.style.width = '12px'");
+    assert_eq!(h.js(rect), "-7,12");
+}

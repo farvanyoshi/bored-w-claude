@@ -25,6 +25,7 @@ use cs_paint::{PaintOptions, Raster};
 
 use crate::anim::{Animation, Player, FRAME_BUDGET};
 use crate::fetch::{FetchOutcome, FetchPlan, FetchSpec, Step};
+use crate::geometry::Geometry;
 use crate::webfont::{self, WebFonts};
 use crate::Decoder;
 
@@ -611,6 +612,8 @@ pub(crate) struct Page {
     pub sheets_dirty: bool,
     pub styles: Option<StyleMap>,
     pub layout: LayoutResult,
+    /// `layout` indexed by element, made when first asked for.
+    geometry: Option<Geometry>,
     pub images: HashMap<String, Img>,
     /// Animated images by URL: one player for every use of the image.
     pub anims: HashMap<String, Player>,
@@ -857,6 +860,7 @@ impl Page {
             sheets_dirty: true,
             styles: None,
             layout: LayoutResult::empty(),
+            geometry: None,
             images: HashMap::new(),
             anims: HashMap::new(),
             img_nodes: HashMap::new(),
@@ -1701,6 +1705,7 @@ impl Page {
         };
         self.layout = cs_layout::layout(&self.doc, styles, &fonts, &state, vw, vh);
         self.layout.apply_scroll(&mut self.scroll_offsets);
+        self.geometry = None;
         self.layout_dirty = false;
         self.paint_dirty = true;
         self.clamp_scroll(vw, vh);
@@ -1765,11 +1770,21 @@ impl Page {
         }
         self.scroll_offsets.insert(n, to);
         self.layout.apply_scroll(&mut self.scroll_offsets);
+        self.geometry = None;
         self.paint_dirty = true;
         if !self.scrolled_elements.contains(&n) && self.scrolled_elements.len() < 1024 {
             self.scrolled_elements.push(n);
         }
         true
+    }
+
+    /// The fragments by element, and the layout they are in.
+    pub fn geometry(&mut self) -> (&Geometry, &LayoutResult) {
+        let layout = &self.layout;
+        (
+            self.geometry.get_or_insert_with(|| Geometry::new(layout)),
+            layout,
+        )
     }
 
     pub fn max_scroll(&self, vw: f32, vh: f32) -> (f32, f32) {
