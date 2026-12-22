@@ -179,6 +179,12 @@ fn s(v: Option<&CefString>) -> String {
     v.map(|s| s.to_string()).unwrap_or_default()
 }
 
+/// The platform's cursor, as the bindings spell it.
+#[cfg(target_os = "macos")]
+type CursorHandle = *mut u8;
+#[cfg(not(target_os = "macos"))]
+type CursorHandle = std::os::raw::c_ulong;
+
 /// `dir/name`, or `dir/stem (n).ext` when that is taken: Chromium would
 /// overwrite the file.
 pub fn unused_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
@@ -489,7 +495,7 @@ wrap_display_handler! {
         fn on_cursor_change(
             &self,
             _browser: Option<&mut Browser>,
-            _cursor: ::std::os::raw::c_ulong,
+            _cursor: CursorHandle,
             type_: CursorType,
             _custom_cursor_info: Option<&CursorInfo>
         ) -> ::std::os::raw::c_int {

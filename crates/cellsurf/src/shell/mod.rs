@@ -52,6 +52,8 @@ pub struct ShellOptions {
     pub homepage: String,
     /// Remember between runs what sites may use.
     pub remember: bool,
+    /// A problem to show at the start.
+    pub notice: Option<String>,
 }
 
 struct TabEntry {
@@ -415,6 +417,9 @@ impl Shell {
         shell.add_engine(engine);
         let url = opts.start_url.unwrap_or_else(|| shell.home_url());
         shell.open_tab(&url, None, true);
+        if let Some(n) = opts.notice {
+            shell.flash_error(n);
+        }
         shell
     }
 
@@ -918,13 +923,13 @@ impl Shell {
             }
             TabEvent::Download(d) => {
                 if d.complete {
-                    self.flash(format!("downloaded {}", d.path));
+                    self.flash(format!("downloaded {}", crate::paths::tidy(&d.path)));
                 } else if d.canceled {
                     self.flash_error(format!("download canceled: {}", d.url));
                 } else if d.total > 0 {
                     self.flash(format!(
                         "downloading {} — {}%",
-                        d.path,
+                        crate::paths::tidy(&d.path),
                         d.received * 100 / d.total.max(1)
                     ));
                 }

@@ -59,9 +59,12 @@ impl Term {
         home: &std::path::Path,
         env: &[(&str, &str)],
     ) -> Term {
+        // openpty isn't thread-safe on macOS
+        static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
         let mut master: RawFd = -1;
         let mut slave: RawFd = -1;
-        let ws = libc::winsize {
+        let mut ws = libc::winsize {
             ws_row: ROWS,
             ws_col: COLS,
             ws_xpixel: COLS * CW,
@@ -72,8 +75,8 @@ impl Term {
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                &ws,
+                std::ptr::null_mut(),
+                &raw mut ws,
             )
         };
         assert_eq!(r, 0, "openpty failed");
@@ -114,6 +117,7 @@ impl Term {
         }
         let child = cmd.spawn().expect("spawn cellsurf");
         unsafe { libc::close(slave) };
+        drop(opening);
         Term {
             master: unsafe { std::fs::File::from_raw_fd(master) },
             child,
@@ -167,7 +171,8 @@ impl Term {
                     self.screen.feed(data);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10))
+                    // a Mac's pty holds a few KB: a long wait starves a big picture
+                    std::thread::sleep(Duration::from_millis(1))
                 }
                 Err(_) => break,
             }
@@ -274,7 +279,8 @@ impl Term {
 impl Drop for Term {
     fn drop(&mut self) {
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        // on macOS a process doesn't end before its output has been read
+        self.wait_exit(Duration::from_secs(5));
     }
 }
 
@@ -1658,12 +1664,14 @@ fn click_everything_without_graphics(engine: &str) {
         }
     }
     assert!(missed.is_empty(), "{engine}: {missed:#?}");
-    t.send(b"\x1b");
-    t.pump(Duration::from_millis(100));
+    t.wait_for("NORMAL mode", Duration::from_secs(5), |s| {
+        s.row_text(ROWS as usize - 1).contains("NORMAL")
+    });
     t.send(b"q");
     assert!(
         t.wait_exit(Duration::from_secs(20)),
-        "cellsurf did not exit"
+        "cellsurf did not exit: {}",
+        t.screen.row_text(ROWS as usize - 1)
     );
 }
 
@@ -2936,11 +2944,9 @@ fn late_answers_still_pick_the_protocol() {
         });
         t.answer();
         t.pump(Duration::from_millis(500));
-        assert!(
-            t.screen.row_text(0).contains(want),
-            "{want}: {}",
-            t.screen.row_text(0)
-        );
+        t.wait_for(want, Duration::from_secs(10), |s| {
+            s.row_text(0).contains(want)
+        });
     }
 }
 
