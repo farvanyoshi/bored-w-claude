@@ -983,10 +983,13 @@ mod tests {
             [1.0, 2.0, 1.0]
         );
         assert!(a.iter().all(|a| a.paused));
+        // a negative time can only be the delay
+        let s = style("animation: a -1s");
+        assert_eq!(s.motion().animations()[0].delay, -1.0);
         for bad in [
             "animation: 1s 2s 3s a",
             "animation: a b",
-            "animation: -1s a",
+            "animation: -1s -1s a",
             "animation-duration: 1",
             "animation-iteration-count: -1",
             "animation-timing-function: cubic-bezier(2, 0, 0, 0)",
