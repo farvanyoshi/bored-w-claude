@@ -47,6 +47,13 @@ terminal emulator, and a hostile certificate authority.
   the address connected to is judged, not its name, on every redirect, kept
   connection and cached copy. Ports of mail, chat and similar services are
   refused. Chromium has the same rule, and cellsurf grants no exceptions.
+- **Cookies follow RFC 6265bis** (`cs-net/src/cookies.rs`, `psl.rs`): the
+  public-suffix list, `SameSite` with Lax as the default, `__Host-` and
+  `__Secure-` names; scripts can't replace `HttpOnly` cookies nor plain http
+  `Secure` ones. A site can't fill the jar for others.
+- **A host that asks for https gets nothing else** (`cs-net/src/hsts.rs`),
+  also after a restart. There is no built-in list of such hosts: the first
+  visit counts. An https page loads nothing over http, redirects included.
 - **TLS is always verified**, against the system's certificates.
 - **Memory safety:** `kelp` forbids `unsafe`. The rest of the native engine
   has none, apart from the counting allocator (`cs-mem`).
@@ -63,9 +70,9 @@ Found in the audit of 2026-12-22 and not fixed yet, worst first:
 
 1. In the native engine a web page can reach services on this computer and
    the local network (`Request.from` is not set yet).
-2. Cookies: no public-suffix list, `SameSite` or name prefixes; plain HTTP
-   and scripts can replace protected cookies.
-3. No HSTS, no Content-Security-Policy.
+2. Requests of the native engine don't say yet which site makes them
+   (`Request.site`), so `SameSite` has no effect there.
+3. No Content-Security-Policy.
 4. A local HTML file can read the other files in its directory.
 5. The native engine runs with all of the user's rights.
 6. On macOS Chromium's processes aren't confined yet.

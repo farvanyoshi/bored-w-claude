@@ -11,8 +11,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::cache::{self, Cache, CacheMode};
-use crate::cookies::CookieJar;
+use crate::cookies::{Access, CookieJar};
 use crate::h2;
+use crate::hsts::Hsts;
 use crate::proxy::{ProxyAddr, ProxyConfig};
 use crate::space::{blocked_port, Space};
 use crate::url::Url;
@@ -108,6 +109,11 @@ pub struct Request {
     /// The origin of the page the request is for, whose cached responses it
     /// may use; `None` for a page itself (each origin has its own).
     pub partition: Option<String>,
+    /// The address of the page that makes the request, which decides what
+    /// `SameSite` cookies go along. `None`: the user does.
+    pub site: Option<Url>,
+    /// The request takes the user to another page.
+    pub navigation: bool,
     /// Where the page came from that the request is for: it can't reach a
     /// more private address (see [`crate::space`]). `None` for an address
     /// the user goes to.
@@ -126,7 +132,29 @@ impl Request {
             cookie_origin: None,
             cache: CacheMode::Default,
             partition: None,
+            site: None,
+            navigation: false,
             from: None,
+        }
+    }
+
+    /// Which cookies go along to the request's current URL.
+    fn access(&self) -> Access {
+        match &self.site {
+            Some(page) if !crate::psl::same_site(page, &self.url) => match self.navigation {
+                true if matches!(self.method.as_str(), "GET" | "HEAD") => Access::Link,
+                true => Access::Post,
+                false => Access::CrossSite,
+            },
+            _ => Access::SameSite,
+        }
+    }
+
+    /// Which cookies the answer may set: all, once it is the user's page.
+    fn access_to_set(&self) -> Access {
+        match self.access() {
+            Access::CrossSite => Access::CrossSite,
+            _ => Access::SameSite,
         }
     }
 
@@ -437,6 +465,7 @@ pub struct Client {
     freed: Condvar,
     pub cache: Mutex<Cache>,
     pub cookies: Arc<Mutex<CookieJar>>,
+    pub hsts: Mutex<Hsts>,
     pub proxy: ProxyConfig,
     pub user_agent: String,
     pub timeout: Duration,
@@ -465,6 +494,7 @@ impl Client {
             freed: Condvar::new(),
             cache: Mutex::default(),
             cookies: Arc::new(Mutex::new(CookieJar::new())),
+            hsts: Mutex::default(),
             proxy: ProxyConfig::from_env(),
             user_agent: DEFAULT_USER_AGENT.into(),
             timeout: Duration::from_secs(30),
@@ -480,12 +510,13 @@ impl Client {
         let mut req = req;
         let mut redirected = false;
         for _ in 0..20 {
+            crate::lock(&self.hsts).upgrade(&mut req.url);
             let mut resp = self.send_once(&req)?;
             resp.redirected = redirected;
             let location = resp.headers.get("location").map(str::to_string);
             if req.follow_redirects && matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
                 if let Some(loc) = location {
-                    let next = req.url.join(&loc).map_err(|e| {
+                    let mut next = req.url.join(&loc).map_err(|e| {
                         NetError::new(ErrorKind::Protocol, format!("bad redirect: {e}"))
                     })?;
                     // A server may send us to another http(s) URL and nowhere
@@ -499,6 +530,16 @@ impl Client {
                                 "redirect from {} to a {}: URL is not allowed",
                                 req.url, next.scheme
                             ),
+                        ));
+                    }
+                    crate::lock(&self.hsts).upgrade(&mut next);
+                    // what a page loads over https can't come over http by a
+                    // detour, where anybody could replace it
+                    let page = req.partition.as_deref().unwrap_or("");
+                    if page.starts_with("https://") && !next.is_potentially_trustworthy() {
+                        return Err(NetError::new(
+                            ErrorKind::Blocked,
+                            format!("mixed content: {page} was redirected to {next}"),
                         ));
                     }
                     let keep_method = matches!(resp.status, 307 | 308) || (req.method == "HEAD");
@@ -857,10 +898,13 @@ impl Client {
         let asked = SystemTime::now();
         let raw = self.exchange(req, &headers)?;
         let space = raw.space;
+        if let Some(h) = raw.headers.get("strict-transport-security") {
+            crate::lock(&self.hsts).note(&req.url, h);
+        }
         if req.cookies_allowed() {
             let mut jar = crate::lock(&self.cookies);
             for sc in raw.headers.get_all("set-cookie") {
-                jar.set_from_header(&req.url, sc, false);
+                jar.set(&req.url, sc, req.access_to_set());
             }
         }
         let (status, status_text, headers, body) = match old {
@@ -919,7 +963,7 @@ impl Client {
             },
         );
         if req.cookies_allowed() {
-            if let Some(c) = crate::lock(&self.cookies).header_for(&req.url, false) {
+            if let Some(c) = crate::lock(&self.cookies).get(&req.url, req.access()) {
                 add("Cookie", &c);
             }
         }

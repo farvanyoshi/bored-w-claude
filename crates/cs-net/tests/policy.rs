@@ -1,5 +1,6 @@
-//! What a page from the internet can reach: not the local network, and not
-//! this computer, by whatever way round.
+//! What the client doesn't do for a page: reach the local network or this
+//! computer by whatever way round, load over plain http what must come over
+//! https, or show a site cookies for another one's request.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -10,7 +11,8 @@ use cs_net::http::ErrorKind;
 use cs_net::{Client, NetError, Request, Response, Space, Url};
 
 /// A service on this computer: its port, and how many requests it got.
-/// It redirects `/to?URL` to URL; the rest may be cached for an hour.
+/// It redirects `/to?URL` to URL; the rest may be cached for an hour, and
+/// the answer is the request's cookies.
 fn service() -> (u16, Arc<AtomicUsize>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -29,13 +31,26 @@ fn service() -> (u16, Arc<AtomicUsize>) {
                         Some(to) => format!("302 Found\r\nLocation: {to}"),
                         None => "200 OK\r\nCache-Control: max-age=3600".into(),
                     };
-                    let r = format!("HTTP/1.1 {answer}\r\nContent-Length: 2\r\n\r\nok");
+                    let mut lines = head.lines();
+                    let body = lines.find_map(|l| l.strip_prefix("Cookie: "));
+                    let (n, body) = (body.map_or(0, str::len), body.unwrap_or(""));
+                    let r = format!("HTTP/1.1 {answer}\r\nContent-Length: {n}\r\n\r\n{body}");
                     s.write_all(r.as_bytes()).unwrap();
                 }
             });
         }
     });
     (port, asked)
+}
+
+/// A client for which these names are this computer.
+fn client(names: &[&str]) -> Client {
+    let mut c = Client::new();
+    c.proxy = Default::default();
+    for n in names {
+        c.names.insert(n.to_string(), [127, 0, 0, 1].into());
+    }
+    c
 }
 
 fn get(c: &Client, url: &str, from: Option<Space>) -> Result<Response, NetError> {
@@ -51,10 +66,7 @@ fn blocked(r: Result<Response, NetError>) -> bool {
 #[test]
 fn a_public_page_reaches_only_the_internet() {
     let (port, asked) = service();
-    let mut c = Client::new();
-    c.proxy = Default::default();
-    let ip = "127.0.0.1".parse().unwrap();
-    c.names.insert("rebound.example".into(), ip);
+    let c = client(&["rebound.example"]);
     let public = Some(Space::Public);
     let hosts = ["127.0.0.1", "localhost", "0.0.0.0", "[::1]", "2130706433"];
     // by number and by a name that somebody points at this computer
@@ -88,4 +100,51 @@ fn some_ports_are_never_used() {
         let r = get(&c, &format!("http://127.0.0.1:{port}/"), None);
         assert!(blocked(r), "{port}");
     }
+}
+
+#[test]
+fn https_pages_load_nothing_over_http() {
+    let (port, asked) = service();
+    let c = client(&["plain.example"]);
+    let plain = format!("http://plain.example:{port}/");
+    let mut r = Request::get(Url::parse(&format!("http://127.0.0.1:{port}/to?{plain}")).unwrap());
+    r.partition = Some("https://page.example".into());
+    assert!(blocked(c.fetch(r.clone())), "a redirect to http");
+    assert_eq!(asked.load(SeqCst), 1);
+    r.partition = Some("http://page.example".into());
+    assert!(c.fetch(r).is_ok());
+
+    // a host that asked for https gets no request in clear text
+    let https = Url::parse("https://plain.example/").unwrap();
+    c.hsts.lock().unwrap().note(&https, "max-age=1000");
+    let kind = get(&c, &plain, None).unwrap_err().kind;
+    assert_eq!(kind, ErrorKind::Tls);
+}
+
+#[test]
+fn other_sites_requests_carry_no_cookies() {
+    let (port, _) = service();
+    let c = client(&["bank.example", "www.bank.example", "evil.example"]);
+    let url = |host: &str| Url::parse(&format!("http://{host}:{port}/")).unwrap();
+    let bank = url("bank.example");
+    for v in ["strict=1; SameSite=Strict", "lax=1; SameSite=Lax", "old=1"] {
+        c.cookies.lock().unwrap().set_from_header(&bank, v, false);
+    }
+    for cookie in &mut c.cookies.lock().unwrap().cookies {
+        cookie.created -= std::time::Duration::from_secs(600);
+    }
+    let sent = |site: Option<&str>, navigation: bool, method: &str| {
+        let mut r = Request::get(bank.clone());
+        r.site = site.map(url);
+        r.navigation = navigation;
+        r.method = method.into();
+        r.cache = cs_net::CacheMode::NoStore;
+        c.fetch(r).unwrap().text()
+    };
+    let all = "strict=1; lax=1; old=1";
+    assert_eq!(sent(None, false, "GET"), all);
+    assert_eq!(sent(Some("www.bank.example"), false, "POST"), all);
+    assert_eq!(sent(Some("evil.example"), true, "GET"), "lax=1; old=1");
+    assert_eq!(sent(Some("evil.example"), true, "POST"), "");
+    assert_eq!(sent(Some("evil.example"), false, "GET"), "");
 }

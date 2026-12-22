@@ -7,6 +7,8 @@
 //! * [`hpack`]: HTTP/2's header compression
 //! * [`cache`]: the HTTP cache (in memory)
 //! * [`cookies`]: cookie jar (RFC 6265bis subset), saved between runs
+//! * [`psl`]: which part of a host name belongs to one owner
+//! * [`hsts`]: hosts to be spoken to over https only
 //! * [`charset`]: UTF-8 / UTF-16 / windows-1252 / ISO-8859-15 decoding and
 //!   sniffing
 //! * [`fetch`]: background worker pool
@@ -24,8 +26,10 @@ pub mod download;
 pub mod fetch;
 mod h2;
 pub mod hpack;
+pub mod hsts;
 pub mod http;
 pub mod proxy;
+pub mod psl;
 pub mod space;
 pub mod tls;
 pub mod url;
