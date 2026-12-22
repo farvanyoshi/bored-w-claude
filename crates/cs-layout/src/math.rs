@@ -248,6 +248,7 @@ fn emit(m: &M, x: f32, base: f32, items: &mut Vec<SvgItem>) -> Fragment {
                     text: text.clone(),
                     deco: Decoration::default(),
                     text_node: *text_node,
+                    before: None,
                 },
                 rect,
             ));

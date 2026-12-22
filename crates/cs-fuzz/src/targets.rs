@@ -783,7 +783,7 @@ fn run_svg(d: &[u8]) -> Result<(), String> {
             focus: None,
             caret: None,
             highlights: &[],
-            current_highlight: None,
+            current_highlight: &[],
         };
         cs_paint::paint(&layout, &mut frame, &o);
     }

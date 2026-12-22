@@ -138,8 +138,6 @@ find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
 Not yet: subgrid, SVG filters and 3D transforms. Pages that
 need these work in the Chromium engine — press `E` to compare.
 The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
-Find-in-page matches within one word only: a phrase with a space, or one
-that crosses an element such as `<b>`, is never found.
 
 ### JavaScript in the native engine
 

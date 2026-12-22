@@ -1649,7 +1649,7 @@ impl Page {
         focus: Option<NodeId>,
         caret: Option<usize>,
         highlights: &[Rect],
-        current: Option<Rect>,
+        current: &[Rect],
     ) {
         let images = &self.images;
         let nodes = &self.img_nodes;

@@ -3996,3 +3996,37 @@ fn svg_dom_animated_lengths_view_box_and_transform_list() {
         return t.numberOfItems + ',' + t.consolidate()";
     assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,null");
 }
+
+#[test]
+fn find_in_page_matches_phrases() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<!doctype html><body style='width:120px'>\
+<p>hello <b>brave</b> <a href=#>new</a> world of many wrapping words</p>\
+<p>bold<b>face</b> and e-mail-address-that-wraps&nbsp;here</p>\
+<div>before <span style='float:right'>aside note</span> after</div>\
+<p>line one<br>line two</p><p>ends here</p><p>starts there</p>",
+    )]);
+    h.run_for(Duration::from_millis(30));
+    for (query, want) in [
+        ("hello brave new world", 1),
+        ("Brave New", 1),
+        ("of many wrapping words", 1),
+        ("boldface", 1),
+        ("bold face", 0),
+        ("e-mail-address-that-wraps here", 1),
+        ("before after", 1),
+        ("aside note", 1),
+        ("line", 2),
+        ("one line", 0),
+        ("here starts", 0),
+    ] {
+        h.tab.find(query, true, false);
+        h.run_for(Duration::from_millis(10));
+        let total = h.events.iter().rev().find_map(|e| match e {
+            TabEvent::FindResult { total, .. } => Some(*total),
+            _ => None,
+        });
+        assert_eq!(total, Some(want), "{query}");
+    }
+}
