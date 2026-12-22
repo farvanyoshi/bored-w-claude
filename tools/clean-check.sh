@@ -4,7 +4,7 @@
 #
 #   tools/clean-check.sh path/to/cellsurf
 #
-# In a container (root, apt), the system libraries Chromium needs are
+# As root in a Linux container, the system libraries Chromium needs are
 # installed with the command cellsurf prints.
 set -euo pipefail
 cellsurf=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -32,12 +32,14 @@ open_page() {
 
 open_page native false
 [ ! -e .cellsurf/chromium ] || { echo "the native engine downloaded Chromium"; exit 1; }
-if [ "$(id -u)" = 0 ] && command -v apt-get > /dev/null; then
+if [ "$(id -u)" = 0 ] && [ "$(uname)" = Linux ]; then
   if open_page cef true 2> error.txt; then
     echo "Chromium's libraries were already there"
   else
     cat error.txt
-    sh -c "$(sed -n 's/^ *sudo apt-get/apt-get/p' error.txt)" > apt.txt 2>&1 || { tail apt.txt; exit 1; }
+    install=$(sed -n 's/^ *sudo //p' error.txt)
+    [ -n "$install" ] || { echo "no advice"; exit 1; }
+    sh -c "$install" > install.txt 2>&1 < <(yes 2> /dev/null) || { tail install.txt; exit 1; }
   fi
 fi
 if ! open_page cef true; then

@@ -23,18 +23,18 @@ fn install_command(os_release: &str) -> Option<String> {
         };
         return Some(format!(
             "sudo apt-get install -y libnss3 libatk-bridge2.0-0{t64} libcups2{t64} libasound2{t64} \
-             libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libpango-1.0-0 libcairo2"
+             libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2"
         ));
     }
     let command = if is(&["fedora", "rhel", "centos"]) {
         "sudo dnf install -y nss at-spi2-atk cups-libs alsa-lib mesa-libgbm libxkbcommon \
-         libXcomposite libXdamage libXrandr pango cairo"
+         libXcomposite libXdamage libXfixes libXrandr pango cairo"
     } else if is(&["arch"]) {
         "sudo pacman -S --needed nss at-spi2-core libcups alsa-lib mesa libxkbcommon \
-         libxcomposite libxdamage libxrandr pango cairo"
+         libxcomposite libxdamage libxfixes libxrandr pango cairo"
     } else if is(&["suse", "opensuse"]) {
         "sudo zypper install -y mozilla-nss libatk-bridge-2_0-0 libcups2 libasound2 libgbm1 \
-         libxkbcommon0 libXcomposite1 libXdamage1 libXrandr2 libpango-1_0-0 libcairo2"
+         libxkbcommon0 libXcomposite1 libXdamage1 libXfixes3 libXrandr2 libpango-1_0-0 libcairo2"
     } else {
         return None;
     };

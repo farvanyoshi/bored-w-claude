@@ -23,41 +23,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux-build:
-    name: build (Linux)
-    runs-on: ubuntu-22.04 # an old glibc, so that the program runs on newer ones
+  linux:
+    name: clean Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }} # an old glibc, so that the program runs on newer ones
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo build --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cellsurf-linux
-          path: target/release/cellsurf
-          retention-days: 1
-
-  linux:
-    name: clean Linux
-    needs: linux-build
-    runs-on: ubuntu-24.04
-    container: ubuntu:24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: cellsurf-linux
-      # what a person who downloaded it with curl has
-      - run: apt-get update -q && apt-get install -y -q ca-certificates
-      - run: chmod +x cellsurf && tools/clean-check.sh ./cellsurf
+      - name: Bare containers of several distributions
+        run: |
+          check() {
+            docker run --rm -v "$PWD:/src:ro" "$1" bash -c "$2 /src/tools/clean-check.sh /src/target/release/cellsurf"
+          }
+          # Debian's images have no certificates; a person with curl does
+          certs='apt-get update -q && apt-get install -y -q ca-certificates &&'
+          check ubuntu:24.04 "$certs"
+          check debian:12 "$certs"
+          check fedora:43 ""
+          # TEMPORARY
+          check opensuse/leap:15.6 "" || echo SUSE FAILED
+          [ "$(uname -m)" != x86_64 ] || check archlinux:latest "pacman -Sy >/dev/null;" || echo ARCH FAILED
 
   macos:
     name: clean macOS
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel] # TEMPORARY
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo build --release
       - run: tools/clean-check.sh target/release/cellsurf
+      - name: TEMPORARY e2e
+        if: matrix.runner == 'macos-15'
+        continue-on-error: true
+        timeout-minutes: 8
+        run: cargo run --release -- --install-chromium && cargo test --release -p cellsurf --test e2e
+        env:
+          CELLSURF_E2E_CEF: 1
