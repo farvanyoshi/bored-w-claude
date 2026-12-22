@@ -273,6 +273,10 @@ impl TabCore {
                         }
                     };
                     p.sync_resources(&self.fetcher, dpr);
+                    if self.js.as_ref().is_some_and(|j| j.custom_elements) {
+                        self.js_task(|js| js.upgrade_parsed());
+                    }
+                    let Some(p) = self.page.as_mut() else { return };
                     match step {
                         Step::Script(n) => self.parser_script(n),
                         Step::Done => {
@@ -654,7 +658,32 @@ impl TabCore {
         }
     }
 
-    /// When timers or animation frames need the tab next.
+    /// What the page's geometry is now, once it is laid out.
+    fn geometry(&self) -> Option<crate::js::geometry::Key> {
+        let p = self.page.as_ref()?;
+        let (vw, vh) = self.css_size();
+        (p.rendered && !p.style_dirty && !p.layout_dirty)
+            .then_some((p.moves, [p.scroll_x, p.scroll_y, vw, vh]))
+    }
+
+    /// When resize and intersection observers have to run next.
+    fn observers_due(&self) -> Option<Instant> {
+        self.js.as_ref()?.observers.due(self.geometry()?)
+    }
+
+    /// Run the page's observers if its geometry changed since they last
+    /// ran; true when they ran.
+    pub(super) fn pump_observers(&mut self) -> bool {
+        if self.observers_due().is_none_or(|t| t > Instant::now()) {
+            return false;
+        }
+        let Some(now) = self.geometry() else {
+            return false;
+        };
+        self.js_task(|js| js.run_observers(now)).is_some()
+    }
+
+    /// When timers, animation frames or observers need the tab next.
     pub(super) fn js_wakeup(&self) -> Option<Instant> {
         let js = self.js.as_ref()?;
         if js.modules_pending {
@@ -673,7 +702,8 @@ impl TabCore {
             return Some(Instant::now());
         }
         let frame = js.frames_pending.then(|| js.last_frame + FRAME);
-        [js.next_due, frame, self.script_deadline()]
+        let deadline = self.script_deadline();
+        [js.next_due, frame, deadline, self.observers_due()]
             .into_iter()
             .flatten()
             .min()

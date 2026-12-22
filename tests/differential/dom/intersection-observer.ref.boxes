@@ -1,0 +1,15 @@
+body	0	0	800	3000	block
+body/div[0]	0	10	100	100	block
+body/div[1]	0	550	100	100	block
+body/div[2]	200	600	100	100	block
+body/div[3]	0	0	0	0	none
+body/div[4]	0	2000	100	100	block
+body/div[5]	0	0	0	0	none
+body/div[6]	0	20	0	0	block
+body/div[7]	500	500	100	200	block
+body/div[8]	550	400	200	200	block
+body/div[9]	200	100	230	120	block
+body/div[9]/div[0]	215	85	50	50	block
+body/div[9]/div[1]	215	165	50	50	block
+body/span[10]	450	20	31.58	20	block
+body/span[10]/i[0]	450	20	31.58	19	inline

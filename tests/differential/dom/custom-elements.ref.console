@@ -1,0 +1,89 @@
+info	before false true true
+info	late ctor late true 1
+info	late attr late a null 1 null
+info	late connected late BODY
+info	after define true true false
+info	get true undefined x-late null
+info	late attr late a 1 3 null
+info	late attr late a 3 null null
+info	late attr late c null  null
+info	-- create
+info	late ctor  false 0
+info	late attr n c null x null
+info	<x-late id="n" c="x"></x-late> true
+info	late connected n DIV
+info	late disconnected n true
+info	late connected n DIV
+info	late disconnected n false
+info	late ctor  false 0
+info	x-late X-LATE
+info	-- innerHTML
+info	late ctor i1 true 1
+info	late attr i1 a null q null
+info	late connected i1 DIV
+info	late ctor i2 true 0
+info	late connected i2 X-LATE
+info	late disconnected i1 false
+info	late disconnected i2 false
+info	late ctor off false 0
+info	late attr off a null 1 null
+info	offscreen true
+info	upgraded true
+info	-- template and clone
+info	clone inert false
+info	late ctor intpl true 0
+info	late connected intpl DIV
+info	late ctor intpl false 0
+info	import true
+info	late ctor late false 1
+info	late attr late c null  null
+info	clone true <x-late id="late" b="4" c=""><p>child</p></x-late>
+info	-- replace
+info	late ctor  false 0
+info	late disconnected intpl false
+info	late connected r DIV
+info	late ctor  false 0
+info	late disconnected r false
+info	late connected r2 DIV
+info	late ctor r3 true 0
+info	late connected r3 DIV
+info	late disconnected r2 false
+info	late disconnected r3 true
+info	late adopted r3 true false
+info	late connected r3 BODY
+info	other doc false
+info	-- failures
+info	not defined threw TypeError
+info	plain threw TypeError
+info	div threw TypeError
+info	wrong base threw TypeError
+info	name threw SyntaxError
+info	upper threw SyntaxError
+info	reserved threw SyntaxError
+info	twice threw NotSupportedError
+info	ctor twice threw NotSupportedError
+info	arrow threw TypeError
+info	extends custom threw NotSupportedError
+info	extends unknown threw NotSupportedError
+info	bad callback threw TypeError
+info	-- built-ins
+info	button ctor ib
+info	button connected ib
+info	true submit true
+info	button ctor 
+info	button ctor 
+info	true button false
+info	SECTION
+info	-- nested
+info	outer in
+info	inner x-outer
+info	outer attr
+info	outer attr
+info	outer out
+info	late ctor  false 0
+info	script runs
+info	late connected ws DIV
+info	late disconnected ws false
+info	sync end
+info	whenDefined true
+info	whenDefined bad SyntaxError
