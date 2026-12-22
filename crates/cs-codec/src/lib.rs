@@ -9,6 +9,7 @@
 //! * [`zlib`], [`gzip`] — RFC 1950 / RFC 1952 container formats
 //! * [`zstd`] — Zstandard decoder (RFC 8878)
 //! * [`brotli`] — RFC 7932 Brotli decoder
+//! * [`bzip2`], [`tar`], [`sha256`] — unpack and check the Chromium download
 //! * [`png`] — PNG decoder (all color types, bit depths, Adam7) and encoder
 //! * [`jpeg`] — baseline + progressive JPEG decoder
 //! * [`gif`] — GIF decoder (LZW, transparency, interlace, animation)
@@ -22,6 +23,7 @@ pub mod base64;
 pub mod bits;
 pub mod bmp;
 pub mod brotli;
+pub mod bzip2;
 pub mod crc32;
 pub mod deflate;
 pub mod gif;
@@ -31,6 +33,8 @@ pub mod inflate;
 pub mod inflate_stream;
 pub mod jpeg;
 pub mod png;
+pub mod sha256;
+pub mod tar;
 pub mod webp;
 pub mod zlib;
 pub mod zstd;

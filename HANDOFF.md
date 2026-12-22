@@ -125,7 +125,7 @@ fine.
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential pkg-config cmake ninja-build git curl python3 python3-pil webp \
+sudo apt-get install -y build-essential git curl python3 python3-pil webp \
   xvfb xterm imagemagick tmux \
   libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libxkbcommon0 \
   libxcomposite1 libxdamage1 libxrandr2 libpango-1.0-0 libasound2t64 libgtk-3-0t64 \
@@ -135,8 +135,8 @@ sudo apt-get install -y python3-xlib
 ```
 
 What each group is for:
-- **`build-essential`, `cmake`, `ninja-build`:** the `cef-dll-sys` build
-  script. The versions used were gcc 13.3, cmake 3.28 and ninja 1.11.
+- **`build-essential`:** the C compiler that `ring` (TLS) needs. `cmake`
+  and `ninja` are no longer used.
 - **`libnss3` … `libgtk-3-0t64`:** Chromium's runtime libraries (the CEF
   engine only).
 - **`python3-pil`:** `tools/gen_fixtures.py` regenerates the codec fixtures
@@ -180,23 +180,16 @@ git checkout claude/friendly-dirac-656yjf
 
 ### 1.5 CEF (Chromium) binaries
 
-- The `cef` cargo feature is on by default. `cargo build`, and
-  `cargo test --workspace`, compile `cs-cef`, which needs CEF **156.0.15**
-  (~330 MB).
-- `.cargo/config.toml` sets `CEF_PATH=.cache/cef` relative to the repo, and
-  `.cache/` is git-ignored.
-
-```bash
-./tools/fetch-cef.sh            # curl-based download; honours HTTPS_PROXY and the system CA store
-```
-
-- Without the script, the first build downloads CEF by itself. That fails
-  behind TLS-intercepting proxies, which is why the script exists.
+- The `cef` cargo feature is on by default. Building needs no Chromium:
+  cellsurf opens the library at run time (`crates/cs-cef/src/loader.rs`)
+  and downloads it when it is first used (`crates/cs-cef/src/install.rs`),
+  CEF **156.0.15**, 333 MB on Linux x86-64.
+- `.cargo/config.toml` sets `CELLSURF_CHROMIUM=.cache/chromium` for
+  `cargo run` and `cargo test`; `.cache/` is git-ignored. Get it ahead of
+  time with `cargo run --release -- --install-chromium`.
+- The download honours `HTTPS_PROXY` and the system's certificates.
 - To build the native engine only, with no Chromium at all:
-  `cargo build --release --no-default-features`. To test without it, run
-  what CI runs: `cargo test --release --workspace --exclude cs-cef
-  --no-default-features` (`cs-cef` is a workspace member and always needs
-  CEF).
+  `cargo build --release --no-default-features`.
 - The CEF engine runs in Chromium's sandbox, which root can't have: as root
   in a container pass `--no-sandbox` (the e2e tests do). It is documented in `crates/cs-cef/README.md`.
 
@@ -268,7 +261,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 
 | Variable | Effect |
 |---|---|
-| `CEF_PATH` | where CEF lives (default `.cache/cef` via `.cargo/config.toml`) |
+| `CELLSURF_CHROMIUM` | where Chromium is installed (default `~/.cellsurf/chromium`; `.cache/chromium` under cargo, via `.cargo/config.toml`) |
 | `CELLSURF_HOME` | data directory instead of `~/.cellsurf` (config, bookmarks, history, logs, profiles) |
 | `CELLSURF_E2E_CEF=1` | also run the Chromium e2e test (`cargo test -p cellsurf --test e2e`) |
 | `CELLSURF_NET_TESTS=1` | run live-network tests in cs-net |
@@ -287,8 +280,8 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 ### 1.10 Check the setup
 
 ```bash
-cargo build --release                       # builds everything incl. cs-cef (needs CEF)
-cargo test --workspace --release            # needs CEF; expect all ok
+cargo build --release                       # builds everything incl. cs-cef
+cargo test --workspace --release            # expect all ok
 cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 620 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
@@ -304,7 +297,7 @@ command above; cs-cef's from its source):
 |---|---|
 | cellsurf | 3 unit + 33 e2e (7 drive Chromium and return early without `CELLSURF_E2E_CEF=1`) |
 | cs-api | 2 |
-| cs-cef | 3 (needs CEF) |
+| cs-cef | 8 |
 | cs-codec | 22 + 1 corrupt + 7 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
 | cs-css | 42 |
 | cs-dom | 2 |
@@ -1335,8 +1328,6 @@ Then update the README kelp table.
 - **Performance pass:** profile Wikipedia-sized pages (`--dump-layout`
   timing), the kelp hot paths (`fib`, string building, property access),
   and the tile encoder.
-- **Packaging notes:** macOS CEF app bundles (stretch); native-only builds
-  for macOS.
 
 ---
 
@@ -1431,7 +1422,7 @@ Recorded, not numbered ([list](VERIFICATION.md#recorded-not-numbered)):
 
 ```bash
 # build
-cargo build --release                         # cellsurf with both engines (needs CEF)
+cargo build --release                         # cellsurf with both engines
 cargo build --release --no-default-features   # native engine only
 
 # run
@@ -1445,11 +1436,11 @@ cargo run --release -p kelp --bin kelp -- file.js | -e 'code' | main.mjs | --mod
 KELP_GC_STRESS=1 cargo run -p kelp --bin kelp -- file.js
 
 # tests
-cargo test --workspace --release                      # needs CEF
+cargo test --workspace --release
 cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF, as CI runs it
 cargo test --release -p cs-native                     # headless JS/DOM tests
 KELP_GC_STRESS=7 cargo test --release -p cs-native     # same, collecting every 7 allocations
-cargo test --release -p cellsurf --test e2e           # pty end-to-end, needs CEF (--no-default-features without it; CELLSURF_E2E_CEF=1 for the Chromium tests)
+cargo test --release -p cellsurf --test e2e           # pty end-to-end (CELLSURF_E2E_CEF=1 for the Chromium tests)
 cargo run --release -p cs-bench -- run                  # benchmarks: wall time and counters (BENCHMARKS.md)
 cargo run --release -p cs-bench -- check                # counters against bench/baseline.json (also in cargo test)
 cargo run --release -p cs-fuzz -- run --iters 2000     # fuzz campaign; exit 1 on a finding (crates/cs-fuzz/README.md)
