@@ -487,7 +487,8 @@ impl Vm {
 
     /// `[[DefineOwnProperty]]` (descriptor already complete).
     pub fn define_own(&mut self, o: ObjRef, key: PropKey, p: Prop) -> bool {
-        if self.heap.get(o).lazy && Self::is_lazy_key(&key) {
+        // any new key must follow the lazily-created name/length/prototype
+        if self.heap.get(o).lazy {
             self.materialize(o);
         }
         if (o == self.realm.array_proto || o == self.realm.object_proto) && key.as_index().is_some()

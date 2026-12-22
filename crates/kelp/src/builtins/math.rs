@@ -122,7 +122,8 @@ fn hypot(vm: &mut Vm, c: &Call) -> JsResult {
     if v.iter().any(|x| x.is_infinite()) {
         return Ok(Value::Num(f64::INFINITY));
     }
-    Ok(Value::Num(v.iter().map(|x| x * x).sum::<f64>().sqrt()))
+    // fold from +0: an empty sum is +0, not the -0 that iter().sum() yields
+    Ok(Value::Num(v.iter().fold(0.0, |acc, x| acc + x * x).sqrt()))
 }
 
 /// Exact sum of finite doubles in units of 2^-1074, as signed 32-bit limbs.
