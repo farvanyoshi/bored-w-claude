@@ -31,6 +31,9 @@ enum Profile {
     Kitty,
     /// No graphics, no name, no cell size, mouse reports in cells.
     Plain,
+    /// xterm over a slow connection: silent until the test calls
+    /// [`Term::answer`].
+    Slow,
 }
 
 struct Term {
@@ -115,6 +118,21 @@ impl Term {
         }
     }
 
+    /// Answer the capability probe.
+    fn answer(&mut self) {
+        match self.profile {
+            // Answer like a 256-color Sixel terminal with 10x20 cells
+            // and SGR-Pixels mouse support. DA1 goes last.
+            Profile::Xterm | Profile::Slow => self.send(b"\x1bP>|cellsurf-e2e\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c"),
+            // Like kitty: the graphics query is answered OK, no Sixel in DA1.
+            Profile::Kitty => {
+                assert!(self.raw.windows(8).any(|w| w == b"\x1b_Gi=31,"), "the Kitty query must be sent");
+                self.send(b"\x1bP>|kitty(0.36.1)\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?1016;2$y\x1b[?62;22c")
+            }
+            Profile::Plain => self.send(b"\x1b[?62;22c"),
+        }
+    }
+
     fn send(&mut self, bytes: &[u8]) {
         self.master.write_all(bytes).unwrap();
     }
@@ -129,19 +147,16 @@ impl Term {
                 Ok(n) => {
                     let data = &buf[..n];
                     self.raw.extend_from_slice(data);
-                    if !self.answered && self.raw.windows(3).any(|w| w == b"\x1b[c") {
+                    if !self.answered
+                        && self.profile != Profile::Slow
+                        && self.raw.windows(3).any(|w| w == b"\x1b[c")
+                    {
                         self.answered = true;
-                        match self.profile {
-                            // Answer like a 256-color Sixel terminal with 10x20 cells
-                            // and SGR-Pixels mouse support. DA1 goes last.
-                            Profile::Xterm => self.send(b"\x1bP>|cellsurf-e2e\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c"),
-                            // Like kitty: the graphics query is answered OK, no Sixel in DA1.
-                            Profile::Kitty => {
-                                assert!(self.raw.windows(8).any(|w| w == b"\x1b_Gi=31,"), "the Kitty query must be sent");
-                                self.send(b"\x1bP>|kitty(0.36.1)\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?1016;2$y\x1b[?62;22c")
-                            }
-                            Profile::Plain => self.send(b"\x1b[?62;22c"),
-                        }
+                        self.answer();
+                    } else if self.profile != Profile::Slow
+                        && self.raw.ends_with(b"\x1b[?1049l\x1b[c")
+                    {
+                        self.send(b"\x1b[?62c"); // on exit
                     }
                     self.screen.feed(data);
                 }
@@ -1064,7 +1079,8 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 /// title back, attributes reset, autowrap and cursor back, the screen
 /// cleared and the main screen back.
 /// (Under a terminal with SGR-Pixels mouse, as both harness profiles are.)
-const RESTORE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l\x1b]22;default\x1b\\\x1b[23;2t\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l";
+/// (The DA1 query at the end is answered once the terminal has done it all.)
+const RESTORE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l\x1b]22;default\x1b\\\x1b[23;2t\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l\x1b[c";
 
 /// The demo, forced to iTerm2 inline images (PNG tiles placed by cell):
 /// colours are exact, so the box's border shows unchanged after a click.
@@ -2707,4 +2723,170 @@ fn temp_profile_keeps_native_storage_off_the_disk() {
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(text.contains("k\tv"), "{file:?}: {text:?}");
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The box the demo draws around the pointer (centre at `x`, `y` of the
+/// viewport's pixels) is there.
+fn demo_box_at(s: &VirtualScreen, x: usize, y: usize) -> bool {
+    s.pixel(x, y) == [255, 255, 255, 255] && s.pixel(x + 20, y + 10) == [255, 255, 255, 255]
+}
+
+/// The font size changes: the same window has other cells. The kernel tells
+/// the new pixel size; a terminal that leaves it 0 is asked again.
+#[test]
+fn a_font_change_moves_the_cell_size() {
+    for kernel_knows in [true, false] {
+        let home = temp_home("fontsize");
+        let mut t = Term::spawn_as(Profile::Kitty, &["--demo"], &home, &[]);
+        t.wait_for("10x20 cells", Duration::from_secs(10), |s| {
+            s.row_text(0).contains("cell 10x20")
+        });
+        let ws = libc::winsize {
+            ws_row: 20,
+            ws_col: 50,
+            ws_xpixel: if kernel_knows { 1000 } else { 0 },
+            ws_ypixel: if kernel_knows { 600 } else { 0 },
+        };
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&t.master);
+        let asked = t.raw.len();
+        assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &ws) }, 0);
+        t.screen = VirtualScreen::new(50, 20, 20, 30);
+        if !kernel_knows {
+            t.wait_for("the new grid", Duration::from_secs(5), |s| {
+                s.row_text(0).contains("cell 10x20")
+            });
+            assert!(contains(&t.raw[asked..], b"\x1b[16t"), "asked again");
+            t.send(b"\x1b[6;30;20t");
+        }
+        t.wait_for("20x30 cells", Duration::from_secs(5), |s| {
+            s.row_text(0).contains("cell 20x30")
+        });
+        t.mouse(35, 500, 330, true);
+        t.wait_for("the box under the pointer", Duration::from_secs(5), |s| {
+            demo_box_at(s, 500, 330)
+        });
+    }
+}
+
+/// `--cell` changes the picture's resolution, not where the pointer is.
+#[test]
+fn a_forced_cell_size_keeps_the_mouse_in_place() {
+    let home = temp_home("cellmouse");
+    let mut t = Term::spawn_as(Profile::Kitty, &["--demo", "--cell", "20x40"], &home, &[]);
+    t.wait_for("20x40 cells", Duration::from_secs(10), |s| {
+        s.row_text(0).contains("cell 20x40")
+    });
+    t.mouse(35, 505, 330, true);
+    t.wait_for("cell 50,16", Duration::from_secs(5), |s| {
+        s.row_text(ROWS as usize - 1).contains("cell 50,16")
+    });
+    // the 80x60 box is half as big on the screen
+    assert_eq!(t.screen.pixel(505, 330), [255, 255, 255, 255]);
+    assert_ne!(t.screen.pixel(530, 330), [255, 255, 255, 255]);
+}
+
+/// Answers that miss the probe's deadline still pick the protocol, unless
+/// the user did.
+#[test]
+fn late_answers_still_pick_the_protocol() {
+    for (args, want) in [
+        (&["--demo"][..], "sixel"),
+        (&["--demo", "--protocol", "blocks"][..], "blocks"),
+    ] {
+        let home = temp_home("late");
+        let mut t = Term::spawn_as(Profile::Slow, args, &home, &[]);
+        t.wait_for("half-blocks meanwhile", Duration::from_secs(10), |s| {
+            s.row_text(0).contains("blocks")
+        });
+        t.answer();
+        t.pump(Duration::from_millis(500));
+        assert!(
+            t.screen.row_text(0).contains(want),
+            "{want}: {}",
+            t.screen.row_text(0)
+        );
+    }
+}
+
+/// Mouse reports sent before the terminal has turned them off are read by
+/// cellsurf, not left for the shell.
+#[test]
+fn mouse_reports_do_not_leak_to_the_shell_on_exit() {
+    let home = temp_home("leak");
+    let mut t = Term::spawn_as(Profile::Kitty, &["--demo"], &home, &[]);
+    t.wait_for("demo", Duration::from_secs(10), |s| {
+        s.row_text(0).contains("cellsurf demo")
+    });
+    // keep the slave side open, as the shell does
+    let name = unsafe {
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&t.master);
+        std::ffi::CStr::from_ptr(libc::ptsname(fd))
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut shell = std::fs::OpenOptions::new();
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut shell, libc::O_NOCTTY | libc::O_NONBLOCK);
+    let mut shell = shell.read(true).open(name).unwrap();
+    t.profile = Profile::Slow; // the test answers
+    t.send(b"q");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !contains(&t.raw, b"\x1b[?1049l\x1b[c") {
+        assert!(
+            Instant::now() < end,
+            "no DA1 query after the leave sequence"
+        );
+        t.pump(Duration::from_millis(10));
+    }
+    // still on their way when the terminal stops reporting
+    for x in 0..50 {
+        t.mouse(35, 100 + x, 200, true);
+    }
+    t.send(b"\x1b[?62c");
+    assert!(t.wait_exit(Duration::from_secs(5)));
+    let mut left = [0u8; 64];
+    let n = shell.read(&mut left).unwrap_or(0);
+    assert_eq!(&left[..n], b"", "left for the shell");
+}
+
+/// A drag that leaves the page goes on, and its release ends it; a press on
+/// the toolbar or a menu never becomes a release on the page.
+#[test]
+fn drags_and_releases_outside_the_page() {
+    let page = "<title>p</title><style>body{margin:0;background:#fff}</style><script>\
+        const seen = [];\
+        for (const t of ['mousedown','mousemove','mouseup'])\
+          document.addEventListener(t, e => {\
+            if (t != 'mousemove' || e.buttons) seen.push(t[5] + Math.round(e.clientY));\
+            document.title = seen.join(' ');\
+          });</script>";
+    let port = serve(vec![("/", page.to_string())]);
+    let home = temp_home("drag");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn_as(Profile::Kitty, &["--engine", "native", &url], &home, &[]);
+    let title = |t: &mut Term, want: &str| {
+        t.wait_for(want, Duration::from_secs(10), |s| {
+            s.row_text(0).contains(want)
+        });
+    };
+    title(&mut t, "p");
+    t.wait_for("the page", Duration::from_secs(10), |s| {
+        s.pixel(500, 300) == [255, 255, 255, 255]
+    });
+    // the viewport starts at pixel 40, and a CSS pixel is 10/9 of a cell's:
+    // press at 90, drag to the toolbar
+    t.mouse(0, 500, 140, true);
+    t.mouse(32, 500, 10, true);
+    t.mouse(0, 500, 10, false);
+    title(&mut t, "d90 m-27 u-27");
+    // the button is up: moving is no drag
+    t.mouse(35, 500, 200, true);
+    // a press and release on the toolbar stay there
+    t.mouse(0, 700, 5, true);
+    t.mouse(0, 700, 200, false);
+    // kitty: the pointer left the window
+    t.mouse(256 + 35, 0, 0, true);
+    t.mouse(0, 500, 90, true);
+    t.mouse(0, 500, 90, false);
+    title(&mut t, "d90 m-27 u-27 d45 u45");
 }

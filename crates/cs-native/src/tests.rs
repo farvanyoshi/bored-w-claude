@@ -3441,6 +3441,25 @@ document.getElementById('r').addEventListener('click', () => log.push('r'));</sc
     assert_eq!(h.js("log.join()"), "r");
 }
 
+/// Where the page has no box (below a short body, or outside the window
+/// during a drag), pointer events go to the root element.
+#[test]
+fn pointer_events_off_every_box_reach_the_root_element() {
+    let mut h = H::open(&[(
+        "a.html",
+        "<style>body{margin:0;height:20px}</style><script>var log=[];\
+         for (const t of ['mousedown','mousemove','mouseup','click'])\
+           document.addEventListener(t, e => log.push(t + ':' + e.target.localName))</script>",
+    )]);
+    h.mouse(MouseKind::Down(MouseButton::Left), 50.0, 300.0, 1);
+    h.mouse(MouseKind::Move, 50.0, -40.0, 1);
+    h.mouse(MouseKind::Up(MouseButton::Left), 50.0, 300.0, 1);
+    assert_eq!(
+        h.js("log.join()"),
+        "mousedown:html,mousemove:html,mouseup:html,click:html"
+    );
+}
+
 /// Inner scrolling: the wheel scrolls the innermost scroll container under
 /// the pointer until it can't move, then the page; scripts read and set the
 /// offsets; the content is painted and hit-tested where it scrolled to; the
@@ -4003,7 +4022,8 @@ fn svg_dom_animated_lengths_view_box_and_transform_list() {
 fn text_mode_reports_text_and_can_be_left() {
     let mut h = H::open(&[(
         "a.html",
-        "<body style='margin:0;background:#fff'><h1 style='margin:0'>Title</h1>\
+        "<style>@font-face { font-family: web; src: url(web.woff2) }</style>\
+         <body style='margin:0;background:#fff;font-family:web'><h1 style='margin:0'>Title</h1>\
          <table cellspacing=0><tr><td>ab<td>cd</table><input id=i value=typed>\
          <script>i.focus()</script>",
     )]);
@@ -4059,6 +4079,74 @@ fn text_mode_reports_text_and_can_be_left() {
     h.tab.set_text_cells(None);
     h.wait("pixels", |h| dark(h) > drawn / 2);
     assert!(h.tab.text_runs().is_empty());
+}
+
+// --------------------------------------------------------------- web fonts
+
+const SCRIPT_FONT: &[u8] = include_bytes!("../../../tests/golden/fonts/script-small.woff");
+const CFF_FONT: &[u8] = include_bytes!("../../../tests/golden/fonts/sans-cff.otf");
+
+#[test]
+fn web_fonts_load_when_text_needs_them() {
+    let cors = "Access-Control-Allow-Origin: *\r\n";
+    let font = |key, extra, bytes| route(key, "font/woff", extra, "").bytes(bytes);
+    let (other, other_seen) = serve(vec![
+        font("/open.woff", cors, SCRIPT_FONT),
+        font("/closed.woff", "", SCRIPT_FONT),
+    ]);
+    let page = format!(
+        r#"<!doctype html><style>
+@font-face {{ font-family: Own; src: url(/broken.woff), url(/own.otf) }}
+@font-face {{ font-family: Own; src: url(/greek.woff); unicode-range: U+370-3FF }}
+@font-face {{ font-family: Open; src: url(http://127.0.0.1:{other}/open.woff) }}
+@font-face {{ font-family: Closed; src: url(http://127.0.0.1:{other}/closed.woff) }}
+@font-face {{ font-family: Unused; src: url(/unused.woff) }}
+@media print {{ @font-face {{ font-family: Print; src: url(/print.woff) }} }}
+span {{ font: 40px monospace }}</style>
+<span id=mono>Woof</span> <span id=own style="font-family: Own, monospace">Woof</span>
+<span id=open style="font-family: Open, monospace">Woof</span>
+<span id=closed style="font-family: Closed, monospace">Woof</span>
+<span id=print style="font-family: Print, monospace">Woof</span>
+<p style="font-family: Unused"></p>"#
+    );
+    let (port, seen) = serve(vec![
+        route("/", "text/html", "Set-Cookie: sid=1\r\n", &page),
+        font("/broken.woff", "", b"wOFF, but nothing more"),
+        font("/own.otf", "", CFF_FONT),
+    ]);
+    let mut h = H::open_url(
+        &format!("http://127.0.0.1:{port}/"),
+        fixture(&[]),
+        NativeOptions::default(),
+    );
+    h.js("window.w = id => document.getElementById(id).getBoundingClientRect().width; 0");
+    h.wait_js("w('own') !== w('mono') && w('open') !== w('mono')", "true");
+    h.wait("fonts", |h| h.core.borrow().is_settled());
+    assert_eq!(h.js("w('open') !== w('own')"), "true");
+    // refused by CORS, or for another medium: the next family is used
+    assert_eq!(h.js("w('closed') === w('mono')"), "true");
+    assert_eq!(h.js("w('print') === w('mono')"), "true");
+    let console = h.console().join("\n");
+    assert!(console.contains("blocked by CORS policy"), "{console}");
+    assert!(
+        console.contains("Failed to decode downloaded font"),
+        "{console}"
+    );
+    let cross = hit(&other_seen, "GET /open.woff").headers;
+    assert!(
+        cross.contains(&format!("origin: http://127.0.0.1:{port}\r\n")),
+        "{cross}"
+    );
+    assert!(!cross.contains("cookie:"), "{cross}");
+    let asked = |path: &str| seen.lock().unwrap().iter().any(|h| h.line.contains(path));
+    for unused in ["greek", "unused", "print"] {
+        assert!(!asked(unused), "{unused}");
+    }
+    // text that needs another file of the family, and a rule added later
+    h.js("document.getElementById('own').textContent = 'αβγ'; 0");
+    h.wait("the Greek file", |_| asked("greek"));
+    h.js("const s = document.createElement('style'); s.textContent = '@font-face { font-family: Late; src: url(/own.otf) } #mono { font-family: Late, monospace }'; window.was = w('mono'); document.head.append(s); 0");
+    h.wait_js("w('mono') !== was", "true");
 }
 
 /// A login cookie outlives the engine when there is a cookie file; a

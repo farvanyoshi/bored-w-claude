@@ -1906,11 +1906,32 @@ impl Shell {
         }
         let (col, row, vx, vy) = self.session.mouse_position(&m, &self.vp);
         let (vx, vy) = self.renderer.mouse(vx, vy);
-        let in_viewport = row >= self.vp.origin_row && row < self.vp.origin_row + self.vp.rows;
+        let in_viewport = m.kind != TermMouseKind::Leave
+            && row >= self.vp.origin_row
+            && row < self.vp.origin_row + self.vp.rows;
+        let bit = |b: TermButton| match b {
+            TermButton::Left => 1u8,
+            TermButton::Middle => 2,
+            TermButton::Right => 4,
+            _ => 0,
+        };
+        // the page gets the release of every button it saw pressed, and no
+        // other (a menu may have closed under the press)
+        if let TermMouseKind::Release(b) = m.kind {
+            if self.mouse.buttons & bit(b) == 0 {
+                return;
+            }
+        }
+        // a drag that began on the page stays with it, wherever it goes
+        let captured = self.mouse.buttons != 0
+            && matches!(m.kind, TermMouseKind::Drag(_) | TermMouseKind::Release(_));
         // overlays get first dibs on presses/wheel
         if !matches!(
             m.kind,
-            TermMouseKind::Motion | TermMouseKind::Drag(_) | TermMouseKind::Release(_)
+            TermMouseKind::Motion
+                | TermMouseKind::Drag(_)
+                | TermMouseKind::Release(_)
+                | TermMouseKind::Leave
         ) {
             let overlays = self.current_overlays();
             let hit = overlays.iter().rev().find_map(|o| o.hit(col, row).cloned());
@@ -1945,19 +1966,8 @@ impl Shell {
                 return;
             }
         }
-        if !in_viewport {
-            if self.mouse.in_viewport {
-                self.mouse.in_viewport = false;
-                let ev = MouseInput {
-                    kind: MouseKind::Leave,
-                    x: vx,
-                    y: vy,
-                    mods: m.mods,
-                    click_count: 0,
-                    buttons: 0,
-                };
-                self.tab().tab.mouse(&ev);
-            }
+        if !in_viewport && !captured {
+            self.mouse_leave();
             if let TermMouseKind::Press(b) = m.kind {
                 self.chrome_click(col, row, b);
             }
@@ -1974,12 +1984,6 @@ impl Shell {
         }
         self.mouse.in_viewport = true;
         self.mouse.last_pos = (vx, vy);
-        let bit = |b: TermButton| match b {
-            TermButton::Left => 1u8,
-            TermButton::Middle => 2,
-            TermButton::Right => 4,
-            _ => 0,
-        };
         let kind = match m.kind {
             TermMouseKind::Press(TermButton::Back) => {
                 self.tab().tab.go_back();
@@ -1989,15 +1993,9 @@ impl Shell {
                 self.tab().tab.go_forward();
                 return;
             }
-            TermMouseKind::Release(TermButton::Back | TermButton::Forward) => return,
             TermMouseKind::Press(TermButton::Right) if !m.mods.shift => {
                 self.context_menu(col, row);
                 return;
-            }
-            TermMouseKind::Release(TermButton::Right)
-                if !m.mods.shift && self.mouse.buttons & 4 == 0 =>
-            {
-                return
             }
             TermMouseKind::Press(b) => {
                 let now = Instant::now();
@@ -2021,6 +2019,7 @@ impl Shell {
                 MouseKind::Up(map_button(b))
             }
             TermMouseKind::Motion | TermMouseKind::Drag(_) => MouseKind::Move,
+            TermMouseKind::Leave => return, // not in the viewport
             TermMouseKind::Wheel { dx, dy } => MouseKind::Wheel { dx, dy },
         };
         let ev = MouseInput {
@@ -2032,6 +2031,24 @@ impl Shell {
             buttons: self.mouse.buttons,
         };
         self.tab().tab.mouse(&ev);
+        if !in_viewport && self.mouse.buttons == 0 {
+            self.mouse_leave();
+        }
+    }
+
+    /// The pointer went to the toolbar or out of the window.
+    fn mouse_leave(&mut self) {
+        if std::mem::take(&mut self.mouse.in_viewport) {
+            let (x, y) = self.mouse.last_pos;
+            self.tab().tab.mouse(&MouseInput {
+                kind: MouseKind::Leave,
+                x,
+                y,
+                mods: Modifiers::NONE,
+                click_count: 0,
+                buttons: 0,
+            });
+        }
     }
 
     fn overlay_click(&mut self, hit: Hit, mods: Modifiers) {
