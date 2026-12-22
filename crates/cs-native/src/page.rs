@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cs_api::Frame;
+use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::BgImage;
 use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
@@ -29,6 +30,8 @@ use crate::Decoder;
 const BLOCKING_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_SHEETS: usize = 120;
 const MAX_IMAGES: usize = 400;
+/// How often one layout may change what `@container` rules apply.
+const MAX_CONTAINER_PASSES: usize = 4;
 
 /// Requests of one page that scripts may have in flight.
 const MAX_JS_FETCHES: usize = 64;
@@ -53,6 +56,8 @@ pub(crate) struct Sheet {
     pub pending: bool,
     pub imports: Vec<usize>,
     pub is_import: bool,
+    /// The cascade layer an `@import ... layer(a.b)` puts it in.
+    pub layer: Vec<String>,
     /// The `<style>`/`<link>` element (None for `@import`ed sheets).
     pub node: Option<NodeId>,
     /// Inline text or link URL, to notice changes.
@@ -1085,6 +1090,7 @@ impl Page {
                                 pending: false,
                                 imports: Vec::new(),
                                 is_import: false,
+                                layer: Vec::new(),
                                 node: Some(n),
                                 source: css,
                                 disabled: false,
@@ -1137,6 +1143,7 @@ impl Page {
                                 pending: true,
                                 imports: Vec::new(),
                                 is_import: false,
+                                layer: Vec::new(),
                                 node: Some(n),
                                 source: key,
                                 disabled: false,
@@ -1231,12 +1238,22 @@ impl Page {
         let mut found = Vec::new();
         for r in parse_stylesheet(css) {
             match r {
-                Rule::Import { url, media } => found.push((url, cs_css::parser::to_css(&media))),
-                Rule::Style { .. } | Rule::Media { .. } | Rule::Supports { .. } => break,
-                _ => {}
+                Rule::Import {
+                    url,
+                    media,
+                    layer,
+                    supports,
+                } => {
+                    if supports.as_deref().is_none_or(supports_condition) {
+                        found.push((url, cs_css::parser::to_css(&media), layer));
+                    }
+                }
+                Rule::LayerOrder(_) if found.is_empty() => {}
+                Rule::Other => {}
+                _ => break,
             }
         }
-        for (url, media) in found {
+        for (url, media, layer) in found {
             let Ok(u) = base.join(&url) else { continue };
             if self.sheets.len() >= MAX_SHEETS {
                 break;
@@ -1245,6 +1262,13 @@ impl Page {
                 continue;
             }
             let media = (!media.trim().is_empty()).then_some(media);
+            let mut path = self.sheets[i].layer.clone();
+            match layer {
+                Some(Some(name)) => path.extend(name),
+                // no name can start like this, so nothing else is in it
+                Some(None) => path.push(format!("\0{}", self.sheets.len())),
+                None => {}
+            }
             self.sheets.push(Sheet {
                 base: u.clone(),
                 css: None,
@@ -1252,6 +1276,7 @@ impl Page {
                 pending: true,
                 imports: Vec::new(),
                 is_import: true,
+                layer: path,
                 node: None,
                 source: String::new(),
                 disabled: false,
@@ -1499,15 +1524,20 @@ impl Page {
         self.anims.values().filter_map(Player::next_due).min()
     }
 
-    fn sheet_order(&self) -> Vec<usize> {
-        fn visit(p: &Page, i: usize, out: &mut Vec<usize>, seen: &mut HashSet<usize>) {
+    /// The sheets in cascade order. One with imports comes twice: before
+    /// them with only its leading `@layer` statements (true), and after.
+    fn sheet_order(&self) -> Vec<(usize, bool)> {
+        fn visit(p: &Page, i: usize, out: &mut Vec<(usize, bool)>, seen: &mut HashSet<usize>) {
             if !seen.insert(i) {
                 return;
+            }
+            if !p.sheets[i].imports.is_empty() {
+                out.push((i, true));
             }
             for &j in &p.sheets[i].imports {
                 visit(p, j, out, seen);
             }
-            out.push(i);
+            out.push((i, false));
         }
         // top-level sheets in document order
         let pos: HashMap<NodeId, usize> = self
@@ -1540,7 +1570,7 @@ impl Page {
     fn rebuild_cascade(&mut self, media: &MediaContext) {
         self.cascade.clear_author_sheets();
         let mut hover = false;
-        for i in self.sheet_order() {
+        for (i, leading_layers_only) in self.sheet_order() {
             let s = &self.sheets[i];
             let Some(css) = &s.css else { continue };
             if !media_matches(&s.media, media) {
@@ -1548,7 +1578,12 @@ impl Page {
             }
             hover |= css.contains(":hover");
             let base = s.base.clone();
-            self.cascade.add_author_sheet(
+            let source = SheetSource {
+                layer: s.layer.clone(),
+                scope_root: s.node.and_then(|n| self.doc.parent(n)),
+                leading_layers_only,
+            };
+            self.cascade.add_sheet(
                 css,
                 &|u: &str| {
                     base.join(u)
@@ -1556,6 +1591,7 @@ impl Page {
                         .unwrap_or_else(|_| u.to_string())
                 },
                 media,
+                source,
             );
         }
         self.has_hover_rules = hover;
@@ -1614,6 +1650,42 @@ impl Page {
         self.clamp_scroll(vw, vh);
     }
 
+    /// [`Self::relayout`], and again while the sizes it gives to query
+    /// containers change what `@container` rules apply.
+    #[allow(clippy::too_many_arguments)]
+    pub fn relayout_settled(
+        &mut self,
+        state: &ElementState,
+        media: &MediaContext,
+        fetcher: &Fetcher,
+        fonts: &FontDb,
+        vw: f32,
+        vh: f32,
+    ) {
+        self.relayout(fonts, vw, vh);
+        for _ in 0..MAX_CONTAINER_PASSES {
+            let containers = match &self.styles {
+                Some(s) if !s.containers.is_empty() => &s.containers,
+                _ => return,
+            };
+            let mut left: HashSet<NodeId> = containers.iter().copied().collect();
+            let mut sizes = HashMap::with_capacity(left.len());
+            self.layout.walk(&mut |f| {
+                if let Some(n) = f.node.filter(|n| left.remove(n)) {
+                    let (b, p) = (f.border, f.padding);
+                    let w = f.rect.w - b[1] - b[3] - p[1] - p[3];
+                    let h = f.rect.h - b[0] - b[2] - p[0] - p[2];
+                    sizes.insert(n, (w.max(0.0), h.max(0.0)));
+                }
+            });
+            if !self.cascade.set_container_sizes(sizes) {
+                return;
+            }
+            self.restyle(state, media, fetcher);
+            self.relayout(fonts, vw, vh);
+        }
+    }
+
     /// Scroll the scroll container `n` to (x, y) (each clamped; a non-finite
     /// coordinate keeps its value). Returns whether it moved; a move is
     /// queued for a `scroll` event at the element.
@@ -1666,7 +1738,7 @@ impl Page {
         focus: Option<NodeId>,
         caret: Option<usize>,
         highlights: &[Rect],
-        current: Option<Rect>,
+        current: &[Rect],
     ) {
         let images = &self.images;
         let nodes = &self.img_nodes;

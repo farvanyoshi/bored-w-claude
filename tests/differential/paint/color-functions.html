@@ -1,0 +1,15 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>colour functions</title>
+<style>body{color:#c40} i{display:inline-block;width:72px;height:36px;margin:3px;background:#000}</style>
+<script>
+for (const c of ['oklch(0.7 0.15 30)', 'oklch(70% 40% 200deg)', 'oklch(0.7 0.4 140)', 'oklch(0.6 0.1 none)', 'oklab(0.6 0.1 -0.1)', 'oklab(60% 50% 20% / 50%)',
+  'lab(50% 40 -60)', 'lch(60% 50 120)', 'hwb(200 20% 30%)', 'hsl(0.5turn 60% 40% / 0.5)', 'rgb(none 128 255)', 'color(srgb 0.2 0.6 0.4)', 'color(srgb-linear 0.2 0.6 0.4)',
+  'color(display-p3 0.3 0.7 0.3)', 'color(a98-rgb 0.4 0.6 0.4)', 'color(prophoto-rgb 0.4 0.5 0.4)', 'color(rec2020 0.4 0.5 0.4)', 'color(xyz 0.3 0.4 0.3)', 'color(xyz-d50 0.3 0.4 0.3)',
+  'color-mix(in srgb, red, blue)', 'color-mix(in oklab, red, blue)', 'color-mix(in oklch, red, blue)', 'color-mix(in oklch longer hue, red, blue)', 'color-mix(in hsl, red 30%, lime)',
+  'color-mix(in lab, white 20%, navy)', 'color-mix(in lch, orange, teal 25%)', 'color-mix(in srgb, red 20%, blue 30%)', 'color-mix(in oklab, transparent, green)', 'color-mix(in srgb, currentcolor, white)',
+  'color-mix(in xyz, yellow, blue)', 'rgb(from orange b g r)', 'hsl(from red calc(h + 120) s l)', 'oklch(from teal calc(l + 0.2) c h)', 'rgb(from currentcolor r g b / 40%)', 'light-dark(#abc, #123)',
+  'oklch(calc(0.5 + 0.2) 0.1 calc(90deg * 2))'])
+  document.write(`<i style="background:${c}"></i>`);
+</script>
+<p style="color:color-mix(in srgb, currentcolor, blue);margin:4px">mixed with the parent's</p>
+<div style="width:300px;height:20px;background:linear-gradient(90deg, oklch(0.7 0.15 30), color-mix(in oklab, red, blue))"></div>
+<div style="width:300px;height:20px;margin:4px;border:4px solid oklch(0.7 0.1 250);outline:2px solid color-mix(in srgb, red, white)"></div>

@@ -310,7 +310,14 @@ pub(super) fn flush(vm: &mut Vm) {
         page.restyle(&env.state, &env.media, &env.fetcher);
     }
     if page.layout_dirty {
-        page.relayout(&env.fonts, env.vw, env.vh);
+        page.relayout_settled(
+            &env.state,
+            &env.media,
+            &env.fetcher,
+            &env.fonts,
+            env.vw,
+            env.vh,
+        );
     }
 }
 
@@ -1093,6 +1100,7 @@ fn n_query(vm: &mut Vm, c: &Call) -> JsResult {
     cs_css::selector::reset_has_budget();
     let st = state(vm);
     let d = doc(vm);
+    st.scope.set(Some(root).filter(|&n| d.is_element(n)));
     let mut found = Vec::new();
     for n in d.descendants(root).skip(1) {
         if d.is_element(n) && cs_css::selector::matches_any(&list, d, n, &st) {
@@ -1117,6 +1125,7 @@ fn n_matches(vm: &mut Vm, c: &Call) -> JsResult {
     cs_css::selector::reset_has_budget();
     let st = state(vm);
     let d = doc(vm);
+    st.scope.set(Some(n).filter(|&n| d.is_element(n)));
     Ok(Value::Bool(
         d.is_element(n) && cs_css::selector::matches_any(&list, d, n, &st),
     ))
@@ -1129,6 +1138,7 @@ fn n_closest(vm: &mut Vm, c: &Call) -> JsResult {
     cs_css::selector::reset_has_budget();
     let st = state(vm);
     let d = doc(vm);
+    st.scope.set(Some(n).filter(|&n| d.is_element(n)));
     let found = std::iter::once(n)
         .chain(d.ancestors(n))
         .find(|&x| d.is_element(x) && cs_css::selector::matches_any(&list, d, x, &st));
@@ -1838,6 +1848,16 @@ fn computed_value(
         p if side(p, "border-", "-style").is_some() => {
             kebab(cs.border_style[side(p, "border-", "-style").unwrap()])
         }
+        "container-type" => kebab(cs.container_type),
+        "container-name" => match &cs.container_names {
+            Some(names) => names.join(" "),
+            None => "none".into(),
+        },
+        p if p.starts_with("--") => cs
+            .custom
+            .get(p)
+            .map(|v| cs_css::parser::to_css(v).trim().to_string())
+            .unwrap_or_default(),
         "margin" => cs.margin.iter().map(lp_auto).collect::<Vec<_>>().join(" "),
         "padding" => cs.padding.iter().map(lp).collect::<Vec<_>>().join(" "),
         _ => String::new(),
@@ -1873,7 +1893,9 @@ fn n_computed(vm: &mut Vm, c: &Call) -> JsResult {
     let mut used = None;
     if pseudo.is_empty() {
         p.layout.walk(&mut |f| {
-            if used.is_none() && f.node == Some(n) {
+            // width and height don't apply to an inline box
+            let inline = matches!(f.kind, cs_layout::FragKind::InlineBox);
+            if used.is_none() && f.node == Some(n) && !inline {
                 used = Some((
                     [f.rect.x, f.rect.y, f.rect.w, f.rect.h],
                     f.border,

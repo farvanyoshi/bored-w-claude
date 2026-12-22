@@ -143,6 +143,9 @@ pub enum FragKind {
         text: String,
         deco: Decoration,
         text_node: Option<NodeId>,
+        /// White space in the source before this text that its line may
+        /// not show: a space, or a newline for a forced break.
+        before: Option<char>,
     },
     Image {
         node: NodeId,

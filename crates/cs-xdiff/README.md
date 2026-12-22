@@ -61,6 +61,9 @@ cargo build --release -p cellsurf
 cargo run --release -p cs-xdiff -- record --cellsurf target/release/cellsurf [FILTER]
 ```
 
+Without CEF, `node tools/xdiff-record.js FILTER...` records the same files
+with Playwright's Chromium.
+
 Recording is deterministic: two runs give identical files. Pages must be
 too: no `requestAnimationFrame` timing, timers at least 10 ms apart, no
 network, no dates from the clock.

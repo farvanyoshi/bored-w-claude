@@ -194,6 +194,7 @@ fn engine(dir: &Path) -> cs_native::NativeEngine {
             user_agent: None,
             disable_javascript: false,
             storage_dir: None,
+            cookie_file: None,
         },
         std::sync::Arc::new(|| {}),
         std::sync::Arc::new(cs_font::FontDb::reference()),

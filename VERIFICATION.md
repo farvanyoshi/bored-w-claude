@@ -34,8 +34,8 @@ Rules of the pass:
 | I | a second reading of the riskiest code, each suspicion confirmed by a failing test before any fix | done | F17 to F28, F30, all fixed |
 
 **72 findings: 12 critical, 21 major, 35 minor, 4
-documentation (F79 is not counted: it is F50, found twice). 66 are
-fixed, 1 is reduced (F77) and 5 are open (F3, F11, F43, F47, F93; F43 and F47 are
+documentation (F79 is not counted: it is F50, found twice). 67 are
+fixed, 1 is reduced (F77) and 4 are open (F3, F11, F43, F47; F43 and F47 are
 recorded with a recommendation).**
 
 Numbering: F1 to F29 were found in part 1. Part 2 used F30 to F38
@@ -147,7 +147,7 @@ a published claim is materially wrong; **minor** = wrong but contained.
 | F90 | major | positioned or translucent replaced elements (images, form controls) painted no content | fixed in `321589e` |
 | F91 | minor | a translucent box's border showed through its background | fixed in `9707692` |
 | F92 | minor | an invalid value set through `el.style` replaces the valid one | fixed with audit A4 (`CSS.supports` checks values) |
-| F93 | major | find-in-page cannot match a phrase that spans words | open |
+| F93 | major | find-in-page cannot match a phrase that spans words | fixed |
 | F94 | major | Back after an in-page link stayed at the link's target | fixed in `88fc1ff` |
 | F95 | minor | `<noscript>` text was escaped when serializing a document parsed with scripting (the specification says raw), so `&amp;` grew every round trip | fixed, found by the fuzzer (A2) |
 | F96 | minor | after an end tag popped an svg or math element the tokenizer stayed in foreign mode and kept tag-name case | fixed, found by the fuzzer (A2) |
@@ -653,9 +653,11 @@ both; these are the differences that were defects.
   replaced the valid one (Chromium keeps the valid one). `setProperty`
   now asks the CSS parser (`cs_css::cascade::supports_declaration`), as
   `CSS.supports` does. Test: `style_values_and_bounding_boxes`.
-- **Open:** F93 (find-in-page cannot
-  match a phrase that spans words, because layout makes one text fragment
-  per word).
+- **F93 (major), fixed.** Find-in-page searched each text fragment alone,
+  and layout makes one per word, so no phrase matched. It now searches the
+  joined text of each block (`cs-native/src/tab/find.rs`); layout records
+  the white space a line end drops. Floats and positioned boxes are
+  searched on their own. One match may highlight several rectangles.
 
 ### F95 to F99: found by the fuzzer (audit A2)
 All in `cs-html`; the `html` target serializes a parsed document, parses

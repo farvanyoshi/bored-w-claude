@@ -2,15 +2,18 @@
 //!
 //! * [`tokenizer`] / [`parser`]: CSS Syntax Level 3 (with nesting)
 //! * [`selector`]: Selectors Level 4 subset, specificity, matching
-//! * [`values`]: lengths with calc(), colors
+//! * [`values`], [`math`], [`color`]: lengths, math functions, colours
 //! * [`media`]: media queries and @supports
 //! * [`style`]: the computed style of an element
 //! * [`cascade`]: UA sheet, presentational hints, author sheets, inline
 //!   styles, custom properties → a [`cascade::StyleMap`]
 
 pub mod cascade;
+pub mod color;
 pub mod columns;
+pub mod effects;
 pub mod grid;
+pub mod math;
 pub mod media;
 pub mod parser;
 pub mod selector;
