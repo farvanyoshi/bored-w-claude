@@ -28,14 +28,18 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/webfont.rs` | `@font-face`: a small parser for the rules, and `WebFonts`, a page's font files, fetched when a layout first needs them |
 | `src/cors.rs` | the network policy for requests pages make themselves: mixed content, the `file:` rule, same-origin, the CORS check and preflight check, forbidden and safelisted headers, module request/response helpers |
 | `src/fetch.rs` | one script request as a state machine without I/O (`FetchPlan`): preflight, hop-by-hop redirects, credentials, what the script may see |
-| `src/js/net.rs` | natives behind `fetch` and XHR (`fetchStart`, `fetchCancel`, the blocking `fetchSync`, `formEntries`, UTF-8 and charset helpers) and `Js::fetch_done` |
+| `src/js/net.rs` | natives behind `fetch` and XHR (`fetchStart`, `fetchPull`, `fetchCollect`, `fetchCancel`, the blocking `fetchSync`, `blobUrl`, `formEntries`, `randomBytes`, UTF-8 and charset helpers) and what tells the page about its requests |
+| `src/js/requests.rs` | a page's requests under way: one thread each, which follows the `FetchPlan` and reads the body ahead of the script by at most 1 MiB |
 | `src/js/net.js` | `Headers`, `Request`, `Response`, `fetch`, `XMLHttpRequest`, `Blob`/`File`, `FormData` (multipart), `FileReader`, `TextEncoder`/`TextDecoder`, `sendBeacon`; compiled together with `dom.js` |
 | `src/js/canvas/` | the 2D canvas: `mod.rs` (the bitmap, state, shadows, limits, tainting), `ctx.rs` (the context's methods and properties, `Path2D`), `image.rs` (`drawImage`, patterns, `ImageBitmap`, `ImageData`, PNG export), `path.rs`, `text.rs`; the pixels are cs-gfx's `canvas2d` |
 | `src/js/canvas.js` | the canvas interfaces around those natives, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, `DOMPoint`; compiled together with `dom.js` |
 | `src/images.rs` | `<img>` beyond showing it: `crossorigin` requests, images outside the document (`new Image()`), `load`/`error` events, which images a canvas may read |
+| `src/js/streams.js` | the Streams Standard and the text codec streams, set up when a page first uses them |
+| `src/js/crypto.js` | `crypto.getRandomValues` and `crypto.randomUUID` |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
 | `src/tests.rs`, `src/tests/components.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
+| `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
 
@@ -56,7 +60,10 @@ containment.
 - module scripts, import maps, `import()` and `import.meta`, with CORS for
   cross-origin modules;
 - `fetch` and `XMLHttpRequest` (async and sync) with the same-origin policy,
-  CORS and preflights; `FormData`, `Blob`, `FileReader`, text codecs;
+  CORS and preflights; bodies as streams, `FormData`, `Blob`, `FileReader`,
+  text codecs; `blob:` URLs, `<a download>`;
+- the Streams Standard (byte streams included); `crypto.getRandomValues`
+  and `randomUUID`;
 - `localStorage` (persistent, shared by tabs, `storage` events) and
   `sessionStorage`; `MutationObserver`; `matchMedia` change events;
   unhandled-rejection reporting;
@@ -126,7 +133,9 @@ like every node, so scripts that make many should reuse them or use
 | the parser waiting for a blocking script | 15 s, then the script is skipped | `tab/scripting.rs` `SCRIPT_TIMEOUT` |
 | style sheets holding back the first render | 3 s | `page.rs` `BLOCKING_TIMEOUT` |
 | style sheets / images per page | 120 / 400 | `page.rs` `MAX_SHEETS`, `MAX_IMAGES` |
-| script requests in flight per page | 64 | `page.rs` `MAX_JS_FETCHES` |
+| script requests at once per page | 64; more wait, and beyond 1024 they fail (cs-net limits the connections to one server) | `js/requests.rs` |
+| a response body the script isn't reading | 1 MiB is read ahead | `js/requests.rs` `READ_AHEAD` |
+| `<a download>` at once | 10 | `tab.rs` `MAX_DOWNLOADS` |
 | a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |
 | `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |
 | a canvas | 32767 pixels a side, 32 Mpx; past them it stays blank | `js/canvas/mod.rs` `MAX_SIDE`, `MAX_PIXELS` |

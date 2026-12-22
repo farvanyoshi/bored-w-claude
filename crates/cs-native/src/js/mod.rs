@@ -23,6 +23,7 @@ mod innertext;
 pub(crate) mod modules;
 mod natives;
 mod net;
+mod requests;
 mod store;
 mod svg_dom;
 
@@ -56,6 +57,8 @@ const MAX_TIMERS_PER_PUMP: usize = 64;
 const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
 const CANVAS_JS: &str = include_str!("canvas.js");
+const STREAMS_JS: &str = include_str!("streams.js");
+const CRYPTO_JS: &str = include_str!("crypto.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -177,8 +180,11 @@ pub(crate) struct HostState {
     pub console: Rc<RefCell<Vec<(LogLevel, String)>>>,
     /// Module scripts, the import map and pending `import()`s.
     pub modules: modules::ModState,
-    /// Id of the last request a script started (`fetch`, XHR).
-    pub next_fetch: u64,
+    /// The requests scripts started (`fetch`, XHR).
+    pub requests: requests::Requests,
+    pub client: Arc<Client>,
+    /// `blob:` URLs made here, revoked when the page ends.
+    pub blob_urls: HashSet<String>,
     /// Nodes MutationObservers watch (with how many registrations), and
     /// what happened in or under them since the last delivery. Each record
     /// comes with the watched nodes it concerned when it happened: its
@@ -196,6 +202,14 @@ pub(crate) struct HostState {
     pub geometry: geometry::Geometry,
     /// The named properties of `window`, rebuilt when the document changes.
     pub window_names: natives::WindowNames,
+}
+
+impl Drop for HostState {
+    fn drop(&mut self) {
+        for url in &self.blob_urls {
+            self.client.blobs.remove(url);
+        }
+    }
 }
 
 /// Functions exported by `dom.js` that the tab calls.
@@ -224,6 +238,8 @@ struct Hooks {
     /// `(id, ok, status, statusText, url, redirected, type, headers, body)`:
     /// a script's request finished
     fetch_done: ObjRef,
+    /// `(id, kind, data)`: more of the body of a script's request
+    fetch_body: ObjRef,
     /// `()` hand recorded mutations to MutationObservers
     deliver_mutations: ObjRef,
     /// `(depth) -> depth`: queue ResizeObserver entries for targets deeper
@@ -279,13 +295,13 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         if let Some(code) = c.borrow().as_ref() {
             return Ok(code.clone());
         }
-        // dom.js is one function expression, net.js and canvas.js one
-        // function declaration each; wrapped together, dom.js can call
-        // `installNet` and `installCanvas` and nothing becomes a global of
-        // the page. The prefix shares dom.js's first line (a comment), so
-        // its line numbers stay exact; the others' follow after dom.js's.
+        // dom.js is one function expression and the other files are one
+        // function declaration each; wrapped together, dom.js can call them
+        // and nothing becomes a global of the page. The prefix shares
+        // dom.js's first line (a comment), so its line numbers stay exact;
+        // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -317,7 +333,7 @@ fn level_of(l: &str) -> LogLevel {
 impl Js {
     /// A VM with the DOM installed. Fails only if `dom.js` itself fails,
     /// which the tests rule out.
-    pub fn new() -> Result<Js, String> {
+    pub fn new(client: Arc<Client>, waker: cs_api::Waker) -> Result<Js, String> {
         if std::thread::current().name() == Some("main") {
             // the main thread has an 8 MiB stack; keep room for the shell
             kelp::stack::set_limit(4 << 20);
@@ -355,7 +371,9 @@ impl Js {
             wanted: HashMap::new(),
             console: console.clone(),
             modules: modules::ModState::default(),
-            next_fetch: 0,
+            requests: requests::Requests::new(client.clone(), waker),
+            client,
+            blob_urls: HashSet::new(),
             observed: HashMap::new(),
             mutations: Vec::new(),
             mutations_lost: false,
@@ -395,6 +413,7 @@ impl Js {
             popstate: get("popstate")?,
             hover: get("hover")?,
             fetch_done: get("fetchDone")?,
+            fetch_body: get("fetchBody")?,
             deliver_mutations: get("deliverMutations")?,
             gather_resizes: get("gatherResizes")?,
             gather_intersections: get("gatherIntersections")?,
