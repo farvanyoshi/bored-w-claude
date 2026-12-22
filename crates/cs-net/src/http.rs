@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -14,6 +14,7 @@ use crate::cache::{self, Cache, CacheMode};
 use crate::cookies::CookieJar;
 use crate::h2;
 use crate::proxy::{ProxyAddr, ProxyConfig};
+use crate::space::{blocked_port, Space};
 use crate::url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +30,8 @@ pub enum ErrorKind {
     Unsupported,
     NotFound,
     TooLarge,
+    /// Not allowed, whatever the server would say.
+    Blocked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +108,10 @@ pub struct Request {
     /// The origin of the page the request is for, whose cached responses it
     /// may use; `None` for a page itself (each origin has its own).
     pub partition: Option<String>,
+    /// Where the page came from that the request is for: it can't reach a
+    /// more private address (see [`crate::space`]). `None` for an address
+    /// the user goes to.
+    pub from: Option<Space>,
 }
 
 impl Request {
@@ -119,6 +126,7 @@ impl Request {
             cookie_origin: None,
             cache: CacheMode::Default,
             partition: None,
+            from: None,
         }
     }
 
@@ -170,6 +178,9 @@ pub struct Response {
     pub headers: Headers,
     pub body: Vec<u8>,
     pub redirected: bool,
+    /// Where it came from: this computer for a file, and the internet when
+    /// a proxy fetched it and the host's name doesn't tell.
+    pub space: Space,
 }
 
 impl Response {
@@ -238,15 +249,17 @@ struct Conn {
     pos: usize,
     /// When it was last put in the pool.
     since: Instant,
+    space: Space,
 }
 
 impl Conn {
-    fn new(stream: Stream) -> Conn {
+    fn new(stream: Stream, space: Space) -> Conn {
         Conn {
             stream,
             buf: Vec::with_capacity(16 * 1024),
             pos: 0,
             since: Instant::now(),
+            space,
         }
     }
 
@@ -364,7 +377,7 @@ struct Host {
     idle: Vec<Conn>,
     /// HTTP/1.1 connections in use or being made.
     active: usize,
-    h2: Option<Arc<h2::Connection>>,
+    h2: Option<(Arc<h2::Connection>, Space)>,
     /// The first connection is being made: it will tell which protocol the
     /// server speaks.
     asking: bool,
@@ -384,6 +397,7 @@ enum Link<'a> {
     Http2 {
         conn: Arc<h2::Connection>,
         reused: bool,
+        space: Space,
     },
 }
 
@@ -408,6 +422,7 @@ impl Drop for Slot<'_> {
 
 /// A response as it came, before its content coding is undone.
 struct Raw {
+    space: Space,
     status: u16,
     status_text: String,
     headers: Headers,
@@ -422,12 +437,14 @@ pub struct Client {
     freed: Condvar,
     pub cache: Mutex<Cache>,
     pub cookies: Arc<Mutex<CookieJar>>,
-    proxy: ProxyConfig,
+    pub proxy: ProxyConfig,
     pub user_agent: String,
     pub timeout: Duration,
     pub max_body: usize,
     /// Instead of the system's certificates (tests).
     pub tls: Option<Arc<rustls::ClientConfig>>,
+    /// Addresses of names, looked up before asking DNS (tests).
+    pub names: HashMap<String, IpAddr>,
     /// Speak HTTP/2 to `http:` servers too, unasked (tests).
     pub h2_cleartext: bool,
 }
@@ -453,6 +470,7 @@ impl Client {
             timeout: Duration::from_secs(30),
             max_body: 256 << 20,
             tls: None,
+            names: HashMap::new(),
             h2_cleartext: false,
         }
     }
@@ -539,6 +557,7 @@ impl Client {
                 )]),
                 body: Vec::new(),
                 redirected: false,
+                space: Space::Public,
             }),
             other => Err(NetError::new(
                 ErrorKind::Unsupported,
@@ -547,14 +566,21 @@ impl Client {
         }
     }
 
-    fn connect<'a>(&self, url: &Url, slot: Slot<'a>, h2: bool) -> Result<Link<'a>, NetError> {
+    fn connect<'a>(
+        &self,
+        url: &Url,
+        slot: Slot<'a>,
+        h2: bool,
+        from: Option<Space>,
+    ) -> Result<Link<'a>, NetError> {
         let host = url.host_str().trim_matches(['[', ']']).to_string();
         let port = url.port_or_default().unwrap_or(80);
         let proxy = self.proxy.for_url(&url.scheme, url.host_str());
-        let mut tcp = match proxy {
-            Some((p, true)) => self.tunnel(p, &host, port)?,
-            Some((p, false)) => self.tcp(&p.host, p.port)?,
-            None => self.tcp(&host, port)?,
+        let named = Space::of_host(url.host_str()).unwrap_or_default();
+        let (mut tcp, space) = match proxy {
+            Some((p, true)) => (self.tunnel(p, &host, port)?, named),
+            Some((p, false)) => (self.tcp(&p.host, p.port, None)?.0, named),
+            None => self.tcp(&host, port, from)?,
         };
         let mut tls = None;
         let mut speaks_h2 = self.h2_cleartext;
@@ -580,11 +606,12 @@ impl Client {
             let conn =
                 h2::Connection::start(tcp, tls, self.max_body, self.timeout).map_err(io_err)?;
             if let Some(h) = crate::lock(&self.hosts).get_mut(&slot.key) {
-                h.h2 = Some(conn.clone());
+                h.h2 = Some((conn.clone(), space));
             }
             return Ok(Link::Http2 {
                 conn,
                 reused: false,
+                space,
             });
         }
         let stream = match tls {
@@ -597,7 +624,7 @@ impl Client {
         }
         self.freed.notify_all();
         Ok(Link::Http1 {
-            conn: Conn::new(stream),
+            conn: Conn::new(stream, space),
             reused: false,
             _slot: slot,
         })
@@ -605,18 +632,25 @@ impl Client {
 
     /// A connection for a request to `url`: a shared HTTP/2 one, an idle
     /// one (unless `fresh`), or a new one once there is room for it.
-    fn link(&self, key: &PoolKey, url: &Url, fresh: bool) -> Result<Link<'_>, NetError> {
+    fn link(
+        &self,
+        key: &PoolKey,
+        url: &Url,
+        fresh: bool,
+        from: Option<Space>,
+    ) -> Result<Link<'_>, NetError> {
         let started = Instant::now();
         let mut hosts = crate::lock(&self.hosts);
         loop {
             let h = hosts.entry(key.clone()).or_default();
-            if h.h2.as_ref().is_some_and(|c| !c.usable()) {
+            if h.h2.as_ref().is_some_and(|(c, _)| !c.usable()) {
                 h.h2 = None;
             }
-            if let Some(conn) = &h.h2 {
+            if let Some((conn, space)) = &h.h2 {
                 return Ok(Link::Http2 {
                     conn: conn.clone(),
                     reused: true,
+                    space: *space,
                 });
             }
             let idle = if fresh { None } else { h.idle.pop() };
@@ -647,7 +681,7 @@ impl Client {
                     reused: true,
                     _slot: slot,
                 }),
-                None => self.connect(url, slot, h2),
+                None => self.connect(url, slot, h2, from),
             };
         }
     }
@@ -663,7 +697,7 @@ impl Client {
         }
         hosts.retain(|_, h| {
             h.idle.retain(|c| c.since.elapsed() < IDLE);
-            if h.h2.as_ref().is_some_and(|c| !c.usable()) {
+            if h.h2.as_ref().is_some_and(|(c, _)| !c.usable()) {
                 h.h2 = None;
             }
             // (what is known about a server's protocol is worth keeping,
@@ -672,11 +706,21 @@ impl Client {
         });
     }
 
-    fn tcp(&self, host: &str, port: u16) -> Result<TcpStream, NetError> {
-        let addrs: Vec<_> = (host, port)
-            .to_socket_addrs()
-            .map_err(|e| NetError::new(ErrorKind::Dns, format!("{host}: {e}")))?
-            .collect();
+    /// Connect to `host`, but to none of its addresses that a page `from`
+    /// somewhere may not reach.
+    fn tcp(
+        &self,
+        host: &str,
+        port: u16,
+        from: Option<Space>,
+    ) -> Result<(TcpStream, Space), NetError> {
+        let addrs: Vec<_> = match self.names.get(host) {
+            Some(ip) => vec![(*ip, port).into()],
+            None => (host, port)
+                .to_socket_addrs()
+                .map_err(|e| NetError::new(ErrorKind::Dns, format!("{host}: {e}")))?
+                .collect(),
+        };
         if addrs.is_empty() {
             return Err(NetError::new(
                 ErrorKind::Dns,
@@ -685,28 +729,30 @@ impl Client {
         }
         let mut last = None;
         for a in addrs {
+            let space = Space::of(a.ip());
+            if let Err(e) = may_reach(from, space, host) {
+                last = Some(e);
+                continue;
+            }
             match TcpStream::connect_timeout(&a, Duration::from_secs(15)) {
                 Ok(s) => {
                     let _ = s.set_read_timeout(Some(self.timeout));
                     let _ = s.set_write_timeout(Some(self.timeout));
                     let _ = s.set_nodelay(true);
-                    return Ok(s);
+                    return Ok((s, space));
                 }
-                Err(e) => last = Some(e),
+                Err(e) => {
+                    let e = format!("{host}:{port}: {e}");
+                    last = Some(NetError::new(ErrorKind::Connect, e));
+                }
             }
         }
-        Err(NetError::new(
-            ErrorKind::Connect,
-            format!(
-                "{host}:{port}: {}",
-                last.map(|e| e.to_string()).unwrap_or_default()
-            ),
-        ))
+        Err(last.unwrap_or_else(|| NetError::new(ErrorKind::Connect, host)))
     }
 
     /// Open a CONNECT tunnel through an HTTP proxy.
     fn tunnel(&self, p: &ProxyAddr, host: &str, port: u16) -> Result<TcpStream, NetError> {
-        let mut s = self.tcp(&p.host, p.port)?;
+        let mut s = self.tcp(&p.host, p.port, None)?.0;
         let target = if host.contains(':') {
             format!("[{host}]:{port}")
         } else {
@@ -751,17 +797,28 @@ impl Client {
     fn http(&self, req: &Request) -> Result<Response, NetError> {
         let mut headers = self.request_headers(req);
         let url = req.url.without_fragment().to_string();
-        let answer = |status, status_text, headers, body| Response {
+        if let Some(space) = Space::of_host(req.url.host_str()) {
+            may_reach(req.from, space, req.url.host_str())?;
+        }
+        let port = req.url.port_or_default().unwrap_or(0);
+        if blocked_port(port) {
+            let why = format!("{}: port {port} is not for web pages", req.url.host_str());
+            return Err(NetError::new(ErrorKind::Blocked, why));
+        }
+        let answer = |status, status_text, headers, body, space| Response {
             url: req.url.clone(),
             status,
             status_text,
             headers,
             body,
             redirected: false,
+            space,
         };
         let stored = |e: &cache::Entry| {
             let body = e.body.to_vec();
-            answer(e.status, e.status_text.clone(), e.headers.clone(), body)
+            may_reach(req.from, e.space, req.url.host_str())?;
+            let (text, headers) = (e.status_text.clone(), e.headers.clone());
+            Ok(answer(e.status, text, headers, body, e.space))
         };
 
         let mode = cache_mode(req);
@@ -776,7 +833,7 @@ impl Client {
             if let Some(e) = &old {
                 let any_age = matches!(mode, CacheMode::ForceCache | CacheMode::OnlyIfCached);
                 if any_age || mode == CacheMode::Default && e.is_fresh(SystemTime::now()) {
-                    return Ok(stored(e));
+                    return stored(e);
                 }
             }
         }
@@ -799,6 +856,7 @@ impl Client {
 
         let asked = SystemTime::now();
         let raw = self.exchange(req, &headers)?;
+        let space = raw.space;
         if req.cookies_allowed() {
             let mut jar = crate::lock(&self.cookies);
             for sc in raw.headers.get_all("set-cookie") {
@@ -822,6 +880,7 @@ impl Client {
                 &status_text,
                 &headers,
                 body.clone(),
+                space,
                 asked,
                 SystemTime::now(),
             );
@@ -836,7 +895,7 @@ impl Client {
             crate::lock(&self.cache).invalidate(&key.url);
         }
         let body = Arc::try_unwrap(body).unwrap_or_else(|b| b.to_vec());
-        Ok(answer(status, status_text, headers, body))
+        Ok(answer(status, status_text, headers, body, space))
     }
 
     /// Every header of a request but those of the connection.
@@ -890,7 +949,15 @@ impl Client {
         let mut fresh = false;
         let mut last = NetError::new(ErrorKind::Io, "request failed");
         for _ in 0..3 {
-            match self.link(&key, url, fresh)? {
+            let link = self.link(&key, url, fresh, req.from)?;
+            // (one that was made for somebody else)
+            let (Link::Http1 {
+                conn: Conn { space, .. },
+                ..
+            }
+            | Link::Http2 { space, .. }) = &link;
+            may_reach(req.from, *space, url.host_str())?;
+            match link {
                 Link::Http1 {
                     mut conn,
                     reused,
@@ -914,10 +981,15 @@ impl Client {
                     }
                     Err((e, _)) => return Err(e),
                 },
-                Link::Http2 { conn, reused } => {
+                Link::Http2 {
+                    conn,
+                    reused,
+                    space,
+                } => {
                     match conn.request(&h2_headers(req, headers), &req.body, req.method == "HEAD") {
                         Ok(a) => {
                             return Ok(Raw {
+                                space,
                                 status: a.status,
                                 status_text: String::new(),
                                 headers: a.headers,
@@ -1076,6 +1148,7 @@ impl Client {
             }
         }
         let raw = Raw {
+            space: conn.space,
             status,
             status_text,
             headers,
@@ -1090,9 +1163,21 @@ impl Drop for Client {
         // their reading threads would hold on to them
         for h in crate::lock(&self.hosts).values() {
             if let Some(c) = &h.h2 {
-                c.close();
+                c.0.close();
             }
         }
+    }
+}
+
+/// May a page `from` somewhere load something of `host`, which is in
+/// `space`? (`None`: it is the user who goes there.)
+fn may_reach(from: Option<Space>, space: Space, host: &str) -> Result<(), NetError> {
+    match from {
+        Some(from) if space > from => Err(NetError::new(
+            ErrorKind::Blocked,
+            format!("a page from {from} may not reach {host} on {space}"),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -1273,6 +1358,7 @@ fn load_file(url: &Url, max_body: usize) -> Result<Response, NetError> {
             )]),
             body: html.into_bytes(),
             redirected: false,
+            space: Space::Loopback,
         });
     }
     // read at most the limit, even if the file grows meanwhile
@@ -1296,6 +1382,7 @@ fn load_file(url: &Url, max_body: usize) -> Result<Response, NetError> {
         )]),
         body,
         redirected: false,
+        space: Space::Loopback,
     })
 }
 

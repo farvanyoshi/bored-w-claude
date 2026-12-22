@@ -10,6 +10,7 @@
 //! * [`charset`]: UTF-8 / UTF-16 / windows-1252 / ISO-8859-15 decoding and
 //!   sniffing
 //! * [`fetch`]: background worker pool
+//! * [`space`]: the internet, the local network and this computer kept apart
 //! * [`download`]: naming and writing downloaded files
 //!
 //! TLS is the one part delegated to a library (`rustls`); root
@@ -25,11 +26,13 @@ mod h2;
 pub mod hpack;
 pub mod http;
 pub mod proxy;
+pub mod space;
 pub mod tls;
 pub mod url;
 
 pub use cache::CacheMode;
 pub use http::{Client, Headers, NetError, Request, Response};
+pub use space::Space;
 pub use url::Url;
 
 /// Lock `m` even if a thread panicked while it held the lock. What these

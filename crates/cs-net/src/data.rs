@@ -43,6 +43,7 @@ pub fn load_data_url(url: &Url) -> Result<Response, NetError> {
         raw
     };
     Ok(Response {
+        space: crate::Space::Public,
         url: url.clone(),
         status: 200,
         status_text: "OK".into(),

@@ -155,6 +155,7 @@ mod tests {
             headers,
             body: Vec::new(),
             redirected: false,
+            space: crate::Space::Public,
         }
     }
 

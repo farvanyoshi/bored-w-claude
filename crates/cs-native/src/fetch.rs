@@ -393,6 +393,7 @@ mod tests {
             ),
             body: b"body".to_vec(),
             redirected: false,
+            space: cs_net::Space::Public,
         })
     }
 

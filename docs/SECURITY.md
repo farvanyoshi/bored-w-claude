@@ -43,6 +43,10 @@ terminal emulator, and a hostile certificate authority.
 - **The profile is private:** `~/.cellsurf` is 0700, temporary profiles come
   from `mkdtemp`, and the history has limits (`cellsurf/src/paths.rs`,
   `shell/store.rs`).
+- **The internet is kept out of the local network** (`cs-net/src/space.rs`):
+  the address connected to is judged, not its name, on every redirect, kept
+  connection and cached copy. Ports of mail, chat and similar services are
+  refused. Chromium has the same rule, and cellsurf grants no exceptions.
 - **TLS is always verified**, against the system's certificates.
 - **Memory safety:** `kelp` forbids `unsafe`. The rest of the native engine
   has none, apart from the counting allocator (`cs-mem`).
@@ -57,7 +61,8 @@ unit tests next to the code, and the terminal tests in
 
 Found in the audit of 2026-12-22 and not fixed yet, worst first:
 
-1. A web page can reach services on this computer and the local network.
+1. In the native engine a web page can reach services on this computer and
+   the local network (`Request.from` is not set yet).
 2. Cookies: no public-suffix list, `SameSite` or name prefixes; plain HTTP
    and scripts can replace protected cookies.
 3. No HSTS, no Content-Security-Policy.

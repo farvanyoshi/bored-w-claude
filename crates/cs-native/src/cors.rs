@@ -451,6 +451,7 @@ mod tests {
             ),
             body: b"export default 1".to_vec(),
             redirected: false,
+            space: cs_net::Space::Public,
         }
     }
 
