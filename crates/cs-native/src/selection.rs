@@ -477,6 +477,19 @@ impl Flow {
         }
     }
 
+    /// The document's point for `i`: before the character after it, where
+    /// a selection starts.
+    pub fn point_after(&self, i: usize) -> Point {
+        match self.items.get(i) {
+            Some(it) if it.is_content() => it.at(),
+            _ => self.point(i),
+        }
+    }
+
+    pub fn first_stop(&self) -> usize {
+        self.settle(0)
+    }
+
     /// The next place for a caret after `i`.
     fn next_stop(&self, i: usize) -> Option<usize> {
         (i + 1..=self.items.len()).find(|&j| self.is_stop(j))
@@ -1072,11 +1085,7 @@ impl<'a> Places<'a> {
 
     /// The top left corner of an element's content in the document.
     fn corner(&self, n: NodeId) -> Option<(f32, f32)> {
-        let mut at = None;
-        find_corner(self.layout.root.as_ref()?, n, None, false, &mut at);
-        let (x, y, fixed) = at?;
-        let (sx, sy) = if fixed { self.scroll } else { (0.0, 0.0) };
-        Some((x + sx, y + sy))
+        corner(self.layout, self.scroll, n)
     }
 
     /// Move a caret at `i` of `flow`. `goal` keeps the column of a caret
@@ -1276,7 +1285,16 @@ pub(crate) fn block_of(doc: &Document, styles: &StyleMap, n: NodeId) -> NodeId {
         .unwrap_or(n)
 }
 
-/// Where the top left corner of the content of `n` shows.
+/// The top left corner of the content of `n` in the document scrolled by
+/// `scroll`.
+pub(crate) fn corner(layout: &LayoutResult, scroll: (f32, f32), n: NodeId) -> Option<(f32, f32)> {
+    let mut at = None;
+    find_corner(layout.root.as_ref()?, n, None, false, &mut at);
+    let (x, y, fixed) = at?;
+    let (sx, sy) = if fixed { scroll } else { (0.0, 0.0) };
+    Some((x + sx, y + sy))
+}
+
 fn find_corner(
     f: &Fragment,
     n: NodeId,
@@ -1293,7 +1311,7 @@ fn find_corner(
         Xf::Degenerate => return,
         Xf::M(t) => Some(m.map_or(t, |a| a.mul(&t))),
     };
-    if f.node == Some(n) && matches!(f.kind, FragKind::Box) {
+    if f.node == Some(n) && matches!(f.kind, FragKind::Box | FragKind::Control(_)) {
         let b = f.content_box();
         let (x, y) = m.map_or((b.x, b.y), |m| m.apply(b.x, b.y));
         *out = Some((x, y, fixed));
@@ -1319,6 +1337,24 @@ pub(crate) fn point_at(page: &Page, x: f32, y: f32) -> Option<Point> {
         return Some(places.nearest_in_host(x, y, hit, host));
     }
     places.nearest(x, y, hit, page.doc.body()?)
+}
+
+/// Where the first text that shows in a viewport of `size` starts.
+pub(crate) fn first_shown(page: &Page, size: (f32, f32)) -> Option<Point> {
+    let places = Places::new(page)?;
+    let view = Rect::new(page.scroll_x, page.scroll_y, size.0, size.1);
+    let shows = |p: &&Piece| {
+        let r = p.out(p.f.rect);
+        let clipped = p.clip.is_some_and(|c| !c.intersects(&r));
+        matches!(p.f.kind, FragKind::Text { .. })
+            && !clipped
+            && (p.fixed || r.y >= view.y - 1.0 && r.bottom() <= view.bottom() + 1.0)
+            && p.f.style.user_select != UserSelect::None
+    };
+    let first = places.pieces.iter().find(shows)?;
+    let r = first.out(first.f.rect);
+    let hit = places.node(first);
+    places.nearest(r.x + 0.5, r.y + r.h / 2.0, Some(hit), hit)
 }
 
 /// Move a caret from `p` (see [`Places::step`]); in editable content it

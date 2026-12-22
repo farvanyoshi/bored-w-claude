@@ -4,6 +4,7 @@
 //! events first and the default actions run only when they aren't
 //! prevented; [`scripting`] runs the page's scripts.
 
+mod editing;
 mod find;
 mod frames;
 mod scripting;
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use cs_api::{
     CursorShape, DialogResponse, DownloadInfo, Frame, FrameGuard, HintKind, HintTarget, Key,
-    KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, TextCells,
+    KeyInput, Modifiers, Motion, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, TextCells,
     TextRun, Viewport,
 };
 use cs_css::{ElementState, MediaContext};
@@ -109,7 +110,7 @@ pub(crate) struct TabCore {
     cursor: CursorShape,
     focus: Option<NodeId>,
     editable: bool,
-    caret: usize,
+    selecting: editing::Selecting,
     pressed: Option<NodeId>,
     /// Where the left button last went down: keys scroll the scroll
     /// container around it.
@@ -268,7 +269,7 @@ impl TabCore {
             cursor: CursorShape::Default,
             focus: None,
             editable: false,
-            caret: 0,
+            selecting: Default::default(),
             pressed: None,
             scroll_anchor: None,
             find_query: String::new(),
@@ -926,8 +927,10 @@ impl TabCore {
                 }
             }
         }
+        self.drag_scroll();
         self.pump_frames();
         self.tick_anims();
+        self.notice_selection();
         self.render();
         self.record_steps();
         if let Some(p) = self.page.as_mut() {
@@ -938,7 +941,7 @@ impl TabCore {
     }
 
     pub fn next_wakeup(&self) -> Option<Instant> {
-        let mut t = self.frames_wakeup();
+        let mut t = self.frames_wakeup().into_iter().chain(self.selecting_wakeup()).min();
         let Some(p) = self.page.as_ref() else {
             return t;
         };
@@ -1028,6 +1031,9 @@ impl TabCore {
         let ready = !self.is_hidden() && self.lay_out();
         if ready && self.pump_observers() {
             self.lay_out();
+        }
+        if ready {
+            self.follow_caret();
         }
         self.sync_frames();
         self.pump_kids();
@@ -1306,7 +1312,7 @@ impl TabCore {
             _ => {
                 if self.link_element(n).is_some() {
                     CursorShape::Pointer
-                } else if self.is_text_control(n) {
+                } else if self.is_text_control(n) || p.doc.text(n).is_some() {
                     CursorShape::Text
                 } else {
                     CursorShape::Default
@@ -1354,9 +1360,9 @@ impl TabCore {
         };
         self.focus = n;
         self.focus_value = n.map(|f| self.value_of(f));
-        let editable = n.map(|n| self.is_text_control(n)).unwrap_or(false);
+        let editable = n.is_some_and(|n| self.takes_text(n));
         if let Some(f) = n {
-            self.caret = self.value_of(f).len();
+            self.focus_selection(f);
         }
         if editable != self.editable {
             self.editable = editable;
@@ -1433,6 +1439,9 @@ impl TabCore {
                 if old_t != new_t && hover_types.iter().any(|t| self.js_wants(t)) {
                     self.js_task(|js| js.hover(old_t, new_t, cx, cy, mods));
                 }
+                if ev.buttons & 1 != 0 {
+                    self.drag_text(ev.x, ev.y);
+                }
                 if let Some(t) = new_t {
                     if ev.kind == MouseKind::Move
                         && (self.js_wants("mousemove") || self.js_wants("pointermove"))
@@ -1475,9 +1484,7 @@ impl TabCore {
                     if ok {
                         let f = h.and_then(|n| self.focusable_ancestor(n));
                         self.set_focus(f);
-                        if let (Some(f), true) = (f, self.editable) {
-                            self.place_caret(f, ev.x);
-                        }
+                        self.press_text(h, ev);
                     }
                 }
             }
@@ -1505,7 +1512,10 @@ impl TabCore {
                 }
                 match b {
                     MouseButton::Left => {
-                        let pressed = self.pressed.take();
+                        // (selecting the text of a link doesn't follow it)
+                        let selected = self.release_text();
+                        let link = h.is_some_and(|h| self.link_element(h).is_some());
+                        let pressed = self.pressed.take().filter(|_| !(selected && link));
                         if let (Some(h), Some(p), Some(t)) = (h, pressed, t) {
                             let same = h == p
                                 || self.link_element(h).is_some()
@@ -1603,6 +1613,9 @@ impl TabCore {
             MouseKind::Move => {
                 let h = self.hit(ev.x, ev.y);
                 self.set_hover(h);
+                if ev.buttons & 1 != 0 {
+                    self.drag_text(ev.x, ev.y);
+                }
             }
             MouseKind::Leave => self.set_hover(None),
             MouseKind::Down(MouseButton::Left) => {
@@ -1611,13 +1624,13 @@ impl TabCore {
                 self.scroll_anchor = h;
                 let f = h.and_then(|n| self.focusable_ancestor(n));
                 self.set_focus(f);
-                if let (Some(f), true) = (f, self.editable) {
-                    self.place_caret(f, ev.x);
-                }
+                self.press_text(h, ev);
             }
             MouseKind::Up(MouseButton::Left) => {
                 let h = self.hit(ev.x, ev.y);
-                let pressed = self.pressed.take();
+                let selected = self.release_text();
+                let link = h.is_some_and(|h| self.link_element(h).is_some());
+                let pressed = self.pressed.take().filter(|_| !(selected && link));
                 if let (Some(h), Some(p)) = (h, pressed) {
                     let same = h == p
                         || self.link_element(h).is_some()
@@ -1649,55 +1662,21 @@ impl TabCore {
         }
     }
 
-    /// Put the caret of a text control under device x.
-    fn place_caret(&mut self, n: NodeId, x: f32) {
-        let s = self.scale();
-        let v = self.value_of(n);
-        let fonts = self.fonts();
-        let Some(p) = self.page.as_mut() else { return };
-        let fonts = p.fonts.db(&fonts);
-        let Some(style) = p.styles.as_ref().and_then(|st| st.get(n)).cloned() else {
-            return;
-        };
-        let mut left = None;
-        p.layout.walk(&mut |f| {
-            if f.node == Some(n) && left.is_none() {
-                left = Some(f.rect.x + f.border[3] + f.padding[3]);
-            }
-        });
-        let Some(left) = left else { return };
-        let target = x / s + p.scroll_x - left;
-        let spec = cs_font::FontSpec {
-            families: (*style.font_family).clone(),
-            size: style.font_size,
-            weight: style.font_weight,
-            italic: style.italic,
-        };
-        let mut best = v.len();
-        for (i, _) in v.char_indices().chain(std::iter::once((v.len(), ' '))) {
-            if fonts.measure(&v[..i], &spec) > target {
-                best = i;
-                let prev = v[..i].char_indices().last().map(|(j, _)| j).unwrap_or(0);
-                let wp = fonts.measure(&v[..prev], &spec);
-                let wi = fonts.measure(&v[..i], &spec);
-                if target - wp < wi - target {
-                    best = prev;
-                }
-                break;
-            }
-        }
-        self.caret = best;
-        self.mark_paint();
-    }
-
     /// Scroll by (dx, dy) starting at `n`: the innermost scroll container
     /// around it that the user can scroll and that can still move that
     /// way, else the page.
     fn scroll_from(&mut self, n: Option<NodeId>, dx: f32, dy: f32) {
         let mut moved = None;
+        let fonts = self.fonts();
         if let Some(p) = self.page.as_mut() {
             let mut c = n;
             while let Some(x) = c {
+                if p.doc.is(x, "textarea") {
+                    let fonts = p.fonts.current().unwrap_or(fonts.clone());
+                    if crate::fields::scroll(p, &fonts, x, dx, dy) {
+                        return;
+                    }
+                }
                 if let Some(i) = p.layout.scroll_info(x) {
                     let can = |user: bool, d: f32, at: f32, max: f32| {
                         user && ((d > 0.0 && at < max - 0.5) || (d < 0.0 && at > 0.5))
@@ -2186,101 +2165,6 @@ impl TabCore {
         p.paint_dirty = true;
     }
 
-    fn edit_key(&mut self, k: &KeyInput) -> bool {
-        let Some(f) = self.focus else { return false };
-        if !self.is_text_control(f) {
-            return false;
-        }
-        let textarea = self
-            .page
-            .as_ref()
-            .map(|p| p.doc.is(f, "textarea"))
-            .unwrap_or(false);
-        let mut v = self.value_of(f);
-        let mut c = self.caret.min(v.len());
-        while !v.is_char_boundary(c) {
-            c -= 1;
-        }
-        let prev = |s: &str, i: usize| s[..i].char_indices().last().map(|(j, _)| j).unwrap_or(0);
-        let next = |s: &str, i: usize| {
-            s[i..]
-                .chars()
-                .next()
-                .map(|ch| i + ch.len_utf8())
-                .unwrap_or(i)
-        };
-        let ctrl = k.mods.ctrl;
-        match k.key {
-            Key::Char(ch) if !ctrl && !k.mods.alt && !k.mods.meta => {
-                let max = self
-                    .page
-                    .as_ref()
-                    .and_then(|p| p.doc.attr(f, "maxlength"))
-                    .and_then(|m| m.parse::<usize>().ok());
-                if max.map(|m| v.chars().count() >= m).unwrap_or(false) {
-                    return true;
-                }
-                v.insert(c, ch);
-                c += ch.len_utf8();
-            }
-            Key::Char('a') if ctrl => c = 0,
-            Key::Char('e') if ctrl => c = v.len(),
-            Key::Char('u') if ctrl => {
-                v.replace_range(..c, "");
-                c = 0;
-            }
-            Key::Char('k') if ctrl => v.truncate(c),
-            Key::Char('w') if ctrl => {
-                let t = v[..c].trim_end();
-                let start = t
-                    .rfind(|ch: char| ch.is_whitespace())
-                    .map(|i| i + 1)
-                    .unwrap_or(0);
-                v.replace_range(start..c, "");
-                c = start;
-            }
-            Key::Backspace => {
-                if c > 0 {
-                    let p = prev(&v, c);
-                    v.replace_range(p..c, "");
-                    c = p;
-                }
-            }
-            Key::Delete => {
-                if c < v.len() {
-                    let nx = next(&v, c);
-                    v.replace_range(c..nx, "");
-                }
-            }
-            Key::Left => c = prev(&v, c),
-            Key::Right => c = next(&v, c),
-            Key::Home => c = 0,
-            Key::End => c = v.len(),
-            Key::Enter => {
-                if textarea {
-                    v.insert(c, '\n');
-                    c += 1;
-                } else {
-                    let form = self.form_of(f);
-                    self.request_submit(form, None);
-                    return true;
-                }
-            }
-            Key::Tab => {
-                self.focus_step(true);
-                return true;
-            }
-            Key::BackTab => {
-                self.focus_step(false);
-                return true;
-            }
-            _ => return false,
-        }
-        self.caret = c;
-        self.set_value(f, v);
-        true
-    }
-
     pub fn key(&mut self, k: &KeyInput) {
         if self.page.is_none() || self.key_in_frame(k) {
             return;
@@ -2305,27 +2189,13 @@ impl TabCore {
                     .js_task(|js| js.key(target, "keypress", &key, &code, mods))
                     .unwrap_or(true));
         if ok {
-            let edited = self.focus.filter(|&f| self.is_text_control(f));
-            let before = edited.map(|f| self.value_of(f));
             self.key_default(k);
-            if let (Some(f), Some(before)) = (edited, before) {
-                if self.page.is_some() && self.value_of(f) != before {
-                    let (data, ty) = match k.key {
-                        Key::Char(c) if printable => (Some(c.to_string()), "insertText"),
-                        Key::Enter => (None, "insertLineBreak"),
-                        Key::Backspace => (None, "deleteContentBackward"),
-                        Key::Delete => (None, "deleteContentForward"),
-                        _ => (None, "insertText"),
-                    };
-                    self.js_task(|js| js.input(f, data.as_deref(), ty));
-                }
-            }
         }
         self.js_task(|js| js.key(target, "keyup", &key, &code, mods));
     }
 
     fn key_default(&mut self, k: &KeyInput) {
-        if self.edit_key(k) {
+        if self.text_key(k) {
             return;
         }
         let (_, vh) = self.css_size();
@@ -2387,31 +2257,7 @@ impl TabCore {
             return;
         }
         self.touch();
-        let Some(f) = self.focus else { return };
-        if !self.is_text_control(f) {
-            return;
-        }
-        let textarea = self
-            .page
-            .as_ref()
-            .map(|p| p.doc.is(f, "textarea"))
-            .unwrap_or(false);
-        let text: String = if textarea {
-            text.replace("\r\n", "\n")
-        } else {
-            text.replace(['\r', '\n'], " ")
-        };
-        let mut v = self.value_of(f);
-        let mut c = self.caret.min(v.len());
-        while !v.is_char_boundary(c) {
-            c -= 1;
-        }
-        v.insert_str(c, &text);
-        self.caret = c + text.len();
-        self.set_value(f, v);
-        if self.js_on() {
-            self.js_task(|js| js.input(f, Some(&text), "insertFromPaste"));
-        }
+        self.paste(text);
     }
 
     fn scroll_edge(&mut self, bottom: bool) {
@@ -2957,6 +2803,24 @@ impl Tab for NativeTab {
 
     fn insert_text(&mut self, text: &str) {
         self.core.borrow_mut().contained(|c| c.insert_text(text));
+    }
+
+    fn selected_text(&self) -> String {
+        self.core.borrow().selected_text()
+    }
+
+    fn caret_mode(&mut self, on: bool) {
+        self.core.borrow_mut().contained(|c| c.caret_mode(on));
+    }
+
+    fn move_caret(&mut self, by: Motion, forward: bool, extend: bool) {
+        self.core
+            .borrow_mut()
+            .contained(|c| c.move_caret(by, forward, extend));
+    }
+
+    fn clear_selection(&mut self) {
+        self.core.borrow_mut().contained(|c| c.clear_selection());
     }
 
     fn set_zoom(&mut self, zoom: f32) {

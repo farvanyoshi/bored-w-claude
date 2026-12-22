@@ -299,11 +299,15 @@
       super(type, init);
       this[I].data = init && init.data !== undefined ? init.data : null;
       this[I].inputType = init && init.inputType ? String(init.inputType) : "";
+      this[I].dataTransfer = (init && init.dataTransfer) || null;
+      this[I].composing = !!(init && init.isComposing);
+      this[I].ranges = (init && init.targetRanges) || [];
     }
     get data() { return this[I].data; }
     get inputType() { return this[I].inputType; }
-    get isComposing() { return false; }
-    getTargetRanges() { return []; }
+    get isComposing() { return this[I].composing; }
+    get dataTransfer() { return this[I].dataTransfer; }
+    getTargetRanges() { return this[I].dispatching ? [...this[I].ranges] : []; }
   }
 
   class SubmitEvent extends Event {
@@ -1936,9 +1940,18 @@
       return isNaN(v) ? (N.focusable(this) ? 0 : -1) : v;
     }
     set tabIndex(v) { N.setAttr(this, "tabindex", String(v | 0)); }
-    get isContentEditable() { return false; }
-    get contentEditable() { return N.attr(this, "contenteditable") === null ? "inherit" : N.attr(this, "contenteditable"); }
-    set contentEditable(v) { N.setAttr(this, "contenteditable", String(v)); }
+    get isContentEditable() { return N.editingHost(this) !== null; }
+    get contentEditable() {
+      const v = N.attr(this, "contenteditable");
+      if (v === null) return "inherit";
+      return { "": "true", true: "true", false: "false", "plaintext-only": "plaintext-only" }[v.toLowerCase()] || "inherit";
+    }
+    set contentEditable(v) {
+      v = String(v).toLowerCase();
+      if (v === "inherit") return N.removeAttr(this, "contenteditable");
+      if (!["true", "false", "plaintext-only"].includes(v)) throw domError("SyntaxError", "Failed to set the 'contentEditable' property on 'HTMLElement': The value provided ('" + v + "') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.");
+      N.setAttr(this, "contenteditable", v);
+    }
     get offsetParent() { return N.connected(this) && N.box(this) ? N.document().body : null; }
     get offsetTop() {
       const b = N.box(this);
@@ -2198,14 +2211,6 @@
   const textProps = {
     get value() { return N.value(this); },
     set value(v) { N.setValue(this, str(v)); },
-    get selectionStart() { return N.value(this).length; },
-    set selectionStart(v) {},
-    get selectionEnd() { return N.value(this).length; },
-    set selectionEnd(v) {},
-    get selectionDirection() { return "none"; },
-    select() {},
-    setSelectionRange() {},
-    setRangeText(t) { N.setValue(this, N.value(this) + str(t)); },
   };
 
   html("HTMLHtmlElement", ["html"], HTMLElement, (B) => class extends B { get version() { return ""; } });
@@ -2375,16 +2380,6 @@
     showPicker() {}
   });
   define(G.HTMLInputElement.prototype, formProps);
-  define(G.HTMLInputElement.prototype, {
-    get selectionStart() { return N.value(this).length; },
-    set selectionStart(v) {},
-    get selectionEnd() { return N.value(this).length; },
-    set selectionEnd(v) {},
-    get selectionDirection() { return "none"; },
-    select() {},
-    setSelectionRange() {},
-    setRangeText(t) { N.setValue(this, N.value(this) + str(t)); },
-  });
   reflect(G.HTMLInputElement.prototype, [...formReflect, ["placeholder"], ["readOnly", "readonly", "bool"], ["required", "required", "bool"], ["multiple", "multiple", "bool"], ["min"], ["max"], ["step"], ["pattern"], ["size", "size", "int", 20], ["maxLength", "maxlength", "int", -1], ["minLength", "minlength", "int", -1], ["accept"], ["alt"], ["autocomplete"], ["src", "src", "url"], ["formAction", "formaction", "url"], ["formMethod", "formmethod"], ["formTarget", "formtarget"], ["formNoValidate", "formnovalidate", "bool"], ["dirName", "dirname"]]);
 
   html("HTMLTextAreaElement", ["textarea"], HTMLElement, (B) => class extends B {
@@ -2763,11 +2758,7 @@
     if (o > t.length) throw domError("IndexSizeError", "The offset " + o + " is larger than the node's length (" + t.length + ").");
     return o;
   };
-  function replaceCharData(node, o, c, s) {
-    const t = N.text(node);
-    o = dataOffset(t, o);
-    N.setText(node, t.slice(0, o) + s + t.slice(o + Math.min(c >>> 0, t.length - o)));
-  }
+  const replaceCharData = (node, o, c, s) => N.replaceData(node, dataOffset(N.text(node), o), c >>> 0, s);
 
   class CharacterData extends Node {
     get data() { return N.text(this); }
@@ -2778,7 +2769,7 @@
       o = dataOffset(t, o);
       return t.slice(o, o + Math.min(c >>> 0, t.length - o));
     }
-    appendData(s) { N.setText(this, N.text(this) + str(s)); }
+    appendData(s) { N.replaceData(this, N.length(this), 0, str(s)); }
     insertData(o, s) { replaceCharData(this, o, 0, str(s)); }
     deleteData(o, c) { replaceCharData(this, o, c, ""); }
     replaceData(o, c, s) { replaceCharData(this, o, c, str(s)); }
@@ -2796,13 +2787,7 @@
       return t;
     }
     splitText(off) {
-      const t = N.text(this);
-      off = dataOffset(t, off);
-      N.setText(this, t.slice(0, off));
-      const rest = N.createText(t.slice(off));
-      const p = N.parent(this);
-      if (p) N.insert(p, rest, N.next(this));
-      return rest;
+      return N.splitText(this, dataOffset(N.text(this), off));
     }
     get assignedSlot() { return null; }
   }
@@ -2826,79 +2811,6 @@
     get systemId() { return ""; }
   }
   define(DocumentType.prototype, childNodeMixin);
-
-  // ---------------------------------------------------------- Range, Selection (minimal)
-
-  class Range {
-    constructor() {
-      hidden(this, I, { sc: null, so: 0, ec: null, eo: 0 });
-    }
-    get startContainer() { return this[I].sc || N.document(); }
-    get startOffset() { return this[I].so; }
-    get endContainer() { return this[I].ec || N.document(); }
-    get endOffset() { return this[I].eo; }
-    get collapsed() { return this[I].sc === this[I].ec && this[I].so === this[I].eo; }
-    get commonAncestorContainer() { return this[I].sc || N.document(); }
-    setStart(n, o) { Object.assign(this[I], { sc: n, so: o | 0 }); }
-    setEnd(n, o) { Object.assign(this[I], { ec: n, eo: o | 0 }); }
-    setStartBefore(n) { this.setStart(N.parent(n), 0); }
-    setStartAfter(n) { this.setStart(N.parent(n), 0); }
-    setEndBefore(n) { this.setEnd(N.parent(n), 0); }
-    setEndAfter(n) { this.setEnd(N.parent(n), 0); }
-    selectNode(n) {
-      this.setStart(N.parent(n), 0);
-      this.setEnd(N.parent(n), 0);
-    }
-    selectNodeContents(n) {
-      this.setStart(n, 0);
-      this.setEnd(n, N.kids(n, false).length);
-    }
-    collapse(toStart) {
-      const s = this[I];
-      if (toStart) Object.assign(s, { ec: s.sc, eo: s.so });
-      else Object.assign(s, { sc: s.ec, so: s.eo });
-    }
-    cloneRange() {
-      const r = new Range();
-      Object.assign(r[I], this[I]);
-      return r;
-    }
-    detach() {}
-    createContextualFragment(html) { return N.fragmentHTML(this[I].sc && N.type(this[I].sc) === 1 ? this[I].sc : N.document().body || N.document(), str(html)); }
-    getBoundingClientRect() { return this[I].sc && N.type(this[I].sc) === 1 ? this[I].sc.getBoundingClientRect() : new DOMRect(); }
-    getClientRects() { return []; }
-    toString() { return ""; }
-    deleteContents() {}
-    insertNode(n) {
-      const s = this[I];
-      if (s.sc) N.insert(N.type(s.sc) === 1 ? s.sc : N.parent(s.sc), n, null);
-    }
-    surroundContents() {}
-    compareBoundaryPoints() { return 0; }
-  }
-  class Selection {
-    get rangeCount() { return 0; }
-    get isCollapsed() { return true; }
-    get type() { return "None"; }
-    get anchorNode() { return null; }
-    get focusNode() { return null; }
-    get anchorOffset() { return 0; }
-    get focusOffset() { return 0; }
-    addRange() {}
-    removeAllRanges() {}
-    removeRange() {}
-    empty() {}
-    collapse() {}
-    collapseToStart() {}
-    collapseToEnd() {}
-    selectAllChildren() {}
-    extend() {}
-    setBaseAndExtent() {}
-    containsNode() { return false; }
-    getRangeAt() { throw domError("IndexSizeError", "0 is not a valid index."); }
-    toString() { return ""; }
-  }
-  const selection = new Selection();
 
   // ---------------------------------------------------------- Document
 
@@ -2936,8 +2848,6 @@
     get inputEncoding() { return "UTF-8"; }
     get contentType() { return "text/html"; }
     get compatMode() { return "CSS1Compat"; }
-    get designMode() { return "off"; }
-    set designMode(v) {}
     get dir() { return this.documentElement ? N.attr(this.documentElement, "dir") || "" : ""; }
     get doctype() { return N.kids(this, false).find((n) => N.type(n) === 10) || null; }
     get activeElement() { return N.active() || this.body; }
@@ -2994,7 +2904,6 @@
       hidden(e, I, eventState("", null));
       return e;
     }
-    createRange() { return new Range(); }
     createTreeWalker(root, what, filter) { return new TreeWalker(root, what, filter); }
     createNodeIterator(root, what, filter) { return new NodeIterator(root, what, filter); }
     getElementById(id) { return N.byId(String(id), this); }
@@ -3005,15 +2914,10 @@
       for (let n = N.hit(+x, +y); n && N.type(n) === 1; n = N.parent(n)) out.push(n);
       return out;
     }
-    caretRangeFromPoint() { return null; }
     write(...s) { N.write(s.join("")); }
     writeln(...s) { N.write(s.join("") + "\n"); }
     open() { return this; }
     close() {}
-    getSelection() { return selection; }
-    execCommand() { return false; }
-    queryCommandSupported() { return false; }
-    queryCommandEnabled() { return false; }
     adoptNode(n) {
       if (N.parent(n)) N.remove(n);
       return n;
@@ -3501,7 +3405,7 @@
     get plugins() { return []; }
     get mimeTypes() { return []; }
     get permissions() { return { query: () => Promise.resolve({ state: "denied", onchange: null, addEventListener() {} }) }; }
-    get clipboard() { return { writeText: () => Promise.reject(domError("NotAllowedError", "The clipboard is not available to pages in the native engine.")), readText: () => Promise.reject(domError("NotAllowedError", "The clipboard is not available to pages in the native engine.")) }; }
+    get clipboard() { return ranges.clipboard; }
     javaEnabled() { return false; }
     sendBeacon() { return false; }
     vibrate() { return false; }
@@ -4258,7 +4162,7 @@
       const [a, b] = normScroll(x, y, [0, 0]);
       N.scrollTo(v[3] + a, v[4] + b);
     },
-    getSelection: () => selection,
+    getSelection: () => ranges.selection,
     postMessage(message, target, transfer) { frames.postMessage(message, target, transfer); },
     reportError,
     atob,
@@ -4273,7 +4177,7 @@
     MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
     HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
     HTMLDocument, NodeList, RadioNodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
-    DOMRect, DOMRectReadOnly, Range, Selection, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
+    DOMRect, DOMRectReadOnly, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
     History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, IntersectionObserverEntry,
     ResizeObserver, ResizeObserverEntry, ResizeObserverSize, CustomElementRegistry, CustomStateSet, ElementInternals, AbortController,
     AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver, ...SVG_CLASSES,
@@ -4302,6 +4206,14 @@
   // so does the canvas, in canvas.js
   const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
   for (const [k, v] of Object.entries(canvas)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  // selecting, in range.js, and editing (set up on first use), in edit.js
+  let editor = null;
+  const edit = () => editor || (editor = installEdit(N, G, { I, fire, InputEvent, StaticRange: ranges.classes.StaticRange, DataTransfer: ranges.DataTransfer, selection: ranges.selection, ranges, domError }));
+  const ranges = installRange(N, G, { I, hidden, define, domError, illegal, fire, isNode, Event, EventTarget, DOMRect, edit, focus: focusElement, noFiles: () => makeList(NodeList.prototype, []) });
+  for (const [k, v] of Object.entries(ranges.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  define(Document.prototype, ranges.docProps);
+  define(G.HTMLInputElement.prototype, ranges.fieldProps);
+  define(G.HTMLTextAreaElement.prototype, ranges.fieldProps);
   // and other windows, in frames.js
   const frames = installFrames(N, G, { I, hidden, domError, illegal, fire, isNode, EventTarget, MessageEvent, defineHandlers, URL, Blob: net.classes.Blob, File: net.classes.File, ImageData: canvas.ImageData });
   for (const [k, v] of Object.entries(frames.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
@@ -4373,9 +4285,14 @@
     wheel(target, dx, dy, x, y, mods) {
       return fire(target, new WheelEvent("wheel", Object.assign({ bubbles: true, cancelable: true, composed: true, view: G, deltaX: dx, deltaY: dy, deltaMode: 0, clientX: x, clientY: y }, modsInitFrom(mods))));
     },
-    input(target, data, inputType) {
-      fire(target, new InputEvent("input", { bubbles: true, composed: true, data, inputType }));
+    // `before`: `beforeinput`, which a listener may cancel
+    input(target, data, inputType, before) {
+      return fire(target, new InputEvent(before ? "beforeinput" : "input", { bubbles: true, composed: true, cancelable: !!before, data, inputType }));
     },
+    edit(target, inputType, data) {
+      return edit().edit(target, inputType, data);
+    },
+    clipboard: ranges.clipboardEvent,
     submit(form, submitter) {
       return requestSubmit(form, submitter);
     },

@@ -202,6 +202,9 @@ pub enum TabEvent {
         id: u64,
         background: bool,
     },
+    /// Text for the clipboard: the user copied it, or the page did right
+    /// after the user did something in it.
+    Copy(String),
     /// An editable element gained (true) or lost (false) focus.
     EditableFocus(bool),
     FindResult {
@@ -215,6 +218,20 @@ pub enum TabEvent {
     CloseRequested,
     /// The renderer died.
     Crashed(String),
+}
+
+/// How far to move a caret ([`Tab::move_caret`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    Character,
+    Word,
+    Line,
+    /// To the start or the end of the line.
+    LineEdge,
+    Paragraph,
+    /// Several lines.
+    Page,
+    Document,
 }
 
 /// One page/tab inside an engine.
@@ -244,6 +261,15 @@ pub trait Tab {
     fn selected_text(&self) -> String {
         String::new()
     }
+
+    /// Keyboard selection: show a caret in the page (at the end of what is
+    /// selected, or at the first text on show), or stop.
+    fn caret_mode(&mut self, _on: bool) {}
+
+    /// Move that caret; `extend` leaves the other end of the selection.
+    fn move_caret(&mut self, _by: Motion, _forward: bool, _extend: bool) {}
+
+    fn clear_selection(&mut self) {}
 
     /// Page zoom, 1.0 = 100%.
     fn set_zoom(&mut self, zoom: f32);

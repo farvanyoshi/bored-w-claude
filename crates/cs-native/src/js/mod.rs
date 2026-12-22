@@ -242,7 +242,7 @@ struct Hooks {
     simple: ObjRef,
     /// `(target, dx, dy, clientX, clientY, mods) -> notCanceled`
     wheel: ObjRef,
-    /// `(target, data, inputType) -> undefined`
+    /// `(target, data, inputType, before) -> notCanceled`
     input: ObjRef,
     /// `(target, type, data) -> done` a change to editable content: with
     /// its `beforeinput` and `input`
@@ -799,6 +799,18 @@ impl Js {
         let d = data.map(Value::str).unwrap_or(Value::Null);
         let f = Value::Obj(self.hooks.input);
         self.call_hook(f, &[t, d, Value::str(input_type)], "input");
+    }
+
+    /// The `beforeinput` event of a text field; false when canceled.
+    pub fn before_input(&mut self, target: NodeId, data: Option<&str>, input_type: &str) -> bool {
+        let t = self.node(Some(target));
+        let d = data.map(Value::str).unwrap_or(Value::Null);
+        let f = Value::Obj(self.hooks.input);
+        let args = [t, d, Value::str(input_type), Value::Bool(true)];
+        !matches!(
+            self.call_hook(f, &args, "beforeinput"),
+            Some(Value::Bool(false))
+        )
     }
 
     /// Change editable content as the user asked; false when a listener

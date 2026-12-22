@@ -12,6 +12,7 @@ mod anim;
 mod cors;
 mod csp;
 mod fetch;
+mod fields;
 mod frame;
 mod geometry;
 mod images;

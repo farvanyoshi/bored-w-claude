@@ -188,7 +188,7 @@ impl TabCore {
         c
     }
 
-    fn kid(&self, n: NodeId) -> Option<&Kid> {
+    pub(super) fn kid(&self, n: NodeId) -> Option<&Kid> {
         self.frames.kids.iter().find(|k| k.node == n)
     }
 
@@ -199,7 +199,7 @@ impl TabCore {
 
     /// Run `f` on the frame of element `n` as a step of its own: a failure
     /// in it ends the frame, not the page.
-    fn with_kid<R>(&mut self, n: NodeId, f: impl FnOnce(&mut TabCore) -> R) -> Option<R> {
+    pub(super) fn with_kid<R>(&mut self, n: NodeId, f: impl FnOnce(&mut TabCore) -> R) -> Option<R> {
         let mut kids = std::mem::take(&mut self.frames.kids);
         let done = kids.iter_mut().find(|k| k.node == n).map(|k| {
             let outer = IN_TAB.with(|c| c.replace(false));
@@ -773,7 +773,7 @@ impl TabCore {
         let current = self.find_current.and_then(|i| self.find_matches.get(i));
         Look {
             focus: self.focus.filter(|_| own),
-            caret: (own && self.editable).then_some(self.caret),
+            caret: own && (self.editable || self.selecting.caret_mode),
             highlights: self.find_matches.concat(),
             current: current.map(Vec::as_slice).unwrap_or_default(),
             frames,
