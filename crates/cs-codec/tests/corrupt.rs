@@ -67,6 +67,7 @@ fn mutate(data: &[u8], rng: &mut Rng) -> Vec<u8> {
 #[test]
 fn mutated_fixtures_never_panic() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/codec");
+    let words = fs::read(dir.join("words.br")).unwrap();
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -123,6 +124,12 @@ fn mutated_fixtures_never_panic() {
         }));
         if r.is_err() {
             failures.push(format!("zlib stream round {round}"));
+        }
+        let bad = mutate(&words, &mut rng);
+        cases += 1;
+        let r = catch_unwind(|| cs_codec::brotli::decompress_limited(&bad, 1 << 24).is_ok());
+        if r.is_err() {
+            failures.push(format!("brotli stream round {round}"));
         }
     }
     let archive = fs::read(dir.join("pax.tar.bz2")).unwrap();
