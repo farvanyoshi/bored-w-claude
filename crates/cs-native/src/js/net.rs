@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cs_api::LogLevel;
+use cs_net::cache::CacheMode;
 use cs_net::charset::{self, Encoding};
 use cs_net::http::Client;
 use cs_net::url::Url;
@@ -87,6 +88,14 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
         "manual" => Redirect::Manual,
         _ => Redirect::Follow,
     };
+    let cache = match elem_str(vm, desc, 7)?.as_str() {
+        "no-store" => CacheMode::NoStore,
+        "reload" => CacheMode::Reload,
+        "no-cache" => CacheMode::NoCache,
+        "force-cache" => CacheMode::ForceCache,
+        "only-if-cached" => CacheMode::OnlyIfCached,
+        _ => CacheMode::Default,
+    };
     Ok(FetchSpec {
         method,
         url,
@@ -95,6 +104,7 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
         mode,
         credentials,
         redirect,
+        cache,
     })
 }
 

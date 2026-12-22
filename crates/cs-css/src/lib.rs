@@ -9,6 +9,7 @@
 //!   styles, custom properties → a [`cascade::StyleMap`]
 
 pub mod cascade;
+pub mod columns;
 pub mod grid;
 pub mod media;
 pub mod parser;

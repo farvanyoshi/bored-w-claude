@@ -39,7 +39,7 @@ if [ "$(id -u)" = 0 ] && [ "$(uname)" = Linux ]; then
     cat error.txt
     install=$(sed -n 's/^ *sudo //p' error.txt)
     [ -n "$install" ] || { echo "no advice"; exit 1; }
-    sh -c "$install" > install.txt 2>&1 < <(yes 2> /dev/null) || { tail install.txt; exit 1; }
+    DEBIAN_FRONTEND=noninteractive timeout 300 sh -c "$install" > install.txt 2>&1 < <(yes 2> /dev/null) || { tail install.txt; exit 1; }
   fi
 fi
 if ! open_page cef true; then

@@ -5,6 +5,7 @@
 //! * [`inflate`] — RFC 1951 DEFLATE decoder (stored/fixed/dynamic blocks)
 //! * [`deflate`] — RFC 1951 encoder: LZ77 hash chains + dynamic Huffman
 //! * [`zlib`], [`gzip`] — RFC 1950 / RFC 1952 container formats
+//! * [`zstd`] — Zstandard decoder (RFC 8878)
 //! * [`brotli`] — RFC 7932 Brotli decoder
 //! * [`bzip2`], [`tar`], [`sha256`] — unpack and check the Chromium download
 //! * [`png`] — PNG decoder (all color types, bit depths, Adam7) and encoder
@@ -33,6 +34,7 @@ pub mod sha256;
 pub mod tar;
 pub mod webp;
 pub mod zlib;
+pub mod zstd;
 
 /// A decoded image: tightly packed RGBA8, row-major.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -3,98 +3,179 @@
 //! a result arrives so an event loop can sleep until then.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
+use crate::cache::CacheMode;
 use crate::http::{Client, ErrorKind, NetError, Request, Response};
+
+/// A worker with nothing to do for this long ends.
+const IDLE: Duration = Duration::from_secs(20);
 
 thread_local! {
     static CONTAINED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Is this a fetch worker thread? Its panics are caught and reported as
-/// failed requests, so a panic hook need not treat them as a crash.
+/// Is this a thread of the network code (a fetch worker, or the reader of
+/// an HTTP/2 connection)? Its panics are caught and reported as failed
+/// requests, so a panic hook need not treat them as a crash.
 pub fn in_worker() -> bool {
     CONTAINED.with(|c| c.get())
 }
 
+pub(crate) fn mark_worker() {
+    CONTAINED.with(|c| c.set(true));
+}
+
 pub type FetchResult = (u64, Result<Response, NetError>);
 
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<(u64, Request)>,
+    next: u64,
+    threads: usize,
+    /// Threads waiting for a job.
+    idle: usize,
+    closed: bool,
+}
+
+struct Pool {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+    results: Mutex<Vec<FetchResult>>,
+    client: Arc<Client>,
+    waker: Arc<dyn Fn() + Send + Sync>,
+}
+
 pub struct Fetcher {
-    tx: Mutex<Option<Sender<(u64, Request)>>>,
-    results: Arc<Mutex<Vec<FetchResult>>>,
-    next: Mutex<u64>,
+    pool: Arc<Pool>,
+    max: usize,
+    fresh: AtomicBool,
     pub client: Arc<Client>,
 }
 
 impl Fetcher {
+    /// A pool of up to `threads` threads, started as requests need them.
     pub fn new(client: Arc<Client>, threads: usize, waker: Arc<dyn Fn() + Send + Sync>) -> Fetcher {
-        let (tx, rx) = channel::<(u64, Request)>();
-        let rx = Arc::new(Mutex::new(rx));
-        let results = Arc::new(Mutex::new(Vec::new()));
-        for i in 0..threads.max(1) {
-            let rx = rx.clone();
-            let results = results.clone();
-            let client = client.clone();
-            let waker = waker.clone();
-            std::thread::Builder::new()
-                .name(format!("fetch-{i}"))
-                .spawn(move || {
-                    CONTAINED.with(|c| c.set(true));
-                    loop {
-                        let job = crate::lock(&rx).recv();
-                        let Ok((id, req)) = job else { break };
-                        // What a server sends must never end a worker: a
-                        // panic while handling one response fails that
-                        // request and nothing else.
-                        let r = catch_unwind(AssertUnwindSafe(|| client.fetch(req)))
-                            .unwrap_or_else(|p| {
-                                Err(NetError::new(
-                                    ErrorKind::Io,
-                                    format!("internal error: {}", crate::panic_text(p.as_ref())),
-                                ))
-                            });
-                        crate::lock(&results).push((id, r));
-                        waker();
-                    }
-                })
-                .expect("spawn fetch worker");
-        }
         Fetcher {
-            tx: Mutex::new(Some(tx)),
-            results,
-            next: Mutex::new(1),
+            pool: Arc::new(Pool {
+                queue: Mutex::default(),
+                wake: Condvar::new(),
+                results: Mutex::default(),
+                client: client.clone(),
+                waker,
+            }),
+            max: threads.max(1),
+            fresh: AtomicBool::new(false),
             client,
         }
     }
 
+    /// From now on, load everything anew instead of from the cache (the
+    /// page is being reloaded for that reason), or stop doing so.
+    pub fn bypass_cache(&self, on: bool) {
+        self.fresh.store(on, Relaxed);
+    }
+
     /// Queue a request; returns its id.
-    pub fn submit(&self, req: Request) -> u64 {
-        let id = {
-            let mut n = crate::lock(&self.next);
-            let id = *n;
-            *n += 1;
-            id
-        };
-        if let Some(tx) = crate::lock(&self.tx).as_ref() {
-            let _ = tx.send((id, req));
+    pub fn submit(&self, mut req: Request) -> u64 {
+        if req.cache == CacheMode::Default && self.fresh.load(Relaxed) {
+            req.cache = CacheMode::Reload;
         }
+        let mut q = crate::lock(&self.pool.queue);
+        q.next += 1;
+        let id = q.next;
+        q.jobs.push_back((id, req));
+        if q.jobs.len() > q.idle && q.threads < self.max {
+            let pool = self.pool.clone();
+            let started = std::thread::Builder::new()
+                .name(format!("fetch-{}", q.threads))
+                .spawn(move || pool.work());
+            match started {
+                Ok(_) => q.threads += 1,
+                // out of threads: the ones there are will get to it
+                Err(_) if q.threads > 0 => {}
+                Err(e) => {
+                    q.jobs.pop_back();
+                    drop(q);
+                    let e = NetError::new(ErrorKind::Io, format!("no thread to fetch with: {e}"));
+                    self.pool.finish(id, Err(e));
+                    return id;
+                }
+            }
+        }
+        drop(q);
+        self.pool.wake.notify_one();
         id
     }
 
     pub fn take_results(&self) -> Vec<FetchResult> {
-        std::mem::take(&mut *crate::lock(&self.results))
+        std::mem::take(&mut *crate::lock(&self.pool.results))
     }
 
     pub fn has_results(&self) -> bool {
-        !crate::lock(&self.results).is_empty()
+        !crate::lock(&self.pool.results).is_empty()
+    }
+}
+
+impl Pool {
+    fn finish(&self, id: u64, r: Result<Response, NetError>) {
+        crate::lock(&self.results).push((id, r));
+        (self.waker)();
+    }
+
+    fn work(&self) {
+        mark_worker();
+        while let Some((id, req)) = self.next() {
+            // What a server sends must never end a worker: a panic while
+            // handling one response fails that request and nothing else.
+            let r = catch_unwind(AssertUnwindSafe(|| self.client.fetch(req))).unwrap_or_else(|p| {
+                Err(NetError::new(
+                    ErrorKind::Io,
+                    format!("internal error: {}", crate::panic_text(p.as_ref())),
+                ))
+            });
+            self.finish(id, r);
+        }
+    }
+
+    /// The next job; `None` ends the thread.
+    fn next(&self) -> Option<(u64, Request)> {
+        let mut q = crate::lock(&self.queue);
+        loop {
+            if let Some(job) = q.jobs.pop_front() {
+                return Some(job);
+            }
+            if q.closed {
+                return None;
+            }
+            q.idle += 1;
+            let (guard, timeout) = self
+                .wake
+                .wait_timeout(q, IDLE)
+                .unwrap_or_else(PoisonError::into_inner);
+            q = guard;
+            q.idle -= 1;
+            if timeout.timed_out() && q.jobs.is_empty() {
+                q.threads -= 1;
+                return None;
+            }
+        }
     }
 }
 
 impl Drop for Fetcher {
     fn drop(&mut self) {
-        crate::lock(&self.tx).take();
+        let mut q = crate::lock(&self.pool.queue);
+        q.closed = true;
+        // the tab is gone and nobody will see these; what a request may
+        // change on the server still goes out
+        q.jobs.retain(|(_, r)| r.method != "GET");
+        drop(q);
+        self.pool.wake.notify_all();
     }
 }
 

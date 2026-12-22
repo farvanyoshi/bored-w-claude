@@ -42,7 +42,7 @@ jobs:
       - name: Bare containers of several distributions
         run: |
           check() {
-            docker run --rm -v "$PWD:/src:ro" "$1" bash -c "$2 /src/tools/clean-check.sh /src/target/release/cellsurf"
+            echo "== $1"; docker run --rm -v "$PWD:/src:ro" "$1" bash -c "$2 /src/tools/clean-check.sh /src/target/release/cellsurf"
           }
           # Debian's images have no certificates; a person with curl does
           certs='apt-get update -q && apt-get install -y -q ca-certificates &&'
@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel] # TEMPORARY
+        runner: [macos-15]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

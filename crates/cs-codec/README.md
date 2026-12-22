@@ -7,6 +7,7 @@
 | `src/inflate.rs`, `src/deflate.rs` | RFC 1951 decoder and encoder (LZ77 hash chains + dynamic Huffman) |
 | `src/zlib.rs`, `src/gzip.rs` | RFC 1950/1952 containers |
 | `src/brotli.rs` | RFC 7932 decoder (`br` content encoding, WOFF2); `brotli_dictionary.bin` is the static dictionary of its Appendix A |
+| `src/zstd.rs` | Zstandard decoder (RFC 8878), without dictionaries; `tests/zstd.rs` checks it on libzstd's output and on damaged streams (`CORRUPT_ROUNDS`, `ZSTD_CORPUS=DIR`) |
 | `src/bzip2.rs`, `src/tar.rs`, `src/sha256.rs` | bzip2 decoder (several blocks at once), tar reader (ustar, GNU and pax names) and SHA-256: they unpack and check the Chromium download for cs-cef |
 | `src/png.rs` | PNG decode (all colour types, bit depths, Adam7) and encode |
 | `src/jpeg.rs` | JPEG baseline + progressive |
