@@ -110,7 +110,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "inflate",
-        about: "zlib, raw deflate and gzip streams",
+        about: "zlib, raw deflate, gzip and Brotli streams",
         weight: 10,
         generate: gen_inflate,
         run: run_inflate,
@@ -227,12 +227,13 @@ fn seeds() -> &'static Seeds {
         let mut webp = Vec::new();
         files(&r.join("tests/fixtures/codec"), &["webp"], &mut webp);
         let text: Vec<u8> = (0..5000u32).map(|i| (i * i % 251) as u8).collect();
-        let streams = vec![
+        let mut streams = vec![
             cs_codec::zlib::compress(&text, 6),
             cs_codec::zlib::compress(b"hello hello hello hello", 1),
             cs_codec::gzip::compress(&text, 9),
             cs_codec::zlib::compress(&[], 6),
         ];
+        files(&r.join("tests/fixtures/codec"), &["br"], &mut streams);
         let mut fonts = Vec::new();
         for p in [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -1070,6 +1071,7 @@ fn run_inflate(d: &[u8]) -> Result<(), String> {
     let _ = cs_codec::zlib::decompress(d);
     let _ = cs_codec::inflate::decompress(d);
     let _ = cs_codec::gzip::decompress(d);
+    let _ = cs_codec::brotli::decompress_limited(d, 1 << 26);
     Ok(())
 }
 

@@ -21,7 +21,7 @@ findings as a regression corpus.
 | `page` | the native engine with scripts calling the DOM |
 | `image` | PNG, JPEG, GIF, BMP, WebP decoders; sizes agree |
 | `webp` | WebP: VP8, VP8L, ALPH, VP8X and ANMF, mutated inside valid containers (seeds: the WebP fixtures, mutated whole, one chunk mutated with sizes fixed up, or reassembled into random extended files); every frame is the canvas size and the first is the still image |
-| `inflate` | zlib, raw deflate and gzip streams |
+| `inflate` | zlib, raw deflate, gzip and Brotli streams |
 | `font` | TrueType/OpenType parsing and outlines (system fonts as seeds) |
 | `url` | URL parser; serializing parses back to itself |
 | `cookie` | Set-Cookie into the jar; no control characters come out |
