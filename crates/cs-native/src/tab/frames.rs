@@ -764,7 +764,7 @@ impl TabCore {
             |n: NodeId, s: f32, d: &mut dyn FnMut(&cs_layout::LayoutResult, &PaintOptions)| {
                 show_kid(kids, n, s, d)
             };
-        p.show(&self.shared.fonts, scale, &self.look(&frames), draw);
+        p.show(&self.fonts(), scale, &self.look(&frames), draw);
     }
 
     /// The focus and the find matches as they are painted.

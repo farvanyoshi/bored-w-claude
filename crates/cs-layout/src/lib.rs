@@ -9,11 +9,14 @@
 //!   collapsing, floats and clearance, relative/absolute/fixed positioning
 //! * `inline`: inline formatting contexts — white-space processing, line
 //!   breaking, line boxes, `vertical-align`, `text-align` (incl. justify)
+//! * `ellipsis`: `text-overflow: ellipsis` and `-webkit-line-clamp`
 //! * `flex`: flexbox (direction, wrap, grow/shrink with freezing,
 //!   justify/align, auto margins, gaps, order)
 //! * `table`: tables (auto column widths from min/max content, colspan,
 //!   rowspan, border-spacing, a simple collapsed-border model)
+//! * `multicol`: multi-column layout, by cutting one tall column into pieces
 //! * `intrinsic`: min-content / max-content widths
+//! * `sticky`: `position: sticky`, applied after layout and on every scroll
 //!
 //! Layout runs in two phases. Normal flow produces fragments in coordinates
 //! relative to their parent fragment; absolutely positioned boxes leave a
@@ -26,11 +29,14 @@ pub mod fragment;
 pub mod stats;
 
 mod block;
+mod ellipsis;
 mod flex;
 mod grid;
 mod inline;
 mod intrinsic;
 mod math;
+mod multicol;
+mod sticky;
 pub mod svg;
 mod table;
 
@@ -61,6 +67,8 @@ pub struct LayoutResult {
     /// The element whose background became the canvas background (its own
     /// background is not painted again).
     pub background_node: Option<NodeId>,
+    /// What the viewport shows of the page (for `position: sticky`).
+    view: Rect,
 }
 
 /// What [`LayoutResult::scroll_info`] reports about a scroll container.
@@ -83,6 +91,21 @@ impl LayoutResult {
             height: 0.0,
             canvas_background: Color::WHITE,
             background_node: None,
+            view: Rect::default(),
+        }
+    }
+
+    /// Tell the layout where the page is scrolled to: sticky boxes move.
+    pub fn set_page_scroll(&mut self, x: f32, y: f32) {
+        if (self.view.x, self.view.y) != (x, y) {
+            (self.view.x, self.view.y) = (x, y);
+            self.update_sticky();
+        }
+    }
+
+    fn update_sticky(&mut self) {
+        if let Some(r) = &mut self.root {
+            sticky::update(r, self.view);
         }
     }
 
@@ -136,6 +159,7 @@ impl LayoutResult {
             rec(r, offsets, &mut seen);
         }
         offsets.retain(|n, _| seen.contains(n));
+        self.update_sticky();
     }
 
     /// The scroll state of element `n` if it is a scroll container.
@@ -243,6 +267,15 @@ pub(crate) struct Ctx<'a> {
     /// Text decorations in effect (propagated from decorating ancestors).
     pub deco: RefCell<Vec<Decoration>>,
     next_id: Cell<u32>,
+    /// Above 0: block containers record their lines.
+    pub lines: Cell<u32>,
+    /// The width of the multi-column container whose block formatting
+    /// context is being laid out (`column-span: all` boxes take it).
+    pub span_w: Cell<Option<f32>>,
+    /// Sizes of flex and grid items measured before (`measure_item`).
+    pub measured: RefCell<HashMap<block::MeasureKey, block::Measured>>,
+    /// What the subgrids in the grids being laid out take from their parent.
+    pub subgrids: RefCell<HashMap<*const LBox, grid::Sub>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -343,6 +376,10 @@ pub fn layout(
         transformed: RefCell::new(Vec::new()),
         deco: RefCell::new(Vec::new()),
         next_id: Cell::new(0),
+        lines: Cell::new(0),
+        span_w: Cell::new(None),
+        measured: RefCell::new(HashMap::new()),
+        subgrids: RefCell::new(HashMap::new()),
     };
     let mut root = block::layout_root(&ctx, &root_box);
     absolutize(&mut root, 0.0, 0.0);
@@ -365,13 +402,17 @@ pub fn layout(
         }
     }
     let o = root.overflow_rect();
-    LayoutResult {
+    sticky::mark(&mut root);
+    let mut r = LayoutResult {
         width: o.right().max(vw),
         height: o.bottom().max(0.0),
         root: Some(root),
         canvas_background,
         background_node,
-    }
+        view: Rect::new(0.0, 0.0, vw, vh),
+    };
+    r.update_sticky();
+    r
 }
 
 /// Convert parent-relative coordinates into document coordinates.
@@ -414,7 +455,15 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) {
                         FragKind::InlineBox => f.rect,
                         _ => f.padding_box(),
                     };
-                    cbs.entry(n).and_modify(|r| *r = r.union(&pb)).or_insert(pb);
+                    // a block cut into columns: its first piece
+                    let inline = matches!(f.kind, FragKind::InlineBox);
+                    cbs.entry(n)
+                        .and_modify(|r| {
+                            if inline {
+                                *r = r.union(&pb)
+                            }
+                        })
+                        .or_insert(pb);
                 }
             }
             for c in &f.children {
@@ -454,3 +503,6 @@ mod tests;
 
 #[cfg(test)]
 mod grid_tests;
+
+#[cfg(test)]
+mod flow_tests;

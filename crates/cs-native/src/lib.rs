@@ -124,7 +124,10 @@ pub fn panic_is_contained() -> bool {
 }
 
 /// Image and font decoding on worker threads (large JPEGs take 100+ ms).
+/// They start with the first job: many frames never have one.
 pub(crate) struct Decoder {
+    threads: usize,
+    waker: Waker,
     tx: Mutex<Option<Sender<(u64, Job)>>>,
     results: Arc<Mutex<Vec<DecodeResult>>>,
     next: Mutex<u64>,
@@ -132,13 +135,22 @@ pub(crate) struct Decoder {
 
 impl Decoder {
     pub fn new(threads: usize, waker: Waker) -> Decoder {
+        Decoder {
+            threads: threads.max(1),
+            waker,
+            tx: Mutex::new(None),
+            results: Arc::new(Mutex::new(Vec::new())),
+            next: Mutex::new(1),
+        }
+    }
+
+    fn spawn(&self) -> Sender<(u64, Job)> {
         let (tx, rx) = channel::<(u64, Job)>();
         let rx = Arc::new(Mutex::new(rx));
-        let results = Arc::new(Mutex::new(Vec::new()));
-        for i in 0..threads.max(1) {
+        for i in 0..self.threads {
             let rx = rx.clone();
-            let results = results.clone();
-            let waker = waker.clone();
+            let results = self.results.clone();
+            let waker = self.waker.clone();
             std::thread::Builder::new()
                 .name(format!("decode-{i}"))
                 .spawn(move || {
@@ -153,11 +165,7 @@ impl Decoder {
                 })
                 .expect("spawn decoder");
         }
-        Decoder {
-            tx: Mutex::new(Some(tx)),
-            results,
-            next: Mutex::new(1),
-        }
+        tx
     }
 
     /// `budget`: bytes of animation frames the image may keep.
@@ -175,20 +183,13 @@ impl Decoder {
             *n += 1;
             *n
         };
-        if let Some(tx) = cs_net::lock(&self.tx).as_ref() {
-            let _ = tx.send((id, job));
-        }
+        let mut tx = cs_net::lock(&self.tx);
+        let _ = tx.get_or_insert_with(|| self.spawn()).send((id, job));
         id
     }
 
     pub fn take(&self) -> Vec<DecodeResult> {
         std::mem::take(&mut *cs_net::lock(&self.results))
-    }
-}
-
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        cs_net::lock(&self.tx).take();
     }
 }
 

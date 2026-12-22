@@ -1,0 +1,32 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>multi-column layout</title>
+<style>
+body{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;align-items:start;font-size:14px}
+.m{columns:3;column-gap:14px;column-rule:2px solid #c33;background:#eee}
+p{margin:0 0 10px}.b{height:30px;background:#8cf;margin-bottom:10px}td{padding:2px;background:#dfd}
+</style>
+<div class=m><p>one two three four five six seven eight nine ten eleven twelve</p><p>one two three four five six seven eight nine ten eleven twelve</p><p>x</p></div>
+<div class=m><div class=b></div><div class=b></div><div class=b></div><div class=b></div></div>
+<div class=m>one two three four five six seven eight nine ten eleven twelve one two three four five six seven eight nine ten eleven twelve</div>
+<div class=m style="height:100px"><p>one two three four five six seven eight nine ten eleven twelve</p><p>one two three</p></div>
+<div class=m style="height:100px;column-fill:auto"><p>one two three four five six seven eight nine ten eleven twelve</p><p>one two three</p></div>
+<div class=m style="height:60px"><p>one two three four five six seven eight nine ten eleven twelve one two three four five six seven eight nine ten eleven twelve</p><p>one two three four five six seven eight</p></div>
+<div class=m><p>one</p><h3 style="column-span:all;margin:7px 0;background:#fc8">span</h3><p>two</p><p>three</p><p>four</p></div>
+<div class=m><p>one</p><p style="break-before:column">two</p><p>three</p></div>
+<div class=m><div style="padding:5px;border:2px solid;background:#cfc"><p>one two three four five six seven</p><p>one two three four five six seven</p></div></div>
+<div class=m><div class=b style="break-inside:avoid;height:50px"><div>a</div>b</div><div class=b style="break-inside:avoid;height:50px"><div>a</div>b</div><div class=b style="break-inside:avoid;height:50px"><div>a</div>b</div><div class=b style="break-inside:avoid;height:50px"><div>a</div>b</div></div>
+<div class=m style="column-fill:auto"><p>one two three four five six seven</p><p>one</p></div>
+<div class=m><img style="height:150px;width:50px;display:block"><p>one two three four five six seven eight nine ten</p></div>
+<div class=m style="max-height:50px"><p>one two three four five six seven eight nine ten one two three four five six seven eight nine ten one two three four five six seven eight nine ten</p></div>
+<div class=m style="columns:2"><p style="margin:0">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen</p></div>
+<div class=m><ul style="margin:0"><li>one two three four five six<li>two<li>three<li>four<li>five</ul></div>
+<div class=m><table style="border-spacing:0"><tr><td><div>one</div>two<tr><td><div>one</div>two<tr><td><div>one</div>two<tr><td>x</table></div>
+<div class=m><div style="display:flex;gap:5px"><div>a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g</div><div><div>x</div>y</div></div></div>
+<div class=m><section><p>one two three four five</p><h3 style="column-span:all;margin:5px 0">Span</h3><p>two</p><p>three</p></section></div>
+<div class=m><div style="overflow:hidden;background:#fcc"><p>one two three four five six seven eight nine ten eleven twelve</p></div><div style="display:inline-block">ib</div></div>
+<div class=m><h3 style="column-span:all;margin:5px 0">Only span</h3></div>
+<div class=m><p>one</p><p style="break-after:column">two</p><p>three</p><p style="break-before:column">x</p><p style="break-before:column">five</p></div>
+<div class=m><div style="display:grid;grid-template-columns:1fr 1fr;gap:4px"><div>a</div><div><div>b</div>b</div><div>c</div><div>d</div><div>e</div></div></div>
+<div class=m><div style="overflow:auto"><div>one</div><div>two</div><div>three</div>four</div>five</div>
+<div class=m style="columns:3;height:70px;column-fill:auto;border-radius:9px"><div style="border:3px solid;border-radius:9px;background:#cfc;padding:4px">one two three four five six seven eight nine ten one two three four five six seven eight nine ten</div></div>
+<div style="float:left;columns:3;column-gap:10px;background:#eee">hello there</div>
+<div class=m style="clear:both;position:relative"><p>one two three four five</p><p style="position:relative;left:5px">two</p><i style="position:absolute;right:0;top:3px">B</i></div>

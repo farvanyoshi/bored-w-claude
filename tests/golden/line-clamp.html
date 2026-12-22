@@ -1,0 +1,17 @@
+<!doctype html><link rel="stylesheet" href="base.css"><title>line-clamp and text-overflow</title>
+<style>
+.g{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:start}
+.c{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;background:#eef;padding:4px}
+.e{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#def}
+p{margin:4px 0}b{background:#fd8}
+</style>
+<div class="g">
+<div class="c">A card with a long description that is cut after three lines, so that every card in the list is as tall as the next one.</div>
+<div class="c"><p>Two paragraphs</p><p>and the second one is <b>too long</b> to be shown in full in this box</p><p>gone</p></div>
+<div class="c">Short enough to show in full</div>
+<div class="e">A single line that is too long</div>
+<div class="e">A line with <b>bold words that</b> overflow</div>
+<div class="e">Fits</div>
+<div class="e">Box <span style="display:inline-block;width:100px;height:12px;background:#f88"></span> and text after it</div>
+<div class="e" style="text-overflow:clip">Clipped without an ellipsis at the end</div>
+</div>

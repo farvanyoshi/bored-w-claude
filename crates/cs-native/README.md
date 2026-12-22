@@ -34,11 +34,11 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/canvas/` | the 2D canvas: `mod.rs` (the bitmap, state, shadows, limits, tainting), `ctx.rs` (the context's methods and properties, `Path2D`), `image.rs` (`drawImage`, patterns, `ImageBitmap`, `ImageData`, PNG export), `path.rs`, `text.rs`; the pixels are cs-gfx's `canvas2d` |
 | `src/js/canvas.js` | the canvas interfaces around those natives, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, `DOMPoint`; compiled together with `dom.js` |
 | `src/images.rs` | `<img>` beyond showing it: `crossorigin` requests, images outside the document (`new Image()`), `load`/`error` events, which images a canvas may read |
-| `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
-| `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
-| `src/tests.rs`, `src/tests/canvas.rs`, `src/tests/components.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `src/js/streams.js` | the Streams Standard and the text codec streams, set up when a page first uses them |
 | `src/js/crypto.js` | `crypto.getRandomValues` and `crypto.randomUUID` |
+| `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
+| `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
+| `src/tests.rs`, `src/tests/components.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
@@ -67,9 +67,9 @@ containment.
 - `localStorage` (persistent, shared by tabs, `storage` events) and
   `sessionStorage`; `MutationObserver`; `matchMedia` change events;
   unhandled-rejection reporting;
-- the 2D canvas (see below), `load` and `error` on images;
 - custom elements (autonomous and `is=`), `IntersectionObserver` and
-  `ResizeObserver`, compared with Chromium in `tests/differential/dom`.
+  `ResizeObserver`, compared with Chromium in `tests/differential/dom`;
+- the 2D canvas (see below), `load` and `error` on images.
 
 **Next:** see the order of work in [HANDOFF.md §4](../../HANDOFF.md).
 Inner scrolling, CSS grid, transforms and WebP are done; SVG remains.

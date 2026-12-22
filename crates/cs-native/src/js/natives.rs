@@ -635,11 +635,11 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
     if name == "type" {
         page::resanitize_input(doc(vm), n);
     }
-    attr_changed(vm, n, &name);
     if reacts {
         let old = old.clone().flatten();
         custom::attribute(vm, n, name.clone(), old, Some(value));
     }
+    attr_changed(vm, n, &name);
     if let Some(old) = old {
         record(
             vm,
@@ -664,10 +664,10 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
         if name == "type" {
             page::resanitize_input(doc(vm), n);
         }
-        attr_changed(vm, n, &name);
         if custom::observes(vm, n, &name) {
             custom::attribute(vm, n, name.clone(), Some(old.clone()), None);
         }
+        attr_changed(vm, n, &name);
         if observed(vm) {
             record(
                 vm,

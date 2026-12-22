@@ -64,7 +64,7 @@ fn finite<const N: usize>(vm: &mut Vm, c: &Call, name: &str) -> Result<Option<[f
 
 pub(super) fn fonts(vm: &mut Vm) -> Arc<FontDb> {
     let env = host(vm).env.as_ref();
-    env.expect("environment lent to the VM").fonts.clone()
+    FontDb::real(&env.expect("environment lent to the VM").fonts)
 }
 
 /// A number property of an object; `None` when it is undefined.

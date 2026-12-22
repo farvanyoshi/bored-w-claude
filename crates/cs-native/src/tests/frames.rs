@@ -331,7 +331,7 @@ fn sandboxes() {
     // the sandbox holds for the frames in it
     assert_eq!(h.frame(&[4], "why"), "SecurityError");
     assert_eq!(h.frame(&[4, 0], "inner + origin"), "1null");
-    assert_eq!(h.try_frame(&[4], "ran").is_err(), true);
+    assert!(h.try_frame(&[4], "ran").is_err());
 
     // what else it forbids
     h.events.clear();

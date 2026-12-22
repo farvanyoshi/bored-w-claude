@@ -1130,7 +1130,7 @@ impl TabCore {
             };
         let runs = page.paint(
             &mut frame,
-            &self.shared.fonts,
+            &self.fonts(),
             self.scale(),
             &self.look(&frames),
             self.text.as_ref().map(|t| t.cells),
