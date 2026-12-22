@@ -19,7 +19,7 @@ use std::sync::Arc;
 use cs_api::{Frame, Rect as IRect};
 use cs_css::style::{
     BgBox, BgImage, BgRepeat, BgSize, BorderStyle as CssBorder, DecoStyle, Float, ImageRendering,
-    ObjectFit, RadialSize, StopPos, Stops,
+    ObjectFit, Overflow, RadialSize, StopPos, Stops,
 };
 use cs_css::transform::Mat;
 use cs_css::Color as CssColor;
@@ -277,7 +277,12 @@ struct St {
     alpha: f32,
 }
 
+/// A rounded rectangle in device pixels that content is clipped to.
+type RoundClip = (RectF, [f32; 4], [f32; 4]);
+
 struct Layer<'f> {
+    /// The rounded corners of the clipping ancestors within the context.
+    round: Vec<RoundClip>,
     z: i32,
     order: usize,
     f: &'f Fragment,
@@ -499,6 +504,34 @@ impl<'a, 'c> Painter<'a, 'c> {
 
     fn clip_rect_at(&self, f: &Fragment, fixed: bool, off: (f32, f32)) -> IRect {
         self.dev_at(f.padding_box(), fixed, off).round_out()
+    }
+
+    /// The curve `f` clips its content to, if it clips both axes and has
+    /// rounded corners: the inner edge of its border.
+    fn round_clip(&self, f: &Fragment, fixed: bool, off: (f32, f32)) -> Option<RoundClip> {
+        let s = &f.style;
+        if !f.clip || s.overflow_x == Overflow::Visible || s.overflow_y == Overflow::Visible {
+            return None;
+        }
+        let (rx, ry) = self.radii(f);
+        let bw = f.border.map(|v| v * self.o.scale);
+        let (rx, ry) = shrink_radii(rx, ry, bw);
+        rx.iter()
+            .zip(&ry)
+            .any(|(x, y)| *x > 0.5 && *y > 0.5)
+            .then(|| (self.dev_at(f.padding_box(), fixed, off), rx, ry))
+    }
+
+    /// Run `body` and take back what it painted outside each rounded clip.
+    fn with_round(&mut self, clips: &[RoundClip], body: impl FnOnce(&mut Self)) {
+        let saved: Vec<_> = clips
+            .iter()
+            .map(|c| self.canvas.begin_rounded_clip(c.0, c.1, c.2))
+            .collect();
+        body(self);
+        for s in saved.into_iter().rev() {
+            self.canvas.end_rounded_clip(s);
+        }
     }
 
     fn with_clip(&mut self, clip: Option<IRect>, body: impl FnOnce(&mut Self)) {
@@ -731,7 +764,16 @@ impl<'a, 'c> Painter<'a, 'c> {
         };
         let base = self.off;
         let off = (base.0 - f.scroll.0, base.1 - f.scroll.1);
-        self.collect(f, st.fixed, inner, off, base, &mut layers, &mut order);
+        let round: Vec<RoundClip> = self.round_clip(f, st.fixed, self.off).into_iter().collect();
+        self.collect(
+            f,
+            st.fixed,
+            (inner, &round),
+            off,
+            base,
+            &mut layers,
+            &mut order,
+        );
         layers.sort_by_key(|l| (l.z, l.order));
         let outlines = self.outlines.len();
         self.with_clip(clip, |p| p.own(f, st));
@@ -761,7 +803,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         &self,
         f: &'f Fragment,
         fixed: bool,
-        clip: Option<IRect>,
+        (clip, round): (Option<IRect>, &[RoundClip]),
         off: (f32, f32),
         base: (f32, f32),
         out: &mut Vec<Layer<'f>>,
@@ -770,10 +812,10 @@ impl<'a, 'c> Painter<'a, 'c> {
         for c in &f.children {
             let cfixed = fixed || c.fixed;
             // a fixed box isn't clipped or moved by scrolled ancestors
-            let (cclip, coff) = if c.fixed && !fixed {
-                (None, base)
+            let (cclip, cround, coff) = if c.fixed && !fixed {
+                (None, &[][..], base)
             } else {
-                (clip, off)
+                (clip, round, off)
             };
             if is_layer(c) {
                 let context = c.style.z_index.is_some()
@@ -786,6 +828,7 @@ impl<'a, 'c> Painter<'a, 'c> {
                     f: c,
                     fixed: cfixed,
                     clip: cclip,
+                    round: cround.to_vec(),
                     context,
                     off: coff,
                 });
@@ -800,7 +843,9 @@ impl<'a, 'c> Painter<'a, 'c> {
                 cclip
             };
             let noff = (coff.0 - c.scroll.0, coff.1 - c.scroll.1);
-            self.collect(c, cfixed, inner, noff, base, out, order);
+            let mut inner_round = cround.to_vec();
+            inner_round.extend(self.round_clip(c, cfixed, coff));
+            self.collect(c, cfixed, (inner, &inner_round), noff, base, out, order);
         }
     }
 
@@ -811,14 +856,16 @@ impl<'a, 'c> Painter<'a, 'c> {
         };
         let old = self.off;
         self.off = l.off;
-        if l.context {
-            self.context(l.f, st, l.clip);
-        } else {
-            self.with_clip(l.clip, |p| {
-                p.own(l.f, st);
-                p.flow(l.f, st);
-            });
-        }
+        self.with_round(&l.round, |p| {
+            if l.context {
+                p.context(l.f, st, l.clip);
+            } else {
+                p.with_clip(l.clip, |p| {
+                    p.own(l.f, st);
+                    p.flow(l.f, st);
+                });
+            }
+        });
         self.off = old;
     }
 
@@ -838,11 +885,14 @@ impl<'a, 'c> Painter<'a, 'c> {
     /// Paint the in-flow content of `f` (not its own decorations).
     fn flow(&mut self, f: &Fragment, st: St) {
         let clip = f.clip.then(|| self.clip_rect(f, st.fixed));
+        let round = self.round_clip(f, st.fixed, self.off);
         self.with_clip(clip, |p| {
-            p.scrolled(f, |p| {
-                p.phase_blocks(f, st);
-                p.phase_floats(f, st);
-                p.phase_inline(f, st);
+            p.with_round(round.as_slice(), |p| {
+                p.scrolled(f, |p| {
+                    p.phase_blocks(f, st);
+                    p.phase_floats(f, st);
+                    p.phase_inline(f, st);
+                })
             })
         });
         self.scrollbars(f, st);
@@ -855,8 +905,9 @@ impl<'a, 'c> Painter<'a, 'c> {
         };
         if c.clip {
             let r = self.clip_rect(c, st.fixed);
+            let round = self.round_clip(c, st.fixed, self.off);
             self.canvas.push_clip(r);
-            self.scrolled(c, |p| body(p, st));
+            self.with_round(round.as_slice(), |p| p.scrolled(c, |p| body(p, st)));
             self.canvas.pop_clip();
         } else {
             body(self, st);
@@ -1018,7 +1069,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         if !s.box_shadow.is_empty() {
             self.outer_shadows(f, r, (rrx, rry), st);
         }
-        self.queue_outline(f, r, st);
+        self.queue_outline(f, r, (rrx, rry), st);
         // masked elements (icon sprites) would paint as solid boxes
         let skip_bg =
             (f.node.is_some() && f.node == self.bg_node && matches!(f.kind, FragKind::Box))
@@ -1202,6 +1253,9 @@ impl<'a, 'c> Painter<'a, 'c> {
                     self.canvas.draw_border(r, widths, colors, styles);
                     self.canvas.pop_clip();
                 }
+            } else if rounded && !skip_bg && f.paint_border.is_none() {
+                self.canvas
+                    .draw_rounded_border(r, rrx, rry, w, colors, styles);
             } else {
                 let o = f.paint_offset;
                 let mut br = f.box_rect();
@@ -1503,13 +1557,20 @@ impl<'a, 'c> Painter<'a, 'c> {
                 let Some(px) = self.pixels_for(&img, &dst) else {
                     return;
                 };
+                // the content box's curve: the border's, shrunk by the
+                // border and padding
+                let (rx, ry) = self.radii(f);
+                let d = std::array::from_fn(|i| (f.border[i] + f.padding[i]) * sc);
+                let (rx, ry) = shrink_radii(rx, ry, d);
                 self.canvas.push_clip(cb.round_out());
-                self.canvas.draw_image_sampled(
-                    &px.image(),
-                    dst,
-                    st.alpha,
-                    sampling(f.style.image_rendering),
-                );
+                self.canvas.with_rounded_clip(cb, rx, ry, |c| {
+                    c.draw_image_sampled(
+                        &px.image(),
+                        dst,
+                        st.alpha,
+                        sampling(f.style.image_rendering),
+                    )
+                });
                 self.canvas.pop_clip();
             }
             FragKind::Control(c) => self.control(f, c, cb, st),

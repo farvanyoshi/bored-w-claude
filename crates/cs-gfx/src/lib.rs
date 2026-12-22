@@ -8,6 +8,7 @@
 
 pub mod layer;
 pub mod raster;
+mod rounded;
 pub mod shadow;
 
 pub use layer::Layer;
@@ -235,6 +236,34 @@ pub struct CornerSave {
     saved: Vec<Vec<u8>>,
 }
 
+/// Whether (`sx`, `sy`) is inside the ellipse of the corner box it lies
+/// in; `None` outside all four corner boxes.
+fn corner(r: RectF, rx: &[f32; 4], ry: &[f32; 4], sx: f32, sy: f32) -> Option<bool> {
+    // centre of each corner's ellipse
+    let cs = [
+        (r.x + rx[0], r.y + ry[0], -1.0, -1.0),
+        (r.right() - rx[1], r.y + ry[1], 1.0, -1.0),
+        (r.right() - rx[2], r.bottom() - ry[2], 1.0, 1.0),
+        (r.x + rx[3], r.bottom() - ry[3], -1.0, 1.0),
+    ];
+    for (i, (cx, cy, kx, ky)) in cs.into_iter().enumerate() {
+        if rx[i] > 0.0 && ry[i] > 0.0 && (sx - cx) * kx > 0.0 && (sy - cy) * ky > 0.0 {
+            let (dx, dy) = ((sx - cx) / rx[i], (sy - cy) / ry[i]);
+            return Some(dx * dx + dy * dy <= 1.0);
+        }
+    }
+    None
+}
+
+/// Whether the point (`x`, `y`) is inside the rounded rectangle.
+fn rrect_inside(r: RectF, rx: &[f32; 4], ry: &[f32; 4], x: f32, y: f32) -> bool {
+    x >= r.x
+        && x < r.right()
+        && y >= r.y
+        && y < r.bottom()
+        && corner(r, rx, ry, x, y).unwrap_or(true)
+}
+
 /// The coverage (0..=255) of pixel (`x`, `y`) by the rounded rectangle `r`
 /// with elliptical corners `rx`/`ry` (top-left, top-right, bottom-right,
 /// bottom-left): 4x4 supersampled near corners, exact elsewhere.
@@ -243,22 +272,6 @@ fn rrect_cov(r: RectF, rx: &[f32; 4], ry: &[f32; 4], x: i32, y: i32) -> u32 {
         return 0;
     }
     let (px, py) = (x as f32, y as f32);
-    // centre of each corner's ellipse, and whether (sx, sy) is in its box
-    let corner = |sx: f32, sy: f32| -> Option<bool> {
-        let cs = [
-            (r.x + rx[0], r.y + ry[0], -1.0, -1.0),
-            (r.right() - rx[1], r.y + ry[1], 1.0, -1.0),
-            (r.right() - rx[2], r.bottom() - ry[2], 1.0, 1.0),
-            (r.x + rx[3], r.bottom() - ry[3], -1.0, 1.0),
-        ];
-        for (i, (cx, cy, kx, ky)) in cs.into_iter().enumerate() {
-            if rx[i] > 0.0 && ry[i] > 0.0 && (sx - cx) * kx > 0.0 && (sy - cy) * ky > 0.0 {
-                let (dx, dy) = ((sx - cx) / rx[i], (sy - cy) / ry[i]);
-                return Some(dx * dx + dy * dy <= 1.0);
-            }
-        }
-        None
-    };
     let near = (px < r.x + rx[0].max(rx[3]) + 1.0 || px + 1.0 > r.right() - rx[1].max(rx[2]) - 1.0)
         && (py < r.y + ry[0].max(ry[1]) + 1.0 || py + 1.0 > r.bottom() - ry[2].max(ry[3]) - 1.0);
     if !near {
@@ -270,7 +283,7 @@ fn rrect_cov(r: RectF, rx: &[f32; 4], ry: &[f32; 4], x: i32, y: i32) -> u32 {
     for sy in 0..4 {
         for sx in 0..4 {
             let (ax, ay) = (px + (sx as f32 + 0.5) / 4.0, py + (sy as f32 + 0.5) / 4.0);
-            let inside = corner(ax, ay)
+            let inside = corner(r, rx, ry, ax, ay)
                 .unwrap_or(ax >= r.x && ax <= r.right() && ay >= r.y && ay <= r.bottom());
             n += inside as u32;
         }
