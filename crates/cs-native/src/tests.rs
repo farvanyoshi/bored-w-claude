@@ -4241,3 +4241,36 @@ fn geometry_follows_layout_and_scrolling() {
     h.js("a.style.width = '12px'");
     assert_eq!(h.js(rect), "-7,12");
 }
+
+#[test]
+fn links_say_when_they_have_loaded() {
+    let mut h = H::open(&[
+        (
+            "index.html",
+            "<head></head><body><p>x</p><script>
+globalThis.got = [];
+for (const [rel, href] of [['stylesheet', 'a.css'], ['stylesheet', 'no.css'], ['preload', 'a.css?2']]) {
+  const l = document.createElement('link');
+  l.rel = rel; l.href = href; l.as = 'style';
+  l.onload = () => got.push(rel + ' ' + href + ' load');
+  l.onerror = () => got.push(rel + ' ' + href + ' error');
+  document.head.appendChild(l);
+}
+</script>",
+        ),
+        ("a.css", "p { color: red }"),
+    ]);
+    assert_eq!(
+        h.js("got.sort().join(', ')"),
+        "preload a.css?2 load, stylesheet a.css load, stylesheet no.css error"
+    );
+}
+
+#[test]
+fn svg_interfaces_answer_instanceof() {
+    let mut h = H::open(&[("index.html", "<body><svg><a id=l></a></svg><a id=h></a>")]);
+    assert_eq!(
+        h.js("const l = document.getElementById('l'), h = document.getElementById('h'); [l instanceof SVGAElement, l instanceof SVGElement, h instanceof SVGAElement, l instanceof SVGSVGElement].join()"),
+        "true,true,false,false"
+    );
+}
