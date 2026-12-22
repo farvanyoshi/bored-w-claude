@@ -6,6 +6,8 @@
 //! area-averaging down) and anti-aliased text from `cs-font`. All drawing
 //! is clipped to a stack of clip rectangles.
 
+pub mod canvas2d;
+pub mod canvas2d_paint;
 pub mod layer;
 pub mod raster;
 mod rounded;
@@ -932,6 +934,21 @@ impl<'a> Canvas<'a> {
         let sy = img.height as f32 / dst.h;
         let stride = self.frame.width as usize * 4;
         let op = (opacity.clamp(0.0, 1.0) * 255.0) as u32;
+        // drawn at its own size on whole pixels (a canvas, most often):
+        // nothing to sample
+        if sx == 1.0 && sy == 1.0 && dst.x.fract() == 0.0 && dst.y.fract() == 0.0 {
+            let (ox, oy) = (dst.x as i32, dst.y as i32);
+            for y in ir.y..ir.bottom() {
+                let i = ((y - oy) as usize * img.width as usize + (ir.x - ox) as usize) * 4;
+                let src = &img.data[i..i + ir.w as usize * 4];
+                let j = y as usize * stride + ir.x as usize * 4;
+                let row = &mut self.frame.pixels[j..j + ir.w as usize * 4];
+                for (d, p) in row.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    blend(d, Color::rgba(p[0], p[1], p[2], p[3]), op);
+                }
+            }
+            return;
+        }
         let px = |x: u32, y: u32| -> [u32; 4] {
             let i = ((y.min(img.height - 1) * img.width + x.min(img.width - 1)) * 4) as usize;
             [

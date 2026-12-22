@@ -16,6 +16,8 @@ use cs_api::{
 use crate::tab::TabCore;
 use crate::{NativeEngine, NativeOptions, NativeTab};
 
+mod canvas;
+
 struct H {
     engine: NativeEngine,
     core: Rc<RefCell<TabCore>>,

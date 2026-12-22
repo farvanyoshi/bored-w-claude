@@ -615,6 +615,9 @@ pub(crate) struct Page {
     /// Animated images by URL: one player for every use of the image.
     pub anims: HashMap<String, Player>,
     pub img_nodes: HashMap<NodeId, (String, f32)>,
+    pub img_loads: crate::images::ImageLoads,
+    /// Canvases scripts draw on.
+    pub canvases: crate::js::canvas::Store,
     pub bg_urls: HashMap<String, String>,
     pub reqs: HashMap<u64, Res>,
     pub decodes: HashMap<u64, String>,
@@ -856,6 +859,8 @@ impl Page {
             images: HashMap::new(),
             anims: HashMap::new(),
             img_nodes: HashMap::new(),
+            img_loads: Default::default(),
+            canvases: Default::default(),
             bg_urls: HashMap::new(),
             reqs: HashMap::new(),
             decodes: HashMap::new(),
@@ -1025,6 +1030,11 @@ impl Page {
             return;
         }
         self.synced_version = self.doc.version;
+        for n in self.img_loads.take_loose() {
+            if let Some((src, density)) = pick_src(&self.doc, n, dpr) {
+                self.want_image(n, &src, density, fetcher);
+            }
+        }
         let nodes: Vec<NodeId> = self.doc.descendants(ROOT).collect();
         let mut seen: HashSet<NodeId> = HashSet::new();
         let mut changed = false;
@@ -1185,7 +1195,7 @@ impl Page {
 
     fn want_image(&mut self, n: NodeId, src: &str, density: f32, fetcher: &Fetcher) {
         let Ok(u) = self.base.join(src) else { return };
-        let key = u.to_string();
+        let key = self.image_key(n, &u);
         if self
             .img_nodes
             .get(&n)
@@ -1194,6 +1204,7 @@ impl Page {
             return;
         }
         self.img_nodes.insert(n, (key.clone(), density));
+        self.img_loads.wait(n);
         self.layout_dirty = true;
         if !self.images.contains_key(&key) {
             if self.images.len() >= MAX_IMAGES || !self.may_load(&u) {
@@ -1201,7 +1212,8 @@ impl Page {
                 return;
             }
             self.images.insert(key.clone(), Img::Pending);
-            self.submit(fetcher, image_request(u), Res::Image(key));
+            let r = self.image_cors(image_request(u), &key);
+            self.submit(fetcher, r, Res::Image(key));
         }
     }
 
@@ -1322,7 +1334,11 @@ impl Page {
         // (an https page's script ending on http): check the final URL.
         let result = match result {
             Ok(r) if matches!(res, Res::Script(_) | Res::Sheet(_) | Res::Image(_)) => {
-                match crate::cors::may_load(&self.url, &r.url) {
+                let ok = crate::cors::may_load(&self.url, &r.url).and_then(|()| match &res {
+                    Res::Image(key) => self.img_loads.arrived(&self.url, key, &r),
+                    _ => Ok(()),
+                });
+                match ok {
                     Ok(()) => Ok(r),
                     Err(why) => Err(cs_net::http::NetError::new(
                         cs_net::http::ErrorKind::Protocol,
@@ -1349,7 +1365,8 @@ impl Page {
                         .get(*i)
                         .map(|s| s.base.to_string())
                         .unwrap_or_default(),
-                    Res::Image(u) | Res::Font(u) => u.clone(),
+                    Res::Image(u) => crate::images::split_key(u).0.to_string(),
+                    Res::Font(u) => u.clone(),
                     Res::Script(n) => self.doc.attr(*n, "src").unwrap_or("").to_string(),
                     Res::Module(u, _) => u.clone(),
                     Res::JsFetch(_) => String::new(),
@@ -1796,8 +1813,11 @@ impl Page {
         let images = &self.images;
         let nodes = &self.img_nodes;
         let bg_urls = &self.bg_urls;
+        let canvases = &self.canvases;
         let img = |n: NodeId| -> Option<Arc<Raster>> {
-            let (u, _) = nodes.get(&n)?;
+            let Some((u, _)) = nodes.get(&n) else {
+                return canvases.raster(n);
+            };
             match images.get(u)? {
                 Img::Loaded(r) => Some(r.clone()),
                 _ => None,

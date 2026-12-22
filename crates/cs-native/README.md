@@ -27,9 +27,12 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/fetch.rs` | one script request as a state machine without I/O (`FetchPlan`): preflight, hop-by-hop redirects, credentials, what the script may see |
 | `src/js/net.rs` | natives behind `fetch` and XHR (`fetchStart`, `fetchCancel`, the blocking `fetchSync`, `formEntries`, UTF-8 and charset helpers) and `Js::fetch_done` |
 | `src/js/net.js` | `Headers`, `Request`, `Response`, `fetch`, `XMLHttpRequest`, `Blob`/`File`, `FormData` (multipart), `FileReader`, `TextEncoder`/`TextDecoder`, `sendBeacon`; compiled together with `dom.js` |
+| `src/js/canvas/` | the 2D canvas: `mod.rs` (the bitmap, state, shadows, limits, tainting), `ctx.rs` (the context's methods and properties, `Path2D`), `image.rs` (`drawImage`, patterns, `ImageBitmap`, `ImageData`, PNG export), `path.rs`, `text.rs`; the pixels are cs-gfx's `canvas2d` |
+| `src/js/canvas.js` | the canvas interfaces around those natives, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, `DOMPoint`; compiled together with `dom.js` |
+| `src/images.rs` | `<img>` beyond showing it: `crossorigin` requests, images outside the document (`new Image()`), `load`/`error` events, which images a canvas may read |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
-| `src/tests.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
+| `src/tests.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
 
@@ -53,7 +56,8 @@ containment.
   CORS and preflights; `FormData`, `Blob`, `FileReader`, text codecs;
 - `localStorage` (persistent, shared by tabs, `storage` events) and
   `sessionStorage`; `MutationObserver`; `matchMedia` change events;
-  unhandled-rejection reporting.
+  unhandled-rejection reporting;
+- the 2D canvas (see below), `load` and `error` on images.
 
 **Next:** see the order of work in [HANDOFF.md §4](../../HANDOFF.md).
 Inner scrolling, CSS grid, transforms and WebP are done; SVG remains.
@@ -65,6 +69,18 @@ arrow and page keys scroll the innermost scroll container around the
 pointer (keys: around the focus or the last click) that the user may
 scroll (`auto`/`scroll`) and that can still move that way, else the page.
 A container that moved gets a `scroll` event that does not bubble.
+
+**Canvas.** `getContext("2d")` on `<canvas>` and `OffscreenCanvas`: paths,
+text, images, patterns, gradients, transforms, clips, shadows, all 26
+compositing modes, pixel access and PNG export. A canvas gets its pixels on
+the first drawing, and the page repaints only when a canvas in the document
+was drawn on. An image makes a canvas unreadable (`SecurityError`) unless it
+is the page's own, a `data:` URL, or passed a CORS check; a redirect or a
+`file:` URL never counts as the page's own. Missing: WebGL, `filter`,
+`captureStream`, right-to-left text, and JPEG or WebP export (a PNG comes
+instead, as the standard asks). A canvas element is kept as long as its page,
+like every node, so scripts that make many should reuse them or use
+`OffscreenCanvas`, which is collected.
 
 ## Rules for changes here
 
@@ -91,6 +107,10 @@ A container that moved gets a `scroll` event that does not bubble.
 | script requests in flight per page | 64 | `page.rs` `MAX_JS_FETCHES` |
 | a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |
 | `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |
+| a canvas | 32767 pixels a side, 32 Mpx; past them it stays blank | `js/canvas/mod.rs` `MAX_SIDE`, `MAX_PIXELS` |
+| all bitmaps of a page (canvases, `ImageBitmap`s, patterns) | 256 MiB | `js/canvas/mod.rs` `MAX_PAGE_BYTES` |
+| a canvas path / its stroke | 1 M segments / 512 K points | `js/canvas/path.rs` |
+| a canvas string | 65,536 characters | `js/canvas/text.rs` `MAX_CHARS` |
 
 Every response is also bounded by cs-net (256 MiB), and the parsers and
 decoders below have their own limits (see their READMEs).

@@ -759,6 +759,7 @@ impl TabCore {
                 line: 0,
             });
         }
+        self.pump_images();
         self.pump_scripts();
         self.pump_fetches();
         self.pump_storage();
