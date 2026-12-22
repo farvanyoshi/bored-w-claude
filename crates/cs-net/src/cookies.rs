@@ -1,11 +1,14 @@
 //! The cookie jar (RFC 6265bis, simplified: no public-suffix list).
 //! Cookies with an expiry date can be saved to a file and loaded again;
-//! session cookies are never written.
+//! session cookies are never written. Saving merges this jar's changes into
+//! the file under a lock, so several browsers can share it.
 
+use std::collections::HashSet;
+use std::fs::TryLockError;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::url::Url;
 
@@ -37,11 +40,22 @@ pub struct Cookie {
     pub http_only: bool,
 }
 
+/// What makes two cookies the same one: name, domain and path.
+type Key = (String, String, String);
+
+impl Cookie {
+    fn key(&self) -> Key {
+        (self.name.clone(), self.domain.clone(), self.path.clone())
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct CookieJar {
     pub cookies: Vec<Cookie>,
-    /// A cookie that belongs in the file was added, changed or removed.
-    changed: bool,
+    /// Cookies whose place in the file this jar has changed (at most
+    /// `MAX_COOKIES`), and whether any did since the last save.
+    dirty: HashSet<Key>,
+    unsaved: bool,
 }
 
 /// A field of a cookie file line: tabs separate fields, so they are
@@ -81,6 +95,27 @@ fn parse_line(line: &str, now: SystemTime) -> Option<Cookie> {
         && c.path.starts_with('/')
         && c.name.len() + c.value.len() <= MAX_COOKIE_BYTES)
         .then_some(c)
+}
+
+/// An exclusive lock on the file `path`, held until it is dropped. Waits
+/// up to a second for another holder.
+fn lock_file(path: &Path) -> io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(1) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 /// Replace `path` with `bytes` atomically, readable by the owner only.
@@ -275,23 +310,31 @@ impl CookieJar {
                 _ => {}
             }
         }
-        if from_script && c.http_only {
+        // RFC 6265bis 5.7: a script can neither make an HttpOnly cookie nor
+        // replace one
+        let key = c.key();
+        if from_script
+            && (c.http_only || self.cookies.iter().any(|o| o.http_only && o.key() == key))
+        {
             return;
         }
         if c.secure && url.scheme != "https" {
             return;
         }
         let now = SystemTime::now();
-        let changed = &mut self.changed;
+        // an expiry date, even a past one, says what the file should hold
+        let mut in_file = c.expires.is_some();
         self.cookies.retain(|o| {
-            let keep = !(o.name == c.name && o.domain == c.domain && o.path == c.path)
-                && o.expires.is_none_or(|e| e > now);
-            *changed |= !keep && o.expires.is_some();
-            keep
+            let same = o.key() == key;
+            in_file |= same && o.expires.is_some();
+            !same && o.expires.is_none_or(|e| e > now)
         });
         if c.expires.is_none_or(|e| e > now) {
-            self.changed |= c.expires.is_some();
             self.push(c);
+        }
+        if in_file && self.dirty.len() < MAX_COOKIES {
+            self.dirty.insert(key);
+            self.unsaved = true;
         }
     }
 
@@ -342,13 +385,12 @@ impl CookieJar {
 
     /// Is there something new to [`save`](Self::save)?
     pub fn changed(&self) -> bool {
-        self.changed
+        self.unsaved
     }
 
-    /// The cookie file's contents (the unexpired cookies that have an
-    /// expiry date), marking the jar as saved.
-    fn serialize(&mut self) -> String {
-        self.changed = false;
+    /// The cookie file's contents: the unexpired cookies that have an
+    /// expiry date.
+    fn serialize(&self) -> String {
         let now = SystemTime::now();
         let mut out = format!("{FILE_HEADER}\n");
         for c in &self.cookies {
@@ -372,13 +414,34 @@ impl CookieJar {
         out
     }
 
-    /// Write the persistent cookies to `path` (owner-only, atomically).
+    /// Merge this jar's changes into the cookie file at `path`, leaving
+    /// what others saved there alone. The file is replaced atomically and is
+    /// readable by its owner only. If another process keeps it locked, the
+    /// changes stay [`changed`](Self::changed), to be saved later.
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
-        let text = self.serialize();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        write_private(path, text.as_bytes())
+        let _lock = lock_file(&path.with_extension("lock"))?;
+        // on an error from here on, wait for the next change to retry
+        self.unsaved = false;
+        let mut file = CookieJar::new();
+        match file.load(path) {
+            // a corrupt file has been set aside: write all we have
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => file.cookies = self.cookies.clone(),
+            r => r?,
+        }
+        file.cookies.retain(|c| !self.dirty.contains(&c.key()));
+        for c in self
+            .cookies
+            .iter()
+            .filter(|c| self.dirty.contains(&c.key()))
+        {
+            file.push(c.clone());
+        }
+        write_private(path, file.serialize().as_bytes())?;
+        self.dirty.clear();
+        Ok(())
     }
 
     /// The `Cookie` header value for a request to `url` (None if empty).
@@ -699,5 +762,55 @@ mod tests {
         let mut j = CookieJar::new();
         j.set_from_header(&u, &format!("a=1; Path=/{}", "x".repeat(2000)), false);
         assert_eq!(j.cookies[0].path, "/");
+    }
+
+    #[test]
+    fn jars_sharing_a_file_keep_each_others_cookies() {
+        let file = scratch("shared");
+        let u = Url::parse("https://example.com/").unwrap();
+        let saved = || {
+            let mut j = CookieJar::new();
+            j.load(&file).unwrap();
+            j.header_for(&u, false).unwrap_or_default()
+        };
+        let (mut one, mut two) = (CookieJar::new(), CookieJar::new());
+        one.set_from_header(&u, "a=1; Max-Age=60", false);
+        one.save(&file).unwrap();
+        two.set_from_header(&u, "b=2; Max-Age=60", false);
+        two.save(&file).unwrap();
+        assert_eq!(saved(), "a=1; b=2");
+        // a logout in one is not undone by the other, which still has `b`
+        one.set_from_header(&u, "b=; Max-Age=0", false);
+        one.save(&file).unwrap();
+        two.set_from_header(&u, "c=3; Max-Age=60", false);
+        two.save(&file).unwrap();
+        assert_eq!(saved(), "a=1; c=3");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_locked_file_is_saved_later() {
+        let file = scratch("locked");
+        let u = Url::parse("https://example.com/").unwrap();
+        let mut j = CookieJar::new();
+        j.set_from_header(&u, "a=1; Max-Age=60", false);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let held = lock_file(&file.with_extension("lock")).unwrap();
+        assert!(j.save(&file).is_err());
+        assert!(j.changed() && !file.exists());
+        drop(held);
+        j.save(&file).unwrap();
+        assert!(!j.changed() && file.exists());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn scripts_cannot_replace_http_only_cookies() {
+        let u = Url::parse("https://example.com/").unwrap();
+        let mut j = CookieJar::new();
+        j.set_from_header(&u, "id=1; HttpOnly", false);
+        j.set_from_header(&u, "id=2", true);
+        j.set_from_header(&u, "id=; Max-Age=0", true);
+        assert_eq!(j.header_for(&u, false).as_deref(), Some("id=1"));
     }
 }
