@@ -69,6 +69,9 @@ wrap_app! {
             add("disable-sync", None);
             add("no-pings", None);
             add("no-first-run", None);
+            // sign-ins go to `RequestHandler::auth_credentials`, not to a
+            // window of Chrome's
+            add("disable-chrome-login-prompt", None);
             add("no-default-browser-check", None);
             if self.config.headless {
                 add("ozone-platform", Some("headless"));
