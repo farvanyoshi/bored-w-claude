@@ -108,7 +108,9 @@
     }
     if (n <= RUN) return a;
     let src = a;
+    // writes to existing elements never reach setters on Array.prototype
     let dst = [];
+    for (let i = 0; i < n; i++) createDataProperty(dst, i, a[i]);
     for (let w = RUN; w < n; w *= 2) {
       for (let lo = 0; lo < n; lo += 2 * w) {
         const mid = min(lo + w, n);
@@ -117,11 +119,11 @@
         let j = mid;
         let k = lo;
         while (i < mid && j < hi) {
-          if (call(cmp, undefined, src[i], src[j]) > 0) createDataProperty(dst, k++, src[j++]);
-          else createDataProperty(dst, k++, src[i++]);
+          if (call(cmp, undefined, src[i], src[j]) > 0) dst[k++] = src[j++];
+          else dst[k++] = src[i++];
         }
-        while (i < mid) createDataProperty(dst, k++, src[i++]);
-        while (j < hi) createDataProperty(dst, k++, src[j++]);
+        while (i < mid) dst[k++] = src[i++];
+        while (j < hi) dst[k++] = src[j++];
       }
       const t = src;
       src = dst;
