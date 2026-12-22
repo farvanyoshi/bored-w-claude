@@ -75,6 +75,7 @@ fn main() {
         return;
     }
 
+    paths::prepare_data_dir();
     if args.dump_png.is_some()
         || args.dump_console.is_some()
         || args.dump_boxes.is_some()
@@ -162,6 +163,9 @@ fn main() {
     if config.flag("dither") == Some(false) {
         args.dither = false;
     }
+    if config.flag("sandbox") == Some(false) {
+        args.no_sandbox = true;
+    }
     if config.flag("javascript") == Some(false) {
         args.no_js = true;
     }
@@ -230,12 +234,13 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                 std::env::var_os("DISPLAY").is_none()
                     && std::env::var_os("WAYLAND_DISPLAY").is_none()
             });
-            let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile);
+            let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile)?;
             let opts = cs_cef::CefOptions {
                 profile_dir: profile,
                 log_file: paths::data_dir().join("cef.log"),
                 fps: args.fps,
                 headless,
+                sandbox: !args.no_sandbox,
                 extra_switches: Vec::new(),
                 download_dir: paths::download_dir(),
                 user_agent: None,

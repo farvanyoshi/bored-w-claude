@@ -118,11 +118,13 @@ wrap_browser_process_handler! {
 ///   that provider's DNS-over-HTTPS server with direct connections, which
 ///   ignore a configured proxy. With it off, names are resolved by the system
 ///   resolver, as everywhere else in cellsurf.
+///
+/// And one preference of the profile, `safebrowsing.enabled`: with it, each
+/// download's address, name and hash go to sb-ssl.google.com. This Chromium
+/// has no Google API key, so that check can't protect anyone; it only tells
+/// Google what was downloaded.
 fn turn_off_background_traffic() {
-    let Some(prefs) = preference_manager_get_global() else {
-        return;
-    };
-    let set = |name: &str, make: &dyn Fn(&Value) -> i32| {
+    fn set(prefs: &impl ImplPreferenceManager, name: &str, make: &dyn Fn(&Value) -> i32) {
         let Some(mut value) = value_create() else {
             return;
         };
@@ -132,14 +134,22 @@ fn turn_off_background_traffic() {
         if prefs.set_preference(Some(&name), Some(&mut value), Some(&mut error)) != 1 {
             eprintln!("cellsurf: could not set the Chromium preference {name}: {error}");
         }
+    }
+    if let Some(profile) = request_context_get_global_context() {
+        set(&profile, "safebrowsing.enabled", &|v| v.set_bool(0));
+    }
+    let Some(prefs) = preference_manager_get_global() else {
+        return;
     };
-    set("component_updates.component_updates_enabled", &|v| {
+    set(
+        &prefs,
+        "component_updates.component_updates_enabled",
+        &|v| v.set_bool(0),
+    );
+    set(&prefs, "network_time.network_time_queries_enabled", &|v| {
         v.set_bool(0)
     });
-    set("network_time.network_time_queries_enabled", &|v| {
-        v.set_bool(0)
-    });
-    set("dns_over_https.mode", &|v| {
+    set(&prefs, "dns_over_https.mode", &|v| {
         v.set_string(Some(&CefString::from("off")))
     });
 }

@@ -24,8 +24,12 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 - Chromium re-executes the cellsurf binary for its subprocesses.
   `cellsurf/src/main.rs` calls `cs_cef::run_subprocess_if_needed()`
   first.
-- The engine runs with `--no-sandbox`, which is required as root in
-  containers. Without `$DISPLAY`/`$WAYLAND_DISPLAY` it uses
+- On Linux Chromium's sandbox is on (`src/sandbox.rs`). It needs an ordinary user
+  and either user namespaces or the setuid helper; where neither works
+  (root in a container, Ubuntu 23.10+ with AppArmor's limit) the engine
+  refuses to start and says what to do. `--no-sandbox`, or
+  `sandbox = false` in the config, runs it unconfined.
+- Without `$DISPLAY`/`$WAYLAND_DISPLAY` it uses
   `ozone-platform=headless`.
 - Chromium's log goes to `~/.cellsurf/cef.log`. Before CEF starts,
   cellsurf also sends its standard output and error, which Chromium's child
