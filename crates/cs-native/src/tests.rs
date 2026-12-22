@@ -3996,3 +3996,31 @@ fn svg_dom_animated_lengths_view_box_and_transform_list() {
         return t.numberOfItems + ',' + t.consolidate()";
     assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,null");
 }
+
+/// A login cookie outlives the engine when there is a cookie file; a
+/// session cookie does not.
+#[test]
+fn cookies_are_kept_between_runs() {
+    let file = std::env::temp_dir().join(format!("cs-native-cookies-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let (port, seen) = serve(vec![
+        route(
+            "/login",
+            "text/html",
+            "Set-Cookie: id=42; Max-Age=3600; HttpOnly\r\nSet-Cookie: tab=1\r\n",
+            "in",
+        ),
+        route("/next", "text/html", "", "next"),
+    ]);
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let opts = || NativeOptions {
+        cookie_file: Some(file.clone()),
+        ..NativeOptions::default()
+    };
+    drop(H::open_url(&url("/login"), fixture(&[]), opts()));
+    drop(H::open_url(&url("/next"), fixture(&[]), opts()));
+    let seen = seen.lock().unwrap();
+    let next = &seen.iter().find(|h| h.line == "GET /next").unwrap().headers;
+    assert!(next.contains("id=42") && !next.contains("tab=1"), "{next}");
+    let _ = std::fs::remove_file(&file);
+}

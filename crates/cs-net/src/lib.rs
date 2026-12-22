@@ -3,7 +3,7 @@
 //! * [`url`]: WHATWG-style URL parsing/resolution, percent-encoding, IDNA
 //! * [`http`]: HTTP/1.1 client (keep-alive pool, chunked, gzip/deflate,
 //!   redirects, cookies, CONNECT proxies) plus data:/file:/about: loading
-//! * [`cookies`]: cookie jar (RFC 6265 subset)
+//! * [`cookies`]: cookie jar (RFC 6265bis subset), saved between runs
 //! * [`charset`]: UTF-8 / UTF-16 / windows-1252 / ISO-8859-15 decoding and
 //!   sniffing
 //! * [`fetch`]: background worker pool
