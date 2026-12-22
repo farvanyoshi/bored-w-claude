@@ -4346,3 +4346,20 @@ fn svg_interfaces_answer_instanceof() {
         "true,true,false,false"
     );
 }
+
+#[test]
+fn a_scroll_polyfill_does_not_recurse() {
+    // what smoothscroll does: keep the old `scroll`, replace all of them
+    let mut h = H::open(&[(
+        "index.html",
+        "<div id=d style='height:50px;overflow:auto'><div style='height:500px'></div></div><div style='height:2000px'></div>",
+    )]);
+    h.js("const oe = Element.prototype.scroll, ow = window.scroll;
+Element.prototype.scroll = Element.prototype.scrollTo = function (x, y) { oe.call(this, x, y); };
+window.scroll = window.scrollTo = function (x, y) { ow.call(window, x, y); };
+document.getElementById('d').scrollTo(0, 20); window.scrollTo(0, 30); 0");
+    assert_eq!(
+        h.js("[document.getElementById('d').scrollTop, scrollY].join()"),
+        "20,30"
+    );
+}

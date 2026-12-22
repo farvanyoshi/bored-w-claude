@@ -1498,16 +1498,12 @@
       const y = alignEnd ? b[1] + b[3] - vp[1] : center ? b[1] + b[3] / 2 - vp[1] / 2 : b[1];
       N.scrollTo(vp[3], y);
     }
-    scroll(x, y) { this.scrollTo(x, y); }
-    scrollTo(x, y) {
-      if (isRootScroller(this)) return G.scrollTo(x, y);
-      const s = N.elScroll(this);
-      if (!s) return;
-      const [a, b] = normScroll(x, y, [s[0], s[1]]);
-      N.elScrollTo(this, a, b);
-    }
+    // scroll, scrollTo and scrollBy don't call one another through the
+    // object: polyfills replace one and have it call the old other
+    scroll(x, y) { elementScrollTo(this, x, y); }
+    scrollTo(x, y) { elementScrollTo(this, x, y); }
     scrollBy(x, y) {
-      if (isRootScroller(this)) return G.scrollBy(x, y);
+      if (isRootScroller(this)) return windowScrollBy(x, y);
       const s = N.elScroll(this);
       if (!s) return;
       const [a, b] = normScroll(x, y, [0, 0]);
@@ -3626,6 +3622,23 @@
     }
     return [x === undefined ? cur[0] : +x, y === undefined ? cur[1] : +y];
   };
+  function windowScrollTo(x, y) {
+    const v = N.viewport();
+    const [a, b] = normScroll(x, y, [v[3], v[4]]);
+    N.scrollTo(a, b);
+  }
+  function windowScrollBy(x, y) {
+    const v = N.viewport();
+    const [a, b] = normScroll(x, y, [0, 0]);
+    N.scrollTo(v[3] + a, v[4] + b);
+  }
+  function elementScrollTo(el, x, y) {
+    if (isRootScroller(el)) return windowScrollTo(x, y);
+    const s = N.elScroll(el);
+    if (!s) return;
+    const [a, b] = normScroll(x, y, [s[0], s[1]]);
+    N.elScrollTo(el, a, b);
+  }
 
   // the lists made last, re-checked when the viewport changes
   const mediaLists = [];
@@ -4292,17 +4305,9 @@
     moveBy() {},
     resizeTo() {},
     resizeBy() {},
-    scrollTo(x, y) {
-      const v = vp();
-      const [a, b] = normScroll(x, y, [v[3], v[4]]);
-      N.scrollTo(a, b);
-    },
-    scroll(x, y) { G.scrollTo(x, y); },
-    scrollBy(x, y) {
-      const v = vp();
-      const [a, b] = normScroll(x, y, [0, 0]);
-      N.scrollTo(v[3] + a, v[4] + b);
-    },
+    scrollTo(x, y) { windowScrollTo(x, y); },
+    scroll(x, y) { windowScrollTo(x, y); },
+    scrollBy(x, y) { windowScrollBy(x, y); },
     getSelection: () => selection,
     postMessage(data) {
       const origin = location.origin;
