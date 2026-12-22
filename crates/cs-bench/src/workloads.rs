@@ -23,14 +23,21 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("js/tree", include_str!("../../../bench/js/tree.js")),
 ];
 
-/// Pages of `tests/differential` loaded whole, with their scripts.
+/// Pages loaded whole, with their scripts.
 const PAGES: &[(&str, &str)] = &[
-    ("page/dom-forms", "dom/forms.html"),
-    ("page/dom-innerhtml", "dom/innerhtml.html"),
-    ("page/js-json", "js/json.html"),
-    ("page/js-regexp", "js/regexp.html"),
-    ("page/layout-floats", "layout/floats.html"),
-    ("page/layout-table", "layout/table.html"),
+    ("page/changes", "bench/page/changes.html"),
+    ("page/dom-forms", "tests/differential/dom/forms.html"),
+    (
+        "page/dom-innerhtml",
+        "tests/differential/dom/innerhtml.html",
+    ),
+    ("page/js-json", "tests/differential/js/json.html"),
+    ("page/js-regexp", "tests/differential/js/regexp.html"),
+    (
+        "page/layout-floats",
+        "tests/differential/layout/floats.html",
+    ),
+    ("page/layout-table", "tests/differential/layout/table.html"),
 ];
 
 /// Every benchmark, in the order `cs-bench run` prints them.
@@ -121,6 +128,7 @@ fn css_job() -> Job {
         std::hint::black_box(&styles);
         Ok(counters(&[
             ("css.elements_styled", cs_css::stats::elements_styled()),
+            ("css.styles_built", cs_css::stats::styles_built()),
             ("css.selectors_tried", cs_css::stats::selectors_tried()),
         ]))
     })
@@ -157,11 +165,11 @@ fn layout_job(html: String) -> Result<Job, String> {
     }))
 }
 
-/// Load a page from `tests/differential` through the native engine until it
+/// Load a page of the repository through the native engine until it
 /// is settled: parse, scripts, cascade, layout.
 fn page_job(file: &'static str) -> Result<Job, String> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/differential")
+        .join("../..")
         .join(file);
     let path = path
         .canonicalize()
@@ -193,6 +201,7 @@ fn page_job(file: &'static str) -> Result<Job, String> {
         let mut c = counters(&[
             ("html.tokens", cs_html::stats::tokens()),
             ("css.elements_styled", cs_css::stats::elements_styled()),
+            ("css.styles_built", cs_css::stats::styles_built()),
             ("css.selectors_tried", cs_css::stats::selectors_tried()),
             ("layout.boxes", cs_layout::stats::boxes_built()),
             ("layout.fragments", cs_layout::stats::fragments_made()),

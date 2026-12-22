@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::raster;
-use crate::ttf::Font;
+use crate::ttf::{Cmap, Font};
 use crate::variation;
 use crate::web::Web;
 use crate::FontSpec;
@@ -36,6 +36,8 @@ pub struct FaceInfo {
     pub monospace: bool,
     /// Full and PostScript names, lowercase (what `local()` matches).
     pub names: Vec<String>,
+    /// Where the `cmap` table is in the file, and its length.
+    cmap: (u64, usize),
 }
 
 /// A font chosen for some text: its face id, and what the text asked for
@@ -90,11 +92,15 @@ struct GlyphCache {
 /// ([`FontDb::with_web_faces`]), which hands ids below `WEB_ID` on.
 pub struct FontDb {
     pub faces: Vec<FaceInfo>,
+    /// Indices of `faces` by lowercase family name.
+    families: HashMap<String, Vec<usize>>,
     pub(crate) web: Option<Web>,
     instances: Mutex<Instances>,
     loaded: Mutex<HashMap<usize, Option<Arc<Font>>>>,
     glyphs: Mutex<GlyphCache>,
     fallback: Mutex<HashMap<(char, bool), Option<usize>>>,
+    /// The `cmap` tables that fallback has looked at, by face.
+    cmaps: Mutex<HashMap<usize, Vec<u8>>>,
     pub(crate) grid: Option<Grid>,
 }
 
@@ -109,6 +115,9 @@ pub(crate) struct Grid {
     pub outlines: Arc<FontDb>,
 }
 
+/// More of a `cmap` table than this is not read to look for a character.
+const MAX_CMAP: usize = 4 << 20;
+
 /// Face ids of a page's own fonts start here.
 const WEB_ID: usize = 1 << 31;
 
@@ -117,6 +126,15 @@ fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
     let mut v = vec![0; len];
     f.read_exact(&mut v).ok()?;
     Some(v)
+}
+
+/// A file's bytes, read straight into the allocation that is shared.
+fn read_shared(path: &Path) -> Option<Arc<[u8]>> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len() as usize;
+    let mut data: Arc<[u8]> = std::iter::repeat_n(0, len).collect();
+    f.read_exact(Arc::get_mut(&mut data)?).ok()?;
+    Some(data)
 }
 
 fn be16(d: &[u8], o: usize) -> Option<u16> {
@@ -148,9 +166,10 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
         );
     }
     let outlines = [b"glyf", b"CFF ", b"CFF2"];
-    if !outlines.iter().any(|t| tables.contains_key(*t)) || !tables.contains_key(b"cmap") {
+    if !outlines.iter().any(|t| tables.contains_key(*t)) {
         return None; // bitmap-only fonts are not supported
     }
+    let cmap = *tables.get(b"cmap")?;
     let mut weight = 400;
     let mut italic = false;
     let mut monospace = false;
@@ -225,6 +244,7 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
         italic,
         monospace,
         names,
+        cmap,
     })
 }
 
@@ -434,13 +454,19 @@ impl FontDb {
     }
 
     pub(crate) fn new(faces: Vec<FaceInfo>, web: Option<Web>) -> FontDb {
+        let mut families: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, f) in faces.iter().enumerate() {
+            families.entry(f.family.to_lowercase()).or_default().push(i);
+        }
         FontDb {
             faces,
+            families,
             web,
             instances: Mutex::default(),
             loaded: Mutex::default(),
             glyphs: Mutex::default(),
             fallback: Mutex::default(),
+            cmaps: Mutex::default(),
             grid: None,
         }
     }
@@ -584,20 +610,18 @@ impl FontDb {
             return f.clone();
         }
         let info = self.faces.get(face)?;
-        let font = std::fs::read(&info.path)
-            .ok()
-            .and_then(|d| Font::parse(Arc::from(d.into_boxed_slice()), info.index))
+        let font = read_shared(&info.path)
+            .and_then(|d| Font::parse(d, info.index))
             .map(Arc::new);
         loaded.insert(face, font.clone());
         font
     }
 
     fn best_in_family(&self, family: &str, weight: u16, italic: bool) -> Option<usize> {
-        let fam = family.to_lowercase();
-        self.faces
+        let faces = self.families.get(&family.to_lowercase())?;
+        faces
             .iter()
-            .enumerate()
-            .filter(|(_, f)| f.family.to_lowercase() == fam)
+            .map(|&i| (i, &self.faces[i]))
             .min_by_key(|(_, f)| {
                 let nearest = weight.clamp(f.weights.0, f.weights.1.max(f.weights.0));
                 let w = (nearest as i32 - weight as i32).abs()
@@ -657,17 +681,26 @@ impl FontDb {
                 (f.monospace != mono) as u8,
             )
         });
-        let mut found = None;
-        for i in order {
-            if let Some(font) = self.font(i) {
-                if font.has_glyph(c) {
-                    found = Some(i);
-                    break;
-                }
-            }
-        }
+        // only a face that has the character is worth loading
+        let found = order
+            .into_iter()
+            .find(|&i| self.covers(i, c) && self.font(i).is_some_and(|f| f.has_glyph(c)));
         self.fallback.lock().unwrap().insert((c, mono), found);
         found
+    }
+
+    /// Does system face `i` map `c` to a glyph? Reads just its `cmap`.
+    fn covers(&self, i: usize, c: char) -> bool {
+        let mut cmaps = self.cmaps.lock().unwrap();
+        let table = cmaps.entry(i).or_insert_with(|| {
+            let info = &self.faces[i];
+            let (at, len) = info.cmap;
+            let read = |mut f| read_at(&mut f, at, len.min(MAX_CMAP));
+            let table = File::open(&info.path).ok().and_then(read);
+            table.unwrap_or_default()
+        });
+        let glyph = Cmap::find(table).and_then(|m| m.lookup(table, c as u32));
+        glyph.is_some_and(|g| g != 0)
     }
 
     /// Rasterize glyph `gid` of `face` at `px` pixels per em, with a
