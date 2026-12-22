@@ -766,10 +766,9 @@ fn image_request(url: Url) -> Request {
 /// the bytes are no raster format (a PNG served as SVG is still a PNG).
 fn is_svg_image(r: &cs_net::Response) -> bool {
     use cs_codec::ImageFormat;
-    let ty = r.content_type().unwrap_or("").trim().to_ascii_lowercase();
     match cs_codec::sniff_image(&r.body) {
         ImageFormat::Svg => true,
-        ImageFormat::Unknown => ty.starts_with("image/svg+xml"),
+        ImageFormat::Unknown => r.mime() == "image/svg+xml",
         _ => false,
     }
 }

@@ -15,6 +15,7 @@ use crate::cache::{self, Cache, CacheMode};
 use crate::cookies::{Access, CookieJar};
 use crate::h2;
 use crate::hsts::Hsts;
+use crate::mime::Mime;
 use crate::proxy::{ProxyAddr, ProxyConfig};
 use crate::site::site;
 use crate::space::{blocked_port, Space};
@@ -227,19 +228,14 @@ impl Response {
     pub fn content_type(&self) -> Option<&str> {
         self.headers.get("content-type")
     }
-    /// MIME type without parameters, lower-case.
+    /// MIME type without parameters, lower-case; empty if there is none.
     pub fn mime(&self) -> String {
-        self.content_type()
-            .unwrap_or("")
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
+        Mime::of(&self.headers).map_or(String::new(), |m| m.essence)
     }
     /// Decode the body as text using its charset (BOM / header / meta / UTF-8).
     pub fn text(&self) -> String {
-        let enc = crate::charset::sniff_html(&self.body, self.content_type());
+        let ty = Mime::of(&self.headers).map(|m| m.to_string());
+        let enc = crate::charset::sniff_html(&self.body, ty.as_deref());
         crate::charset::decode(&self.body, enc)
     }
 }

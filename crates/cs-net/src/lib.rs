@@ -32,6 +32,7 @@ mod h2;
 pub mod hpack;
 pub mod hsts;
 pub mod http;
+pub mod mime;
 pub mod proxy;
 pub mod psl;
 pub mod site;
