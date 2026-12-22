@@ -1,6 +1,5 @@
-# Where the CEF (Chromium Embedded Framework) binaries live. The `cef-dll-sys`
-# build script downloads CEF here on first build if it is missing (or run
-# tools/fetch-cef.sh, which uses curl and therefore honours system CA bundles
-# and HTTPS_PROXY). Override by exporting CEF_PATH yourself.
+# Chromium for `cargo run` and `cargo test`: downloaded here on first use, or
+# by `cargo run --release -- --install-chromium`. The installed program uses
+# ~/.cellsurf/chromium unless this variable is set.
 [env]
-CEF_PATH = { value = ".cache/cef", relative = true }
+CELLSURF_CHROMIUM = { value = ".cache/chromium", relative = true }
