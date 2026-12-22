@@ -87,7 +87,7 @@ struct GlyphCache {
 
 /// Fonts by face id. The system's are shared by every page; a page with
 /// `@font-face` rules has a database of its own on top
-/// ([`FontDb::with_web_faces`]), which hands ids below [`WEB_ID`] on.
+/// ([`FontDb::with_web_faces`]), which hands ids below `WEB_ID` on.
 pub struct FontDb {
     pub faces: Vec<FaceInfo>,
     pub(crate) web: Option<Web>,
