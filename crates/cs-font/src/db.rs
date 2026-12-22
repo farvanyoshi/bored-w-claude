@@ -573,7 +573,7 @@ impl FontDb {
     }
 
     /// Resolve a CSS font-family list to a face.
-    pub(crate) fn query(&self, families: &[String], weight: u16, italic: bool) -> Option<usize> {
+    pub fn query(&self, families: &[String], weight: u16, italic: bool) -> Option<usize> {
         families
             .iter()
             .map(String::as_str)
