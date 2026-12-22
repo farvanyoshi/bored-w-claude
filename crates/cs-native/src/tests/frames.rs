@@ -814,3 +814,50 @@ fn lazy_frames_wait() {
     h.js("scrollTo(0, 5000)");
     h.wait("the far frame", |h| h.dump().contains("\"far\""));
 }
+
+/// Frames that aren't shown still run, as sign-in pages count on.
+#[test]
+fn hidden_frames_run() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<style>iframe{display:none}</style><script>got = []; onmessage = (e) => got.push(e.data);</script>
+<iframe onload="got.push('load')" srcdoc="<p id=p>x</p><script>parent.postMessage(innerWidth + ',' + p.offsetWidth, '*'); setTimeout(() => parent.postMessage('timer', '*'), 5);</script>"></iframe>"#,
+    )]);
+    h.wait_js("got.length", "3");
+    assert_eq!(h.js("got.sort().join('|')"), "0,0|load|timer");
+    // shown later, it has its size
+    h.js("document.querySelector('iframe').style.display = 'block'");
+    h.wait_frame(&[0], "innerWidth + ',' + (p.offsetWidth > 0)", "300,true");
+}
+
+#[test]
+fn quiet_frames_let_the_browser_sleep() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<script>onmessage = () => {};</script><iframe srcdoc='<script>onmessage = () => {}; onload = () => parent.postMessage(1, \"*\");</script><p>x'></iframe><iframe style='display:none' srcdoc='<p>y'></iframe>",
+    )]);
+    h.run_for(Duration::from_millis(30));
+    assert_eq!(h.core.borrow().next_wakeup(), None);
+}
+
+/// Neither a flood of messages nor two pages that never stop talking
+/// fill the memory or hold up the tab.
+#[test]
+fn floods_of_messages_end() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<script>n = 0; onmessage = (e) => { n++; e.source.postMessage(1, '*'); };</script>
+<iframe srcdoc="<script>onmessage = (e) => { e.source.postMessage(1, '*'); }; parent.postMessage(1, '*');</script>"></iframe>
+<iframe srcdoc="<script>m = 0; onmessage = () => m++;</script>"></iframe>"#,
+    )]);
+    let t = Instant::now();
+    h.pump();
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    h.wait_js("n > 5", "true");
+    h.js("sent = 0; try { for (; sent < 30000; sent++) frames[1].postMessage(sent, '*'); } catch (e) { why = e.name; }");
+    assert_eq!(h.js("why + (sent <= 10000)"), "QuotaExceededErrortrue");
+    h.wait_frame(&[1], "m > 5000", "true");
+    h.run_for(Duration::from_millis(100));
+    let m: usize = h.frame(&[1], "m").parse().unwrap();
+    assert!(m <= 10_000, "{m}");
+}
