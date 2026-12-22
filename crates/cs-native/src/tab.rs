@@ -4,6 +4,7 @@
 //! events first and the default actions run only when they aren't
 //! prevented; [`scripting`] runs the page's scripts.
 
+mod find;
 mod scripting;
 
 pub use scripting::in_js_task;
@@ -24,6 +25,7 @@ use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
 use cs_net::fetch::{FetchResult, Fetcher};
 use cs_net::http::{referrer_for, Request};
 use cs_net::url::Url;
+use find::{fold, FindText};
 
 use crate::js::{mods_bits, Js, FRAME};
 use crate::page::Page;
@@ -85,7 +87,7 @@ pub(crate) struct TabCore {
     /// container around it.
     scroll_anchor: Option<NodeId>,
     find_query: String,
-    find_matches: Vec<LRect>,
+    find_matches: Vec<Vec<LRect>>,
     find_index: usize,
     next_js: u64,
     last_render: Instant,
@@ -899,7 +901,8 @@ impl TabCore {
             {
                 self.frame = Frame::new(self.viewport.width.max(1), self.viewport.height.max(1));
             }
-            let current = self.find_matches.get(self.find_index).copied();
+            let current = self.find_matches.get(self.find_index);
+            let current = current.map(Vec::as_slice).unwrap_or_default();
             let caret = if self.editable {
                 Some(self.caret)
             } else {
@@ -912,7 +915,7 @@ impl TabCore {
                 scale,
                 self.focus,
                 caret,
-                &self.find_matches,
+                &self.find_matches.concat(),
                 current,
             );
             if timing {
@@ -2183,55 +2186,22 @@ impl TabCore {
 
     // ------------------------------------------------------------ find, hints
 
-    fn compute_matches(&self, query: &str) -> Vec<LRect> {
-        let mut out = Vec::new();
-        let Some(p) = self.page.as_ref() else {
-            return out;
+    /// The rectangles of each match, one per text fragment it touches.
+    fn compute_matches(&self, query: &str) -> Vec<Vec<LRect>> {
+        let q: String = query.chars().flat_map(fold).collect();
+        let Some(root) = self.page.as_ref().and_then(|p| p.layout.root.as_ref()) else {
+            return Vec::new();
         };
-        let q = query.to_lowercase();
         if q.is_empty() {
-            return out;
+            return Vec::new();
         }
-        fn rec(f: &Fragment, fixed: bool, q: &str, out: &mut Vec<LRect>) {
-            let fixed = fixed || f.fixed;
-            if let FragKind::Text { run, text, .. } = &f.kind {
-                if !fixed && f.style.visible {
-                    let lower = text.to_lowercase();
-                    if lower.len() == text.len() {
-                        let base = run.glyphs.first().map(|g| g.cluster).unwrap_or(0);
-                        let x_at = |i: usize| -> f32 {
-                            run.glyphs
-                                .iter()
-                                .find(|g| g.cluster - base >= i)
-                                .map(|g| g.x)
-                                .unwrap_or(run.width)
-                        };
-                        let mut start = 0;
-                        while let Some(pos) = lower[start..].find(q) {
-                            let a = start + pos;
-                            let b = a + q.len();
-                            let (x0, x1) = (x_at(a), x_at(b));
-                            out.push(LRect::new(
-                                f.rect.x + x0,
-                                f.rect.y,
-                                (x1 - x0).max(1.0),
-                                f.rect.h,
-                            ));
-                            start = b;
-                        }
-                    }
-                }
-            }
-            for c in &f.children {
-                rec(c, fixed, q, out);
-            }
-        }
-        if let Some(r) = &p.layout.root {
-            rec(r, false, &q, &mut out);
-        }
+        let mut out = Vec::new();
+        let mut text = FindText::default();
+        text.collect(root, false, &q, &mut out);
+        text.search(&q, &mut out);
         out.sort_by(|a, b| {
-            (a.y, a.x)
-                .partial_cmp(&(b.y, b.x))
+            (a[0].y, a[0].x)
+                .partial_cmp(&(b[0].y, b[0].x))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         out
@@ -2250,7 +2220,7 @@ impl TabCore {
             self.find_index = self
                 .find_matches
                 .iter()
-                .position(|r| r.y >= sy)
+                .position(|m| m[0].y >= sy)
                 .unwrap_or(0);
             if !forward && !self.find_matches.is_empty() {
                 self.find_index =
@@ -2265,7 +2235,7 @@ impl TabCore {
             };
         }
         let total = self.find_matches.len() as u32;
-        if let Some(r) = self.find_matches.get(self.find_index).copied() {
+        if let Some(r) = self.find_matches.get(self.find_index).map(|m| m[0]) {
             let (vw, vh) = self.css_size();
             if let Some(p) = self.page.as_mut() {
                 if r.y < p.scroll_y || r.bottom() > p.scroll_y + vh {

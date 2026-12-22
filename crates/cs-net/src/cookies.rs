@@ -1,6 +1,11 @@
-//! An in-memory cookie jar (RFC 6265, simplified: no public-suffix list).
+//! The cookie jar (RFC 6265bis, simplified: no public-suffix list).
+//! Cookies with an expiry date can be saved to a file and loaded again;
+//! session cookies are never written.
 
-use std::time::{Duration, SystemTime};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::url::Url;
 
@@ -13,6 +18,12 @@ pub const MAX_LIFETIME: Duration = Duration::from_secs(400 * 86400);
 pub const MAX_PER_DOMAIN: usize = 180;
 pub const MAX_COOKIES: usize = 3000;
 pub const MAX_COOKIE_BYTES: usize = 4096;
+/// A longer attribute value is ignored (RFC 6265bis 5.6).
+const MAX_ATTRIBUTE_BYTES: usize = 1024;
+/// The first line of a cookie file, and the most such a file may hold
+/// (more than a full jar needs).
+const FILE_HEADER: &str = "# cellsurf cookies 1";
+const MAX_FILE_BYTES: u64 = 64 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cookie {
@@ -29,6 +40,67 @@ pub struct Cookie {
 #[derive(Default, Debug)]
 pub struct CookieJar {
     pub cookies: Vec<Cookie>,
+    /// A cookie that belongs in the file was added, changed or removed.
+    changed: bool,
+}
+
+/// A field of a cookie file line: tabs separate fields, so they are
+/// escaped (the other control characters never get into the jar).
+fn escape(s: &str) -> String {
+    s.replace('%', "%25").replace('\t', "%09")
+}
+
+fn unescape(s: &str) -> String {
+    s.replace("%09", "\t").replace("%25", "%")
+}
+
+/// One cookie file line; None if it is malformed or has expired.
+fn parse_line(line: &str, now: SystemTime) -> Option<Cookie> {
+    let f: Vec<&str> = line.split('\t').collect();
+    let [domain, path, expires, flags, name, value] = f[..] else {
+        return None;
+    };
+    let expires = UNIX_EPOCH.checked_add(Duration::from_secs(expires.parse().ok()?))?;
+    let c = Cookie {
+        name: unescape(name),
+        value: unescape(value),
+        domain: unescape(domain),
+        host_only: flags.contains('h'),
+        path: unescape(path),
+        expires: Some(expires.min(now + MAX_LIFETIME)),
+        secure: flags.contains('s'),
+        http_only: flags.contains('o'),
+    };
+    let text = [&c.name, &c.value, &c.domain, &c.path];
+    let clean = !text
+        .iter()
+        .any(|s| s.chars().any(|ch| ch.is_ascii_control() && ch != '\t'));
+    (clean
+        && expires > now
+        && !c.domain.is_empty()
+        && c.path.starts_with('/')
+        && c.name.len() + c.value.len() <= MAX_COOKIE_BYTES)
+        .then_some(c)
+}
+
+/// Replace `path` with `bytes` atomically, readable by the owner only.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 fn default_path(url: &Url) -> String {
@@ -167,6 +239,9 @@ impl CookieJar {
                 .split_once('=')
                 .map(|(k, v)| (k.trim(), v.trim()))
                 .unwrap_or((attr.trim(), ""));
+            if v.len() > MAX_ATTRIBUTE_BYTES {
+                continue;
+            }
             match k.to_ascii_lowercase().as_str() {
                 "domain" => {
                     let d = v.trim_start_matches('.').to_ascii_lowercase();
@@ -207,22 +282,103 @@ impl CookieJar {
             return;
         }
         let now = SystemTime::now();
+        let changed = &mut self.changed;
         self.cookies.retain(|o| {
-            !(o.name == c.name && o.domain == c.domain && o.path == c.path)
-                && o.expires.is_none_or(|e| e > now)
+            let keep = !(o.name == c.name && o.domain == c.domain && o.path == c.path)
+                && o.expires.is_none_or(|e| e > now);
+            *changed |= !keep && o.expires.is_some();
+            keep
         });
         if c.expires.is_none_or(|e| e > now) {
-            // full: the domain's oldest cookie goes, then the jar's oldest
-            if self.cookies.iter().filter(|o| o.domain == c.domain).count() >= MAX_PER_DOMAIN {
-                if let Some(i) = self.cookies.iter().position(|o| o.domain == c.domain) {
-                    self.cookies.remove(i);
-                }
-            }
-            if self.cookies.len() >= MAX_COOKIES {
-                self.cookies.remove(0);
-            }
-            self.cookies.push(c);
+            self.changed |= c.expires.is_some();
+            self.push(c);
         }
+    }
+
+    /// Add a cookie. When full, the domain's oldest goes first, then the
+    /// jar's oldest.
+    fn push(&mut self, c: Cookie) {
+        if self.cookies.iter().filter(|o| o.domain == c.domain).count() >= MAX_PER_DOMAIN {
+            if let Some(i) = self.cookies.iter().position(|o| o.domain == c.domain) {
+                self.cookies.remove(i);
+            }
+        }
+        if self.cookies.len() >= MAX_COOKIES {
+            self.cookies.remove(0);
+        }
+        self.cookies.push(c);
+    }
+
+    /// Add the unexpired cookies saved in `path`; a missing file is fine.
+    /// A file that is not a cookie file is set aside as `*.corrupt`, and
+    /// that is reported as an error. After any other error the file is
+    /// still there, and must not be saved over.
+    pub fn load(&mut self, path: &Path) -> io::Result<()> {
+        let file = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+        let text = std::str::from_utf8(&bytes)
+            .ok()
+            .filter(|_| bytes.len() as u64 <= MAX_FILE_BYTES)
+            .filter(|t| t.lines().next() == Some(FILE_HEADER));
+        let Some(text) = text else {
+            let aside = path.with_extension("corrupt");
+            std::fs::rename(path, &aside)?;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("not a cookie file; moved to {}", aside.display()),
+            ));
+        };
+        let now = SystemTime::now();
+        for c in text.lines().skip(1).filter_map(|l| parse_line(l, now)) {
+            self.push(c);
+        }
+        Ok(())
+    }
+
+    /// Is there something new to [`save`](Self::save)?
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// The cookie file's contents (the unexpired cookies that have an
+    /// expiry date), marking the jar as saved.
+    fn serialize(&mut self) -> String {
+        self.changed = false;
+        let now = SystemTime::now();
+        let mut out = format!("{FILE_HEADER}\n");
+        for c in &self.cookies {
+            let Some(expires) = c.expires.filter(|e| *e > now) else {
+                continue;
+            };
+            let secs = expires.duration_since(UNIX_EPOCH).unwrap_or_default();
+            let flags: String = [(c.host_only, 'h'), (c.secure, 's'), (c.http_only, 'o')]
+                .iter()
+                .filter_map(|&(on, ch)| on.then_some(ch))
+                .collect();
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{flags}\t{}\t{}\n",
+                escape(&c.domain),
+                escape(&c.path),
+                secs.as_secs(),
+                escape(&c.name),
+                escape(&c.value),
+            ));
+        }
+        out
+    }
+
+    /// Write the persistent cookies to `path` (owner-only, atomically).
+    pub fn save(&mut self, path: &Path) -> io::Result<()> {
+        let text = self.serialize();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        write_private(path, text.as_bytes())
     }
 
     /// The `Cookie` header value for a request to `url` (None if empty).
@@ -447,5 +603,101 @@ mod tests {
             t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
             1445412480
         );
+    }
+
+    /// A file in a fresh directory of its own.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("cs-cookies-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("cookies")
+    }
+
+    #[test]
+    fn persistent_cookies_survive_a_save_and_load() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = scratch("reload");
+        let u = Url::parse("https://www.example.com/a/b").unwrap();
+        let mut j = CookieJar::new();
+        j.set_from_header(&u, "session=1", false);
+        assert!(!j.changed(), "session cookies are not saved");
+        for c in [
+            "host=a%09\tb; Max-Age=3600; Secure; HttpOnly",
+            "wide=2; Domain=example.com; Path=/; Expires=Fri, 31 Dec 2100 00:00:00 GMT",
+        ] {
+            j.set_from_header(&u, c, false);
+        }
+        assert!(j.changed());
+        j.save(&file).unwrap();
+        assert!(!j.changed());
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("session"));
+
+        let mut back = CookieJar::new();
+        back.load(&file).unwrap();
+        assert!(!back.changed());
+        assert_eq!(back.cookies.len(), 2);
+        for (old, new) in j.cookies[1..].iter().zip(&back.cookies) {
+            let secs = |c: &Cookie| c.expires.unwrap().duration_since(UNIX_EPOCH).unwrap();
+            assert_eq!(secs(old).as_secs(), secs(new).as_secs());
+            let mut old = old.clone();
+            old.expires = new.expires;
+            assert_eq!(&old, new);
+        }
+        // deleting one is saved too
+        back.set_from_header(&u, "host=; Max-Age=0", false);
+        assert!(back.changed());
+        back.save(&file).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("host="));
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn expired_and_malformed_lines_are_not_loaded() {
+        let file = scratch("expiry");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let far = u64::MAX;
+        std::fs::write(
+            &file,
+            format!(
+                "{FILE_HEADER}\n\
+                 a.example\t/\t1\th\told\t1\n\
+                 a.example\t/\t{far}\th\toverflow\t1\n\
+                 a.example\t/\t9999999999\th\tlong\t1\n\
+                 a.example\tnot-a-path\t9999999999\th\tbad\t1\n\
+                 garbage\n"
+            ),
+        )
+        .unwrap();
+        let mut j = CookieJar::new();
+        j.load(&file).unwrap();
+        let names: Vec<&str> = j.cookies.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["long"]);
+        assert!(j.cookies[0].expires.unwrap() <= SystemTime::now() + MAX_LIFETIME);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_corrupt_file_is_set_aside() {
+        let file = scratch("corrupt");
+        let mut j = CookieJar::new();
+        j.load(&file).expect("a missing file is fine");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"\xff\0junk").unwrap();
+        assert!(j.load(&file).is_err());
+        assert!(j.cookies.is_empty() && !file.exists());
+        assert_eq!(
+            std::fs::read(file.with_extension("corrupt")).unwrap(),
+            b"\xff\0junk"
+        );
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn oversized_attributes_are_ignored() {
+        let u = Url::parse("https://example.com/").unwrap();
+        let mut j = CookieJar::new();
+        j.set_from_header(&u, &format!("a=1; Path=/{}", "x".repeat(2000)), false);
+        assert_eq!(j.cookies[0].path, "/");
     }
 }
