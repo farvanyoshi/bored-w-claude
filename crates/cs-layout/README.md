@@ -9,12 +9,15 @@ of positioned `Fragment`s in CSS px.
 | `src/block.rs` | block formatting: widths/heights, margin collapsing, floats and clearance, relative/absolute/fixed positioning, the empty-block memo |
 | `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |
-| `src/grid.rs` | CSS grid: explicit grid (auto-fill/auto-fit, named lines, areas), placement and auto-placement (row/column, dense), the track sizing algorithm (fixed, %, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()`, spanning items), item and content alignment |
+| `src/sticky.rs` | `position: sticky`: layout leaves the box in place, `update` moves it (and what is in it) for the current scroll offsets |
+| `src/multicol.rs` | multi-column layout: the content is laid out as one tall column, then cut where breaks are allowed (`break-*`, `column-fill`, `column-span: all`, `column-rule`, orphans and widows of 2); at most 1,000 columns per row |
+| `src/ellipsis.rs` | `text-overflow: ellipsis` and `-webkit-line-clamp`: hides the end of a laid-out line and adds the "…" |
+| `src/grid.rs` | CSS grid: explicit grid (auto-fill/auto-fit, named lines, areas), placement and auto-placement (row/column, dense), the track sizing algorithm (fixed, %, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()`, spanning items), subgrid, item and content alignment |
 | `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
 | `src/table.rs` | tables: grid, column widths, captions outside the border box, the collapsing border model (resolved at box build; known gap: column and column-group borders are ignored) |
 | `src/intrinsic.rs` | min-/max-content widths |
 | `src/fragment.rs` | `Fragment` (incl. clipping for `overflow != visible`) and `hit_test` |
-| `src/tests.rs`, `src/grid_tests.rs` | layout tests with numeric assertions |
+| `src/tests.rs`, `src/grid_tests.rs`, `src/flow_tests.rs` | layout tests with numeric assertions |
 
 **Two phases:**
 1. Normal flow produces fragments relative to their parent; absolutely
@@ -105,8 +108,27 @@ them in with `LayoutResult::apply_scroll`; `hit_test` and `element_boxes`
 then see the children where they are shown. `scroll_info` reports one
 container's offset, range and whether the user may scroll it.
 
+**Sticky boxes.** `LayoutResult::set_page_scroll` and `apply_scroll` move
+them, so painting, hit testing and `element_boxes` see them where they show.
+Like Chromium, the insets count from inside the scroll container's padding, a
+grid item is held by its grid (not its area), and a table row, row group or
+cell by its table. A sticky inline box that wraps moves line by line.
+
+**Columns.** Because the content is laid out before it is cut, a float still
+shortens the lines that move to the next column, a multi-column box inside
+another one is not cut itself, and an absolutely positioned box is not cut.
+
+**Subgrid.** Its items are placed and sized as the parent's: columns through
+`grid::col_spans`; for rows it is laid out once to measure its items and again
+when the parent's rows are known. Subgrids nested more than 16 deep get their
+own tracks.
+
+**Nested flex boxes and grids** measure an item, then may lay it out again at
+its final size. `block::measure_item` keeps the sizes, so nesting does not
+repeat the work at every level.
+
 **Missing (M9; plan in HANDOFF.md §4.6):**
-- grid: subgrid, baseline alignment (treated as start), grid areas as
+- grid: baseline alignment (treated as start), grid areas as
   containing blocks of absolutely positioned children;
 - the rest of SVG (see above): filters, `textPath`, `foreignObject`.
 

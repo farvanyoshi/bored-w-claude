@@ -1,0 +1,17 @@
+body	8	8	784	1630	block
+body/header[0]	8	420	784	40	block
+body/p[1]	8	48	784	300	block
+body/main[2]	8	348	784	960	flex
+body/main[2]/nav[0]	8	470	42.33	60	block
+body/main[2]/nav[0]/div[0]	8	470	42.33	20	block
+body/main[2]/nav[0]/div[1]	8	490	42.33	20	block
+body/main[2]/section[1]	60.33	348	731.67	960	block
+body/main[2]/section[1]/h3[0]	60.33	460	731.67	20	block
+body/main[2]/section[1]/p[1]	60.33	368	731.67	300	block
+body/main[2]/section[1]/h3[2]	60.33	668	731.67	20	block
+body/main[2]/section[1]/p[3]	60.33	688	731.67	300	block
+body/main[2]/section[1]/p[3]/i[0]	360.33	688	200	20	block
+body/main[2]/section[1]/h3[4]	60.33	988	731.67	20	block
+body/main[2]/section[1]/p[5]	60.33	1008	731.67	300	block
+body/p[3]	8	1308	784	300	block
+body/footer[4]	8	990	784	30	block

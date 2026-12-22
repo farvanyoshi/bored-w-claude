@@ -1753,6 +1753,7 @@ impl Page {
         let (mx, my) = self.max_scroll(vw, vh);
         self.scroll_x = self.scroll_x.clamp(0.0, mx);
         self.scroll_y = self.scroll_y.clamp(0.0, my);
+        self.layout.set_page_scroll(self.scroll_x, self.scroll_y);
     }
 
     /// Paint the page into `frame`; in text mode (`text`) without its text,

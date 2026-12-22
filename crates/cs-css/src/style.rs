@@ -589,6 +589,8 @@ pub struct ComputedStyle {
     pub flex_basis: LpAuto,
     pub order: i32,
     pub row_gap: Lp,
+    /// `row-gap: normal` (0, but a subgrid takes its parent's gap).
+    pub row_gap_normal: bool,
     pub column_gap: Lp,
     /// `column-gap: normal`: 0 in flex and grid (as `column_gap` says),
     /// 1em between columns (see [`Self::multicol_gap`]).
@@ -752,6 +754,7 @@ impl Default for ComputedStyle {
             flex_basis: LpAuto::Auto,
             order: 0,
             row_gap: Lp::ZERO,
+            row_gap_normal: true,
             column_gap: Lp::ZERO,
             column_gap_normal: true,
             columns: None,
@@ -1904,13 +1907,17 @@ impl ComputedStyle {
             "justify-items" => self.justify_items = src.justify_items,
             "justify-self" => self.justify_self = src.justify_self,
             "align-content" => self.align_content = src.align_content,
-            "row-gap" | "grid-row-gap" => self.row_gap = src.row_gap.clone(),
+            "row-gap" | "grid-row-gap" => {
+                self.row_gap = src.row_gap.clone();
+                self.row_gap_normal = src.row_gap_normal;
+            }
             "column-gap" | "grid-column-gap" => {
                 self.column_gap = src.column_gap.clone();
                 self.column_gap_normal = src.column_gap_normal;
             }
             "gap" | "grid-gap" => {
                 self.row_gap = src.row_gap.clone();
+                self.row_gap_normal = src.row_gap_normal;
                 self.column_gap = src.column_gap.clone();
                 self.column_gap_normal = src.column_gap_normal;
             }
@@ -3136,6 +3143,7 @@ impl ComputedStyle {
                 match (a, b) {
                     (Some(a), Some(b)) => {
                         self.row_gap = a;
+                        self.row_gap_normal = k0 == Some("normal");
                         self.column_gap = b;
                         self.column_gap_normal =
                             items.last().and_then(|c| kw(c)).as_deref() == Some("normal");
@@ -3144,7 +3152,12 @@ impl ComputedStyle {
                     _ => false,
                 }
             }
-            "row-gap" | "grid-row-gap" => set!(gap(first, u).map(|g| self.row_gap = g)),
+            "row-gap" | "grid-row-gap" => {
+                set!(gap(first, u).map(|g| {
+                    self.row_gap = g;
+                    self.row_gap_normal = k0 == Some("normal");
+                }))
+            }
             "column-gap" | "grid-column-gap" => {
                 set!(gap(first, u).map(|g| {
                     self.column_gap = g;

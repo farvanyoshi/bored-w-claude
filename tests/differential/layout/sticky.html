@@ -1,0 +1,25 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>sticky</title>
+<style>
+body{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.s{height:120px;overflow:hidden;position:relative;background:#eee}
+.f{height:300px;background:linear-gradient(#fff,#8af)}
+.k{position:sticky;background:#fc8;opacity:.9}
+.c{height:150px;background:#cec;padding:7px 0}
+table{border-spacing:0;border-collapse:separate}td,th{border:1px solid #888;padding:2px 8px}th{background:#fd6}
+</style>
+<div class=s data-y=50 style="padding:10px"><div class=k style="top:5px">padding</div><div class=f></div></div>
+<div class=s data-y=40><div class=f></div><div class=k style="bottom:5px">bottom</div></div>
+<div class=s data-y=130><div class=c><div class=k style="top:5px;margin:3px 0 9px">leaves</div></div><div class=f></div></div>
+<div class=s data-y=30><div style="height:20px"></div><div class=k style="top:10px;bottom:10px;height:110px">both</div><div class=f></div></div>
+<div class=s data-y=70><div style="display:grid;grid-template-rows:80px 200px"><div class=k style="top:0;align-self:start">grid</div><div class=f></div></div></div>
+<div class=s data-y=100><div style="height:250px"><div class=k style="top:0;height:60px">outer<div class=k style="top:25px;background:#8cf">inner</div></div></div><div class=f></div></div>
+<div class=s data-y=60><table><thead style="position:sticky;top:0"><tr><th>head<th>group<tbody class=r></table></div>
+<div class=s data-y=60><table><thead><tr><th style="position:sticky;top:0">one<th>two<tbody class=r></table></div>
+<div class=s data-x=120><div style="width:600px"><div class=k style="left:5px;width:60px">left</div><div class=k style="right:5px;width:60px;margin-left:auto">right</div></div></div>
+<div class=s data-y=50><div style="overflow:clip"><div class=k style="top:10%">clip</div><div class=f></div></div></div>
+<div class=s data-y=50 style="display:flex;align-items:flex-start"><div class=k style="top:4px">side</div><div style="flex:1" class=f></div></div>
+<div class=s data-y=40><div class=f>text <span class=k style="top:3px">inline</span></div></div>
+<script>
+for(const t of document.querySelectorAll('.r'))t.innerHTML='<tr><td>row<td>cell'.repeat(10);
+for(const e of document.querySelectorAll('.s')){e.scrollTop=e.dataset.y||0;e.scrollLeft=e.dataset.x||0}
+</script>
