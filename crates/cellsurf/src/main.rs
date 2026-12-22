@@ -75,7 +75,11 @@ fn main() {
         return;
     }
 
-    if args.dump_png.is_some() || args.dump_console.is_some() || args.dump_boxes.is_some() {
+    if args.dump_png.is_some()
+        || args.dump_console.is_some()
+        || args.dump_boxes.is_some()
+        || args.dump_text.is_some()
+    {
         let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
         // Chromium and its child processes write their own diagnostics
         // (D-Bus, TLS, GPU notices) to stdout/stderr. Here they would bury
@@ -103,6 +107,7 @@ fn main() {
             settle: Duration::from_millis(args.wait_ms),
             timeout: Duration::from_secs(30),
             probe: args.dump_boxes.is_some(),
+            text: args.dump_text.is_some(),
             verbose: args.verbose,
         };
         let r = cs_xdiff::dump::render(engine.as_mut(), &url, &opts, &say).and_then(|d| {
@@ -115,6 +120,9 @@ fn main() {
             write(&args.dump_console, &|| d.console_text().into_bytes())?;
             write(&args.dump_boxes, &|| {
                 d.boxes.clone().unwrap_or_default().into_bytes()
+            })?;
+            write(&args.dump_text, &|| {
+                d.text.clone().unwrap_or_default().into_bytes()
             })
         });
         engine.shutdown();

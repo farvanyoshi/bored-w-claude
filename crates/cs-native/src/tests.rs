@@ -3305,6 +3305,15 @@ fn template_contents_are_a_separate_fragment() {
 }
 
 #[test]
+fn noscript_is_hidden_when_scripts_run() {
+    let mut h = H::open(&[(
+        "index.html",
+        "<style>noscript{display:block}</style><body>a<noscript><p>turn on JavaScript</p></noscript> b",
+    )]);
+    assert_eq!(h.js("document.body.innerText"), "a b");
+}
+
+#[test]
 fn inner_text_is_the_rendered_text() {
     let mut h = H::open(&[(
         "index.html",

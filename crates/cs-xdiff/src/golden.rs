@@ -54,6 +54,7 @@ fn options() -> Options {
         settle: Duration::from_millis(150),
         timeout: Duration::from_secs(20),
         probe: false,
+        text: false,
         verbose: false,
     }
 }

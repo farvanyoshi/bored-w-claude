@@ -843,7 +843,11 @@ impl Page {
             url,
             base,
             doc,
-            cascade: Cascade::new(),
+            cascade: if scripting {
+                Cascade::with_scripting()
+            } else {
+                Cascade::new()
+            },
             sheets: Vec::new(),
             sheets_dirty: true,
             styles: None,
