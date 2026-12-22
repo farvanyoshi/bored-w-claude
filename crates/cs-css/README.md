@@ -4,12 +4,15 @@
 |---|---|
 | `src/tokenizer.rs`, `src/parser.rs` | CSS Syntax Level 3 (with nesting): rules, at-rules, declarations. Blocks and functions nested deeper than `MAX_NESTING` (128) are skipped |
 | `src/selector.rs` | Selectors Level 4 subset: all combinators, common pseudo-classes (incl. `:is/:where/:not/:has`, state pseudo-classes via `ElementState`), `::before`/`::after`, specificity |
-| `src/values.rs` | lengths, percentages, `calc()`, colours (system colours included). Every length is clamped to ±`MAX_PX` (2^25 px, as Chromium's layout units), so no infinity or NaN reaches layout or scripts |
+| `src/values.rs` | lengths (container units too), percentages, `calc()`. Every length is clamped to ±`MAX_PX` (2^25 px, as Chromium's layout units), so no infinity or NaN reaches layout or scripts |
+| `src/math.rs` | the CSS Values 4 math functions (`round`, `mod`, `sin`, `pow`, `hypot`, `progress`, …) with type checking |
+| `src/color.rs` | colours: `rgb`/`hsl`/`hwb`/`lab`/`lch`/`oklab`/`oklch`, `color()` in every predefined space, `color-mix()`, relative colours, `light-dark()`, system colours. All become sRGB |
+| `src/effects.rs` | animations and transitions (`Motion`), `filter`/`backdrop-filter` lists (`Filter`), `clip-path` shapes (`ClipShape`) |
 | `src/stats.rs` | thread-local work counters for the benchmarks: elements styled, candidate selectors tried (`cs-bench`) |
-| `src/media.rs` | media queries (`MediaContext`) and `@supports` |
-| `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values; negative values are invalid where CSS forbids them (`padding`, `line-height`, sizes, border widths, …). SVG: `fill`/`stroke` (`SvgPaint`: none, colour, `currentColor`, `url(#id)` with its fallback), their opacities, `fill-rule`, `stroke-width`, `-linejoin`, `-linecap`, `-miterlimit`, `-dasharray`, `-dashoffset`, `clip-rule`, `text-anchor` (all inherited), `stop-color`, `stop-opacity`, `clip-path` (an id; basic shapes are invalid) |
+| `src/media.rs` | media queries (`MediaContext`), container query conditions and `@supports`, with unknown features making a query false |
+| `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values; negative values are invalid where CSS forbids them (`padding`, `line-height`, sizes, border widths, …). SVG: `fill`/`stroke` (`SvgPaint`: none, colour, `currentColor`, `url(#id)` with its fallback), their opacities, `fill-rule`, `stroke-width`, `-linejoin`, `-linecap`, `-miterlimit`, `-dasharray`, `-dashoffset`, `clip-rule`, `text-anchor` (all inherited), `stop-color`, `stop-opacity`, `clip-path` (an id) |
 | `src/columns.rs` | multi-column values (`columns`, `column-rule`, `column-fill`, `column-span`, `break-*`) → `ColumnStyle`; `ColumnStyle::used` gives the column count and width |
-| `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints (SVG presentation attributes too, a bare number being px for `font-size` and the spacings), author sheets, inline styles, `var()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512). SVG elements inside a `display: none` SVG element (sprite sheets) are styled too, into `StyleMap::svg_hidden` (at most `MAX_SVG_HIDDEN`), which only `StyleMap::get_svg` sees |
+| `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints (SVG presentation attributes too, a bare number being px for `font-size` and the spacings), author sheets, inline styles, `@layer`, `@scope`, `@container`, `@property`, `revert`/`revert-layer`, `var()`, `env()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512). SVG elements inside a `display: none` SVG element (sprite sheets) are styled too, into `StyleMap::svg_hidden` (at most `MAX_SVG_HIDDEN`), which only `StyleMap::get_svg` sees |
 
 **Transforms** (`src/transform.rs`): `transform` (translate, scale,
 rotate, skew and matrix with their X/Y variants; 3D functions are reduced
@@ -23,10 +26,18 @@ blur spread colour, up to 32; `ComputedStyle::box_shadow`), `text-shadow`
 `-color` and `-offset`. A shadow colour defaults to `currentcolor`, which
 is resolved when painting.
 
-**Accepted but not applied:** `transition`, `animation`,
-`filter`, `backdrop-filter`, `will-change` and
-`contain`. They aren't parsed: `cascade.rs` reports them as supported to
-`@supports`, whatever the value, and the cascade ignores them.
+**Container queries:** `StyleMap::containers` lists the query containers.
+After layout the embedder passes their content box sizes to
+`Cascade::set_container_sizes` and, if it returns true, computes the styles
+again. `@container` matches nothing until then.
+
+**Animations** don't play: an element gets the keyframes its animations
+rest at (`Animation::resting_progress`: the end for `forwards`/`both` and
+for endless ones, where they are for paused ones). Transitions jump to
+their end.
+
+**Parsed but not painted:** `filter`, `backdrop-filter` and `clip-path`
+shapes. **Accepted, whatever the value:** `will-change` and `contain`.
 
 **Parsed for cs-layout:** `position: sticky`; the multi-column properties
 (`ComputedStyle::column_style`, `multicol_gap`); `-webkit-line-clamp`

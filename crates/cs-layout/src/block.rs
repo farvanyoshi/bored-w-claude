@@ -2,7 +2,7 @@
 //! collapsing (§8.3.1), floats and clearance (§9.5), relative and absolute
 //! positioning (§9.3, §10.3.7, §10.6.4), replaced elements and list markers.
 
-use cs_css::style::{Clear, Display, Float, LineHeight, Overflow, Position};
+use cs_css::style::{Clear, ContainerType, Display, Float, LineHeight, Overflow, Position};
 use cs_css::ComputedStyle;
 
 use crate::boxes::{BlockKind, BoxKind, LBox};
@@ -119,6 +119,18 @@ pub(crate) fn clamp_height(s: &ComputedStyle, h: f32, cb_h: Option<f32>, pbv: f3
     h.max(0.0)
 }
 
+/// Whether `container-type` lays the box out as if it were empty in the
+/// queried axes (CSS Containment 2: not for table boxes and inlines).
+pub(crate) fn is_size_contained(b: &LBox) -> bool {
+    b.style.container_type != ContainerType::Normal
+        && matches!(
+            b.kind,
+            BoxKind::Block(
+                BlockKind::Flow | BlockKind::ListItem | BlockKind::Flex | BlockKind::Grid
+            )
+        )
+}
+
 /// Does this box establish a new block formatting context?
 pub(crate) fn is_bfc_root(b: &LBox) -> bool {
     let s = &b.style;
@@ -127,6 +139,7 @@ pub(crate) fn is_bfc_root(b: &LBox) -> bool {
         || b.is_out_of_flow()
         || s.overflow_x != Overflow::Visible
         || s.overflow_y != Overflow::Visible
+        || s.container_type != ContainerType::Normal
         || matches!(
             s.display,
             Display::FlowRoot
@@ -640,6 +653,10 @@ pub(crate) fn layout_box<'a>(
             let mut h = out.height;
             if !collapse_bottom {
                 h += out.mb_pending.resolve();
+            }
+            // size containment: as if empty
+            if is_size_contained(b) && s.container_type == ContainerType::Size {
+                h = 0.0;
             }
             clamp_height(s, h.max(0.0), c.cb_h, pbv)
         }

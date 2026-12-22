@@ -1,0 +1,24 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>CSS.supports and :scope</title>
+<div id=r><b class=a>x</b><i><b class=a>y</b></i></div>
+<script>
+for (const [p, ...vs] of [
+  ['color', 'oklch(0.7 0.1 200)', 'oklch(0.7, 0.1, 200)', 'color-mix(in oklab, red 20%, blue)', 'color-mix(red, blue)', 'color(srgb 1 0 0)', 'color(foo 1 0 0)', 'rgb(from red r g b)', 'light-dark(red, blue)'],
+  ['width', 'round(up, 10px, 3px)', 'round(10px)', 'calc(1px * sin(1deg))', 'calc(1px * sin(1px))', 'calc(1px+1px)', 'hypot(1px, 2px)', '10cqw', 'calc(1px * 1px)', 'clamp(1px, 2px, 3px)'],
+  ['animation', 'a 1s', '1s 2s a both', '1s 1s 1s', 'a -1s', 'steps(2, jump-none) a 1s', 'cubic-bezier(2, 0, 0, 0) a', 'none, a 1s'],
+  ['animation-iteration-count', 'infinite', '2.5', '-1'],
+  ['animation-timing-function', 'linear(0, 0.5, 1)', 'steps(0)', 'ease-in, step-end'],
+  ['transition', 'opacity 1s', 'all 1s ease 2s', 'none, opacity 1s', 'opacity 1s 1s 1s'],
+  ['transition-property', 'none', 'all, width', 'none, width', '--x'],
+  ['filter', 'blur(4px)', 'blur(red)', 'blur(-1px)', 'drop-shadow(1px 1px red) invert()', 'brightness(50%) contrast(2)', 'hue-rotate(20deg)', 'url(#f)', 'nope(1)'],
+  ['backdrop-filter', 'blur(4px)', 'none'],
+  ['clip-path', 'circle(50%)', 'circle(at)', 'inset(1px 2px round 3px)', 'polygon(0 0, 1px 1px)', 'polygon(0)', 'ellipse(1px 2px at left)', 'path("M0 0L1 1")', 'border-box', 'circle(1px) padding-box'],
+  ['container-type', 'inline-size', 'size', 'block-size'], ['container', 'a / size', 'a b', 'none / size', '/ size'], ['container-name', 'none a', 'a b'],
+  ['column-count', '2', '0', 'auto'], ['columns', '2 10px', '2 2'], ['grid-template-rows', 'subgrid', 'subgrid [a] [b]', 'subgrid 1px'],
+  ['-webkit-line-clamp', '2', 'none', '0'], ['position', 'sticky'], ['all', 'revert-layer', 'red'],
+]) console.log(p, vs.map((v) => `${v}=${+CSS.supports(p, v)}`).join(' | '));
+const $ = (s, n = r) => Array.from(n.querySelectorAll(s), (e) => e.textContent).join();
+console.log($(':scope > .a'), '/', $(':scope .a'), '/', $(':scope > i > .a', document), '/', $(':scope'));
+console.log(r.matches(':scope'), r.firstChild.closest(':scope') === r.firstChild, r.firstChild.closest('div:has(> :scope)')?.id);
+const t = r.querySelector('i'), s = getComputedStyle(t);
+for (const [p, v] of [['width', 'calc(10px + 2em)'], ['z-index', 'calc(1.5 * 2)'], ['container-type', 'size'], ['container-name', 'a B'], ['--x', ' a calc(1px + 2px) '], ['width', 'auto'], ['opacity', 'calc(1 / 4)']]) { t.style.setProperty(p, v); console.log(p, s.getPropertyValue(p)); }
+</script>

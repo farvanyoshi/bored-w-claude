@@ -336,7 +336,7 @@ mod tests {
             focus: None,
             caret: None,
             highlights: &[],
-            current_highlight: None,
+            current_highlight: &[],
         };
         let r = crate::paint_text_mode(&layout, &mut frame, &o, CELLS);
         (r, frame)

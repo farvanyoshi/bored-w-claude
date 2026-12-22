@@ -31,13 +31,11 @@ impl PageView {
     }
 
     /// Where the page is told the mouse is, for a pointer at viewport pixel
-    /// (`x`, `y`): in text mode the middle of the cell, because characters
-    /// sit up to half a cell from where the page has them.
+    /// (`x`, `y`): see [`TextRenderer::page_point`].
     pub fn mouse(&self, x: f32, y: f32) -> (f32, f32) {
-        let mid = |v: f32, size: u32| ((v / size as f32).floor() + 0.5) * size as f32;
         match self {
             PageView::Images(_) => (x, y),
-            PageView::Text(_, c) => (mid(x, c.width), mid(y, c.height)),
+            PageView::Text(r, _) => r.page_point(x, y),
         }
     }
 

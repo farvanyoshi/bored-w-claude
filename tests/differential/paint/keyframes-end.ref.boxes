@@ -1,0 +1,14 @@
+body	8	8	784	568	block
+body/div[0]	12	8	200	40	block
+body/div[1]	12	52	200	40	block
+body/div[2]	12	96	60	40	block
+body/div[3]	12	140	60	40	block
+body/div[4]	12	184	10	40	block
+body/div[5]	12	228	10	40	block
+body/div[6]	12	272	140	40	block
+body/div[7]	12	316	120	40	block
+body/div[8]	112	360	60	40	block
+body/div[9]	12	404	60	40	block
+body/div[10]	12	448	60	40	block
+body/div[11]	12	492	60	40	block
+body/div[12]	12	536	80	40	block
