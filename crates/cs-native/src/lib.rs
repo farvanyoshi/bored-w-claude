@@ -17,6 +17,7 @@ mod storage;
 mod tab;
 #[cfg(test)]
 mod tests;
+mod webfont;
 
 // tests of the memory budget (F9) need heap bytes counted
 #[cfg(test)]
@@ -65,7 +66,44 @@ pub(crate) struct Shared {
     pub storage: Arc<Mutex<storage::Store>>,
 }
 
-pub(crate) type DecodeResult = (u64, Result<anim::Decoded, String>);
+/// Work for a decoder thread.
+enum Job {
+    /// An image, and how many bytes of animation frames it may keep.
+    Image(Vec<u8>, usize),
+    Font(Vec<u8>),
+}
+
+pub(crate) enum Decoded {
+    Image(Result<anim::Decoded, String>),
+    /// `None`: no font we can read.
+    Font(Option<Arc<cs_font::ttf::Font>>),
+}
+
+impl Job {
+    fn run(self) -> Decoded {
+        // a decoder panic on a hostile file fails that file, not the thread
+        match self {
+            Job::Image(bytes, budget) => {
+                let r = std::panic::catch_unwind(|| {
+                    anim::decode(&bytes, budget).map_err(|e| format!("{e:?}"))
+                });
+                Decoded::Image(r.unwrap_or_else(|p| {
+                    let why = cs_net::panic_text(p.as_ref());
+                    Err(format!("internal error: {why}"))
+                }))
+            }
+            Job::Font(bytes) => {
+                let r = std::panic::catch_unwind(|| {
+                    let data = cs_font::woff::unpack(bytes)?;
+                    cs_font::ttf::Font::parse(data.into(), 0).map(Arc::new)
+                });
+                Decoded::Font(r.unwrap_or(None))
+            }
+        }
+    }
+}
+
+pub(crate) type DecodeResult = (u64, Decoded);
 
 thread_local! {
     /// This thread catches its own panics (a worker).
@@ -80,16 +118,16 @@ pub fn panic_is_contained() -> bool {
     in_js_task() || tab::in_page_work() || CONTAINED.with(|c| c.get()) || cs_net::fetch::in_worker()
 }
 
-/// Image decoding on worker threads (large JPEGs take 100+ ms).
+/// Image and font decoding on worker threads (large JPEGs take 100+ ms).
 pub(crate) struct Decoder {
-    tx: Mutex<Option<Sender<(u64, Vec<u8>, usize)>>>,
+    tx: Mutex<Option<Sender<(u64, Job)>>>,
     results: Arc<Mutex<Vec<DecodeResult>>>,
     next: Mutex<u64>,
 }
 
 impl Decoder {
     pub fn new(threads: usize, waker: Waker) -> Decoder {
-        let (tx, rx) = channel::<(u64, Vec<u8>, usize)>();
+        let (tx, rx) = channel::<(u64, Job)>();
         let rx = Arc::new(Mutex::new(rx));
         let results = Arc::new(Mutex::new(Vec::new()));
         for i in 0..threads.max(1) {
@@ -102,18 +140,8 @@ impl Decoder {
                     CONTAINED.with(|c| c.set(true));
                     loop {
                         let job = cs_net::lock(&rx).recv();
-                        let Ok((id, bytes, budget)) = job else { break };
-                        // a decoder panic on a hostile image fails that
-                        // image, not the thread
-                        let r = std::panic::catch_unwind(|| {
-                            anim::decode(&bytes, budget).map_err(|e| format!("{e:?}"))
-                        })
-                        .unwrap_or_else(|p| {
-                            Err(format!(
-                                "internal error: {}",
-                                cs_net::panic_text(p.as_ref())
-                            ))
-                        });
+                        let Ok((id, job)) = job else { break };
+                        let r = job.run();
                         cs_net::lock(&results).push((id, r));
                         waker();
                     }
@@ -129,13 +157,21 @@ impl Decoder {
 
     /// `budget`: bytes of animation frames the image may keep.
     pub fn submit(&self, bytes: Vec<u8>, budget: usize) -> u64 {
+        self.start(Job::Image(bytes, budget))
+    }
+
+    pub fn submit_font(&self, bytes: Vec<u8>) -> u64 {
+        self.start(Job::Font(bytes))
+    }
+
+    fn start(&self, job: Job) -> u64 {
         let id = {
             let mut n = cs_net::lock(&self.next);
             *n += 1;
             *n
         };
         if let Some(tx) = cs_net::lock(&self.tx).as_ref() {
-            let _ = tx.send((id, bytes, budget));
+            let _ = tx.send((id, job));
         }
         id
     }
@@ -182,7 +218,8 @@ impl NativeEngine {
                     weight,
                     italic,
                 };
-                db.metrics(&spec).x_height / 100.0
+                let page = webfont::styling_fonts();
+                page.as_ref().unwrap_or(&db).metrics(&spec).x_height / 100.0
             });
         }
         let storage = Arc::new(Mutex::new(storage::Store::new(opts.storage_dir.clone())));

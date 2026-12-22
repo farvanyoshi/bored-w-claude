@@ -1,8 +1,8 @@
 # Golden screenshot tests
 
-44 small self-contained pages (`NAME.html`) and the PNG the native engine
+47 small self-contained pages (`NAME.html`) and the PNG the native engine
 must render for each (`NAME.png`). No network, no clock, no outside files:
-images are under `img/`, the stylesheet is `base.css` (DejaVu Sans 14px/18px,
+images are under `img/`, fonts under `fonts/`, the stylesheet is `base.css` (DejaVu Sans 14px/18px,
 no caret, no animation).
 
 | Pages | What they cover |
@@ -15,6 +15,7 @@ no caret, no animation).
 | `box-shadow`, `text-shadow`, `outline` | offset, blurred, spread, inset and stacked shadows; hard and blurred text shadows; outline styles and offsets |
 | `text-decoration-styles`, `radius-widths`, `object-fit` | decoration style, colour and thickness; curved corners with unequal border widths and elliptical radii; `object-fit` and `object-position` |
 | `radius-outline`, `radius-borders`, `radius-clip` | rounded outlines, rounded borders that are not one solid colour, `overflow` and `<img>` clipped to the radius |
+| `font-woff2`, `font-cff`, `font-variable` | `@font-face`: WOFF2 and WOFF, OpenType with CFF outlines, variable fonts (`glyf` and CFF2); fallback, `unicode-range`, `size-adjust`. The fonts, in `fonts/`, are subsets of Pacifico, Inter and Fraunces under the SIL Open Font License 1.1 (each file carries its notice), made by `tools/gen_fonts.py` |
 | `svg-*`, `img-png/jpeg/gif/webp` | SVG shapes, text, `use`, clipping, SVG as `<img>`; the four raster codecs, scaled and with alpha |
 | `forms`, `form-controls-rich`, `mathml`, `mathml-tables`, `mathml-align`, `js-dom` | form controls (colour, range, meter), MathML (tables, alignment and lines, under/over scripts, movable limits), a page built by script (DOM calls, `innerHTML`, JSON) |
 
