@@ -16,6 +16,7 @@ use kelp::{Call, JsResult, Value, Vm};
 
 use super::{host, HostState, Js};
 use crate::cors;
+use crate::origin::Origin;
 
 /// Connections one page may have.
 const MAX_SOCKETS: usize = 100;
@@ -86,13 +87,13 @@ impl Sockets {
     }
 
     /// Start to connect; what comes of it is told later.
-    fn start(&mut self, url: Url, page: &Url, protocols: Vec<String>) -> u32 {
+    fn start(&mut self, url: Url, page: &Origin, protocols: Vec<String>) -> u32 {
         self.next += 1;
         let id = self.next;
         let job = Job {
             id,
             cancel: Cancel::default(),
-            origin: page.origin(),
+            origin: page.serialized(),
             cookies: cors::socket_cookies(page, &url),
             url: url.clone(),
             protocols,
@@ -284,7 +285,7 @@ pub(crate) fn n_open(vm: &mut Vm, c: &Call) -> JsResult {
         return vm.type_error("not a subprotocol");
     }
     let st = host(vm);
-    let Some(page) = st.page.as_ref().map(|p| p.url.clone()) else {
+    let Some(page) = st.page.as_ref().map(|p| p.origin.clone()) else {
         return vm.type_error("no page to connect for");
     };
     let id = st.sockets.start(url, &page, protocols);

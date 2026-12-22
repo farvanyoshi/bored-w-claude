@@ -107,7 +107,7 @@ function installWorker(N, G, D) {
       Object.defineProperty(value.prototype, Symbol.toStringTag, { value: k, configurable: true });
       Object.defineProperty(G, k, { value, writable: true, configurable: true });
     }
-    const origin = N.origin();
+    const origin = N.docOrigin();
     const getters = { self: () => G, location: () => location, navigator: () => navigator };
     for (const [k, get] of Object.entries(getters)) Object.defineProperty(G, k, { get, set() {}, enumerable: true, configurable: true });
     // (these can be replaced)

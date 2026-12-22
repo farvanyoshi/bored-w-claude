@@ -1,4 +1,5 @@
-// structuredClone, MessageChannel, BroadcastChannel and window.postMessage.
+// structuredClone, MessageChannel and BroadcastChannel (messages between
+// windows are in frames.js).
 // Compiled together with dom.js. Channels and the clone algorithm are in
 // Rust (messaging.rs, clone.rs); this file shapes the API and describes the
 // objects that only dom.js knows.
@@ -9,7 +10,7 @@ function installMessaging(N, G, D) {
   const { Blob, File } = classes;
   const own = Object.prototype.hasOwnProperty;
 
-  // started ports: id -> function (event init or null)
+  // started ports: id -> function (event init, could it be read)
   const receivers = new Map();
 
   class MessagePort extends EventTarget {
@@ -24,7 +25,7 @@ function installMessaging(N, G, D) {
     start() {
       const { id } = this[I];
       if (!id || receivers.has(id)) return;
-      receivers.set(id, (init) => deliver(this, init));
+      receivers.set(id, (init, ok) => deliver(this, init, ok));
       N.portStart(id);
     }
     close() {
@@ -72,10 +73,12 @@ function installMessaging(N, G, D) {
   function transferList(options) {
     return options && typeof options === "object" && typeof options[Symbol.iterator] === "function" ? [...options] : transferOption(options);
   }
-  // `init` is null for a message that couldn't be read
-  const deliver = (target, init) => {
-    const e = new MessageEvent(init ? "message" : "messageerror", init || {});
-    if (init) e[I].data = init.data;
+  // `messageerror` for a message that couldn't be read
+  const deliver = (target, init, ok) => {
+    if (ok) Object.freeze(init.ports);
+    else init.ports = [];
+    const e = new MessageEvent(ok ? "message" : "messageerror", init);
+    e[I].data = ok ? init.data : null;
     fire(target, e, true);
   };
 
@@ -95,8 +98,8 @@ function installMessaging(N, G, D) {
       name = String(name);
       const [number, id] = N.broadcastOpen(name);
       hidden(this, I, { name, number, id });
-      const origin = G.location.origin;
-      receivers.set(id, (init) => deliver(this, init && Object.assign(init, { origin })));
+      const origin = N.docOrigin();
+      receivers.set(id, (init, ok) => deliver(this, Object.assign(init, { origin }), ok));
       N.portStart(id);
     }
     get name() { return this[I].name; }
@@ -143,37 +146,6 @@ function installMessaging(N, G, D) {
   };
   N.cloneHooks(describe, revive);
 
-  // --- window.postMessage: a channel from the window to itself
-
-  let self = null;
-  const postToWindow = (message, target, transfer) => {
-    if (target !== null && typeof target === "object") {
-      transfer = transferOption(target);
-      target = target.targetOrigin;
-    }
-    target = target === undefined ? "/" : String(target);
-    const origin = G.location.origin;
-    if (target !== "*" && target !== "/") {
-      try {
-        target = new D.URL(target).origin;
-      } catch (e) {
-        throw domError("SyntaxError", "Failed to execute 'postMessage' on 'Window': Invalid target origin '" + target + "' in a call to 'postMessage'.");
-      }
-    }
-    if (!self) {
-      const [from, to] = N.portPair();
-      self = { from, targets: [] };
-      receivers.set(to, (init) => {
-        const { target, origin } = self.targets.shift();
-        if (target !== "*" && target !== "/" && target !== G.location.origin) return;
-        deliver(G, init && Object.assign(init, { origin, source: G }));
-      });
-      N.portStart(to);
-    }
-    N.portPost(self.from, message, sequence(transfer));
-    self.targets.push({ target, origin });
-  };
-
   const api = { MessageChannel, MessagePort, BroadcastChannel };
   for (const [name, C] of Object.entries(api)) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   return {
@@ -183,16 +155,15 @@ function installMessaging(N, G, D) {
         if (arguments.length === 0) throw new TypeError("Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.");
         return N.structuredClone(value, transferOption(options));
       },
-      postMessage(message, targetOrigin, transfer) {
-        if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
-        postToWindow(message, targetOrigin, transfer);
-      },
     },
+    sequence,
+    transferOption,
+    deliver,
     clone: (v) => N.structuredClone(v, []),
     // for workers: messages for port `id` are events at `target`
     ports: {
       listen(id, target) {
-        receivers.set(id, (init) => deliver(target, init));
+        receivers.set(id, (init, ok) => deliver(target, init, ok));
         N.portStart(id);
       },
       close(id) {
@@ -204,7 +175,7 @@ function installMessaging(N, G, D) {
     // a message for port `id`; `ports` is null when it couldn't be read
     message(id, data, ports) {
       const f = receivers.get(id);
-      if (f) f(ports ? { data, ports: Object.freeze(ports) } : null);
+      if (f) f({ data, ports }, ports !== null);
     },
   };
 }

@@ -16,6 +16,9 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/lib.rs` | `NativeEngine` (shared HTTP client, fonts, options; pumps every tab), `NativeOptions`, the image `Decoder` pool, `dump_layout`, `load_settled` (a headless load with its own fonts and JS counters, for `cs-bench`) |
 | `src/tab.rs` | `TabCore`: navigation and history, the per-tab loop (`process`), rendering, hover/click/keys/forms, find, hints; `NativeTab` (the `cs_api::Tab` wrapper) |
 | `src/tab/scripting.rs` | the JavaScript side of a tab: `js_task` (lend the page to the VM, contain panics, apply the actions scripts queued), the script pipeline (parser-blocking/defer/async/inserted scripts, `DOMContentLoaded`/`load`), timers, animation frames |
+| `src/tab/frames.rs` | the frames of a page, each a `TabCore` of its own: loading, size and place, drawing, input, focus, messages, find and hints |
+| `src/frame.rs` | `Tree`, what the windows of a tab know of each other: origins, policies, names, who may navigate whom, messages, clicks, and the limits on all of it |
+| `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; `frame-src`, `frame-ancestors` and `sandbox` of a Content-Security-Policy, and `X-Frame-Options` |
 | `src/textruns.rs` | text mode (terminals without graphics): the cell-grid fonts, the runs of the last paint, room between table cells |
 | `src/anim.rs` | animated GIF/WebP: frame budget, loop counts, per-URL `Player`s, `FrameClock` |
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |
@@ -38,17 +41,19 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/crypto.js` | `crypto.getRandomValues` and `crypto.randomUUID` |
 | `src/js/clone.rs` | structured clone: a value as a flat list of nodes that can go to another realm or thread, and transfers |
 | `src/js/messaging.rs` | message ports: the channels behind `MessageChannel`, `BroadcastChannel` and `postMessage`, and the queue of ports with messages to deliver |
-| `src/js/messaging.js` | `structuredClone`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `window.postMessage` |
+| `src/js/messaging.js` | `structuredClone`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and receiving messages |
 | `src/js/sockets.rs` | a page's WebSocket connections: one thread each, and the queue of what they received |
 | `src/js/worker.rs` | dedicated workers: a thread with a VM each, its event loop, and what its owner hears of it |
 | `src/js/worker.js` | `Worker`, and the globals of a worker |
 | `src/js/websocket.js` | `WebSocket`, `CloseEvent` |
 | `src/js/eventsource.js` | `EventSource`, over the requests of `net.js` |
+| `src/js/frames.rs`, `src/js/frames.js` | the `window` of another frame and messages to it; compiled together with `dom.js` |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
 | `src/tests.rs`, `src/tests/components.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
 | `src/tests/messaging.rs`, `src/tests/sockets.rs`, `src/tests/workers.rs` | tests of message ports and structured clone; of `WebSocket` and `EventSource`; of workers |
+| `src/tests/frames.rs` | tests of frames: two loopback servers are two sites (`127.0.0.1` and `localhost`) |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
 
@@ -84,7 +89,8 @@ containment.
   unhandled-rejection reporting;
 - custom elements (autonomous and `is=`), `IntersectionObserver` and
   `ResizeObserver`, compared with Chromium in `tests/differential/dom`;
-- the 2D canvas (see below), `load` and `error` on images.
+- the 2D canvas (see below), `load` and `error` on images;
+- `<iframe>`s (see below).
 
 **Next:** see the order of work in [HANDOFF.md §4](../../HANDOFF.md).
 Inner scrolling, CSS grid, transforms and WebP are done; SVG remains.
@@ -113,6 +119,28 @@ arrow and page keys scroll the innermost scroll container around the
 pointer (keys: around the focus or the last click) that the user may
 scroll (`auto`/`scroll`) and that can still move that way, else the page.
 A container that moved gets a `scroll` event that does not bubble.
+
+**Frames.** An `<iframe>` holds a whole `TabCore` with a VM of its own, and
+draws into the page's picture. What needs both sides goes through the
+`Tree`, which checks origins in Rust: a page never holds an object of
+another one.
+- Same-origin frames can read each other's `location`, `name` and
+  `document.URL`, and write a document (`document.open`, `write`). There is
+  no other access to another frame's DOM or globals, which browsers would
+  allow within one origin. Use `postMessage`.
+- `srcdoc` and `about:blank` have the origin and policies of the page around
+  them; `sandbox`, `data:` and refused pages get an origin like no other.
+  `X-Frame-Options`, `frame-ancestors`, `frame-src` and mixed content are
+  enforced after every redirect too.
+- Cookies, storage and the HTTP cache of another site's frame are apart from
+  what that site has in a tab of its own, and `SameSite` cookies stay home.
+- A frame of another site can't show dialogs or take the focus. It may
+  navigate the tab, open one or save a file only within 5 s of a click in it.
+- All frames of a tab share the 3 s of a task and the browser's memory limit;
+  a panic ends only the frame. Frames without scripts have no VM (about
+  80 KiB each; with one, 2 to 4 MiB).
+- Missing: pages in `<object>`, `<embed>` and `<frameset>`, `allow`
+  (permissions), and an `IntersectionObserver` that sees past its own frame.
 
 **Canvas.** `getContext("2d")` on `<canvas>` and `OffscreenCanvas`: paths,
 text, images, patterns, gradients, transforms, clips, shadows, all 26
@@ -160,6 +188,8 @@ like every node, so scripts that make many should reuse them or use
 | all bitmaps of a page (canvases, `ImageBitmap`s, patterns) | 256 MiB | `js/canvas/mod.rs` `MAX_PAGE_BYTES` |
 | a canvas path / its stroke | 1 M segments / 512 K points | `js/canvas/path.rs` |
 | a canvas string | 65,536 characters | `js/canvas/text.rs` `MAX_CHARS` |
+| frames | 8 deep, 100 a tab, none when less than 16 MiB of memory is left | `frame.rs` `MAX_DEPTH`, `MAX_FRAMES`, `ROOM` |
+| messages between frames waiting in a tab | 10,000 and 64 MiB | `frame.rs` `MAX_MAIL`, `MAX_MAIL_BYTES` |
 
 Every response is also bounded by cs-net (256 MiB), and the parsers and
 decoders below have their own limits (see their READMEs).

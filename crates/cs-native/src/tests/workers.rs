@@ -292,3 +292,30 @@ postMessage([typeof HTMLCanvasElement, [...g.getImageData(0, 0, 1, 1).data].join
     h.wait_js("out.worker", "undefined,1+2+3+255");
     assert!(h.console().is_empty(), "{:?}", h.console());
 }
+
+/// A port goes from the page through a frame of another origin into that
+/// frame's worker, and works from there.
+#[test]
+fn a_port_reaches_a_worker_in_a_frame() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<script>
+const c = new MessageChannel(); got = [];
+c.port1.onmessage = (e) => got.push(e.data);
+c.port1.postMessage('early');
+const b = new BroadcastChannel('x'); b.onmessage = (e) => got.push('leaked ' + e.data);
+onmessage = (e) => { if (e.data === 'ready') frames[0].postMessage('port', '*', [c.port2]); else got.push(e.data); };
+</script>
+<iframe sandbox="allow-scripts" srcdoc="<script>
+const code = `onmessage = (e) => { const [p] = e.ports; p.onmessage = (m) => p.postMessage([m.data, origin].join()); };`;
+const w = new Worker(URL.createObjectURL(new Blob([code])));
+onmessage = (e) => w.postMessage('port', e.ports);
+const b = new BroadcastChannel('x'); b.postMessage('hello');
+try { new Worker('https://example.com/w.js'); } catch (e) { parent.postMessage(e.name, '*'); }
+parent.postMessage('ready', '*');
+</script>"></iframe>"#,
+    )]);
+    h.wait_js("got.join(' ')", "SecurityError early,null");
+    h.js("c.port1.postMessage('late')");
+    h.wait_js("got.join(' ')", "SecurityError early,null late,null");
+}

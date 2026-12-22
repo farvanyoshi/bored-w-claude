@@ -29,7 +29,8 @@ use super::net::fetch_blocking;
 use super::{host, Env, HostState, Js, FRAME};
 use crate::cors;
 use crate::fetch::Credentials;
-use crate::page::Page;
+use crate::origin::Origin;
+use crate::page::{DocInit, Page};
 
 /// Workers one page (or worker) may have at once.
 const MAX_WORKERS: usize = 32;
@@ -170,8 +171,8 @@ pub(crate) struct Own {
 /// Everything a new thread starts with.
 struct Start {
     url: Url,
-    /// The address of the page that made it.
-    owner: Url,
+    /// What the page that made it is given to go by.
+    owner: DocInit,
     module: bool,
     name: String,
     credentials: Credentials,
@@ -225,7 +226,13 @@ pub(crate) fn n_start(vm: &mut Vm, c: &Call) -> JsResult {
     let (Some(page), Some(env)) = (st.page.as_ref(), st.env.as_ref()) else {
         return vm.type_error("no page to start a worker for");
     };
-    let (owner, ours) = (page.url.clone(), &mut st.workers);
+    let owner = DocInit {
+        origin: page.origin.clone(),
+        csp: page.csp.clone(),
+        sandbox: page.sandbox,
+        base: None,
+    };
+    let ours = &mut st.workers;
     ours.next += 1;
     let id = ours.next;
     let link = Link {
@@ -324,7 +331,7 @@ pub(crate) fn n_import_script(vm: &mut Vm, c: &Call) -> JsResult {
     let (Some(page), Some(env)) = (st.page.as_ref(), st.env.as_ref()) else {
         return Ok(Value::str("no worker"));
     };
-    let (page, client) = (page.url.clone(), env.client.clone());
+    let (page, client) = (page.origin.clone(), env.client.clone());
     if url.scheme == "blob" && !client.blobs.is_live(&url) {
         return Ok(Value::str("no such blob"));
     }
@@ -353,7 +360,7 @@ pub(crate) fn n_import_script(vm: &mut Vm, c: &Call) -> JsResult {
 /// scripts may come from; its text and final address.
 fn load_script(
     client: Arc<cs_net::Client>,
-    page: &Url,
+    page: &Origin,
     url: Url,
     imported: bool,
     credentials: Credentials,
@@ -362,9 +369,10 @@ fn load_script(
     cors::may_request(page, &url)?;
     let mut r = Request::get(url);
     r.headers.set("Accept", "*/*");
-    r.partition = Some(page.origin());
+    r.partition = Some(page.partition());
+    r.first_party = Some(page.first_party.clone());
     r.with_cookies = credentials != Credentials::Omit;
-    r.cookie_origin = Some(page.origin());
+    r.cookie_origin = Some(page.serialized());
     let until = Instant::now() + LOAD_LIMIT;
     let Some(answer) = fetch_blocking(&client, r, until, stop.as_deref()) else {
         return Err("no answer in time".into());
@@ -415,13 +423,13 @@ impl Start {
             let stop = Some(control.stop.clone());
             match load_script(
                 client,
-                &self.owner,
+                &self.owner.origin,
                 url.clone(),
                 false,
                 self.credentials,
                 stop,
             ) {
-                Ok((_, to)) if !cors::same_origin(&self.owner, &to) => {
+                Ok((_, to)) if !cors::same_origin(&self.owner.origin, &to) => {
                     return fail(format!("it was redirected to {to}"));
                 }
                 Ok((t, to)) => (text, address) = (t, to),
@@ -432,15 +440,19 @@ impl Start {
         let bell = control.clone();
         let waker: cs_api::Waker = Arc::new(move || bell.ring());
         let fetcher = Rc::new(Fetcher::new(self.env.client.clone(), 6, waker.clone()));
-        // a blob: URL has the rights of who made it
-        let judged = if address.scheme == "blob" {
-            self.owner
-        } else {
-            address.clone()
+        // It has the rights of who made it, but a data: URL has none.
+        let mut init = self.owner;
+        let secure = match address.scheme.as_str() {
+            "blob" => init.origin.url.is_potentially_trustworthy(),
+            _ => address.is_potentially_trustworthy(),
         };
-        let secure = judged.is_potentially_trustworthy();
-        let mut page = Page::new(judged, "", &fetcher, 1.0, false);
-        page.base = address.clone();
+        match address.scheme.as_str() {
+            "blob" => {}
+            "data" => init.origin = init.origin.into_opaque(),
+            _ => init.origin.url = address.clone(),
+        }
+        init.base = Some(address.clone());
+        let mut page = Page::new(init.origin.url.clone(), init, "", &fetcher, 1.0, false);
         page.module_cookies = self.credentials != Credentials::Omit;
         let env = Env {
             vw: 0.0,
@@ -453,7 +465,9 @@ impl Start {
             media: Default::default(),
             focus: None,
             referrer: String::new(),
-            history_len: 0,
+            tree: Default::default(),
+            win: crate::frame::TOP,
+            has_focus: false,
             storage: self.env.storage,
             session: Rc::new(RefCell::new(HashMap::new())),
             tab_id: self.env.tab_id,
@@ -498,7 +512,7 @@ impl Start {
                         let st = host(&mut w.js.vm);
                         let to = st.modules.address(&address.to_string());
                         if let (Some(p), Ok(to)) = (&mut st.page, Url::parse(&to)) {
-                            if to.scheme != "data" && !cors::same_origin(&p.url, &to) {
+                            if to.scheme != "data" && !cors::same_origin(&p.origin, &to) {
                                 return fail(format!("it was redirected to {to}"));
                             }
                             p.base = to;

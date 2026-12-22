@@ -25,6 +25,7 @@ pub enum Hit {
     MenuItem(usize),
     DialogOk,
     DialogCancel,
+    DialogMute,
     Suggestion(usize),
     Close,
 }

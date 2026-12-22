@@ -16,6 +16,9 @@
 //! thread) when it wants `do_message_loop_work` called; the shell's event
 //! loop calls [`cs_api::Engine::pump`], so every CEF callback runs on the
 //! main thread.
+//!
+//! Chromium itself is not part of the program: [`install`] downloads it the
+//! first time it is needed, and [`load`] opens it.
 
 mod app;
 mod bridge;
@@ -23,20 +26,35 @@ mod cdp;
 mod client;
 mod dialogs;
 mod engine;
+mod install;
 mod keys;
+mod loader;
+#[cfg(target_os = "macos")]
+mod macos;
+mod sandbox;
+mod system;
 mod tab;
 mod textmode;
 
 pub use engine::{CefEngine, CefOptions};
+pub use install::{download_size, install, installed, Progress};
+pub use loader::load;
+pub use sandbox::check as check_sandbox;
 
 /// If this process is a Chromium subprocess (renderer, GPU, utility...),
 /// run it to completion and return its exit code. Returns `None` in the
-/// main (browser) process.
-pub fn run_subprocess_if_needed() -> Option<i32> {
-    let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
+/// main (browser) process. `root` is where Chromium is installed.
+pub fn run_subprocess_if_needed(root: &std::path::Path) -> Option<i32> {
     let is_subprocess = std::env::args().any(|a| a.starts_with("--type="));
     if !is_subprocess {
         return None;
+    }
+    let loaded = installed(root)
+        .ok_or_else(|| "Chromium is not installed".to_string())
+        .and_then(|dir| load(&dir));
+    if let Err(e) = loaded {
+        eprintln!("cellsurf: {e}");
+        return Some(1);
     }
     let args = cef::args::Args::new();
     let mut app = app::make_app(app::AppConfig::default(), None);

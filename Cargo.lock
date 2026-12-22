@@ -296,6 +296,8 @@ version = "0.1.0"
 dependencies = [
  "cef",
  "cs-api",
+ "cs-codec",
+ "cs-net",
  "libc",
 ]
 
@@ -424,6 +426,16 @@ dependencies = [
  "cs-api",
  "cs-codec",
  "libc",
+]
+
+[[package]]
+name = "cs-wpt"
+version = "0.1.0"
+dependencies = [
+ "cs-api",
+ "cs-font",
+ "cs-mem",
+ "cs-native",
 ]
 
 [[package]]

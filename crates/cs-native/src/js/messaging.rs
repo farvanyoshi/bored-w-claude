@@ -1,5 +1,5 @@
-//! Message ports: the channels behind `MessageChannel`, `BroadcastChannel`,
-//! `window.postMessage` and workers.
+//! Message ports: the channels behind `MessageChannel`, `BroadcastChannel`
+//! and workers.
 //!
 //! A [`Port`] is one end of a channel and can move to another realm or
 //! thread, together with the messages still waiting for it. A realm (page
@@ -15,6 +15,7 @@ use kelp::{Call, JsResult, Value, Vm};
 
 use super::clone::{deserialize, serialize, Hooks, Message};
 use super::{host, Js};
+use crate::origin::Origin;
 
 /// Ports one realm may have.
 const MAX_PORTS: usize = 10_000;
@@ -301,9 +302,9 @@ pub(crate) fn n_port_close(vm: &mut Vm, c: &Call) -> JsResult {
 /// The key of channel `name` for this page's origin.
 fn broadcast_key(vm: &mut Vm, name: &Value) -> Result<String, Value> {
     let name = vm.to_string(name)?.to_rust();
-    let origin = host(vm).page.as_ref().map(|p| p.url.origin());
-    match origin {
-        Some(o) if o != "null" => Ok(format!("{o} {name}")),
+    let page = host(vm).page.as_ref().map(|p| &p.origin);
+    match page.and_then(Origin::storage_key) {
+        Some(o) if !o.starts_with("file:") => Ok(format!("{o} {name}")),
         // an opaque origin is alone with itself
         _ => Ok(format!(
             "null {:p} {name}",
@@ -359,20 +360,23 @@ impl Js {
             .is_some_and(|st| st.messaging.ready())
     }
 
+    /// The value and the ports of a message; undefined and null if it can't
+    /// be read (`messageerror`).
+    pub(super) fn read_message(&mut self, m: Message) -> [Value; 2] {
+        match deserialize(&mut self.vm, m) {
+            Ok((v, ports)) => [v, Value::Obj(self.vm.new_array(ports))],
+            Err(_) => [Value::Undefined, Value::Null],
+        }
+    }
+
     /// Deliver one message, as a task of its own; false if there was none.
     pub fn deliver_message(&mut self) -> bool {
         let Some((id, m)) = host(&mut self.vm).messaging.next_message() else {
             return false;
         };
         self.start_task();
-        let args = match deserialize(&mut self.vm, m) {
-            Ok((v, ports)) => {
-                let ports = Value::Obj(self.vm.new_array(ports));
-                [Value::Num(id as f64), v, ports]
-            }
-            // `messageerror`
-            Err(_) => [Value::Num(id as f64), Value::Undefined, Value::Null],
-        };
+        let [data, ports] = self.read_message(m);
+        let args = [Value::Num(id as f64), data, ports];
         let f = Value::Obj(self.hooks.message);
         self.call_hook(f, &args, "message");
         true

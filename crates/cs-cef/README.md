@@ -8,6 +8,10 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 | File | Contents |
 |---|---|
 | `src/engine.rs` | `CefEngine`: initialization, the external message pump (scheduled by CEF, driven from the shell's poll loop), tab creation, shutdown |
+| `src/install.rs` | the first-use download: byte ranges, SHA-256, unpacking, removal of old versions; the pinned CEF build and how to update it |
+| `src/loader.rs` | opens the library at run time and fills in the C functions the `cef` crate calls |
+| `src/system.rs` | the Linux packages Chromium needs, per distribution |
+| `src/macos.rs` | the `NSApplication` Chromium expects |
 | `src/app.rs` | CEF `App` / `BrowserProcessHandler`: command-line switches (`disable-gpu`, headless Ozone without a display, and those that stop background traffic: component updates, background networking, domain reliability, sync, pings), the Local State preferences set in `on_context_initialized` (component updates, network time, DNS-over-HTTPS off), pump scheduling |
 | `src/client.rs` | the `Client` and every handler: render (paint, popups, cursor), display (URL, title, status, console), load, life span (popups → tabs that keep `window.opener`; those no click asked for are blocked), drags, selected text, JS dialogs, context menu, find |
 | `src/tab.rs` | `CefTab`: the `cs_api::Tab` implementation (navigation, input, zoom, find, hints, `eval_js`) |
@@ -19,13 +23,20 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 
 ## Setup and gotchas
 
-- CEF binaries: `./tools/fetch-cef.sh`, or let the first build download
-  them. They go into `.cache/cef` (`CEF_PATH` in `.cargo/config.toml`).
+- Chromium is not linked: building this crate needs no download. `install`
+  puts it in the directory cellsurf names (`~/.cellsurf/chromium`, or
+  `CELLSURF_CHROMIUM`; `.cache/chromium` under cargo) and `load` opens it.
+  Both engines and Chromium's child processes start from the same program.
 - Chromium re-executes the cellsurf binary for its subprocesses.
   `cellsurf/src/main.rs` calls `cs_cef::run_subprocess_if_needed()`
   first.
-- The engine runs with `--no-sandbox`, which is required as root in
-  containers. Without `$DISPLAY`/`$WAYLAND_DISPLAY` it uses
+- On Linux Chromium's sandbox is on (`src/sandbox.rs`). It needs an ordinary user
+  and either user namespaces or the setuid helper; where neither works
+  (root in a container, Ubuntu 23.10+ with AppArmor's limit) the engine
+  refuses to start and says what to do (on Ubuntu: one command that adds an
+  AppArmor profile for cellsurf). `--no-sandbox`, or
+  `sandbox = false` in the config, runs it unconfined.
+- Without `$DISPLAY`/`$WAYLAND_DISPLAY` it uses
   `ozone-platform=headless`.
 - Chromium's log goes to `~/.cellsurf/cef.log`. Before CEF starts,
   cellsurf also sends its standard output and error, which Chromium's child
@@ -39,5 +50,5 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 **Tests:** `cargo test -p cs-cef` (unit), and
 `CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e` (end to end: six
 tests drive Chromium, and they return early without the variable). CI's
-`chromium` job runs both. Without the CEF download,
-`cargo clippy -p cs-cef --features cef/dox` type-checks the crate.
+`chromium` job runs both. The "Clean install" workflow runs
+`tools/clean-check.sh` on Linux and macOS.

@@ -45,20 +45,24 @@ One command, on Linux and macOS: see [`docs/install.md`](docs/install.md).
 ## Building
 
 Requirements: Rust (rustup installs the version pinned in
-`rust-toolchain.toml`, 1.97.0), a C/C++ toolchain, `cmake` and `ninja` (used
-by the CEF build script), and on Linux the usual Chromium runtime libraries
-(NSS, ATK, libgbm, libxkbcommon, ALSA, CUPS…).
+`rust-toolchain.toml`, 1.97.0) and a C compiler.
 
 ```bash
-./tools/fetch-cef.sh      # optional: fetch CEF 156 with curl (works behind TLS proxies)
 cargo build --release
 ./target/release/cellsurf https://example.com
 ```
 
-`CEF_PATH` defaults to `.cache/cef` inside the repository (see
-`.cargo/config.toml`). Without the script, the first build downloads CEF
-(~330 MB) by itself. The CEF runtime files are copied next to the binary and
-found through an `$ORIGIN` rpath.
+**The Chromium engine is downloaded the first time it is used** (Linux x86-64
+333 MB, Linux arm64 431 MB, macOS about 140 MB; 362 MB on disk on Linux
+x86-64), from the CEF project's server, and
+used only if its SHA-256 is the one built into cellsurf. It goes to
+`~/.cellsurf/chromium`, or the directory `CELLSURF_CHROMIUM` names. An
+interrupted download continues the next time. `cellsurf --install-chromium`
+does it ahead of time; `cellsurf --engine native` never needs it. When
+Chromium can't be downloaded or loaded and you didn't ask for it with
+`--engine cef`, cellsurf starts with the native engine. On Linux, Chromium
+needs some system libraries (NSS, ATK, libgbm, ALSA, CUPS…): if any is
+missing, cellsurf prints the command that installs them.
 
 A native-engine-only build (no Chromium at all):
 `cargo build --release --no-default-features`.
@@ -66,7 +70,9 @@ A native-engine-only build (no Chromium at all):
 **Chromium's own network traffic.** cellsurf turns off what Chromium would
 otherwise start by itself: component updates, network-time checks, sync,
 domain-reliability reports, hyperlink pings, and DNS-over-HTTPS probing
-(which goes around a configured proxy). Two requests remain at start-up
+(which goes around a configured proxy), and Safe Browsing's download check
+(which tells Google about every download, and can't answer this build, as it
+has no API key). Two requests remain at start-up
 that cellsurf has not found a way to turn off in CEF 156: an update check to
 `update.googleapis.com` and a connection to `www.google.com`. The Chromium
 end-to-end test `chromium_is_quiet_and_keeps_to_itself` fails if anything
@@ -373,6 +379,7 @@ zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
 homepage = https://news.ycombinator.com
 dither = true
+sandbox = true        # Chromium: false runs it unconfined, only for pages you trust
 memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
 ```
 
@@ -380,7 +387,7 @@ memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 =
 
 ```
 cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
-         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [URL]
+         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [--no-sandbox] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
 cellsurf --dump-console log.txt --dump-boxes boxes.tsv URL      # console and element boxes (with or without --dump-png)
 cellsurf --dump-layout out.txt URL                               # native fragment tree
@@ -390,7 +397,7 @@ cellsurf --demo                                                  # terminal self
 ## Tests
 
 ```bash
-cargo test --workspace                 # unit + pty end-to-end tests (needs CEF)
+cargo test --workspace                 # unit + pty end-to-end tests
 cargo test --workspace --exclude cs-cef --no-default-features   # the same without Chromium, as CI runs it
 cargo test -p kelp                     # JS engine: tests/js/*.js and the tests/modules graph (also under GC stress) + the test262 runner's own tests
 CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the four Chromium e2e tests

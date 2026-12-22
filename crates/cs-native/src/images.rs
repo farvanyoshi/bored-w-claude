@@ -9,6 +9,7 @@ use cs_net::http::{Request, Response};
 use cs_net::url::Url;
 
 use crate::cors;
+use crate::origin::Origin;
 use crate::page::{Img, Page};
 
 /// Images outside the document whose source may be set in one task.
@@ -47,16 +48,16 @@ impl ImageLoads {
         std::mem::take(&mut self.loose)
     }
 
-    /// Decide whether the page at `page` may use the image that arrived
+    /// Decide whether the page of origin `page` may use the image that arrived
     /// for `key`, and whether it may read it.
-    pub fn arrived(&mut self, page: &Url, key: &str, resp: &Response) -> Result<(), String> {
+    pub fn arrived(&mut self, page: &Origin, key: &str, resp: &Response) -> Result<(), String> {
         let (url, credentials) = split_key(key);
         // (a redirect may have led through another origin)
         let own = Url::parse(url).is_ok_and(|u| readable(page, &u))
             && readable(page, &resp.url)
             && !resp.redirected;
         if let (false, Some(credentials)) = (own, credentials) {
-            cors::cors_check(resp, &page.origin(), credentials)?;
+            cors::cors_check(resp, &page.serialized(), credentials)?;
         }
         if own || credentials.is_some() {
             self.clean.insert(key.to_string());
@@ -67,7 +68,7 @@ impl ImageLoads {
 
 /// Is `target` of the page's own origin, as far as pixels are concerned?
 /// Not for `file:`, where any page can name any picture on the disk.
-fn readable(page: &Url, target: &Url) -> bool {
+fn readable(page: &Origin, target: &Url) -> bool {
     target.scheme != "file" && cors::same_origin(page, target)
 }
 
@@ -96,11 +97,11 @@ impl Page {
     /// Make the request for `key` one that follows CORS, if it must.
     pub(crate) fn image_cors(&self, mut r: Request, key: &str) -> Request {
         if let (_, Some(credentials)) = split_key(key) {
-            if !cors::same_origin(&self.url, &r.url) {
-                r.headers.set("Origin", &self.url.origin());
+            if !cors::same_origin(&self.origin, &r.url) {
+                r.headers.set("Origin", &self.origin.serialized());
             }
             if !credentials {
-                r.cookie_origin = Some(self.url.origin());
+                r.cookie_origin = Some(self.origin.serialized());
             }
         }
         r

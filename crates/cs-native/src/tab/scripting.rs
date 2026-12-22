@@ -14,6 +14,7 @@ use cs_html::Step;
 use cs_net::url::Url;
 
 use super::{HistEntry, NavKind, TabCore};
+use crate::frame::{Mail, TOP};
 use crate::js::modules::{GraphState, ModError};
 use crate::js::{Action, Env, Js, FRAME};
 use crate::page::{script_kind, ParseState, Ready, ScriptKind};
@@ -45,7 +46,7 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 }
 
 impl TabCore {
-    fn log(&mut self, level: LogLevel, message: String) {
+    pub(super) fn log(&mut self, level: LogLevel, message: String) {
         self.events.push(TabEvent::Console {
             level,
             message,
@@ -67,7 +68,9 @@ impl TabCore {
             media: self.media(),
             focus: self.focus,
             referrer: self.referrer.clone(),
-            history_len: self.history.len(),
+            tree: self.frames.tree.clone(),
+            win: self.frames.win,
+            has_focus: self.frames.has_focus,
             storage: self.shared.storage.clone(),
             session: self.session.clone(),
             tab_id: self.tab_id,
@@ -154,9 +157,14 @@ impl TabCore {
                     .unwrap_or_else(|| self.url.clone());
                 let y = self.page.as_ref().map(|p| p.scroll_y);
                 self.nav_cache = cs_net::CacheMode::NoCache;
-                self.start_nav(&url, None, NavKind::Replace, y, true);
+                let from = self.initiator();
+                self.start_nav(&url, None, NavKind::Replace, y, from);
             }
-            Action::HistoryGo(n) => self.go(n),
+            // (there is one history for the tab)
+            Action::HistoryGo(n) => {
+                let mut tree = self.frames.tree.borrow_mut();
+                tree.send(TOP, Mail::Go(n));
+            }
             Action::PushState { url, replace } => {
                 let doc = self.doc_seq;
                 let y = self.page.as_ref().map(|p| p.scroll_y).unwrap_or(0.0);
@@ -170,6 +178,7 @@ impl TabCore {
                             url: url.clone(),
                             scroll_y: y,
                             doc,
+                            frame: None,
                         }),
                     }
                 } else {
@@ -181,10 +190,13 @@ impl TabCore {
                         url: url.clone(),
                         scroll_y: y,
                         doc,
+                        frame: None,
                     });
                     self.index = self.history.len() - 1;
+                    self.note_push();
                 }
                 self.url = url;
+                self.note_url();
                 self.events.push(TabEvent::UrlChanged(self.url.clone()));
                 self.loading_event();
             }
@@ -216,11 +228,14 @@ impl TabCore {
             }
             Action::Submit { form, submitter } => self.submit_form(Some(form), submitter),
             Action::Alert(message) => {
+                if !self.may_show(DialogKind::Alert) {
+                    return;
+                }
                 self.next_dialog += 1;
                 let origin = self
                     .page
                     .as_ref()
-                    .map(|p| p.url.origin())
+                    .map(|p| p.origin.serialized())
                     .unwrap_or_default();
                 self.events.push(TabEvent::Dialog(DialogRequest {
                     id: self.next_dialog,
@@ -230,6 +245,7 @@ impl TabCore {
                 }));
             }
             Action::OpenTab(url) => self.open_tab_from_page(url, false),
+            Action::Window { win, url, replace } => self.navigate_window(win, &url, None, replace),
             Action::Close => self.events.push(TabEvent::CloseRequested),
             Action::PrepareScript(n) => self.prepare_script(n, false),
             Action::LoadScript(n, url) => {
@@ -515,10 +531,7 @@ impl TabCore {
     /// allows) and fire `storage` events for changes other tabs made to
     /// this page's site.
     pub(super) fn pump_storage(&mut self) {
-        let origin = self
-            .page
-            .as_ref()
-            .and_then(|p| crate::storage::storage_origin(&p.url));
+        let origin = self.page.as_ref().and_then(|p| p.origin.storage_key());
         let (changes, errors) = {
             let mut store = self
                 .shared
@@ -625,7 +638,9 @@ impl TabCore {
         }
     }
 
-    fn check_ready_states(&mut self) {
+    pub(super) fn check_ready_states(&mut self) {
+        self.sync_frames();
+        let frames = self.frames_loading();
         let Some(p) = self.page.as_mut() else { return };
         if p.parse == ParseState::Done && p.deferred.is_empty() && !p.dcl_fired {
             p.dcl_fired = true;
@@ -636,7 +651,7 @@ impl TabCore {
             });
         }
         let Some(p) = self.page.as_mut() else { return };
-        if p.dcl_fired && !p.load_fired && !p.loading() && p.async_scripts.is_empty() {
+        if p.dcl_fired && !p.load_fired && !p.loading() && !frames && p.async_scripts.is_empty() {
             p.load_fired = true;
             p.ready = Ready::Complete;
             self.js_task(|js| {
@@ -674,6 +689,7 @@ impl TabCore {
             .js
             .as_ref()
             .is_some_and(|j| j.frames_pending && j.last_frame.elapsed() >= FRAME)
+            && self.animates()
         {
             self.js_task(|js| js.run_frames());
         }
@@ -737,7 +753,7 @@ impl TabCore {
         if self.page.as_ref().is_some_and(|p| p.image_events_due()) {
             return Some(Instant::now());
         }
-        let frame = js.frames_pending.then(|| js.last_frame + FRAME);
+        let frame = (js.frames_pending && self.animates()).then(|| js.last_frame + FRAME);
         let deadline = self.script_deadline();
         [js.next_due, frame, deadline, self.observers_due()]
             .into_iter()
@@ -791,6 +807,11 @@ impl TabCore {
 
     /// Run a `javascript:` URL in the page.
     pub(super) fn run_js_url(&mut self, url: &str) -> bool {
+        // a frame without scripts so far
+        let may = self.page.as_ref().is_some_and(|p| p.sandbox.scripts);
+        if self.js.is_none() && self.is_framed() && may && self.javascript_enabled() {
+            self.start_js();
+        }
         if !self.js_on() {
             return false;
         }

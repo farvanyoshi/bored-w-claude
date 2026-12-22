@@ -563,7 +563,7 @@
     "pointerup", "progress", "reset", "resize", "scroll", "select", "selectionchange", "submit", "toggle",
     "touchcancel", "touchend", "touchmove", "touchstart", "transitionend", "animationend", "animationstart", "wheel",
   ];
-  const WINDOW_EVENTS = ["afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"];
+  const WINDOW_EVENTS = ["afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"];
   const BODY_WINDOW = new Set(["load", "error", "resize", "scroll", "focus", "blur", ...WINDOW_EVENTS]);
 
   function compileAttr(node, type, src) {
@@ -2640,8 +2640,10 @@
   html("HTMLBaseElement", ["base"]);
   reflect(G.HTMLBaseElement.prototype, [["href", "href", "url"], ["target"]]);
   html("HTMLIFrameElement", ["iframe"], HTMLElement, (B) => class extends B {
-    get contentWindow() { return null; }
-    get contentDocument() { return null; }
+    get contentWindow() { return frames.windowOf(N.frameWindow(this)); }
+    get contentDocument() { return frames.contentDocument(N.frameWindow(this)); }
+    get sandbox() { return tokenList(this, "sandbox"); }
+    set sandbox(v) { this.setAttribute("sandbox", v); }
   });
   reflect(G.HTMLIFrameElement.prototype, [["src", "src", "url"], ["srcdoc"], ["name"], ["width"], ["height"], ["allow"], ["loading"], ["referrerPolicy", "referrerpolicy"], ["allowFullscreen", "allowfullscreen", "bool"]]);
   html("HTMLCanvasElement", ["canvas"]);
@@ -2984,7 +2986,7 @@
     get timeline() { return { currentTime: N.now() }; }
     get lastModified() { return new Date().toLocaleString(); }
     get implementation() { return implementation; }
-    hasFocus() { return true; }
+    hasFocus() { return N.hasFocus(); }
     createElement(t, opts) {
       t = String(t);
       const is = opts != null && typeof opts === "object" && opts.is !== undefined ? String(opts.is) : null;
@@ -3416,12 +3418,13 @@
   // EventTarget.prototype. Elements with an id, and named embed, form,
   // iframe, img and object elements, show up as properties; real
   // properties and global variables on the way win (the named property
-  // visibility algorithm). Several matches give an HTMLCollection. There
-  // are no nested browsing contexts, so a named iframe gives the element.
+  // visibility algorithm). Several matches give an HTMLCollection. The
+  // frames of the page come first: by name, and by number.
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const windowNamed = (t, k) => {
     if (typeof k !== "string" || k in t || hasOwn(G, k) || hasOwn(Window.prototype, k)) return undefined;
     const v = N.windowNamed(k);
+    if (typeof v === "number") return frames.windowOf(v);
     return Array.isArray(v) ? htmlCollection(v) : v;
   };
   const windowPropsTarget = Object.create(EventTarget.prototype);
@@ -3458,7 +3461,7 @@
     replace(u) { N.navigate(String(u), true); }
     reload() { N.reload(); }
     toString() { return N.url(); }
-    get ancestorOrigins() { return []; }
+    get ancestorOrigins() { return N.ancestorOrigins(); }
   }
   PARTS.forEach((part, i) => {
     if (i === 0) return;
@@ -4175,15 +4178,13 @@
     window: { get: () => G },
     self: { get: () => G, set() {} },
     frames: { get: () => G },
-    parent: { get: () => G },
-    top: { get: () => G },
+    parent: { get: () => frames.windowOf(N.winParent(N.winSelf())) },
+    top: { get: () => frames.windowOf(1) },
     opener: { get: () => null, set() {} },
     frameElement: { get: () => null },
-    length: { get: () => 0 },
+    length: { get: () => N.winLength(N.winSelf()) },
     closed: { get: () => false },
-    name: { get: () => "", set() {} },
-    status: { get: () => "", set() {} },
-    origin: { get: () => location.origin },
+    origin: { get: () => N.docOrigin() },
     isSecureContext: { get: () => location.protocol === "https:" || location.hostname === "localhost" },
     crossOriginIsolated: { get: () => false },
     document: { get: () => N.document() },
@@ -4212,8 +4213,8 @@
     visualViewport: { get: () => ({ width: vp()[0], height: vp()[1], scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: vp()[3], pageTop: vp()[4], addEventListener() {}, removeEventListener() {} }) },
     event: { get: () => undefined },
   };
-  let winName = "", winStatus = "";
-  props.name = { get: () => winName, set: (v) => { winName = String(v); } };
+  let winStatus = "";
+  props.name = { get: () => N.winName(N.winSelf()), set: (v) => N.setWinName(String(v)) };
   props.status = { get: () => winStatus, set: (v) => { winStatus = String(v); } };
   const UNFORGEABLE = new Set(["window", "document", "location", "top", "name", "status"]);
   for (const [k, d] of Object.entries(props)) {
@@ -4262,10 +4263,7 @@
       return null;
     },
     print() {},
-    open(url) {
-      if (url !== undefined && String(url) !== "") N.open(String(url));
-      return null;
-    },
+    open(url = "", target = "_blank") { return frames.windowOf(N.openWindow(String(url), String(target))); },
     close: () => N.close(),
     stop() {},
     focus() {},
@@ -4286,6 +4284,7 @@
       N.scrollTo(v[3] + a, v[4] + b);
     },
     getSelection: () => selection,
+    postMessage(message, target, transfer) { frames.postMessage(...arguments); },
     reportError,
     atob,
     btoa,
@@ -4333,6 +4332,8 @@
   }
   for (const [k, f] of Object.entries(Object.assign({}, net.methods, messaging.methods))) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
   for (const [k, v] of Object.entries(Object.assign({}, net.classes, messaging.classes, websocket.classes, eventsource.classes, canvas))) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  // and other windows, in frames.js
+  const frames = installFrames(N, G, Object.assign({ MessageEvent, messaging }, D));
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
 
   N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
@@ -4440,6 +4441,7 @@
     unhandledRejection(promise, reason) {
       return !fire(G, new PromiseRejectionEvent("unhandledrejection", { promise, reason, cancelable: true }));
     },
+    windowMessage: frames.windowMessage,
     fetchDone: net.hooks.fetchDone,
     fetchBody: net.hooks.fetchBody,
     message: messaging.message,

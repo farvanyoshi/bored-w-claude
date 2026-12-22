@@ -84,6 +84,29 @@ impl Message {
         }
     }
 
+    /// About how much memory it takes.
+    pub fn bytes(&self) -> usize {
+        let nodes = self.nodes.iter().map(|n| match n {
+            Node::Str(u) | Node::StrObj(u) | Node::Key(u) => 2 * u.len(),
+            Node::RegExp(a, b) => 2 * (a.len() + b.len()),
+            Node::Buffer(b, _) => b.len(),
+            Node::BigInt(b) | Node::BigIntObj(b) => b.bit_len() as usize / 8,
+            Node::Error { message, stack, .. } => {
+                2 * [message, stack]
+                    .into_iter()
+                    .flatten()
+                    .map(|u| u.len())
+                    .sum::<usize>()
+            }
+            _ => 0,
+        });
+        let moved = self.transfers.iter().map(|t| match t {
+            Transfer::Buffer(b, _) => b.len(),
+            Transfer::Port(_) => 0,
+        });
+        nodes.chain(moved).sum::<usize>() + std::mem::size_of_val(&self.nodes[..])
+    }
+
     #[cfg(test)]
     pub fn carry(&mut self, p: Port) {
         self.transfers.push(Transfer::Port(p));

@@ -18,6 +18,7 @@ use crate::{NativeEngine, NativeOptions, NativeTab};
 
 mod canvas;
 mod components;
+mod frames;
 mod messaging;
 mod sockets;
 mod streaming;
@@ -702,8 +703,8 @@ fn window_named_properties() {
         "true"
     );
     assert_eq!(
-        h.js("f1.tagName + pic.tagName + fr.tagName + typeof notnamed"),
-        "FORMIMGIFRAMEundefined"
+        h.js("f1.tagName + pic.tagName + typeof notnamed + (fr === document.querySelector('iframe').contentWindow)"),
+        "FORMIMGundefinedtrue"
     );
     assert_eq!(
         h.js(
@@ -4347,4 +4348,35 @@ fn svg_interfaces_answer_instanceof() {
         h.js("const l = document.getElementById('l'), h = document.getElementById('h'); [l instanceof SVGAElement, l instanceof SVGElement, h instanceof SVGAElement, l instanceof SVGSVGElement].join()"),
         "true,true,false,false"
     );
+}
+
+/// Text that changes leaves the styles alone, except where a style sheet
+/// can tell (`:empty`, the text of `<style>`); the layout follows always.
+#[test]
+fn text_changes_and_styles() {
+    let page = |css: &str| {
+        format!(
+            "<!doctype html><style id=s>{css}</style><p id=p>one</p><div id=d></div>\
+             <script>const $=i=>document.getElementById(i),w=()=>getComputedStyle($('d')).color;\
+             const h=()=>$('p').offsetHeight</script>"
+        )
+    };
+    let plain = page("p{font:20px/20px serif;width:100px}");
+    let mut h = H::open(&[("a.html", &plain)]);
+    h.js("h()");
+    cs_css::stats::reset();
+    assert_eq!(
+        h.js("$('p').firstChild.data='some words that need several lines'; h() > 20"),
+        "true"
+    );
+    assert_eq!(h.js("$('p').textContent='x'; h()"), "20");
+    assert_eq!(cs_css::stats::elements_styled(), 0, "no restyle");
+    h.js("$('s').firstChild.data='div{color:rgb(1,2,3)}'");
+    assert_eq!(h.js("w()"), "rgb(1, 2, 3)");
+
+    let empty = page("div:not(:empty){color:rgb(0,255,0)}");
+    let mut h = H::open(&[("a.html", &empty)]);
+    let was = h.js("w()");
+    assert_eq!(h.js("$('d').append('x'); w()"), "rgb(0, 255, 0)");
+    assert_eq!(h.js("$('d').firstChild.data=''; w()"), was);
 }
