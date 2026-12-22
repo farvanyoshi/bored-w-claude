@@ -40,6 +40,7 @@ fn hooks(vm: &mut Vm) -> Result<Value, Value> {
     let f = vm.run_code(compiled())?;
     let h = vm.new_object();
     vm.method(h, "collate", 6, collate_native);
+    vm.method(h, "zone", 2, zone_native);
     let r = vm.call(&f, Value::Undefined, &[Value::Obj(h)])?;
     if let Value::Obj(o) = r {
         vm.realm.intl_hooks = o;
@@ -156,4 +157,14 @@ fn collate_native(vm: &mut Vm, c: &Call) -> JsResult {
         matches!(c.arg(5), Value::Bool(true)),
     );
     Ok(Value::Num(f64::from(ord as i8)))
+}
+
+/// The minutes east of UTC of an IANA zone at a time, or undefined.
+fn zone_native(vm: &mut Vm, c: &Call) -> JsResult {
+    let name = vm.to_string(&c.arg(0))?.to_rust();
+    let ms = vm.to_number(&c.arg(1))?;
+    Ok(match crate::tzif::offset_minutes(&name, ms) {
+        Some(m) => Value::Num(m as f64),
+        None => Value::Undefined,
+    })
 }

@@ -1,10 +1,10 @@
 // kelp's `Intl`: en-US only, approximate. Compiled and run on first use
-// (builtins/intl.rs). Times are shown in the host's zone; of the `timeZone`
-// option only UTC and fixed offsets are honoured.
+// (builtins/intl.rs). Times are shown in the host's zone unless `timeZone`
+// names a zone (IANA names via the host's zoneinfo, see tzif.rs) or a fixed offset.
 (function (internal) {
   "use strict";
 
-  const { collate } = internal;
+  const { collate, zone: namedOffset } = internal;
   const Object_ = Object, Math_ = Math, Number_ = Number, String_ = String, Array_ = Array;
   const Date_ = Date, RegExp_ = RegExp, Set_ = Set, Reflect_ = Reflect, Symbol_ = Symbol;
   const RangeError_ = RangeError, TypeError_ = TypeError;
@@ -343,22 +343,28 @@
   // "+05:30" for an offset in minutes east of UTC.
   const offsetName = (m) => `${m < 0 ? "-" : "+"}${pad(Math_.trunc(Math_.abs(m) / 60))}:${pad(Math_.abs(m) % 60)}`;
 
-  // The offset of a supported `timeZone`, or undefined for the host's.
-  function zoneOffset(zone) {
+  // The offset in minutes of a fixed `timeZone` (UTC or "+05:30"), or undefined.
+  function fixedOffset(zone) {
     if (/^(etc\/)?(utc|gmt|uct|zulu|universal|greenwich)(0|\+0|-0)?$/i.test(zone)) return 0;
     const m = /^([+-])(\d\d):?(\d\d)?$/.exec(zone);
     return m ? (m[1] === "-" ? -1 : 1) * (Number_(m[2]) * 60 + Number_(m[3] ?? 0)) : undefined;
   }
 
+  // The offset in minutes of a `timeZone` at time `t`, or undefined if unknown.
+  const zoneOffset = (zone, t) => fixedOffset(zone) ?? namedOffset(zone, t);
+
   class DateTimeFormat {
     #f; // the fields to show
     #o; // resolvedOptions()
-    #offset;
+    #zone; // the `timeZone` option, if any
     #format;
     constructor(locales = undefined, opts = undefined, required = "any", defaults = "date") {
       const o = options(opts);
       const zone = str(o, "timeZone", null);
-      this.#offset = zone === undefined ? undefined : zoneOffset(zone);
+      if (zone !== undefined && zoneOffset(zone, 0) === undefined) {
+        throw new RangeError_(`Invalid time zone specified: ${zone}`);
+      }
+      this.#zone = zone;
       let f = {};
       for (const k in FIELDS) f[k] = str(o, k, FIELDS[k]);
       f.fractionalSecondDigits = int(o, "fractionalSecondDigits", 1, 3);
@@ -398,7 +404,7 @@
     #parts(time) {
       const t = new Date_(time === undefined ? Date_.now() : Number_(time)).getTime();
       if (t !== t) throw new RangeError_("Invalid time value");
-      const offset = this.#offset ?? -new Date_(t).getTimezoneOffset();
+      const offset = this.#zone === undefined ? -new Date_(t).getTimezoneOffset() : zoneOffset(this.#zone, t);
       const d = new Date_(t + offset * 60000);
       const f = this.#f;
       const date = [], clock = [];
@@ -456,7 +462,9 @@
       return x === y ? x : `${x}\u2009–\u2009${y}`;
     }
     resolvedOptions() {
-      const offset = this.#offset ?? -new Date_().getTimezoneOffset();
+      const zone = this.#zone;
+      if (zone !== undefined && fixedOffset(zone) === undefined) return { ...this.#o, timeZone: zone };
+      const offset = zone === undefined ? -new Date_().getTimezoneOffset() : fixedOffset(zone);
       return { ...this.#o, timeZone: offset === 0 ? "UTC" : offsetName(offset) };
     }
   }

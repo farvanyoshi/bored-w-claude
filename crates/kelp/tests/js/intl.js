@@ -53,7 +53,7 @@ test("DateTimeFormat", () => {
   eq(df({ hour: "numeric", timeZone: "+05:30", timeZoneName: "short" }), "7 PM GMT+5:30");
   eq(df({ minute: "2-digit", second: "2-digit", fractionalSecondDigits: 2 }), "03:09.04");
   eq(new Intl.DateTimeFormat().resolvedOptions().timeZone, "UTC");
-  eq(Intl.DateTimeFormat("en", { timeZone: "Europe/Paris" }).resolvedOptions().timeZone, "UTC");
+  eq(Intl.DateTimeFormat("en", { timeZone: "Europe/Paris" }).resolvedOptions().timeZone, "Europe/Paris");
   eq(new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).formatToParts(at),
     [{ type: "month", value: "Jan" }, { type: "literal", value: " " }, { type: "day", value: "5" }]);
   throws(RangeError, () => new Intl.DateTimeFormat().format(NaN));
@@ -110,6 +110,25 @@ test("Segmenter", () => {
   const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment("ab, cd");
   eq(words.containing(5), { segment: "cd", index: 4, input: "ab, cd", isWordLike: true });
   eq(words.containing(6), undefined);
+});
+
+test("IANA time zones", () => {
+  const ny = { timeZone: "America/New_York" };
+  eq(new Date(0).toLocaleString("en-US", ny), "12/31/1969, 7:00:00 PM");
+  eq(new Date(Date.UTC(2024, 6, 4, 12)).toLocaleString("en-US", ny), "7/4/2024, 8:00:00 AM");
+  eq(new Date(Date.UTC(2024, 0, 4, 12)).toLocaleString("en-US", ny), "1/4/2024, 7:00:00 AM");
+  // Past the file's transitions: the POSIX footer rule.
+  eq(new Date(Date.UTC(2099, 6, 4, 12)).toLocaleString("en-US", ny), "7/4/2099, 8:00:00 AM");
+  eq(new Date(Date.UTC(2099, 0, 4, 12)).toLocaleString("en-US", ny), "1/4/2099, 7:00:00 AM");
+  // Southern hemisphere DST, and a half-hour zone.
+  eq(new Date(Date.UTC(2099, 0, 4, 12)).toLocaleString("en-US", { timeZone: "Australia/Sydney" }), "1/4/2099, 11:00:00 PM");
+  eq(new Date(Date.UTC(2024, 0, 4, 12)).toLocaleString("en-US", { timeZone: "Asia/Kolkata" }), "1/4/2024, 5:30:00 PM");
+  eq(new Date(Date.UTC(2024, 0, 4, 12)).toLocaleString("en-US", { timeZone: "Europe/Paris" }), "1/4/2024, 1:00:00 PM");
+  eq(new Intl.DateTimeFormat("en", { timeZone: "Europe/Paris" }).resolvedOptions().timeZone, "Europe/Paris");
+  eq(new Intl.DateTimeFormat("en", { timeZone: "Etc/UTC" }).resolvedOptions().timeZone, "UTC");
+  throws(RangeError, () => new Intl.DateTimeFormat("en", { timeZone: "Mars/Olympus" }));
+  throws(RangeError, () => new Intl.DateTimeFormat("en", { timeZone: "../etc/passwd" }));
+  throws(RangeError, () => new Intl.DateTimeFormat("en", { timeZone: "/etc/localtime" }));
 });
 
 test("namespace", () => {
