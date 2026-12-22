@@ -261,7 +261,26 @@ fn links_from_other_sites_carry_no_strict_cookies() {
     h.tab.reload(true);
     h.wait("the reload", |h| h.core.borrow().is_settled());
     assert!(!last(&seen), "the same again");
+    // in a new tab, which the shell opens
     go(&mut h, &b, true);
+    let count = |seen: &Seen| seen.lock().unwrap().len();
+    for (by_page, strict) in [(true, false), (false, true)] {
+        if by_page {
+            h.js(&format!("open('{a}', '_blank', 'noopener'); 0"));
+        }
+        let before = count(&seen);
+        let tab = h.engine.create_tab(
+            &a,
+            Viewport {
+                width: 80,
+                height: 60,
+                scale: 1.0,
+            },
+        );
+        h.wait("the new tab", |_| count(&seen) > before);
+        assert_eq!(last(&seen), strict, "a new tab, by the page: {by_page}");
+        drop(tab);
+    }
     go(&mut h, &a, false);
     assert!(last(&seen), "typed");
 }

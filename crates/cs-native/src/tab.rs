@@ -520,6 +520,11 @@ impl TabCore {
     /// A new tab asked for by the page's content.
     fn open_tab_from_page(&mut self, url: String, background: bool) {
         if self.page_may_open(&url, true) && self.may_open_tab(&url) {
+            if let Some(from) = self.initiator() {
+                let mut asked = cs_net::lock(&self.shared.asked);
+                asked.truncate(15);
+                asked.insert(0, (url.clone(), from));
+            }
             self.events.push(TabEvent::OpenTab { url, background });
         }
     }
@@ -2906,6 +2911,13 @@ impl NativeTab {
     pub(crate) fn new(core: Rc<RefCell<TabCore>>) -> NativeTab {
         NativeTab { core }
     }
+
+    /// Go to `url`, for the page `from` or the user.
+    pub(crate) fn open(&self, url: &str, from: Option<Initiator>) {
+        self.core
+            .borrow_mut()
+            .contained(|c| c.start_nav(url, None, NavKind::Push, None, from));
+    }
 }
 
 impl Tab for NativeTab {
@@ -2927,9 +2939,7 @@ impl Tab for NativeTab {
     }
 
     fn navigate(&mut self, url: &str) {
-        self.core
-            .borrow_mut()
-            .contained(|c| c.start_nav(url, None, NavKind::Push, None, None));
+        self.open(url, None);
     }
 
     fn go_back(&mut self) {

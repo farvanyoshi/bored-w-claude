@@ -93,5 +93,3 @@ Found in the audit of 2026-12-22 and not fixed yet, worst first:
    browsers; such a page's requests are its own.
 4. Of a Content Security Policy these parts have no effect: `style=`
    attributes, `media-src`, `worker-src`, Trusted Types and reports.
-5. A page opened in a new tab gets `SameSite=Strict` cookies whoever opened
-   it.

@@ -73,6 +73,18 @@ pub(crate) struct Shared {
     pub opts: NativeOptions,
     /// Every site's `localStorage`, shared by the tabs.
     pub storage: Arc<Mutex<storage::Store>>,
+    /// The latest new tabs that pages asked for, and who did: the shell
+    /// only passes on the address.
+    pub asked: Mutex<Vec<(String, frame::Initiator)>>,
+}
+
+impl Shared {
+    /// The page that asked for a new tab with `url`, if one did.
+    fn asked_for(&self, url: &str) -> Option<frame::Initiator> {
+        let mut asked = cs_net::lock(&self.asked);
+        let at = asked.iter().position(|(u, _)| u == url)?;
+        Some(asked.remove(at).1)
+    }
 }
 
 /// Work for a decoder thread.
@@ -262,6 +274,7 @@ impl NativeEngine {
                 waker,
                 opts,
                 storage,
+                asked: Mutex::default(),
             }),
             tabs: Vec::new(),
         }
@@ -315,9 +328,9 @@ impl Engine for NativeEngine {
             viewport,
         )));
         self.tabs.push(Rc::downgrade(&core));
-        let mut t = NativeTab::new(core);
+        let t = NativeTab::new(core);
         if !url.is_empty() {
-            t.navigate(url);
+            t.open(url, self.shared.asked_for(url));
         }
         Ok(Box::new(t))
     }
