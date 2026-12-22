@@ -72,6 +72,72 @@ pub struct TrackList {
     /// With an auto repeat, entry `auto.at` is unused (see `AutoRepeat`).
     pub names: Vec<Vec<String>>,
     pub auto: Option<AutoRepeat>,
+    /// `subgrid`: the parent grid's tracks are used. `tracks` is then empty,
+    /// and these are the line names given after the keyword.
+    pub subgrid: Option<LineNames>,
+}
+
+/// The line names of a `subgrid` (Grid 2, section 9).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct LineNames {
+    pub names: Vec<Vec<String>>,
+    /// `repeat(auto-fill, ...)`: where it goes in `names`, and its names.
+    pub auto: Option<(usize, Vec<Vec<String>>)>,
+}
+
+impl LineNames {
+    /// The names of `lines` grid lines (extra names are dropped).
+    pub fn expand(&self, lines: usize) -> Vec<Vec<String>> {
+        let mut out = self.names.clone();
+        if let Some((at, rep)) = &self.auto {
+            let n = lines.saturating_sub(out.len()) / rep.len().max(1);
+            let fill: Vec<Vec<String>> = rep.iter().cycle().take(n * rep.len()).cloned().collect();
+            out.splice(*at..*at, fill);
+        }
+        out.resize(lines, Vec::new());
+        out
+    }
+}
+
+/// What follows `subgrid`: `[ [names] | repeat(<n> | auto-fill, [names]+) ]*`.
+fn parse_line_names(items: &[&Cv]) -> Option<LineNames> {
+    let mut out = LineNames::default();
+    for cv in items {
+        match cv {
+            Cv::Block('[', inner) => out.names.push(names_of(inner)?),
+            Cv::Func(f, args) if f.eq_ignore_ascii_case("repeat") => {
+                let parts = crate::parser::split_commas(args);
+                let [head, body] = parts.as_slice() else {
+                    return None;
+                };
+                let names: Vec<Vec<String>> = significant(body)
+                    .into_iter()
+                    .map(|c| match c {
+                        Cv::Block('[', inner) => names_of(inner),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?;
+                if names.is_empty() {
+                    return None;
+                }
+                match significant(head).as_slice() {
+                    [Cv::Tok(Token::Number(v, true))] if *v >= 1.0 => {
+                        let room = (MAX_TRACKS + 1).saturating_sub(out.names.len()) / names.len();
+                        for _ in 0..(*v as usize).min(room) {
+                            out.names.extend_from_slice(&names);
+                        }
+                    }
+                    [c] if kw(c).as_deref() == Some("auto-fill") && out.auto.is_none() => {
+                        out.auto = Some((out.names.len(), names));
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+    out.names.truncate(MAX_TRACKS + 1);
+    Some(out)
 }
 
 impl TrackList {
@@ -352,6 +418,15 @@ pub fn parse_track_list(items: &[&Cv], u: &UnitCtx) -> Option<TrackList> {
 pub fn parse_template(items: &[&Cv], u: &UnitCtx) -> Option<Option<Arc<TrackList>>> {
     if items.len() == 1 && kw(items[0]).as_deref() == Some("none") {
         return Some(None);
+    }
+    if let Some((first, rest)) = items.split_first() {
+        if kw(first).as_deref() == Some("subgrid") {
+            return Some(Some(Arc::new(TrackList {
+                names: vec![Vec::new()],
+                subgrid: Some(parse_line_names(rest)?),
+                ..Default::default()
+            })));
+        }
     }
     parse_track_list(items, u).map(|l| Some(Arc::new(l)))
 }
