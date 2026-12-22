@@ -3,6 +3,7 @@
 mod edge;
 mod mc;
 pub mod vp8;
+pub mod vp9;
 
 use crate::{Codec, Error, Kind, Result, Track};
 use std::sync::Arc;
@@ -39,6 +40,8 @@ pub enum Matrix {
     Bt601,
     Bt709,
     Bt2020,
+    /// Not YUV at all: green, blue, red.
+    Rgb,
 }
 
 /// A decoded picture. The planes can be larger than the picture.
@@ -72,6 +75,7 @@ pub fn open(track: &Track) -> Result<Box<dyn Decoder>> {
 pub fn for_codec(codec: Codec) -> Result<Box<dyn Decoder>> {
     Ok(match codec {
         Codec::Vp8 => Box::new(vp8::Vp8Decoder::default()),
+        Codec::Vp9 => Box::new(vp9::Vp9Decoder::default()),
         c => return Err(Error::Unsupported(c.name().into())),
     })
 }

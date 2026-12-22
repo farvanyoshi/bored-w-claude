@@ -164,3 +164,86 @@ pub fn vp8_simple(b: &mut [u8], at: usize, across: usize, along: usize, limit: i
     }
     store(b, at, across, along, o);
 }
+
+/// Which pixels are flat: within 1 of the edge's own pixel on its side.
+#[inline(always)]
+fn flat<const T: usize>(t: &[Lane; T], from: usize, to: usize, on: &Lane) -> (Lane, bool) {
+    let (p0, q0) = (&t[T / 2 - 1], &t[T / 2]);
+    let mut flat = *on;
+    let mut any = 0;
+    for i in 0..N {
+        for k in from..to {
+            flat[i] &= mask((t[T / 2 - 1 - k][i] - p0[i]).abs() <= 1);
+            flat[i] &= mask((t[T / 2 + k][i] - q0[i]).abs() <= 1);
+        }
+        any |= flat[i];
+    }
+    (flat, any != 0)
+}
+
+/// `flat` where it is set, else `other`.
+#[inline(always)]
+fn pick(set: i16, flat: i16, other: i16) -> i16 {
+    (flat & set) | (other & !set)
+}
+
+/// The narrow filter, and the 8-wide one where the pixels are flat. Changes
+/// the middle six of `t`.
+#[inline(always)]
+fn medium(t: &mut [Lane; 8], on: &Lane, high: &Lane, flat: &Lane) {
+    for i in 0..N {
+        let [p3, p2, p1, p0, q0, q1, q2, q3] = std::array::from_fn(|k| t[k][i]);
+        let n = narrow(p1, p0, q0, q1, on[i], high[i]);
+        let f = flat[i];
+        t[1][i] = pick(f, (3 * p3 + 2 * p2 + p1 + p0 + q0 + 4) >> 3, p2);
+        t[2][i] = pick(f, (2 * p3 + p2 + 2 * p1 + p0 + q0 + q1 + 4) >> 3, n[0]);
+        t[3][i] = pick(f, (p3 + p2 + p1 + 2 * p0 + q0 + q1 + q2 + 4) >> 3, n[1]);
+        t[4][i] = pick(f, (p2 + p1 + p0 + 2 * q0 + q1 + q2 + q3 + 4) >> 3, n[2]);
+        t[5][i] = pick(f, (p1 + p0 + q0 + 2 * q1 + q2 + 2 * q3 + 4) >> 3, n[3]);
+        t[6][i] = pick(f, (p0 + q0 + q1 + 2 * q2 + 3 * q3 + 4) >> 3, q2);
+    }
+}
+
+/// Eight pixels of an 8×8 transform edge.
+pub fn filter8(b: &mut [u8], at: usize, across: usize, along: usize, l: Limits) {
+    let mut t = load::<8>(b, at, across, along);
+    let Some((on, high)) = tests(&t, l) else {
+        return;
+    };
+    let (flat, _) = flat(&t, 1, 4, &on);
+    medium(&mut t, &on, &high, &flat);
+    store(b, at, across, along, t);
+}
+
+/// Eight pixels of a larger transform's edge.
+pub fn filter16(b: &mut [u8], at: usize, across: usize, along: usize, l: Limits) {
+    let mut t = load::<8>(b, at, across, along);
+    let Some((on, high)) = tests(&t, l) else {
+        return;
+    };
+    let (flat1, any) = flat(&t, 1, 4, &on);
+    let wide = if any {
+        let w = load::<16>(b, at, across, along);
+        let (flat2, any) = flat(&w, 4, 8, &flat1);
+        any.then_some((w, flat2))
+    } else {
+        None
+    };
+    medium(&mut t, &on, &high, &flat1);
+    let Some((w, flat2)) = wide else {
+        return store(b, at, across, along, t);
+    };
+    let mut o = w;
+    o[4..12].copy_from_slice(&t);
+    for i in 0..N {
+        // a sum over 15 pixels that slides along, repeating the ends
+        let v: [i16; 16] = std::array::from_fn(|k| w[k][i]);
+        let mut sum = 7 * v[0] + v[1..8].iter().sum::<i16>() + 8;
+        for k in 1..15 {
+            // the pixel itself counts twice
+            sum += v[(k + 7).min(15)] - if k > 1 { v[k.saturating_sub(8)] } else { 0 };
+            o[k][i] = pick(flat2[i], (sum + v[k]) >> 4, o[k][i]);
+        }
+    }
+    store(b, at, across, along, o);
+}

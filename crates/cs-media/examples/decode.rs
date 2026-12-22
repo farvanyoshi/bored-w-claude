@@ -67,7 +67,9 @@ fn main() {
         }
         time += start.elapsed();
         for f in frames {
-            out.write_all(&f.packed()).expect("write");
+            let raw = f.packed();
+            eprintln!("picture {}x{} {}", f.width, f.height, raw.len());
+            out.write_all(&raw).expect("write");
             shown += 1;
         }
     }

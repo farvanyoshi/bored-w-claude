@@ -66,7 +66,7 @@ pub struct Block {
 }
 
 /// Copy `b` out of `src`, repeating the picture's edge pixels outside it.
-fn copy_clamped(src: &Plane, b: Block, out: &mut [u8]) {
+pub fn copy_clamped(src: &Plane, b: Block, out: &mut [u8]) {
     let (maxx, maxy) = (src.width as isize - 1, src.height as isize - 1);
     // the columns that lie inside the picture
     let left = (-b.x).clamp(0, b.w as isize) as usize;

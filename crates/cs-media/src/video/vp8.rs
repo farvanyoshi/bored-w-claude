@@ -412,7 +412,15 @@ impl Vp8Decoder {
         };
         let n = parts.len();
         for y in 0..mh {
-            self.row(&head, &quant, br, &mut parts[y % n], &mut above, &mut frame, y);
+            self.row(
+                &head,
+                &quant,
+                br,
+                &mut parts[y % n],
+                &mut above,
+                &mut frame,
+                y,
+            );
             // a row behind, because prediction reads unfiltered pixels
             if level > 0 && y > 0 {
                 filter.row(&mut frame, self.mb_row(y - 1), y - 1);
@@ -627,9 +635,24 @@ impl Vp8Decoder {
             };
             let room = Room::new(x, y, mw, mh);
             if head.key {
-                read_key_modes(br, &mut mb, &mut modes, &mut above.modes[x], &mut left.modes);
+                read_key_modes(
+                    br,
+                    &mut mb,
+                    &mut modes,
+                    &mut above.modes[x],
+                    &mut left.modes,
+                );
             } else if br.bool(head.intra) {
-                self.read_vectors(br, head, at, room, &mut mb, &mut modes, &above.mvs[x], &left);
+                self.read_vectors(
+                    br,
+                    head,
+                    at,
+                    room,
+                    &mut mb,
+                    &mut modes,
+                    &above.mvs[x],
+                    &left,
+                );
             } else {
                 read_intra_modes(br, &self.probs, &mut mb, &mut modes);
             }
@@ -766,7 +789,8 @@ impl Vp8Decoder {
             } else {
                 modes.mvs[first - 4]
             };
-            let ctx = (a == Mv::ZERO) as usize * 4 + (l == Mv::ZERO) as usize * 2 + (l == a) as usize;
+            let ctx =
+                (a == Mv::ZERO) as usize * 4 + (l == Mv::ZERO) as usize * 2 + (l == a) as usize;
             let p = &SPLIT_PROBS[ctx];
             let mv = if !br.bool(p[0]) {
                 l
@@ -946,7 +970,10 @@ fn read_coeffs(
         // where the flags of this block's column and row are
         let (a, l) = match n {
             0..16 => (n % 4, n / 4),
-            _ => (4 + (n - 16) / 4 * 2 + n % 2, 4 + (n - 16) / 4 * 2 + n / 2 % 2),
+            _ => (
+                4 + (n - 16) / 4 * 2 + n % 2,
+                4 + (n - 16) / 4 * 2 + n / 2 % 2,
+            ),
         };
         if n == 16 {
             (first, kind) = (0, 2);
