@@ -675,26 +675,15 @@ fn search(vm: &mut Vm, c: &Call) -> JsResult {
     regexp_delegate(vm, c, s, "search", "")
 }
 
-fn collation_key(c: char) -> (String, u8) {
-    let base: String = c.to_lowercase().collect();
-    (base, if c.is_uppercase() { 1 } else { 0 })
-}
-
 fn locale_compare(vm: &mut Vm, c: &Call) -> JsResult {
-    let a = this_str(vm, c, "localeCompare")?.to_rust();
-    let b = vm.to_string(&c.arg(0))?.to_rust();
-    let ka: Vec<(String, u8)> = a.chars().map(collation_key).collect();
-    let kb: Vec<(String, u8)> = b.chars().map(collation_key).collect();
-    let base_a: Vec<&String> = ka.iter().map(|k| &k.0).collect();
-    let base_b: Vec<&String> = kb.iter().map(|k| &k.0).collect();
-    let ord = base_a
-        .cmp(&base_b)
-        .then_with(|| ka.iter().map(|k| k.1).cmp(kb.iter().map(|k| k.1)));
-    Ok(Value::Num(match ord {
-        std::cmp::Ordering::Less => -1.0,
-        std::cmp::Ordering::Equal => 0.0,
-        std::cmp::Ordering::Greater => 1.0,
-    }))
+    let a = this_str(vm, c, "localeCompare")?;
+    let b = vm.to_string(&c.arg(0))?;
+    if !c.arg(1).is_undefined() || !c.arg(2).is_undefined() {
+        let args = [Value::Str(a), Value::Str(b), c.arg(1), c.arg(2)];
+        return super::intl::delegate(vm, "compare", &args);
+    }
+    let ord = super::intl::collate(a.units(), b.units(), false, 3, false, false);
+    Ok(Value::Num(f64::from(ord as i8)))
 }
 
 fn normalize(vm: &mut Vm, c: &Call) -> JsResult {

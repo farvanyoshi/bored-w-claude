@@ -848,10 +848,23 @@ fn to_utc_string(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::str(&utc_string(t)))
 }
 
+/// With a locale or options, `Intl.DateTimeFormat` formats; `kind` is
+/// 0 for date and time, 1 for the date, 2 for the time.
+fn intl_date(vm: &mut Vm, c: &Call, t: f64, kind: u8) -> Option<JsResult> {
+    if c.arg(0).is_undefined() && c.arg(1).is_undefined() {
+        return None;
+    }
+    let args = [Value::Num(t), c.arg(0), c.arg(1), Value::Num(kind.into())];
+    Some(super::intl::delegate(vm, "date", &args))
+}
+
 fn to_locale_string(vm: &mut Vm, c: &Call) -> JsResult {
     let t = this_time(vm, c)?;
     if t.is_nan() {
         return Ok(invalid());
+    }
+    if let Some(r) = intl_date(vm, c, t, 0) {
+        return r;
     }
     let f = fields(vm.local_time(t));
     Ok(Value::str(&format!(
@@ -866,6 +879,9 @@ fn to_locale_date_string(vm: &mut Vm, c: &Call) -> JsResult {
     if t.is_nan() {
         return Ok(invalid());
     }
+    if let Some(r) = intl_date(vm, c, t, 1) {
+        return r;
+    }
     Ok(Value::str(&locale_date(&fields(vm.local_time(t)))))
 }
 
@@ -873,6 +889,9 @@ fn to_locale_time_string(vm: &mut Vm, c: &Call) -> JsResult {
     let t = this_time(vm, c)?;
     if t.is_nan() {
         return Ok(invalid());
+    }
+    if let Some(r) = intl_date(vm, c, t, 2) {
+        return r;
     }
     Ok(Value::str(&locale_time(&fields(vm.local_time(t)))))
 }

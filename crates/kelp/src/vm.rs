@@ -189,6 +189,7 @@ intrinsics!(
     fn_apply,
     intrinsic_call,
     async_from_sync_new,
+    intl_hooks,
     regexp_ctor,
     regexp_exec,
     weakref_proto,
