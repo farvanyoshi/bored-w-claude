@@ -1077,9 +1077,9 @@ impl<'a> Canvas<'a> {
         baseline: f32,
         c: Color,
     ) {
-        let by = baseline.round() as i32;
         for g in &run.glyphs {
-            let pen = x + g.x;
+            let pen = x + g.x + g.offset.0;
+            let by = (baseline + g.offset.1).round() as i32;
             let ix = pen.floor();
             if let Some(bmp) = db.glyph(g.face, g.gid, spec.size, pen - ix, g.synth) {
                 self.draw_glyph(&bmp, ix as i32, by, c);
@@ -1100,11 +1100,11 @@ impl<'a> Canvas<'a> {
         scale: f32,
         c: Color,
     ) {
-        let by = baseline.round() as i32;
         let size = spec.size * scale;
         let clip = self.clip();
         for g in &run.glyphs {
-            let pen = x + g.x * scale;
+            let pen = x + (g.x + g.offset.0) * scale;
+            let by = (baseline + g.offset.1 * scale).round() as i32;
             if pen > clip.right() as f32 + size || pen + g.advance * scale < clip.x as f32 - size {
                 continue;
             }

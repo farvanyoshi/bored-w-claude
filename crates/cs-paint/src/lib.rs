@@ -1753,12 +1753,9 @@ impl<'a, 'c> Painter<'a, 'c> {
     }
 
     fn spec_for(&self, f: &Fragment) -> FontSpec {
-        let s = &f.style;
         FontSpec {
-            families: (*s.font_family).clone(),
-            size: s.font_size * self.o.scale,
-            weight: s.font_weight,
-            italic: s.italic,
+            size: f.style.font_size * self.o.scale,
+            ..cs_layout::font_spec(&f.style)
         }
     }
 

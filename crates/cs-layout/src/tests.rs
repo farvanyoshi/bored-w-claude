@@ -669,6 +669,7 @@ fn ex_is_the_fonts_x_height() {
             size: 100.0,
             weight,
             italic,
+            ..Default::default()
         };
         db().metrics(&spec).x_height / 100.0
     });

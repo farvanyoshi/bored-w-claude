@@ -1668,12 +1668,7 @@ impl TabCore {
         });
         let Some(left) = left else { return };
         let target = x / s + p.scroll_x - left;
-        let spec = cs_font::FontSpec {
-            families: (*style.font_family).clone(),
-            size: style.font_size,
-            weight: style.font_weight,
-            italic: style.italic,
-        };
+        let spec = cs_layout::font_spec(&style);
         let mut best = v.len();
         for (i, _) in v.char_indices().chain(std::iter::once((v.len(), ' '))) {
             if fonts.measure(&v[..i], &spec) > target {

@@ -1,0 +1,115 @@
+//! What shaping asks about characters.
+
+use crate::ucd;
+
+/// The value of `c` in a table of sorted ranges (0: not listed).
+fn look_up(table: &[(u32, u32, u8)], c: char) -> u8 {
+    let c = c as u32;
+    let i = table.partition_point(|r| r.1 < c);
+    table.get(i).filter(|r| r.0 <= c).map_or(0, |r| r.2)
+}
+
+/// A script, as an index into [`ucd::SCRIPTS`].
+pub(crate) type Script = u8;
+/// Common and inherited: characters of no script of their own.
+pub(crate) const COMMON: Script = 0;
+pub(crate) const INHERITED: Script = 1;
+pub(crate) const LATIN: Script = 2;
+
+pub(crate) fn script(c: char) -> Script {
+    match c {
+        'a'..='z' | 'A'..='Z' => LATIN,
+        '\0'..='\x7F' => COMMON,
+        _ => look_up(ucd::SCRIPT, c),
+    }
+}
+
+pub(crate) fn is_mark(c: char) -> bool {
+    c >= '\u{300}' && look_up(ucd::MARKS, c) != 0
+}
+
+pub(crate) fn is_nonspacing(c: char) -> bool {
+    c >= '\u{300}' && look_up(ucd::MARKS, c) == 1
+}
+
+/// The canonical combining class, changed the way HarfBuzz does so that
+/// marks sort into the order that fonts expect.
+pub(crate) fn mark_order(c: char) -> u8 {
+    match (c, look_up(ucd::CCC, c)) {
+        ('\u{1A60}' | '\u{FC6}', _) => 254,
+        ('\u{F39}', _) => 127,
+        // Hebrew
+        (_, n @ 10..=26) => [
+            22, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26,
+        ][n as usize - 10],
+        // Arabic: shadda first
+        (_, n @ 27..=32) => n + 1,
+        (_, 33) => 27,
+        // Telugu length marks, Thai sara u
+        (_, 84 | 91) => 0,
+        (_, 103) => 3,
+        (_, 130) => 132,
+        (_, 132) => 131,
+        (_, n) => n,
+    }
+}
+
+const HANGUL: u32 = 0xAC00;
+const L: u32 = 0x1100;
+const V: u32 = 0x1161;
+const T: u32 = 0x11A7;
+
+/// The one or two characters that `c` is canonically equivalent to.
+pub(crate) fn decompose(c: char) -> Option<(char, Option<char>)> {
+    let ch = |v| char::from_u32(v).unwrap_or_default();
+    if let Some(s) = (c as u32).checked_sub(HANGUL).filter(|&s| s < 11172) {
+        return Some(if s % 28 != 0 {
+            (ch(HANGUL + s - s % 28), Some(ch(T + s % 28)))
+        } else {
+            (ch(L + s / 588), Some(ch(V + s % 588 / 28)))
+        });
+    }
+    let i = ucd::DECOMPOSED.binary_search_by_key(&(c as u32), |d| d.0);
+    let (_, a, b) = ucd::DECOMPOSED[i.ok()?];
+    Some((ch(a), (b != 0).then(|| ch(b))))
+}
+
+/// The character that `a` and `b` make together.
+pub(crate) fn compose(a: char, b: char) -> Option<char> {
+    let (x, y) = (a as u32, b as u32);
+    if (L..L + 19).contains(&x) && (V..V + 21).contains(&y) {
+        return char::from_u32(HANGUL + ((x - L) * 21 + y - V) * 28);
+    }
+    if (HANGUL..HANGUL + 11172).contains(&x)
+        && (x - HANGUL) % 28 == 0
+        && (T + 1..T + 28).contains(&y)
+    {
+        return char::from_u32(x + y - T);
+    }
+    let entry = |i: &u16| ucd::DECOMPOSED[*i as usize];
+    let i = ucd::COMPOSED.binary_search_by_key(&(x, y), |i| (entry(i).1, entry(i).2));
+    char::from_u32(entry(&ucd::COMPOSED[i.ok()?]).0)
+}
+
+/// Characters that show nothing when the font does not say how to.
+pub(crate) fn is_ignorable(c: char) -> bool {
+    c == '\u{AD}'
+        || c >= '\u{34F}'
+            && matches!(c,
+                '\u{34F}' | '\u{61C}' | '\u{17B4}'..='\u{17B5}' | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+                | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFF0}'..='\u{FFF8}'
+                | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// Does `c` belong to the character before it?
+pub(crate) fn continues(prev: Option<char>, c: char) -> bool {
+    if c < '\u{300}' {
+        return false;
+    }
+    let pictures = '\u{1F000}'..='\u{1FAFF}';
+    is_mark(c)
+        || matches!(c, '\u{200C}' | '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}')
+        || prev == Some('\u{200D}')
+            && (pictures.contains(&c) || matches!(c, '\u{2190}'..='\u{2BFF}'))
+}

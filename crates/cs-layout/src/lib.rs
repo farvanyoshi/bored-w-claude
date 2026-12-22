@@ -233,6 +233,17 @@ impl LayoutResult {
     }
 }
 
+/// The font that text of style `s` asks for, at its CSS size.
+pub fn font_spec(s: &ComputedStyle) -> FontSpec {
+    FontSpec {
+        families: (*s.font_family).clone(),
+        size: s.font_size,
+        weight: s.font_weight,
+        italic: s.italic,
+        features: Arc::new(s.font_features.all(s.letter_spacing != 0.0)),
+    }
+}
+
 /// Font information for one computed style.
 #[derive(Clone)]
 pub(crate) struct FontInfo {
@@ -297,16 +308,12 @@ impl<'a> Ctx<'a> {
         s.font_size.to_bits().hash(&mut h);
         s.font_weight.hash(&mut h);
         s.italic.hash(&mut h);
+        let spec = font_spec(s);
+        spec.features.hash(&mut h);
         let key = h.finish();
         if let Some(f) = self.font_cache.borrow().get(&key) {
             return f.clone();
         }
-        let spec = FontSpec {
-            families: (*s.font_family).clone(),
-            size: s.font_size,
-            weight: s.font_weight,
-            italic: s.italic,
-        };
         let mut m = self.fonts.metrics(&spec);
         // like Chromium, whole-pixel ascent, descent and line gap
         m.ascent = m.ascent.round();
