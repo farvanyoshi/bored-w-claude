@@ -2725,6 +2725,9 @@ impl Vm {
                         let n = Self::const_str(&code, c);
                         tri!(self.throw::<()>(ErrKind::Reference, format!("{n} is not defined")));
                     }
+                    Op::ThrowAssignCall => {
+                        tri!(self.throw::<()>(ErrKind::Reference, "Invalid assignment target"));
+                    }
                     Op::ThrowConst(_) => {
                         tri!(self.type_error::<()>("Assignment to constant variable."));
                     }

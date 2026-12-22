@@ -252,6 +252,8 @@ pub enum Op {
     Throw,
     /// throw a ReferenceError / TypeError naming constant c
     ThrowRef(u32),
+    /// Annex B: an assignment to a call expression
+    ThrowAssignCall,
     ThrowConst(u32),
     ThrowTypeError(u32),
     EnterTry(u32),

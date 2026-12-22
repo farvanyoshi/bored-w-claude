@@ -1125,6 +1125,14 @@ fn is_eval_callee(e: &Expr) -> bool {
     }
 }
 
+fn is_call_target(e: &Expr) -> bool {
+    match e {
+        Expr::Call { .. } => true,
+        Expr::Paren(x) => is_call_target(x),
+        _ => false,
+    }
+}
+
 fn unlabel(s: &Stmt) -> &Stmt {
     match s {
         Stmt::Labeled(_, b) => unlabel(b),
@@ -2640,6 +2648,7 @@ impl<'a> Gen<'a> {
     fn destructure(&mut self, p: &'a Pattern, init: bool) -> R<()> {
         match p {
             Pattern::Ident(n, _) => self.store_var(n, init),
+            Pattern::Member(e) if is_call_target(e) => self.call_target(e)?,
             Pattern::Member(e) => {
                 let r = self.member_ref(e)?;
                 self.member_put(e, r)?;
@@ -3501,6 +3510,9 @@ impl<'a> Gen<'a> {
 
     fn update(&mut self, inc: bool, prefix: bool, target: &'a Expr) -> R<()> {
         let step = if inc { Op::Inc } else { Op::Dec };
+        if is_call_target(target) {
+            return self.call_target(target);
+        }
         match target {
             Expr::Ident(n, _) if !self.with_scopes(n).is_empty() => {
                 let ws = self.with_scopes(n);
@@ -3611,7 +3623,19 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
+    /// Annex B: run the call, then throw.
+    fn call_target(&mut self, call: &'a Expr) -> R<()> {
+        self.expr(call)?;
+        self.emit(Op::ThrowAssignCall);
+        Ok(())
+    }
+
     fn assign(&mut self, op: AssignOp, target: &'a Pattern, value: &'a Expr) -> R<()> {
+        if let Pattern::Member(m) = target {
+            if is_call_target(m) {
+                return self.call_target(m);
+            }
+        }
         match (op, target) {
             (AssignOp::Assign, Pattern::Ident(n, _)) if !self.with_scopes(n).is_empty() => {
                 let ws = self.with_scopes(n);

@@ -24,3 +24,23 @@ test("accepted", () => {
 test("HTML-like comments", () => {
   eq((0, eval)("/* */ --> x\n1 <!-- y\n"), 1);
 });
+
+test("Annex B: a call as assignment target throws when it runs", () => {
+  let n = 0;
+  function f() {
+    n++;
+  }
+  function g() {
+    n = -100;
+  }
+  throws(ReferenceError, () => eval("f() = g()"));
+  throws(ReferenceError, () => eval("f() += g()"));
+  throws(ReferenceError, () => eval("++f()"));
+  throws(ReferenceError, () => eval("f()--"));
+  throws(ReferenceError, () => eval("for (f() in { a: 1 }) ;"));
+  throws(ReferenceError, () => eval("for (f() of [1]) ;"));
+  eq(n, 6);
+  bad("'use strict'; f() = 1");
+  bad("f() &&= 1");
+  bad("[f()] = [1]");
+});

@@ -876,7 +876,11 @@ impl Parser {
                         return Err(self.err("The left-hand side of a for-of loop may not be 'async'"));
                     }
                     self.bump()?;
-                    let target = self.to_pattern(e)?;
+                    let target = if !self.strict && is_call(&e) {
+                        Pattern::Member(Box::new(e))
+                    } else {
+                        self.to_pattern(e)?
+                    };
                     let right = if of {
                         self.with_in(|p| p.assignment())?
                     } else {
@@ -1755,6 +1759,9 @@ impl Parser {
         if let T::P(p) = self.tok.t {
             if let Some(op) = assign_op(p) {
                 let target = match op {
+                    AssignOp::Op(_) | AssignOp::Assign if !self.strict && is_call(&lhs) => {
+                        Pattern::Member(Box::new(lhs))
+                    }
                     AssignOp::Assign => self.to_pattern(lhs)?,
                     _ => match lhs {
                         Expr::Ident(n, l) => Pattern::Ident(n, l),
@@ -1890,7 +1897,7 @@ impl Parser {
             let inc = self.is("++");
             self.bump()?;
             let t = self.unary()?;
-            check_simple_target(&t).map_err(|m| self.err(m))?;
+            check_simple_target(&t, self.strict).map_err(|m| self.err(m))?;
             return Ok(Expr::Update {
                 inc,
                 prefix: true,
@@ -1911,7 +1918,7 @@ impl Parser {
     fn postfix(&mut self) -> R<Expr> {
         let e = self.lhs()?;
         if (self.is("++") || self.is("--")) && !self.tok.nl {
-            check_simple_target(&e).map_err(|m| self.err(m))?;
+            check_simple_target(&e, self.strict).map_err(|m| self.err(m))?;
             let inc = self.is("++");
             self.bump()?;
             return Ok(Expr::Update {
@@ -2426,11 +2433,23 @@ impl Parser {
     }
 }
 
-fn check_simple_target(e: &Expr) -> Result<(), &'static str> {
+fn check_simple_target(e: &Expr, strict: bool) -> Result<(), &'static str> {
     match e {
         Expr::Ident(..) | Expr::Member { .. } | Expr::SuperMember(_) => Ok(()),
-        Expr::Paren(inner) => check_simple_target(inner),
+        // Annex B: sloppy `f()++` is a ReferenceError when it runs
+        Expr::Call { .. } if !strict => Ok(()),
+        Expr::Paren(inner) => check_simple_target(inner, strict),
         _ => Err("Invalid left-hand side expression in update operation"),
+    }
+}
+
+/// Is `e` a call, which sloppy code may (Annex B) write as the target of
+/// an assignment or a for-in/of head, to fail when it runs?
+fn is_call(e: &Expr) -> bool {
+    match e {
+        Expr::Call { .. } => true,
+        Expr::Paren(inner) => is_call(inner),
+        _ => false,
     }
 }
 
