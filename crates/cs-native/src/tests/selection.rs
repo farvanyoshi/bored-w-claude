@@ -34,10 +34,7 @@ fn page(body: &str) -> H {
 
 fn send(h: &mut H, keys: &str) {
     // keys: words are named keys with modifiers, "quoted" text is typed
-    for k in keys
-        .split_inclusive(|c| c == ' ')
-        .map(|k| k.trim_end_matches(' '))
-    {
+    for k in keys.split_inclusive(' ').map(|k| k.trim_end_matches(' ')) {
         if let Some(t) = k.strip_prefix('"').and_then(|k| k.strip_suffix('"')) {
             for c in t.chars() {
                 h.key(Key::Char(if c == '_' { ' ' } else { c }));

@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cef::*;
 use cs_api::{
@@ -34,6 +35,10 @@ pub struct TabShared {
     pub closed: bool,
     pub env: Rc<Env>,
     pub cdp: Cdp,
+    /// When the user last clicked or typed in the page.
+    pub user_acted: Option<Instant>,
+    /// What Ctrl-C just copied: the page's `copy` event tells it again.
+    pub key_copied: Option<String>,
     pub dialogs: HashMap<u64, Pending>,
     pub next_dialog: u64,
     /// Sign-ins that servers ask for, from another thread.
@@ -70,6 +75,9 @@ pub struct Env {
     pub popups: RefCell<Vec<(u64, Shared)>>,
     pub next_popup: Cell<u64>,
 }
+
+/// How long a click or a key lets the page copy.
+const ACTED: Duration = Duration::from_secs(5);
 
 /// The most popups that may wait for the shell.
 const MAX_POPUPS: usize = 20;
@@ -110,6 +118,8 @@ impl TabShared {
             closed: false,
             env,
             cdp: Cdp::default(),
+            user_acted: None,
+            key_copied: None,
             dialogs: HashMap::new(),
             next_dialog: 1,
             painted: false,
@@ -123,6 +133,17 @@ impl TabShared {
             selected: String::new(),
             drag: None,
             closing: false,
+        }
+    }
+
+    /// The page says it copied `text`; it may only when the user just did
+    /// something in it.
+    fn page_copied(&mut self, text: &str) {
+        if self.user_acted.is_none_or(|t| t.elapsed() > ACTED) {
+            return;
+        }
+        if self.key_copied.take().is_none_or(|t| t != text) {
+            self.events.push(TabEvent::Copy(text.to_string()));
         }
     }
 
@@ -443,6 +464,10 @@ wrap_display_handler! {
                 }
                 return 1;
             }
+            if let Some(text) = crate::bridge::copied(&msg) {
+                sh.page_copied(text);
+                return 1;
+            }
             let level = if level == LogSeverity::ERROR || level == LogSeverity::FATAL {
                 LogLevel::Error
             } else if level == LogSeverity::WARNING {
@@ -493,7 +518,10 @@ wrap_load_handler! {
             frame: Option<&mut Frame>,
             _transition_type: TransitionType
         ) {
-            if frame.is_none_or(|f| f.is_main() == 0) {
+            let Some(frame) = frame else { return };
+            let script = CefString::from(crate::bridge::COPIES);
+            frame.execute_java_script(Some(&script), None, 0);
+            if frame.is_main() == 0 {
                 return;
             }
             {

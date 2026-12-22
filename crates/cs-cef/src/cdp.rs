@@ -13,13 +13,68 @@ use cef::*;
 
 use crate::bridge::{self, js_string};
 use crate::client::Shared;
-use cs_api::TabEvent;
+use cs_api::{Motion, TabEvent};
 
 /// What cellsurf runs in its isolated world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Job {
     Hints,
     Text,
+    /// Keyboard selection: begin (or end) it, or move its caret.
+    Caret(Caret),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Caret {
+    Show,
+    /// `fresh`: only the caret (one selected character) shows so far.
+    Move {
+        by: Motion,
+        forward: bool,
+        extend: bool,
+        fresh: bool,
+    },
+    Clear,
+}
+
+/// Chromium draws no caret in a page that isn't editable: the character
+/// after it is selected instead.
+fn caret_script(c: Caret) -> String {
+    let run = match c {
+        Caret::Clear => "s.removeAllRanges()".to_string(),
+        Caret::Show => "if (s.isCollapsed) {
+            let r = null;
+            for (let y = 2; y < innerHeight && !(r && r.startContainer.nodeType === 3 && r.getBoundingClientRect().top >= 0); y += 8) r = document.caretRangeFromPoint(2, y);
+            if (r) { s.collapse(r.startContainer, r.startOffset); s.modify('extend', 'forward', 'character'); }
+          }"
+        .to_string(),
+        Caret::Move {
+            by,
+            forward,
+            extend,
+            fresh,
+        } => {
+            let (name, times) = match by {
+                Motion::Character => ("character", 1),
+                Motion::Word => ("word", 1),
+                Motion::Line => ("line", 1),
+                Motion::LineEdge => ("lineboundary", 1),
+                Motion::Paragraph => ("paragraph", 1),
+                Motion::Page => ("line", 10),
+                Motion::Document => ("documentboundary", 1),
+            };
+            let way = if forward { "forward" } else { "backward" };
+            let how = if extend { "extend" } else { "move" };
+            let start = match (fresh, extend) {
+                (true, _) => "if (s.rangeCount) s.collapseToStart();",
+                (false, false) => "if (s.rangeCount) s.collapse(s.focusNode, s.focusOffset);",
+                (false, true) => "",
+            };
+            let mark = if extend { "" } else { "s.modify('extend', 'forward', 'character');" };
+            format!("{start} for (let i = 0; i < {times}; i++) s.modify('{how}', '{way}', '{name}'); {mark}")
+        }
+    };
+    format!("{{ const s = getSelection(); {run} }}")
 }
 
 /// What a protocol reply is for.
@@ -112,6 +167,7 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
             };
             let (then, script) = match job {
                 Job::Hints => (Call::Hints, bridge::HINTS.to_string()),
+                Job::Caret(c) => (Call::Ignore, caret_script(c)),
                 Job::Text => {
                     let sh = shared.borrow();
                     let script = crate::textmode::snippet(&sh.env.token, sh.text_cells);

@@ -6,6 +6,7 @@ mod guard;
 mod hints;
 mod lineedit;
 pub mod overlay;
+mod select;
 pub mod store;
 mod view;
 
@@ -28,12 +29,16 @@ use crate::args::fixup_url;
 use crate::session::{Session, SessionEvent};
 use lineedit::{EditResult, LineEdit};
 use overlay::{theme, CellRect, Hit, Line, Overlay};
+use select::Selecting;
 use store::{Bookmarks, Config, History};
 use view::PageView;
 
 /// Rows used by the chrome above and below the page viewport.
 const TOP_ROWS: u32 = 2;
 const BOTTOM_ROWS: u32 = 1;
+
+/// The most text a page may copy, in bytes.
+const MAX_COPY: usize = 1 << 20;
 
 const ZOOM_STEPS: &[f32] = &[
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
@@ -208,6 +213,7 @@ pub struct Shell {
     vp: RenderConfig,
     scale_override: Option<f32>,
     insert: bool,
+    selecting: Option<Selecting>,
     chord: String,
     url_edit: Option<UrlEdit>,
     prompt: Option<Prompt>,
@@ -314,7 +320,7 @@ table td{{padding:2px 14px 2px 0}}a{{color:#1a55c4}}</style></head><body><main>\
 <tr><td><kbd>H</kbd>/<kbd>L</kbd> back/forward</td><td><kbd>r</kbd> reload</td><td><kbd>/</kbd> find, <kbd>n</kbd>/<kbd>N</kbd></td></tr>\
 <tr><td><kbd>J</kbd>/<kbd>K</kbd> next/prev tab</td><td><kbd>x</kbd> close tab, <kbd>X</kbd> undo</td><td><kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd> zoom</td></tr>\
 <tr><td><kbd>i</kbd> insert mode, <kbd>Esc</kbd> leave</td><td><kbd>c</kbd> JS console</td><td><kbd>B</kbd>/<kbd>b</kbd> bookmark/list</td></tr>\
-<tr><td><kbd>y</kbd> copy selection or URL</td><td><kbd>E</kbd> switch engine</td><td><kbd>?</kbd> help, <kbd>q</kbd> quit</td></tr>\
+<tr><td><kbd>v</kbd> select text, <kbd>y</kbd> copy it or the URL</td><td><kbd>E</kbd> switch engine</td><td><kbd>?</kbd> help, <kbd>q</kbd> quit</td></tr>\
 </table><p>Mouse: click, wheel, middle-click opens in a new tab, right-click for a menu.</p></section>\
 </main></body></html>"
     );
@@ -363,6 +369,7 @@ impl Shell {
             vp,
             scale_override: opts.scale,
             insert: false,
+            selecting: None,
             chord: String::new(),
             url_edit: None,
             prompt: None,
@@ -521,6 +528,7 @@ impl Shell {
             return;
         }
         if self.active < self.tabs.len() && self.active != i {
+            self.stop_selecting(true);
             self.tabs[self.active].tab.set_active(false);
         }
         self.active = i;
@@ -729,6 +737,7 @@ impl Shell {
                 let title = t.title.clone();
                 self.history.record(&u, &title);
                 if active {
+                    self.stop_selecting(false);
                     self.chrome_dirty = true;
                     self.hints = None;
                 }
@@ -863,9 +872,16 @@ impl Shell {
             TabEvent::EditableFocus(editable) => {
                 if active && self.hints.is_none() && self.url_edit.is_none() {
                     if editable != self.insert {
+                        self.stop_selecting(false);
                         self.insert = editable;
                         self.chrome_dirty = true;
                     }
+                }
+            }
+            // (engines only send this for what the user did)
+            TabEvent::Copy(text) => {
+                if active && text.len() <= MAX_COPY {
+                    self.copy(&text);
                 }
             }
             TabEvent::FindResult {
@@ -933,6 +949,8 @@ impl Shell {
             "HELP"
         } else if self.insert {
             "INSERT"
+        } else if self.selecting.is_some() {
+            "SELECT"
         } else {
             "NORMAL"
         }
@@ -995,32 +1013,15 @@ impl Shell {
                 self.insert = false;
                 self.chrome_dirty = true;
             } else {
-                if k.mods.ctrl && k.key == Key::Char('c') {
-                    self.copy_selection();
-                }
                 self.touched();
                 self.tab().tab.key(&k);
             }
             return;
         }
-        self.normal_key(k);
-    }
-
-    /// Put `text` on the terminal's clipboard.
-    fn copy(&mut self, text: &str) {
-        let mut out = Vec::new();
-        text::clipboard(&mut out, text);
-        self.session.write(&out);
-        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.flash(format!("copied {}", truncate(&line, 70)));
-    }
-
-    fn copy_selection(&mut self) -> bool {
-        let selected = self.tab().tab.selected_text();
-        if !selected.is_empty() {
-            self.copy(&selected);
+        if self.selecting.is_some() {
+            return self.select_key(k);
         }
-        !selected.is_empty()
+        self.normal_key(k);
     }
 
     fn scroll(&mut self, dx: i32, dy: i32) {
@@ -1146,6 +1147,7 @@ impl Shell {
                     self.copy(&url);
                 }
             }
+            Key::Char('v') if plain('v') => self.start_selecting(),
             Key::Char('B') => self.bookmark_page(),
             Key::Char('b') if plain('b') => self.show_bookmarks(),
             Key::Char('E') => self.reopen_in_other_engine(),
@@ -2115,6 +2117,9 @@ impl Shell {
             self.overlay_dirty = true;
             self.chrome_dirty = true;
         }
+        if matches!(m.kind, TermMouseKind::Press(_)) {
+            self.stop_selecting(false);
+        }
         if self.hints.is_some() && matches!(m.kind, TermMouseKind::Press(_)) {
             self.hints = None;
             self.overlay_dirty = true;
@@ -2604,6 +2609,8 @@ NORMAL mode
   J K, gt gT, g1-9 switch tabs                     x X  close / reopen tab
   / n N            find in page                    + - 0  zoom
   B / b            bookmark page / bookmarks       y  copy selection or URL
+  v                select with the keys: move with h j k l w b 0 $ g G,
+                   v or Space starts, y copies, Esc leaves
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
   :                command (open, tabopen, engine, zoom, protocol, js, q)

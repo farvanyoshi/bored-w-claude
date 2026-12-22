@@ -4,9 +4,9 @@
 //! Every mutation goes through [`Document`], which moves the live ranges as
 //! the DOM standard says ("live range pre-remove steps", "replace data").
 
-use std::cell::Cell;
 use std::cmp::Ordering;
-use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Weak};
 
 use super::{Document, NodeData, NodeId, ROOT};
 
@@ -24,17 +24,39 @@ impl Point {
     }
 }
 
+/// An end of a [`LiveRange`]: a [`Point`] that can be moved. (Atomic, not a
+/// `Cell`, so that documents can go to other threads; no two threads use
+/// one at a time.)
+#[derive(Debug)]
+pub struct End(AtomicU64);
+
+impl End {
+    fn new(p: Point) -> End {
+        End(AtomicU64::new(End::pack(p)))
+    }
+    fn pack(p: Point) -> u64 {
+        (p.node.0 as u64) << 32 | p.offset.min(u32::MAX as usize) as u64
+    }
+    pub fn get(&self) -> Point {
+        let v = self.0.load(Relaxed);
+        Point::new(NodeId((v >> 32) as u32), v as u32 as usize)
+    }
+    pub fn set(&self, p: Point) {
+        self.0.store(End::pack(p), Relaxed);
+    }
+}
+
 /// A range that stays on the same content while the document changes.
 #[derive(Debug)]
 pub struct LiveRange {
-    pub start: Cell<Point>,
-    pub end: Cell<Point>,
+    pub start: End,
+    pub end: End,
 }
 
 /// The selection: a range, and which end of it moves.
 #[derive(Clone, Debug)]
 pub struct Selection {
-    pub range: Rc<LiveRange>,
+    pub range: Arc<LiveRange>,
     /// The focus is before the anchor.
     pub backward: bool,
 }
@@ -53,7 +75,7 @@ impl Selection {
         }
     }
     pub fn is_collapsed(&self) -> bool {
-        self.range.start == self.range.end
+        self.range.start.get() == self.range.end.get()
     }
 }
 
@@ -97,17 +119,17 @@ pub fn byte_at(s: &str, at: usize) -> usize {
 
 impl Document {
     /// A range that follows changes for as long as the result is held.
-    pub fn new_range(&mut self, start: Point, end: Point) -> Rc<LiveRange> {
-        let r = Rc::new(LiveRange {
-            start: Cell::new(start),
-            end: Cell::new(end),
+    pub fn new_range(&mut self, start: Point, end: Point) -> Arc<LiveRange> {
+        let r = Arc::new(LiveRange {
+            start: End::new(start),
+            end: End::new(end),
         });
         let rs = &mut self.ranges;
         if rs.list.len() >= rs.sweep_at {
             rs.list.retain(|w| w.strong_count() > 0);
             rs.sweep_at = 2 * rs.list.len() + 16;
         }
-        rs.list.push(Rc::downgrade(&r));
+        rs.list.push(Arc::downgrade(&r));
         r
     }
 

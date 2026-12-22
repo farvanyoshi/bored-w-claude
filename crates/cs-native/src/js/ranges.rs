@@ -4,7 +4,7 @@
 
 use std::any::Any;
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use cs_dom::{LiveRange, NodeData, Point, Selection};
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
@@ -17,7 +17,7 @@ use super::{host, Action, RawMutation};
 use crate::fields;
 use crate::selection::{self, Flow, Places, Step};
 
-struct RangeRef(Rc<LiveRange>);
+struct RangeRef(Arc<LiveRange>);
 
 impl HostData for RangeRef {
     fn as_any(&self) -> &dyn Any {
@@ -31,7 +31,7 @@ impl HostData for RangeRef {
     }
 }
 
-fn arg_range(vm: &mut Vm, c: &Call, i: usize) -> Result<Rc<LiveRange>, Value> {
+fn arg_range(vm: &mut Vm, c: &Call, i: usize) -> Result<Arc<LiveRange>, Value> {
     if let Value::Obj(o) = c.arg(i) {
         if let Kind::Host(h) = &vm.heap.get(o).kind {
             if let Some(r) = h.as_any().downcast_ref::<RangeRef>() {
@@ -48,7 +48,7 @@ fn arg_point(vm: &mut Vm, c: &Call, i: usize) -> Result<Point, Value> {
     Ok(Point::new(node, offset.min(doc(vm).length(node))))
 }
 
-fn range_value(vm: &mut Vm, r: Rc<LiveRange>) -> Value {
+fn range_value(vm: &mut Vm, r: Arc<LiveRange>) -> Value {
     Value::Obj(vm.alloc(Object::new(None, Kind::Host(Box::new(RangeRef(r))))))
 }
 
@@ -209,7 +209,7 @@ fn n_set_selection(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_same_range(vm: &mut Vm, c: &Call) -> JsResult {
     let (a, b) = (arg_range(vm, c, 0)?, arg_range(vm, c, 1)?);
-    Ok(Value::Bool(Rc::ptr_eq(&a, &b)))
+    Ok(Value::Bool(Arc::ptr_eq(&a, &b)))
 }
 
 /// `selectedText(range)`: as copying it gives.
