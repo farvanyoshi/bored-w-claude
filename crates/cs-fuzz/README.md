@@ -21,6 +21,9 @@ findings as a regression corpus.
 | `page` | the native engine with scripts calling the DOM |
 | `image` | PNG, JPEG, GIF, BMP, WebP decoders; sizes agree |
 | `webp` | WebP: VP8, VP8L, ALPH, VP8X and ANMF, mutated inside valid containers (seeds: the WebP fixtures, mutated whole, one chunk mutated with sizes fixed up, or reassembled into random extended files); every frame is the canvas size and the first is the still image |
+| `media` | WebM, MP4, Ogg, FLAC, MP3 and WAV files, damaged whole, then played and seeked; samples and pictures have the sizes they should |
+| `sound` | MP3, Vorbis, Opus, FLAC and PCM packets, damaged after the container is read so that the damage reaches the decoder; every sample is finite |
+| `video` | VP8 and VP9 packets, damaged, dropped and mixed the same way; every picture has the size it says |
 | `inflate` | zlib, raw deflate, gzip and Brotli streams |
 | `font` | TrueType/OpenType/CFF/WOFF parsing, instances, outlines and shaping (system fonts and `tests/golden/fonts` as seeds) |
 | `url` | URL parser; serializing parses back to itself |
@@ -29,7 +32,7 @@ findings as a regression corpus.
 | `term` | terminal input decoder: read whole or in pieces, the same keys |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
-(`layout` 2, `js-gc` 3, `svg` 3, `page` 1, `http` 3, `font` 5, the rest 10).
+(`layout` 2, `js-gc` 3, `svg` 3, `page` 1, `http` 3, `font` and `video` 5, the rest 10).
 
 The JavaScript generator makes programs that parse: about 95% of its
 unmutated output does.
