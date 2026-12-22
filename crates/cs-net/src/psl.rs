@@ -3,8 +3,6 @@
 //! says under which names anybody can register one, such as `co.uk` or
 //! `github.io`.
 
-use crate::url::Url;
-
 /// One rule a line, sorted by byte.
 static RULES: &str = include_str!("psl.txt");
 
@@ -66,15 +64,6 @@ pub fn is_public_suffix(domain: &str) -> bool {
     registrable(domain).is_none() && !crate::cookies::is_ip_address(domain)
 }
 
-/// Do two URLs belong to one site: the same scheme, and the same
-/// registrable domain or the same host?
-pub fn same_site(a: &Url, b: &Url) -> bool {
-    let (x, y) = (a.host_str(), b.host_str());
-    a.scheme == b.scheme
-        && !x.is_empty()
-        && (x == y || registrable(x).is_some_and(|d| registrable(y) == Some(d)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,20 +118,5 @@ mod tests {
         ] {
             assert_eq!(registrable(host), want, "{host}");
         }
-    }
-
-    #[test]
-    fn sites() {
-        let same = |a: &str, b: &str| same_site(&Url::parse(a).unwrap(), &Url::parse(b).unwrap());
-        assert!(same(
-            "https://a.example.com/",
-            "https://b.example.com:8443/x"
-        ));
-        assert!(same("http://localhost:1/", "http://localhost:2/"));
-        assert!(same("http://10.0.0.1/", "http://10.0.0.1:81/"));
-        assert!(!same("https://a.example.com/", "http://a.example.com/"));
-        assert!(!same("https://a.github.io/", "https://b.github.io/"));
-        assert!(!same("http://10.0.0.1/", "http://11.0.0.1/"));
-        assert!(!same("data:,x", "data:,x"));
     }
 }

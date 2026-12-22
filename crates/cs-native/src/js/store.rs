@@ -4,13 +4,13 @@
 use kelp::{Call, JsResult, Value, Vm};
 
 use super::{host, natives};
-use crate::storage::{storage_origin, Area, Change};
+use crate::storage::{Area, Change};
 
 /// The page's storage origin and whether `kind` is `localStorage`; a
 /// `SecurityError` for documents without an origin.
 fn target(vm: &mut Vm, c: &Call) -> Result<(String, bool), Value> {
     let kind = vm.to_string(&c.arg(0))?.to_rust();
-    let origin = host(vm).page.as_ref().and_then(|p| storage_origin(&p.url));
+    let origin = host(vm).page.as_ref().and_then(|p| p.origin.storage_key());
     match origin {
         Some(o) => Ok((o, kind == "local")),
         None => Err(natives::dom_err(

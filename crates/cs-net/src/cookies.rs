@@ -53,6 +53,8 @@ pub enum SameSite {
 pub enum Access {
     /// A script of the site.
     Script,
+    /// A script of the site, in a frame of another site's page.
+    FrameScript,
     /// A request that the user or a page of the same site makes.
     SameSite,
     /// Another site's page sends the user there, with a method that only
@@ -68,6 +70,7 @@ impl Access {
     fn sees(self, c: &Cookie, now: SystemTime) -> bool {
         match self {
             Access::Script => !c.http_only,
+            Access::FrameScript => !c.http_only && c.same_site == SameSite::None,
             Access::SameSite => true,
             Access::Link => c.same_site != SameSite::Strict,
             Access::Post if c.same_site == SameSite::Unset => {
@@ -417,13 +420,14 @@ impl CookieJar {
             return;
         }
         // another site's page can't set what it wouldn't be shown
-        if by == Access::CrossSite && c.same_site != SameSite::None {
+        let frame = matches!(by, Access::CrossSite | Access::FrameScript);
+        if frame && c.same_site != SameSite::None {
             return;
         }
         // RFC 6265bis 5.7: a script can neither make an HttpOnly cookie nor
         // replace one
         let key = c.key();
-        if by == Access::Script
+        if matches!(by, Access::Script | Access::FrameScript)
             && (c.http_only || self.cookies.iter().any(|o| o.http_only && o.key() == key))
         {
             return;
@@ -987,6 +991,7 @@ mod tests {
         assert_eq!(sees(&j, https, Access::Script), all);
         assert_eq!(sees(&j, https, Access::Link), "lax=1; none=1; unset=1");
         assert_eq!(sees(&j, https, Access::CrossSite), "none=1");
+        assert_eq!(sees(&j, https, Access::FrameScript), "none=1");
         // a new cookie without SameSite survives the way back from a sign-in
         assert_eq!(sees(&j, https, Access::Post), "none=1; unset=1");
         for c in &mut j.cookies {

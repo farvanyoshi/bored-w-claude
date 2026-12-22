@@ -231,7 +231,7 @@ pub fn run_text(d: &[u8]) -> Result<(), String> {
     let _ = cs_net::psl::registrable(&s);
     if let Ok(u) = Url::parse(&s) {
         let _ = data::load_data_url(&u);
-        let _ = cs_net::psl::same_site(&u, &u);
+        let _ = cs_net::site::site(&u);
     }
 
     let url = Url::parse("https://example.com/f.bin").expect("url");

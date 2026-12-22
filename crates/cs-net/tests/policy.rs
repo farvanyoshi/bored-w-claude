@@ -108,10 +108,10 @@ fn https_pages_load_nothing_over_http() {
     let c = client(&["plain.example"]);
     let plain = format!("http://plain.example:{port}/");
     let mut r = Request::get(Url::parse(&format!("http://127.0.0.1:{port}/to?{plain}")).unwrap());
-    r.partition = Some("https://page.example".into());
+    r.secure = true;
     assert!(blocked(c.fetch(r.clone())), "a redirect to http");
     assert_eq!(asked.load(SeqCst), 1);
-    r.partition = Some("http://page.example".into());
+    r.secure = false;
     assert!(c.fetch(r).is_ok());
 
     // a host that asked for https gets no request in clear text
@@ -135,7 +135,7 @@ fn other_sites_requests_carry_no_cookies() {
     }
     let sent = |site: Option<&str>, navigation: bool, method: &str| {
         let mut r = Request::get(bank.clone());
-        r.site = site.map(url);
+        r.first_party = site.and_then(|s| cs_net::site::site(&url(s)));
         r.navigation = navigation;
         r.method = method.into();
         r.cache = cs_net::CacheMode::NoStore;

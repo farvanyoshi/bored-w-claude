@@ -16,6 +16,7 @@ use crate::cookies::{Access, CookieJar};
 use crate::h2;
 use crate::hsts::Hsts;
 use crate::proxy::{ProxyAddr, ProxyConfig};
+use crate::site::site;
 use crate::space::{blocked_port, Space};
 use crate::stream::{Cancel, Framed, Stop};
 use crate::url::Url;
@@ -111,11 +112,16 @@ pub struct Request {
     /// The origin of the page the request is for, whose cached responses it
     /// may use; `None` for a page itself (each origin has its own).
     pub partition: Option<String>,
-    /// The address of the page that makes the request, which decides what
-    /// `SameSite` cookies go along. `None`: the user does.
-    pub site: Option<Url>,
+    /// The site ([`crate::site`]) whose cookies may all go with the request:
+    /// that of the page making it, if every page around that one is of the
+    /// same site, else an empty string. A request to another site gets only
+    /// `SameSite=None` cookies. `None` for a page the user goes to.
+    pub first_party: Option<String>,
     /// The request takes the user to another page.
     pub navigation: bool,
+    /// The page the request is for came over https: nothing for it may come
+    /// over http, where anybody could replace it.
+    pub secure: bool,
     /// Where the page came from that the request is for: it can't reach a
     /// more private address (see [`crate::space`]). `None` for an address
     /// the user goes to.
@@ -134,16 +140,17 @@ impl Request {
             cookie_origin: None,
             cache: CacheMode::Default,
             partition: None,
-            site: None,
+            first_party: None,
             navigation: false,
+            secure: false,
             from: None,
         }
     }
 
     /// Which cookies go along to the request's current URL.
     fn access(&self) -> Access {
-        match &self.site {
-            Some(page) if !crate::psl::same_site(page, &self.url) => match self.navigation {
+        match &self.first_party {
+            Some(f) if site(&self.url).as_ref() != Some(f) => match self.navigation {
                 true if matches!(self.method.as_str(), "GET" | "HEAD") => Access::Link,
                 true => Access::Post,
                 false => Access::CrossSite,
@@ -626,13 +633,10 @@ impl Client {
                         ));
                     }
                     crate::lock(&self.hsts).upgrade(&mut next);
-                    // what a page loads over https can't come over http by a
-                    // detour, where anybody could replace it
-                    let page = req.partition.as_deref().unwrap_or("");
-                    if page.starts_with("https://") && !next.is_potentially_trustworthy() {
+                    if req.secure && !next.is_potentially_trustworthy() {
                         return Err(NetError::new(
                             ErrorKind::Blocked,
-                            format!("mixed content: {page} was redirected to {next}"),
+                            format!("mixed content: {} was redirected to {next}", req.url),
                         ));
                     }
                     let keep_method = matches!(resp.status, 307 | 308) || (req.method == "HEAD");
