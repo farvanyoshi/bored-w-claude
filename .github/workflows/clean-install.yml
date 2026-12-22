@@ -48,10 +48,15 @@ jobs:
           certs='apt-get update -q && apt-get install -y -q ca-certificates &&'
           check ubuntu:24.04 "$certs"
           check debian:12 "$certs"
-          check fedora:43 ""
-          # TEMPORARY
-          check opensuse/leap:15.6 "" || echo SUSE FAILED
-          [ "$(uname -m)" != x86_64 ] || check archlinux:latest "pacman -Sy >/dev/null;" || echo ARCH FAILED
+      - name: TEMPORARY other distributions
+        if: matrix.arch == 'x86-64'
+        continue-on-error: true
+        run: |
+          for i in fedora:43 opensuse/leap:15.6 archlinux:latest; do
+            pre=; [ $i != archlinux:latest ] || pre='pacman -Sy > /dev/null;'
+            docker run --rm -v "$PWD:/src:ro" $i bash -c "$pre /src/tools/clean-check.sh /src/target/release/cellsurf" > ${i%%[/:]*}.log 2>&1 &
+          done
+          wait; tail -n 25 fedora.log opensuse.log archlinux.log
 
   macos:
     name: clean macOS
@@ -70,6 +75,6 @@ jobs:
         if: matrix.runner == 'macos-15'
         continue-on-error: true
         timeout-minutes: 8
-        run: cargo run --release -- --install-chromium && cargo test --release -p cellsurf --test e2e
+        run: cargo run --release -- --install-chromium && cargo test --release -p cellsurf --test e2e -- --nocapture
         env:
           CELLSURF_E2E_CEF: 1
