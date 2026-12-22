@@ -382,3 +382,48 @@ fn inside_markers_and_details() {
     assert!(near(boxes(&d, &r, "t").x, 16.96));
     assert_eq!(boxes(&d, &r, "c").h, boxes(&d, &r, "s").h);
 }
+
+#[test]
+fn old_pages_are_laid_out_in_quirks_mode() {
+    let page = "<style>body{margin:8px;font:16px/20px 'DejaVu Sans'}img{width:20px;height:10px}</style>\
+                <center><table id=t width=100><tr><td id=c>x</table><div id=d style='width:50'>x</div></center>\
+                <div id=l><img></div><div id=b><br></div><div id=p style='height:25%'></div>";
+    let (d, r) = lay(page, 800.0);
+    // the table is centred, but not what is in it
+    assert!(near(boxes(&d, &r, "t").x, 350.0));
+    let x = frag(&d, &r, "c").children[0].rect.x;
+    assert!(near(x, boxes(&d, &r, "c").x + 1.0), "{x}");
+    assert!(near(boxes(&d, &r, "d").w, 50.0));
+    // a line is as high as the picture in it, unless it is empty
+    assert!(near(boxes(&d, &r, "l").h, 10.0));
+    assert!(near(boxes(&d, &r, "b").h, 20.0));
+    assert!(boxes(&d, &r, "p").h > 100.0);
+
+    let (d, r) = lay(&format!("<!doctype html>{page}"), 800.0);
+    assert!(near(boxes(&d, &r, "t").x, 350.0));
+    let x = frag(&d, &r, "c").children[0].rect.x;
+    assert!(x > boxes(&d, &r, "c").x + 20.0, "{x}");
+    assert!(near(boxes(&d, &r, "l").h, 20.0));
+    assert!(near(boxes(&d, &r, "p").h, 0.0));
+}
+
+#[test]
+fn pictures_follow_the_height_of_their_container() {
+    let logo = "viewBox='0 0 40 10' style='display:block;height:100%'";
+    let (d, r) = lay(
+        &format!(
+            "<!doctype html><style>body{{margin:0}}div{{height:20px}}</style>\
+             <div style='display:grid;place-items:center'><svg id=a {logo}></svg></div>\
+             <div style='display:flex'><a id=b><svg {logo}></svg></a></div>\
+             <div style='float:left' id=c><svg {logo}></svg></div>"
+        ),
+        800.0,
+    );
+    let a = boxes(&d, &r, "a");
+    assert!(
+        near(a.x, 360.0) && near(a.w, 80.0) && near(a.h, 20.0),
+        "{a:?}"
+    );
+    assert!(near(boxes(&d, &r, "b").w, 80.0));
+    assert!(near(boxes(&d, &r, "c").w, 80.0));
+}

@@ -2,6 +2,7 @@
 //! boxes, and their margin-box contributions to a parent.
 
 use cs_css::style::SizeKw;
+use cs_css::LpAuto;
 
 use crate::block::{self, has_block_children, hsum, padding};
 use crate::boxes::{BlockKind, BoxKind, LBox};
@@ -9,11 +10,18 @@ use crate::{flex, grid, inline, multicol, table, Ctx};
 
 /// (min-content, max-content) content-box widths of `b` (cached).
 pub(crate) fn content_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
-    if let Some(v) = b.intrinsic.get() {
-        return v;
+    let basis = ctx.basis.get();
+    if let Some((v, of)) = b.intrinsic.get() {
+        if of.is_none_or(|of| of == basis) {
+            ctx.basis_used.set(ctx.basis_used.get() || of.is_some());
+            return v;
+        }
     }
+    let used_before = ctx.basis_used.replace(false);
+    ctx.basis.set(block::inner_basis(b, basis));
     let v = if b.is_replaced() {
-        let (w, _) = block::replaced_size(ctx, b, None, None);
+        ctx.basis_used.set(height_by_percentage(b));
+        let (w, _) = block::replaced_size(ctx, b, None, basis.h);
         (w, w)
     } else {
         match b.kind {
@@ -56,8 +64,27 @@ pub(crate) fn content_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
         }
         None => v,
     };
-    b.intrinsic.set(Some(v));
+    ctx.basis.set(basis);
+    let used = ctx.basis_used.get();
+    ctx.basis_used.set(used || used_before);
+    b.intrinsic.set(Some((v, used.then_some(basis))));
     v
+}
+
+/// Is `b` a picture whose width or largest width is a percentage? It asks
+/// for no width of its own then (CSS Sizing 3 §5.2.2).
+pub(crate) fn gives_way(b: &LBox) -> bool {
+    let s = &b.style;
+    b.is_replaced()
+        && (matches!(&s.width, LpAuto::Lp(l) if l.is_pct())
+            || s.max_width.as_ref().is_some_and(|l| l.is_pct()))
+}
+
+/// Is a height of `b` a percentage?
+pub(crate) fn height_by_percentage(b: &LBox) -> bool {
+    let s = &b.style;
+    let pct = |l: &LpAuto| matches!(l, LpAuto::Lp(l) if l.is_pct());
+    pct(&s.height) || pct(&s.min_height) || s.max_height.as_ref().is_some_and(|l| l.is_pct())
 }
 
 /// Margin-box (min, max) contributions of `b` to its parent's intrinsic
@@ -69,7 +96,8 @@ pub(crate) fn outer_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let ml = s.margin[3].resolve_opt(None).unwrap_or(0.0);
     let mr = s.margin[1].resolve_opt(None).unwrap_or(0.0);
     let (mut mn, mut mx) = if b.is_replaced() {
-        content_sizes(ctx, b)
+        let (mn, mx) = content_sizes(ctx, b);
+        (if gives_way(b) { 0.0 } else { mn }, mx)
     } else if let Some(w) = block::spec_width(s, None, pb) {
         let w = if matches!(b.kind, BoxKind::Block(BlockKind::Table)) {
             w.max(content_sizes(ctx, b).0)

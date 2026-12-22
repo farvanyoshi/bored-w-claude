@@ -80,7 +80,11 @@ pub struct Document {
     pub nodes: Vec<Node>,
     /// Incremented on every mutation.
     pub version: u64,
+    /// Quirks mode: the page has no doctype, or one from before the
+    /// standards.
     pub quirks: bool,
+    /// Limited-quirks mode ("almost standards"): only the line height quirk.
+    pub limited_quirks: bool,
     /// Whether the parser ran with scripting enabled (the `noscript`
     /// serialization rule depends on it).
     pub scripting: bool,
@@ -121,6 +125,7 @@ impl Document {
             }],
             version: 0,
             quirks: false,
+            limited_quirks: false,
             scripting: false,
             values: HashMap::new(),
             checked: HashMap::new(),

@@ -1537,12 +1537,15 @@ fn row_spans(ctx: &Ctx, g: &Grid, laid: &[Laid], placed: &[Placed], rgap: f32) -
             } else {
                 h
             };
+            // a picture with a percentage height gives way
+            let squeezed = it.b.is_replaced() && intrinsic::height_by_percentage(it.b);
+            let least = |v: f32| if squeezed { 0.0 } else { v };
             Span {
                 s: it.r.0,
                 e: it.r.1,
                 c: Contrib {
-                    minimum,
-                    min_content: h,
+                    minimum: least(minimum),
+                    min_content: least(h),
                     max_content: h,
                 },
             }
@@ -1553,10 +1556,21 @@ fn row_spans(ctx: &Ctx, g: &Grid, laid: &[Laid], placed: &[Placed], rgap: f32) -
 
 /// Lay out again the items whose layout depends on the rows.
 #[inline(never)]
-fn finish_items<'a>(ctx: &Ctx<'a>, g: &Grid<'a>, ys: &[f32], placed: &[Placed], laid: &mut [Laid]) {
+fn finish_items<'a>(
+    ctx: &Ctx<'a>,
+    s: &ComputedStyle,
+    g: &Grid<'a>,
+    (xs, ys): (&[f32], &[f32]),
+    placed: &mut [Placed],
+    laid: &mut [Laid],
+) {
     for ((it, l), p) in g.items.iter().zip(laid).zip(placed) {
         if let Some(c) = final_constraints(ctx, it, p, &mut l.frag.rect, &g.rows, ys) {
+            let w = l.frag.rect.w;
             *l = layout_box(ctx, it.b, &c, None, false);
+            if l.frag.rect.w != w {
+                p.x = place_across(s, it, &g.cols, xs, l.frag.rect.w, p.sub_rows).x;
+            }
         }
         finish_item(ctx, it.b, l);
     }
@@ -1596,6 +1610,11 @@ fn final_constraints(
         c.height = Some(target);
         return Some(c);
     }
+    if it.b.is_replaced() && cs.width_is_auto() && intrinsic::height_by_percentage(it.b) {
+        // the ratio makes the width follow the height
+        c.width = WidthMode::Shrink(p.aw);
+        return Some(c);
+    }
     // percentages inside now have a definite area to resolve against
     height_sensitive(it.b).then_some(c)
 }
@@ -1605,12 +1624,12 @@ fn final_constraints(
 /// on the stack while the items are laid out.
 pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> ContentOut {
     let (mut g, xs) = size_columns(ctx, b, cw, ch);
-    let (mut laid, placed) = measure_items(ctx, &b.style, &g, &xs);
+    let (mut laid, mut placed) = measure_items(ctx, &b.style, &g, &xs);
     let Some(ys) = size_rows(ctx, b, &mut g, &laid, &placed, ch) else {
         // the parent sizes the rows, then lays this subgrid out again
         return ContentOut::default();
     };
-    finish_items(ctx, &g, &ys, &placed, &mut laid);
+    finish_items(ctx, &b.style, &g, (&xs, &ys), &mut placed, &mut laid);
     place_down(ctx, b, &g, &ys, laid, &placed, ch)
 }
 

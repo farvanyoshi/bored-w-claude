@@ -188,6 +188,32 @@ pub enum TextAlign {
     Right,
     Center,
     Justify,
+    /// `-webkit-left` and so on (`<center>`, `align` attributes): blocks
+    /// inside are aligned too, not only lines.
+    WebkitLeft,
+    WebkitRight,
+    WebkitCenter,
+}
+
+impl TextAlign {
+    /// How the lines are aligned.
+    pub fn of_lines(self) -> TextAlign {
+        match self {
+            TextAlign::WebkitLeft => TextAlign::Left,
+            TextAlign::WebkitRight => TextAlign::Right,
+            TextAlign::WebkitCenter => TextAlign::Center,
+            a => a,
+        }
+    }
+
+    /// How much of the free space beside a block inside goes to its left.
+    pub fn block_share(self) -> f32 {
+        match self {
+            TextAlign::WebkitRight => 1.0,
+            TextAlign::WebkitCenter => 0.5,
+            _ => 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2711,7 +2737,8 @@ impl ComputedStyle {
                     .map(|px| self.line_height = LineHeight::Px(px)),
             }),
             "text-align" => set!(match k0 {
-                Some("left") | Some("-webkit-left") => Some(self.text_align = TextAlign::Left),
+                Some("left") => Some(self.text_align = TextAlign::Left),
+                Some("-webkit-left") => Some(self.text_align = TextAlign::WebkitLeft),
                 Some("start") => Some(
                     self.text_align = if self.rtl {
                         TextAlign::Right
@@ -2719,7 +2746,8 @@ impl ComputedStyle {
                         TextAlign::Left
                     }
                 ),
-                Some("right") | Some("-webkit-right") => Some(self.text_align = TextAlign::Right),
+                Some("right") => Some(self.text_align = TextAlign::Right),
+                Some("-webkit-right") => Some(self.text_align = TextAlign::WebkitRight),
                 Some("end") => Some(
                     self.text_align = if self.rtl {
                         TextAlign::Left
@@ -2727,8 +2755,18 @@ impl ComputedStyle {
                         TextAlign::Right
                     }
                 ),
-                Some("center") | Some("-webkit-center") | Some("-moz-center") =>
-                    Some(self.text_align = TextAlign::Center),
+                Some("center") => Some(self.text_align = TextAlign::Center),
+                Some("-webkit-center") => Some(self.text_align = TextAlign::WebkitCenter),
+                // a table header: centred, unless an ancestor says otherwise
+                Some("-internal-center") => {
+                    let start = match self.rtl {
+                        true => TextAlign::Right,
+                        false => TextAlign::Left,
+                    };
+                    Some(if parent.text_align == start {
+                        self.text_align = TextAlign::Center;
+                    })
+                }
                 Some("justify") | Some("justify-all") => Some(self.text_align = TextAlign::Justify),
                 Some("match-parent") => Some(self.text_align = parent.text_align),
                 _ => None,

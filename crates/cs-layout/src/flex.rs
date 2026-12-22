@@ -12,7 +12,7 @@ use crate::block::{
 };
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::Fragment;
-use crate::{intrinsic, Ctx};
+use crate::{intrinsic, Basis, Ctx};
 
 const INF: f32 = 1.0e9;
 
@@ -249,8 +249,11 @@ fn layout_row<'a>(
             let pbh = hsum(&pad) + hsum(&cs.border_width);
             let m = margins(cs, cw);
             let replaced = c.is_replaced();
+            let basis = ctx.basis.get();
+            let stretch = !wrap && stretches(s, cs);
+            ctx.basis.set(Basis { stretch, ..basis });
             let room = cw - m[1].unwrap_or(0.0) - m[3].unwrap_or(0.0) - pbh;
-            let basis = match &cs.flex_basis {
+            let own = match &cs.flex_basis {
                 LpAuto::Lp(l) => {
                     let v = l.resolve(cw);
                     Some(if cs.border_box {
@@ -262,7 +265,7 @@ fn layout_row<'a>(
                 LpAuto::Auto if replaced => spec_width(cs, Some(cw), pbh),
                 LpAuto::Auto => used_spec_width(ctx, c, cw, room, pbh),
             };
-            let base_content = match basis {
+            let base_content = match own {
                 Some(v) => v,
                 None if replaced => block::replaced_size(ctx, c, Some(cw), ch).0,
                 None => intrinsic::content_sizes(ctx, c).1,
@@ -279,7 +282,9 @@ fn layout_row<'a>(
                 if cs.overflow_x != Overflow::Visible {
                     pbh
                 } else {
-                    let mut v = if replaced {
+                    let mut v = if intrinsic::gives_way(c) {
+                        0.0
+                    } else if replaced {
                         block::replaced_size(ctx, c, Some(cw), ch).0
                     } else {
                         intrinsic::content_sizes(ctx, c).0
@@ -313,6 +318,7 @@ fn layout_row<'a>(
                     .map(|v| if cs.border_box { v } else { v + pbh })
                     .unwrap_or(INF)
             };
+            ctx.basis.set(basis);
             let base = base_content + pbh;
             let hypo = base.clamp(min_main, max_main.max(min_main));
             Item {
@@ -708,6 +714,14 @@ fn layout_column<'a>(
 }
 
 /// (min-content, max-content) content width of a flex container.
+/// Is an item with style `cs` stretched across a row?
+fn stretches(s: &ComputedStyle, cs: &ComputedStyle) -> bool {
+    align_of(s, cs) == Align::Stretch
+        && cs.height.is_auto()
+        && !cs.margin[0].is_auto()
+        && !cs.margin[2].is_auto()
+}
+
 pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let s = &b.style;
     let row = matches!(
@@ -723,7 +737,11 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
             continue;
         }
         n += 1;
+        let basis = ctx.basis.get();
+        let stretch = row && !wrap && stretches(s, &c.style);
+        ctx.basis.set(Basis { stretch, ..basis });
         let (a, z) = intrinsic::outer_sizes(ctx, c);
+        ctx.basis.set(basis);
         if row {
             mx += z;
             sum_min += a;

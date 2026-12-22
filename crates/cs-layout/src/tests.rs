@@ -711,7 +711,7 @@ fn inline_blocks_sit_on_the_strut_like_chromium() {
     }
     let (d, r) = lay(
         &format!(
-            "<body style=\"margin:0;{DJV}\"><div id=l>\
+            "<!doctype html><body style=\"margin:0;{DJV}\"><div id=l>\
              <div id=a style='display:inline-block;width:10px;height:60px;margin:8px'></div>\
              <div id=b style='display:inline-block;width:10px;height:90px;margin:8px'></div></div>"
         ),
@@ -993,7 +993,7 @@ fn svg_overflow_regressions_found_by_the_fuzzer() {
 
 fn math_page(body: &str) -> (Document, LayoutResult) {
     lay(
-        &format!("<style>body{{margin:0;font:16px/20px 'DejaVu Sans',sans-serif}}</style>{body}"),
+        &format!("<!doctype html><style>body{{margin:0;font:16px/20px 'DejaVu Sans',sans-serif}}</style>{body}"),
         800.0,
     )
 }
@@ -1393,20 +1393,20 @@ fn transforms_count_toward_scrollable_overflow() {
     // a 100x100 box translated by (900, 1000) in an 800px viewport: the
     // layout box ends at y 100, the painted one at x 1000, y 1100
     let (_, r) = lay(
-        "<body style='margin:0'><div style='width:100px;height:100px;transform:translate(900px,1000px)'></div>",
+        "<!doctype html><body style='margin:0'><div style='width:100px;height:100px;transform:translate(900px,1000px)'></div>",
         800.0,
     );
     assert!(near(r.width, 1000.0), "{}", r.width);
     assert!(near(r.height, 1100.0), "{}", r.height);
     // scale(3) about the centre (50, 50) reaches x 200, y 200
     let (_, r) = lay(
-        "<body style='margin:0'><div style='width:100px;height:100px;transform:scale(3)'></div>",
+        "<!doctype html><body style='margin:0'><div style='width:100px;height:100px;transform:scale(3)'></div>",
         800.0,
     );
     assert!(near(r.height, 200.0), "{}", r.height);
     // inside a clipping box the transformed child does not reach the page
     let (_, r) = lay(
-        "<body style='margin:0'><div style='width:100px;height:100px;overflow:hidden'>\
+        "<!doctype html><body style='margin:0'><div style='width:100px;height:100px;overflow:hidden'>\
          <div style='width:10px;height:10px;transform:translate(0,5000px)'></div></div>",
         800.0,
     );

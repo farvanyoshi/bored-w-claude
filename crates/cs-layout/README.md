@@ -30,6 +30,17 @@ high, whatever the font size (`inline::line_height`; more only where a
 large `line-height` centres the text), and letter spacing, word spacing
 and justification are ignored, so characters stay on the cell grid.
 
+**Quirks mode** (pages without a modern doctype): percentage heights see
+through boxes of automatic height, `html` and `body` fill the window, and a
+line without text of its own is only as high as what is in it (the last
+also in limited quirks mode, but not in text mode).
+
+**Replaced boxes:** percentage heights are also resolved while widths are
+sized from content (`Ctx::basis`), so a logo with `height: 100%` gives its
+link the right width. A picture whose width or `max-width` is a percentage
+asks for no width of its own (`intrinsic::gives_way`), and an `<svg>` with
+only a `viewBox` is as wide as there is room.
+
 **Form controls and fieldsets:** controls are replaced boxes sized like
 Chromium's (`block.rs` `control_size`: text input `size`, textarea
 `cols`/`rows`, select = widest option, checkbox/radio 13px on the baseline,

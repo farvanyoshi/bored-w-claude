@@ -2,12 +2,14 @@
 //! collapsing (§8.3.1), floats and clearance (§9.5), relative and absolute
 //! positioning (§9.3, §10.3.7, §10.6.4), replaced elements and list markers.
 
-use cs_css::style::{Clear, ContainerType, Display, Float, LineHeight, Overflow, Position, SizeKw};
+use cs_css::style::{
+    Clear, ContainerType, Display, Float, LineHeight, Overflow, Position, SizeKw, TextAlign,
+};
 use cs_css::ComputedStyle;
 
 use crate::boxes::{drawn_marker, marker_size, BlockKind, BoxKind, LBox};
 use crate::fragment::{Control, FragKind, Fragment, Line, Rect};
-use crate::{absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, table, Ctx};
+use crate::{absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, table, Basis, Ctx};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative one.
@@ -363,6 +365,8 @@ pub(crate) struct Constraints {
     pub height: Option<f32>,
     /// Establish a new BFC regardless of style (flex items, cells).
     pub bfc_root: bool,
+    /// `text-align` of the parent, which can align blocks too.
+    pub align: TextAlign,
 }
 
 impl Constraints {
@@ -373,8 +377,28 @@ impl Constraints {
             width,
             height: None,
             bfc_root: false,
+            align: TextAlign::Left,
         }
     }
+}
+
+/// What percentage heights in `b` go by, when its own go by `outer`.
+pub(crate) fn inner_basis(b: &LBox, outer: Basis) -> Basis {
+    let s = &b.style;
+    let h = match b.kind {
+        // the rows' heights are not known yet
+        BoxKind::Block(BlockKind::Grid | BlockKind::Table) => None,
+        _ => {
+            let pbv = vsum(&padding(s, 0.0)) + vsum(&s.border_width);
+            let m = margins(s, 0.0);
+            let whole = outer.h.filter(|_| outer.stretch);
+            whole
+                .map(|h| (h - pbv - m[0].unwrap_or(0.0) - m[2].unwrap_or(0.0)).max(0.0))
+                .or_else(|| spec_height(s, outer.h, pbv))
+                .map(|h| clamp_height(s, h, outer.h, pbv))
+        }
+    };
+    Basis { h, stretch: false }
 }
 
 /// A laid-out box: the fragment's rect is at (0, 0); the caller positions it.
@@ -618,6 +642,10 @@ pub(crate) fn layout_box<'a>(
     let block_math = matches!(b.kind, BoxKind::Math) && s.display == Display::BlockMath;
 
     // ---- width and horizontal margins ----
+    let basis = ctx.basis.replace(Basis {
+        h: c.cb_h,
+        stretch: false,
+    });
     let (cw, ml, mr) = match c.width {
         WidthMode::Exact(bw) => (
             (bw - pbh).max(0.0),
@@ -670,7 +698,10 @@ pub(crate) fn layout_box<'a>(
                     }
                     (None, Some(r)) => (used, if free - r > 0.0 { free - r } else { 0.0 }, r),
                     (Some(l), None) => (used, l, free - l),
-                    (Some(l), Some(r)) => (used, l, r),
+                    (Some(l), Some(r)) => {
+                        let extra = (free - l - r).max(0.0) * c.align.block_share();
+                        (used, l + extra, r)
+                    }
                 }
             }
         }
@@ -680,6 +711,14 @@ pub(crate) fn layout_box<'a>(
     let forced_h = c.height.map(|bh| (bh - pbv).max(0.0));
     let spec_h = spec_height(s, c.cb_h, pbv).map(|h| clamp_height(s, h, c.cb_h, pbv));
     let definite_h = forced_h.or(spec_h);
+    // quirks mode: percentages see through boxes of automatic height, and
+    // `html` and `body` fill the window
+    let is = |tag| b.node.is_some_and(|n| ctx.doc.is(n, tag));
+    let quirks = ctx.doc.quirks && !b.is_out_of_flow();
+    let page_box = quirks && (is("html") || is("body"));
+    let fills = c.cb_h.filter(|_| page_box && definite_h.is_none());
+    let fills = fills.map(|h| (h - m[0].unwrap_or(0.0) - m[2].unwrap_or(0.0) - pbv).max(0.0));
+    let inner_h = definite_h.or(fills).or(c.cb_h.filter(|_| quirks));
     let own_bfc = c.bfc_root || is_bfc_root(b) || bfc.is_none();
     let flow = is_flow_container(b) && !replaced;
     let collapse_top = !own_bfc && flow && pad[0] == 0.0 && bor[0] == 0.0;
@@ -707,6 +746,12 @@ pub(crate) fn layout_box<'a>(
         crate::Decoration::with(parent, s)
     };
     ctx.deco.borrow_mut().push(deco);
+
+    ctx.basis.set(Basis {
+        h: inner_h
+            .filter(|_| !matches!(b.kind, BoxKind::Block(BlockKind::Grid | BlockKind::Table))),
+        stretch: false,
+    });
 
     // ---- content ----
     let content_x = bor[3] + pad[3];
@@ -750,14 +795,14 @@ pub(crate) fn layout_box<'a>(
                         ctx,
                         b,
                         one,
-                        definite_h,
+                        inner_h,
                         floats,
                         bx,
                         by,
                         absorbed && collapse_top,
                     )
                 } else {
-                    inline::layout(ctx, b, one, definite_h, floats, bx, by)
+                    inline::layout(ctx, b, one, inner_h, floats, bx, by)
                 };
                 if own_bfc {
                     let fb = floats.bottom();
@@ -783,6 +828,8 @@ pub(crate) fn layout_box<'a>(
         }
     };
 
+    ctx.basis.set(basis);
+
     let mt = m[0].unwrap_or(0.0);
     let mb = m[2].unwrap_or(0.0);
     let mut ch = match definite_h {
@@ -792,6 +839,7 @@ pub(crate) fn layout_box<'a>(
             if !collapse_bottom {
                 h += out.mb_pending.resolve();
             }
+            h = h.max(fills.unwrap_or(0.0));
             // size containment: as if empty
             if is_size_contained(b) && s.container_type == ContainerType::Size {
                 h = 0.0;
@@ -799,8 +847,14 @@ pub(crate) fn layout_box<'a>(
             clamp_height(s, h.max(0.0), c.cb_h, pbv)
         }
     };
-    if let Some((_, rh)) = rsize {
+    if let Some((rw, rh)) = rsize {
         ch = rh;
+        // made wider or narrower than its own width: the ratio decides
+        if (rw - cw).abs() > 0.01 && spec_h.is_none() && c.height.is_none() && !block_math {
+            if let Some(r) = replaced_ratio(ctx, b).filter(|r| *r > 0.0) {
+                ch = clamp_height(s, cw / r, c.cb_h, pbv);
+            }
+        }
     }
     // margins collapse through an empty box whose height is auto or zero
     // (CSS 2.1 §8.3.1), not only an auto one like `collapse_bottom`
@@ -1140,8 +1194,10 @@ fn layout_blocks<'a>(
         let (mut x_off, mut avail) = (0.0, cw);
         if child_bfc && floats.intrudes(by + y, 1.0, bx, bx + cw) {
             let (l, r) = floats.band(by + y, 1.0, bx, bx + cw);
-            x_off = l - bx;
-            avail = r - l;
+            // its margins may reach under them
+            let m = margins(cs, cw).map(|m| m.unwrap_or(0.0));
+            x_off = (l - bx - m[3]).max(0.0);
+            avail = (r - bx + m[1]).min(cw) - x_off;
         }
         let collapse = !cleared && collapses_top(child, cw);
         // a box across all columns, laid out under everything before it
@@ -1151,10 +1207,11 @@ fn layout_blocks<'a>(
             x_off = 0.0;
         }
         let laid = {
-            let cons = match span {
+            let mut cons = match span {
                 Some(w) => Constraints::new(w, ch, WidthMode::Fill(w)),
                 None => Constraints::new(cw, ch, WidthMode::Fill(avail)),
             };
+            cons.align = b.style.text_align;
             let pos = if child_bfc {
                 None
             } else {
@@ -1229,6 +1286,41 @@ pub(crate) fn place_float<'a>(
     f
 }
 
+/// The width-to-height ratio of a replaced box.
+fn replaced_ratio(ctx: &Ctx, b: &LBox) -> Option<f32> {
+    b.style
+        .aspect_ratio
+        .or_else(|| natural_size(ctx, b, None, 0.0).1)
+}
+
+/// The natural size and ratio of a replaced box; `pbh` is its horizontal
+/// padding and border.
+fn natural_size(
+    ctx: &Ctx,
+    b: &LBox,
+    cb_w: Option<f32>,
+    pbh: f32,
+) -> (Option<(f32, f32)>, Option<f32>) {
+    let s = &b.style;
+    match &b.kind {
+        BoxKind::Image { natural, .. } => (
+            *natural,
+            natural.and_then(|(w, h)| (h > 0.0).then(|| w / h)),
+        ),
+        BoxKind::Control(c) => (Some(control_size(ctx, b, c)), None),
+        BoxKind::Embed => {
+            let m = margins(s, cb_w.unwrap_or(0.0));
+            let taken = pbh + m[1].unwrap_or(0.0) + m[3].unwrap_or(0.0);
+            embed_size(ctx, b, cb_w.map_or(0.0, |w| (w - taken).max(0.0)))
+        }
+        BoxKind::Math => {
+            let m = math_out(ctx, b);
+            (Some((m.w, m.asc + m.desc)), None)
+        }
+        _ => (None, None),
+    }
+}
+
 /// Size of a replaced element's content box (CSS2 §10.3.2, §10.6.2, §10.4).
 /// `cb_w` is None while computing intrinsic sizes (percentages act as auto).
 pub(crate) fn replaced_size(
@@ -1242,19 +1334,7 @@ pub(crate) fn replaced_size(
     let bor = s.border_width;
     let pbh = hsum(&pad) + hsum(&bor);
     let pbv = vsum(&pad) + vsum(&bor);
-    let (natural, ratio): (Option<(f32, f32)>, Option<f32>) = match &b.kind {
-        BoxKind::Image { natural, .. } => (
-            *natural,
-            natural.and_then(|(w, h)| (h > 0.0).then(|| w / h)),
-        ),
-        BoxKind::Control(c) => (Some(control_size(ctx, b, c)), None),
-        BoxKind::Embed => embed_size(ctx, b, cb_w.unwrap_or(300.0)),
-        BoxKind::Math => {
-            let m = math_out(ctx, b);
-            (Some((m.w, m.asc + m.desc)), None)
-        }
-        _ => (None, None),
-    };
+    let (natural, ratio) = natural_size(ctx, b, cb_w, pbh);
     let ratio = s.aspect_ratio.or(ratio);
     let sw = spec_width(s, cb_w, pbh);
     let sh = spec_height(s, cb_h, pbv);
@@ -1310,13 +1390,20 @@ fn attr_px(v: Option<&str>) -> Option<f32> {
         .map(|v| v.min(cs_css::values::MAX_PX))
 }
 
-fn embed_size(ctx: &Ctx, b: &LBox, cb_w: f32) -> (Option<(f32, f32)>, Option<f32>) {
+/// The natural size and ratio of an embedded box with `room` beside it.
+fn embed_size(ctx: &Ctx, b: &LBox, room: f32) -> (Option<(f32, f32)>, Option<f32>) {
     let Some(n) = b.node else {
         return (Some((300.0, 150.0)), Some(2.0));
     };
     let doc = ctx.doc;
-    let aw = attr_px(doc.attr(n, "width"));
-    let ah = attr_px(doc.attr(n, "height"));
+    let svg = doc.element(n).is_some_and(|e| e.name == "svg");
+    // an SVG length can have any unit; those are left to the cascade
+    let attr = |name: &str| {
+        let v = doc.attr(n, name)?.trim();
+        let number = v.strip_suffix("px").unwrap_or(v);
+        attr_px(Some(v)).filter(|_| !svg || number.parse::<f32>().is_ok())
+    };
+    let (aw, ah) = (attr("width"), attr("height"));
     let vb = doc
         .attr(n, "viewBox")
         .or_else(|| doc.attr(n, "viewbox"))
@@ -1337,10 +1424,9 @@ fn embed_size(ctx: &Ctx, b: &LBox, cb_w: f32) -> (Option<(f32, f32)>, Option<f32
         (Some(w), None) => (Some((w, vb.map(|r| w / r).unwrap_or(150.0))), vb),
         (None, Some(h)) => (Some((vb.map(|r| h * r).unwrap_or(300.0), h)), vb),
         (None, None) => match vb {
-            Some(r) if doc.is(n, "svg") => {
-                let w = cb_w.clamp(0.0, 300.0);
-                (Some((w, w / r)), Some(r))
-            }
+            // as wide as there is room
+            Some(r) if svg => (Some((room, room / r)), Some(r)),
+            _ if svg => (Some((300.0, 150.0)), None),
             _ => (Some((300.0, 150.0)), Some(2.0)),
         },
     }
@@ -1446,8 +1532,14 @@ pub(crate) fn layout_abs<'a>(ctx: &Ctx<'a>, b: &'a LBox, cb: Rect, stat: (f32, f
     } else {
         room
     };
-    let spec_w = if replaced {
-        Some(replaced_size(ctx, b, Some(cb.w), Some(cb.h)).0)
+    let own = replaced.then(|| replaced_size(ctx, b, Some(cb.w), Some(cb.h)));
+    // a drawing with only a ratio is as wide as the room
+    let fills = own.is_some_and(|(w, _)| w > room.max(0.0))
+        && s.width_is_auto()
+        && spec_height(s, Some(cb.h), pbv).is_none()
+        && natural_size(ctx, b, None, 0.0).0 == Some((0.0, 0.0));
+    let spec_w = if let Some((w, _)) = own {
+        Some(if fills { room.max(0.0) } else { w })
     } else {
         used_spec_width(ctx, b, cb.w, room, pbh)
     };
@@ -1477,8 +1569,8 @@ pub(crate) fn layout_abs<'a>(ctx: &Ctx<'a>, b: &'a LBox, cb: Rect, stat: (f32, f
     };
 
     // height
-    let spec_h = if replaced {
-        Some(replaced_size(ctx, b, Some(cb.w), Some(cb.h)).1)
+    let spec_h = if let Some((_, h)) = own {
+        (!fills).then_some(h)
     } else {
         spec_height(s, Some(cb.h), pbv)
     };

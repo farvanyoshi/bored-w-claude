@@ -1,6 +1,6 @@
 # Golden screenshot tests
 
-52 small self-contained pages (`NAME.html`) and the PNG the native engine
+53 small self-contained pages (`NAME.html`) and the PNG the native engine
 must render for each (`NAME.png`). No network, no clock, no outside files:
 images are under `img/`, fonts under `fonts/`, the stylesheet is `base.css` (DejaVu Sans 14px/18px,
 no caret, no animation).
@@ -12,6 +12,7 @@ no caret, no animation).
 | `line-clamp` | `-webkit-line-clamp` and `text-overflow: ellipsis` |
 | `multicol` | multi-column layout: balancing, rules, spanning headings, breaks, a split box |
 | `list-inside` | list markers inside the item, `details`, a `fit-content` box |
+| `quirks` | an old-style page without a doctype: tables, `<center>`, `align`, lengths without units |
 | `subgrid` | rows and columns shared with the parent grid |
 | `flex-*`, `grid-*`, `table-*` | flex rows, wrapping and columns; grid tracks, spans and areas; tables, spans, fixed layout |
 | `transforms`, `gradients`, `borders`, `border-radius`, `backgrounds` | transforms, linear/radial/conic gradients, border styles, radii, background images |

@@ -51,6 +51,10 @@ pub enum BoxKind {
     LineBreak,
 }
 
+/// The (min-content, max-content) widths of a box, and the percentage basis
+/// they were found with, if they depend on it.
+pub(crate) type Intrinsic = ((f32, f32), Option<crate::Basis>);
+
 #[derive(Debug)]
 pub struct LBox {
     pub kind: BoxKind,
@@ -66,7 +70,7 @@ pub struct LBox {
     /// A fieldset's rendered legend, taken out of its children: it is laid
     /// out over the top border.
     pub legend: Option<Box<LBox>>,
-    pub intrinsic: Cell<Option<(f32, f32)>>,
+    pub(crate) intrinsic: Cell<Option<Intrinsic>>,
     /// Memo of "an empty block that margins collapse through" (a subtree
     /// walk; margin collapsing asks for it at every level).
     pub empty: Cell<Option<bool>>,
