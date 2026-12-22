@@ -94,6 +94,8 @@ pub fn parse_font(s: &str, parent: &ComputedStyle, vw: f32, vh: f32) -> Option<F
         vw,
         vh,
         x_height: x_height_ratio(&parent.font_family, parent.font_weight, parent.italic),
+        cqw: vw,
+        cqh: vh,
     };
     st.apply("font", &cvs, parent, &u).then(|| font_of(&st))
 }
@@ -349,6 +351,8 @@ pub fn parse_length(s: &str, font_size: f32, vw: f32, vh: f32) -> Option<f32> {
         vw,
         vh,
         x_height: 0.5,
+        cqw: vw,
+        cqh: vh,
     };
     if cs_css::values::parse_number(cv).is_some() {
         return None;
