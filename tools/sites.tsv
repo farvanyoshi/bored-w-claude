@@ -11,7 +11,7 @@ npr	news	https://www.npr.org/	NPR|News	1500	30
 cnn	news	https://www.cnn.com/	CNN|World	1500	30
 youtube	video	https://www.youtube.com/watch?v=aqz-KE-bpKQ	Big Buck Bunny|Blender	300	5
 vimeo	video	https://vimeo.com/76979871	Vimeo Player	200	5
-twitch	video	https://www.twitch.tv/directory	Browse|viewers	300	10
+twitch	video	https://www.twitch.tv/directory	Browse|Sort by	300	10
 amazon	shopping	https://www.amazon.com/s?k=usb+cable	results|USB	1000	20
 ebay	shopping	https://www.ebay.com/sch/i.html?_nkw=usb+cable	results|USB	1000	20
 etsy	shopping	https://www.etsy.com/search?q=mug	results|mug	500	20
@@ -24,6 +24,6 @@ stackoverflow	code	https://stackoverflow.com/questions/11227809	sorted array|Ans
 crates	code	https://crates.io/crates/serde	serde|Documentation	300	5
 hackernews	forum	https://news.ycombinator.com/	Hacker News|comments	1000	50
 lobsters	forum	https://lobste.rs/	Lobsters|comments	1000	30
-reddit	social	https://www.reddit.com/r/rust/	r/rust|comment	500	10
+reddit	social	https://www.reddit.com/r/rust/	r/rust|This Week in Rust	500	10
 bluesky	social	https://bsky.app/profile/bsky.app	Bluesky|followers	300	5
 mastodon	social	https://mastodon.social/@Mastodon	Mastodon|Followers	300	5
