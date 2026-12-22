@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<title>mix-blend-mode, background-blend-mode, isolation</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  body { margin: 0; }
+  .b { position: absolute; width: 90px; height: 80px;
+       background: linear-gradient(180deg, #222, #c84 50%, #eee); }
+  .b i { position: absolute; left: 15px; top: 10px; width: 60px; height: 60px;
+         background: linear-gradient(90deg, #d33, #3b5 50%, #35d); }
+  .bg { position: absolute; width: 90px; height: 70px; background-color: #3a8;
+        background-image: linear-gradient(90deg, #f00, #ff0, #00f); }
+  .g { position: absolute; top: 420px; width: 120px; height: 100px; background: #f80; }
+  .g div { position: absolute; left: 20px; top: 20px; }
+  .g i { display: block; width: 70px; height: 50px; background: #08f; mix-blend-mode: difference; }
+</style>
+<div class="b" style="left:20px;top:20px"><i style="mix-blend-mode:multiply"></i></div>
+<div class="b" style="left:130px;top:20px"><i style="mix-blend-mode:screen"></i></div>
+<div class="b" style="left:240px;top:20px"><i style="mix-blend-mode:overlay"></i></div>
+<div class="b" style="left:350px;top:20px"><i style="mix-blend-mode:darken"></i></div>
+<div class="b" style="left:460px;top:20px"><i style="mix-blend-mode:lighten"></i></div>
+<div class="b" style="left:570px;top:20px"><i style="mix-blend-mode:color-dodge"></i></div>
+<div class="b" style="left:680px;top:20px"><i style="mix-blend-mode:color-burn"></i></div>
+<div class="b" style="left:20px;top:120px"><i style="mix-blend-mode:hard-light"></i></div>
+<div class="b" style="left:130px;top:120px"><i style="mix-blend-mode:soft-light"></i></div>
+<div class="b" style="left:240px;top:120px"><i style="mix-blend-mode:difference"></i></div>
+<div class="b" style="left:350px;top:120px"><i style="mix-blend-mode:exclusion"></i></div>
+<div class="b" style="left:460px;top:120px"><i style="mix-blend-mode:hue"></i></div>
+<div class="b" style="left:570px;top:120px"><i style="mix-blend-mode:saturation"></i></div>
+<div class="b" style="left:680px;top:120px"><i style="mix-blend-mode:color"></i></div>
+<div class="b" style="left:20px;top:220px"><i style="mix-blend-mode:luminosity"></i></div>
+<div class="b" style="left:130px;top:220px"><i style="mix-blend-mode:plus-lighter"></i></div>
+<div class="b" style="left:240px;top:220px"><i style="mix-blend-mode:difference;opacity:.5"></i></div>
+<div class="bg" style="left:20px;top:320px;background-blend-mode:multiply"></div>
+<div class="bg" style="left:130px;top:320px;background-blend-mode:screen"></div>
+<div class="bg" style="left:240px;top:320px;background-blend-mode:difference;border-radius:25px"></div>
+<div class="bg" style="left:350px;top:320px;background-blend-mode:luminosity"></div>
+<div class="g" style="left:20px"><div><i></i></div></div>
+<div class="g" style="left:160px"><div style="isolation:isolate"><i></i></div></div>
+<div class="g" style="left:300px"><div style="z-index:1"><i></i></div></div>

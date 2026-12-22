@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::columns::{self, ColumnStyle, COLUMNS_INITIAL};
-use crate::effects::{self, ClipShape, Filter, Motion};
+use crate::effects::{self, BlendMode, ClipShape, Filter, Motion};
 use crate::grid::{self, GridStyle, GRID_INITIAL};
 use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
@@ -630,8 +630,16 @@ pub struct ComputedStyle {
     pub pointer_events: bool,
     /// Native form-control look (`appearance: auto`).
     pub appearance: bool,
-    /// Has a CSS mask (not rendered: the masked background is skipped).
+    /// Has a CSS mask that is not rendered (images; the masked background
+    /// is skipped, so icon sprites don't paint as solid boxes).
     pub has_mask: bool,
+    /// `mask-image` with one gradient layer, over the border box.
+    pub mask_image: Option<Arc<BgImage>>,
+    /// `mix-blend-mode`, the first `background-blend-mode` and
+    /// `isolation: isolate` (none inherited).
+    pub mix_blend_mode: BlendMode,
+    pub background_blend_mode: BlendMode,
+    pub isolate: bool,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub justify_content: Justify,
@@ -801,6 +809,10 @@ impl Default for ComputedStyle {
             pointer_events: true,
             appearance: false,
             has_mask: false,
+            mask_image: None,
+            mix_blend_mode: BlendMode::default(),
+            background_blend_mode: BlendMode::default(),
+            isolate: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
             justify_content: Justify::Normal,
@@ -1753,6 +1765,9 @@ impl ComputedStyle {
                 effects::copy_motion(m, n, src.motion());
             }
             "filter" => self.filter = src.filter.clone(),
+            "mix-blend-mode" => self.mix_blend_mode = src.mix_blend_mode,
+            "background-blend-mode" => self.background_blend_mode = src.background_blend_mode,
+            "isolation" => self.isolate = src.isolate,
             "backdrop-filter" => self.backdrop_filter = src.backdrop_filter.clone(),
             "container-type" => self.container_type = src.container_type,
             "container-name" => self.container_names = src.container_names.clone(),
@@ -1962,6 +1977,7 @@ impl ComputedStyle {
             }
             "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" => {
                 self.has_mask = src.has_mask;
+                self.mask_image = src.mask_image.clone();
                 if name == "mask" {
                     self.mask = src.mask.clone();
                 }
@@ -2952,6 +2968,20 @@ impl ComputedStyle {
             | "-webkit-mask-image"
             | "-webkit-mask-box-image" => {
                 self.has_mask = k0 != Some("none");
+                self.mask_image = None;
+                // one gradient layer is drawn
+                if name != "-webkit-mask-box-image" && split_commas(value).len() == 1 {
+                    let gradient = items.iter().find_map(|c| bg_image(c, u)).filter(|i| {
+                        matches!(
+                            i,
+                            BgImage::Linear(_) | BgImage::Radial(_) | BgImage::Conic(_)
+                        )
+                    });
+                    if let Some(g) = gradient {
+                        self.has_mask = false;
+                        self.mask_image = Some(Arc::new(g));
+                    }
+                }
                 if name == "mask" {
                     // an SVG `<mask>` reference (other mask layers: none)
                     self.mask = match (items.len(), url_of(first)) {
@@ -3414,6 +3444,19 @@ impl ComputedStyle {
             "filter" => {
                 set!(effects::parse_filter(&items, u).map(|f| self.filter = Arc::new(f)))
             }
+            "mix-blend-mode" => set!(k0
+                .and_then(BlendMode::parse)
+                .map(|m| self.mix_blend_mode = m)),
+            "background-blend-mode" => set!(split_commas(value)
+                .first()
+                .and_then(|l| significant(l).first().and_then(|c| kw(c)))
+                .and_then(|k| BlendMode::parse(&k))
+                .map(|m| self.background_blend_mode = m)),
+            "isolation" => set!(match k0 {
+                Some("auto") => Some(self.isolate = false),
+                Some("isolate") => Some(self.isolate = true),
+                _ => None,
+            }),
             "backdrop-filter" => {
                 set!(effects::parse_filter(&items, u).map(|f| self.backdrop_filter = Arc::new(f)))
             }
