@@ -103,6 +103,7 @@ js_tests!(
     regexp,
     collections,
     date,
+    intl,
     reflect,
     async_iteration,
     async_yield_star,
@@ -119,6 +120,10 @@ js_tests!(
     spec_edges,
     small_builtins,
     iterator_helpers,
+    early_errors,
+    arguments_binding,
+    function_ctors,
+    global_decls,
 );
 
 /// Every native that builds a string keeps to the VM's length limit

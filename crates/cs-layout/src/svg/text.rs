@@ -144,7 +144,7 @@ fn lengths(v: &str, pct: f64, font: f64) -> Vec<f64> {
 /// The quadratic outline of a glyph as path segments in user space: font
 /// units (y up) scaled by `k`, flipped, and placed at `(ox, oy)`; `slant`
 /// shears it (synthesized italic).
-fn glyph_segs(o: &cs_font::ttf::Outline, k: f64, ox: f64, oy: f64, slant: f64) -> Vec<Seg> {
+pub fn glyph_segs(o: &cs_font::ttf::Outline, k: f64, ox: f64, oy: f64, slant: f64) -> Vec<Seg> {
     let map = |p: &cs_font::ttf::Point| {
         let (x, y) = (p.x as f64, p.y as f64);
         (ox + (x + y * slant) * k, oy - y * k)

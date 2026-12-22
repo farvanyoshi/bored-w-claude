@@ -6,8 +6,8 @@ use cs_css::style::{Clear, ContainerType, Display, Float, LineHeight, Overflow, 
 use cs_css::ComputedStyle;
 
 use crate::boxes::{BlockKind, BoxKind, LBox};
-use crate::fragment::{Control, FragKind, Fragment, Rect};
-use crate::{absolutize, flex, grid, inline, intrinsic, table, Ctx};
+use crate::fragment::{Control, FragKind, Fragment, Line, Rect};
+use crate::{absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, table, Ctx};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative one.
@@ -140,6 +140,9 @@ pub(crate) fn is_bfc_root(b: &LBox) -> bool {
         || s.overflow_x != Overflow::Visible
         || s.overflow_y != Overflow::Visible
         || s.container_type != ContainerType::Normal
+        || s.columns
+            .as_ref()
+            .is_some_and(|c| c.is_container() || c.span_all)
         || matches!(
             s.display,
             Display::FlowRoot
@@ -165,7 +168,7 @@ pub(crate) fn is_bfc_root(b: &LBox) -> bool {
         )
 }
 
-fn is_flow_container(b: &LBox) -> bool {
+pub(crate) fn is_flow_container(b: &LBox) -> bool {
     matches!(
         b.kind,
         BoxKind::Block(
@@ -302,6 +305,7 @@ pub(crate) enum WidthMode {
     Exact(f32),
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Constraints {
     /// Containing block width (percentage basis).
     pub cb_w: f32,
@@ -338,6 +342,77 @@ pub(crate) struct Laid {
     /// Baselines relative to the border-box top.
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// Set by `measure_item` when `frag` has only a size: the constraints to
+    /// lay the box out with (see `finish_item`).
+    pub again: Option<Constraints>,
+}
+
+/// What `measure_item` keeps: the constraints and the box's identity, and
+/// what came out, without fragments.
+pub(crate) type MeasureKey = (*const LBox, u64, [u32; 6]);
+pub(crate) type Measured = (f32, f32, [f32; 4], Option<f32>, Option<f32>);
+
+/// Lay out a flex or grid item to learn its size. Containers do this before
+/// they lay the item out again at its final size, so nested ones would
+/// repeat the work at every level: the second time the same item is
+/// measured with the same constraints, only the sizes are returned.
+/// `stamp` stands for anything else the result depends on.
+pub(crate) fn measure_item<'a>(ctx: &Ctx<'a>, b: &'a LBox, c: Constraints, stamp: u64) -> Laid {
+    if b.children.is_empty() {
+        return layout_box(ctx, b, &c, None, false);
+    }
+    let key = measure_key(b, &c, stamp);
+    let seen = ctx.measured.borrow().get(&key).copied();
+    if let Some(v) = seen {
+        return measured(b, &c, v);
+    }
+    let l = layout_box(ctx, b, &c, None, false);
+    let r = l.frag.rect;
+    let v = (r.w, r.h, l.margin, l.first_baseline, l.last_baseline);
+    ctx.measured.borrow_mut().insert(key, v);
+    l
+}
+
+fn measure_key(b: &LBox, c: &Constraints, stamp: u64) -> MeasureKey {
+    let (mode, w) = match c.width {
+        WidthMode::Fill(w) => (0, w),
+        WidthMode::Shrink(w) => (1, w),
+        WidthMode::Exact(w) => (2, w),
+    };
+    let opt = |v: Option<f32>| v.unwrap_or(f32::NAN).to_bits();
+    let size = [
+        c.cb_w.to_bits(),
+        opt(c.cb_h),
+        mode,
+        w.to_bits(),
+        opt(c.height),
+        c.bfc_root as u32,
+    ];
+    (b, stamp, size)
+}
+
+#[inline(never)]
+fn measured(b: &LBox, c: &Constraints, v: Measured) -> Laid {
+    let (w, h, margin, first_baseline, last_baseline) = v;
+    let r = Rect::new(0.0, 0.0, w, h);
+    Laid {
+        frag: Fragment::new(b.node, b.style.clone(), FragKind::Box, r),
+        margin,
+        mb_out: Margin::default(),
+        collapsed_through: false,
+        first_baseline,
+        last_baseline,
+        again: Some(*c),
+    }
+}
+
+/// Give a measured item that keeps its size its content.
+pub(crate) fn finish_item<'a>(ctx: &Ctx<'a>, b: &'a LBox, laid: &mut Laid) {
+    if let Some(c) = laid.again.take() {
+        let rect = laid.frag.rect;
+        *laid = layout_box(ctx, b, &c, None, false);
+        laid.frag.rect = rect;
+    }
 }
 
 impl Laid {
@@ -359,6 +434,8 @@ pub(crate) struct ContentOut {
     pub mb_pending: Margin,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// The lines, when `Ctx::lines` asks for them.
+    pub lines: Vec<Line>,
     /// No in-flow content.
     pub empty: bool,
     /// Table captions, outside the table's border box (CSS 2.1 §17.4):
@@ -589,19 +666,8 @@ pub(crate) fn layout_box<'a>(
     // a fieldset's rendered legend straddles the top border: it is laid
     // out shrink-to-fit, the border is drawn at its vertical middle, and
     // the content starts below it
-    let mut legend_extra = 0.0;
-    let mut legend_frag = None;
-    if let Some(lg) = &b.legend {
-        let mut cons = Constraints::new(cw, None, WidthMode::Shrink(cw));
-        cons.bfc_root = true;
-        let laid = layout_box(ctx, lg, &cons, None, false);
-        let lh = laid.outer_h();
-        legend_extra = (lh - bor[0]).max(0.0);
-        let mut f = laid.frag;
-        f.rect.x = content_x + laid.margin[3];
-        f.rect.y = laid.margin[0];
-        legend_frag = Some((f, laid.margin[3], laid.margin[1], lh));
-    }
+    let legend = b.legend.as_ref().map(|lg| layout_legend(ctx, lg, cw));
+    let legend_extra = legend.as_ref().map_or(0.0, |l| (l.h - bor[0]).max(0.0));
     let content_y = bor[0] + pad[0] + legend_extra;
     let mut out = if replaced {
         ContentOut {
@@ -614,6 +680,19 @@ pub(crate) fn layout_box<'a>(
             BoxKind::Block(BlockKind::Grid) => grid::layout(ctx, b, cw, definite_h),
             BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, cw + pbh, definite_h),
             _ => {
+                let span_w = ctx.span_w.get();
+                if own_bfc {
+                    ctx.span_w.set(None);
+                }
+                let clamp = s.line_clamp.filter(|_| own_bfc);
+                let cols = multicol::Columns::of(s, cw);
+                if cols.is_some() {
+                    ctx.span_w.set(Some(cw));
+                }
+                let record = clamp.is_some() || cols.is_some();
+                ctx.lines.set(ctx.lines.get() + record as u32);
+                // the content is laid out as one column, then cut
+                let one = cols.as_ref().map_or(cw, |c| c.w);
                 let mut own = Floats::default();
                 let (floats, bx, by): (&mut Floats, f32, f32) = match bfc {
                     Some(p) if !own_bfc => (p.floats, p.cb_x + ml + content_x, p.y + content_y),
@@ -623,7 +702,7 @@ pub(crate) fn layout_box<'a>(
                     layout_blocks(
                         ctx,
                         b,
-                        cw,
+                        one,
                         definite_h,
                         floats,
                         bx,
@@ -631,7 +710,7 @@ pub(crate) fn layout_box<'a>(
                         absorbed && collapse_top,
                     )
                 } else {
-                    inline::layout(ctx, b, cw, definite_h, floats, bx, by)
+                    inline::layout(ctx, b, one, definite_h, floats, bx, by)
                 };
                 if own_bfc {
                     let fb = floats.bottom();
@@ -639,6 +718,18 @@ pub(crate) fn layout_box<'a>(
                         r.height = fb;
                         r.mb_pending = Margin::default();
                     }
+                }
+                ctx.span_w.set(span_w);
+                ctx.lines.set(ctx.lines.get() - record as u32);
+                if let Some(cols) = cols {
+                    let max = s.max_height.as_ref().and_then(|_| {
+                        let m = clamp_height(s, f32::MAX, c.cb_h, pbv);
+                        (m < f32::MAX).then_some(m)
+                    });
+                    multicol::cut(b, cw, cols, definite_h, max, &mut r);
+                }
+                if let Some(n) = clamp {
+                    ellipsis::clamp(ctx, b, &mut r, n);
                 }
                 r
             }
@@ -681,6 +772,84 @@ pub(crate) fn layout_box<'a>(
         Margin::of(mb)
     };
 
+    let frag = build_frag(
+        ctx,
+        b,
+        c,
+        &mut out,
+        Size {
+            cw,
+            ch,
+            pad,
+            block_math,
+            legend,
+        },
+    );
+
+    ctx.deco.borrow_mut().pop();
+    if transformed {
+        ctx.transformed.borrow_mut().pop();
+    }
+    if positioned {
+        ctx.positioned.borrow_mut().pop();
+    }
+    Laid {
+        frag,
+        margin: [mt, mr, mb, ml],
+        mb_out,
+        collapsed_through,
+        first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
+        last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
+        again: None,
+    }
+}
+
+/// A fieldset's legend, laid out at its margin offset.
+struct Legend {
+    frag: Fragment,
+    ml: f32,
+    mr: f32,
+    /// Height with the margins.
+    h: f32,
+}
+
+#[inline(never)]
+fn layout_legend<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32) -> Box<Legend> {
+    let mut cons = Constraints::new(cw, None, WidthMode::Shrink(cw));
+    cons.bfc_root = true;
+    let laid = layout_box(ctx, b, &cons, None, false);
+    let (h, [mt, mr, _, ml]) = (laid.outer_h(), laid.margin);
+    let mut frag = laid.frag;
+    shift(&mut frag, ml, mt);
+    Box::new(Legend { frag, ml, mr, h })
+}
+
+/// The used size of a box: its content box, padding and legend.
+struct Size {
+    cw: f32,
+    ch: f32,
+    pad: [f32; 4],
+    block_math: bool,
+    legend: Option<Box<Legend>>,
+}
+
+/// The fragment of a box whose content is laid out. Not part of
+/// `layout_box`, to keep its stack frame small: it recurses once per level
+/// of nesting.
+#[inline(never)]
+fn build_frag(ctx: &Ctx, b: &LBox, c: &Constraints, out: &mut ContentOut, size: Size) -> Fragment {
+    let s = &b.style;
+    let Size {
+        cw,
+        ch,
+        pad,
+        block_math,
+        legend,
+    } = size;
+    let bor = s.border_width;
+    let (pbh, pbv) = (hsum(&pad) + hsum(&bor), vsum(&pad) + vsum(&bor));
+    let legend_extra = legend.as_ref().map_or(0.0, |l| (l.h - bor[0]).max(0.0));
+    let (content_x, content_y) = (bor[3] + pad[3], bor[0] + pad[0] + legend_extra);
     let kind = match &b.kind {
         BoxKind::Image { node, .. } => FragKind::Image { node: *node },
         BoxKind::Control(ctl) => FragKind::Control(ctl.clone()),
@@ -711,14 +880,15 @@ pub(crate) fn layout_box<'a>(
     frag.broken_icon = b.broken_icon;
     frag.border = bor;
     frag.caps = [out.caps_top, out.caps_bottom];
-    if is_table && s.border_collapse {
+    if matches!(b.kind, BoxKind::Block(BlockKind::Table)) && s.border_collapse {
         // the halves held in the layout border draw as whole lines
         frag.paint_border = Some(bor.map(|w| w * 2.0));
     }
     frag.padding = pad;
-    frag.clip =
-        !replaced && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
+    frag.clip = !b.is_replaced()
+        && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
     frag.positioned = s.position != Position::Static || s.transform.is_set();
+    frag.sticky = crate::sticky::Sticky::of(s, c.cb_w);
     let mut children = std::mem::take(&mut out.children);
     for ch in &mut children {
         shift(ch, content_x, content_y + out.caps_top);
@@ -752,9 +922,11 @@ pub(crate) fn layout_box<'a>(
             r,
         ));
     }
-    if let Some((lf, ml, mr, lh)) = legend_frag {
-        frag.border_top_inset = ((lh - bor[0]) / 2.0).max(0.0);
-        frag.border_gap = Some((lf.rect.x - ml, lf.rect.right() + mr));
+    if let Some(l) = legend {
+        let mut lf = l.frag;
+        shift(&mut lf, content_x, 0.0);
+        frag.border_top_inset = ((l.h - bor[0]) / 2.0).max(0.0);
+        frag.border_gap = Some((lf.rect.x - l.ml, lf.rect.right() + l.mr));
         frag.children.insert(0, lf);
     }
 
@@ -773,21 +945,22 @@ pub(crate) fn layout_box<'a>(
         );
     }
 
-    ctx.deco.borrow_mut().pop();
-    if transformed {
-        ctx.transformed.borrow_mut().pop();
+    if !out.lines.is_empty() {
+        // things put before the lines' fragments
+        let first = usize::from(frag.border_gap.is_some())
+            + usize::from(
+                matches!(b.kind, BoxKind::Block(BlockKind::ListItem)) && b.marker.is_some(),
+            );
+        frag.lines = std::mem::take(&mut out.lines);
+        for l in &mut frag.lines {
+            l.top += content_y;
+            l.bottom += content_y;
+            l.baseline += content_y;
+            l.right += content_x;
+            l.kids = l.kids.start + first..l.kids.end + first;
+        }
     }
-    if positioned {
-        ctx.positioned.borrow_mut().pop();
-    }
-    Laid {
-        frag,
-        margin: [mt, mr, mb, ml],
-        mb_out,
-        collapsed_through,
-        first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
-        last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
-    }
+    frag
 }
 
 /// The math layout of a `<math>` box (cheap enough to redo: it is only
@@ -920,8 +1093,17 @@ fn layout_blocks<'a>(
             avail = r - l;
         }
         let collapse = !cleared && collapses_top(child, cw);
+        // a box across all columns, laid out under everything before it
+        let span = ctx.span_w.get().filter(|_| cs.column_style().span_all);
+        if span.is_some() {
+            y = y.max(floats.bottom() - by);
+            x_off = 0.0;
+        }
         let laid = {
-            let cons = Constraints::new(cw, ch, WidthMode::Fill(avail));
+            let cons = match span {
+                Some(w) => Constraints::new(w, ch, WidthMode::Fill(w)),
+                None => Constraints::new(cw, ch, WidthMode::Fill(avail)),
+            };
             let pos = if child_bfc {
                 None
             } else {

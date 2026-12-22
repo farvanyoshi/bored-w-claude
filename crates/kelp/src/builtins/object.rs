@@ -88,6 +88,8 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
             return typed_array_define(vm, o, n, d);
         }
     }
+    // keep lazily-created own keys (name, length, prototype) ahead of new ones
+    vm.materialize(o);
     let mut d = d;
     if key == vm.names.length && matches!(vm.heap.get(o).kind, Kind::Array(_)) {
         if let Some(v) = &d.value {
@@ -212,10 +214,10 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
             }
         }
     };
-    // arrays and strings go through their exotic [[DefineOwnProperty]]
+    // arrays, strings and mapped arguments go through define_own
     let exotic = match &vm.heap.get(o).kind {
         Kind::Array(_) => key.as_index().is_some() || key == vm.names.length,
-        Kind::String(_) => true,
+        Kind::String(_) | Kind::Arguments(Some(_)) => true,
         _ => false,
     };
     if exotic {
@@ -529,7 +531,7 @@ fn set_integrity_generic(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Val
 }
 
 fn set_integrity(vm: &mut Vm, o: ObjRef, frozen: bool) -> Result<(), Value> {
-    if vm.is_proxy(o) {
+    if vm.is_proxy(o) || matches!(vm.heap.get(o).kind, Kind::Namespace(_)) {
         return set_integrity_generic(vm, o, frozen);
     }
     let keys = vm.own_keys(o)?;
@@ -717,7 +719,7 @@ pub fn object_to_string(vm: &mut Vm, c: &Call) -> JsResult {
                     Kind::String(_) => "String",
                     Kind::Date(_) => "Date",
                     Kind::RegExp(_) => "RegExp",
-                    Kind::Arguments => "Arguments",
+                    Kind::Arguments(_) => "Arguments",
                     _ => "Object",
                 }
             };

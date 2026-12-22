@@ -509,7 +509,6 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
             | "embed"
             | "object"
             | "video"
-            | "canvas"
             | "hr"
             | "pre"
             | "image"
@@ -520,17 +519,7 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
     }
     if matches!(
         tag,
-        "table"
-            | "td"
-            | "th"
-            | "tr"
-            | "img"
-            | "iframe"
-            | "embed"
-            | "object"
-            | "video"
-            | "canvas"
-            | "image"
+        "table" | "td" | "th" | "tr" | "img" | "iframe" | "embed" | "object" | "video" | "image"
     ) {
         if let Some(h) = a("height").and_then(len) {
             css.push_str(&format!("height: {h};"));

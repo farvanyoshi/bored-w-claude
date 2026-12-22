@@ -124,46 +124,43 @@ pub fn to_fixed(x: f64, frac: usize) -> String {
 
 /// `p` significant digits: (digits, exponent n) with value ≈ 0.d × 10^n.
 fn precision_digits(x: f64, p: usize) -> (Vec<u8>, i32) {
-    // exponent of the leading digit
-    let mut e = x.abs().log10().floor() as i32;
-    // correct possible off-by-one of log10
-    if 10f64.powi(e) > x.abs() {
-        e -= 1;
-    }
-    if 10f64.powi(e + 1) <= x.abs() {
-        e += 1;
-    }
-    let frac = (p as i32 - 1 - e).max(0) as usize;
-    let s = if (p as i32 - 1 - e) >= 0 {
-        fixed_digits(x.abs(), frac)
-    } else {
-        // round to a multiple of 10^(e-p+1)
-        let scale = 10f64.powi(e - p as i32 + 1);
-        let v = (x.abs() / scale).round() * scale;
-        format!("{:.0}", v)
-    };
-    let mut digits: Vec<u8> = s
+    // The exact decimal expansion of a double has at most 767 significant
+    // digits, so formatting with 1100 gives an exact string to round from.
+    // Ties round up (Number::toPrecision step 10.b: pick the larger n).
+    let exact = format!("{:.1100e}", x.abs());
+    let (mant, exp) = exact.split_once('e').unwrap_or((&exact, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let mut digits: Vec<u8> = mant
         .bytes()
         .filter(|b| b.is_ascii_digit())
         .map(|b| b - b'0')
         .collect();
-    // strip leading zeros
-    while digits.len() > 1 && digits[0] == 0 {
-        digits.remove(0);
-    }
-    let int_len = s.split('.').next().unwrap().trim_start_matches('0').len() as i32;
-    let n = if int_len > 0 {
-        int_len
-    } else {
-        // 0.000ddd
-        let f = s.split('.').nth(1).unwrap_or("");
-        -(f.bytes().take_while(|b| *b == b'0').count() as i32)
-    };
+    let round_up = digits.get(p).is_some_and(|d| *d >= 5);
     digits.truncate(p);
     while digits.len() < p {
         digits.push(0);
     }
-    (digits, n)
+    let mut exp = exp;
+    if round_up {
+        let mut i = p;
+        loop {
+            if i == 0 {
+                // carry out of the leading digit: 99.9 -> 100
+                digits.insert(0, 1);
+                digits.truncate(p);
+                exp += 1;
+                break;
+            }
+            i -= 1;
+            if digits[i] == 9 {
+                digits[i] = 0;
+            } else {
+                digits[i] += 1;
+                break;
+            }
+        }
+    }
+    (digits, exp + 1)
 }
 
 pub fn to_precision(x: f64, p: usize) -> String {

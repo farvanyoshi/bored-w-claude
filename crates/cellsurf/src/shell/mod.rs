@@ -2,6 +2,7 @@
 //! routing, overlays (hints, menus, dialogs, console) and the frame loop.
 //! It only talks to page engines through the `cs_api` traits.
 
+mod guard;
 mod hints;
 mod lineedit;
 pub mod overlay;
@@ -59,6 +60,13 @@ struct TabEntry {
     zoom: f32,
     find: Option<(u32, u32)>,
     console: VecDeque<(LogLevel, String)>,
+    gesture: guard::Gesture,
+    /// A page opened it, so its page may close it.
+    by_page: bool,
+    /// Dialogs its pages have shown.
+    dialogs: u32,
+    /// The site whose dialogs the user doesn't want to see any more.
+    muted: Option<String>,
 }
 
 impl TabEntry {
@@ -76,6 +84,10 @@ impl TabEntry {
             zoom,
             find: None,
             console: VecDeque::new(),
+            gesture: guard::Gesture::default(),
+            by_page: false,
+            dialogs: 0,
+            muted: None,
         }
     }
 
@@ -87,7 +99,7 @@ impl TabEntry {
                 .url
                 .trim_start_matches("https://")
                 .trim_start_matches("http://");
-            if u.starts_with("data:") {
+            if is_start_page(u) {
                 "start".into()
             } else {
                 u.to_string()
@@ -111,6 +123,8 @@ enum MenuAction {
     Forward,
     Reload,
     OpenNewTab(String),
+    /// A link of the page in front.
+    OpenLink(String),
     Open(String),
     CopyText(String),
     BookmarkPage,
@@ -248,6 +262,21 @@ fn find_zoom_step(z: f32, dir: i32) -> f32 {
         (None, d) if d > 0 => *ZOOM_STEPS.iter().find(|&&s| s > z).unwrap_or(&5.0),
         (None, _) => *ZOOM_STEPS.iter().rev().find(|&&s| s < z).unwrap_or(&0.25),
     }
+}
+
+/// What the start page's address begins with; other `data:` addresses are
+/// shown as they are.
+const START_PAGE: &str = "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Chtml%3E%3Chead%3E%3Cmeta%20charset=utf-8%3E%3Ctitle%3Ecellsurf%3C/title%3E";
+
+fn is_start_page(url: &str) -> bool {
+    url.starts_with(START_PAGE)
+}
+
+/// Scheme, host and port of the page a dialog comes from.
+fn site(origin: &str) -> String {
+    let mut parts = origin.split('/');
+    let first = parts.by_ref().take(3).collect::<Vec<_>>();
+    first.join("/")
 }
 
 /// The start page shown for new tabs.
@@ -410,7 +439,23 @@ impl Shell {
         Ok(self.engines.len() - 1)
     }
 
-    fn open_tab(&mut self, url: &str, engine: Option<&str>, focus: bool) {
+    /// Open what a link or script of the page in tab `i` names.
+    fn open_from_page(&mut self, i: usize, url: &str, engine: Option<&str>, focus: bool) {
+        let to = guard::address_line(url, 60);
+        if !guard::may_open(&self.tabs[i].url, url) {
+            self.flash_error(format!("a web page may not open {to}"));
+            return;
+        }
+        if let Some(at) = self.open_tab(url, engine, focus) {
+            self.tabs[at].by_page = true;
+            if !focus {
+                self.flash(format!("opened in background: {to}"));
+            }
+        }
+    }
+
+    /// Open `url` in a new tab; returns its index.
+    fn open_tab(&mut self, url: &str, engine: Option<&str>, focus: bool) -> Option<usize> {
         let engine = engine
             .map(str::to_string)
             .unwrap_or_else(|| self.default_engine.clone());
@@ -418,18 +463,21 @@ impl Shell {
             Ok(i) => i,
             Err(e) => {
                 self.flash_error(e);
-                return;
+                return None;
             }
         };
         let vp = self.viewport();
         match self.engines[idx].create_tab(url, vp) {
-            Ok(tab) => self.add_tab(tab, url, focus),
-            Err(e) => self.flash_error(format!("cannot open tab: {e}")),
+            Ok(tab) => Some(self.add_tab(tab, url, focus)),
+            Err(e) => {
+                self.flash_error(format!("cannot open tab: {e}"));
+                None
+            }
         }
     }
 
     /// Put a new tab to the right of the active one.
-    fn add_tab(&mut self, mut tab: Box<dyn Tab>, url: &str, focus: bool) {
+    fn add_tab(&mut self, mut tab: Box<dyn Tab>, url: &str, focus: bool) -> usize {
         tab.set_zoom(self.default_zoom);
         tab.set_text_cells(self.renderer.text_cells());
         let entry = TabEntry::new(tab, url, self.default_zoom);
@@ -439,12 +487,33 @@ impl Shell {
             self.active + 1
         };
         self.tabs.insert(at, entry);
+        for (t, _) in self.dialogs.iter_mut() {
+            *t += usize::from(*t >= at);
+        }
         if focus || self.tabs.len() == 1 {
             self.switch_tab(at);
         } else {
             self.tabs[at].tab.set_active(false);
             self.chrome_dirty = true;
         }
+        at
+    }
+
+    /// The dialog in front: a tab's dialogs wait until it is shown, so that
+    /// no page can ask something over another one.
+    fn dialog(&mut self) -> Option<&mut Dialog> {
+        let active = self.active;
+        let mut all = self.dialogs.iter_mut();
+        all.find(|(t, _)| *t == active).map(|(_, d)| d)
+    }
+
+    fn asking(&self) -> bool {
+        self.dialogs.iter().any(|(t, _)| *t == self.active)
+    }
+
+    /// The page in front got a click or a key.
+    fn touched(&mut self) {
+        self.tab().gesture.note();
     }
 
     fn switch_tab(&mut self, i: usize) {
@@ -626,7 +695,14 @@ impl Shell {
             }
             let n = events.len();
             events.retain(|e| *e != TabEvent::CloseRequested);
-            let close = events.len() < n;
+            // (Chromium decides for its own tabs)
+            let t = &mut self.tabs[i];
+            let may_close = t.by_page || t.tab.engine_name() != "native";
+            let close = events.len() < n && may_close;
+            if events.len() < n && !may_close {
+                let why = "A page may only close a tab that a page opened.";
+                t.log(LogLevel::Warn, why.into());
+            }
             for ev in events {
                 self.on_tab_event(i, ev);
             }
@@ -725,6 +801,24 @@ impl Shell {
                 }
             }
             TabEvent::Dialog(req) => {
+                let waiting = self.dialogs.iter().filter(|(t, _)| *t == i).count();
+                let t = &mut self.tabs[i];
+                let from_script = matches!(
+                    req.kind,
+                    DialogKind::Alert | DialogKind::Confirm | DialogKind::Prompt { .. }
+                );
+                if from_script {
+                    let muted = t.muted.as_ref() == Some(&site(&req.origin));
+                    if muted || waiting >= guard::MAX_DIALOGS {
+                        t.tab.respond_dialog(req.id, DialogResponse::Cancel);
+                        return;
+                    }
+                    t.dialogs += 1;
+                }
+                if !active {
+                    let host = site(&req.origin);
+                    self.flash(format!("tab {} ({host}) is asking something", i + 1));
+                }
                 let default = match &req.kind {
                     DialogKind::Prompt { default } => default.clone(),
                     _ => String::new(),
@@ -740,10 +834,17 @@ impl Shell {
                 self.chrome_dirty = true;
             }
             TabEvent::OpenTab { url, background } => {
-                let engine = self.tabs[i].tab.engine_name();
-                self.open_tab(&url, Some(engine), !background);
-                if background {
-                    self.flash(format!("opened in background: {}", truncate(&url, 60)));
+                let t = &mut self.tabs[i];
+                let engine = t.tab.engine_name();
+                if !t.gesture.take() {
+                    let msg = format!("Blocked a new tab the user didn't ask for: {url}");
+                    t.log(LogLevel::Warn, msg);
+                    if active {
+                        let to = guard::address_line(&url, 60);
+                        self.flash(format!("blocked a pop-up: {to}"));
+                    }
+                } else {
+                    self.open_from_page(i, &url, Some(engine), !background);
                 }
             }
             TabEvent::Popup { id, background } => {
@@ -751,9 +852,11 @@ impl Shell {
                 let engine = self.engines.iter_mut().find(|e| e.name() == name);
                 if let Some(tab) = engine.and_then(|e| e.take_popup(id)) {
                     let url = tab.url();
-                    self.add_tab(tab, &url, !background);
+                    let at = self.add_tab(tab, &url, !background);
+                    self.tabs[at].by_page = true;
                     if background {
-                        self.flash(format!("opened in background: {}", truncate(&url, 60)));
+                        let to = guard::address_line(&url, 60);
+                        self.flash(format!("opened in background: {to}"));
                     }
                 }
             }
@@ -811,7 +914,7 @@ impl Shell {
     // ---------------------------------------------------------- keyboard
 
     fn mode_name(&self) -> &'static str {
-        if !self.dialogs.is_empty() {
+        if self.asking() {
             "DIALOG"
         } else if self.menu.is_some() {
             "MENU"
@@ -836,11 +939,11 @@ impl Shell {
     }
 
     fn on_paste(&mut self, text: &str) {
-        if let Some((_, d)) = self.dialogs.front_mut() {
+        if let Some(d) = self.dialog() {
             d.edit.insert_str(text);
             self.overlay_dirty = true;
         } else if let Some(u) = self.url_edit.as_mut() {
-            u.edit.insert_str(text.trim());
+            u.edit.insert_str(guard::pasted_address(text));
             self.update_suggestions();
             self.chrome_dirty = true;
         } else if let Some(Prompt::Find(e) | Prompt::Command(e)) = self.prompt.as_mut() {
@@ -850,6 +953,7 @@ impl Shell {
             self.console.edit.insert_str(text);
             self.overlay_dirty = true;
         } else if !self.tabs.is_empty() {
+            self.touched();
             self.tab().tab.insert_text(text);
         }
     }
@@ -862,7 +966,7 @@ impl Shell {
             self.quit = true;
             return;
         }
-        if !self.dialogs.is_empty() {
+        if self.asking() {
             return self.dialog_key(k);
         }
         if self.menu.is_some() {
@@ -894,6 +998,7 @@ impl Shell {
                 if k.mods.ctrl && k.key == Key::Char('c') {
                     self.copy_selection();
                 }
+                self.touched();
                 self.tab().tab.key(&k);
             }
             return;
@@ -1064,10 +1169,13 @@ impl Shell {
                 self.tabs[self.active].find = None;
                 self.message = None;
                 self.chrome_dirty = true;
-                self.tab().tab.key(&k); // pages close menus with it
+                self.tab().tab.key(&k); // pages close menus with it (no gesture)
             }
             // anything else goes to the page (Enter on a focused link, Tab, ...)
-            _ => self.tab().tab.key(&k),
+            _ => {
+                self.touched();
+                self.tab().tab.key(&k)
+            }
         }
     }
 
@@ -1309,13 +1417,13 @@ impl Shell {
                 } else {
                     fixup_url(arg)
                 };
-                self.open_tab(&u, None, true)
+                self.open_tab(&u, None, true);
             }
             "tabclose" | "close" => self.close_tab(self.active),
             "engine" => {
                 let url = self.tab().url.clone();
                 let e = if arg.is_empty() { "native" } else { arg };
-                self.open_tab(&url, Some(e), true)
+                self.open_tab(&url, Some(e), true);
             }
             "zoom" => {
                 if let Ok(z) = arg.trim_end_matches('%').parse::<f32>() {
@@ -1406,15 +1514,14 @@ impl Shell {
     }
 
     fn dialog_key(&mut self, k: KeyInput) {
-        let Some((_, d)) = self.dialogs.front_mut() else {
-            return;
-        };
+        let Some(d) = self.dialog() else { return };
         let r = if d.is_typed() {
             d.edit.key(&k)
         } else {
             match k.key {
                 Key::Enter | Key::Char('y') | Key::Char('o') => EditResult::Submit,
                 Key::Escape | Key::Char('n') | Key::Char('c') => EditResult::Cancel,
+                Key::Char('x') => return self.mute_dialogs(),
                 _ => EditResult::Unhandled,
             }
         };
@@ -1426,8 +1533,23 @@ impl Shell {
         self.overlay_dirty = true;
     }
 
+    /// Refuse this dialog and all others of its site in this tab.
+    fn mute_dialogs(&mut self) {
+        let Some(site) = self.dialog().map(|d| site(&d.req.origin)) else {
+            return;
+        };
+        while self
+            .dialog()
+            .is_some_and(|d| self::site(&d.req.origin) == site)
+        {
+            self.finish_dialog(false);
+        }
+        self.tab().muted = Some(site);
+    }
+
     fn finish_dialog(&mut self, ok: bool) {
-        if let Some((tab, d)) = self.dialogs.pop_front() {
+        let front = self.dialogs.iter().position(|(t, _)| *t == self.active);
+        if let Some((tab, d)) = front.and_then(|i| self.dialogs.remove(i)) {
             let resp = if ok {
                 DialogResponse::Accept(d.is_typed().then(|| d.edit.value()))
             } else {
@@ -1477,14 +1599,17 @@ impl Shell {
             MenuAction::Back => self.tab().tab.go_back(),
             MenuAction::Forward => self.tab().tab.go_forward(),
             MenuAction::Reload => self.tab().tab.reload(false),
-            MenuAction::OpenNewTab(u) => self.open_tab(&u, None, true),
+            MenuAction::OpenNewTab(u) => {
+                self.open_tab(&u, None, true);
+            }
+            MenuAction::OpenLink(u) => self.open_from_page(self.active, &u, None, true),
             MenuAction::Open(u) => self.tab().tab.navigate(&u),
             MenuAction::CopyText(t) => self.copy(&t),
             MenuAction::BookmarkPage => self.bookmark_page(),
             MenuAction::OtherEngine => self.reopen_in_other_engine(),
             MenuAction::ViewSource => {
                 let u = format!("view-source:{}", self.tab().url);
-                self.open_tab(&u, None, true)
+                self.open_tab(&u, None, true);
             }
             MenuAction::DeleteBookmark(i) => {
                 self.bookmarks.remove(i);
@@ -1506,7 +1631,7 @@ impl Shell {
         if let Some(link) = t.hover.clone().filter(|h| h.contains("://")) {
             items.push((
                 "Open link in new tab".to_string(),
-                MenuAction::OpenNewTab(link.clone()),
+                MenuAction::OpenLink(link.clone()),
             ));
             items.push(("Copy link address".to_string(), MenuAction::CopyText(link)));
         }
@@ -1612,8 +1737,7 @@ impl Shell {
     fn activate_hint(&mut self, t: HintTarget, new_tab: bool) {
         if new_tab {
             if let Some(url) = t.url.clone() {
-                self.open_tab(&url, None, false);
-                self.flash(format!("opened in background: {}", truncate(&url, 60)));
+                self.open_from_page(self.active, &url, None, false);
                 return;
             }
         }
@@ -1627,6 +1751,7 @@ impl Shell {
             click_count: 1,
             buttons: 0,
         };
+        self.touched();
         let tab = &mut self.tabs[self.active].tab;
         tab.mouse(&base);
         tab.mouse(&MouseInput {
@@ -1831,7 +1956,8 @@ impl Shell {
             });
         }
         // dialog (topmost)
-        if let Some((_, d)) = self.dialogs.front_mut() {
+        let again = self.tabs[self.active].dialogs > 1;
+        if let Some(d) = self.dialog() {
             let w = (cols * 2 / 3).clamp(30.min(cols), 90.min(cols));
             let inner = w.saturating_sub(4) as usize;
             let mut body: Vec<String> = Vec::new();
@@ -1856,15 +1982,11 @@ impl Shell {
                 DialogKind::Password => "Password",
                 DialogKind::BeforeUnload => "Leave page?",
             };
-            let origin = d
-                .req
-                .origin
-                .split('/')
-                .take(3)
-                .collect::<Vec<_>>()
-                .join("/");
+            let head = format!(" {title} — ");
+            let room = (w as usize).saturating_sub(str_width(&head) + 1);
+            let origin = guard::address_line(&site(&d.req.origin), room);
             let mut lines = vec![
-                Line::plain(format!(" {title} — {origin}"), theme::MENU_TITLE),
+                Line::plain(format!("{head}{origin}"), theme::MENU_TITLE),
                 Line::plain("", theme::MENU),
             ];
             for b in body {
@@ -1887,6 +2009,15 @@ impl Shell {
             if !matches!(d.req.kind, DialogKind::Alert) {
                 lines.push(
                     Line::plain("   [Cancel]  (Esc)", theme::MENU).with_hit(Hit::DialogCancel),
+                );
+            }
+            let typed = d.is_typed();
+            if again && d.req.kind != DialogKind::BeforeUnload && d.req.kind != DialogKind::Password
+            {
+                let key = if typed { "" } else { "  (x)" };
+                lines.push(
+                    Line::plain(format!("   [No more from this site]{key}"), theme::MENU)
+                        .with_hit(Hit::DialogMute),
                 );
             }
             let h = lines.len() as u32;
@@ -1935,7 +2066,8 @@ impl Shell {
         ) {
             let overlays = self.current_overlays();
             let hit = overlays.iter().rev().find_map(|o| o.hit(col, row).cloned());
-            let modal = !self.dialogs.is_empty() || self.menu.is_some() || self.help;
+            let asking = self.asking();
+            let modal = asking || self.menu.is_some() || self.help;
             if let Some(hit) = hit {
                 if let TermMouseKind::Press(TermButton::Left) = m.kind {
                     self.overlay_click(hit, m.mods);
@@ -1956,12 +2088,17 @@ impl Shell {
                 return;
             }
             if modal {
-                // click outside a modal closes menus/help (dialogs stay)
-                if matches!(m.kind, TermMouseKind::Press(_)) && self.dialogs.is_empty() {
-                    self.menu = None;
-                    self.help = false;
-                    self.overlay_dirty = true;
-                    self.chrome_dirty = true;
+                // click outside a modal closes menus/help (dialogs stay,
+                // but other tabs can be reached)
+                if let TermMouseKind::Press(b) = m.kind {
+                    if !asking {
+                        self.menu = None;
+                        self.help = false;
+                        self.overlay_dirty = true;
+                        self.chrome_dirty = true;
+                    } else if row == 0 {
+                        self.chrome_click(col, row, b);
+                    }
                 }
                 return;
             }
@@ -2030,6 +2167,9 @@ impl Shell {
             click_count: self.mouse.click_count.max(1),
             buttons: self.mouse.buttons,
         };
+        if matches!(ev.kind, MouseKind::Down(_) | MouseKind::Up(_)) {
+            self.touched();
+        }
         self.tab().tab.mouse(&ev);
         if !in_viewport && self.mouse.buttons == 0 {
             self.mouse_leave();
@@ -2071,6 +2211,7 @@ impl Shell {
             }
             Hit::DialogOk => self.finish_dialog(true),
             Hit::DialogCancel => self.finish_dialog(false),
+            Hit::DialogMute => self.mute_dialogs(),
             Hit::Suggestion(i) => {
                 if let Some(u) = self.url_edit.as_mut() {
                     u.selected = Some(i);
@@ -2222,7 +2363,12 @@ impl Shell {
             if c + per > avail {
                 break;
             }
-            let busy = if t.loading { "◌" } else { "" };
+            let asking = self.dialogs.iter().any(|(t, _)| *t == i);
+            let busy = match t.loading {
+                _ if asking && i != self.active => "? ",
+                true => "◌",
+                false => "",
+            };
             let engine = if t.tab.engine_name() == "native" {
                 "ⁿ"
             } else {
@@ -2306,21 +2452,20 @@ impl Shell {
             let used = 1 + str_width(&txt).max(cur + 1);
             nav.push((" ".repeat(field_w.saturating_sub(used)), theme::URL_EDIT));
         } else {
-            let shown = if t.url.starts_with("data:") {
-                String::new()
-            } else {
-                t.url.clone()
+            let shown = if is_start_page(&t.url) { "" } else { &t.url };
+            let (lock, shown) = match shown.strip_prefix("https://") {
+                Some(_) => ("🔒", shown),
+                None => (" ", shown),
             };
-            let (scheme_end, secure) = if shown.starts_with("https://") {
-                (8, true)
-            } else {
-                (0, false)
-            };
-            let lock = if secure { "🔒" } else { " " };
-            let text = format!("{lock}{}", &shown[scheme_end..]);
-            nav.push((" ".into(), theme::URL));
-            nav.push((truncate(&text, field_w.saturating_sub(2)), theme::URL));
-            let used = 1 + str_width(&truncate(&text, field_w.saturating_sub(2)));
+            let room = field_w.saturating_sub(2 + str_width(lock));
+            // (https goes without saying, next to the lock)
+            let scheme = if lock == " " { 0 } else { "https://".len() };
+            let (a, host, rest) = guard::address(shown, room + scheme);
+            let a = if scheme > 0 { String::new() } else { a };
+            let used = 1 + str_width(lock) + str_width(&a) + str_width(&host) + str_width(&rest);
+            nav.push((format!(" {lock}{a}"), theme::URL));
+            nav.push((host, theme::URL.bold()));
+            nav.push((rest, theme::URL));
             nav.push((" ".repeat(field_w.saturating_sub(used)), theme::URL));
         }
         nav.push((" ".into(), theme::BAR));
@@ -2398,7 +2543,7 @@ impl Shell {
                 } else if !self.chord.is_empty() {
                     (format!("{}…", self.chord), theme::STATUS)
                 } else if let Some(h) = &t.hover {
-                    (h.clone(), theme::STATUS)
+                    (guard::address_line(h, left_w), theme::STATUS)
                 } else {
                     (t.title.clone(), theme::STATUS)
                 }
@@ -2467,3 +2612,21 @@ Mouse
   click, double-click, drag, wheel go to the page; middle-click opens a
   link in a new tab; right-click opens the menu; Shift+right-click goes
   to the page; back/forward mouse buttons navigate; click tabs/URL bar.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_start_page_is_the_start_page() {
+        let none = Bookmarks::load_from("/nonexistent".into());
+        assert!(is_start_page(&start_page(&none)));
+        assert!(!is_start_page("data:text/html,<title>cellsurf</title>"));
+    }
+
+    #[test]
+    fn a_site_is_scheme_host_and_port() {
+        assert_eq!(site("https://a.example:8443/x/y"), "https://a.example:8443");
+        assert_eq!(site("https://a.example"), "https://a.example");
+    }
+}

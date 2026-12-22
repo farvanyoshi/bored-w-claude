@@ -52,7 +52,10 @@ pub struct Bookmarks {
 
 impl Bookmarks {
     pub fn load() -> Bookmarks {
-        let path = data_dir().join("bookmarks");
+        Bookmarks::load_from(data_dir().join("bookmarks"))
+    }
+
+    pub fn load_from(path: PathBuf) -> Bookmarks {
         Bookmarks {
             items: read_entries(&path),
             path,
@@ -60,7 +63,6 @@ impl Bookmarks {
     }
 
     fn save(&self) {
-        let _ = fs::create_dir_all(data_dir());
         let body: String = self
             .items
             .iter()
@@ -92,26 +94,40 @@ impl Bookmarks {
     }
 }
 
+/// Addresses in the history, and the most of an address or title that is
+/// kept. Pages choose both, and can add an address a millisecond.
+const MAX_HISTORY: usize = 5000;
+const MAX_URL: usize = 2048;
+const MAX_TITLE: usize = 300;
+/// The file is written anew after growing by this much.
+const MAX_GROWTH: usize = 1 << 20;
+
 pub struct History {
     path: PathBuf,
     pub items: Vec<Entry>,
+    grown: usize,
 }
 
 impl History {
     pub fn load() -> History {
-        let path = data_dir().join("history");
+        History::open(data_dir().join("history"))
+    }
+
+    fn open(path: PathBuf) -> History {
         let mut items = read_entries(&path);
-        // newest last in the file; keep the most recent 5000
-        if items.len() > 5000 {
-            items.drain(..items.len() - 5000);
-        }
-        History { path, items }
+        // newest last in the file
+        items.drain(..items.len().saturating_sub(MAX_HISTORY));
+        let grown = 0;
+        History { path, items, grown }
     }
 
     pub fn record(&mut self, url: &str, title: &str) {
-        if url.is_empty() || url.starts_with("data:") || url == "about:blank" {
+        let skip = url.is_empty() || url.starts_with("data:") || url == "about:blank";
+        if skip || url.len() > MAX_URL {
             return;
         }
+        let title: String = title.chars().take(MAX_TITLE).collect();
+        let title = title.as_str();
         if let Some(last) = self.items.last_mut() {
             if last.url == url {
                 if !title.is_empty() && last.title != title {
@@ -125,11 +141,18 @@ impl History {
             url: url.into(),
             title: title.into(),
         });
+        if self.items.len() > 2 * MAX_HISTORY {
+            self.items.drain(..MAX_HISTORY);
+        }
         self.append(url, title);
     }
 
-    fn append(&self, url: &str, title: &str) {
-        let _ = fs::create_dir_all(data_dir());
+    fn append(&mut self, url: &str, title: &str) {
+        self.grown += url.len() + title.len() + 16;
+        if self.grown > MAX_GROWTH {
+            self.grown = 0;
+            self.compact();
+        }
         if let Ok(mut f) = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -140,6 +163,20 @@ impl History {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let _ = writeln!(f, "{ts}\t{}\t{}", clean(url), clean(title));
+        }
+    }
+
+    /// Cut the file down to the most recent entries. (Not to this run's:
+    /// another cellsurf may have added its own.)
+    fn compact(&self) {
+        let Ok(text) = fs::read_to_string(&self.path) else {
+            return;
+        };
+        let skip = text.lines().count().saturating_sub(MAX_HISTORY);
+        let kept: String = text.lines().skip(skip).flat_map(|l| [l, "\n"]).collect();
+        let tmp = self.path.with_extension("tmp");
+        if fs::write(&tmp, kept).is_ok() {
+            let _ = fs::rename(&tmp, &self.path);
         }
     }
 
@@ -200,5 +237,35 @@ impl Config {
     pub fn flag(&self, k: &str) -> Option<bool> {
         self.get(k)
             .map(|v| matches!(v, "1" | "true" | "yes" | "on"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `history.pushState` in a loop fills neither memory nor disk.
+    #[test]
+    fn the_history_has_limits() {
+        let path = std::env::temp_dir().join(format!("cellsurf-hist-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let mut h = History::open(path.clone());
+        h.record(
+            &format!("https://a.example/{}", "x".repeat(MAX_URL)),
+            "long",
+        );
+        assert!(h.items.is_empty());
+        for i in 0..3 * MAX_HISTORY {
+            let url = format!("https://a.example/{i}/{}", "x".repeat(500));
+            h.record(&url, &"t".repeat(10_000));
+        }
+        assert!(h.items.len() <= 2 * MAX_HISTORY);
+        let size = fs::metadata(&path).unwrap().len() as usize;
+        let line = 500 + MAX_TITLE + 50;
+        assert!(size < MAX_HISTORY * line + 2 * MAX_GROWTH, "{size}");
+        let again = History::open(path.clone());
+        assert_eq!(again.items.len(), MAX_HISTORY);
+        assert_eq!(again.items.last(), h.items.last());
+        fs::remove_file(&path).unwrap();
     }
 }
