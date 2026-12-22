@@ -14,6 +14,7 @@ on:
       - crates/cellsurf/src/main.rs
       - crates/cs-codec/src/bzip2.rs
       - crates/cs-codec/src/tar.rs
+      - crates/cs-term/src/tty.rs
   pull_request:
     paths: *paths
   workflow_dispatch:
@@ -48,15 +49,10 @@ jobs:
           certs='apt-get update -q && apt-get install -y -q ca-certificates &&'
           check ubuntu:24.04 "$certs"
           check debian:12 "$certs"
-      - name: TEMPORARY other distributions
+      - name: TEMPORARY openSUSE
         if: matrix.arch == 'x86-64'
         continue-on-error: true
-        run: |
-          for i in fedora:43 opensuse/leap:15.6 archlinux:latest; do
-            pre=; [ $i != archlinux:latest ] || pre='pacman -Sy > /dev/null;'
-            docker run --rm -v "$PWD:/src:ro" $i bash -c "$pre /src/tools/clean-check.sh /src/target/release/cellsurf" > ${i%%[/:]*}.log 2>&1 &
-          done
-          wait; tail -n 25 fedora.log opensuse.log archlinux.log
+        run: docker run --rm -v "$PWD:/src:ro" opensuse/leap:15.6 bash -c "/src/tools/clean-check.sh /src/target/release/cellsurf" 2>&1 | cut -c1-200
 
   macos:
     name: clean macOS
@@ -71,10 +67,10 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo build --release
       - run: tools/clean-check.sh target/release/cellsurf
-      - name: TEMPORARY e2e
-        if: matrix.runner == 'macos-15'
-        continue-on-error: true
-        timeout-minutes: 8
-        run: cargo run --release -- --install-chromium && cargo test --release -p cellsurf --test e2e -- --nocapture
+      - name: End-to-end tests, the Chromium ones included
+        timeout-minutes: 12
+        run: |
+          cargo run --release -- --install-chromium
+          for i in 1 2 3; do cargo test --release -p cellsurf --test e2e; done # TEMPORARY loop
         env:
           CELLSURF_E2E_CEF: 1

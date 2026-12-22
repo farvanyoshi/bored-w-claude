@@ -34,7 +34,7 @@ fn install_command(os_release: &str) -> Option<String> {
          libxcomposite libxdamage libxfixes libxrandr pango cairo"
     } else if is(&["suse", "opensuse"]) {
         "sudo zypper install -y mozilla-nss libatk-bridge-2_0-0 libcups2 libasound2 libgbm1 \
-         libxkbcommon0 libXcomposite1 libXdamage1 libXfixes3 libXrandr2 libpango-1_0-0 libcairo2"
+         libxkbcommon0 libXcomposite1 libXdamage1 libXfixes3 libXrandr2 libpango-1_0-0 libcairo2 dejavu-fonts"
     } else {
         return None;
     };

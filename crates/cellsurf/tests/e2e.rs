@@ -56,6 +56,9 @@ impl Term {
         home: &std::path::Path,
         env: &[(&str, &str)],
     ) -> Term {
+        // openpty isn't thread-safe on macOS
+        static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
         let mut master: RawFd = -1;
         let mut slave: RawFd = -1;
         let mut ws = libc::winsize {
@@ -108,6 +111,7 @@ impl Term {
         }
         let child = cmd.spawn().expect("spawn cellsurf");
         unsafe { libc::close(slave) };
+        drop(opening);
         Term {
             master: unsafe { std::fs::File::from_raw_fd(master) },
             child,
@@ -268,7 +272,8 @@ impl Term {
 impl Drop for Term {
     fn drop(&mut self) {
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        // on macOS a process doesn't end before its output has been read
+        self.wait_exit(Duration::from_secs(5));
     }
 }
 
