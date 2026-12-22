@@ -24,6 +24,7 @@ mod innertext;
 pub(crate) mod modules;
 mod natives;
 mod net;
+mod ranges;
 mod requests;
 mod store;
 mod svg_dom;
@@ -61,6 +62,8 @@ const CANVAS_JS: &str = include_str!("canvas.js");
 const STREAMS_JS: &str = include_str!("streams.js");
 const FRAMES_JS: &str = include_str!("frames.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
+const RANGE_JS: &str = include_str!("range.js");
+const EDIT_JS: &str = include_str!("edit.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -126,6 +129,8 @@ pub(crate) enum Action {
         submitter: Option<NodeId>,
     },
     Alert(String),
+    /// Put text on the clipboard.
+    Copy(String),
     OpenTab(String),
     /// Navigate another window of the tab.
     Window {
@@ -239,6 +244,12 @@ struct Hooks {
     wheel: ObjRef,
     /// `(target, data, inputType) -> undefined`
     input: ObjRef,
+    /// `(target, type, data) -> done` a change to editable content: with
+    /// its `beforeinput` and `input`
+    edit: ObjRef,
+    /// `(target, type, text) -> text | null` a `copy`, `cut` or `paste`
+    /// event; null unless a listener canceled it
+    clipboard: ObjRef,
     /// `(form, submitter) -> notCanceled`
     submit: ObjRef,
     /// `(code) -> value` for `javascript:` URLs
@@ -317,7 +328,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{FRAMES_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{FRAMES_JS}\n{RANGE_JS}\n{EDIT_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -424,6 +435,8 @@ impl Js {
             simple: get("simple")?,
             wheel: get("wheel")?,
             input: get("input")?,
+            edit: get("edit")?,
+            clipboard: get("clipboard")?,
             submit: get("submit")?,
             js_url: get("jsUrl")?,
             popstate: get("popstate")?,
@@ -786,6 +799,29 @@ impl Js {
         let d = data.map(Value::str).unwrap_or(Value::Null);
         let f = Value::Obj(self.hooks.input);
         self.call_hook(f, &[t, d, Value::str(input_type)], "input");
+    }
+
+    /// Change editable content as the user asked; false when a listener
+    /// prevented it.
+    pub fn edit(&mut self, target: NodeId, input_type: &str, data: Option<&str>) -> bool {
+        let t = self.node(Some(target));
+        let d = data.map(Value::str).unwrap_or(Value::Null);
+        let f = Value::Obj(self.hooks.edit);
+        !matches!(
+            self.call_hook(f, &[t, Value::str(input_type), d], "input"),
+            Some(Value::Bool(false))
+        )
+    }
+
+    /// The `copy`, `cut` or `paste` event `ty` on `target` with `text`. None
+    /// when no listener canceled it; else the text a listener put there.
+    pub fn clipboard(&mut self, target: Option<NodeId>, ty: &str, text: &str) -> Option<String> {
+        let t = self.node(target);
+        let f = Value::Obj(self.hooks.clipboard);
+        match self.call_hook(f, &[t, Value::str(ty), Value::str(text)], ty) {
+            Some(Value::Str(s)) => Some(s.to_rust()),
+            _ => None,
+        }
     }
 
     /// The `submit` event; false when a listener prevented submission.

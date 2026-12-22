@@ -7,6 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod range;
+pub use range::{byte_at, utf16_len, LiveRange, Point, Selection};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
 
@@ -93,6 +96,11 @@ pub struct Document {
     pub template_contents: HashMap<NodeId, NodeId>,
     /// Custom elements that have been upgraded (see [`Document::is_defined`]).
     defined: HashSet<NodeId>,
+    ranges: range::Ranges,
+    /// What is selected, by the user or a script.
+    pub selection: Option<Selection>,
+    /// `document.designMode`: all of it can be edited.
+    pub design_mode: bool,
 }
 
 impl Default for Document {
@@ -126,6 +134,9 @@ impl Document {
             checked: HashMap::new(),
             template_contents: HashMap::new(),
             defined: HashSet::new(),
+            ranges: Default::default(),
+            selection: None,
+            design_mode: false,
         }
     }
 
@@ -301,8 +312,11 @@ impl Document {
 
     pub fn set_text(&mut self, id: NodeId, text: &str) {
         if let NodeData::Text(t) | NodeData::Comment(t) = &mut self.nodes[id.index()].data {
-            *t = text.to_string();
+            let old = std::mem::replace(t, text.to_string());
             self.version += 1;
+            if self.ranges.any() {
+                self.ranges_replaced(id, 0, utf16_len(&old), utf16_len(text));
+            }
         }
     }
 
@@ -324,6 +338,7 @@ impl Document {
             (n.parent, n.prev_sibling, n.next_sibling)
         };
         let Some(p) = parent else { return };
+        self.ranges_removing(p, id);
         match prev {
             Some(pv) => self.nodes[pv.index()].next_sibling = next,
             None => self.nodes[p.index()].first_child = next,
@@ -389,6 +404,7 @@ impl Document {
             }
         }
         self.version += 1;
+        self.ranges_inserted(parent, child);
     }
 
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) {

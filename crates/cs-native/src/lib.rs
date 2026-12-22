@@ -18,6 +18,7 @@ mod images;
 mod js;
 mod origin;
 mod page;
+mod selection;
 mod storage;
 mod tab;
 #[cfg(test)]
