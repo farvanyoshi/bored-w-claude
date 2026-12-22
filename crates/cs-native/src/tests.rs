@@ -3450,6 +3450,25 @@ document.getElementById('r').addEventListener('click', () => log.push('r'));</sc
     assert_eq!(h.js("log.join()"), "r");
 }
 
+/// Where the page has no box (below a short body, or outside the window
+/// during a drag), pointer events go to the root element.
+#[test]
+fn pointer_events_off_every_box_reach_the_root_element() {
+    let mut h = H::open(&[(
+        "a.html",
+        "<style>body{margin:0;height:20px}</style><script>var log=[];\
+         for (const t of ['mousedown','mousemove','mouseup','click'])\
+           document.addEventListener(t, e => log.push(t + ':' + e.target.localName))</script>",
+    )]);
+    h.mouse(MouseKind::Down(MouseButton::Left), 50.0, 300.0, 1);
+    h.mouse(MouseKind::Move, 50.0, -40.0, 1);
+    h.mouse(MouseKind::Up(MouseButton::Left), 50.0, 300.0, 1);
+    assert_eq!(
+        h.js("log.join()"),
+        "mousedown:html,mousemove:html,mouseup:html,click:html"
+    );
+}
+
 /// Inner scrolling: the wheel scrolls the innermost scroll container under
 /// the pointer until it can't move, then the page; scripts read and set the
 /// offsets; the content is painted and hit-tested where it scrolled to; the

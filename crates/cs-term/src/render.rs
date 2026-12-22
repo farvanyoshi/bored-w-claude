@@ -8,7 +8,9 @@
 //!
 //! For Sixel, tile heights are chosen so every tile edge falls on a
 //! 6-pixel band boundary: `k = 6 / gcd(cell_h, 6)` rows makes `k·cell_h`
-//! a multiple of 6.
+//! a multiple of 6. The last row of tiles overlaps the one above it if it
+//! must: Konsole rounds an image's height up to whole bands, and would
+//! scroll the screen for one that reaches into the status line.
 //!
 //! With Kitty graphics the terminal keeps every tile as an image (one id
 //! per tile slot) on a layer under text cells that have a background.
@@ -44,10 +46,14 @@ pub struct RenderConfig {
     pub color_registers: u32,
     /// Worker threads for encoding (0 = automatic).
     pub threads: usize,
-    /// Wrap image sequences for tmux passthrough.
-    pub tmux: bool,
+    /// Send image sequences through tmux's passthrough; the pane's top left
+    /// cell in the outer terminal, where Sixel and iTerm2 images go.
+    pub tmux: Option<(u32, u32)>,
     /// Kitty: virtual placements drawn with Unicode placeholder text.
     pub kitty_placeholders: bool,
+    /// Kitty: images survive text drawn over them
+    /// ([`crate::Caps::kitty_keeps_covered`]).
+    pub kitty_keeps_covered: bool,
 }
 
 impl RenderConfig {
@@ -114,35 +120,43 @@ impl Renderer {
         let mut row = 0;
         while row < cfg.rows {
             let rows = th.min(cfg.rows - row);
+            let (row0, rows) = match cfg.protocol {
+                Protocol::Sixel => {
+                    let k = 6 / gcd(cfg.cell_h.max(1), 6);
+                    let whole = rows.next_multiple_of(k).min(cfg.rows);
+                    (row + rows - whole, whole)
+                }
+                _ => (row, rows),
+            };
             let mut col = 0;
             while col < cfg.cols {
                 let cols = tw.min(cfg.cols - col);
                 tiles.push(Tile {
                     col,
-                    row,
+                    row: row0,
                     cols,
                     rows,
                     px: Rect::new(
                         (col * cfg.cell_w) as i32,
-                        (row * cfg.cell_h) as i32,
+                        (row0 * cfg.cell_h) as i32,
                         (cols * cfg.cell_w) as i32,
                         (rows * cfg.cell_h) as i32,
                     ),
                 });
                 col += cols;
             }
-            row += rows;
+            row = row0 + rows;
         }
         let n = tiles.len();
         Renderer {
             sixel: SixelEncoder::new(cfg.color_registers.max(2), cfg.dither),
             iterm: Iterm2Encoder {
                 level: 1,
-                tmux: cfg.tmux,
+                tmux: false, // the renderer wraps it with its position
             },
             kitty: KittyEncoder {
                 level: 1,
-                tmux: cfg.tmux,
+                tmux: cfg.tmux.is_some(),
                 placeholders: cfg.kitty_placeholders,
             },
             tile_cols: cfg.cols.div_ceil(tw.max(1)),
@@ -189,11 +203,12 @@ impl Renderer {
     pub fn invalidate_cells(&mut self, col: u32, row: u32, cols: u32, rows: u32) {
         let r = Rect::new(col as i32, row as i32, cols as i32, rows as i32)
             .translate(-(self.cfg.origin_col as i32), -(self.cfg.origin_row as i32));
-        let kitty = self.cfg.protocol == Protocol::Kitty;
+        let kept = self.cfg.protocol == Protocol::Kitty
+            && (self.cfg.kitty_keeps_covered || self.cfg.kitty_placeholders);
         for (i, t) in self.tiles.iter().enumerate() {
             let tr = Rect::new(t.col as i32, t.row as i32, t.cols as i32, t.rows as i32);
             if tr.intersects(&r) {
-                if kitty && self.valid[i] {
+                if kept && self.valid[i] {
                     self.restore[i] = true;
                 } else {
                     self.valid[i] = false;
@@ -267,13 +282,22 @@ impl Renderer {
             let row = self.cfg.origin_row + t.row + 1;
             let col = self.cfg.origin_col + t.col + 1;
             match self.cfg.protocol {
-                Protocol::Sixel => {
-                    buf.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
-                    self.sixel.encode(frame, t.px, scratch, &mut buf);
-                }
-                Protocol::Iterm2 => {
-                    buf.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
-                    self.iterm.encode(frame, t.px, t.cols, t.rows, &mut buf);
+                Protocol::Sixel | Protocol::Iterm2 => {
+                    // tmux doesn't move the outer cursor for a passthrough:
+                    // the position goes inside. Its own cells are blanked.
+                    let (left, top) = self.cfg.tmux.unwrap_or_default();
+                    let mut seq = format!("\x1b[{};{}H", top + row, left + col).into_bytes();
+                    if self.cfg.protocol == Protocol::Sixel {
+                        self.sixel.encode(frame, t.px, scratch, &mut seq);
+                    } else {
+                        self.iterm.encode(frame, t.px, t.cols, t.rows, &mut seq);
+                    }
+                    if self.cfg.tmux.is_some() {
+                        erase_cells(&mut buf, row, col, t.cols, t.rows);
+                        crate::tmux::wrap(&seq, &mut buf);
+                    } else {
+                        buf = seq;
+                    }
                 }
                 Protocol::Kitty => {
                     let id = kitty::tile_id(i);
@@ -402,8 +426,9 @@ mod tests {
             dither: true,
             color_registers: 256,
             threads: 2,
-            tmux: false,
+            tmux: None,
             kitty_placeholders: false,
+            kitty_keeps_covered: true,
         }
     }
 
@@ -412,9 +437,11 @@ mod tests {
         for ch in 8..40 {
             let r = Renderer::new(cfg(Protocol::Sixel, 9, ch));
             for t in &r.tiles {
-                // every tile except the last row starts on a 6px boundary
-                assert_eq!(t.px.y % 6, 0, "cell_h {ch} tile {:?}", t.px);
+                assert_eq!(t.px.h % 6, 0, "cell_h {ch} tile {:?}", t.px);
+                assert!(t.row + t.rows <= 12);
             }
+            let last = r.tiles.last().unwrap();
+            assert_eq!(last.row + last.rows, 12, "cell_h {ch}: down to the end");
         }
     }
 
@@ -536,6 +563,60 @@ mod tests {
                 "placeholders={placeholders}: page visible again"
             );
             assert!(!vs.row_text(3).contains("menu"));
+        }
+    }
+
+    /// The page stays visible right of a menu that covers part of a tile.
+    #[test]
+    fn placeholders_right_of_an_overlay_keep_their_image() {
+        let mut c = cfg(Protocol::Kitty, 10, 20);
+        c.kitty_placeholders = true;
+        let (w, h) = c.viewport_px();
+        let f = Frame::filled(w, h, [200, 0, 0, 255]);
+        let mut out = Vec::new();
+        Renderer::new(c).render(&f, &[f.bounds()], &mut out);
+        overlay(&mut out, 3, 5, 4, 1);
+        let mut vs = VirtualScreen::new(40, 14, 10, 20);
+        vs.feed(&out);
+        assert_eq!(vs.pixel(85, 65), [0, 200, 0, 255], "menu");
+        assert_eq!(vs.pixel(95, 65), [200, 0, 0, 255], "right of it");
+    }
+
+    /// WezTerm keeps images in the cells text overwrites.
+    #[test]
+    fn covered_kitty_tiles_are_resent_where_text_destroys_them() {
+        let mut c = cfg(Protocol::Kitty, 10, 20);
+        c.kitty_keeps_covered = false;
+        let (w, h) = c.viewport_px();
+        let mut r = Renderer::new(c);
+        let f = Frame::filled(w, h, [200, 0, 0, 255]);
+        r.render(&f, &[f.bounds()], &mut Vec::new());
+        r.invalidate_cells(5, 3, 4, 1);
+        let s = r.render(&f, &[], &mut Vec::new());
+        assert_eq!((s.tiles_encoded, s.tiles_restored), (1, 0));
+    }
+
+    /// Sixel and iTerm2 images go around tmux, to where its pane is.
+    #[test]
+    fn tmux_passthrough_places_images_at_the_pane() {
+        for proto in [Protocol::Sixel, Protocol::Iterm2] {
+            let mut c = cfg(proto, 10, 20);
+            c.tmux = Some((3, 2));
+            (c.cols, c.rows) = (12, 3);
+            let (w, h) = c.viewport_px();
+            let f = Frame::filled(w, h, [255, 0, 0, 255]);
+            let mut out = Vec::new();
+            Renderer::new(c).render(&f, &[f.bounds()], &mut out);
+            assert!(out.starts_with(b"\x1b[0m\x1b[2;1H\x1b["), "cells blanked");
+            // one tile: the rest is what the outer terminal gets
+            let at = out.windows(7).position(|w| w == b"\x1bPtmux;").unwrap();
+            let seen = crate::tmux::unwrap_all(&out[at..]);
+            let mut vs = VirtualScreen::new(50, 20, 10, 20);
+            vs.feed(&seen);
+            // origin row 1 + pane row 2, pane column 3
+            assert_eq!(vs.pixel(31, 61), [255, 0, 0, 255], "{proto:?}");
+            assert_eq!(vs.pixel(29, 61)[3], 0, "{proto:?}: left of the pane");
+            assert_eq!(vs.pixel(31, 59)[3], 0, "{proto:?}: above the viewport");
         }
     }
 
