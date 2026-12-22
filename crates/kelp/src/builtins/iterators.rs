@@ -2,7 +2,8 @@
 
 use crate::object::*;
 use crate::value::*;
-use crate::vm::{Call, JsResult, ResumeMode, Vm};
+use crate::builtins::function::dynamic_function;
+use crate::vm::{Call, JsResult, NativeFn, ResumeMode, Vm};
 
 impl Vm {
     /// CreateIterResultObject.
@@ -264,43 +265,46 @@ pub fn install(vm: &mut Vm) {
         .props
         .insert(pk, Prop::data(Value::Obj(agp), CONFIGURABLE));
     vm.to_string_tag(agfp, "AsyncGeneratorFunction");
-    // %AsyncGeneratorFunction%: its prototype is agfp, which points back
-    // to it; the generator prototype points back to agfp
-    let agf = vm.make_ctor(
-        "AsyncGeneratorFunction",
-        1,
-        async_generator_function_ctor,
-        agfp,
-    );
-    let fc = vm.realm.function_ctor;
-    vm.heap.get_mut(agf).proto = Some(fc);
+    // the constructors behind `function*`, `async function` and
+    // `async function*`: each one's prototype points back to it, and the
+    // two generator prototypes point back to their functions' prototype
     let ck = vm.names.constructor.clone();
-    vm.heap
-        .get_mut(agfp)
-        .props
-        .insert(ck.clone(), Prop::data(Value::Obj(agf), CONFIGURABLE));
-    vm.heap
-        .get_mut(agp)
-        .props
-        .insert(ck, Prop::data(Value::Obj(agfp), CONFIGURABLE));
+    let fc = vm.realm.function_ctor;
+    let ctors: [(&str, NativeFn, ObjRef, Option<ObjRef>); 3] = [
+        ("GeneratorFunction", generator_function_ctor, gfp, Some(gp)),
+        ("AsyncFunction", async_function_ctor, afp, None),
+        (
+            "AsyncGeneratorFunction",
+            async_generator_function_ctor,
+            agfp,
+            Some(agp),
+        ),
+    ];
+    for (name, f, proto, instances) in ctors {
+        let ctor = vm.make_ctor(name, 1, f, proto);
+        vm.heap.get_mut(ctor).proto = Some(fc);
+        let back = |v| Prop::data(Value::Obj(v), CONFIGURABLE);
+        vm.heap
+            .get_mut(proto)
+            .props
+            .insert(ck.clone(), back(ctor));
+        if let Some(i) = instances {
+            vm.heap.get_mut(i).props.insert(ck.clone(), back(proto));
+        }
+    }
 }
 
-/// `new AsyncGeneratorFunction(...params, body)`.
+fn generator_function_ctor(vm: &mut Vm, c: &Call) -> JsResult {
+    let proto = vm.realm.generator_function_proto;
+    dynamic_function(vm, c, "function*", proto)
+}
+
+fn async_function_ctor(vm: &mut Vm, c: &Call) -> JsResult {
+    let proto = vm.realm.async_function_proto;
+    dynamic_function(vm, c, "async function", proto)
+}
+
 fn async_generator_function_ctor(vm: &mut Vm, c: &Call) -> JsResult {
-    let n = c.args.len();
-    let mut params = Vec::new();
-    for a in c.args.iter().take(n.saturating_sub(1)) {
-        params.push(vm.to_string(a)?.to_rust());
-    }
-    let body = if n > 0 {
-        vm.to_string(&c.args[n - 1])?.to_rust()
-    } else {
-        String::new()
-    };
-    let src = format!(
-        "(async function* anonymous({}\n) {{\n{}\n}})",
-        params.join(","),
-        body
-    );
-    vm.eval_script(&src, "AsyncGeneratorFunction", true)
+    let proto = vm.realm.async_generator_function_proto;
+    dynamic_function(vm, c, "async function*", proto)
 }

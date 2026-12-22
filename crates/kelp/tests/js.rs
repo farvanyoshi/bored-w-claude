@@ -121,6 +121,7 @@ js_tests!(
     iterator_helpers,
     early_errors,
     arguments_binding,
+    function_ctors,
 );
 
 /// Every native that builds a string keeps to the VM's length limit

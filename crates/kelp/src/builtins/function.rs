@@ -1,26 +1,72 @@
 //! Function constructor and Function.prototype.
 
+use std::rc::Rc;
+
+use crate::ast::{Expr, Program, Stmt};
 use crate::object::*;
 use crate::value::*;
-use crate::vm::{Call, JsResult, Vm};
+use crate::vm::{Call, ErrKind, JsResult, Vm};
 
 fn function_ctor(vm: &mut Vm, c: &Call) -> JsResult {
+    let proto = vm.realm.function_proto;
+    dynamic_function(vm, c, "function", proto)
+}
+
+/// Is `src` a single parenthesized function and nothing else? (The
+/// parameters and the body are each checked alone, so that neither can
+/// close the other's brackets or comments.)
+fn parse_dynamic(vm: &mut Vm, src: &str) -> Result<Program, Value> {
+    let mut prog = match crate::parser::parse(src) {
+        Ok(p) => p,
+        Err(e) => {
+            return vm.throw(
+                ErrKind::Syntax,
+                format!("{} (Function:{}:{})", e.msg, e.line, e.col),
+            )
+        }
+    };
+    let end = src.chars().count() - 1;
+    if let [Stmt::Expr(Expr::Paren(x), _)] = &mut prog.body[..] {
+        if let Expr::Function(f) = &mut **x {
+            if let Some(f) = Rc::get_mut(f).filter(|f| f.span == (1, end)) {
+                // `anonymous` is only the name, not a binding
+                f.named_expr = false;
+                return Ok(prog);
+            }
+        }
+    }
+    vm.throw(ErrKind::Syntax, "Invalid function source")
+}
+
+/// CreateDynamicFunction: `Function`, `GeneratorFunction`,
+/// `AsyncFunction` and `AsyncGeneratorFunction`.
+pub fn dynamic_function(vm: &mut Vm, c: &Call, keyword: &str, fallback: ObjRef) -> JsResult {
     let n = c.args.len();
     let mut params = Vec::new();
     for a in c.args.iter().take(n.saturating_sub(1)) {
         params.push(vm.to_string(a)?.to_rust());
     }
+    let params = params.join(",");
     let body = if n > 0 {
         vm.to_string(&c.args[n - 1])?.to_rust()
     } else {
         String::new()
     };
-    let src = format!(
-        "(function anonymous({}\n) {{\n{}\n}})",
-        params.join(","),
-        body
-    );
-    vm.eval_script(&src, "Function", true)
+    let src = |p: &str, b: &str| format!("({keyword} anonymous({p}\n) {{\n{b}\n}})");
+    parse_dynamic(vm, &src(&params, ""))?;
+    parse_dynamic(vm, &src("", &body))?;
+    let prog = parse_dynamic(vm, &src(&params, &body))?;
+    let code = match crate::compiler::compile_program(&prog, "Function", true) {
+        Ok(code) => code,
+        Err(e) => return vm.throw(ErrKind::Syntax, format!("{} (Function:{})", e.msg, e.line)),
+    };
+    let f = vm.run_code(code)?;
+    if let (Some(nt), Value::Obj(o)) = (c.new_target, &f) {
+        let o = *o;
+        let proto = vm.proto_from_ctor(nt, fallback)?;
+        vm.heap.get_mut(o).proto = Some(proto);
+    }
+    Ok(f)
 }
 
 fn this_callable(vm: &mut Vm, c: &Call, what: &str) -> Result<(), Value> {

@@ -1476,14 +1476,16 @@ impl Parser {
             if self.eat(";")? {
                 continue;
             }
-            let mstart = self.tok.start;
-            let mline = self.tok.line;
+            let mut mstart = self.tok.start;
+            let mut mline = self.tok.line;
             let mut is_static = false;
             if self.is_name("static") {
                 let p = self.peek()?;
                 if !matches!(p.t, T::P("(") | T::P("=") | T::P(";") | T::P("}")) {
                     self.bump()?;
                     is_static = true;
+                    // `static` is not part of the method's source text
+                    (mstart, mline) = (self.tok.start, self.tok.line);
                     if self.is("{") {
                         // static initialization block
                         let save_ctx = self.ctx;
