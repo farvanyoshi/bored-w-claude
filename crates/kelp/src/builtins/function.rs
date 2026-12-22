@@ -125,9 +125,13 @@ fn bind(vm: &mut Vm, c: &Call) -> JsResult {
         Value::Str(s) => s.to_rust(),
         _ => String::new(),
     };
-    let tlen = match vm.get_prop(target, &lk, &c.this)? {
-        Value::Num(n) => n,
-        _ => 0.0,
+    // only an own `length` counts, truncated to an integer
+    let tlen = match vm.get_own_checked(target, &lk)? {
+        Some(_) => match vm.get_prop(target, &lk, &c.this)? {
+            Value::Num(n) if !n.is_nan() => n.trunc(),
+            _ => 0.0,
+        },
+        None => 0.0,
     };
     let len = (tlen - bound_args.len() as f64).max(0.0);
     let o = vm.alloc(Object::new(

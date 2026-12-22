@@ -634,7 +634,7 @@ impl Lexer {
                 self.pos += 1;
                 return Ok(T::Template {
                     cooked: valid.then(|| cooked.into()),
-                    raw: raw.replace("\r\n", "\n").into(),
+                    raw: raw.replace("\r\n", "\n").replace('\r', "\n").into(),
                     tail: true,
                 });
             }
@@ -643,7 +643,7 @@ impl Lexer {
                 self.pos += 2;
                 return Ok(T::Template {
                     cooked: valid.then(|| cooked.into()),
-                    raw: raw.replace("\r\n", "\n").into(),
+                    raw: raw.replace("\r\n", "\n").replace('\r', "\n").into(),
                     tail: false,
                 });
             }

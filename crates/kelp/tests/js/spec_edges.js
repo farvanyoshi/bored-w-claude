@@ -382,3 +382,7 @@ test("Object.keys lists lazily created function keys before later keys", () => {
   const d = function (a) { delete arguments[0]; arguments[0] = 3; return a; };
   if (d(1) !== 1) throw new Error("delete unmaps");
 }
+
+if (eval("String.raw`a\rb`") !== "a\nb") throw new Error("CR in template");
+if (Math.round(-9007199254740991) !== -9007199254740991 || Math.round(2.5) !== 3 || Math.round(-2.5) !== -2) throw new Error("round");
+{ function f() {} Object.defineProperty(f, "length", { value: 3.7 }); if (f.bind().length !== 3) throw new Error("bind length"); }

@@ -58,13 +58,16 @@ unary!(round, |x| {
     if !x.is_finite() || x == 0.0 {
         return x;
     }
-    if x > 0.0 && x < 0.5 {
-        return 0.0;
-    }
     if (-0.5..0.0).contains(&x) {
         return -0.0;
     }
-    (x + 0.5).floor()
+    // adding 0.5 first would round, past 2^52
+    let f = x.floor();
+    if x - f >= 0.5 {
+        f + 1.0
+    } else {
+        f
+    }
 });
 unary!(clz32, |x| {
     let n = crate::conv::f64_to_int32(x) as u32;
