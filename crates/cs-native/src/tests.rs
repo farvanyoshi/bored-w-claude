@@ -16,6 +16,7 @@ use cs_api::{
 use crate::tab::TabCore;
 use crate::{NativeEngine, NativeOptions, NativeTab};
 
+mod canvas;
 mod components;
 
 struct H {

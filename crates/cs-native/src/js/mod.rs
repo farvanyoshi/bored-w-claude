@@ -16,6 +16,7 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
+pub(crate) mod canvas;
 mod custom;
 pub(crate) mod geometry;
 mod innertext;
@@ -54,6 +55,7 @@ const MAX_TIMERS_PER_PUMP: usize = 64;
 
 const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
+const CANVAS_JS: &str = include_str!("canvas.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -277,12 +279,14 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         if let Some(code) = c.borrow().as_ref() {
             return Ok(code.clone());
         }
-        // dom.js is one function expression and net.js one function
-        // declaration; wrapped together, dom.js can call `installNet` and
-        // nothing becomes a global of the page. The prefix shares dom.js's
-        // first line (a comment), so its line numbers stay exact; net.js
-        // lines follow after dom.js's.
-        let source = format!("(function () {{ const dom = {DOM_JS}\n{NET_JS}\nreturn dom; }})()");
+        // dom.js is one function expression, net.js and canvas.js one
+        // function declaration each; wrapped together, dom.js can call
+        // `installNet` and `installCanvas` and nothing becomes a global of
+        // the page. The prefix shares dom.js's first line (a comment), so
+        // its line numbers stay exact; the others' follow after dom.js's.
+        let source = format!(
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\nreturn dom; }})()"
+        );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
         let code = kelp::compiler::compile_program(&prog, "dom.js", true)

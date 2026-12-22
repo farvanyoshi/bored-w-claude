@@ -647,6 +647,17 @@ impl TabCore {
         }
     }
 
+    /// Fire `load` and `error` at images that finished.
+    pub(super) fn pump_images(&mut self) {
+        let done = self.page.as_mut().map(|p| p.take_image_events());
+        for (n, ok) in done.unwrap_or_default() {
+            let ty = if ok { "load" } else { "error" };
+            if self.js_wants(ty) {
+                self.js_task(|js| js.simple(Some(n), ty, false, false));
+            }
+        }
+    }
+
     /// What the page's geometry is now, once it is laid out.
     fn geometry(&self) -> Option<crate::js::geometry::Key> {
         let p = self.page.as_ref()?;
@@ -685,6 +696,9 @@ impl TabCore {
             .is_some_and(|p| !p.js_fetch_done.is_empty())
         {
             // a request was refused at once; its script is still to be told
+            return Some(Instant::now());
+        }
+        if self.page.as_ref().is_some_and(|p| p.image_events_due()) {
             return Some(Instant::now());
         }
         let frame = js.frames_pending.then(|| js.last_frame + FRAME);

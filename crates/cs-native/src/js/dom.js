@@ -2301,7 +2301,13 @@
     set height(v) { N.setAttr(this, "height", String(v | 0)); }
     get x() { const b = N.box(this); return b ? b[0] : 0; }
     get y() { const b = N.box(this); return b ? b[1] : 0; }
-    decode() { return Promise.resolve(); }
+    decode() {
+      return new Promise((resolve, reject) => {
+        const done = () => (this.naturalWidth ? resolve() : reject(domError("EncodingError", "The source image cannot be decoded.")));
+        if (this.complete) return done();
+        for (const t of ["load", "error"]) this.addEventListener(t, done, { once: true });
+      });
+    }
   });
   reflect(G.HTMLImageElement.prototype, [["src", "src", "url"], ["alt"], ["srcset"], ["sizes"], ["crossOrigin", "crossorigin"], ["useMap", "usemap"], ["isMap", "ismap", "bool"], ["loading", "loading", "enum", "eager"], ["decoding", "decoding", "enum", "auto"], ["referrerPolicy", "referrerpolicy"], ["fetchPriority", "fetchpriority", "enum", "auto"]]);
   G.Image = function Image(w, h) {
@@ -2599,13 +2605,7 @@
     get contentDocument() { return null; }
   });
   reflect(G.HTMLIFrameElement.prototype, [["src", "src", "url"], ["srcdoc"], ["name"], ["width"], ["height"], ["allow"], ["loading"], ["referrerPolicy", "referrerpolicy"], ["allowFullscreen", "allowfullscreen", "bool"]]);
-  html("HTMLCanvasElement", ["canvas"], HTMLElement, (B) => class extends B {
-    getContext() { return null; }
-    toDataURL() { return "data:,"; }
-    toBlob(cb) { G.setTimeout(() => cb(null), 0); }
-    captureStream() { throw domError("NotSupportedError", "Canvas is not supported by the native engine."); }
-  });
-  reflect(G.HTMLCanvasElement.prototype, [["width", "width", "int", 300], ["height", "height", "int", 150]]);
+  html("HTMLCanvasElement", ["canvas"]);
   const Media = html("HTMLMediaElement", [], HTMLElement, (B) => class extends B {
     play() { return Promise.reject(domError("NotSupportedError", "Media playback is not supported by the native engine.")); }
     pause() {}
@@ -4329,6 +4329,9 @@
   const net = installNet(N, G, { I, hidden, define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser });
   for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
   for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  // so does the canvas, in canvas.js
+  const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
+  for (const [k, v] of Object.entries(canvas)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
 
   N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);

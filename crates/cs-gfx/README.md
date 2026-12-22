@@ -1,6 +1,6 @@
 # cs-gfx: a small software 2D renderer
 
-A single file, `src/lib.rs`. A `Canvas` draws into a `cs_api::Frame`
+`src/lib.rs`: a `Canvas` draws into a `cs_api::Frame`
 (opaque RGBA8):
 - solid and alpha-blended rectangles with anti-aliased fractional edges;
 - rounded rectangles, CSS borders, linear gradients;
@@ -29,3 +29,14 @@ rule). It keeps the frame's alpha (source over), so a frame that starts
 transparent ends premultiplied (cs-paint's SVG images use this).
 `sample_stops` gives a gradient's colour at an offset (premultiplied
 interpolation).
+
+**The 2D canvas (`canvas2d.rs`, `canvas2d_paint.rs`)** has a compositor of
+its own, since its bitmap starts transparent and keeps its alpha. `Pixmap`
+holds premultiplied RGBA8. `Pixmap::composite` puts a `Paint` (a colour, a
+gradient or a sampled image, asked for a row at a time) through a `Cover` (a
+shape's coverage) and a `Clip`, with one of the 26 `BlendOp`s. A shape is
+rasterized only inside the clip, with the covered columns of each row, so the
+cost follows what shows and not the coordinates; one that would take more
+than `MAX_SHAPE_WORK` is not drawn. Whole-pixel rectangles and unscaled images take
+short cuts. A shrunk image is averaged over up to 8x8 samples per pixel,
+fewer when it covers a very large area.

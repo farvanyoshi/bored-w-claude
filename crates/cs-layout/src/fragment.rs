@@ -151,7 +151,7 @@ pub enum FragKind {
         node: NodeId,
     },
     Control(Control),
-    /// iframe/video/canvas/object: an empty replaced box.
+    /// iframe/video/object: an empty replaced box.
     Embed,
     /// An `<svg>`: what to draw inside its content box. Its shapes follow
     /// as `SvgShape` children.

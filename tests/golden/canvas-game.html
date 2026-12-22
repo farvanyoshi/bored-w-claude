@@ -1,0 +1,129 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>canvas game</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { margin: 0; background: #000 }
+  canvas { display: block; width: 400px; height: 300px; image-rendering: pixelated }
+</style>
+<canvas id="c" width="400" height="300"></canvas>
+<script>
+// one frame of a platform game: a parallax sky, tiles from a pattern,
+// sprites cut out of a sheet, flipped and turned, glowing particles, a
+// spotlight and a score
+const c = document.getElementById("c"), g = c.getContext("2d");
+
+// the sprite sheet is itself a canvas, drawn pixel by pixel
+const COLORS = { r: [20, 150, 140], b: [90, 50, 130], s: [250, 200, 150], k: [30, 20, 20], y: [250, 210, 50], g: [90, 170, 70], w: [255, 255, 255] };
+const HERO = ["..rrrr..", ".rrrrrr.", ".kssks..", ".ssssss.", "..bbbb..", ".rbbbbr.", "..b..b..", ".kk..kk."];
+const COIN = ["..yyyy..", ".yywwyy.", "yywyyyyy", "yywyyyyy", "yywyyyyy", "yywyyyyy", ".yyyyyy.", "..yyyy.."];
+const FOE = [".g....g.", "..gggg..", ".gwggwg.", ".gkggkg.", "gggggggg", "g.gggg.g", ".gg..gg.", "gg....gg"];
+const sheet = document.createElement("canvas");
+[sheet.width, sheet.height] = [24, 8];
+const sg = sheet.getContext("2d");
+[HERO, COIN, FOE].forEach((art, n) => {
+  const d = sg.createImageData(8, 8);
+  art.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (COLORS[ch]) d.data.set([...COLORS[ch], 255], (y * 8 + x) * 4);
+  }));
+  sg.putImageData(d, n * 8, 0);
+});
+
+// sky and hills
+const sky = g.createLinearGradient(0, 0, 0, 230);
+sky.addColorStop(0, "#1b2a6b");
+sky.addColorStop(0.6, "#6a4c93");
+sky.addColorStop(1, "#ff9e6d");
+g.fillStyle = sky;
+g.fillRect(0, 0, 400, 300);
+const sun = g.createRadialGradient(300, 90, 8, 300, 90, 60);
+sun.addColorStop(0, "#fff7d6");
+sun.addColorStop(0.3, "rgba(255, 220, 130, 0.8)");
+sun.addColorStop(1, "rgba(255, 220, 130, 0)");
+g.fillStyle = sun;
+g.fillRect(230, 20, 140, 140);
+for (const [color, base, size, step] of [["#4a3f6b", 210, 50, 90], ["#33304f", 235, 34, 60]]) {
+  g.fillStyle = color;
+  g.beginPath();
+  g.moveTo(0, 300);
+  for (let x = 0; x <= 400; x += step) g.quadraticCurveTo(x + step / 4, base - size * 2, x + step / 2, base), g.quadraticCurveTo(x + step * 0.75, base + size / 2, x + step, base);
+  g.lineTo(400, 300);
+  g.fill();
+}
+
+// the ground: a brick pattern
+const brick = document.createElement("canvas");
+[brick.width, brick.height] = [16, 16];
+const bg = brick.getContext("2d");
+bg.fillStyle = "#7a4a2b";
+bg.fillRect(0, 0, 16, 16);
+bg.fillStyle = "#9c6238";
+bg.fillRect(0, 1, 15, 6);
+bg.fillRect(0, 9, 7, 6);
+bg.fillRect(8, 9, 8, 6);
+g.fillStyle = g.createPattern(brick, "repeat");
+g.save();
+g.translate(0, 252);
+g.fillRect(0, 0, 400, 48);
+g.translate(150, -60);
+g.fillRect(0, 0, 96, 16);
+g.restore();
+
+// sprites, big and sharp
+g.imageSmoothingEnabled = false;
+g.drawImage(sheet, 0, 0, 8, 8, 60, 204, 48, 48);
+g.save();
+g.translate(300, 228);
+g.scale(-1, 1);
+g.drawImage(sheet, 16, 0, 8, 8, -24, -24, 48, 48);
+g.restore();
+for (let i = 0; i < 4; i++) {
+  g.save();
+  g.translate(162 + i * 24, 174);
+  g.rotate((i * Math.PI) / 12);
+  g.drawImage(sheet, 8, 0, 8, 8, -9, -9, 18, 18);
+  g.restore();
+}
+g.imageSmoothingEnabled = true;
+g.globalAlpha = 0.35;
+g.drawImage(sheet, 0, 0, 8, 8, 20, 204, 48, 48);
+g.globalAlpha = 1;
+
+// particles add up
+g.globalCompositeOperation = "lighter";
+for (let i = 0; i < 14; i++) {
+  const a = i * 2.4, r = 6 + i * 3;
+  g.fillStyle = "rgba(255, 120, 40, 0.5)";
+  g.beginPath();
+  g.arc(300 + Math.cos(a) * r, 200 + Math.sin(a) * r * 0.6, 7 - i * 0.35, 0, Math.PI * 2);
+  g.fill();
+}
+g.globalCompositeOperation = "source-over";
+
+// darkness with a hole around the hero
+const dark = new OffscreenCanvas(400, 300), dg = dark.getContext("2d");
+dg.fillStyle = "rgba(0, 0, 20, 0.55)";
+dg.fillRect(0, 0, 400, 300);
+const light = dg.createRadialGradient(84, 228, 20, 84, 228, 110);
+light.addColorStop(0, "#000");
+light.addColorStop(1, "transparent");
+dg.globalCompositeOperation = "destination-out";
+dg.fillStyle = light;
+dg.fillRect(0, 0, 400, 300);
+g.drawImage(dark, 0, 0);
+
+// the score, outlined
+g.font = "bold 20px DejaVu Sans, sans-serif";
+g.lineJoin = "round";
+g.lineWidth = 4;
+g.strokeStyle = "#000";
+g.fillStyle = "#ffe14d";
+g.textBaseline = "top";
+g.strokeText("SCORE 01250", 12, 10);
+g.fillText("SCORE 01250", 12, 10);
+g.textAlign = "right";
+g.shadowColor = "#f33";
+g.shadowBlur = 8;
+g.fillStyle = "#fff";
+g.fillText("♥♥♥", 388, 10);
+</script>
