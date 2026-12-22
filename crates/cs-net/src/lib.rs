@@ -10,19 +10,25 @@
 //! * [`charset`]: UTF-8 / UTF-16 / windows-1252 / ISO-8859-15 decoding and
 //!   sniffing
 //! * [`fetch`]: background worker pool
+//! * [`stream`]: responses whose body is read as it arrives
+//! * [`blob`]: what `blob:` URLs stand for
+//! * [`download`]: naming and writing downloaded files
 //!
 //! TLS is the one part delegated to a library (`rustls`); root
 //! certificates are loaded from the system bundle by [`tls`].
 
+pub mod blob;
 pub mod cache;
 pub mod charset;
 pub mod cookies;
 pub mod data;
+pub mod download;
 pub mod fetch;
 mod h2;
 pub mod hpack;
 pub mod http;
 pub mod proxy;
+pub mod stream;
 pub mod tls;
 pub mod url;
 

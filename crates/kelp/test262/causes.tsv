@@ -10,55 +10,36 @@
 # Plans: `next` = the kelp changes planned right after the audit work
 # (HANDOFF.md 4.7), `stage 7` = with Proxy, `later` =
 # real but small or low value, `won't fix` = a deliberate deviation.
-
 # ---- missing features
-
 # ---- Annex B
-annexB/language/global-code	*	Global declaration instantiation: redeclaration and non-definable globals	later	Scripts should fail up front when a declaration collides with a global `let` or a non-configurable property (indirect eval does).
-annexB/language/comments	*	HTML-like comments (`<!--`, `-->`) are not recognised	later
-annexB/language/expressions	*	Annex B: a call expression as an assignment target must be a runtime error, not a SyntaxError	later
-annexB/built-ins/RegExp	*	RegExp source escaping of lone surrogates	later
-
 # ---- RegExp
-
 # ---- function start-up
-tdz	*	No temporal dead zone (TDZ) errors	next	Left over: a `let` in a function body that redeclares a parameter is not an early error (parameters and the body share one scope for the `var`/`let` checks), the `this` of an arrow function created before `super()` returns, and a few `super` and namespace corners.
-
 # ---- statements and expressions
-language/arguments-object/mapped	*	Mapped `arguments` objects don't follow `defineProperty` changes	later
-language/expressions/compound-assignment	*	Compound assignment evaluates the target reference too late	later	`x op= y` must resolve where `x` lives before evaluating `y`.
-
 # ---- built-ins
-built-ins/Object/defineProperty	*	`Object.defineProperty` on array `length` and indices misses rules	later
-built-ins/Object/defineProperties	*	`Object.defineProperty` on array `length` and indices misses rules	later
-built-ins/Function/prototype/bind	*	`%ThrowTypeError%`: no poisoned `caller` / `arguments` on functions, no strict `arguments.callee`	later
-language/arguments-object	*	`arguments` object details (strict `callee`, property attributes)	later
-arguments-with-arguments	*	A parameter, function or `let` named `arguments` doesn't replace the arguments object	later
-built-ins/Function/prototype/toString	*	`Function.prototype.toString` source text is wrong for some class members and `new Function`	later
-built-ins/GeneratorFunction	*	Function constructor and instance details	later
-built-ins/AsyncFunction	*	Function constructor and instance details	later
 
-built-ins/Array	*	Arrays are dense: a length past 50,000,000 (up to 2^32 - 1) isn't supported; `sort` with holes and prototype accessors	later
-built-ins/RegExp	*	RegExp: a repeat count too large to unroll (`b{9007199254740991}`)	later
-built-ins/Object	*	Object static methods: key order and accessor side effects	later
-built-ins/String	*	String methods: argument coercion order and RegExp checks	later
-built-ins/Set	*	Set methods: set-like argument (`size`, `has`, `keys`) validation	later
-built-ins/FinalizationRegistry	*	WeakRef / FinalizationRegistry receiver checks	later
-built-ins/GeneratorPrototype	*	Function constructor and instance details	later
-built-ins/Date	*	Date parsing of extended years	later
-built-ins/	*	Other built-ins: one-off differences	later
-
-private	*	Classes: private methods and accessors are stored on the prototype, not installed per instance	later	Documented deviation since M6; breaks brand checks and ordering around `super()`.
-language/statements/class	*	Classes: definition errors, accessor and subclass details	later
-language/expressions/class	*	Classes: definition errors, accessor and subclass details	later
-language/computed-property-names/class	*	Classes: definition errors, accessor and subclass details	later
-language/expressions/super	*	`super` property access: evaluation order and null prototypes	later
-super-property	*	`super` property access: evaluation order and null prototypes	later
-language/global-code	*	Global declaration instantiation: redeclaration and non-definable globals	later	Scripts should fail up front when a declaration collides with a global `let` or a non-configurable property (indirect eval does).
-language/statements/variable	*	Strict-mode `eval` / `arguments` as names inside `eval(...)` strings	later
-language/statements/function	*	Strict-mode `eval` / `arguments` as names inside `eval(...)` strings	later
-language/module-code	*	Modules: namespace object internals and async evaluation order	later
-language/expressions/dynamic-import	*	Modules: namespace object internals and async evaluation order	later
-*	expected SyntaxError in the parse phase	Remaining early errors	later
-harness/	*	Harness self-tests that need a second realm or typed arrays	stage 7
-language/	*	Other language details: one-off differences	later
+built-ins/Array/	*	Arrays are dense: a length past 50,000,000 (up to 2^32 - 1) isn't supported	later
+built-ins/Object/defineProperty/	*	Arrays are dense: a length past 50,000,000 (up to 2^32 - 1) isn't supported	later
+built-ins/Object/defineProperties/	*	Arrays are dense: a length past 50,000,000 (up to 2^32 - 1) isn't supported	later
+harness/propertyhelper-verifywritable-array-length	*	Arrays are dense: a length past 50,000,000 (up to 2^32 - 1) isn't supported	later
+harness/	*	Harness-style tests that need a second realm	won't fix
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty	*	Harness-style tests that need a second realm	won't fix
+lexical-super-call-from-within-constructor	*	Arrow functions can't call `super()` for their constructor, or see the `this` it binds	later
+lexical-supercall-from-immediately	*	Arrow functions can't call `super()` for their constructor, or see the `this` it binds	later
+derived-class-return-override	*	Arrow functions can't call `super()` for their constructor, or see the `this` it binds	later
+constructor-this-tdz-during	*	Arrow functions can't call `super()` for their constructor, or see the `this` it binds	later
+fields-run-once-on-double-super	*	Arrow functions can't call `super()` for their constructor, or see the `this` it binds	later
+this-check-ordering	*	Arrow functions can't call `super()` for their constructor, or see the `this` it binds	later
+expressions/yield/star-	*	`yield*` reads `value` from unfinished inner results instead of passing them through	later
+RegExp-leading-escape-BMP	*	Lone surrogates in eval source (RegExp `source`)	later
+RegExp-trailing-escape-BMP	*	Lone surrogates in eval source (RegExp `source`)	later
+language/literals/regexp/	*	Lone surrogates in eval source (RegExp `source`)	later
+built-ins/RegExp/quantifier-integer-limit	*	RegExp: a repeat count too large to unroll (`b{9007199254740991}`)	later
+expressions/in/private-field-in	*	`#x in` precedence early errors	later
+default-constructor-spread-override	*	Class corners: field initializers, static blocks, default constructor spread	later
+static-init-scope-var-close	*	Class corners: field initializers, static blocks, default constructor spread	later
+super-access-to-tdz-binding	*	`super` on a module namespace in its dead zone	later
+built-ins/Function/internals/Construct/base-ctor-revoked-proxy	*	`new` through a revoked proxy doesn't throw	later
+destructuring/binding/keyed-destructuring	*	Reference resolution order corners	later
+assignment/fn-name-lhs-cover	*	Reference resolution order corners	later
+optional-call-preserves-this	*	`(a?.b)()` loses `this`	later
+assign-to-global-undefined	*	Reference resolution order corners	later

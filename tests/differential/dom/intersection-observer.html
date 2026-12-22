@@ -1,0 +1,58 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>intersection-observer</title>
+<style>body { margin: 0; height: 3000px; position: relative } .b { position: absolute; left: 0; width: 100px; height: 100px }
+#sc { position: absolute; left: 200px; top: 100px; width: 200px; height: 100px; overflow: auto; border: 5px solid; padding: 10px 10px 0 } #sc div { width: 50px; height: 50px }</style>
+<div id=in class=b style="top:10px"></div>
+<div id=half class=b style="top:550px"></div>
+<div id=edge class=b style="top:600px;left:200px"></div>
+<div id=below class=b style="top:650px"></div>
+<div id=far class=b style="top:2000px"></div>
+<div id=none class=b style="display:none"></div>
+<div id=zero style="position:absolute;top:20px;width:0;height:0"></div>
+<div id=fix class=b style="position:fixed;top:500px;left:500px;height:200px"></div>
+<div id=rot class=b style="left:600px;top:550px;transform:translateY(-100px) scale(2)"></div>
+<div id=sc><div id=s1></div><div id=s2 style="margin-top:30px"></div><div id=s3 style="margin-top:300px"></div></div>
+<span id=inl style="position:absolute;left:450px;top:20px"><i id=ital>text</i></span>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+const rect = (r) => r && [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100).join(',');
+const show = (e) => [e.target.id, e.isIntersecting, Math.round(e.intersectionRatio * 1000) / 1000, rect(e.boundingClientRect), rect(e.intersectionRect), rect(e.rootBounds)].join(' ');
+const attempt = (name, f) => { try { log(name, f()); } catch (e) { log(name, 'threw', e.name); } };
+const watch = (name, sel, opts) => { const o = new IntersectionObserver((es, self) => { seen.push([name, [name, es.length, self === o, es[0] instanceof IntersectionObserverEntry], ...es.map((e) => [' ', show(e)])]); }, opts); for (const el of document.querySelectorAll(sel)) o.observe(el); return o; };
+// Chromium calls the observers in no fixed order
+let seen = [];
+const frame = () => new Promise((r) => setTimeout(r, 100)).then(() => { for (const [, ...lines] of seen.sort((a, b) => (a[0] < b[0] ? -1 : 1))) for (const l of lines) log(...l); seen = []; });
+const o = new IntersectionObserver(() => {}, { rootMargin: '10px 5% 0px', threshold: [0.5, 0, 1] });
+log(o.root, o.rootMargin, o.thresholds.join(), Object.isFrozen(o.thresholds));
+log(new IntersectionObserver(() => {}, { threshold: [] }).thresholds.join(), new IntersectionObserver(() => {}).rootMargin, new IntersectionObserver(() => {}, { root: document }).root === document);
+attempt('margin', () => new IntersectionObserver(() => {}, { rootMargin: '1em' }));
+attempt('margin 0', () => new IntersectionObserver(() => {}, { rootMargin: '0' }));
+attempt('margin pt', () => new IntersectionObserver(() => {}, { rootMargin: '3pt -5px' }).rootMargin);
+attempt('margin 5', () => new IntersectionObserver(() => {}, { rootMargin: '1px 1px 1px 1px 1px' }));
+attempt('threshold', () => new IntersectionObserver(() => {}, { threshold: 2 }));
+attempt('threshold NaN', () => new IntersectionObserver(() => {}, { threshold: 'x' }));
+attempt('root', () => new IntersectionObserver(() => {}, { root: 1 }));
+attempt('callback', () => new IntersectionObserver());
+attempt('observe', () => o.observe(document));
+(async () => {
+  const all = watch('all', '.b, #zero, #ital');
+  const half = watch('half', '#half, #below', { threshold: 0.6 });
+  const steps = watch('steps', '#half', { threshold: [0, 0.25, 0.5, 0.75, 1] });
+  const margin = watch('margin', '#below, #far', { rootMargin: '0px 0px 100px 0px' });
+  const pct = watch('pct', '#below', { rootMargin: '50%' });
+  const inner = watch('inner', '#s1, #s2, #s3, #in', { root: sc });
+  const innerMargin = watch('innerMargin', '#s2, #s3', { root: sc, rootMargin: '0px 0px 1000px 0px' });
+  const implicit = watch('implicit', '#s3');
+  const gone = watch('gone', '#in'); gone.disconnect(); log('records', gone.takeRecords().length);
+  await frame();
+  log('-- scroll 30'); scrollTo(0, 30); await frame();
+  log('-- scroll 1900'); scrollTo(0, 1900); await frame();
+  log('-- scroll 0'); scrollTo(0, 0); await frame();
+  log('-- inner scroll'); sc.scrollTop = 400; await frame();
+  all.disconnect(); steps.disconnect(); margin.disconnect(); pct.disconnect();
+  log('-- layout'); below.style.top = '100px'; await frame();
+  log('-- hide'); below.style.display = 'none'; await frame();
+  log('-- remove'); half.unobserve(below); s3.remove(); await frame();
+  log('-- same again'); half.observe(document.getElementById('half')); await frame();
+  log('end');
+})();
+</script>

@@ -115,6 +115,8 @@ struct Scope {
     eval_sloppy: bool,
     /// Function scopes: the kind of function.
     fn_kind: Option<FnKind>,
+    /// Function scopes: `arguments` aliases the parameters.
+    mapped: bool,
 }
 
 pub struct CompileError {
@@ -223,6 +225,7 @@ impl Resolver {
             dyn_obj: None,
             eval_sloppy: false,
             fn_kind: None,
+            mapped: false,
         });
         id
     }
@@ -720,6 +723,7 @@ impl Resolver {
         let created = created.unwrap_or_else(|| self.tick());
         self.strict_stack.push(f.strict);
         let fs = self.new_scope(ScopeKind::Function, Some(parent), f.is_arrow());
+        self.scopes[fs].mapped = !f.strict && !f.is_arrow() && f.simple_params();
         self.scopes[fs].create_seq = created;
         self.scopes[fs].fn_kind = Some(f.kind);
         f.scope.set(fs as u32);
@@ -775,6 +779,15 @@ impl Resolver {
         self.scopes[fs].entry_seq = self.tick();
         for st in &f.body {
             self.stmt(st, fs);
+        }
+        // `var arguments` in the body starts as the arguments object
+        if !f.is_arrow() {
+            if let Some(&vi) = self.scopes[fs].names.get("arguments") {
+                let v = &mut self.scopes[fs].vars[vi];
+                if v.kind == DeclKind::Var {
+                    v.kind = DeclKind::Arguments;
+                }
+            }
         }
         if f.named_expr {
             if let Some(n) = &f.name {
@@ -1052,7 +1065,14 @@ impl Resolver {
                     && !self.scopes[c].is_arrow
                     && !self.scopes[c].is_module
                 {
-                    let vi = self.declare(c, &name, DeclKind::Arguments);
+                    // a body `let arguments` doesn't hide the object from
+                    // parameter expressions: they get their own binding
+                    let key = if hidden {
+                        "%arguments".into()
+                    } else {
+                        name.clone()
+                    };
+                    let vi = self.declare(c, &key, DeclKind::Arguments);
                     if self.scopes[c].func != ref_func {
                         self.scopes[c].vars[vi].captured = true;
                     }
@@ -1073,12 +1093,20 @@ impl Resolver {
                 self.scopes[s].nlocals = self.scopes[s].nlocals.max(np);
             }
             let module = self.scopes[s].is_module;
+            let mapped = self.scopes[s].mapped
+                && self.scopes[s]
+                    .names
+                    .get("arguments")
+                    .is_some_and(|&a| self.scopes[s].vars[a].kind == DeclKind::Arguments);
             for vi in 0..self.scopes[s].vars.len() {
                 let loc = if global {
                     Loc::Global
                 } else if let Some(i) = self.scopes[s].vars[vi].import_index {
                     Loc::Import(i)
-                } else if self.scopes[s].vars[vi].captured || module {
+                } else if self.scopes[s].vars[vi].captured
+                    || module
+                    || (mapped && self.scopes[s].vars[vi].param_index.is_some())
+                {
                     let k = self.scopes[s].env_size;
                     self.scopes[s].env_size += 1;
                     self.scopes[s].needs_env = true;
@@ -1109,6 +1137,14 @@ fn is_eval_callee(e: &Expr) -> bool {
     match e {
         Expr::Ident(n, _) => &**n == "eval",
         Expr::Paren(x) => is_eval_callee(x),
+        _ => false,
+    }
+}
+
+fn is_call_target(e: &Expr) -> bool {
+    match e {
+        Expr::Call { .. } => true,
+        Expr::Paren(x) => is_call_target(x),
         _ => false,
     }
 }
@@ -1362,6 +1398,11 @@ impl<'a> Gen<'a> {
                 let in_param_expr = (self.in_params && c == func) || ctx.contains(&c);
                 if !(in_param_expr && !param_visible(v.kind)) {
                     return Some((c, v));
+                }
+                if name == "arguments" {
+                    if let Some(&vi) = self.r.scopes[c].names.get("%arguments") {
+                        return Some((c, &self.r.scopes[c].vars[vi]));
+                    }
                 }
             }
             cur = self.r.scopes[c].parent;
@@ -1823,6 +1864,16 @@ impl<'a> Gen<'a> {
                 for d in decls {
                     match &d.init {
                         Some(init) => {
+                            // in `with`, `var x = …` finds `x` before the initializer
+                            if let Pattern::Ident(n, _) = &d.target {
+                                let ws = self.with_scopes(n);
+                                if *kind == VarKind::Var && !ws.is_empty() {
+                                    let t = self.with_ref_temp(n, &ws);
+                                    self.expr_named(init, n)?;
+                                    self.with_store(n, &ws, Some(t));
+                                    continue;
+                                }
+                            }
                             match &d.target {
                                 Pattern::Ident(n, _) => self.expr_named(init, n)?,
                                 _ => self.expr(init)?,
@@ -1973,18 +2024,19 @@ impl<'a> Gen<'a> {
                         self.expr(k)?;
                         self.emit(Op::ToPropKey);
                         self.value_or_undef(value.as_ref(), None)?;
-                        self.emit(Op::DefineElem);
+                        self.emit(Op::DefineField);
                     }
                     PropName::Private(n) => {
                         self.get_var(&format!("#{n}").into());
                         self.value_or_undef(value.as_ref(), Some(&format!("#{n}")))?;
-                        self.emit(Op::DefineElem);
+                        self.emit(Op::DefineField);
                     }
                     k => {
                         let name = static_key(k);
-                        self.value_or_undef(value.as_ref(), Some(&name))?;
                         let c = self.name_const(&name);
-                        self.emit(Op::DefineProp(c));
+                        self.emit(Op::Const(c));
+                        self.value_or_undef(value.as_ref(), Some(&name))?;
+                        self.emit(Op::DefineField);
                     }
                 }
                 self.emit(Op::Pop);
@@ -2623,6 +2675,7 @@ impl<'a> Gen<'a> {
     fn destructure(&mut self, p: &'a Pattern, init: bool) -> R<()> {
         match p {
             Pattern::Ident(n, _) => self.store_var(n, init),
+            Pattern::Member(e) if is_call_target(e) => self.call_target(e)?,
             Pattern::Member(e) => {
                 let r = self.member_ref(e)?;
                 self.member_put(e, r)?;
@@ -2632,16 +2685,22 @@ impl<'a> Gen<'a> {
                 let mut key_temps: Vec<u32> = Vec::new();
                 for pp in props {
                     self.emit(Op::Dup);
+                    if let PropName::Computed(k) = &pp.key {
+                        self.expr(k)?;
+                        self.emit(Op::ToPropKey);
+                        if rest.is_some() {
+                            let t = self.temp();
+                            self.emit(Op::Dup);
+                            self.emit(Op::SetLocal(t));
+                            key_temps.push(t);
+                        }
+                    }
+                    let member = match &pp.target {
+                        Pattern::Member(e) if !is_call_target(e) => Some((e, self.member_ref(e)?)),
+                        _ => None,
+                    };
                     match &pp.key {
-                        PropName::Computed(k) => {
-                            self.expr(k)?;
-                            self.emit(Op::ToPropKey);
-                            if rest.is_some() {
-                                let t = self.temp();
-                                self.emit(Op::Dup);
-                                self.emit(Op::SetLocal(t));
-                                key_temps.push(t);
-                            }
+                        PropName::Computed(_) => {
                             self.emit(Op::GetElem);
                         }
                         k => {
@@ -2657,7 +2716,10 @@ impl<'a> Gen<'a> {
                         }
                         self.patch(j);
                     }
-                    self.destructure(&pp.target, init)?;
+                    match member {
+                        Some((e, r)) => self.member_put(e, r)?,
+                        None => self.destructure(&pp.target, init)?,
+                    }
                 }
                 if let Some(r) = rest {
                     let mut n = 0;
@@ -2741,25 +2803,21 @@ impl<'a> Gen<'a> {
     /// Evaluate a member target's base and key into temporaries.
     fn member_ref(&mut self, e: &'a Expr) -> R<[Option<u32>; 2]> {
         let mut r = [None; 2];
-        let prop = match e {
+        match e {
             Expr::Member { obj, prop, .. } => {
                 self.expr(obj)?;
                 r[0] = Some(self.spill());
-                prop
+                if let MemberProp::Computed(k) = prop {
+                    self.expr(k)?;
+                    r[1] = Some(self.spill());
+                }
             }
-            Expr::SuperMember(prop) => prop,
-            _ => {
-                self.err("Invalid destructuring target");
-                return Ok(r);
-            }
-        };
-        match prop {
-            MemberProp::Computed(k) => {
-                self.expr(k)?;
+            Expr::SuperMember(prop) => {
+                self.super_ref(prop)?;
                 r[1] = Some(self.spill());
+                r[0] = Some(self.spill());
             }
-            MemberProp::Private(_) if r[0].is_none() => self.err("invalid super access"),
-            _ => {}
+            _ => self.err("Invalid destructuring target"),
         }
         Ok(r)
     }
@@ -2784,7 +2842,6 @@ impl<'a> Gen<'a> {
                     // [v obj key] → [obj key v]
                     if let Some(k) = key {
                         self.emit(Op::GetLocal(k));
-                        self.emit(Op::ToPropKey);
                     } else if let MemberProp::Private(n) = prop {
                         self.get_var(&format!("#{n}").into());
                     }
@@ -2794,15 +2851,15 @@ impl<'a> Gen<'a> {
                 }
                 self.emit(Op::Pop);
             }
-            Expr::SuperMember(prop) => {
-                if let Some(k) = key {
-                    self.emit(Op::GetLocal(k));
-                } else if let MemberProp::Name(n) = prop {
-                    let c = self.name_const(n);
-                    self.emit(Op::Const(c));
-                }
-                self.emit(Op::Swap);
-                self.emit(Op::SuperSetElem);
+            Expr::SuperMember(_) => {
+                let (Some(home), Some(key)) = (obj, key) else {
+                    return Ok(());
+                };
+                self.emit(Op::GetLocal(home));
+                self.emit(Op::GetLocal(key));
+                self.emit(Op::Rot3);
+                self.emit(Op::Rot3);
+                self.emit(Op::SuperPut);
                 self.emit(Op::Pop);
             }
             _ => {}
@@ -3086,6 +3143,42 @@ impl<'a> Gen<'a> {
             MemberProp::Private(_) => self.err("Unexpected private name after super"),
         }
         Ok(())
+    }
+
+    /// Push `[home key]` for `super.x` / `super[k]`.
+    fn super_ref(&mut self, prop: &'a MemberProp) -> R<()> {
+        match prop {
+            MemberProp::Name(n) => {
+                let c = self.name_const(n);
+                self.emit(Op::Const(c));
+            }
+            MemberProp::Computed(k) => {
+                // `this` is read (and may be uninitialised) before the key
+                self.emit(Op::This);
+                self.emit(Op::Pop);
+                self.expr(k)?;
+            }
+            MemberProp::Private(_) => self.err("Unexpected private name after super"),
+        }
+        self.emit(Op::SuperRef);
+        Ok(())
+    }
+
+    /// Alias `arguments[i]` to the parameter at `i` (the last one of a name).
+    fn map_arguments(&mut self, params: &'a [PatElem]) {
+        self.get_var(&"arguments".into());
+        for (i, p) in params.iter().enumerate() {
+            let Pattern::Ident(n, _) = &p.target else {
+                continue;
+            };
+            let later = params[i + 1..]
+                .iter()
+                .any(|q| matches!(&q.target, Pattern::Ident(m, _) if m == n));
+            if let (false, Some(Loc::Env(k))) = (later, self.lookup(n).map(|(_, v)| v.loc)) {
+                self.emit(Op::MapArgument(i as u16, k));
+            }
+        }
+        self.emit(Op::Pop);
     }
 
     fn binop(&mut self, op: BinOp) {
@@ -3398,9 +3491,11 @@ impl<'a> Gen<'a> {
             }
             Expr::Import(spec, opts) => {
                 self.expr(spec)?;
-                if let Some(o) = opts {
-                    self.expr(o)?;
-                    self.emit(Op::Pop);
+                match opts {
+                    Some(o) => self.expr(o)?,
+                    None => {
+                        self.emit(Op::Undef);
+                    }
                 }
                 self.emit(Op::DynamicImport);
             }
@@ -3458,6 +3553,15 @@ impl<'a> Gen<'a> {
                     self.emit(Op::DeleteGlobal(c));
                 }
             }
+            Expr::SuperMember(prop) => {
+                self.emit(Op::This);
+                self.emit(Op::Pop);
+                if let MemberProp::Computed(k) = prop {
+                    self.expr(k)?;
+                    self.emit(Op::Pop);
+                }
+                self.emit(Op::ThrowDeleteSuper);
+            }
             Expr::Paren(inner) => self.delete(inner)?,
             Expr::OptChain(inner) => {
                 let save = self.opt_end.replace(Vec::new());
@@ -3484,6 +3588,9 @@ impl<'a> Gen<'a> {
 
     fn update(&mut self, inc: bool, prefix: bool, target: &'a Expr) -> R<()> {
         let step = if inc { Op::Inc } else { Op::Dec };
+        if is_call_target(target) {
+            return self.call_target(target);
+        }
         match target {
             Expr::Ident(n, _) if !self.with_scopes(n).is_empty() => {
                 let ws = self.with_scopes(n);
@@ -3535,7 +3642,7 @@ impl<'a> Gen<'a> {
                         match prop {
                             MemberProp::Computed(k) => {
                                 self.expr(k)?;
-                                self.emit(Op::ToPropKey);
+                                self.emit(Op::ToPropKeyBase);
                             }
                             MemberProp::Private(n) => self.get_var(&format!("#{n}").into()),
                             _ => unreachable!(),
@@ -3561,40 +3668,40 @@ impl<'a> Gen<'a> {
             }
             Expr::Paren(inner) => self.update(inc, prefix, inner)?,
             Expr::SuperMember(prop) => {
-                // super.x++ : read, compute, write
-                self.super_get(prop)?;
+                self.super_ref(prop)?;
+                self.emit(Op::SuperRefGet);
                 self.emit(Op::ToNumeric);
-                let t = self.temp();
                 if prefix {
                     self.emit(step);
-                    self.emit(Op::Dup);
-                    self.emit(Op::SetLocal(t));
+                    self.emit(Op::SuperPut);
                 } else {
+                    let t = self.temp();
                     self.emit(Op::Dup);
                     self.emit(Op::SetLocal(t));
                     self.emit(step);
+                    self.emit(Op::SuperPut);
+                    self.emit(Op::Pop);
+                    self.emit(Op::GetLocal(t));
                 }
-                let v = self.temp();
-                self.emit(Op::SetLocal(v));
-                match prop {
-                    MemberProp::Name(n) => {
-                        let c = self.name_const(n);
-                        self.emit(Op::Const(c));
-                    }
-                    MemberProp::Computed(k) => self.expr(k)?,
-                    MemberProp::Private(_) => {}
-                }
-                self.emit(Op::GetLocal(v));
-                self.emit(Op::SuperSetElem);
-                self.emit(Op::Pop);
-                self.emit(Op::GetLocal(t));
             }
             _ => self.err("Invalid left-hand side expression in update operation"),
         }
         Ok(())
     }
 
+    /// Annex B: run the call, then throw.
+    fn call_target(&mut self, call: &'a Expr) -> R<()> {
+        self.expr(call)?;
+        self.emit(Op::ThrowAssignCall);
+        Ok(())
+    }
+
     fn assign(&mut self, op: AssignOp, target: &'a Pattern, value: &'a Expr) -> R<()> {
+        if let Pattern::Member(m) = target {
+            if is_call_target(m) {
+                return self.call_target(m);
+            }
+        }
         match (op, target) {
             (AssignOp::Assign, Pattern::Ident(n, _)) if !self.with_scopes(n).is_empty() => {
                 let ws = self.with_scopes(n);
@@ -3638,7 +3745,6 @@ impl<'a> Gen<'a> {
                         }
                         MemberProp::Computed(k) => {
                             self.expr(k)?;
-                            self.emit(Op::ToPropKey);
                             self.expr(value)?;
                             self.emit(Op::SetElem);
                         }
@@ -3650,20 +3756,9 @@ impl<'a> Gen<'a> {
                     }
                 }
                 Expr::SuperMember(prop) => {
-                    match prop {
-                        MemberProp::Name(n) => {
-                            let c = self.name_const(n);
-                            self.emit(Op::Const(c));
-                        }
-                        MemberProp::Computed(k) => {
-                            self.emit(Op::This);
-                            self.emit(Op::Pop);
-                            self.expr(k)?;
-                        }
-                        MemberProp::Private(_) => self.err("invalid super access"),
-                    }
+                    self.super_ref(prop)?;
                     self.expr(value)?;
-                    self.emit(Op::SuperSetElem);
+                    self.emit(Op::SuperPut);
                 }
                 _ => self.err("Invalid assignment target"),
             },
@@ -3695,7 +3790,7 @@ impl<'a> Gen<'a> {
                             match prop {
                                 MemberProp::Computed(k) => {
                                     self.expr(k)?;
-                                    self.emit(Op::ToPropKey);
+                                    self.emit(Op::ToPropKeyBase);
                                 }
                                 MemberProp::Private(n) => self.get_var(&format!("#{n}").into()),
                                 _ => unreachable!(),
@@ -3709,21 +3804,11 @@ impl<'a> Gen<'a> {
                     }
                 }
                 Expr::SuperMember(prop) => {
-                    self.super_get(prop)?;
+                    self.super_ref(prop)?;
+                    self.emit(Op::SuperRefGet);
                     self.expr(value)?;
                     self.binop(b);
-                    let v = self.temp();
-                    self.emit(Op::SetLocal(v));
-                    match prop {
-                        MemberProp::Name(n) => {
-                            let c = self.name_const(n);
-                            self.emit(Op::Const(c));
-                        }
-                        MemberProp::Computed(k) => self.expr(k)?,
-                        MemberProp::Private(_) => {}
-                    }
-                    self.emit(Op::GetLocal(v));
-                    self.emit(Op::SuperSetElem);
+                    self.emit(Op::SuperPut);
                 }
                 _ => self.err("Invalid assignment target"),
             },
@@ -3736,6 +3821,20 @@ impl<'a> Gen<'a> {
                 self.patch(j);
             }
             (AssignOp::Logical(l), Pattern::Member(m)) => {
+                if let Expr::SuperMember(prop) = &**m {
+                    self.super_ref(prop)?;
+                    self.emit(Op::SuperRefGet);
+                    let skip = self.logical_jump(l);
+                    self.expr(value)?;
+                    self.emit(Op::SuperPut);
+                    let end = self.emit(Op::Jump(0));
+                    self.patch(skip);
+                    self.emit(Op::Rot3);
+                    self.emit(Op::Pop);
+                    self.emit(Op::Pop);
+                    self.patch(end);
+                    return Ok(());
+                }
                 let Expr::Member { obj, prop, .. } = &**m else {
                     self.err("Invalid assignment target");
                     return Ok(());
@@ -3759,7 +3858,7 @@ impl<'a> Gen<'a> {
                         match prop {
                             MemberProp::Computed(k) => {
                                 self.expr(k)?;
-                                self.emit(Op::ToPropKey);
+                                self.emit(Op::ToPropKeyBase);
                             }
                             MemberProp::Private(n) => self.get_var(&format!("#{n}").into()),
                             _ => unreachable!(),
@@ -3931,6 +4030,7 @@ impl<'a> Gen<'a> {
                     let idx = self.class_fn(cs, c, &m.func, Some(&format!("#{n}")))?;
                     self.emit(Op::Closure(idx));
                     self.emit(match m.kind {
+                        k if !m.is_static => Op::PrivateMethod(k as u8),
                         MemberKind::Method => Op::DefineMethodElem(0),
                         MemberKind::Getter => Op::DefineGetterElem(0),
                         MemberKind::Setter => Op::DefineSetterElem(0),
@@ -4073,11 +4173,13 @@ fn compile_function(
     let simple = f.simple_params();
     // The arguments object exists before parameter defaults run.
     let mut needs_args = f.rest.is_some();
-    if let Some(&vi) = r.scopes[fs].names.get("arguments") {
-        if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
-            needs_args = true;
-            g.emit(Op::CreateArguments(!simple));
-            g.store_var(&"arguments".into(), true);
+    for key in ["arguments", "%arguments"] {
+        if let Some(&vi) = r.scopes[fs].names.get(key) {
+            if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
+                needs_args = true;
+                g.emit(Op::CreateArguments(!simple));
+                g.store_var(&key.into(), true);
+            }
         }
     }
     // the function's own name (visible to the parameter expressions)
@@ -4091,6 +4193,11 @@ fn compile_function(
             }
         }
     }
+    let mapped = r.scopes[fs].mapped
+        && r.scopes[fs]
+            .names
+            .get("arguments")
+            .is_some_and(|&a| r.scopes[fs].vars[a].kind == DeclKind::Arguments);
     g.in_params = true;
     for (i, p) in f.params.iter().enumerate() {
         match (&p.target, &p.default) {
@@ -4121,6 +4228,9 @@ fn compile_function(
                 g.bind(target, true)?;
             }
         }
+    }
+    if mapped {
+        g.map_arguments(&f.params);
     }
     let nparams = f.params.len() as u32;
     if let Some(r) = &f.rest {
@@ -4203,12 +4313,27 @@ pub fn compile_program(
         .map(|(n, &i)| (n.clone(), sc.vars[i].kind))
         .collect();
     decls.sort_by(|a, b| a.0.cmp(&b.0));
+    // every check comes before any declaration
+    for (n, k) in &decls {
+        let c = g.name_const(n);
+        match k {
+            DeclKind::Let | DeclKind::Const | DeclKind::Class => {
+                g.emit(Op::CheckGlobalLex(c));
+            }
+            DeclKind::Var | DeclKind::Function if !sc.vars[sc.names[n]].annexb => {
+                g.emit(Op::EvalCheckGlobal(c, *k == DeclKind::Function));
+            }
+            _ => {}
+        }
+    }
     for (n, k) in decls {
         let c = g.name_const(&n);
         match k {
             DeclKind::Var | DeclKind::Function => {
                 if sc.vars[sc.names[&n]].annexb {
                     g.emit(Op::DeclareVarAnnexB(c));
+                } else if k == DeclKind::Function {
+                    g.emit(Op::DeclareFnGlobal(c));
                 } else {
                     g.emit(Op::DeclareVar(c));
                 }

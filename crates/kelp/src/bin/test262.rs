@@ -69,7 +69,6 @@ const UNSUPPORTED_FEATURES: &[&str] = &[
     "await-dictionary",
     "error-stack-accessor",
     "regexp-duplicate-named-groups",
-    "legacy-regexp",
     "caller",
     "tail-call-optimization",
     "canonical-tz",
@@ -118,7 +117,7 @@ fn parse_meta(src: &str) -> Meta {
     let Some(len) = src[start..].find("---*/") else {
         return meta;
     };
-    let yaml = &src[start + 5..start + len];
+    let yaml = &src[start + 5..start + len].replace('\r', "\n");
     let lines: Vec<&str> = yaml.lines().collect();
     let mut i = 0;
     while i < lines.len() {
@@ -573,7 +572,9 @@ fn run_file(root: &Path, rel: &str, timeout: Duration) -> Vec<(Mode, Outcome)> {
         Err(e) => return vec![(Mode::Sloppy, Outcome::fail(format!("read: {e}")))],
     };
     let meta = parse_meta(&src);
-    if let Some(r) = skip_reason(&meta) {
+    // `intl402` runs only from a list, which says what kelp's `Intl` can do.
+    let intl = rel.starts_with("test/intl402/");
+    if let Some(r) = skip_reason(&meta).filter(|r| !(intl && r.starts_with("feature Intl"))) {
         return vec![(
             Mode::Sloppy,
             Outcome {
@@ -1391,12 +1392,13 @@ struct Opts {
     write_baseline: Option<PathBuf>,
     failures: Option<PathBuf>,
     causes: Option<PathBuf>,
+    list: Option<PathBuf>,
     verbose: bool,
     filters: Vec<String>,
     worker: bool,
 }
 
-const USAGE: &str = "usage: test262 [--root DIR] [--jobs N] [--timeout SECS] [--json FILE] [--summary FILE.md] [--baseline FILE.tsv] [--write-baseline FILE.tsv] [--failures FILE.md [--causes FILE.tsv]] [-v] [FILTER...]";
+const USAGE: &str = "usage: test262 [--root DIR] [--jobs N] [--timeout SECS] [--json FILE] [--summary FILE.md] [--baseline FILE.tsv] [--write-baseline FILE.tsv] [--failures FILE.md [--causes FILE.tsv]] [--list FILE] [-v] [FILTER...]";
 
 fn parse_args() -> Result<Opts, String> {
     let mut o = Opts {
@@ -1413,6 +1415,7 @@ fn parse_args() -> Result<Opts, String> {
         write_baseline: None,
         failures: None,
         causes: None,
+        list: None,
         verbose: false,
         filters: Vec::new(),
         worker: false,
@@ -1438,6 +1441,7 @@ fn parse_args() -> Result<Opts, String> {
             "--write-baseline" => o.write_baseline = Some(PathBuf::from(val("--write-baseline")?)),
             "--failures" => o.failures = Some(PathBuf::from(val("--failures")?)),
             "--causes" => o.causes = Some(PathBuf::from(val("--causes")?)),
+            "--list" => o.list = Some(PathBuf::from(val("--list")?)),
             "-v" | "--verbose" => o.verbose = true,
             "--worker" => o.worker = true,
             "-h" | "--help" => return Err(USAGE.into()),
@@ -1468,7 +1472,24 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let root = std::fs::canonicalize(&o.root).unwrap_or(o.root.clone());
-    let tests = collect_tests(&root, &o.filters);
+    let tests = match &o.list {
+        // Exactly these files, every one of which has to pass.
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(s) => s
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .filter(|l| {
+                    o.filters.is_empty() || o.filters.iter().any(|f| l.contains(f.as_str()))
+                })
+                .map(String::from)
+                .collect(),
+            Err(e) => {
+                eprintln!("{}: {e}", p.display());
+                return ExitCode::from(2);
+            }
+        },
+        None => collect_tests(&root, &o.filters),
+    };
     if tests.is_empty() {
         eprintln!("test262: no tests match");
         return ExitCode::from(2);
@@ -1654,6 +1675,24 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    if let Some(p) = &o.list {
+        let failed: Vec<&String> = rep
+            .files
+            .iter()
+            .filter(|(_, recs)| {
+                file_status(recs) != Status::Pass || recs.iter().any(|r| r.status == Status::Skip)
+            })
+            .map(|(rel, _)| rel)
+            .collect();
+        if !failed.is_empty() {
+            println!("\nlisted in {} but not passing:", p.display());
+            for f in &failed {
+                println!("  {f}");
+            }
+            return ExitCode::from(1);
+        }
+        println!("\nall {} listed files pass", rep.files.len());
     }
     ExitCode::SUCCESS
 }

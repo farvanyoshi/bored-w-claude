@@ -24,7 +24,7 @@ use cs_net::url::Url;
 use cs_paint::{PaintOptions, Raster};
 
 use crate::anim::{Animation, Player, FRAME_BUDGET};
-use crate::fetch::{FetchOutcome, FetchPlan, FetchSpec, Step};
+use crate::geometry::Geometry;
 use crate::webfont::{self, WebFonts};
 use crate::Decoder;
 
@@ -35,20 +35,16 @@ const MAX_IMAGES: usize = 400;
 /// How often one layout may change what `@container` rules apply.
 const MAX_CONTAINER_PASSES: usize = 4;
 
-/// Requests of one page that scripts may have in flight.
-const MAX_JS_FETCHES: usize = 64;
-
 pub(crate) enum Res {
     Sheet(usize),
     Image(String),
+    /// A `<link rel=preload as=style>`, fetched only to say when it is in.
+    Preload(NodeId),
     /// A web font file.
     Font(String),
     Script(NodeId),
     /// A module file: (URL as requested, type: "" or "json").
     Module(String, String),
-    /// One HTTP exchange of a script's `fetch`/XHR (its id). Not counted
-    /// in the load progress: `load` doesn't wait for these.
-    JsFetch(u64),
 }
 
 pub(crate) struct Sheet {
@@ -613,10 +609,20 @@ pub(crate) struct Page {
     /// Text mode: the width of a character (CSS px).
     pub text_cell: Option<f32>,
     pub layout: LayoutResult,
+    /// `layout` indexed by element, made when first asked for.
+    geometry: Option<Geometry>,
+    /// `<link>`s that finished loading (true) or failed, for the tab to
+    /// fire their `load` and `error` events.
+    pub link_events: Vec<(NodeId, bool)>,
+    /// Links already preloaded or refused.
+    linked: HashSet<NodeId>,
     pub images: HashMap<String, Img>,
     /// Animated images by URL: one player for every use of the image.
     pub anims: HashMap<String, Player>,
     pub img_nodes: HashMap<NodeId, (String, f32)>,
+    pub img_loads: crate::images::ImageLoads,
+    /// Canvases scripts draw on.
+    pub canvases: crate::js::canvas::Store,
     pub bg_urls: HashMap<String, String>,
     pub reqs: HashMap<u64, Res>,
     pub decodes: HashMap<u64, String>,
@@ -632,6 +638,9 @@ pub(crate) struct Page {
     /// Elements that scrolled since scripts were last told: each gets a
     /// `scroll` event (not bubbling).
     pub scrolled_elements: Vec<NodeId>,
+    /// Counts layouts and inner scrolls (whatever moves boxes, but for
+    /// the page's own scrolling).
+    pub moves: u64,
     pub rendered: bool,
     pub created: Instant,
     pub style_dirty: bool,
@@ -660,10 +669,6 @@ pub(crate) struct Page {
     /// Module files that arrived (or failed): (URL, type, text or reason),
     /// waiting for `Js::modules_pump`.
     pub module_src: Vec<(String, String, Result<String, String>)>,
-    /// Script requests under way, by id (see [`crate::fetch`]).
-    pub js_fetches: HashMap<u64, FetchPlan>,
-    /// Finished script requests, waiting for the tab to tell the script.
-    pub js_fetch_done: Vec<(u64, FetchOutcome)>,
     pub dcl_fired: bool,
     pub load_fired: bool,
     /// Event types with inline `on…` attributes in the document.
@@ -850,15 +855,24 @@ impl Page {
             url,
             base,
             doc,
-            cascade: Cascade::new(),
+            cascade: if scripting {
+                Cascade::with_scripting()
+            } else {
+                Cascade::new()
+            },
             sheets: Vec::new(),
             sheets_dirty: true,
             styles: None,
             text_cell: None,
             layout: LayoutResult::empty(),
+            geometry: None,
+            link_events: Vec::new(),
+            linked: HashSet::new(),
             images: HashMap::new(),
             anims: HashMap::new(),
             img_nodes: HashMap::new(),
+            img_loads: Default::default(),
+            canvases: Default::default(),
             bg_urls: HashMap::new(),
             reqs: HashMap::new(),
             decodes: HashMap::new(),
@@ -868,6 +882,7 @@ impl Page {
             scroll_fired: (0.0, 0.0),
             scroll_offsets: HashMap::new(),
             scrolled_elements: Vec::new(),
+            moves: 0,
             rendered: false,
             created: Instant::now(),
             style_dirty: true,
@@ -895,8 +910,6 @@ impl Page {
             deferred: VecDeque::new(),
             async_scripts: Vec::new(),
             module_src: Vec::new(),
-            js_fetches: HashMap::new(),
-            js_fetch_done: Vec::new(),
             dcl_fired: !scripting,
             load_fired: !scripting,
             inline_handlers: HashSet::new(),
@@ -963,37 +976,6 @@ impl Page {
         }
     }
 
-    /// Start a request for a script (`fetch`, XHR). The outcome arrives in
-    /// `js_fetch_done`, possibly at once when the policy refuses it.
-    pub fn start_js_fetch(&mut self, fetcher: &Fetcher, id: u64, spec: FetchSpec) {
-        if self.js_fetches.len() >= MAX_JS_FETCHES {
-            let why = format!("More than {MAX_JS_FETCHES} requests at once; this one was refused");
-            self.js_fetch_done.push((id, Err(why)));
-            return;
-        }
-        let (plan, step) = FetchPlan::start(spec, &self.url);
-        self.js_fetches.insert(id, plan);
-        self.advance_js_fetch(fetcher, id, step);
-    }
-
-    fn advance_js_fetch(&mut self, fetcher: &Fetcher, id: u64, step: Step) {
-        match step {
-            Step::Send(req) => {
-                let rid = fetcher.submit(*req);
-                self.reqs.insert(rid, Res::JsFetch(id));
-            }
-            Step::Done(result) => {
-                self.js_fetches.remove(&id);
-                self.js_fetch_done.push((id, *result));
-            }
-        }
-    }
-
-    /// Forget a script request (aborted); a late response is dropped.
-    pub fn cancel_js_fetch(&mut self, id: u64) {
-        self.js_fetches.remove(&id);
-    }
-
     /// Change the document's address without loading anything
     /// (`pushState`, fragment navigation, history traversal within the
     /// document). Relative URLs resolve against the new address from then
@@ -1028,6 +1010,11 @@ impl Page {
             return;
         }
         self.synced_version = self.doc.version;
+        for n in self.img_loads.take_loose() {
+            if let Some((src, density)) = pick_src(&self.doc, n, dpr) {
+                self.want_image(n, &src, density, fetcher);
+            }
+        }
         let nodes: Vec<NodeId> = self.doc.descendants(ROOT).collect();
         let mut seen: HashSet<NodeId> = HashSet::new();
         let mut changed = false;
@@ -1103,6 +1090,10 @@ impl Page {
                 "link" => {
                     let rel = self.doc.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
                     let rels: Vec<&str> = rel.split_whitespace().collect();
+                    if rels.contains(&"preload") {
+                        self.preload_style(n, fetcher);
+                        continue;
+                    }
                     if !rels.contains(&"stylesheet")
                         || rels.contains(&"alternate")
                         || self.doc.attr(n, "disabled").is_some()
@@ -1116,6 +1107,9 @@ impl Page {
                         continue;
                     };
                     if !self.may_load(&u) {
+                        if self.linked.len() < MAX_SHEETS && self.linked.insert(n) {
+                            self.link_events.push((n, false));
+                        }
                         continue;
                     }
                     let media = self.doc.attr(n, "media").map(str::to_string);
@@ -1186,9 +1180,26 @@ impl Page {
         }
     }
 
+    /// Pages load styles late with `<link rel=preload as=style>` and turn
+    /// it into a stylesheet from its `load` handler.
+    fn preload_style(&mut self, n: NodeId, fetcher: &Fetcher) {
+        let style = self.doc.attr(n, "as") == Some("style");
+        let Some(Ok(u)) = self.doc.attr(n, "href").map(|h| self.base.join(h.trim())) else {
+            return;
+        };
+        if !style || self.linked.len() >= MAX_SHEETS || !self.linked.insert(n) {
+            return;
+        }
+        if self.may_load(&u) {
+            self.submit(fetcher, css_request(u), Res::Preload(n));
+        } else {
+            self.link_events.push((n, false));
+        }
+    }
+
     fn want_image(&mut self, n: NodeId, src: &str, density: f32, fetcher: &Fetcher) {
         let Ok(u) = self.base.join(src) else { return };
-        let key = u.to_string();
+        let key = self.image_key(n, &u);
         if self
             .img_nodes
             .get(&n)
@@ -1197,6 +1208,7 @@ impl Page {
             return;
         }
         self.img_nodes.insert(n, (key.clone(), density));
+        self.img_loads.wait(n);
         self.layout_dirty = true;
         if !self.images.contains_key(&key) {
             if self.images.len() >= MAX_IMAGES || !self.may_load(&u) {
@@ -1204,7 +1216,8 @@ impl Page {
                 return;
             }
             self.images.insert(key.clone(), Img::Pending);
-            self.submit(fetcher, image_request(u), Res::Image(key));
+            let r = self.image_cors(image_request(u), &key);
+            self.submit(fetcher, r, Res::Image(key));
         }
     }
 
@@ -1311,21 +1324,16 @@ impl Page {
         decoder: &Decoder,
     ) -> Option<String> {
         let res = self.reqs.remove(&id)?;
-        if let Res::JsFetch(fid) = res {
-            // absent when the script aborted it meanwhile
-            if let Some(mut plan) = self.js_fetches.remove(&fid) {
-                let step = plan.on_response(result);
-                self.js_fetches.insert(fid, plan);
-                self.advance_js_fetch(fetcher, fid, step);
-            }
-            return None;
-        }
         self.done += 1;
         // A redirect may have led somewhere this page may not load from
         // (an https page's script ending on http): check the final URL.
         let result = match result {
             Ok(r) if matches!(res, Res::Script(_) | Res::Sheet(_) | Res::Image(_)) => {
-                match crate::cors::may_load(&self.url, &r.url) {
+                let ok = crate::cors::may_load(&self.url, &r.url).and_then(|()| match &res {
+                    Res::Image(key) => self.img_loads.arrived(&self.url, key, &r),
+                    _ => Ok(()),
+                });
+                match ok {
                     Ok(()) => Ok(r),
                     Err(why) => Err(cs_net::http::NetError::new(
                         cs_net::http::ErrorKind::Protocol,
@@ -1352,10 +1360,11 @@ impl Page {
                         .get(*i)
                         .map(|s| s.base.to_string())
                         .unwrap_or_default(),
-                    Res::Image(u) | Res::Font(u) => u.clone(),
+                    Res::Image(u) => crate::images::split_key(u).0.to_string(),
+                    Res::Font(u) => u.clone(),
                     Res::Script(n) => self.doc.attr(*n, "src").unwrap_or("").to_string(),
                     Res::Module(u, _) => u.clone(),
-                    Res::JsFetch(_) => String::new(),
+                    Res::Preload(n) => self.doc.attr(*n, "href").unwrap_or("").to_string(),
                 }
             )),
             _ => None,
@@ -1369,7 +1378,6 @@ impl Page {
                 };
                 self.script_src.insert(n, r);
             }
-            Res::JsFetch(_) => {}
             Res::Module(url, kind) => {
                 let r = match result {
                     Ok(resp) => crate::cors::module_response(&self.url, &resp, &kind),
@@ -1389,12 +1397,19 @@ impl Page {
                     _ => None,
                 };
                 if let Some(s) = self.sheets.get_mut(i) {
+                    if let Some(n) = s.node.filter(|&n| !s.is_import && self.doc.is(n, "link")) {
+                        self.link_events.push((n, css.is_some()));
+                    }
                     s.css = css;
                     s.pending = false;
                 }
                 self.scan_imports(i, fetcher);
                 self.sheets_dirty = true;
                 self.style_dirty = true;
+            }
+            Res::Preload(n) => {
+                let ok = result.is_ok_and(|r| r.ok());
+                self.link_events.push((n, ok));
             }
             Res::Font(url) => match result {
                 Ok(r) if r.ok() => {
@@ -1703,6 +1718,8 @@ impl Page {
         };
         self.layout = cs_layout::layout(&self.doc, styles, &fonts, &state, vw, vh);
         self.layout.apply_scroll(&mut self.scroll_offsets);
+        self.moves += 1;
+        self.geometry = None;
         self.layout_dirty = false;
         self.paint_dirty = true;
         self.clamp_scroll(vw, vh);
@@ -1767,11 +1784,22 @@ impl Page {
         }
         self.scroll_offsets.insert(n, to);
         self.layout.apply_scroll(&mut self.scroll_offsets);
+        self.moves += 1;
+        self.geometry = None;
         self.paint_dirty = true;
         if !self.scrolled_elements.contains(&n) && self.scrolled_elements.len() < 1024 {
             self.scrolled_elements.push(n);
         }
         true
+    }
+
+    /// The fragments by element, and the layout they are in.
+    pub fn geometry(&mut self) -> (&Geometry, &LayoutResult) {
+        let layout = &self.layout;
+        (
+            self.geometry.get_or_insert_with(|| Geometry::new(layout)),
+            layout,
+        )
     }
 
     pub fn max_scroll(&self, vw: f32, vh: f32) -> (f32, f32) {
@@ -1785,6 +1813,7 @@ impl Page {
         let (mx, my) = self.max_scroll(vw, vh);
         self.scroll_x = self.scroll_x.clamp(0.0, mx);
         self.scroll_y = self.scroll_y.clamp(0.0, my);
+        self.layout.set_page_scroll(self.scroll_x, self.scroll_y);
     }
 
     /// Paint the page into `frame`; in text mode (`text`) without its text,
@@ -1805,8 +1834,11 @@ impl Page {
         let images = &self.images;
         let nodes = &self.img_nodes;
         let bg_urls = &self.bg_urls;
+        let canvases = &self.canvases;
         let img = |n: NodeId| -> Option<Arc<Raster>> {
-            let (u, _) = nodes.get(&n)?;
+            let Some((u, _)) = nodes.get(&n) else {
+                return canvases.raster(n);
+            };
             match images.get(u)? {
                 Img::Loaded(r) => Some(r.clone()),
                 _ => None,

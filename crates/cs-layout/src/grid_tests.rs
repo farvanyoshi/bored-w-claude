@@ -651,3 +651,85 @@ fn text_runs_become_anonymous_grid_items() {
     );
     eq(r[0], (50.0, 0.0, 50.0, 10.0), "a");
 }
+
+#[test]
+fn subgrid_columns_are_the_parents() {
+    // the items of both rows size the shared columns; the padding of the
+    // second row counts toward its edge columns
+    let row = |id: &str, css: &str, w: [u32; 3]| {
+        let kids: String = (0..3)
+            .map(|i| {
+                format!(
+                    "<div id={id}{i}><div style='width:{}px;height:10px'></div></div>",
+                    w[i]
+                )
+            })
+            .collect();
+        format!(
+            "<div id={id} style='display:grid;grid-template-columns:subgrid;grid-column:1/-1;{css}'>\
+             {kids}</div>"
+        )
+    };
+    let r = grid(
+        "width:300px; grid-template-columns:auto auto 1fr; gap:10px",
+        &(row("a", "", [50, 20, 5]) + &row("b", "padding:0 7px", [40, 60, 5])),
+        &["a", "a0", "a1", "a2", "b0", "b1", "b2"],
+    );
+    eq(r[0], (0.0, 0.0, 300.0, 10.0), "a");
+    eq(r[1], (0.0, 0.0, 50.0, 10.0), "a0");
+    eq(r[2], (60.0, 0.0, 60.0, 10.0), "a1");
+    eq(r[3], (130.0, 0.0, 170.0, 10.0), "a2");
+    eq(r[4], (7.0, 20.0, 43.0, 10.0), "b0");
+    eq(r[5], (60.0, 20.0, 60.0, 10.0), "b1");
+    eq(r[6], (130.0, 20.0, 163.0, 10.0), "b2");
+}
+
+#[test]
+fn subgrid_rows_gaps_and_line_names() {
+    let r = grid(
+        "width:200px; grid-template-columns:1fr 1fr; grid-template-rows:[t] auto [m] auto [e]; \
+         row-gap:10px",
+        "<div id=a style='display:grid;grid-template-rows:subgrid;grid-row:t/e;row-gap:4px'>\
+         <div style='height:20px'></div><div id=a1 style='height:30px'></div></div>\
+         <div id=b style='display:grid;grid-template-rows:subgrid [o] [n];grid-row:t/e'>\
+         <div id=b1 style='grid-row:m;grid-column:1'><div style='height:50px'></div></div>\
+         <div id=b0 style='grid-row:o'></div><div id=b2 style='grid-row:9;grid-column:1'></div></div>",
+        &["a", "a1", "b", "b0", "b1", "b2"],
+    );
+    // half of the gap difference (3px) goes to each of the rows of `a`
+    eq(r[0], (0.0, 0.0, 100.0, 77.0), "a");
+    eq(r[1], (0.0, 24.0, 100.0, 30.0), "a1");
+    eq(r[2], (100.0, 0.0, 100.0, 77.0), "b");
+    eq(r[3], (100.0, 0.0, 100.0, 17.0), "b0");
+    eq(r[4], (100.0, 27.0, 100.0, 50.0), "b1");
+    // there are no lines past the last one
+    eq(r[5], (100.0, 27.0, 100.0, 50.0), "b2");
+}
+
+#[test]
+fn nested_grids_and_flex_boxes_take_time_in_proportion_to_their_depth() {
+    let started = std::time::Instant::now();
+    for css in [
+        "display:flex",
+        "display:flex;flex-direction:column;min-height:50px",
+        "display:grid;align-items:start",
+        "display:grid;height:90%",
+        "display:grid;grid-template-columns:1fr 1fr",
+        "display:grid;grid-template:subgrid/subgrid;grid-column:span 2;grid-row:span 2",
+        "display:grid;grid-template-rows:subgrid;align-items:end",
+    ] {
+        // a taller sibling at every level: the nested box is always stretched
+        let deep: String = (0..120)
+            .map(|i| {
+                format!(
+                    "<div style='{css}'><div style='height:{}px'></div>",
+                    3000 - 20 * i
+                )
+            })
+            .collect();
+        grid("width:400px", &(deep + "<b id=x>x</b>"), &["x"]);
+    }
+    let all = "<div style='display:grid;grid-template:subgrid/subgrid'>".repeat(505);
+    grid("width:400px", &(all + "<b id=x>x</b>"), &["x"]);
+    assert!(started.elapsed().as_secs() < 60);
+}

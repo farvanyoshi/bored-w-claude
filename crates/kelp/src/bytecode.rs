@@ -95,6 +95,10 @@ pub enum Op {
     /// Annex B.3.3: assign that `var` when the declaration is evaluated
     /// (skipped when it wasn't declared).
     SetVarAnnexB(u32),
+    /// Script start: throw unless `c` can be declared lexically.
+    CheckGlobalLex(u32),
+    /// Declare a script's top-level function `c` (assigned afterwards).
+    DeclareFnGlobal(u32),
     /// Declare a top-level let/const/class (u8: 1 = const).
     DeclareLex(u32, u8),
     /// Initialize a top-level lexical binding.
@@ -172,6 +176,8 @@ pub enum Op {
     /// value → value; TypeError if null/undefined (destructuring)
     RequireObjectCoercible,
     ToPropKey,
+    /// [obj k] → [obj key]; a nullish obj throws before the key is converted.
+    ToPropKeyBase,
     ToStr,
     ToNumeric,
     TemplateObject(u32),
@@ -192,7 +198,20 @@ pub enum Op {
     SuperGetElem,
     SuperGet(u32),
     /// key val → val
-    SuperSetElem,
+    SuperPut,
+    /// `[k]` → `[home k]`: the base of `super[k]`, taken before the key is converted.
+    SuperRef,
+    /// `[arguments]` → `[arguments]`: alias index `.0` to slot `.1` of the
+    /// current environment.
+    MapArgument(u16, u16),
+    /// `[this key value]` → `[this]`: define a class field.
+    DefineField,
+    /// [ctor proto name fn] → [ctor proto]: a method (0), getter (1) or
+    /// setter (2) that every instance gets as a private element.
+    PrivateMethod(u8),
+    /// [home k] → [home key value].
+    SuperRefGet,
+    ThrowDeleteSuper,
     Return,
 
     // classes
@@ -252,6 +271,8 @@ pub enum Op {
     Throw,
     /// throw a ReferenceError / TypeError naming constant c
     ThrowRef(u32),
+    /// Annex B: an assignment to a call expression
+    ThrowAssignCall,
     ThrowConst(u32),
     ThrowTypeError(u32),
     EnterTry(u32),

@@ -3,7 +3,7 @@
 
 use crate::block::{self, has_block_children, hsum, padding};
 use crate::boxes::{BlockKind, BoxKind, LBox};
-use crate::{flex, grid, inline, table, Ctx};
+use crate::{flex, grid, inline, multicol, table, Ctx};
 
 /// (min-content, max-content) content-box widths of `b` (cached).
 pub(crate) fn content_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
@@ -40,6 +40,11 @@ pub(crate) fn content_sizes<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
             }
             _ => inline::intrinsic(ctx, b),
         }
+    };
+    let v = if b.style.column_style().is_container() && block::is_flow_container(b) {
+        multicol::intrinsic(&b.style, v)
+    } else {
+        v
     };
     let v = match &b.legend {
         // the fieldset is at least as wide as its legend

@@ -16,10 +16,14 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
+pub(crate) mod canvas;
+mod custom;
+pub(crate) mod geometry;
 mod innertext;
 pub(crate) mod modules;
 mod natives;
 mod net;
+mod requests;
 mod store;
 mod svg_dom;
 
@@ -52,6 +56,9 @@ const MAX_TIMERS_PER_PUMP: usize = 64;
 
 const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
+const CANVAS_JS: &str = include_str!("canvas.js");
+const STREAMS_JS: &str = include_str!("streams.js");
+const CRYPTO_JS: &str = include_str!("crypto.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -173,8 +180,11 @@ pub(crate) struct HostState {
     pub console: Rc<RefCell<Vec<(LogLevel, String)>>>,
     /// Module scripts, the import map and pending `import()`s.
     pub modules: modules::ModState,
-    /// Id of the last request a script started (`fetch`, XHR).
-    pub next_fetch: u64,
+    /// The requests scripts started (`fetch`, XHR).
+    pub requests: requests::Requests,
+    pub client: Arc<Client>,
+    /// `blob:` URLs made here, revoked when the page ends.
+    pub blob_urls: HashSet<String>,
     /// Nodes MutationObservers watch (with how many registrations), and
     /// what happened in or under them since the last delivery. Each record
     /// comes with the watched nodes it concerned when it happened: its
@@ -187,8 +197,19 @@ pub(crate) struct HostState {
     /// does, so observers hear before later promise jobs run.
     pub deliver_mutations: Option<ObjRef>,
     pub mutations_queued: bool,
+    pub custom: custom::CustomElements,
+    /// Boxes measured for IntersectionObserver and ResizeObserver.
+    pub geometry: geometry::Geometry,
     /// The named properties of `window`, rebuilt when the document changes.
     pub window_names: natives::WindowNames,
+}
+
+impl Drop for HostState {
+    fn drop(&mut self) {
+        for url in &self.blob_urls {
+            self.client.blobs.remove(url);
+        }
+    }
 }
 
 /// Functions exported by `dom.js` that the tab calls.
@@ -217,8 +238,20 @@ struct Hooks {
     /// `(id, ok, status, statusText, url, redirected, type, headers, body)`:
     /// a script's request finished
     fetch_done: ObjRef,
+    /// `(id, kind, data)`: more of the body of a script's request
+    fetch_body: ObjRef,
     /// `()` hand recorded mutations to MutationObservers
     deliver_mutations: ObjRef,
+    /// `(depth) -> depth`: queue ResizeObserver entries for targets deeper
+    /// than `depth`; the shallowest depth queued, -1 for none, -2 when
+    /// only shallower ones changed
+    gather_resizes: ObjRef,
+    /// `()` queue IntersectionObserver entries
+    gather_intersections: ObjRef,
+    /// `() -> more`: call one observer that has entries
+    notify_observer: ObjRef,
+    /// `()` the ResizeObserver loop was cut short
+    resize_loop_error: ObjRef,
     /// `(key, oldValue, newValue, url)` another tab changed localStorage
     storage_event: ObjRef,
     /// `()` the viewport changed: `change` on media query lists
@@ -246,6 +279,10 @@ pub(crate) struct Js {
     /// Module graphs were added (an `import()`, a module script) and need
     /// the tab's `pump_modules`.
     pub modules_pending: bool,
+    /// The page defined custom elements (the parser's must be upgraded).
+    pub custom_elements: bool,
+    /// When IntersectionObservers and ResizeObservers are due.
+    pub observers: geometry::Schedule,
 }
 
 // `dom.js` compiled once per thread (the code is shared by every VM).
@@ -258,12 +295,14 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         if let Some(code) = c.borrow().as_ref() {
             return Ok(code.clone());
         }
-        // dom.js is one function expression and net.js one function
-        // declaration; wrapped together, dom.js can call `installNet` and
-        // nothing becomes a global of the page. The prefix shares dom.js's
-        // first line (a comment), so its line numbers stay exact; net.js
-        // lines follow after dom.js's.
-        let source = format!("(function () {{ const dom = {DOM_JS}\n{NET_JS}\nreturn dom; }})()");
+        // dom.js is one function expression and the other files are one
+        // function declaration each; wrapped together, dom.js can call them
+        // and nothing becomes a global of the page. The prefix shares
+        // dom.js's first line (a comment), so its line numbers stay exact;
+        // the lines of the others follow after dom.js's.
+        let source = format!(
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\nreturn dom; }})()"
+        );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
         let code = kelp::compiler::compile_program(&prog, "dom.js", true)
@@ -294,7 +333,7 @@ fn level_of(l: &str) -> LogLevel {
 impl Js {
     /// A VM with the DOM installed. Fails only if `dom.js` itself fails,
     /// which the tests rule out.
-    pub fn new() -> Result<Js, String> {
+    pub fn new(client: Arc<Client>, waker: cs_api::Waker) -> Result<Js, String> {
         if std::thread::current().name() == Some("main") {
             // the main thread has an 8 MiB stack; keep room for the shell
             kelp::stack::set_limit(4 << 20);
@@ -332,12 +371,16 @@ impl Js {
             wanted: HashMap::new(),
             console: console.clone(),
             modules: modules::ModState::default(),
-            next_fetch: 0,
+            requests: requests::Requests::new(client.clone(), waker),
+            client,
+            blob_urls: HashSet::new(),
             observed: HashMap::new(),
             mutations: Vec::new(),
             mutations_lost: false,
             deliver_mutations: None,
             mutations_queued: false,
+            custom: Default::default(),
+            geometry: Default::default(),
             window_names: Default::default(),
         }));
         let n = natives::install(&mut vm);
@@ -370,7 +413,12 @@ impl Js {
             popstate: get("popstate")?,
             hover: get("hover")?,
             fetch_done: get("fetchDone")?,
+            fetch_body: get("fetchBody")?,
             deliver_mutations: get("deliverMutations")?,
+            gather_resizes: get("gatherResizes")?,
+            gather_intersections: get("gatherIntersections")?,
+            notify_observer: get("notifyObserver")?,
+            resize_loop_error: get("resizeLoopError")?,
             storage_event: get("storageEvent")?,
             media_changed: get("mediaChanged")?,
             unhandled_rejection: get("unhandledRejection")?,
@@ -389,6 +437,8 @@ impl Js {
             next_due: None,
             frames_pending: false,
             modules_pending: false,
+            custom_elements: false,
+            observers: Default::default(),
         })
     }
 
@@ -398,6 +448,8 @@ impl Js {
         self.next_due = st.timers.iter().map(|t| t.due).min();
         self.frames_pending = !st.rafs.is_empty();
         self.modules_pending = st.modules.is_dirty();
+        self.custom_elements = st.custom.active();
+        (self.observers.active, self.observers.dirty) = st.geometry.wanted();
     }
 
     /// Lend `page` (and the tab facts) to the VM.
@@ -461,6 +513,7 @@ impl Js {
             self.vm.run_jobs();
         }
         host(&mut self.vm).mutations.clear();
+        host(&mut self.vm).custom.reset();
         self.report_rejections();
         if self.vm.terminating {
             self.vm.terminating = false;

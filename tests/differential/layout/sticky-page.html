@@ -1,0 +1,13 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>sticky on the page</title>
+<style>
+header{position:sticky;top:0;height:40px;background:#fc8;z-index:2}
+nav{position:sticky;top:50px;background:#cfc}
+main{display:flex;gap:10px;align-items:flex-start}
+section{flex:1}h3{position:sticky;top:40px;margin:0;background:#8cf}p{height:300px;margin:0;background:linear-gradient(#fff,#ccc)}
+footer{position:sticky;bottom:0;height:30px;background:#f8c}
+.z{position:relative;height:20px;width:200px;margin-left:300px;background:#333}
+</style>
+<header>header</header><p>intro</p>
+<main><nav><div>one</div><div>two</div>three</nav><section><h3>First</h3><p>a</p><h3>Second</h3><p><i class=z style="display:block"></i>b</p><h3>Third</h3><p>c</p></section></main>
+<p>end</p><footer>footer</footer>
+<script>scrollTo(0,420)</script>

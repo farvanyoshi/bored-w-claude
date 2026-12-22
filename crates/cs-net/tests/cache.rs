@@ -342,3 +342,27 @@ fn lost_connections() {
     assert!(c.fetch(post("/half")).is_err());
     assert_eq!(conns.load(SeqCst), 3, "a POST was repeated");
 }
+
+/// A body read piece by piece is stored once all of it was read, and comes
+/// from the cache next time, also for whoever wants it whole.
+#[test]
+fn streamed_responses_are_cached() {
+    let s = Server::new(|_, _, _| ("Cache-Control: max-age=60\r\n".into(), vec![b'x'; 300_000]));
+    let c = Arc::new(Client::new());
+    let open = |path: &str| c.open(&s.get(path), &Default::default()).unwrap().1;
+    // given up in the middle: not stored
+    assert!(open("/a").read().unwrap().is_some());
+    for _ in 0..2 {
+        let (mut body, mut n) = (open("/a"), 0);
+        while let Some(piece) = body.read().unwrap() {
+            n += piece.len();
+        }
+        assert_eq!(n, 300_000);
+    }
+    assert_eq!(s.log.lock().unwrap().len(), 2);
+    let mut whole = s.get("/a");
+    // (the same variant, had the server sent `Vary`)
+    whole.headers.set("Accept-Encoding", "gzip, deflate");
+    assert_eq!(c.fetch(whole).unwrap().body.len(), 300_000);
+    assert_eq!(s.log.lock().unwrap().len(), 2);
+}

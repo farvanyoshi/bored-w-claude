@@ -38,6 +38,10 @@ the full software stack. Inspired by
 > current state, how to set up an identical environment, and a step-by-step
 > plan for everything left to do.
 
+## Installing
+
+One command, on Linux and macOS: see [`docs/install.md`](docs/install.md).
+
 ## Building
 
 Requirements: Rust (rustup installs the version pinned in
@@ -62,7 +66,9 @@ A native-engine-only build (no Chromium at all):
 **Chromium's own network traffic.** cellsurf turns off what Chromium would
 otherwise start by itself: component updates, network-time checks, sync,
 domain-reliability reports, hyperlink pings, and DNS-over-HTTPS probing
-(which goes around a configured proxy). Two requests remain at start-up
+(which goes around a configured proxy), and Safe Browsing's download check
+(which tells Google about every download, and can't answer this build, as it
+has no API key). Two requests remain at start-up
 that cellsurf has not found a way to turn off in CEF 156: an update check to
 `update.googleapis.com` and a connection to `www.google.com`. The Chromium
 end-to-end test `chromium_is_quiet_and_keeps_to_itself` fails if anything
@@ -196,8 +202,9 @@ of about 80 primitives in Rust. It covers:
   `--temp-profile` nothing is written to disk.
 - **Cookies:** those with an expiry date (which is what keeps you logged
   in) are saved to `~/.cellsurf/native-cookies`, readable by you only, and
-  not encrypted. Session cookies are forgotten on exit. When two cellsurfs
-  run at once, the last to save wins.
+  not encrypted. Session cookies are forgotten on exit. Cellsurfs running at
+  once share the file without losing each other's logins, though each sees
+  the others' only after a restart.
 - **Observers:** `MutationObserver` reports changes scripts make to the
   document (child lists, attributes, text).
 - **Errors:** uncaught errors and unhandled promise rejections appear in
@@ -271,7 +278,7 @@ compiler → stack VM with heap-allocated frames → mark-and-sweep garbage
 collector. Builtins that take callbacks (`map`, `sort`, `Array.from`, the
 Promise combinators…) are self-hosted in `src/prelude.js`.
 
-Supported today: the ES2023 language except `with` — classes (fields,
+Supported today: the ES2023 language — classes (fields,
 private members, static blocks, `super`), destructuring, spread, template
 literals, generators, async generators and `for await`, `async`/`await`
 with a spec-ordered microtask queue, optional chaining, labeled
@@ -312,35 +319,27 @@ with a per-directory table):
 
 | | files run | pass |
 |---|---|---|
-| `built-ins` | 17,945 | 99.5% |
-| `language` | 23,241 | 98.9% |
-| `annexB` | 1,024 | 98.7% |
+| `built-ins` | 17,945 | 99.9% |
+| `language` | 23,241 | 99.9% |
+| `annexB` | 1,043 | 99.8% |
 | `harness` (the suite checking its own helpers) | 116 | 97.4% |
-| **total** | **42,326** | **99.1%** |
+| **total** | **42,345** | **99.9%** (50 files fail) |
 
-Module tests run too: `language/module-code` passes 98.9%, top-level
-`await` 98.4%, dynamic `import()` 98.7%. Direct and indirect `eval`
-(`language/eval-code`) pass 100%, the `with` statement 100%. Statement
-completion values (what `eval` returns for loops, `if`, `switch`, `try`,
-`with`) follow the spec. BigInt (with
-BigInt64Array, BigUint64Array and the DataView BigInt methods) passes
-1,150 of 1,154 of the files that use it.
+**Skipped:** 6,537 more files use features kelp doesn't have yet, mostly
+Temporal; also SharedArrayBuffer and Atomics, `import defer`, source-phase
+imports, the newer iterator proposals, ShadowRealm and decorators.
 
-Explicit resource management (`using` and `await using`, `Symbol.dispose`,
-`DisposableStack`, `AsyncDisposableStack`, `SuppressedError`) is in: every
-test262 file that uses it and runs passes (7 need a second realm).
-
-**Skipped:** 6,556 more files use features kelp doesn't have yet:
-SharedArrayBuffer and Atomics, Temporal, Intl, the newer iterator proposals,
-ShadowRealm, decorators, `import defer`, source-phase imports and so on.
+`Intl` is en-US only: NumberFormat, DateTimeFormat (IANA time zones),
+PluralRules, Collator, RelativeTimeFormat, ListFormat and Segmenter; no
+`Intl.Locale`, `DisplayNames` or `DurationFormat`.
 
 **No test crashes or hangs.** The biggest groups of failures
 ([`FAILURES.md`](crates/kelp/test262/FAILURES.md) gives every failing file
 a root cause):
-- array `length` and index rules in `Object.defineProperty` (94);
-- Array method details: property order, holes, non-writable `length` (91);
-- many smaller groups of built-in details: array `length` rules, the
-  order of property reads, `Symbol.species` lookups.
+- arrays are dense, so a length past 50,000,000 isn't supported;
+- an arrow function can't call `super()` for its constructor;
+- lone surrogates in `eval` source;
+- `yield*` reads `value` from unfinished inner results.
 
 Early errors (code that must be rejected before it runs) are checked in a
 separate pass, `crates/kelp/src/early.rs`.
@@ -376,6 +375,7 @@ zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
 homepage = https://news.ycombinator.com
 dither = true
+sandbox = true        # Chromium: false runs it unconfined, only for pages you trust
 memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
 ```
 
@@ -383,7 +383,7 @@ memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 =
 
 ```
 cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
-         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [URL]
+         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [--no-sandbox] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
 cellsurf --dump-console log.txt --dump-boxes boxes.tsv URL      # console and element boxes (with or without --dump-png)
 cellsurf --dump-layout out.txt URL                               # native fragment tree
