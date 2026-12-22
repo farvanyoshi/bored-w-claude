@@ -3,6 +3,9 @@
 //! 4×4 and chroma), coefficient tokens, the inverse DCT and WHT, the normal
 //! and simple loop filters, and YUV 4:2:0 → RGB with the same "fancy"
 //! (bilinear) chroma upsampling libwebp uses, so output matches `dwebp`.
+//!
+//! The parts VP8 video shares (the boolean decoder, tokens, transforms and
+//! intra prediction) are public for `cs-media`.
 
 use super::tables::{AC_QUANT, BMODE_PROBS, COEFF_PROBS, COEFF_UPDATE_PROBS, DC_QUANT};
 use crate::{CodecError, Result};
@@ -30,7 +33,7 @@ const CAT6: &[u8] = &[254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129];
 // ---------------------------------------------------------------------------
 // Boolean decoder (RFC 6386 §7)
 
-struct BoolDecoder<'a> {
+pub struct BoolDecoder<'a> {
     data: &'a [u8],
     pos: usize,
     /// The next bits of the stream, most significant first.
@@ -41,7 +44,7 @@ struct BoolDecoder<'a> {
 }
 
 impl<'a> BoolDecoder<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    pub fn new(data: &'a [u8]) -> Self {
         let mut d = BoolDecoder {
             data,
             pos: 0,
@@ -55,6 +58,14 @@ impl<'a> BoolDecoder<'a> {
 
     fn fill(&mut self) {
         let mut shift = 64 - 8 - (self.count + 8);
+        if let Some(next) = self.data.get(self.pos..).and_then(|d| d.first_chunk::<8>()) {
+            let bits = (shift & !7) + 8;
+            let v = u64::from_be_bytes(*next) >> (64 - bits);
+            self.value |= v << (shift & 7);
+            self.count += bits;
+            self.pos += (bits >> 3) as usize;
+            return;
+        }
         while shift >= 0 {
             let Some(&b) = self.data.get(self.pos) else {
                 // past the end the stream reads as zeros
@@ -68,8 +79,13 @@ impl<'a> BoolDecoder<'a> {
         }
     }
 
+    /// Whether more was read than there is.
+    pub fn overrun(&self) -> bool {
+        self.count > 64 && self.count < 0x4000
+    }
+
     #[inline]
-    fn bool(&mut self, prob: u8) -> bool {
+    pub fn bool(&mut self, prob: u8) -> bool {
         let split = 1 + (((self.range - 1) * prob as u32) >> 8);
         if self.count < 0 {
             self.fill();
@@ -90,7 +106,7 @@ impl<'a> BoolDecoder<'a> {
         bit
     }
 
-    fn literal(&mut self, n: u32) -> u32 {
+    pub fn literal(&mut self, n: u32) -> u32 {
         let mut v = 0;
         for _ in 0..n {
             v = v << 1 | self.bool(128) as u32;
@@ -98,7 +114,7 @@ impl<'a> BoolDecoder<'a> {
         v
     }
 
-    fn signed(&mut self, n: u32) -> i32 {
+    pub fn signed(&mut self, n: u32) -> i32 {
         let v = self.literal(n) as i32;
         if self.bool(128) {
             -v
@@ -107,7 +123,7 @@ impl<'a> BoolDecoder<'a> {
         }
     }
 
-    fn flag_then_signed(&mut self, n: u32) -> i32 {
+    pub fn flag_then_signed(&mut self, n: u32) -> i32 {
         if self.bool(128) {
             self.signed(n)
         } else {
@@ -512,7 +528,7 @@ pub fn decode(data: &[u8]) -> Result<Yuv> {
     Ok(out)
 }
 
-fn read_bmode(br: &mut BoolDecoder, p: &[u8]) -> u8 {
+pub fn read_bmode(br: &mut BoolDecoder, p: &[u8]) -> u8 {
     if !br.bool(p[0]) {
         B_DC
     } else if !br.bool(p[1]) {
@@ -569,7 +585,7 @@ fn large_value(br: &mut BoolDecoder, p: &[u8]) -> i32 {
 
 /// Read one block's tokens from position `first`; returns the index after
 /// the last token read (libwebp's convention, used for the contexts).
-fn coeffs_block(
+pub fn coeffs_block(
     br: &mut BoolDecoder,
     probs: &[u8; 1056],
     typ: usize,
@@ -607,7 +623,7 @@ fn coeffs_block(
 
 /// Inverse Walsh–Hadamard transform of the Y2 block into the DC of each of
 /// the 16 luma blocks (§14.3).
-fn inverse_wht(input: &[i16; 16], out: &mut [i16; 384]) {
+pub fn inverse_wht(input: &[i16; 16], out: &mut [i16; 384]) {
     let mut tmp = [0i32; 16];
     for i in 0..4 {
         let a0 = input[i] as i32 + input[12 + i] as i32;
@@ -649,7 +665,7 @@ fn clip8(v: i32) -> u8 {
 }
 
 /// Inverse DCT of one 4×4 block, added to the prediction at `dst` (§14.4).
-fn idct_add(input: &[i16], buf: &mut [u8], dst: usize) {
+pub fn idct_add(input: &[i16], buf: &mut [u8], dst: usize) {
     let mut tmp = [0i32; 16];
     for i in 0..4 {
         let a = input[i] as i32 + input[8 + i] as i32;
@@ -687,8 +703,8 @@ fn idct_add(input: &[i16], buf: &mut [u8], dst: usize) {
 // block at row 1 column 8, so the row above, the column to the left and the
 // four pixels above-right fit around it.
 
-const BPS: usize = 32;
-const OFF: usize = BPS + 8;
+pub const BPS: usize = 32;
+pub const OFF: usize = BPS + 8;
 
 struct Workspace {
     y: [u8; BPS * 17],
@@ -775,7 +791,7 @@ impl Workspace {
 
 /// Fill the row above (127 on the top edge), the column to the left (129
 /// on the left edge) and the corner of a `size`-pixel block.
-fn load_edges(ws: &mut [u8], plane: &[u8], stride: usize, mb_x: usize, mb_y: usize, size: usize) {
+pub fn load_edges(ws: &mut [u8], plane: &[u8], stride: usize, mb_x: usize, mb_y: usize, size: usize) {
     let (x0, y0) = (mb_x * size, mb_y * size);
     for j in 0..size {
         ws[OFF + j * BPS - 1] = if mb_x > 0 {
@@ -793,7 +809,7 @@ fn load_edges(ws: &mut [u8], plane: &[u8], stride: usize, mb_x: usize, mb_y: usi
     }
 }
 
-fn store(ws: &[u8], plane: &mut [u8], stride: usize, mb_x: usize, mb_y: usize, size: usize) {
+pub fn store(ws: &[u8], plane: &mut [u8], stride: usize, mb_x: usize, mb_y: usize, size: usize) {
     for j in 0..size {
         let d = (mb_y * size + j) * stride + mb_x * size;
         plane[d..d + size].copy_from_slice(&ws[OFF + j * BPS..OFF + j * BPS + size]);
@@ -801,7 +817,7 @@ fn store(ws: &[u8], plane: &mut [u8], stride: usize, mb_x: usize, mb_y: usize, s
 }
 
 /// 16×16 luma or 8×8 chroma prediction.
-fn predict_square(b: &mut [u8], size: usize, mode: u8, mb_x: usize, mb_y: usize) {
+pub fn predict_square(b: &mut [u8], size: usize, mode: u8, mb_x: usize, mb_y: usize) {
     let top = OFF - BPS;
     match mode {
         B_DC => {
@@ -844,7 +860,7 @@ fn true_motion(b: &mut [u8], d: usize, size: usize) {
     }
 }
 
-fn predict4(b: &mut [u8], d: usize, mode: u8) {
+pub fn predict4(b: &mut [u8], d: usize, mode: u8) {
     let at = |x: isize, y: isize| (d as isize + x + y * BPS as isize) as usize;
     let p = |b: &[u8], x: isize, y: isize| b[at(x, y)] as i32;
     let avg3 = |a: i32, b: i32, c: i32| ((a + 2 * b + c + 2) >> 2) as u8;

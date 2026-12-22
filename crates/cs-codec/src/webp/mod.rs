@@ -13,7 +13,7 @@
 
 pub mod lossless;
 pub mod lossy;
-mod tables;
+pub mod tables;
 
 use crate::{CodecError, Frame, Result, RgbaImage};
 
