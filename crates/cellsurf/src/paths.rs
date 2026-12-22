@@ -75,6 +75,27 @@ pub fn download_dir() -> PathBuf {
     home().join("Downloads")
 }
 
+/// Every directory that cellsurf and Chromium write to.
+#[cfg(target_os = "linux")]
+pub fn writable(args: &crate::args::Args) -> Vec<PathBuf> {
+    let mut dirs = vec![data_dir(), download_dir(), std::env::temp_dir()];
+    dirs.extend(args.profile.as_ref().map(PathBuf::from));
+    for d in &dirs {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let files = [
+        &args.dump_png,
+        &args.dump_console,
+        &args.dump_boxes,
+        &args.dump_text,
+    ];
+    dirs.extend(files.into_iter().flatten().map(|f| {
+        let dir = Path::new(f).parent().unwrap_or(Path::new("/"));
+        Path::new(".").join(dir)
+    }));
+    dirs
+}
+
 /// Is the Chromium profile at `dir` locked by a running process?
 #[cfg_attr(not(feature = "cef"), allow(dead_code))]
 fn profile_in_use(dir: &Path) -> bool {

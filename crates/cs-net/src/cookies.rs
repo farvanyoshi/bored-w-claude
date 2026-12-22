@@ -38,7 +38,8 @@ const MAX_FILE_BYTES: u64 = 64 << 20;
 /// along with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SameSite {
-    /// None given: like `Lax`, but see [`LAX_POST`].
+    /// None given: like `Lax`, but for a while after it was set a `POST`
+    /// from another site has it too.
     #[default]
     Unset,
     /// All of them.

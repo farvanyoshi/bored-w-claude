@@ -24,7 +24,7 @@ mod client;
 mod dialogs;
 mod engine;
 mod keys;
-mod sandbox;
+pub mod sandbox;
 mod tab;
 mod textmode;
 

@@ -1,6 +1,8 @@
 //! cellsurf — a mouse-aware terminal web browser.
 
 mod args;
+#[cfg(target_os = "linux")]
+mod confine;
 mod demo;
 mod paths;
 mod session;
@@ -81,6 +83,7 @@ fn main() {
         || args.dump_boxes.is_some()
         || args.dump_text.is_some()
     {
+        confine(&args);
         let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
         // Chromium and its child processes write their own diagnostics
         // (D-Bus, TLS, GPU notices) to stdout/stderr. Here they would bury
@@ -169,6 +172,7 @@ fn main() {
     if config.flag("javascript") == Some(false) {
         args.no_js = true;
     }
+    confine(&args);
     let session = start_session(&args);
     let waker: cs_api::Waker = Arc::new(cs_term::tty::wake);
     let engine = match make_engine(&args, waker.clone()) {
@@ -197,6 +201,24 @@ fn main() {
     });
     shell::Shell::new(session, engine, make, opts).run();
     paths::cleanup_temp_profile();
+}
+
+/// Write only where cellsurf keeps files, whatever happens to it
+/// ([`confine`]). Not where Chromium's sandbox takes a setuid helper, which
+/// would lose its rights.
+fn confine(args: &args::Args) {
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(feature = "cef")]
+        if cs_cef::sandbox::needs_helper() {
+            return;
+        }
+        if !args.no_sandbox {
+            confine::write_only_below(&paths::writable(args));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = args;
 }
 
 fn start_session(args: &args::Args) -> Session {
