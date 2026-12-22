@@ -13,6 +13,7 @@
 //! * [`jpeg`] — baseline + progressive JPEG decoder
 //! * [`gif`] — GIF decoder (LZW, transparency, interlace, animation)
 //! * [`bmp`] — BMP decoder
+//! * [`sha2`] — SHA-256, SHA-384 and SHA-512
 //! * [`webp`] — WebP decoder (lossy VP8, lossless VP8L, alpha, animation)
 //!
 //! No external crates are used.
@@ -31,6 +32,7 @@ pub mod inflate;
 pub mod inflate_stream;
 pub mod jpeg;
 pub mod png;
+pub mod sha2;
 pub mod webp;
 pub mod zlib;
 pub mod zstd;

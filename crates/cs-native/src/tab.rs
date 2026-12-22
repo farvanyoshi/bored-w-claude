@@ -32,6 +32,7 @@ use cs_net::url::Url;
 use find::{fold, FindText};
 use frames::{show_kid, Found, Frames, Spill};
 
+use crate::csp::Use;
 use crate::frame::{Initiator, WinId, TOP};
 use crate::js::{mods_bits, Js, FRAME};
 use crate::page::{DocInit, Look, Page};
@@ -479,19 +480,25 @@ impl TabCore {
 
     /// May content of the current page send the user to `url`: a link, a
     /// form, `location`, `window.open`? A web page may not point the
-    /// browser at a local file (the user still can, from the address bar).
+    /// browser at a local file (the user still can, from the address bar),
+    /// nor (`top`) fill a tab with a `data:` page of its making, whose
+    /// address says nothing about who made it.
     /// A refusal is reported in the console.
-    fn page_may_open(&mut self, url: &str) -> bool {
+    fn page_may_open(&mut self, url: &str, top: bool) -> bool {
         let Some(p) = &self.page else { return true };
         let target = p.base.join(url.trim()).or_else(|_| Url::parse(url.trim()));
         match target {
             Ok(t)
                 if (t.scheme == "file" && (p.origin.url.scheme != "file" || p.origin.opaque))
+                    || (t.scheme == "data" && top)
                     || (t.scheme == "blob" && !crate::cors::same_origin(&p.origin, &t)) =>
             {
                 self.events.push(TabEvent::Console {
                     level: cs_api::LogLevel::Error,
-                    message: format!("Not allowed to load local resource: {t}"),
+                    message: match t.scheme.as_str() {
+                        "data" => "Not allowed to show a data: URL in a whole tab".into(),
+                        _ => format!("Not allowed to load local resource: {t}"),
+                    },
                     source: String::new(),
                     line: 0,
                 });
@@ -504,7 +511,7 @@ impl TabCore {
     /// A navigation asked for by the page's content (see
     /// [`TabCore::page_may_open`]).
     fn nav_from_page(&mut self, url: &str, post: Option<(Vec<u8>, String)>, kind: NavKind) {
-        if self.page_may_open(url) {
+        if self.page_may_open(url, !self.is_framed()) {
             let from = self.initiator();
             self.start_nav(url, post, kind, None, from);
         }
@@ -512,7 +519,7 @@ impl TabCore {
 
     /// A new tab asked for by the page's content.
     fn open_tab_from_page(&mut self, url: String, background: bool) {
-        if self.page_may_open(&url) && self.may_open_tab(&url) {
+        if self.page_may_open(&url, true) && self.may_open_tab(&url) {
             self.events.push(TabEvent::OpenTab { url, background });
         }
     }
@@ -539,11 +546,17 @@ impl TabCore {
             Some(p) => p.base.join(url).or_else(|_| Url::parse(url)),
             None => Url::parse(url),
         };
-        let Ok(u) = parsed else {
+        let Ok(mut u) = parsed else {
             self.events
                 .push(TabEvent::StatusText(Some(format!("invalid URL: {url}"))));
             return;
         };
+        if let Some(f) = from.as_ref().filter(|f| f.csp.upgrades()) {
+            let near = self.is_framed() || f.origin.url.host == u.host;
+            if near && !u.is_potentially_trustworthy() {
+                cs_net::hsts::to_https(&mut u);
+            }
+        }
         match u.scheme.as_str() {
             "javascript" => {
                 if !self.run_js_url(url) {
@@ -2097,6 +2110,9 @@ impl TabCore {
             None => Ok(p.url.clone()),
         };
         let Ok(mut target) = target else { return };
+        if p.csp.upgrades() && !target.is_potentially_trustworthy() {
+            cs_net::hsts::to_https(&mut target);
+        }
         let method = attr("method").unwrap_or_default().to_ascii_lowercase();
         let name = attr("target")
             .or_else(|| p.base_target().map(str::to_string))
@@ -2106,6 +2122,9 @@ impl TabCore {
                 cs_api::LogLevel::Error,
                 "Blocked a form submission: the page is sandboxed.".into(),
             );
+        }
+        if let Err(why) = p.csp.allows(Use::Form, &p.origin, &target, false) {
+            return self.log(cs_api::LogLevel::Error, why);
         }
         let body = pairs
             .iter()

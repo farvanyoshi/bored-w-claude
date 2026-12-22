@@ -62,6 +62,16 @@ fn trimmed(host: &str) -> &str {
     host.strip_suffix('.').unwrap_or(host)
 }
 
+/// Turn an `http:` URL into the `https:` one it most likely stands for.
+pub fn to_https(url: &mut Url) {
+    if url.scheme == "http" {
+        url.scheme = "https".into();
+        if matches!(url.port, Some(80 | 443)) {
+            url.port = None;
+        }
+    }
+}
+
 impl Hsts {
     /// The `Strict-Transport-Security` header of a response from `url`,
     /// which counts only if nobody on the way can have written it.
@@ -119,11 +129,8 @@ impl Hsts {
 
     /// Turn an `http:` URL of such a host into an `https:` one.
     pub fn upgrade(&self, url: &mut Url) {
-        if url.scheme == "http" && self.applies(url.host_str()) {
-            url.scheme = "https".into();
-            if matches!(url.port, Some(80 | 443)) {
-                url.port = None;
-            }
+        if self.applies(url.host_str()) {
+            to_https(url);
         }
     }
 

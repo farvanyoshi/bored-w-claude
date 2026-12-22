@@ -58,6 +58,9 @@ pub struct NativeOptions {
     /// Where cookies with an expiry date are kept between runs. None keeps
     /// every cookie in memory only.
     pub cookie_file: Option<PathBuf>,
+    /// Let `file:` pages read the files of their directory
+    /// (`--file-access`).
+    pub file_access: bool,
 }
 
 /// The cookie file is rewritten at most this often.

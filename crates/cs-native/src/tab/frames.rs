@@ -286,6 +286,7 @@ impl TabCore {
         if let Some(r) = r.filter(|_| !matches!(url.scheme.as_str(), "data" | "blob")) {
             init.origin.space = r.space;
         }
+        init.origin.reads_files = self.shared.opts.file_access;
         if !init.sandbox.same_origin {
             init.origin = init.origin.into_opaque();
         }
@@ -1000,7 +1001,7 @@ impl TabCore {
         if let Err(why) = ok {
             return self.log(cs_api::LogLevel::Error, why);
         }
-        if !self.page_may_open(url) {
+        if !self.page_may_open(url, to == TOP) {
             return;
         }
         let m = Mail::Navigate {

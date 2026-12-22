@@ -24,6 +24,8 @@ pub(crate) struct Origin {
     /// Where the page came from: it can load nothing from anywhere more
     /// private ([`cs_net::space`]).
     pub space: Space,
+    /// A `file:` page may read the files of its directory.
+    pub reads_files: bool,
     /// For a page in a frame: the origin and the site of the tab's page.
     pub top: Option<(String, Option<String>)>,
 }
@@ -39,6 +41,7 @@ impl Origin {
                 "file" => Space::Loopback,
                 _ => Space::of_host(url.host_str()).unwrap_or_default(),
             },
+            reads_files: false,
             top: None,
             url: url.clone(),
         }

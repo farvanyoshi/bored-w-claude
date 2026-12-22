@@ -6,8 +6,10 @@
 //! way browsers do:
 //! * an https page can't load http resources (mixed content), except from
 //!   loopback hosts;
-//! * a `file:` page may read `file:` URLs in its own directory tree only,
-//!   and no other page may read `file:` URLs at all;
+//! * no page may read `file:` URLs, not even a `file:` page (a page saved
+//!   next to other things could send those away); with
+//!   [`crate::NativeOptions::file_access`] it may in its own directory
+//!   tree;
 //! * a `blob:` URL works only for pages of the origin that made it;
 //! * a cross-origin response is readable only when its
 //!   `Access-Control-Allow-Origin` names the page's origin (or `*` when no
@@ -81,7 +83,12 @@ pub(crate) fn may_request(page: &Origin, target: &Url) -> Result<(), String> {
             Ok(())
         }
         "data" => Ok(()),
-        "file" if !page.opaque && page.url.scheme == "file" && within_dir(&page.url, target) => {
+        "file"
+            if page.reads_files
+                && !page.opaque
+                && page.url.scheme == "file"
+                && within_dir(&page.url, target) =>
+        {
             Ok(())
         }
         // a blob: URL belongs to the origin that made it
@@ -178,6 +185,78 @@ fn is_js_mime(m: &str) -> bool {
 
 fn is_json_mime(m: &str) -> bool {
     m == "application/json" || m == "text/json" || m.ends_with("+json")
+}
+
+/// Did the server say that the type it gave is not to be doubted?
+fn nosniff(resp: &Response) -> bool {
+    let v = resp.headers.get("x-content-type-options").unwrap_or("");
+    let first = v.split(',').next().unwrap_or("").trim();
+    first.eq_ignore_ascii_case("nosniff")
+}
+
+/// Is the response one that may run as a classic script (Fetch: "should
+/// response be blocked due to its MIME type", and "nosniff")? What a user
+/// of a site uploaded as a picture isn't.
+pub(crate) fn script_type(resp: &Response) -> Result<(), String> {
+    let m = resp.mime();
+    let media = ["image/", "audio/", "video/"]
+        .iter()
+        .any(|p| m.starts_with(p));
+    if media || m == "text/csv" || nosniff(resp) && !is_js_mime(&m) {
+        return Err(format!("its type is '{m}', which is no script"));
+    }
+    Ok(())
+}
+
+/// The same for a style sheet.
+pub(crate) fn style_type(resp: &Response) -> Result<(), String> {
+    match resp.mime() {
+        m if nosniff(resp) && m != "text/css" => {
+            Err(format!("its type is '{m}', which is no style sheet"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The request of a `<script>` or `<link>` with this `crossorigin`.
+pub(crate) fn element_request(page: &Origin, mut r: Request, mode: Option<&str>) -> Request {
+    let Some(mode) = mode else { return r };
+    if !same_origin(page, &r.url) {
+        r.headers.set("Origin", &page.serialized());
+    }
+    if !mode.eq_ignore_ascii_case("use-credentials") {
+        r.cookie_origin = Some(page.serialized());
+    }
+    r
+}
+
+/// Is the response as its `crossorigin` and `integrity` ask for?
+pub(crate) fn element_response(
+    page: &Origin,
+    resp: &Response,
+    mode: Option<&str>,
+    want: Option<&str>,
+) -> Result<(), String> {
+    let own = same_origin(page, &resp.url);
+    if let (false, Some(mode)) = (own, mode) {
+        let credentials = mode.eq_ignore_ascii_case("use-credentials");
+        cors_check(resp, &page.serialized(), credentials)?;
+    }
+    let Some(want) = want.filter(|w| !w.trim().is_empty()) else {
+        return Ok(());
+    };
+    // the answer would tell the page what another site sent
+    if !own && mode.is_none() {
+        return Err("its 'integrity' can't be checked without 'crossorigin'".into());
+    }
+    integrity(want, resp)
+}
+
+pub(crate) fn integrity(want: &str, resp: &Response) -> Result<(), String> {
+    match crate::csp::intact(want, &resp.body) {
+        true => Ok(()),
+        false => Err("it is not what its 'integrity' says".into()),
+    }
 }
 
 /// The request for a web font (CORS mode, as CSS Fonts asks for: a server
@@ -279,8 +358,15 @@ pub(crate) fn forbidden_method(m: &str) -> bool {
 
 /// Request headers scripts may not set: the browser controls them. That
 /// includes `User-Agent`, which stays the engine's honest one.
-pub(crate) fn forbidden_request_header(name: &str) -> bool {
+pub(crate) fn forbidden_request_header(name: &str, value: &str) -> bool {
     let n = name.to_ascii_lowercase();
+    if matches!(
+        n.as_str(),
+        "x-http-method" | "x-http-method-override" | "x-method-override"
+    ) {
+        // (servers take it for the method)
+        return value.split(',').any(|m| forbidden_method(m.trim()));
+    }
     matches!(
         n.as_str(),
         "accept-charset"
@@ -545,7 +631,13 @@ mod tests {
         }
         assert!(may_request(&o(&https), &u("file:///etc/passwd")).is_err());
         let file = u("file:///home/me/site/index.html");
-        assert!(may_request(&o(&file), &u("file:///home/me/site/js/a.mjs")).is_ok());
+        let near = u("file:///home/me/site/js/a.mjs");
+        assert!(may_request(&o(&file), &near).is_err());
+        let o = |page: &Url| Origin {
+            reads_files: true,
+            ..Origin::of(page)
+        };
+        assert!(may_request(&o(&file), &near).is_ok());
         assert!(may_request(&o(&file), &file.join("../secret.txt").unwrap()).is_err());
         // however the path is spelled: the loader decodes it before opening
         for sneaky in [
@@ -662,9 +754,17 @@ mod tests {
             "Proxy-Authorization",
             "Content-Length",
         ] {
-            assert!(forbidden_request_header(h), "{h}");
+            assert!(forbidden_request_header(h, "x"), "{h}");
         }
-        assert!(!forbidden_request_header("X-Requested-With"));
+        assert!(!forbidden_request_header("X-Requested-With", "x"));
+        for h in [
+            "X-HTTP-Method",
+            "x-http-method-override",
+            "X-Method-Override",
+        ] {
+            assert!(forbidden_request_header(h, "GET, trace"));
+            assert!(!forbidden_request_header(h, "PUT"));
+        }
         assert!(is_token("X-Custom_1") && !is_token("bad name") && !is_token(""));
         assert!(valid_header_value("a b") && !valid_header_value("a\r\nX-Injected: 1"));
         assert!(cors_safelisted_request_header("Accept", "application/json"));

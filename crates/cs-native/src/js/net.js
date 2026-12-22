@@ -26,7 +26,10 @@ function installNet(N, G, D) {
     "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive", "origin", "referer", "set-cookie",
     "te", "trailer", "transfer-encoding", "upgrade", "user-agent", "via",
   ]);
-  const forbiddenName = (n) => FORBIDDEN.has(n) || n.startsWith("proxy-") || n.startsWith("sec-");
+  const forbidden = (n, v) => FORBIDDEN.has(n) || n.startsWith("proxy-") || n.startsWith("sec-") ||
+    (METHOD_OVERRIDE.has(n) && v.split(",").some((m) => /^(connect|trace|track)$/i.test(m.replace(/^[\t ]+|[\t ]+$/g, ""))));
+  // these may not name a forbidden method
+  const METHOD_OVERRIDE = new Set(["x-http-method", "x-http-method-override", "x-method-override"]);
   const headerName = (name) => {
     name = String(name);
     if (!TOKEN.test(name)) throw new TypeError("Invalid header name: '" + name + "'");
@@ -38,14 +41,14 @@ function installNet(N, G, D) {
     return v;
   };
   // may `name` be changed? (throws for immutable headers)
-  const writable = (s, name) => {
+  const writable = (s, name, value = "") => {
     if (s.guard === "immutable") throw new TypeError("Headers are immutable");
-    return !(s.guard === "request" && forbiddenName(name));
+    return !(s.guard === "request" && forbidden(name, value));
   };
   const appendHeader = (h, name, value) => {
     name = headerName(name);
     value = headerValue(value);
-    if (writable(h[I], name)) h[I].list.push([name, value]);
+    if (writable(h[I], name, value)) h[I].list.push([name, value]);
   };
   const fillHeaders = (h, init) => {
     if (init instanceof Headers) {
@@ -99,7 +102,7 @@ function installNet(N, G, D) {
       name = headerName(name);
       value = headerValue(value);
       const s = this[I];
-      if (!writable(s, name)) return;
+      if (!writable(s, name, value)) return;
       const i = s.list.findIndex((h) => h[0] === name);
       if (i < 0) s.list.push([name, value]);
       else {

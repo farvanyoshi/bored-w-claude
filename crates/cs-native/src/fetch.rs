@@ -22,6 +22,7 @@ use cs_net::http::{Headers, NetError, Request, Response};
 use cs_net::url::Url;
 
 use crate::cors;
+use crate::csp::{Csp, Use};
 use crate::origin::Origin;
 
 /// Redirects followed for one request.
@@ -55,6 +56,8 @@ pub(crate) enum Redirect {
 
 /// What the script asked for.
 pub(crate) struct FetchSpec {
+    /// The policy of the page.
+    pub csp: Csp,
     pub method: String,
     pub url: Url,
     pub headers: Vec<(String, String)>,
@@ -101,6 +104,7 @@ enum Stage {
 
 pub(crate) struct FetchPlan {
     page: Origin,
+    csp: Csp,
     origin: String,
     method: String,
     /// The URL of the current hop.
@@ -129,6 +133,7 @@ impl FetchPlan {
         }
         let mut plan = FetchPlan {
             page: page.clone(),
+            csp: spec.csp,
             origin: page.serialized(),
             method,
             url: spec.url,
@@ -158,7 +163,7 @@ impl FetchPlan {
             return fail(format!("Invalid request header '{k}'."));
         }
         self.headers
-            .retain(|(k, _)| !cors::forbidden_request_header(k));
+            .retain(|(k, v)| !cors::forbidden_request_header(k, v));
         if self.mode == Mode::NoCors {
             if !cors::simple_method(&self.method) {
                 return fail(format!("'{}' is unsupported in no-cors mode.", self.method));
@@ -180,7 +185,14 @@ impl FetchPlan {
 
     /// Check the current URL and send to it, a preflight first if needed.
     fn hop(&mut self) -> Step {
-        if let Err(e) = cors::may_request(&self.page, &self.url) {
+        if self.csp.upgrades() && !self.url.is_potentially_trustworthy() {
+            cs_net::hsts::to_https(&mut self.url);
+        }
+        let ok = cors::may_request(&self.page, &self.url).and_then(|()| {
+            let (page, url) = (&self.page, &self.url);
+            self.csp.allows(Use::Connect, page, url, self.hops > 0)
+        });
+        if let Err(e) = ok {
             return fail(e);
         }
         if !cors::same_origin(&self.page, &self.url) {
@@ -368,6 +380,7 @@ mod tests {
 
     fn spec(method: &str, url: &str, headers: &[(&str, &str)]) -> FetchSpec {
         FetchSpec {
+            csp: Csp::default(),
             method: method.into(),
             url: u(url),
             headers: headers
@@ -680,7 +693,10 @@ mod tests {
         assert!(bad(spec("GET", "http://b.example/", &[]), &page).contains("Mixed Content"));
         assert!(bad(spec("GET", "file:///etc/passwd", &[]), &page).contains("local resource"));
         assert!(bad(spec("GET", "ftp://a.example/", &[]), &page).contains("not supported"));
-        let file = Origin::of(&u("file:///home/me/site/index.html"));
+        let file = Origin {
+            reads_files: true,
+            ..Origin::of(&u("file:///home/me/site/index.html"))
+        };
         assert!(bad(spec("GET", "file:///home/me/other/x", &[]), &file).contains("local resource"));
         let (_, step) = FetchPlan::start(spec("GET", "file:///home/me/site/data.json", &[]), &file);
         assert_eq!(sent(step).url.path, "/home/me/site/data.json");

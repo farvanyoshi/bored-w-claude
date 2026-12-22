@@ -28,7 +28,17 @@ terminal emulator, and a hostile certificate authority.
   saved, not shown.
 - **Page text never reaches the terminal raw.** Everything drawn goes
   through `cs_term::text` (`safe_text`, `escape_controls`).
-- **Web pages can't open local files** (`TabCore::page_may_open`, `cors.rs`).
+- **Web pages can't open local files**, and pages from the disk can't read
+  the files next to them unless started with `--file-access`
+  (`TabCore::page_may_open`, `cors.rs`). Pages can't fill a tab with a
+  `data:` page either, whose address says nothing about who made it.
+- **Sites are kept apart** (`cs-native/src/origin.rs`, `cors.rs`): the
+  same-origin policy, CORS with preflights, sandboxed frames, and storage and
+  cache of their own for frames of other sites. Scripts can't set headers
+  that the browser controls.
+- **A page's own rules hold** (`cs-native/src/csp.rs`): its Content Security
+  Policy, from headers and `<meta>`, for scripts, `eval`, styles, images,
+  fonts, connections, frames, forms and `<base>`; `integrity`; `nosniff`.
 - **On Linux Chromium's processes are confined** by its own sandbox, or it
   doesn't start (`cs-cef/src/sandbox.rs`). `--no-sandbox` is the user's call.
 - **No program is started for a page**, not even for links such as `mailto:`.
@@ -45,7 +55,7 @@ terminal emulator, and a hostile certificate authority.
   `shell/store.rs`).
 - **The internet is kept out of the local network** (`cs-net/src/space.rs`):
   the address connected to is judged, not its name, on every redirect, kept
-  connection and cached copy. Ports of mail, chat and similar services are
+  connection and cached copy, for pages, frames and downloads. Ports of mail, chat and similar services are
   refused. Chromium has the same rule, and cellsurf grants no exceptions.
 - **Cookies follow RFC 6265bis** (`cs-net/src/cookies.rs`, `psl.rs`): the
   public-suffix list, `SameSite` with Lax as the default, `__Host-` and
@@ -60,19 +70,19 @@ terminal emulator, and a hostile certificate authority.
 - **Limits:** memory, time and sizes are bounded; the README's "Hostile
   pages" paragraph lists them.
 
-Each rule has a regression test: `crates/cs-native/tests/security.rs`, the
-unit tests next to the code, and the terminal tests in
-`crates/cellsurf/tests/e2e.rs`. `cs-fuzz` covers the parsers.
+Each rule has a regression test: `crates/cs-native/tests/security.rs` and
+`src/tests/policy.rs`, `crates/cs-net/tests/policy.rs`, the unit tests next
+to the code, and the terminal tests in `crates/cellsurf/tests/e2e.rs`. `cs-fuzz` covers the parsers.
 
 ## Open
 
 Found in the audit of 2026-12-22 and not fixed yet, worst first:
 
-1. In the native engine a web page can reach services on this computer and
-   the local network (`Request.from` is not set yet).
-2. Requests of the native engine don't say yet which site makes them
-   (`Request.site`), so `SameSite` has no effect there.
-3. No Content-Security-Policy.
-4. A local HTML file can read the other files in its directory.
-5. The native engine runs with all of the user's rights.
-6. On macOS Chromium's processes aren't confined yet.
+1. The native engine runs with all of the user's rights.
+2. On macOS Chromium's processes aren't confined yet.
+3. Following a link may lead to a device of the local network, as in other
+   browsers; such a page's requests are its own.
+4. Of a Content Security Policy these parts have no effect: `style=`
+   attributes, `media-src`, `worker-src`, Trusted Types and reports.
+5. A page opened in a new tab gets `SameSite=Strict` cookies whoever opened
+   it.
