@@ -2129,6 +2129,15 @@ impl Vm {
                             )));
                         }
                     }
+                    Op::ToPropKeyBase => {
+                        let kv = pop!();
+                        let o = top!().clone();
+                        if o.is_nullish() {
+                            tri!(self.type_error::<()>("Cannot read properties of null or undefined"));
+                        }
+                        let k = tri!(self.to_property_key(&kv));
+                        self.stack.push(k.to_value());
+                    }
                     Op::ToPropKey => {
                         let v = pop!();
                         let k = tri!(self.to_property_key(&v));
@@ -2366,37 +2375,48 @@ impl Vm {
                         if let Value::Empty = self.frames[fi].this {
                             tri!(self.this_uninitialised::<()>());
                         }
-                        let k = match op {
-                            Op::SuperGet(c) => Self::const_key(&code, c),
-                            _ => {
-                                let kv = pop!();
-                                tri!(self.to_property_key(&kv))
-                            }
+                        let kv = match op {
+                            Op::SuperGet(c) => Self::const_key(&code, c).to_value(),
+                            _ => pop!(),
                         };
-                        let home = tri!(self.home_proto(fi));
-                        let this = self.frames[fi].this.clone();
-                        let v = match home {
-                            Some(p) => tri!(self.get_prop(p, &k, &this)),
-                            None => Value::Undefined,
-                        };
+                        let home = tri!(self.super_base(fi));
+                        let (_, _, v) = tri!(self.super_get(fi, home, &kv));
                         self.stack.push(v);
                     }
-                    Op::SuperSetElem => {
+                    Op::SuperRef => {
                         if let Value::Empty = self.frames[fi].this {
                             tri!(self.this_uninitialised::<()>());
                         }
+                        let kv = pop!();
+                        let home = tri!(self.super_base(fi));
+                        self.stack.push(home);
+                        self.stack.push(kv);
+                    }
+                    Op::SuperRefGet => {
+                        let kv = pop!();
+                        let home = top!().clone();
+                        let (_, k, v) = tri!(self.super_get(fi, home, &kv));
+                        self.stack.push(k.to_value());
+                        self.stack.push(v);
+                    }
+                    Op::SuperPut => {
                         let v = pop!();
                         let kv = pop!();
+                        let home = pop!();
+                        let Some(p) = home.as_obj() else {
+                            tri!(self.type_error::<()>("Cannot set property of null super base"));
+                            unreachable!()
+                        };
                         let k = tri!(self.to_property_key(&kv));
-                        let home = tri!(self.home_proto(fi));
                         let this = self.frames[fi].this.clone();
-                        if let Some(p) = home {
-                            let ok = tri!(self.set_prop(p, k, v.clone(), &this));
-                            if !ok && code.strict {
-                                tri!(self.type_error::<()>("Cannot assign to read only property"));
-                            }
+                        let ok = tri!(self.set_prop(p, k, v.clone(), &this));
+                        if !ok && code.strict {
+                            tri!(self.type_error::<()>("Cannot assign to read only property"));
                         }
                         self.stack.push(v);
+                    }
+                    Op::ThrowDeleteSuper => {
+                        tri!(self.throw::<()>(ErrKind::Reference, "Cannot delete a super property"));
                     }
                     Op::Return => {
                         let mut v = pop!();
@@ -3162,7 +3182,8 @@ impl Vm {
         Ok(())
     }
 
-    fn home_proto(&mut self, fi: usize) -> Result<Option<ObjRef>, Value> {
+    /// The object `super.x` reads from: the home object's prototype, or null.
+    fn super_base(&mut self, fi: usize) -> Result<Value, Value> {
         let home = self.frames[fi]
             .func
             .and_then(|f| match &self.heap.get(f).kind {
@@ -3170,9 +3191,24 @@ impl Vm {
                 _ => None,
             });
         match home {
-            Some(h) => Ok(self.heap.get(h).proto),
+            Some(h) => Ok(self.heap.get(h).proto.map_or(Value::Null, Value::Obj)),
             None => self.throw(ErrKind::Syntax, "'super' keyword unexpected here"),
         }
+    }
+
+    fn super_get(
+        &mut self,
+        fi: usize,
+        home: Value,
+        kv: &Value,
+    ) -> Result<(ObjRef, PropKey, Value), Value> {
+        let Some(p) = home.as_obj() else {
+            return self.type_error("Cannot read property of null super base");
+        };
+        let k = self.to_property_key(kv)?;
+        let this = self.frames[fi].this.clone();
+        let v = self.get_prop(p, &k, &this)?;
+        Ok((p, k, v))
     }
 
     fn set_home(&mut self, f: &Value, home: ObjRef) {

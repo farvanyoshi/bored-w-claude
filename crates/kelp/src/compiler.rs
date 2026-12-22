@@ -2682,6 +2682,15 @@ impl<'a> Gen<'a> {
                                 self.emit(Op::SetLocal(t));
                                 key_temps.push(t);
                             }
+                        }
+                        _ => {}
+                    }
+                    let member = match &pp.target {
+                        Pattern::Member(e) if !is_call_target(e) => Some((e, self.member_ref(e)?)),
+                        _ => None,
+                    };
+                    match &pp.key {
+                        PropName::Computed(_) => {
                             self.emit(Op::GetElem);
                         }
                         k => {
@@ -2697,7 +2706,10 @@ impl<'a> Gen<'a> {
                         }
                         self.patch(j);
                     }
-                    self.destructure(&pp.target, init)?;
+                    match member {
+                        Some((e, r)) => self.member_put(e, r)?,
+                        None => self.destructure(&pp.target, init)?,
+                    }
                 }
                 if let Some(r) = rest {
                     let mut n = 0;
@@ -2781,25 +2793,21 @@ impl<'a> Gen<'a> {
     /// Evaluate a member target's base and key into temporaries.
     fn member_ref(&mut self, e: &'a Expr) -> R<[Option<u32>; 2]> {
         let mut r = [None; 2];
-        let prop = match e {
+        match e {
             Expr::Member { obj, prop, .. } => {
                 self.expr(obj)?;
                 r[0] = Some(self.spill());
-                prop
+                if let MemberProp::Computed(k) = prop {
+                    self.expr(k)?;
+                    r[1] = Some(self.spill());
+                }
             }
-            Expr::SuperMember(prop) => prop,
-            _ => {
-                self.err("Invalid destructuring target");
-                return Ok(r);
-            }
-        };
-        match prop {
-            MemberProp::Computed(k) => {
-                self.expr(k)?;
+            Expr::SuperMember(prop) => {
+                self.super_ref(prop)?;
                 r[1] = Some(self.spill());
+                r[0] = Some(self.spill());
             }
-            MemberProp::Private(_) if r[0].is_none() => self.err("invalid super access"),
-            _ => {}
+            _ => self.err("Invalid destructuring target"),
         }
         Ok(r)
     }
@@ -2824,7 +2832,6 @@ impl<'a> Gen<'a> {
                     // [v obj key] → [obj key v]
                     if let Some(k) = key {
                         self.emit(Op::GetLocal(k));
-                        self.emit(Op::ToPropKey);
                     } else if let MemberProp::Private(n) = prop {
                         self.get_var(&format!("#{n}").into());
                     }
@@ -2834,15 +2841,15 @@ impl<'a> Gen<'a> {
                 }
                 self.emit(Op::Pop);
             }
-            Expr::SuperMember(prop) => {
-                if let Some(k) = key {
-                    self.emit(Op::GetLocal(k));
-                } else if let MemberProp::Name(n) = prop {
-                    let c = self.name_const(n);
-                    self.emit(Op::Const(c));
-                }
-                self.emit(Op::Swap);
-                self.emit(Op::SuperSetElem);
+            Expr::SuperMember(_) => {
+                let (Some(home), Some(key)) = (obj, key) else {
+                    return Ok(());
+                };
+                self.emit(Op::GetLocal(home));
+                self.emit(Op::GetLocal(key));
+                self.emit(Op::Rot3);
+                self.emit(Op::Rot3);
+                self.emit(Op::SuperPut);
                 self.emit(Op::Pop);
             }
             _ => {}
@@ -3125,6 +3132,25 @@ impl<'a> Gen<'a> {
             }
             MemberProp::Private(_) => self.err("Unexpected private name after super"),
         }
+        Ok(())
+    }
+
+    /// Push `[home key]` for `super.x` / `super[k]`.
+    fn super_ref(&mut self, prop: &'a MemberProp) -> R<()> {
+        match prop {
+            MemberProp::Name(n) => {
+                let c = self.name_const(n);
+                self.emit(Op::Const(c));
+            }
+            MemberProp::Computed(k) => {
+                // `this` is read (and may be uninitialised) before the key
+                self.emit(Op::This);
+                self.emit(Op::Pop);
+                self.expr(k)?;
+            }
+            MemberProp::Private(_) => self.err("Unexpected private name after super"),
+        }
+        self.emit(Op::SuperRef);
         Ok(())
     }
 
@@ -3500,6 +3526,15 @@ impl<'a> Gen<'a> {
                     self.emit(Op::DeleteGlobal(c));
                 }
             }
+            Expr::SuperMember(prop) => {
+                self.emit(Op::This);
+                self.emit(Op::Pop);
+                if let MemberProp::Computed(k) = prop {
+                    self.expr(k)?;
+                    self.emit(Op::Pop);
+                }
+                self.emit(Op::ThrowDeleteSuper);
+            }
             Expr::Paren(inner) => self.delete(inner)?,
             Expr::OptChain(inner) => {
                 let save = self.opt_end.replace(Vec::new());
@@ -3580,7 +3615,7 @@ impl<'a> Gen<'a> {
                         match prop {
                             MemberProp::Computed(k) => {
                                 self.expr(k)?;
-                                self.emit(Op::ToPropKey);
+                                self.emit(Op::ToPropKeyBase);
                             }
                             MemberProp::Private(n) => self.get_var(&format!("#{n}").into()),
                             _ => unreachable!(),
@@ -3606,33 +3641,21 @@ impl<'a> Gen<'a> {
             }
             Expr::Paren(inner) => self.update(inc, prefix, inner)?,
             Expr::SuperMember(prop) => {
-                // super.x++ : read, compute, write
-                self.super_get(prop)?;
+                self.super_ref(prop)?;
+                self.emit(Op::SuperRefGet);
                 self.emit(Op::ToNumeric);
-                let t = self.temp();
                 if prefix {
                     self.emit(step);
-                    self.emit(Op::Dup);
-                    self.emit(Op::SetLocal(t));
+                    self.emit(Op::SuperPut);
                 } else {
+                    let t = self.temp();
                     self.emit(Op::Dup);
                     self.emit(Op::SetLocal(t));
                     self.emit(step);
+                    self.emit(Op::SuperPut);
+                    self.emit(Op::Pop);
+                    self.emit(Op::GetLocal(t));
                 }
-                let v = self.temp();
-                self.emit(Op::SetLocal(v));
-                match prop {
-                    MemberProp::Name(n) => {
-                        let c = self.name_const(n);
-                        self.emit(Op::Const(c));
-                    }
-                    MemberProp::Computed(k) => self.expr(k)?,
-                    MemberProp::Private(_) => {}
-                }
-                self.emit(Op::GetLocal(v));
-                self.emit(Op::SuperSetElem);
-                self.emit(Op::Pop);
-                self.emit(Op::GetLocal(t));
             }
             _ => self.err("Invalid left-hand side expression in update operation"),
         }
@@ -3695,7 +3718,6 @@ impl<'a> Gen<'a> {
                         }
                         MemberProp::Computed(k) => {
                             self.expr(k)?;
-                            self.emit(Op::ToPropKey);
                             self.expr(value)?;
                             self.emit(Op::SetElem);
                         }
@@ -3707,20 +3729,9 @@ impl<'a> Gen<'a> {
                     }
                 }
                 Expr::SuperMember(prop) => {
-                    match prop {
-                        MemberProp::Name(n) => {
-                            let c = self.name_const(n);
-                            self.emit(Op::Const(c));
-                        }
-                        MemberProp::Computed(k) => {
-                            self.emit(Op::This);
-                            self.emit(Op::Pop);
-                            self.expr(k)?;
-                        }
-                        MemberProp::Private(_) => self.err("invalid super access"),
-                    }
+                    self.super_ref(prop)?;
                     self.expr(value)?;
-                    self.emit(Op::SuperSetElem);
+                    self.emit(Op::SuperPut);
                 }
                 _ => self.err("Invalid assignment target"),
             },
@@ -3752,7 +3763,7 @@ impl<'a> Gen<'a> {
                             match prop {
                                 MemberProp::Computed(k) => {
                                     self.expr(k)?;
-                                    self.emit(Op::ToPropKey);
+                                    self.emit(Op::ToPropKeyBase);
                                 }
                                 MemberProp::Private(n) => self.get_var(&format!("#{n}").into()),
                                 _ => unreachable!(),
@@ -3766,21 +3777,11 @@ impl<'a> Gen<'a> {
                     }
                 }
                 Expr::SuperMember(prop) => {
-                    self.super_get(prop)?;
+                    self.super_ref(prop)?;
+                    self.emit(Op::SuperRefGet);
                     self.expr(value)?;
                     self.binop(b);
-                    let v = self.temp();
-                    self.emit(Op::SetLocal(v));
-                    match prop {
-                        MemberProp::Name(n) => {
-                            let c = self.name_const(n);
-                            self.emit(Op::Const(c));
-                        }
-                        MemberProp::Computed(k) => self.expr(k)?,
-                        MemberProp::Private(_) => {}
-                    }
-                    self.emit(Op::GetLocal(v));
-                    self.emit(Op::SuperSetElem);
+                    self.emit(Op::SuperPut);
                 }
                 _ => self.err("Invalid assignment target"),
             },
@@ -3793,6 +3794,20 @@ impl<'a> Gen<'a> {
                 self.patch(j);
             }
             (AssignOp::Logical(l), Pattern::Member(m)) => {
+                if let Expr::SuperMember(prop) = &**m {
+                    self.super_ref(prop)?;
+                    self.emit(Op::SuperRefGet);
+                    let skip = self.logical_jump(l);
+                    self.expr(value)?;
+                    self.emit(Op::SuperPut);
+                    let end = self.emit(Op::Jump(0));
+                    self.patch(skip);
+                    self.emit(Op::Rot3);
+                    self.emit(Op::Pop);
+                    self.emit(Op::Pop);
+                    self.patch(end);
+                    return Ok(());
+                }
                 let Expr::Member { obj, prop, .. } = &**m else {
                     self.err("Invalid assignment target");
                     return Ok(());
@@ -3816,7 +3831,7 @@ impl<'a> Gen<'a> {
                         match prop {
                             MemberProp::Computed(k) => {
                                 self.expr(k)?;
-                                self.emit(Op::ToPropKey);
+                                self.emit(Op::ToPropKeyBase);
                             }
                             MemberProp::Private(n) => self.get_var(&format!("#{n}").into()),
                             _ => unreachable!(),

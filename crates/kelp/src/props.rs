@@ -481,6 +481,9 @@ impl Vm {
                 }
             }
         }
+        if v.is_nullish() {
+            return self.type_error("Cannot set properties of null or undefined");
+        }
         let pk = self.to_property_key(k)?;
         self.put(v, pk, val, strict)
     }

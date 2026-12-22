@@ -176,6 +176,8 @@ pub enum Op {
     /// value → value; TypeError if null/undefined (destructuring)
     RequireObjectCoercible,
     ToPropKey,
+    /// [obj k] → [obj key]; a nullish obj throws before the key is converted.
+    ToPropKeyBase,
     ToStr,
     ToNumeric,
     TemplateObject(u32),
@@ -196,7 +198,12 @@ pub enum Op {
     SuperGetElem,
     SuperGet(u32),
     /// key val → val
-    SuperSetElem,
+    SuperPut,
+    /// [k] → [home k]: the base of `super[k]`, taken before the key is converted.
+    SuperRef,
+    /// [home k] → [home key value].
+    SuperRefGet,
+    ThrowDeleteSuper,
     Return,
 
     // classes
