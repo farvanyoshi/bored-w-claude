@@ -116,7 +116,7 @@ impl CefTab {
         if matches!(ev.kind, MouseKind::Up(MouseButton::Left)) {
             host.drag_target_drop(Some(me));
             let op = self.shared.borrow_mut().drag.take().map(|d| d.op);
-            host.drag_source_ended_at(me.x, me.y, op.unwrap_or(DragOperationsMask::default()));
+            host.drag_source_ended_at(me.x, me.y, op.unwrap_or_default());
             host.drag_source_system_drag_ended();
         }
         true
