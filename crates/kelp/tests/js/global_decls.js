@@ -12,3 +12,11 @@ test("eval var can't shadow a global let", () => {
   throws(SyntaxError, () => (0, eval)("var fresh1; var g1;"));
   eq(typeof fresh1, "undefined");
 });
+
+test("with: var initializer assigns the binding found first", () => {
+  const obj = { p: 1 };
+  with (obj) {
+    var p = delete obj.p;
+  }
+  eq([obj.p, p], [true, undefined]);
+});

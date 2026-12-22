@@ -1848,6 +1848,16 @@ impl<'a> Gen<'a> {
                 for d in decls {
                     match &d.init {
                         Some(init) => {
+                            // in `with`, `var x = …` finds `x` before the initializer
+                            if let Pattern::Ident(n, _) = &d.target {
+                                let ws = self.with_scopes(n);
+                                if *kind == VarKind::Var && !ws.is_empty() {
+                                    let t = self.with_ref_temp(n, &ws);
+                                    self.expr_named(init, n)?;
+                                    self.with_store(n, &ws, Some(t));
+                                    continue;
+                                }
+                            }
                             match &d.target {
                                 Pattern::Ident(n, _) => self.expr_named(init, n)?,
                                 _ => self.expr(init)?,
