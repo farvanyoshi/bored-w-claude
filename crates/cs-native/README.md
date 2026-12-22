@@ -17,6 +17,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/tab.rs` | `TabCore`: navigation and history, the per-tab loop (`process`), rendering, hover/click/keys/forms, find, hints; `NativeTab` (the `cs_api::Tab` wrapper) |
 | `src/tab/scripting.rs` | the JavaScript side of a tab: `js_task` (lend the page to the VM, contain panics, apply the actions scripts queued), the script pipeline (parser-blocking/defer/async/inserted scripts, `DOMContentLoaded`/`load`), timers, animation frames |
 | `src/tab/frames.rs` | the frames of a page, each a `TabCore` of its own: loading, size and place, drawing, input, focus, messages, find and hints |
+| `src/tab/asking.rs`, `src/js/asking.rs`, `src/js/asking.js` | questions to the user: script dialogs, permissions, files, sign-in (see below); the script part is set up when a page first uses it |
 | `src/frame.rs` | `Tree`, what the windows of a tab know of each other: origins, policies, names, who may navigate whom, messages, message ports, clicks, and the limits on all of it |
 | `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; `frame-src`, `frame-ancestors` and `sandbox` of a Content-Security-Policy, and `X-Frame-Options` |
 | `src/textruns.rs` | text mode (terminals without graphics): the cell-grid fonts, the runs of the last paint, room between table cells |
@@ -44,6 +45,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
 | `src/tests.rs`, `src/tests/components.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
+| `src/tests/asking.rs` | questions to the user, and that pages can't answer, repeat or fake them |
 | `src/tests/frames.rs` | tests of frames: two loopback servers are two sites (`127.0.0.1` and `localhost`) |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
@@ -127,6 +129,26 @@ another one.
 - Missing: pages in `<object>`, `<embed>` and `<frameset>`, `allow`
   (permissions), and an `IntersectionObserver` that sees past its own frame.
 
+**Questions to the user.**
+- `alert()`, `confirm()` and `prompt()` wait for the answer (the shell's
+  `Ask`); the wait isn't charged to the task, and other tabs pause. In a tab in
+  the background `confirm()` and `prompt()` are cancelled at once and an alert
+  waits until the tab is shown.
+- The rest are `Question`s kept in Rust with their number: only the shell can
+  answer, once, and they go with the page or the frame that asked.
+- Location and notifications: https (or loopback) pages, and frames of the
+  tab's own site. The place is `NativeOptions::location`. A page may ask to
+  send notifications only after a click. Decisions are `Asking::decided`.
+- `<input type=file>` opens the picker once per click or key press, and never
+  for a script alone. The page gets the names and contents, not the paths; at
+  most 64 MiB and 10,000 files at once, and links in a folder are left out.
+- A page behind HTTP Basic asks for a sign-in; `401` answers to a page's own
+  requests, images and frames never do. The question comes with the server's
+  page for strangers on show, which stays when it is cancelled.
+- A refused certificate gives a page that says why, with no way past it.
+- Missing: cameras and microphones (a hint to use Chromium instead), Digest
+  sign-in, `beforeunload`, the clipboard.
+
 **Canvas.** `getContext("2d")` on `<canvas>` and `OffscreenCanvas`: paths,
 text, images, patterns, gradients, transforms, clips, shadows, all 26
 compositing modes, pixel access and PNG export. A canvas gets its pixels on
@@ -170,6 +192,7 @@ like every node, so scripts that make many should reuse them or use
 | all bitmaps of a page (canvases, `ImageBitmap`s, patterns) | 256 MiB | `js/canvas/mod.rs` `MAX_PAGE_BYTES` |
 | a canvas path / its stroke | 1 M segments / 512 K points | `js/canvas/path.rs` |
 | a canvas string | 65,536 characters | `js/canvas/text.rs` `MAX_CHARS` |
+| files a page is given at once | 64 MiB, 10,000 files | `tab/asking.rs` |
 | frames | 8 deep, 100 a tab, none when less than 16 MiB of memory is left | `frame.rs` `MAX_DEPTH`, `MAX_FRAMES`, `ROOM` |
 | messages waiting in a tab / message ports | 10,000 and 64 MiB / 100,000 | `frame.rs` `MAX_MAIL`, `MAX_PORTS` |
 

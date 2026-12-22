@@ -649,7 +649,7 @@ impl Shell {
             if let Some(m) = last_move {
                 self.on_mouse(m);
             }
-            let own = self.dialog().is_some_and(|d| !d.from_script());
+            let own = self.dialog().is_some_and(|d| !d.is_scripts());
             if let Some(t) = self.tabs.get(self.active) {
                 t.asked.borrow_mut().busy = own;
             }
@@ -1658,7 +1658,7 @@ impl Shell {
         };
         while self
             .dialog()
-            .is_some_and(|d| d.from_script() && site(&d.req.origin) == from)
+            .is_some_and(|d| d.is_scripts() && site(&d.req.origin) == from)
         {
             self.finish_dialog(DialogResponse::Cancel, false);
         }

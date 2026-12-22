@@ -1,20 +1,20 @@
 // What a page asks the user for, for the native engine: its dialogs,
 // location, notifications, cameras, and the files of a form. Compiled
 // together with dom.js (see `dom_code` in mod.rs), which calls
-// `installAsking` once per page.
+// `installAsking` when a page first uses any of it.
 //
 // Nothing here decides: what a page may do is looked up in Rust every time
 // (js/asking.rs), and only the user's answer changes it.
 
 function installAsking(N, G, D) {
   "use strict";
-  const { I, hidden, define, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile } = D;
+  const { I, hidden, Promise, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile, reportError } = D;
   const fn = (f, what) => {
     if (typeof f !== "function") throw new TypeError(what + " is not a function.");
     return f;
   };
   const optional = (f, what) => (f === undefined || f === null ? null : fn(f, what));
-  const later = (f, ...args) => G.setTimeout(() => f(...args), 0);
+  const later = (f, ...args) => N.setTimer(() => f(...args), 0, false);
 
   // questions the user has yet to answer: name -> what waits for it
   const waiting = new Map();
@@ -198,11 +198,6 @@ function installAsking(N, G, D) {
   defineHandlers(MediaDevices.prototype, ["devicechange"]);
 
   const [permissions, geolocation, mediaDevices] = [Permissions, Geolocation, MediaDevices].map((C) => Object.create(C.prototype));
-  define(G.Navigator.prototype, {
-    get permissions() { return permissions; },
-    get geolocation() { return geolocation; },
-    get mediaDevices() { return N.secure() ? mediaDevices : undefined; },
-  });
 
   // ------------------------------------------------------------ files
 
@@ -225,17 +220,10 @@ function installAsking(N, G, D) {
     return list;
   };
 
-  // ------------------------------------------------------------ dialogs
-
-  const text = (args, or) => (args.length && args[0] !== undefined ? String(args[0]) : or);
-  const dialogs = {
-    alert() { N.dialog(0, arguments.length ? String(arguments[0]) : "", ""); },
-    confirm() { return N.dialog(1, text(arguments, ""), "") === true; },
-    prompt(message, initial) { return N.dialog(2, text(arguments, ""), initial === undefined ? "" : String(initial)); },
-  };
-
   return {
-    dialogs,
+    permissions,
+    geolocation,
+    mediaDevices,
     files,
     classes: { PermissionStatus, Permissions, Geolocation, GeolocationCoordinates, GeolocationPosition, GeolocationPositionError, Notification, FileList, MediaDevices },
     hooks: {
@@ -246,7 +234,7 @@ function installAsking(N, G, D) {
           try {
             then(allowed ? "granted" : "denied");
           } catch (e) {
-            G.reportError ? G.reportError(e) : N.log("error", String(e));
+            reportError(e);
           }
         }
         changed();

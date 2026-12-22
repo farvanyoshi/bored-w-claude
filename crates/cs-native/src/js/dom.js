@@ -2370,7 +2370,7 @@
       return isNaN(v) ? NaN : v;
     }
     set valueAsNumber(v) { N.setValue(this, String(v)); }
-    get files() { return inputType(this) === "file" ? asking.files(this) : null; }
+    get files() { return inputType(this) === "file" ? asking().files(this) : null; }
     // (only the user picks files)
     set files(v) {}
     get list() {
@@ -3510,6 +3510,9 @@
     get pdfViewerEnabled() { return false; }
     get plugins() { return []; }
     get mimeTypes() { return []; }
+    get permissions() { return asking().permissions; }
+    get geolocation() { return asking().geolocation; }
+    get mediaDevices() { return N.secure() ? asking().mediaDevices : undefined; }
     get clipboard() { return { writeText: () => Promise.reject(domError("NotAllowedError", "The clipboard is not available to pages in the native engine.")), readText: () => Promise.reject(domError("NotAllowedError", "The clipboard is not available to pages in the native engine.")) }; }
     javaEnabled() { return false; }
     sendBeacon() { return false; }
@@ -4237,6 +4240,9 @@
       if (mediaLists.length > 256) mediaLists.shift();
       return m;
     },
+    alert() { N.dialog(0, arguments.length ? String(arguments[0]) : "", ""); },
+    confirm(message = "") { return N.dialog(1, String(message), "") === true; },
+    prompt(message = "", initial = "") { return N.dialog(2, String(message), String(initial)); },
     print() {},
     open(url = "", target = "_blank") { return frames.windowOf(N.openWindow(String(url), String(target))); },
     close: () => N.close(),
@@ -4283,7 +4289,7 @@
 
   // fetch and friends live in net.js, streams (set up on first use) in
   // streams.js, random numbers in crypto.js
-  let streamsApi = null, asking = null;
+  let streamsApi = null;
   const streams = () => streamsApi || (streamsApi = installStreams(N, G, D));
   streams.used = () => streamsApi !== null;
   // (pages may replace `Promise` and its methods before then)
@@ -4293,19 +4299,21 @@
   const { Crypto, crypto } = installCrypto(N, D);
   Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
   Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
-  for (const k of STREAM_CLASSES) {
+  // a class that is made when a page first names it
+  const lazily = (k, make) => {
     const become = (value) => Object.defineProperty(G, k, { value, writable: true, configurable: true });
-    Object.defineProperty(G, k, { get: () => become(streams().classes[k])[k], set: become, configurable: true });
-  }
+    Object.defineProperty(G, k, { get: () => become(make())[k], set: become, configurable: true });
+  };
+  for (const k of STREAM_CLASSES) lazily(k, () => streams().classes[k]);
   for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
   for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   // so does the canvas, in canvas.js
   const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
   for (const [k, v] of Object.entries(canvas)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   // what a page asks the user for, in asking.js
-  asking = installAsking(N, G, { I, hidden, define, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile: net.makeFile });
-  for (const [k, v] of Object.entries(asking.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
-  for (const [k, f] of Object.entries(asking.dialogs)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
+  let askingApi = null;
+  const asking = () => askingApi || (askingApi = installAsking(N, G, { I, hidden, Promise: D.Promise, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile: net.makeFile, reportError }));
+  for (const k of ["PermissionStatus", "Permissions", "Geolocation", "GeolocationCoordinates", "GeolocationPosition", "GeolocationPositionError", "Notification", "FileList", "MediaDevices"]) lazily(k, () => asking().classes[k]);
   // and other windows, in frames.js
   const frames = installFrames(N, G, { I, hidden, domError, illegal, fire, isNode, EventTarget, MessageEvent, defineHandlers, URL, Blob: net.classes.Blob, File: net.classes.File, ImageData: canvas.ImageData });
   for (const [k, v] of Object.entries(frames.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
@@ -4416,8 +4424,8 @@
     unhandledRejection(promise, reason) {
       return !fire(G, new PromiseRejectionEvent("unhandledrejection", { promise, reason, cancelable: true }));
     },
-    permissionAnswered: asking.hooks.permissionAnswered,
-    permissionsChanged: asking.hooks.permissionsChanged,
+    permissionAnswered: (name, allowed) => asking().hooks.permissionAnswered(name, allowed),
+    permissionsChanged: () => void (askingApi && askingApi.hooks.permissionsChanged()),
     message: frames.hooks.message,
     portMessage: frames.hooks.portMessage,
     fetchDone: net.hooks.fetchDone,

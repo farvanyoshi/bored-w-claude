@@ -283,12 +283,9 @@ wrap_dev_tools_message_observer! {
                 return 1;
             }
             let Some(params) = part("params") else { return 1 };
-            match text(&m, &["method"]).as_deref() {
-                Some("Target.attachedToTarget") => {
-                    let session = text(&m, &["sessionId"]).unwrap_or_default();
-                    hints::on_attached(&self.shared, &session, &params);
-                }
-                _ => {}
+            if text(&m, &["method"]).as_deref() == Some("Target.attachedToTarget") {
+                let session = text(&m, &["sessionId"]).unwrap_or_default();
+                hints::on_attached(&self.shared, &session, &params);
             }
             1
         }

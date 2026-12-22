@@ -206,7 +206,7 @@ pub(super) fn n_files_key(vm: &mut Vm, c: &Call) -> JsResult {
 pub(super) fn n_files(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let files = files_of(vm, n);
-    list(vm, &files, |vm, f| file_value(vm, f))
+    list(vm, &files, file_value)
 }
 
 /// An array of what `make` makes of `items`.

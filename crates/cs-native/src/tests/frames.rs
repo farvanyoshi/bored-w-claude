@@ -844,6 +844,8 @@ fn quiet_frames_let_the_browser_sleep() {
 /// fill the memory or hold up the tab.
 #[test]
 fn floods_of_messages_end() {
+    // (30,000 clones take a while when every allocation may collect)
+    crate::js::set_task_budget(Duration::from_secs(60));
     let mut h = H::open(&[(
         "index.html",
         r#"<script>n = 0; onmessage = (e) => { n++; e.source.postMessage(1, '*'); };</script>

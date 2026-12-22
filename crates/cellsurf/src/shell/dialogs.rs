@@ -131,7 +131,7 @@ impl Dialog {
     }
 
     /// Does a page's script ask (and not the browser)?
-    pub fn from_script(&self) -> bool {
+    pub fn is_scripts(&self) -> bool {
         matches!(
             self.req.kind,
             DialogKind::Alert
@@ -149,7 +149,7 @@ impl Dialog {
 
     /// Is the user talking to this dialog, or still to the page?
     fn listens(&mut self) -> bool {
-        if !self.ready && !self.from_script() {
+        if !self.ready && !self.is_scripts() {
             let now = Instant::now();
             match self.quiet_since {
                 Some(t) if now - t >= QUIET => {}
@@ -306,7 +306,7 @@ impl Dialog {
     /// The box to draw. Being asked for it counts as being shown.
     pub fn view(&mut self, at: Area) -> Overlay {
         self.quiet_since.get_or_insert_with(Instant::now);
-        let script = self.from_script();
+        let script = self.is_scripts();
         let w = (at.cols * 2 / 3).clamp(30.min(at.cols), 90.min(at.cols));
         let inner = w.saturating_sub(4) as usize;
         let title = match self.req.kind {

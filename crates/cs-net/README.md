@@ -14,6 +14,7 @@ our own parser.
 | `src/hpack.rs` | HTTP/2 header compression (RFC 7541) |
 | `src/cache.rs` | the HTTP cache (RFC 9111), in memory: freshness, revalidation, `Vary`, and `CacheMode` (Fetch's `Request.cache`) |
 | `src/cookies.rs` | cookie jar (RFC 6265 subset; `HttpOnly` hidden from scripts; no public-suffix list) |
+| `src/auth.rs` | HTTP Basic sign-in: the server's challenge, and what the user answered, kept in memory by origin, realm and directory |
 | `src/charset.rs` | UTF-8, UTF-16, windows-1252 and ISO-8859-15 decoding and HTML charset sniffing (BOM, `Content-Type`, a simplified `<meta charset>` prescan) |
 | `src/data.rs` | `data:` URLs |
 | `src/proxy.rs` | `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` |
@@ -30,6 +31,13 @@ our own parser.
 - `Request.cookie_origin` restricts them to one origin, even across
   redirects. That is fetch's `credentials: "same-origin"`, used by
   cs-native's CORS code.
+
+**Sign-in.** `Client::logins` adds `Authorization` to requests for the origin
+and directory the user signed in to, under the rules of cookies (never for a
+page of another site). Digest and other schemes are not supported.
+
+**Certificates.** A refused certificate is `ErrorKind::Certificate` with the
+reason. There is no way to go on without a valid one.
 
 **Cache.** Entries are keyed by URL, by the page's origin
 (`Request.partition`), and by whether cookies were allowed, so one site

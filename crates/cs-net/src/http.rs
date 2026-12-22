@@ -1493,6 +1493,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn why_a_certificate_is_refused() {
+        use rustls::CertificateError as C;
+        let of = |c| BadCertificate::of(&rustls::Error::InvalidCertificate(c));
+        assert_eq!(of(C::Expired), Some(BadCertificate::Expired));
+        assert_eq!(of(C::NotValidYet), Some(BadCertificate::NotYetValid));
+        assert_eq!(of(C::NotValidForName), Some(BadCertificate::WrongName));
+        assert_eq!(of(C::UnknownIssuer), Some(BadCertificate::UnknownIssuer));
+        assert_eq!(of(C::Revoked), Some(BadCertificate::Revoked));
+        assert_eq!(of(C::BadSignature), Some(BadCertificate::Other));
+        assert_eq!(BadCertificate::of(&rustls::Error::DecryptError), None);
+    }
+
+    #[test]
     fn referrer_policy() {
         let r = |from: &str, to: &str| {
             referrer_for(&Url::parse(from).unwrap(), &Url::parse(to).unwrap())
