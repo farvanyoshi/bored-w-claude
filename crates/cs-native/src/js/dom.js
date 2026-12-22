@@ -66,26 +66,28 @@
       return "<error>";
     }
   };
-  // What nobody caught: `error` fires at the global object, and unless a
-  // handler prevents it, a worker's owner and the console hear of it.
+  // An error nobody caught (`init` is for its ErrorEvent): `error` fires at
+  // the global object, and unless a handler prevents it, it goes on to a
+  // worker's owner or the console. An error in such a handler doesn't get
+  // another `error` event.
   let unhandled = null, reporting = false;
-  const uncaught = (e) => {
-    // (an error in a handler for errors only goes to the console)
-    if (reporting) return false;
-    reporting = true;
-    try {
-      const at = /(?:\(| at )([^\s()]+?):(\d+)(?::(\d+))?\)?$/m.exec((e && typeof e === "object" && typeof e.stack === "string" && e.stack) || "") || ["", "", 0, 0];
-      const message = "Uncaught " + errorText(e).split("\n    at ")[0];
-      const init = { message, filename: at[1], lineno: +at[2], colno: +(at[3] || 0), error: e, cancelable: true };
-      if (!fire(G, new ErrorEvent("error", init))) return true;
-      if (unhandled) unhandled(message, init.filename, init.lineno, init.colno);
-      return false;
-    } finally {
-      reporting = false;
+  const raise = (init, text) => {
+    if (!reporting) {
+      reporting = true;
+      try {
+        if (!fire(G, new ErrorEvent("error", init))) return;
+      } finally {
+        reporting = false;
+      }
     }
+    if (unhandled) unhandled(init);
+    else N.log("error", text());
   };
   const reportError = (e) => {
-    if (!uncaught(e)) N.log("error", "Uncaught " + errorText(e));
+    const stack = e && typeof e === "object" && typeof e.stack === "string" ? e.stack : "";
+    const at = /(?:\(| at )([^\s()]+?):(\d+)(?::(\d+))?\)?$/m.exec(stack) || ["", "", 0, 0];
+    const text = "Uncaught " + errorText(e);
+    raise({ message: text.split("\n    at ")[0], filename: at[1], lineno: +at[2], colno: +(at[3] || 0), error: e, cancelable: true }, () => text);
   };
 
   // ---------------------------------------------------------- events
@@ -3866,7 +3868,7 @@
   D.clone = messaging.clone;
   const websocket = installWebSocket(N, G, Object.assign({ MessageEvent, classes: net.classes, blobOf: net.blobOf }, D));
   const eventsource = installEventSource(N, G, Object.assign({ MessageEvent, streaming: net.streaming }, D));
-  const worker = installWorker(N, G, Object.assign({ ErrorEvent, Navigator, classes: messaging.classes, ports: messaging.ports, builtins, streamClasses: STREAM_CLASSES, onUnhandled: (f) => { unhandled = f; } }, D));
+  const worker = installWorker(N, G, Object.assign({ ErrorEvent, Navigator, classes: messaging.classes, ports: messaging.ports, builtins, streamClasses: STREAM_CLASSES, raise, onUnhandled: (f) => { unhandled = f; } }, D));
   Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
   Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
   for (const k of STREAM_CLASSES) {
@@ -3982,7 +3984,7 @@
     socket: websocket.socket,
     worker: worker.worker,
     enterWorker: worker.enterWorker,
-    uncaught,
+    reportError,
     // import.meta for a module: its URL and resolve() through the import map
     importMeta(meta, url, base) {
       Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });

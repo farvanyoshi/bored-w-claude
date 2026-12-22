@@ -17,9 +17,10 @@ function installWorker(N, G, D) {
       if (type !== "classic" && type !== "module") throw new TypeError("Failed to construct 'Worker': The provided value '" + type + "' is not a valid enum value of type WorkerType.");
       const credentials = options.credentials === undefined ? "same-origin" : String(options.credentials);
       if (!["omit", "same-origin", "include"].includes(credentials)) throw new TypeError("Failed to construct 'Worker': The provided value '" + credentials + "' is not a valid enum value of type RequestCredentials.");
+      url = String(url);
       let u;
       try {
-        u = new URL(String(url), N.base());
+        u = new URL(url, N.base());
       } catch (e) {
         throw domError("SyntaxError", "Failed to construct 'Worker': '" + url + "' is not a valid URL.");
       }
@@ -71,6 +72,7 @@ function installWorker(N, G, D) {
     if (open) return open();
 
     const keep = new Set([...builtins, ...EXPOSED]);
+    keep.delete("print");
     for (const k of Object.getOwnPropertyNames(G)) if (!keep.has(k)) delete G[k];
 
     class WorkerGlobalScope extends EventTarget {
@@ -81,13 +83,15 @@ function installWorker(N, G, D) {
     defineHandlers(DedicatedWorkerGlobalScope.prototype, ["message", "messageerror"]);
     Object.setPrototypeOf(G, DedicatedWorkerGlobalScope.prototype);
 
-    const address = new URL(N.base());
+    // (known for sure once a module has been loaded)
+    let at;
+    const address = () => (at = at || new URL(N.base()));
     class WorkerLocation {
       constructor() { illegal(); }
-      toString() { return address.href; }
+      toString() { return address().href; }
     }
     for (const part of ["href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash"]) {
-      Object.defineProperty(WorkerLocation.prototype, part, { get: () => address[part], enumerable: true, configurable: true });
+      Object.defineProperty(WorkerLocation.prototype, part, { get: () => address()[part], enumerable: true, configurable: true });
     }
     class WorkerNavigator {
       constructor() { illegal(); }
@@ -119,8 +123,9 @@ function installWorker(N, G, D) {
       importScripts(...urls) {
         if (isModule) throw new TypeError("Failed to execute 'importScripts' on 'WorkerGlobalScope': Module scripts don't support importScripts().");
         const all = urls.map((url) => {
+          url = String(url);
           try {
-            return new URL(String(url), N.base()).href;
+            return new URL(url, N.base()).href;
           } catch (e) {
             throw domError("SyntaxError", "Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '" + url + "' is invalid.");
           }
@@ -133,8 +138,8 @@ function installWorker(N, G, D) {
     };
     for (const [k, value] of Object.entries(methods)) Object.defineProperty(G, k, { value, writable: true, enumerable: true, configurable: true });
 
-    // errors nobody handles go to the owner
-    D.onUnhandled((message, file, line, column) => N.workerError(message, file, line, column));
+    // errors nobody handles are the owner's
+    D.onUnhandled((e) => N.workerError(e.message, e.filename, e.lineno, e.colno));
     open = () => ports.listen(port, G);
   }
 
@@ -147,7 +152,10 @@ function installWorker(N, G, D) {
       if (!w) return;
       if (message === null) ended(w[I]);
       else if (message === undefined) fire(w, new Event("error"), true);
-      else fire(w, new ErrorEvent("error", { message, filename, lineno, colno, cancelable: true }), true);
+      else {
+        const init = { message, filename, lineno, colno, cancelable: true };
+        if (fire(w, new ErrorEvent("error", init), true)) D.raise(init, () => message + "\n    at " + filename + ":" + lineno);
+      }
     },
   };
 }

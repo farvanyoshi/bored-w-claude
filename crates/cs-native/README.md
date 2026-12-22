@@ -35,12 +35,14 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/messaging.rs` | message ports: the channels behind `MessageChannel`, `BroadcastChannel` and `postMessage`, and the queue of ports with messages to deliver |
 | `src/js/messaging.js` | `structuredClone`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `window.postMessage` |
 | `src/js/sockets.rs` | a page's WebSocket connections: one thread each, and the queue of what they received |
+| `src/js/worker.rs` | dedicated workers: a thread with a VM each, its event loop, and what its owner hears of it |
+| `src/js/worker.js` | `Worker`, and the globals of a worker |
 | `src/js/websocket.js` | `WebSocket`, `CloseEvent` |
 | `src/js/eventsource.js` | `EventSource`, over the requests of `net.js` |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
-| `src/tests/messaging.rs`, `src/tests/sockets.rs` | tests of message ports and structured clone; of `WebSocket` and `EventSource` |
+| `src/tests/messaging.rs`, `src/tests/sockets.rs`, `src/tests/workers.rs` | tests of message ports and structured clone; of `WebSocket` and `EventSource`; of workers |
 | `src/tests.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
@@ -70,6 +72,8 @@ containment.
   (between tabs of one origin), `window.postMessage`;
 - `WebSocket` (cookies go only to hosts of the page's own site) and
   `EventSource`;
+- dedicated workers, classic and module (no `SharedWorker`; credentials
+  "include" doesn't reach a module worker's cross-origin imports);
 - `localStorage` (persistent, shared by tabs, `storage` events) and
   `sessionStorage`; `MutationObserver`; `matchMedia` change events;
   unhandled-rejection reporting.
@@ -111,6 +115,7 @@ A container that moved gets a `scroll` event that does not bubble.
 | a response body the script isn't reading | 1 MiB is read ahead | `js/requests.rs` `READ_AHEAD` |
 | `<a download>` at once | 10 | `tab.rs` `MAX_DOWNLOADS` |
 | WebSockets per page | 100; messages up to 64 MiB; 1 MiB is read ahead of the script | `js/sockets.rs` |
+| workers | 32 per page (or worker) and 128 in all; 512 MiB each; no time limit, as they don't block the page | `js/worker.rs` |
 | message ports per page | 10,000; waiting messages count as the page's memory | `js/messaging.rs` `MAX_PORTS` |
 | a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |
 | `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |

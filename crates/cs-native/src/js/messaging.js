@@ -179,14 +179,14 @@ function installMessaging(N, G, D) {
     methods: {
       structuredClone(value, options) {
         if (arguments.length === 0) throw new TypeError("Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.");
-        return N.clone(value, transferOption(options));
+        return N.structuredClone(value, transferOption(options));
       },
       postMessage(message, targetOrigin, transfer) {
         if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
         postToWindow(message, targetOrigin, transfer);
       },
     },
-    clone: (v) => N.clone(v, []),
+    clone: (v) => N.structuredClone(v, []),
     // for workers: messages for port `id` are events at `target`
     ports: {
       listen(id, target) {

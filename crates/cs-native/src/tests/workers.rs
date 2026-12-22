@@ -12,6 +12,8 @@ fn open_with(script: &str, files: &[(&'static str, &'static str, &str)]) -> (H, 
     let (listener, port) = bind();
     let away = format!("Location: http://localhost:{port}/m/dep.js\r\n");
     routes.push(route("/moved.js", JS, &away, "").status(302));
+    let near = "Location: /m/main.js\r\n";
+    routes.push(route("/near.js", JS, near, "").status(302));
     let seen = serve_on(listener, routes);
     (open_port(port), port, seen)
 }
@@ -86,6 +88,9 @@ const run = (name, url, o) => new Promise((r) => {
   w.onerror = (e) => { r('error ' + e.message); };
 }).then((v) => { out[name] = v; });
 run('module', 'm/main.js', { type: 'module' });
+run('quiet', 'm/main.js?omit', { type: 'module', credentials: 'omit' });
+run('near', 'near.js', { type: 'module' });
+run('movedModule', 'moved.js', { type: 'module' });
 const url = URL.createObjectURL(new Blob([`postMessage([location.protocol, origin === '${origin}'].join()); fetch('${origin}/data').then((r) => r.text()).then((x) => postMessage(x));`]));
 const b = new Worker(url); const got = []; URL.revokeObjectURL(url);
 b.onmessage = (e) => { got.push(e.data); if (got.length === 2) out.blob = got.join('|'); };
@@ -103,7 +108,7 @@ out.thrown = [['http://127.0.0.1:1/x.js'], ['http://['], ['/x', { type: 'other' 
 import { twice } from './dep.js';
 const later = await import('./later.js');
 let scripts; try { importScripts('/x'); } catch (e) { scripts = e.name; }
-postMessage([twice(4), later.default, import.meta.url.endsWith('/m/main.js'), this === undefined, scripts].join());
+postMessage([twice(4), later.default, import.meta.url.endsWith('/m/main.js'), location.pathname, this === undefined, scripts].join());
 "#,
             ),
             ("/m/dep.js", JS, "export const twice = (x) => 2 * x;"),
@@ -116,10 +121,13 @@ postMessage([twice(4), later.default, import.meta.url.endsWith('/m/main.js'), th
     );
     h.wait_js(
         "Object.keys(out).sort().join()",
-        "badModule,blob,data,gone,html,module,moved,syntax,thrown",
+        "badModule,blob,data,gone,html,module,moved,movedModule,near,quiet,syntax,thrown",
     );
     for (name, want) in [
-        ("module", "8,later,true,true,TypeError"),
+        ("module", "8,later,true,/m/main.js,true,TypeError"),
+        // relative to where it was found
+        ("near", "8,later,true,/m/main.js,true,TypeError"),
+        ("movedModule", "error undefined"),
         ("blob", "blob:,true|data"),
         ("data", "null data:"),
         ("gone", "error undefined"),
@@ -135,6 +143,7 @@ postMessage([twice(4), later.default, import.meta.url.endsWith('/m/main.js'), th
     assert!(hit(&seen, "GET /m/main.js")
         .headers
         .contains("cookie: sid=1"));
+    assert!(!hit(&seen, "GET /m/main.js?omit").headers.contains("cookie"));
     let console = h.console().join("\n");
     assert!(
         console.contains("its MIME type (\"text/html\")"),
@@ -154,13 +163,20 @@ window.w = w;
         &[(
             "/w.js",
             JS,
-            "onmessage = () => {\n  throw new TypeError('oops');\n};\nself.onerror = (message, file, line, column, error) => { postMessage([message, line, error.name].join()); return handled; };\nlet handled = true;\naddEventListener('unhandledrejection', (e) => { postMessage('rejected ' + e.reason); e.preventDefault(); });\nPromise.reject('p');\nsetTimeout(() => { postMessage('ready'); });",
+            "onmessage = (e) => {\n  throw new (e.data === 'range' ? RangeError : TypeError)('oops');\n};\nself.onerror = (message, file, line, column, error) => { postMessage([message, line, error.name].join()); if (error.name === 'RangeError') throw new Error('again'); return true; };\naddEventListener('unhandledrejection', (e) => { postMessage('rejected ' + e.reason); e.preventDefault(); });\nPromise.reject('p');\nsetTimeout(() => { postMessage('ready'); });",
         )],
     );
     h.wait_js("log.join()", "rejected p,ready");
     h.js("w.postMessage(1); 0");
     h.wait_js("log[2]", "Uncaught TypeError: oops,2,TypeError");
     assert_eq!(h.js("log.length"), "3");
+    // an error in the handler is the page's, and so its window's
+    h.js("w.onerror = (e) => { log.push(e.message + e.filename.split('/').pop()); }; window.onerror = (m, f, line) => { log.push('window ' + m + line); return true; }; w.postMessage('range'); 0");
+    h.wait_js(
+        "log.slice(4).join()",
+        "Uncaught Error: againw.js,window Uncaught Error: again4,Uncaught RangeError: oopsw.js,window Uncaught RangeError: oops2",
+    );
+    h.js("log.length = 3; 0");
     // the same at a window: `true` keeps it out of the console
     h.js("window.onerror = (...a) => { log.push(a.length + a[0]); return true; }; setTimeout(() => { throw new Error('mine'); }); 0");
     h.wait_js("log[3]", "5Uncaught Error: mine");
@@ -220,7 +236,7 @@ c.onmessage = (e) => { log.push(e.data); };
     while running() > 0 && start.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(5));
     }
-    // (tests that run at the same time may have some)
+    // (other tests that run at the same time may have some)
     let (mut h, ..) = open_with(
         r#"
 let failed = 0;
@@ -229,4 +245,16 @@ for (let i = 0; i < 40; i++) new Worker('/idle.js').onerror = () => { out.failed
         &[("/idle.js", JS, "")],
     );
     h.wait_js("out.failed", "8");
+}
+
+#[test]
+fn a_worker_out_of_memory_ends_alone() {
+    let (mut h, ..) = open_with(
+        "const w = new Worker('/w.js'); w.onerror = () => log.push('error'); w.onmessage = (e) => log.push(e.data);",
+        &[("/w.js", JS, "setTimeout(() => postMessage('never')); const a = []; for (;;) a.push('x'.repeat(1 << 20) + a.length);")],
+    );
+    h.wait_js("log.join()", "error");
+    let console = h.console().join("\n");
+    assert!(console.contains("used too much memory"), "{console}");
+    assert_eq!(h.js("1 + 1"), "2");
 }

@@ -40,6 +40,8 @@ const MAX_LINES: usize = 1000;
 /// How long a script may take to load.
 const LOAD_LIMIT: Duration = Duration::from_secs(60);
 const STACK: usize = 8 << 20;
+/// What one worker may allocate.
+const MEMORY: usize = if cfg!(test) { 64 << 20 } else { 512 << 20 };
 
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
@@ -238,8 +240,13 @@ pub(crate) fn n_start(vm: &mut Vm, c: &Call) -> JsResult {
         storage: env.storage.clone(),
         tab_id: env.tab_id,
     };
-    let room = ours.running.len() < MAX_WORKERS;
-    let counted = room.then(Counted::new).flatten();
+    let refused = if url.scheme == "blob" && !env.client.blobs.is_live(&url) {
+        Err(format!("{url}: no such blob"))
+    } else if ours.running.len() >= MAX_WORKERS {
+        Err("too many workers".to_string())
+    } else {
+        Counted::new().ok_or_else(|| "too many workers".to_string())
+    };
     ours.running.insert(id, control.clone());
     let (inner, outer) = st.messaging.pair();
     let outer = st.messaging.insert(outer);
@@ -254,9 +261,9 @@ pub(crate) fn n_start(vm: &mut Vm, c: &Call) -> JsResult {
         control,
         env,
     };
-    let started = match counted {
-        None => Err("too many workers".to_string()),
-        Some(counted) => std::thread::Builder::new()
+    let started = match refused {
+        Err(why) => Err(why),
+        Ok(counted) => std::thread::Builder::new()
             .name("worker".into())
             .stack_size(STACK)
             .spawn(move || {
@@ -318,9 +325,19 @@ pub(crate) fn n_import_script(vm: &mut Vm, c: &Call) -> JsResult {
         return Ok(Value::str("no worker"));
     };
     let (page, client) = (page.url.clone(), env.client.clone());
+    if url.scheme == "blob" && !client.blobs.is_live(&url) {
+        return Ok(Value::str("no such blob"));
+    }
     let stop = vm.interrupt.clone();
     let started = Instant::now();
-    let loaded = load_script(client, &page, url.clone(), Credentials::SameOrigin, stop);
+    let loaded = load_script(
+        client,
+        &page,
+        url.clone(),
+        true,
+        Credentials::SameOrigin,
+        stop,
+    );
     if let Some(d) = vm.deadline.as_mut() {
         *d += started.elapsed();
     }
@@ -338,6 +355,7 @@ fn load_script(
     client: Arc<cs_net::Client>,
     page: &Url,
     url: Url,
+    imported: bool,
     credentials: Credentials,
     stop: Option<Arc<AtomicBool>>,
 ) -> Result<(String, Url), String> {
@@ -357,16 +375,20 @@ fn load_script(
     if !r.ok() {
         return Err(format!("HTTP {} {}", r.status, r.status_text));
     }
+    // (what a page made itself often has no type, or a wrong one)
     let mime = r.mime();
-    if r.url.scheme.starts_with("http") && !cors::is_js_mime(&mime) {
+    let strict = r.url.scheme.starts_with("http") || imported && !mime.is_empty();
+    if strict && !cors::is_js_mime(&mime) {
         return Err(format!("its MIME type (\"{mime}\") is not a script's"));
     }
-    Ok((r.text(), r.url))
+    let text = cs_net::charset::decode(&r.body, cs_net::charset::Encoding::Utf8);
+    Ok((text, r.url))
 }
 
 impl Start {
     fn run(self) {
         crate::tab::only_js_here();
+        cs_mem::set_thread_limit(MEMORY);
         let link = self.link.clone();
         // (dropped in here too: messages, ports, workers of its own)
         let ended = catch_unwind(AssertUnwindSafe(|| self.work()));
@@ -391,7 +413,14 @@ impl Start {
         if !self.module {
             let client = self.env.client.clone();
             let stop = Some(control.stop.clone());
-            match load_script(client, &self.owner, url.clone(), self.credentials, stop) {
+            match load_script(
+                client,
+                &self.owner,
+                url.clone(),
+                false,
+                self.credentials,
+                stop,
+            ) {
                 Ok((_, to)) if !cors::same_origin(&self.owner, &to) => {
                     return fail(format!("it was redirected to {to}"));
                 }
@@ -412,6 +441,7 @@ impl Start {
         let secure = judged.is_potentially_trustworthy();
         let mut page = Page::new(judged, "", &fetcher, 1.0, false);
         page.base = address.clone();
+        page.module_cookies = self.credentials != Credentials::Omit;
         let env = Env {
             vw: 0.0,
             vh: 0.0,
@@ -465,11 +495,23 @@ impl Start {
                     Some(GraphState::Failed(e)) => return fail(e.to_string()),
                     Some(GraphState::Ready(id)) => {
                         loading = false;
+                        let st = host(&mut w.js.vm);
+                        let to = st.modules.address(&address.to_string());
+                        if let (Some(p), Ok(to)) = (&mut st.page, Url::parse(&to)) {
+                            if to.scheme != "data" && !cors::same_origin(&p.url, &to) {
+                                return fail(format!("it was redirected to {to}"));
+                            }
+                            p.base = to;
+                        }
                         w.js.run_module(id, "module script");
                         w.js.open_worker_port();
                         w.forward_console();
                     }
                 }
+            }
+            if cs_mem::over_budget() {
+                let why = "The worker was stopped: it used too much memory";
+                return link.tell(News::Failed(why.into()));
             }
             if control.stopped() || w.closing() {
                 return;
@@ -490,9 +532,10 @@ struct Running<'a> {
 }
 
 impl Running<'_> {
+    /// Is it to do nothing more?
     fn closing(&mut self) -> bool {
         let own = &host(&mut self.js.vm).own;
-        own.as_ref().is_some_and(|o| o.closing)
+        own.as_ref().is_some_and(|o| o.closing) || cs_mem::over_budget()
     }
 
     /// Do a little of everything there is to do.

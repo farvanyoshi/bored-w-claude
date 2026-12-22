@@ -257,8 +257,8 @@ struct Hooks {
     /// `(port, name, isModule, secure)` make this global a worker's, then
     /// `()` let messages in
     enter_worker: ObjRef,
-    /// `(error) -> handled`: nobody caught it
-    uncaught: ObjRef,
+    /// `(error)`: nobody caught it
+    report_error: ObjRef,
     /// `()` hand recorded mutations to MutationObservers
     deliver_mutations: ObjRef,
     /// `(key, oldValue, newValue, url)` another tab changed localStorage
@@ -428,7 +428,7 @@ impl Js {
             socket: get("socket")?,
             worker: get("worker")?,
             enter_worker: get("enterWorker")?,
-            uncaught: get("uncaught")?,
+            report_error: get("reportError")?,
             deliver_mutations: get("deliverMutations")?,
             storage_event: get("storageEvent")?,
             media_changed: get("mediaChanged")?,
@@ -510,9 +510,9 @@ impl Js {
     fn uncaught(&mut self, e: &Value) {
         // (only a Rust local holds it while the handlers run)
         let pin = self.vm.persist(e.clone());
-        let f = Value::Obj(self.hooks.uncaught);
-        let handled = self.vm.call(&f, Value::Undefined, std::slice::from_ref(e));
-        if !matches!(handled, Ok(Value::Bool(true))) {
+        let f = Value::Obj(self.hooks.report_error);
+        let r = self.vm.call(&f, Value::Undefined, std::slice::from_ref(e));
+        if r.is_err() {
             let text = self.vm.error_text(e);
             self.log(LogLevel::Error, format!("Uncaught {text}"));
         }

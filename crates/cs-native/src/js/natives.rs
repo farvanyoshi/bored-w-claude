@@ -2448,7 +2448,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("randomBytes", 1, super::net::n_random_bytes),
         ("decodeChunk", 5, super::net::n_decode_chunk),
         ("cloneHooks", 2, super::messaging::n_clone_hooks),
-        ("clone", 2, super::messaging::n_clone),
+        ("structuredClone", 2, super::messaging::n_clone),
         ("portPair", 0, super::messaging::n_port_pair),
         ("portPost", 3, super::messaging::n_port_post),
         ("portStart", 1, super::messaging::n_port_start),

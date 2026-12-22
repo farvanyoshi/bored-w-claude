@@ -595,6 +595,10 @@ pub(crate) enum Img {
     Failed,
 }
 
+/// A module file: URL, type, and its text and final address (redirects may
+/// lead elsewhere) or why there is none.
+pub(crate) type ModuleFile = (String, String, Result<(String, String), String>);
+
 pub(crate) struct Page {
     pub url: Url,
     pub base: Url,
@@ -650,9 +654,11 @@ pub(crate) struct Page {
     pub deferred: VecDeque<NodeId>,
     /// `async` and script-inserted external scripts, run when loaded.
     pub async_scripts: Vec<NodeId>,
-    /// Module files that arrived (or failed): (URL, type, text or reason),
-    /// waiting for `Js::modules_pump`.
-    pub module_src: Vec<(String, String, Result<String, String>)>,
+    /// Module files that arrived (or failed), waiting for
+    /// `Js::modules_pump`.
+    pub module_src: Vec<ModuleFile>,
+    /// Do cookies go with requests for module files (of this origin)?
+    pub module_cookies: bool,
     pub dcl_fired: bool,
     pub load_fired: bool,
     /// Event types with inline `on…` attributes in the document.
@@ -884,6 +890,7 @@ impl Page {
             deferred: VecDeque::new(),
             async_scripts: Vec::new(),
             module_src: Vec::new(),
+            module_cookies: true,
             dcl_fired: !scripting,
             load_fired: !scripting,
             inline_handlers: HashSet::new(),
@@ -938,7 +945,8 @@ impl Page {
             .map_err(|e| e.to_string())
             .and_then(|u| crate::cors::module_request(&self.url, &u, &kind));
         match req {
-            Ok(r) => {
+            Ok(mut r) => {
+                r.with_cookies = self.module_cookies;
                 self.submit(fetcher, r, Res::Module(url, kind));
                 None
             }
@@ -1385,7 +1393,10 @@ impl Page {
         };
         self.done += 1;
         let r = match result {
-            Ok(resp) => crate::cors::module_response(&self.url, &resp, &kind),
+            Ok(resp) => crate::cors::module_response(&self.url, &resp, &kind).map(|text| {
+                let moved = resp.redirected.then(|| resp.url.to_string());
+                (text, moved.unwrap_or_else(|| url.clone()))
+            }),
             Err(e) => Err(e.message),
         };
         let warn = r.as_ref().err();

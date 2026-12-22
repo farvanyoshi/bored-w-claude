@@ -93,6 +93,10 @@ out.twice = caught(() => structuredClone(1, { transfer: [again, again] }));
 out.detached = caught(() => structuredClone(1, { transfer: [a.buffer] }));
 out.other = caught(() => structuredClone(1, { transfer: [{}] }));
 out.list = [null, 5, {}].map((transfer) => caught(() => structuredClone(1, { transfer }))).join();
+// a view into a buffer that is gone holds nothing
+const tail = new Uint8Array(new ArrayBuffer(4), 1, 2);
+structuredClone(0, { transfer: [tail.buffer] });
+out.gone = new Blob([tail]).size;
 // a failed clone moves nothing
 caught(() => structuredClone(() => 1, { transfer: [again] }));
 out.kept = again.byteLength;
@@ -112,6 +116,7 @@ out.itself = caught(() => port1.postMessage(1, [port1]));
         ("other", "DataCloneError"),
         ("list", "TypeError,TypeError,TypeError"),
         ("kept", "4"),
+        ("gone", "0"),
         ("port", "true,true,DataCloneError"),
         ("itself", "DataCloneError"),
     ] {
