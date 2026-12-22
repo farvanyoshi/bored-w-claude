@@ -11,7 +11,7 @@ use cs_dom::{Document, Namespace, NodeData, NodeId, ROOT};
 use cs_net::url::Url;
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
-use super::{host, Action, RawMutation, MAX_MUTATIONS};
+use super::{custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
 use crate::page::{self, Page, ScriptKind};
 
 /// The host data of a node wrapper.
@@ -52,7 +52,7 @@ pub(super) fn page_mut(vm: &mut Vm) -> &mut Page {
     host(vm).page.as_mut().expect("page lent to the VM")
 }
 
-fn doc(vm: &mut Vm) -> &mut Document {
+pub(super) fn doc(vm: &mut Vm) -> &mut Document {
     &mut page_mut(vm).doc
 }
 
@@ -75,7 +75,7 @@ fn opt_node(vm: &Vm, v: &Value) -> Option<NodeId> {
     node_of(vm, v)
 }
 
-fn arg_str(vm: &mut Vm, c: &Call, i: usize) -> Result<String, Value> {
+pub(super) fn arg_str(vm: &mut Vm, c: &Call, i: usize) -> Result<String, Value> {
     let v = c.arg(i);
     Ok(vm.to_string(&v)?.to_rust())
 }
@@ -89,11 +89,11 @@ fn truthy(v: &Value) -> bool {
     kelp::vm::truthy(v)
 }
 
-fn s(v: &str) -> Value {
+pub(super) fn s(v: &str) -> Value {
     Value::str(v)
 }
 
-fn opt_s(v: Option<&str>) -> Value {
+pub(super) fn opt_s(v: Option<&str>) -> Value {
     v.map(Value::str).unwrap_or(Value::Null)
 }
 
@@ -179,7 +179,7 @@ fn markup_fits(vm: &mut Vm, html: &str) -> Result<(), Value> {
     Ok(())
 }
 
-fn array_of(vm: &mut Vm, v: Vec<Value>) -> Value {
+pub(super) fn array_of(vm: &mut Vm, v: Vec<Value>) -> Value {
     Value::Obj(vm.new_array(v))
 }
 
@@ -510,11 +510,9 @@ fn n_set_text(vm: &mut Vm, c: &Call) -> JsResult {
             old.map(|old| RawMutation::CharacterData { target: n, old })
         }
         NodeData::Element(_) | NodeData::Fragment => {
-            let removed: Vec<NodeId> = if watch {
-                d.children(n).collect()
-            } else {
-                Vec::new()
-            };
+            let removed: Vec<NodeId> = d.children(n).collect();
+            custom::removing(vm, &removed, None);
+            let d = doc(vm);
             d.set_text_content(n, &t);
             watch.then(|| RawMutation::ChildList {
                 target: n,
@@ -529,6 +527,7 @@ fn n_set_text(vm: &mut Vm, c: &Call) -> JsResult {
     if let Some(m) = change {
         record(vm, n, m);
     }
+    custom::flush(vm)?;
     Ok(Value::Undefined)
 }
 
@@ -542,8 +541,7 @@ fn n_contains(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_connected(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    let d = doc(vm);
-    Ok(Value::Bool(n == ROOT || d.is_ancestor(ROOT, n)))
+    Ok(Value::Bool(custom::connected(doc(vm), n)))
 }
 
 fn n_root(vm: &mut Vm, c: &Call) -> JsResult {
@@ -600,6 +598,14 @@ fn n_attr(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(opt_s(doc(vm).attr(n, &name)))
 }
 
+/// What elements do when a script sets or removes an attribute.
+fn attr_changed(vm: &mut Vm, n: NodeId, name: &str) {
+    super::canvas::attr_changed(vm, n, name);
+    if matches!(name, "src" | "srcset" | "crossorigin") {
+        page_mut(vm).image_source_set(n);
+    }
+}
+
 fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let name = arg_str(vm, c, 1)?;
@@ -620,11 +626,17 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
             *host(vm).wanted.entry(ev.to_string()).or_default() += 1;
         }
     }
-    let old = observed(vm).then(|| doc(vm).attr(n, &name).map(str::to_string));
+    let reacts = custom::observes(vm, n, &name);
+    let old = (observed(vm) || reacts).then(|| doc(vm).attr(n, &name).map(str::to_string));
     doc(vm).set_attr(n, &name, &value);
     if name == "type" {
         page::resanitize_input(doc(vm), n);
     }
+    if reacts {
+        let old = old.clone().flatten();
+        custom::attribute(vm, n, name.clone(), old, Some(value));
+    }
+    attr_changed(vm, n, &name);
     if let Some(old) = old {
         record(
             vm,
@@ -636,6 +648,7 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
             },
         );
     }
+    custom::flush(vm)?;
     Ok(Value::Undefined)
 }
 
@@ -648,6 +661,10 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
         if name == "type" {
             page::resanitize_input(doc(vm), n);
         }
+        if custom::observes(vm, n, &name) {
+            custom::attribute(vm, n, name.clone(), Some(old.clone()), None);
+        }
+        attr_changed(vm, n, &name);
         if observed(vm) {
             record(
                 vm,
@@ -659,6 +676,7 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
                 },
             );
         }
+        custom::flush(vm)?;
     }
     Ok(Value::Undefined)
 }
@@ -826,22 +844,27 @@ fn run_inserted_scripts(vm: &mut Vm, roots: &[NodeId]) {
             None => {
                 let prev = host(vm).current_script.replace(sc);
                 let file = format!("{}#inline", page_mut(vm).url);
-                if let Err(e) = vm.eval_script(&text, &file, false) {
-                    if !vm.terminating {
-                        let t = vm.error_text(&e);
-                        log(vm, cs_api::LogLevel::Error, format!("Uncaught {t}"));
+                custom::aside(vm, |vm| {
+                    if let Err(e) = vm.eval_script(&text, &file, false) {
+                        if !vm.terminating {
+                            let t = vm.error_text(&e);
+                            log(vm, cs_api::LogLevel::Error, format!("Uncaught {t}"));
+                        }
                     }
-                }
+                });
                 host(vm).current_script = prev;
             }
         }
     }
 }
 
+/// `insert(parent, child, reference, replace)`: with `replace` the child
+/// takes the place of the reference.
 fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
     let parent = arg_node(vm, c, 0)?;
     let child = arg_node(vm, c, 1)?;
-    let reference = opt_node(vm, &c.arg(2));
+    let mut reference = opt_node(vm, &c.arg(2));
+    let replaced = reference.filter(|_| truthy(&c.arg(3)));
     let err = {
         let d = doc(vm);
         let parent_ok = matches!(
@@ -880,6 +903,12 @@ fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
     if reference == Some(child) {
         return Ok(c.arg(1));
     }
+    if let Some(old) = replaced {
+        reference = doc(vm).node(old).next_sibling;
+        if reference == Some(child) {
+            reference = doc(vm).node(child).next_sibling;
+        }
+    }
     let watch = observed(vm);
     // moving a node takes it out of where it was
     if watch {
@@ -887,17 +916,29 @@ fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
             record(vm, from, m);
         }
     }
+    if let Some(old) = replaced {
+        custom::removing(vm, &[old], None);
+        doc(vm).detach(old);
+    }
+    custom::removing(vm, &moved, Some(parent));
     doc(vm).insert_before(parent, child, reference);
+    custom::inserted(vm, &moved);
     if watch {
-        if let Some(&first) = moved.first() {
-            let prev = doc(vm).node(first).prev_sibling;
+        let prev = match moved.first() {
+            Some(&first) => doc(vm).node(first).prev_sibling,
+            None => match reference {
+                Some(r) => doc(vm).node(r).prev_sibling,
+                None => doc(vm).node(parent).last_child,
+            },
+        };
+        if replaced.is_some() || !moved.is_empty() {
             record(
                 vm,
                 parent,
                 RawMutation::ChildList {
                     target: parent,
                     added: moved.clone(),
-                    removed: Vec::new(),
+                    removed: replaced.into_iter().collect(),
                     prev,
                     next: reference,
                 },
@@ -905,6 +946,7 @@ fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
         }
     }
     run_inserted_scripts(vm, &moved);
+    custom::flush(vm)?;
     Ok(c.arg(1))
 }
 
@@ -933,13 +975,16 @@ fn n_remove(vm: &mut Vm, c: &Call) -> JsResult {
             record(vm, from, m);
         }
     }
+    custom::removing(vm, &[n], None);
     doc(vm).detach(n);
+    custom::flush(vm)?;
     Ok(Value::Undefined)
 }
 
 fn n_clone(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let deep = truthy(&c.arg(1));
+    let import = truthy(&c.arg(2));
     let d = doc(vm);
     let copy = if deep {
         d.deep_clone(n)
@@ -976,6 +1021,8 @@ fn n_clone(vm: &mut Vm, c: &Call) -> JsResult {
         .map(|&(_, to)| to)
         .collect();
     st.started.extend(started);
+    custom::cloned(vm, &pairs, import);
+    custom::flush(vm)?;
     Ok(wrap(vm, copy))
 }
 
@@ -1012,6 +1059,8 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
         n = f;
     }
     let removed: Vec<NodeId> = d.children(n).collect();
+    custom::removing(vm, &removed, None);
+    let d = doc(vm);
     for &k in &removed {
         d.detach(k);
     }
@@ -1025,6 +1074,7 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
         d.append_child(n, k);
     }
     mark_scripts(vm, &nodes);
+    custom::parsed(vm, &nodes, n);
     if observed(vm) && !(removed.is_empty() && nodes.is_empty()) {
         record(
             vm,
@@ -1038,6 +1088,7 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
             },
         );
     }
+    custom::flush(vm)?;
     Ok(Value::Undefined)
 }
 
@@ -1058,6 +1109,8 @@ fn n_fragment_html(vm: &mut Vm, c: &Call) -> JsResult {
         d.append_child(f, k);
     }
     mark_scripts(vm, &nodes);
+    custom::parsed(vm, &nodes, context);
+    custom::flush(vm)?;
     Ok(wrap(vm, f))
 }
 
@@ -1434,77 +1487,15 @@ fn n_set_sel_index(vm: &mut Vm, c: &Call) -> JsResult {
 // ------------------------------------------------------------ layout
 
 /// Viewport-relative rects of `n`'s fragments.
-fn fragment_rects(page: &Page, n: NodeId) -> Vec<[f64; 4]> {
+fn fragment_rects(page: &mut Page, n: NodeId) -> Vec<[f64; 4]> {
+    let (sx, sy) = (page.scroll_x, page.scroll_y);
     let mut out = Vec::new();
     let mut kinds = Vec::new();
-    #[allow(clippy::too_many_arguments)]
-    fn rec(
-        f: &cs_layout::Fragment,
-        n: NodeId,
-        fixed: bool,
-        acc: Option<cs_css::transform::Mat>,
-        sx: f32,
-        sy: f32,
-        out: &mut Vec<[f64; 4]>,
-        kinds: &mut Vec<bool>,
-    ) {
-        let fixed = fixed || f.fixed;
-        // like Chromium, the rectangle is the bounds of the box taken
-        // through its own transform and those of its ancestors
-        let acc = match f.transform() {
-            cs_layout::Xf::None => acc,
-            cs_layout::Xf::Degenerate => Some(cs_css::transform::Mat {
-                a: 0.0,
-                b: 0.0,
-                c: 0.0,
-                d: 0.0,
-                ..acc.unwrap_or(cs_css::transform::Mat::IDENTITY)
-            }),
-            cs_layout::Xf::M(t) => Some(acc.map_or(t, |a| a.mul(&t))),
-        };
-        if f.node == Some(n) && !matches!(f.kind, cs_layout::FragKind::Marker { .. }) {
-            let (dx, dy) = if fixed { (0.0, 0.0) } else { (sx, sy) };
-            kinds.push(matches!(f.kind, cs_layout::FragKind::Text { .. }));
-            let (x, y, w, h) = match acc {
-                None => (f.rect.x, f.rect.y, f.rect.w, f.rect.h),
-                Some(m) => {
-                    let (x0, y0, x1, y1) = m.bounds(f.rect.x, f.rect.y, f.rect.w, f.rect.h);
-                    (x0, y0, x1 - x0, y1 - y0)
-                }
-            };
-            out.push([(x - dx) as f64, (y - dy) as f64, w as f64, h as f64]);
-        }
-        // a scrolled box shows its children moved by minus its offset
-        let cacc = if f.scroll != (0.0, 0.0) {
-            let t = cs_css::transform::Mat::translate(-f.scroll.0, -f.scroll.1);
-            Some(acc.map_or(t, |a| a.mul(&t)))
-        } else {
-            acc
-        };
-        for c in &f.children {
-            rec(
-                c,
-                n,
-                fixed,
-                if c.fixed { acc } else { cacc },
-                sx,
-                sy,
-                out,
-                kinds,
-            );
-        }
-    }
-    if let Some(r) = &page.layout.root {
-        rec(
-            r,
-            n,
-            false,
-            None,
-            page.scroll_x,
-            page.scroll_y,
-            &mut out,
-            &mut kinds,
-        );
+    for r in page.geometry().0.rects(n) {
+        let (dx, dy) = if r.fixed { (0.0, 0.0) } else { (sx, sy) };
+        let [x, y, w, h] = r.rect;
+        out.push([(x - dx) as f64, (y - dy) as f64, w as f64, h as f64]);
+        kinds.push(r.text);
     }
     // an element's text fragments carry its node too; its rectangles are
     // its own boxes, not the text that may overflow them (a fixed-height
@@ -1540,32 +1531,29 @@ fn n_rects(vm: &mut Vm, c: &Call) -> JsResult {
 fn n_box(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     flush(vm);
-    let p = page_mut(vm);
-    let mut found: Option<[f64; 10]> = None;
-    p.layout.walk(&mut |f| {
-        if found.is_none() && f.node == Some(n) {
-            let pb = f.padding_box();
-            // a scroll container's scroll size is what it can scroll over
-            let (sw, sh) = if f.is_scroll_container() {
-                let (mx, my) = f.max_scroll();
-                (pb.w + mx, pb.h + my)
-            } else {
-                let ov = f.overflow_rect();
-                (ov.w.max(pb.w), ov.h.max(pb.h))
-            };
-            found = Some([
-                f.rect.x as f64,
-                f.rect.y as f64,
-                f.rect.w as f64,
-                f.rect.h as f64,
-                pb.w as f64,
-                pb.h as f64,
-                sw as f64,
-                sh as f64,
-                f.border[3] as f64,
-                f.border[0] as f64,
-            ]);
-        }
+    let (geometry, layout) = page_mut(vm).geometry();
+    let found = geometry.first(layout, n).map(|f| {
+        let pb = f.padding_box();
+        // a scroll container's scroll size is what it can scroll over
+        let (sw, sh) = if f.is_scroll_container() {
+            let (mx, my) = f.max_scroll();
+            (pb.w + mx, pb.h + my)
+        } else {
+            let ov = f.overflow_rect();
+            (ov.w.max(pb.w), ov.h.max(pb.h))
+        };
+        [
+            f.rect.x as f64,
+            f.rect.y as f64,
+            f.rect.w as f64,
+            f.rect.h as f64,
+            pb.w as f64,
+            pb.h as f64,
+            sw as f64,
+            sh as f64,
+            f.border[3] as f64,
+            f.border[0] as f64,
+        ]
     });
     Ok(match found {
         Some(b) => nums(vm, &b),
@@ -1622,8 +1610,13 @@ fn n_scroll_to(vm: &mut Vm, c: &Call) -> JsResult {
 fn n_el_scroll(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     flush(vm);
-    let p = page_mut(vm);
-    Ok(match p.layout.scroll_info(n) {
+    let (geometry, layout) = page_mut(vm).geometry();
+    // most elements have no fragment or are not scroll containers
+    let info = match geometry.first(layout, n) {
+        Some(f) if f.is_scroll_container() => layout.scroll_info(n),
+        _ => None,
+    };
+    Ok(match info {
         Some(i) => {
             let v = [
                 i.offset.0 as f64,
@@ -2312,8 +2305,11 @@ fn n_natural(vm: &mut Vm, c: &Call) -> JsResult {
     let size = p
         .img_nodes
         .get(&n)
-        .and_then(|(u, _)| match p.images.get(u) {
-            Some(crate::page::Img::Loaded(r)) => Some([r.width as f64, r.height as f64, 1.0]),
+        .and_then(|(u, density)| match p.images.get(u) {
+            Some(crate::page::Img::Loaded(r)) => {
+                let side = |v: u32| (v as f64 / *density as f64).round();
+                Some([side(r.width), side(r.height), 1.0])
+            }
             Some(crate::page::Img::Failed) => Some([0.0, 0.0, 1.0]),
             _ => None,
         });
@@ -2363,9 +2359,9 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("createDocument", 0, n_create_document),
         ("parseDocument", 1, n_parse_document),
         ("createDoctype", 1, n_create_doctype),
-        ("insert", 3, n_insert),
+        ("insert", 4, n_insert),
         ("remove", 1, n_remove),
-        ("clone", 2, n_clone),
+        ("clone", 3, n_clone),
         ("innerHTML", 1, n_inner_html),
         ("outerHTML", 1, n_outer_html),
         ("setInnerHTML", 2, n_set_inner_html),
@@ -2384,6 +2380,17 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("setChecked", 2, n_set_checked),
         ("selIndex", 1, n_sel_index),
         ("setSelIndex", 2, n_set_sel_index),
+        ("ceInit", 1, custom::n_init),
+        ("ceDefine", 3, custom::n_define),
+        ("ceUpgrade", 1, custom::n_upgrade),
+        ("ceMark", 2, custom::n_mark),
+        ("ceIs", 2, custom::n_is),
+        ("ceHold", 1, custom::n_hold),
+        ("ceTake", 0, custom::n_take),
+        ("watchGeometry", 2, geometry::n_watch),
+        ("measure", 2, geometry::n_measure),
+        ("boxSize", 1, geometry::n_box_size),
+        ("intersect", 4, geometry::n_intersect),
         ("rects", 1, n_rects),
         ("box", 1, n_box),
         ("viewport", 0, n_viewport),
@@ -2427,7 +2434,13 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("storageSet", 3, super::store::n_set),
         ("storageRemove", 2, super::store::n_remove),
         ("storageClear", 1, super::store::n_clear),
-        ("fetchStart", 1, super::net::n_fetch_start),
+        ("fetchStart", 2, super::net::n_fetch_start),
+        ("fetchPull", 1, super::net::n_fetch_pull),
+        ("fetchCollect", 1, super::net::n_fetch_collect),
+        ("blobUrl", 2, super::net::n_blob_url),
+        ("blobRevoke", 1, super::net::n_blob_revoke),
+        ("randomBytes", 1, super::net::n_random_bytes),
+        ("decodeChunk", 5, super::net::n_decode_chunk),
         ("fetchCancel", 1, super::net::n_fetch_cancel),
         ("fetchSync", 1, super::net::n_fetch_sync),
         ("formEntries", 2, super::net::n_form_entries),
@@ -2456,5 +2469,6 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     for &(name, len, f) in fns {
         vm.method(o, name, len, f);
     }
+    super::canvas::install(vm, o);
     o
 }

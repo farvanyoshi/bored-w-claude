@@ -1,0 +1,110 @@
+info	null 10px 5% 0px 5% 0,0.5,1 true
+info	0 0px 0px 0px 0px true
+info	margin threw SyntaxError
+info	margin 0 threw SyntaxError
+info	margin pt 4px -5px 4px -5px
+info	margin 5 threw SyntaxError
+info	threshold threw RangeError
+info	threshold NaN threw TypeError
+info	root threw TypeError
+info	callback threw TypeError
+info	observe threw TypeError
+info	records 0
+info	all 10 true true
+info	  in true 1 0,10,100,100 0,10,100,100 0,0,800,600
+info	  half true 0.5 0,550,100,100 0,550,100,50 0,0,800,600
+info	  edge true 0 200,600,100,100 200,600,100,0 0,0,800,600
+info	  below false 0 0,650,100,100 0,0,0,0 0,0,800,600
+info	  far false 0 0,2000,100,100 0,0,0,0 0,0,800,600
+info	  none false 0 0,0,0,0 0,0,0,0 0,0,0,0
+info	  zero true 1 0,20,0,0 0,20,0,0 0,0,800,600
+info	  fix true 0.5 500,500,100,200 500,500,100,100 0,0,800,600
+info	  rot true 1 550,400,200,200 550,400,200,200 0,0,800,600
+info	  ital true 1 450,20,31.58,19 450,20,31.58,19 0,0,800,600
+info	half 2 true true
+info	  half false 0.5 0,550,100,100 0,550,100,50 0,0,800,600
+info	  below false 0 0,650,100,100 0,0,0,0 0,0,800,600
+info	implicit 1 true true
+info	  s3 false 0 215,545,50,50 0,0,0,0 0,0,800,600
+info	inner 4 true true
+info	  in false 0 0,0,0,0 0,0,0,0 0,0,0,0
+info	  s1 true 1 215,115,50,50 215,115,50,50 205,105,220,110
+info	  s2 true 0.4 215,195,50,50 215,195,50,20 205,105,220,110
+info	  s3 false 0 215,545,50,50 0,0,0,0 205,105,220,110
+info	innerMargin 2 true true
+info	  s2 true 1 215,195,50,50 215,195,50,50 205,105,220,1110
+info	  s3 true 1 215,545,50,50 215,545,50,50 205,105,220,1110
+info	margin 2 true true
+info	  below true 0.5 0,650,100,100 0,650,100,50 0,0,800,700
+info	  far false 0 0,2000,100,100 0,0,0,0 0,0,800,700
+info	pct 1 true true
+info	  below true 1 0,650,100,100 0,650,100,100 -400,-300,1600,1200
+info	steps 1 true true
+info	  half true 0.5 0,550,100,100 0,550,100,50 0,0,800,600
+info	-- scroll 30
+info	all 1 true true
+info	  zero false 0 0,-10,0,0 0,0,0,0 0,0,800,600
+info	half 1 true true
+info	  half true 0.8 0,520,100,100 0,520,100,80 0,0,800,600
+info	steps 1 true true
+info	  half true 0.8 0,520,100,100 0,520,100,80 0,0,800,600
+info	-- scroll 1900
+info	all 6 true true
+info	  in false 0 0,-1890,100,100 0,0,0,0 0,0,800,600
+info	  half false 0 0,-1350,100,100 0,0,0,0 0,0,800,600
+info	  edge false 0 200,-1300,100,100 0,0,0,0 0,0,800,600
+info	  far true 1 0,100,100,100 0,100,100,100 0,0,800,600
+info	  rot false 0 550,-1500,200,200 0,0,0,0 0,0,800,600
+info	  ital false 0 450,-1880,31.58,19 0,0,0,0 0,0,800,600
+info	half 1 true true
+info	  half false 0 0,-1350,100,100 0,0,0,0 0,0,800,600
+info	margin 2 true true
+info	  below false 0 0,-1250,100,100 0,0,0,0 0,0,800,700
+info	  far true 1 0,100,100,100 0,100,100,100 0,0,800,700
+info	pct 1 true true
+info	  below false 0 0,-1250,100,100 0,0,0,0 -400,-300,1600,1200
+info	steps 1 true true
+info	  half false 0 0,-1350,100,100 0,0,0,0 0,0,800,600
+info	-- scroll 0
+info	all 7 true true
+info	  in true 1 0,10,100,100 0,10,100,100 0,0,800,600
+info	  half true 0.5 0,550,100,100 0,550,100,50 0,0,800,600
+info	  edge true 0 200,600,100,100 200,600,100,0 0,0,800,600
+info	  far false 0 0,2000,100,100 0,0,0,0 0,0,800,600
+info	  zero true 1 0,20,0,0 0,20,0,0 0,0,800,600
+info	  rot true 1 550,400,200,200 550,400,200,200 0,0,800,600
+info	  ital true 1 450,20,31.58,19 450,20,31.58,19 0,0,800,600
+info	margin 2 true true
+info	  below true 0.5 0,650,100,100 0,650,100,50 0,0,800,700
+info	  far false 0 0,2000,100,100 0,0,0,0 0,0,800,700
+info	pct 1 true true
+info	  below true 1 0,650,100,100 0,650,100,100 -400,-300,1600,1200
+info	steps 1 true true
+info	  half true 0.5 0,550,100,100 0,550,100,50 0,0,800,600
+info	-- inner scroll
+info	implicit 1 true true
+info	  s3 true 1 215,165,50,50 215,165,50,50 0,0,800,600
+info	inner 3 true true
+info	  s1 false 0 215,-265,50,50 0,0,0,0 205,105,220,110
+info	  s2 false 0 215,-185,50,50 0,0,0,0 205,105,220,110
+info	  s3 true 1 215,165,50,50 215,165,50,50 205,105,220,110
+info	innerMargin 1 true true
+info	  s2 false 0 215,-185,50,50 0,0,0,0 205,105,220,1110
+info	-- layout
+info	half 1 true true
+info	  below true 1 0,100,100,100 0,100,100,100 0,0,800,600
+info	-- hide
+info	half 1 true true
+info	  below false 0 0,0,0,0 0,0,0,0 0,0,0,0
+info	-- remove
+info	implicit 1 true true
+info	  s3 false 0 0,0,0,0 0,0,0,0 0,0,0,0
+info	inner 3 true true
+info	  s1 true 0.6 215,85,50,50 215,105,50,30 205,105,220,110
+info	  s2 true 1 215,165,50,50 215,165,50,50 205,105,220,110
+info	  s3 false 0 0,0,0,0 0,0,0,0 0,0,0,0
+info	innerMargin 2 true true
+info	  s2 true 1 215,165,50,50 215,165,50,50 205,105,220,1110
+info	  s3 false 0 0,0,0,0 0,0,0,0 0,0,0,0
+info	-- same again
+info	end
