@@ -1017,6 +1017,13 @@ impl TabCore {
         p.layout.hit_test(dx, dy, p.scroll_y)
     }
 
+    /// The node a pointer event is for: the root element where the page has
+    /// no box (below a short body, or outside the window during a drag).
+    fn pointer_node(&self, ev: &MouseInput) -> Option<NodeId> {
+        self.hit(ev.x, ev.y)
+            .or_else(|| self.page.as_ref()?.doc.document_element())
+    }
+
     fn link_for(&self, n: NodeId) -> Option<String> {
         let p = self.page.as_ref()?;
         let mut c = Some(n);
@@ -1254,7 +1261,7 @@ impl TabCore {
                 let h = if ev.kind == MouseKind::Leave {
                     None
                 } else {
-                    self.hit(ev.x, ev.y)
+                    self.pointer_node(ev)
                 };
                 let old_t = self.event_target(self.hover);
                 let new_t = self.event_target(h);
@@ -1287,7 +1294,7 @@ impl TabCore {
                     self.go(if b == MouseButton::Back { -1 } else { 1 });
                     return;
                 }
-                let h = self.hit(ev.x, ev.y);
+                let h = self.pointer_node(ev);
                 let t = self.event_target(h);
                 let detail = ev.click_count.max(1) as i32;
                 let ok = match t {
@@ -1324,7 +1331,7 @@ impl TabCore {
                 if b == MouseButton::Back || b == MouseButton::Forward {
                     return;
                 }
-                let h = self.hit(ev.x, ev.y);
+                let h = self.pointer_node(ev);
                 let t = self.event_target(h);
                 let detail = ev.click_count.max(1) as i32;
                 if let Some(t) = t {
@@ -1394,7 +1401,7 @@ impl TabCore {
             }
             MouseKind::Wheel { dx, dy } => {
                 let (fx, fy) = if ev.mods.shift { (dy, dx) } else { (dx, dy) };
-                let t = self.event_target(self.hit(ev.x, ev.y));
+                let t = self.event_target(self.pointer_node(ev));
                 let ok = match t {
                     Some(t) if self.js_wants("wheel") => self
                         .js_task(|js| {
@@ -1411,7 +1418,7 @@ impl TabCore {
                     _ => true,
                 };
                 if ok {
-                    let h = self.hit(ev.x, ev.y);
+                    let h = self.pointer_node(ev);
                     self.scroll_from(h, fx as f32 * NOTCH, fy as f32 * NOTCH);
                 }
             }
