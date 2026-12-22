@@ -18,6 +18,7 @@ use crate::{NativeEngine, NativeOptions, NativeTab};
 
 mod canvas;
 mod components;
+mod streaming;
 
 struct H {
     engine: NativeEngine,
@@ -1798,8 +1799,9 @@ try {{ fetch('/x').then((res) => res.headers.set('a', 'b')).catch((e) => {{ out.
 out.beacon = navigator.sendBeacon('/beacon', 'ping');
 // more requests at once than a page may have
 let refused = 0, settled = 0;
-for (let i = 0; i < 70; i++) fetch('/x').then(() => settled++, () => {{ refused++; settled++; }});
-window.flood = () => settled + ' ' + refused;
+window.flood = (n) => {{ for (let i = 0; i < n; i++) fetch('/x').then(() => settled++, () => {{ refused++; settled++; }}); }};
+window.flooded = () => settled + ' ' + refused;
+flood(70);
 </script>"#
     );
     let (port, seen) = serve(vec![
@@ -1808,7 +1810,8 @@ window.flood = () => settled + ' ' + refused;
         route("POST /beacon", "text/plain", "", ""),
     ]);
     let mut h = open_port(port);
-    h.wait_js("flood().split(' ')[0]", "70");
+    // 64 run at once, the others wait for their turn
+    h.wait_js("flooded()", "70 0");
     h.wait_js("typeof out.immutable", "string");
     assert_eq!(
         h.js("out.abort"),
@@ -1837,10 +1840,10 @@ window.flood = () => settled + ' ' + refused;
     );
     assert_eq!(h.js("out.immutable"), "TypeError");
     assert_eq!(h.js("out.beacon"), "true");
-    // the page had other requests going when the 70 started, so at least
-    // 6 were over the limit of 64
-    let refused: u32 = h.js("flood().split(' ')[1]").parse().unwrap();
-    assert!((6..=20).contains(&refused), "{refused}");
+    // but no more than 1,024 do
+    h.js("flood(1100)");
+    h.wait_js("flooded().split(' ')[0]", "1170");
+    assert_eq!(h.js("flooded().split(' ')[1]"), (1100 - 1024).to_string());
     let console = h.console().join("\n");
     assert!(console.contains("requests at once"), "{console}");
     assert!(
@@ -2388,7 +2391,7 @@ const b = new Blob(['ab', new Blob(['cd']), 'é'], {{ type: 'Text/Plain' }});
 t('blob', b.slice(1, 4).text().then((s) => [b.size, b.type, s, b.slice(-2).size, b.slice(4, 1).size].join(' ')));
 t('responseBlob', new Response('xyz', {{ headers: {{ 'content-type': 'a/b' }} }}).blob().then((x) => x.size + ' ' + x.type));
 out.blobBody = new Response(new Blob(['q'], {{ type: 'x/y' }})).headers.get('content-type');
-out.codec = [new TextEncoder().encode('é€').join(), new TextDecoder().decode([0xc3, 0xa9, 0x21]), new TextDecoder('latin1').decode([0xe9]), new TextDecoder().encoding].join(' ');
+out.codec = [new TextEncoder().encode('é€').join(), new TextDecoder().decode(new Uint8Array([0xc3, 0xa9, 0x21])), new TextDecoder('latin1').decode(new Uint8Array([0xe9])), new TextDecoder().encoding].join(' ');
 out.typed = [new TextEncoder().encode('é') instanceof Uint8Array, new TextDecoder().decode(new Uint8Array([0xc3, 0xa9, 0x21])), new TextDecoder().decode(new Uint8Array([0, 0xe2, 0x82, 0xac]).subarray(1)), new TextDecoder().decode(new Uint8Array([0xc3, 0xa9]).buffer), new Blob([new Uint8Array([104, 105]), new Uint16Array([0x6f6f]).buffer]).size].join(' ');
 t('blobBuffer', new Blob(['hé']).arrayBuffer().then((b) => b.byteLength + ' ' + new Uint8Array(b).join()));
 t('blobBytes', new Blob(['ab']).bytes().then((u) => u.constructor.name + u.length));

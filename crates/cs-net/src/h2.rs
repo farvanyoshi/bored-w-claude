@@ -1,7 +1,7 @@
 //! HTTP/2 (RFC 9113), the client side. One [`Connection`] carries many
-//! requests at once: each caller blocks in [`Connection::request`] while a
-//! thread of the connection's own reads what the server sends and hands it
-//! to the streams.
+//! requests at once: each caller blocks in [`Connection::request`] or
+//! [`Reader::read`] while a thread of the connection's own reads what the
+//! server sends and hands it to the streams.
 //!
 //! The server is not trusted: header blocks, frames in flight and queued
 //! replies are bounded, and frames that achieve nothing are counted, so
@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use crate::hpack::{Decoder, Encoder};
 use crate::http::{ErrorKind, Headers, NetError, MAX_HEAD, MAX_INTERIM};
 use crate::lock;
+use crate::stream::{Cancel, Stop};
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -52,9 +53,10 @@ const HTTP_1_1_REQUIRED: u32 = 13;
 
 /// The largest frame we accept (the protocol's default).
 const MAX_FRAME: usize = 16 << 10;
-/// What the server may send ahead, per stream and in all. Bodies are read
-/// into memory as they come (up to the client's own limit), so the windows
-/// only have to be large enough not to slow a fast, distant server down.
+/// What the server may send ahead, per stream and in all: large enough not
+/// to slow a fast, distant server down. A stream's window opens again as
+/// its body is read, so a slow reader holds its server back; the window of
+/// the connection opens at once, so that it holds back nobody else's.
 const STREAM_WINDOW: i64 = 4 << 20;
 const CONN_WINDOW: i64 = 16 << 20;
 const MAX_WINDOW: i64 = (1 << 31) - 1;
@@ -88,6 +90,15 @@ pub enum Error {
     Failed(NetError),
 }
 
+impl From<Error> for NetError {
+    fn from(e: Error) -> NetError {
+        match e {
+            Error::Unprocessed(e) | Error::Lost(e) | Error::Failed(e) => e,
+            Error::Http11Required => protocol("HTTP/1.1 required"),
+        }
+    }
+}
+
 fn protocol(why: impl std::fmt::Display) -> NetError {
     NetError::new(ErrorKind::Protocol, format!("HTTP/2: {why}"))
 }
@@ -99,15 +110,11 @@ fn fatal<T>(code: u32, why: impl std::fmt::Display) -> Result<T, Fatal> {
     Err(Fatal(code, protocol(why)))
 }
 
-pub struct Answer {
-    pub status: u16,
-    pub headers: Headers,
-    pub body: Vec<u8>,
-}
-
 struct Stream {
     head: Option<(u16, Headers)>,
+    /// What came of the body and wasn't read yet, and how much came in all.
     body: Vec<u8>,
+    received: usize,
     interim: usize,
     /// The response carries no body whatever its Content-Length says.
     bodiless: bool,
@@ -116,7 +123,7 @@ struct Stream {
     outcome: Option<Result<(), Error>>,
     /// When something last arrived for it (or was sent).
     active: Instant,
-    /// Woken when `outcome` is set.
+    /// Woken when any of it changes.
     done: Arc<Condvar>,
 }
 
@@ -149,8 +156,68 @@ pub struct Connection {
     state: Mutex<State>,
     /// Woken when a stream or window may have become available.
     room: Condvar,
-    max_body: usize,
     timeout: Duration,
+}
+
+/// The body of a response, read as it arrives. Dropping it early tells the
+/// server to stop.
+pub struct Reader {
+    conn: Arc<Connection>,
+    id: u32,
+    done: Arc<Condvar>,
+    /// How long the server may be silent; None: for ever.
+    pub patience: Option<Duration>,
+}
+
+impl Reader {
+    /// The next bytes, as soon as there are any; None at the end.
+    pub fn read(&mut self) -> Result<Option<Vec<u8>>, NetError> {
+        let mut s = lock(&self.conn.state);
+        loop {
+            let state = &mut *s;
+            let Some(st) = state.streams.get_mut(&self.id) else {
+                return Ok(None);
+            };
+            if !st.body.is_empty() {
+                let body = std::mem::take(&mut st.body);
+                if st.outcome.is_none() && st.recv_window < STREAM_WINDOW / 2 {
+                    let more = (STREAM_WINDOW - st.recv_window) as u32;
+                    st.recv_window = STREAM_WINDOW;
+                    let more = more.to_be_bytes();
+                    frame(WINDOW_UPDATE, 0, self.id, &more, &mut state.queue);
+                    drop(s);
+                    self.conn.flush();
+                }
+                return Ok(Some(body));
+            }
+            if st.outcome.is_some() {
+                let outcome = state.streams.remove(&self.id).and_then(|st| st.outcome);
+                state.last_used = Instant::now();
+                drop(s);
+                self.conn.room.notify_all();
+                self.conn.flush();
+                return match outcome {
+                    Some(Err(e)) => Err(e.into()),
+                    _ => Ok(None),
+                };
+            }
+            let left = match self.patience {
+                Some(t) => t.saturating_sub(st.active.elapsed()),
+                None => Duration::from_secs(3600),
+            };
+            if left.is_zero() {
+                let why = "the server stopped answering";
+                return Err(NetError::new(ErrorKind::Timeout, why));
+            }
+            s = wait(&self.done, s, left);
+        }
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.conn.give_up(self.id);
+    }
 }
 
 fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8], out: &mut Vec<u8>) {
@@ -176,7 +243,6 @@ impl Connection {
     pub fn start(
         sock: TcpStream,
         tls: Option<rustls::ClientConnection>,
-        max_body: usize,
         timeout: Duration,
     ) -> std::io::Result<Arc<Connection>> {
         let now = Instant::now();
@@ -218,7 +284,6 @@ impl Connection {
                 last_used: now,
             }),
             room: Condvar::new(),
-            max_body,
             timeout,
         });
         conn.send(&hello)?;
@@ -316,15 +381,56 @@ impl Connection {
         }
     }
 
-    /// Send a request and wait for its whole response. `headers` starts
-    /// with the pseudo-headers; names are in lower case.
+    /// End a stream (from any thread): who waits for it gets an error.
+    pub fn cancel(&self, id: u32) {
+        let mut s = lock(&self.state);
+        let Some(st) = s.streams.get_mut(&id) else {
+            return;
+        };
+        if st.outcome.is_none() {
+            st.finish(Err(Error::Failed(NetError::new(ErrorKind::Io, "canceled"))));
+            reset(id, CANCEL, &mut s.queue);
+        }
+        drop(s);
+        self.flush();
+    }
+
+    /// Nobody reads stream `id` any more.
+    fn give_up(&self, id: u32) {
+        let mut s = lock(&self.state);
+        let Some(st) = s.streams.remove(&id) else {
+            return;
+        };
+        if st.outcome.is_none() {
+            reset(id, CANCEL, &mut s.queue);
+        }
+        s.last_used = Instant::now();
+        drop(s);
+        self.room.notify_all();
+        self.flush();
+    }
+
+    /// Send a request and wait for the head of its response, at most
+    /// `patience` for each sign of life. `headers` starts with the
+    /// pseudo-headers; names are in lower case.
     pub fn request(
-        &self,
+        self: &Arc<Self>,
         headers: &[(String, String)],
         body: &[u8],
         head_only: bool,
-    ) -> Result<Answer, Error> {
+        cancel: &Cancel,
+        patience: Duration,
+    ) -> Result<(u16, Headers, Reader), Error> {
         let (id, done) = self.open(headers, body.is_empty(), head_only)?;
+        let mut reader = Reader {
+            conn: self.clone(),
+            id,
+            done: done.clone(),
+            patience: Some(patience),
+        };
+        cancel
+            .attach(Stop::Http2(self.clone(), id))
+            .map_err(Error::Failed)?;
         let sent = self.send_body(id, body);
         let mut s = lock(&self.state);
         if let Err(e) = sent {
@@ -341,15 +447,18 @@ impl Connection {
             s = lock(&self.state);
         }
         let mut dead = false;
-        let st = loop {
+        let head = loop {
             let last_read = s.last_read;
-            let Some(st) = s.streams.get(&id) else {
+            let Some(st) = s.streams.get_mut(&id) else {
                 return Err(Error::Failed(protocol("lost a stream")));
             };
-            if st.outcome.is_some() {
-                break s.streams.remove(&id);
+            if st.head.is_some() {
+                break st.head.clone();
             }
-            let mut left = self.timeout.saturating_sub(st.active.elapsed());
+            if let Some(Err(e)) = &st.outcome {
+                return Err(e.clone());
+            }
+            let mut left = patience.saturating_sub(st.active.elapsed());
             if probed && last_read < started {
                 let probe = (self.timeout / PROBE).saturating_sub(started.elapsed());
                 dead = probe.is_zero();
@@ -362,32 +471,18 @@ impl Connection {
             }
             s = wait(&done, s, left);
         };
-        s.last_used = Instant::now();
-        let Some(st) = st else {
+        drop(s);
+        let Some((status, headers)) = head else {
             let why = NetError::new(ErrorKind::Timeout, "the server stopped answering");
-            s.streams.remove(&id);
-            reset(id, CANCEL, &mut s.queue);
-            drop(s);
-            self.room.notify_all();
             if dead {
                 self.fail(Fatal(NO_ERROR, why.clone()));
                 return Err(Error::Lost(why));
             }
-            self.flush();
             return Err(Error::Failed(why));
         };
-        drop(s);
-        self.room.notify_all();
         self.flush();
-        match (st.outcome, st.head) {
-            (Some(Ok(())), Some((status, headers))) => Ok(Answer {
-                status,
-                headers,
-                body: st.body,
-            }),
-            (Some(Err(e)), _) => Err(e),
-            _ => Err(Error::Failed(protocol("no response"))),
-        }
+        reader.patience = Some(patience);
+        Ok((status, headers, reader))
     }
 
     /// Open a stream: wait for a free one, then send the header block.
@@ -408,7 +503,8 @@ impl Connection {
             if s.closing {
                 return Err(Error::Unprocessed(protocol("the server is closing")));
             }
-            if s.streams.len() >= s.max_streams {
+            let open = s.streams.values().filter(|st| st.outcome.is_none());
+            if open.count() >= s.max_streams {
                 drop(enc);
                 if started.elapsed() > self.timeout {
                     let why = "too many requests to this server at once";
@@ -428,6 +524,7 @@ impl Connection {
                 Stream {
                     head: None,
                     body: Vec::new(),
+                    received: 0,
                     interim: 0,
                     bodiless: head_only,
                     send_window: window,
@@ -685,8 +782,6 @@ impl Connection {
                     Some(protocol("a body before the headers"))
                 } else if st.bodiless && !data.is_empty() {
                     Some(protocol("a body where none belongs"))
-                } else if data.len() > self.max_body.saturating_sub(st.body.len()) {
-                    Some(NetError::new(ErrorKind::TooLarge, "body too large"))
                 } else {
                     None
                 };
@@ -696,12 +791,11 @@ impl Connection {
                     return Ok(());
                 }
                 st.body.extend_from_slice(data);
+                st.received += data.len();
                 if end {
                     st.complete();
-                } else if st.recv_window < STREAM_WINDOW / 2 {
-                    let more = (STREAM_WINDOW - st.recv_window) as u32;
-                    st.recv_window = STREAM_WINDOW;
-                    frame(WINDOW_UPDATE, 0, id, &more.to_be_bytes(), &mut s.queue);
+                } else {
+                    st.done.notify_all();
                 }
             }
             HEADERS => {
@@ -858,7 +952,7 @@ impl Stream {
             .as_ref()
             .and_then(|(_, h)| h.get("content-length"));
         let whole = match length {
-            Some(n) if !self.bodiless => n.parse() == Ok(self.body.len()),
+            Some(n) if !self.bodiless => n.parse() == Ok(self.received),
             _ => true,
         };
         self.finish(match whole {
@@ -911,6 +1005,7 @@ impl Stream {
             (Some(s @ 200..), None) => {
                 self.bodiless |= matches!(s, 204 | 304);
                 self.head = Some((s, headers));
+                self.done.notify_all();
             }
             _ => return Err("misplaced headers"),
         }

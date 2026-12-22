@@ -51,6 +51,32 @@ enum NavKind {
     History(usize),
 }
 
+/// Files a page may be saving at once.
+const MAX_DOWNLOADS: usize = 10;
+
+/// A file name from a page or server, made safe: one component, not hidden,
+/// without control characters, of a length file systems take.
+fn safe_file_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':') { '_' } else { c })
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .collect();
+    let mut clean = clean
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string();
+    // (the end has the file type)
+    let mut cut = clean.len().saturating_sub(200);
+    while !clean.is_char_boundary(cut) {
+        cut += 1;
+    }
+    clean.drain(..cut);
+    if clean.is_empty() {
+        clean = "download".into();
+    }
+    clean
+}
+
 struct PendingNav {
     id: u64,
     /// A hard reload: what the page loads isn't taken from the cache either.
@@ -74,6 +100,8 @@ pub(crate) struct TabCore {
     history: Vec<HistEntry>,
     index: usize,
     nav: Option<PendingNav>,
+    /// Files being fetched for `<a download>`, by request, with their names.
+    downloads: HashMap<u64, String>,
     /// How the next navigation uses the HTTP cache.
     nav_cache: CacheMode,
     pub(crate) page: Option<Page>,
@@ -219,6 +247,7 @@ impl TabCore {
             history: Vec::new(),
             index: 0,
             nav: None,
+            downloads: HashMap::new(),
             nav_cache: CacheMode::Default,
             page: None,
             url: String::new(),
@@ -419,7 +448,10 @@ impl TabCore {
         let Some(p) = &self.page else { return true };
         let target = p.base.join(url.trim()).or_else(|_| Url::parse(url.trim()));
         match target {
-            Ok(t) if t.scheme == "file" && p.url.scheme != "file" => {
+            Ok(t)
+                if (t.scheme == "file" && p.url.scheme != "file")
+                    || (t.scheme == "blob" && !crate::cors::same_origin(&p.url, &t)) =>
+            {
                 self.events.push(TabEvent::Console {
                     level: cs_api::LogLevel::Error,
                     message: format!("Not allowed to load local resource: {t}"),
@@ -569,12 +601,12 @@ impl TabCore {
         p.paint_dirty = true;
     }
 
-    fn download(&mut self, r: &cs_net::http::Response) -> String {
+    /// Save a response in the download directory, as `name` if the page
+    /// gave one; returns the path.
+    fn download(&mut self, r: &cs_net::http::Response, name: &str) -> String {
         let dir = self.shared.opts.download_dir.clone();
-        let mut name = r.url.file_name();
-        if name.is_empty() {
-            name = "download".into();
-        }
+        let from_url = r.url.file_name();
+        let name = safe_file_name(if name.is_empty() { &from_url } else { name });
         let _ = std::fs::create_dir_all(&dir);
         let mut path = dir.join(&name);
         let mut k = 1;
@@ -616,7 +648,7 @@ impl TabCore {
                 {
                     format!("<!doctype html><pre style=\"white-space:pre-wrap;word-wrap:break-word;margin:8px\">{}</pre>", esc(&r.text()))
                 } else {
-                    let path = self.download(&r);
+                    let path = self.download(&r, "");
                     format!("<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>Saved <code>{}</code> ({} bytes, {}) to <code>{}</code>.</p>", esc(&url.to_string()), r.body.len(), esc(&mime), esc(&path))
                 };
                 (url, html)
@@ -650,7 +682,7 @@ impl TabCore {
         // a fresh VM per document
         self.js = None;
         if self.javascript_enabled() {
-            match Js::new() {
+            match Js::new(self.shared.client.clone(), self.shared.waker.clone()) {
                 Ok(js) => self.js = Some(js),
                 Err(e) => self.events.push(TabEvent::Console {
                     level: cs_api::LogLevel::Error,
@@ -739,6 +771,18 @@ impl TabCore {
         for r in self.fetcher.take_results() {
             if self.nav.as_ref().map(|n| n.id) == Some(r.0) {
                 self.finish_nav(r);
+            } else if let Some(name) = self.downloads.remove(&r.0) {
+                match r.1 {
+                    Ok(resp) => {
+                        let path = self.download(&resp, &name);
+                        self.events
+                            .push(TabEvent::StatusText(Some(format!("saved {path}"))));
+                    }
+                    Err(e) => self.events.push(TabEvent::StatusText(Some(format!(
+                        "download failed: {}",
+                        e.message
+                    )))),
+                }
             } else if let Some(p) = self.page.as_mut() {
                 warnings.extend(p.on_fetch(r, &self.fetcher, &self.decoder));
             }
@@ -761,7 +805,7 @@ impl TabCore {
         }
         self.pump_images();
         self.pump_scripts();
-        self.pump_fetches();
+        self.pump_requests();
         self.pump_storage();
         self.pump_timers();
         if let Some(t) = self.restyle_at {
@@ -1628,6 +1672,16 @@ impl TabCore {
         }
     }
 
+    /// The file name a link asks to save `url` as (its `download`
+    /// attribute, which counts only for what the page itself may read).
+    fn download_name(&self, link: NodeId, url: &str) -> Option<String> {
+        let p = self.page.as_ref()?;
+        let name = p.doc.attr(self.link_element(link)?, "download")?;
+        let u = Url::parse(url).ok()?;
+        let own = crate::cors::same_origin(&p.url, &u);
+        (own && crate::cors::may_request(&p.url, &u).is_ok()).then(|| name.to_string())
+    }
+
     fn follow(&mut self, link: NodeId, mods: Modifiers) {
         let Some(url) = self.link_for(link) else {
             return;
@@ -1638,7 +1692,14 @@ impl TabCore {
             .and_then(|p| p.doc.attr(link, "target"))
             .map(|t| t.eq_ignore_ascii_case("_blank"))
             .unwrap_or(false);
-        if mods.ctrl || mods.meta {
+        if let Some(name) = self.download_name(link, &url) {
+            if self.downloads.len() < MAX_DOWNLOADS {
+                if let Ok(u) = Url::parse(&url) {
+                    let id = self.fetcher.submit(Request::get(u));
+                    self.downloads.insert(id, name);
+                }
+            }
+        } else if mods.ctrl || mods.meta {
             self.open_tab_from_page(url, true);
         } else if blank || mods.shift {
             self.open_tab_from_page(url, false);
@@ -2617,6 +2678,9 @@ impl Tab for NativeTab {
                 p.reqs.clear();
                 p.decodes.clear();
                 p.done = p.total;
+            }
+            if let Some(js) = c.js.as_mut() {
+                js.stop_requests();
             }
             c.update_loading();
         });
