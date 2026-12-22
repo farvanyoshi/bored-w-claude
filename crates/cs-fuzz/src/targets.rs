@@ -622,7 +622,7 @@ fn run_css(d: &[u8]) -> Result<(), String> {
     fn walk(rules: &[cs_css::parser::Rule]) {
         for r in rules {
             match r {
-                cs_css::parser::Rule::Style { prelude, decls } => {
+                cs_css::parser::Rule::Style { prelude, decls, .. } => {
                     let _ = cs_css::selector::parse_selector_list(prelude);
                     for dcl in decls {
                         let v: String = cs_css::parser::to_css(&dcl.value);
@@ -631,7 +631,9 @@ fn run_css(d: &[u8]) -> Result<(), String> {
                 }
                 cs_css::parser::Rule::Media { rules, .. }
                 | cs_css::parser::Rule::Supports { rules, .. }
-                | cs_css::parser::Rule::Group { rules } => walk(rules),
+                | cs_css::parser::Rule::Layer { rules, .. }
+                | cs_css::parser::Rule::Container { rules, .. }
+                | cs_css::parser::Rule::Scope { rules, .. } => walk(rules),
                 _ => {}
             }
         }

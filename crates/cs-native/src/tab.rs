@@ -876,7 +876,7 @@ impl TabCore {
             }
             if page.layout_dirty {
                 let t = Instant::now();
-                page.relayout(&fonts, vw, vh);
+                page.relayout_settled(&state, &media, &self.fetcher, &fonts, vw, vh);
                 if timing {
                     eprintln!("[native] layout {:?}", t.elapsed());
                 }
