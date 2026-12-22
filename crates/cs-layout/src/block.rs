@@ -591,19 +591,8 @@ pub(crate) fn layout_box<'a>(
     // a fieldset's rendered legend straddles the top border: it is laid
     // out shrink-to-fit, the border is drawn at its vertical middle, and
     // the content starts below it
-    let mut legend_extra = 0.0;
-    let mut legend_frag = None;
-    if let Some(lg) = &b.legend {
-        let mut cons = Constraints::new(cw, None, WidthMode::Shrink(cw));
-        cons.bfc_root = true;
-        let laid = layout_box(ctx, lg, &cons, None, false);
-        let lh = laid.outer_h();
-        legend_extra = (lh - bor[0]).max(0.0);
-        let mut f = laid.frag;
-        f.rect.x = content_x + laid.margin[3];
-        f.rect.y = laid.margin[0];
-        legend_frag = Some((f, laid.margin[3], laid.margin[1], lh));
-    }
+    let legend = b.legend.as_ref().map(|lg| layout_legend(ctx, lg, cw));
+    let legend_extra = legend.as_ref().map_or(0.0, |l| (l.h - bor[0]).max(0.0));
     let content_y = bor[0] + pad[0] + legend_extra;
     let mut out = if replaced {
         ContentOut {
@@ -689,6 +678,83 @@ pub(crate) fn layout_box<'a>(
         Margin::of(mb)
     };
 
+    let frag = build_frag(
+        ctx,
+        b,
+        c,
+        &mut out,
+        Size {
+            cw,
+            ch,
+            pad,
+            block_math,
+            legend,
+        },
+    );
+
+    ctx.deco.borrow_mut().pop();
+    if transformed {
+        ctx.transformed.borrow_mut().pop();
+    }
+    if positioned {
+        ctx.positioned.borrow_mut().pop();
+    }
+    Laid {
+        frag,
+        margin: [mt, mr, mb, ml],
+        mb_out,
+        collapsed_through,
+        first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
+        last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
+    }
+}
+
+/// A fieldset's legend, laid out at its margin offset.
+struct Legend {
+    frag: Fragment,
+    ml: f32,
+    mr: f32,
+    /// Height with the margins.
+    h: f32,
+}
+
+#[inline(never)]
+fn layout_legend<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32) -> Box<Legend> {
+    let mut cons = Constraints::new(cw, None, WidthMode::Shrink(cw));
+    cons.bfc_root = true;
+    let laid = layout_box(ctx, b, &cons, None, false);
+    let (h, [mt, mr, _, ml]) = (laid.outer_h(), laid.margin);
+    let mut frag = laid.frag;
+    shift(&mut frag, ml, mt);
+    Box::new(Legend { frag, ml, mr, h })
+}
+
+/// The used size of a box: its content box, padding and legend.
+struct Size {
+    cw: f32,
+    ch: f32,
+    pad: [f32; 4],
+    block_math: bool,
+    legend: Option<Box<Legend>>,
+}
+
+/// The fragment of a box whose content is laid out. Not part of
+/// `layout_box`, to keep its stack frame small: it recurses once per level
+/// of nesting.
+#[inline(never)]
+fn build_frag(ctx: &Ctx, b: &LBox, c: &Constraints, out: &mut ContentOut, size: Size) -> Fragment {
+    let s = &b.style;
+    let Size {
+        cw,
+        ch,
+        pad,
+        block_math,
+        legend,
+    } = size;
+    let bor = s.border_width;
+    let (pbh, pbv) = (hsum(&pad) + hsum(&bor), vsum(&pad) + vsum(&bor));
+    let legend_extra = legend.as_ref().map_or(0.0, |l| (l.h - bor[0]).max(0.0));
+    let (content_x, content_y) = (bor[3] + pad[3], bor[0] + pad[0] + legend_extra);
     let kind = match &b.kind {
         BoxKind::Image { node, .. } => FragKind::Image { node: *node },
         BoxKind::Control(ctl) => FragKind::Control(ctl.clone()),
@@ -719,13 +785,13 @@ pub(crate) fn layout_box<'a>(
     frag.broken_icon = b.broken_icon;
     frag.border = bor;
     frag.caps = [out.caps_top, out.caps_bottom];
-    if is_table && s.border_collapse {
+    if matches!(b.kind, BoxKind::Block(BlockKind::Table)) && s.border_collapse {
         // the halves held in the layout border draw as whole lines
         frag.paint_border = Some(bor.map(|w| w * 2.0));
     }
     frag.padding = pad;
-    frag.clip =
-        !replaced && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
+    frag.clip = !b.is_replaced()
+        && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
     frag.positioned = s.position != Position::Static || s.transform.is_set();
     frag.sticky = crate::sticky::Sticky::of(s, c.cb_w);
     let mut children = std::mem::take(&mut out.children);
@@ -761,9 +827,11 @@ pub(crate) fn layout_box<'a>(
             r,
         ));
     }
-    if let Some((lf, ml, mr, lh)) = legend_frag {
-        frag.border_top_inset = ((lh - bor[0]) / 2.0).max(0.0);
-        frag.border_gap = Some((lf.rect.x - ml, lf.rect.right() + mr));
+    if let Some(l) = legend {
+        let mut lf = l.frag;
+        shift(&mut lf, content_x, 0.0);
+        frag.border_top_inset = ((l.h - bor[0]) / 2.0).max(0.0);
+        frag.border_gap = Some((lf.rect.x - l.ml, lf.rect.right() + l.mr));
         frag.children.insert(0, lf);
     }
 
@@ -797,22 +865,7 @@ pub(crate) fn layout_box<'a>(
             l.kids = l.kids.start + first..l.kids.end + first;
         }
     }
-
-    ctx.deco.borrow_mut().pop();
-    if transformed {
-        ctx.transformed.borrow_mut().pop();
-    }
-    if positioned {
-        ctx.positioned.borrow_mut().pop();
-    }
-    Laid {
-        frag,
-        margin: [mt, mr, mb, ml],
-        mb_out,
-        collapsed_through,
-        first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
-        last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
-    }
+    frag
 }
 
 /// The math layout of a `<math>` box (cheap enough to redo: it is only
