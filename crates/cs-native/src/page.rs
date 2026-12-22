@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cs_api::Frame;
+use cs_api::{Frame, TextCells, TextRun};
 use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::BgImage;
@@ -610,6 +610,8 @@ pub(crate) struct Page {
     pub sheets: Vec<Sheet>,
     pub sheets_dirty: bool,
     pub styles: Option<StyleMap>,
+    /// Text mode: the width of a character (CSS px).
+    pub text_cell: Option<f32>,
     pub layout: LayoutResult,
     pub images: HashMap<String, Img>,
     /// Animated images by URL: one player for every use of the image.
@@ -852,6 +854,7 @@ impl Page {
             sheets: Vec::new(),
             sheets_dirty: true,
             styles: None,
+            text_cell: None,
             layout: LayoutResult::empty(),
             images: HashMap::new(),
             anims: HashMap::new(),
@@ -1653,7 +1656,7 @@ impl Page {
         }
         self.styled_version = self.doc.version;
         let styling = webfont::Styling::new(self.fonts.current());
-        let styles = self.cascade.compute(&self.doc, media, state);
+        let mut styles = self.cascade.compute(&self.doc, media, state);
         drop(styling);
         let mut bgs: Vec<String> = Vec::new();
         for s in styles
@@ -1671,6 +1674,9 @@ impl Page {
         }
         for u in bgs {
             self.want_background(&u, fetcher);
+        }
+        if let Some(w) = self.text_cell {
+            crate::textruns::space_table_cells(&mut styles, w);
         }
         self.styles = Some(styles);
         self.style_dirty = false;
@@ -1782,6 +1788,8 @@ impl Page {
         self.layout.set_page_scroll(self.scroll_x, self.scroll_y);
     }
 
+    /// Paint the page into `frame`; in text mode (`text`) without its text,
+    /// which is returned.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
@@ -1792,7 +1800,8 @@ impl Page {
         caret: Option<usize>,
         highlights: &[Rect],
         current: &[Rect],
-    ) {
+        text: Option<TextCells>,
+    ) -> Vec<TextRun> {
         let fonts = &self.fonts.db(fonts);
         let images = &self.images;
         let nodes = &self.img_nodes;
@@ -1823,8 +1832,15 @@ impl Page {
             highlights,
             current_highlight: current,
         };
-        cs_paint::paint(&self.layout, frame, &o);
+        let runs = match text {
+            Some(cells) => cs_paint::paint_text_mode(&self.layout, frame, &o, cells),
+            None => {
+                cs_paint::paint(&self.layout, frame, &o);
+                Vec::new()
+            }
+        };
         self.paint_dirty = false;
+        runs
     }
 
     /// The element a URL fragment points at.

@@ -95,6 +95,18 @@ pub struct FontDb {
     loaded: Mutex<HashMap<usize, Option<Arc<Font>>>>,
     glyphs: Mutex<GlyphCache>,
     fallback: Mutex<HashMap<(char, bool), Option<usize>>>,
+    pub(crate) grid: Option<Grid>,
+}
+
+/// Text mode: every character is one or two terminal cells wide.
+#[derive(Clone)]
+pub(crate) struct Grid {
+    /// A cell's size in CSS px.
+    pub width: f32,
+    pub height: f32,
+    pub char_width: fn(char) -> usize,
+    /// The fonts for text that is drawn as shapes (SVG).
+    pub outlines: Arc<FontDb>,
 }
 
 /// Face ids of a page's own fonts start here.
@@ -429,7 +441,39 @@ impl FontDb {
             loaded: Mutex::default(),
             glyphs: Mutex::default(),
             fallback: Mutex::default(),
+            grid: None,
         }
+    }
+
+    /// A stand-in for real fonts that lays text out on a terminal's cell
+    /// grid: every character is `char_width` cells of `width` x `height`
+    /// (CSS px) whatever its font and size. It has no glyphs to draw;
+    /// `outlines` has those of SVG text.
+    pub fn on_grid(
+        width: f32,
+        height: f32,
+        char_width: fn(char) -> usize,
+        outlines: Arc<FontDb>,
+    ) -> FontDb {
+        FontDb {
+            grid: Some(Grid {
+                width,
+                height,
+                char_width,
+                outlines,
+            }),
+            ..FontDb::new(Vec::new(), None)
+        }
+    }
+
+    /// The height of a line of text, if text is laid out on a cell grid.
+    pub fn grid_line(&self) -> Option<f32> {
+        self.grid.as_ref().map(|g| g.height)
+    }
+
+    /// The fonts to draw text as shapes with.
+    pub fn outlines(&self) -> &FontDb {
+        self.grid.as_ref().map_or(self, |g| &g.outlines)
     }
 
     /// The database that `face` belongs to, when that is not this one.

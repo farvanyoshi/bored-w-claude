@@ -993,7 +993,7 @@ fn marker(
 ) -> Fragment {
     let s = &b.style;
     let fi = ctx.font(s);
-    let lh = s.line_height_px();
+    let lh = fi.grid_line.unwrap_or_else(|| s.line_height_px());
     let half_leading = crate::inline::leading_above(lh, &fi);
     let baseline = first_baseline.unwrap_or(content_y + half_leading + fi.m.ascent);
     let em = s.font_size;
@@ -1316,6 +1316,7 @@ fn control_size(ctx: &Ctx, b: &LBox, c: &Control) -> (f32, f32) {
     let s = &b.style;
     let fi = ctx.font(s);
     let lh = match s.line_height {
+        _ if fi.grid_line.is_some() => crate::inline::line_height(s, &fi),
         LineHeight::Normal => rounded_line(&fi).2,
         _ => s.line_height_px(),
     };
