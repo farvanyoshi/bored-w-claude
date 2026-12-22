@@ -4,10 +4,12 @@
 //! events first and the default actions run only when they aren't
 //! prevented; [`scripting`] runs the page's scripts.
 
+mod asking;
 mod find;
 mod frames;
 mod scripting;
 
+pub(crate) use asking::Asking;
 pub use scripting::in_js_task;
 
 use std::cell::{Ref, RefCell};
@@ -27,14 +29,14 @@ use cs_font::FontDb;
 use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
 use cs_net::cache::CacheMode;
 use cs_net::fetch::{FetchResult, Fetcher};
-use cs_net::http::{referrer_for, Request};
+use cs_net::http::{referrer_for, ErrorKind, Request};
 use cs_net::url::Url;
 use find::{fold, FindText};
 use frames::{show_kid, Found, Frames, Spill};
 
 use crate::frame::{Initiator, WinId, TOP};
 use crate::js::{mods_bits, Js, FRAME};
-use crate::page::{DocInit, Look, Page};
+use crate::page::{form_body, DocInit, FormType, Look, Page};
 use crate::textruns::TextMode;
 use crate::{Decoder, Shared};
 
@@ -81,10 +83,14 @@ struct PendingNav {
     how: Arrival,
     /// The page that asked for it.
     from: Option<Initiator>,
+    /// What it posts, to post it again with a sign-in.
+    post: Option<(Vec<u8>, String)>,
+    /// The name and password in the address the user typed.
+    login: Option<(String, String)>,
 }
 
 pub(crate) struct TabCore {
-    shared: Arc<Shared>,
+    shared: Rc<Shared>,
     fetcher: Rc<Fetcher>,
     decoder: Decoder,
     viewport: Viewport,
@@ -136,6 +142,10 @@ pub(crate) struct TabCore {
     /// Id of the current document (see [`HistEntry::doc`]).
     doc_seq: u64,
     next_dialog: u64,
+    /// What the page wants to know from the user.
+    questions: Vec<(u64, asking::Question)>,
+    /// The page says why the one at its address could not be shown.
+    failed: bool,
     /// This tab's id for `storage` events, its `sessionStorage` by origin,
     /// and the last `localStorage` change it has seen.
     tab_id: u64,
@@ -225,7 +235,7 @@ fn is_text_input_type(t: &str) -> bool {
 }
 
 impl TabCore {
-    pub fn new(shared: Arc<Shared>, viewport: Viewport) -> TabCore {
+    pub fn new(shared: Rc<Shared>, viewport: Viewport) -> TabCore {
         // many requests can share an HTTP/2 connection; HTTP/1.1 servers
         // are held to six by the client
         TabCore::build(shared, viewport, 24, Frames::default())
@@ -233,7 +243,7 @@ impl TabCore {
 
     /// The core of a tab or a frame, which makes up to `fetches` requests
     /// at once.
-    fn build(shared: Arc<Shared>, viewport: Viewport, fetches: usize, frames: Frames) -> TabCore {
+    fn build(shared: Rc<Shared>, viewport: Viewport, fetches: usize, frames: Frames) -> TabCore {
         let fetcher = Rc::new(Fetcher::new(
             shared.client.clone(),
             fetches,
@@ -286,6 +296,8 @@ impl TabCore {
             focus_value: None,
             doc_seq: 0,
             next_dialog: 0,
+            questions: Vec::new(),
+            failed: false,
             tab_id,
             session: Rc::default(),
             storage_seen,
@@ -415,6 +427,7 @@ impl TabCore {
     /// address and history stay, so reloading works as usual.
     fn page_failed(&mut self, what: &str) {
         self.frames_failed();
+        self.withdraw(|_| true);
         self.js = None;
         self.nav = None;
         self.page = None;
@@ -530,11 +543,20 @@ impl TabCore {
             Some(p) => p.base.join(url).or_else(|_| Url::parse(url)),
             None => Url::parse(url),
         };
-        let Ok(u) = parsed else {
+        let Ok(mut u) = parsed else {
             self.events
                 .push(TabEvent::StatusText(Some(format!("invalid URL: {url}"))));
             return;
         };
+        // a name and password in the address are for the server only, and
+        // only if the user wrote them (a link's could pass for a site)
+        let (user, password) = (
+            std::mem::take(&mut u.username),
+            std::mem::take(&mut u.password),
+        );
+        let decode = cs_net::url::percent_decode_str;
+        let login = (from.is_none() && !(user.is_empty() && password.is_empty()))
+            .then(|| (decode(&user), decode(&password)));
         match u.scheme.as_str() {
             "javascript" => {
                 if !self.run_js_url(url) {
@@ -598,10 +620,10 @@ impl TabCore {
             return;
         }
         let mut req = Request::get(u.clone());
-        if let Some((body, ctype)) = post {
+        if let Some((body, ctype)) = &post {
             req.method = "POST".into();
-            req.headers.set("Content-Type", &ctype);
-            req.body = body;
+            req.headers.set("Content-Type", ctype);
+            req.body = body.clone();
         }
         let referrer = from.as_ref().and_then(|f| referrer_for(&f.origin.url, &u));
         if let Some(r) = &referrer {
@@ -627,6 +649,8 @@ impl TabCore {
                 fresh: cache == CacheMode::Reload,
             },
             from,
+            post,
+            login,
         });
         self.url = u.to_string();
         self.loading = true;
@@ -690,14 +714,23 @@ impl TabCore {
     }
 
     fn finish_nav(&mut self, (_, res): FetchResult) {
-        let Some(nav) = self.nav.take() else { return };
+        let Some(mut nav) = self.nav.take() else {
+            return;
+        };
         let framed = self.is_framed();
+        let mut sign_in = None;
+        let mut failed = false;
         let (final_url, html, init) = match res {
             Ok(r) => {
                 if framed {
                     if let Err(why) = self.frame_shows(&r) {
                         return self.refuse(&r.url, &why, nav.how.kind);
                     }
+                } else {
+                    sign_in = match self.challenged(&r, &mut nav) {
+                        Ok(s) => s,
+                        Err(()) => return,
+                    };
                 }
                 let init = self.init_for(&r.url, nav.from.as_ref(), Some(&r.headers));
                 let mime = r.mime();
@@ -740,27 +773,45 @@ impl TabCore {
                 (url, html, init)
             }
             Err(e) => {
+                let cert = match e.kind {
+                    ErrorKind::Certificate(b) => Some(asking::cert_problem(b)),
+                    _ => None,
+                };
+                let why = cert.map_or(e.message.as_str(), |c| c.summary());
                 if framed {
-                    return self.refuse(&nav.url, &e.message, nav.how.kind);
+                    return self.refuse(&nav.url, why, nav.how.kind);
                 }
+                failed = true;
                 self.events.push(TabEvent::LoadError {
                     url: nav.url.to_string(),
                     code: -2,
-                    text: e.message.clone(),
+                    text: why.to_string(),
                 });
                 (
                     nav.url.clone(),
-                    error_page(&nav.url.to_string(), &e.message),
+                    match cert {
+                        Some(c) => format!(
+                            "<!doctype html><title>Not safe</title><body style=\"font-family:sans-serif;margin:3em;color:#333;line-height:1.5\">{}",
+                            c.page(&esc(nav.url.origin().trim_start_matches("https://")))
+                        ),
+                        None => error_page(&nav.url.to_string(), why),
+                    },
                     DocInit::of(&nav.url),
                 )
             }
         };
         self.commit(final_url, &html, init, nav.how);
+        self.failed = failed;
+        if let Some((s, again)) = sign_in {
+            self.ask_sign_in(s, again);
+        }
     }
 
     /// Show the document `html` that is now at `final_url`.
     fn commit(&mut self, final_url: Url, html: &str, init: DocInit, how: Arrival) {
         let dpr = self.scale();
+        self.withdraw(|_| true);
+        self.failed = false;
         // what the last request of a redirect chain carried
         self.referrer = how
             .referrer
@@ -927,6 +978,7 @@ impl TabCore {
             }
         }
         self.pump_frames();
+        self.withdraw_lost();
         self.tick_anims();
         self.render();
         self.record_steps();
@@ -1983,6 +2035,7 @@ impl TabCore {
                         self.reset_form(f);
                     }
                 }
+                "file" => self.pick_files(n),
                 _ => {}
             },
             "button" => {
@@ -2060,7 +2113,7 @@ impl TabCore {
         let Some(form) = form else { return };
         let Some(p) = self.page.as_ref() else { return };
         let d = &p.doc;
-        let pairs = crate::page::form_entries(d, form, submitter);
+        let entries = crate::page::form_entries(d, form, submitter);
         let attr = |k: &str| {
             submitter
                 .and_then(|s| d.attr(s, &format!("form{k}")))
@@ -2074,6 +2127,7 @@ impl TabCore {
         };
         let Ok(mut target) = target else { return };
         let method = attr("method").unwrap_or_default().to_ascii_lowercase();
+        let enctype = attr("enctype").unwrap_or_default();
         let name = attr("target")
             .or_else(|| p.base_target().map(str::to_string))
             .unwrap_or_default();
@@ -2083,25 +2137,17 @@ impl TabCore {
                 "Blocked a form submission: the page is sandboxed.".into(),
             );
         }
-        let body = pairs
-            .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    cs_net::url::form_encode(k),
-                    cs_net::url::form_encode(v)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("&");
         if method == "post" {
-            let post = (
-                body.into_bytes(),
-                "application/x-www-form-urlencoded".into(),
-            );
+            let how = match enctype.to_ascii_lowercase().as_str() {
+                "multipart/form-data" => FormType::Multipart,
+                "text/plain" => FormType::Plain,
+                _ => FormType::UrlEncoded,
+            };
+            let post = form_body(&entries, how);
             self.go_to(&target.to_string(), Some(post), &name);
         } else {
-            target.query = Some(body);
+            let (query, _) = form_body(&entries, FormType::UrlEncoded);
+            target.query = String::from_utf8(query).ok();
             target.fragment = None;
             self.go_to(&target.to_string(), None, &name);
         }
@@ -2940,6 +2986,7 @@ impl Tab for NativeTab {
     fn set_active(&mut self, active: bool) {
         self.core.borrow_mut().contained(|c| {
             c.active = active;
+            c.frames.tree.borrow_mut().front = active;
             c.tick_anims(); // freezes or resumes the animated images
             if active {
                 c.mark_paint();
@@ -3005,7 +3052,14 @@ impl Tab for NativeTab {
         self.core.borrow_mut().contained(|c| c.hints());
     }
 
-    fn respond_dialog(&mut self, _id: u64, _response: DialogResponse) {}
+    fn respond_dialog(&mut self, id: u64, response: DialogResponse) {
+        self.core.borrow_mut().contained(|c| c.answer(id, response));
+    }
+
+    fn failed(&self) -> bool {
+        let c = self.core.borrow();
+        c.failed || c.showing_failure
+    }
 
     fn frame(&self) -> FrameGuard<'_> {
         Box::new(Ref::map(self.core.borrow(), |c| &c.frame))

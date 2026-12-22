@@ -177,7 +177,7 @@ fn chromium_script_dialogs() {
 const PERMISSIONS: &str = r#"<!doctype html><title>start</title>
     <p><button onclick="where()">where am I</button>
     <p><button onclick="Notification.requestPermission().then(p=>document.title='N '+p+' '+(++n))">notify me</button>
-    <p><button onclick="new Notification('Tea','is ready')">tell me</button>
+    <p><button onclick="new Notification('Tea',{body:'is ready'})">tell me</button>
     <p><button onclick="state()">look up</button>
     <script>n=0;
     function where(){navigator.geolocation.getCurrentPosition(
@@ -220,7 +220,8 @@ fn permissions(engine: &'static str, env: &[(&str, &str)]) {
     b.title("N granted 4");
     b.click("tell me");
     if engine == "native" {
-        b.see(&format!("127.0.0.1:{port}: Tea is ready"));
+        let line = format!("127.0.0.1:{port}: Tea is ready");
+        b.t.wait_for(&line, S10, |s| s.row_text(s.rows - 1).contains(&line));
         let osc = format!("\x1b]9;127.0.0.1:{port}: Tea is ready\x1b\\");
         assert!(
             contains(&b.t.raw, osc.as_bytes()),
@@ -315,7 +316,7 @@ fn questions_in_the_background(engine: &'static str) {
     let mut b = Browser::open(engine, &home, &url(port), "start");
     b.click("ask later");
     b.command(&format!("tabopen {}2", url(port)));
-    b.title("2:two");
+    b.title("two");
     b.t.wait_for("the mark on the tab", S10, |s| {
         s.row_text(0).contains("? 1")
     });

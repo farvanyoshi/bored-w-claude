@@ -144,6 +144,8 @@ pub(crate) struct Tree {
     waiting_bytes: usize,
     /// The window the user last clicked or typed in.
     touched: Option<(WinId, Instant)>,
+    /// Is the tab the one on show?
+    pub front: bool,
     /// Navigations in frames that the tab's history has yet to record.
     pub steps: Vec<WinId>,
     /// Length of the tab's history.
@@ -174,6 +176,7 @@ impl Default for Tree {
             waiting: 0,
             waiting_bytes: 0,
             touched: None,
+            front: true,
             steps: Vec::new(),
             history_len: 0,
             turn: Instant::now(),
@@ -390,6 +393,11 @@ impl Tree {
     /// The user clicked or typed in `id`.
     pub fn touch(&mut self, id: WinId) {
         self.touched = Some((id, Instant::now()));
+    }
+
+    /// What the user did has been used for something it allows only once.
+    pub fn spend_touch(&mut self) {
+        self.touched = None;
     }
 
     /// Did the user just do something in `id` or a frame of it?

@@ -18,6 +18,7 @@
 //! TLS is the one part delegated to a library (`rustls`); root
 //! certificates are loaded from the system bundle by [`tls`].
 
+pub mod auth;
 pub mod blob;
 pub mod cache;
 pub mod charset;

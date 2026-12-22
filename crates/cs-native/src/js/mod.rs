@@ -16,6 +16,7 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
+mod asking;
 pub(crate) mod canvas;
 mod custom;
 mod frames;
@@ -23,7 +24,7 @@ pub(crate) mod geometry;
 mod innertext;
 pub(crate) mod modules;
 mod natives;
-mod net;
+pub(crate) mod net;
 mod requests;
 mod store;
 mod svg_dom;
@@ -60,6 +61,7 @@ const NET_JS: &str = include_str!("net.js");
 const CANVAS_JS: &str = include_str!("canvas.js");
 const STREAMS_JS: &str = include_str!("streams.js");
 const FRAMES_JS: &str = include_str!("frames.js");
+const ASKING_JS: &str = include_str!("asking.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
 
 thread_local! {
@@ -94,6 +96,7 @@ pub(crate) struct Env {
     pub tree: Rc<RefCell<crate::frame::Tree>>,
     pub win: crate::frame::WinId,
     pub has_focus: bool,
+    pub asking: Rc<crate::tab::Asking>,
     /// `localStorage` of every site (shared by the tabs), this tab's
     /// `sessionStorage` by origin, and the tab's id for storage events.
     pub storage: Arc<std::sync::Mutex<crate::storage::Store>>,
@@ -126,6 +129,14 @@ pub(crate) enum Action {
         submitter: Option<NodeId>,
     },
     Alert(String),
+    /// Ask the user for it; the answer goes to the hook.
+    Permission(cs_api::Permission),
+    Notify {
+        title: String,
+        body: String,
+    },
+    /// The page wants a camera or a microphone.
+    NoDevices,
     OpenTab(String),
     /// Navigate another window of the tab.
     Window {
@@ -272,6 +283,10 @@ struct Hooks {
     port_message: ObjRef,
     /// `()` the viewport changed: `change` on media query lists
     media_changed: ObjRef,
+    /// `(name, allowed)` the user answered `askPermission`
+    permission_answered: ObjRef,
+    /// `()` the user's decisions changed
+    permissions_changed: ObjRef,
     /// `(promise, reason) -> handled` a rejection nobody handles
     unhandled_rejection: ObjRef,
 }
@@ -317,7 +332,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{FRAMES_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{FRAMES_JS}\n{ASKING_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -439,6 +454,8 @@ impl Js {
             message: get("message")?,
             port_message: get("portMessage")?,
             media_changed: get("mediaChanged")?,
+            permission_answered: get("permissionAnswered")?,
+            permissions_changed: get("permissionsChanged")?,
             unhandled_rejection: get("unhandledRejection")?,
         };
         // modules: the tab fetches, kelp links and evaluates

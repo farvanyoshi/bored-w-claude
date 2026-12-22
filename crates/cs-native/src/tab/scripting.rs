@@ -66,6 +66,7 @@ impl TabCore {
             tree: self.frames.tree.clone(),
             win: self.frames.win,
             has_focus: self.frames.has_focus,
+            asking: self.shared.asking.clone(),
             storage: self.shared.storage.clone(),
             session: self.session.clone(),
             tab_id: self.tab_id,
@@ -211,6 +212,7 @@ impl TabCore {
                     .to_string();
                 match tag.as_str() {
                     "a" | "area" => self.follow(n, mods),
+                    "input" if self.input_type(n) == "file" => self.pick_files(n),
                     "select" => {
                         self.activate_control(n);
                         self.js_task(|js| {
@@ -227,11 +229,7 @@ impl TabCore {
                     return;
                 }
                 self.next_dialog += 1;
-                let origin = self
-                    .page
-                    .as_ref()
-                    .map(|p| p.origin.serialized())
-                    .unwrap_or_default();
+                let origin = self.own_origin();
                 self.events.push(TabEvent::Dialog(DialogRequest {
                     id: self.next_dialog,
                     kind: DialogKind::Alert,
@@ -239,6 +237,11 @@ impl TabCore {
                     origin,
                 }));
             }
+            Action::Permission(what) => self.ask_permission(what),
+            Action::Notify { title, body } => self.notify(title, body),
+            Action::NoDevices => self.events.push(TabEvent::Notice(
+                "Cameras and microphones need Chromium: press E to open the page in it".into(),
+            )),
             Action::OpenTab(url) => self.open_tab_from_page(url, false),
             Action::Window { win, url, replace } => self.navigate_window(win, &url, None, replace),
             Action::Close => self.events.push(TabEvent::CloseRequested),

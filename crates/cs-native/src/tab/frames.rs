@@ -7,6 +7,7 @@
 //! failure in one ends that frame only; the tab's memory budget and the
 //! time of a turn are shared by all of them.
 
+use super::asking::Question;
 use super::*;
 use cs_api::DialogKind;
 use cs_net::http::{Headers, Response};
@@ -199,7 +200,11 @@ impl TabCore {
 
     /// Run `f` on the frame of element `n` as a step of its own: a failure
     /// in it ends the frame, not the page.
-    fn with_kid<R>(&mut self, n: NodeId, f: impl FnOnce(&mut TabCore) -> R) -> Option<R> {
+    pub(super) fn with_kid<R>(
+        &mut self,
+        n: NodeId,
+        f: impl FnOnce(&mut TabCore) -> R,
+    ) -> Option<R> {
         let mut kids = std::mem::take(&mut self.frames.kids);
         let done = kids.iter_mut().find(|k| k.node == n).map(|k| {
             let outer = IN_TAB.with(|c| c.replace(false));
@@ -220,17 +225,20 @@ impl TabCore {
         for e in events {
             match e {
                 TabEvent::Cursor(c) if self.frames.over == Some(n) => self.cursor = c,
-                TabEvent::Dialog(ref d) => {
-                    self.next_dialog += 1;
-                    let mut d = d.clone();
-                    d.id = self.next_dialog;
-                    self.events.push(TabEvent::Dialog(d));
+                TabEvent::Dialog(d) => {
+                    self.adopt_dialog(n, d);
+                    continue;
+                }
+                TabEvent::DialogGone(id) => {
+                    self.withdraw(|q| matches!(q, Question::Kid(k, i) if *k == n && *i == id));
                     continue;
                 }
                 TabEvent::EditableFocus(_) if types => {}
                 TabEvent::Console { .. }
                 | TabEvent::OpenTab { .. }
                 | TabEvent::StatusText(_)
+                | TabEvent::Notification { .. }
+                | TabEvent::Notice(_)
                 | TabEvent::Download(_) => {}
                 // the rest is about pages, and a frame's isn't the tab's
                 _ => continue,
@@ -1033,7 +1041,7 @@ impl TabCore {
         false
     }
 
-    fn activated(&self) -> bool {
+    pub(super) fn activated(&self) -> bool {
         self.frames.tree.borrow().activated(self.frames.win)
     }
 
@@ -1059,8 +1067,7 @@ impl TabCore {
     /// the tab's own.
     pub(super) fn may_show(&mut self, kind: DialogKind) -> bool {
         let allowed = self.page.as_ref().is_none_or(|p| p.sandbox.modals);
-        let f = &self.frames;
-        if allowed && f.tree.borrow().same(f.win, TOP) {
+        if allowed && self.frames.of_tab() {
             return true;
         }
         self.log(

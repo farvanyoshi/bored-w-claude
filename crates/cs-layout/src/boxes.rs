@@ -470,7 +470,11 @@ impl<'a> Builder<'a> {
                             style,
                         ));
                     }
-                    "file" => Control::Button("Choose file…".into()),
+                    "file" => Control::Button(match self.doc.files.get(&el).map(Vec::as_slice) {
+                        None | Some([]) => "Choose file…".into(),
+                        Some([f]) => f.name.clone(),
+                        Some(fs) => format!("{} files", fs.len()),
+                    }),
                     "color" => {
                         let v = value.trim().strip_prefix('#').unwrap_or("");
                         let rgb = (v.len() == 6)
