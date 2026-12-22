@@ -298,11 +298,14 @@ so tiles use a z-index below INT32_MIN/2, which puts them under any cell with
 a non-default background. cellsurf's menus, dialogs and hint labels all have
 backgrounds, so they cover the page as with Sixel. When one closes, the
 renderer only erases those cells (`CSI n X`) instead of re-sending the
-pixels, because the image is still there underneath. Inside tmux, images are
+pixels, because the image is still there underneath. (WezTerm stores images
+in the text cells, so there the tile is sent again.) Ids stay below 2^31,
+the most Konsole reads. Inside tmux, images are
 created as *virtual placements* (`U=1`) through tmux's passthrough. The
 tiles are then written as text: U+10EEEE cells whose foreground colour holds
 the image id and whose combining diacritics hold the row, column and id high
-byte. tmux stores and redraws that text like any other, and the outer
+byte (in every cell, so that a menu over some of them leaves the rest
+intact). tmux stores and redraws that text like any other, and the outer
 terminal shows the image. Support is detected with Kitty's `a=q` query, or
 inside tmux by asking tmux about the attached client. Images are deleted
 when a renderer is replaced and when cellsurf exits (`a=d,d=Z` at our
@@ -315,7 +318,11 @@ a vertical column of six on/off pixels for the currently selected color.
 `#n` selects palette color *n*, `!k` repeats the next character *k* times,
 `$` returns to the start of the band (to paint the next color), `-` moves to
 the next band. cellsurf uses a fixed 256-color palette plus ordered
-dithering so colors are identical across tiles and frames.
+dithering so colors are identical across tiles and frames. Tiles are whole
+bands tall, because Konsole rounds the height up and scrolls. Inside tmux,
+Sixel and iTerm2 images go through the passthrough with an absolute cursor
+position, the pane's offset included, because tmux doesn't move the outer
+cursor for it.
 
 **iTerm2 inline images** (iTerm2, WezTerm, mintty, Konsole, VS Code …):
 `ESC ] 1337 ; File=inline=1;width=…;height=… : <base64 PNG> BEL`. The image

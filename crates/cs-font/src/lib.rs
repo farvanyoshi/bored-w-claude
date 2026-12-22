@@ -1,15 +1,25 @@
 //! # cs-font — fonts from scratch
 //!
-//! * [`ttf`]: TrueType parsing (tables, cmap, metrics, outlines, kerning)
+//! * [`ttf`]: TrueType/OpenType parsing (tables, cmap, metrics, outlines,
+//!   kerning), variable fonts included; `cff` holds CFF outlines
+//! * [`woff`]: WOFF and WOFF2 files unpacked
+//! * [`web`]: a page's `@font-face` fonts on top of the system's
 //! * [`raster`]: anti-aliased coverage rasterizer for quadratic outlines
 //! * [`db`]: system font discovery, CSS family matching, fallback, caches
 //!
 //! [`FontDb::shape`] turns a string into positioned glyphs (per-character
 //! fallback, kerning; no complex shaping).
 
+mod bytes;
+mod cff;
 pub mod db;
 pub mod raster;
 pub mod ttf;
+mod variation;
+pub mod web;
+pub mod woff;
+
+pub use web::{WebFace, WebState};
 
 pub use db::{FaceInfo, FontDb, GlyphBitmap, Synthesis, GLYPH_CACHE_BYTES, MAX_GLYPH_PIXELS};
 
@@ -64,11 +74,22 @@ pub struct LineMetrics {
 
 impl FontDb {
     pub fn primary_face(&self, spec: &FontSpec) -> Option<usize> {
-        self.query(&spec.families, spec.weight, spec.italic)
+        self.primary(spec).map(|p| p.face)
+    }
+
+    fn primary(&self, spec: &FontSpec) -> Option<db::Pick> {
+        if let Some(w) = &self.web {
+            return match self.web_chain(spec) {
+                Some(chain) => chain.primary(),
+                None => w.base.primary(spec),
+            };
+        }
+        let i = self.query(&spec.families, spec.weight, spec.italic)?;
+        self.pick_system(i, spec)
     }
 
     pub fn metrics(&self, spec: &FontSpec) -> LineMetrics {
-        let Some(font) = self.primary_face(spec).and_then(|f| self.font(f)) else {
+        let Some(font) = self.primary(spec).map(|p| p.font) else {
             return LineMetrics {
                 ascent: spec.size * 0.8,
                 descent: spec.size * 0.2,
@@ -93,7 +114,7 @@ impl FontDb {
     /// rounded to a whole pixel like Chromium does (they size text fields
     /// and text areas). `None` without a face.
     pub fn char_widths(&self, spec: &FontSpec) -> Option<(f32, f32)> {
-        let font = self.primary_face(spec).and_then(|f| self.font(f))?;
+        let font = self.primary(spec)?.font;
         let s = spec.size / font.units_per_em as f32;
         let max = (font.max_char_width as f32 * s).round();
         let avg = if font.avg_char_width > 0 {
@@ -105,38 +126,64 @@ impl FontDb {
         Some((avg, max))
     }
 
+    /// The font for a character that the primary face lacks: another
+    /// family of the list, else any system face that has it.
+    fn fallback(&self, c: char, spec: &FontSpec, primary: &db::Pick) -> Option<db::Pick> {
+        let listed = spec.families.iter().find_map(|f| {
+            let i = self.in_family(f, spec.weight, spec.italic)?;
+            self.pick_system(i, spec).filter(|p| p.font.has_glyph(c))
+        });
+        listed.or_else(|| {
+            let i = self.fallback_for(c, primary.monospace)?;
+            let synth = primary.synth;
+            Some(db::Pick {
+                synth,
+                ..self.pick_system(i, spec)?
+            })
+        })
+    }
+
     /// Lay out `text` on one line. Characters missing from the primary
     /// face come from a fallback face.
     pub fn shape(&self, text: &str, spec: &FontSpec) -> ShapedRun {
         let mut run = ShapedRun::default();
-        let Some(primary) = self.primary_face(spec) else {
+        let mut chain = None;
+        let mut system = self;
+        if let Some(w) = &self.web {
+            system = &w.base;
+            chain = self.web_chain(spec);
+            if chain.is_none() {
+                return system.shape(text, spec);
+            }
+        }
+        let primary = match &chain {
+            Some(chain) => chain.primary(),
+            None => self.primary(spec),
+        };
+        let Some(primary) = primary else {
+            // nothing to draw with yet: note the web fonts it takes
+            for c in text.chars() {
+                let _ = chain.as_ref().and_then(|chain| chain.pick(c));
+            }
             return run;
         };
-        let Some(pfont) = self.font(primary) else {
-            return run;
-        };
-        let info = &self.faces[primary];
-        let synth = Synthesis {
-            bold: spec.weight >= 600 && info.weight < 550,
-            italic: spec.italic && !info.italic,
-        };
-        let mono = info.monospace;
         let mut x = 0.0f32;
         let mut prev: Option<(usize, u16)> = None;
         for (i, c) in text.char_indices() {
-            let (face, gid, font) = {
-                let g = pfont.glyph_index(c);
-                if g != 0 || c.is_control() {
-                    (primary, g, pfont.clone())
-                } else if let Some(fb) = self.fallback_for(c, mono) {
-                    match self.font(fb) {
-                        Some(f) => (fb, f.glyph_index(c), f),
-                        None => (primary, 0, pfont.clone()),
-                    }
-                } else {
-                    (primary, 0, pfont.clone())
-                }
+            let mut gid = primary.font.glyph_index(c);
+            let other = match &chain {
+                _ if c.is_control() => None,
+                Some(chain) => chain.pick(c),
+                None if gid != 0 => None,
+                None => system.fallback(c, spec, &primary),
             };
+            if let Some(p) = &other {
+                gid = p.font.glyph_index(c);
+            }
+            let db::Pick {
+                face, font, synth, ..
+            } = other.as_ref().unwrap_or(&primary);
+            let (face, synth) = (*face, *synth);
             let scale = spec.size / font.units_per_em as f32;
             if let Some((pf, pg)) = prev {
                 if pf == face {
