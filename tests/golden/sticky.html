@@ -1,0 +1,23 @@
+<!doctype html><link rel="stylesheet" href="base.css"><title>sticky</title>
+<style>
+body{margin:0}
+header{position:sticky;top:0;height:24px;background:#fc8;z-index:1}
+.row{display:flex;gap:8px;align-items:flex-start;padding:0 8px}
+nav{position:sticky;top:32px;width:80px;background:#cfc}
+.s{height:110px;width:130px;overflow:auto;background:#eee}
+.k{position:sticky;background:#8cf}
+.f{height:200px;background:linear-gradient(#fff,#aaa)}
+table{border-collapse:collapse}td,th{border:1px solid #666;padding:1px 8px}th{background:#fd6}
+</style>
+<header>header stays above</header>
+<div class="f" style="height:60px">intro</div>
+<div class="row"><nav>side menu</nav>
+<div class="s" data-y="60"><div class="k" style="top:0">top</div><div class="f">text <span class="k" style="top:4px">inline</span></div><div class="k" style="bottom:0;background:#f8c">bottom</div></div>
+<div class="s" data-y="40"><table><thead style="position:sticky;top:0"><tr><th>Name</th><th>No</th></tr></thead><tbody></tbody></table></div></div>
+<div class="row" style="margin-top:8px"><div class="s" data-x="90" style="height:60px;width:300px"><div style="width:600px;display:flex"><div class="k" style="left:0">left</div><div class="f" style="width:560px;height:40px">wide</div></div></div></div>
+<div class="f">rest</div>
+<script>
+document.querySelector('tbody').innerHTML='<tr><td>row</td><td>1</td></tr>'.repeat(12);
+for(const e of document.querySelectorAll('.s')){e.scrollTop=e.dataset.y||0;e.scrollLeft=e.dataset.x||0}
+scrollTo(0,50);
+</script>

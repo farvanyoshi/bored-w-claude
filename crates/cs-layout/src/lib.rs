@@ -14,6 +14,7 @@
 //! * `table`: tables (auto column widths from min/max content, colspan,
 //!   rowspan, border-spacing, a simple collapsed-border model)
 //! * `intrinsic`: min-content / max-content widths
+//! * `sticky`: `position: sticky`, applied after layout and on every scroll
 //!
 //! Layout runs in two phases. Normal flow produces fragments in coordinates
 //! relative to their parent fragment; absolutely positioned boxes leave a
@@ -31,6 +32,7 @@ mod grid;
 mod inline;
 mod intrinsic;
 mod math;
+mod sticky;
 pub mod svg;
 mod table;
 
@@ -61,6 +63,8 @@ pub struct LayoutResult {
     /// The element whose background became the canvas background (its own
     /// background is not painted again).
     pub background_node: Option<NodeId>,
+    /// What the viewport shows of the page (for `position: sticky`).
+    view: Rect,
 }
 
 /// What [`LayoutResult::scroll_info`] reports about a scroll container.
@@ -83,6 +87,21 @@ impl LayoutResult {
             height: 0.0,
             canvas_background: Color::WHITE,
             background_node: None,
+            view: Rect::default(),
+        }
+    }
+
+    /// Tell the layout where the page is scrolled to: sticky boxes move.
+    pub fn set_page_scroll(&mut self, x: f32, y: f32) {
+        if (self.view.x, self.view.y) != (x, y) {
+            (self.view.x, self.view.y) = (x, y);
+            self.update_sticky();
+        }
+    }
+
+    fn update_sticky(&mut self) {
+        if let Some(r) = &mut self.root {
+            sticky::update(r, self.view);
         }
     }
 
@@ -130,6 +149,7 @@ impl LayoutResult {
             rec(r, offsets, &mut seen);
         }
         offsets.retain(|n, _| seen.contains(n));
+        self.update_sticky();
     }
 
     /// The scroll state of element `n` if it is a scroll container.
@@ -356,13 +376,17 @@ pub fn layout(
         }
     }
     let o = root.overflow_rect();
-    LayoutResult {
+    sticky::mark(&mut root);
+    let mut r = LayoutResult {
         width: o.right().max(vw),
         height: o.bottom().max(0.0),
         root: Some(root),
         canvas_background,
         background_node,
-    }
+        view: Rect::new(0.0, 0.0, vw, vh),
+    };
+    r.update_sticky();
+    r
 }
 
 /// Convert parent-relative coordinates into document coordinates.
@@ -445,3 +469,6 @@ mod tests;
 
 #[cfg(test)]
 mod grid_tests;
+
+#[cfg(test)]
+mod flow_tests;

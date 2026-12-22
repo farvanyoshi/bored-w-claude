@@ -1258,6 +1258,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         f.border = bor;
         f.padding = pad;
         f.positioned = s.position != Position::Static;
+        f.sticky = crate::sticky::Sticky::of(s, self.cw);
         if s.border_style.iter().all(|st| *st == BorderStyle::None) {
             f.border = [0.0; 4];
         }

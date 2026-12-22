@@ -702,6 +702,7 @@ pub(crate) fn layout_box<'a>(
     frag.clip =
         !replaced && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
     frag.positioned = s.position != Position::Static || s.transform.is_set();
+    frag.sticky = crate::sticky::Sticky::of(s, c.cb_w);
     let mut children = std::mem::take(&mut out.children);
     for ch in &mut children {
         shift(ch, content_x, content_y + out.caps_top);
