@@ -68,6 +68,11 @@ impl<'a> TextItem<'a> {
             self.run.width
         }
     }
+    /// Does a glyph's text start at byte offset `i`?
+    fn starts_cluster(&self, i: usize) -> bool {
+        let g = &self.run.glyphs;
+        g.binary_search_by_key(&i, |g| g.cluster).is_ok()
+    }
     pub fn width(&self, a: usize, b: usize) -> f32 {
         self.x_at(b) - self.x_at(a)
     }
@@ -171,13 +176,16 @@ fn compute_breaks(text: &str, s: &ComputedStyle) -> Vec<usize> {
 fn apply_spacing(run: &ShapedRun, text: &str, ls: f32, ws: f32) -> ShapedRun {
     let mut r = run.clone();
     let mut acc = 0.0;
-    for g in r.glyphs.iter_mut() {
-        g.x += acc;
+    for i in 0..r.glyphs.len() {
+        r.glyphs[i].x += acc;
+        if !r.ends_cluster(i) {
+            continue;
+        }
         let mut extra = ls;
-        if text[g.cluster..].starts_with(' ') {
+        if text[r.glyphs[i].cluster..].starts_with(' ') {
             extra += ws;
         }
-        g.advance += extra;
+        r.glyphs[i].advance += extra;
         acc += extra;
     }
     r.width += acc;
@@ -684,6 +692,10 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                         let mut end = start;
                         for (off, ch) in t.text[start..b].char_indices() {
                             let e = start + off + ch.len_utf8();
+                            // not inside a ligature or before a mark
+                            if e < b && !t.starts_cluster(e) {
+                                continue;
+                            }
                             if t.width(start, e) > avail && end > start {
                                 break;
                             }

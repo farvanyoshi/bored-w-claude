@@ -549,6 +549,8 @@ pub struct ComputedStyle {
     pub font_weight: u16,
     pub italic: bool,
     pub small_caps: bool,
+    /// Which OpenType features the text gets (inherited).
+    pub font_features: Arc<crate::features::FontFeatures>,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub text_align_last_end: bool,
@@ -714,6 +716,7 @@ impl Default for ComputedStyle {
             font_weight: 400,
             italic: false,
             small_caps: false,
+            font_features: Arc::default(),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             text_align_last_end: false,
@@ -806,6 +809,11 @@ impl Default for ComputedStyle {
 const INHERITED: &[&str] = &[
     "text-shadow",
     "font-variant-caps",
+    "font-variant-ligatures",
+    "font-variant-numeric",
+    "font-feature-settings",
+    "-webkit-font-feature-settings",
+    "font-kerning",
     "text-wrap",
     "text-wrap-mode",
     "color",
@@ -1511,6 +1519,7 @@ impl ComputedStyle {
             font_weight: parent.font_weight,
             italic: parent.italic,
             small_caps: parent.small_caps,
+            font_features: parent.font_features.clone(),
             line_height: parent.line_height,
             text_align: parent.text_align,
             text_align_last_end: parent.text_align_last_end,
@@ -1713,7 +1722,18 @@ impl ComputedStyle {
                 self.flex_direction = src.flex_direction;
                 self.flex_wrap = src.flex_wrap;
             }
-            "font-variant" | "font-variant-caps" => self.small_caps = src.small_caps,
+            "font-variant-caps" => self.small_caps = src.small_caps,
+            "font-variant" => {
+                self.small_caps = src.small_caps;
+                Arc::make_mut(&mut self.font_features).copy(name, &src.font_features);
+            }
+            "font-feature-settings"
+            | "-webkit-font-feature-settings"
+            | "font-kerning"
+            | "font-variant-ligatures"
+            | "font-variant-numeric" => {
+                Arc::make_mut(&mut self.font_features).copy(name, &src.font_features);
+            }
             "list-style-position" => self.list_style_inside = src.list_style_inside,
             "object-fit" => self.object_fit = src.object_fit,
             "order" => self.order = src.order,
@@ -2631,10 +2651,21 @@ impl ComputedStyle {
                 Some("italic") | Some("oblique") => Some(self.italic = true),
                 _ => None,
             }),
-            "font-variant" | "font-variant-caps" => {
+            "font-variant-caps" => {
                 self.small_caps = k0 == Some("small-caps");
                 true
             }
+            "font-variant" => {
+                let words = items.iter().filter_map(|i| i.ident());
+                let caps = words.filter(|i| i.eq_ignore_ascii_case("small-caps"));
+                self.small_caps = caps.count() > 0;
+                Arc::make_mut(&mut self.font_features).apply(name, value)
+            }
+            "font-feature-settings"
+            | "-webkit-font-feature-settings"
+            | "font-kerning"
+            | "font-variant-ligatures"
+            | "font-variant-numeric" => Arc::make_mut(&mut self.font_features).apply(name, value),
             "font" => self.apply_font(&items, value, parent, u),
             // negative values are invalid
             "line-height" => set!(match first {
@@ -3503,6 +3534,7 @@ impl ComputedStyle {
         self.font_weight = weight;
         self.italic = italic;
         self.small_caps = small_caps;
+        self.font_features = Arc::default();
         self.line_height = line_height;
         self.font_family = Arc::new(families);
         true
@@ -3704,6 +3736,10 @@ mod copy_tests {
             ("flex-grow", "3"),
             ("flex-shrink", "3"),
             ("font-variant", "small-caps"),
+            ("font-variant-ligatures", "none"),
+            ("font-variant-numeric", "tabular-nums"),
+            ("font-feature-settings", "'salt' 2"),
+            ("font-kerning", "none"),
             ("inset-block-end", "3px"),
             ("inset-inline", "3px 4px"),
             ("list-style", "square inside"),

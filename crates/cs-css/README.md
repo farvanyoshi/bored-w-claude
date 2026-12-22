@@ -12,6 +12,7 @@
 | `src/media.rs` | media queries (`MediaContext`), container query conditions and `@supports`, with unknown features making a query false |
 | `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values; negative values are invalid where CSS forbids them (`padding`, `line-height`, sizes, border widths, …). SVG: `fill`/`stroke` (`SvgPaint`: none, colour, `currentColor`, `url(#id)` with its fallback), their opacities, `fill-rule`, `stroke-width`, `-linejoin`, `-linecap`, `-miterlimit`, `-dasharray`, `-dashoffset`, `clip-rule`, `text-anchor` (all inherited), `stop-color`, `stop-opacity`, `clip-path` (an id) |
 | `src/columns.rs` | multi-column values (`columns`, `column-rule`, `column-fill`, `column-span`, `break-*`) → `ColumnStyle`; `ColumnStyle::used` gives the column count and width |
+| `src/features.rs` | `font-feature-settings`, `font-kerning`, `font-variant-ligatures`, `font-variant-numeric` |
 | `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints (SVG presentation attributes too, a bare number being px for `font-size` and the spacings), author sheets, inline styles, `@layer`, `@scope`, `@container`, `@property`, `revert`/`revert-layer`, `var()`, `env()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512). SVG elements inside a `display: none` SVG element (sprite sheets) are styled too, into `StyleMap::svg_hidden` (at most `MAX_SVG_HIDDEN`), which only `StyleMap::get_svg` sees |
 
 **Transforms** (`src/transform.rs`): `transform` (translate, scale,
