@@ -62,9 +62,17 @@ fn finite<const N: usize>(vm: &mut Vm, c: &Call, name: &str) -> Result<Option<[f
     Ok(out.iter().all(|v| v.is_finite()).then_some(out))
 }
 
+/// The system's fonts, also in text mode, where the page's text has none.
 pub(super) fn fonts(vm: &mut Vm) -> Arc<FontDb> {
     let env = host(vm).env.as_ref();
-    env.expect("environment lent to the VM").fonts.clone()
+    env.expect("environment lent to the VM").fonts.drawing()
+}
+
+/// `fonts` and the page's web fonts. Text that needs one that isn't loaded
+/// has it fetched, for the next drawing.
+fn text_fonts(vm: &mut Vm) -> Arc<FontDb> {
+    let system = fonts(vm);
+    page_mut(vm).fonts.db(&system)
 }
 
 /// A number property of an object; `None` when it is undefined.
@@ -993,7 +1001,7 @@ fn draw_text(vm: &mut Vm, c: &Call, name: &str, stroked: bool) -> JsResult {
     if !usable || s.is_empty() || !ready(vm, &cv) {
         return Ok(Value::Undefined);
     }
-    let db = fonts(vm);
+    let db = text_fonts(vm);
     {
         let mut cv = cv.borrow_mut();
         let st = &cv.state;
@@ -1038,7 +1046,7 @@ fn n_measure(vm: &mut Vm, c: &Call) -> JsResult {
         return too_few(vm, "measureText", 1, 0);
     }
     let s = arg_str(vm, c, 0)?;
-    let db = fonts(vm);
+    let db = text_fonts(vm);
     let text = cv.borrow().state.text.clone();
     let line = text.layout(&db, &s);
     let left = text.align_offset(line.width);

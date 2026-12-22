@@ -476,6 +476,11 @@ impl FontDb {
         self.grid.as_ref().map_or(self, |g| &g.outlines)
     }
 
+    /// The fonts to draw a canvas with: [`FontDb::outlines`], to keep.
+    pub fn drawing(self: &Arc<FontDb>) -> Arc<FontDb> {
+        self.grid.as_ref().map_or(self, |g| &g.outlines).clone()
+    }
+
     /// The database that `face` belongs to, when that is not this one.
     fn owner(&self, face: usize) -> Option<&FontDb> {
         self.web

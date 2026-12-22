@@ -339,3 +339,29 @@ fn image_events() {
     h.js("log.length = 0; i.src = 'c.svg'; i.decode().catch((e) => log.push(e.name)); const j = new Image(); j.src = 'a.svg'; j.decode().then(() => log.push('decoded'));");
     h.wait_js("log.sort().join()", "EncodingError,decoded");
 }
+
+/// Canvas text uses the page's web fonts, which it has fetched when it
+/// first needs them, and is drawn in text mode too.
+#[test]
+fn canvas_text_fonts() {
+    let page = "<style>@font-face { font-family: Own; src: url(/own.otf) }</style>
+<canvas id=c width=200 height=60></canvas><script>const g = c.getContext('2d');
+g.font = '40px Own, monospace'; const w = () => g.measureText('Woof').width; const before = w();
+const ink = () => { g.clearRect(0, 0, 200, 60); g.fillText('Woof', 5, 45);
+  return g.getImageData(0, 0, 200, 60).data.filter((v, i) => i % 4 === 3 && v > 128).length; };</script>";
+    let (port, _) = serve(vec![
+        route("/", "text/html", "", page),
+        route("/own.otf", "font/otf", "", "").bytes(CFF_FONT),
+    ]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut h = H::open_url(&url, fixture(&[]), NativeOptions::default());
+    h.wait_js("w() !== before", "true");
+    let drawn = h.js("ink()");
+    assert!(drawn.parse::<u32>().unwrap() > 200, "{drawn}");
+    h.tab.set_text_cells(Some(cs_api::TextCells {
+        width: 10,
+        height: 20,
+        char_width: |_| 1,
+    }));
+    assert_eq!(h.js("ink()"), drawn);
+}
