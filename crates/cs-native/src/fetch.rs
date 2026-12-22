@@ -17,6 +17,7 @@
 //!   opaque result in `no-cors` mode, and no detail about failures (the
 //!   reason goes to the console; scripts see `TypeError: Failed to fetch`).
 
+use cs_net::cache::CacheMode;
 use cs_net::http::{Headers, NetError, Request, Response};
 use cs_net::url::Url;
 
@@ -60,6 +61,7 @@ pub(crate) struct FetchSpec {
     pub mode: Mode,
     pub credentials: Credentials,
     pub redirect: Redirect,
+    pub cache: CacheMode,
 }
 
 /// What the script gets back.
@@ -107,6 +109,7 @@ pub(crate) struct FetchPlan {
     mode: Mode,
     credentials: Credentials,
     redirect: Redirect,
+    cache: CacheMode,
     stage: Stage,
     hops: u8,
     /// Some hop left the page's origin: from then on every response needs
@@ -133,6 +136,7 @@ impl FetchPlan {
             mode: spec.mode,
             credentials: spec.credentials,
             redirect: spec.redirect,
+            cache: spec.cache,
             stage: Stage::Main,
             hops: 0,
             cross: false,
@@ -224,6 +228,8 @@ impl FetchPlan {
         r.method = self.method.clone();
         r.body = self.body.clone();
         r.follow_redirects = false;
+        r.cache = self.cache;
+        r.partition = Some(self.origin.clone());
         match self.credentials {
             Credentials::Omit => r.with_cookies = false,
             // only while the URL is the page's own origin
@@ -370,6 +376,7 @@ mod tests {
             mode: Mode::Cors,
             credentials: Credentials::SameOrigin,
             redirect: Redirect::Follow,
+            cache: CacheMode::Default,
         }
     }
 

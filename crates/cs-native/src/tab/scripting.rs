@@ -148,6 +148,7 @@ impl TabCore {
                     .map(|e| e.url.clone())
                     .unwrap_or_else(|| self.url.clone());
                 let y = self.page.as_ref().map(|p| p.scroll_y);
+                self.nav_cache = cs_net::CacheMode::NoCache;
                 self.start_nav(&url, None, NavKind::Replace, y, true);
             }
             Action::HistoryGo(n) => self.go(n),
