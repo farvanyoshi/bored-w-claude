@@ -632,6 +632,9 @@ pub(crate) struct Page {
     /// Elements that scrolled since scripts were last told: each gets a
     /// `scroll` event (not bubbling).
     pub scrolled_elements: Vec<NodeId>,
+    /// Counts layouts and inner scrolls (whatever moves boxes, but for
+    /// the page's own scrolling).
+    pub moves: u64,
     pub rendered: bool,
     pub created: Instant,
     pub style_dirty: bool,
@@ -868,6 +871,7 @@ impl Page {
             scroll_fired: (0.0, 0.0),
             scroll_offsets: HashMap::new(),
             scrolled_elements: Vec::new(),
+            moves: 0,
             rendered: false,
             created: Instant::now(),
             style_dirty: true,
@@ -1703,6 +1707,7 @@ impl Page {
         };
         self.layout = cs_layout::layout(&self.doc, styles, &fonts, &state, vw, vh);
         self.layout.apply_scroll(&mut self.scroll_offsets);
+        self.moves += 1;
         self.layout_dirty = false;
         self.paint_dirty = true;
         self.clamp_scroll(vw, vh);
@@ -1767,6 +1772,7 @@ impl Page {
         }
         self.scroll_offsets.insert(n, to);
         self.layout.apply_scroll(&mut self.scroll_offsets);
+        self.moves += 1;
         self.paint_dirty = true;
         if !self.scrolled_elements.contains(&n) && self.scrolled_elements.len() < 1024 {
             self.scrolled_elements.push(n);

@@ -1,0 +1,41 @@
+<!doctype html><link rel=stylesheet href=../base.css><title>resize-observer</title>
+<div id=box style="width:100px;height:50px;padding:5px 10px;border:3px solid"><div id=kid style="width:50%;height:10px"></div></div>
+<div id=bb style="box-sizing:border-box;width:80px;height:40px;padding:10px"></div>
+<span id=inl>inline</span><div id=none style="display:none"></div><div id=zero style="width:0;height:0"></div>
+<svg id=svg width=30 height=20><rect id=shape x=5 width=12 height=8 /></svg>
+<div id=grow style="width:10px;height:10px"></div><div id=outer style="width:200px"><div id=mid style="width:100px;height:5px"></div></div>
+<script>
+const log = (...a) => console.log(a.map(String).join(' '));
+const size = (s) => s.map((x) => x.inlineSize + 'x' + x.blockSize).join();
+const show = (e) => [e.target.id, [e.contentRect.x, e.contentRect.y, e.contentRect.width, e.contentRect.height].join(), size(e.contentBoxSize), size(e.borderBoxSize), size(e.devicePixelContentBoxSize)].join(' ');
+const watch = (name, sel, opts) => { const o = new ResizeObserver((es, self) => { log(name, es.length, self === o, es[0] instanceof ResizeObserverEntry); for (const e of es) log(' ', show(e)); }); for (const el of document.querySelectorAll(sel)) o.observe(el, opts); return o; };
+const attempt = (name, f) => { try { log(name, f()); } catch (e) { log(name, 'threw', e.name); } };
+const frame = () => new Promise((r) => setTimeout(r, 100));
+attempt('callback', () => new ResizeObserver());
+attempt('target', () => new ResizeObserver(() => {}).observe(1));
+attempt('box', () => new ResizeObserver(() => {}).observe(box, { box: 'x' }));
+addEventListener('error', (e) => { log('error', e.message); e.preventDefault(); });
+(async () => {
+  const all = watch('all', '#box, #kid, #bb, #inl, #none, #zero, #svg, #shape');
+  const border = watch('border', '#box', { box: 'border-box' });
+  await frame();
+  log('-- padding only'); box.style.padding = '20px'; await frame();
+  log('-- width'); box.style.width = '120px'; await frame();
+  log('-- there and back'); box.style.width = '10px'; box.offsetWidth; box.style.width = '120px'; await frame();
+  log('-- hide'); box.style.display = 'none'; await frame();
+  log('-- show'); box.style.display = ''; none.style.display = 'block'; none.style.height = '4px'; await frame();
+  log('-- remove'); kid.remove(); await frame();
+  log('-- again, same box'); all.observe(bb); await frame();
+  log('-- again, other box'); all.observe(bb, { box: 'border-box' }); await frame();
+  all.disconnect(); border.disconnect(); bb.style.width = '10px'; await frame();
+  log('-- deeper in one frame');
+  let n = 0;
+  const o1 = new ResizeObserver((es) => { for (const e of es) { log('chain', e.target.id, e.contentRect.width); if (e.target === outer) mid.style.width = e.contentRect.width / 2 + 'px'; } });
+  o1.observe(outer); o1.observe(mid); await frame();
+  outer.style.width = '300px'; await frame(); o1.disconnect();
+  log('-- loop');
+  const o2 = new ResizeObserver(() => { if (n++ < 3) { log('grow', grow.offsetWidth); grow.style.width = grow.offsetWidth + 10 + 'px'; } });
+  o2.observe(grow); await frame(); await frame();
+  log('end', grow.offsetWidth);
+})();
+</script>

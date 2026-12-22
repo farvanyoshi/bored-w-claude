@@ -16,6 +16,8 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
+mod custom;
+pub(crate) mod geometry;
 mod innertext;
 pub(crate) mod modules;
 mod natives;
@@ -187,6 +189,9 @@ pub(crate) struct HostState {
     /// does, so observers hear before later promise jobs run.
     pub deliver_mutations: Option<ObjRef>,
     pub mutations_queued: bool,
+    pub custom: custom::CustomElements,
+    /// Boxes measured for IntersectionObserver and ResizeObserver.
+    pub geometry: geometry::Geometry,
     /// The named properties of `window`, rebuilt when the document changes.
     pub window_names: natives::WindowNames,
 }
@@ -219,6 +224,16 @@ struct Hooks {
     fetch_done: ObjRef,
     /// `()` hand recorded mutations to MutationObservers
     deliver_mutations: ObjRef,
+    /// `(depth) -> depth`: queue ResizeObserver entries for targets deeper
+    /// than `depth`; the shallowest depth queued, -1 for none, -2 when
+    /// only shallower ones changed
+    gather_resizes: ObjRef,
+    /// `()` queue IntersectionObserver entries
+    gather_intersections: ObjRef,
+    /// `() -> more`: call one observer that has entries
+    notify_observer: ObjRef,
+    /// `()` the ResizeObserver loop was cut short
+    resize_loop_error: ObjRef,
     /// `(key, oldValue, newValue, url)` another tab changed localStorage
     storage_event: ObjRef,
     /// `()` the viewport changed: `change` on media query lists
@@ -246,6 +261,10 @@ pub(crate) struct Js {
     /// Module graphs were added (an `import()`, a module script) and need
     /// the tab's `pump_modules`.
     pub modules_pending: bool,
+    /// The page defined custom elements (the parser's must be upgraded).
+    pub custom_elements: bool,
+    /// When IntersectionObservers and ResizeObservers are due.
+    pub observers: geometry::Schedule,
 }
 
 // `dom.js` compiled once per thread (the code is shared by every VM).
@@ -338,6 +357,8 @@ impl Js {
             mutations_lost: false,
             deliver_mutations: None,
             mutations_queued: false,
+            custom: Default::default(),
+            geometry: Default::default(),
             window_names: Default::default(),
         }));
         let n = natives::install(&mut vm);
@@ -371,6 +392,10 @@ impl Js {
             hover: get("hover")?,
             fetch_done: get("fetchDone")?,
             deliver_mutations: get("deliverMutations")?,
+            gather_resizes: get("gatherResizes")?,
+            gather_intersections: get("gatherIntersections")?,
+            notify_observer: get("notifyObserver")?,
+            resize_loop_error: get("resizeLoopError")?,
             storage_event: get("storageEvent")?,
             media_changed: get("mediaChanged")?,
             unhandled_rejection: get("unhandledRejection")?,
@@ -389,6 +414,8 @@ impl Js {
             next_due: None,
             frames_pending: false,
             modules_pending: false,
+            custom_elements: false,
+            observers: Default::default(),
         })
     }
 
@@ -398,6 +425,8 @@ impl Js {
         self.next_due = st.timers.iter().map(|t| t.due).min();
         self.frames_pending = !st.rafs.is_empty();
         self.modules_pending = st.modules.is_dirty();
+        self.custom_elements = st.custom.active();
+        (self.observers.active, self.observers.dirty) = st.geometry.wanted();
     }
 
     /// Lend `page` (and the tab facts) to the VM.
@@ -461,6 +490,7 @@ impl Js {
             self.vm.run_jobs();
         }
         host(&mut self.vm).mutations.clear();
+        host(&mut self.vm).custom.reset();
         self.report_rejections();
         if self.vm.terminating {
             self.vm.terminating = false;

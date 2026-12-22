@@ -21,7 +21,9 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |
 | `src/js/mod.rs` | `Js`: the VM per document, `HostState` (what natives can reach), `Env` (tab facts), `Action` (effects outside the page), task budget, event hooks into dom.js |
 | `src/js/natives.rs` | about 110 Rust primitives that dom.js builds the DOM on (tree, attributes, mutation, queries, layout queries, forms, URL, cookies, timers, storage, requests, …), registered in one table in `natives::install` |
-| `src/js/dom.js` | the DOM and window, self-hosted: Node/Element/Document classes, events and dispatch, forms, `location`/`history`, `URL`, `Storage` (backed by `storage.rs`), `MutationObserver`, a simplified `IntersectionObserver`/`ResizeObserver` (one entry per target when it is observed), …; returns the hooks the tab calls |
+| `src/js/dom.js` | the DOM and window, self-hosted: Node/Element/Document classes, events and dispatch, forms, `location`/`history`, `URL`, `Storage` (backed by `storage.rs`), `MutationObserver`, `customElements`, `IntersectionObserver`, `ResizeObserver`, …; returns the hooks the tab calls |
+| `src/js/custom.rs` | custom elements: definitions, which elements are upgraded, and the queue of reactions the mutating primitives fill and `dom.js` runs (`runReactions`) |
+| `src/js/geometry.rs` | `IntersectionObserver` and `ResizeObserver`: one layout walk measures all targets (`measure`), when the observers are due (`Schedule`), the rounds of a frame (`Js::run_observers`) |
 | `src/js/modules.rs` | module scripts: import maps, module graphs, `import()` / `import.meta` hooks, module script evaluation |
 | `src/webfont.rs` | `@font-face`: a small parser for the rules, and `WebFonts`, a page's font files, fetched when a layout first needs them |
 | `src/cors.rs` | the network policy for requests pages make themselves: mixed content, the `file:` rule, same-origin, the CORS check and preflight check, forbidden and safelisted headers, module request/response helpers |
@@ -30,7 +32,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/net.js` | `Headers`, `Request`, `Response`, `fetch`, `XMLHttpRequest`, `Blob`/`File`, `FormData` (multipart), `FileReader`, `TextEncoder`/`TextDecoder`, `sendBeacon`; compiled together with `dom.js` |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
-| `src/tests.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
+| `src/tests.rs`, `src/tests/components.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
 
@@ -54,10 +56,29 @@ containment.
   CORS and preflights; `FormData`, `Blob`, `FileReader`, text codecs;
 - `localStorage` (persistent, shared by tabs, `storage` events) and
   `sessionStorage`; `MutationObserver`; `matchMedia` change events;
-  unhandled-rejection reporting.
+  unhandled-rejection reporting;
+- custom elements (autonomous and `is=`), `IntersectionObserver` and
+  `ResizeObserver`, compared with Chromium in `tests/differential/dom`.
 
 **Next:** see the order of work in [HANDOFF.md §4](../../HANDOFF.md).
 Inner scrolling, CSS grid, transforms and WebP are done; SVG remains.
+
+**Custom elements.** A primitive that changes the tree queues reactions
+(upgrade, connected, disconnected, attribute, adopted) and runs them before
+it returns to the script; `together` in `dom.js` holds them for methods made
+of several primitives. Differences from browsers:
+- elements the parser makes are upgraded when it pauses for a script or
+  ends, so constructors and `connectedCallback` already see attributes and
+  children;
+- there is no shadow DOM: `attachShadow` throws, and an element that fails
+  to upgrade for that reason still counts as `:defined`, so that
+  `:not(:defined)` rules don't hide its content;
+- `ElementInternals` keeps states and validity, but `setFormValue` does not
+  reach submissions and form callbacks don't run.
+
+**Observers.** `TabCore::render` runs them between layout and paint, when a
+layout, a scroll or the viewport changed (`Page::moves` and the scroll
+position), at most once per frame.
 
 **Inner scrolling.** `Page::scroll_offsets` holds the offset of each
 scrolled container, copied into the layout after every relayout

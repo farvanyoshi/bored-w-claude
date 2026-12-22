@@ -11,7 +11,7 @@ use cs_dom::{Document, Namespace, NodeData, NodeId, ROOT};
 use cs_net::url::Url;
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
-use super::{host, Action, RawMutation, MAX_MUTATIONS};
+use super::{custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
 use crate::page::{self, Page, ScriptKind};
 
 /// The host data of a node wrapper.
@@ -52,7 +52,7 @@ pub(super) fn page_mut(vm: &mut Vm) -> &mut Page {
     host(vm).page.as_mut().expect("page lent to the VM")
 }
 
-fn doc(vm: &mut Vm) -> &mut Document {
+pub(super) fn doc(vm: &mut Vm) -> &mut Document {
     &mut page_mut(vm).doc
 }
 
@@ -75,7 +75,7 @@ fn opt_node(vm: &Vm, v: &Value) -> Option<NodeId> {
     node_of(vm, v)
 }
 
-fn arg_str(vm: &mut Vm, c: &Call, i: usize) -> Result<String, Value> {
+pub(super) fn arg_str(vm: &mut Vm, c: &Call, i: usize) -> Result<String, Value> {
     let v = c.arg(i);
     Ok(vm.to_string(&v)?.to_rust())
 }
@@ -89,11 +89,11 @@ fn truthy(v: &Value) -> bool {
     kelp::vm::truthy(v)
 }
 
-fn s(v: &str) -> Value {
+pub(super) fn s(v: &str) -> Value {
     Value::str(v)
 }
 
-fn opt_s(v: Option<&str>) -> Value {
+pub(super) fn opt_s(v: Option<&str>) -> Value {
     v.map(Value::str).unwrap_or(Value::Null)
 }
 
@@ -179,7 +179,7 @@ fn markup_fits(vm: &mut Vm, html: &str) -> Result<(), Value> {
     Ok(())
 }
 
-fn array_of(vm: &mut Vm, v: Vec<Value>) -> Value {
+pub(super) fn array_of(vm: &mut Vm, v: Vec<Value>) -> Value {
     Value::Obj(vm.new_array(v))
 }
 
@@ -510,11 +510,9 @@ fn n_set_text(vm: &mut Vm, c: &Call) -> JsResult {
             old.map(|old| RawMutation::CharacterData { target: n, old })
         }
         NodeData::Element(_) | NodeData::Fragment => {
-            let removed: Vec<NodeId> = if watch {
-                d.children(n).collect()
-            } else {
-                Vec::new()
-            };
+            let removed: Vec<NodeId> = d.children(n).collect();
+            custom::removing(vm, &removed, None);
+            let d = doc(vm);
             d.set_text_content(n, &t);
             watch.then(|| RawMutation::ChildList {
                 target: n,
@@ -529,6 +527,7 @@ fn n_set_text(vm: &mut Vm, c: &Call) -> JsResult {
     if let Some(m) = change {
         record(vm, n, m);
     }
+    custom::flush(vm)?;
     Ok(Value::Undefined)
 }
 
@@ -542,8 +541,7 @@ fn n_contains(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_connected(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    let d = doc(vm);
-    Ok(Value::Bool(n == ROOT || d.is_ancestor(ROOT, n)))
+    Ok(Value::Bool(custom::connected(doc(vm), n)))
 }
 
 fn n_root(vm: &mut Vm, c: &Call) -> JsResult {
@@ -620,10 +618,15 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
             *host(vm).wanted.entry(ev.to_string()).or_default() += 1;
         }
     }
-    let old = observed(vm).then(|| doc(vm).attr(n, &name).map(str::to_string));
+    let reacts = custom::observes(vm, n, &name);
+    let old = (observed(vm) || reacts).then(|| doc(vm).attr(n, &name).map(str::to_string));
     doc(vm).set_attr(n, &name, &value);
     if name == "type" {
         page::resanitize_input(doc(vm), n);
+    }
+    if reacts {
+        let old = old.clone().flatten();
+        custom::attribute(vm, n, name.clone(), old, Some(value));
     }
     if let Some(old) = old {
         record(
@@ -636,6 +639,7 @@ fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {
             },
         );
     }
+    custom::flush(vm)?;
     Ok(Value::Undefined)
 }
 
@@ -648,6 +652,9 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
         if name == "type" {
             page::resanitize_input(doc(vm), n);
         }
+        if custom::observes(vm, n, &name) {
+            custom::attribute(vm, n, name.clone(), Some(old.clone()), None);
+        }
         if observed(vm) {
             record(
                 vm,
@@ -659,6 +666,7 @@ fn n_remove_attr(vm: &mut Vm, c: &Call) -> JsResult {
                 },
             );
         }
+        custom::flush(vm)?;
     }
     Ok(Value::Undefined)
 }
@@ -826,22 +834,27 @@ fn run_inserted_scripts(vm: &mut Vm, roots: &[NodeId]) {
             None => {
                 let prev = host(vm).current_script.replace(sc);
                 let file = format!("{}#inline", page_mut(vm).url);
-                if let Err(e) = vm.eval_script(&text, &file, false) {
-                    if !vm.terminating {
-                        let t = vm.error_text(&e);
-                        log(vm, cs_api::LogLevel::Error, format!("Uncaught {t}"));
+                custom::aside(vm, |vm| {
+                    if let Err(e) = vm.eval_script(&text, &file, false) {
+                        if !vm.terminating {
+                            let t = vm.error_text(&e);
+                            log(vm, cs_api::LogLevel::Error, format!("Uncaught {t}"));
+                        }
                     }
-                }
+                });
                 host(vm).current_script = prev;
             }
         }
     }
 }
 
+/// `insert(parent, child, reference, replace)`: with `replace` the child
+/// takes the place of the reference.
 fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
     let parent = arg_node(vm, c, 0)?;
     let child = arg_node(vm, c, 1)?;
-    let reference = opt_node(vm, &c.arg(2));
+    let mut reference = opt_node(vm, &c.arg(2));
+    let replaced = reference.filter(|_| truthy(&c.arg(3)));
     let err = {
         let d = doc(vm);
         let parent_ok = matches!(
@@ -880,6 +893,12 @@ fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
     if reference == Some(child) {
         return Ok(c.arg(1));
     }
+    if let Some(old) = replaced {
+        reference = doc(vm).node(old).next_sibling;
+        if reference == Some(child) {
+            reference = doc(vm).node(child).next_sibling;
+        }
+    }
     let watch = observed(vm);
     // moving a node takes it out of where it was
     if watch {
@@ -887,17 +906,29 @@ fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
             record(vm, from, m);
         }
     }
+    if let Some(old) = replaced {
+        custom::removing(vm, &[old], None);
+        doc(vm).detach(old);
+    }
+    custom::removing(vm, &moved, Some(parent));
     doc(vm).insert_before(parent, child, reference);
+    custom::inserted(vm, &moved);
     if watch {
-        if let Some(&first) = moved.first() {
-            let prev = doc(vm).node(first).prev_sibling;
+        let prev = match moved.first() {
+            Some(&first) => doc(vm).node(first).prev_sibling,
+            None => match reference {
+                Some(r) => doc(vm).node(r).prev_sibling,
+                None => doc(vm).node(parent).last_child,
+            },
+        };
+        if replaced.is_some() || !moved.is_empty() {
             record(
                 vm,
                 parent,
                 RawMutation::ChildList {
                     target: parent,
                     added: moved.clone(),
-                    removed: Vec::new(),
+                    removed: replaced.into_iter().collect(),
                     prev,
                     next: reference,
                 },
@@ -905,6 +936,7 @@ fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
         }
     }
     run_inserted_scripts(vm, &moved);
+    custom::flush(vm)?;
     Ok(c.arg(1))
 }
 
@@ -933,13 +965,16 @@ fn n_remove(vm: &mut Vm, c: &Call) -> JsResult {
             record(vm, from, m);
         }
     }
+    custom::removing(vm, &[n], None);
     doc(vm).detach(n);
+    custom::flush(vm)?;
     Ok(Value::Undefined)
 }
 
 fn n_clone(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let deep = truthy(&c.arg(1));
+    let import = truthy(&c.arg(2));
     let d = doc(vm);
     let copy = if deep {
         d.deep_clone(n)
@@ -976,6 +1011,8 @@ fn n_clone(vm: &mut Vm, c: &Call) -> JsResult {
         .map(|&(_, to)| to)
         .collect();
     st.started.extend(started);
+    custom::cloned(vm, &pairs, import);
+    custom::flush(vm)?;
     Ok(wrap(vm, copy))
 }
 
@@ -1012,6 +1049,8 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
         n = f;
     }
     let removed: Vec<NodeId> = d.children(n).collect();
+    custom::removing(vm, &removed, None);
+    let d = doc(vm);
     for &k in &removed {
         d.detach(k);
     }
@@ -1025,6 +1064,7 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
         d.append_child(n, k);
     }
     mark_scripts(vm, &nodes);
+    custom::parsed(vm, &nodes, n);
     if observed(vm) && !(removed.is_empty() && nodes.is_empty()) {
         record(
             vm,
@@ -1038,6 +1078,7 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
             },
         );
     }
+    custom::flush(vm)?;
     Ok(Value::Undefined)
 }
 
@@ -1058,6 +1099,8 @@ fn n_fragment_html(vm: &mut Vm, c: &Call) -> JsResult {
         d.append_child(f, k);
     }
     mark_scripts(vm, &nodes);
+    custom::parsed(vm, &nodes, context);
+    custom::flush(vm)?;
     Ok(wrap(vm, f))
 }
 
@@ -2363,9 +2406,9 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("createDocument", 0, n_create_document),
         ("parseDocument", 1, n_parse_document),
         ("createDoctype", 1, n_create_doctype),
-        ("insert", 3, n_insert),
+        ("insert", 4, n_insert),
         ("remove", 1, n_remove),
-        ("clone", 2, n_clone),
+        ("clone", 3, n_clone),
         ("innerHTML", 1, n_inner_html),
         ("outerHTML", 1, n_outer_html),
         ("setInnerHTML", 2, n_set_inner_html),
@@ -2384,6 +2427,17 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("setChecked", 2, n_set_checked),
         ("selIndex", 1, n_sel_index),
         ("setSelIndex", 2, n_set_sel_index),
+        ("ceInit", 1, custom::n_init),
+        ("ceDefine", 3, custom::n_define),
+        ("ceUpgrade", 1, custom::n_upgrade),
+        ("ceMark", 2, custom::n_mark),
+        ("ceIs", 2, custom::n_is),
+        ("ceHold", 1, custom::n_hold),
+        ("ceTake", 0, custom::n_take),
+        ("watchGeometry", 2, geometry::n_watch),
+        ("measure", 2, geometry::n_measure),
+        ("boxSize", 1, geometry::n_box_size),
+        ("intersect", 4, geometry::n_intersect),
         ("rects", 1, n_rects),
         ("box", 1, n_box),
         ("viewport", 0, n_viewport),

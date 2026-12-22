@@ -16,6 +16,8 @@ use cs_api::{
 use crate::tab::TabCore;
 use crate::{NativeEngine, NativeOptions, NativeTab};
 
+mod components;
+
 struct H {
     engine: NativeEngine,
     core: Rc<RefCell<TabCore>>,
@@ -1377,10 +1379,10 @@ fn detached_documents_and_deep_trees() {
         h.js("new XMLSerializer().serializeToString(document.getElementById('main'))"),
         "<p id=\"main\">main</p>"
     );
-    // nodes of a detached document aren't rendered or connected
+    // nodes of another document are connected, to that document
     assert_eq!(
         h.js("document.implementation.createHTMLDocument('x').body.isConnected"),
-        "false"
+        "true"
     );
     // a script-built tree deeper than the render limit doesn't crash anything
     let r = h.js("(() => { let root = document.createElement('div'), cur = root; for (let i = 0; i < 5000; i++) { const d = document.createElement('div'); cur.appendChild(d); cur = d; } cur.textContent = 'leaf'; document.body.appendChild(root); return [root.innerHTML.length, root.cloneNode(true).textContent, cur.getBoundingClientRect().width, root.getBoundingClientRect().width > 0].join(); })()");
