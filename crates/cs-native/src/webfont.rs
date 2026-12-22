@@ -365,6 +365,11 @@ impl WebFonts {
         db
     }
 
+    /// Is a font that text needs still on its way?
+    pub fn loading(&self) -> bool {
+        self.db.is_some() && self.waiting.iter().any(Option::is_some)
+    }
+
     /// Did a font become usable since the last call?
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
