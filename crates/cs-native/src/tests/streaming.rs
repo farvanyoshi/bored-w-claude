@@ -380,3 +380,31 @@ fn crypto_random_values() {
     assert_eq!(h.js(&e("crypto.getRandomValues([1])")), "TypeError");
     assert_eq!(h.js("/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()) && crypto.randomUUID() !== crypto.randomUUID()"), "true");
 }
+
+/// A response with a header that is not allowed fails the request; it must
+/// not leave the script waiting.
+#[test]
+fn malformed_response_headers_are_network_errors() {
+    let port = serve_raw(|line, s| {
+        let header = match line {
+            "GET /name" => "x bad: 1",
+            "GET /value" => "x-bad: a\0b",
+            "GET /good" => "x-good: \ta b ",
+            _ => {
+                return page(
+                    s,
+                    r#"
+const get = (u) => fetch(u).then((r) => r.headers.get('x-good'), (e) => e.name);
+t('all', Promise.all(['/name', '/value', '/good'].map(get)).then((r) => r.join('|')));"#,
+                )
+            }
+        };
+        let _ = write!(
+            s,
+            "HTTP/1.1 200 OK\r\n{header}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+        );
+    });
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut h = H::open_url(&url, fixture(&[]), NativeOptions::default());
+    h.wait_js("out.all", "TypeError|TypeError|a b");
+}

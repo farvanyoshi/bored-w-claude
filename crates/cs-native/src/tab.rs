@@ -5,6 +5,7 @@
 //! prevented; [`scripting`] runs the page's scripts.
 
 mod find;
+mod frames;
 mod scripting;
 
 pub use scripting::in_js_task;
@@ -29,9 +30,11 @@ use cs_net::fetch::{FetchResult, Fetcher};
 use cs_net::http::{referrer_for, Request};
 use cs_net::url::Url;
 use find::{fold, FindText};
+use frames::{show_kid, Found, Frames, Spill};
 
+use crate::frame::{Initiator, WinId, TOP};
 use crate::js::{mods_bits, Js, FRAME};
-use crate::page::Page;
+use crate::page::{DocInit, Look, Page};
 use crate::textruns::TextMode;
 use crate::{Decoder, Shared};
 
@@ -45,11 +48,14 @@ struct HistEntry {
     /// The document the entry belongs to (`pushState` and fragment entries
     /// share their document's id, so moving between them doesn't reload).
     doc: u64,
+    /// The frame whose navigation made the entry (the page stayed).
+    frame: Option<WinId>,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 enum NavKind {
     Push,
+    #[default]
     Replace,
     History(usize),
 }
@@ -57,15 +63,24 @@ enum NavKind {
 /// Files a page may be saving at once.
 const MAX_DOWNLOADS: usize = 10;
 
-struct PendingNav {
-    id: u64,
-    /// A hard reload: what the page loads isn't taken from the cache either.
-    fresh: bool,
-    url: Url,
+/// How a new document comes about.
+#[derive(Default)]
+struct Arrival {
     kind: NavKind,
+    /// Where to scroll to.
     restore: Option<f32>,
     /// The `Referer` the request went with.
     referrer: Option<String>,
+    /// A hard reload: what the page loads isn't taken from the cache either.
+    fresh: bool,
+}
+
+struct PendingNav {
+    id: u64,
+    url: Url,
+    how: Arrival,
+    /// The page that asked for it.
+    from: Option<Initiator>,
 }
 
 pub(crate) struct TabCore {
@@ -101,7 +116,11 @@ pub(crate) struct TabCore {
     scroll_anchor: Option<NodeId>,
     find_query: String,
     find_matches: Vec<Vec<LRect>>,
+    /// All matches, with those in frames, and which one is current.
+    find_order: Vec<(f32, Found)>,
     find_index: usize,
+    /// The current match, if it is one of the page's own.
+    find_current: Option<usize>,
     next_js: u64,
     last_render: Instant,
     /// When the last `scroll` event was fired (at most one per frame).
@@ -132,6 +151,8 @@ pub(crate) struct TabCore {
     pub(crate) clock: Arc<dyn crate::anim::FrameClock>,
     /// Is this the tab being shown? Animated images pause when not.
     active: bool,
+    /// The frames in the page, and the one it is in.
+    frames: Frames,
     /// Text mode, when on.
     text: Option<TextMode>,
 }
@@ -207,9 +228,15 @@ impl TabCore {
     pub fn new(shared: Arc<Shared>, viewport: Viewport) -> TabCore {
         // many requests can share an HTTP/2 connection; HTTP/1.1 servers
         // are held to six by the client
+        TabCore::build(shared, viewport, 24, Frames::default())
+    }
+
+    /// The core of a tab or a frame, which makes up to `fetches` requests
+    /// at once.
+    fn build(shared: Arc<Shared>, viewport: Viewport, fetches: usize, frames: Frames) -> TabCore {
         let fetcher = Rc::new(Fetcher::new(
             shared.client.clone(),
-            24,
+            fetches,
             shared.waker.clone(),
         ));
         let decoder = Decoder::new(2, shared.waker.clone());
@@ -246,7 +273,9 @@ impl TabCore {
             scroll_anchor: None,
             find_query: String::new(),
             find_matches: Vec::new(),
+            find_order: Vec::new(),
             find_index: 0,
+            find_current: None,
             next_js: 1,
             last_render: Instant::now() - Duration::from_secs(1),
             last_scroll_event: Instant::now() - Duration::from_secs(1),
@@ -264,6 +293,7 @@ impl TabCore {
             failures: 0,
             clock: Arc::new(crate::anim::SystemClock::new()),
             active: true,
+            frames,
             text: None,
         }
     }
@@ -286,6 +316,9 @@ impl TabCore {
 
     /// Viewport size in CSS px.
     fn css_size(&self) -> (f32, f32) {
+        if let Some(size) = self.frame_size() {
+            return size;
+        }
         let s = self.scale();
         (
             self.viewport.width as f32 / s,
@@ -319,8 +352,9 @@ impl TabCore {
         if let Some(a) = self.pressed {
             chain(a, &mut st.active);
         }
-        st.focus = self.focus;
-        if let Some(f) = self.focus {
+        let focus = self.focus.filter(|_| self.frames.has_focus);
+        st.focus = focus;
+        if let Some(f) = focus {
             chain(f, &mut st.focus_within);
         }
         st.target = p.target;
@@ -380,6 +414,7 @@ impl TabCore {
     /// page takes its place, the console and the shell are told, and the
     /// address and history stay, so reloading works as usual.
     fn page_failed(&mut self, what: &str) {
+        self.frames_failed();
         self.js = None;
         self.nav = None;
         self.page = None;
@@ -419,7 +454,14 @@ impl TabCore {
             let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 #[cfg(test)]
                 test_panic(&self.url, "error-page");
-                Page::new(url, &html, &self.fetcher, dpr, false)
+                Page::new(
+                    url.clone(),
+                    DocInit::of(&url),
+                    &html,
+                    &self.fetcher,
+                    dpr,
+                    false,
+                )
             }));
             IN_TAB.with(|c| c.set(outer));
             if let Ok(page) = built {
@@ -440,8 +482,8 @@ impl TabCore {
         let target = p.base.join(url.trim()).or_else(|_| Url::parse(url.trim()));
         match target {
             Ok(t)
-                if (t.scheme == "file" && p.url.scheme != "file")
-                    || (t.scheme == "blob" && !crate::cors::same_origin(&p.url, &t)) =>
+                if (t.scheme == "file" && (p.origin.url.scheme != "file" || p.origin.opaque))
+                    || (t.scheme == "blob" && !crate::cors::same_origin(&p.origin, &t)) =>
             {
                 self.events.push(TabEvent::Console {
                     level: cs_api::LogLevel::Error,
@@ -459,27 +501,28 @@ impl TabCore {
     /// [`TabCore::page_may_open`]).
     fn nav_from_page(&mut self, url: &str, post: Option<(Vec<u8>, String)>, kind: NavKind) {
         if self.page_may_open(url) {
-            self.start_nav(url, post, kind, None, true);
+            let from = self.initiator();
+            self.start_nav(url, post, kind, None, from);
         }
     }
 
     /// A new tab asked for by the page's content.
     fn open_tab_from_page(&mut self, url: String, background: bool) {
-        if self.page_may_open(&url) {
+        if self.page_may_open(&url) && self.may_open_tab(&url) {
             self.events.push(TabEvent::OpenTab { url, background });
         }
     }
 
-    /// Go to `url`. With `referrer`, the request tells the server which
-    /// page it comes from, as far as [`referrer_for`] allows; an address
-    /// the user typed or picked doesn't.
+    /// Go to `url`. If the page `from` asks for it, the request tells the
+    /// server so, as far as [`referrer_for`] allows; an address the user
+    /// typed or picked is nobody's.
     fn start_nav(
         &mut self,
         url: &str,
         post: Option<(Vec<u8>, String)>,
         kind: NavKind,
         restore: Option<f32>,
-        referrer: bool,
+        from: Option<Initiator>,
     ) {
         let cache = std::mem::take(&mut self.nav_cache);
         let url = url.trim();
@@ -508,6 +551,12 @@ impl TabCore {
             }
             _ => {}
         }
+        // a frame that hasn't loaded yet keeps nothing to go back to
+        let kind = match &self.page {
+            Some(p) if p.load_fired => kind,
+            _ if self.is_framed() && kind == NavKind::Push => NavKind::Replace,
+            _ => kind,
+        };
         // same-document fragment navigation
         if post.is_none() && kind == NavKind::Push {
             if let Some(p) = &self.page {
@@ -525,12 +574,15 @@ impl TabCore {
                         url: u.to_string(),
                         scroll_y: 0.0,
                         doc: self.doc_seq,
+                        frame: None,
                     });
                     self.index = self.history.len() - 1;
+                    self.note_push();
                     self.url = u.to_string();
                     if let Some(p) = self.page.as_mut() {
                         p.set_url(u.clone());
                     }
+                    self.note_url();
                     self.events.push(TabEvent::UrlChanged(self.url.clone()));
                     self.loading_event();
                     self.js_task(|js| js.popstate(true));
@@ -542,16 +594,16 @@ impl TabCore {
         if let (Some(p), Some(e)) = (&self.page, self.history.get_mut(self.index)) {
             e.scroll_y = p.scroll_y;
         }
+        if self.is_framed() && self.frame_took(&u, kind, restore, &from) {
+            return;
+        }
         let mut req = Request::get(u.clone());
         if let Some((body, ctype)) = post {
             req.method = "POST".into();
             req.headers.set("Content-Type", &ctype);
             req.body = body;
         }
-        let referrer = match &self.page {
-            Some(p) if referrer => referrer_for(&p.url, &u),
-            _ => None,
-        };
+        let referrer = from.as_ref().and_then(|f| referrer_for(&f.origin.url, &u));
         if let Some(r) = &referrer {
             req.headers.set("Referer", r);
         }
@@ -560,15 +612,21 @@ impl TabCore {
             NavKind::History(_) => CacheMode::ForceCache,
             _ => cache,
         };
+        if self.is_framed() {
+            self.frame_request(&mut req);
+        }
         self.fetcher.bypass_cache(false);
         let id = self.fetcher.submit(req);
         self.nav = Some(PendingNav {
             id,
-            fresh: cache == CacheMode::Reload,
             url: u.clone(),
-            kind,
-            restore,
-            referrer,
+            how: Arrival {
+                kind,
+                restore,
+                referrer,
+                fresh: cache == CacheMode::Reload,
+            },
+            from,
         });
         self.url = u.to_string();
         self.loading = true;
@@ -633,11 +691,37 @@ impl TabCore {
 
     fn finish_nav(&mut self, (_, res): FetchResult) {
         let Some(nav) = self.nav.take() else { return };
-        let (final_url, html) = match res {
+        let framed = self.is_framed();
+        let (final_url, html, init) = match res {
             Ok(r) => {
+                if framed {
+                    if let Err(why) = self.frame_shows(&r) {
+                        return self.refuse(&r.url, &why, nav.how.kind);
+                    }
+                }
+                let init = self.init_for(&r.url, nav.from.as_ref(), Some(&r.headers));
                 let mime = r.mime();
                 let url = r.url.clone();
-                let html = if cs_net::download::is_attachment(&r) {
+                let shown = mime.is_empty()
+                    || mime == "text/html"
+                    || mime == "application/xhtml+xml"
+                    || mime.starts_with("image/")
+                    || mime.starts_with("text/")
+                    || mime.ends_with("json")
+                    || mime.ends_with("javascript")
+                    || mime.ends_with("xml");
+                let file = !shown || cs_net::download::is_attachment(&r);
+                if file && framed {
+                    // the page stays as it is
+                    if self.may_download() {
+                        let _ = self.save(&r, "");
+                    }
+                    if self.page.is_none() {
+                        self.refuse(&r.url, "The address is a file to save.", nav.how.kind);
+                    }
+                    return;
+                }
+                let html = if file {
                     self.download(&r)
                 } else if mime.is_empty() || mime == "text/html" || mime == "application/xhtml+xml"
                 {
@@ -653,9 +737,12 @@ impl TabCore {
                 } else {
                     self.download(&r)
                 };
-                (url, html)
+                (url, html, init)
             }
             Err(e) => {
+                if framed {
+                    return self.refuse(&nav.url, &e.message, nav.how.kind);
+                }
                 self.events.push(TabEvent::LoadError {
                     url: nav.url.to_string(),
                     code: -2,
@@ -664,12 +751,18 @@ impl TabCore {
                 (
                     nav.url.clone(),
                     error_page(&nav.url.to_string(), &e.message),
+                    DocInit::of(&nav.url),
                 )
             }
         };
+        self.commit(final_url, &html, init, nav.how);
+    }
+
+    /// Show the document `html` that is now at `final_url`.
+    fn commit(&mut self, final_url: Url, html: &str, init: DocInit, how: Arrival) {
         let dpr = self.scale();
         // what the last request of a redirect chain carried
-        self.referrer = nav
+        self.referrer = how
             .referrer
             .and_then(|r| Url::parse(&r).ok())
             .and_then(|r| referrer_for(&r, &final_url))
@@ -681,37 +774,32 @@ impl TabCore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .seq();
+        self.frames_leave(&final_url, &init);
         // a fresh VM per document
         self.js = None;
-        if self.javascript_enabled() {
-            match Js::new(self.shared.client.clone(), self.shared.waker.clone()) {
-                Ok(js) => self.js = Some(js),
-                Err(e) => self.events.push(TabEvent::Console {
-                    level: cs_api::LogLevel::Error,
-                    message: format!("JavaScript failed to start: {e}"),
-                    source: String::new(),
-                    line: 0,
-                }),
-            }
+        if self.runs_scripts(html, init.sandbox) {
+            self.start_js();
         }
         let scripting = self.js.is_some();
         #[cfg(test)]
         test_panic(&final_url.to_string(), "parse");
-        self.fetcher.bypass_cache(nav.fresh);
-        let mut page = Page::new(final_url.clone(), &html, &self.fetcher, dpr, scripting);
+        self.fetcher.bypass_cache(how.fresh);
+        let mut page = Page::new(final_url.clone(), init, html, &self.fetcher, dpr, scripting);
         self.doc_seq += 1;
         let entry = HistEntry {
             url: final_url.to_string(),
             scroll_y: 0.0,
             doc: self.doc_seq,
+            frame: None,
         };
-        match nav.kind {
+        match how.kind {
             NavKind::Push => {
                 if !self.history.is_empty() {
                     self.history.truncate(self.index + 1);
                 }
                 self.history.push(entry);
                 self.index = self.history.len() - 1;
+                self.note_push();
             }
             NavKind::Replace => {
                 if self.history.is_empty() {
@@ -729,7 +817,7 @@ impl TabCore {
                 }
             }
         }
-        page.restore_scroll = nav.restore;
+        page.restore_scroll = how.restore;
         if let Some(f) = &final_url.fragment {
             page.target = page.anchor(f);
         }
@@ -750,6 +838,7 @@ impl TabCore {
             self.events.push(TabEvent::StatusText(None));
         }
         self.find_matches.clear();
+        self.find_order.clear();
         self.find_query.clear();
         self.url = final_url.to_string();
         self.events.push(TabEvent::UrlChanged(self.url.clone()));
@@ -763,12 +852,29 @@ impl TabCore {
         self.events.push(TabEvent::Progress(0.3));
     }
 
+    /// Give the page a VM.
+    fn start_js(&mut self) {
+        match Js::new(self.shared.client.clone(), self.shared.waker.clone()) {
+            Ok(js) => self.js = Some(js),
+            Err(e) => self.log(
+                cs_api::LogLevel::Error,
+                format!("JavaScript failed to start: {e}"),
+            ),
+        }
+    }
+
     // ------------------------------------------------------------ the loop
 
     pub fn process(&mut self) {
         if self.closed {
             return;
         }
+        if self.frames.win == TOP {
+            let mut t = self.frames.tree.borrow_mut();
+            t.turn = Instant::now();
+            t.history_len = self.history.len();
+        }
+        self.read_mail();
         let mut warnings = Vec::new();
         for r in self.fetcher.take_results() {
             if self.nav.as_ref().map(|n| n.id) == Some(r.0) {
@@ -823,6 +929,7 @@ impl TabCore {
         self.pump_frames();
         self.tick_anims();
         self.render();
+        self.record_steps();
         if let Some(p) = self.page.as_mut() {
             p.load_fonts(&self.fetcher);
         }
@@ -831,14 +938,25 @@ impl TabCore {
     }
 
     pub fn next_wakeup(&self) -> Option<Instant> {
-        let p = self.page.as_ref()?;
-        let mut t = self.restyle_at;
+        let mut t = self.frames_wakeup();
+        let Some(p) = self.page.as_ref() else {
+            return t;
+        };
+        if let Some(at) = self.restyle_at {
+            t = Some(t.map_or(at, |x| x.min(at)));
+        }
+        if self.is_hidden() {
+            // not laid out, but its scripts run
+            let j = self.js_wakeup();
+            return t.into_iter().chain(j).min();
+        }
         if p.rendered && (p.layout_dirty || p.style_dirty) {
             let at = self.last_render + RELAYOUT_THROTTLE;
             t = Some(t.map_or(at, |x| x.min(at)));
         }
         if !p.rendered {
-            t = Some(Instant::now() + Duration::from_millis(50));
+            let at = Instant::now() + Duration::from_millis(50);
+            t = Some(t.map_or(at, |x| x.min(at)));
         }
         // elements that scrolled get their `scroll` events at once
         if !p.scrolled_elements.is_empty() {
@@ -886,7 +1004,8 @@ impl TabCore {
             .page
             .as_ref()
             .map(|p| p.loading() || !p.rendered)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || self.frames_loading();
         let loading = self.nav.is_some() || page_loading;
         if let Some(p) = &self.page {
             if self.nav.is_none() {
@@ -906,13 +1025,16 @@ impl TabCore {
     }
 
     fn render(&mut self) {
-        if !self.lay_out() {
-            return;
-        }
-        if self.pump_observers() {
+        let ready = !self.is_hidden() && self.lay_out();
+        if ready && self.pump_observers() {
             self.lay_out();
         }
-        self.paint();
+        self.sync_frames();
+        self.pump_kids();
+        // (the page around a frame paints it)
+        if ready && !self.is_framed() {
+            self.paint();
+        }
     }
 
     /// Bring style and layout up to date; false when the page can't be
@@ -988,44 +1110,39 @@ impl TabCore {
     }
 
     fn paint(&mut self) {
-        let fonts = self.fonts();
-        let scale = self.scale();
-        let timing = std::env::var_os("CELLSURF_TIMING").is_some();
-        let Some(page) = self.page.as_mut() else {
+        let kids = self.kids_need_paint();
+        let Some(mut page) = self.page.take_if(|p| p.rendered && (p.paint_dirty || kids)) else {
             return;
         };
-        if page.paint_dirty && page.rendered {
-            if self.frame.width != self.viewport.width.max(1)
-                || self.frame.height != self.viewport.height.max(1)
-            {
-                self.frame = Frame::new(self.viewport.width.max(1), self.viewport.height.max(1));
-            }
-            let current = self.find_matches.get(self.find_index);
-            let current = current.map(Vec::as_slice).unwrap_or_default();
-            let caret = if self.editable {
-                Some(self.caret)
-            } else {
-                None
-            };
-            let t = Instant::now();
-            let runs = page.paint(
-                &mut self.frame,
-                &fonts,
-                scale,
-                self.focus,
-                caret,
-                &self.find_matches.concat(),
-                current,
-                self.text.as_ref().map(|t| t.cells),
-            );
-            if let Some(t) = self.text.as_mut() {
-                t.runs = Arc::new(runs);
-            }
-            if timing {
-                eprintln!("[native] paint {:?}", t.elapsed());
-            }
-            self.damage = vec![self.frame.bounds()];
+        let (w, h) = (self.viewport.width.max(1), self.viewport.height.max(1));
+        let mut frame = std::mem::replace(&mut self.frame, Frame::new(1, 1));
+        if frame.width != w || frame.height != h {
+            frame = Frame::new(w, h);
         }
+        let t = Instant::now();
+        let frames =
+            |n: NodeId,
+             s: f32,
+             d: &mut dyn FnMut(&cs_layout::LayoutResult, &cs_paint::PaintOptions)| {
+                show_kid(&self.frames.kids, n, s, d)
+            };
+        let runs = page.paint(
+            &mut frame,
+            &self.fonts(),
+            self.scale(),
+            &self.look(&frames),
+            self.text.as_ref().map(|t| t.cells),
+        );
+        if std::env::var_os("CELLSURF_TIMING").is_some() {
+            eprintln!("[native] paint {:?}", t.elapsed());
+        }
+        self.page = Some(page);
+        self.kids_painted();
+        if let Some(t) = self.text.as_mut() {
+            t.runs = Arc::new(runs);
+        }
+        self.damage = vec![frame.bounds()];
+        self.frame = frame;
     }
 
     fn mark_paint(&mut self) {
@@ -1230,6 +1347,7 @@ impl TabCore {
             return;
         }
         let old = self.focus;
+        let moved = (old, n);
         let changed = match (old, self.focus_value.take()) {
             (Some(o), Some(v)) => self.is_text_control(o) && v != self.value_of(o),
             _ => false,
@@ -1263,6 +1381,7 @@ impl TabCore {
                 }
             });
         }
+        self.focus_moved(moved.0, moved.1);
     }
 
     /// Submit a form: with JavaScript the `submit` event comes first and
@@ -1465,9 +1584,17 @@ impl TabCore {
         if !self.showing_failure {
             test_panic(&self.url, "mouse");
         }
-        if self.page.is_none() {
+        if self.page.is_none() || self.mouse_in_frame(ev) {
             return;
         }
+        if matches!(ev.kind, MouseKind::Down(_)) {
+            self.touch();
+        }
+        self.own_mouse(ev);
+    }
+
+    /// A pointer event that is not for a frame.
+    fn own_mouse(&mut self, ev: &MouseInput) {
         if self.js_on() {
             self.mouse_js(ev);
             return;
@@ -1627,6 +1754,8 @@ impl TabCore {
             // the element under the pointer changes as content moves
             self.hover = None;
             self.fire_scroll();
+        } else {
+            self.spill(Spill::Scroll(dx, dy));
         }
     }
 
@@ -1684,22 +1813,23 @@ impl TabCore {
         let p = self.page.as_ref()?;
         let name = p.doc.attr(self.link_element(link)?, "download")?;
         let u = Url::parse(url).ok()?;
-        let own = crate::cors::same_origin(&p.url, &u);
-        (own && crate::cors::may_request(&p.url, &u).is_ok()).then(|| name.to_string())
+        let own = crate::cors::same_origin(&p.origin, &u);
+        (own && crate::cors::may_request(&p.origin, &u).is_ok()).then(|| name.to_string())
     }
 
     fn follow(&mut self, link: NodeId, mods: Modifiers) {
         let Some(url) = self.link_for(link) else {
             return;
         };
-        let blank = self
+        let el = self.link_element(link).unwrap_or(link);
+        let target = self
             .page
             .as_ref()
-            .and_then(|p| p.doc.attr(link, "target"))
-            .map(|t| t.eq_ignore_ascii_case("_blank"))
-            .unwrap_or(false);
+            .and_then(|p| p.doc.attr(el, "target").or_else(|| p.base_target()))
+            .unwrap_or_default()
+            .to_string();
         if let Some(name) = self.download_name(link, &url) {
-            if self.downloads.len() < MAX_DOWNLOADS {
+            if self.downloads.len() < MAX_DOWNLOADS && self.may_download() {
                 if let Ok(u) = Url::parse(&url) {
                     let id = self.fetcher.submit(Request::get(u));
                     self.downloads.insert(id, name);
@@ -1707,10 +1837,10 @@ impl TabCore {
             }
         } else if mods.ctrl || mods.meta {
             self.open_tab_from_page(url, true);
-        } else if blank || mods.shift {
+        } else if mods.shift {
             self.open_tab_from_page(url, false);
         } else {
-            self.nav_from_page(&url, None, NavKind::Push);
+            self.go_to(&url, None, &target);
         }
     }
 
@@ -1939,9 +2069,15 @@ impl TabCore {
         };
         let Ok(mut target) = target else { return };
         let method = attr("method").unwrap_or_default().to_ascii_lowercase();
-        let blank = attr("target")
-            .map(|t| t.eq_ignore_ascii_case("_blank"))
-            .unwrap_or(false);
+        let name = attr("target")
+            .or_else(|| p.base_target().map(str::to_string))
+            .unwrap_or_default();
+        if !p.sandbox.forms {
+            return self.log(
+                cs_api::LogLevel::Error,
+                "Blocked a form submission: the page is sandboxed.".into(),
+            );
+        }
         let body = pairs
             .iter()
             .map(|(k, v)| {
@@ -1954,42 +2090,41 @@ impl TabCore {
             .collect::<Vec<_>>()
             .join("&");
         if method == "post" {
-            if blank {
-                self.events.push(TabEvent::StatusText(Some(
-                    "POST into a new tab isn't supported; submitting here".into(),
-                )));
-            }
-            self.nav_from_page(
-                &target.to_string(),
-                Some((
-                    body.into_bytes(),
-                    "application/x-www-form-urlencoded".into(),
-                )),
-                NavKind::Push,
+            let post = (
+                body.into_bytes(),
+                "application/x-www-form-urlencoded".into(),
             );
+            self.go_to(&target.to_string(), Some(post), &name);
         } else {
             target.query = Some(body);
             target.fragment = None;
-            if blank {
-                self.open_tab_from_page(target.to_string(), false);
-            } else {
-                self.nav_from_page(&target.to_string(), None, NavKind::Push);
-            }
+            self.go_to(&target.to_string(), None, &name);
         }
     }
 
-    fn focus_step(&mut self, forward: bool) {
-        let Some(p) = self.page.as_ref() else { return };
+    /// What Tab stops at, in order.
+    fn focus_order(&self) -> Vec<NodeId> {
+        let Some(p) = self.page.as_ref() else {
+            return Vec::new();
+        };
         let boxes = p.layout.element_boxes();
-        let order: Vec<NodeId> = p
-            .doc
+        p.doc
             .descendants(cs_dom::ROOT)
             .filter(|&n| boxes.contains_key(&n) && self.is_focusable(n))
-            .collect();
-        if order.is_empty() {
+            .collect()
+    }
+
+    fn focus_step(&mut self, forward: bool) {
+        let order = self.focus_order();
+        let pos = self.focus.and_then(|f| order.iter().position(|&o| o == f));
+        let last = match (pos, forward) {
+            (Some(i), true) => i + 1 == order.len(),
+            (Some(i), false) => i == 0,
+            (None, _) => order.is_empty(),
+        };
+        if last && self.spill(Spill::Tab(forward)) || order.is_empty() {
             return;
         }
-        let pos = self.focus.and_then(|f| order.iter().position(|&o| o == f));
         let next = match (pos, forward) {
             (Some(i), true) => order[(i + 1) % order.len()],
             (Some(i), false) => order[(i + order.len() - 1) % order.len()],
@@ -1998,6 +2133,7 @@ impl TabCore {
         };
         self.set_focus(Some(next));
         self.scroll_into_view(next);
+        self.enter_kid(next, forward);
         if let Some(l) = self.link_for(next) {
             self.events.push(TabEvent::StatusText(Some(l)));
         }
@@ -2141,9 +2277,10 @@ impl TabCore {
     }
 
     pub fn key(&mut self, k: &KeyInput) {
-        if self.page.is_none() {
+        if self.page.is_none() || self.key_in_frame(k) {
             return;
         }
+        self.touch();
         if !self.js_on() {
             self.key_default(k);
             return;
@@ -2201,7 +2338,11 @@ impl TabCore {
             Key::End => self.scroll_edge(true),
             Key::Tab => self.focus_step(true),
             Key::BackTab => self.focus_step(false),
-            Key::Escape => self.set_focus(None),
+            Key::Escape => {
+                if self.focus.is_some() || !self.spill(Spill::Escape) {
+                    self.set_focus(None);
+                }
+            }
             Key::Enter => {
                 if let Some(f) = self.focus {
                     // Enter on a checkbox or radio submits its form; Space toggles it
@@ -2237,6 +2378,10 @@ impl TabCore {
     }
 
     pub fn insert_text(&mut self, text: &str) {
+        if self.text_in_frame(text) {
+            return;
+        }
+        self.touch();
         let Some(f) = self.focus else { return };
         if !self.is_text_control(f) {
             return;
@@ -2267,17 +2412,85 @@ impl TabCore {
     fn scroll_edge(&mut self, bottom: bool) {
         let (vw, vh) = self.css_size();
         let Some(p) = self.page.as_ref() else { return };
-        let y = if bottom { p.max_scroll(vw, vh).1 } else { 0.0 };
-        // like any other scroll: repaint, new hover target, `scroll` event
-        self.scroll_by(0.0, y - p.scroll_y);
-    }
-
-    fn go(&mut self, delta: i32) {
-        let i = self.index as i64 + delta as i64;
-        if i < 0 || i as usize >= self.history.len() {
+        let (max, at) = (p.max_scroll(vw, vh).1, p.scroll_y);
+        if max < 1.0 && self.spill(Spill::Scroll(0.0, if bottom { 1e9 } else { -1e9 })) {
             return;
         }
+        let y = if bottom { max } else { 0.0 };
+        // like any other scroll: repaint, new hover target, `scroll` event
+        self.scroll_by(0.0, y - at);
+    }
+
+    /// Add the frames' navigations to the tab's history.
+    fn record_steps(&mut self) {
+        if self.is_framed() {
+            return;
+        }
+        let steps = std::mem::take(&mut self.frames.tree.borrow_mut().steps);
+        if steps.is_empty() || self.history.is_empty() {
+            return;
+        }
+        for win in steps {
+            let y = self.page.as_ref().map_or(0.0, |p| p.scroll_y);
+            self.history.truncate(self.index + 1);
+            self.history.push(HistEntry {
+                url: self.history[self.index].url.clone(),
+                scroll_y: y,
+                doc: self.doc_seq,
+                frame: Some(win),
+            });
+            self.index += 1;
+        }
+        self.loading_event();
+    }
+
+    /// Go back or forward in the tab's history. Entries that a frame's
+    /// navigation made move that frame.
+    fn go(&mut self, delta: i32) {
+        let step = delta.signum() as i64;
+        let mut left = delta.unsigned_abs();
+        let mut i = self.index as i64;
+        let mut moves = Vec::new();
+        while left > 0 {
+            let crossed = if step < 0 { i } else { i + 1 };
+            i += step;
+            if i < 0 || i as usize >= self.history.len() {
+                return;
+            }
+            match self.history[crossed as usize].frame {
+                // the frame is gone: the entry is no step any more
+                Some(w) if !self.frames.tree.borrow().is_open(w) => {}
+                Some(w) => {
+                    moves.push(w);
+                    left -= 1;
+                }
+                None => left -= 1,
+            }
+        }
         let i = i as usize;
+        if self.history[i].doc == self.doc_seq && self.nav.is_none() {
+            let mut tree = self.frames.tree.borrow_mut();
+            for w in &moves {
+                tree.send(*w, crate::frame::Mail::Go(step as i32));
+            }
+            drop(tree);
+            if self.history[i].url == self.history[self.index].url && !moves.is_empty() {
+                self.index = i;
+                return self.loading_event();
+            }
+        }
+        self.go_entry(i);
+    }
+
+    /// Go back or forward in this frame's own history.
+    fn step(&mut self, delta: i32) {
+        let i = self.index as i64 + delta as i64;
+        if i >= 0 && (i as usize) < self.history.len() {
+            self.go_entry(i as usize);
+        }
+    }
+
+    fn go_entry(&mut self, i: usize) {
         let url = self.history[i].url.clone();
         let restore = self.history[i].scroll_y;
         if let (Some(p), Some(e)) = (&self.page, self.history.get_mut(self.index)) {
@@ -2299,13 +2512,15 @@ impl TabCore {
                 p.paint_dirty = true;
                 p.style_dirty = true;
                 self.url = url;
+                self.note_url();
                 self.events.push(TabEvent::UrlChanged(self.url.clone()));
                 self.loading_event();
                 self.js_task(|js| js.popstate(hash_changed));
                 return;
             }
         }
-        self.start_nav(&url, None, NavKind::History(i), Some(restore), true);
+        let from = self.initiator();
+        self.start_nav(&url, None, NavKind::History(i), Some(restore), from);
     }
 
     // ------------------------------------------------------------ find, hints
@@ -2336,39 +2551,28 @@ impl TabCore {
             self.stop_find();
             return;
         }
-        if query != self.find_query || !find_next || self.find_matches.is_empty() {
+        let n = if query != self.find_query || !find_next || self.find_order.is_empty() {
             self.find_query = query.to_string();
-            self.find_matches = self.compute_matches(query);
+            let n = self.find_all(query);
             // start at the first match below the current scroll position
             let sy = self.page.as_ref().map(|p| p.scroll_y).unwrap_or(0.0);
-            self.find_index = self
-                .find_matches
-                .iter()
-                .position(|m| m[0].y >= sy)
-                .unwrap_or(0);
-            if !forward && !self.find_matches.is_empty() {
-                self.find_index =
-                    (self.find_index + self.find_matches.len() - 1) % self.find_matches.len();
-            }
-        } else if !self.find_matches.is_empty() {
-            let n = self.find_matches.len();
+            let first = self.find_order.iter().position(|(y, _)| *y >= sy);
+            self.find_index = match first.unwrap_or(0) {
+                i if forward || n == 0 => i,
+                i => (i + n - 1) % n,
+            };
+            n
+        } else {
+            let n = self.find_order.len();
             self.find_index = if forward {
                 (self.find_index + 1) % n
             } else {
                 (self.find_index + n - 1) % n
             };
-        }
-        let total = self.find_matches.len() as u32;
-        if let Some(r) = self.find_matches.get(self.find_index).map(|m| m[0]) {
-            let (vw, vh) = self.css_size();
-            if let Some(p) = self.page.as_mut() {
-                if r.y < p.scroll_y || r.bottom() > p.scroll_y + vh {
-                    p.scroll_y = r.y - vh / 3.0;
-                    p.clamp_scroll(vw, vh);
-                }
-            }
-        }
-        self.mark_paint();
+            n
+        };
+        let total = n as u32;
+        self.find_show(Some(self.find_index));
         let active = if total > 0 {
             self.find_index as u32 + 1
         } else {
@@ -2384,13 +2588,23 @@ impl TabCore {
     pub fn stop_find(&mut self) {
         self.find_query.clear();
         self.find_matches.clear();
+        self.find_order.clear();
+        self.each_kid(|c| c.stop_find());
         self.mark_paint();
     }
 
     pub fn hints(&mut self) {
-        let mut out = Vec::new();
+        let mut out = self.hint_targets();
+        out.sort_by_key(|h| (h.rect.y, h.rect.x));
+        self.events.push(TabEvent::HintTargets(out));
+    }
+
+    /// What there is to click in view, in the frames too.
+    fn hint_targets(&self) -> Vec<HintTarget> {
+        let mut out = self.kid_hints();
         let s = self.scale();
-        let (fw, fh) = (self.viewport.width as f32, self.viewport.height as f32);
+        let (vw, vh) = self.css_size();
+        let (fw, fh) = (vw * s, vh * s);
         if let Some(p) = self.page.as_ref() {
             let boxes = p.layout.element_boxes();
             for (&n, &(r, fixed)) in &boxes {
@@ -2456,8 +2670,7 @@ impl TabCore {
                 });
             }
         }
-        out.sort_by_key(|h| (h.rect.y, h.rect.x));
-        self.events.push(TabEvent::HintTargets(out));
+        out
     }
 
     fn eval(&mut self, code: &str) -> u64 {
@@ -2507,6 +2720,7 @@ impl TabCore {
     /// Loaded, rendered and idle (for headless dumps).
     pub fn is_settled(&self) -> bool {
         self.nav.is_none()
+            && self.kids_settled()
             && self
                 .page
                 .as_ref()
@@ -2593,7 +2807,30 @@ impl TabCore {
         if let Some(r) = &p.layout.root {
             rec(r, &p.doc, 0, &mut out);
         }
+        out.push_str(&self.kid_dumps());
         out
+    }
+
+    /// Stop loading, in the frames too.
+    fn stop(&mut self) {
+        if self.nav.take().is_some() {
+            self.url = self
+                .history
+                .get(self.index)
+                .map(|e| e.url.clone())
+                .unwrap_or_default();
+            self.events.push(TabEvent::UrlChanged(self.url.clone()));
+        }
+        if let Some(p) = self.page.as_mut() {
+            p.reqs.clear();
+            p.decodes.clear();
+            p.done = p.total;
+        }
+        if let Some(js) = self.js.as_mut() {
+            js.stop_requests();
+        }
+        self.each_kid(|c| c.stop());
+        self.update_loading();
     }
 
     fn relayout_all(&mut self) {
@@ -2643,7 +2880,7 @@ impl Tab for NativeTab {
     fn navigate(&mut self, url: &str) {
         self.core
             .borrow_mut()
-            .contained(|c| c.start_nav(url, None, NavKind::Push, None, false));
+            .contained(|c| c.start_nav(url, None, NavKind::Push, None, None));
     }
 
     fn go_back(&mut self) {
@@ -2669,31 +2906,13 @@ impl Tab for NativeTab {
                 true => CacheMode::Reload,
                 false => CacheMode::NoCache,
             };
-            c.start_nav(&url, None, NavKind::Replace, y, true);
+            let from = c.initiator();
+            c.start_nav(&url, None, NavKind::Replace, y, from);
         });
     }
 
     fn stop(&mut self) {
-        self.core.borrow_mut().contained(|c| {
-            if c.nav.take().is_some() {
-                c.url = c
-                    .history
-                    .get(c.index)
-                    .map(|e| e.url.clone())
-                    .unwrap_or_default();
-                let u = c.url.clone();
-                c.events.push(TabEvent::UrlChanged(u));
-            }
-            if let Some(p) = c.page.as_mut() {
-                p.reqs.clear();
-                p.decodes.clear();
-                p.done = p.total;
-            }
-            if let Some(js) = c.js.as_mut() {
-                js.stop_requests();
-            }
-            c.update_loading();
-        });
+        self.core.borrow_mut().contained(|c| c.stop());
     }
 
     fn resize(&mut self, viewport: Viewport) {
@@ -2818,6 +3037,7 @@ impl Tab for NativeTab {
     fn close(&mut self) {
         let mut c = self.core.borrow_mut();
         c.closed = true;
+        c.frames_failed();
         c.page = None;
         c.nav = None;
     }
