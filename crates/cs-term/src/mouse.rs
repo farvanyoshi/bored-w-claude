@@ -19,6 +19,8 @@ pub enum TermMouseKind {
     Motion,
     /// Movement while a button is held.
     Drag(TermButton),
+    /// The pointer left the window (kitty, SGR-Pixels); no position.
+    Leave,
     /// Wheel notches: dy > 0 scrolls down, dx > 0 scrolls right.
     Wheel {
         dx: i32,
@@ -46,6 +48,18 @@ pub fn decode_sgr(b: u32, x: u32, y: u32, press: bool) -> Option<TermMouse> {
     };
     let low = b & 3;
     let motion = b & 32 != 0;
+    if b & 256 != 0 {
+        // kitty: "all other bits should be ignored"
+        return Some(TermMouse {
+            kind: TermMouseKind::Leave,
+            x: 0,
+            y: 0,
+            mods: Modifiers::NONE,
+        });
+    }
+    if b & 64 != 0 && !press {
+        return None; // a wheel has no release: don't count the notch twice
+    }
     let kind = if b & 64 != 0 {
         match low {
             0 => TermMouseKind::Wheel { dx: 0, dy: -1 },

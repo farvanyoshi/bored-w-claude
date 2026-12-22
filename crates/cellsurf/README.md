@@ -18,6 +18,7 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/shell/hints.rs` | hint-label generation (Vimium style) |
 | `src/shell/lineedit.rs` | single-line editor (URL bar, find, prompts, console) with emacs keys |
 | `src/shell/store.rs` | bookmarks, history, the `key = value` config file |
+| `src/shell/view.rs` | images or text mode: which renderer draws the page (`:protocol blocks` is text mode). The config key `colors = full\|256\|16` overrides the detected number of colours |
 | `src/demo.rs` | `--demo`: terminal self-test without an engine |
 | `src/chromium.rs` | gets Chromium ready: downloads it before the first page, or in the background while browsing |
 | `tests/e2e.rs` | end-to-end tests: the real binary in a pseudo-terminal, answering probes as xterm or kitty, injecting SGR mouse/key bytes, decoding the output into a `VirtualScreen` |

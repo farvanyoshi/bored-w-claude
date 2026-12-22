@@ -17,10 +17,12 @@ use std::time::{Duration, Instant};
 
 use cs_api::{
     CursorShape, DialogResponse, DownloadInfo, Frame, FrameGuard, HintKind, HintTarget, Key,
-    KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, Viewport,
+    KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, TextCells,
+    TextRun, Viewport,
 };
 use cs_css::{ElementState, MediaContext};
 use cs_dom::NodeId;
+use cs_font::FontDb;
 use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
 use cs_net::cache::CacheMode;
 use cs_net::fetch::{FetchResult, Fetcher};
@@ -30,6 +32,7 @@ use find::{fold, FindText};
 
 use crate::js::{mods_bits, Js, FRAME};
 use crate::page::Page;
+use crate::textruns::TextMode;
 use crate::{Decoder, Shared};
 
 const NOTCH: f32 = 100.0;
@@ -124,6 +127,8 @@ pub(crate) struct TabCore {
     pub(crate) clock: Arc<dyn crate::anim::FrameClock>,
     /// Is this the tab being shown? Animated images pause when not.
     active: bool,
+    /// Text mode, when on.
+    text: Option<TextMode>,
 }
 
 thread_local! {
@@ -253,6 +258,15 @@ impl TabCore {
             failures: 0,
             clock: Arc::new(crate::anim::SystemClock::new()),
             active: true,
+            text: None,
+        }
+    }
+
+    /// The fonts to lay out and measure text with.
+    pub(crate) fn fonts(&self) -> Arc<FontDb> {
+        match &self.text {
+            Some(t) => t.fonts.clone(),
+            None => self.shared.fonts.clone(),
         }
     }
 
@@ -569,31 +583,45 @@ impl TabCore {
         p.paint_dirty = true;
     }
 
+    /// Save a response the engine doesn't show; the page that says so.
     fn download(&mut self, r: &cs_net::http::Response) -> String {
-        let dir = self.shared.opts.download_dir.clone();
-        let mut name = r.url.file_name();
-        if name.is_empty() {
-            name = "download".into();
-        }
-        let _ = std::fs::create_dir_all(&dir);
-        let mut path = dir.join(&name);
-        let mut k = 1;
-        while path.exists() && k < 1000 {
-            path = dir.join(format!("{k}-{name}"));
-            k += 1;
-        }
-        let ok = std::fs::write(&path, &r.body).is_ok();
-        let path_s = path.display().to_string();
+        use cs_net::download;
+        let saved = download::save(
+            &self.shared.opts.download_dir,
+            &download::name_for(r),
+            &r.body,
+        );
+        let (url, size) = (r.url.to_string(), r.body.len());
+        let (path, text) = match &saved {
+            Ok(p) => {
+                let path = p.display().to_string();
+                let text = format!(
+                    "Saved <code>{}</code> ({size} bytes, {}) to <code>{}</code>.",
+                    esc(&url),
+                    esc(&r.mime()),
+                    esc(&path)
+                );
+                (path, text)
+            }
+            Err(e) => (
+                String::new(),
+                format!(
+                    "Could not save <code>{}</code>: {}",
+                    esc(&url),
+                    esc(&e.to_string())
+                ),
+            ),
+        };
         self.events.push(TabEvent::Download(DownloadInfo {
             id: 1,
-            url: r.url.to_string(),
-            path: path_s.clone(),
-            received: r.body.len() as i64,
-            total: r.body.len() as i64,
-            complete: ok,
-            canceled: !ok,
+            url,
+            path,
+            received: size as i64,
+            total: size as i64,
+            complete: saved.is_ok(),
+            canceled: saved.is_err(),
         }));
-        path_s
+        format!("<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>{text}</p>")
     }
 
     fn finish_nav(&mut self, (_, res): FetchResult) {
@@ -602,9 +630,9 @@ impl TabCore {
             Ok(r) => {
                 let mime = r.mime();
                 let url = r.url.clone();
-                let html = if mime.is_empty()
-                    || mime == "text/html"
-                    || mime == "application/xhtml+xml"
+                let html = if cs_net::download::is_attachment(&r) {
+                    self.download(&r)
+                } else if mime.is_empty() || mime == "text/html" || mime == "application/xhtml+xml"
                 {
                     r.text()
                 } else if mime.starts_with("image/") {
@@ -616,8 +644,7 @@ impl TabCore {
                 {
                     format!("<!doctype html><pre style=\"white-space:pre-wrap;word-wrap:break-word;margin:8px\">{}</pre>", esc(&r.text()))
                 } else {
-                    let path = self.download(&r);
-                    format!("<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>Saved <code>{}</code> ({} bytes, {}) to <code>{}</code>.</p>", esc(&url.to_string()), r.body.len(), esc(&mime), esc(&path))
+                    self.download(&r)
                 };
                 (url, html)
             }
@@ -745,7 +772,7 @@ impl TabCore {
         }
         for (id, res) in self.decoder.take() {
             if let Some(p) = self.page.as_mut() {
-                warnings.extend(p.on_decoded(id, res));
+                warnings.extend(p.on_decoded(id, res, &self.fetcher));
             }
         }
         if let Some(p) = self.page.as_mut() {
@@ -774,6 +801,9 @@ impl TabCore {
         self.pump_frames();
         self.tick_anims();
         self.render();
+        if let Some(p) = self.page.as_mut() {
+            p.load_fonts(&self.fetcher);
+        }
         self.notice_scroll();
         self.update_loading();
     }
@@ -878,12 +908,14 @@ impl TabCore {
         let media = self.media();
         let (vw, vh) = self.css_size();
         let scale = self.scale();
-        let fonts = self.shared.fonts.clone();
+        let fonts = self.fonts();
         let throttled = p.rendered
             && needs_layout
             && p.loading()
             && self.last_render.elapsed() < RELAYOUT_THROTTLE;
+        let text_cell = self.text.as_ref().map(|t| t.cells.width as f32 / scale);
         let page = self.page.as_mut().unwrap();
+        page.text_cell = text_cell;
         let timing = std::env::var_os("CELLSURF_TIMING").is_some();
         if !throttled {
             if page.style_dirty || page.sheets_dirty {
@@ -930,7 +962,7 @@ impl TabCore {
                 None
             };
             let t = Instant::now();
-            page.paint(
+            let runs = page.paint(
                 &mut self.frame,
                 &fonts,
                 scale,
@@ -938,7 +970,11 @@ impl TabCore {
                 caret,
                 &self.find_matches.concat(),
                 current,
+                self.text.as_ref().map(|t| t.cells),
             );
+            if let Some(t) = self.text.as_mut() {
+                t.runs = Arc::new(runs);
+            }
             if timing {
                 eprintln!("[native] paint {:?}", t.elapsed());
             }
@@ -968,6 +1004,13 @@ impl TabCore {
         let p = self.page.as_ref()?;
         let (dx, dy) = self.doc_point(x, y);
         p.layout.hit_test(dx, dy, p.scroll_y)
+    }
+
+    /// The node a pointer event is for: the root element where the page has
+    /// no box (below a short body, or outside the window during a drag).
+    fn pointer_node(&self, ev: &MouseInput) -> Option<NodeId> {
+        self.hit(ev.x, ev.y)
+            .or_else(|| self.page.as_ref()?.doc.document_element())
     }
 
     fn link_for(&self, n: NodeId) -> Option<String> {
@@ -1207,7 +1250,7 @@ impl TabCore {
                 let h = if ev.kind == MouseKind::Leave {
                     None
                 } else {
-                    self.hit(ev.x, ev.y)
+                    self.pointer_node(ev)
                 };
                 let old_t = self.event_target(self.hover);
                 let new_t = self.event_target(h);
@@ -1240,7 +1283,7 @@ impl TabCore {
                     self.go(if b == MouseButton::Back { -1 } else { 1 });
                     return;
                 }
-                let h = self.hit(ev.x, ev.y);
+                let h = self.pointer_node(ev);
                 let t = self.event_target(h);
                 let detail = ev.click_count.max(1) as i32;
                 let ok = match t {
@@ -1277,7 +1320,7 @@ impl TabCore {
                 if b == MouseButton::Back || b == MouseButton::Forward {
                     return;
                 }
-                let h = self.hit(ev.x, ev.y);
+                let h = self.pointer_node(ev);
                 let t = self.event_target(h);
                 let detail = ev.click_count.max(1) as i32;
                 if let Some(t) = t {
@@ -1347,7 +1390,7 @@ impl TabCore {
             }
             MouseKind::Wheel { dx, dy } => {
                 let (fx, fy) = if ev.mods.shift { (dy, dx) } else { (dx, dy) };
-                let t = self.event_target(self.hit(ev.x, ev.y));
+                let t = self.event_target(self.pointer_node(ev));
                 let ok = match t {
                     Some(t) if self.js_wants("wheel") => self
                         .js_task(|js| {
@@ -1364,7 +1407,7 @@ impl TabCore {
                     _ => true,
                 };
                 if ok {
-                    let h = self.hit(ev.x, ev.y);
+                    let h = self.pointer_node(ev);
                     self.scroll_from(h, fx as f32 * NOTCH, fy as f32 * NOTCH);
                 }
             }
@@ -1437,7 +1480,9 @@ impl TabCore {
     fn place_caret(&mut self, n: NodeId, x: f32) {
         let s = self.scale();
         let v = self.value_of(n);
-        let Some(p) = self.page.as_ref() else { return };
+        let fonts = self.fonts();
+        let Some(p) = self.page.as_mut() else { return };
+        let fonts = p.fonts.db(&fonts);
         let Some(style) = p.styles.as_ref().and_then(|st| st.get(n)).cloned() else {
             return;
         };
@@ -1457,11 +1502,11 @@ impl TabCore {
         };
         let mut best = v.len();
         for (i, _) in v.char_indices().chain(std::iter::once((v.len(), ' '))) {
-            if self.shared.fonts.measure(&v[..i], &spec) > target {
+            if fonts.measure(&v[..i], &spec) > target {
                 best = i;
                 let prev = v[..i].char_indices().last().map(|(j, _)| j).unwrap_or(0);
-                let wp = self.shared.fonts.measure(&v[..prev], &spec);
-                let wi = self.shared.fonts.measure(&v[..i], &spec);
+                let wp = fonts.measure(&v[..prev], &spec);
+                let wi = fonts.measure(&v[..i], &spec);
                 if target - wp < wi - target {
                     best = prev;
                 }
@@ -2494,6 +2539,10 @@ impl TabCore {
     }
 
     fn relayout_all(&mut self) {
+        // the grid is in CSS px, which zooming and resizing change
+        if let Some(t) = self.text.take() {
+            self.text = Some(TextMode::new(t.cells, self.scale(), &self.shared.fonts));
+        }
         if let Some(p) = self.page.as_mut() {
             p.sheets_dirty = true;
             p.style_dirty = true;
@@ -2687,6 +2736,22 @@ impl Tab for NativeTab {
         let mut c = self.core.borrow_mut();
         c.contained(|c| c.process());
         std::mem::take(&mut c.events)
+    }
+
+    fn set_text_cells(&mut self, cells: Option<TextCells>) {
+        self.core.borrow_mut().contained(|c| {
+            if c.text.as_ref().map(|t| t.cells) != cells {
+                c.text = cells.map(|t| TextMode::new(t, c.scale(), &c.shared.fonts));
+                c.relayout_all();
+            }
+        });
+    }
+
+    fn text_runs(&self) -> Arc<Vec<TextRun>> {
+        let c = self.core.borrow();
+        c.text
+            .as_ref()
+            .map_or_else(Arc::default, |t| t.runs.clone())
     }
 
     fn close(&mut self) {

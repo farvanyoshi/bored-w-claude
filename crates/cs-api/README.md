@@ -9,6 +9,7 @@ engines (`cs-cef`, `cs-native`). Nothing here does I/O.
 | `src/frame.rs` | `Frame`: the RGBA8 framebuffer with damage rects, shared by engines, shell and encoders |
 | `src/geom.rs` | integer `Point`, `Size`, `Rect` in device pixels |
 | `src/input.rs` | decoded `KeyInput`/`Key`, `MouseInput`/`MouseKind`/`MouseButton`, `Modifiers` |
+| `src/text.rs` | text mode: `TextCells` (the terminal's grid, given with `Tab::set_text_cells`) and `TextRun` (characters the page shows, from `Tab::text_runs`) |
 
 Change these carefully: both engines and the shell implement or consume
 them. `cargo test -p cs-api`.

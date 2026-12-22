@@ -5,7 +5,9 @@ use std::io;
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::input::{Event, Response};
 
 /// Terminal size in cells and (if the terminal reports it) pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,6 +113,34 @@ impl Tty {
     pub fn set_leave_sequence(&self, leave_seq: &[u8]) {
         if let Some(state) = RESTORE.lock().unwrap().as_mut() {
             state.leave_seq = leave_seq.to_vec();
+        }
+    }
+
+    /// Write the leave sequence, and wait up to `timeout` until the
+    /// terminal has acted on it (it answers a DA1 query after it). Mouse
+    /// reports already on their way are read here, not by the shell.
+    pub fn leave(&mut self, timeout: Duration) {
+        let seq = match RESTORE.lock().unwrap().as_mut() {
+            Some(state) => std::mem::take(&mut state.leave_seq),
+            None => return,
+        };
+        let _ = self.write_all(&[&seq, &b"\x1b[c"[..]].concat());
+        let deadline = Instant::now() + timeout;
+        let mut parser = crate::InputParser::new();
+        let mut buf = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || !self.wait_readable(Some(left)) {
+                return;
+            }
+            buf.clear();
+            if !self.read_available(&mut buf).is_ok_and(|n| n > 0) {
+                return;
+            }
+            let done = |e: &Event| matches!(e, Event::Response(Response::DeviceAttributes(_)));
+            if parser.feed(&buf).iter().any(done) {
+                return;
+            }
         }
     }
 
@@ -220,14 +250,17 @@ pub fn restore_terminal() {
         Err(poisoned) => poisoned.into_inner(),
     };
     if let Some(state) = guard.take() {
-        unsafe {
-            libc::write(
-                state.fd,
-                state.leave_seq.as_ptr().cast(),
-                state.leave_seq.len(),
-            );
-            libc::tcsetattr(state.fd, libc::TCSADRAIN, &state.termios);
+        let mut seq = &state.leave_seq[..];
+        while !seq.is_empty() {
+            let n = unsafe { libc::write(state.fd, seq.as_ptr().cast(), seq.len()) };
+            if n > 0 {
+                seq = &seq[n as usize..];
+            } else if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break;
+            }
         }
+        // FLUSH: unread mouse reports must not reach the shell
+        unsafe { libc::tcsetattr(state.fd, libc::TCSAFLUSH, &state.termios) };
     }
 }
 

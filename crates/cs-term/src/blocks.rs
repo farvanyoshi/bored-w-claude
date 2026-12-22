@@ -6,7 +6,7 @@
 use cs_api::{Frame, Rect};
 
 /// Average color of a pixel rectangle (clipped to the frame).
-fn average(frame: &Frame, r: Rect) -> [u8; 3] {
+pub(crate) fn average(frame: &Frame, r: Rect) -> [u8; 3] {
     let r = r.intersect(&frame.bounds());
     if r.is_empty() {
         return [0, 0, 0];

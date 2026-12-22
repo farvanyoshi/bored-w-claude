@@ -2,15 +2,18 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cef::*;
 use cs_api::{
     DialogResponse, KeyInput, MouseButton, MouseInput, MouseKind, Rect as CsRect, Tab, TabEvent,
-    Viewport,
+    TextCells, TextRun, Viewport,
 };
 
 use crate::bridge;
-use crate::client::{Shared, TabShared};
+use crate::cdp;
+use crate::client::{Env, Shared, TabShared};
+use crate::dialogs;
 use crate::keys;
 
 pub struct CefTab {
@@ -90,13 +93,43 @@ impl CefTab {
         self.browser().and_then(|b| b.main_frame())
     }
 
-    fn run_js(&self, code: &str) {
-        if let Some(f) = self.main_frame() {
-            f.execute_java_script(
-                Some(&CefString::from(code)),
-                Some(&CefString::from("cellsurf://bridge")),
-                1,
-            );
+    /// The pointer during a drag that started in the page. Chromium gets no
+    /// mouse events then, only what a window system would tell a drop target.
+    fn drag(&mut self, host: &BrowserHost, ev: &MouseInput, me: &MouseEvent) -> bool {
+        let (mut data, allowed, entered) = {
+            let mut sh = self.shared.borrow_mut();
+            let Some(d) = &mut sh.drag else { return false };
+            let over = !matches!(ev.kind, MouseKind::Leave);
+            let entered = std::mem::replace(&mut d.entered, over);
+            (Clone::clone(&d.data), d.allowed, entered)
+        };
+        if matches!(ev.kind, MouseKind::Leave) {
+            if entered {
+                host.drag_target_drag_leave();
+            }
+            return true;
+        }
+        if !entered {
+            host.drag_target_drag_enter(Some(&mut data), Some(me), allowed);
+        }
+        host.drag_target_drag_over(Some(me), allowed);
+        if matches!(ev.kind, MouseKind::Up(MouseButton::Left)) {
+            host.drag_target_drop(Some(me));
+            let op = self.shared.borrow_mut().drag.take().map(|d| d.op);
+            host.drag_source_ended_at(me.x, me.y, op.unwrap_or_default());
+            host.drag_source_system_drag_ended();
+        }
+        true
+    }
+
+    fn commit_text(&self, text: &str) {
+        // "no range": CEF ignores the call without one
+        let none = Range {
+            from: u32::MAX,
+            to: u32::MAX,
+        };
+        if let Some(host) = self.host() {
+            host.ime_commit_text(Some(&CefString::from(text)), Some(&none), 0);
         }
     }
 
@@ -213,6 +246,9 @@ impl Tab for CefTab {
     fn mouse(&mut self, ev: &MouseInput) {
         let Some(host) = self.host() else { return };
         let me = self.mouse_event(ev);
+        if self.drag(&host, ev, &me) {
+            return;
+        }
         let button = |b: MouseButton| match b {
             MouseButton::Left => Some(MouseButtonType::LEFT),
             MouseButton::Middle => Some(MouseButtonType::MIDDLE),
@@ -244,6 +280,10 @@ impl Tab for CefTab {
 
     fn key(&mut self, ev: &KeyInput) {
         let Some(host) = self.host() else { return };
+        if ev.key == cs_api::Key::Escape && host.is_fullscreen() != 0 {
+            // browsers end full screen themselves; the page cannot refuse
+            return host.exit_fullscreen(0);
+        }
         match keys::key_events(ev) {
             Some(events) => {
                 for e in events {
@@ -253,16 +293,18 @@ impl Tab for CefTab {
             None => {
                 if let cs_api::Key::Char(c) = ev.key {
                     let mut b = [0u8; 4];
-                    host.ime_commit_text(Some(&CefString::from(&*c.encode_utf8(&mut b))), None, 0);
+                    self.commit_text(c.encode_utf8(&mut b));
                 }
             }
         }
     }
 
     fn insert_text(&mut self, text: &str) {
-        if let Some(host) = self.host() {
-            host.ime_commit_text(Some(&CefString::from(text)), None, 0);
-        }
+        self.commit_text(text);
+    }
+
+    fn selected_text(&self) -> String {
+        self.shared.borrow().selected.clone()
     }
 
     fn set_zoom(&mut self, zoom: f32) {
@@ -297,27 +339,16 @@ impl Tab for CefTab {
     fn eval_js(&mut self, code: &str) -> u64 {
         let id = self.next_eval;
         self.next_eval += 1;
-        let token = self.shared.borrow().token.clone();
-        self.run_js(&bridge::eval_snippet(&token, id, code));
+        cdp::eval(&self.shared, id, code);
         id
     }
 
     fn request_hints(&mut self) {
-        let token = self.shared.borrow().token.clone();
-        self.run_js(&bridge::hints_snippet(&token));
+        cdp::run(&self.shared, cdp::Job::Hints);
     }
 
     fn respond_dialog(&mut self, id: u64, response: DialogResponse) {
-        let cb = self.shared.borrow_mut().dialogs.remove(&id);
-        if let Some(cb) = cb {
-            match response {
-                DialogResponse::Accept(text) => {
-                    let t = text.unwrap_or_default();
-                    cb.cont(1, Some(&CefString::from(t.as_str())));
-                }
-                DialogResponse::Cancel => cb.cont(0, None),
-            }
-        }
+        dialogs::respond(&self.shared, id, response);
     }
 
     fn frame(&self) -> cs_api::FrameGuard<'_> {
@@ -329,10 +360,29 @@ impl Tab for CefTab {
     }
 
     fn poll_events(&mut self) -> Vec<TabEvent> {
-        std::mem::take(&mut self.shared.borrow_mut().events)
+        let mut sh = self.shared.borrow_mut();
+        dialogs::take_sign_ins(&mut sh);
+        std::mem::take(&mut sh.events)
+    }
+
+    fn set_text_cells(&mut self, cells: Option<TextCells>) {
+        {
+            let mut sh = self.shared.borrow_mut();
+            if sh.text_cells == cells {
+                return;
+            }
+            sh.text_cells = cells;
+            sh.show_text(Vec::new());
+        }
+        cdp::run(&self.shared, cdp::Job::Text);
+    }
+
+    fn text_runs(&self) -> Arc<Vec<TextRun>> {
+        self.shared.borrow().text.clone()
     }
 
     fn close(&mut self) {
+        self.shared.borrow_mut().closing = true;
         if let Some(h) = self.host() {
             h.close_browser(1);
         }
@@ -348,18 +398,8 @@ impl Drop for CefTab {
 }
 
 /// Create the shared state for a new tab.
-pub(crate) fn new_shared(
-    viewport: Viewport,
-    url: &str,
-    token: String,
-    download_dir: std::path::PathBuf,
-) -> Shared {
-    Rc::new(RefCell::new(TabShared::new(
-        viewport,
-        url,
-        token,
-        download_dir,
-    )))
+pub(crate) fn new_shared(viewport: Viewport, url: &str, env: Rc<Env>) -> Shared {
+    Rc::new(RefCell::new(TabShared::new(viewport, url, env)))
 }
 
 #[cfg(test)]

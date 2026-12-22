@@ -1,10 +1,11 @@
 //! [`CefEngine`]: CEF initialization, the external message pump, tab
 //! creation and orderly shutdown.
 
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use cef::*;
 use cs_api::{Engine, Tab, Viewport, Waker};
 
 use crate::app::{make_app, AppConfig, PumpState};
-use crate::client::{make_client, TabShared};
+use crate::client::{make_client, Env, TabShared};
 use crate::tab::{new_shared, CefTab};
 
 /// Engine configuration.
@@ -36,10 +37,8 @@ pub struct CefOptions {
 pub struct CefEngine {
     pump: Arc<PumpState>,
     last_pump: Instant,
-    tabs: Vec<Weak<std::cell::RefCell<TabShared>>>,
-    token: String,
-    fps: u32,
-    download_dir: PathBuf,
+    tabs: Vec<Weak<RefCell<TabShared>>>,
+    env: Rc<Env>,
     shut_down: bool,
 }
 
@@ -60,7 +59,7 @@ impl CefEngine {
         }
         let pump = Arc::new(PumpState {
             next: Mutex::new(Some(Instant::now())),
-            waker: Some(waker),
+            waker: Some(waker.clone()),
         });
         let mut app = make_app(
             AppConfig {
@@ -117,14 +116,19 @@ impl CefEngine {
             pump,
             last_pump: Instant::now() - MAX_PUMP_INTERVAL,
             tabs: Vec::new(),
-            token,
-            fps: opts.fps.clamp(1, 60),
-            download_dir: opts.download_dir,
+            env: Rc::new(Env {
+                token,
+                download_dir: opts.download_dir,
+                fps: opts.fps.clamp(1, 60),
+                waker,
+                popups: RefCell::default(),
+                next_popup: Cell::new(1),
+            }),
             shut_down: false,
         })
     }
 
-    fn live_tabs(&mut self) -> Vec<std::rc::Rc<std::cell::RefCell<TabShared>>> {
+    fn live_tabs(&mut self) -> Vec<Rc<RefCell<TabShared>>> {
         self.tabs
             .retain(|w| w.upgrade().map(|s| !s.borrow().closed).unwrap_or(false));
         self.tabs.iter().filter_map(|w| w.upgrade()).collect()
@@ -137,14 +141,14 @@ impl Engine for CefEngine {
     }
 
     fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String> {
-        let shared = new_shared(viewport, url, self.token.clone(), self.download_dir.clone());
+        let shared = new_shared(viewport, url, self.env.clone());
         let mut client = make_client(&shared);
         let window_info = WindowInfo {
             windowless_rendering_enabled: 1,
             ..Default::default()
         };
         let settings = BrowserSettings {
-            windowless_frame_rate: self.fps as i32,
+            windowless_frame_rate: self.env.fps as i32,
             background_color: 0xFFFF_FFFF,
             ..Default::default()
         };
@@ -160,8 +164,16 @@ impl Engine for CefEngine {
         if ok != 1 {
             return Err("CEF refused to create a browser".into());
         }
-        self.tabs.push(std::rc::Rc::downgrade(&shared));
+        self.tabs.push(Rc::downgrade(&shared));
         Ok(Box::new(CefTab::new(shared)))
+    }
+
+    fn take_popup(&mut self, id: u64) -> Option<Box<dyn Tab>> {
+        let mut popups = self.env.popups.borrow_mut();
+        let i = popups.iter().position(|p| p.0 == id)?;
+        let (_, shared) = popups.remove(i);
+        self.tabs.push(Rc::downgrade(&shared));
+        Some(Box::new(CefTab::new(shared)))
     }
 
     fn pump(&mut self) {
@@ -197,7 +209,11 @@ impl Engine for CefEngine {
         if self.shut_down {
             return;
         }
+        for (_, popup) in self.env.popups.take() {
+            self.tabs.push(Rc::downgrade(&popup)); // never taken
+        }
         for t in self.live_tabs() {
+            t.borrow_mut().closing = true;
             let host = t.borrow().browser.as_ref().and_then(|b| b.host());
             if let Some(h) = host {
                 h.close_browser(1);

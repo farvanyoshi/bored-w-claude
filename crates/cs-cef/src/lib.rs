@@ -22,7 +22,9 @@
 
 mod app;
 mod bridge;
+mod cdp;
 mod client;
+mod dialogs;
 mod engine;
 mod install;
 mod keys;
@@ -31,6 +33,7 @@ mod loader;
 mod macos;
 mod system;
 mod tab;
+mod textmode;
 
 pub use engine::{CefEngine, CefOptions};
 pub use install::{download_size, install, installed, Progress};
