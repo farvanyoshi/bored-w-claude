@@ -12,6 +12,7 @@ mod anim;
 mod cors;
 mod fetch;
 mod geometry;
+mod idb;
 mod images;
 mod js;
 mod page;

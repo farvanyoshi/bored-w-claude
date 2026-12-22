@@ -17,6 +17,8 @@
   const I = Symbol("internal");
   const LISTENERS = Symbol("listeners");
   const HANDLERS = Symbol("handlers");
+  // what a target outside the tree bubbles to
+  const PARENT = Symbol("parent");
   const COMPILED = Symbol("compiled");
   const CACHE = Symbol("cache");
   const hidden = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true });
@@ -451,6 +453,7 @@
   // events on a document element reach window unless they're `load`
   function parentTarget(t, ev) {
     if (t === G) return null;
+    if (t[PARENT] !== undefined) return t[PARENT];
     if (isNode(t)) {
       const p = N.parent(t);
       if (p) return p;
@@ -499,6 +502,7 @@
         try {
           r = h.call(node, ev);
         } catch (e) {
+          s.threw = true;
           reportError(e);
         }
         if (r === false && s.type !== "mouseover") ev.preventDefault();
@@ -515,7 +519,8 @@
         if (typeof l.cb === "function") l.cb.call(node, ev);
         else if (l.cb && typeof l.cb.handleEvent === "function") l.cb.handleEvent(ev);
       } catch (e) {
-        reportError(e);
+        s.threw = true;
+          reportError(e);
       }
       s.passive = false;
       if (s.stopNow) break;
@@ -4346,6 +4351,10 @@
   const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
   for (const [k, v] of Object.entries(canvas)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
+  // IndexedDB, in idb.js
+  const idb = installIdb(N, { I, PARENT, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, Blob: net.classes.Blob, File: net.classes.File });
+  for (const [k, v] of Object.entries(idb.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  Object.defineProperty(G, "indexedDB", { get: () => idb.indexedDB, configurable: true, enumerable: true });
 
   N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
 

@@ -179,9 +179,11 @@ pub(crate) struct Store {
     seq: u64,
     last_flush: Instant,
     next_tab: u64,
+    /// Every origin's IndexedDB, saved and flushed with the rest.
+    pub idb: crate::idb::Store,
 }
 
-fn file_name(origin: &str) -> String {
+pub(crate) fn file_name(origin: &str) -> String {
     let mut out = String::new();
     for b in origin.bytes() {
         if b.is_ascii_alphanumeric() || b == b'.' || b == b'-' {
@@ -197,6 +199,7 @@ fn file_name(origin: &str) -> String {
 impl Store {
     pub fn new(dir: Option<PathBuf>) -> Store {
         Store {
+            idb: crate::idb::Store::new(dir.clone()),
             dir,
             areas: HashMap::new(),
             dirty: HashSet::new(),
@@ -254,14 +257,16 @@ impl Store {
 
     /// Is there something to save, and may it be saved now?
     pub fn flush_due(&self) -> Option<Instant> {
-        (!self.dirty.is_empty() && self.dir.is_some()).then_some(self.last_flush + FLUSH_EVERY)
+        let own =
+            (!self.dirty.is_empty() && self.dir.is_some()).then_some(self.last_flush + FLUSH_EVERY);
+        [own, self.idb.flush_due()].into_iter().flatten().min()
     }
 
     /// Write changed areas to their files (atomically: a temporary file,
     /// then a rename). Errors are returned for the log; the data stays in
     /// memory either way.
     pub fn flush(&mut self) -> Vec<String> {
-        let mut errors = Vec::new();
+        let mut errors = self.idb.flush();
         self.last_flush = Instant::now();
         let Some(dir) = self.dir.clone() else {
             self.dirty.clear();
