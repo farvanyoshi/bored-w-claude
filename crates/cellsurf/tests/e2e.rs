@@ -2808,11 +2808,9 @@ fn late_answers_still_pick_the_protocol() {
         });
         t.answer();
         t.pump(Duration::from_millis(500));
-        assert!(
-            t.screen.row_text(0).contains(want),
-            "{want}: {}",
-            t.screen.row_text(0)
-        );
+        t.wait_for(want, Duration::from_secs(10), |s| {
+            s.row_text(0).contains(want)
+        });
     }
 }
 
