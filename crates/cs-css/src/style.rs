@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::columns::{self, ColumnStyle, COLUMNS_INITIAL};
 use crate::grid::{self, GridStyle, GRID_INITIAL};
 use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
@@ -580,6 +581,19 @@ pub struct ComputedStyle {
     pub order: i32,
     pub row_gap: Lp,
     pub column_gap: Lp,
+    /// `column-gap: normal`: 0 in flex and grid (as `column_gap` says),
+    /// 1em between columns (see [`Self::multicol_gap`]).
+    pub column_gap_normal: bool,
+    /// Multi-column properties; `None` when none is set.
+    pub columns: Option<Arc<ColumnStyle>>,
+    /// `-webkit-line-clamp`: the last line shown. Only set when it applies
+    /// (`display: -webkit-box` with a vertical `-webkit-box-orient`), and
+    /// then `display` is `FlowRoot` or `InlineBlock`.
+    pub line_clamp: Option<u32>,
+    /// `display: -webkit-box` / `-webkit-inline-box`.
+    pub webkit_box: bool,
+    /// `-webkit-box-orient: vertical` / `block-axis`.
+    pub box_vertical: bool,
     pub border_collapse: bool,
     pub border_spacing: (f32, f32),
     pub table_layout_fixed: bool,
@@ -721,6 +735,11 @@ impl Default for ComputedStyle {
             order: 0,
             row_gap: Lp::ZERO,
             column_gap: Lp::ZERO,
+            column_gap_normal: true,
+            columns: None,
+            line_clamp: None,
+            webkit_box: false,
+            box_vertical: false,
             border_collapse: false,
             border_spacing: (0.0, 0.0),
             table_layout_fixed: false,
@@ -829,7 +848,7 @@ pub fn list_style_type(s: &str) -> Option<ListStyleType> {
     })
 }
 
-fn border_style(s: &str) -> Option<BorderStyle> {
+pub(crate) fn border_style(s: &str) -> Option<BorderStyle> {
     Some(match s {
         "none" => BorderStyle::None,
         "hidden" => BorderStyle::Hidden,
@@ -898,7 +917,7 @@ fn parse_shadows(value: &[Cv], u: &UnitCtx, boxed: bool) -> Option<Vec<BoxShadow
     Some(out)
 }
 
-fn border_width(cv: &Cv, u: &UnitCtx) -> Option<f32> {
+pub(crate) fn border_width(cv: &Cv, u: &UnitCtx) -> Option<f32> {
     match kw(cv).as_deref() {
         Some("thin") => Some(1.0),
         Some("medium") => Some(3.0),
@@ -1511,6 +1530,27 @@ impl ComputedStyle {
         self.grid.as_deref().unwrap_or(&GRID_INITIAL)
     }
 
+    /// The multi-column properties (the initial values when none is set).
+    pub fn column_style(&self) -> &ColumnStyle {
+        self.columns.as_deref().unwrap_or(&COLUMNS_INITIAL)
+    }
+
+    /// The gap between columns of a multi-column container.
+    pub fn multicol_gap(&self, basis: f32) -> f32 {
+        if self.column_gap_normal {
+            self.font_size
+        } else {
+            self.column_gap.resolve(basis).max(0.0)
+        }
+    }
+
+    fn columns_mut(&mut self) -> &mut ColumnStyle {
+        Arc::make_mut(
+            self.columns
+                .get_or_insert_with(|| Arc::new(COLUMNS_INITIAL.clone())),
+        )
+    }
+
     fn grid_mut(&mut self) -> &mut GridStyle {
         Arc::make_mut(
             self.grid
@@ -1521,7 +1561,13 @@ impl ComputedStyle {
     /// Copy one property (or every longhand of a shorthand) from `src`.
     pub fn copy_property(&mut self, name: &str, src: &ComputedStyle) {
         match name {
-            "display" => self.display = src.display,
+            "display" => {
+                self.display = src.display;
+                self.webkit_box = src.webkit_box;
+            }
+            "-webkit-line-clamp" => self.line_clamp = src.line_clamp,
+            "-webkit-box-orient" => self.box_vertical = src.box_vertical,
+            n if columns::handles(n) => columns::copy(self.columns_mut(), n, src.column_style()),
             "position" => self.position = src.position,
             "float" => self.float = src.float,
             "clear" => self.clear = src.clear,
@@ -1679,10 +1725,14 @@ impl ComputedStyle {
             "justify-self" => self.justify_self = src.justify_self,
             "align-content" => self.align_content = src.align_content,
             "row-gap" | "grid-row-gap" => self.row_gap = src.row_gap.clone(),
-            "column-gap" | "grid-column-gap" => self.column_gap = src.column_gap.clone(),
+            "column-gap" | "grid-column-gap" => {
+                self.column_gap = src.column_gap.clone();
+                self.column_gap_normal = src.column_gap_normal;
+            }
             "gap" | "grid-gap" => {
                 self.row_gap = src.row_gap.clone();
                 self.column_gap = src.column_gap.clone();
+                self.column_gap_normal = src.column_gap_normal;
             }
             n if n.starts_with("grid") => {
                 let (r, c, a, o) = (
@@ -1828,7 +1878,25 @@ impl ComputedStyle {
                     _ => return false,
                 };
                 self.display = d;
+                self.webkit_box = matches!(w.as_slice(), ["-webkit-box" | "-webkit-inline-box"]);
                 true
+            }
+            "-webkit-box-orient" => set!(match k0 {
+                Some("vertical" | "block-axis") => Some(self.box_vertical = true),
+                Some("horizontal" | "inline-axis") => Some(self.box_vertical = false),
+                _ => None,
+            }),
+            "-webkit-line-clamp" => set!(match first {
+                Cv::Tok(Token::Number(v, true)) if *v >= 1.0 && items.len() == 1 => {
+                    Some(self.line_clamp = Some(*v as u32))
+                }
+                _ if k0 == Some("none") => Some(self.line_clamp = None),
+                _ => None,
+            }),
+            n if columns::handles(n) => {
+                // applied to a copy: an invalid value changes nothing
+                let mut c = self.column_style().clone();
+                set!(columns::apply(&mut c, n, &items, u).map(|_| *self.columns_mut() = c))
             }
             "position" => set!(match k0 {
                 Some("static") => Some(self.position = Position::Static),
@@ -2869,6 +2937,8 @@ impl ComputedStyle {
                     (Some(a), Some(b)) => {
                         self.row_gap = a;
                         self.column_gap = b;
+                        self.column_gap_normal =
+                            items.last().and_then(|c| kw(c)).as_deref() == Some("normal");
                         true
                     }
                     _ => false,
@@ -2876,7 +2946,10 @@ impl ComputedStyle {
             }
             "row-gap" | "grid-row-gap" => set!(gap(first, u).map(|g| self.row_gap = g)),
             "column-gap" | "grid-column-gap" => {
-                set!(gap(first, u).map(|g| self.column_gap = g))
+                set!(gap(first, u).map(|g| {
+                    self.column_gap = g;
+                    self.column_gap_normal = k0 == Some("normal");
+                }))
             }
             "border-collapse" => {
                 self.border_collapse = k0 == Some("collapse");
@@ -3209,6 +3282,19 @@ impl ComputedStyle {
         if let CColor::Current = self.text_decoration.color {
             self.text_decoration.color = CColor::Rgba(self.color);
         }
+        // a vertical `-webkit-box` is a column flexbox; with a line clamp it
+        // is a block container (CSS Overflow 4, section 5.1)
+        if self.webkit_box && self.box_vertical {
+            self.flex_direction = FlexDirection::Column;
+            if self.line_clamp.is_some() {
+                self.display = match self.display {
+                    Display::InlineFlex => Display::InlineBlock,
+                    _ => Display::FlowRoot,
+                };
+            }
+        } else {
+            self.line_clamp = None;
+        }
         // floats and absolutely positioned boxes are block-level
         if self.float != Float::None
             || matches!(self.position, Position::Absolute | Position::Fixed)
@@ -3219,6 +3305,124 @@ impl ComputedStyle {
             if matches!(self.position, Position::Absolute | Position::Fixed) {
                 self.float = Float::None;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod layout_value_tests {
+    use super::*;
+
+    /// Apply declarations (a bad one is ignored, as in a sheet).
+    fn style(css: &str) -> ComputedStyle {
+        let u = UnitCtx {
+            font_size: 10.0,
+            root_font_size: 16.0,
+            vw: 800.0,
+            vh: 600.0,
+            x_height: 0.5,
+        };
+        let mut s = ComputedStyle::default();
+        for d in crate::parser::parse_inline_style(css) {
+            s.apply(&d.name, &d.value, &ComputedStyle::default(), &u);
+        }
+        s.finish();
+        s
+    }
+
+    #[test]
+    fn multi_column_values() {
+        let s = style("columns: 3 12em; column-rule: 2px solid red; column-fill: auto");
+        let c = s.column_style();
+        assert_eq!(
+            (c.count, c.width, c.fill_auto),
+            (Some(3), Some(120.0), true)
+        );
+        assert_eq!((c.rule_px(), c.rule_style), (2.0, BorderStyle::Solid));
+        assert_eq!(c.rule_color, CColor::Rgba(Color::rgb(255, 0, 0)));
+        let s = style(
+            "columns: auto 20px; column-span: all; break-inside: avoid; break-before: column",
+        );
+        let c = s.column_style();
+        assert_eq!((c.count, c.width), (None, Some(20.0)));
+        assert!(c.span_all && c.avoid_inside && c.break_before && !c.break_after);
+        for bad in [
+            "column-count: 0",
+            "column-count: 1.5",
+            "column-width: 10%",
+            "column-width: -1px",
+            "columns: 2 3",
+            "columns: 1px 2px",
+            "column-rule: solid solid",
+            "column-span: 2",
+        ] {
+            assert_eq!(style(bad).columns, None, "{bad}");
+        }
+        let s = style("column-count: 2; column-count: initial");
+        assert!(!s.column_style().is_container());
+    }
+
+    #[test]
+    fn used_columns_and_gap() {
+        let used = |css: &str| {
+            let s = style(css);
+            s.column_style().used(320.0, s.multicol_gap(320.0))
+        };
+        assert_eq!(used("column-count: 3"), (3, 96.0), "a normal gap is 1em");
+        assert_eq!(used("column-width: 150px; gap: 20px"), (2, 150.0));
+        assert_eq!(used("columns: 5 100px; column-gap: 10px"), (3, 100.0));
+        assert_eq!(used("columns: 2 100px; column-gap: 0"), (2, 160.0));
+        assert_eq!(used("column-width: 900px"), (1, 320.0));
+    }
+
+    #[test]
+    fn line_clamp_needs_a_vertical_webkit_box() {
+        let s = style("display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3");
+        assert_eq!((s.line_clamp, s.display), (Some(3), Display::FlowRoot));
+        let s = style(
+            "display: -webkit-inline-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1",
+        );
+        assert_eq!((s.line_clamp, s.display), (Some(1), Display::InlineBlock));
+        let s = style("display: block; -webkit-box-orient: vertical; -webkit-line-clamp: 3");
+        assert_eq!((s.line_clamp, s.display), (None, Display::Block));
+        let s = style("display: -webkit-box; -webkit-line-clamp: 3");
+        assert_eq!((s.line_clamp, s.display), (None, Display::Flex));
+        let s = style("display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 0");
+        assert_eq!(s.line_clamp, None);
+        assert_eq!(s.flex_direction, FlexDirection::Column);
+    }
+
+    #[test]
+    fn sticky_and_subgrid() {
+        assert_eq!(style("position: sticky").position, Position::Sticky);
+        let s = style(
+            "grid-template-columns: subgrid [a] [b c] repeat(2, [d] []) repeat(auto-fill, [e]) [z]; \
+             grid-template-rows: subgrid",
+        );
+        let g = s.grid_style();
+        assert_eq!(
+            g.template_rows.as_ref().unwrap().subgrid,
+            Some(Default::default())
+        );
+        let cols = g.template_columns.as_ref().unwrap();
+        assert!(cols.tracks.is_empty());
+        let names: Vec<String> = cols
+            .subgrid
+            .as_ref()
+            .unwrap()
+            .expand(9)
+            .iter()
+            .map(|n| n.join(" "))
+            .collect();
+        assert_eq!(names, ["a", "b c", "d", "", "d", "", "e", "e", "z"]);
+        for bad in [
+            "subgrid 10px",
+            "10px subgrid",
+            "subgrid repeat(auto-fill, [a]) repeat(auto-fill, [b])",
+            "subgrid repeat(0, [a])",
+        ] {
+            let s = style(&format!("grid-template-columns: {bad}"));
+            assert_eq!(s.grid_style().template_columns, None, "{bad}");
         }
     }
 }
