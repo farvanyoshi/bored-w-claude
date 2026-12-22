@@ -1,4 +1,4 @@
-//! The HTTP client: HTTP/2 where the server offers it (see [`crate::h2`])
+//! The HTTP client: HTTP/2 where the server offers it (see `h2.rs`)
 //! and HTTP/1.1 with keep-alive connections elsewhere, a cache
 //! ([`crate::cache`]), content codings, redirects, cookies, proxies
 //! (CONNECT tunnels and absolute-form requests), plus `data:`, `file:` and
