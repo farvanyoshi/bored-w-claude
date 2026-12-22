@@ -58,6 +58,9 @@ pub struct Font {
     pub ascender: i16,
     pub descender: i16,
     pub line_gap: i16,
+    /// The OS/2 table's `sTypoAscender` and `sTypoDescender` (the ascender
+    /// and descender when absent): the em box, for canvas baselines.
+    pub typo: (i16, i16),
     pub x_height: i16,
     pub cap_height: i16,
     /// `xAvgCharWidth` of the OS/2 table (0 when absent), in font units.
@@ -127,6 +130,7 @@ impl Font {
             ascender: i16_at(d, hhea + 4)?,
             descender: i16_at(d, hhea + 6)?,
             line_gap: i16_at(d, hhea + 8)?,
+            typo: (i16_at(d, hhea + 4)?, i16_at(d, hhea + 6)?),
             num_hmetrics: u16_at(d, hhea + 34)?,
             num_glyphs: u16_at(d, maxp + 4)?,
             x_height: 0,
@@ -155,6 +159,9 @@ impl Font {
             f.avg_char_width = i16_at(d, os2 + 2).unwrap_or(0);
             let fs_sel = u16_at(d, os2 + 62).unwrap_or(0);
             f.italic = f.italic || fs_sel & 1 != 0 || fs_sel & 0x200 != 0;
+            if let (Some(a), Some(b)) = (i16_at(d, os2 + 68), i16_at(d, os2 + 70)) {
+                f.typo = (a, b);
+            }
             // prefer typographic metrics when USE_TYPO_METRICS is set
             if fs_sel & 0x80 != 0 && len >= 78 {
                 f.ascender = i16_at(d, os2 + 68).unwrap_or(f.ascender);
