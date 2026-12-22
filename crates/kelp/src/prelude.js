@@ -108,9 +108,7 @@
     }
     if (n <= RUN) return a;
     let src = a;
-    // writes to existing elements never reach setters on Array.prototype
-    let dst = [];
-    for (let i = 0; i < n; i++) createDataProperty(dst, i, a[i]);
+    let dst = new Array_(n);
     for (let w = RUN; w < n; w *= 2) {
       for (let lo = 0; lo < n; lo += 2 * w) {
         const mid = min(lo + w, n);
@@ -140,10 +138,10 @@
     for (let i = 0; i < list.length; i++) {
       const v = list[i];
       if (v === undefined) undefs++;
-      else createDataProperty(vals, n++, v);
+      else vals[n++] = v;
     }
     const out = comparefn === undefined ? sortDefault(vals) : mergeSort(vals, comparefn);
-    for (let i = 0; i < undefs; i++) createDataProperty(out, n++, undefined);
+    for (let i = 0; i < undefs; i++) out[n++] = undefined;
     return out;
   }
 
@@ -341,7 +339,7 @@
       const items = [];
       let n = 0;
       for (let k = 0; k < len; k++) {
-        if (k in O) createDataProperty(items, n++, O[k]);
+        if (k in O) items[n++] = O[k];
       }
       const sorted = sortList(items, comparefn);
       let k = 0;
