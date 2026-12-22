@@ -11,11 +11,14 @@
 //!   encoders; [`tmux`] wraps escapes for tmux passthrough.
 //! * [`render`]: splits frames into cell-aligned tiles and re-encodes only
 //!   tiles whose pixels changed.
+//! * [`textmode`]: the page as characters, without a graphics protocol;
+//!   [`color`]: terminals with only 256 or 16 colours.
 //! * [`text`]: drawing plain terminal text (URL bar, status line, menus).
 //! * [`decode`]: Sixel / OSC 1337 / Kitty decoders and [`decode::VirtualScreen`],
 //!   a model terminal used by tests and the end-to-end harness.
 
 pub mod blocks;
+pub mod color;
 pub mod decode;
 pub mod input;
 pub mod iterm2;
@@ -25,6 +28,7 @@ pub mod probe;
 pub mod render;
 pub mod sixel;
 pub mod text;
+pub mod textmode;
 pub mod tmux;
 pub mod tty;
 pub mod width;
