@@ -104,3 +104,5 @@ jobs:
           git checkout -q FETCH_HEAD
       - name: No directory may lose passes
         run: cargo run --release -p kelp --bin test262 -- --root "$RUNNER_TEMP/test262" --baseline crates/kelp/test262/baseline.tsv
+      - name: Listed Intl tests pass
+        run: cargo run --release -p kelp --bin test262 -- --root "$RUNNER_TEMP/test262" --list crates/kelp/test262/intl402.txt
