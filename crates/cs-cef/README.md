@@ -13,6 +13,7 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 | `src/tab.rs` | `CefTab`: the `cs_api::Tab` implementation (navigation, input, zoom, find, hints, `eval_js`) |
 | `src/keys.rs` | terminal keys → Windows virtual-key codes (what CEF expects everywhere) |
 | `src/bridge.rs` | page ↔ shell channel over `console.debug` with a random token (hint targets, console results) |
+| `src/textmode.rs`, `src/textmode.js` | text mode (terminals without graphics): a script in the page sets text in a monospace font that fits the cells, makes it transparent and reports its place, colour and clipping. Not covered: text in frames from other origins, in open `<select>` popups, canvases and images stays pixels |
 
 ## Setup and gotchas
 
@@ -34,6 +35,7 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 - cellsurf's cargo feature `cef` (on by default) gates this crate.
 
 **Tests:** `cargo test -p cs-cef` (unit), and
-`CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e` (end to end: three
-tests drive Chromium, and they return early without the variable). CI
-has no CEF: it never builds this crate, and its e2e run skips those three.
+`CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e` (end to end: four
+tests drive Chromium, and they return early without the variable). CI's
+`chromium` job runs both. Without the CEF download,
+`cargo clippy -p cs-cef --features cef/dox` type-checks the crate.

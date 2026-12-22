@@ -22,6 +22,11 @@ of positioned `Fragment`s in CSS px.
 2. Positioned boxes are then laid out against their containing block and
    swapped in for their placeholders.
 
+**Text mode:** with `FontDb::on_grid` fonts a line is one terminal row
+high, whatever the font size (`inline::line_height`; more only where a
+large `line-height` centres the text), and letter spacing, word spacing
+and justification are ignored, so characters stay on the cell grid.
+
 **Form controls and fieldsets:** controls are replaced boxes sized like
 Chromium's (`block.rs` `control_size`: text input `size`, textarea
 `cols`/`rows`, select = widest option, checkbox/radio 13px on the baseline,

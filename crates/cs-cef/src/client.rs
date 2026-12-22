@@ -5,11 +5,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cef::*;
 use cs_api::{
     CursorShape, DialogKind, DialogRequest, DownloadInfo, Frame as CsFrame, LogLevel,
-    Rect as CsRect, TabEvent, Viewport,
+    Rect as CsRect, TabEvent, TextCells, TextRun, Viewport,
 };
 
 /// State shared between a tab and its CEF handlers (main thread only).
@@ -33,6 +34,17 @@ pub struct TabShared {
     pub next_dialog: u64,
     pub painted: bool,
     pub download_dir: std::path::PathBuf,
+    /// Zoom factor. Chromium keeps zoom per host, so it is applied again at
+    /// every navigation.
+    pub zoom: f32,
+    pub active: bool,
+    /// A navigation asked for before Chromium had created the browser.
+    pub pending_url: Option<String>,
+    /// The tab shows our error page for `url`.
+    pub error_page: bool,
+    /// Text mode: the grid, and the page's text.
+    pub text_cells: Option<TextCells>,
+    pub text: Arc<Vec<TextRun>>,
 }
 
 pub type Shared = Rc<RefCell<TabShared>>;
@@ -67,7 +79,20 @@ impl TabShared {
             next_dialog: 1,
             painted: false,
             download_dir,
+            zoom: 1.0,
+            active: true,
+            pending_url: None,
+            error_page: false,
+            text_cells: None,
+            text: Arc::default(),
         }
+    }
+
+    /// New text to show (text mode).
+    pub fn show_text(&mut self, runs: Vec<TextRun>) {
+        self.text = Arc::new(runs);
+        let all = self.frame.bounds();
+        self.damage.push(all);
     }
 
     /// Rebuild `frame` = `view` (+ popup) inside `r`.
@@ -92,6 +117,20 @@ impl TabShared {
 
 fn s(v: Option<&CefString>) -> String {
     v.map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// `dir/name`, or `dir/stem (n).ext` when that is taken: Chromium would
+/// overwrite the file.
+fn unused_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let first = dir.join(name);
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name, ""),
+    };
+    std::iter::once(first)
+        .chain((1..).map(|n| dir.join(format!("{stem} ({n}){ext}"))))
+        .find(|p| !p.exists())
+        .unwrap()
 }
 
 fn cursor_shape(t: CursorType) -> CursorShape {
@@ -254,13 +293,22 @@ wrap_display_handler! {
     }
 
     impl DisplayHandler {
-        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+        fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             let main = frame.map(|f| f.is_main() != 0).unwrap_or(true);
             if main {
-                let u = s(url);
-                let mut sh = self.shared.borrow_mut();
-                sh.url = u.clone();
-                sh.events.push(TabEvent::UrlChanged(u));
+                let shown = s(url);
+                let failed = crate::tab::failed_url(&shown);
+                let zoom = {
+                    let mut sh = self.shared.borrow_mut();
+                    sh.error_page = failed.is_some();
+                    let u = failed.unwrap_or(shown);
+                    sh.url = u.clone();
+                    sh.events.push(TabEvent::UrlChanged(u));
+                    sh.zoom
+                };
+                if let Some(h) = browser.and_then(|b| b.host()) {
+                    crate::tab::apply_zoom(&h, zoom);
+                }
             }
         }
 
@@ -287,6 +335,10 @@ wrap_display_handler! {
             let msg = s(message);
             let mut sh = self.shared.borrow_mut();
             if let Some(rest) = msg.strip_prefix(sh.token.as_str()) {
+                if let Some(runs) = crate::textmode::parse(rest) {
+                    sh.show_text(runs);
+                    return 1;
+                }
                 if let Some(ev) = crate::bridge::parse(rest) {
                     sh.events.push(ev);
                 }
@@ -336,6 +388,24 @@ wrap_load_handler! {
     }
 
     impl LoadHandler {
+        fn on_load_start(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _transition_type: TransitionType
+        ) {
+            let Some(f) = frame.filter(|f| f.is_main() != 0) else { return };
+            let script = {
+                let mut sh = self.shared.borrow_mut();
+                if sh.text_cells.is_none() {
+                    return;
+                }
+                sh.show_text(Vec::new());
+                crate::textmode::snippet(&sh.token, sh.text_cells)
+            };
+            f.execute_java_script(Some(&CefString::from(script.as_str())), Some(&CefString::from("cellsurf://text")), 1);
+        }
+
         fn on_loading_state_change(
             &self,
             _browser: Option<&mut Browser>,
@@ -405,8 +475,21 @@ wrap_life_span_handler! {
         }
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
-            if let Some(b) = browser {
-                self.shared.borrow_mut().browser = Some(b.clone());
+            let Some(b) = browser else { return };
+            let (zoom, active, pending) = {
+                let mut sh = self.shared.borrow_mut();
+                sh.browser = Some(b.clone());
+                (sh.zoom, sh.active, sh.pending_url.take())
+            };
+            // what the shell asked for before the browser existed
+            if let Some(h) = b.host() {
+                crate::tab::apply_zoom(&h, zoom);
+                if !active {
+                    h.was_hidden(1);
+                }
+            }
+            if let (Some(url), Some(f)) = (pending, b.main_frame()) {
+                f.load_url(Some(&CefString::from(url.as_str())));
             }
         }
 
@@ -567,7 +650,7 @@ wrap_download_handler! {
             if name.is_empty() {
                 name = "download".into();
             }
-            let path = dir.join(name);
+            let path = unused_path(&dir, &name);
             cb.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), 0);
             1
         }
@@ -632,4 +715,21 @@ pub fn make_client(shared: &Shared) -> Client {
         OsrRequestHandler::new(shared.clone()),
         OsrDownloadHandler::new(shared.clone()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unused_path;
+
+    #[test]
+    fn downloads_do_not_overwrite() {
+        let dir = std::env::temp_dir().join(format!("cs-cef-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for want in ["a.tar.gz", "a.tar (1).gz", "a.tar (2).gz"] {
+            let p = unused_path(&dir, "a.tar.gz");
+            assert_eq!(p, dir.join(want));
+            std::fs::write(p, "").unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

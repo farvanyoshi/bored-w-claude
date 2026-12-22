@@ -17,10 +17,12 @@ use std::time::Instant;
 pub mod frame;
 pub mod geom;
 pub mod input;
+pub mod text;
 
 pub use frame::Frame;
 pub use geom::{Point, Rect, Size};
 pub use input::{Key, KeyInput, Modifiers, MouseButton, MouseInput, MouseKind};
+pub use text::{TextCells, TextRun};
 
 /// Size of the graphics viewport in *device* (terminal) pixels plus the
 /// device-pixel ratio: how many terminal pixels one CSS pixel covers.
@@ -256,6 +258,15 @@ pub trait Tab {
     /// Rectangles of [`Tab::frame`] that changed since the last call.
     fn take_damage(&mut self) -> Vec<Rect>;
     fn poll_events(&mut self) -> Vec<TabEvent>;
+
+    /// Turn text mode on or off (see [`text`]): lay text out on this cell
+    /// grid, keep it out of [`Tab::frame`] and report it in
+    /// [`Tab::text_runs`]. A change of the runs is reported as damage.
+    fn set_text_cells(&mut self, _cells: Option<TextCells>) {}
+    /// The visible text in text mode, in painting order.
+    fn text_runs(&self) -> std::sync::Arc<Vec<TextRun>> {
+        std::sync::Arc::default()
+    }
 
     /// Begin closing; the tab must not be used afterwards.
     fn close(&mut self);

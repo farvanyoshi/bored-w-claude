@@ -23,6 +23,7 @@ mod client;
 mod engine;
 mod keys;
 mod tab;
+mod textmode;
 
 pub use engine::{CefEngine, CefOptions};
 

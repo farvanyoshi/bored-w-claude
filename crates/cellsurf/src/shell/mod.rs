@@ -6,6 +6,7 @@ mod hints;
 mod lineedit;
 pub mod overlay;
 pub mod store;
+mod view;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -15,9 +16,10 @@ use cs_api::{
     KeyInput, LogLevel, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent,
     Viewport,
 };
+use cs_term::color::ColorDepth;
 use cs_term::input::Event;
 use cs_term::mouse::{TermButton, TermMouse, TermMouseKind};
-use cs_term::render::{RenderConfig, Renderer};
+use cs_term::render::RenderConfig;
 use cs_term::text::{self, Style};
 use cs_term::width::{str_width, truncate};
 
@@ -26,6 +28,7 @@ use crate::session::{Session, SessionEvent};
 use lineedit::{EditResult, LineEdit};
 use overlay::{theme, CellRect, Hit, Line, Overlay};
 use store::{Bookmarks, Config, History};
+use view::PageView;
 
 /// Rows used by the chrome above and below the page viewport.
 const TOP_ROWS: u32 = 2;
@@ -176,7 +179,8 @@ pub struct Shell {
     tabs: Vec<TabEntry>,
     active: usize,
     closed: Vec<(String, &'static str)>,
-    renderer: Renderer,
+    renderer: PageView,
+    colors: ColorDepth,
     vp: RenderConfig,
     scale_override: Option<f32>,
     insert: bool,
@@ -294,10 +298,18 @@ impl Shell {
         opts: ShellOptions,
     ) -> Shell {
         let vp = session.viewport(TOP_ROWS, BOTTOM_ROWS);
-        let renderer = Renderer::new(vp.clone());
+        let config = Config::load();
+        let colors = config
+            .get("colors")
+            .and_then(ColorDepth::parse)
+            .unwrap_or_else(|| {
+                let env = |k| std::env::var(k).unwrap_or_default();
+                let named = session.caps.version.is_some();
+                ColorDepth::detect(&env("TERM"), &env("COLORTERM"), named)
+            });
+        let renderer = PageView::new(vp.clone(), colors);
         session.set_graphics_teardown(&renderer.teardown_bytes());
         let bookmarks = Bookmarks::load();
-        let config = Config::load();
         let default_engine = engine.name().to_string();
         let mut shell = Shell {
             session,
@@ -308,6 +320,7 @@ impl Shell {
             active: 0,
             closed: Vec::new(),
             renderer,
+            colors,
             vp,
             scale_override: opts.scale,
             insert: false,
@@ -402,6 +415,7 @@ impl Shell {
         match self.engines[idx].create_tab(url, vp) {
             Ok(mut tab) => {
                 tab.set_zoom(self.default_zoom);
+                tab.set_text_cells(self.renderer.text_cells());
                 let entry = TabEntry::new(tab, url, self.default_zoom);
                 let at = if self.tabs.is_empty() {
                     0
@@ -578,12 +592,13 @@ impl Shell {
             self.session.write(&old);
         }
         self.vp = self.session.viewport(TOP_ROWS, BOTTOM_ROWS);
-        self.renderer = Renderer::new(self.vp.clone());
+        self.renderer = PageView::new(self.vp.clone(), self.colors);
         self.session
             .set_graphics_teardown(&self.renderer.teardown_bytes());
         let vp = self.viewport();
         for t in self.tabs.iter_mut() {
             t.tab.resize(vp);
+            t.tab.set_text_cells(self.renderer.text_cells());
         }
         self.full_redraw = true;
         self.hints = None;
@@ -1826,6 +1841,7 @@ impl Shell {
             return;
         }
         let (col, row, vx, vy) = self.session.mouse_position(&m, &self.vp);
+        let (vx, vy) = self.renderer.mouse(vx, vy);
         let in_viewport = m.kind != TermMouseKind::Leave
             && row >= self.vp.origin_row
             && row < self.vp.origin_row + self.vp.rows;
@@ -2081,10 +2097,8 @@ impl Shell {
             }
         }
         let damage = std::mem::take(&mut self.damage);
-        let stats = {
-            let frame = self.tabs[self.active].tab.frame();
-            self.renderer.render(&frame, &damage, &mut out)
-        };
+        let tab = &self.tabs[self.active].tab;
+        let stats = self.renderer.render(tab.as_ref(), &damage, &mut out);
         if self.show_stats && stats.tiles_encoded > 0 {
             self.last_stats = format!(
                 "{} tiles {}KiB {:.1}ms  ",
@@ -2122,7 +2136,7 @@ impl Shell {
             self.title_sent = title;
         }
         out.extend_from_slice(b"\x1b[?2026l");
-        self.session.write(&out);
+        self.session.write(&self.colors.convert(out));
         self.last_frame = Instant::now();
     }
 

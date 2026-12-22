@@ -10,6 +10,8 @@
 | `src/sixel.rs` | Sixel encoder (fixed 256-colour palette, optional Bayer dither, RLE) |
 | `src/iterm2.rs` | iTerm2 OSC 1337 inline PNG tiles |
 | `src/blocks.rs` | `▀` half-block fallback with 24-bit colour |
+| `src/textmode.rs` | the page without a graphics protocol: the engine's `TextRun`s as real characters over half blocks, writing only cells that changed |
+| `src/color.rs` | terminals without 24-bit colour: detection (`TERM`, `COLORTERM`, an XTVERSION answer), the nearest of 256 or 16 colours, rewriting finished output |
 | `src/tmux.rs` | DCS passthrough wrapping |
 | `src/render.rs` | cell-aligned tiles, hashing, re-encoding only changed tiles in parallel, overlay restore, `teardown` |
 | `src/text.rs`, `src/width.rs` | terminal text for the chrome (`safe_text` turns control characters from pages into spaces and drops bidirectional controls); character cell widths |
