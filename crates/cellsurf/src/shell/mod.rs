@@ -41,6 +41,8 @@ pub struct ShellOptions {
     pub zoom: f32,
     pub scale: Option<f32>,
     pub homepage: String,
+    /// A problem to show at the start.
+    pub notice: Option<String>,
 }
 
 struct TabEntry {
@@ -352,6 +354,9 @@ impl Shell {
         };
         let url = opts.start_url.unwrap_or_else(|| shell.home_url());
         shell.open_tab(&url, None, true);
+        if let Some(n) = opts.notice {
+            shell.flash_error(n);
+        }
         shell
     }
 

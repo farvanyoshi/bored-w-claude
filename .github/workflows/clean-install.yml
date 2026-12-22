@@ -1,0 +1,63 @@
+# The program people install, on machines that have never seen Chromium: it
+# opens a page in both engines, downloading Chromium on the way. Only when
+# something it depends on changes: macOS minutes are expensive.
+name: Clean install
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/clean-install.yml
+      - tools/clean-check.sh
+      - crates/cs-cef/**
+      - crates/cellsurf/src/chromium.rs
+      - crates/cellsurf/src/main.rs
+      - crates/cs-codec/src/bzip2.rs
+      - crates/cs-codec/src/tar.rs
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: clean-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-build:
+    name: build (Linux)
+    runs-on: ubuntu-22.04 # an old glibc, so that the program runs on newer ones
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cellsurf-linux
+          path: target/release/cellsurf
+          retention-days: 1
+
+  linux:
+    name: clean Linux
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cellsurf-linux
+      # what a person who downloaded it with curl has
+      - run: apt-get update -q && apt-get install -y -q ca-certificates
+      - run: chmod +x cellsurf && tools/clean-check.sh ./cellsurf
+
+  macos:
+    name: clean macOS
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build --release
+      - run: tools/clean-check.sh target/release/cellsurf

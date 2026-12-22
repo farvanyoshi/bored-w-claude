@@ -1,6 +1,8 @@
 //! cellsurf — a mouse-aware terminal web browser.
 
 mod args;
+#[cfg(feature = "cef")]
+mod chromium;
 mod demo;
 mod paths;
 mod session;
@@ -24,7 +26,7 @@ fn main() {
     // Chromium re-executes this binary for its renderer/GPU/utility
     // processes; those must not run any of our code.
     #[cfg(feature = "cef")]
-    if let Some(code) = cs_cef::run_subprocess_if_needed() {
+    if let Some(code) = cs_cef::run_subprocess_if_needed(&paths::chromium_dir()) {
         std::process::exit(code);
     }
 
@@ -42,6 +44,15 @@ fn main() {
     cs_mem::set_limit(cs_mem::DEFAULT_LIMIT);
     if let Some(m) = args.memory_limit {
         set_memory_limit(m);
+    }
+
+    #[cfg(feature = "cef")]
+    if args.install_chromium {
+        if let Err(e) = chromium::prepare(&|m| eprintln!("{m}")) {
+            eprintln!("cellsurf: {e}");
+            std::process::exit(1);
+        }
+        return;
     }
 
     if args.demo {
@@ -87,6 +98,13 @@ fn main() {
             None
         };
         let say = |m: &str| paths::report(&real_stderr, m);
+        #[cfg(feature = "cef")]
+        if engine_name(&args) == "cef" {
+            if let Err(e) = chromium::prepare(&say) {
+                say(&format!("cellsurf: {e}"));
+                std::process::exit(1);
+            }
+        }
         let mut engine = match make_engine(&args, Arc::new(|| {})) {
             Ok(e) => e,
             Err(e) => {
@@ -157,6 +175,20 @@ fn main() {
     if config.flag("javascript") == Some(false) {
         args.no_js = true;
     }
+    #[allow(unused_mut)]
+    let mut notice = None;
+    #[cfg(feature = "cef")]
+    if engine_name(&args) == "cef" {
+        if let Err(e) = chromium::prepare(&|m| paths::report(&real_stderr, m)) {
+            paths::report(&real_stderr, &format!("cellsurf: {e}"));
+            // asked for by name: no substitute
+            if args.engine.is_some() {
+                std::process::exit(1);
+            }
+            args.engine = Some("native".into());
+            notice = Some("no Chromium: using the native engine (quit to read why)".to_string());
+        }
+    }
     let session = start_session(&args);
     let waker: cs_api::Waker = Arc::new(cs_term::tty::wake);
     let engine = match make_engine(&args, waker.clone()) {
@@ -176,6 +208,7 @@ fn main() {
             .map_or(1.0, shell::zoom_factor),
         scale: (args.scale != 1.0).then_some(args.scale),
         homepage: config.get("homepage").unwrap_or("start").to_string(),
+        notice,
     };
     let args2 = args.clone();
     let make = Box::new(move |name: &str| {
@@ -224,6 +257,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
             });
             let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile);
             let opts = cs_cef::CefOptions {
+                chromium_dir: chromium::ready()?,
                 profile_dir: profile,
                 log_file: paths::data_dir().join("cef.log"),
                 fps: args.fps,

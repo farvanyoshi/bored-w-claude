@@ -12,6 +12,14 @@ pub fn data_dir() -> PathBuf {
     home.join(".cellsurf")
 }
 
+/// Where Chromium is installed.
+#[cfg(feature = "cef")]
+pub fn chromium_dir() -> PathBuf {
+    std::env::var_os("CELLSURF_CHROMIUM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir().join("chromium"))
+}
+
 pub fn download_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)

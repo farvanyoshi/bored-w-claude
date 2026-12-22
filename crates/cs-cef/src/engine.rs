@@ -18,6 +18,8 @@ use crate::tab::{new_shared, CefTab};
 /// Engine configuration.
 #[derive(Clone)]
 pub struct CefOptions {
+    /// Where Chromium is, as [`crate::installed`] returned it.
+    pub chromium_dir: PathBuf,
     /// Chromium profile directory (cookies, cache, local storage).
     pub profile_dir: PathBuf,
     /// Chromium's own log file.
@@ -49,6 +51,9 @@ impl CefEngine {
     /// Initialize CEF. Must be called once, in the browser process, after
     /// [`crate::run_subprocess_if_needed`] returned `None`.
     pub fn new(opts: CefOptions, waker: Waker) -> Result<CefEngine, String> {
+        crate::load(&opts.chromium_dir)?;
+        #[cfg(target_os = "macos")]
+        crate::macos::set_up_application();
         let _ = std::fs::create_dir_all(&opts.profile_dir);
         if let Some(parent) = opts.log_file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -68,6 +73,7 @@ impl CefEngine {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         let profile = opts.profile_dir.to_string_lossy().into_owned();
+        let chromium = opts.chromium_dir.to_string_lossy().into_owned();
         let log = opts.log_file.to_string_lossy().into_owned();
         let settings = Settings {
             no_sandbox: 1,
@@ -84,6 +90,14 @@ impl CefEngine {
             disable_signal_handlers: 1,
             background_color: 0xFFFF_FFFF,
             user_agent: CefString::from(opts.user_agent.as_deref().unwrap_or("")),
+            #[cfg(target_os = "linux")]
+            resources_dir_path: CefString::from(chromium.as_str()),
+            #[cfg(target_os = "linux")]
+            locales_dir_path: CefString::from(format!("{chromium}/locales").as_str()),
+            #[cfg(target_os = "macos")]
+            framework_dir_path: CefString::from(
+                format!("{chromium}/Chromium Embedded Framework.framework").as_str(),
+            ),
             ..Default::default()
         };
         let args = cef::args::Args::new();

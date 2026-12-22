@@ -5,6 +5,7 @@
 //! * [`inflate`] — RFC 1951 DEFLATE decoder (stored/fixed/dynamic blocks)
 //! * [`deflate`] — RFC 1951 encoder: LZ77 hash chains + dynamic Huffman
 //! * [`zlib`], [`gzip`] — RFC 1950 / RFC 1952 container formats
+//! * [`bzip2`], [`tar`], [`sha256`] — unpack and check the Chromium download
 //! * [`png`] — PNG decoder (all color types, bit depths, Adam7) and encoder
 //! * [`jpeg`] — baseline + progressive JPEG decoder
 //! * [`gif`] — GIF decoder (LZW, transparency, interlace, animation)
@@ -17,6 +18,7 @@ pub mod adler32;
 pub mod base64;
 pub mod bits;
 pub mod bmp;
+pub mod bzip2;
 pub mod crc32;
 pub mod deflate;
 pub mod gif;
@@ -25,6 +27,8 @@ pub mod huffman;
 pub mod inflate;
 pub mod jpeg;
 pub mod png;
+pub mod sha256;
+pub mod tar;
 pub mod webp;
 pub mod zlib;
 

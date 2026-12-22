@@ -28,6 +28,8 @@ pub struct Args {
     pub headless: Option<bool>,
     pub verbose: bool,
     pub no_js: bool,
+    #[cfg(feature = "cef")]
+    pub install_chromium: bool,
 }
 
 pub const USAGE: &str = "\
@@ -49,6 +51,8 @@ usage: cellsurf [OPTIONS] [URL]
   --profile DIR              Chromium profile directory
   --temp-profile             throw-away profile (deleted on exit)
   --no-js                    don't run page JavaScript (native engine)
+  --install-chromium         download the Chromium engine now and exit (it is
+                             otherwise downloaded when it is first used)
   --headless / --no-headless force/forbid Chromium's headless display mode
   --dump-png FILE            render URL headlessly to a PNG and exit
   --dump-console FILE        also (or only) write its console messages, one per line
@@ -92,6 +96,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         headless: None,
         verbose: false,
         no_js: false,
+        #[cfg(feature = "cef")]
+        install_chromium: false,
     };
     let mut it = argv.peekable();
     while let Some(arg) = it.next() {
@@ -142,6 +148,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                     .map_err(|_| "--wait expects milliseconds")?
             }
             "--temp-profile" => a.temp_profile = true,
+            #[cfg(feature = "cef")]
+            "--install-chromium" => a.install_chromium = true,
             "--no-js" => a.no_js = true,
             "--profile" => a.profile = Some(val("--profile")?),
             "--headless" => a.headless = Some(true),
