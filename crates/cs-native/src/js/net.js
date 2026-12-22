@@ -439,7 +439,8 @@ function installNet(N, G, D) {
       if (init.mode !== undefined) s.mode = oneOf(init.mode, ["cors", "no-cors", "same-origin"], "RequestMode");
       if (init.credentials !== undefined) s.credentials = oneOf(init.credentials, ["omit", "same-origin", "include"], "RequestCredentials");
       if (init.redirect !== undefined) s.redirect = oneOf(init.redirect, ["follow", "error", "manual"], "RequestRedirect");
-      if (init.cache !== undefined) s.cache = String(init.cache);
+      if (init.cache !== undefined) s.cache = oneOf(init.cache, ["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"], "RequestCache");
+      if (s.cache === "only-if-cached" && s.mode !== "same-origin") throw new TypeError("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
       if (init.referrer !== undefined) s.referrer = String(init.referrer);
       if (init.referrerPolicy !== undefined) s.referrerPolicy = String(init.referrerPolicy);
       if (init.integrity !== undefined) s.integrity = String(init.integrity);
@@ -546,7 +547,7 @@ function installNet(N, G, D) {
   const requestDescriptor = (s, bin) => {
     const flat = [];
     for (const [k, v] of s.headers[I].list) flat.push(k, v);
-    return [s.method, s.url, flat, bin, s.mode, s.credentials, s.redirect];
+    return [s.method, s.url, flat, bin, s.mode, s.credentials, s.redirect, s.cache];
   };
   const startRequest = (s, bin, done) => {
     const id = N.fetchStart(requestDescriptor(s, bin));
