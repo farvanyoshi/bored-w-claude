@@ -36,6 +36,10 @@ cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 --baseline cr
 Other options: `--jobs N`, `--timeout SECS`, `--json FILE` (every result),
 and `KELP_TEST262=DIR` in place of `--root`.
 
+`intl402` (the `Intl` tests) is separate: `--list test262/intl402.txt` runs
+exactly the listed files and fails unless all pass, so it doesn't change the
+totals above. Add files to the list as more of `Intl` works.
+
 ## Why tests fail
 
 ```bash

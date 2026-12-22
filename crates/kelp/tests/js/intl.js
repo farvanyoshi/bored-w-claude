@@ -30,7 +30,7 @@ test("NumberFormat", () => {
   eq([NaN, -Infinity].map((x) => nf({}, x)), ["NaN", "-∞"]);
   eq(new Intl.NumberFormat().formatToParts(-1234.5).map((p) => p.type),
     ["minusSign", "integer", "group", "integer", "decimal", "fraction"]);
-  eq(Intl.NumberFormat("de-DE").resolvedOptions().locale, "en-US");
+  eq(Intl.NumberFormat("xx-YY").resolvedOptions().locale, "en-US");
   eq([1, 2].map(new Intl.NumberFormat().format), ["1", "2"]);
   throws(TypeError, () => new Intl.NumberFormat("en", { style: "currency" }));
   throws(RangeError, () => new Intl.NumberFormat("en", { style: "unit", unit: "parsec" }));
@@ -131,10 +131,52 @@ test("IANA time zones", () => {
   throws(RangeError, () => new Intl.DateTimeFormat("en", { timeZone: "/etc/localtime" }));
 });
 
+const locales = (tag, o, x = 1234567.5) => new Intl.NumberFormat(tag, o).format(x);
+const day = (tag, o) => new Intl.DateTimeFormat(tag, { timeZone: "UTC", ...o }).format(at);
+
+test("other locales: numbers", () => {
+  eq(locales("de-DE"), "1.234.567,5");
+  eq(locales("es-ES", {}, 1234), "1234");
+  eq(locales("en-IN"), "12,34,567.5");
+  eq(locales("sv-SE", {}, -1), "\u22121");
+  eq(locales("de-DE", { style: "currency", currency: "EUR" }, -2), "-2,00\u00a0€");
+  eq(locales("ja-JP", { notation: "compact" }, 12345), "1.2万");
+  eq(locales("de-AT", { notation: "compact", compactDisplay: "long" }, 2e6), "2 Millionen");
+  eq((0.5).toLocaleString("fr-FR", { style: "percent" }), "50\u00a0%");
+  eq(new Intl.NumberFormat("de-DE-u-nu-latn").resolvedOptions().locale, "de-DE");
+});
+
+test("other locales: dates", () => {
+  eq(day("de-DE", { dateStyle: "full" }), "Freitag, 5. Januar 2024");
+  eq(day("fr-FR", { year: "numeric", month: "long", day: "numeric" }), "5 janvier 2024");
+  eq(day("ru-RU", { month: "long" }), "январь");
+  eq(day("ru-RU", { month: "long", day: "numeric" }), "5 января");
+  eq(day("ja-JP", { dateStyle: "long" }), "2024年1月5日");
+  eq(day("en-GB", { timeStyle: "medium" }), "14:03:09");
+  eq(at.toLocaleDateString("de-DE", { timeZone: "UTC" }), "5.1.2024");
+  eq(day("pt-BR", { dateStyle: "short", timeStyle: "short" }), "05/01/2024, 14:03");
+});
+
+test("other locales: plurals, relative times, lists, sorting", () => {
+  const select = (l, type) => [0, 1, 2, 5, 21].map((n) => new Intl.PluralRules(l, { type }).select(n)).join();
+  eq(select("ru"), "many,one,few,many,one");
+  eq(select("fr"), "one,one,other,other,other");
+  eq(select("ja"), "other,other,other,other,other");
+  eq(select("ar"), "zero,one,two,few,many");
+  eq(new Intl.RelativeTimeFormat("de").format(-3, "day"), "vor 3 Tagen");
+  eq(new Intl.RelativeTimeFormat("fr", { numeric: "auto" }).format(1, "day"), "demain");
+  eq(new Intl.ListFormat("de").format(["a", "b", "c"]), "a, b und c");
+  eq(new Intl.ListFormat("es").format(["agua", "hielo", "iglesia"]), "agua, hielo e iglesia");
+  const sort = (l) => ["ö", "z", "o", "p"].sort(new Intl.Collator(l).compare).join("");
+  eq([sort("de"), sort("sv")], ["oöpz", "opzö"]);
+  eq(["b", "ß", "st", "sr"].sort((a, b) => a.localeCompare(b)), ["b", "sr", "ß", "st"]);
+});
+
+// Last: it replaces `Intl`.
 test("namespace", () => {
   eq(Intl.getCanonicalLocales(["EN-us", "zh-hant-tw"]), ["en-US", "zh-Hant-TW"]);
   throws(RangeError, () => Intl.getCanonicalLocales("en_US"));
-  eq(Intl.NumberFormat.supportedLocalesOf(["fr", "en-GB"]), ["en-GB"]);
+  eq(Intl.NumberFormat.supportedLocalesOf(["fr", "xx", "en-GB"]), ["fr", "en-GB"]);
   eq(Object.prototype.toString.call(Intl), "[object Intl]");
   eq(Object.keys(globalThis).includes("Intl"), false);
   ok(String(Intl.ListFormat).includes("native code") || String(Intl.ListFormat).startsWith("class"));

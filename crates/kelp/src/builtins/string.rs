@@ -696,7 +696,7 @@ fn locale_compare(vm: &mut Vm, c: &Call) -> JsResult {
         let args = [Value::Str(a), Value::Str(b), c.arg(1), c.arg(2)];
         return super::intl::delegate(vm, "compare", &args);
     }
-    let ord = super::intl::collate(a.units(), b.units(), false, 3, false, false);
+    let ord = super::intl::collate(a.units(), b.units(), false, 3, false, false, "");
     Ok(Value::Num(f64::from(ord as i8)))
 }
 

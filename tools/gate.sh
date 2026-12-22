@@ -29,6 +29,8 @@ step "test262 baseline"
 [ -d "$TEST262/test" ] || { echo "no test262 checkout at $TEST262"; exit 1; }
 cargo run --release -p kelp --bin test262 -- --root "$TEST262" \
     --baseline crates/kelp/test262/baseline.tsv
+cargo run --release -p kelp --bin test262 -- --root "$TEST262" \
+    --list crates/kelp/test262/intl402.txt
 
 step "all checks passed"
 if [ "${1:-}" = "--push" ]; then
