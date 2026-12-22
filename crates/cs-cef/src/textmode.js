@@ -311,7 +311,7 @@
           if (y > r.top && y < r.bottom) {
             put(o, e, t, left, y, t.length * step, 0, e.value ? '' : grey);
             if (at >= i && (at < i + n || (at === i + n && !more))) {
-              caret(e.value ? t : '', at - i, left + (at - i) * step, y);
+              caret(t, at - i, left + (at - i) * step, y);
             }
           }
           y += ch;
@@ -328,7 +328,7 @@
       put(o, e, text, left, mid, cols * step, 4, v ? '' : grey);
       const at = caretAt() - from;
       if (focused && at >= 0 && at <= cols) {
-        caret(v.slice(from), at, left + Math.min(at, cols - 1) * step, mid);
+        caret(text, at, left + Math.min(at, cols - 1) * step, mid);
       }
     } else if (/^(submit|button|reset|file)$/.test(type)) {
       const t = type === 'file' ? 'Choose file' : e.value || { submit: 'Submit', reset: 'Reset' }[type] || '';
