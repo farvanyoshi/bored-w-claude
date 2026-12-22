@@ -62,7 +62,7 @@ pub fn client_config() -> Arc<rustls::ClientConfig> {
                 .expect("TLS protocol versions")
                 .with_root_certificates(roots)
                 .with_no_client_auth();
-            cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+            cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
             Arc::new(cfg)
         })
         .clone()
