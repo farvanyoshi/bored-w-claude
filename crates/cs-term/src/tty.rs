@@ -289,8 +289,65 @@ pub fn poll_fds(fds: &mut [libc::pollfd], timeout: Option<Duration>) -> i32 {
         None => -1,
         Some(d) => d.as_millis().min(i32::MAX as u128) as i32,
     };
+    #[cfg(target_os = "macos")]
+    if fds.iter().all(|f| (0..1024).contains(&f.fd)) {
+        return select_fds(fds, ms);
+    }
     let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
     r.max(0)
+}
+
+/// poll(2) in terms of select(2): on macOS, poll fails for /dev/tty. The
+/// descriptors must be below `FD_SETSIZE`.
+#[cfg(target_os = "macos")]
+fn select_fds(fds: &mut [libc::pollfd], ms: i32) -> i32 {
+    // SAFETY: the sets are initialized by FD_ZERO, the descriptors in range,
+    // and every pointer is to a local.
+    unsafe {
+        let mut read: libc::fd_set = std::mem::zeroed();
+        let mut write: libc::fd_set = std::mem::zeroed();
+        libc::FD_ZERO(&mut read);
+        libc::FD_ZERO(&mut write);
+        let mut top = 0;
+        for f in fds.iter_mut() {
+            f.revents = 0;
+            top = top.max(f.fd + 1);
+            if f.events & libc::POLLIN != 0 {
+                libc::FD_SET(f.fd, &mut read);
+            }
+            if f.events & libc::POLLOUT != 0 {
+                libc::FD_SET(f.fd, &mut write);
+            }
+        }
+        let mut tv = libc::timeval {
+            tv_sec: (ms / 1000).into(),
+            tv_usec: ms % 1000 * 1000,
+        };
+        let timeout = if ms < 0 {
+            std::ptr::null_mut()
+        } else {
+            &raw mut tv
+        };
+        if libc::select(top, &mut read, &mut write, std::ptr::null_mut(), timeout) <= 0 {
+            return 0;
+        }
+        let mut ready = 0;
+        for f in fds.iter_mut() {
+            if libc::FD_ISSET(f.fd, &read) {
+                f.revents |= libc::POLLIN;
+                // readable with nothing to read: the other end is gone
+                let mut n: libc::c_int = 0;
+                if libc::ioctl(f.fd, libc::FIONREAD, &mut n) != 0 || n == 0 {
+                    f.revents |= libc::POLLHUP;
+                }
+            }
+            if libc::FD_ISSET(f.fd, &write) {
+                f.revents |= libc::POLLOUT;
+            }
+            ready += i32::from(f.revents != 0);
+        }
+        ready
+    }
 }
 
 extern "C" fn on_signal(sig: libc::c_int) {

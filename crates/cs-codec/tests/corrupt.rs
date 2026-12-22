@@ -68,7 +68,7 @@ fn mutate(data: &[u8], rng: &mut Rng) -> Vec<u8> {
 fn mutated_fixtures_never_panic() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/codec");
     let words = fs::read(dir.join("words.br")).unwrap();
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| {
@@ -130,6 +130,20 @@ fn mutated_fixtures_never_panic() {
         let r = catch_unwind(|| cs_codec::brotli::decompress_limited(&bad, 1 << 24).is_ok());
         if r.is_err() {
             failures.push(format!("brotli stream round {round}"));
+        }
+    }
+    let archive = fs::read(dir.join("pax.tar.bz2")).unwrap();
+    let tar = cs_codec::bzip2::decompress(&archive).unwrap();
+    for round in 0..rounds {
+        let (bad, bad_tar) = (mutate(&archive, &mut rng), mutate(&tar, &mut rng));
+        cases += 1;
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            let _ = cs_codec::bzip2::decompress(&bad);
+            let mut t = cs_codec::tar::Archive::new(&bad_tar[..]);
+            while let Ok(Some(_)) = t.next_entry() {}
+        }));
+        if r.is_err() {
+            failures.push(format!("archive round {round}"));
         }
     }
     assert!(

@@ -71,6 +71,14 @@ pub fn prepare_data_dir() {
     }
 }
 
+/// Where Chromium is installed.
+#[cfg(feature = "cef")]
+pub fn chromium_dir() -> PathBuf {
+    std::env::var_os("CELLSURF_CHROMIUM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir().join("chromium"))
+}
+
 pub fn download_dir() -> PathBuf {
     home().join("Downloads")
 }
@@ -79,6 +87,8 @@ pub fn download_dir() -> PathBuf {
 #[cfg(target_os = "linux")]
 pub fn writable(args: &crate::args::Args) -> Vec<PathBuf> {
     let mut dirs = vec![data_dir(), download_dir(), std::env::temp_dir()];
+    #[cfg(feature = "cef")]
+    dirs.push(chromium_dir());
     dirs.extend(args.profile.as_ref().map(PathBuf::from));
     for d in &dirs {
         let _ = std::fs::create_dir_all(d);
@@ -88,12 +98,21 @@ pub fn writable(args: &crate::args::Args) -> Vec<PathBuf> {
         &args.dump_console,
         &args.dump_boxes,
         &args.dump_text,
+        &args.dump_layout,
     ];
     dirs.extend(files.into_iter().flatten().map(|f| {
         let dir = Path::new(f).parent().unwrap_or(Path::new("/"));
         Path::new(".").join(dir)
     }));
     dirs
+}
+
+/// `path` as people write it: `~` for the home directory.
+pub fn tidy(path: &str) -> String {
+    match Path::new(path).strip_prefix(home()) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.to_string(),
+    }
 }
 
 /// Is the Chromium profile at `dir` locked by a running process?

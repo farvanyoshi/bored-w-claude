@@ -1,0 +1,72 @@
+# The program people install, on machines that have never seen Chromium: it
+# opens a page in both engines, downloading Chromium on the way. Only when
+# something it depends on changes: macOS minutes are expensive.
+name: Clean install
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/clean-install.yml
+      - tools/clean-check.sh
+      - crates/cs-cef/**
+      - crates/cellsurf/src/chromium.rs
+      - crates/cellsurf/src/main.rs
+      - crates/cs-codec/src/bzip2.rs
+      - crates/cs-codec/src/tar.rs
+      - crates/cs-term/src/tty.rs
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: clean-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: clean Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }} # an old glibc, so that the program runs on newer ones
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build --release
+      - name: Bare containers of several distributions
+        run: |
+          check() {
+            echo "== $1"; docker run --rm -v "$PWD:/src:ro" "$1" bash -c "$2 /src/tools/clean-check.sh /src/target/release/cellsurf"
+          }
+          # Debian's images have no certificates; a person with curl does
+          certs='apt-get update -q && apt-get install -y -q ca-certificates &&'
+          check ubuntu:24.04 "$certs"
+          check debian:12 "$certs"
+
+  macos:
+    name: clean macOS
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build --release
+      - run: tools/clean-check.sh target/release/cellsurf
+      - name: End-to-end tests, the Chromium ones included
+        timeout-minutes: 12
+        run: |
+          cargo run --release -- --install-chromium
+          cargo test --release -p cellsurf --test e2e
+        env:
+          CELLSURF_E2E_CEF: 1

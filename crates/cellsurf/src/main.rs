@@ -1,6 +1,8 @@
 //! cellsurf — a mouse-aware terminal web browser.
 
 mod args;
+#[cfg(feature = "cef")]
+mod chromium;
 #[cfg(target_os = "linux")]
 mod confine;
 mod demo;
@@ -26,7 +28,7 @@ fn main() {
     // Chromium re-executes this binary for its renderer/GPU/utility
     // processes; those must not run any of our code.
     #[cfg(feature = "cef")]
-    if let Some(code) = cs_cef::run_subprocess_if_needed() {
+    if let Some(code) = cs_cef::run_subprocess_if_needed(&paths::chromium_dir()) {
         std::process::exit(code);
     }
 
@@ -44,6 +46,17 @@ fn main() {
     cs_mem::set_limit(cs_mem::DEFAULT_LIMIT);
     if let Some(m) = args.memory_limit {
         set_memory_limit(m);
+    }
+    paths::prepare_data_dir();
+    confine(&args);
+
+    #[cfg(feature = "cef")]
+    if args.install_chromium {
+        if let Err(e) = chromium::prepare(false, &|m| eprintln!("{m}")) {
+            eprintln!("cellsurf: {e}");
+            std::process::exit(1);
+        }
+        return;
     }
 
     if args.demo {
@@ -77,13 +90,11 @@ fn main() {
         return;
     }
 
-    paths::prepare_data_dir();
     if args.dump_png.is_some()
         || args.dump_console.is_some()
         || args.dump_boxes.is_some()
         || args.dump_text.is_some()
     {
-        confine(&args);
         let url = args::fixup_url(args.url.as_deref().unwrap_or("about:blank"));
         // Chromium and its child processes write their own diagnostics
         // (D-Bus, TLS, GPU notices) to stdout/stderr. Here they would bury
@@ -95,6 +106,13 @@ fn main() {
             None
         };
         let say = |m: &str| paths::report(&real_stderr, m);
+        #[cfg(feature = "cef")]
+        if engine_name(&args) == "cef" {
+            if let Err(e) = chromium::prepare(!args.no_sandbox, &say) {
+                say(&format!("cellsurf: {e}"));
+                std::process::exit(1);
+            }
+        }
         let mut engine = match make_engine(&args, Arc::new(|| {})) {
             Ok(e) => e,
             Err(e) => {
@@ -166,13 +184,23 @@ fn main() {
     if config.flag("dither") == Some(false) {
         args.dither = false;
     }
-    if config.flag("sandbox") == Some(false) {
-        args.no_sandbox = true;
-    }
     if config.flag("javascript") == Some(false) {
         args.no_js = true;
     }
-    confine(&args);
+    #[allow(unused_mut)]
+    let mut notice = None;
+    #[cfg(feature = "cef")]
+    if engine_name(&args) == "cef" {
+        if let Err(e) = chromium::prepare(!args.no_sandbox, &|m| paths::report(&real_stderr, m)) {
+            paths::report(&real_stderr, &format!("cellsurf: {e}"));
+            // asked for by name: no substitute
+            if args.engine.is_some() {
+                std::process::exit(1);
+            }
+            args.engine = Some("native".into());
+            notice = Some("no Chromium: using the native engine (quit to read why)".to_string());
+        }
+    }
     let session = start_session(&args);
     let waker: cs_api::Waker = Arc::new(cs_term::tty::wake);
     let engine = match make_engine(&args, waker.clone()) {
@@ -192,6 +220,7 @@ fn main() {
             .map_or(1.0, shell::zoom_factor),
         scale: (args.scale != 1.0).then_some(args.scale),
         homepage: config.get("homepage").unwrap_or("start").to_string(),
+        notice,
     };
     let args2 = args.clone();
     let make = Box::new(move |name: &str| {
@@ -204,18 +233,16 @@ fn main() {
 }
 
 /// Write only where cellsurf keeps files, whatever happens to it
-/// ([`confine`]). Not where Chromium's sandbox takes a setuid helper, which
+/// ([`confine`]). To be called before there are other threads. Not where Chromium's sandbox takes a setuid helper, which
 /// would lose its rights.
 fn confine(args: &args::Args) {
     #[cfg(target_os = "linux")]
-    {
+    if !args.no_sandbox {
         #[cfg(feature = "cef")]
-        if cs_cef::sandbox::needs_helper() {
+        if cs_cef::needs_helper() {
             return;
         }
-        if !args.no_sandbox {
-            confine::write_only_below(&paths::writable(args));
-        }
+        confine::write_only_below(&paths::writable(args));
     }
     #[cfg(not(target_os = "linux"))]
     let _ = args;
@@ -258,6 +285,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
             });
             let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile)?;
             let opts = cs_cef::CefOptions {
+                chromium_dir: chromium::ready(!args.no_sandbox)?,
                 profile_dir: profile,
                 log_file: paths::data_dir().join("cef.log"),
                 fps: args.fps,

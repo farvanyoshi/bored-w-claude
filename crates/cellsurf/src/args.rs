@@ -29,6 +29,8 @@ pub struct Args {
     pub headless: Option<bool>,
     pub verbose: bool,
     pub no_js: bool,
+    #[cfg(feature = "cef")]
+    pub install_chromium: bool,
     pub no_sandbox: bool,
     pub file_access: bool,
 }
@@ -52,7 +54,9 @@ usage: cellsurf [OPTIONS] [URL]
   --profile DIR              Chromium profile directory
   --temp-profile             throw-away profile (deleted on exit)
   --no-js                    don't run page JavaScript (native engine)
-  --no-sandbox               run Chromium unconfined (only for pages you trust)
+  --install-chromium         download the Chromium engine now and exit (it is
+                             otherwise downloaded when it is first used)
+  --no-sandbox               run unconfined (only for pages you trust)
   --file-access              let pages opened from disk read the files next to them
                              (native engine; for developing one)
   --headless / --no-headless force/forbid Chromium's headless display mode
@@ -101,6 +105,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         headless: None,
         verbose: false,
         no_js: false,
+        #[cfg(feature = "cef")]
+        install_chromium: false,
         no_sandbox: false,
         file_access: false,
     };
@@ -154,6 +160,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                     .map_err(|_| "--wait expects milliseconds")?
             }
             "--temp-profile" => a.temp_profile = true,
+            #[cfg(feature = "cef")]
+            "--install-chromium" => a.install_chromium = true,
             "--no-js" => a.no_js = true,
             "--no-sandbox" => a.no_sandbox = true,
             "--file-access" => a.file_access = true,

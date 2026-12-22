@@ -69,6 +69,43 @@ fn zlib_deflate_and_brotli_streams() {
     );
 }
 
+#[test]
+fn tar_bz2_archives_from_cpython() {
+    use std::io::Read;
+    let big: Vec<u8> = (0..700usize)
+        .flat_map(|i| std::iter::repeat_n((i * i % 256) as u8, i % 700))
+        .collect();
+    for name in ["gnu", "pax"] {
+        let file = fs::read(dir().join(format!("{name}.tar.bz2"))).unwrap();
+        // two streams, one after the other, decode as one
+        let twice = [&file[..], &file[..]].concat();
+        let once = cs_codec::bzip2::decompress(&file).unwrap();
+        assert!(cs_codec::bzip2::decompress(&twice).unwrap() == [&once[..], &once[..]].concat());
+
+        let mut tar = cs_codec::tar::Archive::new(cs_codec::bzip2::Reader::new(&file, 3));
+        let mut seen = Vec::new();
+        while let Some(e) = tar.next_entry().unwrap() {
+            let mut data = Vec::new();
+            // leave the first file unread: the next entry must still be found
+            if e.path != "top/Release/run" {
+                tar.read_to_end(&mut data).unwrap();
+            }
+            seen.push((e.path, e.is_file, e.executable, e.size, data));
+        }
+        let long = format!("top/Resources/{}big", "long name/".repeat(20));
+        let want = [
+            ("top/Release/".to_string(), false, true, 0, vec![]),
+            ("top/Release/run".into(), true, true, 3, vec![]),
+            (long, true, false, big.len() as u64, big.clone()),
+            ("top/include/empty".into(), true, false, 0, vec![]),
+            ("top/LICENSE.txt".into(), true, false, 4, b"free".to_vec()),
+        ];
+        assert!(seen == want, "{name}");
+        let cut = &file[..file.len() / 2];
+        assert!(cs_codec::bzip2::decompress(cut).is_err());
+    }
+}
+
 fn expected(name: &str) -> (u32, u32, Vec<u8>) {
     let e = fs::read(dir().join(format!("{name}.rgba"))).unwrap();
     let w = u32::from_be_bytes(e[0..4].try_into().unwrap());

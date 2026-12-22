@@ -41,6 +41,12 @@ terminal emulator, and a hostile certificate authority.
   fonts, connections, frames, forms and `<base>`; `integrity`; `nosniff`.
 - **On Linux Chromium's processes are confined** by its own sandbox, or it
   doesn't start (`cs-cef/src/sandbox.rs`). `--no-sandbox` is the user's call.
+- **On Linux cellsurf can only write its own directories**
+  (`cellsurf/src/confine.rs`, Landlock, kernel 5.13 or later): the profile,
+  `~/Downloads`, the temporary directory, and those named on the command
+  line. That holds for both engines and all they start, so taking one over
+  doesn't change the user's other programs. It can still read the user's
+  files and talk to local services such as D-Bus.
 - **No program is started for a page**, not even for links such as `mailto:`.
   The only child process of the native engine is `tmux`, asked for its
   settings at start.

@@ -45,20 +45,24 @@ One command, on Linux and macOS: see [`docs/install.md`](docs/install.md).
 ## Building
 
 Requirements: Rust (rustup installs the version pinned in
-`rust-toolchain.toml`, 1.97.0), a C/C++ toolchain, `cmake` and `ninja` (used
-by the CEF build script), and on Linux the usual Chromium runtime libraries
-(NSS, ATK, libgbm, libxkbcommon, ALSA, CUPS…).
+`rust-toolchain.toml`, 1.97.0) and a C compiler.
 
 ```bash
-./tools/fetch-cef.sh      # optional: fetch CEF 156 with curl (works behind TLS proxies)
 cargo build --release
 ./target/release/cellsurf https://example.com
 ```
 
-`CEF_PATH` defaults to `.cache/cef` inside the repository (see
-`.cargo/config.toml`). Without the script, the first build downloads CEF
-(~330 MB) by itself. The CEF runtime files are copied next to the binary and
-found through an `$ORIGIN` rpath.
+**The Chromium engine is downloaded the first time it is used** (Linux x86-64
+333 MB, Linux arm64 431 MB, macOS about 140 MB; 362 MB on disk on Linux
+x86-64), from the CEF project's server, and
+used only if its SHA-256 is the one built into cellsurf. It goes to
+`~/.cellsurf/chromium`, or the directory `CELLSURF_CHROMIUM` names. An
+interrupted download continues the next time. `cellsurf --install-chromium`
+does it ahead of time; `cellsurf --engine native` never needs it. When
+Chromium can't be downloaded or loaded and you didn't ask for it with
+`--engine cef`, cellsurf starts with the native engine. On Linux, Chromium
+needs some system libraries (NSS, ATK, libgbm, ALSA, CUPS…): if any is
+missing, cellsurf prints the command that installs them.
 
 A native-engine-only build (no Chromium at all):
 `cargo build --release --no-default-features`.
@@ -378,7 +382,6 @@ zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
 homepage = https://news.ycombinator.com
 dither = true
-sandbox = true        # Chromium: false runs it unconfined, only for pages you trust
 memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
 ```
 
@@ -396,7 +399,7 @@ cellsurf --demo                                                  # terminal self
 ## Tests
 
 ```bash
-cargo test --workspace                 # unit + pty end-to-end tests (needs CEF)
+cargo test --workspace                 # unit + pty end-to-end tests
 cargo test --workspace --exclude cs-cef --no-default-features   # the same without Chromium, as CI runs it
 cargo test -p kelp                     # JS engine: tests/js/*.js and the tests/modules graph (also under GC stress) + the test262 runner's own tests
 CELLSURF_E2E_CEF=1 cargo test -p cellsurf --test e2e   # + the four Chromium e2e tests

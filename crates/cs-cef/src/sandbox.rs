@@ -26,13 +26,16 @@ pub fn check() -> Result<(), String> {
         std::env::set_var(VAR, &helper);
         return Ok(());
     }
-    let h = helper.display();
+    let (why, fix) = if limited_by_apparmor() {
+        let exe = std::env::current_exe().unwrap_or_default();
+        ("Ubuntu's AppArmor rule", allow_in_apparmor(&exe))
+    } else {
+        ("user namespaces are off", String::new())
+    };
     Err(format!(
-        "This system doesn't let ordinary programs make a sandbox, so Chromium can't confine \
-         web pages (Ubuntu 23.10 and later: AppArmor's limit on user namespaces). Either let \
-         its helper do it:\n  sudo chown root:root '{h}' && sudo chmod 4755 '{h}'\nor use the \
-         native engine (--engine native). --no-sandbox runs Chromium unconfined: only for \
-         pages you trust."
+        "This system doesn't let ordinary programs make a sandbox ({why}), so Chromium can't \
+         confine web pages.{fix} You can also use the native engine (--engine native). \
+         --no-sandbox runs Chromium unconfined: only for pages you trust."
     ))
 }
 
@@ -53,6 +56,26 @@ fn helper() -> std::path::PathBuf {
 #[cfg(target_os = "linux")]
 pub fn needs_helper() -> bool {
     is_helper(&helper()) && !namespaces_work()
+}
+
+/// Does Ubuntu (23.10 and later) keep programs it doesn't know from using
+/// their user namespaces?
+#[cfg(target_os = "linux")]
+fn limited_by_apparmor() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        .is_ok_and(|v| v.trim() == "1")
+}
+
+/// How to make cellsurf a program Ubuntu knows, as its own browsers are.
+#[cfg(target_os = "linux")]
+fn allow_in_apparmor(exe: &std::path::Path) -> String {
+    let exe = exe.display().to_string().replace('\'', r"'\''");
+    let file = "/etc/apparmor.d/cellsurf";
+    format!(
+        " To allow it for cellsurf, run this once:\n  \
+         echo 'abi <abi/4.0>, profile cellsurf \"{exe}\" flags=(unconfined) {{ userns, }}' | \
+         sudo tee {file} && sudo apparmor_parser -r {file}\n"
+    )
 }
 
 /// Elsewhere there is nothing to check (macOS: not confined yet, see engine.rs).
