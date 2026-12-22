@@ -339,3 +339,21 @@ fn image_events() {
     h.js("log.length = 0; i.src = 'c.svg'; i.decode().catch((e) => log.push(e.name)); const j = new Image(); j.src = 'a.svg'; j.decode().then(() => log.push('decoded'));");
     h.wait_js("log.sort().join()", "EncodingError,decoded");
 }
+
+/// Text drawn on a canvas is pixels, also in text mode.
+#[test]
+fn canvas_text_keeps_its_fonts_in_text_mode() {
+    let mut h = canvas("width=100 height=30");
+    let measure = "g.font = '20px sans-serif'; g.measureText('illicit').width";
+    let want = h.js(measure);
+    h.tab.set_text_cells(Some(cs_api::TextCells {
+        width: 10,
+        height: 20,
+        char_width: |_| 1,
+    }));
+    assert_eq!(h.js(measure), want);
+    assert_ne!(want, "70");
+    let ink = "g.fillText('illicit', 2, 22); \
+        g.getImageData(0, 0, 100, 30).data.some(v => v) + ''";
+    assert_eq!(h.js(ink), "true");
+}
