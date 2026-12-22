@@ -4246,12 +4246,27 @@ pub fn compile_program(
         .map(|(n, &i)| (n.clone(), sc.vars[i].kind))
         .collect();
     decls.sort_by(|a, b| a.0.cmp(&b.0));
+    // every check comes before any declaration
+    for (n, k) in &decls {
+        let c = g.name_const(n);
+        match k {
+            DeclKind::Let | DeclKind::Const | DeclKind::Class => {
+                g.emit(Op::CheckGlobalLex(c));
+            }
+            DeclKind::Var | DeclKind::Function if !sc.vars[sc.names[n]].annexb => {
+                g.emit(Op::EvalCheckGlobal(c, *k == DeclKind::Function));
+            }
+            _ => {}
+        }
+    }
     for (n, k) in decls {
         let c = g.name_const(&n);
         match k {
             DeclKind::Var | DeclKind::Function => {
                 if sc.vars[sc.names[&n]].annexb {
                     g.emit(Op::DeclareVarAnnexB(c));
+                } else if k == DeclKind::Function {
+                    g.emit(Op::DeclareFnGlobal(c));
                 } else {
                     g.emit(Op::DeclareVar(c));
                 }

@@ -95,6 +95,10 @@ pub enum Op {
     /// Annex B.3.3: assign that `var` when the declaration is evaluated
     /// (skipped when it wasn't declared).
     SetVarAnnexB(u32),
+    /// Script start: throw unless `c` can be declared lexically.
+    CheckGlobalLex(u32),
+    /// Declare a script's top-level function `c` (assigned afterwards).
+    DeclareFnGlobal(u32),
     /// Declare a top-level let/const/class (u8: 1 = const).
     DeclareLex(u32, u8),
     /// Initialize a top-level lexical binding.

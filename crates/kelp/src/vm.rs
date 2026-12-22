@@ -1772,14 +1772,31 @@ impl Vm {
                             tri!(self.set_prop(g, k, v, &Value::Obj(g)));
                         }
                     }
-                    Op::DeclareLex(c, is_const) => {
+                    Op::CheckGlobalLex(c) => {
                         let name = Self::const_str(&code, c);
-                        if self.global_lex.contains_key(&name) {
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if self.global_lex.contains_key(&name)
+                            || self.get_own(g, &k).is_some_and(|p| !p.configurable())
+                        {
                             tri!(self.throw::<()>(
                                 ErrKind::Syntax,
                                 format!("Identifier '{name}' has already been declared")
                             ));
                         }
+                    }
+                    Op::DeclareFnGlobal(c) => {
+                        let k = Self::const_key(&code, c);
+                        let g = self.global;
+                        if self.get_own(g, &k).is_none_or(|p| p.configurable()) {
+                            self.heap
+                                .get_mut(g)
+                                .props
+                                .insert(k, Prop::data(Value::Undefined, WRITABLE | ENUMERABLE));
+                        }
+                    }
+                    Op::DeclareLex(c, is_const) => {
+                        let name = Self::const_str(&code, c);
                         let slot = self.lex_slots.len() as u32;
                         self.lex_slots.push((Value::Empty, is_const == 1));
                         self.lex_names.push(name.clone());
