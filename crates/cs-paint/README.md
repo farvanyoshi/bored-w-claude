@@ -85,6 +85,12 @@ buffer covers only the part that can reach the visible area and is capped
 past the cap it is rendered at a lower resolution. Singular, infinite or
 huge matrices paint nothing.
 
+**Text mode (`src/text_mode.rs`).** `paint_text_mode` leaves text out of
+the frame and returns it as `cs_api::TextRun`s. Each character marks one
+pixel of the frame, so whatever is painted later hides or tints it as it
+would the glyph. Text fields, buttons, checkboxes and list markers become
+characters too. A scaled or turned box with text in it is only moved.
+
 **Scroll containers.** The children of a scrolled box are painted moved
 by minus its offset (`Fragment::scroll`): in-flow content through the
 painter's offset, layers through the offset recorded when they are

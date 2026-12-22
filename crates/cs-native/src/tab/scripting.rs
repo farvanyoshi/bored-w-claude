@@ -60,7 +60,7 @@ impl TabCore {
             vw,
             vh,
             scale: self.scale(),
-            fonts: self.shared.fonts.clone(),
+            fonts: self.fonts(),
             fetcher: self.fetcher.clone(),
             client: self.shared.client.clone(),
             state: self.element_state(),
