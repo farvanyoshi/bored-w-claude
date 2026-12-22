@@ -19,6 +19,7 @@ findings as a regression corpus.
 | `layout` | the native engine without scripts; every box is finite |
 | `svg` | random SVG documents (hostile numbers, path data, transforms, viewBoxes, gradients, clip paths, `use`/`symbol` with cycles, dashes, text, patterns, masks, markers, group opacity, `<image>`) laid out and painted at two scales; every box and every polygon is finite and in range; the same markup parsed as an SVG image and drawn at three sizes |
 | `page` | the native engine with scripts calling the DOM |
+| `policy` | the native engine: pages with frames in frames (`srcdoc`, `sandbox`), content security policies, nonces, integrity, and scripts that reach into other frames, navigate, remove or rewrite them |
 | `image` | PNG, JPEG, GIF, BMP, WebP decoders; sizes agree |
 | `webp` | WebP: VP8, VP8L, ALPH, VP8X and ANMF, mutated inside valid containers (seeds: the WebP fixtures, mutated whole, one chunk mutated with sizes fixed up, or reassembled into random extended files); every frame is the canvas size and the first is the still image |
 | `inflate` | zlib, raw deflate, gzip and Brotli streams |
@@ -34,7 +35,7 @@ findings as a regression corpus.
 | `screen` | page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
-(`layout` 2, `h2` 2, `js-gc` 3, `svg` 3, `page` 1, `http` 3, `font` 5, the rest 10).
+(`layout` 2, `h2` 2, `js-gc` 3, `svg` 3, `page` 1, `policy` 1, `http` 3, `font` 5, the rest 10).
 
 The JavaScript generator makes programs that parse: about 95% of its
 unmutated output does.

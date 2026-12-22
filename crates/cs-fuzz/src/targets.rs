@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::gen::{css, data, html, js, svg};
+use crate::gen::{css, data, html, js, policy, svg};
 use crate::mutate::mutate;
 use crate::net;
 use crate::rng::Rng;
@@ -93,6 +93,13 @@ pub const TARGETS: &[Target] = &[
         about: "the native engine with scripts calling the DOM",
         weight: 1,
         generate: gen_page,
+        run: run_page,
+    },
+    Target {
+        name: "policy",
+        about: "the native engine: frames in frames, content policies, scripts that reach across",
+        weight: 1,
+        generate: gen_policy,
         run: run_page,
     },
     Target {
@@ -715,6 +722,14 @@ fn gen_page(rng: &mut Rng) -> Vec<u8> {
     } else {
         html::page(rng).into_bytes()
     }
+}
+
+fn gen_policy(rng: &mut Rng) -> Vec<u8> {
+    let mut d = policy::page(rng, 3).into_bytes();
+    if rng.chance(1, 4) {
+        mutate(&mut d, rng, TEXT_TOKENS, &[]);
+    }
+    d
 }
 
 /// Load `d` as a page in the native engine, let it run briefly, and check

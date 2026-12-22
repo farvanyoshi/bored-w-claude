@@ -232,9 +232,9 @@ fn main() {
     paths::cleanup_temp_profile();
 }
 
-/// Write only where cellsurf keeps files, whatever happens to it
-/// ([`confine`]). To be called before there are other threads. Not where Chromium's sandbox takes a setuid helper, which
-/// would lose its rights.
+/// Write only where cellsurf keeps files, whatever happens to it (see
+/// confine.rs). To be called before there are other threads. Not where
+/// Chromium's sandbox takes a setuid helper, which would lose its rights.
 fn confine(args: &args::Args) {
     #[cfg(target_os = "linux")]
     if !args.no_sandbox {
