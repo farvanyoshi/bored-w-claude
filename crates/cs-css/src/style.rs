@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::columns::{self, ColumnStyle, COLUMNS_INITIAL};
+use crate::effects::{self, ClipShape, Filter, Motion};
 use crate::grid::{self, GridStyle, GRID_INITIAL};
 use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
@@ -321,6 +322,14 @@ pub enum Align {
     Baseline,
 }
 
+/// `container-type`: which axes of the box can be queried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerType {
+    Normal,
+    InlineSize,
+    Size,
+}
+
 /// Where a colour stop sits on the gradient line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StopPos {
@@ -626,9 +635,18 @@ pub struct ComputedStyle {
     /// `stop-color` and `stop-opacity` of a gradient stop (not inherited).
     pub stop_color: CColor,
     pub stop_opacity: f32,
-    /// `clip-path: url(#id)`: the id (not inherited). Basic shapes are not
-    /// supported.
+    /// `clip-path: url(#id)`: the id (not inherited).
     pub clip_path: Option<Arc<str>>,
+    /// `clip-path` with a basic shape or a reference box.
+    pub clip_shape: Option<Arc<ClipShape>>,
+    /// `filter` and `backdrop-filter` (empty: `none`).
+    pub filter: Arc<Vec<Filter>>,
+    pub backdrop_filter: Arc<Vec<Filter>>,
+    /// Animations and transitions; `None` when none is set.
+    pub motion: Option<Arc<Motion>>,
+    /// `container-type` and `container-name`.
+    pub container_type: ContainerType,
+    pub container_names: Option<Arc<Vec<String>>>,
     /// `mask: url(#id)`: the id (not inherited). Only a reference to an
     /// SVG `<mask>` element is supported.
     pub mask: Option<Arc<str>>,
@@ -766,6 +784,12 @@ impl Default for ComputedStyle {
             stop_color: CColor::Rgba(Color::BLACK),
             stop_opacity: 1.0,
             clip_path: None,
+            clip_shape: None,
+            filter: Arc::new(Vec::new()),
+            backdrop_filter: Arc::new(Vec::new()),
+            motion: None,
+            container_type: ContainerType::Normal,
+            container_names: None,
             mask: None,
             mask_type_alpha: false,
             marker_start: None,
@@ -777,6 +801,10 @@ impl Default for ComputedStyle {
 }
 
 const INHERITED: &[&str] = &[
+    "text-shadow",
+    "font-variant-caps",
+    "text-wrap",
+    "text-wrap-mode",
     "color",
     "font-family",
     "font-size",
@@ -879,7 +907,7 @@ fn outline_style(cv: &Cv) -> Option<BorderStyle> {
 
 /// A comma-separated `box-shadow` / `text-shadow` list (`none` is empty).
 /// A text shadow takes no `inset` and no spread.
-fn parse_shadows(value: &[Cv], u: &UnitCtx, boxed: bool) -> Option<Vec<BoxShadow>> {
+pub(crate) fn parse_shadows(value: &[Cv], u: &UnitCtx, boxed: bool) -> Option<Vec<BoxShadow>> {
     let first = significant(value);
     if first.len() == 1 && kw(first[0]).as_deref() == Some("none") {
         return Some(Vec::new());
@@ -985,7 +1013,51 @@ fn align(s: &str) -> Option<Align> {
     })
 }
 
-/// Expand 1–4 box values (top right bottom left).
+/// `-width`, `-style` or `-color` (after a side name).
+fn is_line_part(s: &str) -> bool {
+    matches!(s, "-width" | "-style" | "-color")
+}
+
+fn container_type(items: &[&Cv]) -> Option<ContainerType> {
+    let [c] = items else { return None };
+    Some(match kw(c)?.as_str() {
+        "normal" => ContainerType::Normal,
+        "inline-size" => ContainerType::InlineSize,
+        "size" => ContainerType::Size,
+        _ => return None,
+    })
+}
+
+/// `none` (an inner `None`) or names.
+#[allow(clippy::type_complexity)]
+fn container_names(items: &[&Cv]) -> Option<Option<Arc<Vec<String>>>> {
+    if items.len() == 1 && kw(items[0]).as_deref() == Some("none") {
+        return Some(None);
+    }
+    let names: Vec<String> = items
+        .iter()
+        .map(|c| {
+            let n = c.ident()?;
+            let l = n.to_ascii_lowercase();
+            let reserved = matches!(
+                l.as_str(),
+                "none"
+                    | "and"
+                    | "or"
+                    | "not"
+                    | "inherit"
+                    | "initial"
+                    | "unset"
+                    | "revert"
+                    | "revert-layer"
+                    | "default"
+            );
+            (!reserved).then(|| n.to_string())
+        })
+        .collect::<Option<_>>()?;
+    (!names.is_empty()).then(|| Some(Arc::new(names)))
+}
+
 fn corner_index(name: &str) -> usize {
     match name {
         "border-top-left-radius" => 0,
@@ -1006,7 +1078,8 @@ fn deco_style(k: &str) -> Option<DecoStyle> {
     })
 }
 
-fn box4<T: Clone>(v: Vec<T>) -> Option<[T; 4]> {
+/// Expand 1–4 box values (top right bottom left).
+pub(crate) fn box4<T: Clone>(v: Vec<T>) -> Option<[T; 4]> {
     match v.len() {
         1 => Some([v[0].clone(), v[0].clone(), v[0].clone(), v[0].clone()]),
         2 => Some([v[0].clone(), v[1].clone(), v[0].clone(), v[1].clone()]),
@@ -1130,19 +1203,6 @@ fn parse_gradient(f: &str, args: &[Cv], u: &UnitCtx) -> Option<Gradient> {
 }
 
 /// An angle token, in degrees.
-fn angle_deg(c: &Cv) -> Option<f32> {
-    match c {
-        Cv::Tok(Token::Dimension(v, unit)) => match unit.to_ascii_lowercase().as_str() {
-            "deg" => Some(*v as f32),
-            "turn" => Some(*v as f32 * 360.0),
-            "rad" => Some((*v as f32).to_degrees()),
-            "grad" => Some(*v as f32 * 0.9),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// `<color> [<position>{1,2}]` for each comma-separated part. Lengths are
 /// stops in px; for a conic gradient (`conic`) angles are fractions of a
 /// turn. Colour hints (a position alone) are dropped.
@@ -1161,7 +1221,7 @@ fn gradient_stops(parts: &[Vec<Cv>], u: &UnitCtx, conic: bool) -> Option<Stops> 
             match c {
                 Cv::Tok(Token::Percentage(p)) => Some(StopPos::Frac(*p as f32 / 100.0)),
                 Cv::Tok(Token::Dimension(..)) if conic => {
-                    angle_deg(c).map(|a| StopPos::Frac(a / 360.0))
+                    parse_angle(c).map(|a| StopPos::Frac(a / 360.0))
                 }
                 Cv::Tok(Token::Number(v, _)) if *v == 0.0 => Some(StopPos::Frac(0.0)),
                 _ => match parse_lp(c, u)? {
@@ -1269,7 +1329,7 @@ fn parse_conic_gradient(f: &str, args: &[Cv], u: &UnitCtx) -> Option<ConicGradie
             let at_ix = items.iter().position(|c| kw(c).as_deref() == Some("at"));
             let head = &items[..at_ix.unwrap_or(items.len())];
             if head.first().and_then(|c| kw(c)).as_deref() == Some("from") {
-                from = head.get(1).and_then(|c| angle_deg(c)).unwrap_or(0.0);
+                from = head.get(1).and_then(|c| parse_angle(c)).unwrap_or(0.0);
             }
             if let Some(i) = at_ix {
                 if let Some(p) = bg_position(&items[i + 1..], u) {
@@ -1326,7 +1386,7 @@ fn bg_position_component(cv: &Cv, u: &UnitCtx) -> Option<(Lp, Option<bool>)> {
     }
 }
 
-fn bg_position(items: &[&Cv], u: &UnitCtx) -> Option<(Lp, Lp)> {
+pub(crate) fn bg_position(items: &[&Cv], u: &UnitCtx) -> Option<(Lp, Lp)> {
     let comps: Vec<(Lp, Option<bool>)> = items
         .iter()
         .filter_map(|c| bg_position_component(c, u))
@@ -1390,7 +1450,7 @@ fn svg_paint(items: &[&Cv]) -> Option<SvgPaint> {
 }
 
 /// The URL of a `url(...)` token or function.
-fn url_of(cv: &Cv) -> Option<String> {
+pub(crate) fn url_of(cv: &Cv) -> Option<String> {
     match cv {
         Cv::Tok(Token::Url(u)) => Some(u.clone()),
         Cv::Func(f, args) if f == "url" => args.iter().find_map(|a| match a {
@@ -1544,6 +1604,12 @@ impl ComputedStyle {
         }
     }
 
+    /// The animation and transition properties.
+    pub fn motion(&self) -> &Motion {
+        static INITIAL: std::sync::LazyLock<Motion> = std::sync::LazyLock::new(Motion::default);
+        self.motion.as_deref().unwrap_or(&INITIAL)
+    }
+
     fn columns_mut(&mut self) -> &mut ColumnStyle {
         Arc::make_mut(
             self.columns
@@ -1560,7 +1626,114 @@ impl ComputedStyle {
 
     /// Copy one property (or every longhand of a shorthand) from `src`.
     pub fn copy_property(&mut self, name: &str, src: &ComputedStyle) {
+        let name = effects::unprefixed(name);
+        // logical and two-sided forms: the sides they stand for
+        for (prefix, sides) in [
+            ("-block-start", &["-top"][..]),
+            ("-block-end", &["-bottom"]),
+            ("-inline-start", &["-left"]),
+            ("-inline-end", &["-right"]),
+            ("-block", &["-top", "-bottom"]),
+            ("-inline", &["-left", "-right"]),
+        ] {
+            let Some((pre, post)) = name.split_once(prefix) else {
+                continue;
+            };
+            if !matches!(pre, "margin" | "padding" | "border" | "inset") {
+                break;
+            }
+            for side in sides {
+                match pre {
+                    "inset" => self.copy_property(&side[1..], src),
+                    _ => self.copy_property(&format!("{pre}{side}{post}"), src),
+                }
+            }
+            return;
+        }
+        if let Some(rest) = name.strip_prefix("border-") {
+            let side = ["top", "right", "bottom", "left"]
+                .iter()
+                .position(|s| rest == *s || rest.strip_prefix(s).is_some_and(is_line_part));
+            if let Some(i) = side {
+                let all = !rest.contains('-');
+                if all || rest.ends_with("-width") {
+                    self.border_width[i] = src.border_width[i];
+                }
+                if all || rest.ends_with("-style") {
+                    self.border_style[i] = src.border_style[i];
+                }
+                if all || rest.ends_with("-color") {
+                    self.border_color[i] = src.border_color[i];
+                }
+                return;
+            }
+        }
         match name {
+            "all" => {
+                // everything but custom properties and `direction`
+                *self = ComputedStyle {
+                    custom: self.custom.clone(),
+                    rtl: self.rtl,
+                    ..src.clone()
+                };
+            }
+            n if effects::handles_motion(n) => {
+                let m = Arc::make_mut(self.motion.get_or_insert_with(Default::default));
+                effects::copy_motion(m, n, src.motion());
+            }
+            "filter" => self.filter = src.filter.clone(),
+            "backdrop-filter" => self.backdrop_filter = src.backdrop_filter.clone(),
+            "container-type" => self.container_type = src.container_type,
+            "container-name" => self.container_names = src.container_names.clone(),
+            "container" => {
+                self.container_type = src.container_type;
+                self.container_names = src.container_names.clone();
+            }
+            "aspect-ratio" => self.aspect_ratio = src.aspect_ratio,
+            "background-position" => self.background_position = src.background_position.clone(),
+            "background-repeat" => self.background_repeat = src.background_repeat,
+            "background-size" => self.background_size = src.background_size.clone(),
+            "block-size" => self.height = src.height.clone(),
+            "inline-size" => self.width = src.width.clone(),
+            "min-block-size" => self.min_height = src.min_height.clone(),
+            "min-inline-size" => self.min_width = src.min_width.clone(),
+            "max-block-size" => self.max_height = src.max_height.clone(),
+            "max-inline-size" => self.max_width = src.max_width.clone(),
+            "border-collapse" => self.border_collapse = src.border_collapse,
+            "border-spacing" => self.border_spacing = src.border_spacing,
+            "caption-side" => self.caption_bottom = src.caption_bottom,
+            "direction" => self.rtl = src.rtl,
+            "flex-basis" => self.flex_basis = src.flex_basis.clone(),
+            "flex-grow" => self.flex_grow = src.flex_grow,
+            "flex-shrink" => self.flex_shrink = src.flex_shrink,
+            "flex-flow" => {
+                self.flex_direction = src.flex_direction;
+                self.flex_wrap = src.flex_wrap;
+            }
+            "font-variant" | "font-variant-caps" => self.small_caps = src.small_caps,
+            "list-style-position" => self.list_style_inside = src.list_style_inside,
+            "object-fit" => self.object_fit = src.object_fit,
+            "order" => self.order = src.order,
+            "overflow-x" | "overflow-inline" => self.overflow_x = src.overflow_x,
+            "overflow-y" | "overflow-block" => self.overflow_y = src.overflow_y,
+            "overflow-wrap" | "word-wrap" => self.break_word = src.break_word,
+            "word-break" => self.break_all = src.break_all,
+            "place-content" => {
+                self.align_content = src.align_content;
+                self.justify_content = src.justify_content;
+            }
+            "place-items" => {
+                self.align_items = src.align_items;
+                self.justify_items = src.justify_items;
+            }
+            "place-self" => {
+                self.align_self = src.align_self;
+                self.justify_self = src.justify_self;
+            }
+            "pointer-events" => self.pointer_events = src.pointer_events,
+            "table-layout" => self.table_layout_fixed = src.table_layout_fixed,
+            "text-overflow" => self.text_overflow_ellipsis = src.text_overflow_ellipsis,
+            "text-wrap" | "text-wrap-mode" => self.white_space = src.white_space,
             "display" => {
                 self.display = src.display;
                 self.webkit_box = src.webkit_box;
@@ -1682,7 +1855,10 @@ impl ComputedStyle {
             "text-anchor" => self.text_anchor = src.text_anchor,
             "stop-color" => self.stop_color = src.stop_color,
             "stop-opacity" => self.stop_opacity = src.stop_opacity,
-            "clip-path" => self.clip_path = src.clip_path.clone(),
+            "clip-path" => {
+                self.clip_path = src.clip_path.clone();
+                self.clip_shape = src.clip_shape.clone();
+            }
             "mask-type" => self.mask_type_alpha = src.mask_type_alpha,
             "marker-start" => self.marker_start = src.marker_start.clone(),
             "marker-mid" => self.marker_mid = src.marker_mid.clone(),
@@ -1698,7 +1874,11 @@ impl ComputedStyle {
             "translate" => self.transform.translate = src.transform.translate.clone(),
             "rotate" => self.transform.rotate = src.transform.rotate,
             "scale" => self.transform.scale = src.transform.scale,
-            "list-style" | "list-style-type" => self.list_style_type = src.list_style_type.clone(),
+            "list-style" => {
+                self.list_style_type = src.list_style_type.clone();
+                self.list_style_inside = src.list_style_inside;
+            }
+            "list-style-type" => self.list_style_type = src.list_style_type.clone(),
             "cursor" => self.cursor = src.cursor.clone(),
             "appearance" | "-webkit-appearance" | "-moz-appearance" => {
                 self.appearance = src.appearance
@@ -1798,6 +1978,7 @@ impl ComputedStyle {
     /// Apply one declaration (after var() substitution). Returns false if
     /// the value is invalid for the property (the declaration is ignored).
     pub fn apply(&mut self, name: &str, value: &[Cv], parent: &ComputedStyle, u: &UnitCtx) -> bool {
+        let name = effects::unprefixed(name);
         let items = significant(value);
         if items.is_empty() {
             return false;
@@ -1815,7 +1996,9 @@ impl ComputedStyle {
                         return true;
                     }
                     "unset" | "revert" | "revert-layer" => {
-                        if INHERITED.contains(&name) {
+                        if name == "all" {
+                            self.copy_property(name, &ComputedStyle::inherit_from(parent));
+                        } else if INHERITED.contains(&name) {
                             self.copy_property(name, parent);
                         } else {
                             self.copy_property(name, &ComputedStyle::default());
@@ -2022,6 +2205,20 @@ impl ComputedStyle {
                 }
                 true
             }
+            "inset-block" | "inset-inline" => {
+                let v: Option<Vec<LpAuto>> = items.iter().map(|c| parse_lp_auto(c, u)).collect();
+                let (a, b) = match v.as_deref() {
+                    Some([a]) => (a.clone(), a.clone()),
+                    Some([a, b]) => (a.clone(), b.clone()),
+                    _ => return false,
+                };
+                if name == "inset-block" {
+                    (self.inset[0], self.inset[2]) = (a, b);
+                } else {
+                    (self.inset[3], self.inset[1]) = (a, b);
+                }
+                true
+            }
             "padding" => {
                 let v: Option<Vec<Lp>> = items.iter().map(|c| parse_lp_nonneg(c, u)).collect();
                 set!(v.and_then(box4).map(|b| self.padding = b))
@@ -2222,10 +2419,10 @@ impl ComputedStyle {
             "object-position" => {
                 set!(bg_position(&items, u).map(|p| self.object_position = p))
             }
-            "z-index" => set!(match first {
-                Cv::Tok(Token::Number(v, true)) => Some(self.z_index = Some(*v as i32)),
-                _ if k0 == Some("auto") => Some(self.z_index = None),
-                _ => None,
+            "z-index" => set!(if k0 == Some("auto") {
+                Some(self.z_index = None)
+            } else {
+                parse_integer(first).map(|v| self.z_index = Some(v))
             }),
             "overflow" => {
                 let a = k0.and_then(overflow);
@@ -2442,6 +2639,9 @@ impl ComputedStyle {
                     self.line_height = LineHeight::Px(clamp_px(self.font_size * *p as f32 / 100.0))
                 ),
                 _ if k0 == Some("normal") => Some(self.line_height = LineHeight::Normal),
+                Cv::Func(..) if parse_number(first).is_some() => {
+                    parse_number(first).map(|v| self.line_height = LineHeight::Number(v.max(0.0)))
+                }
                 c => parse_lp_nonneg(c, u)
                     .and_then(|l| l.fixed())
                     .map(|px| self.line_height = LineHeight::Px(px)),
@@ -2926,7 +3126,7 @@ impl ComputedStyle {
                 self.flex_basis = basis.unwrap_or(LpAuto::Lp(Lp::Pct(0.0)));
                 true
             }
-            "order" => set!(parse_number(first).map(|v| self.order = v as i32)),
+            "order" => set!(parse_integer(first).map(|v| self.order = v)),
             "gap" | "grid-gap" => {
                 let a = gap(first, u);
                 let b = match items.get(1) {
@@ -3093,13 +3293,43 @@ impl ComputedStyle {
             "stop-color" => set!(parse_color(first).map(|c| self.stop_color = c)),
             "stop-opacity" => set!(svg_opacity(first).map(|v| self.stop_opacity = v)),
             "clip-path" => set!(if k0 == Some("none") {
-                Some(self.clip_path = None)
+                Some((None, None))
+            } else if let Some(url) = url_of(first) {
+                url_fragment(&url).map(|id| (Some(id.into()), None))
             } else {
-                url_of(first)
-                    .as_deref()
-                    .and_then(url_fragment)
-                    .map(|id| self.clip_path = Some(id.into()))
-            }),
+                effects::parse_clip_shape(&items, u).map(|s| (None, Some(Arc::new(s))))
+            }
+            .map(|(id, shape)| {
+                self.clip_path = id;
+                self.clip_shape = shape;
+            })),
+            "filter" => {
+                set!(effects::parse_filter(&items, u).map(|f| self.filter = Arc::new(f)))
+            }
+            "backdrop-filter" => {
+                set!(effects::parse_filter(&items, u).map(|f| self.backdrop_filter = Arc::new(f)))
+            }
+            n if effects::handles_motion(n) => {
+                let mut m = self.motion().clone();
+                set!(effects::apply_motion(&mut m, n, value)
+                    .map(|_| self.motion = Some(Arc::new(m))))
+            }
+            "container-type" => set!(container_type(&items).map(|t| self.container_type = t)),
+            "container-name" => {
+                set!(container_names(&items).map(|n| self.container_names = n))
+            }
+            "container" => {
+                let parts = grid::split_slash(&items);
+                let t = match parts.as_slice() {
+                    [_] => Some(ContainerType::Normal),
+                    [_, t] => container_type(t),
+                    _ => None,
+                };
+                set!(container_names(&parts[0]).zip(t).map(|(n, t)| {
+                    self.container_names = n;
+                    self.container_type = t;
+                }))
+            }
             "mask-type" => set!(match k0 {
                 Some("luminance") => Some(self.mask_type_alpha = false),
                 Some("alpha") => Some(self.mask_type_alpha = true),
@@ -3321,6 +3551,7 @@ mod layout_value_tests {
             vw: 800.0,
             vh: 600.0,
             x_height: 0.5,
+            ..Default::default()
         };
         let mut s = ComputedStyle::default();
         for d in crate::parser::parse_inline_style(css) {
@@ -3428,6 +3659,86 @@ mod layout_value_tests {
 }
 
 #[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    /// `inherit`, `initial` and `unset` copy the property: setting it on a
+    /// parent and inheriting must give the parent's value.
+    #[test]
+    fn every_property_can_be_inherited() {
+        let u = UnitCtx::default();
+        let initial = ComputedStyle::default();
+        for (name, value) in [
+            ("aspect-ratio", "2"),
+            ("background-position", "1px 2px"),
+            ("background-repeat", "no-repeat"),
+            ("background-size", "cover"),
+            ("block-size", "9px"),
+            ("inline-size", "9px"),
+            ("min-block-size", "9px"),
+            ("max-inline-size", "9px"),
+            ("border-block", "2px solid red"),
+            ("border-inline-end", "2px solid red"),
+            ("border-inline-end-color", "red"),
+            ("border-left", "2px solid red"),
+            ("border-top-style", "solid"),
+            ("border-collapse", "collapse"),
+            ("border-spacing", "3px"),
+            ("caption-side", "bottom"),
+            ("direction", "rtl"),
+            ("flex-basis", "3px"),
+            ("flex-flow", "column wrap"),
+            ("flex-grow", "3"),
+            ("flex-shrink", "3"),
+            ("font-variant", "small-caps"),
+            ("inset-block-end", "3px"),
+            ("inset-inline", "3px 4px"),
+            ("list-style", "square inside"),
+            ("list-style-position", "inside"),
+            ("margin-block", "3px 4px"),
+            ("margin-inline-start", "3px"),
+            ("padding-block-end", "3px"),
+            ("padding-inline", "3px 4px"),
+            ("object-fit", "cover"),
+            ("order", "3"),
+            ("overflow-x", "hidden"),
+            ("overflow-wrap", "anywhere"),
+            ("word-break", "break-all"),
+            ("place-content", "center end"),
+            ("place-items", "center end"),
+            ("place-self", "center end"),
+            ("pointer-events", "none"),
+            ("table-layout", "fixed"),
+            ("text-overflow", "ellipsis"),
+            ("text-wrap", "nowrap"),
+            ("clip-path", "circle(3px)"),
+            ("filter", "blur(3px)"),
+            ("backdrop-filter", "blur(3px)"),
+            ("animation", "a 1s"),
+            ("transition", "color 1s"),
+            ("-webkit-transition", "color 1s"),
+            ("container", "a / size"),
+            ("columns", "3 9px"),
+            ("column-rule", "1px solid red"),
+            ("column-gap", "3px"),
+            ("-webkit-line-clamp", "3"),
+            ("grid-template-columns", "subgrid"),
+        ] {
+            let cv = crate::parser::parse_component_values;
+            let mut parent = initial.clone();
+            assert!(parent.apply(name, &cv(value), &initial, &u), "{name}");
+            assert_ne!(parent, initial, "{name}: {value} changes nothing");
+            let mut s = initial.clone();
+            assert!(s.apply(name, &cv("inherit"), &parent, &u));
+            assert_eq!(s, parent, "{name}: inherit");
+            assert!(s.apply("all", &cv("initial"), &parent, &u));
+            s.rtl = false;
+            assert_eq!(s, initial, "all: initial after {name}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod shadow_tests {
     use super::*;
 
@@ -3438,6 +3749,7 @@ mod shadow_tests {
             vw: 800.0,
             vh: 600.0,
             x_height: 5.0,
+            ..Default::default()
         };
         let parent = ComputedStyle::default();
         let mut s = ComputedStyle::default();
