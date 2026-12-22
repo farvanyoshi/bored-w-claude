@@ -415,6 +415,8 @@ pub struct Vm {
     pub resume_mode: ResumeMode,
     /// Compiled patterns by (source, flags).
     pub regex_cache: crate::fxhash::FxHashMap<(JsStr, JsStr), Rc<crate::regex::Regex>>,
+    /// The legacy `RegExp.$1`-style statics: the last successful match.
+    pub regexp_statics: crate::regexp::Statics,
     /// Module records (`crate::module`) and the URL → id map.
     pub modules: Vec<crate::module::ModuleRecord>,
     pub module_map: HashMap<String, crate::module::ModuleId>,
@@ -524,6 +526,7 @@ impl Vm {
             join_stack: Vec::new(),
             resume_mode: ResumeMode::Next,
             regex_cache: crate::fxhash::map(),
+            regexp_statics: Default::default(),
             modules: Vec::new(),
             module_map: HashMap::new(),
             module_async_count: 0,

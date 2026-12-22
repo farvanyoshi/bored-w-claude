@@ -169,6 +169,17 @@ fn to_string(vm: &mut Vm, c: &Call) -> JsResult {
                 Value::Str(s) => s.to_rust(),
                 _ => String::new(),
             };
+            // `get $&` is not a NativeFunction's name: show the accessor alone.
+            let n = match n.split_once(' ') {
+                Some((kw @ ("get" | "set"), rest))
+                    if !rest
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == '$') =>
+                {
+                    kw.to_string()
+                }
+                _ => n,
+            };
             format!("function {n}() {{ [native code] }}")
         }
         Kind::Proxy(p) if p.callable => "function () { [native code] }".to_string(),

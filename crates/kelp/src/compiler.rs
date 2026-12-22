@@ -2685,18 +2685,15 @@ impl<'a> Gen<'a> {
                 let mut key_temps: Vec<u32> = Vec::new();
                 for pp in props {
                     self.emit(Op::Dup);
-                    match &pp.key {
-                        PropName::Computed(k) => {
-                            self.expr(k)?;
-                            self.emit(Op::ToPropKey);
-                            if rest.is_some() {
-                                let t = self.temp();
-                                self.emit(Op::Dup);
-                                self.emit(Op::SetLocal(t));
-                                key_temps.push(t);
-                            }
+                    if let PropName::Computed(k) = &pp.key {
+                        self.expr(k)?;
+                        self.emit(Op::ToPropKey);
+                        if rest.is_some() {
+                            let t = self.temp();
+                            self.emit(Op::Dup);
+                            self.emit(Op::SetLocal(t));
+                            key_temps.push(t);
                         }
-                        _ => {}
                     }
                     let member = match &pp.target {
                         Pattern::Member(e) if !is_call_target(e) => Some((e, self.member_ref(e)?)),

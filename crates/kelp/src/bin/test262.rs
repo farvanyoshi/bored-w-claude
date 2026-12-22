@@ -69,7 +69,6 @@ const UNSUPPORTED_FEATURES: &[&str] = &[
     "await-dictionary",
     "error-stack-accessor",
     "regexp-duplicate-named-groups",
-    "legacy-regexp",
     "caller",
     "tail-call-optimization",
     "canonical-tz",
