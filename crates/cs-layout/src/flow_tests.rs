@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::tests::{boxes, lay, near};
+use crate::tests::{boxes, frag, lay, near};
 use crate::*;
 
 /// Lay out `html` (no body margin, 20px lines) with each `(id, x, y)`
@@ -148,4 +148,63 @@ fn sticky_follows_the_page_and_leaves_its_size_alone() {
     );
     let s = d.get_element_by_id("s").unwrap();
     assert!(near(r.scroll_info(s).unwrap().max.1, 220.0));
+}
+
+/// The text shown inside `#id`, line by line.
+fn shown(d: &Document, r: &LayoutResult, id: &str) -> Vec<String> {
+    let mut lines: Vec<(f32, String)> = Vec::new();
+    frag(d, r, id).walk(&mut |f| {
+        if let FragKind::Text { text, baseline, .. } = &f.kind {
+            match lines.iter_mut().find(|l| l.0 == *baseline) {
+                Some((_, l)) => l.push_str(text),
+                _ => lines.push((*baseline, text.clone())),
+            }
+        }
+    });
+    lines.into_iter().map(|l| l.1).collect()
+}
+
+const CLAMP: &str = "<style>.c{display:-webkit-box;-webkit-box-orient:vertical;\
+    -webkit-line-clamp:2;overflow:hidden;width:200px}p{margin:10px 0}</style>";
+
+#[test]
+fn line_clamp_ends_the_last_line_with_an_ellipsis() {
+    let (d, r) = scrolled(
+        &format!(
+            "{CLAMP}<div class=c id=a>The quick brown fox jumps over the lazy dog and runs away</div>\
+             <div class=c id=b>The quick brown fox jumps over the</div>\
+             <div class=c id=c><p>one<p id=q>two words that need another line<p id=z>three</div>"
+        ),
+        &[],
+    );
+    let a = shown(&d, &r, "a");
+    assert_eq!(a[..2], ["The quick brown fox", "jumps over the lazy do…"]);
+    at(&d, &r, "b", 0.0, 40.0);
+    assert_eq!(shown(&d, &r, "b")[1], "jumps over the");
+    // lines are counted across blocks, and margins after the last one go
+    assert!(near(frag(&d, &r, "c").rect.h, 60.0));
+    assert_eq!(frag(&d, &r, "q").rect.h, 20.0);
+    at(&d, &r, "z", 0.0, 150.0);
+}
+
+#[test]
+fn text_overflow_hides_what_the_ellipsis_replaces() {
+    let (d, r) = scrolled(
+        "<style>.e{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:200px}</style>\
+         <div class=e id=a>The quick brown fox jumps over</div>\
+         <div class=e id=b>It fits</div>\
+         <div class=e id=c>The <b>quick <i id=i>brown fox jumps</i></b> over <a id=l href=x>it</a></div>\
+         <div class=e id=d style='width:5px'>Wide</div>\
+         <div class=e id=e style='overflow:visible'>The quick brown fox jumps over</div>",
+        &[],
+    );
+    assert_eq!(shown(&d, &r, "a"), ["The quick brown fox ju…"]);
+    assert_eq!(shown(&d, &r, "b"), ["It fits"]);
+    assert_eq!(shown(&d, &r, "c"), ["The quick brown fox…"]);
+    // hidden content keeps its box but cannot be clicked
+    let l = boxes(&d, &r, "l");
+    assert!(l.x > 200.0 && l.w > 5.0);
+    // the first character always shows
+    assert_eq!(shown(&d, &r, "d"), ["W…"]);
+    assert_eq!(shown(&d, &r, "e"), ["The quick brown fox jumps over"]);
 }

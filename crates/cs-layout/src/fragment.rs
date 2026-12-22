@@ -178,6 +178,18 @@ pub enum Xf {
     M(Mat),
 }
 
+/// A line box, as `-webkit-line-clamp` and multi-column layout see it.
+#[derive(Clone, Debug)]
+pub(crate) struct Line {
+    pub top: f32,
+    pub bottom: f32,
+    pub baseline: f32,
+    /// Where the room for it ends.
+    pub right: f32,
+    /// Which children of the block container are on it.
+    pub kids: std::ops::Range<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Fragment {
     pub node: Option<NodeId>,
@@ -218,6 +230,9 @@ pub struct Fragment {
     pub sticky: Option<Box<crate::sticky::Sticky>>,
     /// This box or one inside it is sticky.
     pub(crate) has_sticky: bool,
+    /// The lines of a block container relative to its top left corner; only
+    /// recorded where `Ctx::lines` asks for them.
+    pub(crate) lines: Vec<Line>,
 }
 
 impl Fragment {
@@ -248,6 +263,7 @@ impl Fragment {
             scroll: (0.0, 0.0),
             sticky: None,
             has_sticky: false,
+            lines: Vec::new(),
         }
     }
 

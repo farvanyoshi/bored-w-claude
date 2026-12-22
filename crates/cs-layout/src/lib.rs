@@ -9,6 +9,7 @@
 //!   collapsing, floats and clearance, relative/absolute/fixed positioning
 //! * `inline`: inline formatting contexts — white-space processing, line
 //!   breaking, line boxes, `vertical-align`, `text-align` (incl. justify)
+//! * `ellipsis`: `text-overflow: ellipsis` and `-webkit-line-clamp`
 //! * `flex`: flexbox (direction, wrap, grow/shrink with freezing,
 //!   justify/align, auto margins, gaps, order)
 //! * `table`: tables (auto column widths from min/max content, colspan,
@@ -27,6 +28,7 @@ pub mod fragment;
 pub mod stats;
 
 mod block;
+mod ellipsis;
 mod flex;
 mod grid;
 mod inline;
@@ -255,6 +257,8 @@ pub(crate) struct Ctx<'a> {
     /// Text decorations in effect (propagated from decorating ancestors).
     pub deco: RefCell<Vec<Decoration>>,
     next_id: Cell<u32>,
+    /// Above 0: block containers record their lines.
+    pub lines: Cell<u32>,
 }
 
 impl<'a> Ctx<'a> {
@@ -354,6 +358,7 @@ pub fn layout(
         transformed: RefCell::new(Vec::new()),
         deco: RefCell::new(Vec::new()),
         next_id: Cell::new(0),
+        lines: Cell::new(0),
     };
     let mut root = block::layout_root(&ctx, &root_box);
     absolutize(&mut root, 0.0, 0.0);

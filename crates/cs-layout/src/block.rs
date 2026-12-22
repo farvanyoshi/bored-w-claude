@@ -6,8 +6,8 @@ use cs_css::style::{Clear, Display, Float, LineHeight, Overflow, Position};
 use cs_css::ComputedStyle;
 
 use crate::boxes::{BlockKind, BoxKind, LBox};
-use crate::fragment::{Control, FragKind, Fragment, Rect};
-use crate::{absolutize, flex, grid, inline, intrinsic, table, Ctx};
+use crate::fragment::{Control, FragKind, Fragment, Line, Rect};
+use crate::{absolutize, ellipsis, flex, grid, inline, intrinsic, table, Ctx};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative one.
@@ -346,6 +346,8 @@ pub(crate) struct ContentOut {
     pub mb_pending: Margin,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// The lines, when `Ctx::lines` asks for them.
+    pub lines: Vec<Line>,
     /// No in-flow content.
     pub empty: bool,
     /// Table captions, outside the table's border box (CSS 2.1 §17.4):
@@ -601,6 +603,8 @@ pub(crate) fn layout_box<'a>(
             BoxKind::Block(BlockKind::Grid) => grid::layout(ctx, b, cw, definite_h),
             BoxKind::Block(BlockKind::Table) => table::layout(ctx, b, cw, cw + pbh, definite_h),
             _ => {
+                let clamp = s.line_clamp.filter(|_| own_bfc);
+                ctx.lines.set(ctx.lines.get() + clamp.is_some() as u32);
                 let mut own = Floats::default();
                 let (floats, bx, by): (&mut Floats, f32, f32) = match bfc {
                     Some(p) if !own_bfc => (p.floats, p.cb_x + ml + content_x, p.y + content_y),
@@ -626,6 +630,10 @@ pub(crate) fn layout_box<'a>(
                         r.height = fb;
                         r.mb_pending = Margin::default();
                     }
+                }
+                if let Some(n) = clamp {
+                    ctx.lines.set(ctx.lines.get() - 1);
+                    ellipsis::clamp(ctx, b, &mut r, n);
                 }
                 r
             }
@@ -755,6 +763,22 @@ pub(crate) fn layout_box<'a>(
                 content_y,
             ),
         );
+    }
+
+    if !out.lines.is_empty() {
+        // things put before the lines' fragments
+        let first = usize::from(frag.border_gap.is_some())
+            + usize::from(
+                matches!(b.kind, BoxKind::Block(BlockKind::ListItem)) && b.marker.is_some(),
+            );
+        frag.lines = std::mem::take(&mut out.lines);
+        for l in &mut frag.lines {
+            l.top += content_y;
+            l.bottom += content_y;
+            l.baseline += content_y;
+            l.right += content_x;
+            l.kids = l.kids.start + first..l.kids.end + first;
+        }
     }
 
     ctx.deco.borrow_mut().pop();
