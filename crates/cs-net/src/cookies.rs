@@ -38,6 +38,8 @@ pub struct Cookie {
     pub expires: Option<SystemTime>,
     pub secure: bool,
     pub http_only: bool,
+    /// `SameSite=None`: also for requests that other sites' pages make.
+    pub cross_site: bool,
 }
 
 /// What makes two cookies the same one: name, domain and path.
@@ -84,6 +86,7 @@ fn parse_line(line: &str, now: SystemTime) -> Option<Cookie> {
         expires: Some(expires.min(now + MAX_LIFETIME)),
         secure: flags.contains('s'),
         http_only: flags.contains('o'),
+        cross_site: flags.contains('x'),
     };
     let text = [&c.name, &c.value, &c.domain, &c.path];
     let clean = !text
@@ -242,6 +245,13 @@ impl CookieJar {
 
     /// Store a `Set-Cookie` header value received from `url`.
     pub fn set_from_header(&mut self, url: &Url, header: &str, from_script: bool) {
+        self.set(url, header, from_script, false);
+    }
+
+    /// [`Self::set_from_header`], for a response to a page of another site
+    /// if `cross_site`: such a page may only store cookies it would be
+    /// sent, those with `SameSite=None; Secure`.
+    pub fn set(&mut self, url: &Url, header: &str, from_script: bool, cross_site: bool) {
         // RFC 6265bis 5.6: a cookie with control characters (a tab aside)
         // is ignored. Kept, a line break in it would become a header line
         // of its own in every later request to the site.
@@ -267,6 +277,7 @@ impl CookieJar {
             expires: None,
             secure: false,
             http_only: false,
+            cross_site: false,
         };
         let mut max_age_set = false;
         for attr in parts {
@@ -307,6 +318,7 @@ impl CookieJar {
                 }
                 "secure" => c.secure = true,
                 "httponly" => c.http_only = true,
+                "samesite" => c.cross_site = v.eq_ignore_ascii_case("none"),
                 _ => {}
             }
         }
@@ -316,6 +328,10 @@ impl CookieJar {
         if from_script
             && (c.http_only || self.cookies.iter().any(|o| o.http_only && o.key() == key))
         {
+            return;
+        }
+        c.cross_site &= c.secure;
+        if cross_site && !c.cross_site {
             return;
         }
         if c.secure && url.scheme != "https" {
@@ -398,10 +414,15 @@ impl CookieJar {
                 continue;
             };
             let secs = expires.duration_since(UNIX_EPOCH).unwrap_or_default();
-            let flags: String = [(c.host_only, 'h'), (c.secure, 's'), (c.http_only, 'o')]
-                .iter()
-                .filter_map(|&(on, ch)| on.then_some(ch))
-                .collect();
+            let flags: String = [
+                (c.host_only, 'h'),
+                (c.secure, 's'),
+                (c.http_only, 'o'),
+                (c.cross_site, 'x'),
+            ]
+            .iter()
+            .filter_map(|&(on, ch)| on.then_some(ch))
+            .collect();
             out.push_str(&format!(
                 "{}\t{}\t{}\t{flags}\t{}\t{}\n",
                 escape(&c.domain),
@@ -446,6 +467,13 @@ impl CookieJar {
 
     /// The `Cookie` header value for a request to `url` (None if empty).
     pub fn header_for(&self, url: &Url, from_script: bool) -> Option<String> {
+        self.get(url, from_script, false)
+    }
+
+    /// [`Self::header_for`], for a request that a page of another site makes
+    /// if `cross_site`: only `SameSite=None` cookies go with it (one that
+    /// doesn't say counts as `Lax`, as in Chromium).
+    pub fn get(&self, url: &Url, from_script: bool, cross_site: bool) -> Option<String> {
         let host = url.host_str();
         let now = SystemTime::now();
         let mut matching: Vec<&Cookie> = self
@@ -460,6 +488,7 @@ impl CookieJar {
                     && (!c.secure || url.scheme == "https")
                     && c.expires.map(|e| e > now).unwrap_or(true)
                     && !(from_script && c.http_only)
+                    && (c.cross_site || !cross_site)
             })
             .collect();
         if matching.is_empty() {
@@ -737,6 +766,36 @@ mod tests {
         let names: Vec<&str> = j.cookies.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["long"]);
         assert!(j.cookies[0].expires.unwrap() <= SystemTime::now() + MAX_LIFETIME);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn same_site() {
+        let file = scratch("samesite");
+        let u = Url::parse("https://example.com/").unwrap();
+        let mut j = CookieJar::new();
+        for c in [
+            "plain=1; Max-Age=60",
+            "lax=1; SameSite=Lax",
+            "strict=1; SameSite=Strict",
+            "none=1; SameSite=None; Secure; Max-Age=60",
+            "loose=1; SameSite=None",
+        ] {
+            j.set_from_header(&u, c, false);
+        }
+        assert_eq!(j.get(&u, false, true).as_deref(), Some("none=1"));
+        let all = j.header_for(&u, false).unwrap();
+        assert_eq!(all.split("; ").count(), 5);
+        // kept across a restart
+        j.save(&file).unwrap();
+        let mut back = CookieJar::new();
+        back.load(&file).unwrap();
+        assert_eq!(back.get(&u, false, true).as_deref(), Some("none=1"));
+        // another site's page can't store or replace the others
+        j.set(&u, "lax=2", false, true);
+        j.set(&u, "other=2; SameSite=None; Secure", false, true);
+        assert_eq!(j.get(&u, false, true).as_deref(), Some("none=1; other=2"));
+        assert!(j.header_for(&u, false).unwrap().contains("lax=1"));
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

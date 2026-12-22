@@ -19,6 +19,7 @@ use kelp::{Call, JsResult, JsStr, Value, Vm};
 use super::requests::Event;
 use super::{host, natives, HostState, Js};
 use crate::fetch::{Credentials, FetchOutcome, FetchPlan, FetchSpec, Mode, Redirect, Step};
+use crate::origin::Origin;
 
 /// How long a synchronous XMLHttpRequest may block the page.
 const SYNC_LIMIT: Duration = Duration::from_secs(10);
@@ -34,18 +35,18 @@ pub(crate) fn set_sync_limit(d: Duration) {
 }
 
 /// Bytes as a binary string.
-fn binary(bytes: &[u8]) -> Value {
+pub(super) fn binary(bytes: &[u8]) -> Value {
     Value::Str(JsStr::from_units(bytes.iter().map(|&b| b as u16).collect()))
 }
 
 /// A binary string's bytes (units above 255 are cut to their low byte;
 /// `net.js` never makes any).
-fn bytes_of(vm: &mut Vm, v: &Value) -> Result<Vec<u8>, Value> {
+pub(super) fn bytes_of(vm: &mut Vm, v: &Value) -> Result<Vec<u8>, Value> {
     let s = vm.to_string(v)?;
     Ok(s.units().iter().map(|&u| u as u8).collect())
 }
 
-fn elem(vm: &mut Vm, v: &Value, i: usize) -> JsResult {
+pub(super) fn elem(vm: &mut Vm, v: &Value, i: usize) -> JsResult {
     vm.get_elem(v, &Value::Num(i as f64))
 }
 
@@ -119,7 +120,7 @@ pub(crate) fn n_fetch_start(vm: &mut Vm, c: &Call) -> JsResult {
     let whole = matches!(c.arg(1), Value::Bool(true));
     let st = host(vm);
     let page = match st.page.as_ref() {
-        Some(p) => p.url.clone(),
+        Some(p) => p.origin.clone(),
         None => return vm.type_error("no page to make the request for"),
     };
     let id = st.requests.start(spec, &page, whole, keepalive);
@@ -164,7 +165,7 @@ pub(crate) fn n_blob_url(vm: &mut Vm, c: &Call) -> JsResult {
         id.push_str(&format!("{b:02x}"));
     }
     let st = host(vm);
-    let origin = st.page.as_ref().map(|p| p.url.origin());
+    let origin = st.page.as_ref().map(|p| p.origin.serialized());
     let url = format!("blob:{}/{id}", origin.unwrap_or_else(|| "null".into()));
     st.client.blobs.insert(url.clone(), bytes, mime);
     st.blob_urls.insert(url.clone());
@@ -302,7 +303,12 @@ fn outcome_values(vm: &mut Vm, outcome: FetchOutcome) -> (Vec<Value>, Option<Str
 
 /// Run a request to its end on this thread: every HTTP exchange happens
 /// on a helper thread so the wait can be cut off at `limit`.
-fn run_blocking(spec: FetchSpec, page: &Url, client: Arc<Client>, limit: Duration) -> FetchOutcome {
+fn run_blocking(
+    spec: FetchSpec,
+    page: &Origin,
+    client: Arc<Client>,
+    limit: Duration,
+) -> FetchOutcome {
     let target = spec.url.to_string();
     let until = Instant::now() + limit;
     let (mut plan, mut step) = FetchPlan::start(spec, page);
@@ -338,7 +344,7 @@ fn run_blocking(spec: FetchSpec, page: &Url, client: Arc<Client>, limit: Duratio
 pub(crate) fn n_fetch_sync(vm: &mut Vm, c: &Call) -> JsResult {
     let spec = spec_from(vm, &c.arg(0))?;
     let st = host(vm);
-    let page = st.page.as_ref().map(|p| p.url.clone());
+    let page = st.page.as_ref().map(|p| p.origin.clone());
     let client = st.env.as_ref().map(|e| e.client.clone());
     let started = Instant::now();
     let outcome = match (page, client) {

@@ -107,6 +107,11 @@ pub struct Request {
     /// The origin of the page the request is for, whose cached responses it
     /// may use; `None` for a page itself (each origin has its own).
     pub partition: Option<String>,
+    /// The site ([`crate::site`]) whose cookies may all go with the request:
+    /// that of the page making it, if every page around that one is of the
+    /// same site, else an empty string. A request to another site gets only
+    /// `SameSite=None` cookies. `None` for a page the user goes to.
+    pub first_party: Option<String>,
 }
 
 impl Request {
@@ -121,7 +126,15 @@ impl Request {
             cookie_origin: None,
             cache: CacheMode::Default,
             partition: None,
+            first_party: None,
         }
+    }
+
+    /// Does a page of another site make this request (to its current URL)?
+    pub fn cross_site(&self) -> bool {
+        self.first_party
+            .as_ref()
+            .is_some_and(|f| crate::site::site(&self.url).as_ref() != Some(f))
     }
 
     /// Are cookies sent and stored for the request's current URL?
@@ -930,7 +943,7 @@ impl Client {
         if req.cookies_allowed() {
             let mut jar = crate::lock(&self.cookies);
             for sc in head.headers.get_all("set-cookie") {
-                jar.set_from_header(&req.url, sc, false);
+                jar.set(&req.url, sc, false, req.cross_site());
             }
         }
         let entry = |status, text: &str, headers: &Headers, body| {
@@ -1007,7 +1020,7 @@ impl Client {
             },
         );
         if req.cookies_allowed() {
-            if let Some(c) = crate::lock(&self.cookies).header_for(&req.url, false) {
+            if let Some(c) = crate::lock(&self.cookies).get(&req.url, false, req.cross_site()) {
                 add("Cookie", &c);
             }
         }
