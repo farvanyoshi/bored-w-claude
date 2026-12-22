@@ -175,6 +175,31 @@ fn is_json_mime(m: &str) -> bool {
     m == "application/json" || m == "text/json" || m.ends_with("+json")
 }
 
+/// The request for a web font (CORS mode, as CSS Fonts asks for: a server
+/// may keep its fonts to its own pages).
+pub(crate) fn font_request(page: &Url, url: &Url) -> Result<Request, String> {
+    may_load(page, url)?;
+    let mut r = Request::get(url.clone());
+    r.headers.set(
+        "Accept",
+        "font/woff2,font/woff;q=0.9,font/ttf;q=0.8,font/otf;q=0.8,*/*;q=0.5",
+    );
+    r.cookie_origin = Some(page.origin());
+    if !same_origin(page, url) {
+        r.headers.set("Origin", &page.origin());
+    }
+    Ok(r)
+}
+
+/// May the page use this response as a font?
+pub(crate) fn font_response(page: &Url, resp: &Response) -> Result<(), String> {
+    may_load(page, &resp.url)?;
+    if !same_origin(page, &resp.url) {
+        cors_check(resp, &page.origin(), false)?;
+    }
+    Ok(())
+}
+
 /// The request for a module script (CORS mode, credentials same-origin).
 pub(crate) fn module_request(page: &Url, url: &Url, kind: &str) -> Result<Request, String> {
     may_request(page, url)?;

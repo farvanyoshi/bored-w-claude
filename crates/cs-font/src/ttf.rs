@@ -1,28 +1,19 @@
-//! TrueType / OpenType (glyf flavour) parser: table directory, `.ttc`
-//! collections, cmap (formats 0/4/6/12), metrics (head/hhea/OS2/hmtx),
-//! glyph outlines (simple + composite) and `kern` format 0 pairs.
+//! TrueType / OpenType parser: table directory, `.ttc` collections, cmap
+//! (formats 0/4/6/12), metrics (head/hhea/OS2/hmtx), simple and composite
+//! `glyf` outlines (CFF ones are in `cff.rs`), `kern` format 0 pairs, and
+//! instances of variable fonts (`variation.rs`).
 //! Every read is bounds-checked: malformed fonts yield `None`, not panics.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-fn u8_at(d: &[u8], o: usize) -> Option<u8> {
-    d.get(o).copied()
-}
-fn u16_at(d: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))
-}
-fn i16_at(d: &[u8], o: usize) -> Option<i16> {
-    u16_at(d, o).map(|v| v as i16)
-}
-fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_be_bytes([
-        *d.get(o)?,
-        *d.get(o + 1)?,
-        *d.get(o + 2)?,
-        *d.get(o + 3)?,
-    ]))
-}
+use crate::bytes::{i16_at, u16_at, u32_at, u8_at};
+use crate::cff::Cff;
+use crate::variation::{self, Axis};
+
+/// Points, plus components of composites, that one glyph may have. Real
+/// glyphs stay far below; a hostile font could nest components for ever.
+const MAX_GLYPH_POINTS: usize = 100_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
@@ -50,10 +41,16 @@ enum Cmap {
     Format0(usize),
 }
 
-/// A parsed font face.
+/// A parsed font face. Cloning is cheap: the data is shared.
+#[derive(Clone)]
 pub struct Font {
     data: Arc<[u8]>,
-    tables: HashMap<[u8; 4], (usize, usize)>,
+    tables: Arc<HashMap<[u8; 4], (usize, usize)>>,
+    cff: Option<Arc<Cff>>,
+    /// The axes of a variable font.
+    pub axes: Arc<Vec<Axis>>,
+    /// Which instance this is (see [`Font::instance`]).
+    coords: Vec<f32>,
     pub units_per_em: u16,
     pub ascender: i16,
     pub descender: i16,
@@ -68,7 +65,7 @@ pub struct Font {
     num_hmetrics: u16,
     long_loca: bool,
     cmap: Option<Cmap>,
-    kern: HashMap<(u16, u16), i16>,
+    kern: Arc<HashMap<(u16, u16), i16>>,
     pub family: String,
     pub subfamily: String,
     pub weight: u16,
@@ -88,8 +85,8 @@ impl Font {
         }
     }
 
-    /// Parse face `index` of a font file. Only TrueType-outline fonts
-    /// (with a `glyf` table) are supported.
+    /// Parse face `index` of a font file. A variable font starts as its
+    /// default instance.
     pub fn parse(data: Arc<[u8]>, index: u32) -> Option<Font> {
         let d = &data[..];
         let offset = if d.get(0..4) == Some(b"ttcf") {
@@ -111,12 +108,19 @@ impl Font {
                 tables.insert(tag, (off, len));
             }
         }
-        for t in [
-            b"head", b"hhea", b"maxp", b"hmtx", b"loca", b"glyf", b"cmap",
-        ] {
+        for t in [b"head", b"hhea", b"maxp", b"hmtx", b"cmap"] {
             if !tables.contains_key(t) {
                 return None;
             }
+        }
+        let mut cff = None;
+        if !(tables.contains_key(b"glyf") && tables.contains_key(b"loca")) {
+            let (t, wide) = match (tables.get(b"CFF "), tables.get(b"CFF2")) {
+                (Some(t), _) => (t, false),
+                (_, Some(t)) => (t, true),
+                _ => return None,
+            };
+            cff = Some(Arc::new(Cff::parse(data.clone(), t.0..t.0 + t.1, wide)?));
         }
         let head = tables[b"head"].0;
         let hhea = tables[b"hhea"].0;
@@ -134,7 +138,7 @@ impl Font {
             avg_char_width: 0,
             max_char_width: i16_at(d, head + 40)? as i32 - i16_at(d, head + 36)? as i32,
             cmap: None,
-            kern: HashMap::new(),
+            kern: Arc::default(),
             family: String::new(),
             subfamily: String::new(),
             weight: 400,
@@ -142,9 +146,15 @@ impl Font {
             monospace: false,
             underline_position: 0,
             underline_thickness: 0,
-            tables,
+            axes: Arc::default(),
+            coords: Vec::new(),
+            cff,
+            tables: Arc::new(tables),
             data: data.clone(),
         };
+        if let Some(axes) = f.table(b"fvar").and_then(variation::axes) {
+            f.axes = Arc::new(axes);
+        }
         let mac_style = u16_at(d, head + 44).unwrap_or(0);
         f.italic = mac_style & 2 != 0;
         if mac_style & 1 != 0 {
@@ -202,6 +212,41 @@ impl Font {
             };
         }
         Some(f)
+    }
+
+    /// The instance of a variable font at `settings`, axis values such as
+    /// `(*b"wght", 700.0)`, clamped to what the font has. Axes that are not
+    /// named, and all of a font that is not variable, stay as they are.
+    pub fn instance(&self, settings: &[([u8; 4], f32)]) -> Font {
+        let mut f = self.clone();
+        f.coords = variation::normalize(&self.axes, self.table(b"avar"), settings);
+        f
+    }
+
+    /// Apply `@font-face` metric overrides, which are shares of the font
+    /// size: `size` scales the whole font, the others replace a metric.
+    pub fn adjust(
+        &mut self,
+        size: f32,
+        ascent: Option<f32>,
+        descent: Option<f32>,
+        line_gap: Option<f32>,
+    ) {
+        let em = self.units_per_em as f32;
+        let units = |v: f32| (v * em).round() as i16;
+        self.ascender = ascent.map_or(self.ascender, units);
+        self.descender = descent.map_or(self.descender, |v| units(-v));
+        self.line_gap = line_gap.map_or(self.line_gap, units);
+        self.units_per_em = (em / size.clamp(0.01, 100.0)).round().max(1.0) as u16;
+    }
+
+    /// Size of the font file.
+    pub fn byte_len(&self) -> usize {
+        self.data.len()
+    }
+
+    pub fn axis(&self, tag: &[u8; 4]) -> Option<&Axis> {
+        self.axes.iter().find(|a| a.tag == *tag)
     }
 
     fn table(&self, tag: &[u8; 4]) -> Option<&[u8]> {
@@ -304,7 +349,7 @@ impl Font {
                     } else if cp > e {
                         lo = mid + 1;
                     } else {
-                        return Some((u32_at(d, g + 8)? + (cp - s)) as u16);
+                        return Some(u32_at(d, g + 8)?.wrapping_add(cp - s) as u16);
                     }
                 }
                 Some(0)
@@ -334,7 +379,15 @@ impl Font {
             return 0;
         };
         let i = (gid.min(self.num_hmetrics.saturating_sub(1))) as usize;
-        u16_at(&self.data, o + 4 * i).unwrap_or(0)
+        let advance = u16_at(&self.data, o + 4 * i).unwrap_or(0);
+        if self.coords.is_empty() {
+            return advance;
+        }
+        let varied = match self.table(b"HVAR") {
+            Some(t) => variation::advance_delta(t, gid, &self.coords).map(|d| advance as f32 + d),
+            None => self.glyph(gid).map(|g| advance as f32 + g.widened),
+        };
+        varied.map_or(advance, |v| v.round().clamp(0.0, 65535.0) as u16)
     }
 
     pub fn left_side_bearing(&self, gid: u16) -> i16 {
@@ -382,7 +435,7 @@ impl Font {
             }
             off += len.max(6) as usize;
         }
-        self.kern = pairs;
+        self.kern = Arc::new(pairs);
     }
 
     fn read_names(&mut self) {
@@ -458,8 +511,21 @@ impl Font {
 
     /// The glyph's outline in font units (composites resolved).
     pub fn outline(&self, gid: u16) -> Option<Outline> {
-        let mut out = Outline::default();
-        self.outline_into(gid, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &mut out, 0)?;
+        let mut out = match &self.cff {
+            Some(cff) => cff.outline(gid, &self.coords, self.units_per_em as f32 / 4000.0)?,
+            None => {
+                let mut out = Outline::default();
+                let mut budget = MAX_GLYPH_POINTS;
+                self.outline_into(
+                    gid,
+                    [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    &mut out,
+                    0,
+                    &mut budget,
+                )?;
+                out
+            }
+        };
         let mut first = true;
         for c in &out.contours {
             for p in c {
@@ -480,140 +546,170 @@ impl Font {
         Some(out)
     }
 
-    fn outline_into(&self, gid: u16, m: [f32; 6], out: &mut Outline, depth: u32) -> Option<()> {
+    /// Read a glyph record, and move its points to the instance's places.
+    fn glyph(&self, gid: u16) -> Option<Glyph> {
+        let (start, end) = self.glyph_range(gid)?;
+        let mut g = Glyph::default();
+        if start < end {
+            let d = &self.data[start..end];
+            match i16_at(d, 0)? {
+                n @ 0.. => g.read_simple(d, n as usize)?,
+                _ => g.read_composite(d)?,
+            }
+        }
+        if !self.coords.is_empty() {
+            if let Some(gvar) = self.table(b"gvar") {
+                let n = g.points.len();
+                g.points.extend([(0.0, 0.0); 4]); // the phantom points
+                let _ = variation::vary_glyph(gvar, gid, &self.coords, &mut g.points, &g.ends);
+                g.widened = g.points[n + 1].0 - g.points[n].0;
+                g.points.truncate(n);
+            }
+        }
+        Some(g)
+    }
+
+    fn outline_into(
+        &self,
+        gid: u16,
+        m: [f32; 6],
+        out: &mut Outline,
+        depth: u32,
+        budget: &mut usize,
+    ) -> Option<()> {
         if depth > 8 {
             return None;
         }
-        let (start, end) = self.glyph_range(gid)?;
-        if start == end {
-            return Some(());
+        let g = self.glyph(gid)?;
+        *budget = budget.checked_sub(1 + g.points.len())?;
+        let tf = |(x, y): (f32, f32)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        if g.parts.is_empty() {
+            let mut start = 0;
+            for &end in &g.ends {
+                if end > start {
+                    let contour = (start..=end).map(|i| {
+                        let (x, y) = tf(g.points[i]);
+                        Point { x, y, on: g.on[i] }
+                    });
+                    out.contours.push(contour.collect());
+                }
+                start = end + 1;
+            }
         }
-        let d = &self.data[start..end];
-        let ncont = i16_at(d, 0)?;
-        let tf = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-        if ncont >= 0 {
-            let nc = ncont as usize;
-            let mut ends = Vec::with_capacity(nc);
-            for i in 0..nc {
-                ends.push(u16_at(d, 10 + 2 * i)? as usize);
+        for (&(child, [a, b, c, d]), &offset) in g.parts.iter().zip(&g.points) {
+            // the child's transform, then the parent's
+            let (x, y) = tf(offset);
+            let m = [
+                m[0] * a + m[2] * b,
+                m[1] * a + m[3] * b,
+                m[0] * c + m[2] * d,
+                m[1] * c + m[3] * d,
+                x,
+                y,
+            ];
+            self.outline_into(child, m, out, depth + 1, budget)?;
+        }
+        Some(())
+    }
+}
+
+/// A `glyf` record: a simple glyph's points, or a composite's components.
+#[derive(Default)]
+struct Glyph {
+    /// Of a composite, the offset of each component.
+    points: Vec<(f32, f32)>,
+    on: Vec<bool>,
+    /// The last point of each contour.
+    ends: Vec<usize>,
+    /// Child glyph and scale matrix of each component.
+    parts: Vec<(u16, [f32; 4])>,
+    /// How much the instance's advance differs from the default's.
+    widened: f32,
+}
+
+impl Glyph {
+    fn read_simple(&mut self, d: &[u8], contours: usize) -> Option<()> {
+        for i in 0..contours {
+            let end = u16_at(d, 10 + 2 * i)? as usize;
+            if self.ends.last().is_some_and(|&e| end <= e) {
+                return None;
             }
-            let npts = ends.last().map(|e| e + 1).unwrap_or(0);
-            let ilen = u16_at(d, 10 + 2 * nc)? as usize;
-            let mut p = 12 + 2 * nc + ilen;
-            let mut flags = Vec::with_capacity(npts);
-            while flags.len() < npts {
-                let f = u8_at(d, p)?;
+            self.ends.push(end);
+        }
+        let count = self.ends.last().map_or(0, |e| e + 1);
+        let program = u16_at(d, 10 + 2 * contours)? as usize;
+        let mut p = 12 + 2 * contours + program;
+        let mut flags = Vec::with_capacity(count);
+        while flags.len() < count {
+            let f = u8_at(d, p)?;
+            p += 1;
+            flags.push(f);
+            if f & 8 != 0 {
+                let repeat = u8_at(d, p)? as usize;
                 p += 1;
-                flags.push(f);
-                if f & 8 != 0 {
-                    let r = u8_at(d, p)?;
-                    p += 1;
-                    for _ in 0..r {
-                        flags.push(f);
-                    }
-                }
+                flags.resize(flags.len() + repeat, f);
             }
-            flags.truncate(npts);
-            let mut xs = Vec::with_capacity(npts);
-            let mut v: i32 = 0;
-            for &f in &flags {
-                if f & 2 != 0 {
-                    let dx = u8_at(d, p)? as i32;
+        }
+        flags.truncate(count);
+        // one axis: bytes when `short` is set, then `same` is the sign;
+        // else words, or nothing when `same` is set
+        let mut axis = |short: u8, same: u8| -> Option<Vec<f32>> {
+            let mut v = 0i32;
+            let mut out = Vec::with_capacity(count);
+            for f in &flags {
+                if f & short != 0 {
+                    let step = u8_at(d, p)? as i32;
                     p += 1;
-                    v += if f & 16 != 0 { dx } else { -dx };
-                } else if f & 16 == 0 {
+                    v += if f & same != 0 { step } else { -step };
+                } else if f & same == 0 {
                     v += i16_at(d, p)? as i32;
                     p += 2;
                 }
-                xs.push(v);
+                out.push(v as f32);
             }
-            let mut ys = Vec::with_capacity(npts);
-            v = 0;
-            for &f in &flags {
-                if f & 4 != 0 {
-                    let dy = u8_at(d, p)? as i32;
-                    p += 1;
-                    v += if f & 32 != 0 { dy } else { -dy };
-                } else if f & 32 == 0 {
-                    v += i16_at(d, p)? as i32;
-                    p += 2;
-                }
-                ys.push(v);
-            }
-            let mut s = 0;
-            for &e in &ends {
-                if e < s || e >= npts {
-                    return None;
-                }
-                let contour: Vec<Point> = (s..=e)
-                    .map(|i| {
-                        let (x, y) = tf(xs[i] as f32, ys[i] as f32);
-                        Point {
-                            x,
-                            y,
-                            on: flags[i] & 1 != 0,
-                        }
-                    })
-                    .collect();
-                if contour.len() >= 2 {
-                    out.contours.push(contour);
-                }
-                s = e + 1;
-            }
-            Some(())
-        } else {
-            // composite glyph
-            let mut p = 10;
-            loop {
-                let flags = u16_at(d, p)?;
-                let child = u16_at(d, p + 2)?;
+            Some(out)
+        };
+        let (xs, ys) = (axis(2, 16)?, axis(4, 32)?);
+        self.points = xs.into_iter().zip(ys).collect();
+        self.on = flags.iter().map(|f| f & 1 != 0).collect();
+        Some(())
+    }
+
+    fn read_composite(&mut self, d: &[u8]) -> Option<()> {
+        let mut p = 10;
+        loop {
+            let flags = u16_at(d, p)?;
+            let child = u16_at(d, p + 2)?;
+            p += 4;
+            let offset = if flags & 1 != 0 {
                 p += 4;
-                let (dx, dy) = if flags & 1 != 0 {
-                    let v = (i16_at(d, p)? as f32, i16_at(d, p + 2)? as f32);
-                    p += 4;
-                    v
-                } else {
-                    let v = (
-                        d.get(p).map(|&b| b as i8 as f32)?,
-                        d.get(p + 1).map(|&b| b as i8 as f32)?,
-                    );
-                    p += 2;
-                    v
-                };
-                let f2 = |o: usize| i16_at(d, o).map(|v| v as f32 / 16384.0);
-                let (mut a, mut b, mut c, mut dd) = (1.0, 0.0, 0.0, 1.0);
-                if flags & 8 != 0 {
-                    a = f2(p)?;
-                    dd = a;
-                    p += 2;
-                } else if flags & 0x40 != 0 {
-                    a = f2(p)?;
-                    dd = f2(p + 2)?;
-                    p += 4;
-                } else if flags & 0x80 != 0 {
-                    a = f2(p)?;
-                    b = f2(p + 2)?;
-                    c = f2(p + 4)?;
-                    dd = f2(p + 6)?;
-                    p += 8;
-                }
-                // child transform, then the parent's
-                let (ox, oy) = if flags & 2 != 0 { (dx, dy) } else { (0.0, 0.0) };
-                let cm = [a, b, c, dd, ox, oy];
-                let comb = [
-                    m[0] * cm[0] + m[2] * cm[1],
-                    m[1] * cm[0] + m[3] * cm[1],
-                    m[0] * cm[2] + m[2] * cm[3],
-                    m[1] * cm[2] + m[3] * cm[3],
-                    m[0] * cm[4] + m[2] * cm[5] + m[4],
-                    m[1] * cm[4] + m[3] * cm[5] + m[5],
-                ];
-                self.outline_into(child, comb, out, depth + 1)?;
-                if flags & 0x20 == 0 {
-                    break;
-                }
+                (i16_at(d, p - 4)? as f32, i16_at(d, p - 2)? as f32)
+            } else {
+                p += 2;
+                (u8_at(d, p - 2)? as i8 as f32, u8_at(d, p - 1)? as i8 as f32)
+            };
+            let mut scale = || {
+                p += 2;
+                i16_at(d, p - 2).map(|v| v as f32 / 16384.0)
+            };
+            let matrix = if flags & 8 != 0 {
+                let s = scale()?;
+                [s, 0.0, 0.0, s]
+            } else if flags & 0x40 != 0 {
+                [scale()?, 0.0, 0.0, scale()?]
+            } else if flags & 0x80 != 0 {
+                [scale()?, scale()?, scale()?, scale()?]
+            } else {
+                [1.0, 0.0, 0.0, 1.0]
+            };
+            // else the arguments are point numbers: not supported
+            let by_offset = flags & 2 != 0;
+            self.points
+                .push(if by_offset { offset } else { (0.0, 0.0) });
+            self.parts.push((child, matrix));
+            if flags & 0x20 == 0 {
+                return Some(());
             }
-            Some(())
         }
     }
 }

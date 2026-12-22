@@ -789,7 +789,7 @@ impl TabCore {
         }
         for (id, res) in self.decoder.take() {
             if let Some(p) = self.page.as_mut() {
-                warnings.extend(p.on_decoded(id, res));
+                warnings.extend(p.on_decoded(id, res, &self.fetcher));
             }
         }
         if let Some(p) = self.page.as_mut() {
@@ -818,6 +818,9 @@ impl TabCore {
         self.pump_frames();
         self.tick_anims();
         self.render();
+        if let Some(p) = self.page.as_mut() {
+            p.load_fonts(&self.fetcher);
+        }
         self.notice_scroll();
         self.update_loading();
     }
@@ -1482,6 +1485,8 @@ impl TabCore {
         let s = self.scale();
         let v = self.value_of(n);
         let Some(p) = self.page.as_ref() else { return };
+        let fonts = p.fonts.current();
+        let fonts = fonts.as_ref().unwrap_or(&self.shared.fonts);
         let Some(style) = p.styles.as_ref().and_then(|st| st.get(n)).cloned() else {
             return;
         };
@@ -1501,11 +1506,11 @@ impl TabCore {
         };
         let mut best = v.len();
         for (i, _) in v.char_indices().chain(std::iter::once((v.len(), ' '))) {
-            if self.shared.fonts.measure(&v[..i], &spec) > target {
+            if fonts.measure(&v[..i], &spec) > target {
                 best = i;
                 let prev = v[..i].char_indices().last().map(|(j, _)| j).unwrap_or(0);
-                let wp = self.shared.fonts.measure(&v[..prev], &spec);
-                let wi = self.shared.fonts.measure(&v[..i], &spec);
+                let wp = fonts.measure(&v[..prev], &spec);
+                let wi = fonts.measure(&v[..i], &spec);
                 if target - wp < wi - target {
                     best = prev;
                 }

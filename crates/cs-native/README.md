@@ -22,6 +22,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/natives.rs` | about 110 Rust primitives that dom.js builds the DOM on (tree, attributes, mutation, queries, layout queries, forms, URL, cookies, timers, storage, requests, …), registered in one table in `natives::install` |
 | `src/js/dom.js` | the DOM and window, self-hosted: Node/Element/Document classes, events and dispatch, forms, `location`/`history`, `URL`, `Storage` (backed by `storage.rs`), `MutationObserver`, a simplified `IntersectionObserver`/`ResizeObserver` (one entry per target when it is observed), …; returns the hooks the tab calls |
 | `src/js/modules.rs` | module scripts: import maps, module graphs, `import()` / `import.meta` hooks, module script evaluation |
+| `src/webfont.rs` | `@font-face`: a small parser for the rules, and `WebFonts`, a page's font files, fetched when a layout first needs them |
 | `src/cors.rs` | the network policy for requests pages make themselves: mixed content, the `file:` rule, same-origin, the CORS check and preflight check, forbidden and safelisted headers, module request/response helpers |
 | `src/fetch.rs` | one script request as a state machine without I/O (`FetchPlan`): preflight, hop-by-hop redirects, credentials, what the script may see |
 | `src/js/net.rs` | natives behind `fetch` and XHR (`fetchStart`, `fetchPull`, `fetchCollect`, `fetchCancel`, the blocking `fetchSync`, `blobUrl`, `formEntries`, `randomBytes`, UTF-8 and charset helpers) and what tells the page about its requests |
@@ -45,6 +46,8 @@ containment.
 **Works:**
 - HTML, CSS (cascade, `@media`, `var()`, `calc()`, nesting);
 - block, inline, float, flex, table and positioned layout;
+- web fonts (WOFF2, WOFF, TrueType, OpenType/CFF, variable), shown as with
+  `font-display: swap`: at most 400 files and 128 MiB a page;
 - images, forms, links, history, find, hints;
 - scripts in document order, the DOM, events from the terminal, timers,
   `location`/`history`, cookies;
