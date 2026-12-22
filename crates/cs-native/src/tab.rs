@@ -803,6 +803,7 @@ impl TabCore {
         }
         self.pump_scripts();
         self.pump_requests();
+        self.pump_messages();
         self.pump_storage();
         self.pump_timers();
         if let Some(t) = self.restyle_at {

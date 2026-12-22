@@ -3654,44 +3654,6 @@
     return out;
   }
 
-  function structuredClone(v, seen = new Map()) {
-    if (v === null || typeof v !== "object") {
-      if (typeof v === "function" || typeof v === "symbol") throw domError("DataCloneError", String(typeof v === "symbol" ? "Symbol()" : v) + " could not be cloned.");
-      return v;
-    }
-    if (seen.has(v)) return seen.get(v);
-    let out;
-    if (Array.isArray(v)) {
-      out = [];
-      seen.set(v, out);
-      for (let i = 0; i < v.length; i++) out[i] = structuredClone(v[i], seen);
-      return out;
-    }
-    if (v instanceof Date) return new Date(v.getTime());
-    if (v instanceof RegExp) return new RegExp(v.source, v.flags);
-    if (v instanceof Map) {
-      out = new Map();
-      seen.set(v, out);
-      for (const [k, x] of v) out.set(structuredClone(k, seen), structuredClone(x, seen));
-      return out;
-    }
-    if (v instanceof Set) {
-      out = new Set();
-      seen.set(v, out);
-      for (const x of v) out.add(structuredClone(x, seen));
-      return out;
-    }
-    if (v instanceof Error) {
-      out = new (v.constructor || Error)(v.message);
-      return out;
-    }
-    if (isNode(v) || v === G) throw domError("DataCloneError", "This object could not be cloned.");
-    out = {};
-    seen.set(v, out);
-    for (const k of Object.keys(v)) out[k] = structuredClone(v[k], seen);
-    return out;
-  }
-
   const CSS = {
     supports(p, v) {
       if (v === undefined) {
@@ -3846,14 +3808,9 @@
       N.scrollTo(v[3] + a, v[4] + b);
     },
     getSelection: () => selection,
-    postMessage(data) {
-      const origin = location.origin;
-      N.setTimer(() => fire(G, new MessageEvent("message", { data, origin, source: G })), 0, false);
-    },
     reportError,
     atob,
     btoa,
-    structuredClone: (v) => structuredClone(v),
   };
   for (const [k, f] of Object.entries(methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
 
@@ -3880,14 +3837,16 @@
   const D = { I, hidden, Promise, then: (p, f, g) => then(p, [f, g]), define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams };
   const net = installNet(N, G, D);
   const { Crypto, crypto } = installCrypto(N, D);
+  const messaging = installMessaging(N, G, Object.assign({ MessageEvent, DOMException, isNode, classes: net.classes, blobOf: net.blobOf }, D));
+  D.clone = messaging.clone;
   Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
   Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
   for (const k of STREAM_CLASSES) {
     const become = (value) => Object.defineProperty(G, k, { value, writable: true, configurable: true });
     Object.defineProperty(G, k, { get: () => become(streams().classes[k])[k], set: become, configurable: true });
   }
-  for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
-  for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  for (const [k, f] of Object.entries(Object.assign({}, net.methods, messaging.methods))) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
+  for (const [k, v] of Object.entries(Object.assign({}, net.classes, messaging.classes))) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
 
   N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
@@ -3991,6 +3950,7 @@
     },
     fetchDone: net.hooks.fetchDone,
     fetchBody: net.hooks.fetchBody,
+    message: messaging.message,
     // import.meta for a module: its URL and resolve() through the import map
     importMeta(meta, url, base) {
       Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });

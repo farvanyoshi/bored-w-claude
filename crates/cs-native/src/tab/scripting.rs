@@ -472,6 +472,16 @@ impl TabCore {
         }
     }
 
+    /// Deliver what message ports received, but let the page draw and take
+    /// input between long runs of messages.
+    pub(super) fn pump_messages(&mut self) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(8)
+            && self.js.as_ref().is_some_and(Js::messages_ready)
+            && self.js_task(|js| js.deliver_message()) == Some(true)
+        {}
+    }
+
     /// `localStorage`: save what changed (not more often than the store
     /// allows) and fire `storage` events for changes other tabs made to
     /// this page's site.
@@ -643,8 +653,8 @@ impl TabCore {
     /// When timers or animation frames need the tab next.
     pub(super) fn js_wakeup(&self) -> Option<Instant> {
         let js = self.js.as_ref()?;
-        if js.modules_pending || js.requests_ready() {
-            // for pump_modules or pump_requests
+        if js.modules_pending || js.requests_ready() || js.messages_ready() {
+            // for their pumps
             return Some(Instant::now());
         }
         let frame = js.frames_pending.then(|| js.last_frame + FRAME);

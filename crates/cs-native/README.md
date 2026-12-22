@@ -29,6 +29,9 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/net.js` | `Headers`, `Request`, `Response`, `fetch`, `XMLHttpRequest`, `Blob`/`File`, `FormData` (multipart), `FileReader`, `TextEncoder`/`TextDecoder`, `sendBeacon`; compiled together with `dom.js` |
 | `src/js/streams.js` | the Streams Standard and the text codec streams, set up when a page first uses them |
 | `src/js/crypto.js` | `crypto.getRandomValues` and `crypto.randomUUID` |
+| `src/js/clone.rs` | structured clone: a value as a flat list of nodes that can go to another realm or thread, and transfers |
+| `src/js/messaging.rs` | message ports: the channels behind `MessageChannel`, `BroadcastChannel` and `postMessage`, and the queue of ports with messages to deliver |
+| `src/js/messaging.js` | `structuredClone`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `window.postMessage` |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
@@ -55,6 +58,8 @@ containment.
   text codecs; `blob:` URLs, `<a download>`;
 - the Streams Standard (byte streams included); `crypto.getRandomValues`
   and `randomUUID`;
+- `structuredClone` with transfers, `MessageChannel`, `BroadcastChannel`
+  (between tabs of one origin), `window.postMessage`;
 - `localStorage` (persistent, shared by tabs, `storage` events) and
   `sessionStorage`; `MutationObserver`; `matchMedia` change events;
   unhandled-rejection reporting.
@@ -95,6 +100,7 @@ A container that moved gets a `scroll` event that does not bubble.
 | script requests at once per page | 64; more wait, and beyond 1024 they fail (cs-net limits the connections to one server) | `js/requests.rs` |
 | a response body the script isn't reading | 1 MiB is read ahead | `js/requests.rs` `READ_AHEAD` |
 | `<a download>` at once | 10 | `tab.rs` `MAX_DOWNLOADS` |
+| message ports per page | 10,000; waiting messages count as the page's memory | `js/messaging.rs` `MAX_PORTS` |
 | a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |
 | `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |
 

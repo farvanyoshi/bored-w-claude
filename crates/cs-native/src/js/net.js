@@ -357,7 +357,7 @@ function installNet(N, G, D) {
   // split a body for clone(): both halves can be read
   const cloneBody = (b) => {
     if (!b.net && !b.stream) return { bin: b.bin };
-    const [one, two] = streams().tee(bodyStream(b));
+    const [one, two] = streams().tee(bodyStream(b), D.clone);
     b.stream = one;
     return { stream: two };
   };
@@ -1076,6 +1076,7 @@ function installNet(N, G, D) {
   for (const [name, C] of Object.entries(classes)) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   return {
     createObjectURL,
+    blobOf,
     classes,
     methods: { fetch },
     sendBeacon,

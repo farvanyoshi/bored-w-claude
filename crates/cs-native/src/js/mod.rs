@@ -16,7 +16,9 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
+mod clone;
 mod innertext;
+mod messaging;
 pub(crate) mod modules;
 mod natives;
 mod net;
@@ -55,6 +57,7 @@ const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
 const STREAMS_JS: &str = include_str!("streams.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
+const MESSAGING_JS: &str = include_str!("messaging.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -179,6 +182,9 @@ pub(crate) struct HostState {
     /// The requests scripts started (`fetch`, XHR).
     pub requests: requests::Requests,
     pub client: Arc<Client>,
+    /// Message ports, and what dom.js adds to the clone algorithm.
+    pub messaging: messaging::Messaging,
+    pub clone_hooks: Option<clone::Hooks>,
     /// `blob:` URLs made here, revoked when the page ends.
     pub blob_urls: HashSet<String>,
     /// Nodes MutationObservers watch (with how many registrations), and
@@ -233,6 +239,8 @@ struct Hooks {
     fetch_done: ObjRef,
     /// `(id, kind, data)`: more of the body of a script's request
     fetch_body: ObjRef,
+    /// `(port id, data, ports)`: a message arrived
+    message: ObjRef,
     /// `()` hand recorded mutations to MutationObservers
     deliver_mutations: ObjRef,
     /// `(key, oldValue, newValue, url)` another tab changed localStorage
@@ -280,7 +288,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{MESSAGING_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -350,7 +358,9 @@ impl Js {
             wanted: HashMap::new(),
             console: console.clone(),
             modules: modules::ModState::default(),
-            requests: requests::Requests::new(client.clone(), waker),
+            requests: requests::Requests::new(client.clone(), waker.clone()),
+            messaging: messaging::Messaging::new(waker),
+            clone_hooks: None,
             client,
             blob_urls: HashSet::new(),
             observed: HashMap::new(),
@@ -391,6 +401,7 @@ impl Js {
             hover: get("hover")?,
             fetch_done: get("fetchDone")?,
             fetch_body: get("fetchBody")?,
+            message: get("message")?,
             deliver_mutations: get("deliverMutations")?,
             storage_event: get("storageEvent")?,
             media_changed: get("mediaChanged")?,

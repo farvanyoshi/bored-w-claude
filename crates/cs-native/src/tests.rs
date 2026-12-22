@@ -16,6 +16,7 @@ use cs_api::{
 use crate::tab::TabCore;
 use crate::{NativeEngine, NativeOptions, NativeTab};
 
+mod messaging;
 mod streaming;
 
 struct H {
