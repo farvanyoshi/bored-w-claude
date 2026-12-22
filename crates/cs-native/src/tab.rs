@@ -16,10 +16,12 @@ use std::time::{Duration, Instant};
 
 use cs_api::{
     CursorShape, DialogResponse, DownloadInfo, Frame, FrameGuard, HintKind, HintTarget, Key,
-    KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, Viewport,
+    KeyInput, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, TextCells,
+    TextRun, Viewport,
 };
 use cs_css::{ElementState, MediaContext};
 use cs_dom::NodeId;
+use cs_font::FontDb;
 use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
 use cs_net::fetch::{FetchResult, Fetcher};
 use cs_net::http::{referrer_for, Request};
@@ -27,6 +29,7 @@ use cs_net::url::Url;
 
 use crate::js::{mods_bits, Js, FRAME};
 use crate::page::Page;
+use crate::textruns::TextMode;
 use crate::{Decoder, Shared};
 
 const NOTCH: f32 = 100.0;
@@ -117,6 +120,8 @@ pub(crate) struct TabCore {
     pub(crate) clock: Arc<dyn crate::anim::FrameClock>,
     /// Is this the tab being shown? Animated images pause when not.
     active: bool,
+    /// Text mode, when on.
+    text: Option<TextMode>,
 }
 
 thread_local! {
@@ -239,6 +244,15 @@ impl TabCore {
             failures: 0,
             clock: Arc::new(crate::anim::SystemClock::new()),
             active: true,
+            text: None,
+        }
+    }
+
+    /// The fonts to lay out and measure text with.
+    pub(crate) fn fonts(&self) -> Arc<FontDb> {
+        match &self.text {
+            Some(t) => t.fonts.clone(),
+            None => self.shared.fonts.clone(),
         }
     }
 
@@ -855,12 +869,14 @@ impl TabCore {
         let media = self.media();
         let (vw, vh) = self.css_size();
         let scale = self.scale();
-        let fonts = self.shared.fonts.clone();
+        let fonts = self.fonts();
         let throttled = p.rendered
             && needs_layout
             && p.loading()
             && self.last_render.elapsed() < RELAYOUT_THROTTLE;
+        let text_cell = self.text.as_ref().map(|t| t.cells.width as f32 / scale);
         let page = self.page.as_mut().unwrap();
+        page.text_cell = text_cell;
         let timing = std::env::var_os("CELLSURF_TIMING").is_some();
         if !throttled {
             if page.style_dirty || page.sheets_dirty {
@@ -906,7 +922,7 @@ impl TabCore {
                 None
             };
             let t = Instant::now();
-            page.paint(
+            let runs = page.paint(
                 &mut self.frame,
                 &fonts,
                 scale,
@@ -914,7 +930,11 @@ impl TabCore {
                 caret,
                 &self.find_matches,
                 current,
+                self.text.as_ref().map(|t| t.cells),
             );
+            if let Some(t) = self.text.as_mut() {
+                t.runs = Arc::new(runs);
+            }
             if timing {
                 eprintln!("[native] paint {:?}", t.elapsed());
             }
@@ -1431,13 +1451,14 @@ impl TabCore {
             weight: style.font_weight,
             italic: style.italic,
         };
+        let fonts = self.fonts();
         let mut best = v.len();
         for (i, _) in v.char_indices().chain(std::iter::once((v.len(), ' '))) {
-            if self.shared.fonts.measure(&v[..i], &spec) > target {
+            if fonts.measure(&v[..i], &spec) > target {
                 best = i;
                 let prev = v[..i].char_indices().last().map(|(j, _)| j).unwrap_or(0);
-                let wp = self.shared.fonts.measure(&v[..prev], &spec);
-                let wi = self.shared.fonts.measure(&v[..i], &spec);
+                let wp = fonts.measure(&v[..prev], &spec);
+                let wi = fonts.measure(&v[..i], &spec);
                 if target - wp < wi - target {
                     best = prev;
                 }
@@ -2503,6 +2524,10 @@ impl TabCore {
     }
 
     fn relayout_all(&mut self) {
+        // the grid is in CSS px, which zooming and resizing change
+        if let Some(t) = self.text.take() {
+            self.text = Some(TextMode::new(t.cells, self.scale(), &self.shared.fonts));
+        }
         if let Some(p) = self.page.as_mut() {
             p.sheets_dirty = true;
             p.style_dirty = true;
@@ -2692,6 +2717,22 @@ impl Tab for NativeTab {
         let mut c = self.core.borrow_mut();
         c.contained(|c| c.process());
         std::mem::take(&mut c.events)
+    }
+
+    fn set_text_cells(&mut self, cells: Option<TextCells>) {
+        self.core.borrow_mut().contained(|c| {
+            if c.text.as_ref().map(|t| t.cells) != cells {
+                c.text = cells.map(|t| TextMode::new(t, c.scale(), &c.shared.fonts));
+                c.relayout_all();
+            }
+        });
+    }
+
+    fn text_runs(&self) -> Arc<Vec<TextRun>> {
+        let c = self.core.borrow();
+        c.text
+            .as_ref()
+            .map_or_else(Arc::default, |t| t.runs.clone())
     }
 
     fn close(&mut self) {

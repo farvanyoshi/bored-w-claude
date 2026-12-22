@@ -5,11 +5,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cef::*;
 use cs_api::{
     CursorShape, DialogKind, DialogRequest, DownloadInfo, Frame as CsFrame, LogLevel,
-    Rect as CsRect, TabEvent, Viewport,
+    Rect as CsRect, TabEvent, TextCells, TextRun, Viewport,
 };
 
 /// State shared between a tab and its CEF handlers (main thread only).
@@ -41,6 +42,9 @@ pub struct TabShared {
     pub pending_url: Option<String>,
     /// The tab shows our error page for `url`.
     pub error_page: bool,
+    /// Text mode: the grid, and the page's text.
+    pub text_cells: Option<TextCells>,
+    pub text: Arc<Vec<TextRun>>,
 }
 
 pub type Shared = Rc<RefCell<TabShared>>;
@@ -79,7 +83,16 @@ impl TabShared {
             active: true,
             pending_url: None,
             error_page: false,
+            text_cells: None,
+            text: Arc::default(),
         }
+    }
+
+    /// New text to show (text mode).
+    pub fn show_text(&mut self, runs: Vec<TextRun>) {
+        self.text = Arc::new(runs);
+        let all = self.frame.bounds();
+        self.damage.push(all);
     }
 
     /// Rebuild `frame` = `view` (+ popup) inside `r`.
@@ -322,6 +335,10 @@ wrap_display_handler! {
             let msg = s(message);
             let mut sh = self.shared.borrow_mut();
             if let Some(rest) = msg.strip_prefix(sh.token.as_str()) {
+                if let Some(runs) = crate::textmode::parse(rest) {
+                    sh.show_text(runs);
+                    return 1;
+                }
                 if let Some(ev) = crate::bridge::parse(rest) {
                     sh.events.push(ev);
                 }
@@ -371,6 +388,24 @@ wrap_load_handler! {
     }
 
     impl LoadHandler {
+        fn on_load_start(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _transition_type: TransitionType
+        ) {
+            let Some(f) = frame.filter(|f| f.is_main() != 0) else { return };
+            let script = {
+                let mut sh = self.shared.borrow_mut();
+                if sh.text_cells.is_none() {
+                    return;
+                }
+                sh.show_text(Vec::new());
+                crate::textmode::snippet(&sh.token, sh.text_cells)
+            };
+            f.execute_java_script(Some(&CefString::from(script.as_str())), Some(&CefString::from("cellsurf://text")), 1);
+        }
+
         fn on_loading_state_change(
             &self,
             _browser: Option<&mut Browser>,

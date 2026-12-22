@@ -29,6 +29,8 @@ enum Profile {
     Xterm,
     /// kitty: answers the Kitty graphics query, no Sixel.
     Kitty,
+    /// No graphics, no name, no cell size, mouse reports in cells.
+    Plain,
 }
 
 struct Term {
@@ -86,6 +88,7 @@ impl Term {
             )
             .env_remove("TERM_PROGRAM")
             .env_remove("TMUX")
+            .env_remove("COLORTERM")
             .env_remove("CELLSURF_KITTY_PLACEHOLDERS")
             .envs(env.iter().copied())
             .env_remove("DISPLAY")
@@ -137,6 +140,7 @@ impl Term {
                                 assert!(self.raw.windows(8).any(|w| w == b"\x1b_Gi=31,"), "the Kitty query must be sent");
                                 self.send(b"\x1bP>|kitty(0.36.1)\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?1016;2$y\x1b[?62;22c")
                             }
+                            Profile::Plain => self.send(b"\x1b[?62;22c"),
                         }
                     }
                     self.screen.feed(data);
@@ -211,8 +215,13 @@ impl Term {
         self.screen.resize(cols as usize, rows as usize);
     }
 
-    /// SGR-Pixels mouse report (1-based pixel coordinates).
+    /// SGR mouse report (1-based) for the pixel (`x`, `y`): in pixels, or
+    /// in cells from a terminal without SGR-Pixels.
     fn mouse(&mut self, button: u32, x: u32, y: u32, press: bool) {
+        let (x, y) = match self.profile {
+            Profile::Plain => (x / CW as u32, y / CH as u32),
+            _ => (x, y),
+        };
         let s = format!(
             "\x1b[<{button};{};{}{}",
             x + 1,
@@ -1090,6 +1099,132 @@ fn demo_mode_draws_half_blocks() {
     assert!(t.raw[end..].ends_with(RESTORE), "terminal was not restored");
 }
 
+/// Where `text` is on the screen: the pixel in the middle of it.
+fn find_text(s: &VirtualScreen, text: &str) -> Option<(u32, u32)> {
+    (2..s.rows - 1).find_map(|r| {
+        let row = s.row_text(r);
+        let col = row[..row.find(text)?].chars().count() as u32 + text.len() as u32 / 2;
+        Some((col * CW as u32 + 5, r as u32 * CH as u32 + 10))
+    })
+}
+
+/// Without graphics the page's text is real characters: read an article,
+/// scroll it, follow its link with the mouse and fill in a field.
+fn read_an_article_without_graphics(engine: &str, env: &[(&str, &str)]) {
+    let article = r#"<!doctype html><title>Article</title><style>
+        body{font:17px/1.6 Georgia,serif;max-width:560px;margin:0 auto;color:#333;background:#fffef8}
+        h1{font-size:44px;letter-spacing:-1px} small{font-size:9px}
+        .gone{position:absolute;width:1px;height:1px;overflow:hidden}</style>
+        <h1>Readable headline</h1><p><small>Small print by Nobody</small>
+        <p>Words in this paragraph must stay whole and in order, however the lines are broken,
+        and <a href="/next">the next page</a> is one click away.
+        <span class=gone>only for screen readers</span>
+        <ul><li>first point<li>second point</ul>
+        <div style="height:900px"></div><p>The end of the article."#;
+    let next = r#"<!doctype html><title>Next</title><h1>You got there</h1>
+        <input id=i autofocus placeholder="your name"><p id=o>nobody</p>
+        <script>i.oninput=()=>o.textContent='hello '+i.value;i.focus()</script>"#;
+    let port = serve(vec![
+        ("/", article.to_string()),
+        ("/next", next.to_string()),
+    ]);
+    let home = temp_home(&format!("text-{engine}-{}", env.len()));
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", engine, "--headless", "--temp-profile", &url];
+    let mut t = Term::spawn_as(Profile::Plain, &args, &home, env);
+    let page = |s: &VirtualScreen| {
+        let rows: Vec<_> = (2..s.rows - 1).map(|r| s.row_text(r)).collect();
+        rows.join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    t.wait_ok("the article", Duration::from_secs(30), |s| {
+        let text = page(s);
+        for want in [
+            "Readable headline",
+            "Small print by Nobody",
+            "Words in this paragraph must stay whole and in order, however the lines are broken, \
+             and the next page is one click away.",
+            "• first point • second point",
+        ] {
+            if !text.contains(want) {
+                return Err(format!("no {want:?}"));
+            }
+        }
+        if text.contains("screen readers") {
+            return Err("hidden text is shown".into());
+        }
+        Ok(())
+    });
+    assert!(!contains(&t.raw, b"\x1bP") && !contains(&t.raw, b"\x1b_Ga"));
+
+    t.send(b"G");
+    t.wait_for("the end", Duration::from_secs(10), |s| {
+        find_text(s, "The end of the article.").is_some() && find_text(s, "headline").is_none()
+    });
+    t.send(b"gg");
+    t.wait_for("the top", Duration::from_secs(10), |s| {
+        find_text(s, "headline").is_some()
+    });
+    let (x, y) = find_text(&t.screen, "next page").expect("the link");
+    t.mouse(35, x, y, true);
+    t.wait_for("the link's address", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("/next")
+    });
+    t.click(x, y);
+    t.wait_for("the next page", Duration::from_secs(15), |s| {
+        find_text(s, "You got there").is_some() && find_text(s, "your name").is_some()
+    });
+    let (x, y) = find_text(&t.screen, "your name").unwrap();
+    t.click(x, y);
+    t.wait_for("INSERT mode", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("INSERT")
+    });
+    t.send(b"Ada");
+    t.wait_for("what was typed", Duration::from_secs(10), |s| {
+        find_text(s, "hello Ada").is_some() && page(s).matches("Ada").count() == 2
+    });
+    // a menu over the page and away again
+    t.send(b"\x1b");
+    t.wait_for("NORMAL mode", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("NORMAL")
+    });
+    t.send(b"?");
+    t.wait_for("help", Duration::from_secs(10), |s| {
+        page(s).contains("find in page")
+    });
+    t.send(b"\x1b");
+    t.wait_for("the page again", Duration::from_secs(10), |s| {
+        find_text(s, "You got there").is_some() && !page(s).contains("find in page")
+    });
+    let full = env.iter().any(|(k, _)| *k == "COLORTERM");
+    assert_eq!(contains(&t.raw, b"38;2;"), full, "24-bit colours");
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(20)), "did not exit");
+}
+
+#[test]
+fn native_engine_text_without_graphics() {
+    read_an_article_without_graphics("native", &[("COLORTERM", "truecolor")]);
+}
+
+/// The same in 256 colours (what the harness's `TERM` says).
+#[test]
+fn native_engine_text_in_256_colors() {
+    read_an_article_without_graphics("native", &[]);
+}
+
+/// The same in Chromium (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_text_without_graphics() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    read_an_article_without_graphics("cef", &[("COLORTERM", "truecolor")]);
+}
+
 /// A signal ends cellsurf the way `q` does: the last thing the terminal
 /// receives is the sequence that restores it.
 #[test]
@@ -1596,10 +1731,10 @@ fn normal_mode_keys_do_what_the_readme_says() {
         !status_shows(s, "150%")
     });
     c.press(&mut t, b":protocol blocks\r", ":protocol blocks", |s| {
-        status_shows(s, "blocks  ") && s.row_text(3).contains('▀')
+        status_shows(s, "blocks  ") && find_text(s, "findme and findme").is_some()
     });
     c.press(&mut t, b":protocol sixel\r", ":protocol sixel", |s| {
-        status_shows(s, "sixel  ") && !s.row_text(3).contains('▀')
+        status_shows(s, "sixel  ") && find_text(s, "findme").is_none()
     });
     c.press(&mut t, b":stats\r", ":stats on", |s| {
         status_shows(s, "NORMAL")

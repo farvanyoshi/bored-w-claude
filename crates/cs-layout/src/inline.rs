@@ -21,6 +21,13 @@ use crate::{intrinsic, Ctx, FontInfo};
 
 /// Used line height for a style.
 pub(crate) fn line_height(s: &ComputedStyle, fi: &FontInfo) -> f32 {
+    if let Some(row) = fi.grid_line {
+        // text mode: one row, whatever the font size, unless the line is
+        // made high to centre its text
+        let l = s.line_height_px();
+        let centring = s.line_height != LineHeight::Normal && l > s.font_size * 2.2;
+        return if centring { l.max(row) } else { row };
+    }
     match s.line_height {
         LineHeight::Normal => fi.m.ascent + fi.m.descent + fi.m.line_gap,
         _ => s.line_height_px(),
@@ -375,7 +382,7 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
                         .saturating_mul(2 * std::mem::size_of::<cs_font::ShapedGlyph>()),
                 );
                 let mut run = ctx.shape(&font, &t.text);
-                if s.letter_spacing != 0.0 || s.word_spacing != 0.0 {
+                if (s.letter_spacing != 0.0 || s.word_spacing != 0.0) && font.grid_line.is_none() {
                     run = Arc::new(apply_spacing(
                         &run,
                         &t.text,
@@ -955,7 +962,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         let used: f32 = pieces.iter().map(|p| p.w).sum();
         let s = &self.root.style;
         let mut align = s.text_align;
-        if align == TextAlign::Justify && last {
+        // spaces are whole cells in text mode
+        let on_grid = self.root_font.grid_line.is_some();
+        if align == TextAlign::Justify && (last || on_grid) {
             align = if s.text_align_last_end {
                 TextAlign::Right
             } else {

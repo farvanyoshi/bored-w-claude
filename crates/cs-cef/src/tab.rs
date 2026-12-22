@@ -2,16 +2,18 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cef::*;
 use cs_api::{
     DialogResponse, KeyInput, MouseButton, MouseInput, MouseKind, Rect as CsRect, Tab, TabEvent,
-    Viewport,
+    TextCells, TextRun, Viewport,
 };
 
 use crate::bridge;
 use crate::client::{Shared, TabShared};
 use crate::keys;
+use crate::textmode;
 
 pub struct CefTab {
     shared: Shared,
@@ -330,6 +332,23 @@ impl Tab for CefTab {
 
     fn poll_events(&mut self) -> Vec<TabEvent> {
         std::mem::take(&mut self.shared.borrow_mut().events)
+    }
+
+    fn set_text_cells(&mut self, cells: Option<TextCells>) {
+        let script = {
+            let mut sh = self.shared.borrow_mut();
+            if sh.text_cells == cells {
+                return;
+            }
+            sh.text_cells = cells;
+            sh.show_text(Vec::new());
+            textmode::snippet(&sh.token, cells)
+        };
+        self.run_js(&script);
+    }
+
+    fn text_runs(&self) -> Arc<Vec<TextRun>> {
+        self.shared.borrow().text.clone()
     }
 
     fn close(&mut self) {

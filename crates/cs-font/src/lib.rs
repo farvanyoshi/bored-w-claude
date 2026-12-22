@@ -68,6 +68,16 @@ impl FontDb {
     }
 
     pub fn metrics(&self, spec: &FontSpec) -> LineMetrics {
+        if let Some(g) = &self.grid {
+            return LineMetrics {
+                ascent: g.height * 0.75,
+                descent: g.height * 0.25,
+                line_gap: 0.0,
+                x_height: g.height * 0.5,
+                underline_position: g.height * 0.1,
+                underline_thickness: 1.0,
+            };
+        }
         let Some(font) = self.primary_face(spec).and_then(|f| self.font(f)) else {
             return LineMetrics {
                 ascent: spec.size * 0.8,
@@ -93,6 +103,9 @@ impl FontDb {
     /// rounded to a whole pixel like Chromium does (they size text fields
     /// and text areas). `None` without a face.
     pub fn char_widths(&self, spec: &FontSpec) -> Option<(f32, f32)> {
+        if let Some(g) = &self.grid {
+            return Some((g.width, g.width));
+        }
         let font = self.primary_face(spec).and_then(|f| self.font(f))?;
         let s = spec.size / font.units_per_em as f32;
         let max = (font.max_char_width as f32 * s).round();
@@ -109,6 +122,21 @@ impl FontDb {
     /// face come from a fallback face.
     pub fn shape(&self, text: &str, spec: &FontSpec) -> ShapedRun {
         let mut run = ShapedRun::default();
+        if let Some(g) = &self.grid {
+            for (cluster, c) in text.char_indices() {
+                let advance = (g.char_width)(c) as f32 * g.width;
+                run.glyphs.push(ShapedGlyph {
+                    face: 0,
+                    gid: 0,
+                    x: run.width,
+                    advance,
+                    synth: Synthesis::default(),
+                    cluster,
+                });
+                run.width += advance;
+            }
+            return run;
+        }
         let Some(primary) = self.primary_face(spec) else {
             return run;
         };

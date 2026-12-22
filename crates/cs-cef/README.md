@@ -13,6 +13,7 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 | `src/tab.rs` | `CefTab`: the `cs_api::Tab` implementation (navigation, input, zoom, find, hints, `eval_js`) |
 | `src/keys.rs` | terminal keys → Windows virtual-key codes (what CEF expects everywhere) |
 | `src/bridge.rs` | page ↔ shell channel over `console.debug` with a random token (hint targets, console results) |
+| `src/textmode.rs`, `src/textmode.js` | text mode (terminals without graphics): a script in the page sets text in a monospace font that fits the cells, makes it transparent and reports its place, colour and clipping. Not covered: text in frames from other origins, in open `<select>` popups, canvases and images stays pixels |
 
 ## Setup and gotchas
 

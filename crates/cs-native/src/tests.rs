@@ -3996,3 +3996,67 @@ fn svg_dom_animated_lengths_view_box_and_transform_list() {
         return t.numberOfItems + ',' + t.consolidate()";
     assert_eq!(h.js(&format!("(() => {{ {id} {w} }})()")), "0,null");
 }
+
+/// Text mode: text comes as runs on the cell grid, follows edits, zoom and
+/// resizing, and goes back to pixels when turned off.
+#[test]
+fn text_mode_reports_text_and_can_be_left() {
+    let mut h = H::open(&[(
+        "a.html",
+        "<body style='margin:0;background:#fff'><h1 style='margin:0'>Title</h1>\
+         <table cellspacing=0><tr><td>ab<td>cd</table><input id=i value=typed>\
+         <script>i.focus()</script>",
+    )]);
+    let cells = cs_api::TextCells {
+        width: 10,
+        height: 20,
+        char_width: |_| 1,
+    };
+    // the heading's black pixels
+    let dark = |h: &H| {
+        let f = h.tab.frame();
+        let top = f.pixels.chunks(4).take(800 * 30);
+        top.filter(|p| p[2] < 80).count()
+    };
+    let find = |h: &H, t: &str| {
+        h.tab
+            .text_runs()
+            .iter()
+            .find(|r| r.text.trim() == t)
+            .cloned()
+    };
+    assert!(h.tab.text_runs().is_empty());
+    let drawn = dark(&h);
+    h.tab.set_text_cells(Some(cells));
+    h.wait("text", |h| find(h, "Title").is_some());
+    assert!(!h.tab.take_damage().is_empty());
+    assert!(dark(&h) == 0, "the glyphs are not in the frame");
+    let t = find(&h, "Title").unwrap();
+    assert_eq!((t.x, t.y, t.bold), (0.0, 0.0, true));
+    // cells of a table do not run together
+    let (a, b) = (find(&h, "ab").unwrap(), find(&h, "cd").unwrap());
+    assert!(b.x >= a.x + 30.0, "{} {}", a.x, b.x);
+    // the caret, after the text of the focused field
+    let caret = h
+        .tab
+        .text_runs()
+        .iter()
+        .find(|r| r.reverse)
+        .cloned()
+        .unwrap();
+    let field = find(&h, "typed").unwrap();
+    assert_eq!((caret.x, caret.y), (field.x + 50.0, field.y));
+    h.tab.insert_text("!");
+    h.wait("the edit", |h| find(h, "typed!").is_some());
+    // zoomed text still fits the cells
+    h.tab.set_zoom(2.0);
+    h.wait("zoom", |h| {
+        find(h, "typed!").is_some_and(|r| r.y != field.y)
+    });
+    let (a, b) = (find(&h, "ab").unwrap(), find(&h, "cd").unwrap());
+    assert!(b.x >= a.x + 30.0 && b.x < a.x + 60.0, "{} {}", a.x, b.x);
+    h.tab.set_zoom(1.0);
+    h.tab.set_text_cells(None);
+    h.wait("pixels", |h| dark(h) > drawn / 2);
+    assert!(h.tab.text_runs().is_empty());
+}
