@@ -19,16 +19,16 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/shell/lineedit.rs` | single-line editor (URL bar, find, prompts, console) with emacs keys |
 | `src/shell/store.rs` | bookmarks, history, the `key = value` config file |
 | `src/demo.rs` | `--demo`: terminal self-test without an engine |
-| `build.rs` | `$ORIGIN` rpath so `libcef.so` next to the binary is found |
+| `src/chromium.rs` | gets Chromium ready: downloads it before the first page, or in the background while browsing |
 | `tests/e2e.rs` | end-to-end tests: the real binary in a pseudo-terminal, answering probes as xterm or kitty, injecting SGR mouse/key bytes, decoding the output into a `VirtualScreen` |
 
 ## Build, run, test
 
 ```bash
-cargo build --release                         # with the CEF engine (needs CEF, see HANDOFF.md §1.5)
+cargo build --release                         # both engines
 cargo build --release --no-default-features   # native engine only
 ./target/release/cellsurf --engine native https://example.com
-cargo test --release -p cellsurf --test e2e   # needs CEF; CELLSURF_E2E_CEF=1 adds the Chromium tests
+cargo test --release -p cellsurf --test e2e   # CELLSURF_E2E_CEF=1 adds the Chromium tests
 cargo test --release -p cellsurf --no-default-features --test e2e   # without Chromium
 ```
 

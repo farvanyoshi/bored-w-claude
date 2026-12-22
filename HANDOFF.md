@@ -113,7 +113,7 @@ fine.
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential pkg-config cmake ninja-build git curl python3 python3-pil webp \
+sudo apt-get install -y build-essential git curl python3 python3-pil webp \
   xvfb xterm imagemagick tmux \
   libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libxkbcommon0 \
   libxcomposite1 libxdamage1 libxrandr2 libpango-1.0-0 libasound2t64 libgtk-3-0t64 \
@@ -124,7 +124,7 @@ sudo apt-get install -y python3-xlib
 
 What each group is for:
 - **`build-essential`:** the C compiler that `ring` (TLS) needs. `cmake`
-  and `ninja-build` are no longer used.
+  and `ninja` are no longer used.
 - **`libnss3` … `libgtk-3-0t64`:** Chromium's runtime libraries (the CEF
   engine only).
 - **`python3-pil`:** `tools/gen_fixtures.py` regenerates the codec fixtures
@@ -263,7 +263,7 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
 
 ```bash
 cargo build --release                       # builds everything incl. cs-cef
-cargo test --workspace --release            # needs CEF; expect all ok
+cargo test --workspace --release            # expect all ok
 cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF: 620 tests
 cargo test --release -p kelp                # JS engine suites (also under GC stress)
 cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 \
@@ -279,7 +279,7 @@ command above; cs-cef's from its source):
 |---|---|
 | cellsurf | 3 unit + 22 e2e (4 drive Chromium and return early without `CELLSURF_E2E_CEF=1`) |
 | cs-api | 2 |
-| cs-cef | 3 (needs CEF) |
+| cs-cef | 8 |
 | cs-codec | 22 + 1 corrupt + 7 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
 | cs-css | 42 |
 | cs-dom | 2 |
@@ -1405,7 +1405,7 @@ Recorded, not numbered ([list](VERIFICATION.md#recorded-not-numbered)):
 
 ```bash
 # build
-cargo build --release                         # cellsurf with both engines (needs CEF)
+cargo build --release                         # cellsurf with both engines
 cargo build --release --no-default-features   # native engine only
 
 # run
@@ -1419,11 +1419,11 @@ cargo run --release -p kelp --bin kelp -- file.js | -e 'code' | main.mjs | --mod
 KELP_GC_STRESS=1 cargo run -p kelp --bin kelp -- file.js
 
 # tests
-cargo test --workspace --release                      # needs CEF
+cargo test --workspace --release
 cargo test --release --workspace --exclude cs-cef --no-default-features   # without CEF, as CI runs it
 cargo test --release -p cs-native                     # headless JS/DOM tests
 KELP_GC_STRESS=7 cargo test --release -p cs-native     # same, collecting every 7 allocations
-cargo test --release -p cellsurf --test e2e           # pty end-to-end, needs CEF (--no-default-features without it; CELLSURF_E2E_CEF=1 for the Chromium tests)
+cargo test --release -p cellsurf --test e2e           # pty end-to-end (CELLSURF_E2E_CEF=1 for the Chromium tests)
 cargo run --release -p cs-bench -- run                  # benchmarks: wall time and counters (BENCHMARKS.md)
 cargo run --release -p cs-bench -- check                # counters against bench/baseline.json (also in cargo test)
 cargo run --release -p cs-fuzz -- run --iters 2000     # fuzz campaign; exit 1 on a finding (crates/cs-fuzz/README.md)
