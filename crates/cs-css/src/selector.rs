@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 
-use cs_dom::{Document, Namespace, NodeData, NodeId};
+use cs_dom::{Document, Namespace, NodeId};
 
 use crate::parser::{split_commas, to_css, Cv};
 use crate::tokenizer::Token;
@@ -110,6 +110,22 @@ pub struct Selector {
 }
 
 impl Selector {
+    /// Does `:empty` occur in it?
+    pub fn uses_empty(&self) -> bool {
+        self.parts.iter().any(|(c, _)| {
+            c.pseudos.iter().any(|p| match p {
+                PseudoClass::Empty => true,
+                PseudoClass::Not(l)
+                | PseudoClass::Is(l)
+                | PseudoClass::Where(l)
+                | PseudoClass::NthChild(_, _, Some(l))
+                | PseudoClass::NthLastChild(_, _, Some(l)) => l.iter().any(Selector::uses_empty),
+                PseudoClass::Has(l) => l.iter().any(|(_, s)| s.uses_empty()),
+                _ => false,
+            })
+        })
+    }
+
     /// The rightmost compound (used for rule bucketing).
     pub fn key(&self) -> &Compound {
         &self.parts[0].0
@@ -839,11 +855,7 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
                 Some(s) => s == el,
                 None => doc.parent(el) == Some(doc.root()),
             },
-            PseudoClass::Empty => doc.children(el).all(|k| match &doc.node(k).data {
-                NodeData::Comment(_) => true,
-                NodeData::Text(t) => t.is_empty(),
-                _ => false,
-            }),
+            PseudoClass::Empty => doc.is_empty(el),
             PseudoClass::FirstChild => prev_element(doc, el).is_none(),
             PseudoClass::LastChild => next_element(doc, el).is_none(),
             PseudoClass::OnlyChild => {

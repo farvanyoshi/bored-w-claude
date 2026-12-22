@@ -121,6 +121,7 @@ fn css_job() -> Job {
         std::hint::black_box(&styles);
         Ok(counters(&[
             ("css.elements_styled", cs_css::stats::elements_styled()),
+            ("css.styles_built", cs_css::stats::styles_built()),
             ("css.selectors_tried", cs_css::stats::selectors_tried()),
         ]))
     })
@@ -193,6 +194,7 @@ fn page_job(file: &'static str) -> Result<Job, String> {
         let mut c = counters(&[
             ("html.tokens", cs_html::stats::tokens()),
             ("css.elements_styled", cs_css::stats::elements_styled()),
+            ("css.styles_built", cs_css::stats::styles_built()),
             ("css.selectors_tried", cs_css::stats::selectors_tried()),
             ("layout.boxes", cs_layout::stats::boxes_built()),
             ("layout.fragments", cs_layout::stats::fragments_made()),

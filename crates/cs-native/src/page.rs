@@ -646,8 +646,10 @@ pub(crate) struct Page {
     pub parser: Option<cs_html::Parser>,
     pub parse: ParseState,
     pub ready: Ready,
-    /// `doc.version` when styles were last computed / resources synced.
+    /// `doc.version` when styles were last computed.
     pub styled_version: u64,
+    /// `doc.structure` and `doc.empties` then.
+    styled_structure: (u64, u64),
     pub synced_version: u64,
     /// Fetched external scripts: source text or the failure.
     pub script_src: HashMap<NodeId, Result<String, String>>,
@@ -887,6 +889,7 @@ impl Page {
                 Ready::Complete
             },
             styled_version: 0,
+            styled_structure: (0, 0),
             synced_version: u64::MAX,
             script_src: HashMap::new(),
             deferred: VecDeque::new(),
@@ -907,8 +910,18 @@ impl Page {
 
     /// The document changed since styles were computed: restyle.
     pub fn note_dom_changes(&mut self) {
-        if self.doc.version != self.styled_version {
+        if self.doc.version == self.styled_version {
+            return;
+        }
+        let (structure, empties) = self.styled_structure;
+        if self.doc.structure != structure
+            || (self.doc.empties != empties && self.cascade.uses_empty())
+        {
             self.style_dirty = true;
+        } else {
+            // only text changed: the styles still hold
+            self.styled_version = self.doc.version;
+            self.layout_dirty = true;
         }
     }
 
@@ -1021,10 +1034,10 @@ impl Page {
     /// document (after parsing steps and scripts). Cheap when nothing
     /// changed.
     pub fn sync_resources(&mut self, fetcher: &Fetcher, dpr: f32) {
-        if self.synced_version == self.doc.version {
+        if self.synced_version == self.doc.structure {
             return;
         }
-        self.synced_version = self.doc.version;
+        self.synced_version = self.doc.structure;
         let nodes: Vec<NodeId> = self.doc.descendants(ROOT).collect();
         let mut seen: HashSet<NodeId> = HashSet::new();
         let mut changed = false;
@@ -1652,6 +1665,10 @@ impl Page {
             self.sheets_dirty = false;
         }
         self.styled_version = self.doc.version;
+        self.styled_structure = (self.doc.structure, self.doc.empties);
+        if self.fonts.take_changed() {
+            self.cascade.fonts_changed();
+        }
         let styling = webfont::Styling::new(self.fonts.current());
         let styles = self.cascade.compute(&self.doc, media, state);
         drop(styling);

@@ -323,6 +323,8 @@ pub(crate) struct WebFonts {
     /// The URL that each rule is waiting for.
     waiting: Vec<Option<String>>,
     bytes: usize,
+    /// Text measures differently since [`Self::take_changed`].
+    changed: bool,
 }
 
 impl WebFonts {
@@ -360,6 +362,11 @@ impl WebFonts {
             }
         }
         db
+    }
+
+    /// Did a font become usable since the last call?
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     /// The database as last built, if the page has web fonts.
@@ -412,6 +419,7 @@ impl WebFonts {
             break;
         }
         let ready = matches!(state, WebState::Ready(_));
+        self.changed |= ready;
         if let Some(db) = &self.db {
             db.set_web_state(i, state);
         }
