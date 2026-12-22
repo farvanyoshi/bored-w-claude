@@ -188,6 +188,32 @@ pub enum TextAlign {
     Right,
     Center,
     Justify,
+    /// `-webkit-left` and so on (`<center>`, `align` attributes): blocks
+    /// inside are aligned too, not only lines.
+    WebkitLeft,
+    WebkitRight,
+    WebkitCenter,
+}
+
+impl TextAlign {
+    /// How the lines are aligned.
+    pub fn of_lines(self) -> TextAlign {
+        match self {
+            TextAlign::WebkitLeft => TextAlign::Left,
+            TextAlign::WebkitRight => TextAlign::Right,
+            TextAlign::WebkitCenter => TextAlign::Center,
+            a => a,
+        }
+    }
+
+    /// How much of the free space beside a block inside goes to its left.
+    pub fn block_share(self) -> f32 {
+        match self {
+            TextAlign::WebkitRight => 1.0,
+            TextAlign::WebkitCenter => 0.5,
+            _ => 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +280,8 @@ pub enum ListStyleType {
     LowerRoman,
     UpperRoman,
     LowerGreek,
+    DisclosureOpen,
+    DisclosureClosed,
     Str(String),
 }
 
@@ -496,6 +524,35 @@ pub struct TextShadow {
     pub color: CColor,
 }
 
+/// A width that depends on the content or fills the space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeKw {
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
+}
+
+impl SizeKw {
+    fn parse(s: &str) -> Option<SizeKw> {
+        Some(match s {
+            "min-content" | "-webkit-min-content" => SizeKw::MinContent,
+            "max-content" | "-webkit-max-content" => SizeKw::MaxContent,
+            "fit-content" | "-moz-fit-content" => SizeKw::FitContent,
+            "stretch" | "-webkit-fill-available" | "-moz-available" => SizeKw::Stretch,
+            _ => return None,
+        })
+    }
+}
+
+/// The sizing keywords of `width`, `min-width` and `max-width`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WidthKw {
+    pub width: Option<SizeKw>,
+    pub min: Option<SizeKw>,
+    pub max: Option<SizeKw>,
+}
+
 /// Values of all supported properties for one element.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
@@ -510,6 +567,9 @@ pub struct ComputedStyle {
     pub min_width: LpAuto,
     pub min_height: LpAuto,
     pub max_width: Option<Lp>,
+    /// Set where `width` (then `auto`), `min_width` (`auto`) or `max_width`
+    /// (`None`) is a sizing keyword.
+    pub width_kw: WidthKw,
     pub max_height: Option<Lp>,
     pub margin: [LpAuto; 4],
     pub padding: [Lp; 4],
@@ -674,6 +734,7 @@ impl Default for ComputedStyle {
             width: LpAuto::Auto,
             height: LpAuto::Auto,
             min_width: LpAuto::Auto,
+            width_kw: WidthKw::default(),
             min_height: LpAuto::Auto,
             max_width: None,
             max_height: None,
@@ -867,7 +928,9 @@ pub fn list_style_type(s: &str) -> Option<ListStyleType> {
         "none" => ListStyleType::None,
         "disc" => ListStyleType::Disc,
         "circle" => ListStyleType::Circle,
-        "square" | "disclosure-closed" | "disclosure-open" => ListStyleType::Square,
+        "square" => ListStyleType::Square,
+        "disclosure-open" => ListStyleType::DisclosureOpen,
+        "disclosure-closed" => ListStyleType::DisclosureClosed,
         "decimal" | "cjk-decimal" | "arabic-indic" => ListStyleType::Decimal,
         "decimal-leading-zero" => ListStyleType::DecimalLeadingZero,
         "lower-alpha" | "lower-latin" => ListStyleType::LowerAlpha,
@@ -1593,6 +1656,11 @@ impl ComputedStyle {
         self.grid.as_deref().unwrap_or(&GRID_INITIAL)
     }
 
+    /// Is `width` really `auto`, not a sizing keyword?
+    pub fn width_is_auto(&self) -> bool {
+        self.width.is_auto() && self.width_kw.width.is_none()
+    }
+
     /// The multi-column properties (the initial values when none is set).
     pub fn column_style(&self) -> &ColumnStyle {
         self.columns.as_deref().unwrap_or(&COLUMNS_INITIAL)
@@ -1697,11 +1765,20 @@ impl ComputedStyle {
             "background-repeat" => self.background_repeat = src.background_repeat,
             "background-size" => self.background_size = src.background_size.clone(),
             "block-size" => self.height = src.height.clone(),
-            "inline-size" => self.width = src.width.clone(),
+            "inline-size" | "width" => {
+                self.width = src.width.clone();
+                self.width_kw.width = src.width_kw.width;
+            }
             "min-block-size" => self.min_height = src.min_height.clone(),
-            "min-inline-size" => self.min_width = src.min_width.clone(),
+            "min-inline-size" | "min-width" => {
+                self.min_width = src.min_width.clone();
+                self.width_kw.min = src.width_kw.min;
+            }
             "max-block-size" => self.max_height = src.max_height.clone(),
-            "max-inline-size" => self.max_width = src.max_width.clone(),
+            "max-inline-size" | "max-width" => {
+                self.max_width = src.max_width.clone();
+                self.width_kw.max = src.width_kw.max;
+            }
             "border-collapse" => self.border_collapse = src.border_collapse,
             "border-spacing" => self.border_spacing = src.border_spacing,
             "caption-side" => self.caption_bottom = src.caption_bottom,
@@ -1753,11 +1830,8 @@ impl ComputedStyle {
             "bottom" => self.inset[2] = src.inset[2].clone(),
             "left" => self.inset[3] = src.inset[3].clone(),
             "inset" => self.inset = src.inset.clone(),
-            "width" => self.width = src.width.clone(),
             "height" => self.height = src.height.clone(),
-            "min-width" => self.min_width = src.min_width.clone(),
             "min-height" => self.min_height = src.min_height.clone(),
-            "max-width" => self.max_width = src.max_width.clone(),
             "max-height" => self.max_height = src.max_height.clone(),
             "margin" => self.margin = src.margin.clone(),
             "margin-top" => self.margin[0] = src.margin[0].clone(),
@@ -2148,10 +2222,13 @@ impl ComputedStyle {
                     },
                 };
                 let Some(v) = v else { return false };
+                let kw = k0.and_then(SizeKw::parse);
                 match name {
-                    "width" | "inline-size" => self.width = v,
+                    "width" | "inline-size" => (self.width, self.width_kw.width) = (v, kw),
                     "height" | "block-size" => self.height = v,
-                    "min-width" | "min-inline-size" => self.min_width = v,
+                    "min-width" | "min-inline-size" => {
+                        (self.min_width, self.width_kw.min) = (v, kw)
+                    }
                     _ => self.min_height = v,
                 }
                 true
@@ -2163,7 +2240,12 @@ impl ComputedStyle {
                         | "max-content"
                         | "fit-content"
                         | "min-content"
-                        | "-webkit-fill-available",
+                        | "-webkit-fill-available"
+                        | "-moz-available"
+                        | "stretch"
+                        | "-webkit-min-content"
+                        | "-webkit-max-content"
+                        | "-moz-fit-content",
                     ) => None,
                     _ => Some(parse_lp_nonneg(first, u)),
                 };
@@ -2174,6 +2256,7 @@ impl ComputedStyle {
                 };
                 if name == "max-width" || name == "max-inline-size" {
                     self.max_width = v;
+                    self.width_kw.max = k0.and_then(SizeKw::parse);
                 } else {
                     self.max_height = v;
                 }
@@ -2654,7 +2737,8 @@ impl ComputedStyle {
                     .map(|px| self.line_height = LineHeight::Px(px)),
             }),
             "text-align" => set!(match k0 {
-                Some("left") | Some("-webkit-left") => Some(self.text_align = TextAlign::Left),
+                Some("left") => Some(self.text_align = TextAlign::Left),
+                Some("-webkit-left") => Some(self.text_align = TextAlign::WebkitLeft),
                 Some("start") => Some(
                     self.text_align = if self.rtl {
                         TextAlign::Right
@@ -2662,7 +2746,8 @@ impl ComputedStyle {
                         TextAlign::Left
                     }
                 ),
-                Some("right") | Some("-webkit-right") => Some(self.text_align = TextAlign::Right),
+                Some("right") => Some(self.text_align = TextAlign::Right),
+                Some("-webkit-right") => Some(self.text_align = TextAlign::WebkitRight),
                 Some("end") => Some(
                     self.text_align = if self.rtl {
                         TextAlign::Left
@@ -2670,8 +2755,18 @@ impl ComputedStyle {
                         TextAlign::Right
                     }
                 ),
-                Some("center") | Some("-webkit-center") | Some("-moz-center") =>
-                    Some(self.text_align = TextAlign::Center),
+                Some("center") => Some(self.text_align = TextAlign::Center),
+                Some("-webkit-center") => Some(self.text_align = TextAlign::WebkitCenter),
+                // a table header: centred, unless an ancestor says otherwise
+                Some("-internal-center") => {
+                    let start = match self.rtl {
+                        true => TextAlign::Right,
+                        false => TextAlign::Left,
+                    };
+                    Some(if parent.text_align == start {
+                        self.text_align = TextAlign::Center;
+                    })
+                }
                 Some("justify") | Some("justify-all") => Some(self.text_align = TextAlign::Justify),
                 Some("match-parent") => Some(self.text_align = parent.text_align),
                 _ => None,

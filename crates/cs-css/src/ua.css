@@ -39,7 +39,7 @@ small { font-size: smaller; }
 big { font-size: larger; }
 sub { vertical-align: sub; font-size: smaller; }
 sup { vertical-align: super; font-size: smaller; }
-center { text-align: center; }
+center { text-align: -webkit-center; }
 mark { background-color: mark; color: marktext; }
 q::before { content: "\201C"; }
 q::after { content: "\201D"; }
@@ -55,7 +55,7 @@ tbody { display: table-row-group; vertical-align: middle; }
 tfoot { display: table-footer-group; vertical-align: middle; }
 tr { display: table-row; vertical-align: inherit; }
 td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
-th { text-align: center; }
+th { text-align: -internal-center; }
 fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove threedface; }
 legend { padding: 0 2px; }
 input, select, textarea, button { display: inline-block; font: 13.33px sans-serif; color: fieldtext; letter-spacing: normal; text-align: start; }
@@ -75,6 +75,8 @@ progress { display: inline-block; vertical-align: -0.2em; box-sizing: border-box
 button, input[type=submit], input[type=button], input[type=reset], summary, label[for], select { cursor: default; }
 input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=password], input[type=tel], input[type=number], textarea { cursor: text; }
 summary { display: block; }
+details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 details:not([open]) > :not(summary) { display: none; }
 ruby { display: inline; }
 rt { font-size: 50%; }

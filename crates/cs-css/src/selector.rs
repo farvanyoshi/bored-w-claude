@@ -816,12 +816,14 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
         }
     }
     if let Some(id) = &c.id {
-        if e.id() != Some(id.as_str()) {
+        let same = |have: &str| have == id || (doc.quirks && have.eq_ignore_ascii_case(id));
+        if !e.id().is_some_and(same) {
             return false;
         }
     }
     for cls in &c.classes {
-        if !e.has_class(cls) {
+        let folded = || doc.quirks && e.classes.iter().any(|c| c.eq_ignore_ascii_case(cls));
+        if !e.has_class(cls) && !folded() {
             return false;
         }
     }

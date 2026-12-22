@@ -245,6 +245,8 @@ pub const MAX_SVG_HIDDEN: usize = 50_000;
 pub struct Cascade {
     sheets: Vec<Sheet>,
     compiled: Option<(MediaContext, Compiled)>,
+    /// The document is in quirks mode (see [`crate::quirks`]).
+    quirks: bool,
     inline_cache: HashMap<String, Arc<Vec<Declaration>>>,
     container_sizes: HashMap<NodeId, (f32, f32)>,
     /// The parent style of the root element.
@@ -269,6 +271,8 @@ struct StyleKey {
     units: [u32; 3],
     /// Can the element have generated content?
     generates: bool,
+    /// Is it a flex or grid item?
+    item: bool,
 }
 
 /// An element's style and those of its `::before` and `::after`.
@@ -492,13 +496,20 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
         // SVG presentation attributes are declarations of zero specificity.
         // The value is page text going into a style rule: one that could
         // end the declaration or start another is dropped.
-        for name in SVG_PRESENTATION {
+        let size: &[&str] = if tag == "svg" {
+            &["width", "height"]
+        } else {
+            &[]
+        };
+        for name in SVG_PRESENTATION.iter().chain(size) {
             if let Some(v) = a(name) {
                 if !v.contains([';', '{', '}', '!', '\\', '/']) {
                     // a presentation attribute's length may be a bare
                     // number of user units (px)
-                    let bare = matches!(*name, "font-size" | "letter-spacing" | "word-spacing")
-                        && v.trim().parse::<f64>().is_ok_and(|n| n.is_finite());
+                    let bare = matches!(
+                        *name,
+                        "font-size" | "letter-spacing" | "word-spacing" | "width" | "height"
+                    ) && v.trim().parse::<f64>().is_ok_and(|n| n.is_finite());
                     let unit = if bare { "px" } else { "" };
                     css.push_str(&format!("{name}: {}{unit};", v.trim()));
                 }
@@ -738,6 +749,7 @@ impl Cascade {
                 source: SheetSource::default(),
             }],
             compiled: None,
+            quirks: false,
             inline_cache: HashMap::new(),
             container_sizes: HashMap::new(),
             initial: Arc::default(),
@@ -859,7 +871,11 @@ impl Cascade {
             order: 0,
             origin: Origin::UserAgent,
             scope_root: None,
+            quirks: self.quirks,
         };
+        if self.quirks {
+            w.rules(&parse_stylesheet(crate::quirks::UA_CSS), 0, None);
+        }
         for s in &self.sheets {
             w.origin = s.origin;
             w.scope_root = s.source.scope_root;
@@ -887,6 +903,12 @@ impl Cascade {
         ctx: &MediaContext,
         state: &ElementState,
     ) -> StyleMap {
+        if doc.quirks != self.quirks {
+            self.quirks = doc.quirks;
+            self.compiled = None;
+            self.inline_cache.clear();
+            self.shared.clear();
+        }
         self.compile(ctx);
         crate::selector::reset_has_budget();
         let mut map = StyleMap {
@@ -901,16 +923,26 @@ impl Cascade {
         // depth, .., filter); elements nested deeper than MAX_RENDER_DEPTH get no style,
         // so layout and paint (which recurse) stay bounded
         // the fourth field: the element is inside a display:none SVG
-        // element (its style goes to `svg_hidden`)
-        let mut stack: Vec<(NodeId, Arc<ComputedStyle>, usize, bool, AncestorFilter)> = vec![(
+        // element (its style goes to `svg_hidden`); the fifth: its box is
+        // a flex or grid item
+        type Todo = (
+            NodeId,
+            Arc<ComputedStyle>,
+            usize,
+            bool,
+            bool,
+            AncestorFilter,
+        );
+        let mut stack: Vec<Todo> = vec![(
             root,
             self.initial.clone(),
             1,
             false,
+            false,
             AncestorFilter::default(),
         )];
         let mut root_font = 16.0;
-        while let Some((el, parent, depth, hidden, filter)) = stack.pop() {
+        while let Some((el, parent, depth, hidden, item, filter)) = stack.pop() {
             let is_svg = doc
                 .element(el)
                 .is_some_and(|e| e.ns == cs_dom::Namespace::Svg);
@@ -922,13 +954,18 @@ impl Cascade {
                 own: style,
                 before,
                 after,
-            } = self.compute_element(doc, el, &parent, root_font, ctx, state, &map, &filter);
+            } = self.compute_element(doc, el, &parent, root_font, ctx, state, &map, &filter, item);
             if style.container_type != ContainerType::Normal && !hidden {
                 map.containers.push(el);
             }
             if el == root {
                 root_font = style.font_size;
             }
+            let item = match style.display {
+                Display::Contents => item,
+                Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => true,
+                _ => false,
+            };
             if hidden {
                 map.svg_hidden.insert(el, style.clone());
             } else {
@@ -951,7 +988,7 @@ impl Cascade {
             let first = stack.len();
             stack.extend(
                 doc.element_children(el)
-                    .map(|k| (k, style.clone(), depth + 1, hide, filter)),
+                    .map(|k| (k, style.clone(), depth + 1, hide, item, filter)),
             );
             stack[first..].reverse();
         }
@@ -965,7 +1002,11 @@ impl Cascade {
         if let Some(d) = self.inline_cache.get(s) {
             return d.clone();
         }
-        let d = Arc::new(parse_inline_style(s));
+        let mut decls = parse_inline_style(s);
+        if self.quirks {
+            crate::quirks::fix(&mut decls);
+        }
+        let d = Arc::new(decls);
         if self.inline_cache.len() > 4096 {
             self.inline_cache.clear();
         }
@@ -984,6 +1025,7 @@ impl Cascade {
         state: &ElementState,
         map: &StyleMap,
         above_filter: &AncestorFilter,
+        item: bool,
     ) -> Styled {
         let Some(e) = doc.element(el) else {
             return Styled {
@@ -995,11 +1037,15 @@ impl Cascade {
         let inline = e.attr("style").map(|s| self.inline_decls(s));
         let compiled = &self.compiled.as_ref().unwrap().1;
         // candidate rules
-        let by_class = e.classes.iter().filter_map(|c| compiled.by_class.get(c));
+        let by_class = e
+            .classes
+            .iter()
+            .filter_map(|c| compiled.by_class.get(&*fold(self.quirks, c)));
         let mut cands: Vec<u32> = [
             Some(&compiled.universal),
             compiled.by_tag.get(&e.name),
-            e.id().and_then(|id| compiled.by_id.get(id)),
+            e.id()
+                .and_then(|id| compiled.by_id.get(&*fold(self.quirks, id))),
         ]
         .into_iter()
         .flatten()
@@ -1086,6 +1132,7 @@ impl Cascade {
             hints: hints.clone(),
             units: [root_font, units.cqw, units.cqh].map(f32::to_bits),
             generates,
+            item,
         });
         if let Some(s) = key.as_ref().and_then(|k| self.shared.get_mut(k)) {
             s.pass = self.pass;
@@ -1125,7 +1172,10 @@ impl Cascade {
             hits.sort_by_key(|h| (h.level(), h.specificity, h.proximity, h.order));
             hits
         };
-        let style = compiled.style_from(hits_of(None, None), parent, &units);
+        let mut style = compiled.style_from(hits_of(None, None), parent, &units);
+        if item {
+            style.display = style.display.blockify();
+        }
         crate::stats::style_built();
         // generated content
         let pseudo = |which: PseudoElement| -> Option<ComputedStyle> {
@@ -1169,6 +1219,14 @@ impl Cascade {
             self.shared.insert(key, entry);
         }
         styled
+    }
+}
+
+/// A class or ID to look rules up by: they match in any case in quirks mode.
+fn fold(quirks: bool, name: &str) -> Cow<'_, str> {
+    match quirks {
+        true => name.to_ascii_lowercase().into(),
+        false => name.into(),
     }
 }
 
@@ -1442,6 +1500,7 @@ struct Walk<'a> {
     order: u32,
     origin: Origin,
     scope_root: Option<NodeId>,
+    quirks: bool,
 }
 
 impl Walk<'_> {
@@ -1549,15 +1608,26 @@ impl Walk<'_> {
         } else {
             parse_selector_list(prelude)
         };
-        let decls = Arc::new(decls.to_vec());
+        let mut decls = decls.to_vec();
+        let quirks = self.quirks && self.origin == Origin::Author;
+        if quirks {
+            crate::quirks::fix(&mut decls);
+        }
+        let decls = Arc::new(decls);
         let c = &mut self.out;
         for s in sels.unwrap_or_default() {
             let idx = c.rules.len() as u32;
             for key in bucket_keys(s.key()) {
                 if let Some(id) = &key.id {
-                    c.by_id.entry(id.clone()).or_default().push(idx);
+                    c.by_id
+                        .entry(fold(self.quirks, id).into())
+                        .or_default()
+                        .push(idx);
                 } else if let Some(cl) = key.classes.first() {
-                    c.by_class.entry(cl.clone()).or_default().push(idx);
+                    c.by_class
+                        .entry(fold(self.quirks, cl).into())
+                        .or_default()
+                        .push(idx);
                 } else if let Some(t) = &key.tag {
                     c.by_tag.entry(t.clone()).or_default().push(idx);
                 } else {

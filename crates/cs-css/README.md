@@ -14,6 +14,12 @@
 | `src/columns.rs` | multi-column values (`columns`, `column-rule`, `column-fill`, `column-span`, `break-*`) → `ColumnStyle`; `ColumnStyle::used` gives the column count and width |
 | `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints (SVG presentation attributes too, a bare number being px for `font-size` and the spacings), author sheets, inline styles, `@layer`, `@scope`, `@container`, `@property`, `revert`/`revert-layer`, `var()`, `env()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512). SVG elements inside a `display: none` SVG element (sprite sheets) are styled too, into `StyleMap::svg_hidden` (at most `MAX_SVG_HIDDEN`), which only `StyleMap::get_svg` sees |
 
+**Quirks mode** (`src/quirks.rs`, when `Document::quirks`): tables do not
+inherit the font or alignment, lengths may lack a unit and colours their
+`#`, and class and ID selectors match in any case. Scripts are not told:
+`document.compatMode` stays `CSS1Compat`, because the window's size and
+scrolling are still read from the root element.
+
 **Transforms** (`src/transform.rs`): `transform` (translate, scale,
 rotate, skew and matrix with their X/Y variants; 3D functions are reduced
 to their 2D projection, `perspective()` is dropped), `transform-origin`,

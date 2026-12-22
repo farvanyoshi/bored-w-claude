@@ -5,6 +5,7 @@
 
 use cs_dom::{Attr, Document, Namespace, NodeId, ROOT};
 
+use crate::doctype;
 use crate::tokenizer::{RawKind, Token, Tokenizer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -868,10 +869,11 @@ impl Parser {
         }
         match self.mode {
             Mode::Initial => match tok {
-                Token::Doctype { name } => {
+                Token::Doctype { name, mode } => {
                     let d = doc.create_doctype(&name);
                     doc.append_child(ROOT, d);
-                    doc.quirks = name != "html";
+                    doc.quirks = mode == doctype::Mode::Quirks;
+                    doc.limited_quirks = mode == doctype::Mode::Limited;
                     self.mode = Mode::BeforeHtml;
                 }
                 Token::Text(t) if is_ws_text(&t) => {}

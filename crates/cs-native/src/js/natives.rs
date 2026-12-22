@@ -1779,7 +1779,10 @@ fn computed_value(
             LineHeight::Number(n) => px(n * cs.font_size),
             LineHeight::Px(p) => px(p),
         },
-        "text-align" => kebab(cs.text_align),
+        "text-align" => match kebab(cs.text_align) {
+            a if a.starts_with("webkit") => format!("-{a}"),
+            a => a,
+        },
         "white-space" => kebab(cs.white_space),
         "text-transform" => kebab(cs.text_transform),
         "z-index" => cs

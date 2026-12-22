@@ -8,11 +8,11 @@ use cs_css::{ComputedStyle, LpAuto};
 
 use crate::block::{
     self, finish_item, hsum, layout_box, margins, measure_item, padding, rel_offset, spec_height,
-    spec_width, vsum, Constraints, ContentOut, Laid, WidthMode,
+    spec_width, used_clamp_width, used_spec_width, vsum, Constraints, ContentOut, Laid, WidthMode,
 };
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::Fragment;
-use crate::{intrinsic, Ctx};
+use crate::{intrinsic, Basis, Ctx};
 
 const INF: f32 = 1.0e9;
 
@@ -249,7 +249,11 @@ fn layout_row<'a>(
             let pbh = hsum(&pad) + hsum(&cs.border_width);
             let m = margins(cs, cw);
             let replaced = c.is_replaced();
-            let basis = match &cs.flex_basis {
+            let basis = ctx.basis.get();
+            let stretch = !wrap && stretches(s, cs);
+            ctx.basis.set(Basis { stretch, ..basis });
+            let room = cw - m[1].unwrap_or(0.0) - m[3].unwrap_or(0.0) - pbh;
+            let own = match &cs.flex_basis {
                 LpAuto::Lp(l) => {
                     let v = l.resolve(cw);
                     Some(if cs.border_box {
@@ -258,23 +262,38 @@ fn layout_row<'a>(
                         v.max(0.0)
                     })
                 }
-                LpAuto::Auto => spec_width(cs, Some(cw), pbh),
+                LpAuto::Auto if replaced => spec_width(cs, Some(cw), pbh),
+                LpAuto::Auto => used_spec_width(ctx, c, cw, room, pbh),
             };
-            let base_content = match basis {
+            let base_content = match own {
                 Some(v) => v,
                 None if replaced => block::replaced_size(ctx, c, Some(cw), ch).0,
                 None => intrinsic::content_sizes(ctx, c).1,
             };
-            let min_main = if cs.min_width.is_auto() {
+            let kw = if replaced {
+                Default::default()
+            } else {
+                cs.width_kw
+            };
+            let kw_only = |w: f32| used_clamp_width(ctx, c, w, cw, room, pbh) + pbh;
+            let min_main = if kw.min.is_some() {
+                kw_only(0.0)
+            } else if cs.min_width.is_auto() {
                 if cs.overflow_x != Overflow::Visible {
                     pbh
                 } else {
-                    let mut v = if replaced {
+                    let mut v = if intrinsic::gives_way(c) {
+                        0.0
+                    } else if replaced {
                         block::replaced_size(ctx, c, Some(cw), ch).0
                     } else {
                         intrinsic::content_sizes(ctx, c).0
                     };
-                    if let Some(w) = spec_width(cs, Some(cw), pbh) {
+                    let spec = match kw.width {
+                        Some(_) => used_spec_width(ctx, c, cw, room, pbh),
+                        None => spec_width(cs, Some(cw), pbh),
+                    };
+                    if let Some(w) = spec {
                         v = v.min(w);
                     }
                     if let Some(mx) = cs.max_width.as_ref().map(|l| l.resolve(cw)) {
@@ -290,12 +309,16 @@ fn layout_row<'a>(
                     v + pbh
                 }
             };
-            let max_main = cs
-                .max_width
-                .as_ref()
-                .map(|l| l.resolve(cw))
-                .map(|v| if cs.border_box { v } else { v + pbh })
-                .unwrap_or(INF);
+            let max_main = if kw.max.is_some() {
+                kw_only(INF)
+            } else {
+                cs.max_width
+                    .as_ref()
+                    .map(|l| l.resolve(cw))
+                    .map(|v| if cs.border_box { v } else { v + pbh })
+                    .unwrap_or(INF)
+            };
+            ctx.basis.set(basis);
             let base = base_content + pbh;
             let hypo = base.clamp(min_main, max_main.max(min_main));
             Item {
@@ -501,12 +524,15 @@ fn layout_column<'a>(
         let al = align_of(s, cs);
         let avail = (cw - m[1].unwrap_or(0.0) - m[3].unwrap_or(0.0)).max(0.0);
         let mode = if al == Align::Stretch
-            && cs.width.is_auto()
+            && cs.width_is_auto()
             && m[1].is_some()
             && m[3].is_some()
             && !c.is_replaced()
         {
-            WidthMode::Exact(block::clamp_width(cs, (avail - pbh).max(0.0), Some(cw), pbh) + pbh)
+            {
+                let w = (avail - pbh).max(0.0);
+                WidthMode::Exact(used_clamp_width(ctx, c, w, cw, w, pbh) + pbh)
+            }
         } else {
             WidthMode::Shrink(avail + m[1].unwrap_or(0.0) + m[3].unwrap_or(0.0))
         };
@@ -688,6 +714,14 @@ fn layout_column<'a>(
 }
 
 /// (min-content, max-content) content width of a flex container.
+/// Is an item with style `cs` stretched across a row?
+fn stretches(s: &ComputedStyle, cs: &ComputedStyle) -> bool {
+    align_of(s, cs) == Align::Stretch
+        && cs.height.is_auto()
+        && !cs.margin[0].is_auto()
+        && !cs.margin[2].is_auto()
+}
+
 pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let s = &b.style;
     let row = matches!(
@@ -703,7 +737,11 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
             continue;
         }
         n += 1;
+        let basis = ctx.basis.get();
+        let stretch = row && !wrap && stretches(s, &c.style);
+        ctx.basis.set(Basis { stretch, ..basis });
         let (a, z) = intrinsic::outer_sizes(ctx, c);
+        ctx.basis.set(basis);
         if row {
             mx += z;
             sum_min += a;

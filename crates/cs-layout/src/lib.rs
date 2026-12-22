@@ -250,6 +250,14 @@ pub(crate) struct AbsBox<'a> {
     pub cb: Option<NodeId>,
 }
 
+/// The height percentages are of, when definite.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Basis {
+    pub h: Option<f32>,
+    /// The box itself is stretched to that height (a flex item).
+    pub stretch: bool,
+}
+
 pub(crate) struct Ctx<'a> {
     pub doc: &'a Document,
     pub styles: &'a StyleMap,
@@ -272,6 +280,10 @@ pub(crate) struct Ctx<'a> {
     /// The width of the multi-column container whose block formatting
     /// context is being laid out (`column-span: all` boxes take it).
     pub span_w: Cell<Option<f32>>,
+    /// What percentage heights in the box being sized or laid out go by.
+    pub basis: Cell<Basis>,
+    /// A width was found from [`Self::basis`]: it holds for that one only.
+    pub basis_used: Cell<bool>,
     /// Sizes of flex and grid items measured before (`measure_item`).
     pub measured: RefCell<HashMap<block::MeasureKey, block::Measured>>,
     /// What the subgrids in the grids being laid out take from their parent.
@@ -378,6 +390,8 @@ pub fn layout(
         next_id: Cell::new(0),
         lines: Cell::new(0),
         span_w: Cell::new(None),
+        basis: Cell::new(Basis::default()),
+        basis_used: Cell::new(false),
         measured: RefCell::new(HashMap::new()),
         subgrids: RefCell::new(HashMap::new()),
     };

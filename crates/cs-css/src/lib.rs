@@ -16,6 +16,7 @@ pub mod grid;
 pub mod math;
 pub mod media;
 pub mod parser;
+pub mod quirks;
 pub mod selector;
 pub mod stats;
 pub mod style;
