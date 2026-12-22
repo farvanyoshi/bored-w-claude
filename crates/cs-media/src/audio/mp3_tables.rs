@@ -1,5 +1,5 @@
 //! Tables of MPEG-1/2 layer III (ISO/IEC 11172-3 and 13818-3), in the packed
-//! form of minimp3 (https://github.com/lieff/minimp3, public domain, CC0).
+//! form of minimp3 (<https://github.com/lieff/minimp3>, public domain, CC0).
 #![allow(clippy::excessive_precision, clippy::approx_constant)]
 
 pub(super) static SCF_LONG: [[u8; 23]; 8] = [
