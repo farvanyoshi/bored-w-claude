@@ -63,7 +63,7 @@ pub fn superblock(
     let (sx, sy) = shifts(sub, p);
     let plane = &mut frame.planes[p];
     let stride = plane.stride;
-    let start = (row * 8 >> sy) * stride + (col * 8 >> sx);
+    let start = ((row * 8) >> sy) * stride + ((col * 8) >> sx);
     let mut across = [Row::default(); 8];
     let mut levels = [[0u8; 8]; 8];
     let mut lines = 0;

@@ -3,7 +3,10 @@
 use super::Decoder;
 use crate::{Pcm, Result};
 
-pub(super) struct PcmDecoder(pub Pcm);
+pub(super) struct PcmDecoder {
+    pub format: Pcm,
+    pub channels: usize,
+}
 
 fn a_law(b: u8) -> f32 {
     let b = b ^ 0x55;
@@ -43,7 +46,8 @@ impl Decoder for PcmDecoder {
                 0.0
             }
         };
-        match self.0 {
+        let from = out.len();
+        match self.format {
             Pcm::U8 => out.extend(p.iter().map(|&b| (b as f32 - 128.0) / 128.0)),
             Pcm::I8 => out.extend(p.iter().map(|&b| b as i8 as f32 / 128.0)),
             Pcm::ALaw => out.extend(p.iter().map(|&b| a_law(b))),
@@ -76,6 +80,8 @@ impl Decoder for PcmDecoder {
                 } as f32)
             })),
         }
+        // a cut-off frame at the end
+        out.truncate(out.len() - (out.len() - from) % self.channels);
         Ok(())
     }
     fn reset(&mut self) {}

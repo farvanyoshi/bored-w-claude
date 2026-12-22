@@ -42,6 +42,9 @@ pub(super) struct Mkv {
     /// Where the cues are, until they are read.
     cues_at: Option<u64>,
     cluster_time: i64,
+    /// After a seek: video before this time (in ticks) is skipped, as the
+    /// key frame need not be the first in its cluster.
+    video_from: i64,
     queue: VecDeque<Packet>,
 }
 
@@ -146,6 +149,7 @@ impl Mkv {
             cues: Vec::new(),
             cues_at: None,
             cluster_time: 0,
+            video_from: i64::MIN,
             queue: VecDeque::new(),
         };
         let mut duration = None;
@@ -433,7 +437,12 @@ impl Mkv {
             _ => {}
         }
         let track = &self.tracks[lane.index];
-        let start = scale(self.cluster_time.saturating_add(time), self.tick, 1000);
+        let audio = matches!(track.kind, Kind::Audio { .. });
+        let ticks = self.cluster_time.saturating_add(time);
+        if !audio && ticks < self.video_from {
+            return Ok(());
+        }
+        let start = scale(ticks, self.tick, 1000);
         for i in 0..count {
             let raw = match sizes.get(i) {
                 Some(&n) => b.take(n)?,
@@ -448,11 +457,10 @@ impl Mkv {
             let pts = if i == 0 {
                 Some(start)
             } else if lane.frame_ns > 0 {
-                Some(start + (lane.frame_ns * i as u64 / 1000) as i64)
+                Some(start.saturating_add((lane.frame_ns.saturating_mul(i as u64) / 1000) as i64))
             } else {
                 None
             };
-            let audio = matches!(track.kind, Kind::Audio { .. });
             self.queue.push_back(Packet {
                 track: lane.index,
                 pts: pts.map(|p| p.saturating_sub(track.delay_us)),
@@ -574,10 +582,14 @@ impl Demuxer for Mkv {
         self.load_cues();
         self.queue.clear();
         let ticks = scale(us.max(0), 1000, self.tick);
+        self.video_from = i64::MIN;
         let at = match self.cues.partition_point(|c| c.0 <= ticks) {
             0 if self.cues.is_empty() => self.scan(ticks)?,
             0 => self.first_cluster,
-            i => self.cues[i - 1].1,
+            i => {
+                self.video_from = self.cues[i - 1].0;
+                self.cues[i - 1].1
+            }
         };
         self.r.seek(at);
         Ok(())

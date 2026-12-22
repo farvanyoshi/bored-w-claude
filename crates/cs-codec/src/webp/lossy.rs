@@ -791,7 +791,14 @@ impl Workspace {
 
 /// Fill the row above (127 on the top edge), the column to the left (129
 /// on the left edge) and the corner of a `size`-pixel block.
-pub fn load_edges(ws: &mut [u8], plane: &[u8], stride: usize, mb_x: usize, mb_y: usize, size: usize) {
+pub fn load_edges(
+    ws: &mut [u8],
+    plane: &[u8],
+    stride: usize,
+    mb_x: usize,
+    mb_y: usize,
+    size: usize,
+) {
     let (x0, y0) = (mb_x * size, mb_y * size);
     for j in 0..size {
         ws[OFF + j * BPS - 1] = if mb_x > 0 {

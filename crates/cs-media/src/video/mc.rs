@@ -84,7 +84,8 @@ pub fn copy_clamped(src: &Plane, b: Block, out: &mut [u8]) {
 }
 
 /// Predict block `b` into `dst`. `fx` and `fy` are `None` for whole pixels.
-/// With `AVG`, the result is averaged with what `dst` holds.
+/// With `AVG`, the result is averaged with what `dst` holds. The width is
+/// 4, 8, 16, 32 or 64.
 pub fn predict<const AVG: bool>(
     src: &Plane,
     b: Block,
@@ -93,65 +94,93 @@ pub fn predict<const AVG: bool>(
     dst: &mut [u8],
     stride: usize,
 ) {
-    const BEFORE: isize = 3;
-    let mut edge = [0u8; (MAX + TAPS) * (MAX + TAPS)];
     // vectors far outside the picture all read its edge
-    let b = Block {
-        x: b.x.clamp(-1024, src.width as isize + 1024),
-        y: b.y.clamp(-1024, src.height as isize + 1024),
-        ..b
-    };
-    let (w, h) = (b.w, b.h);
     let around = Block {
-        x: b.x - BEFORE,
-        y: b.y - BEFORE,
-        w: w + TAPS - 1,
-        h: h + TAPS - 1,
+        x: b.x.clamp(-1024, src.width as isize + 1024) - BEFORE as isize,
+        y: b.y.clamp(-1024, src.height as isize + 1024) - BEFORE as isize,
+        w: b.w + TAPS - 1,
+        h: b.h + TAPS - 1,
     };
     let inside = around.x >= 0
         && around.y >= 0
         && around.x as usize + around.w <= src.width
         && around.y as usize + around.h <= src.height;
-    // `s` starts 3 rows above and 3 pixels left of the block
-    let (s, ss) = if inside {
+    if inside {
         let at = around.y as usize * src.stride + around.x as usize;
-        (&src.data[at..], src.stride)
+        filter::<AVG>(&src.data[at..], src.stride, b, fx, fy, dst, stride);
     } else {
+        let mut edge = [0u8; (MAX + TAPS) * (MAX + TAPS)];
         copy_clamped(src, around, &mut edge);
-        (&edge[..], around.w)
+        filter::<AVG>(&edge, around.w, b, fx, fy, dst, stride);
+    }
+}
+
+/// How far `s` starts above and left of the block in `filter`.
+const BEFORE: usize = TAPS / 2 - 1;
+
+fn filter<const AVG: bool>(
+    s: &[u8],
+    ss: usize,
+    b: Block,
+    fx: Option<&Filter>,
+    fy: Option<&Filter>,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    let f = match b.w {
+        4 => filter_width::<AVG, 4>,
+        8 => filter_width::<AVG, 8>,
+        16 => filter_width::<AVG, 16>,
+        32 => filter_width::<AVG, 32>,
+        64 => filter_width::<AVG, 64>,
+        w => unreachable!("block width {w}"),
     };
-    let rows = dst.chunks_mut(stride).take(h).map(|r| &mut r[..w]);
-    let before = BEFORE as usize;
+    f(s, ss, b.h, fx, fy, dst, stride);
+}
+
+fn filter_width<const AVG: bool, const W: usize>(
+    s: &[u8],
+    ss: usize,
+    h: usize,
+    fx: Option<&Filter>,
+    fy: Option<&Filter>,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    let rows = dst.chunks_mut(stride).take(h).map(|r| {
+        let r: &mut [u8; W] = r.first_chunk_mut().unwrap();
+        r
+    });
     match (fx, fy) {
         (None, None) => {
             for (j, d) in rows.enumerate() {
-                let at = (j + before) * ss + before;
+                let s: &[u8; W] = s[(j + BEFORE) * ss + BEFORE..].first_chunk().unwrap();
                 if AVG {
-                    for (d, &v) in d.iter_mut().zip(&s[at..at + w]) {
+                    for (d, &v) in d.iter_mut().zip(s) {
                         store::<true>(d, v);
                     }
                 } else {
-                    d.copy_from_slice(&s[at..at + w]);
+                    *d = *s;
                 }
             }
         }
         (Some(f), None) => {
             for (j, d) in rows.enumerate() {
-                row_h::<AVG>(&s[(j + before) * ss..], f, d);
+                row_h::<AVG>(&s[(j + BEFORE) * ss..], f, d);
             }
         }
         (None, Some(f)) => {
             for (j, d) in rows.enumerate() {
-                row_v::<AVG>(&s[j * ss + before..], ss, f, d);
+                row_v::<AVG>(&s[j * ss + BEFORE..], ss, f, d);
             }
         }
         (Some(fx), Some(fy)) => {
-            let mut mid = [0u8; MAX * (MAX + TAPS)];
-            for (j, m) in mid.chunks_exact_mut(w).take(h + TAPS - 1).enumerate() {
+            let mut mid = [[0u8; W]; MAX + TAPS];
+            for (j, m) in mid[..h + TAPS - 1].iter_mut().enumerate() {
                 row_h::<false>(&s[j * ss..], fx, m);
             }
             for (j, d) in rows.enumerate() {
-                row_v::<AVG>(&mid[j * w..], w, fy, d);
+                row_v::<AVG>(&mid.as_flattened()[j * W..], W, fy, d);
             }
         }
     }

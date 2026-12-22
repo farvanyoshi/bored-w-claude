@@ -6,7 +6,7 @@ pub const HORIZONTAL: u8 = 2;
 pub const D45: u8 = 3;
 pub const D135: u8 = 4;
 pub const D117: u8 = 5;
-pub const D153: u8 = 6;
+// 6 is D153, the last case of `square`
 pub const D207: u8 = 7;
 pub const D63: u8 = 8;
 /// Left plus above minus corner.

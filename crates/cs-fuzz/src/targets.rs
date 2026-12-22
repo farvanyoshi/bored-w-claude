@@ -109,6 +109,27 @@ pub const TARGETS: &[Target] = &[
         run: run_webp,
     },
     Target {
+        name: "media",
+        about: "WebM, MP4, Ogg, FLAC, MP3 and WAV files, damaged whole, then played and seeked; samples and pictures have the sizes they should",
+        weight: 10,
+        generate: gen_media,
+        run: run_media,
+    },
+    Target {
+        name: "sound",
+        about: "MP3, Vorbis, Opus, FLAC and PCM packets damaged after the container is read; every sample is finite",
+        weight: 10,
+        generate: gen_sound,
+        run: run_packets,
+    },
+    Target {
+        name: "video",
+        about: "VP8 and VP9 packets damaged, dropped and mixed after the container is read; every picture has the size it says",
+        weight: 5,
+        generate: gen_video,
+        run: run_packets,
+    },
+    Target {
         name: "inflate",
         about: "zlib, raw deflate, gzip and Brotli streams",
         weight: 10,
@@ -192,6 +213,7 @@ struct Seeds {
     webp: Vec<Vec<u8>>,
     streams: Vec<Vec<u8>>,
     fonts: Vec<Vec<u8>>,
+    media: Vec<Vec<u8>>,
 }
 
 fn seeds() -> &'static Seeds {
@@ -251,6 +273,12 @@ fn seeds() -> &'static Seeds {
                 fonts.extend(cs_font::woff::unpack(f));
             }
         }
+        let mut media = Vec::new();
+        files(
+            &r.join("tests/fixtures/media"),
+            &["wav", "flac", "mp3", "ogg", "opus", "webm", "mp4", "ivf"],
+            &mut media,
+        );
         Seeds {
             html,
             js,
@@ -259,6 +287,7 @@ fn seeds() -> &'static Seeds {
             webp,
             streams,
             fonts,
+            media,
         }
     })
 }
@@ -1070,6 +1099,9 @@ fn run_webp(d: &[u8]) -> Result<(), String> {
         _ => Ok(()),
     }
 }
+
+mod media;
+use media::{gen_media, gen_sound, gen_video, run_media, run_packets};
 
 fn gen_inflate(rng: &mut Rng) -> Vec<u8> {
     let mut d = rng.pick(&seeds().streams).clone();

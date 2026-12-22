@@ -5,6 +5,9 @@ use crate::audio::mp3::FrameHeader;
 use crate::util::scale;
 use crate::{Codec, Error, Packet, Result, Track};
 
+/// Seeking counts frames up to this many bytes into the file.
+const WALK: u64 = 1 << 20;
+
 pub(super) struct Mp3File {
     r: Reader,
     track: [Track; 1],
@@ -255,6 +258,18 @@ impl Demuxer for Mp3File {
             // constant bit rate; the padding slot makes frames uneven
             _ => (frame as f64 * self.first.exact_size()) as u64,
         };
+        if off <= WALK {
+            // near enough to count the frames, which is exact
+            self.seeked = false;
+            self.r.seek(self.start);
+            for _ in 0..frame {
+                let Some(h) = sync(&mut self.r, Some(&self.first))? else {
+                    break;
+                };
+                self.r.skip(h.size as u64);
+            }
+            return Ok(());
+        }
         self.r.seek(self.start + off);
         Ok(())
     }

@@ -893,8 +893,8 @@ impl Tile<'_, '_> {
         for p in 0..3 {
             let (sx, sy) = shifts(sub, p);
             let s = &mut *self.w.scratch;
-            s.above[p][b.col * 2 >> sx..][..b.w * 2 >> sx].fill(false);
-            s.left[p][(b.row & 7) * 2 >> sy..][..b.h * 2 >> sy].fill(false);
+            s.above[p][(b.col * 2) >> sx..][..(b.w * 2) >> sx].fill(false);
+            s.left[p][((b.row & 7) * 2) >> sy..][..(b.h * 2) >> sy].fill(false);
         }
     }
 
@@ -907,10 +907,10 @@ impl Tile<'_, '_> {
         let size = if p == 0 { c.tx } else { c.uv_tx(sub) };
         let step = 1usize << size;
         // in 4×4 blocks: the place, and the size inside the picture
-        let (x0, y0) = (b.col * 2 >> sx, b.row * 2 >> sy);
-        let w = b.w * 2 >> sx;
-        let max_w = b.w.min(self.s.cols - b.col) * 2 >> sx;
-        let max_h = b.h.min(self.s.rows - b.row) * 2 >> sy;
+        let (x0, y0) = ((b.col * 2) >> sx, (b.row * 2) >> sy);
+        let w = (b.w * 2) >> sx;
+        let max_w = (b.w.min(self.s.cols - b.col) * 2) >> sx;
+        let max_h = (b.h.min(self.s.rows - b.row) * 2) >> sy;
         let lossless = self.s.h.lossless();
         let probs = &self.s.probs.coef[size as usize][(p > 0) as usize][!intra as usize];
         let quant = self.s.quant[c.segment as usize][(p > 0) as usize];
@@ -938,7 +938,8 @@ impl Tile<'_, '_> {
                 let (ax, ly) = (x0 + x, (y0 & (15 >> sy)) + y);
                 let above = &mut s.above[p][ax..][..step];
                 let left = &mut s.left[p][ly..][..step];
-                let ctx = above.contains(&true) as usize + left.contains(&true) as usize;
+                let any_of = |v: &[bool]| v.iter().fold(false, |a, &v| a | v) as usize;
+                let ctx = any_of(above) + any_of(left);
                 let (n, last) = token::read(
                     &mut self.r,
                     token::Kind {
@@ -1032,10 +1033,10 @@ impl Tile<'_, '_> {
                 let to = &mut self.w.frame.planes[p];
                 let from = &r.frame.planes[p];
                 let all = Block {
-                    x: (b.col * 8 >> sx) as isize,
-                    y: (b.row * 8 >> sy) as isize,
-                    w: b.w * 8 >> sx,
-                    h: b.h * 8 >> sy,
+                    x: ((b.col * 8) >> sx) as isize,
+                    y: ((b.row * 8) >> sy) as isize,
+                    w: (b.w * 8) >> sx,
+                    h: (b.h * 8) >> sy,
                 };
                 let mut one = |x: usize, y: usize, w: usize, h: usize, mv: Mv| {
                     let part = Block {

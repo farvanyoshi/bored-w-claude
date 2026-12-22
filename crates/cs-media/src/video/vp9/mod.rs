@@ -294,7 +294,7 @@ fn decode_tiles(s: &Setup, w: &mut Work, mut data: &[u8]) -> Result<()> {
     // tiles are whole superblocks
     let start = |i: usize, cells: usize, log2: u32| {
         let superblocks = cells.div_ceil(8);
-        ((i * superblocks >> log2) * 8).min(cells)
+        (((i * superblocks) >> log2) * 8).min(cells)
     };
     for y in 0..tile_rows {
         for x in 0..tile_cols {

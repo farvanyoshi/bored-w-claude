@@ -26,7 +26,10 @@ pub fn open(track: &Track) -> Result<Box<dyn Decoder>> {
     };
     super::demux::audio(rate, channels)?;
     Ok(match &track.codec {
-        Codec::Pcm(format) => Box::new(pcm::PcmDecoder(*format)),
+        Codec::Pcm(format) => Box::new(pcm::PcmDecoder {
+            format: *format,
+            channels: channels as usize,
+        }),
         Codec::Flac => Box::new(flac::FlacDecoder::new(&track.extra, channels)?),
         Codec::Mp3 => Box::new(mp3::Mp3Decoder::new(channels)),
         Codec::Vorbis => Box::new(vorbis::VorbisDecoder::new(&track.extra, channels)?),

@@ -336,6 +336,7 @@ dependencies = [
  "cs-font",
  "cs-html",
  "cs-layout",
+ "cs-media",
  "cs-mem",
  "cs-native",
  "cs-net",
