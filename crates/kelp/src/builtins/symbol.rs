@@ -80,7 +80,12 @@ pub fn install(vm: &mut Vm) {
     vm.method(sp, "valueOf", 0, value_of);
     vm.getter(sp, "description", description, None);
     let tp = vm.sym.to_primitive.clone();
-    vm.method_sym(sp, tp, "[Symbol.toPrimitive]", 1, value_of);
+    // { writable: false, configurable: true } per 20.4.3.5
+    let tp_fn = vm.method_sym(sp, tp.clone(), "[Symbol.toPrimitive]", 1, value_of);
+    vm.heap.get_mut(sp).props.insert(
+        PropKey::Sym(tp),
+        Prop::data(Value::Obj(tp_fn), CONFIGURABLE),
+    );
     vm.to_string_tag(sp, "Symbol");
     vm.method(ctor, "for", 1, sym_for);
     vm.method(ctor, "keyFor", 1, key_for);

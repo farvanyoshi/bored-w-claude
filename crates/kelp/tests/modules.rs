@@ -165,3 +165,14 @@ fn using_at_the_top_level_of_a_module() {
         .is_ok());
     assert!(vm.module_compile("using x;", "file:///u.mjs").is_err());
 }
+
+#[test]
+fn top_level_await_blocks_only_importers() {
+    for stress in [None, Some(97)] {
+        let (mut vm, out) = vm_with_console(stress);
+        let path = dir().join("sibling.mjs");
+        vm.run_module_file(path.to_str().unwrap())
+            .unwrap_or_else(|e| panic!("{}", vm.error_text(&e)));
+        assert_eq!(*out.borrow(), "sync false\nmain true\n");
+    }
+}
