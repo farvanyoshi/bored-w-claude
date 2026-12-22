@@ -24,7 +24,9 @@ use cs_net::url::Url;
 use cs_paint::{PaintOptions, Raster};
 
 use crate::anim::{Animation, Player, FRAME_BUDGET};
+use crate::csp::Csp;
 use crate::geometry::Geometry;
+use crate::origin::{Origin, Sandbox};
 use crate::webfont::{self, WebFonts};
 use crate::Decoder;
 
@@ -598,9 +600,35 @@ pub(crate) enum Img {
     Failed,
 }
 
+/// What a document is given with its address: whose it is and what it may
+/// do.
+#[derive(Clone)]
+pub(crate) struct DocInit {
+    pub origin: Origin,
+    pub csp: Csp,
+    pub sandbox: Sandbox,
+    /// What relative URLs resolve against, if not the page's own address.
+    pub base: Option<Url>,
+}
+
+impl DocInit {
+    /// A tab's own page, without policies.
+    pub fn of(url: &Url) -> DocInit {
+        DocInit {
+            origin: Origin::of(url),
+            csp: Csp::default(),
+            sandbox: Sandbox::default(),
+            base: None,
+        }
+    }
+}
+
 pub(crate) struct Page {
     pub url: Url,
     pub base: Url,
+    pub origin: Origin,
+    pub csp: Csp,
+    pub sandbox: Sandbox,
     pub doc: Document,
     pub cascade: Cascade,
     pub sheets: Vec<Sheet>,
@@ -679,6 +707,19 @@ pub(crate) struct Page {
     pub blocked: Vec<String>,
     /// The `<base href>` has been applied.
     base_set: bool,
+    /// The document's `<iframe>` elements, in order, and those whose `src`
+    /// or `srcdoc` a script has set since the tab last looked.
+    pub frames: Vec<NodeId>,
+    pub frame_sources: Vec<NodeId>,
+}
+
+/// How the tab wants a page painted.
+pub(crate) struct Look<'a> {
+    pub focus: Option<NodeId>,
+    pub caret: Option<usize>,
+    pub highlights: Vec<Rect>,
+    pub current: &'a [Rect],
+    pub frames: &'a cs_paint::Frames<'a>,
 }
 
 pub(crate) fn media_matches(media: &Option<String>, ctx: &MediaContext) -> bool {
@@ -844,16 +885,25 @@ fn pick_src(doc: &Document, n: NodeId, dpr: f32) -> Option<(String, f32)> {
 impl Page {
     /// A page for `html`. With `scripting` the document starts empty and
     /// the tab drives [`Page::parser`]; otherwise it is parsed at once.
-    pub fn new(url: Url, html: &str, fetcher: &Fetcher, dpr: f32, scripting: bool) -> Page {
+    pub fn new(
+        url: Url,
+        init: DocInit,
+        html: &str,
+        fetcher: &Fetcher,
+        dpr: f32,
+        scripting: bool,
+    ) -> Page {
         let (doc, parser) = if scripting {
             (Document::new(), Some(cs_html::Parser::new(html, true)))
         } else {
             (cs_html::parse_document(html, false), None)
         };
-        let base = url.clone();
         let mut p = Page {
+            base: init.base.unwrap_or_else(|| url.clone()),
             url,
-            base,
+            origin: init.origin,
+            csp: init.csp,
+            sandbox: init.sandbox,
             doc,
             cascade: if scripting {
                 Cascade::with_scripting()
@@ -916,6 +966,8 @@ impl Page {
             refused: HashSet::new(),
             blocked: Vec::new(),
             base_set: false,
+            frames: Vec::new(),
+            frame_sources: Vec::new(),
         };
         p.sync_resources(fetcher, dpr);
         p
@@ -931,7 +983,7 @@ impl Page {
     /// May this page use `u` as a script, a style sheet or an image
     /// ([`crate::cors::may_load`])? A refusal is reported once per URL.
     fn may_load(&mut self, u: &Url) -> bool {
-        match crate::cors::may_load(&self.url, u) {
+        match crate::cors::may_load(&self.origin, u) {
             Ok(()) => true,
             Err(why) => {
                 if self.refused.len() < 1000 && self.refused.insert(u.to_string()) {
@@ -962,7 +1014,7 @@ impl Page {
     pub fn fetch_module(&mut self, fetcher: &Fetcher, url: String, kind: String) -> Option<String> {
         let req = Url::parse(&url)
             .map_err(|e| e.to_string())
-            .and_then(|u| crate::cors::module_request(&self.url, &u, &kind));
+            .and_then(|u| crate::cors::module_request(&self.origin, &u, &kind));
         match req {
             Ok(r) => {
                 self.submit(fetcher, r, Res::Module(url, kind));
@@ -984,7 +1036,26 @@ impl Page {
         if !self.base_set {
             self.base = url.clone();
         }
+        if self.url.scheme != "about" {
+            self.origin.url = url.clone();
+        }
         self.url = url;
+    }
+
+    /// A script set the `src` or `srcdoc` of `n`; for a frame that loads
+    /// it, also when the value is the old one.
+    pub fn frame_source_set(&mut self, n: NodeId) {
+        if self.frames.contains(&n) && !self.frame_sources.contains(&n) {
+            self.frame_sources.push(n);
+        }
+    }
+
+    /// The `target` that `<base>` gives links and forms without their own.
+    pub fn base_target(&self) -> Option<&str> {
+        self.doc
+            .descendants(ROOT)
+            .find(|&n| self.doc.is(n, "base") && self.doc.attr(n, "target").is_some())
+            .and_then(|n| self.doc.attr(n, "target"))
     }
 
     pub fn title(&self) -> String {
@@ -996,7 +1067,8 @@ impl Page {
     }
 
     fn submit(&mut self, fetcher: &Fetcher, mut req: Request, res: Res) {
-        req.partition = Some(self.url.origin());
+        req.partition = Some(self.origin.partition());
+        req.first_party = Some(self.origin.first_party.clone());
         let id = fetcher.submit(req);
         self.reqs.insert(id, res);
         self.total += 1;
@@ -1018,6 +1090,7 @@ impl Page {
         let nodes: Vec<NodeId> = self.doc.descendants(ROOT).collect();
         let mut seen: HashSet<NodeId> = HashSet::new();
         let mut changed = false;
+        self.frames.clear();
         for n in nodes {
             let Some(e) = self.doc.element(n) else {
                 continue;
@@ -1045,7 +1118,7 @@ impl Page {
             match tag.as_str() {
                 "base" if !self.base_set => {
                     if let Some(href) = self.doc.attr(n, "href") {
-                        if let Ok(u) = self.url.join(href.trim()) {
+                        if let Ok(u) = self.base.join(href.trim()) {
                             self.base = u;
                         }
                         self.base_set = true;
@@ -1147,6 +1220,7 @@ impl Page {
                         }
                     }
                 }
+                "iframe" => self.frames.push(n),
                 "img" => {
                     if let Some((src, density)) = pick_src(&self.doc, n, dpr) {
                         self.want_image(n, &src, density, fetcher);
@@ -1329,8 +1403,8 @@ impl Page {
         // (an https page's script ending on http): check the final URL.
         let result = match result {
             Ok(r) if matches!(res, Res::Script(_) | Res::Sheet(_) | Res::Image(_)) => {
-                let ok = crate::cors::may_load(&self.url, &r.url).and_then(|()| match &res {
-                    Res::Image(key) => self.img_loads.arrived(&self.url, key, &r),
+                let ok = crate::cors::may_load(&self.origin, &r.url).and_then(|()| match &res {
+                    Res::Image(key) => self.img_loads.arrived(&self.origin, key, &r),
                     _ => Ok(()),
                 });
                 match ok {
@@ -1341,7 +1415,7 @@ impl Page {
                     )),
                 }
             }
-            Ok(r) if matches!(res, Res::Font(_)) => crate::cors::font_response(&self.url, &r)
+            Ok(r) if matches!(res, Res::Font(_)) => crate::cors::font_response(&self.origin, &r)
                 .map(|()| r)
                 .map_err(|why| cs_net::http::NetError::new(cs_net::http::ErrorKind::Protocol, why)),
             other => other,
@@ -1380,7 +1454,7 @@ impl Page {
             }
             Res::Module(url, kind) => {
                 let r = match result {
-                    Ok(resp) => crate::cors::module_response(&self.url, &resp, &kind),
+                    Ok(resp) => crate::cors::module_response(&self.origin, &resp, &kind),
                     Err(e) => Err(e.message),
                 };
                 if let (Err(why), None) = (&r, &warn) {
@@ -1517,7 +1591,7 @@ impl Page {
     fn fetch_font(&mut self, url: &str, fetcher: &Fetcher) -> bool {
         let req = Url::parse(url)
             .map_err(|e| e.to_string())
-            .and_then(|u| crate::cors::font_request(&self.url, &u));
+            .and_then(|u| crate::cors::font_request(&self.origin, &u));
         match req {
             Ok(r) => self.submit(fetcher, r, Res::Font(url.to_string())),
             Err(why) => {
@@ -1816,62 +1890,65 @@ impl Page {
         self.layout.set_page_scroll(self.scroll_x, self.scroll_y);
     }
 
-    /// Paint the page into `frame`; in text mode (`text`) without its text,
-    /// which is returned.
-    #[allow(clippy::too_many_arguments)]
+    /// Paint what is in view into `frame`; in text mode (`text`) without
+    /// its text, which is returned.
     pub fn paint(
         &mut self,
         frame: &mut Frame,
         fonts: &Arc<FontDb>,
         scale: f32,
-        focus: Option<NodeId>,
-        caret: Option<usize>,
-        highlights: &[Rect],
-        current: &[Rect],
+        look: &Look,
         text: Option<TextCells>,
     ) -> Vec<TextRun> {
-        let fonts = &self.fonts.db(fonts);
-        let images = &self.images;
-        let nodes = &self.img_nodes;
-        let bg_urls = &self.bg_urls;
-        let canvases = &self.canvases;
+        self.fonts.db(fonts);
+        let mut runs = Vec::new();
+        self.show(fonts, scale, look, &mut |layout, o| match text {
+            Some(cells) => runs = cs_paint::paint_text_mode(layout, frame, o, cells),
+            None => cs_paint::paint(layout, frame, o),
+        });
+        self.paint_dirty = false;
+        runs
+    }
+
+    /// Call `draw` with what it takes to paint the page.
+    pub fn show(
+        &self,
+        fonts: &Arc<FontDb>,
+        scale: f32,
+        look: &Look,
+        draw: &mut dyn FnMut(&LayoutResult, &PaintOptions),
+    ) {
+        let own = self.fonts.current();
         let img = |n: NodeId| -> Option<Arc<Raster>> {
-            let Some((u, _)) = nodes.get(&n) else {
-                return canvases.raster(n);
+            let Some((u, _)) = self.img_nodes.get(&n) else {
+                return self.canvases.raster(n);
             };
-            match images.get(u)? {
+            match self.images.get(u)? {
                 Img::Loaded(r) => Some(r.clone()),
                 _ => None,
             }
         };
         let bg = |u: &str| -> Option<Arc<Raster>> {
-            let key = bg_urls.get(u).map(String::as_str).unwrap_or(u);
-            match images.get(key)? {
+            let key = self.bg_urls.get(u).map(String::as_str).unwrap_or(u);
+            match self.images.get(key)? {
                 Img::Loaded(r) => Some(r.clone()),
                 _ => None,
             }
         };
         let o = PaintOptions {
-            fonts,
+            frames: Some(look.frames),
+            fonts: own.as_ref().unwrap_or(fonts),
             scale,
             scroll_x: self.scroll_x,
             scroll_y: self.scroll_y,
             images: &img,
             backgrounds: &bg,
-            focus,
-            caret,
-            highlights,
-            current_highlight: current,
+            focus: look.focus,
+            caret: look.caret,
+            highlights: &look.highlights,
+            current_highlight: look.current,
         };
-        let runs = match text {
-            Some(cells) => cs_paint::paint_text_mode(&self.layout, frame, &o, cells),
-            None => {
-                cs_paint::paint(&self.layout, frame, &o);
-                Vec::new()
-            }
-        };
-        self.paint_dirty = false;
-        runs
+        draw(&self.layout, &o);
     }
 
     /// The element a URL fragment points at.
