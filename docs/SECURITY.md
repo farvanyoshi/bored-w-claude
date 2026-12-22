@@ -29,8 +29,11 @@ terminal emulator, and a hostile certificate authority.
 - **Page text never reaches the terminal raw.** Everything drawn goes
   through `cs_term::text` (`safe_text`, `escape_controls`).
 - **Web pages can't open local files** (`TabCore::page_may_open`, `cors.rs`).
-- **No program is started for a page.** The only child process of the native
-  engine is `tmux`, asked for its settings at start.
+- **On Linux Chromium's processes are confined** by its own sandbox, or it
+  doesn't start (`cs-cef/src/sandbox.rs`). `--no-sandbox` is the user's call.
+- **No program is started for a page**, not even for links such as `mailto:`.
+  The only child process of the native engine is `tmux`, asked for its
+  settings at start.
 - **TLS is always verified**, against the system's certificates.
 - **Memory safety:** `kelp` forbids `unsafe`. The rest of the native engine
   has none, apart from the counting allocator (`cs-mem`).
@@ -45,16 +48,14 @@ unit tests next to the code, and the terminal tests in
 
 Found in the audit of 2026-12-22 and not fixed yet, worst first:
 
-1. Chromium runs without its sandbox.
-2. The page-to-shell channel in `cs-cef` can be forged by a page.
-3. A web page can reach services on this computer and the local network.
-4. Pages can open any number of tabs and dialogs, and in Chromium a popup
-   can name a local file.
-5. Cookies: no public-suffix list, `SameSite` or name prefixes; plain HTTP
+1. A web page can reach services on this computer and the local network.
+2. Pages can open any number of tabs and dialogs.
+3. Cookies: no public-suffix list, `SameSite` or name prefixes; plain HTTP
    and scripts can replace protected cookies.
-6. No HSTS, no Content-Security-Policy.
-7. The profile, history and logs are readable by other users; the fallback
+4. No HSTS, no Content-Security-Policy.
+5. The profile, history and logs are readable by other users; the fallback
    directories in `/tmp` have predictable names.
-8. A long host name hides the end of the address.
-9. A local HTML file can read the other files in its directory.
-10. The native engine runs with all of the user's rights.
+6. A long host name hides the end of the address.
+7. A local HTML file can read the other files in its directory.
+8. The native engine runs with all of the user's rights.
+9. On macOS Chromium's processes aren't confined yet.

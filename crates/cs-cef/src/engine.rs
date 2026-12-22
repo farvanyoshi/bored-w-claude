@@ -27,6 +27,8 @@ pub struct CefOptions {
     pub fps: u32,
     /// Use the headless Ozone platform (no X11/Wayland display needed).
     pub headless: bool,
+    /// Confine Chromium's processes. Off only when the user says so.
+    pub sandbox: bool,
     pub extra_switches: Vec<(String, Option<String>)>,
     pub download_dir: PathBuf,
     pub user_agent: Option<String>,
@@ -48,6 +50,9 @@ impl CefEngine {
     /// Initialize CEF. Must be called once, in the browser process, after
     /// [`crate::run_subprocess_if_needed`] returned `None`.
     pub fn new(opts: CefOptions, waker: Waker) -> Result<CefEngine, String> {
+        if opts.sandbox {
+            crate::sandbox::check()?;
+        }
         let _ = std::fs::create_dir_all(&opts.profile_dir);
         if let Some(parent) = opts.log_file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -69,7 +74,9 @@ impl CefEngine {
         let profile = opts.profile_dir.to_string_lossy().into_owned();
         let log = opts.log_file.to_string_lossy().into_owned();
         let settings = Settings {
-            no_sandbox: 1,
+            // On macOS each helper has to call cef_sandbox_initialize first,
+            // which cellsurf doesn't do yet.
+            no_sandbox: (!opts.sandbox || cfg!(target_os = "macos")).into(),
             browser_subprocess_path: CefString::from(exe.as_str()),
             multi_threaded_message_loop: 0,
             external_message_pump: 1,

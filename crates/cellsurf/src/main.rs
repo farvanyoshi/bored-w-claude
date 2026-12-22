@@ -154,6 +154,9 @@ fn main() {
     if config.flag("dither") == Some(false) {
         args.dither = false;
     }
+    if config.flag("sandbox") == Some(false) {
+        args.no_sandbox = true;
+    }
     if config.flag("javascript") == Some(false) {
         args.no_js = true;
     }
@@ -228,6 +231,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                 log_file: paths::data_dir().join("cef.log"),
                 fps: args.fps,
                 headless,
+                sandbox: !args.no_sandbox,
                 extra_switches: Vec::new(),
                 download_dir: paths::download_dir(),
                 user_agent: None,

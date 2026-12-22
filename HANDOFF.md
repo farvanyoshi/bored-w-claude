@@ -185,8 +185,8 @@ git checkout claude/friendly-dirac-656yjf
   what CI runs: `cargo test --release --workspace --exclude cs-cef
   --no-default-features` (`cs-cef` is a workspace member and always needs
   CEF).
-- The CEF engine runs with `--no-sandbox` (required as root in containers);
-  this is documented in `crates/cs-cef/README.md`.
+- The CEF engine runs in Chromium's sandbox, which root can't have: as root
+  in a container pass `--no-sandbox` (the e2e tests do). It is documented in `crates/cs-cef/README.md`.
 
 ### 1.6 test262 (JavaScript conformance suite)
 
@@ -1462,7 +1462,7 @@ development.
 ## 6. Facts learned along the way
 
 - **CEF in containers:**
-  - Chromium needs `--no-sandbox` as root;
+  - Chromium needs `--no-sandbox` as root (cellsurf's option of that name);
   - without a display it runs with `ozone-platform=headless`;
   - its child processes inherit stdout/stderr, so cellsurf redirects both
     to the log before starting CEF, to keep the screen clean.
