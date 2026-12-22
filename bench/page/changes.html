@@ -1,0 +1,27 @@
+<!doctype html>
+<title>changes</title>
+<style>
+.row{padding:2px}.row b{color:#06c}.on{background:#fe8}.row:nth-child(even){background:#eee}
+.list>.row i{margin-left:3px}.none .row i{color:red}
+</style>
+<div id="list" class="list"></div>
+<script>
+// A page that changes a little at a time and measures itself after each
+// change, as scripts of real sites do. The work must not grow with the
+// size of the page (600 rows).
+const list = document.getElementById('list');
+let html = '';
+for (let i = 0; i < 600; i++) html += `<div class=row><b>${i}</b> <i>item</i></div>`;
+list.innerHTML = html;
+const rows = list.children;
+let sum = 0;
+for (let i = 0; i < 20; i++) {
+  rows[i * 7].firstChild.firstChild.data = 'changed ' + i;
+  sum += list.offsetHeight;
+}
+for (let i = 0; i < 20; i++) {
+  rows[i * 11].classList.toggle('on');
+  sum += list.offsetHeight;
+}
+if (!(sum > 0)) throw new Error('nothing was laid out');
+</script>

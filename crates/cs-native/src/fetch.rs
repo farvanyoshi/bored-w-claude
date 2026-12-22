@@ -22,6 +22,7 @@ use cs_net::http::{Headers, NetError, Request, Response};
 use cs_net::url::Url;
 
 use crate::cors;
+use crate::origin::Origin;
 
 /// Redirects followed for one request.
 const MAX_REDIRECTS: u8 = 20;
@@ -99,7 +100,7 @@ enum Stage {
 }
 
 pub(crate) struct FetchPlan {
-    page: Url,
+    page: Origin,
     origin: String,
     method: String,
     /// The URL of the current hop.
@@ -119,7 +120,7 @@ pub(crate) struct FetchPlan {
 
 impl FetchPlan {
     /// Begin a request from the page at `page`.
-    pub fn start(spec: FetchSpec, page: &Url) -> (FetchPlan, Step) {
+    pub fn start(spec: FetchSpec, page: &Origin) -> (FetchPlan, Step) {
         let mut method = spec.method;
         for m in ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"] {
             if method.eq_ignore_ascii_case(m) {
@@ -128,7 +129,7 @@ impl FetchPlan {
         }
         let mut plan = FetchPlan {
             page: page.clone(),
-            origin: page.origin(),
+            origin: page.serialized(),
             method,
             url: spec.url,
             headers: spec.headers,
@@ -229,7 +230,8 @@ impl FetchPlan {
         r.body = self.body.clone();
         r.follow_redirects = false;
         r.cache = self.cache;
-        r.partition = Some(self.origin.clone());
+        r.partition = Some(self.page.partition());
+        r.first_party = Some(self.page.first_party.clone());
         match self.credentials {
             Credentials::Omit => r.with_cookies = false,
             // only while the URL is the page's own origin
@@ -415,7 +417,7 @@ mod tests {
 
     #[test]
     fn same_origin_requests_are_plain() {
-        let page = u(PAGE);
+        let page = Origin::of(&u(PAGE));
         let s = spec(
             "post",
             "https://a.example/api",
@@ -446,7 +448,7 @@ mod tests {
 
     #[test]
     fn simple_cross_origin_requests_need_the_response_to_opt_in() {
-        let page = u(PAGE);
+        let page = Origin::of(&u(PAGE));
         let (mut plan, step) = FetchPlan::start(spec("GET", "https://b.example/x", &[]), &page);
         let req = sent(step);
         assert_eq!(req.method, "GET");
@@ -471,7 +473,7 @@ mod tests {
 
     #[test]
     fn other_cross_origin_requests_are_preflighted() {
-        let page = u(PAGE);
+        let page = Origin::of(&u(PAGE));
         let s = || {
             spec(
                 "PUT",
@@ -510,7 +512,7 @@ mod tests {
 
     #[test]
     fn redirects_are_checked_hop_by_hop() {
-        let page = u(PAGE);
+        let page = Origin::of(&u(PAGE));
         // our own URL redirects to another origin: the custom header needs
         // a preflight there before it is sent
         let s = spec("GET", "https://a.example/go", &[("X-Token", "t")]);
@@ -567,7 +569,7 @@ mod tests {
 
     #[test]
     fn redirect_modes_and_limits() {
-        let page = u(PAGE);
+        let page = Origin::of(&u(PAGE));
         let to = [("Location", "/next")];
         let mut s = spec("GET", "https://a.example/r", &[]);
         s.redirect = Redirect::Error;
@@ -607,7 +609,7 @@ mod tests {
     fn redirects_lead_to_http_only() {
         // Fetch: a redirect to anything but http(s) is a network error, even
         // to a scheme that could be fetched directly (data:)
-        let page = u(PAGE);
+        let page = Origin::of(&u(PAGE));
         for loc in [
             "data:text/plain,hi",
             "file:///etc/hostname",
@@ -625,7 +627,7 @@ mod tests {
 
     #[test]
     fn modes_and_credentials() {
-        let page = u(PAGE);
+        let page = Origin::of(&u(PAGE));
         let mut s = spec("GET", "https://b.example/x", &[]);
         s.mode = Mode::SameOrigin;
         let (_, step) = FetchPlan::start(s, &page);
@@ -667,8 +669,8 @@ mod tests {
 
     #[test]
     fn bad_requests_fail_before_anything_is_sent() {
-        let page = u(PAGE);
-        let bad = |s: FetchSpec, page: &Url| done(FetchPlan::start(s, page).1).unwrap_err();
+        let page = Origin::of(&u(PAGE));
+        let bad = |s: FetchSpec, page: &Origin| done(FetchPlan::start(s, page).1).unwrap_err();
         assert!(bad(spec("TRACE", "https://a.example/", &[]), &page).contains("unsupported"));
         assert!(bad(spec("GE T", "https://a.example/", &[]), &page).contains("unsupported"));
         let inject = spec("GET", "https://a.example/", &[("X-A", "1\r\nHost: evil")]);
@@ -677,7 +679,7 @@ mod tests {
         assert!(bad(spec("GET", "http://b.example/", &[]), &page).contains("Mixed Content"));
         assert!(bad(spec("GET", "file:///etc/passwd", &[]), &page).contains("local resource"));
         assert!(bad(spec("GET", "ftp://a.example/", &[]), &page).contains("not supported"));
-        let file = u("file:///home/me/site/index.html");
+        let file = Origin::of(&u("file:///home/me/site/index.html"));
         assert!(bad(spec("GET", "file:///home/me/other/x", &[]), &file).contains("local resource"));
         let (_, step) = FetchPlan::start(spec("GET", "file:///home/me/site/data.json", &[]), &file);
         assert_eq!(sent(step).url.path, "/home/me/site/data.json");
@@ -698,7 +700,7 @@ mod tests {
     /// request; one at the limit is delivered.
     #[test]
     fn responses_over_the_body_limit_fail() {
-        let page = u(PAGE);
+        let page = Origin::of(&u(PAGE));
         let sized = |n: usize| {
             resp("https://a.example/big", 200, &[]).map(|mut r| {
                 r.body = vec![b'x'; n];

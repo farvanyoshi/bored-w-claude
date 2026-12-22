@@ -3,17 +3,18 @@
 //! order them by origin / importance / specificity / source order, resolve
 //! custom properties and `var()`, and compute every element's style.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cs_dom::{Document, NodeData, NodeId};
+use cs_dom::{Document, ElementData, NodeData, NodeId};
 
 use crate::color::{bind_current, uses_current};
 use crate::media::{self, MediaContext};
 use crate::parser::{parse_inline_style, parse_stylesheet, Cv, Declaration, Keyframes, Rule};
 use crate::selector::{
-    matches, matches_any, parse_scoped_list, parse_selector_list, ElementState, PseudoElement,
-    Selector,
+    matches, matches_any, parse_scoped_list, parse_selector_list, Combinator, Compound,
+    ElementState, PseudoClass, PseudoElement, Selector,
 };
 use crate::style::{ComputedStyle, ContainerType, Display};
 use crate::tokenizer::Token;
@@ -47,6 +48,8 @@ pub struct SheetSource {
 }
 
 struct CompiledRule {
+    /// What the element's ancestors must have, for [`AncestorFilter`].
+    needs: Vec<u32>,
     selector: Selector,
     decls: Arc<Vec<Declaration>>,
     origin: Origin,
@@ -139,6 +142,7 @@ struct Compiled {
     universal: Vec<u32>,
     keyframes: HashMap<String, Arc<Keyframes>>,
     registered: HashMap<String, Registered>,
+    uses_empty: bool,
 }
 
 /// Cascade ranks (the first sort key), lowest first.
@@ -176,7 +180,7 @@ impl Hit<'_> {
     /// For `revert` and `revert-layer`: the level that declarations must be
     /// below to count.
     fn rolls_back_to(&self) -> Option<(u8, u32)> {
-        match single_keyword(&self.decl.value)?.as_str() {
+        match single_keyword(&self.decl.value)? {
             "revert" if self.rank != rank::ANIMATION => Some((rank::HINT, 0)),
             "revert-layer" => Some(match self.rank {
                 // the normal declarations of the layer are dropped too
@@ -189,10 +193,14 @@ impl Hit<'_> {
     }
 }
 
-fn single_keyword(v: &[Cv]) -> Option<String> {
+fn single_keyword(v: &[Cv]) -> Option<&str> {
+    const KEYWORDS: [&str; 5] = ["initial", "inherit", "unset", "revert", "revert-layer"];
     let mut it = v.iter().filter(|c| !c.is_ws());
     match (it.next(), it.next()) {
-        (Some(c), None) => c.ident().map(|s| s.to_ascii_lowercase()),
+        (Some(c), None) => {
+            let word = c.ident()?;
+            KEYWORDS.into_iter().find(|k| word.eq_ignore_ascii_case(k))
+        }
         _ => None,
     }
 }
@@ -241,6 +249,46 @@ pub struct Cascade {
     quirks: bool,
     inline_cache: HashMap<String, Arc<Vec<Declaration>>>,
     container_sizes: HashMap<NodeId, (f32, f32)>,
+    /// The parent style of the root element.
+    initial: Arc<ComputedStyle>,
+    shared: HashMap<StyleKey, Shared>,
+    /// Counts the calls of [`Cascade::compute`].
+    pass: u32,
+}
+
+/// Everything the style of an element depends on. Elements with equal keys
+/// get the same style: a list's items, and an element that did not change
+/// since the last [`Cascade::compute`]. Pointers are to values that the
+/// [`Shared`] entry keeps alive.
+#[derive(PartialEq, Eq, Hash)]
+struct StyleKey {
+    parent: *const ComputedStyle,
+    inline: Option<*const Vec<Declaration>>,
+    /// The rules that match, in order.
+    rules: Vec<u32>,
+    hints: String,
+    /// Root font size and the `cq*` units' sizes, as bits.
+    units: [u32; 3],
+    /// Can the element have generated content?
+    generates: bool,
+    /// Is it a flex or grid item?
+    item: bool,
+}
+
+/// An element's style and those of its `::before` and `::after`.
+#[derive(Clone)]
+struct Styled {
+    own: Arc<ComputedStyle>,
+    before: Option<Arc<ComputedStyle>>,
+    after: Option<Arc<ComputedStyle>>,
+}
+
+struct Shared {
+    styled: Styled,
+    /// The last pass that used it.
+    pass: u32,
+    _parent: Arc<ComputedStyle>,
+    _inline: Option<Arc<Vec<Declaration>>>,
 }
 
 impl Default for Cascade {
@@ -704,6 +752,9 @@ impl Cascade {
             quirks: false,
             inline_cache: HashMap::new(),
             container_sizes: HashMap::new(),
+            initial: Arc::default(),
+            shared: HashMap::new(),
+            pass: 0,
         }
     }
 
@@ -785,6 +836,16 @@ impl Cascade {
         changed
     }
 
+    /// Can text that comes or goes change which rules match (`:empty`)?
+    pub fn uses_empty(&self) -> bool {
+        self.compiled.as_ref().is_none_or(|(_, c)| c.uses_empty)
+    }
+
+    /// The fonts that `ex` is measured with changed.
+    pub fn fonts_changed(&mut self) {
+        self.shared.clear();
+    }
+
     pub fn clear_author_sheets(&mut self) {
         self.sheets.retain(|s| s.origin == Origin::UserAgent);
         self.compiled = None;
@@ -831,6 +892,7 @@ impl Cascade {
         for (_, k) in w.keyframes {
             c.keyframes.insert(k.name.clone(), k);
         }
+        self.shared.clear();
         self.compiled = Some((*ctx, c));
     }
 
@@ -845,6 +907,7 @@ impl Cascade {
             self.quirks = doc.quirks;
             self.compiled = None;
             self.inline_cache.clear();
+            self.shared.clear();
         }
         self.compile(ctx);
         crate::selector::reset_has_budget();
@@ -855,17 +918,31 @@ impl Cascade {
         let Some(root) = doc.document_element() else {
             return map;
         };
-        let initial = ComputedStyle::default();
+        self.pass = self.pass.wrapping_add(1);
         // pre-order traversal with an explicit stack of (node, parent style,
-        // depth); elements nested deeper than MAX_RENDER_DEPTH get no style,
+        // depth, .., filter); elements nested deeper than MAX_RENDER_DEPTH get no style,
         // so layout and paint (which recurse) stay bounded
         // the fourth field: the element is inside a display:none SVG
-        // element (its style goes to `svg_hidden`); the last: its box is a
-        // flex or grid item
-        let mut stack: Vec<(NodeId, Arc<ComputedStyle>, usize, bool, bool)> =
-            vec![(root, Arc::new(initial), 1, false, false)];
+        // element (its style goes to `svg_hidden`); the fifth: its box is
+        // a flex or grid item
+        type Todo = (
+            NodeId,
+            Arc<ComputedStyle>,
+            usize,
+            bool,
+            bool,
+            AncestorFilter,
+        );
+        let mut stack: Vec<Todo> = vec![(
+            root,
+            self.initial.clone(),
+            1,
+            false,
+            false,
+            AncestorFilter::default(),
+        )];
         let mut root_font = 16.0;
-        while let Some((el, parent, depth, hidden, item)) = stack.pop() {
+        while let Some((el, parent, depth, hidden, item, filter)) = stack.pop() {
             let is_svg = doc
                 .element(el)
                 .is_some_and(|e| e.ns == cs_dom::Namespace::Svg);
@@ -873,31 +950,30 @@ impl Cascade {
                 continue;
             }
             crate::stats::element_styled();
-            let (mut style, before, after) =
-                self.compute_element(doc, el, &parent, root_font, ctx, state, &map);
+            let Styled {
+                own: style,
+                before,
+                after,
+            } = self.compute_element(doc, el, &parent, root_font, ctx, state, &map, &filter, item);
             if style.container_type != ContainerType::Normal && !hidden {
                 map.containers.push(el);
             }
             if el == root {
                 root_font = style.font_size;
             }
-            if item {
-                style.display = style.display.blockify();
-            }
             let item = match style.display {
                 Display::Contents => item,
                 Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => true,
                 _ => false,
             };
-            let style = Arc::new(style);
             if hidden {
                 map.svg_hidden.insert(el, style.clone());
             } else {
                 if let Some(b) = before {
-                    map.before.insert(el, Arc::new(b));
+                    map.before.insert(el, b);
                 }
                 if let Some(a) = after {
-                    map.after.insert(el, Arc::new(a));
+                    map.after.insert(el, a);
                 }
                 map.styles[el.index()] = Some(style.clone());
             }
@@ -908,11 +984,17 @@ impl Cascade {
             if hide && !is_svg {
                 continue;
             }
-            let kids: Vec<NodeId> = doc.element_children(el).collect();
-            for k in kids.into_iter().rev() {
-                stack.push((k, style.clone(), depth + 1, hide, item));
-            }
+            let filter = doc.element(el).map_or(filter, |e| filter.with(e));
+            let first = stack.len();
+            stack.extend(
+                doc.element_children(el)
+                    .map(|k| (k, style.clone(), depth + 1, hide, item, filter)),
+            );
+            stack[first..].reverse();
         }
+        // forget the styles of elements that changed or went away
+        let pass = self.pass;
+        self.shared.retain(|_, s| s.pass == pass);
         map
     }
 
@@ -937,37 +1019,41 @@ impl Cascade {
         &mut self,
         doc: &Document,
         el: NodeId,
-        parent: &ComputedStyle,
+        parent: &Arc<ComputedStyle>,
         root_font: f32,
         ctx: &MediaContext,
         state: &ElementState,
         map: &StyleMap,
-    ) -> (ComputedStyle, Option<ComputedStyle>, Option<ComputedStyle>) {
+        above_filter: &AncestorFilter,
+        item: bool,
+    ) -> Styled {
         let Some(e) = doc.element(el) else {
-            return (ComputedStyle::inherit_from(parent), None, None);
+            return Styled {
+                own: Arc::new(ComputedStyle::inherit_from(parent)),
+                before: None,
+                after: None,
+            };
         };
         let inline = e.attr("style").map(|s| self.inline_decls(s));
         let compiled = &self.compiled.as_ref().unwrap().1;
         // candidate rules
-        let mut cands: Vec<u32> = compiled.universal.clone();
-        if let Some(v) = compiled.by_tag.get(&e.name) {
-            cands.extend_from_slice(v);
-        }
-        // class and ID selectors match in any case in quirks mode
-        let fold = |s: &'_ str| match self.quirks {
-            true => s.to_ascii_lowercase(),
-            false => s.to_string(),
-        };
-        if let Some(id) = e.id() {
-            if let Some(v) = compiled.by_id.get(&fold(id)) {
-                cands.extend_from_slice(v);
-            }
-        }
-        for c in &e.classes {
-            if let Some(v) = compiled.by_class.get(&fold(c)) {
-                cands.extend_from_slice(v);
-            }
-        }
+        let by_class = e
+            .classes
+            .iter()
+            .filter_map(|c| compiled.by_class.get(&*fold(self.quirks, c)));
+        let mut cands: Vec<u32> = [
+            Some(&compiled.universal),
+            compiled.by_tag.get(&e.name),
+            e.id()
+                .and_then(|id| compiled.by_id.get(&*fold(self.quirks, id))),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(by_class)
+        .flatten()
+        .copied()
+        .filter(|&i| above_filter.may_have(&compiled.rules[i as usize].needs))
+        .collect();
         cands.sort_unstable();
         cands.dedup();
         crate::stats::add_selectors_tried(cands.len());
@@ -992,6 +1078,7 @@ impl Cascade {
             ctx,
         };
         let mut matched: Vec<Matched> = Vec::new();
+        let mut rules = Vec::new();
         for &i in &cands {
             let r = &compiled.rules[i as usize];
             let cond = r.cond.as_deref();
@@ -1002,6 +1089,7 @@ impl Cascade {
                 continue;
             }
             let ua = r.origin == Origin::UserAgent;
+            rules.push(i);
             matched.push(Matched {
                 rank: if ua { rank::USER_AGENT } else { rank::AUTHOR },
                 layer: if ua { 0 } else { r.layer },
@@ -1031,6 +1119,26 @@ impl Cascade {
             cond: None,
         };
         let hints = presentational_hints(doc, el);
+        // replaced elements and others never generate content
+        let generates = !matches!(
+            e.name.as_str(),
+            "img" | "input" | "br" | "hr" | "textarea" | "select" | "iframe" | "video" | "canvas"
+        );
+        // `@container` and `@scope` rules depend on more than the key has
+        let key = matched.iter().all(|m| m.cond.is_none()).then(|| StyleKey {
+            parent: Arc::as_ptr(parent),
+            inline: inline.as_ref().map(Arc::as_ptr),
+            rules,
+            hints: hints.clone(),
+            units: [root_font, units.cqw, units.cqh].map(f32::to_bits),
+            generates,
+            item,
+        });
+        if let Some(s) = key.as_ref().and_then(|k| self.shared.get_mut(k)) {
+            s.pass = self.pass;
+            return s.styled.clone();
+        }
+        let inline_kept = inline.clone();
         if !hints.is_empty() {
             matched.push(own(rank::HINT, Arc::new(parse_inline_style(&hints))));
         }
@@ -1064,17 +1172,14 @@ impl Cascade {
             hits.sort_by_key(|h| (h.level(), h.specificity, h.proximity, h.order));
             hits
         };
-        let style = compiled.style_from(hits_of(None, None), parent, &units);
-        // replaced elements and others never generate content
-        if matches!(
-            e.name.as_str(),
-            "img" | "input" | "br" | "hr" | "textarea" | "select" | "iframe" | "video" | "canvas"
-        ) {
-            return (style, None, None);
+        let mut style = compiled.style_from(hits_of(None, None), parent, &units);
+        if item {
+            style.display = style.display.blockify();
         }
+        crate::stats::style_built();
         // generated content
         let pseudo = |which: PseudoElement| -> Option<ComputedStyle> {
-            if !matched.iter().any(|m| m.pseudo == Some(which)) {
+            if !generates || !matched.iter().any(|m| m.pseudo == Some(which)) {
                 return None;
             }
             // the element itself can be the container
@@ -1097,10 +1202,97 @@ impl Cascade {
             }
             (ps.display != Display::None).then_some(ps)
         };
-        let before = pseudo(PseudoElement::Before);
-        let after = pseudo(PseudoElement::After);
-        (style, before, after)
+        let before = pseudo(PseudoElement::Before).map(Arc::new);
+        let after = pseudo(PseudoElement::After).map(Arc::new);
+        let styled = Styled {
+            own: Arc::new(style),
+            before,
+            after,
+        };
+        if let Some(key) = key {
+            let entry = Shared {
+                styled: styled.clone(),
+                pass: self.pass,
+                _parent: parent.clone(),
+                _inline: inline_kept,
+            };
+            self.shared.insert(key, entry);
+        }
+        styled
     }
+}
+
+/// A class or ID to look rules up by: they match in any case in quirks mode.
+fn fold(quirks: bool, name: &str) -> Cow<'_, str> {
+    match quirks {
+        true => name.to_ascii_lowercase().into(),
+        false => name.into(),
+    }
+}
+
+/// The compounds an element must match one of, to look a rule up by:
+/// `:is(ul, ol)` is found under `ul` and `ol`.
+fn bucket_keys(key: &Compound) -> Vec<&Compound> {
+    if key.id.is_none() && key.classes.is_empty() && key.tag.is_none() {
+        for p in &key.pseudos {
+            if let PseudoClass::Is(list) | PseudoClass::Where(list) = p {
+                return list.iter().flat_map(|s| bucket_keys(s.key())).collect();
+            }
+        }
+    }
+    vec![key]
+}
+
+/// The tags, classes and ids of an element's ancestors, as a Bloom filter:
+/// most `.nav a` rules are ruled out without looking at the ancestors.
+#[derive(Clone, Copy, Default)]
+struct AncestorFilter([u64; 8]);
+
+impl AncestorFilter {
+    /// The filter for the children of an element.
+    fn with(mut self, e: &ElementData) -> AncestorFilter {
+        self.add(name_hash('<', &e.name));
+        for c in &e.classes {
+            self.add(name_hash('.', c));
+        }
+        if let Some(id) = e.id() {
+            self.add(name_hash('#', id));
+        }
+        self
+    }
+
+    fn add(&mut self, h: u32) {
+        self.0[(h >> 6) as usize & 7] |= 1 << (h & 63);
+    }
+
+    /// False when an ancestor that `needs` asks for is certainly missing.
+    fn may_have(&self, needs: &[u32]) -> bool {
+        needs
+            .iter()
+            .all(|h| self.0[(h >> 6) as usize & 7] & (1 << (h & 63)) != 0)
+    }
+}
+
+/// FNV-1a, ignoring case (tags compare that way outside HTML).
+fn name_hash(kind: char, name: &str) -> u32 {
+    let h = name.bytes().fold(0x811C_9DC5 ^ kind as u32, |h, b| {
+        (h ^ b.to_ascii_lowercase() as u32).wrapping_mul(0x0100_0193)
+    });
+    h ^ (h >> 15)
+}
+
+fn ancestor_needs(s: &Selector) -> Vec<u32> {
+    let mut out = Vec::new();
+    for w in s.parts.windows(2) {
+        // a sibling is no ancestor, but what is left of it is
+        if matches!(w[0].1, Combinator::Descendant | Combinator::Child) {
+            let c = &w[1].0;
+            out.extend(c.tag.iter().map(|t| name_hash('<', t)));
+            out.extend(c.classes.iter().map(|c| name_hash('.', c)));
+            out.extend(c.id.iter().map(|i| name_hash('#', i)));
+        }
+    }
+    out
 }
 
 /// Does the rule's selector match `el` within its `@scope`s? Returns the
@@ -1425,21 +1617,26 @@ impl Walk<'_> {
         let c = &mut self.out;
         for s in sels.unwrap_or_default() {
             let idx = c.rules.len() as u32;
-            let key = s.key();
-            let fold = |s: &String| match self.quirks {
-                true => s.to_ascii_lowercase(),
-                false => s.clone(),
-            };
-            if let Some(id) = &key.id {
-                c.by_id.entry(fold(id)).or_default().push(idx);
-            } else if let Some(cl) = key.classes.first() {
-                c.by_class.entry(fold(cl)).or_default().push(idx);
-            } else if let Some(t) = &key.tag {
-                c.by_tag.entry(t.clone()).or_default().push(idx);
-            } else {
-                c.universal.push(idx);
+            for key in bucket_keys(s.key()) {
+                if let Some(id) = &key.id {
+                    c.by_id
+                        .entry(fold(self.quirks, id).into())
+                        .or_default()
+                        .push(idx);
+                } else if let Some(cl) = key.classes.first() {
+                    c.by_class
+                        .entry(fold(self.quirks, cl).into())
+                        .or_default()
+                        .push(idx);
+                } else if let Some(t) = &key.tag {
+                    c.by_tag.entry(t.clone()).or_default().push(idx);
+                } else {
+                    c.universal.push(idx);
+                }
             }
+            c.uses_empty |= s.uses_empty() || cond.is_some_and(|c| c.is_scoped());
             c.rules.push(CompiledRule {
+                needs: ancestor_needs(&s),
                 selector: s,
                 decls: decls.clone(),
                 origin: self.origin,
@@ -1559,7 +1756,7 @@ impl Compiled {
                 continue;
             }
             names.push(n);
-            let v = match single_keyword(&h.decl.value).as_deref() {
+            let v = match single_keyword(&h.decl.value) {
                 Some("initial") => self.registered.get(n).and_then(|r| r.initial.clone()),
                 Some("inherit") => parent.custom.get(n).cloned(),
                 Some("unset" | "revert") => from_parent(n).cloned(),
@@ -1597,21 +1794,21 @@ impl Compiled {
 
     /// Apply declarations in cascade order. `base` has the units that do
     /// not depend on the element.
-    fn apply_decls(
+    fn apply_decls<'a>(
         &self,
         style: &mut ComputedStyle,
         parent: &ComputedStyle,
-        hits: &[Hit],
+        hits: &[Hit<'a>],
         base: &UnitCtx,
     ) {
         // 1. custom properties
         let custom = self.custom_properties(parent, hits);
         style.custom = custom.clone();
-        let value_of = |d: &Declaration| -> Option<Vec<Cv>> {
+        let value_of = |d: &'a Declaration| -> Option<Cow<'a, [Cv]>> {
             if has_var(&d.value) {
-                substitute(&d.value, &custom)
+                substitute(&d.value, &custom).map(Cow::Owned)
             } else {
-                Some(d.value.clone())
+                Some(Cow::Borrowed(&d.value))
             }
         };
         // 2. font-size first (em units in other properties depend on it)
@@ -1643,7 +1840,8 @@ impl Compiled {
             }
         }
         // 2b. the font (`ex` depends on it, whatever the declaration order)
-        let mut font = style.clone();
+        let inherited_color = style.color;
+        let mut font = Cow::Borrowed(&*style);
         for h in hits.iter().filter(|h| {
             matches!(
                 h.decl.name.as_str(),
@@ -1651,7 +1849,7 @@ impl Compiled {
             )
         }) {
             if let Some(v) = value_of(h.decl) {
-                font.apply(&h.decl.name, &v, parent, &u0);
+                font.to_mut().apply(&h.decl.name, &v, parent, &u0);
             }
         }
         let u = UnitCtx {
@@ -1666,7 +1864,10 @@ impl Compiled {
                 return parent.color;
             }
             *color.get_or_init(|| {
-                let mut s = font.clone();
+                let mut s = ComputedStyle {
+                    color: inherited_color,
+                    ..Default::default()
+                };
                 for h in hits.iter().filter(|h| h.decl.name == "color") {
                     if let Some(v) = value_of(h.decl) {
                         s.apply("color", &bind_current(&v, parent.color), parent, &u);
@@ -1698,7 +1899,7 @@ impl Compiled {
             }
             if let Some(mut v) = value_of(h.decl) {
                 if uses_current(&v) {
-                    v = bind_current(&v, current(name));
+                    v = Cow::Owned(bind_current(&v, current(name)));
                 }
                 style.apply(name, &v, parent, &u);
             }

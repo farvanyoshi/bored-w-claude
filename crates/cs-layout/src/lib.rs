@@ -114,6 +114,12 @@ impl LayoutResult {
         self.root.as_ref().and_then(|r| r.hit_test(x, y, scroll_y))
     }
 
+    /// Document position (x, y) as a point in the content box of element `n`,
+    /// back through scrolling and transforms; it may lie outside the box.
+    pub fn point_in(&self, n: NodeId, x: f32, y: f32, scroll_y: f32) -> Option<(f32, f32)> {
+        self.root.as_ref()?.point_in(n, x, y, scroll_y)
+    }
+
     /// Visit every fragment.
     pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Fragment)) {
         if let Some(r) = &self.root {

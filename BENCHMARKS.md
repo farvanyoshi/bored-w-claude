@@ -21,7 +21,8 @@ Each benchmark reports
 | `html.tokens` | `cs_html::stats` | steps of the tree builder (tokens, with reprocessed ones counted again) |
 | `html.nodes` | the document | nodes of the parsed document, text nodes included |
 | `css.elements_styled` | `cs_css::stats` | elements the cascade computed a style for (elements under `display: none` and past the depth cap get none) |
-| `css.selectors_tried` | `cs_css::stats` | candidate rules matched against an element, after the tag, id and class indexes narrowed them: the cascade's real work |
+| `css.styles_built` | `cs_css::stats` | styles computed from declarations; the other elements shared the style of an equal one |
+| `css.selectors_tried` | `cs_css::stats` | candidate rules matched against an element, after the tag, id and class indexes and the ancestor filter narrowed them: the cascade's real work |
 | `layout.boxes` | `cs_layout::stats` | boxes built (`LBox`), anonymous ones included |
 | `layout.fragments` | `cs_layout::stats` | fragments produced; repeated measuring of the same box counts again |
 
@@ -47,6 +48,7 @@ without the counters differed by less than the run-to-run noise (about 5%).
 | `layout/nested-floats` | 400 nested blocks, each with two floats and a paragraph that flows around them |
 | `layout/flex-grid` | 1,200 sections of flex rows, wrapping flex, flex columns and grid containers (this engine lays grid out as blocks today) |
 | `layout/text` | 400 long paragraphs with inline markup, left, centred and justified |
+| `page/changes` | `bench/page/changes.html`: 600 rows; 20 text changes and 20 class changes, each followed by reading a size, so each is styled and laid out |
 | `page/*` | six pages of `tests/differential` (`dom/forms`, `dom/innerhtml`, `js/json`, `js/regexp`, `layout/floats`, `layout/table`) loaded whole through the native engine: fetch from `file:`, parse, scripts, cascade, layout, paint; waits until the page is settled |
 
 The kelp scripts end by comparing their result with a value written in the
@@ -118,6 +120,22 @@ Measured with `cs-bench run` (10 samples, release build) on a 4-core Linux conta
 | `page/js-regexp` | 6.86 | 7.18 | 0.18 | css.elements_styled=3, css.selectors_tried=19, html.tokens=11, js.gc_cycles=0, js.peak_objects=9311, js.steps=8939, layout.boxes=2, layout.fragments=2 |
 | `page/layout-floats` | 7.15 | 7.49 | 0.29 | css.elements_styled=10, css.selectors_tried=101, html.tokens=33, js.gc_cycles=0, js.peak_objects=9271, js.steps=8781, layout.boxes=13, layout.fragments=30 |
 | `page/layout-table` | 7.20 | 7.73 | 0.35 | css.elements_styled=23, css.selectors_tried=227, html.tokens=62, js.gc_cycles=0, js.peak_objects=9271, js.steps=8781, layout.boxes=33, layout.fragments=34 |
+
+## Budgets
+
+[`crates/cellsurf/tests/budget.rs`](crates/cellsurf/tests/budget.rs) runs the
+release binary in a pseudo terminal and measures what a user notices: start-up,
+page load, one wheel notch, idle CPU, peak memory, bytes sent to the terminal,
+and the size of the program. Each number has a ceiling in that file, and
+`cargo test --release` fails above it. Bytes, memory and size have 15% to 40%
+of slack (fonts differ between machines); times have about 4x, so that a busy
+machine passes and only a real regression fails.
+
+```bash
+cargo test --release -p cellsurf --no-default-features --test budget -- --nocapture
+```
+
+When a number goes down for good, lower its ceiling in the same change.
 
 ## Caveats
 
