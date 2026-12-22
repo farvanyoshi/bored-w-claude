@@ -104,8 +104,8 @@ Two more test files need something outside the repository:
 
 **Formatting and lints:** `cargo fmt --all` and
 `cargo clippy --workspace --all-targets -- -D warnings` must be clean.
-CI (`.github/workflows/ci.yml`) has no CEF, so it checks everything except
-the Chromium engine: `cargo fmt --all -- --check`; clippy (with
+CI (`.github/workflows/ci.yml`) builds and tests the Chromium engine in a job
+of its own; the other jobs check everything else: `cargo fmt --all -- --check`; clippy (with
 `-D warnings`), the tests and `cargo doc` (with `RUSTDOCFLAGS=-D warnings`)
 for `--workspace --exclude cs-cef --no-default-features`; the cs-native
 tests under `KELP_GC_STRESS=7`; and the test262 `--baseline` gate.

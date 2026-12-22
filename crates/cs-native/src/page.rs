@@ -9,12 +9,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cs_api::Frame;
+use cs_api::{Frame, TextCells, TextRun};
 use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::BgImage;
 use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
 use cs_dom::{Document, Namespace, NodeId, ROOT};
+use cs_font::ttf::Font;
 use cs_font::FontDb;
 use cs_layout::{ImageState, LayoutResult, Rect};
 use cs_net::fetch::{FetchResult, Fetcher};
@@ -24,6 +25,7 @@ use cs_paint::{PaintOptions, Raster};
 
 use crate::anim::{Animation, Player, FRAME_BUDGET};
 use crate::fetch::{FetchOutcome, FetchPlan, FetchSpec, Step};
+use crate::webfont::{self, WebFonts};
 use crate::Decoder;
 
 /// Stylesheets may hold back the first render for this long.
@@ -39,6 +41,8 @@ const MAX_JS_FETCHES: usize = 64;
 pub(crate) enum Res {
     Sheet(usize),
     Image(String),
+    /// A web font file.
+    Font(String),
     Script(NodeId),
     /// A module file: (URL as requested, type: "" or "json").
     Module(String, String),
@@ -606,6 +610,8 @@ pub(crate) struct Page {
     pub sheets: Vec<Sheet>,
     pub sheets_dirty: bool,
     pub styles: Option<StyleMap>,
+    /// Text mode: the width of a character (CSS px).
+    pub text_cell: Option<f32>,
     pub layout: LayoutResult,
     pub images: HashMap<String, Img>,
     /// Animated images by URL: one player for every use of the image.
@@ -617,6 +623,7 @@ pub(crate) struct Page {
     pub bg_urls: HashMap<String, String>,
     pub reqs: HashMap<u64, Res>,
     pub decodes: HashMap<u64, String>,
+    pub fonts: WebFonts,
     pub scroll_x: f32,
     pub scroll_y: f32,
     /// The scroll position scripts were last told about: a `scroll` event
@@ -850,6 +857,7 @@ impl Page {
             sheets: Vec::new(),
             sheets_dirty: true,
             styles: None,
+            text_cell: None,
             layout: LayoutResult::empty(),
             images: HashMap::new(),
             anims: HashMap::new(),
@@ -859,6 +867,7 @@ impl Page {
             bg_urls: HashMap::new(),
             reqs: HashMap::new(),
             decodes: HashMap::new(),
+            fonts: WebFonts::default(),
             scroll_x: 0.0,
             scroll_y: 0.0,
             scroll_fired: (0.0, 0.0),
@@ -1340,6 +1349,9 @@ impl Page {
                     )),
                 }
             }
+            Ok(r) if matches!(res, Res::Font(_)) => crate::cors::font_response(&self.url, &r)
+                .map(|()| r)
+                .map_err(|why| cs_net::http::NetError::new(cs_net::http::ErrorKind::Protocol, why)),
             other => other,
         };
         let mut warn = match &result {
@@ -1357,6 +1369,7 @@ impl Page {
                         .map(|s| s.base.to_string())
                         .unwrap_or_default(),
                     Res::Image(u) => crate::images::split_key(u).0.to_string(),
+                    Res::Font(u) => u.clone(),
                     Res::Script(n) => self.doc.attr(*n, "src").unwrap_or("").to_string(),
                     Res::Module(u, _) => u.clone(),
                     Res::JsFetch(_) => String::new(),
@@ -1400,6 +1413,14 @@ impl Page {
                 self.sheets_dirty = true;
                 self.style_dirty = true;
             }
+            Res::Font(url) => match result {
+                Ok(r) if r.ok() => {
+                    let did = decoder.submit_font(r.body);
+                    self.decodes.insert(did, url);
+                    self.total += 1;
+                }
+                _ => self.font_done(&url, None, fetcher),
+            },
             Res::Image(url) => match result {
                 Ok(r) if r.ok() && !r.body.is_empty() && is_svg_image(&r) => {
                     // parsed and styled here (it is drawn at whatever size
@@ -1435,14 +1456,26 @@ impl Page {
         warn
     }
 
-    /// Handle a decoded image; returns a console warning when decoding failed.
+    /// Handle a decoded image or font; returns a console warning when
+    /// decoding failed.
     pub fn on_decoded(
         &mut self,
         id: u64,
-        result: Result<crate::anim::Decoded, String>,
+        result: crate::Decoded,
+        fetcher: &Fetcher,
     ) -> Option<String> {
         let url = self.decodes.remove(&id)?;
         self.done += 1;
+        let result = match result {
+            crate::Decoded::Image(r) => r,
+            crate::Decoded::Font(f) => {
+                let warn = f
+                    .is_none()
+                    .then(|| format!("Failed to decode downloaded font: {url}"));
+                self.font_done(&url, f, fetcher);
+                return warn;
+            }
+        };
         let (entry, warn) = match result {
             Ok(d) if d.image.width > 0 && d.image.height > 0 => {
                 if let Some(a) = d.anim {
@@ -1473,6 +1506,36 @@ impl Page {
         self.images.insert(url, entry);
         self.layout_dirty = true;
         warn
+    }
+
+    /// Fetch the web fonts that the last layout lacked.
+    pub fn load_fonts(&mut self, fetcher: &Fetcher) {
+        let mut fonts = std::mem::take(&mut self.fonts);
+        let ready = fonts.load_wanted(&mut |u| self.fetch_font(u, fetcher));
+        self.fonts = fonts;
+        self.style_dirty |= ready;
+    }
+
+    fn fetch_font(&mut self, url: &str, fetcher: &Fetcher) -> bool {
+        let req = Url::parse(url)
+            .map_err(|e| e.to_string())
+            .and_then(|u| crate::cors::font_request(&self.url, &u));
+        match req {
+            Ok(r) => self.submit(fetcher, r, Res::Font(url.to_string())),
+            Err(why) => {
+                self.blocked.push(why);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn font_done(&mut self, url: &str, font: Option<Arc<Font>>, fetcher: &Fetcher) {
+        let mut fonts = std::mem::take(&mut self.fonts);
+        fonts.file_done(url, font, &mut |u| self.fetch_font(u, fetcher));
+        self.fonts = fonts;
+        // sizes in `ex` depend on the font too
+        self.style_dirty = true;
     }
 
     /// Bytes of animation frames held.
@@ -1570,6 +1633,7 @@ impl Page {
     fn rebuild_cascade(&mut self, media: &MediaContext) {
         self.cascade.clear_author_sheets();
         let mut hover = false;
+        let mut font_rules = Vec::new();
         for (i, leading_layers_only) in self.sheet_order() {
             let s = &self.sheets[i];
             let Some(css) = &s.css else { continue };
@@ -1578,6 +1642,9 @@ impl Page {
             }
             hover |= css.contains(":hover");
             let base = s.base.clone();
+            if !leading_layers_only {
+                webfont::collect(css, &base, media, &mut font_rules);
+            }
             let source = SheetSource {
                 layer: s.layer.clone(),
                 scope_root: s.node.and_then(|n| self.doc.parent(n)),
@@ -1595,6 +1662,7 @@ impl Page {
             );
         }
         self.has_hover_rules = hover;
+        self.fonts.set_rules(font_rules);
     }
 
     /// Recompute styles; queues background images.
@@ -1604,7 +1672,9 @@ impl Page {
             self.sheets_dirty = false;
         }
         self.styled_version = self.doc.version;
-        let styles = self.cascade.compute(&self.doc, media, state);
+        let styling = webfont::Styling::new(self.fonts.current());
+        let mut styles = self.cascade.compute(&self.doc, media, state);
+        drop(styling);
         let mut bgs: Vec<String> = Vec::new();
         for s in styles
             .styles
@@ -1622,12 +1692,17 @@ impl Page {
         for u in bgs {
             self.want_background(&u, fetcher);
         }
+        if let Some(w) = self.text_cell {
+            crate::textruns::space_table_cells(&mut styles, w);
+        }
         self.styles = Some(styles);
         self.style_dirty = false;
         self.layout_dirty = true;
     }
 
-    pub fn relayout(&mut self, fonts: &FontDb, vw: f32, vh: f32) {
+    /// `fonts` are the system's (so in `paint`): the page adds its own.
+    pub fn relayout(&mut self, fonts: &Arc<FontDb>, vw: f32, vh: f32) {
+        let fonts = self.fonts.db(fonts);
         let Some(styles) = &self.styles else { return };
         let images = &self.images;
         let nodes = &self.img_nodes;
@@ -1643,7 +1718,7 @@ impl Page {
                 None => ImageState::Broken,
             }
         };
-        self.layout = cs_layout::layout(&self.doc, styles, fonts, &state, vw, vh);
+        self.layout = cs_layout::layout(&self.doc, styles, &fonts, &state, vw, vh);
         self.layout.apply_scroll(&mut self.scroll_offsets);
         self.layout_dirty = false;
         self.paint_dirty = true;
@@ -1658,7 +1733,7 @@ impl Page {
         state: &ElementState,
         media: &MediaContext,
         fetcher: &Fetcher,
-        fonts: &FontDb,
+        fonts: &Arc<FontDb>,
         vw: f32,
         vh: f32,
     ) {
@@ -1729,17 +1804,21 @@ impl Page {
         self.scroll_y = self.scroll_y.clamp(0.0, my);
     }
 
+    /// Paint the page into `frame`; in text mode (`text`) without its text,
+    /// which is returned.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
         frame: &mut Frame,
-        fonts: &FontDb,
+        fonts: &Arc<FontDb>,
         scale: f32,
         focus: Option<NodeId>,
         caret: Option<usize>,
         highlights: &[Rect],
         current: &[Rect],
-    ) {
+        text: Option<TextCells>,
+    ) -> Vec<TextRun> {
+        let fonts = &self.fonts.db(fonts);
         let images = &self.images;
         let nodes = &self.img_nodes;
         let bg_urls = &self.bg_urls;
@@ -1772,8 +1851,15 @@ impl Page {
             highlights,
             current_highlight: current,
         };
-        cs_paint::paint(&self.layout, frame, &o);
+        let runs = match text {
+            Some(cells) => cs_paint::paint_text_mode(&self.layout, frame, &o, cells),
+            None => {
+                cs_paint::paint(&self.layout, frame, &o);
+                Vec::new()
+            }
+        };
         self.paint_dirty = false;
+        runs
     }
 
     /// The element a URL fragment points at.

@@ -379,7 +379,7 @@ impl<'a> Builder<'a> {
         Builder {
             doc,
             styles,
-            fonts,
+            fonts: fonts.outlines(),
             items: Vec::new(),
             layers: Vec::new(),
             boxes: Vec::new(),

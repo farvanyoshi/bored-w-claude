@@ -6,6 +6,7 @@ mod hints;
 mod lineedit;
 pub mod overlay;
 pub mod store;
+mod view;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -15,9 +16,10 @@ use cs_api::{
     KeyInput, LogLevel, Modifiers, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent,
     Viewport,
 };
+use cs_term::color::ColorDepth;
 use cs_term::input::Event;
 use cs_term::mouse::{TermButton, TermMouse, TermMouseKind};
-use cs_term::render::{RenderConfig, Renderer};
+use cs_term::render::RenderConfig;
 use cs_term::text::{self, Style};
 use cs_term::width::{str_width, truncate};
 
@@ -26,6 +28,7 @@ use crate::session::{Session, SessionEvent};
 use lineedit::{EditResult, LineEdit};
 use overlay::{theme, CellRect, Hit, Line, Overlay};
 use store::{Bookmarks, Config, History};
+use view::PageView;
 
 /// Rows used by the chrome above and below the page viewport.
 const TOP_ROWS: u32 = 2;
@@ -151,6 +154,16 @@ struct Dialog {
     edit: LineEdit,
 }
 
+impl Dialog {
+    /// Whether the answer is text.
+    fn is_typed(&self) -> bool {
+        matches!(
+            self.req.kind,
+            DialogKind::Prompt { .. } | DialogKind::Password
+        )
+    }
+}
+
 struct Console {
     open: bool,
     edit: LineEdit,
@@ -176,7 +189,8 @@ pub struct Shell {
     tabs: Vec<TabEntry>,
     active: usize,
     closed: Vec<(String, &'static str)>,
-    renderer: Renderer,
+    renderer: PageView,
+    colors: ColorDepth,
     vp: RenderConfig,
     scale_override: Option<f32>,
     insert: bool,
@@ -271,7 +285,7 @@ table td{{padding:2px 14px 2px 0}}a{{color:#1a55c4}}</style></head><body><main>\
 <tr><td><kbd>H</kbd>/<kbd>L</kbd> back/forward</td><td><kbd>r</kbd> reload</td><td><kbd>/</kbd> find, <kbd>n</kbd>/<kbd>N</kbd></td></tr>\
 <tr><td><kbd>J</kbd>/<kbd>K</kbd> next/prev tab</td><td><kbd>x</kbd> close tab, <kbd>X</kbd> undo</td><td><kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd> zoom</td></tr>\
 <tr><td><kbd>i</kbd> insert mode, <kbd>Esc</kbd> leave</td><td><kbd>c</kbd> JS console</td><td><kbd>B</kbd>/<kbd>b</kbd> bookmark/list</td></tr>\
-<tr><td><kbd>y</kbd> copy URL</td><td><kbd>E</kbd> switch engine</td><td><kbd>?</kbd> help, <kbd>q</kbd> quit</td></tr>\
+<tr><td><kbd>y</kbd> copy selection or URL</td><td><kbd>E</kbd> switch engine</td><td><kbd>?</kbd> help, <kbd>q</kbd> quit</td></tr>\
 </table><p>Mouse: click, wheel, middle-click opens in a new tab, right-click for a menu.</p></section>\
 </main></body></html>"
     );
@@ -294,10 +308,18 @@ impl Shell {
         opts: ShellOptions,
     ) -> Shell {
         let vp = session.viewport(TOP_ROWS, BOTTOM_ROWS);
-        let renderer = Renderer::new(vp.clone());
+        let config = Config::load();
+        let colors = config
+            .get("colors")
+            .and_then(ColorDepth::parse)
+            .unwrap_or_else(|| {
+                let env = |k| std::env::var(k).unwrap_or_default();
+                let named = session.caps.version.is_some();
+                ColorDepth::detect(&env("TERM"), &env("COLORTERM"), named)
+            });
+        let renderer = PageView::new(vp.clone(), colors);
         session.set_graphics_teardown(&renderer.teardown_bytes());
         let bookmarks = Bookmarks::load();
-        let config = Config::load();
         let default_engine = engine.name().to_string();
         let mut shell = Shell {
             session,
@@ -308,6 +330,7 @@ impl Shell {
             active: 0,
             closed: Vec::new(),
             renderer,
+            colors,
             vp,
             scale_override: opts.scale,
             insert: false,
@@ -400,26 +423,27 @@ impl Shell {
         };
         let vp = self.viewport();
         match self.engines[idx].create_tab(url, vp) {
-            Ok(mut tab) => {
-                tab.set_zoom(self.default_zoom);
-                let entry = TabEntry::new(tab, url, self.default_zoom);
-                let at = if self.tabs.is_empty() {
-                    0
-                } else {
-                    self.active + 1
-                };
-                self.tabs.insert(at, entry);
-                if focus || self.tabs.len() == 1 {
-                    self.switch_tab(at);
-                } else {
-                    self.tabs[at].tab.set_active(false);
-                    if at <= self.active && self.tabs.len() > 1 && at != self.active {
-                        // keep pointing at the same tab
-                    }
-                    self.chrome_dirty = true;
-                }
-            }
+            Ok(tab) => self.add_tab(tab, url, focus),
             Err(e) => self.flash_error(format!("cannot open tab: {e}")),
+        }
+    }
+
+    /// Put a new tab to the right of the active one.
+    fn add_tab(&mut self, mut tab: Box<dyn Tab>, url: &str, focus: bool) {
+        tab.set_zoom(self.default_zoom);
+        tab.set_text_cells(self.renderer.text_cells());
+        let entry = TabEntry::new(tab, url, self.default_zoom);
+        let at = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
+        self.tabs.insert(at, entry);
+        if focus || self.tabs.len() == 1 {
+            self.switch_tab(at);
+        } else {
+            self.tabs[at].tab.set_active(false);
+            self.chrome_dirty = true;
         }
     }
 
@@ -578,12 +602,13 @@ impl Shell {
             self.session.write(&old);
         }
         self.vp = self.session.viewport(TOP_ROWS, BOTTOM_ROWS);
-        self.renderer = Renderer::new(self.vp.clone());
+        self.renderer = PageView::new(self.vp.clone(), self.colors);
         self.session
             .set_graphics_teardown(&self.renderer.teardown_bytes());
         let vp = self.viewport();
         for t in self.tabs.iter_mut() {
             t.tab.resize(vp);
+            t.tab.set_text_cells(self.renderer.text_cells());
         }
         self.full_redraw = true;
         self.hints = None;
@@ -592,14 +617,28 @@ impl Shell {
     // ------------------------------------------------------- tab events
 
     fn collect_tab_events(&mut self) {
-        for i in 0..self.tabs.len() {
-            let events = self.tabs[i].tab.poll_events();
+        let mut i = 0;
+        while i < self.tabs.len() {
+            let mut events = self.tabs[i].tab.poll_events();
             let damage = self.tabs[i].tab.take_damage();
             if i == self.active && !damage.is_empty() {
                 self.damage.extend(damage);
             }
+            let n = events.len();
+            events.retain(|e| *e != TabEvent::CloseRequested);
+            let close = events.len() < n;
             for ev in events {
                 self.on_tab_event(i, ev);
+            }
+            if close {
+                // back to the tab on the left, which opened this one
+                let back = (i == self.active && i > 0).then(|| i - 1);
+                self.close_tab(i);
+                if let Some(back) = back {
+                    self.switch_tab(back);
+                }
+            } else {
+                i += 1;
             }
         }
     }
@@ -707,6 +746,17 @@ impl Shell {
                     self.flash(format!("opened in background: {}", truncate(&url, 60)));
                 }
             }
+            TabEvent::Popup { id, background } => {
+                let name = self.tabs[i].tab.engine_name();
+                let engine = self.engines.iter_mut().find(|e| e.name() == name);
+                if let Some(tab) = engine.and_then(|e| e.take_popup(id)) {
+                    let url = tab.url();
+                    self.add_tab(tab, &url, !background);
+                    if background {
+                        self.flash(format!("opened in background: {}", truncate(&url, 60)));
+                    }
+                }
+            }
             TabEvent::EditableFocus(editable) => {
                 if active && self.hints.is_none() && self.url_edit.is_none() {
                     if editable != self.insert {
@@ -748,7 +798,7 @@ impl Shell {
                     ));
                 }
             }
-            TabEvent::CloseRequested => self.close_tab(i),
+            TabEvent::CloseRequested => {} // see collect_tab_events
             TabEvent::Crashed(m) => {
                 self.tabs[i].log(LogLevel::Error, m.clone());
                 if active {
@@ -786,7 +836,10 @@ impl Shell {
     }
 
     fn on_paste(&mut self, text: &str) {
-        if let Some(u) = self.url_edit.as_mut() {
+        if let Some((_, d)) = self.dialogs.front_mut() {
+            d.edit.insert_str(text);
+            self.overlay_dirty = true;
+        } else if let Some(u) = self.url_edit.as_mut() {
             u.edit.insert_str(text.trim());
             self.update_suggestions();
             self.chrome_dirty = true;
@@ -795,9 +848,6 @@ impl Shell {
             self.chrome_dirty = true;
         } else if self.console.open {
             self.console.edit.insert_str(text);
-            self.overlay_dirty = true;
-        } else if let Some((_, d)) = self.dialogs.front_mut() {
-            d.edit.insert_str(text);
             self.overlay_dirty = true;
         } else if !self.tabs.is_empty() {
             self.tab().tab.insert_text(text);
@@ -841,11 +891,31 @@ impl Shell {
                 self.insert = false;
                 self.chrome_dirty = true;
             } else {
+                if k.mods.ctrl && k.key == Key::Char('c') {
+                    self.copy_selection();
+                }
                 self.tab().tab.key(&k);
             }
             return;
         }
         self.normal_key(k);
+    }
+
+    /// Put `text` on the terminal's clipboard.
+    fn copy(&mut self, text: &str) {
+        let mut out = Vec::new();
+        text::clipboard(&mut out, text);
+        self.session.write(&out);
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.flash(format!("copied {}", truncate(&line, 70)));
+    }
+
+    fn copy_selection(&mut self) -> bool {
+        let selected = self.tab().tab.selected_text();
+        if !selected.is_empty() {
+            self.copy(&selected);
+        }
+        !selected.is_empty()
     }
 
     fn scroll(&mut self, dx: i32, dy: i32) {
@@ -966,11 +1036,10 @@ impl Shell {
                 self.chrome_dirty = true;
             }
             Key::Char('y') if plain('y') => {
-                let url = self.tab().url.clone();
-                let mut out = Vec::new();
-                text::clipboard(&mut out, &url);
-                self.session.write(&out);
-                self.flash(format!("copied {}", truncate(&url, 70)));
+                if !self.copy_selection() {
+                    let url = self.tab().url.clone();
+                    self.copy(&url);
+                }
             }
             Key::Char('B') => self.bookmark_page(),
             Key::Char('b') if plain('b') => self.show_bookmarks(),
@@ -985,12 +1054,17 @@ impl Shell {
                 self.chrome_dirty = true;
             }
             Key::Char('q') if plain('q') => self.quit = true,
-            Key::Char('c') if k.mods.ctrl => self.flash("press q or Ctrl-Q to quit"),
+            Key::Char('c') if k.mods.ctrl => {
+                if !self.copy_selection() {
+                    self.flash("press q or Ctrl-Q to quit")
+                }
+            }
             Key::Escape => {
                 self.tab().tab.stop_find(true);
                 self.tabs[self.active].find = None;
                 self.message = None;
                 self.chrome_dirty = true;
+                self.tab().tab.key(&k); // pages close menus with it
             }
             // anything else goes to the page (Enter on a focused link, Tab, ...)
             _ => self.tab().tab.key(&k),
@@ -1335,8 +1409,7 @@ impl Shell {
         let Some((_, d)) = self.dialogs.front_mut() else {
             return;
         };
-        let is_prompt = matches!(d.req.kind, DialogKind::Prompt { .. });
-        let r = if is_prompt {
+        let r = if d.is_typed() {
             d.edit.key(&k)
         } else {
             match k.key {
@@ -1356,10 +1429,7 @@ impl Shell {
     fn finish_dialog(&mut self, ok: bool) {
         if let Some((tab, d)) = self.dialogs.pop_front() {
             let resp = if ok {
-                DialogResponse::Accept(match d.req.kind {
-                    DialogKind::Prompt { .. } => Some(d.edit.value()),
-                    _ => None,
-                })
+                DialogResponse::Accept(d.is_typed().then(|| d.edit.value()))
             } else {
                 DialogResponse::Cancel
             };
@@ -1409,12 +1479,7 @@ impl Shell {
             MenuAction::Reload => self.tab().tab.reload(false),
             MenuAction::OpenNewTab(u) => self.open_tab(&u, None, true),
             MenuAction::Open(u) => self.tab().tab.navigate(&u),
-            MenuAction::CopyText(t) => {
-                let mut out = Vec::new();
-                text::clipboard(&mut out, &t);
-                self.session.write(&out);
-                self.flash(format!("copied {}", truncate(&t, 70)));
-            }
+            MenuAction::CopyText(t) => self.copy(&t),
             MenuAction::BookmarkPage => self.bookmark_page(),
             MenuAction::OtherEngine => self.reopen_in_other_engine(),
             MenuAction::ViewSource => {
@@ -1444,6 +1509,13 @@ impl Shell {
                 MenuAction::OpenNewTab(link.clone()),
             ));
             items.push(("Copy link address".to_string(), MenuAction::CopyText(link)));
+        }
+        let selected = t.tab.selected_text();
+        if !selected.is_empty() {
+            items.push((
+                "Copy selected text".to_string(),
+                MenuAction::CopyText(selected),
+            ));
         }
         items.push((
             format!("{}Back", if t.can_back { "" } else { "  " }),
@@ -1781,6 +1853,7 @@ impl Shell {
                 DialogKind::Alert => "Alert",
                 DialogKind::Confirm => "Confirm",
                 DialogKind::Prompt { .. } => "Prompt",
+                DialogKind::Password => "Password",
                 DialogKind::BeforeUnload => "Leave page?",
             };
             let origin = d
@@ -1798,8 +1871,14 @@ impl Shell {
                 lines.push(Line::plain(format!("  {b}"), theme::MENU));
             }
             lines.push(Line::plain("", theme::MENU));
-            if matches!(d.req.kind, DialogKind::Prompt { .. }) {
-                let (txt, cur) = d.edit.view(inner);
+            if d.is_typed() {
+                let (txt, cur) = if d.req.kind == DialogKind::Password {
+                    // a dot for each character, and the caret after the last
+                    let n = d.edit.value().chars().count().min(inner.saturating_sub(1));
+                    ("•".repeat(n), n)
+                } else {
+                    d.edit.view(inner)
+                };
                 lines.push(caret_line("  ", &txt, cur, theme::URL_EDIT));
                 lines.push(Line::plain("", theme::MENU));
             }
@@ -1826,11 +1905,33 @@ impl Shell {
             return;
         }
         let (col, row, vx, vy) = self.session.mouse_position(&m, &self.vp);
-        let in_viewport = row >= self.vp.origin_row && row < self.vp.origin_row + self.vp.rows;
+        let (vx, vy) = self.renderer.mouse(vx, vy);
+        let in_viewport = m.kind != TermMouseKind::Leave
+            && row >= self.vp.origin_row
+            && row < self.vp.origin_row + self.vp.rows;
+        let bit = |b: TermButton| match b {
+            TermButton::Left => 1u8,
+            TermButton::Middle => 2,
+            TermButton::Right => 4,
+            _ => 0,
+        };
+        // the page gets the release of every button it saw pressed, and no
+        // other (a menu may have closed under the press)
+        if let TermMouseKind::Release(b) = m.kind {
+            if self.mouse.buttons & bit(b) == 0 {
+                return;
+            }
+        }
+        // a drag that began on the page stays with it, wherever it goes
+        let captured = self.mouse.buttons != 0
+            && matches!(m.kind, TermMouseKind::Drag(_) | TermMouseKind::Release(_));
         // overlays get first dibs on presses/wheel
         if !matches!(
             m.kind,
-            TermMouseKind::Motion | TermMouseKind::Drag(_) | TermMouseKind::Release(_)
+            TermMouseKind::Motion
+                | TermMouseKind::Drag(_)
+                | TermMouseKind::Release(_)
+                | TermMouseKind::Leave
         ) {
             let overlays = self.current_overlays();
             let hit = overlays.iter().rev().find_map(|o| o.hit(col, row).cloned());
@@ -1865,19 +1966,8 @@ impl Shell {
                 return;
             }
         }
-        if !in_viewport {
-            if self.mouse.in_viewport {
-                self.mouse.in_viewport = false;
-                let ev = MouseInput {
-                    kind: MouseKind::Leave,
-                    x: vx,
-                    y: vy,
-                    mods: m.mods,
-                    click_count: 0,
-                    buttons: 0,
-                };
-                self.tab().tab.mouse(&ev);
-            }
+        if !in_viewport && !captured {
+            self.mouse_leave();
             if let TermMouseKind::Press(b) = m.kind {
                 self.chrome_click(col, row, b);
             }
@@ -1894,12 +1984,6 @@ impl Shell {
         }
         self.mouse.in_viewport = true;
         self.mouse.last_pos = (vx, vy);
-        let bit = |b: TermButton| match b {
-            TermButton::Left => 1u8,
-            TermButton::Middle => 2,
-            TermButton::Right => 4,
-            _ => 0,
-        };
         let kind = match m.kind {
             TermMouseKind::Press(TermButton::Back) => {
                 self.tab().tab.go_back();
@@ -1909,15 +1993,9 @@ impl Shell {
                 self.tab().tab.go_forward();
                 return;
             }
-            TermMouseKind::Release(TermButton::Back | TermButton::Forward) => return,
             TermMouseKind::Press(TermButton::Right) if !m.mods.shift => {
                 self.context_menu(col, row);
                 return;
-            }
-            TermMouseKind::Release(TermButton::Right)
-                if !m.mods.shift && self.mouse.buttons & 4 == 0 =>
-            {
-                return
             }
             TermMouseKind::Press(b) => {
                 let now = Instant::now();
@@ -1941,6 +2019,7 @@ impl Shell {
                 MouseKind::Up(map_button(b))
             }
             TermMouseKind::Motion | TermMouseKind::Drag(_) => MouseKind::Move,
+            TermMouseKind::Leave => return, // not in the viewport
             TermMouseKind::Wheel { dx, dy } => MouseKind::Wheel { dx, dy },
         };
         let ev = MouseInput {
@@ -1952,6 +2031,24 @@ impl Shell {
             buttons: self.mouse.buttons,
         };
         self.tab().tab.mouse(&ev);
+        if !in_viewport && self.mouse.buttons == 0 {
+            self.mouse_leave();
+        }
+    }
+
+    /// The pointer went to the toolbar or out of the window.
+    fn mouse_leave(&mut self) {
+        if std::mem::take(&mut self.mouse.in_viewport) {
+            let (x, y) = self.mouse.last_pos;
+            self.tab().tab.mouse(&MouseInput {
+                kind: MouseKind::Leave,
+                x,
+                y,
+                mods: Modifiers::NONE,
+                click_count: 0,
+                buttons: 0,
+            });
+        }
     }
 
     fn overlay_click(&mut self, hit: Hit, mods: Modifiers) {
@@ -2064,10 +2161,8 @@ impl Shell {
             }
         }
         let damage = std::mem::take(&mut self.damage);
-        let stats = {
-            let frame = self.tabs[self.active].tab.frame();
-            self.renderer.render(&frame, &damage, &mut out)
-        };
+        let tab = &self.tabs[self.active].tab;
+        let stats = self.renderer.render(tab.as_ref(), &damage, &mut out);
         if self.show_stats && stats.tiles_encoded > 0 {
             self.last_stats = format!(
                 "{} tiles {}KiB {:.1}ms  ",
@@ -2105,7 +2200,7 @@ impl Shell {
             self.title_sent = title;
         }
         out.extend_from_slice(b"\x1b[?2026l");
-        self.session.write(&out);
+        self.session.write(&self.colors.convert(out));
         self.last_frame = Instant::now();
     }
 
@@ -2363,7 +2458,7 @@ NORMAL mode
   H / L            back / forward                  r R  reload / hard reload
   J K, gt gT, g1-9 switch tabs                     x X  close / reopen tab
   / n N            find in page                    + - 0  zoom
-  B / b            bookmark page / bookmarks       y  copy URL
+  B / b            bookmark page / bookmarks       y  copy selection or URL
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
   :                command (open, tabopen, engine, zoom, protocol, js, q)

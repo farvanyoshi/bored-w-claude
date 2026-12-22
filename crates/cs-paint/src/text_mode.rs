@@ -1,0 +1,441 @@
+//! Text mode: page text reported as [`TextRun`]s instead of being drawn,
+//! for terminals without graphics.
+//!
+//! What is painted later may cover text or tint it. To know, each character
+//! leaves one pixel of its colour in the frame, with [`MARK`] in the alpha
+//! channel. Translucent painting blends that pixel like any other and
+//! leaves the alpha alone; opaque painting resets the alpha. At the end the
+//! marked pixels that remain are the visible characters, in the colours
+//! they have, and each is replaced by the background beside it.
+
+use cs_api::{Frame, TextCells, TextRun};
+use cs_gfx::{Color, RectF};
+use cs_layout::{Control, FragKind, Fragment};
+
+use crate::{Painter, St};
+
+/// The alpha of a pixel that marks a character (all others are 255).
+const MARK: u8 = 254;
+
+/// Characters written on one line, and where their marks are.
+struct Line {
+    /// Position and style; `text` is all the characters.
+    run: TextRun,
+    marks: Vec<Mark>,
+}
+
+struct Mark {
+    /// Byte offset in the line's text.
+    at: usize,
+    /// Cells from the start of the line.
+    col: usize,
+    /// The marked pixel's byte offset in the frame; `None` if clipped.
+    pixel: Option<usize>,
+}
+
+pub(crate) struct TextSink {
+    cells: TextCells,
+    lines: Vec<Line>,
+}
+
+impl TextSink {
+    pub fn new(cells: TextCells) -> TextSink {
+        TextSink {
+            cells,
+            lines: Vec::new(),
+        }
+    }
+
+    /// The visible text; takes the marks out of `frame`.
+    pub fn finish(self, frame: &mut Frame) -> Vec<TextRun> {
+        let clip = frame.bounds();
+        let cw = self.cells.width as f32;
+        let px = &mut frame.pixels;
+        let mut out: Vec<TextRun> = Vec::new();
+        for l in &self.lines {
+            // does the next visible character continue the last run?
+            let mut open = false;
+            for (i, m) in l.marks.iter().enumerate() {
+                let Some(p) = m.pixel.filter(|&p| px[p + 3] == MARK) else {
+                    open = false;
+                    continue;
+                };
+                let color = [px[p], px[p + 1], px[p + 2], 255];
+                let end = l.marks.get(i + 1).map_or(l.run.text.len(), |n| n.at);
+                let text = &l.run.text[m.at..end];
+                match out.last_mut() {
+                    Some(r) if open && r.color == color => r.text.push_str(text),
+                    _ => out.push(TextRun {
+                        x: l.run.x + m.col as f32 * cw,
+                        text: text.to_string(),
+                        color,
+                        clip,
+                        ..l.run.clone()
+                    }),
+                }
+                open = true;
+            }
+        }
+        let stride = clip.w as usize * 4;
+        for p in self.lines.iter().flat_map(|l| &l.marks) {
+            let Some(p) = p.pixel.filter(|&p| px[p + 3] == MARK) else {
+                continue;
+            };
+            let right = p % stride + 4 < stride && px[p + 7] != MARK;
+            let from = if right {
+                p + 4
+            } else {
+                p - 4 * usize::from(p % stride >= 4)
+            };
+            px.copy_within(from..from + 3, p);
+            px[p + 3] = 255;
+        }
+        out
+    }
+}
+
+/// How to show some text.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Look {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub reverse: bool,
+}
+
+impl Look {
+    pub fn of(f: &Fragment) -> Look {
+        Look {
+            bold: f.style.font_weight >= 600,
+            italic: f.style.italic,
+            ..Look::default()
+        }
+    }
+}
+
+/// Does `f` contain text?
+pub(crate) fn has_text(f: &Fragment) -> bool {
+    matches!(f.kind, FragKind::Text { .. } | FragKind::Marker { .. })
+        || f.children.iter().any(has_text)
+}
+
+impl Painter<'_, '_> {
+    /// In text mode, a cell's size in device pixels.
+    pub(crate) fn cell(&self) -> Option<(f32, f32)> {
+        self.text
+            .as_ref()
+            .map(|t| (t.cells.width as f32, t.cells.height as f32))
+    }
+
+    /// Text mode: show `text` with its first cell at (`x`, `y`) (device
+    /// pixels) in `c`.
+    pub(crate) fn put_text(&mut self, text: &str, x: f32, y: f32, c: Color, look: Look) {
+        let Some(sink) = &mut self.text else { return };
+        if c.a == 0 || !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let (cw, ch) = (sink.cells.width as f32, sink.cells.height as f32);
+        let clip = self.canvas.clip();
+        let my = (y + ch / 2.0).floor();
+        let row = my >= clip.y as f32 && my < clip.bottom() as f32;
+        let mut marks = Vec::new();
+        let mut col = 0;
+        for (at, chr) in text.char_indices() {
+            let w = (sink.cells.char_width)(chr);
+            if w == 0 {
+                continue; // goes with the character before it
+            }
+            let mx = (x + (col as f32 + w as f32 / 2.0) * cw).floor();
+            let inside = row && mx >= clip.x as f32 && mx < clip.right() as f32;
+            let pixel = inside.then(|| {
+                self.canvas.fill_rect(RectF::new(mx, my, 1.0, 1.0), c);
+                let frame = &mut *self.canvas.frame;
+                let p = (my as usize * frame.width as usize + mx as usize) * 4;
+                frame.pixels[p + 3] = MARK;
+                p
+            });
+            marks.push(Mark { at, col, pixel });
+            col += w;
+        }
+        if marks.iter().any(|m| m.pixel.is_some()) {
+            sink.lines.push(Line {
+                run: TextRun {
+                    x,
+                    y,
+                    text: text.to_string(),
+                    bold: look.bold,
+                    italic: look.italic,
+                    underline: look.underline,
+                    strike: look.strike,
+                    reverse: look.reverse,
+                    ..TextRun::default()
+                },
+                marks,
+            });
+        }
+    }
+
+    fn columns(&self, s: &str) -> usize {
+        let Some(t) = &self.text else { return 0 };
+        s.chars().map(t.cells.char_width).sum()
+    }
+
+    /// Text mode: a form control made of characters. False for the ones
+    /// that are drawn (sliders, meters, colours).
+    pub(crate) fn text_control(&mut self, f: &Fragment, c: &Control, cb: RectF, st: St) -> bool {
+        let Some((cw, ch)) = self.cell() else {
+            return false;
+        };
+        let color = crate::col(f.style.color, st.alpha);
+        let look = Look::of(f);
+        let y = cb.y + (cb.h - ch) / 2.0;
+        let caret = (self.o.focus.is_some() && f.node == self.o.focus)
+            .then(|| self.o.caret.unwrap_or(usize::MAX));
+        let symbol = |p: &mut Self, s: &str| {
+            let r = p.dev(f.rect, st.fixed);
+            // on the row of the text beside it: these boxes stand on the
+            // baseline, with a margin of 3 px
+            let bottom = r.bottom() + 2.0 * p.o.scale;
+            let (x, y) = (r.x + (r.w - cw) / 2.0, bottom - ch * 0.75);
+            p.put_text(s, x, y, color, look);
+        };
+        match c {
+            Control::Text {
+                value,
+                placeholder,
+                password,
+            } => {
+                let hide = |s: &str| {
+                    if *password && !*placeholder {
+                        "•".repeat(s.chars().count())
+                    } else {
+                        s.to_string()
+                    }
+                };
+                let shown = hide(value);
+                let width = (cb.w / cw).round().max(1.0) as usize;
+                // the caret's column, and how far the text is scrolled for it
+                let at = caret.map(|i| {
+                    let i = if *placeholder { 0 } else { i.min(value.len()) };
+                    self.columns(&hide(value.get(..i).unwrap_or(value)))
+                });
+                let scroll = at.map_or(0, |a| (a + 1).saturating_sub(width));
+                let x = cb.x - scroll as f32 * cw;
+                let pad = (width + scroll).saturating_sub(self.columns(&shown));
+                let line = format!("{shown}{}", " ".repeat(pad.min(1000)));
+                let tc = if *placeholder {
+                    Color::rgba(117, 117, 117, color.a)
+                } else {
+                    color
+                };
+                // underlined, so that an empty field can be seen
+                let field = Look {
+                    underline: true,
+                    ..look
+                };
+                self.canvas.push_clip(cb.round_out());
+                self.put_text(&line, x, y, tc, field);
+                if let Some(a) = at {
+                    self.put_caret(&line, a, x, y, color);
+                }
+                self.canvas.pop_clip();
+            }
+            Control::Button(label) => {
+                let w = self.columns(label) as f32 * cw;
+                self.put_text(label, cb.x + (cb.w - w) / 2.0, y, color, look);
+            }
+            Control::Select(label) => {
+                self.canvas.push_clip(cb.round_out());
+                self.put_text(label, cb.x, y, color, look);
+                self.put_text("▾", cb.right() - cw, y, color, look);
+                self.canvas.pop_clip();
+            }
+            Control::TextArea(text) => {
+                self.canvas.push_clip(cb.round_out());
+                let caret = caret.map(|i| i.min(text.len()));
+                let (mut start, mut y) = (0, cb.y);
+                for line in text.split('\n') {
+                    if y > cb.bottom() {
+                        break;
+                    }
+                    self.put_text(line, cb.x, y, color, look);
+                    if let Some(i) = caret.filter(|i| (start..=start + line.len()).contains(i)) {
+                        let a = self.columns(line.get(..i - start).unwrap_or(line));
+                        self.put_caret(line, a, cb.x, y, color);
+                    }
+                    start += line.len() + 1;
+                    y += ch;
+                }
+                self.canvas.pop_clip();
+            }
+            Control::Checkbox(on) => symbol(self, if *on { "☑" } else { "☐" }),
+            Control::Radio(on) => symbol(self, if *on { "◉" } else { "○" }),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The caret: the character in column `at` of `line` in swapped colours.
+    fn put_caret(&mut self, line: &str, at: usize, x: f32, y: f32, c: Color) {
+        let Some((cw, _)) = self.cell() else { return };
+        let under = line
+            .char_indices()
+            .find(|&(i, _)| self.columns(&line[..i]) == at)
+            .map_or(' ', |(_, c)| c);
+        let look = Look {
+            reverse: true,
+            ..Look::default()
+        };
+        self.put_text(&under.to_string(), x + at as f32 * cw, y, c, look);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cs_api::{Frame, TextCells, TextRun};
+    use cs_font::FontDb;
+
+    use crate::PaintOptions;
+
+    const CELLS: TextCells = TextCells {
+        width: 8,
+        height: 16,
+        char_width: |c| if c as u32 > 0x2e80 { 2 } else { 1 },
+    };
+
+    fn runs(html: &str) -> (Vec<TextRun>, Frame) {
+        let real = Arc::new(FontDb::from_dirs(&[]));
+        let fonts = FontDb::on_grid(8.0, 16.0, CELLS.char_width, real);
+        let doc = cs_html::parse_document(html, false);
+        let media = cs_css::MediaContext {
+            width: 400.0,
+            height: 200.0,
+            dpr: 1.0,
+            dark: false,
+        };
+        let styles = cs_css::Cascade::new().compute(&doc, &media, &Default::default());
+        let layout = cs_layout::layout(
+            &doc,
+            &styles,
+            &fonts,
+            &|_| cs_layout::ImageState::Broken,
+            400.0,
+            200.0,
+        );
+        let mut frame = Frame::new(400, 200);
+        let o = PaintOptions {
+            fonts: &fonts,
+            scale: 1.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            images: &|_| None,
+            backgrounds: &|_| None,
+            focus: None,
+            caret: None,
+            highlights: &[],
+            current_highlight: &[],
+        };
+        let r = crate::paint_text_mode(&layout, &mut frame, &o, CELLS);
+        (r, frame)
+    }
+
+    /// The runs of each row joined, by their y.
+    fn rows(runs: &[TextRun]) -> Vec<(f32, String)> {
+        let mut out: Vec<(f32, String)> = Vec::new();
+        for r in runs {
+            match out.iter_mut().find(|o| o.0 == r.y) {
+                Some(o) => o.1.push_str(&r.text),
+                None => out.push((r.y, r.text.clone())),
+            }
+        }
+        out
+    }
+
+    fn texts(html: &str) -> Vec<String> {
+        runs(html).0.into_iter().map(|r| r.text).collect()
+    }
+    #[test]
+    fn every_line_of_a_paragraph_is_one_row_of_whole_cells() {
+        let (r, f) = runs(
+            "<body style='margin:0;font:11px serif;color:#102030'><h1 style='margin:0'>Big</h1>\
+             <p style='margin:0;width:88px;line-height:1.5;text-align:justify'>one two <b>three</b> four",
+        );
+        assert_eq!(
+            rows(&r),
+            [
+                (0.0, "Big".into()),
+                (16.0, "one two".into()),
+                (32.0, "three four".into()),
+            ]
+        );
+        assert!(r.iter().all(|r| r.x % 8.0 == 0.0), "{r:?}");
+        for r in &r {
+            assert_eq!(r.bold, ["Big", "three"].contains(&&*r.text), "{r:?}");
+        }
+        assert_eq!(r[1].color, [0x10, 0x20, 0x30, 255]);
+        // nothing of the text is left in the pixels
+        assert!(f.pixels.iter().all(|&b| b == 255));
+    }
+
+    #[test]
+    fn text_under_an_opaque_box_is_gone_and_under_a_tint_is_tinted() {
+        let over = |bg: &str| {
+            runs(&format!(
+                "<body style='margin:0'>below<div style='position:absolute;left:16px;top:0;\
+                 width:100px;height:50px;background:{bg}'></div>"
+            ))
+            .0
+        };
+        let r = over("#fff");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].text, "be");
+        let r = over("rgba(255,255,255,.5)");
+        assert_eq!((&*r[0].text, &*r[1].text), ("be", "low"));
+        assert_eq!(r[0].color, [0, 0, 0, 255]);
+        assert!((120..136).contains(&r[1].color[0]), "{:?}", r[1].color);
+    }
+
+    #[test]
+    fn hidden_and_clipped_text_is_not_reported() {
+        assert_eq!(
+            texts(
+                "<body style='margin:0'><p style='visibility:hidden'>a</p><p style='opacity:0'>b</p>\
+                 <div style='position:absolute;width:1px;height:1px;overflow:hidden'>reader</div>\
+                 <div style='width:24px;overflow:hidden;white-space:nowrap'>abcdef</div>"
+            ),
+            ["abc"]
+        );
+    }
+
+    #[test]
+    fn wide_characters_take_two_cells() {
+        let (r, _) = runs("<body style='margin:0'>日本<i>x</i>");
+        assert_eq!(rows(&r), [(0.0, "日本x".into())]);
+        let x = r.last().unwrap();
+        assert_eq!((x.x, x.italic), (32.0, true));
+    }
+
+    #[test]
+    fn controls_and_markers_are_characters() {
+        let t = texts(
+            "<ul><li>item</ul><ol><li>first</ol><input value=typed><input type=checkbox checked>\
+             <input type=radio><button>Go</button><select><option>pick</select>",
+        );
+        for want in ["•", "item", "first", "☑", "○", "Go", "pick", "▾"] {
+            assert!(t.iter().any(|x| x.trim() == want), "{want} in {t:?}");
+        }
+        assert!(t.iter().any(|x| x.starts_with("typed ")), "{t:?}");
+        assert!(t.iter().any(|x| x.starts_with("1.")), "{t:?}");
+    }
+
+    #[test]
+    fn transformed_text_stays_readable() {
+        let (r, _) = runs(
+            "<body style='margin:0'><div style='width:80px;transform:translate(16px,16px) scale(1.5)'>zoomed",
+        );
+        assert_eq!((r[0].x, r[0].y, &*r[0].text), (16.0, 16.0, "zoomed"));
+    }
+}

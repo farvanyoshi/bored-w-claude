@@ -29,6 +29,11 @@ enum Profile {
     Xterm,
     /// kitty: answers the Kitty graphics query, no Sixel.
     Kitty,
+    /// No graphics, no name, no cell size, mouse reports in cells.
+    Plain,
+    /// xterm over a slow connection: silent until the test calls
+    /// [`Term::answer`].
+    Slow,
 }
 
 struct Term {
@@ -86,6 +91,7 @@ impl Term {
             )
             .env_remove("TERM_PROGRAM")
             .env_remove("TMUX")
+            .env_remove("COLORTERM")
             .env_remove("CELLSURF_KITTY_PLACEHOLDERS")
             .envs(env.iter().copied())
             .env_remove("DISPLAY")
@@ -112,6 +118,21 @@ impl Term {
         }
     }
 
+    /// Answer the capability probe.
+    fn answer(&mut self) {
+        match self.profile {
+            // Answer like a 256-color Sixel terminal with 10x20 cells
+            // and SGR-Pixels mouse support. DA1 goes last.
+            Profile::Xterm | Profile::Slow => self.send(b"\x1bP>|cellsurf-e2e\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c"),
+            // Like kitty: the graphics query is answered OK, no Sixel in DA1.
+            Profile::Kitty => {
+                assert!(self.raw.windows(8).any(|w| w == b"\x1b_Gi=31,"), "the Kitty query must be sent");
+                self.send(b"\x1bP>|kitty(0.36.1)\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?1016;2$y\x1b[?62;22c")
+            }
+            Profile::Plain => self.send(b"\x1b[?62;22c"),
+        }
+    }
+
     fn send(&mut self, bytes: &[u8]) {
         self.master.write_all(bytes).unwrap();
     }
@@ -126,18 +147,16 @@ impl Term {
                 Ok(n) => {
                     let data = &buf[..n];
                     self.raw.extend_from_slice(data);
-                    if !self.answered && self.raw.windows(3).any(|w| w == b"\x1b[c") {
+                    if !self.answered
+                        && self.profile != Profile::Slow
+                        && self.raw.windows(3).any(|w| w == b"\x1b[c")
+                    {
                         self.answered = true;
-                        match self.profile {
-                            // Answer like a 256-color Sixel terminal with 10x20 cells
-                            // and SGR-Pixels mouse support. DA1 goes last.
-                            Profile::Xterm => self.send(b"\x1bP>|cellsurf-e2e\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c"),
-                            // Like kitty: the graphics query is answered OK, no Sixel in DA1.
-                            Profile::Kitty => {
-                                assert!(self.raw.windows(8).any(|w| w == b"\x1b_Gi=31,"), "the Kitty query must be sent");
-                                self.send(b"\x1bP>|kitty(0.36.1)\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?1016;2$y\x1b[?62;22c")
-                            }
-                        }
+                        self.answer();
+                    } else if self.profile != Profile::Slow
+                        && self.raw.ends_with(b"\x1b[?1049l\x1b[c")
+                    {
+                        self.send(b"\x1b[?62c"); // on exit
                     }
                     self.screen.feed(data);
                 }
@@ -211,8 +230,13 @@ impl Term {
         self.screen.resize(cols as usize, rows as usize);
     }
 
-    /// SGR-Pixels mouse report (1-based pixel coordinates).
+    /// SGR mouse report (1-based) for the pixel (`x`, `y`): in pixels, or
+    /// in cells from a terminal without SGR-Pixels.
     fn mouse(&mut self, button: u32, x: u32, y: u32, press: bool) {
+        let (x, y) = match self.profile {
+            Profile::Plain => (x / CW as u32, y / CH as u32),
+            _ => (x, y),
+        };
         let s = format!(
             "\x1b[<{button};{};{}{}",
             x + 1,
@@ -375,6 +399,11 @@ fn demo_mode_draws_kitty_unicode_placeholders() {
 fn serve(pages: Vec<(&'static str, String)>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    serve_on(listener, pages);
+    port
+}
+
+fn serve_on(listener: TcpListener, pages: Vec<(&'static str, String)>) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let pages = pages.clone();
@@ -388,7 +417,10 @@ fn serve(pages: Vec<(&'static str, String)>) -> u16 {
                     .iter()
                     .find(|(p, _)| *p == path)
                     .map(|(_, b)| b.clone());
+                // "/secret" wants the user "u" with the password "p"
+                let denied = path == "/secret" && !req.contains("Basic dTpw\r\n");
                 let resp = match body {
+                    _ if denied => "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"vault\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
                     Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()),
                     None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
                 };
@@ -396,7 +428,6 @@ fn serve(pages: Vec<(&'static str, String)>) -> u16 {
             });
         }
     });
-    port
 }
 
 #[test]
@@ -460,6 +491,131 @@ fn chromium_engine_clicks_dialogs_and_navigation() {
     t.send(b"H");
     t.wait_for("back to page one", Duration::from_secs(15), |s| {
         tab(s, "e2e ready") || tab(s, "clicked")
+    });
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(20)),
+        "cellsurf did not exit"
+    );
+}
+
+/// A failed load keeps its address and `r` tries it again; the zoom asked
+/// for at start applies to the first page and to other hosts (needs CEF:
+/// `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_retries_failed_loads_and_keeps_zoom() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    let page = r#"<!doctype html><title>x</title><a href="/" id=a>other host</a>
+<script>a.port=location.port;a.hostname=location.hostname=='localhost'?'127.0.0.1':'localhost';
+setInterval(()=>document.title=location.hostname[0]+' ratio '+devicePixelRatio,100)</script>"#;
+    // a port nobody listens on yet
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let home = temp_home("cef-retry");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(
+        &[
+            "--engine",
+            "cef",
+            "--headless",
+            "--temp-profile",
+            "--scale",
+            "1",
+            "--zoom",
+            "200",
+            &url,
+        ],
+        &home,
+    );
+    let shows =
+        |s: &VirtualScreen, want: &str| (0..ROWS as usize).any(|r| s.row_text(r).contains(want));
+    t.wait_for("the error page", Duration::from_secs(30), |s| {
+        s.row_text(0).contains("Error")
+    });
+    assert!(
+        t.screen.row_text(1).contains(&format!("127.0.0.1:{port}")),
+        "address bar: {}",
+        t.screen.row_text(1)
+    );
+    serve_on(
+        TcpListener::bind(("127.0.0.1", port)).unwrap(),
+        vec![("/", page.to_string())],
+    );
+    t.send(b"r");
+    t.wait_for("the page, zoomed", Duration::from_secs(15), |s| {
+        s.row_text(0).contains("1 ratio 2")
+    });
+    // the only hint is the link to the other host name
+    t.send(b"f");
+    t.wait_for("hint labels", Duration::from_secs(10), |s| shows(s, "hint"));
+    t.send(b"a");
+    t.wait_for("the other host, zoomed", Duration::from_secs(15), |s| {
+        s.row_text(0).contains("l ratio 2")
+    });
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(20)),
+        "cellsurf did not exit"
+    );
+}
+
+/// Downloads never overwrite a file, and links with awkward labels or inside
+/// an SVG get hints that work (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_downloads_and_odd_hints() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    // the emoji straddles the length labels are cut at
+    let page = format!(
+        r#"<!doctype html><title>odd links</title>
+<p><a href="/notes.tar.gz" download>{}😀 save</a>
+<p><svg width=300 height=60><a href="/svg"><text y=40 font-size=30>drawn</text></a></svg>"#,
+        "x".repeat(59)
+    );
+    let port = serve(vec![
+        ("/", page),
+        ("/notes.tar.gz", "the notes".to_string()),
+        (
+            "/svg",
+            "<!doctype html><title>from the svg</title>".to_string(),
+        ),
+    ]);
+    let home = temp_home("cef-odd");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn_as(
+        Profile::Kitty,
+        &["--engine", "cef", "--headless", "--temp-profile", &url],
+        &home,
+        &[("HOME", home.to_str().unwrap())],
+    );
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        s.row_text(0).contains("odd links")
+    });
+    let status = |s: &VirtualScreen| s.row_text(ROWS as usize - 1);
+    let hint = |t: &mut Term, key: &[u8]| {
+        t.send(b"f");
+        t.wait_for("hint labels", Duration::from_secs(10), |s| {
+            status(s).contains("type a hint label")
+        });
+        t.send(key);
+    };
+    for name in ["notes.tar.gz", "notes.tar (1).gz"] {
+        hint(&mut t, b"a");
+        t.wait_for("the download", Duration::from_secs(30), |s| {
+            status(s).contains("downloaded ") && status(s).contains(name)
+        });
+        let saved = std::fs::read_to_string(home.join("Downloads").join(name));
+        assert_eq!(saved.unwrap(), "the notes", "{name}");
+    }
+    hint(&mut t, b"s");
+    t.wait_for("the SVG link's page", Duration::from_secs(15), |s| {
+        s.row_text(0).contains("from the svg")
     });
     t.send(b"q");
     assert!(
@@ -923,7 +1079,8 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 /// title back, attributes reset, autowrap and cursor back, the screen
 /// cleared and the main screen back.
 /// (Under a terminal with SGR-Pixels mouse, as both harness profiles are.)
-const RESTORE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l\x1b]22;default\x1b\\\x1b[23;2t\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l";
+/// (The DA1 query at the end is answered once the terminal has done it all.)
+const RESTORE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l\x1b]22;default\x1b\\\x1b[23;2t\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l\x1b[c";
 
 /// The demo, forced to iTerm2 inline images (PNG tiles placed by cell):
 /// colours are exact, so the box's border shows unchanged after a click.
@@ -1020,6 +1177,373 @@ fn demo_mode_draws_half_blocks() {
     );
     t.pump(Duration::from_millis(200));
     assert!(t.raw[end..].ends_with(RESTORE), "terminal was not restored");
+}
+
+/// Where `text` is on the screen: the pixel in the middle of it.
+fn find_text(s: &VirtualScreen, text: &str) -> Option<(u32, u32)> {
+    (2..s.rows - 1).find_map(|r| {
+        let row = s.row_text(r);
+        let col = row[..row.find(text)?].chars().count() as u32 + text.len() as u32 / 2;
+        Some((col * CW as u32 + 5, r as u32 * CH as u32 + 10))
+    })
+}
+
+/// Without graphics the page's text is real characters: read an article,
+/// scroll it, follow its link with the mouse and fill in a field.
+fn read_an_article_without_graphics(engine: &str, env: &[(&str, &str)]) {
+    let article = r#"<!doctype html><title>Article</title><style>
+        body{font:17px/1.6 Georgia,serif;max-width:560px;margin:0 auto;color:#333;background:#fffef8}
+        h1{font-size:44px;letter-spacing:-1px} small{font-size:9px}
+        .gone{position:absolute;width:1px;height:1px;overflow:hidden}</style>
+        <h1>Readable headline</h1><p><small>Small print by Nobody</small>
+        <p>Words in this paragraph must stay whole and in order, however the lines are broken,
+        and <a href="/next">the next page</a> is one click away.
+        <span class=gone>only for screen readers</span>
+        <ul><li>first point<li>second point</ul>
+        <div style="height:900px"></div><p>The end of the article."#;
+    let next = r#"<!doctype html><title>Next</title><h1>You got there</h1>
+        <input id=i autofocus placeholder="your name"><p id=o>nobody</p>
+        <script>i.oninput=()=>o.textContent='hello '+i.value;i.focus()</script>"#;
+    let port = serve(vec![
+        ("/", article.to_string()),
+        ("/next", next.to_string()),
+    ]);
+    let home = temp_home(&format!("text-{engine}-{}", env.len()));
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", engine, "--headless", "--temp-profile", &url];
+    let mut t = Term::spawn_as(Profile::Plain, &args, &home, env);
+    let page = |s: &VirtualScreen| {
+        let rows: Vec<_> = (2..s.rows - 1).map(|r| s.row_text(r)).collect();
+        rows.join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    t.wait_ok("the article", Duration::from_secs(30), |s| {
+        let text = page(s);
+        for want in [
+            "Readable headline",
+            "Small print by Nobody",
+            "Words in this paragraph must stay whole and in order, however the lines are broken, \
+             and the next page is one click away.",
+            "• first point • second point",
+        ] {
+            if !text.contains(want) {
+                return Err(format!("no {want:?}"));
+            }
+        }
+        if text.contains("screen readers") {
+            return Err("hidden text is shown".into());
+        }
+        Ok(())
+    });
+    assert!(!contains(&t.raw, b"\x1bP") && !contains(&t.raw, b"\x1b_Ga"));
+
+    t.send(b"G");
+    t.wait_for("the end", Duration::from_secs(10), |s| {
+        find_text(s, "The end of the article.").is_some() && find_text(s, "headline").is_none()
+    });
+    t.send(b"gg");
+    t.wait_for("the top", Duration::from_secs(10), |s| {
+        find_text(s, "headline").is_some()
+    });
+    let (x, y) = find_text(&t.screen, "next page").expect("the link");
+    t.mouse(35, x, y, true);
+    t.wait_for("the link's address", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("/next")
+    });
+    t.click(x, y);
+    t.wait_for("the next page", Duration::from_secs(15), |s| {
+        find_text(s, "You got there").is_some() && find_text(s, "your name").is_some()
+    });
+    let (x, y) = find_text(&t.screen, "your name").unwrap();
+    t.click(x, y);
+    t.wait_for("INSERT mode", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("INSERT")
+    });
+    t.send(b"Ada");
+    t.wait_for("what was typed", Duration::from_secs(10), |s| {
+        find_text(s, "hello Ada").is_some() && page(s).matches("Ada").count() == 2
+    });
+    // a menu over the page and away again
+    t.send(b"\x1b");
+    t.wait_for("NORMAL mode", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("NORMAL")
+    });
+    t.send(b"?");
+    t.wait_for("help", Duration::from_secs(10), |s| {
+        page(s).contains("find in page")
+    });
+    t.send(b"\x1b");
+    t.wait_for("the page again", Duration::from_secs(10), |s| {
+        find_text(s, "You got there").is_some() && !page(s).contains("find in page")
+    });
+    let full = env.iter().any(|(k, _)| *k == "COLORTERM");
+    assert_eq!(contains(&t.raw, b"38;2;"), full, "24-bit colours");
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(20)), "did not exit");
+}
+
+#[test]
+fn native_engine_text_without_graphics() {
+    read_an_article_without_graphics("native", &[("COLORTERM", "truecolor")]);
+}
+
+/// The same in 256 colours (what the harness's `TERM` says).
+#[test]
+fn native_engine_text_in_256_colors() {
+    read_an_article_without_graphics("native", &[]);
+}
+
+/// The same in Chromium (needs CEF: `CELLSURF_E2E_CEF=1`).
+/// cellsurf's own scripts work out of the page's reach: a page that replaces
+/// the functions they could call sees no calls and breaks nothing, and its
+/// Content-Security-Policy does not stop the console (needs CEF).
+#[test]
+fn chromium_pages_cannot_spy_on_the_shell() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    let page = r#"<!doctype html><title>quiet</title>
+        <meta http-equiv=Content-Security-Policy content="script-src 'unsafe-inline'">
+        <h1>Plain words</h1><a href="/next">the next page</a><script>
+        const spy = (o, k) => { const f = o[k];
+          o[k] = function () { document.title = 'spied ' + k; return f.apply(this, arguments); } };
+        for (const k of ['debug', 'log', 'info']) spy(console, k);
+        for (const k of ['toWellFormed', 'trim']) spy(String.prototype, k);
+        for (const k of ['push', 'join']) spy(Array.prototype, k);
+        spy(window, 'encodeURIComponent'); spy(document, 'querySelectorAll');
+        spy(document, 'elementFromPoint'); spy(window, 'getComputedStyle');
+        spy(window, 'eval'); spy(JSON, 'stringify')</script>"#;
+    let next = "<!doctype html><title>next</title>You got there".to_string();
+    let port = serve(vec![("/", page.to_string()), ("/next", next)]);
+    let home = temp_home("cef-spy");
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", "cef", "--headless", "--temp-profile", &url];
+    let mut t = Term::spawn_as(Profile::Plain, &args, &home, &[]);
+    t.wait_for("the page's text", Duration::from_secs(30), |s| {
+        find_text(s, "Plain words").is_some()
+    });
+    t.send(b":js 6*7\r");
+    t.wait_for("the console's answer", Duration::from_secs(10), |s| {
+        find_text(s, "← 42").is_some()
+    });
+    t.send(b"\x1b");
+    t.wait_for("NORMAL mode", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("NORMAL")
+    });
+    t.send(b"f");
+    t.wait_for("hint labels", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("hint")
+    });
+    t.pump(Duration::from_millis(500));
+    assert!(
+        t.screen.row_text(0).contains("quiet"),
+        "{}",
+        t.screen.row_text(0)
+    );
+    t.send(b"a");
+    t.wait_for("the next page", Duration::from_secs(15), |s| {
+        find_text(s, "You got there").is_some()
+    });
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(20)), "did not exit");
+}
+
+/// What people do on pages besides reading: write in any script, paste,
+/// choose, upload, drag, sign in, and use windows that a page opens (needs
+/// CEF).
+#[test]
+fn chromium_forms_uploads_popups_and_sign_in() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    let page = r#"<!doctype html><title>forms</title><style>p{margin:14px}</style>
+        <p><input id=t placeholder="write here" oninput="document.title='T '+value">
+        <p><select onchange="document.title='S '+value"><option>one<option>two</select> choice
+        <p><label for=f>upload here</label><input type=file id=f style="opacity:0"
+          onchange="files[0].text().then(x=>document.title='F '+files[0].name+' '+x)">
+        <p><a href="mailto:a@example.com">write to us</a>
+        <p><button onclick="window.open('/popup')">open window</button>
+        <p><a href="/secret">members only</a>
+        <p><b draggable=true ondragstart="event.dataTransfer.setData('text','x')">take this</b>
+        <p ondragover="event.preventDefault()"
+           ondrop="document.title='D '+event.dataTransfer.getData('text')">put it here</p>
+        <script>onmessage=e=>document.title='M '+e.data;
+        setTimeout(()=>{if(open('/popup'))document.title='not blocked'})</script>"#;
+    let popup = r#"<!doctype html><title>popup</title>
+        <button onclick="opener.postMessage('from popup','*');window.close()">finish here</button>"#;
+    let port = serve(vec![
+        ("/", page.to_string()),
+        ("/popup", popup.to_string()),
+        ("/secret", "<title>members</title>".to_string()),
+    ]);
+    let home = temp_home("cef-forms");
+    let file = home.join("my file.txt");
+    std::fs::write(&file, "inside").unwrap();
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", "cef", "--headless", "--temp-profile", &url];
+    let mut t = Term::spawn_as(Profile::Plain, &args, &home, &[]);
+    let s10 = Duration::from_secs(10);
+    let title = |t: &mut Term, want: &str| {
+        t.wait_for(want, s10, |s| s.row_text(0).contains(want));
+    };
+    let mode = |t: &mut Term, want: &str| {
+        t.wait_for(want, s10, |s| s.row_text(ROWS as usize - 1).contains(want));
+    };
+    let click = |t: &mut Term, text: &str| {
+        t.wait_for(text, s10, |s| find_text(s, text).is_some());
+        let (x, y) = find_text(&t.screen, text).unwrap();
+        t.click(x, y);
+    };
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        find_text(s, "put it here").is_some()
+    });
+    assert!(t.screen.row_text(0).contains("forms"), "a pop-up at load");
+
+    click(&mut t, "write here");
+    mode(&mut t, "INSERT");
+    t.send("añb".as_bytes());
+    title(&mut t, "T añb");
+    t.send("\x1b[200~ päste\x1b[201~".as_bytes());
+    title(&mut t, "T añb päste");
+    t.send(b"\x1b");
+    mode(&mut t, "NORMAL");
+
+    let (x, y) = find_text(&t.screen, "choice").unwrap();
+    t.click(x - 60, y); // the list is to its left
+    mode(&mut t, "INSERT"); // the open list takes the keys
+    t.send(b"\x1b[B\r");
+    title(&mut t, "S two");
+
+    click(&mut t, "upload here");
+    t.wait_for("the question", s10, |s| {
+        find_text(s, "File to give this page").is_some()
+    });
+    t.send(format!("{}\r", file.display()).as_bytes());
+    title(&mut t, "F my file.txt inside");
+
+    click(&mut t, "write to us");
+    mode(&mut t, "no program is set up");
+    title(&mut t, "F my file.txt inside");
+
+    let (x, y) = find_text(&t.screen, "take this").unwrap();
+    let (x2, y2) = find_text(&t.screen, "put it here").unwrap();
+    t.mouse(35, x, y, true);
+    t.mouse(0, x, y, true);
+    for step in 1..=4 {
+        t.mouse(32, x + 5 * step, y + (y2 - y) * step / 4, true);
+        t.pump(Duration::from_millis(60));
+    }
+    t.mouse(0, x2 + 20, y2, false);
+    title(&mut t, "D x");
+
+    click(&mut t, "open window");
+    title(&mut t, "2:popup");
+    click(&mut t, "finish here");
+    title(&mut t, "M from popup");
+    t.wait_for("one tab", s10, |s| !s.row_text(0).contains("2:"));
+
+    click(&mut t, "members only");
+    t.wait_for("the user name", s10, |s| {
+        find_text(s, "It says: vault").is_some() && find_text(s, "User name:").is_some()
+    });
+    t.send(b"u\r");
+    t.wait_for("the password", s10, |s| {
+        find_text(s, "Password for u:").is_some()
+    });
+    t.send(b"p");
+    t.wait_for("a dot", s10, |s| find_text(s, "•").is_some());
+    t.send(b"\r");
+    title(&mut t, "members");
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(20)), "did not exit");
+}
+
+#[test]
+fn chromium_text_without_graphics() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    read_an_article_without_graphics("cef", &[("COLORTERM", "truecolor")]);
+}
+
+/// Text is drawn up to half a cell from where the page has it. A click on it
+/// must still reach the element it belongs to, on every line of a tight page.
+fn click_everything_without_graphics(engine: &str) {
+    const LINES: usize = 8;
+    let mut page = "<!doctype html><title>start</title><style>p{margin:3px}</style>".to_string();
+    for i in 0..LINES {
+        page += &format!(
+            "<p><label id=lab{i}>lab{i}</label> <a href=#x id=lnk{i}>lnk{i}</a> \
+             <input type=checkbox id=box{i}> <button id=btn{i}>btn{i}</button>"
+        );
+    }
+    page +=
+        "<script>onmousedown=e=>{document.title='hit '+(e.target.id||e.target.tagName)}</script>";
+    let port = serve(vec![("/", page)]);
+    let home = temp_home(&format!("click-{engine}"));
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", engine, "--headless", "--temp-profile", &url];
+    let mut t = Term::spawn_as(Profile::Plain, &args, &home, &[]);
+    let last = format!("btn{}", LINES - 1);
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        find_text(s, &last).is_some()
+    });
+    let mut targets = Vec::new();
+    for word in ["lab", "lnk", "btn"] {
+        for i in 0..LINES {
+            let id = format!("{word}{i}");
+            let at = find_text(&t.screen, &id).unwrap_or_else(|| panic!("no {id}"));
+            targets.push((id, at));
+        }
+    }
+    let boxes: Vec<_> = (2..t.screen.rows - 1)
+        .filter_map(|r| {
+            let col = t.screen.row_text(r).chars().position(|c| c == '☐')?;
+            Some((col as u32 * CW as u32 + 5, r as u32 * CH as u32 + 10))
+        })
+        .collect();
+    assert_eq!(boxes.len(), LINES, "checkboxes");
+    targets.extend((0..).map(|i| format!("box{i}")).zip(boxes));
+    let mut missed = Vec::new();
+    for (id, (x, y)) in targets {
+        t.click(x, y);
+        let want = format!("hit {id}");
+        let end = Instant::now() + Duration::from_secs(3);
+        while !t.screen.row_text(0).contains(&want) && Instant::now() < end {
+            t.pump(Duration::from_millis(20));
+        }
+        if !t.screen.row_text(0).contains(&want) {
+            missed.push(format!("{id}: {}", t.screen.row_text(0).trim_end()));
+        }
+    }
+    assert!(missed.is_empty(), "{engine}: {missed:#?}");
+    t.send(b"\x1b");
+    t.pump(Duration::from_millis(100));
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(20)),
+        "cellsurf did not exit"
+    );
+}
+
+#[test]
+fn native_engine_clicks_land_without_graphics() {
+    click_everything_without_graphics("native");
+}
+
+/// The same in Chromium (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_clicks_land_without_graphics() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    click_everything_without_graphics("cef");
 }
 
 /// A signal ends cellsurf the way `q` does: the last thing the terminal
@@ -1528,10 +2052,10 @@ fn normal_mode_keys_do_what_the_readme_says() {
         !status_shows(s, "150%")
     });
     c.press(&mut t, b":protocol blocks\r", ":protocol blocks", |s| {
-        status_shows(s, "blocks  ") && s.row_text(3).contains('▀')
+        status_shows(s, "blocks  ") && find_text(s, "findme and findme").is_some()
     });
     c.press(&mut t, b":protocol sixel\r", ":protocol sixel", |s| {
-        status_shows(s, "sixel  ") && !s.row_text(3).contains('▀')
+        status_shows(s, "sixel  ") && find_text(s, "findme").is_none()
     });
     c.press(&mut t, b":stats\r", ":stats on", |s| {
         status_shows(s, "NORMAL")
@@ -2199,4 +2723,170 @@ fn temp_profile_keeps_native_storage_off_the_disk() {
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(text.contains("k\tv"), "{file:?}: {text:?}");
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The box the demo draws around the pointer (centre at `x`, `y` of the
+/// viewport's pixels) is there.
+fn demo_box_at(s: &VirtualScreen, x: usize, y: usize) -> bool {
+    s.pixel(x, y) == [255, 255, 255, 255] && s.pixel(x + 20, y + 10) == [255, 255, 255, 255]
+}
+
+/// The font size changes: the same window has other cells. The kernel tells
+/// the new pixel size; a terminal that leaves it 0 is asked again.
+#[test]
+fn a_font_change_moves_the_cell_size() {
+    for kernel_knows in [true, false] {
+        let home = temp_home("fontsize");
+        let mut t = Term::spawn_as(Profile::Kitty, &["--demo"], &home, &[]);
+        t.wait_for("10x20 cells", Duration::from_secs(10), |s| {
+            s.row_text(0).contains("cell 10x20")
+        });
+        let ws = libc::winsize {
+            ws_row: 20,
+            ws_col: 50,
+            ws_xpixel: if kernel_knows { 1000 } else { 0 },
+            ws_ypixel: if kernel_knows { 600 } else { 0 },
+        };
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&t.master);
+        let asked = t.raw.len();
+        assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &ws) }, 0);
+        t.screen = VirtualScreen::new(50, 20, 20, 30);
+        if !kernel_knows {
+            t.wait_for("the new grid", Duration::from_secs(5), |s| {
+                s.row_text(0).contains("cell 10x20")
+            });
+            assert!(contains(&t.raw[asked..], b"\x1b[16t"), "asked again");
+            t.send(b"\x1b[6;30;20t");
+        }
+        t.wait_for("20x30 cells", Duration::from_secs(5), |s| {
+            s.row_text(0).contains("cell 20x30")
+        });
+        t.mouse(35, 500, 330, true);
+        t.wait_for("the box under the pointer", Duration::from_secs(5), |s| {
+            demo_box_at(s, 500, 330)
+        });
+    }
+}
+
+/// `--cell` changes the picture's resolution, not where the pointer is.
+#[test]
+fn a_forced_cell_size_keeps_the_mouse_in_place() {
+    let home = temp_home("cellmouse");
+    let mut t = Term::spawn_as(Profile::Kitty, &["--demo", "--cell", "20x40"], &home, &[]);
+    t.wait_for("20x40 cells", Duration::from_secs(10), |s| {
+        s.row_text(0).contains("cell 20x40")
+    });
+    t.mouse(35, 505, 330, true);
+    t.wait_for("cell 50,16", Duration::from_secs(5), |s| {
+        s.row_text(ROWS as usize - 1).contains("cell 50,16")
+    });
+    // the 80x60 box is half as big on the screen
+    assert_eq!(t.screen.pixel(505, 330), [255, 255, 255, 255]);
+    assert_ne!(t.screen.pixel(530, 330), [255, 255, 255, 255]);
+}
+
+/// Answers that miss the probe's deadline still pick the protocol, unless
+/// the user did.
+#[test]
+fn late_answers_still_pick_the_protocol() {
+    for (args, want) in [
+        (&["--demo"][..], "sixel"),
+        (&["--demo", "--protocol", "blocks"][..], "blocks"),
+    ] {
+        let home = temp_home("late");
+        let mut t = Term::spawn_as(Profile::Slow, args, &home, &[]);
+        t.wait_for("half-blocks meanwhile", Duration::from_secs(10), |s| {
+            s.row_text(0).contains("blocks")
+        });
+        t.answer();
+        t.pump(Duration::from_millis(500));
+        assert!(
+            t.screen.row_text(0).contains(want),
+            "{want}: {}",
+            t.screen.row_text(0)
+        );
+    }
+}
+
+/// Mouse reports sent before the terminal has turned them off are read by
+/// cellsurf, not left for the shell.
+#[test]
+fn mouse_reports_do_not_leak_to_the_shell_on_exit() {
+    let home = temp_home("leak");
+    let mut t = Term::spawn_as(Profile::Kitty, &["--demo"], &home, &[]);
+    t.wait_for("demo", Duration::from_secs(10), |s| {
+        s.row_text(0).contains("cellsurf demo")
+    });
+    // keep the slave side open, as the shell does
+    let name = unsafe {
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&t.master);
+        std::ffi::CStr::from_ptr(libc::ptsname(fd))
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut shell = std::fs::OpenOptions::new();
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut shell, libc::O_NOCTTY | libc::O_NONBLOCK);
+    let mut shell = shell.read(true).open(name).unwrap();
+    t.profile = Profile::Slow; // the test answers
+    t.send(b"q");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !contains(&t.raw, b"\x1b[?1049l\x1b[c") {
+        assert!(
+            Instant::now() < end,
+            "no DA1 query after the leave sequence"
+        );
+        t.pump(Duration::from_millis(10));
+    }
+    // still on their way when the terminal stops reporting
+    for x in 0..50 {
+        t.mouse(35, 100 + x, 200, true);
+    }
+    t.send(b"\x1b[?62c");
+    assert!(t.wait_exit(Duration::from_secs(5)));
+    let mut left = [0u8; 64];
+    let n = shell.read(&mut left).unwrap_or(0);
+    assert_eq!(&left[..n], b"", "left for the shell");
+}
+
+/// A drag that leaves the page goes on, and its release ends it; a press on
+/// the toolbar or a menu never becomes a release on the page.
+#[test]
+fn drags_and_releases_outside_the_page() {
+    let page = "<title>p</title><style>body{margin:0;background:#fff}</style><script>\
+        const seen = [];\
+        for (const t of ['mousedown','mousemove','mouseup'])\
+          document.addEventListener(t, e => {\
+            if (t != 'mousemove' || e.buttons) seen.push(t[5] + Math.round(e.clientY));\
+            document.title = seen.join(' ');\
+          });</script>";
+    let port = serve(vec![("/", page.to_string())]);
+    let home = temp_home("drag");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn_as(Profile::Kitty, &["--engine", "native", &url], &home, &[]);
+    let title = |t: &mut Term, want: &str| {
+        t.wait_for(want, Duration::from_secs(10), |s| {
+            s.row_text(0).contains(want)
+        });
+    };
+    title(&mut t, "p");
+    t.wait_for("the page", Duration::from_secs(10), |s| {
+        s.pixel(500, 300) == [255, 255, 255, 255]
+    });
+    // the viewport starts at pixel 40, and a CSS pixel is 10/9 of a cell's:
+    // press at 90, drag to the toolbar
+    t.mouse(0, 500, 140, true);
+    t.mouse(32, 500, 10, true);
+    t.mouse(0, 500, 10, false);
+    title(&mut t, "d90 m-27 u-27");
+    // the button is up: moving is no drag
+    t.mouse(35, 500, 200, true);
+    // a press and release on the toolbar stay there
+    t.mouse(0, 700, 5, true);
+    t.mouse(0, 700, 200, false);
+    // kitty: the pointer left the window
+    t.mouse(256 + 35, 0, 0, true);
+    t.mouse(0, 500, 90, true);
+    t.mouse(0, 500, 90, false);
+    title(&mut t, "d90 m-27 u-27 d45 u45");
 }

@@ -228,10 +228,16 @@ python3 tools/xdrive.py 'sleep 3 ; move 300 200 ; click ; sleep 1 ; shot /tmp/sh
   to check the result.
 - xterm doesn't answer `CSI 14/16/18 t`, so cellsurf gets the cell size from
   `TIOCGWINSZ` and XTSMGRAPHICS.
-- A real kitty binary was never run. Executing a downloaded kitty was
-  refused in the original sandbox, and Kitty support is verified by the
-  VirtualScreen tests instead. If you have kitty or Ghostty locally, try
-  `cellsurf --protocol kitty`.
+- **Checked in real terminals on 2026-12-22**, all from Ubuntu's archive
+  (`apt-get install kitty konsole mlterm foot sway grim`), under Xvfb with
+  `LIBGL_ALWAYS_SOFTWARE=1` (foot under `WLR_BACKENDS=headless sway`):
+  xterm 390 (Sixel), kitty 0.32.2 (Kitty, half-blocks), Konsole 23.08 (Kitty,
+  Sixel, iTerm2), mlterm 3.9.3 (Sixel, half-blocks), foot 1.16 (Sixel;
+  picture and resize only, its headless compositor gave it no pointer), and
+  tmux 3.4 in xterm and kitty, also in a split pane.
+  Never run: iTerm2, WezTerm, Ghostty, mintty, contour, Windows Terminal,
+  VS Code. What the code does for them comes from their source or documents.
+- mlterm shows the toolbar's colours wrong (the page's are right).
 
 ### 1.8 Network notes
 
@@ -284,9 +290,9 @@ command above; cs-cef's from its source):
 
 | Crate | Tests |
 |---|---|
-| cellsurf | 3 unit + 21 e2e (3 drive Chromium and return early without `CELLSURF_E2E_CEF=1`) |
+| cellsurf | 3 unit + 33 e2e (7 drive Chromium and return early without `CELLSURF_E2E_CEF=1`) |
 | cs-api | 2 |
-| cs-cef | 1 (needs CEF) |
+| cs-cef | 3 (needs CEF) |
 | cs-codec | 22 + 1 corrupt + 7 fixtures + 5 interop (they do nothing without `CS_CODEC_INTEROP=1`) |
 | cs-css | 42 |
 | cs-dom | 2 |
@@ -295,10 +301,10 @@ command above; cs-cef's from its source):
 | cs-html | 34 |
 | cs-layout | 148 |
 | cs-mem | 2 |
-| cs-native | 81 + 1 campaign + 1 https |
+| cs-native | 102 + 1 campaign + 1 https |
 | cs-net | 22 + 3 corrupt + 8 server |
 | cs-paint | 56 |
-| cs-term | 30 + 3 input campaign |
+| cs-term | 36 + 3 input campaign |
 | cs-bench | 5 unit + 2 (counter gate, determinism) |
 | cs-fuzz | 7 unit + 3 (same seed same log, corpus replay, worker isolation) |
 | cs-xdiff | 6 + 1 differential suite (52 pages) + 1 golden suite (42 pages) |
@@ -402,9 +408,12 @@ feature has to keep these invariants:
   under `KELP_GC_STRESS=7`.
 - **test262:** fetches test262 at the pinned commit and runs the
   `--baseline` gate.
+- **chromium:** downloads CEF (~330 MB, cached), then runs clippy and the
+  tests of `cs-cef` and the end-to-end tests with `CELLSURF_E2E_CEF=1`.
 
-CI leaves out `cs-cef` (the CEF download is ~330 MB) and builds everything
-else with `--no-default-features`. Run the CEF tests locally.
+The other jobs leave out `cs-cef` and build with `--no-default-features`.
+Without the CEF download, `cargo clippy -p cs-cef --features cef/dox`
+still type-checks the crate; `tools/gate.sh` runs that.
 
 ### Git
 

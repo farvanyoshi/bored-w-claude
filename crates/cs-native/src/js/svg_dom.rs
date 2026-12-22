@@ -18,6 +18,7 @@ pub(super) fn n_svg_bbox(vm: &mut Vm, c: &Call) -> JsResult {
         return Ok(Value::Null);
     };
     let p = page_mut(vm);
+    let fonts = p.fonts.db(&fonts);
     let Some(styles) = p.styles.as_ref() else {
         return Ok(Value::Null);
     };

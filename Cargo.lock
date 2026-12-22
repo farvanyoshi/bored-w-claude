@@ -321,6 +321,9 @@ dependencies = [
 [[package]]
 name = "cs-font"
 version = "0.1.0"
+dependencies = [
+ "cs-codec",
+]
 
 [[package]]
 name = "cs-fuzz"

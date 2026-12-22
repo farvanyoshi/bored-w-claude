@@ -85,14 +85,15 @@ fn id_high_byte() -> u32 {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let x = (std::process::id() ^ t.rotate_left(7)).wrapping_mul(0x9E37_79B1);
-        16 + (x >> 8) % 185
+        16 + (x >> 8) % 96
     })
 }
 
 /// Image id of tile number `k`: `high << 24 | low` with `low` in 1..=255
 /// (the placeholder foreground color) and `high` from the per-run base.
+/// Ids stay below 2^31: Konsole reads larger ones as 0, all the same image.
 pub fn tile_id(k: usize) -> u32 {
-    let high = (id_high_byte() + (k / 255) as u32).min(255);
+    let high = (id_high_byte() + (k / 255) as u32).min(127);
     let low = 1 + (k % 255) as u32;
     (high << 24) | low
 }
@@ -171,9 +172,10 @@ impl KittyEncoder {
     }
 
     /// Placeholder text for image `id` covering `cols` × `rows` cells
-    /// whose top-left cell is (`row`, `col`) (1-based). The first cell of
-    /// each row carries row, column and id-high-byte diacritics; the rest
-    /// are bare placeholders that inherit them (column + 1).
+    /// whose top-left cell is (`row`, `col`) (1-based). Every cell carries
+    /// its row, column and id-high-byte diacritics: a bare placeholder
+    /// inherits them from its left neighbour, and would lose them when a
+    /// menu covers that one.
     pub fn placeholder_cells(
         &self,
         id: u32,
@@ -191,10 +193,8 @@ impl KittyEncoder {
             out.extend_from_slice(format!("\x1b[{};{}H", row + r, col).as_bytes());
             for c in 0..cols {
                 out.extend_from_slice(PLACEHOLDER.encode_utf8(&mut buf).as_bytes());
-                if c == 0 {
-                    for d in [diacritic(r), diacritic(0), diacritic(high)] {
-                        out.extend_from_slice(d.encode_utf8(&mut buf).as_bytes());
-                    }
+                for d in [diacritic(r), diacritic(c), diacritic(high)] {
+                    out.extend_from_slice(d.encode_utf8(&mut buf).as_bytes());
                 }
             }
         }
@@ -251,7 +251,8 @@ mod tests {
         assert_eq!(tile_id(254) & 0xff, 255);
         assert_eq!(tile_id(255) & 0xff, 1);
         assert_eq!(tile_id(255) >> 24, (a >> 24) + 1);
-        assert!((16..=200).contains(&(a >> 24)));
+        assert!((16..=111).contains(&(a >> 24)));
+        assert!(tile_id(100_000) <= i32::MAX as u32, "Konsole's limit");
         assert_eq!(tile_id(3) & 0x00ff_ff00, 0, "middle bytes stay zero");
     }
 
