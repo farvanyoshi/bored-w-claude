@@ -8,13 +8,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cef::*;
+use cs_api::cert::CertProblem;
 use cs_api::{
     CursorShape, DialogKind, DownloadInfo, Frame as CsFrame, LogLevel, Rect as CsRect, TabEvent,
     TextCells, TextRun, Viewport,
 };
 
 use crate::cdp::{self, Cdp};
-use crate::dialogs::{AuthQueue, OsrDialogHandler, Pending};
+use crate::dialogs::{AuthQueue, OsrDialogHandler, OsrPermissionHandler, Pending, SignIn};
 
 /// State shared between a tab and its CEF handlers (main thread only).
 pub struct TabShared {
@@ -38,6 +39,8 @@ pub struct TabShared {
     pub next_dialog: u64,
     /// Sign-ins that servers ask for, from another thread.
     pub auth: Arc<AuthQueue>,
+    /// The one asked for last, until the page has loaded.
+    pub last_sign_in: Option<SignIn>,
     pub painted: bool,
     /// Zoom factor. Chromium keeps zoom per host, so it is applied again at
     /// every navigation.
@@ -64,6 +67,8 @@ pub struct Env {
     /// Marks text mode's reports in the console (see [`crate::textmode`]).
     pub token: String,
     pub download_dir: std::path::PathBuf,
+    /// Where the user says they are (latitude, longitude).
+    pub location: Option<(f64, f64)>,
     pub fps: u32,
     pub waker: cs_api::Waker,
     /// Tabs that pages opened and the shell has not taken yet.
@@ -112,6 +117,7 @@ impl TabShared {
             cdp: Cdp::default(),
             dialogs: HashMap::new(),
             next_dialog: 1,
+            last_sign_in: None,
             painted: false,
             zoom: 1.0,
             active: true,
@@ -503,7 +509,7 @@ wrap_load_handler! {
                 }
                 sh.show_text(Vec::new());
             }
-            cdp::run(&self.shared, cdp::Job::Text);
+            cdp::show_text(&self.shared);
         }
 
         fn on_loading_state_change(
@@ -513,7 +519,11 @@ wrap_load_handler! {
             can_go_back: ::std::os::raw::c_int,
             can_go_forward: ::std::os::raw::c_int
         ) {
-            self.shared.borrow_mut().events.push(TabEvent::LoadingState {
+            let mut sh = self.shared.borrow_mut();
+            if is_loading == 0 {
+                sh.last_sign_in = None;
+            }
+            sh.events.push(TabEvent::LoadingState {
                 loading: is_loading != 0,
                 can_go_back: can_go_back != 0,
                 can_go_forward: can_go_forward != 0,
@@ -534,7 +544,10 @@ wrap_load_handler! {
             if !main || code == -3 {
                 return;
             }
-            let (url, text) = (s(failed_url), s(error_text));
+            let (url, mut text) = (s(failed_url), s(error_text));
+            if let Some(p) = CertProblem::from_chromium(code) {
+                text = p.summary().into();
+            }
             self.shared.borrow_mut().events.push(TabEvent::LoadError { url: url.clone(), code, text: text.clone() });
             if let Some(f) = frame {
                 let page = crate::tab::error_page(&url, code, &text);
@@ -608,6 +621,7 @@ wrap_life_span_handler! {
             // what the shell asked for before the browser existed
             if let Some(h) = b.host() {
                 cdp::attach(&self.shared, &h);
+                cdp::set_location(&self.shared);
                 crate::tab::apply_zoom(&h, zoom);
                 if !active {
                     h.was_hidden(1);
@@ -676,6 +690,10 @@ wrap_jsdialog_handler! {
             let origin = sh.url.clone();
             sh.ask(DialogKind::BeforeUnload, s(message_text), origin, Pending::Js(cb.clone()));
             1
+        }
+
+        fn on_reset_dialog_state(&self, _browser: Option<&mut Browser>) {
+            self.shared.borrow_mut().withdraw(|p| matches!(p, Pending::Js(_)));
         }
     }
 }
@@ -758,7 +776,7 @@ wrap_request_handler! {
         fn auth_credentials(
             &self,
             _browser: Option<&mut Browser>,
-            _origin_url: Option<&CefString>,
+            origin_url: Option<&CefString>,
             is_proxy: ::std::os::raw::c_int,
             host: Option<&CefString>,
             port: ::std::os::raw::c_int,
@@ -767,7 +785,13 @@ wrap_request_handler! {
             callback: Option<&mut AuthCallback>
         ) -> ::std::os::raw::c_int {
             let Some(cb) = callback else { return 0 };
-            self.auth.push(is_proxy != 0, format!("{}:{port}", s(host)), s(realm), cb.clone());
+            let proxy = is_proxy != 0;
+            let origin = if proxy {
+                format!("http://{}:{port}", s(host))
+            } else {
+                s(origin_url)
+            };
+            self.auth.push(SignIn { proxy, origin, realm: s(realm) }, cb.clone());
             1
         }
 
@@ -851,6 +875,7 @@ wrap_client! {
         find: FindHandler,
         request: RequestHandler,
         download: DownloadHandler,
+        permission: PermissionHandler,
     }
 
     impl Client {
@@ -864,6 +889,7 @@ wrap_client! {
         fn find_handler(&self) -> Option<FindHandler> { Some(self.find.clone()) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(self.request.clone()) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(self.download.clone()) }
+        fn permission_handler(&self) -> Option<PermissionHandler> { Some(self.permission.clone()) }
     }
 }
 
@@ -881,6 +907,7 @@ pub fn make_client(shared: &Shared) -> Client {
         OsrFindHandler::new(shared.clone()),
         OsrRequestHandler::new(shared.clone(), auth),
         OsrDownloadHandler::new(shared.clone()),
+        OsrPermissionHandler::new(shared.clone()),
     )
 }
 

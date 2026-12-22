@@ -5,6 +5,8 @@
 pub enum CertProblem {
     Expired,
     NotYetValid,
+    /// One of the two.
+    OutOfDate,
     WrongName,
     UnknownIssuer,
     Revoked,
@@ -17,8 +19,7 @@ impl CertProblem {
     pub fn from_chromium(code: i32) -> Option<CertProblem> {
         Some(match code {
             -200 => CertProblem::WrongName,
-            // (Chromium has one code for both ends of the validity)
-            -201 => CertProblem::Expired,
+            -201 => CertProblem::OutOfDate,
             -202 => CertProblem::UnknownIssuer,
             -206 => CertProblem::Revoked,
             -208 | -211 => CertProblem::Weak,
@@ -32,6 +33,7 @@ impl CertProblem {
         match self {
             CertProblem::Expired => "its certificate has expired",
             CertProblem::NotYetValid => "its certificate is not valid yet",
+            CertProblem::OutOfDate => "its certificate has expired, or is not valid yet",
             CertProblem::WrongName => "its certificate belongs to another site",
             CertProblem::UnknownIssuer => "nobody this computer trusts vouches for its certificate",
             CertProblem::Revoked => "its certificate was withdrawn",
@@ -42,7 +44,7 @@ impl CertProblem {
 
     fn advice(self) -> &'static str {
         match self {
-            CertProblem::Expired | CertProblem::NotYetValid => {
+            CertProblem::Expired | CertProblem::NotYetValid | CertProblem::OutOfDate => {
                 "If this computer's clock is wrong, set it right and try again. \
                  Otherwise only the site can fix this."
             }
@@ -75,7 +77,7 @@ mod tests {
     #[test]
     fn chromium_codes() {
         let of = CertProblem::from_chromium;
-        assert_eq!(of(-201), Some(CertProblem::Expired));
+        assert_eq!(of(-201), Some(CertProblem::OutOfDate));
         assert_eq!(of(-202), Some(CertProblem::UnknownIssuer));
         assert_eq!(of(-207), Some(CertProblem::Invalid));
         assert_eq!(of(-105), None);

@@ -169,6 +169,7 @@ fn main() {
     if config.flag("javascript") == Some(false) {
         args.no_js = true;
     }
+    args.location = config.location();
     let session = start_session(&args);
     let waker: cs_api::Waker = Arc::new(cs_term::tty::wake);
     let engine = match make_engine(&args, waker.clone()) {
@@ -245,6 +246,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                 extra_switches: Vec::new(),
                 download_dir: paths::download_dir(),
                 user_agent: None,
+                location: args.location,
             };
             Ok(Box::new(cs_cef::CefEngine::new(opts, waker)?))
         }

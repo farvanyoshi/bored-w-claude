@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cef::*;
-use cs_api::{Engine, Tab, Viewport, Waker};
+use cs_api::{Engine, Permission, Tab, Viewport, Waker};
 
 use crate::app::{make_app, AppConfig, PumpState};
 use crate::client::{make_client, Env, TabShared};
@@ -32,6 +32,9 @@ pub struct CefOptions {
     pub extra_switches: Vec<(String, Option<String>)>,
     pub download_dir: PathBuf,
     pub user_agent: Option<String>,
+    /// Where the user says they are (latitude, longitude): what sites that
+    /// may know get. Nothing looks it up.
+    pub location: Option<(f64, f64)>,
 }
 
 pub struct CefEngine {
@@ -117,6 +120,7 @@ impl CefEngine {
             env: Rc::new(Env {
                 token,
                 download_dir: opts.download_dir,
+                location: opts.location,
                 fps: opts.fps.clamp(1, 60),
                 waker,
                 popups: RefCell::default(),
@@ -172,6 +176,10 @@ impl Engine for CefEngine {
         let (_, shared) = popups.remove(i);
         self.tabs.push(Rc::downgrade(&shared));
         Some(Box::new(CefTab::new(shared)))
+    }
+
+    fn set_permission(&mut self, origin: &str, what: Permission, allowed: Option<bool>) {
+        crate::dialogs::set_permission(origin, what, allowed);
     }
 
     fn pump(&mut self) {

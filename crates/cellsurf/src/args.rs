@@ -30,6 +30,8 @@ pub struct Args {
     pub verbose: bool,
     pub no_js: bool,
     pub no_sandbox: bool,
+    /// From the config file.
+    pub location: Option<(f64, f64)>,
 }
 
 pub const USAGE: &str = "\
@@ -99,6 +101,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         verbose: false,
         no_js: false,
         no_sandbox: false,
+        location: None,
     };
     let mut it = argv.peekable();
     while let Some(arg) = it.next() {

@@ -27,14 +27,6 @@ pub fn notification(origin: &str, title: &str, body: &str) -> String {
     format!("{}: {}", tail(host, 40), truncate(&clean, 200))
 }
 
-/// The user's place in the config file (`latitude, longitude`), as engines
-/// take it.
-pub fn place(s: &str) -> Option<String> {
-    let (lat, lon) = s.split_once(',')?;
-    let (lat, lon): (f64, f64) = (lat.trim().parse().ok()?, lon.trim().parse().ok()?);
-    (lat.abs() <= 90.0 && lon.abs() <= 180.0).then(|| format!("{lat},{lon}"))
-}
-
 /// The user's last click or key in a page, until the page has used it.
 #[derive(Default)]
 pub struct Gesture(Option<Instant>);
@@ -143,14 +135,6 @@ mod tests {
         let n = notification("https://a.example/x", "4;1\x1b]0;x\x07", "two\nlines");
         assert_eq!(n, "a.example: 4;1]0;x two lines");
         assert!(notification("https://a.example", &"x".repeat(9999), "").len() < 300);
-    }
-
-    #[test]
-    fn a_place_is_two_numbers() {
-        assert_eq!(place("52.5, -13.4").as_deref(), Some("52.5,-13.4"));
-        for bad in ["", "52.5", "91,0", "0,181", "a,b", "NaN,0"] {
-            assert_eq!(place(bad), None, "{bad}");
-        }
     }
 
     #[test]

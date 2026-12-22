@@ -1625,11 +1625,10 @@ impl Shell {
         if !allowed {
             return DialogResponse::Cancel;
         }
-        let place = self.config.get("location").and_then(guard::place);
-        if wants.contains(&Permission::Location) && place.is_none() {
-            self.flash("cellsurf doesn't know where you are: set `location = 52.5, 13.4` in the config file to tell sites");
+        if wants.contains(&Permission::Location) && self.config.location().is_none() {
+            self.flash("cellsurf doesn't know where you are: to tell sites, put `location = 52.5, 13.4` in ~/.cellsurf/config");
         }
-        DialogResponse::Accept(place)
+        DialogResponse::Accept(None)
     }
 
     fn dialog_key(&mut self, k: KeyInput) {

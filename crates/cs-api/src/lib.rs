@@ -150,8 +150,7 @@ pub struct DialogRequest {
 
 #[derive(Clone, PartialEq)]
 pub enum DialogResponse {
-    /// OK pressed; for prompts carries the entered text, and for
-    /// [`Permission::Location`] `latitude,longitude` if the user has set one.
+    /// OK pressed; for prompts carries the entered text.
     Accept(Option<String>),
     SignIn {
         user: String,

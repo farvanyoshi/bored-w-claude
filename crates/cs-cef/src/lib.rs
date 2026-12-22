@@ -23,6 +23,7 @@ mod cdp;
 mod client;
 mod dialogs;
 mod engine;
+mod hints;
 mod keys;
 mod sandbox;
 mod tab;
