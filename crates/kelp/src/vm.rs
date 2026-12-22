@@ -414,7 +414,8 @@ pub struct Vm {
     /// Module records (`crate::module`) and the URL → id map.
     pub modules: Vec<crate::module::ModuleRecord>,
     pub module_map: HashMap<String, crate::module::ModuleId>,
-    pub(crate) module_driver: Option<ObjRef>,
+    /// Orders pending async module evaluations.
+    pub(crate) module_async_count: u64,
 }
 
 fn names() -> Names {
@@ -520,7 +521,7 @@ impl Vm {
             regex_cache: crate::fxhash::map(),
             modules: Vec::new(),
             module_map: HashMap::new(),
-            module_driver: None,
+            module_async_count: 0,
         };
         crate::builtins::install(&mut vm);
         vm
