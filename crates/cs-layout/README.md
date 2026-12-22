@@ -12,7 +12,7 @@ of positioned `Fragment`s in CSS px.
 | `src/sticky.rs` | `position: sticky`: layout leaves the box in place, `update` moves it (and what is in it) for the current scroll offsets |
 | `src/multicol.rs` | multi-column layout: the content is laid out as one tall column, then cut where breaks are allowed (`break-*`, `column-fill`, `column-span: all`, `column-rule`, orphans and widows of 2); at most 1,000 columns per row |
 | `src/ellipsis.rs` | `text-overflow: ellipsis` and `-webkit-line-clamp`: hides the end of a laid-out line and adds the "…" |
-| `src/grid.rs` | CSS grid: explicit grid (auto-fill/auto-fit, named lines, areas), placement and auto-placement (row/column, dense), the track sizing algorithm (fixed, %, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()`, spanning items), item and content alignment |
+| `src/grid.rs` | CSS grid: explicit grid (auto-fill/auto-fit, named lines, areas), placement and auto-placement (row/column, dense), the track sizing algorithm (fixed, %, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()`, spanning items), subgrid, item and content alignment |
 | `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
 | `src/table.rs` | tables: grid, column widths, captions outside the border box, the collapsing border model (resolved at box build; known gap: column and column-group borders are ignored) |
 | `src/intrinsic.rs` | min-/max-content widths |
@@ -113,8 +113,17 @@ cell by its table. A sticky inline box that wraps moves line by line.
 shortens the lines that move to the next column, a multi-column box inside
 another one is not cut itself, and an absolutely positioned box is not cut.
 
+**Subgrid.** Its items are placed and sized as the parent's: columns through
+`grid::col_spans`; for rows it is laid out once to measure its items and again
+when the parent's rows are known. Subgrids nested more than 16 deep get their
+own tracks.
+
+**Nested flex boxes and grids** measure an item, then may lay it out again at
+its final size. `block::measure_item` keeps the sizes, so nesting does not
+repeat the work at every level.
+
 **Missing (M9; plan in HANDOFF.md §4.6):**
-- grid: subgrid, baseline alignment (treated as start), grid areas as
+- grid: baseline alignment (treated as start), grid areas as
   containing blocks of absolutely positioned children;
 - the rest of SVG (see above): filters, `textPath`, `foreignObject`.
 

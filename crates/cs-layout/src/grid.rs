@@ -8,27 +8,183 @@
 //! tracks, stretching `auto` tracks), and box alignment of items and of the
 //! grid (`justify-*`/`align-*` `-items`, `-self`, `-content`).
 //!
-//! Not done: subgrid, baseline alignment (treated as start), grid areas as
+//! A `subgrid` axis (Grid 2 §9) takes its tracks from the parent grid. Its
+//! items are sized as items of the parent: `col_spans` collects them for the
+//! columns, and for the rows the subgrid is laid out once to measure them
+//! (`Sub::measured`), then again when the parent's rows are known.
+//!
+//! Not done: baseline alignment (treated as start), grid areas as
 //! containing blocks of absolutely positioned children, and orthogonal
 //! writing modes.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use cs_css::grid::{Breadth, GridLine, GridStyle, TrackSize, MAX_TRACKS};
-use cs_css::style::{Align, Justify, Overflow};
-use cs_css::LpAuto;
+use cs_css::style::{Align, ContainerType, Justify, Overflow};
+use cs_css::{ComputedStyle, LpAuto};
 
 use crate::block::{
-    self, hsum, layout_box, margins, padding, rel_offset, vsum, Constraints, ContentOut, Laid,
-    WidthMode,
+    self, finish_item, hsum, layout_box, margins, measure_item, padding, rel_offset, vsum,
+    Constraints, ContentOut, Laid, WidthMode,
 };
 use crate::boxes::{BlockKind, BoxKind, LBox};
+use crate::fragment::Rect;
 use crate::{intrinsic, Ctx};
 
 /// Lines are clamped to `[LO, HI]` (0 is the first explicit line), which
 /// bounds the implicit grid and the occupancy map.
 const LO: i32 = -1000;
 const HI: i32 = MAX_TRACKS as i32 + 1000;
+
+/// Subgrids nested deeper than this get their own tracks, like a grid that
+/// is not in a grid.
+const MAX_SUBGRID_DEPTH: u32 = 16;
+
+/// A track's start and size, per track.
+type Places = Rc<Vec<(f32, f32)>>;
+
+/// What a subgrid takes from its parent in one axis.
+#[derive(Clone)]
+struct SubAxis {
+    /// The names of the parent's lines, from the subgrid's first to its last.
+    names: Rc<Vec<Vec<String>>>,
+    /// Its tracks in its content box, once the parent has sized them.
+    tracks: Option<Places>,
+}
+
+/// What a subgrid shares with its parent (`Ctx::subgrids`).
+#[derive(Clone, Default)]
+pub(crate) struct Sub {
+    rows: Option<SubAxis>,
+    cols: Option<SubAxis>,
+    /// What its items ask of its rows, while the parent's are not sized.
+    measured: Vec<Span>,
+    depth: u32,
+}
+
+/// Which axes (rows, columns) of `b` ask to be subgrids.
+fn subgrid_axes(b: &LBox) -> (bool, bool) {
+    let g = b.style.grid_style();
+    let sub = |t: &Option<std::sync::Arc<cs_css::grid::TrackList>>| {
+        t.as_ref().is_some_and(|t| t.subgrid.is_some())
+    };
+    if matches!(b.kind, BoxKind::Block(BlockKind::Grid))
+        && b.style.container_type == ContainerType::Normal
+    {
+        (sub(&g.template_rows), sub(&g.template_columns))
+    } else {
+        (false, false)
+    }
+}
+
+/// Margin, border and padding of a subgrid on the (start, end) side.
+fn edges(s: &ComputedStyle, cw: f32, rows: bool) -> (f32, f32) {
+    let (m, p, b) = (margins(s, cw), padding(s, cw), s.border_width);
+    let side = |i: usize| m[i].unwrap_or(0.0) + p[i] + b[i];
+    if rows {
+        (side(0), side(2))
+    } else {
+        (side(3), side(1))
+    }
+}
+
+/// The gap of a subgrid; `None` is `normal`, the parent's gap.
+fn sub_gap(s: &ComputedStyle, rows: bool) -> Option<f32> {
+    let (gap, normal) = if rows {
+        (&s.row_gap, s.row_gap_normal)
+    } else {
+        (&s.column_gap, s.column_gap_normal)
+    };
+    (!normal).then(|| gap.fixed().unwrap_or(0.0).max(0.0))
+}
+
+/// Add what the items `inner` of a subgrid over the tracks `[s, e)` ask of
+/// the parent's tracks: at the subgrid's edges its margin, border and
+/// padding count, elsewhere half the difference between the gaps.
+fn lift(
+    inner: &[Span],
+    (s, e): (usize, usize),
+    (start, end): (f32, f32),
+    d: f32,
+    out: &mut Vec<Span>,
+) {
+    let n = e - s;
+    let grow = |c: Contrib, by: f32| Contrib {
+        minimum: (c.minimum + by).max(0.0),
+        min_content: (c.min_content + by).max(0.0),
+        max_content: (c.max_content + by).max(0.0),
+    };
+    let side = |i: &Span| (if i.s == 0 { start } else { d }) + if i.e == n { end } else { d };
+    out.extend(inner.iter().map(|i| Span {
+        s: s + i.s,
+        e: s + i.e,
+        c: grow(i.c, side(i)),
+    }));
+    // the edges need room without items too
+    let none = Contrib::default();
+    for (at, by) in [
+        (0, if n == 1 { start + end } else { start }),
+        (n - 1, if n == 1 { 0.0 } else { end }),
+    ] {
+        if by > 0.0 {
+            out.push(Span {
+                s: s + at,
+                e: s + at + 1,
+                c: grow(none, by),
+            });
+        }
+    }
+}
+
+/// The parent's tracks `[s, e)` in the content box of a subgrid over them.
+fn sub_tracks(
+    tracks: &[Track],
+    pos: &[f32],
+    (s, e): (usize, usize),
+    (start, end): (f32, f32),
+    gap: Option<f32>,
+) -> Places {
+    // half of what the subgrid's gutter before track `i` has over the parent's
+    let d = |i: usize| match gap {
+        Some(g) => (g - (pos[i] - pos[i - 1] - tracks[i - 1].base)) / 2.0,
+        None => 0.0,
+    };
+    let origin = pos[s] + start;
+    Rc::new(
+        (s..e)
+            .map(|i| {
+                let a = pos[i] + if i == s { start } else { d(i) };
+                let b = pos[i] + tracks[i].base - if i + 1 == e { end } else { d(i + 1) };
+                (a - origin, (b - a).max(0.0))
+            })
+            .collect(),
+    )
+}
+
+/// Tell `b` where its tracks are.
+fn set_sub_tracks(ctx: &Ctx, b: &LBox, rows: bool, places: Places) {
+    if let Some(sub) = ctx.subgrids.borrow_mut().get_mut(&(b as *const LBox)) {
+        let ax = if rows { &mut sub.rows } else { &mut sub.cols };
+        if let Some(ax) = ax {
+            ax.tracks = Some(places);
+        }
+    }
+}
+
+/// What the parent decided for a grid's columns: part of what its size
+/// depends on (`measure_item`).
+fn stamp(places: &Places) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (a, b) in places.iter() {
+        (a.to_bits(), b.to_bits()).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The names of each line that has any.
+type Names = HashMap<i32, Vec<String>>;
 
 /// One axis of the explicit grid.
 struct Axis {
@@ -46,6 +202,28 @@ struct Axis {
 impl Axis {
     fn count(&self) -> i32 {
         self.explicit.len() as i32
+    }
+
+    /// The names of each line.
+    fn by_line(&self) -> Names {
+        let mut out = Names::new();
+        for (name, lines) in &self.names {
+            for &l in lines {
+                out.entry(l).or_default().push(name.clone());
+            }
+        }
+        out
+    }
+
+    /// The lines `s..=e` for a subgrid. `by_line` keeps the names per line
+    /// between calls.
+    fn part(&self, by_line: &mut Option<Names>, s: i32, e: i32) -> SubAxis {
+        let at = by_line.get_or_insert_with(|| self.by_line());
+        let names = (s..=e).map(|i| at.get(&i).cloned().unwrap_or_default());
+        SubAxis {
+            names: Rc::new(names.collect()),
+            tracks: None,
+        }
     }
 
     /// The sizing function of track `i` (negative: before the explicit grid).
@@ -97,18 +275,30 @@ fn repeat_count(list: &cs_css::grid::TrackList, avail: Option<f32>, gap: f32) ->
 }
 
 /// Build one axis. `areas` gives the number of tracks and the line names
-/// `grid-template-areas` defines in this axis.
+/// `grid-template-areas` defines in this axis, `sub` the lines of the parent
+/// grid when this axis is a subgrid.
 fn axis(
     list: Option<&cs_css::grid::TrackList>,
     auto: Option<&Vec<TrackSize>>,
     areas: Option<(usize, Vec<(&String, usize, usize)>)>,
     avail: Option<f32>,
     gap: f32,
+    sub: Option<&SubAxis>,
 ) -> Axis {
     let mut explicit = Vec::new();
     let mut names: HashMap<String, Vec<i32>> = HashMap::new();
     let mut fit = None;
-    if let Some(l) = list {
+    if let Some(sub) = sub {
+        let lines = sub.names.len();
+        explicit = vec![TrackSize::auto(); lines - 1];
+        let own = list.and_then(|l| l.subgrid.as_ref());
+        let own = own.map(|l| l.expand(lines)).unwrap_or_default();
+        for (i, ns) in own.iter().enumerate().chain(sub.names.iter().enumerate()) {
+            for s in ns {
+                names.entry(s.clone()).or_default().push(i as i32);
+            }
+        }
+    } else if let Some(l) = list {
         let n = repeat_count(l, avail, gap);
         let (tracks, nm) = l.expand(n);
         if let Some(a) = &l.auto {
@@ -129,6 +319,7 @@ fn axis(
     };
     if let Some((count, lines)) = areas {
         let tmpl = explicit.len();
+        let count = if sub.is_some() { tmpl } else { count };
         for i in tmpl..count {
             explicit.push(auto[(i - tmpl) % auto.len()].clone());
         }
@@ -136,11 +327,11 @@ fn axis(
             names
                 .entry(format!("{name}-start"))
                 .or_default()
-                .push(s as i32);
+                .push(if sub.is_some() { s.min(count) } else { s } as i32);
             names
                 .entry(format!("{name}-end"))
                 .or_default()
-                .push(e as i32);
+                .push(if sub.is_some() { e.min(count) } else { e } as i32);
         }
     }
     for v in names.values_mut() {
@@ -162,6 +353,19 @@ enum Pos {
     Def(i32, i32),
     /// Auto position spanning this many tracks.
     Auto(i32),
+}
+
+impl Pos {
+    /// Kept inside the first `n` tracks.
+    fn within(self, n: i32) -> Pos {
+        match self {
+            Pos::Def(s, e) => {
+                let s = s.clamp(0, n - 1);
+                Pos::Def(s, e.clamp(s + 1, n))
+            }
+            Pos::Auto(k) => Pos::Auto(k.min(n)),
+        }
+    }
 }
 
 /// The `n`th line named `name` (1-based; negative counts from the end).
@@ -564,6 +768,7 @@ fn distribute(
 
 /// An item as the sizing algorithm sees it: tracks `[s, e)` and its
 /// contributions.
+#[derive(Clone, Copy)]
 struct Span {
     s: usize,
     e: usize,
@@ -909,6 +1114,8 @@ struct Grid<'a> {
     items: Vec<Item<'a>>,
     rows: Vec<Track>,
     cols: Vec<Track>,
+    /// Set when this grid is itself a subgrid.
+    sub: Sub,
 }
 
 fn self_align(container: Align, own: Align) -> Align {
@@ -921,7 +1128,11 @@ fn self_align(container: Align, own: Align) -> Align {
 
 /// Place the items and set up the tracks. `w`/`h` are the definite
 /// content sizes, if known (for auto repetitions and percentages).
-fn build<'a>(b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a> {
+/// Items that are subgrids are entered in `ctx.subgrids`.
+fn build<'a>(ctx: &Ctx, b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a> {
+    let sub = ctx.subgrids.borrow().get(&(b as *const LBox)).cloned();
+    let mut sub = sub.unwrap_or_default();
+    sub.measured = Vec::new();
     let s = &b.style;
     let g: &GridStyle = s.grid_style();
     let cgap = s.column_gap.resolve(w.unwrap_or(0.0)).max(0.0);
@@ -942,6 +1153,7 @@ fn build<'a>(b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a> {
         area_lines(true),
         h,
         rgap,
+        sub.rows.as_ref(),
     );
     let cax = axis(
         g.template_columns.as_deref(),
@@ -949,6 +1161,7 @@ fn build<'a>(b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a> {
         area_lines(false),
         w,
         cgap,
+        sub.cols.as_ref(),
     );
     let mut kids: Vec<&'a LBox> = b
         .children
@@ -956,12 +1169,23 @@ fn build<'a>(b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a> {
         .filter(|c| !c.is_abs() && !matches!(c.kind, BoxKind::Text(..) | BoxKind::LineBreak))
         .collect();
     kids.sort_by_key(|c| c.style.order);
+    let nested = |c: &LBox| match subgrid_axes(c) {
+        _ if sub.depth >= MAX_SUBGRID_DEPTH => (false, false),
+        axes => axes,
+    };
     let pos: Vec<(Pos, Pos)> = kids
         .iter()
         .map(|c| {
             let ig = c.style.grid_style();
-            let r = resolve(&ig.row_start, &ig.row_end, &rax);
-            let cc = resolve(&ig.column_start, &ig.column_end, &cax);
+            let mut r = resolve(&ig.row_start, &ig.row_end, &rax);
+            let mut cc = resolve(&ig.column_start, &ig.column_end, &cax);
+            // a subgrid has no implicit tracks
+            if sub.rows.is_some() {
+                r = r.within(rax.count());
+            }
+            if sub.cols.is_some() {
+                cc = cc.within(cax.count());
+            }
             if g.flow_column {
                 (cc, r)
             } else {
@@ -982,6 +1206,19 @@ fn build<'a>(b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a> {
             } else {
                 (a, b, c, d)
             }
+        })
+        .map(|(a, b, c, d)| {
+            let fit = |on: bool, s: i32, e: i32, n: i32| {
+                if on {
+                    let s = s.min(n - (e - s)).max(0);
+                    (s, e.clamp(s + 1, n))
+                } else {
+                    (s, e)
+                }
+            };
+            let r = fit(sub.rows.is_some(), a, b, rax.count());
+            let c = fit(sub.cols.is_some(), c, d, cax.count());
+            (r.0, r.1, c.0, c.1)
         })
         .collect();
     let (mut r_lo, mut r_hi, mut c_lo, mut c_hi) = (0, rax.count(), 0, cax.count());
@@ -1011,6 +1248,22 @@ fn build<'a>(b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a> {
             }
         }
     }
+    let (mut row_names, mut col_names) = (None, None);
+    for (b, &(r0, r1, c0, c1)) in kids.iter().zip(&placed) {
+        let (sr, sc) = nested(b);
+        let entry = Sub {
+            rows: sr.then(|| rax.part(&mut row_names, r0, r1)),
+            cols: sc.then(|| cax.part(&mut col_names, c0, c1)),
+            measured: Vec::new(),
+            depth: sub.depth + 1,
+        };
+        let key = *b as *const LBox;
+        if sr || sc {
+            ctx.subgrids.borrow_mut().insert(key, entry);
+        } else {
+            ctx.subgrids.borrow_mut().remove(&key);
+        }
+    }
     let items = kids
         .into_iter()
         .zip(placed)
@@ -1020,7 +1273,48 @@ fn build<'a>(b: &'a LBox, w: Option<f32>, h: Option<f32>) -> Grid<'a> {
             c: ((c0 - c_lo) as usize, (c1 - c_lo) as usize),
         })
         .collect();
-    Grid { items, rows, cols }
+    Grid {
+        items,
+        rows,
+        cols,
+        sub,
+    }
+}
+
+/// What the items of `g` ask of its columns, with those of its subgrids.
+fn col_spans<'a>(ctx: &Ctx<'a>, g: &Grid<'a>, gap: f32) -> Vec<Span> {
+    let mut out = Vec::with_capacity(g.items.len());
+    for it in &g.items {
+        if ctx.sub(it.b).is_some_and(|s| s.cols.is_some()) {
+            let s = &it.b.style;
+            let own = sub_gap(s, false).unwrap_or(gap);
+            let inner = col_spans(ctx, &build(ctx, it.b, None, None), own);
+            lift(
+                &inner,
+                it.c,
+                edges(s, 0.0, false),
+                (own - gap) / 2.0,
+                &mut out,
+            );
+        } else {
+            out.push(Span {
+                s: it.c.0,
+                e: it.c.1,
+                c: col_contrib(ctx, it.b),
+            });
+        }
+    }
+    out
+}
+
+impl Ctx<'_> {
+    fn sub(&self, b: &LBox) -> Option<Sub> {
+        let subs = self.subgrids.borrow();
+        if subs.is_empty() {
+            return None;
+        }
+        subs.get(&(b as *const LBox)).cloned()
+    }
 }
 
 /// Column-axis contributions of an item (margin box).
@@ -1097,114 +1391,146 @@ fn height_sensitive(b: &LBox) -> bool {
             .any(|c| matches!(&c.style.height, LpAuto::Lp(l) if l.is_pct()))
 }
 
-/// Lay out a grid container's content box, `cw` wide (and `ch` tall when
-/// definite).
-pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> ContentOut {
-    let s = &b.style;
-    let mut out = ContentOut {
-        empty: true,
-        ..Default::default()
-    };
-    for c in &b.children {
-        if c.is_abs() {
-            out.children
-                .push(ctx.defer_abs(c, ctx.nearest_positioned(), 0.0, 0.0));
-        }
-    }
-    let mut g = build(b, Some(cw), ch);
-    let cgap = s.column_gap.resolve(cw).max(0.0);
-    let rgap = s.row_gap.resolve(ch.unwrap_or(0.0)).max(0.0);
-    let stretchy = |j: Justify| matches!(j, Justify::Normal | Justify::Stretch);
+/// Where an item goes in its columns.
+struct Placed {
+    x: f32,
+    aw: f32,
+    m: [Option<f32>; 4],
+    stretch_h: bool,
+    al: Align,
+    /// The rows are a subgrid.
+    sub_rows: bool,
+}
 
-    // columns
-    let spans: Vec<Span> = g
-        .items
-        .iter()
-        .map(|it| Span {
-            s: it.c.0,
-            e: it.c.1,
-            c: col_contrib(ctx, it.b),
-        })
-        .collect();
-    size_tracks(
-        &mut g.cols,
-        &spans,
-        Some(cw),
-        cgap,
-        Mode::Layout,
-        stretchy(s.justify_content),
-    );
-    let xs = positions(&g.cols, cgap, Some(cw), s.justify_content);
-
-    // lay each item out at its column area width
-    struct Placed {
-        laid: Laid,
-        x: f32,
-        aw: f32,
-        m: [Option<f32>; 4],
-        stretch_h: bool,
-        al: Align,
-    }
+/// The first layout of the items, which finds their heights. Its frames are
+/// kept small, like those of `layout`: they are on the stack once per level
+/// of nested grids.
+#[inline(never)]
+fn measure_items<'a>(
+    ctx: &Ctx<'a>,
+    s: &ComputedStyle,
+    g: &Grid<'a>,
+    xs: &[f32],
+) -> (Vec<Laid>, Vec<Placed>) {
     let mut placed: Vec<Placed> = Vec::with_capacity(g.items.len());
+    let mut laid: Vec<Laid> = Vec::with_capacity(g.items.len());
     for it in &g.items {
-        let cs = &it.b.style;
-        let (x, aw) = extent(&g.cols, &xs, it.c.0, it.c.1);
-        let m = margins(cs, aw);
-        let pbh = hsum(&padding(cs, aw)) + hsum(&cs.border_width);
-        let replaced = it.b.is_replaced();
-        let js = match self_align(s.justify_items, cs.justify_self) {
-            Align::Normal | Align::Auto if replaced => Align::Start,
-            Align::Normal | Align::Auto => Align::Stretch,
-            a => a,
-        };
-        let al = match self_align(s.align_items, cs.align_self) {
-            Align::Normal | Align::Auto if replaced => Align::Start,
-            Align::Normal | Align::Auto => Align::Stretch,
-            a => a,
-        };
-        let mode = if js == Align::Stretch && cs.width.is_auto() && m[1].is_some() && m[3].is_some()
-        {
-            let avail = (aw - m[1].unwrap_or(0.0) - m[3].unwrap_or(0.0) - pbh).max(0.0);
-            WidthMode::Exact(block::clamp_width(cs, avail, Some(aw), pbh) + pbh)
+        let (cons, seal, sub_rows) = item_constraints(ctx, s, it, &g.cols, xs);
+        laid.push(if sub_rows {
+            layout_box(ctx, it.b, &cons, None, false)
         } else {
-            WidthMode::Shrink(aw)
-        };
-        let mut cons = Constraints::new(aw, None, mode);
-        cons.bfc_root = true;
-        let laid = layout_box(ctx, it.b, &cons, None, false);
-        let w = laid.frag.rect.w;
-        let ml = m[3].unwrap_or(0.0);
-        let mr = m[1].unwrap_or(0.0);
-        let x_in = match (m[3], m[1]) {
-            (None, None) => ((aw - w) / 2.0).max(0.0),
-            (None, Some(mr)) => aw - w - mr,
-            (Some(ml), None) => ml,
-            (Some(_), Some(_)) => match js {
-                Align::End => aw - w - mr,
-                Align::Center => ml + (aw - w - ml - mr) / 2.0,
-                _ => ml,
-            },
-        };
-        let stretch_h =
-            al == Align::Stretch && cs.height.is_auto() && m[0].is_some() && m[2].is_some();
-        placed.push(Placed {
-            laid,
-            x: x + x_in,
-            aw,
-            m,
-            stretch_h,
-            al,
+            measure_item(ctx, it.b, cons, seal)
         });
+        let w = laid[laid.len() - 1].frag.rect.w;
+        placed.push(place_across(s, it, &g.cols, xs, w, sub_rows));
     }
+    (laid, placed)
+}
 
-    // rows
-    let rspans: Vec<Span> = g
-        .items
-        .iter()
-        .zip(&placed)
-        .map(|(it, p)| {
+/// How to lay out an item in its columns, what the size also depends on (see
+/// `measure_item`), and whether its rows are a subgrid.
+#[inline(never)]
+fn item_constraints(
+    ctx: &Ctx,
+    s: &ComputedStyle,
+    it: &Item,
+    cols: &[Track],
+    xs: &[f32],
+) -> (Constraints, u64, bool) {
+    let cs = &it.b.style;
+    let (_, aw) = extent(cols, xs, it.c.0, it.c.1);
+    let m = margins(cs, aw);
+    let pbh = hsum(&padding(cs, aw)) + hsum(&cs.border_width);
+    let sub = ctx.sub(it.b);
+    let (sub_rows, sub_cols) = sub.map_or((false, false), |s| (s.rows.is_some(), s.cols.is_some()));
+    let mut seal = 0;
+    if sub_cols {
+        let at = sub_tracks(cols, xs, it.c, edges(cs, aw, false), sub_gap(cs, false));
+        seal = stamp(&at);
+        set_sub_tracks(ctx, it.b, false, at);
+    }
+    let (js, _) = item_align(s, it.b);
+    let mode = if sub_cols {
+        // always as wide as its tracks
+        let m = m[1].unwrap_or(0.0) + m[3].unwrap_or(0.0);
+        WidthMode::Exact((aw - m).max(pbh))
+    } else if js == Align::Stretch && cs.width.is_auto() && m[1].is_some() && m[3].is_some() {
+        let avail = (aw - m[1].unwrap_or(0.0) - m[3].unwrap_or(0.0) - pbh).max(0.0);
+        WidthMode::Exact(block::clamp_width(cs, avail, Some(aw), pbh) + pbh)
+    } else {
+        WidthMode::Shrink(aw)
+    };
+    let mut cons = Constraints::new(aw, None, mode);
+    cons.bfc_root = true;
+    (cons, seal, sub_rows)
+}
+
+/// The used (`justify-self`, `align-self`) of an item.
+fn item_align(s: &ComputedStyle, b: &LBox) -> (Align, Align) {
+    let (cs, replaced) = (&b.style, b.is_replaced());
+    let used = |container: Align, own: Align| match self_align(container, own) {
+        Align::Normal | Align::Auto if replaced => Align::Start,
+        Align::Normal | Align::Auto => Align::Stretch,
+        a => a,
+    };
+    (
+        used(s.justify_items, cs.justify_self),
+        used(s.align_items, cs.align_self),
+    )
+}
+
+/// Position a measured item in its columns.
+#[inline(never)]
+fn place_across(
+    s: &ComputedStyle,
+    it: &Item,
+    cols: &[Track],
+    xs: &[f32],
+    w: f32,
+    sub_rows: bool,
+) -> Placed {
+    let cs = &it.b.style;
+    let (x, aw) = extent(cols, xs, it.c.0, it.c.1);
+    let m = margins(cs, aw);
+    let (js, al) = item_align(s, it.b);
+    let ml = m[3].unwrap_or(0.0);
+    let mr = m[1].unwrap_or(0.0);
+    let x_in = match (m[3], m[1]) {
+        (None, None) => ((aw - w) / 2.0).max(0.0),
+        (None, Some(mr)) => aw - w - mr,
+        (Some(ml), None) => ml,
+        (Some(_), Some(_)) => match js {
+            Align::End => aw - w - mr,
+            Align::Center => ml + (aw - w - ml - mr) / 2.0,
+            _ => ml,
+        },
+    };
+    let stretch_h = al == Align::Stretch && cs.height.is_auto() && m[0].is_some() && m[2].is_some();
+    Placed {
+        x: x + x_in,
+        aw,
+        m,
+        stretch_h,
+        al,
+        sub_rows,
+    }
+}
+
+/// What the items ask of the rows.
+#[inline(never)]
+fn row_spans(ctx: &Ctx, g: &Grid, laid: &[Laid], placed: &[Placed], rgap: f32) -> Vec<Span> {
+    let mut rspans: Vec<Span> = Vec::with_capacity(g.items.len());
+    for ((it, l), p) in g.items.iter().zip(laid).zip(placed) {
+        if p.sub_rows {
+            let inner = ctx.sub(it.b).map(|s| s.measured).unwrap_or_default();
             let cs = &it.b.style;
-            let h = p.laid.frag.rect.h + p.m[0].unwrap_or(0.0) + p.m[2].unwrap_or(0.0);
+            let d = sub_gap(cs, true).map_or(0.0, |own| (own - rgap) / 2.0);
+            lift(&inner, it.r, edges(cs, p.aw, true), d, &mut rspans);
+            continue;
+        }
+        rspans.push({
+            let cs = &it.b.style;
+            let h = l.frag.rect.h + p.m[0].unwrap_or(0.0) + p.m[2].unwrap_or(0.0);
             let minimum = if cs.height.is_auto() && cs.overflow_y != Overflow::Visible {
                 let pbv = vsum(&padding(cs, p.aw)) + vsum(&cs.border_width);
                 pbv + p.m[0].unwrap_or(0.0) + p.m[2].unwrap_or(0.0)
@@ -1220,50 +1546,173 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -
                     max_content: h,
                 },
             }
-        })
-        .collect();
+        });
+    }
+    rspans
+}
+
+/// Lay out again the items whose layout depends on the rows.
+#[inline(never)]
+fn finish_items<'a>(ctx: &Ctx<'a>, g: &Grid<'a>, ys: &[f32], placed: &[Placed], laid: &mut [Laid]) {
+    for ((it, l), p) in g.items.iter().zip(laid).zip(placed) {
+        if let Some(c) = final_constraints(ctx, it, p, &mut l.frag.rect, &g.rows, ys) {
+            *l = layout_box(ctx, it.b, &c, None, false);
+        }
+        finish_item(ctx, it.b, l);
+    }
+}
+
+/// Whether, and how, to lay out an item again now that the rows are known.
+#[inline(never)]
+fn final_constraints(
+    ctx: &Ctx,
+    it: &Item,
+    p: &Placed,
+    rect: &mut Rect,
+    rows: &[Track],
+    ys: &[f32],
+) -> Option<Constraints> {
+    let cs = &it.b.style;
+    let (_, ah) = extent(rows, ys, it.r.0, it.r.1);
+    let m = p.m[0].unwrap_or(0.0) + p.m[2].unwrap_or(0.0);
+    let mut c = Constraints::new(p.aw, Some(ah), WidthMode::Exact(rect.w));
+    c.bfc_root = true;
+    if p.sub_rows {
+        let at = sub_tracks(rows, ys, it.r, edges(cs, p.aw, true), sub_gap(cs, true));
+        set_sub_tracks(ctx, it.b, true, at);
+        c.height = Some((ah - m).max(0.0));
+        return Some(c);
+    }
+    if p.stretch_h {
+        let pbv = vsum(&padding(cs, p.aw)) + vsum(&cs.border_width);
+        let target = block::clamp_height(cs, (ah - m - pbv).max(0.0), Some(ah), pbv) + pbv;
+        if (target - rect.h).abs() <= 0.01 {
+            return None;
+        }
+        if !height_sensitive(it.b) {
+            rect.h = target;
+            return None;
+        }
+        c.height = Some(target);
+        return Some(c);
+    }
+    // percentages inside now have a definite area to resolve against
+    height_sensitive(it.b).then_some(c)
+}
+
+/// Lay out a grid container's content box, `cw` wide (and `ch` tall when
+/// definite). The steps are functions of their own to keep small what stays
+/// on the stack while the items are laid out.
+pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> ContentOut {
+    let (mut g, xs) = size_columns(ctx, b, cw, ch);
+    let (mut laid, placed) = measure_items(ctx, &b.style, &g, &xs);
+    let Some(ys) = size_rows(ctx, b, &mut g, &laid, &placed, ch) else {
+        // the parent sizes the rows, then lays this subgrid out again
+        return ContentOut::default();
+    };
+    finish_items(ctx, &g, &ys, &placed, &mut laid);
+    place_down(ctx, b, &g, &ys, laid, &placed, ch)
+}
+
+/// The tracks a subgrid was given: sets their sizes, returns their starts.
+fn given(tracks: &mut [Track], at: &Places) -> Vec<f32> {
+    for (t, p) in tracks.iter_mut().zip(at.iter()) {
+        t.base = p.1;
+    }
+    at.iter().map(|p| p.0).collect()
+}
+
+fn stretchy(j: Justify) -> bool {
+    matches!(j, Justify::Normal | Justify::Stretch)
+}
+
+/// Place the items and size the columns. Returns where the columns start.
+#[inline(never)]
+fn size_columns<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> (Grid<'a>, Vec<f32>) {
+    let s = &b.style;
+    let mut g = build(ctx, b, Some(cw), ch);
+    let gap = s.column_gap.resolve(cw).max(0.0);
+    let xs = match g.sub.cols.as_ref().and_then(|c| c.tracks.clone()) {
+        Some(at) => given(&mut g.cols, &at),
+        None => {
+            let spans = col_spans(ctx, &g, gap);
+            size_tracks(
+                &mut g.cols,
+                &spans,
+                Some(cw),
+                gap,
+                Mode::Layout,
+                stretchy(s.justify_content),
+            );
+            positions(&g.cols, gap, Some(cw), s.justify_content)
+        }
+    };
+    (g, xs)
+}
+
+/// Size the rows from the measured items. Returns where they start, or
+/// `None` when the parent is to size them (what the items ask is kept).
+#[inline(never)]
+fn size_rows(
+    ctx: &Ctx,
+    b: &LBox,
+    g: &mut Grid,
+    laid: &[Laid],
+    placed: &[Placed],
+    ch: Option<f32>,
+) -> Option<Vec<f32>> {
+    let s = &b.style;
+    let gap = s.row_gap.resolve(ch.unwrap_or(0.0)).max(0.0);
+    let spans = row_spans(ctx, g, laid, placed, gap);
+    if let Some(sub) = &g.sub.rows {
+        if let Some(at) = &sub.tracks {
+            return Some(given(&mut g.rows, at));
+        }
+        if let Some(s) = ctx.subgrids.borrow_mut().get_mut(&(b as *const LBox)) {
+            s.measured = spans;
+        }
+        return None;
+    }
     size_tracks(
         &mut g.rows,
-        &rspans,
+        &spans,
         ch,
-        rgap,
+        gap,
         Mode::Layout,
         stretchy(s.align_content),
     );
-    let ys = positions(&g.rows, rgap, ch, s.align_content);
+    Some(positions(&g.rows, gap, ch, s.align_content))
+}
+
+/// The final positions, with the block-axis alignment.
+#[inline(never)]
+fn place_down<'a>(
+    ctx: &Ctx<'a>,
+    b: &'a LBox,
+    g: &Grid<'a>,
+    ys: &[f32],
+    laid: Vec<Laid>,
+    placed: &[Placed],
+    ch: Option<f32>,
+) -> ContentOut {
+    let mut out = ContentOut {
+        empty: true,
+        ..Default::default()
+    };
+    for c in &b.children {
+        if c.is_abs() {
+            out.children
+                .push(ctx.defer_abs(c, ctx.nearest_positioned(), 0.0, 0.0));
+        }
+    }
+    let gap = b.style.row_gap.resolve(ch.unwrap_or(0.0)).max(0.0);
     let live_rows = g.rows.iter().filter(|t| !t.collapsed).count();
     let rows_total =
-        g.rows.iter().map(|t| t.base).sum::<f32>() + rgap * live_rows.saturating_sub(1) as f32;
-
-    // final positions, stretching and block-axis alignment
+        g.rows.iter().map(|t| t.base).sum::<f32>() + gap * live_rows.saturating_sub(1) as f32;
     let mut first_baseline: Option<(usize, usize, f32)> = None;
-    for (it, p) in g.items.iter().zip(placed) {
+    for ((it, laid), p) in g.items.iter().zip(laid).zip(placed) {
         let cs = &it.b.style;
-        let (y, ah) = extent(&g.rows, &ys, it.r.0, it.r.1);
-        let mut laid = p.laid;
-        let mt = p.m[0].unwrap_or(0.0);
-        let mb = p.m[2].unwrap_or(0.0);
-        if p.stretch_h {
-            let pbv = vsum(&padding(cs, p.aw)) + vsum(&cs.border_width);
-            let target =
-                block::clamp_height(cs, (ah - mt - mb - pbv).max(0.0), Some(ah), pbv) + pbv;
-            if (target - laid.frag.rect.h).abs() > 0.01 {
-                if height_sensitive(it.b) {
-                    let mut c =
-                        Constraints::new(p.aw, Some(ah), WidthMode::Exact(laid.frag.rect.w));
-                    c.bfc_root = true;
-                    c.height = Some(target);
-                    laid = layout_box(ctx, it.b, &c, None, false);
-                } else {
-                    laid.frag.rect.h = target;
-                }
-            }
-        } else if height_sensitive(it.b) {
-            // percentages inside now have a definite area to resolve against
-            let mut c = Constraints::new(p.aw, Some(ah), WidthMode::Exact(laid.frag.rect.w));
-            c.bfc_root = true;
-            laid = layout_box(ctx, it.b, &c, None, false);
-        }
+        let (y, ah) = extent(&g.rows, ys, it.r.0, it.r.1);
         let h = laid.frag.rect.h;
         let y_in = match (p.m[0], p.m[2]) {
             (None, None) => ((ah - h) / 2.0).max(0.0),
@@ -1297,17 +1746,9 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -
 /// (min-content, max-content) content width of a grid container.
 pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let s = &b.style;
-    let g = build(b, None, None);
+    let g = build(ctx, b, None, None);
     let gap = s.column_gap.fixed().unwrap_or(0.0).max(0.0);
-    let spans: Vec<Span> = g
-        .items
-        .iter()
-        .map(|it| Span {
-            s: it.c.0,
-            e: it.c.1,
-            c: col_contrib(ctx, it.b),
-        })
-        .collect();
+    let spans = col_spans(ctx, &g, gap);
     let total = |tracks: &[Track]| {
         let live = tracks.iter().filter(|t| !t.collapsed).count();
         tracks.iter().map(|t| t.base).sum::<f32>() + gap * live.saturating_sub(1) as f32

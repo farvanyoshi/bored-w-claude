@@ -1,6 +1,6 @@
 # Golden screenshot tests
 
-48 small self-contained pages (`NAME.html`) and the PNG the native engine
+49 small self-contained pages (`NAME.html`) and the PNG the native engine
 must render for each (`NAME.png`). No network, no clock, no outside files:
 images are under `img/`, fonts under `fonts/`, the stylesheet is `base.css` (DejaVu Sans 14px/18px,
 no caret, no animation).
@@ -11,6 +11,7 @@ no caret, no animation).
 | `floats`, `float-clear`, `positioned`, `sticky`, `opacity-zindex`, `overflow-scroll` | floats, clearing, positioning, sticky boxes in scrolled pages and boxes, stacking, scroll bars and scroll offsets |
 | `line-clamp` | `-webkit-line-clamp` and `text-overflow: ellipsis` |
 | `multicol` | multi-column layout: balancing, rules, spanning headings, breaks, a split box |
+| `subgrid` | rows and columns shared with the parent grid |
 | `flex-*`, `grid-*`, `table-*` | flex rows, wrapping and columns; grid tracks, spans and areas; tables, spans, fixed layout |
 | `transforms`, `gradients`, `borders`, `border-radius`, `backgrounds` | transforms, linear/radial/conic gradients, border styles, radii, background images |
 | `box-shadow`, `text-shadow`, `outline` | offset, blurred, spread, inset and stacked shadows; hard and blurred text shadows; outline styles and offsets |

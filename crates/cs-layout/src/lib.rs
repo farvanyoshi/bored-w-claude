@@ -264,6 +264,10 @@ pub(crate) struct Ctx<'a> {
     /// The width of the multi-column container whose block formatting
     /// context is being laid out (`column-span: all` boxes take it).
     pub span_w: Cell<Option<f32>>,
+    /// Sizes of flex and grid items measured before (`measure_item`).
+    pub measured: RefCell<HashMap<block::MeasureKey, block::Measured>>,
+    /// What the subgrids in the grids being laid out take from their parent.
+    pub subgrids: RefCell<HashMap<*const LBox, grid::Sub>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -365,6 +369,8 @@ pub fn layout(
         next_id: Cell::new(0),
         lines: Cell::new(0),
         span_w: Cell::new(None),
+        measured: RefCell::new(HashMap::new()),
+        subgrids: RefCell::new(HashMap::new()),
     };
     let mut root = block::layout_root(&ctx, &root_box);
     absolutize(&mut root, 0.0, 0.0);

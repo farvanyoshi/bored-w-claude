@@ -305,6 +305,7 @@ pub(crate) enum WidthMode {
     Exact(f32),
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Constraints {
     /// Containing block width (percentage basis).
     pub cb_w: f32,
@@ -341,6 +342,77 @@ pub(crate) struct Laid {
     /// Baselines relative to the border-box top.
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// Set by `measure_item` when `frag` has only a size: the constraints to
+    /// lay the box out with (see `finish_item`).
+    pub again: Option<Constraints>,
+}
+
+/// What `measure_item` keeps: the constraints and the box's identity, and
+/// what came out, without fragments.
+pub(crate) type MeasureKey = (*const LBox, u64, [u32; 6]);
+pub(crate) type Measured = (f32, f32, [f32; 4], Option<f32>, Option<f32>);
+
+/// Lay out a flex or grid item to learn its size. Containers do this before
+/// they lay the item out again at its final size, so nested ones would
+/// repeat the work at every level: the second time the same item is
+/// measured with the same constraints, only the sizes are returned.
+/// `stamp` stands for anything else the result depends on.
+pub(crate) fn measure_item<'a>(ctx: &Ctx<'a>, b: &'a LBox, c: Constraints, stamp: u64) -> Laid {
+    if b.children.is_empty() {
+        return layout_box(ctx, b, &c, None, false);
+    }
+    let key = measure_key(b, &c, stamp);
+    let seen = ctx.measured.borrow().get(&key).copied();
+    if let Some(v) = seen {
+        return measured(b, &c, v);
+    }
+    let l = layout_box(ctx, b, &c, None, false);
+    let r = l.frag.rect;
+    let v = (r.w, r.h, l.margin, l.first_baseline, l.last_baseline);
+    ctx.measured.borrow_mut().insert(key, v);
+    l
+}
+
+fn measure_key(b: &LBox, c: &Constraints, stamp: u64) -> MeasureKey {
+    let (mode, w) = match c.width {
+        WidthMode::Fill(w) => (0, w),
+        WidthMode::Shrink(w) => (1, w),
+        WidthMode::Exact(w) => (2, w),
+    };
+    let opt = |v: Option<f32>| v.unwrap_or(f32::NAN).to_bits();
+    let size = [
+        c.cb_w.to_bits(),
+        opt(c.cb_h),
+        mode,
+        w.to_bits(),
+        opt(c.height),
+        c.bfc_root as u32,
+    ];
+    (b, stamp, size)
+}
+
+#[inline(never)]
+fn measured(b: &LBox, c: &Constraints, v: Measured) -> Laid {
+    let (w, h, margin, first_baseline, last_baseline) = v;
+    let r = Rect::new(0.0, 0.0, w, h);
+    Laid {
+        frag: Fragment::new(b.node, b.style.clone(), FragKind::Box, r),
+        margin,
+        mb_out: Margin::default(),
+        collapsed_through: false,
+        first_baseline,
+        last_baseline,
+        again: Some(*c),
+    }
+}
+
+/// Give a measured item that keeps its size its content.
+pub(crate) fn finish_item<'a>(ctx: &Ctx<'a>, b: &'a LBox, laid: &mut Laid) {
+    if let Some(c) = laid.again.take() {
+        let rect = laid.frag.rect;
+        *laid = layout_box(ctx, b, &c, None, false);
+        laid.frag.rect = rect;
+    }
 }
 
 impl Laid {
@@ -728,6 +800,7 @@ pub(crate) fn layout_box<'a>(
         collapsed_through,
         first_baseline: out.first_baseline.map(|v| v + content_y + out.caps_top),
         last_baseline: out.last_baseline.map(|v| v + content_y + out.caps_top),
+        again: None,
     }
 }
 
