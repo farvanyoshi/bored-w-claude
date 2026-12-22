@@ -189,6 +189,12 @@ impl Sandbox {
         }
     }
 
+    /// The sandbox of a page in a frame with this `sandbox` attribute, in
+    /// a page that is in `outer`.
+    pub fn of_frame(attr: Option<&str>, outer: Sandbox) -> Sandbox {
+        attr.map(Sandbox::parse).unwrap_or_default().and(outer)
+    }
+
     /// Only what both allow.
     pub fn and(self, o: Sandbox) -> Sandbox {
         Sandbox {

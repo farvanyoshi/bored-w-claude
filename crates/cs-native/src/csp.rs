@@ -56,10 +56,12 @@ impl Csp {
         })
     }
 
-    /// May the page (of origin `page`) show `url` in a frame?
-    pub fn allows_frame(&self, page: &Origin, url: &Url) -> bool {
+    /// May the page (of origin `page`) show `url` in a frame? Where a
+    /// redirect led there (`redirected`), the paths of sources don't count,
+    /// so that a page can't learn from it where another site redirects.
+    pub fn allows_frame(&self, page: &Origin, url: &Url, redirected: bool) -> bool {
         self.values(&["frame-src", "child-src", "default-src"])
-            .all(|list| matches(list, page, url))
+            .all(|list| matches(list, page, url, redirected))
     }
 
     /// The sandbox that `sandbox` directives put the page in.
@@ -82,7 +84,7 @@ pub(crate) fn may_be_framed(
     for list in csp.values(&["frame-ancestors"]) {
         any = true;
         for a in ancestors {
-            if a.opaque || !matches(list, &own, &a.url) {
+            if a.opaque || !matches(list, &own, &a.url, false) {
                 return Err(format!(
                     "Refused to frame '{url}' because an ancestor violates its Content Security Policy directive: \"frame-ancestors {list}\"."
                 ));
@@ -116,9 +118,11 @@ pub(crate) fn may_be_framed(
     ))
 }
 
-/// Does the source list `list` of a page of origin `own` match `url`?
-fn matches(list: &str, own: &Origin, url: &Url) -> bool {
-    list.split_ascii_whitespace().any(|s| source(s, own, url))
+/// Does the source list `list` of a page of origin `own` match `url`,
+/// whatever its path with `any_path`? A list without a source matches none.
+fn matches(list: &str, own: &Origin, url: &Url, any_path: bool) -> bool {
+    list.split_ascii_whitespace()
+        .any(|s| source(s, own, url, any_path))
 }
 
 /// A scheme in a source matches itself and its secure sibling.
@@ -126,7 +130,7 @@ fn scheme_matches(want: &str, got: &str) -> bool {
     want.eq_ignore_ascii_case(got) || (want.eq_ignore_ascii_case("http") && got == "https")
 }
 
-fn source(s: &str, own: &Origin, url: &Url) -> bool {
+fn source(s: &str, own: &Origin, url: &Url, any_path: bool) -> bool {
     if s == "*" {
         return matches!(url.scheme.as_str(), "http" | "https") || url.scheme == own.url.scheme;
     }
@@ -184,7 +188,8 @@ fn source(s: &str, own: &Origin, url: &Url) -> bool {
         }
         None => url.port.is_none(),
     };
-    let path_ok = path.is_empty()
+    let path_ok = any_path
+        || path.is_empty()
         || if path.ends_with('/') {
             url.path.starts_with(path)
         } else {
@@ -210,7 +215,7 @@ mod tests {
     #[test]
     fn source_lists() {
         let own = Origin::of(&u("https://a.example/page"));
-        let ok = |list: &str, url: &str| matches(list, &own, &u(url));
+        let ok = |list: &str, url: &str| matches(list, &own, &u(url), false);
         assert!(ok("'self'", "https://a.example/x"));
         assert!(!ok("'self'", "http://a.example/x"));
         assert!(!ok("'self'", "https://a.example:444/x"));
@@ -226,6 +231,10 @@ mod tests {
         assert!(ok("https://b.example/dir/", "https://b.example/dir/x"));
         assert!(!ok("https://b.example/dir", "https://b.example/dir/x"));
         assert!(ok("http://[::1]:81", "http://[::1]:81/"));
+        // after a redirect the path doesn't count
+        let path = "https://b.example/dir";
+        assert!(matches(path, &own, &u("https://b.example/x"), true));
+        assert!(!matches(path, &own, &u("https://c.example/dir"), true));
         // junk must not panic
         for s in [":", "://", "*.", "*.é", "[", "a:b:c", "/", "'", "*:*", "é"] {
             ok(s, "https://é.example/");
@@ -237,13 +246,13 @@ mod tests {
     fn frame_directives() {
         let own = Origin::of(&u("https://a.example/"));
         let b = u("https://b.example/");
-        assert!(csp("script-src 'none'").allows_frame(&own, &b));
-        assert!(!csp("default-src 'self'").allows_frame(&own, &b));
-        assert!(csp("default-src 'none'; frame-src b.example").allows_frame(&own, &b));
+        assert!(csp("script-src 'none'").allows_frame(&own, &b, false));
+        assert!(!csp("default-src 'self'").allows_frame(&own, &b, false));
+        assert!(csp("default-src 'none'; frame-src b.example").allows_frame(&own, &b, false));
         // every policy has to agree
-        assert!(!csp("frame-src b.example, child-src 'none'").allows_frame(&own, &b));
+        assert!(!csp("frame-src b.example, child-src 'none'").allows_frame(&own, &b, false));
         // the first of a name counts
-        assert!(!csp("frame-src 'none'; frame-src *").allows_frame(&own, &b));
+        assert!(!csp("frame-src 'none'; frame-src *").allows_frame(&own, &b, false));
         let s = csp("sandbox allow-scripts").sandbox();
         assert!(s.on && s.scripts && !s.forms);
         assert!(!csp("img-src *").sandbox().on);

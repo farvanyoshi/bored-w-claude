@@ -604,6 +604,9 @@ fn attr_changed(vm: &mut Vm, n: NodeId, name: &str) {
     if matches!(name, "src" | "srcset" | "crossorigin") {
         page_mut(vm).image_source_set(n);
     }
+    if matches!(name, "src" | "srcdoc") {
+        page_mut(vm).frame_source_set(n);
+    }
 }
 
 fn n_set_attr(vm: &mut Vm, c: &Call) -> JsResult {

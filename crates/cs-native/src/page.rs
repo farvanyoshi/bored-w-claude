@@ -695,6 +695,19 @@ pub(crate) struct Page {
     pub blocked: Vec<String>,
     /// The `<base href>` has been applied.
     base_set: bool,
+    /// The document's `<iframe>` elements, in order, and those whose `src`
+    /// or `srcdoc` a script has set since the tab last looked.
+    pub frames: Vec<NodeId>,
+    pub frame_sources: Vec<NodeId>,
+}
+
+/// How the tab wants a page painted.
+pub(crate) struct Look<'a> {
+    pub focus: Option<NodeId>,
+    pub caret: Option<usize>,
+    pub highlights: Vec<Rect>,
+    pub current: &'a [Rect],
+    pub frames: &'a cs_paint::Frames<'a>,
 }
 
 pub(crate) fn media_matches(media: &Option<String>, ctx: &MediaContext) -> bool {
@@ -929,6 +942,8 @@ impl Page {
             refused: HashSet::new(),
             blocked: Vec::new(),
             base_set: false,
+            frames: Vec::new(),
+            frame_sources: Vec::new(),
         };
         p.sync_resources(fetcher, dpr);
         p
@@ -1003,6 +1018,22 @@ impl Page {
         self.url = url;
     }
 
+    /// A script set the `src` or `srcdoc` of `n`; for a frame that loads
+    /// it, also when the value is the old one.
+    pub fn frame_source_set(&mut self, n: NodeId) {
+        if self.frames.contains(&n) && !self.frame_sources.contains(&n) {
+            self.frame_sources.push(n);
+        }
+    }
+
+    /// The `target` that `<base>` gives links and forms without their own.
+    pub fn base_target(&self) -> Option<&str> {
+        self.doc
+            .descendants(ROOT)
+            .find(|&n| self.doc.is(n, "base") && self.doc.attr(n, "target").is_some())
+            .and_then(|n| self.doc.attr(n, "target"))
+    }
+
     pub fn title(&self) -> String {
         self.doc
             .title()
@@ -1035,6 +1066,7 @@ impl Page {
         let nodes: Vec<NodeId> = self.doc.descendants(ROOT).collect();
         let mut seen: HashSet<NodeId> = HashSet::new();
         let mut changed = false;
+        self.frames.clear();
         for n in nodes {
             let Some(e) = self.doc.element(n) else {
                 continue;
@@ -1062,7 +1094,7 @@ impl Page {
             match tag.as_str() {
                 "base" if !self.base_set => {
                     if let Some(href) = self.doc.attr(n, "href") {
-                        if let Ok(u) = self.url.join(href.trim()) {
+                        if let Ok(u) = self.base.join(href.trim()) {
                             self.base = u;
                         }
                         self.base_set = true;
@@ -1157,6 +1189,7 @@ impl Page {
                         }
                     }
                 }
+                "iframe" => self.frames.push(n),
                 "img" => {
                     if let Some((src, density)) = pick_src(&self.doc, n, dpr) {
                         self.want_image(n, &src, density, fetcher);
@@ -1786,53 +1819,54 @@ impl Page {
         self.scroll_y = self.scroll_y.clamp(0.0, my);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn paint(
-        &mut self,
-        frame: &mut Frame,
+    /// Paint what is in view into `frame`.
+    pub fn paint(&mut self, frame: &mut Frame, fonts: &Arc<FontDb>, scale: f32, look: &Look) {
+        self.fonts.db(fonts);
+        self.show(fonts, scale, look, &mut |layout, o| {
+            cs_paint::paint(layout, frame, o)
+        });
+        self.paint_dirty = false;
+    }
+
+    /// Call `draw` with what it takes to paint the page.
+    pub fn show(
+        &self,
         fonts: &Arc<FontDb>,
         scale: f32,
-        focus: Option<NodeId>,
-        caret: Option<usize>,
-        highlights: &[Rect],
-        current: &[Rect],
+        look: &Look,
+        draw: &mut dyn FnMut(&LayoutResult, &PaintOptions),
     ) {
-        let fonts = &self.fonts.db(fonts);
-        let images = &self.images;
-        let nodes = &self.img_nodes;
-        let bg_urls = &self.bg_urls;
-        let canvases = &self.canvases;
+        let own = self.fonts.current();
         let img = |n: NodeId| -> Option<Arc<Raster>> {
-            let Some((u, _)) = nodes.get(&n) else {
-                return canvases.raster(n);
+            let Some((u, _)) = self.img_nodes.get(&n) else {
+                return self.canvases.raster(n);
             };
-            match images.get(u)? {
+            match self.images.get(u)? {
                 Img::Loaded(r) => Some(r.clone()),
                 _ => None,
             }
         };
         let bg = |u: &str| -> Option<Arc<Raster>> {
-            let key = bg_urls.get(u).map(String::as_str).unwrap_or(u);
-            match images.get(key)? {
+            let key = self.bg_urls.get(u).map(String::as_str).unwrap_or(u);
+            match self.images.get(key)? {
                 Img::Loaded(r) => Some(r.clone()),
                 _ => None,
             }
         };
         let o = PaintOptions {
-            frames: None,
-            fonts,
+            frames: Some(look.frames),
+            fonts: own.as_ref().unwrap_or(fonts),
             scale,
             scroll_x: self.scroll_x,
             scroll_y: self.scroll_y,
             images: &img,
             backgrounds: &bg,
-            focus,
-            caret,
-            highlights,
-            current_highlight: current,
+            focus: look.focus,
+            caret: look.caret,
+            highlights: &look.highlights,
+            current_highlight: look.current,
         };
-        cs_paint::paint(&self.layout, frame, &o);
-        self.paint_dirty = false;
+        draw(&self.layout, &o);
     }
 
     /// The element a URL fragment points at.
