@@ -776,6 +776,15 @@ impl Resolver {
         for st in &f.body {
             self.stmt(st, fs);
         }
+        // `var arguments` in the body starts as the arguments object
+        if !f.is_arrow() {
+            if let Some(&vi) = self.scopes[fs].names.get("arguments") {
+                let v = &mut self.scopes[fs].vars[vi];
+                if v.kind == DeclKind::Var {
+                    v.kind = DeclKind::Arguments;
+                }
+            }
+        }
         if f.named_expr {
             if let Some(n) = &f.name {
                 if !self.scopes[fs].names.contains_key(n) {
@@ -1052,7 +1061,10 @@ impl Resolver {
                     && !self.scopes[c].is_arrow
                     && !self.scopes[c].is_module
                 {
-                    let vi = self.declare(c, &name, DeclKind::Arguments);
+                    // a body `let arguments` doesn't hide the object from
+                    // parameter expressions: they get their own binding
+                    let key = if hidden { "%arguments".into() } else { name.clone() };
+                    let vi = self.declare(c, &key, DeclKind::Arguments);
                     if self.scopes[c].func != ref_func {
                         self.scopes[c].vars[vi].captured = true;
                     }
@@ -1362,6 +1374,11 @@ impl<'a> Gen<'a> {
                 let in_param_expr = (self.in_params && c == func) || ctx.contains(&c);
                 if !(in_param_expr && !param_visible(v.kind)) {
                     return Some((c, v));
+                }
+                if name == "arguments" {
+                    if let Some(&vi) = self.r.scopes[c].names.get("%arguments") {
+                        return Some((c, &self.r.scopes[c].vars[vi]));
+                    }
                 }
             }
             cur = self.r.scopes[c].parent;
@@ -4073,11 +4090,13 @@ fn compile_function(
     let simple = f.simple_params();
     // The arguments object exists before parameter defaults run.
     let mut needs_args = f.rest.is_some();
-    if let Some(&vi) = r.scopes[fs].names.get("arguments") {
-        if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
-            needs_args = true;
-            g.emit(Op::CreateArguments(!simple));
-            g.store_var(&"arguments".into(), true);
+    for key in ["arguments", "%arguments"] {
+        if let Some(&vi) = r.scopes[fs].names.get(key) {
+            if r.scopes[fs].vars[vi].kind == DeclKind::Arguments {
+                needs_args = true;
+                g.emit(Op::CreateArguments(!simple));
+                g.store_var(&key.into(), true);
+            }
         }
     }
     // the function's own name (visible to the parameter expressions)
