@@ -255,7 +255,7 @@ pub struct Names {
     pub gen_return: PropKey,
     /// Private key holding a WeakRef's symbol target.
     pub weakref_target: PropKey,
-    /// Private key holding a FinalizationRegistry's [[Cells]] (a weak token set).
+    /// Private key holding a FinalizationRegistry's `[[Cells]]` (a weak token set).
     pub fr_cells: PropKey,
 }
 

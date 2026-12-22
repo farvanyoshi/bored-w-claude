@@ -199,12 +199,12 @@ pub enum Op {
     SuperGet(u32),
     /// key val → val
     SuperPut,
-    /// [k] → [home k]: the base of `super[k]`, taken before the key is converted.
+    /// `[k]` → `[home k]`: the base of `super[k]`, taken before the key is converted.
     SuperRef,
-    /// [arguments] → [arguments]: alias index `.0` to slot `.1` of the
+    /// `[arguments]` → `[arguments]`: alias index `.0` to slot `.1` of the
     /// current environment.
     MapArgument(u16, u16),
-    /// [this key value] → [this]: define a class field.
+    /// `[this key value]` → `[this]`: define a class field.
     DefineField,
     /// [ctor proto name fn] → [ctor proto]: a method (0), getter (1) or
     /// setter (2) that every instance gets as a private element.
