@@ -106,7 +106,11 @@ pub enum LogLevel {
 pub enum DialogKind {
     Alert,
     Confirm,
-    Prompt { default: String },
+    Prompt {
+        default: String,
+    },
+    /// Like a prompt, but what is typed must not be shown.
+    Password,
     BeforeUnload,
 }
 
@@ -192,6 +196,12 @@ pub enum TabEvent {
         url: String,
         background: bool,
     },
+    /// The page opened a tab that it stays connected to (`window.opener`).
+    /// The engine made it already: take it with [`Engine::take_popup`].
+    Popup {
+        id: u64,
+        background: bool,
+    },
     /// An editable element gained (true) or lost (false) focus.
     EditableFocus(bool),
     FindResult {
@@ -229,6 +239,11 @@ pub trait Tab {
     fn key(&mut self, ev: &KeyInput);
     /// Bracketed paste / IME commit: insert text into the focused element.
     fn insert_text(&mut self, text: &str);
+
+    /// The text selected in the page.
+    fn selected_text(&self) -> String {
+        String::new()
+    }
 
     /// Page zoom, 1.0 = 100%.
     fn set_zoom(&mut self, zoom: f32);
@@ -282,6 +297,10 @@ pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 pub trait Engine {
     fn name(&self) -> &'static str;
     fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String>;
+    /// The tab a page opened, once per [`TabEvent::Popup`].
+    fn take_popup(&mut self, _id: u64) -> Option<Box<dyn Tab>> {
+        None
+    }
     /// Do pending work (run the engine's message loop / tasks / timers).
     fn pump(&mut self);
     /// When the engine next needs [`Engine::pump`] to be called, if ever.

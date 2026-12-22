@@ -19,7 +19,9 @@
 
 mod app;
 mod bridge;
+mod cdp;
 mod client;
+mod dialogs;
 mod engine;
 mod keys;
 mod tab;

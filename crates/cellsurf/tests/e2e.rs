@@ -402,7 +402,10 @@ fn serve_on(listener: TcpListener, pages: Vec<(&'static str, String)>) {
                     .iter()
                     .find(|(p, _)| *p == path)
                     .map(|(_, b)| b.clone());
+                // "/secret" wants the user "u" with the password "p"
+                let denied = path == "/secret" && !req.contains("Basic dTpw\r\n");
                 let resp = match body {
+                    _ if denied => "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"vault\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
                     Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()),
                     None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
                 };
@@ -1216,6 +1219,172 @@ fn native_engine_text_in_256_colors() {
 }
 
 /// The same in Chromium (needs CEF: `CELLSURF_E2E_CEF=1`).
+/// cellsurf's own scripts work out of the page's reach: a page that replaces
+/// the functions they could call sees no calls and breaks nothing, and its
+/// Content-Security-Policy does not stop the console (needs CEF).
+#[test]
+fn chromium_pages_cannot_spy_on_the_shell() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    let page = r#"<!doctype html><title>quiet</title>
+        <meta http-equiv=Content-Security-Policy content="script-src 'unsafe-inline'">
+        <h1>Plain words</h1><a href="/next">the next page</a><script>
+        const spy = (o, k) => { const f = o[k];
+          o[k] = function () { document.title = 'spied ' + k; return f.apply(this, arguments); } };
+        for (const k of ['debug', 'log', 'info']) spy(console, k);
+        for (const k of ['toWellFormed', 'trim']) spy(String.prototype, k);
+        for (const k of ['push', 'join']) spy(Array.prototype, k);
+        spy(window, 'encodeURIComponent'); spy(document, 'querySelectorAll');
+        spy(document, 'elementFromPoint'); spy(window, 'getComputedStyle');
+        spy(window, 'eval'); spy(JSON, 'stringify')</script>"#;
+    let next = "<!doctype html><title>next</title>You got there".to_string();
+    let port = serve(vec![("/", page.to_string()), ("/next", next)]);
+    let home = temp_home("cef-spy");
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", "cef", "--headless", "--temp-profile", &url];
+    let mut t = Term::spawn_as(Profile::Plain, &args, &home, &[]);
+    t.wait_for("the page's text", Duration::from_secs(30), |s| {
+        find_text(s, "Plain words").is_some()
+    });
+    t.send(b":js 6*7\r");
+    t.wait_for("the console's answer", Duration::from_secs(10), |s| {
+        find_text(s, "← 42").is_some()
+    });
+    t.send(b"\x1b");
+    t.wait_for("NORMAL mode", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("NORMAL")
+    });
+    t.send(b"f");
+    t.wait_for("hint labels", Duration::from_secs(10), |s| {
+        s.row_text(ROWS as usize - 1).contains("hint")
+    });
+    t.pump(Duration::from_millis(500));
+    assert!(
+        t.screen.row_text(0).contains("quiet"),
+        "{}",
+        t.screen.row_text(0)
+    );
+    t.send(b"a");
+    t.wait_for("the next page", Duration::from_secs(15), |s| {
+        find_text(s, "You got there").is_some()
+    });
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(20)), "did not exit");
+}
+
+/// What people do on pages besides reading: write in any script, paste,
+/// choose, upload, drag, sign in, and use windows that a page opens (needs
+/// CEF).
+#[test]
+fn chromium_forms_uploads_popups_and_sign_in() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    let page = r#"<!doctype html><title>forms</title><style>p{margin:14px}</style>
+        <p><input id=t placeholder="write here" oninput="document.title='T '+value">
+        <p><select onchange="document.title='S '+value"><option>one<option>two</select> choice
+        <p><label for=f>upload here</label><input type=file id=f style="opacity:0"
+          onchange="files[0].text().then(x=>document.title='F '+files[0].name+' '+x)">
+        <p><a href="mailto:a@example.com">write to us</a>
+        <p><button onclick="window.open('/popup')">open window</button>
+        <p><a href="/secret">members only</a>
+        <p><b draggable=true ondragstart="event.dataTransfer.setData('text','x')">take this</b>
+        <p ondragover="event.preventDefault()"
+           ondrop="document.title='D '+event.dataTransfer.getData('text')">put it here</p>
+        <script>onmessage=e=>document.title='M '+e.data;
+        setTimeout(()=>{if(open('/popup'))document.title='not blocked'})</script>"#;
+    let popup = r#"<!doctype html><title>popup</title>
+        <button onclick="opener.postMessage('from popup','*');window.close()">finish here</button>"#;
+    let port = serve(vec![
+        ("/", page.to_string()),
+        ("/popup", popup.to_string()),
+        ("/secret", "<title>members</title>".to_string()),
+    ]);
+    let home = temp_home("cef-forms");
+    let file = home.join("my file.txt");
+    std::fs::write(&file, "inside").unwrap();
+    let url = format!("http://127.0.0.1:{port}/");
+    let args = ["--engine", "cef", "--headless", "--temp-profile", &url];
+    let mut t = Term::spawn_as(Profile::Plain, &args, &home, &[]);
+    let s10 = Duration::from_secs(10);
+    let title = |t: &mut Term, want: &str| {
+        t.wait_for(want, s10, |s| s.row_text(0).contains(want));
+    };
+    let mode = |t: &mut Term, want: &str| {
+        t.wait_for(want, s10, |s| s.row_text(ROWS as usize - 1).contains(want));
+    };
+    let click = |t: &mut Term, text: &str| {
+        t.wait_for(text, s10, |s| find_text(s, text).is_some());
+        let (x, y) = find_text(&t.screen, text).unwrap();
+        t.click(x, y);
+    };
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        find_text(s, "put it here").is_some()
+    });
+    assert!(t.screen.row_text(0).contains("forms"), "a pop-up at load");
+
+    click(&mut t, "write here");
+    mode(&mut t, "INSERT");
+    t.send("añb".as_bytes());
+    title(&mut t, "T añb");
+    t.send("\x1b[200~ päste\x1b[201~".as_bytes());
+    title(&mut t, "T añb päste");
+    t.send(b"\x1b");
+    mode(&mut t, "NORMAL");
+
+    let (x, y) = find_text(&t.screen, "choice").unwrap();
+    t.click(x - 60, y); // the list is to its left
+    mode(&mut t, "INSERT"); // the open list takes the keys
+    t.send(b"\x1b[B\r");
+    title(&mut t, "S two");
+
+    click(&mut t, "upload here");
+    t.wait_for("the question", s10, |s| {
+        find_text(s, "File to give this page").is_some()
+    });
+    t.send(format!("{}\r", file.display()).as_bytes());
+    title(&mut t, "F my file.txt inside");
+
+    click(&mut t, "write to us");
+    mode(&mut t, "no program is set up");
+    title(&mut t, "F my file.txt inside");
+
+    let (x, y) = find_text(&t.screen, "take this").unwrap();
+    let (x2, y2) = find_text(&t.screen, "put it here").unwrap();
+    t.mouse(35, x, y, true);
+    t.mouse(0, x, y, true);
+    for step in 1..=4 {
+        t.mouse(32, x + 5 * step, y + (y2 - y) * step / 4, true);
+        t.pump(Duration::from_millis(60));
+    }
+    t.mouse(0, x2 + 20, y2, false);
+    title(&mut t, "D x");
+
+    click(&mut t, "open window");
+    title(&mut t, "2:popup");
+    click(&mut t, "finish here");
+    title(&mut t, "M from popup");
+    t.wait_for("one tab", s10, |s| !s.row_text(0).contains("2:"));
+
+    click(&mut t, "members only");
+    t.wait_for("the user name", s10, |s| {
+        find_text(s, "It says: vault").is_some() && find_text(s, "User name:").is_some()
+    });
+    t.send(b"u\r");
+    t.wait_for("the password", s10, |s| {
+        find_text(s, "Password for u:").is_some()
+    });
+    t.send(b"p");
+    t.wait_for("a dot", s10, |s| find_text(s, "•").is_some());
+    t.send(b"\r");
+    title(&mut t, "members");
+    t.send(b"q");
+    assert!(t.wait_exit(Duration::from_secs(20)), "did not exit");
+}
+
 #[test]
 fn chromium_text_without_graphics() {
     if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {

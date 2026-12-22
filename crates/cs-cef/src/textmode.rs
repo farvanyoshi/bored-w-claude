@@ -1,6 +1,7 @@
 //! Text mode in Chromium (see [`cs_api::text`]): `textmode.js` runs in the
-//! page and reports its text over the [`crate::bridge`] channel as
-//! `TOKEN|text|0|1|run;run;...`.
+//! page's isolated world (see [`crate::cdp`]) and reports its text by logging
+//! `TOKEN|text|0|1|run;run;...` with its own `console.debug`; the token is
+//! random, and the page never sees it.
 
 use cs_api::{Rect, TextCells, TextRun};
 
