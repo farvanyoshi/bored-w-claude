@@ -66,7 +66,9 @@ A native-engine-only build (no Chromium at all):
 **Chromium's own network traffic.** cellsurf turns off what Chromium would
 otherwise start by itself: component updates, network-time checks, sync,
 domain-reliability reports, hyperlink pings, and DNS-over-HTTPS probing
-(which goes around a configured proxy). Two requests remain at start-up
+(which goes around a configured proxy), and Safe Browsing's download check
+(which tells Google about every download, and can't answer this build, as it
+has no API key). Two requests remain at start-up
 that cellsurf has not found a way to turn off in CEF 156: an update check to
 `update.googleapis.com` and a connection to `www.google.com`. The Chromium
 end-to-end test `chromium_is_quiet_and_keeps_to_itself` fails if anything
@@ -373,6 +375,7 @@ zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
 homepage = https://news.ycombinator.com
 dither = true
+sandbox = true        # Chromium: false runs it unconfined, only for pages you trust
 memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
 ```
 
@@ -380,7 +383,7 @@ memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 =
 
 ```
 cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
-         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [URL]
+         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [--no-sandbox] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
 cellsurf --dump-console log.txt --dump-boxes boxes.tsv URL      # console and element boxes (with or without --dump-png)
 cellsurf --dump-layout out.txt URL                               # native fragment tree
