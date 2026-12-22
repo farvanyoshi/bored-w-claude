@@ -1002,7 +1002,8 @@ impl Page {
             .join(" ")
     }
 
-    fn submit(&mut self, fetcher: &Fetcher, req: Request, res: Res) {
+    fn submit(&mut self, fetcher: &Fetcher, mut req: Request, res: Res) {
+        req.partition = Some(self.url.origin());
         let id = fetcher.submit(req);
         self.reqs.insert(id, res);
         self.total += 1;

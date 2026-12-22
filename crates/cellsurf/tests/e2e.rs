@@ -548,6 +548,67 @@ setInterval(()=>document.title=location.hostname[0]+' ratio '+devicePixelRatio,1
     );
 }
 
+/// Downloads never overwrite a file, and links with awkward labels or inside
+/// an SVG get hints that work (needs CEF: `CELLSURF_E2E_CEF=1`).
+#[test]
+fn chromium_downloads_and_odd_hints() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    // the emoji straddles the length labels are cut at
+    let page = format!(
+        r#"<!doctype html><title>odd links</title>
+<p><a href="/notes.tar.gz" download>{}😀 save</a>
+<p><svg width=300 height=60><a href="/svg"><text y=40 font-size=30>drawn</text></a></svg>"#,
+        "x".repeat(59)
+    );
+    let port = serve(vec![
+        ("/", page),
+        ("/notes.tar.gz", "the notes".to_string()),
+        (
+            "/svg",
+            "<!doctype html><title>from the svg</title>".to_string(),
+        ),
+    ]);
+    let home = temp_home("cef-odd");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn_as(
+        Profile::Kitty,
+        &["--engine", "cef", "--headless", "--temp-profile", &url],
+        &home,
+        &[("HOME", home.to_str().unwrap())],
+    );
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        s.row_text(0).contains("odd links")
+    });
+    let status = |s: &VirtualScreen| s.row_text(ROWS as usize - 1);
+    let hint = |t: &mut Term, key: &[u8]| {
+        t.send(b"f");
+        t.wait_for("hint labels", Duration::from_secs(10), |s| {
+            status(s).contains("type a hint label")
+        });
+        t.send(key);
+    };
+    for name in ["notes.tar.gz", "notes.tar (1).gz"] {
+        hint(&mut t, b"a");
+        t.wait_for("the download", Duration::from_secs(30), |s| {
+            status(s).contains("downloaded ") && status(s).contains(name)
+        });
+        let saved = std::fs::read_to_string(home.join("Downloads").join(name));
+        assert_eq!(saved.unwrap(), "the notes", "{name}");
+    }
+    hint(&mut t, b"s");
+    t.wait_for("the SVG link's page", Duration::from_secs(15), |s| {
+        s.row_text(0).contains("from the svg")
+    });
+    t.send(b"q");
+    assert!(
+        t.wait_exit(Duration::from_secs(20)),
+        "cellsurf did not exit"
+    );
+}
+
 #[test]
 fn native_engine_runs_page_javascript() {
     // the title is set by a module script, so the page only gets its
