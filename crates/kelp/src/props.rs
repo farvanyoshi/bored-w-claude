@@ -791,10 +791,24 @@ impl Vm {
         if matches!(self.heap.get(o).kind, Kind::Proxy(_)) {
             return self.proxy_own_keys(o);
         }
-        Ok(self.ordinary_own_keys(o))
+        let (idx, named) = self.own_key_parts(o);
+        let mut out = Vec::with_capacity(idx.len() + named.len());
+        for i in idx {
+            // a page controls how many keys there are (F53)
+            self.tick()?;
+            out.push(PropKey::index(i));
+        }
+        out.extend(named);
+        Ok(out)
     }
 
     pub(crate) fn ordinary_own_keys(&mut self, o: ObjRef) -> Vec<PropKey> {
+        let (idx, named) = self.own_key_parts(o);
+        idx.into_iter().map(PropKey::index).chain(named).collect()
+    }
+
+    /// The integer keys, sorted, and then the other keys in order.
+    fn own_key_parts(&mut self, o: ObjRef) -> (Vec<u32>, Vec<PropKey>) {
         if self.heap.get(o).lazy {
             self.materialize(o);
         }
@@ -836,10 +850,8 @@ impl Vm {
         }
         idx.sort_unstable();
         idx.dedup();
-        let mut out: Vec<PropKey> = idx.into_iter().map(PropKey::index).collect();
-        out.extend(strs);
-        out.extend(syms);
-        out
+        strs.extend(syms);
+        (idx, strs)
     }
 
     /// Copy own enumerable properties of `src` onto `target` (object spread).
