@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use cs_api::{
     CursorShape, DialogResponse, DownloadInfo, Frame, FrameGuard, HintKind, HintTarget, Key,
-    KeyInput, Modifiers, Motion, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent, TextCells,
-    TextRun, Viewport,
+    KeyInput, Modifiers, Motion, MouseButton, MouseInput, MouseKind, Rect, Tab, TabEvent,
+    TextCells, TextRun, Viewport,
 };
 use cs_css::{ElementState, MediaContext};
 use cs_dom::NodeId;
@@ -941,7 +941,11 @@ impl TabCore {
     }
 
     pub fn next_wakeup(&self) -> Option<Instant> {
-        let mut t = self.frames_wakeup().into_iter().chain(self.selecting_wakeup()).min();
+        let mut t = self
+            .frames_wakeup()
+            .into_iter()
+            .chain(self.selecting_wakeup())
+            .min();
         let Some(p) = self.page.as_ref() else {
             return t;
         };
@@ -1672,7 +1676,7 @@ impl TabCore {
             let mut c = n;
             while let Some(x) = c {
                 if p.doc.is(x, "textarea") {
-                    let fonts = p.fonts.current().unwrap_or(fonts.clone());
+                    let fonts = p.fonts.current(&fonts);
                     if crate::fields::scroll(p, &fonts, x, dx, dy) {
                         return;
                     }

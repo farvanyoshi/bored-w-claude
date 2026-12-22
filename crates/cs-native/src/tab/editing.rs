@@ -126,21 +126,27 @@ impl TabCore {
         self.focus.filter(|&f| self.is_text_field(f))
     }
 
+    /// Editing rich text takes scripts (`edit.js`). (Not [`TabCore::js_on`]:
+    /// this is also asked while a script moves the focus.)
+    fn can_edit(&self) -> bool {
+        self.javascript_enabled() && self.page.as_ref().is_some_and(|p| p.sandbox.scripts)
+    }
+
     /// The editable content with the focus.
     fn focused_host(&self) -> Option<NodeId> {
         let p = self.page.as_ref()?;
-        let on = |&f: &NodeId| self.js_on() && editing_host(&p.doc, f) == Some(f);
+        let on = |&f: &NodeId| self.can_edit() && editing_host(&p.doc, f) == Some(f);
         self.focus.filter(on).or_else(|| {
             // `designMode`: the whole document, without a focus
             let at = p.doc.selection.as_ref().filter(|_| p.doc.design_mode)?;
-            editing_host(&p.doc, at.focus().node).filter(|_| self.js_on())
+            editing_host(&p.doc, at.focus().node).filter(|_| self.can_edit())
         })
     }
 
     /// Does typing go into `n`?
     pub(super) fn takes_text(&self, n: NodeId) -> bool {
         let host = |p: &crate::page::Page| editing_host(&p.doc, n) == Some(n);
-        self.is_text_control(n) || self.js_on() && self.page.as_ref().is_some_and(host)
+        self.is_text_control(n) || self.can_edit() && self.page.as_ref().is_some_and(host)
     }
 
     fn select_page(&mut self, anchor: Point, focus: Point) {
@@ -221,7 +227,7 @@ impl TabCore {
     fn field_at(&self, f: NodeId, x: f32, y: f32) -> Option<usize> {
         let p = self.page.as_ref()?;
         let fonts = self.fonts();
-        let fonts = p.fonts.current().unwrap_or(fonts);
+        let fonts = p.fonts.current(&fonts);
         let (t, left, top) = fields::text(p, &fonts, f)?;
         let (dx, dy) = self.doc_point(x, y);
         let scroll = t.limit(fields::mark(p, f).scroll);
@@ -234,7 +240,12 @@ impl TabCore {
         // (controls keep the selection: a button may act on it)
         let control = std::iter::once(target)
             .chain(p.doc.ancestors(target))
-            .any(|n| matches!(p.doc.tag(n), Some("button" | "input" | "select" | "textarea" | "video" | "audio")));
+            .any(|n| {
+                matches!(
+                    p.doc.tag(n),
+                    Some("button" | "input" | "select" | "textarea" | "video" | "audio")
+                )
+            });
         let style = p.styles.as_ref().and_then(|s| s.get(target));
         let editable = editing_host(&p.doc, target).is_some();
         let refuses = style.is_some_and(|s| s.user_select == UserSelect::None);
@@ -464,7 +475,7 @@ impl TabCore {
         let fonts = self.fonts();
         let Some(p) = self.page.as_mut() else { return };
         if let Some(f) = field {
-            let fonts = p.fonts.current().unwrap_or(fonts);
+            let fonts = p.fonts.current(&fonts);
             fields::reveal(p, &fonts, f);
             if follow {
                 self.scroll_into_view(f);
@@ -786,7 +797,7 @@ impl TabCore {
     /// The start or the end of the line at `at`.
     fn field_edge(&self, f: NodeId, at: usize, end: bool) -> usize {
         let text = |p: &crate::page::Page| {
-            let fonts = p.fonts.current().unwrap_or(self.fonts());
+            let fonts = p.fonts.current(&self.fonts());
             fields::text(p, &fonts, f)
         };
         match self.page.as_ref().and_then(text) {
@@ -818,12 +829,15 @@ impl TabCore {
             Step::Paragraph | Step::ParagraphEdge => {
                 at = match forward {
                     true => v[at..].find('\n').map_or(edge, |i| (at + i + 1).min(edge)),
-                    false => v[..at].trim_end_matches('\n').rfind('\n').map_or(0, |i| i + 1),
+                    false => v[..at]
+                        .trim_end_matches('\n')
+                        .rfind('\n')
+                        .map_or(0, |i| i + 1),
                 }
             }
             Step::Document => at = edge,
             Step::Line => {
-                let fonts = p.fonts.current().unwrap_or(self.fonts());
+                let fonts = p.fonts.current(&self.fonts());
                 if let Some((t, ..)) = fields::text(p, &fonts, f) {
                     let x = *goal.get_or_insert(t.caret(at).0);
                     for _ in 0..times {
@@ -872,7 +886,11 @@ impl TabCore {
         let Some(p) = self.page.as_mut() else { return };
         let old = value_of(&p.doc, f);
         // (a listener may have changed it)
-        let cut = |i: usize| (0..=i.min(old.len())).rev().find(|&i| old.is_char_boundary(i));
+        let cut = |i: usize| {
+            (0..=i.min(old.len()))
+                .rev()
+                .find(|&i| old.is_char_boundary(i))
+        };
         let end = cut(range.end).unwrap_or(0);
         let start = cut(range.start).unwrap_or(0).min(end);
         let mut text = data.unwrap_or_default().to_string();

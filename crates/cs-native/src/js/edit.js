@@ -246,6 +246,8 @@ function installEdit(N, G, D) {
   // Put the content of block `eb` at the end of `sb`.
   function join(sb, eb, host, at) {
     unfill(sb);
+    const only = leaves(eb);
+    if (only.length === 1 && tag(only[0]) === "br") remove(only[0]);
     if (isText(at[0]) ? !N.contains(sb, at[0]) : at[0] === sb) at = [sb, kids(sb).length];
     const last = inside(sb, eb) ? null : N.last(sb);
     let ref = null;
@@ -276,7 +278,21 @@ function installEdit(N, G, D) {
   const caret = (host) => {
     const r = current();
     const a = [r.startContainer, r.startOffset], b = [r.endContainer, r.endOffset];
-    return r.collapsed ? a : cut(...inner(a, b, host), host);
+    return r.collapsed ? settle(a, host) : cut(...inner(a, b, host), host);
+  };
+  // A caret between two blocks is at the end of the first, or at the start
+  // of the second.
+  const settle = (at, host) => {
+    const [n, o] = at;
+    if (isText(n)) return at;
+    const prev = o > 0 ? childAt(n, o - 1) : null, next = childAt(n, o);
+    if (isBlock(prev) && tag(prev) !== "hr") {
+      const l = leaves(prev), x = l[l.length - 1];
+      return x ? point(x, tag(x) !== "br") : [prev, N.length(prev)];
+    }
+    if (isBlock(next) && tag(next) !== "hr" && !isText(prev)) return start(next);
+    void host;
+    return at;
   };
   // The ends of a selection, from the first to the last thing selected.
   const inner = (a, b, host) => {
@@ -844,7 +860,7 @@ function installEdit(N, G, D) {
   function erase(type, host) {
     const r = current();
     if (!r.collapsed) return caret(host);
-    const at = [r.startContainer, r.startOffset];
+    const at = settle([r.startContainer, r.startOffset], host);
     const [by, forward] = DELETE[type];
     const block = blockOf(at[0], host);
     // nothing before it in its block: a list item leaves its list, an empty
@@ -960,7 +976,7 @@ function installEdit(N, G, D) {
   // Keep the selection on the same text while blocks change around it.
   const around = (f) => (v, host) => {
     step("", () => {
-      const r = current();
+      const r = current(), collapsed = r.collapsed;
       const w = ranges.make(r.startContainer, r.startOffset, r.endContainer, r.endOffset);
       const ends = [[r.startContainer, r.startOffset], [r.endContainer, r.endOffset]].map(([n, o]) => {
         const forward = n === r.startContainer && o === r.startOffset;
@@ -971,7 +987,7 @@ function installEdit(N, G, D) {
         if (!N.contains(host, n)) return start(host);
         return isText(n) ? [n, o < 0 ? N.length(n) : o] : isEl(n) && !shows(n) ? start(n) : point(n, o < 0);
       });
-      return r.collapsed ? a : [...a, ...b];
+      return collapsed ? a : [...a, ...b];
     });
     return true;
   };

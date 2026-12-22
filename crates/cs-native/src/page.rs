@@ -585,10 +585,7 @@ pub(crate) fn is_focusable(doc: &Document, n: NodeId) -> bool {
             .unwrap_or(true),
         (Namespace::Html, "textarea" | "select" | "button" | "summary" | "iframe") => true,
         (Namespace::Html, "a" | "area") => e.attr("href").is_some() || tabindex,
-        _ => {
-            tabindex
-                || e.attr("contenteditable").is_some() && editing_host(doc, n) == Some(n)
-        }
+        _ => tabindex || e.attr("contenteditable").is_some() && editing_host(doc, n) == Some(n),
     }
 }
 
@@ -1765,7 +1762,7 @@ impl Page {
         if self.fonts.take_changed() {
             self.cascade.fonts_changed();
         }
-        let styling = webfont::Styling::new(self.fonts.current());
+        let styling = webfont::Styling::new(self.fonts.web());
         let mut styles = self.cascade.compute(&self.doc, media, state);
         drop(styling);
         let mut bgs: Vec<String> = Vec::new();
@@ -1946,7 +1943,7 @@ impl Page {
         look: &Look,
         draw: &mut dyn FnMut(&LayoutResult, &PaintOptions),
     ) {
-        let own = self.fonts.current();
+        let own = self.fonts.current(fonts);
         let img = |n: NodeId| -> Option<Arc<Raster>> {
             let Some((u, _)) = self.img_nodes.get(&n) else {
                 return self.canvases.raster(n);
@@ -1976,7 +1973,7 @@ impl Page {
         }
         let o = PaintOptions {
             frames: Some(look.frames),
-            fonts: own.as_ref().unwrap_or(fonts),
+            fonts: &own,
             scale,
             scroll_x: self.scroll_x,
             scroll_y: self.scroll_y,

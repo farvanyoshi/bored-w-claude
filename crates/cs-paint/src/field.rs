@@ -216,11 +216,15 @@ impl FieldText {
     pub fn reveal(&self, at: usize, from: (f32, f32)) -> (f32, f32) {
         let (x, y) = self.caret(at);
         let (w, h) = self.size;
-        let axis = |v: f32, len: f32, size: f32, from: f32| {
-            from.clamp((v + len - size).clamp(0.0, v), v)
-        };
+        let axis =
+            |v: f32, len: f32, size: f32, from: f32| from.clamp((v + len - size).clamp(0.0, v), v);
         // (the first line is centred in a field with one line)
-        let y = axis(y - self.top, self.line_height, h.max(self.line_height), from.1);
+        let y = axis(
+            y - self.top,
+            self.line_height,
+            h.max(self.line_height),
+            from.1,
+        );
         self.limit((axis(x, 2.0, w, from.0), y))
     }
 

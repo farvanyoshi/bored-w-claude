@@ -199,7 +199,11 @@ impl TabCore {
 
     /// Run `f` on the frame of element `n` as a step of its own: a failure
     /// in it ends the frame, not the page.
-    pub(super) fn with_kid<R>(&mut self, n: NodeId, f: impl FnOnce(&mut TabCore) -> R) -> Option<R> {
+    pub(super) fn with_kid<R>(
+        &mut self,
+        n: NodeId,
+        f: impl FnOnce(&mut TabCore) -> R,
+    ) -> Option<R> {
         let mut kids = std::mem::take(&mut self.frames.kids);
         let done = kids.iter_mut().find(|k| k.node == n).map(|k| {
             let outer = IN_TAB.with(|c| c.replace(false));

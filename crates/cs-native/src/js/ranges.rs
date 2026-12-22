@@ -154,6 +154,32 @@ fn n_split(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(wrap(vm, new))
 }
 
+/// `joinText(text, next)`: the next text goes to the end of this one.
+fn n_join(vm: &mut Vm, c: &Call) -> JsResult {
+    let (n, next) = (arg_node(vm, c, 0)?, arg_node(vm, c, 1)?);
+    let watch = observed(vm);
+    let d = doc(vm);
+    let (Some(old), Some(_)) = (d.text(n).map(str::to_string), d.text(next)) else {
+        return vm.type_error("parameter is not of type 'Text'");
+    };
+    let (parent, after) = (d.parent(next), d.node(next).next_sibling);
+    d.join_text(n, next);
+    if watch {
+        record(vm, n, RawMutation::CharacterData { target: n, old });
+        if let Some(target) = parent {
+            let m = RawMutation::ChildList {
+                target,
+                added: Vec::new(),
+                removed: vec![next],
+                prev: Some(n),
+                next: after,
+            };
+            record(vm, target, m);
+        }
+    }
+    Ok(Value::Undefined)
+}
+
 // ------------------------------------------------------------ selection
 
 /// `selection()`: `[range, backward]`, or null when nothing is selected.
@@ -367,6 +393,7 @@ pub(super) fn install(vm: &mut Vm, o: ObjRef) {
         ("index", 1, n_index),
         ("replaceData", 4, n_replace_data),
         ("splitText", 2, n_split),
+        ("joinText", 2, n_join),
         ("selection", 0, n_selection),
         ("setSelection", 2, n_set_selection),
         ("textOf", 1, n_text_of),

@@ -756,9 +756,9 @@ fn align(src: &str, cs: &ComputedStyle, frags: &[&Fragment]) -> Vec<Offsets> {
                 continue;
             }
             // what the line dropped before it
-            while let Some(s) = chars.next_if(|&s| {
-                s == '\r' || is_ws(s) && (c != ' ' || newlines && s == '\n')
-            }) {
+            while let Some(s) =
+                chars.next_if(|&s| s == '\r' || is_ws(s) && (c != ' ' || newlines && s == '\n'))
+            {
                 off += 1;
                 if s == '\n' {
                     col = 0;
@@ -1257,7 +1257,10 @@ impl<'a> Places<'a> {
         };
         let lines = (0..flow.items.len()).filter(empty);
         for i in lines {
-            if self.caret(&flow, i).is_some_and(|r| r.y <= y && y < r.bottom()) {
+            if self
+                .caret(&flow, i)
+                .is_some_and(|r| r.y <= y && y < r.bottom())
+            {
                 return flow.point(i);
             }
         }

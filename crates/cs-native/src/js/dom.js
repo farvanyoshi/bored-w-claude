@@ -539,7 +539,7 @@
     "focusin", "focusout", "input", "invalid", "keydown", "keypress", "keyup", "load", "loadend", "loadstart",
     "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste",
     "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover",
-    "pointerup", "progress", "reset", "resize", "scroll", "select", "selectionchange", "submit", "toggle",
+    "pointerup", "progress", "reset", "resize", "scroll", "select", "selectionchange", "selectstart", "submit", "toggle",
     "touchcancel", "touchend", "touchmove", "touchstart", "transitionend", "animationend", "animationstart", "wheel",
   ];
   const WINDOW_EVENTS = ["afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"];
@@ -760,16 +760,13 @@
       for (let c = N.first(this); c; ) {
         const next = N.next(c);
         if (N.type(c) === 3) {
-          let t = N.text(c);
-          let n = next;
-          while (n && N.type(n) === 3) {
-            const nn = N.next(n);
-            t += N.text(n);
-            N.remove(n);
-            n = nn;
+          if (N.text(c) === "") {
+            N.remove(c);
+            c = next;
+            continue;
           }
-          if (t === "") N.remove(c);
-          else N.setText(c, t);
+          let n;
+          while ((n = N.next(c)) && N.type(n) === 3) N.joinText(c, n);
           c = n;
           continue;
         }

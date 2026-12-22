@@ -79,7 +79,9 @@ pub struct Marks<'a> {
 
 impl Marks<'_> {
     fn selected(&self, f: &Fragment) -> Option<(f32, f32)> {
-        self.selected?.get(&(std::ptr::from_ref(f) as usize)).copied()
+        self.selected?
+            .get(&(std::ptr::from_ref(f) as usize))
+            .copied()
     }
 }
 

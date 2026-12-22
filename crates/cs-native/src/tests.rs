@@ -19,6 +19,7 @@ use crate::{NativeEngine, NativeOptions, NativeTab};
 mod canvas;
 mod components;
 mod frames;
+mod selection;
 mod streaming;
 
 struct H {

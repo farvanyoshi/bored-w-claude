@@ -199,8 +199,7 @@ impl Document {
 
     fn any_point(&self, f: impl Fn(Point) -> bool) -> bool {
         let live = self.ranges.list.iter().filter_map(Weak::upgrade);
-        live.into_iter()
-            .any(|r| f(r.start.get()) || f(r.end.get()))
+        live.into_iter().any(|r| f(r.start.get()) || f(r.end.get()))
     }
 
     /// `child` was inserted into `parent`.
@@ -263,6 +262,24 @@ impl Document {
                 Point::new(n, p.offset + added - count)
             }
         });
+    }
+
+    /// Join the text after `n` to it (for `normalize()`).
+    pub fn join_text(&mut self, n: NodeId, next: NodeId) {
+        let more = self.text(next).unwrap_or_default().to_string();
+        let len = self.length(n);
+        let (parent, i) = (self.parent(next), self.index(next));
+        self.replace_data(n, len, 0, &more);
+        self.move_points(|p| {
+            if p.node == next {
+                Point::new(n, len + p.offset)
+            } else if Some(p.node) == parent && p.offset == i {
+                Point::new(n, len)
+            } else {
+                p
+            }
+        });
+        self.detach(next);
     }
 
     /// Split the text `n` at `at`: the rest goes to a new node after it.

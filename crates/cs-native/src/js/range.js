@@ -543,7 +543,11 @@ function installRange(N, G, D) {
       const [s, e] = N.fieldSelection(this);
       setField(this, s, e, String(v));
     },
-    select() { if (editable(this)) setField(this, 0, N.value(this).length, "none"); },
+    select() {
+      if (!editable(this)) return;
+      setField(this, 0, N.value(this).length, "none");
+      D.focus(this);
+    },
     setSelectionRange(s, e, dir) {
       need(this, "setSelectionRange");
       setField(this, s >>> 0, e >>> 0, dir);
@@ -573,7 +577,7 @@ function installRange(N, G, D) {
   // ---------------------------------------------------------- the document
 
   const docProps = {
-    createRange() { return new Range(); },
+    createRange() { return make(this, 0, this, 0); },
     getSelection() { return selection; },
     caretRangeFromPoint(x, y) {
       const p = N.caretAt(+x || 0, +y || 0);
