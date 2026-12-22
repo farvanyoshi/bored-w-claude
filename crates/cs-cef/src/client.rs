@@ -15,7 +15,9 @@ use cs_api::{
 };
 
 use crate::cdp::{self, Cdp};
-use crate::dialogs::{AuthQueue, OsrDialogHandler, OsrPermissionHandler, Pending, SignIn};
+use crate::dialogs::{
+    page_url, AuthQueue, OsrDialogHandler, OsrPermissionHandler, Pending, SignIn,
+};
 
 /// State shared between a tab and its CEF handlers (main thread only).
 pub struct TabShared {
@@ -48,6 +50,7 @@ pub struct TabShared {
     pub active: bool,
     /// A navigation asked for before Chromium had created the browser.
     pub pending_url: Option<String>,
+    pub stage: Stage,
     /// The tab shows our error page for `url`.
     pub error_page: bool,
     /// Text mode: the grid, and the page's text.
@@ -62,6 +65,16 @@ pub struct TabShared {
     pub closing: bool,
 }
 
+/// How far a tab is with its first page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stage {
+    /// An empty page is there, only so that Chromium takes commands.
+    Blank,
+    /// The page that was asked for is on its way.
+    Loading,
+    Open,
+}
+
 /// What all tabs of an engine share.
 pub struct Env {
     /// Marks text mode's reports in the console (see [`crate::textmode`]).
@@ -69,6 +82,8 @@ pub struct Env {
     pub download_dir: std::path::PathBuf,
     /// Where the user says they are (latitude, longitude).
     pub location: Option<(f64, f64)>,
+    /// Chromium has no display.
+    pub headless: bool,
     pub fps: u32,
     pub waker: cs_api::Waker,
     /// Tabs that pages opened and the shell has not taken yet.
@@ -122,6 +137,7 @@ impl TabShared {
             zoom: 1.0,
             active: true,
             pending_url: None,
+            stage: Stage::Open,
             error_page: false,
             text_cells: None,
             text: Arc::default(),
@@ -403,7 +419,8 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             let main = frame.map(|f| f.is_main() != 0).unwrap_or(true);
-            if main {
+            let blank = self.shared.borrow().stage == Stage::Blank;
+            if main && !blank {
                 let shown = s(url);
                 let failed = crate::tab::failed_url(&shown);
                 let zoom = {
@@ -446,6 +463,9 @@ wrap_display_handler! {
             if let Some(rest) = msg.strip_prefix(sh.env.token.as_str()) {
                 if let Some(runs) = crate::textmode::parse(rest) {
                     sh.show_text(runs);
+                } else if let Some(what) = rest.strip_prefix("|ask|") {
+                    drop(sh);
+                    crate::dialogs::ask_for_page(&self.shared, what);
                 }
                 return 1;
             }
@@ -502,9 +522,14 @@ wrap_load_handler! {
             if frame.is_none_or(|f| f.is_main() == 0) {
                 return;
             }
+            let stage = self.shared.borrow().stage;
+            if stage == Stage::Loading {
+                self.shared.borrow_mut().stage = Stage::Open;
+                cdp::forget_blank(&self.shared);
+            }
             {
                 let mut sh = self.shared.borrow_mut();
-                if sh.text_cells.is_none() {
+                if stage == Stage::Blank || sh.text_cells.is_none() {
                     return;
                 }
                 sh.show_text(Vec::new());
@@ -520,6 +545,9 @@ wrap_load_handler! {
             can_go_forward: ::std::os::raw::c_int
         ) {
             let mut sh = self.shared.borrow_mut();
+            if sh.stage == Stage::Blank {
+                return;
+            }
             if is_loading == 0 {
                 sh.last_sign_in = None;
             }
@@ -613,10 +641,10 @@ wrap_life_span_handler! {
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             let Some(b) = browser else { return };
-            let (zoom, active, pending) = {
+            let (zoom, active, headless) = {
                 let mut sh = self.shared.borrow_mut();
                 sh.browser = Some(b.clone());
-                (sh.zoom, sh.active, sh.pending_url.take())
+                (sh.zoom, sh.active, sh.env.headless)
             };
             // what the shell asked for before the browser existed
             if let Some(h) = b.host() {
@@ -627,8 +655,10 @@ wrap_life_span_handler! {
                     h.was_hidden(1);
                 }
             }
-            if let (Some(url), Some(f)) = (pending, b.main_frame()) {
-                f.load_url(Some(&CefString::from(url.as_str())));
+            if headless {
+                cdp::ask_without_display(&self.shared);
+            } else {
+                cdp::load_pending(&self.shared);
             }
         }
 
@@ -680,14 +710,14 @@ wrap_jsdialog_handler! {
 
         fn on_before_unload_dialog(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             message_text: Option<&CefString>,
             _is_reload: ::std::os::raw::c_int,
             callback: Option<&mut JsdialogCallback>
         ) -> ::std::os::raw::c_int {
             let Some(cb) = callback else { return 0 };
+            let origin = page_url(browser.as_deref());
             let mut sh = self.shared.borrow_mut();
-            let origin = sh.url.clone();
             sh.ask(DialogKind::BeforeUnload, s(message_text), origin, Pending::Js(cb.clone()));
             1
         }

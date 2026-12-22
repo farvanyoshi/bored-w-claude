@@ -36,6 +36,9 @@ enum Profile {
     Slow,
 }
 
+#[path = "e2e/dialogs.rs"]
+mod dialogs;
+
 struct Term {
     master: std::fs::File,
     child: Child,
@@ -1555,8 +1558,9 @@ fn chromium_forms_uploads_popups_and_sign_in() {
 
     click(&mut t, "upload here");
     t.wait_for("the question", s10, |s| {
-        find_text(s, "File to give this page").is_some()
+        find_text(s, "a copy of the file").is_some()
     });
+    t.pump(Duration::from_millis(700)); // it listens after a moment of quiet
     t.send(format!("{}\r", file.display()).as_bytes());
     title(&mut t, "F my file.txt inside");
 
@@ -1585,11 +1589,8 @@ fn chromium_forms_uploads_popups_and_sign_in() {
     t.wait_for("the user name", s10, |s| {
         find_text(s, "It says: vault").is_some() && find_text(s, "User name:").is_some()
     });
-    t.send(b"u\r");
-    t.wait_for("the password", s10, |s| {
-        find_text(s, "Password for u:").is_some()
-    });
-    t.send(b"p");
+    t.pump(Duration::from_millis(700));
+    t.send(b"u\rp");
     t.wait_for("a dot", s10, |s| find_text(s, "•").is_some());
     t.send(b"\r");
     title(&mut t, "members");

@@ -30,7 +30,7 @@ pub enum Step {
     Tree(usize),
     /// Of a frame: its element, that one's place, and its links.
     Owner(usize),
-    Quads(usize),
+    Place(usize),
     World(usize),
     Links(usize),
 }
@@ -293,19 +293,13 @@ pub fn on_reply(shared: &Shared, at: Step, reply: Option<DictionaryValue>) {
             let owner = shared.borrow().cdp.scan.as_ref().and_then(|s| s.owner(i));
             if let (Some(node), Some(owner)) = (number(&r, &["backendNodeId"]), owner) {
                 let params = format!(r#""backendNodeId":{node}"#);
-                step(
-                    shared,
-                    owner,
-                    Step::Quads(i),
-                    "DOM.getContentQuads",
-                    &params,
-                );
+                step(shared, owner, Step::Place(i), "DOM.getBoxModel", &params);
             }
         }
-        (Step::Quads(i), Some(r)) => {
-            let quad = get(&r, &["quads"])
+        (Step::Place(i), Some(r)) => {
+            // (getContentQuads counts a frame's border in)
+            let quad = get(&r, &["model", "content"])
                 .and_then(|v| v.list())
-                .and_then(|l| l.list(0))
                 .map(|q| (0..q.size()).filter_map(|i| number_in(&q, i)).collect());
             if let Some(scan) = shared.borrow_mut().cdp.scan.as_mut() {
                 scan.frames[i].place = quad.and_then(area);

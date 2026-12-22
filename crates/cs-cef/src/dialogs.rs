@@ -18,6 +18,8 @@ pub enum Pending {
     Media(MediaAccessCallback, u32),
     /// Chromium's number for the request.
     Prompt(PermissionPromptCallback, u64),
+    /// `permissions.js`, by way of Chromium's setting for the site.
+    Page(Permission, String),
 }
 
 impl TabShared {
@@ -77,6 +79,10 @@ pub fn respond(shared: &Shared, id: u64, response: DialogResponse) {
             cb.cont(PermissionRequestResult::ACCEPT)
         }
         (Pending::Prompt(cb, _), _) => cb.cont(PermissionRequestResult::DENY),
+        (Pending::Page(what, origin), response) => {
+            let allowed = matches!(response, DialogResponse::Accept(_));
+            set_permission(&origin, what, Some(allowed));
+        }
     }
 }
 
@@ -92,7 +98,7 @@ wrap_dialog_handler! {
     impl DialogHandler {
         fn on_file_dialog(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             mode: FileDialogMode,
             _title: Option<&CefString>,
             default_file_path: Option<&CefString>,
@@ -102,6 +108,7 @@ wrap_dialog_handler! {
             callback: Option<&mut FileDialogCallback>
         ) -> ::std::os::raw::c_int {
             let Some(cb) = callback else { return 0 };
+            let origin = page_url(browser.as_deref());
             let mut sh = self.shared.borrow_mut();
             let pick = if mode == FileDialogMode::OPEN_MULTIPLE {
                 Pick::Files
@@ -118,7 +125,6 @@ wrap_dialog_handler! {
             let accept: Vec<String> = accept_filters
                 .map(|l| std::mem::take(l).into_iter().take(12).collect())
                 .unwrap_or_default();
-            let origin = sh.url.clone();
             sh.ask(DialogKind::Files(pick), accept.join(" "), origin, Pending::Files(cb.clone()));
             1
         }
@@ -220,6 +226,34 @@ wrap_permission_handler! {
             let mut sh = self.shared.borrow_mut();
             sh.withdraw(|p| matches!(p, Pending::Prompt(_, id) if *id == prompt_id));
         }
+    }
+}
+
+/// The address of the page that is there. (The tab's may be that of one that
+/// is still to come, and must not vouch for this one.)
+pub fn page_url(browser: Option<&Browser>) -> String {
+    let frame = browser.and_then(|b| b.main_frame());
+    frame.map_or(String::new(), |f| CefString::from(&f.url()).to_string())
+}
+
+/// `permissions.js` in the page asks for `what`.
+pub fn ask_for_page(shared: &Shared, what: &str) {
+    let Some(what) = Permission::from_name(what) else {
+        return;
+    };
+    let browser = shared.borrow().browser.clone();
+    let url = page_url(browser.as_ref());
+    let origin = url.split('/').take(3).collect::<Vec<_>>().join("/");
+    let mut sh = shared.borrow_mut();
+    let asked = |p: &Pending| matches!(p, Pending::Page(w, o) if *w == what && *o == origin);
+    if !sh.dialogs.values().any(asked) {
+        let pending = Pending::Page(what, origin.clone());
+        sh.ask(
+            DialogKind::Permission(vec![what]),
+            String::new(),
+            origin,
+            pending,
+        );
     }
 }
 

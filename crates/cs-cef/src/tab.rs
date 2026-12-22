@@ -13,7 +13,7 @@ use cs_api::{
 
 use crate::bridge;
 use crate::cdp;
-use crate::client::{Env, Shared, TabShared};
+use crate::client::{Env, Shared, Stage, TabShared};
 use crate::dialogs;
 use crate::hints;
 use crate::keys;
@@ -175,7 +175,8 @@ impl Tab for CefTab {
     }
 
     fn navigate(&mut self, url: &str) {
-        match self.main_frame() {
+        let blank = self.shared.borrow().stage == Stage::Blank;
+        match self.main_frame().filter(|_| !blank) {
             Some(f) => {
                 self.shared.borrow_mut().url = url.to_string();
                 f.load_url(Some(&CefString::from(url)));

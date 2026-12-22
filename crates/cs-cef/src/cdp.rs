@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use cef::*;
 
 use crate::bridge::{self, js_string};
-use crate::client::Shared;
+use crate::client::{Shared, Stage};
 use crate::hints::{self, Scan, Step};
 use cs_api::TabEvent;
 
@@ -27,6 +27,8 @@ pub enum Call {
     Eval(u64),
     Describe(u64),
     Ignore,
+    /// The first page may come.
+    Ready,
 }
 
 #[derive(Default)]
@@ -99,6 +101,40 @@ pub fn set_location(shared: &Shared) {
     send(shared, "", Call::Ignore, method, &params);
 }
 
+/// Without a display Chromium refuses what a page asks for before anyone is
+/// asked (camera and microphone aside). `permissions.js` then has the page's
+/// calls wait until the user has decided.
+pub fn ask_without_display(shared: &Shared) {
+    let script = include_str!("permissions.js").trim_end();
+    let script = format!("{script}({});", js_string(&shared.borrow().env.token));
+    let params = format!(r#""source":{}"#, js_string(&script));
+    let method = "Page.addScriptToEvaluateOnNewDocument";
+    send(shared, "", Call::Ignore, "Page.enable", "");
+    if !send(shared, "", Call::Ready, method, &params) {
+        load_pending(shared);
+    }
+}
+
+/// The first page is there: forget the empty one before it.
+pub fn forget_blank(shared: &Shared) {
+    let method = "Page.resetNavigationHistory";
+    send(shared, "", Call::Ignore, method, "");
+}
+
+/// Go to the address that was asked for before the tab was ready.
+pub fn load_pending(shared: &Shared) {
+    let (browser, url) = {
+        let mut sh = shared.borrow_mut();
+        if sh.stage == Stage::Blank {
+            sh.stage = Stage::Loading;
+        }
+        (sh.browser.clone(), sh.pending_url.take())
+    };
+    if let (Some(url), Some(f)) = (url, browser.and_then(|b| b.main_frame())) {
+        f.load_url(Some(&CefString::from(url.as_str())));
+    }
+}
+
 pub fn world_params(frame: &str) -> String {
     format!(r#""frameId":{},"worldName":"cellsurf""#, js_string(frame))
 }
@@ -120,6 +156,7 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
     let push = |ev| shared.borrow_mut().events.push(ev);
     match call {
         Call::Ignore => {}
+        Call::Ready => load_pending(shared),
         Call::Scan(step) => hints::on_reply(shared, step, reply),
         Call::FrameTree => {
             let frame = reply.and_then(|r| text(&r, &["frameTree", "frame", "id"]));
@@ -243,11 +280,15 @@ wrap_dev_tools_message_observer! {
             let part = |name| get(&m, &[name]).and_then(|v| v.dictionary());
             if let Some(id) = number(&m, &["id"]) {
                 on_reply(&self.shared, id, part("result"));
-            } else if text(&m, &["method"]).as_deref() == Some("Target.attachedToTarget") {
-                let session = text(&m, &["sessionId"]).unwrap_or_default();
-                if let Some(params) = part("params") {
+                return 1;
+            }
+            let Some(params) = part("params") else { return 1 };
+            match text(&m, &["method"]).as_deref() {
+                Some("Target.attachedToTarget") => {
+                    let session = text(&m, &["sessionId"]).unwrap_or_default();
                     hints::on_attached(&self.shared, &session, &params);
                 }
+                _ => {}
             }
             1
         }
