@@ -3,7 +3,7 @@ annexB/built-ins/Array	0	0	1	0	0
 annexB/built-ins/Date	24	0	0	0	0
 annexB/built-ins/Function	6	0	0	0	0
 annexB/built-ins/Object	0	0	1	0	0
-annexB/built-ins/RegExp	33	2	27	0	0
+annexB/built-ins/RegExp	52	2	8	0	0
 annexB/built-ins/String	105	0	6	0	0
 annexB/built-ins/TypedArrayConstructors	0	0	1	0	0
 annexB/built-ins/escape	16	0	0	0	0
