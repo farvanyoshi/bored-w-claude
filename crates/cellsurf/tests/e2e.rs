@@ -99,9 +99,9 @@ impl Term {
             .env_remove("TMUX")
             .env_remove("COLORTERM")
             .env_remove("CELLSURF_KITTY_PLACEHOLDERS")
-            .envs(env.iter().copied())
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
+            .envs(env.iter().copied())
             .stdin(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
             .stdout(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
             .stderr(unsafe { Stdio::from_raw_fd(libc::dup(slave)) });

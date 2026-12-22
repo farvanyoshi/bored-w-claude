@@ -34,7 +34,13 @@ impl Browser {
         title: &str,
         env: &[(&str, &str)],
     ) -> Browser {
-        let args = ["--engine", engine, "--headless", url];
+        let display = env.iter().any(|(k, _)| *k == "DISPLAY");
+        let headless = if display {
+            "--no-headless"
+        } else {
+            "--headless"
+        };
+        let args = ["--engine", engine, headless, url];
         let t = Term::spawn_as(Profile::Plain, &args, home, env);
         let mut b = Browser { t, engine };
         let engine = b.engine;
@@ -181,12 +187,12 @@ const PERMISSIONS: &str = r#"<!doctype html><title>start</title>
       document.title='Q '+await q('geolocation')+' '+Notification.permission+' '+(++n)}
     </script>"#;
 
-fn permissions(engine: &'static str) {
+fn permissions(engine: &'static str, env: &[(&str, &str)]) {
     let port = serve(vec![("/", PERMISSIONS.into()), ("/2", PERMISSIONS.into())]);
-    let home = temp_home(&format!("permissions-{engine}"));
+    let home = temp_home(&format!("permissions-{engine}{}", env.len()));
     std::fs::write(home.join("config"), "location = 52.5, 13.25\n").unwrap();
     let site = format!("http://127.0.0.1:{port}");
-    let mut b = Browser::open(engine, &home, &url(port), "start");
+    let mut b = Browser::with(engine, &home, &url(port), "start", env);
     b.click("look up");
     b.title("Q prompt default 1");
 
@@ -238,7 +244,7 @@ fn permissions(engine: &'static str) {
     b.quit();
 
     // the next run knows what was decided for good, and only that
-    let mut b = Browser::open(engine, &home, &url(port), "start");
+    let mut b = Browser::with(engine, &home, &url(port), "start", env);
     b.click("look up");
     b.title("Q prompt granted 1");
     b.command("permissions");
@@ -258,14 +264,31 @@ fn permissions(engine: &'static str) {
 
 #[test]
 fn native_permissions() {
-    permissions("native");
+    permissions("native", &[]);
 }
 
 #[test]
 fn chromium_permissions() {
     if chromium() {
-        permissions("cef");
+        permissions("cef", &[]);
     }
+}
+
+/// With a display Chromium asks in another way (see `permissions.js`).
+#[test]
+fn chromium_permissions_with_a_display() {
+    if !chromium() {
+        return;
+    }
+    let display = format!(":{}", 200 + std::process::id() % 700);
+    let args = [&display, "-screen", "0", "640x480x24", "-nolisten", "tcp"];
+    let Ok(server) = Command::new("Xvfb").args(args).spawn() else {
+        eprintln!("skipped: no Xvfb command");
+        return;
+    };
+    let _server = Server(server);
+    std::thread::sleep(Duration::from_secs(1));
+    permissions("cef", &[("DISPLAY", &display)]);
 }
 
 /// A question waits until its tab is shown, says which page a frame is in,
@@ -281,6 +304,14 @@ fn questions_in_the_background(engine: &'static str) {
         ("/2", "<title>two</title>".into()),
     ]);
     let home = temp_home(&format!("background-{engine}"));
+    // (decisions of every kind are fine with the engine)
+    let mut all = String::new();
+    for p in cs_api::Permission::ALL {
+        for word in ["allow", "refuse"] {
+            all += &format!("{word} {} https://{word}.example\n", p.name());
+        }
+    }
+    std::fs::write(home.join("permissions"), all).unwrap();
     let mut b = Browser::open(engine, &home, &url(port), "start");
     b.click("ask later");
     b.command(&format!("tabopen {}2", url(port)));
@@ -433,17 +464,18 @@ fn chromium_sign_in() {
     }
 }
 
-/// `openssl s_server` with a certificate nobody signed.
-struct Tls(Child);
+/// A helper program, stopped on drop.
+struct Server(Child);
 
-impl Drop for Tls {
+impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
 
-fn tls_server(dir: &std::path::Path, host: &str) -> Option<(Tls, u16)> {
+/// `openssl s_server` with a certificate nobody signed.
+fn tls_server(dir: &std::path::Path, host: &str) -> Option<(Server, u16)> {
     let run = |cmd: &mut Command| {
         cmd.current_dir(dir)
             .stdin(Stdio::null())
@@ -469,10 +501,13 @@ fn tls_server(dir: &std::path::Path, host: &str) -> Option<(Tls, u16)> {
         l.local_addr().unwrap().port()
     };
     let accept = format!("127.0.0.1:{port}");
-    let server = Tls(run(Command::new("openssl").args([
-        "s_server", "-quiet", "-HTTP", "-cert", "cert.pem", "-key", "key.pem", "-accept", &accept,
-    ]))
-    .unwrap());
+    let server = Server(
+        run(Command::new("openssl").args([
+            "s_server", "-quiet", "-HTTP", "-cert", "cert.pem", "-key", "key.pem", "-accept",
+            &accept,
+        ]))
+        .unwrap(),
+    );
     let end = Instant::now() + S10;
     while std::net::TcpStream::connect(&accept).is_err() {
         assert!(Instant::now() < end, "s_server did not start");

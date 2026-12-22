@@ -264,10 +264,7 @@ pub fn set_permission(origin: &str, what: Permission, allowed: Option<bool>) {
     let types: &[ContentSettingTypes] = match what {
         Permission::Camera => &[ContentSettingTypes::MEDIASTREAM_CAMERA],
         Permission::Microphone => &[ContentSettingTypes::MEDIASTREAM_MIC],
-        Permission::Location => &[
-            ContentSettingTypes::GEOLOCATION,
-            ContentSettingTypes::GEOLOCATION_WITH_OPTIONS,
-        ],
+        Permission::Location => &[ContentSettingTypes::GEOLOCATION],
         Permission::Notifications => &[ContentSettingTypes::NOTIFICATIONS],
         Permission::Clipboard => &[ContentSettingTypes::CLIPBOARD_READ_WRITE],
         Permission::Midi => &[ContentSettingTypes::MIDI_SYSEX],
