@@ -54,6 +54,10 @@ fn to_string(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn to_locale_string(vm: &mut Vm, c: &Call) -> JsResult {
     let n = this_num(vm, c, "toLocaleString")?;
+    if !c.arg(0).is_undefined() || !c.arg(1).is_undefined() {
+        let args = [Value::Num(n), c.arg(0), c.arg(1)];
+        return super::intl::delegate(vm, "number", &args);
+    }
     if !n.is_finite() {
         return Ok(Value::str(&numfmt::to_js_string(n)));
     }

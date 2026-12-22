@@ -5,7 +5,7 @@
 //! are detached. Every mutation bumps [`Document::version`] so the engine
 //! knows when to restyle and relayout.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
@@ -91,6 +91,8 @@ pub struct Document {
     /// not a child of the template, so the template renders nothing and
     /// selectors and queries of the document never see inside it).
     pub template_contents: HashMap<NodeId, NodeId>,
+    /// Custom elements that have been upgraded (see [`Document::is_defined`]).
+    defined: HashSet<NodeId>,
 }
 
 impl Default for Document {
@@ -123,6 +125,7 @@ impl Document {
             values: HashMap::new(),
             checked: HashMap::new(),
             template_contents: HashMap::new(),
+            defined: HashSet::new(),
         }
     }
 
@@ -151,6 +154,23 @@ impl Document {
         match self.template_content(id) {
             Some(c) => self.children(c).collect(),
             None => self.children(id).collect(),
+        }
+    }
+
+    /// `:defined`: a built-in element, or a custom element (a name with a
+    /// hyphen, or an `is` attribute) that has been upgraded.
+    pub fn is_defined(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|e| {
+            e.ns != Namespace::Html
+                || !(e.name.contains('-') || e.attr("is").is_some())
+                || self.defined.contains(&id)
+        })
+    }
+
+    /// The custom element `id` was upgraded.
+    pub fn set_defined(&mut self, id: NodeId) {
+        if self.defined.insert(id) {
+            self.version += 1;
         }
     }
 

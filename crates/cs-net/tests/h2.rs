@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use cs_net::hpack::{Decoder, Encoder};
 use cs_net::http::ErrorKind;
+use cs_net::stream::Cancel;
 use cs_net::{Client, NetError, Request, Response, Url};
 
 const DATA: u8 = 0;
@@ -849,4 +850,69 @@ fn negotiation_over_tls() {
         let n = conns.load(SeqCst);
         assert!(if want == "two" { n == 1 } else { n <= 6 }, "{want}: {n}");
     }
+}
+
+/// Bodies read as they arrive: a piece is there before the next is sent, a
+/// reader that stops holds only its own server stream back, and cancelling
+/// resets the stream but keeps the connection.
+#[test]
+fn streamed_bodies() {
+    const WINDOW: usize = 4 << 20;
+    let (tell, told) = std::sync::mpsc::channel();
+    let tell = std::sync::Mutex::new(tell);
+    let (url, conns) = listen(move |_, s| {
+        let mut p = Peer::new(s, &[]).unwrap();
+        // two pieces, the second only once the client has the first
+        let a = p.request().unwrap();
+        p.send(&ok(a.id));
+        p.send(&frame(DATA, 0, a.id, b"one"));
+        let b = p.request().unwrap();
+        p.send(&frame(DATA, END_STREAM, a.id, b"two"));
+        // as much as the window of one stream allows
+        p.send(&ok(b.id));
+        for _ in 0..WINDOW / 16384 {
+            p.send(&frame(DATA, 0, b.id, &[7; 16384]));
+        }
+        // another request gets through meanwhile
+        p.warm_up();
+        let mut opened = false;
+        loop {
+            match p.frame() {
+                Some((WINDOW_UPDATE, _, id, _)) if id == b.id => opened = true,
+                Some((RST_STREAM, _, id, _)) if id == b.id => break,
+                Some(_) => {}
+                None => panic!("the connection ended"),
+            }
+        }
+        tell.lock().unwrap().send(opened).unwrap();
+        p.warm_up();
+        p.drain();
+    });
+    let c = Arc::new(client());
+    let request = |path: &str| Request::get(url.join(path).unwrap());
+    let never = Cancel::default();
+    let (head, mut a) = c.open(&request("/a"), &never).unwrap();
+    assert_eq!(head.status, 200);
+    assert_eq!(a.read().unwrap().unwrap(), b"one");
+    let cancel = Cancel::default();
+    let (_, mut b) = c.open(&request("/b"), &cancel).unwrap();
+    assert_eq!(a.read().unwrap().unwrap(), b"two");
+    assert!(a.read().unwrap().is_none());
+    // `b` isn't read, and holds nobody up
+    assert_eq!(get(&c, &url.join("/c").unwrap()).unwrap().body, b"warm");
+    let mut n = 0;
+    while n < WINDOW {
+        n += b.read().unwrap().unwrap().len();
+    }
+    // the server sends no more: the read ends when it is cancelled
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            cancel.cancel();
+        });
+        assert!(b.read().is_err());
+    });
+    assert!(told.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(get(&c, &url.join("/d").unwrap()).unwrap().body, b"warm");
+    assert_eq!(conns.load(SeqCst), 1);
 }

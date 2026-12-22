@@ -26,8 +26,17 @@ pub fn in_worker() -> bool {
     CONTAINED.with(|c| c.get())
 }
 
+/// Panics on this thread are caught from now on.
 pub(crate) fn mark_worker() {
     CONTAINED.with(|c| c.set(true));
+}
+
+/// Run `f` on a thread that serves one request: a panic in it is caught (the
+/// message is returned), and [`in_worker`] says so meanwhile.
+pub fn contained<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+    mark_worker();
+    catch_unwind(AssertUnwindSafe(f))
+        .map_err(|p| format!("internal error: {}", crate::panic_text(p.as_ref())))
 }
 
 pub type FetchResult = (u64, Result<Response, NetError>);

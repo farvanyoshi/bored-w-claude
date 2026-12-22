@@ -344,11 +344,38 @@ fn registry_ctor(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let dflt = vm.realm.finalization_registry_proto;
     let proto = vm.proto_from_ctor(nt, dflt)?;
-    Ok(Value::Obj(vm.new_object_with_proto(Some(proto))))
+    let o = vm.new_object_with_proto(Some(proto));
+    // [[Cells]]: unregister tokens, held weakly. Cleanup callbacks are never
+    // called (allowed by the specification), so only tokens are tracked.
+    let cells = vm.alloc(Object::new(None, Kind::WeakSet(Box::default())));
+    let k = vm.names.fr_cells.clone();
+    vm.heap
+        .get_mut(o)
+        .props
+        .insert(k, Prop::data(Value::Obj(cells), 0));
+    Ok(Value::Obj(o))
 }
 
-/// Cleanup callbacks are never called (allowed by the specification).
+/// The [[Cells]] of a FinalizationRegistry receiver.
+fn registry_cells(vm: &mut Vm, this: &Value, method: &str) -> Result<ObjRef, Value> {
+    if let Value::Obj(o) = this {
+        let k = vm.names.fr_cells.clone();
+        if let Some(Prop {
+            slot: Slot::Data(Value::Obj(c)),
+            ..
+        }) = vm.heap.get(*o).props.get(&k)
+        {
+            return Ok(*c);
+        }
+    }
+    let d = vm.describe(this);
+    vm.type_error(format!(
+        "FinalizationRegistry.prototype.{method} called on incompatible receiver {d}"
+    ))
+}
+
 fn registry_register(vm: &mut Vm, c: &Call) -> JsResult {
+    let cells = registry_cells(vm, &c.this, "register")?;
     if !can_be_held_weakly(&c.arg(0)) {
         return vm.type_error("FinalizationRegistry.prototype.register: invalid target");
     }
@@ -357,18 +384,24 @@ fn registry_register(vm: &mut Vm, c: &Call) -> JsResult {
             "FinalizationRegistry.prototype.register: target and holdings must not be same",
         );
     }
-    if !c.arg(2).is_undefined() && !can_be_held_weakly(&c.arg(2)) {
+    let token = c.arg(2);
+    if !token.is_undefined() && !can_be_held_weakly(&token) {
         return vm.type_error("FinalizationRegistry.prototype.register: invalid unregister token");
+    }
+    if !token.is_undefined() && !table(vm, cells).has(&token) {
+        table(vm, cells).set(token, Value::Undefined);
     }
     Ok(Value::Undefined)
 }
 
 fn registry_unregister(vm: &mut Vm, c: &Call) -> JsResult {
-    if !can_be_held_weakly(&c.arg(0)) {
+    let cells = registry_cells(vm, &c.this, "unregister")?;
+    let token = c.arg(0);
+    if !can_be_held_weakly(&token) {
         return vm
             .type_error("FinalizationRegistry.prototype.unregister: invalid unregister token");
     }
-    Ok(Value::Bool(false))
+    Ok(Value::Bool(table(vm, cells).delete(&token)))
 }
 
 fn species(_vm: &mut Vm, c: &Call) -> JsResult {

@@ -1,6 +1,7 @@
 //! Headless dumps: load a URL in any [`Engine`], wait until it settles,
-//! and take its pixels, its console output and (optionally) the box probe.
-//! `cellsurf --dump-png/--dump-console/--dump-boxes` and the differential
+//! and take its pixels, its console output and (optionally) the box probe
+//! and visible text. `cellsurf --dump-png/--dump-console/--dump-boxes/
+//! --dump-text` and the differential
 //! suite both use this, so a reference recorded with Chromium and a check
 //! of the native engine come from the same code.
 
@@ -11,6 +12,19 @@ use cs_api::{Engine, LogLevel, TabEvent, Viewport};
 /// The box probe: see `probe.js`.
 pub const PROBE: &str = include_str!("probe.js");
 
+/// The title, then how many links can be seen, then the
+/// text the page shows. A page script could ask the same, so nothing here
+/// is a secret from it.
+const TEXT: &str = r#"(function () {
+  var links = Array.from(document.querySelectorAll('a[href]'));
+  var seen = links.filter(function (a) {
+    var r = a.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  });
+  return document.title.replace(/\s+/g, ' ') + '\n' + seen.length + '\n' +
+    (document.body ? document.body.innerText : '');
+})()"#;
+
 pub struct Options {
     pub viewport: Viewport,
     /// Quiet time after load before the page counts as settled.
@@ -18,6 +32,8 @@ pub struct Options {
     pub timeout: Duration,
     /// Run [`PROBE`] after settling.
     pub probe: bool,
+    /// Read the title, link count and visible text after settling.
+    pub text: bool,
     /// Report console messages through `say` as they come.
     pub verbose: bool,
 }
@@ -31,6 +47,9 @@ pub struct Dump {
     pub console: Vec<String>,
     /// The probe's output, when asked for.
     pub boxes: Option<String>,
+    /// Title, visible link count and visible text, when asked for;
+    /// control characters escaped.
+    pub text: Option<String>,
 }
 
 pub fn level_name(l: LogLevel) -> &'static str {
@@ -115,30 +134,31 @@ pub fn render(
     if !seen_paint {
         return Err("the page never painted".into());
     }
-    let boxes = if opts.probe {
-        let id = tab.eval_js(PROBE);
+    let mut ask = |js: &str, what: &str| -> Result<String, String> {
+        let id = tab.eval_js(js);
         let asked = Instant::now();
-        let mut got = None;
-        while got.is_none() {
+        loop {
             engine.pump();
             for ev in tab.poll_events() {
                 if let Some((rid, r)) = on_event(ev, &mut last_change, &mut loaded)? {
                     if rid == id {
-                        got = Some(r);
+                        return r.map_err(|e| format!("{what} failed: {e}"));
                     }
                 }
             }
             if asked.elapsed() > Duration::from_secs(10) {
-                return Err("the box probe did not answer".into());
+                return Err(format!("{what} did not answer"));
             }
             nap(engine);
         }
-        Some(
-            got.expect("set above")
-                .map_err(|e| format!("the box probe failed: {e}"))?,
-        )
-    } else {
-        None
+    };
+    let boxes = match opts.probe {
+        true => Some(ask(PROBE, "the box probe")?),
+        false => None,
+    };
+    let text = match opts.text {
+        true => Some(escape_lines(&ask(TEXT, "reading the text")?)),
+        false => None,
     };
     let (width, height, pixels) = {
         let f = tab.frame();
@@ -152,7 +172,15 @@ pub fn render(
         pixels,
         console,
         boxes,
+        text,
     })
+}
+
+/// Page text may go to a terminal: keep its line breaks, escape the rest.
+fn escape_lines(s: &str) -> String {
+    s.split('\n')
+        .map(|l| format!("{}\n", cs_term::text::escape_controls(l)))
+        .collect()
 }
 
 fn nap(engine: &dyn Engine) {

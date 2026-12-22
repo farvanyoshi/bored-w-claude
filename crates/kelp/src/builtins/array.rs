@@ -424,7 +424,7 @@ fn to_locale_string(vm: &mut Vm, c: &Call) -> JsResult {
         let v = vm.get_elem(&o, &idx(i))?;
         if !v.is_nullish() {
             let f = vm.get_str(&v, "toLocaleString")?;
-            let s = vm.call(&f, v, &[])?;
+            let s = vm.call(&f, v, c.args)?;
             let s = vm.to_string(&s)?;
             out.push(vm, &s)?;
         }

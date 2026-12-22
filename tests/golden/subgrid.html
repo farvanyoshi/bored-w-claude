@@ -1,0 +1,18 @@
+<!doctype html><link rel="stylesheet" href="base.css"><title>Subgrid</title>
+<style>
+.f{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;margin-bottom:12px}
+.f>div{display:grid;grid-template-columns:subgrid;grid-column:1/-1;background:#eef;padding:3px 6px;border:1px solid #99c}
+.k{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.k>div{display:grid;grid-template-rows:subgrid;grid-row:span 3;gap:4px;border:2px solid #a40;border-radius:6px;padding:5px;background:#fed}
+h3{font-size:14px;margin:0}p{margin:0;background:#fff}i{border-top:1px solid #a40}
+</style>
+<div class="f">
+<div><b>Name</b><span>columns line up</span><i>ok</i></div>
+<div><b>A longer label</b><span>across rows</span><i>missing</i></div>
+<div><b>City</b><span>without a table</span><i>ok</i></div>
+</div>
+<div class="k">
+<div><h3>Card</h3><p>Short text</p><i>1 item</i></div>
+<div><h3>A title on two lines</h3><p>The rows of the cards line up as well</p><i>12 items</i></div>
+<div><h3>Card</h3><p>Text here</p><i>3 items in stock</i></div>
+</div>

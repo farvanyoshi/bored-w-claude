@@ -30,6 +30,7 @@ pub fn options() -> dump::Options {
         viewport: VIEWPORT,
         settle: Duration::from_millis(300),
         timeout: Duration::from_secs(20),
+        text: false,
         probe: true,
         verbose: false,
     }

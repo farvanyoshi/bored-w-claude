@@ -1,0 +1,138 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>canvas chart</title>
+<link rel="stylesheet" href="base.css">
+<style>body { margin: 0 } canvas { display: block }</style>
+<canvas id="c" width="400" height="300"></canvas>
+<script>
+// a chart the way chart libraries draw them: clipped series, gradient fills,
+// dashed grid lines, rotated and aligned labels, a doughnut and a legend
+const c = document.getElementById("c"), g = c.getContext("2d");
+const data = [12, 19, 9, 25, 22, 31, 27], line = [8, 14, 18, 16, 24, 21, 30];
+const L = 44, T = 40, W = 220, H = 190, max = 35;
+const x = (i) => L + (W * (i + 0.5)) / data.length, y = (v) => T + H - (H * v) / max;
+
+g.fillStyle = "#fff";
+g.fillRect(0, 0, 400, 300);
+g.font = "bold 15px DejaVu Sans, sans-serif";
+g.fillStyle = "#222";
+g.textAlign = "center";
+g.fillText("Weekly sales", L + W / 2, 22);
+
+// grid and scale
+g.font = "11px DejaVu Sans, sans-serif";
+g.textAlign = "right";
+g.textBaseline = "middle";
+g.lineWidth = 1;
+for (let v = 0; v <= max; v += 5) {
+  g.setLineDash(v ? [4, 3] : []);
+  g.strokeStyle = v ? "rgba(0, 0, 0, 0.15)" : "#666";
+  g.beginPath();
+  g.moveTo(L, Math.round(y(v)) + 0.5);
+  g.lineTo(L + W, Math.round(y(v)) + 0.5);
+  g.stroke();
+  g.fillStyle = "#666";
+  g.fillText(v, L - 6, y(v));
+}
+g.setLineDash([]);
+
+// bars with a gradient and round tops
+for (let i = 0; i < data.length; i++) {
+  const fill = g.createLinearGradient(0, y(max), 0, y(0));
+  fill.addColorStop(0, "#e8453c");
+  fill.addColorStop(1, "#ffb3a8");
+  g.fillStyle = fill;
+  g.strokeStyle = "#b3261e";
+  g.beginPath();
+  g.roundRect(x(i) - 10, y(data[i]), 20, y(0) - y(data[i]), [5, 5, 0, 0]);
+  g.fill();
+  g.stroke();
+}
+
+// a smooth line with a shaded area, clipped to the plot
+g.save();
+g.beginPath();
+g.rect(L, T, W, H);
+g.clip();
+const curve = () => {
+  g.moveTo(x(0), y(line[0]));
+  for (let i = 1; i < line.length; i++) {
+    const m = (x(i - 1) + x(i)) / 2;
+    g.bezierCurveTo(m, y(line[i - 1]), m, y(line[i]), x(i), y(line[i]));
+  }
+};
+g.beginPath();
+curve();
+g.lineTo(x(6), y(0));
+g.lineTo(x(0), y(0));
+g.closePath();
+g.fillStyle = "rgba(33, 150, 243, 0.25)";
+g.fill();
+g.beginPath();
+curve();
+g.strokeStyle = "#2196f3";
+g.lineWidth = 3;
+g.lineJoin = "round";
+g.stroke();
+g.restore();
+for (let i = 0; i < line.length; i++) {
+  g.beginPath();
+  g.arc(x(i), y(line[i]), 4, 0, Math.PI * 2);
+  g.fillStyle = "#fff";
+  g.fill();
+  g.strokeStyle = "#2196f3";
+  g.lineWidth = 2;
+  g.stroke();
+}
+
+// turned labels
+g.fillStyle = "#444";
+["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].forEach((s, i) => {
+  g.save();
+  g.translate(x(i) + 4, T + H + 8);
+  g.rotate(-Math.PI / 4);
+  g.fillText(s, 0, 0);
+  g.restore();
+});
+
+// a doughnut with a shadow and percentages
+const parts = [45, 30, 15, 10], colors = ["#4caf50", "#ff9800", "#9c27b0", "#607d8b"];
+let from = -Math.PI / 2;
+g.shadowColor = "rgba(0, 0, 0, 0.4)";
+g.shadowBlur = 6;
+g.shadowOffsetY = 2;
+g.fillStyle = "#fff";
+g.beginPath();
+g.arc(332, 110, 50, 0, Math.PI * 2);
+g.fill();
+g.shadowColor = "transparent";
+g.textAlign = "center";
+parts.forEach((p, i) => {
+  const to = from + (p / 100) * Math.PI * 2, mid = (from + to) / 2;
+  g.beginPath();
+  g.arc(332, 110, 50, from, to);
+  g.arc(332, 110, 26, to, from, true);
+  g.closePath();
+  g.fillStyle = colors[i];
+  g.fill();
+  g.strokeStyle = "#fff";
+  g.lineWidth = 2;
+  g.stroke();
+  g.fillStyle = "#fff";
+  g.font = "bold 10px DejaVu Sans, sans-serif";
+  g.fillText(p + "%", 332 + 38 * Math.cos(mid), 110 + 38 * Math.sin(mid));
+  from = to;
+});
+
+// a legend, laid out with measureText
+g.font = "11px DejaVu Sans, sans-serif";
+g.textAlign = "left";
+["North", "South", "East", "West"].forEach((s, i) => {
+  const ly = 185 + i * 18;
+  g.fillStyle = colors[i];
+  g.fillRect(292, ly - 5, 10, 10);
+  g.fillStyle = "#222";
+  g.fillText(s, 308, ly);
+  g.fillRect(308, ly + 7, g.measureText(s).width, 1);
+});
+</script>

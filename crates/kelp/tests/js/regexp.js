@@ -231,3 +231,32 @@ test("unicode property escapes use the full Unicode tables", () => {
   throws(SyntaxError, () => new RegExp("\\p{Block=Basic_Latin}", "u"));
   throws(SyntaxError, () => new RegExp("\\p{Script=}", "u"));
 });
+
+test("legacy RegExp statics", () => {
+  /(a)(b)?(c)/.exec("xxabcyy");
+  eq([RegExp.$1, RegExp.$2, RegExp.$3, RegExp.$4], ["a", "b", "c", ""]);
+  eq([RegExp.$_, RegExp.input, RegExp["$&"], RegExp.lastMatch], ["xxabcyy", "xxabcyy", "abc", "abc"]);
+  eq([RegExp["$+"], RegExp.lastParen, RegExp["$`"], RegExp.leftContext], ["c", "c", "xx", "xx"]);
+  eq([RegExp["$'"], RegExp.rightContext], ["yy", "yy"]);
+  "hello world".replace(/o/g, "0");
+  eq([RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext], ["o", "hello w", "rld"]);
+  /z/.test("abc");
+  eq(RegExp.lastMatch, "o");
+  /(x)?/.exec("");
+  eq([RegExp.$1, RegExp.lastParen], ["", ""]);
+  "a1b2".split(/(\d)/);
+  eq(RegExp.$1, "2");
+  "q".match(/q/);
+  eq(RegExp.lastMatch, "q");
+  // Subclass matches leave the statics alone; their receivers are refused.
+  class M extends RegExp {}
+  new M("k").exec("kk");
+  eq(RegExp.lastMatch, "q");
+  throws(TypeError, () => M.$1);
+  throws(TypeError, () => M.lastMatch);
+  throws(TypeError, () => new M("x").compile("y"));
+  RegExp.input = "set";
+  eq(RegExp.$_, "set");
+  eq(Object.getOwnPropertyDescriptor(RegExp, "$1").set, undefined);
+  eq(Object.getOwnPropertyDescriptor(RegExp, "$1").enumerable, false);
+});

@@ -13,11 +13,14 @@
 //!   sniffing
 //! * [`fetch`]: background worker pool
 //! * [`space`]: the internet, the local network and this computer kept apart
+//! * [`stream`]: responses whose body is read as it arrives
+//! * [`blob`]: what `blob:` URLs stand for
 //! * [`download`]: naming and writing downloaded files
 //!
 //! TLS is the one part delegated to a library (`rustls`); root
 //! certificates are loaded from the system bundle by [`tls`].
 
+pub mod blob;
 pub mod cache;
 pub mod charset;
 pub mod cookies;
@@ -31,6 +34,7 @@ pub mod http;
 pub mod proxy;
 pub mod psl;
 pub mod space;
+pub mod stream;
 pub mod tls;
 pub mod url;
 

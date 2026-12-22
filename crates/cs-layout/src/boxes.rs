@@ -44,7 +44,7 @@ pub enum BoxKind {
         natural: Option<(f32, f32)>,
     },
     Control(Control),
-    /// iframe/video/canvas/embed placeholder.
+    /// iframe/video/embed placeholder.
     Embed,
     /// A `<math>` root: laid out by the math module (MathML Core).
     Math,
@@ -148,6 +148,23 @@ impl LBox {
             BoxKind::Image { .. } | BoxKind::Control(_) | BoxKind::Embed | BoxKind::Math
         )
     }
+}
+
+/// The size of a canvas's bitmap: its `width` and `height` attributes by
+/// HTML's rules for non-negative integers, 300 by 150 without them.
+pub fn canvas_size(doc: &Document, n: NodeId) -> (u32, u32) {
+    let side = |name: &str, default: u32| {
+        let v = doc.attr(n, name).unwrap_or("");
+        let v = v.trim_start_matches([' ', '\t', '\n', '\x0c', '\r']);
+        let v = v.strip_prefix('+').unwrap_or(v);
+        let end = v.bytes().take_while(u8::is_ascii_digit).count();
+        match v[..end].parse::<u64>() {
+            Ok(x) => x.min(i32::MAX as u64) as u32,
+            Err(_) if end > 0 => i32::MAX as u32,
+            Err(_) => default,
+        }
+    };
+    (side("width", 300), side("height", 150))
 }
 
 pub struct Builder<'a> {
@@ -621,7 +638,17 @@ impl<'a> Builder<'a> {
                 b.atomic = true;
                 return Some(b);
             }
-            "iframe" | "video" | "canvas" | "embed" | "object" | "audio" => {
+            "canvas" => {
+                // an image of the size its attributes say
+                let (w, h) = canvas_size(self.doc, el);
+                let natural = Some((w as f32, h as f32));
+                return Some(LBox::new(
+                    BoxKind::Image { node: el, natural },
+                    Some(el),
+                    style,
+                ));
+            }
+            "iframe" | "video" | "embed" | "object" | "audio" => {
                 if tag == "audio" && attr("controls").is_none() {
                     return None;
                 }

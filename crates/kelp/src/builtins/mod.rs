@@ -11,6 +11,7 @@ pub mod date;
 pub mod error;
 pub mod function;
 pub mod global;
+pub mod intl;
 pub mod iterators;
 pub mod json;
 pub mod math;
@@ -221,5 +222,6 @@ pub fn install(vm: &mut Vm) {
     typedarray::install(vm);
     base64::install(vm);
     global::install(vm);
+    intl::install(vm);
     crate::prelude::install(vm);
 }
