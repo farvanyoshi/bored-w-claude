@@ -75,7 +75,7 @@ pub struct PaintOptions<'a> {
     pub caret: Option<usize>,
     /// Find-in-page matches (document coordinates).
     pub highlights: &'a [Rect],
-    pub current_highlight: Option<Rect>,
+    pub current_highlight: &'a [Rect],
 }
 
 fn col(c: CssColor, alpha: f32) -> Color {
@@ -428,7 +428,7 @@ fn paint_with(
     );
     for h in o.highlights {
         let r = p.dev(*h, false);
-        let c = if Some(*h) == o.current_highlight {
+        let c = if o.current_highlight.contains(h) {
             Color::rgba(255, 150, 50, 150)
         } else {
             Color::rgba(255, 230, 0, 110)
@@ -669,7 +669,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             focus: self.o.focus,
             caret: self.o.caret,
             highlights: &[],
-            current_highlight: None,
+            current_highlight: &[],
         };
         let pass = |backdrop: u8| -> Frame {
             let mut fr = Frame::filled(w, h, [backdrop, backdrop, backdrop, 255]);
@@ -1976,7 +1976,7 @@ mod tests {
             focus: None,
             caret: None,
             highlights: &[],
-            current_highlight: None,
+            current_highlight: &[],
         };
         paint(&l, &mut frame, &o);
         let px = |x: u32, y: u32| {
@@ -2137,7 +2137,7 @@ mod tests {
             focus: None,
             caret: None,
             highlights: &[],
-            current_highlight: None,
+            current_highlight: &[],
         };
         paint(&l, &mut frame, &o);
         frame
@@ -3349,7 +3349,7 @@ mod tests {
             focus: None,
             caret: None,
             highlights: &[],
-            current_highlight: None,
+            current_highlight: &[],
         };
         paint(&l, &mut f, &o);
         // tiles of 10x10, each with a green 5x5 square

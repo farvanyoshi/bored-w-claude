@@ -2,6 +2,8 @@
 //! declaration lists. Also handles CSS nesting (nested style rules inside
 //! a declaration block) by flattening them with `&` substitution.
 
+use std::sync::Arc;
+
 use crate::tokenizer::{tokenize, Token};
 
 /// A component value: a token, a function with its arguments, or a
@@ -50,13 +52,50 @@ pub enum Rule {
     Import {
         url: String,
         media: Vec<Cv>,
+        /// `layer` (an inner `None`) or `layer(name)`.
+        layer: Option<Option<LayerName>>,
+        /// `supports(...)`.
+        supports: Option<Vec<Cv>>,
     },
-    /// @layer / @container / @scope …: rules applied unconditionally.
-    Group {
+    /// `@layer a, b.c;`
+    LayerOrder(Vec<LayerName>),
+    /// `@layer name? { ... }`
+    Layer {
+        name: Option<LayerName>,
         rules: Vec<Rule>,
     },
-    /// Ignored (@font-face, @keyframes, @page, unknown).
+    /// `@container name? (condition) { ... }`
+    Container {
+        name: Option<String>,
+        query: Vec<Cv>,
+        rules: Vec<Rule>,
+    },
+    /// `@scope (start)? (to (end))? { ... }`
+    Scope {
+        start: Option<Vec<Cv>>,
+        end: Option<Vec<Cv>>,
+        rules: Vec<Rule>,
+    },
+    Keyframes(Keyframes),
+    /// `@property`: a registered custom property.
+    Property {
+        name: String,
+        inherits: bool,
+        initial: Option<Vec<Cv>>,
+    },
+    /// Ignored (@font-face, @page, @starting-style, unknown).
     Other,
+}
+
+/// The parts of a (nested) layer name: `a.b`.
+pub type LayerName = Vec<String>;
+
+/// `@keyframes`: declarations by offset (0..1), in source order (a frame
+/// with several offsets is listed once for each).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keyframes {
+    pub name: String,
+    pub frames: Vec<(f32, Arc<Vec<Declaration>>)>,
 }
 
 /// Deepest nesting of blocks and functions that is kept. Everything that
@@ -198,23 +237,166 @@ fn trim(mut v: Vec<Cv>) -> Vec<Cv> {
     v
 }
 
+/// `a.b.c` from component values without white space inside.
+fn layer_name(cvs: &[Cv]) -> Option<LayerName> {
+    let mut out = Vec::new();
+    for (i, c) in cvs.iter().enumerate() {
+        match c {
+            Cv::Tok(Token::Ident(s)) if i % 2 == 0 => {
+                let l = s.to_ascii_lowercase();
+                if matches!(
+                    l.as_str(),
+                    "initial" | "inherit" | "unset" | "revert" | "revert-layer"
+                ) {
+                    return None;
+                }
+                out.push(s.clone());
+            }
+            Cv::Tok(Token::Delim('.')) if i % 2 == 1 => {}
+            _ => return None,
+        }
+    }
+    (cvs.len() % 2 == 1).then_some(out)
+}
+
+/// A conditional or grouping at-rule with its (parsed) contents; `None`
+/// for one that is unknown or invalid.
+fn group_rule(name: &str, prelude: Vec<Cv>, rules: Vec<Rule>) -> Option<Rule> {
+    Some(match name {
+        "media" => Rule::Media {
+            query: prelude,
+            rules,
+        },
+        "supports" => Rule::Supports {
+            condition: prelude,
+            rules,
+        },
+        "layer" => Rule::Layer {
+            name: match prelude.as_slice() {
+                [] => None,
+                p => Some(layer_name(p)?),
+            },
+            rules,
+        },
+        "container" => {
+            let is_op = |s: &str| {
+                ["not", "and", "or"]
+                    .iter()
+                    .any(|k| s.eq_ignore_ascii_case(k))
+            };
+            let (name, query) = match prelude.first() {
+                Some(Cv::Tok(Token::Ident(n))) if !is_op(n) => {
+                    (Some(n.clone()), trim(prelude[1..].to_vec()))
+                }
+                _ => (None, prelude),
+            };
+            if name.is_none() && query.is_empty() {
+                return None;
+            }
+            Rule::Container { name, query, rules }
+        }
+        "scope" => {
+            let items: Vec<&Cv> = prelude.iter().filter(|c| !c.is_ws()).collect();
+            let is_to = |c: &Cv| c.ident().is_some_and(|s| s.eq_ignore_ascii_case("to"));
+            let (start, end) = match items.as_slice() {
+                [] => (None, None),
+                [Cv::Block('(', a)] => (Some(a), None),
+                [t, Cv::Block('(', b)] if is_to(t) => (None, Some(b)),
+                [Cv::Block('(', a), t, Cv::Block('(', b)] if is_to(t) => (Some(a), Some(b)),
+                _ => return None,
+            };
+            Rule::Scope {
+                start: start.cloned(),
+                end: end.cloned(),
+                rules,
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn keyframes(prelude: &[Cv], b: &[Cv]) -> Option<Keyframes> {
+    let name = match prelude {
+        [Cv::Tok(Token::Str(s))] => s.clone(),
+        [Cv::Tok(Token::Ident(s))] if !s.eq_ignore_ascii_case("none") => s.clone(),
+        _ => return None,
+    };
+    let mut frames = Vec::new();
+    for rule in parse_rule_list(b, false) {
+        let Rule::Style { prelude, decls } = rule else {
+            continue;
+        };
+        let offsets: Option<Vec<f32>> = split_commas(&prelude)
+            .iter()
+            .map(|p| match p.as_slice() {
+                [Cv::Tok(Token::Percentage(v))] if (0.0..=100.0).contains(v) => {
+                    Some(*v as f32 / 100.0)
+                }
+                [Cv::Tok(Token::Ident(k))] if k.eq_ignore_ascii_case("from") => Some(0.0),
+                [Cv::Tok(Token::Ident(k))] if k.eq_ignore_ascii_case("to") => Some(1.0),
+                _ => None,
+            })
+            .collect();
+        // an invalid selector drops the frame, `!important` the declaration
+        let decls: Vec<Declaration> = decls.into_iter().filter(|d| !d.important).collect();
+        let decls = Arc::new(decls);
+        for o in offsets.unwrap_or_default() {
+            frames.push((o, decls.clone()));
+        }
+    }
+    Some(Keyframes { name, frames })
+}
+
+/// `@property`: all descriptors are required, except that the initial value
+/// may be missing with the universal syntax.
+fn property_rule(prelude: &[Cv], b: &[Cv]) -> Option<Rule> {
+    let [Cv::Tok(Token::Ident(name))] = prelude else {
+        return None;
+    };
+    let (decls, _) = parse_block_contents(b);
+    let get = |n: &str| decls.iter().rev().find(|d| d.name == n).map(|d| &d.value);
+    let inherits = match get("inherits")?.as_slice() {
+        [Cv::Tok(Token::Ident(k))] if k.eq_ignore_ascii_case("true") => true,
+        [Cv::Tok(Token::Ident(k))] if k.eq_ignore_ascii_case("false") => false,
+        _ => return None,
+    };
+    let universal = match get("syntax")?.as_slice() {
+        [Cv::Tok(Token::Str(s))] => s.trim() == "*",
+        _ => return None,
+    };
+    let initial = get("initial-value").cloned();
+    if !name.starts_with("--") || (initial.is_none() && !universal) {
+        return None;
+    }
+    Some(Rule::Property {
+        name: name.clone(),
+        inherits,
+        initial,
+    })
+}
+
 fn at_rule(name: &str, prelude: Vec<Cv>, block: Option<&[Cv]>) -> Rule {
     let prelude = trim(prelude);
     match (name, block) {
-        ("media", Some(b)) => Rule::Media {
-            query: prelude,
-            rules: parse_rule_list(b, false),
-        },
-        ("supports", Some(b)) => Rule::Supports {
-            condition: prelude,
-            rules: parse_rule_list(b, false),
-        },
-        (
-            "layer" | "container" | "scope" | "document" | "-moz-document" | "starting-style",
-            Some(b),
-        ) => Rule::Group {
-            rules: parse_rule_list(b, false),
-        },
+        ("media" | "supports" | "layer" | "container", Some(b)) => {
+            group_rule(name, prelude, parse_rule_list(b, false)).unwrap_or(Rule::Other)
+        }
+        ("scope", Some(b)) => {
+            // declarations may stand in the block: they are for the root
+            let (decls, nested) = parse_block_contents(b);
+            let mut rules = vec![amp_rule(decls)];
+            rules.extend(nested);
+            group_rule(name, prelude, rules).unwrap_or(Rule::Other)
+        }
+        ("layer", None) => split_commas(&prelude)
+            .iter()
+            .map(|p| layer_name(p))
+            .collect::<Option<_>>()
+            .map_or(Rule::Other, Rule::LayerOrder),
+        ("keyframes" | "-webkit-keyframes" | "-moz-keyframes", Some(b)) => {
+            keyframes(&prelude, b).map_or(Rule::Other, Rule::Keyframes)
+        }
+        ("property", Some(b)) => property_rule(&prelude, b).unwrap_or(Rule::Other),
         ("import", None) => {
             let mut it = prelude.into_iter();
             let url = match it.next() {
@@ -231,12 +413,33 @@ fn at_rule(name: &str, prelude: Vec<Cv>, block: Option<&[Cv]>) -> Rule {
                     .unwrap_or_default(),
                 _ => return Rule::Other,
             };
-            let media: Vec<Cv> = it
-                .filter(|c| !matches!(c, Cv::Func(f, _) if f == "layer" || f == "supports"))
-                .collect();
+            let mut rest = trim(it.collect());
+            let mut layer = None;
+            let mut supports = None;
+            match rest.first() {
+                Some(Cv::Tok(Token::Ident(k))) if k.eq_ignore_ascii_case("layer") => {
+                    layer = Some(None);
+                }
+                Some(Cv::Func(f, a)) if f == "layer" => match layer_name(&trim(a.clone())) {
+                    Some(n) => layer = Some(Some(n)),
+                    None => return Rule::Other,
+                },
+                _ => {}
+            }
+            if layer.is_some() {
+                rest = trim(rest.split_off(1));
+            }
+            if let Some(Cv::Func(f, a)) = rest.first() {
+                if f == "supports" {
+                    supports = Some(a.clone());
+                    rest = trim(rest.split_off(1));
+                }
+            }
             Rule::Import {
                 url,
-                media: trim(media),
+                media: rest,
+                layer,
+                supports,
             }
         }
         _ => Rule::Other,
@@ -278,22 +481,9 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                 // nested @media inside a style rule: its contents are declarations
                 if let Some(b) = block {
                     let (d, n) = parse_block_contents(b);
-                    let mut inner = vec![Rule::Style {
-                        prelude: vec![Cv::Tok(Token::Delim('&'))],
-                        decls: d,
-                    }];
+                    let mut inner = vec![amp_rule(d)];
                     inner.extend(n);
-                    nested.push(match name.as_str() {
-                        "media" => Rule::Media {
-                            query: trim(prelude),
-                            rules: inner,
-                        },
-                        "supports" => Rule::Supports {
-                            condition: trim(prelude),
-                            rules: inner,
-                        },
-                        _ => Rule::Group { rules: inner },
-                    });
+                    nested.extend(group_rule(&name, trim(prelude), inner));
                 }
             }
             Cv::Tok(Token::Ident(_)) if !looks_like_nested_rule(&cvs[i..]) => {
@@ -304,7 +494,12 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
                     end += 1;
                 }
                 if let Some(d) = parse_declaration(&cvs[start..end]) {
-                    decls.push(d);
+                    // a declaration after a nested rule stays after it
+                    match nested.last_mut() {
+                        None => decls.push(d),
+                        Some(Rule::Style { prelude, decls }) if is_amp(prelude) => decls.push(d),
+                        Some(_) => nested.push(amp_rule(vec![d])),
+                    }
                 }
                 i = end + 1;
             }
@@ -348,6 +543,18 @@ pub fn parse_block_contents(cvs: &[Cv]) -> (Vec<Declaration>, Vec<Rule>) {
     (decls, nested)
 }
 
+/// `& { decls }`: declarations for the parent rule's elements.
+fn amp_rule(decls: Vec<Declaration>) -> Rule {
+    Rule::Style {
+        prelude: vec![Cv::Tok(Token::Delim('&'))],
+        decls,
+    }
+}
+
+fn is_amp(prelude: &[Cv]) -> bool {
+    matches!(prelude, [Cv::Tok(Token::Delim('&'))])
+}
+
 /// An identifier starts a nested rule (e.g. `div { ... }` or
 /// `a:hover { ... }` inside a rule) if a `{}` block comes before any `;`:
 /// declaration values don't contain top-level blocks in practice.
@@ -366,26 +573,24 @@ fn looks_like_nested_rule(cvs: &[Cv]) -> bool {
 /// parent selector (or prefixing it with a descendant combinator).
 fn flatten_nested(parent: &[Cv], rule: Rule) -> Vec<Rule> {
     match rule {
+        // the parent's own elements (pseudo-elements too)
+        Rule::Style { prelude, decls } if is_amp(&prelude) => vec![Rule::Style {
+            prelude: trim(parent.to_vec()),
+            decls,
+        }],
         Rule::Style { prelude, decls } => {
             let parent = trim(parent.to_vec());
             let parent_is = vec![Cv::Tok(Token::Colon), Cv::Func("is".into(), parent.clone())];
             let mut out = Vec::new();
             for part in split_commas(&prelude) {
-                let has_amp = part.iter().any(|c| matches!(c, Cv::Tok(Token::Delim('&'))));
-                let mut sel = Vec::new();
-                if has_amp {
-                    for c in part {
-                        if matches!(c, Cv::Tok(Token::Delim('&'))) {
-                            sel.extend(parent_is.clone());
-                        } else {
-                            sel.push(c);
-                        }
-                    }
+                let sel = if has_amp(&part) {
+                    replace_amp(&part, &parent)
                 } else {
-                    sel.extend(parent_is.clone());
+                    let mut sel = parent_is.clone();
                     sel.push(Cv::Tok(Token::Whitespace));
                     sel.extend(part);
-                }
+                    sel
+                };
                 if !out.is_empty() {
                     out.push(Cv::Tok(Token::Comma));
                 }
@@ -396,32 +601,63 @@ fn flatten_nested(parent: &[Cv], rule: Rule) -> Vec<Rule> {
                 decls,
             }]
         }
-        Rule::Media { query, rules } => {
-            vec![Rule::Media {
-                query,
-                rules: rules
-                    .into_iter()
-                    .flat_map(|r| flatten_nested(parent, r))
-                    .collect(),
-            }]
-        }
-        Rule::Supports { condition, rules } => {
-            vec![Rule::Supports {
-                condition,
-                rules: rules
-                    .into_iter()
-                    .flat_map(|r| flatten_nested(parent, r))
-                    .collect(),
-            }]
-        }
-        Rule::Group { rules } => vec![Rule::Group {
-            rules: rules
-                .into_iter()
-                .flat_map(|r| flatten_nested(parent, r))
-                .collect(),
+        Rule::Media { query, rules } => vec![Rule::Media {
+            query,
+            rules: flatten_all(parent, rules),
+        }],
+        Rule::Supports { condition, rules } => vec![Rule::Supports {
+            condition,
+            rules: flatten_all(parent, rules),
+        }],
+        Rule::Layer { name, rules } => vec![Rule::Layer {
+            name,
+            rules: flatten_all(parent, rules),
+        }],
+        Rule::Container { name, query, rules } => vec![Rule::Container {
+            name,
+            query,
+            rules: flatten_all(parent, rules),
+        }],
+        // inside a scope `&` is the scoping root; the prelude is relative to
+        // the parent rule
+        Rule::Scope { start, end, rules } => vec![Rule::Scope {
+            start: start.map(|s| replace_amp(&s, &trim(parent.to_vec()))),
+            end,
+            rules,
         }],
         other => vec![other],
     }
+}
+
+fn flatten_all(parent: &[Cv], rules: Vec<Rule>) -> Vec<Rule> {
+    rules
+        .into_iter()
+        .flat_map(|r| flatten_nested(parent, r))
+        .collect()
+}
+
+/// Replace `&` (at any depth) by `:is(parent)`.
+fn replace_amp(cvs: &[Cv], parent: &[Cv]) -> Vec<Cv> {
+    let mut out = Vec::new();
+    for c in cvs {
+        match c {
+            Cv::Tok(Token::Delim('&')) => {
+                out.push(Cv::Tok(Token::Colon));
+                out.push(Cv::Func("is".into(), parent.to_vec()));
+            }
+            Cv::Func(f, a) => out.push(Cv::Func(f.clone(), replace_amp(a, parent))),
+            c => out.push(c.clone()),
+        }
+    }
+    out
+}
+
+fn has_amp(cvs: &[Cv]) -> bool {
+    cvs.iter().any(|c| match c {
+        Cv::Tok(Token::Delim('&')) => true,
+        Cv::Func(_, a) => has_amp(a),
+        _ => false,
+    })
 }
 
 /// Split component values on top-level commas (trimming each part).

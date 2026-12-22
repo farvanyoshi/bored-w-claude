@@ -1,8 +1,12 @@
-//! CSS value types and parsers: lengths/percentages with `calc()`,
-//! colors (named, hex, rgb(), hsl(), hwb()), numbers and keywords.
+//! CSS value types and parsers: lengths and percentages (math functions
+//! are in [`crate::math`]), numbers, angles, times, named and hex colours
+//! (the colour functions are in [`crate::color`]).
 
 use std::sync::Arc;
 
+pub use crate::color::parse_color;
+
+use crate::math::{self, MathFn, Ty};
 use crate::parser::Cv;
 use crate::tokenizer::Token;
 
@@ -62,6 +66,7 @@ pub enum Calc {
     Min(Vec<Calc>),
     Max(Vec<Calc>),
     Clamp(Box<Calc>, Box<Calc>, Box<Calc>),
+    Fn(MathFn, Vec<Calc>),
 }
 
 impl Calc {
@@ -72,14 +77,8 @@ impl Calc {
             Calc::Add(a, b) => a.eval(basis) + b.eval(basis),
             Calc::Sub(a, b) => a.eval(basis) - b.eval(basis),
             Calc::Mul(a, b) => a.eval(basis) * b.eval(basis),
-            Calc::Div(a, b) => {
-                let d = b.eval(basis);
-                if d == 0.0 {
-                    0.0
-                } else {
-                    a.eval(basis) / d
-                }
-            }
+            // x / 0 is infinite (the result is clamped when it is used)
+            Calc::Div(a, b) => a.eval(basis) / b.eval(basis),
             Calc::Min(v) => v
                 .iter()
                 .map(|c| c.eval(basis))
@@ -89,16 +88,20 @@ impl Calc {
                 .map(|c| c.eval(basis))
                 .fold(f32::NEG_INFINITY, f32::max),
             Calc::Clamp(lo, v, hi) => v.eval(basis).min(hi.eval(basis)).max(lo.eval(basis)),
+            Calc::Fn(f, v) => {
+                let v: Vec<f32> = v.iter().map(|c| c.eval(basis)).collect();
+                f.eval(&v)
+            }
         }
     }
-    fn has_pct(&self) -> bool {
+    pub(crate) fn has_pct(&self) -> bool {
         match self {
             Calc::Pct(_) => true,
             Calc::Px(_) | Calc::Num(_) => false,
             Calc::Add(a, b) | Calc::Sub(a, b) | Calc::Mul(a, b) | Calc::Div(a, b) => {
                 a.has_pct() || b.has_pct()
             }
-            Calc::Min(v) | Calc::Max(v) => v.iter().any(|c| c.has_pct()),
+            Calc::Min(v) | Calc::Max(v) | Calc::Fn(_, v) => v.iter().any(|c| c.has_pct()),
             Calc::Clamp(a, b, c) => a.has_pct() || b.has_pct() || c.has_pct(),
         }
     }
@@ -203,6 +206,25 @@ pub struct UnitCtx {
     pub vh: f32,
     /// The font's x-height as a share of the font size (what `ex` is).
     pub x_height: f32,
+    /// The size of the query containers (`cqw`, `cqh`); the viewport's
+    /// without one.
+    pub cqw: f32,
+    pub cqh: f32,
+}
+
+impl Default for UnitCtx {
+    /// A 16px font and no viewport.
+    fn default() -> Self {
+        UnitCtx {
+            font_size: 16.0,
+            root_font_size: 16.0,
+            vw: 0.0,
+            vh: 0.0,
+            x_height: DEFAULT_X_HEIGHT,
+            cqw: 0.0,
+            cqh: 0.0,
+        }
+    }
 }
 
 /// `ex` when the font is unknown.
@@ -253,10 +275,16 @@ pub fn unit_to_px(v: f32, unit: &str, u: &UnitCtx) -> Option<f32> {
         "cm" => v * 96.0 / 2.54,
         "mm" => v * 96.0 / 25.4,
         "q" => v * 96.0 / 101.6,
-        "vw" | "svw" | "lvw" | "dvw" | "cqw" | "cqi" => v * u.vw / 100.0,
-        "vh" | "svh" | "lvh" | "dvh" | "cqh" | "cqb" => v * u.vh / 100.0,
-        "vmin" | "svmin" | "lvmin" | "dvmin" | "cqmin" => v * u.vw.min(u.vh) / 100.0,
-        "vmax" | "svmax" | "lvmax" | "dvmax" | "cqmax" => v * u.vw.max(u.vh) / 100.0,
+        "vw" | "svw" | "lvw" | "dvw" => v * u.vw / 100.0,
+        "vh" | "svh" | "lvh" | "dvh" => v * u.vh / 100.0,
+        "vmin" | "svmin" | "lvmin" | "dvmin" => v * u.vw.min(u.vh) / 100.0,
+        "vmax" | "svmax" | "lvmax" | "dvmax" => v * u.vw.max(u.vh) / 100.0,
+        "vi" | "svi" | "lvi" | "dvi" => v * u.vw / 100.0,
+        "vb" | "svb" | "lvb" | "dvb" => v * u.vh / 100.0,
+        "cqw" | "cqi" => v * u.cqw / 100.0,
+        "cqh" | "cqb" => v * u.cqh / 100.0,
+        "cqmin" => v * u.cqw.min(u.cqh) / 100.0,
+        "cqmax" => v * u.cqw.max(u.cqh) / 100.0,
         _ => return None,
     })
 }
@@ -264,109 +292,6 @@ pub fn unit_to_px(v: f32, unit: &str, u: &UnitCtx) -> Option<f32> {
 /// Meaningful component values (no whitespace).
 pub fn significant(cvs: &[Cv]) -> Vec<&Cv> {
     cvs.iter().filter(|c| !c.is_ws()).collect()
-}
-
-fn calc_parse(cvs: &[Cv], u: &UnitCtx) -> Option<Calc> {
-    let items = significant(cvs);
-    let mut pos = 0;
-    let r = calc_sum(&items, &mut pos, u)?;
-    if pos != items.len() {
-        return None;
-    }
-    Some(r)
-}
-
-fn calc_sum(items: &[&Cv], pos: &mut usize, u: &UnitCtx) -> Option<Calc> {
-    let mut left = calc_product(items, pos, u)?;
-    while *pos < items.len() {
-        match items[*pos] {
-            Cv::Tok(Token::Delim('+')) => {
-                *pos += 1;
-                let r = calc_product(items, pos, u)?;
-                left = Calc::Add(Box::new(left), Box::new(r));
-            }
-            Cv::Tok(Token::Delim('-')) => {
-                *pos += 1;
-                let r = calc_product(items, pos, u)?;
-                left = Calc::Sub(Box::new(left), Box::new(r));
-            }
-            // "a -b" tokenized as a negative number: treat as subtraction
-            Cv::Tok(Token::Dimension(v, _))
-            | Cv::Tok(Token::Number(v, _))
-            | Cv::Tok(Token::Percentage(v))
-                if *v < 0.0 =>
-            {
-                let r = calc_product(items, pos, u)?;
-                left = Calc::Add(Box::new(left), Box::new(r));
-            }
-            _ => break,
-        }
-    }
-    Some(left)
-}
-
-fn calc_product(items: &[&Cv], pos: &mut usize, u: &UnitCtx) -> Option<Calc> {
-    let mut left = calc_value(items, pos, u)?;
-    while *pos < items.len() {
-        match items[*pos] {
-            Cv::Tok(Token::Delim('*')) => {
-                *pos += 1;
-                let r = calc_value(items, pos, u)?;
-                left = Calc::Mul(Box::new(left), Box::new(r));
-            }
-            Cv::Tok(Token::Delim('/')) => {
-                *pos += 1;
-                let r = calc_value(items, pos, u)?;
-                left = Calc::Div(Box::new(left), Box::new(r));
-            }
-            _ => break,
-        }
-    }
-    Some(left)
-}
-
-fn calc_value(items: &[&Cv], pos: &mut usize, u: &UnitCtx) -> Option<Calc> {
-    let it = *items.get(*pos)?;
-    *pos += 1;
-    Some(match it {
-        Cv::Tok(Token::Number(v, _)) => Calc::Num(*v as f32),
-        Cv::Tok(Token::Percentage(v)) => Calc::Pct(*v as f32),
-        Cv::Tok(Token::Dimension(v, unit)) => Calc::Px(unit_to_px(*v as f32, unit, u)?),
-        Cv::Block('(', inner) => calc_parse(inner, u)?,
-        Cv::Func(f, args) => calc_function(f, args, u)?,
-        Cv::Tok(Token::Ident(i)) if i.eq_ignore_ascii_case("pi") => Calc::Num(std::f32::consts::PI),
-        _ => return None,
-    })
-}
-
-fn calc_function(f: &str, args: &[Cv], u: &UnitCtx) -> Option<Calc> {
-    match f {
-        "calc" | "-webkit-calc" | "-moz-calc" => calc_parse(args, u),
-        "min" | "max" => {
-            let list: Option<Vec<Calc>> = crate::parser::split_commas(args)
-                .iter()
-                .map(|a| calc_parse(a, u))
-                .collect();
-            let list = list?;
-            Some(if f == "min" {
-                Calc::Min(list)
-            } else {
-                Calc::Max(list)
-            })
-        }
-        "clamp" => {
-            let p = crate::parser::split_commas(args);
-            if p.len() != 3 {
-                return None;
-            }
-            Some(Calc::Clamp(
-                Box::new(calc_parse(&p[0], u)?),
-                Box::new(calc_parse(&p[1], u)?),
-                Box::new(calc_parse(&p[2], u)?),
-            ))
-        }
-        _ => None,
-    }
 }
 
 /// Parse a single length-percentage component value (lengths clamped, see
@@ -378,13 +303,11 @@ pub fn parse_lp(cv: &Cv, u: &UnitCtx) -> Option<Lp> {
         }
         Cv::Tok(Token::Percentage(p)) => Some(Lp::Pct(*p as f32)),
         Cv::Tok(Token::Number(v, _)) if *v == 0.0 => Some(Lp::Px(0.0)),
-        Cv::Func(f, args)
-            if matches!(
-                f.as_str(),
-                "calc" | "-webkit-calc" | "min" | "max" | "clamp"
-            ) =>
-        {
-            let c = calc_function(f, args, u)?;
+        Cv::Func(f, args) => {
+            let (c, ty) = math::function(f, args, u)?;
+            if ty != Ty::LEN {
+                return None;
+            }
             if c.has_pct() {
                 Some(Lp::Calc(Arc::new(c)))
             } else {
@@ -433,21 +356,54 @@ pub fn parse_lp_auto_nonneg(cv: &Cv, u: &UnitCtx) -> Option<LpAuto> {
     parse_lp_nonneg(cv, u).map(LpAuto::Lp)
 }
 
+/// The value of a math function of type `ty` without percentages (NaN is
+/// 0, and infinities are clamped).
+fn math_value(cv: &Cv, ty: Ty) -> Option<f32> {
+    let Cv::Func(f, args) = cv else { return None };
+    let (c, t) = math::function(f, args, &UnitCtx::default())?;
+    let v = c.eval(0.0);
+    (t == ty && !c.has_pct()).then(|| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(f32::MIN, f32::MAX)
+        }
+    })
+}
+
 pub fn parse_number(cv: &Cv) -> Option<f32> {
     match cv {
         Cv::Tok(Token::Number(v, _)) => Some(*v as f32),
-        Cv::Func(f, args) if f == "calc" => calc_parse(
-            args,
-            &UnitCtx {
-                font_size: 16.0,
-                root_font_size: 16.0,
-                vw: 0.0,
-                vh: 0.0,
-                x_height: DEFAULT_X_HEIGHT,
-            },
-        )
-        .map(|c| c.eval(0.0)),
-        _ => None,
+        _ => math_value(cv, Ty::NUM),
+    }
+}
+
+/// An integer; a math function is rounded to one.
+pub fn parse_integer(cv: &Cv) -> Option<i32> {
+    match cv {
+        Cv::Tok(Token::Number(v, true)) => Some(*v as i32),
+        Cv::Tok(_) => None,
+        _ => parse_number(cv).map(|v| (v + 0.5).floor() as i32),
+    }
+}
+
+/// An angle in degrees (a bare 0 is not one).
+pub fn parse_angle(cv: &Cv) -> Option<f32> {
+    match cv {
+        Cv::Tok(Token::Dimension(v, unit)) => {
+            math::other_unit(*v, unit).and_then(|(v, t)| (t == Ty::ANGLE).then_some(v))
+        }
+        _ => math_value(cv, Ty::ANGLE),
+    }
+}
+
+/// A time in seconds.
+pub fn parse_time(cv: &Cv) -> Option<f32> {
+    match cv {
+        Cv::Tok(Token::Dimension(v, unit)) => {
+            math::other_unit(*v, unit).and_then(|(v, t)| (t == Ty::TIME).then_some(v))
+        }
+        _ => math_value(cv, Ty::TIME),
     }
 }
 
@@ -658,7 +614,7 @@ pub fn named_color(name: &str) -> Option<Color> {
         .map(|&(_, v)| Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
-fn hex_color(h: &str) -> Option<Color> {
+pub(crate) fn hex_color(h: &str) -> Option<Color> {
     let d: Vec<u8> = h
         .chars()
         .map(|c| c.to_digit(16).map(|v| v as u8))
@@ -729,126 +685,6 @@ pub fn parse_legacy_color(s: &str) -> Option<Color> {
     Some(Color::rgb(comp(0), comp(1), comp(2)))
 }
 
-fn channel(cv: &Cv, max: f32) -> Option<f32> {
-    match cv {
-        Cv::Tok(Token::Number(v, _)) => Some((*v as f32).clamp(0.0, max)),
-        Cv::Tok(Token::Percentage(p)) => Some((*p as f32 / 100.0 * max).clamp(0.0, max)),
-        Cv::Tok(Token::Ident(i)) if i.eq_ignore_ascii_case("none") => Some(0.0),
-        Cv::Func(f, a) if f == "calc" => parse_number(&Cv::Func(f.clone(), a.clone())),
-        _ => None,
-    }
-}
-
-fn alpha(cv: &Cv) -> Option<u8> {
-    match cv {
-        Cv::Tok(Token::Number(v, _)) => Some(((*v as f32).clamp(0.0, 1.0) * 255.0).round() as u8),
-        Cv::Tok(Token::Percentage(p)) => {
-            Some(((*p as f32 / 100.0).clamp(0.0, 1.0) * 255.0).round() as u8)
-        }
-        _ => Some(255),
-    }
-}
-
-fn hue(cv: &Cv) -> Option<f32> {
-    match cv {
-        Cv::Tok(Token::Number(v, _)) => Some(*v as f32),
-        Cv::Tok(Token::Dimension(v, u)) => Some(match u.as_str() {
-            "deg" => *v as f32,
-            "rad" => (*v as f32).to_degrees(),
-            "grad" => *v as f32 * 0.9,
-            "turn" => *v as f32 * 360.0,
-            _ => return None,
-        }),
-        Cv::Tok(Token::Ident(i)) if i.eq_ignore_ascii_case("none") => Some(0.0),
-        _ => None,
-    }
-}
-
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
-    let h = h.rem_euclid(360.0) / 360.0;
-    let f = |n: f32| {
-        let k = (n + h * 12.0) % 12.0;
-        let a = s * l.min(1.0 - l);
-        l - a * (-1.0f32).max((k - 3.0).min(9.0 - k).min(1.0))
-    };
-    (
-        (f(0.0) * 255.0).round() as u8,
-        (f(8.0) * 255.0).round() as u8,
-        (f(4.0) * 255.0).round() as u8,
-    )
-}
-
-/// Function arguments split into channel values (commas or spaces, with
-/// an optional `/ alpha`).
-fn color_args(args: &[Cv]) -> Vec<&Cv> {
-    args.iter()
-        .filter(|c| !c.is_ws() && !matches!(c, Cv::Tok(Token::Comma) | Cv::Tok(Token::Delim('/'))))
-        .collect()
-}
-
-/// Parse a color value.
-pub fn parse_color(cv: &Cv) -> Option<CColor> {
-    match cv {
-        Cv::Tok(Token::Ident(i)) => {
-            let l = i.to_ascii_lowercase();
-            match l.as_str() {
-                "currentcolor" => Some(CColor::Current),
-                "transparent" => Some(CColor::Rgba(Color::TRANSPARENT)),
-                _ => named_color(&l).map(CColor::Rgba),
-            }
-        }
-        Cv::Tok(Token::Hash(h, _)) => hex_color(h).map(CColor::Rgba),
-        Cv::Func(f, args) if f.eq_ignore_ascii_case("light-dark") => {
-            // light-dark(<light>, <dark>): we render the light scheme
-            let parts = crate::parser::split_commas(args);
-            let first = parts.first()?;
-            let s = significant(first);
-            parse_color(s.first()?)
-        }
-        Cv::Func(f, args) => {
-            let a = color_args(args);
-            match f.as_str() {
-                "rgb" | "rgba" if a.len() >= 3 => Some(CColor::Rgba(Color {
-                    r: channel(a[0], 255.0)?.round() as u8,
-                    g: channel(a[1], 255.0)?.round() as u8,
-                    b: channel(a[2], 255.0)?.round() as u8,
-                    a: a.get(3).map(|c| alpha(c)).unwrap_or(Some(255))?,
-                })),
-                "hsl" | "hsla" if a.len() >= 3 => {
-                    let h = hue(a[0])?;
-                    let s = channel(a[1], 100.0)? / 100.0;
-                    let l = channel(a[2], 100.0)? / 100.0;
-                    let (r, g, b) = hsl_to_rgb(h, s, l);
-                    Some(CColor::Rgba(Color {
-                        r,
-                        g,
-                        b,
-                        a: a.get(3).map(|c| alpha(c)).unwrap_or(Some(255))?,
-                    }))
-                }
-                "hwb" if a.len() >= 3 => {
-                    let h = hue(a[0])?;
-                    let w = channel(a[1], 100.0)? / 100.0;
-                    let bl = channel(a[2], 100.0)? / 100.0;
-                    let (r, g, b) = hsl_to_rgb(h, 1.0, 0.5);
-                    let mix = |c: u8| {
-                        (((c as f32 / 255.0) * (1.0 - w - bl) + w).clamp(0.0, 1.0) * 255.0).round()
-                            as u8
-                    };
-                    Some(CColor::Rgba(Color {
-                        r: mix(r),
-                        g: mix(g),
-                        b: mix(b),
-                        a: a.get(3).map(|c| alpha(c)).unwrap_or(Some(255))?,
-                    }))
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -888,6 +724,7 @@ mod tests {
             vw: 1000.0,
             vh: 800.0,
             x_height: DEFAULT_X_HEIGHT,
+            ..Default::default()
         };
         let lp = |s: &str| parse_lp(&parse_component_values(s)[0], &u).unwrap();
         assert_eq!(lp("2em"), Lp::Px(40.0));
@@ -913,6 +750,7 @@ mod ex_tests {
             vw: 0.0,
             vh: 0.0,
             x_height: 0.546875,
+            ..Default::default()
         };
         assert_eq!(unit_to_px(20.0, "ex", &u), Some(175.0));
         assert_eq!(unit_to_px(2.0, "em", &u), Some(32.0));

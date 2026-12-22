@@ -2494,15 +2494,17 @@ fn the_window_title_is_given_back_on_exit() {
     );
 }
 
-/// Matrix gap G8: with `--temp-profile` a native page's localStorage stays
-/// in memory; without it, it is written under the profile.
+/// Matrix gap G8: with `--temp-profile` a native page's localStorage and
+/// cookies stay in memory; without it, they are written under the profile.
 #[test]
 fn temp_profile_keeps_native_storage_off_the_disk() {
-    let page = "<!doctype html><script>localStorage.setItem('k', 'v')</script>";
+    let page = "<!doctype html><script>localStorage.setItem('k', 'v'); \
+                document.cookie = 'kept=1; Max-Age=3600'; document.cookie = 'gone=1'</script>";
     let port = serve(vec![("/", page.to_string())]);
     let url = format!("http://127.0.0.1:{port}/");
     let home = temp_home("temp-profile");
     let storage = home.join(".cellsurf/native-storage");
+    let cookies = home.join(".cellsurf/native-cookies");
     let run = |temp: bool| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cellsurf"));
         cmd.args(["--engine", "native", "--size", "200x100", "--dump-png"])
@@ -2525,7 +2527,13 @@ fn temp_profile_keeps_native_storage_off_the_disk() {
     };
     run(true);
     assert!(!storage.exists(), "--temp-profile wrote {storage:?}");
+    assert!(!cookies.exists(), "--temp-profile wrote {cookies:?}");
     run(false);
+    let text = std::fs::read_to_string(&cookies).unwrap_or_default();
+    assert!(
+        text.contains("kept\t1") && !text.contains("gone"),
+        "{cookies:?}: {text:?}"
+    );
     let file = storage.join(format!("http%3A%2F%2F127.0.0.1%3A{port}.tsv"));
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(text.contains("k\tv"), "{file:?}: {text:?}");
