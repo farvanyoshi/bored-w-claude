@@ -124,9 +124,13 @@ impl Font {
             let (t, wide) = match (tables.get(b"CFF "), tables.get(b"CFF2")) {
                 (Some(t), _) => (t, false),
                 (_, Some(t)) => (t, true),
+                // a font of pictures
+                _ if tables.contains_key(b"CBDT") || tables.contains_key(b"sbix") => (&(0, 0), false),
                 _ => return None,
             };
-            cff = Some(Arc::new(Cff::parse(data.clone(), t.0..t.0 + t.1, wide)?));
+            if t.1 > 0 {
+                cff = Some(Arc::new(Cff::parse(data.clone(), t.0..t.0 + t.1, wide)?));
+            }
         }
         let head = tables[b"head"].0;
         let hhea = tables[b"hhea"].0;
@@ -261,7 +265,7 @@ impl Font {
         self.axes.iter().find(|a| a.tag == *tag)
     }
 
-    fn table(&self, tag: &[u8; 4]) -> Option<&[u8]> {
+    pub(crate) fn table(&self, tag: &[u8; 4]) -> Option<&[u8]> {
         let &(o, l) = self.tables.get(tag)?;
         self.data.get(o..o + l)
     }

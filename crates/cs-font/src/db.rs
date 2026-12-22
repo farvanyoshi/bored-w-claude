@@ -9,6 +9,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::color::Colors;
 use crate::raster;
 use crate::ttf::Font;
 use crate::variation;
@@ -34,6 +35,8 @@ pub struct FaceInfo {
     pub weights: (u16, u16),
     pub italic: bool,
     pub monospace: bool,
+    /// Has colour glyphs.
+    pub color: bool,
     /// Full and PostScript names, lowercase (what `local()` matches).
     pub names: Vec<String>,
 }
@@ -68,6 +71,27 @@ pub struct GlyphBitmap {
     pub left: i32,
     pub top: i32,
     pub coverage: Vec<u8>,
+    /// The colours of a colour glyph; `coverage` is then its alpha.
+    pub colors: Option<Colors>,
+}
+
+impl GlyphBitmap {
+    fn bytes(&self) -> usize {
+        let colors = self.colors.as_ref();
+        self.coverage.len() + colors.map_or(0, |c| 3 * c.rgb.len() + c.ink.len())
+    }
+
+    /// Premultiplied RGBA of pixel `i` of a colour glyph, in text of colour
+    /// `text`.
+    pub fn color_at(&self, i: usize, text: [u8; 3]) -> Option<[u8; 4]> {
+        let c = self.colors.as_ref()?;
+        let [mut r, mut g, mut b] = *c.rgb.get(i)?;
+        if let Some(&ink) = c.ink.get(i) {
+            let add = |v: u8, t: u8| v.saturating_add((t as u32 * ink as u32 / 255) as u8);
+            (r, g, b) = (add(r, text[0]), add(g, text[1]), add(b, text[2]));
+        }
+        Some([r, g, b, self.coverage[i]])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -148,8 +172,10 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
         );
     }
     let outlines = [b"glyf", b"CFF ", b"CFF2"];
-    if !outlines.iter().any(|t| tables.contains_key(*t)) || !tables.contains_key(b"cmap") {
-        return None; // bitmap-only fonts are not supported
+    let pictures = [b"CBDT", b"sbix"].iter().any(|t| tables.contains_key(*t));
+    let color = pictures || tables.contains_key(b"COLR");
+    if !(pictures || outlines.iter().any(|t| tables.contains_key(*t))) || !tables.contains_key(b"cmap") {
+        return None; // black and white bitmap fonts are not supported
     }
     let mut weight = 400;
     let mut italic = false;
@@ -224,6 +250,7 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
         weights,
         italic,
         monospace,
+        color,
         names,
     })
 }
@@ -689,6 +716,21 @@ impl FontDb {
             return Some(g.clone());
         }
         let font = self.font(face)?;
+        if font.is_color() {
+            if let Some(p) = font.color_glyph(gid, px) {
+                return Some(self.keep_glyph(
+                    key,
+                    GlyphBitmap {
+                        width: p.width,
+                        height: p.height,
+                        left: p.left,
+                        top: p.top,
+                        coverage: p.alpha,
+                        colors: Some(p.colors),
+                    },
+                ));
+            }
+        }
         let outline = font.outline(gid)?;
         let scale = px / font.units_per_em as f32;
         let skew = if synth.italic { 0.2 } else { 0.0 };
@@ -704,6 +746,7 @@ impl FontDb {
                 left: 0,
                 top: 0,
                 coverage: Vec::new(),
+                colors: None,
             }
         } else {
             let xmin = outline.x_min * scale + outline.y_min.min(0.0) * scale * skew;
@@ -753,19 +796,24 @@ impl FontDb {
                 left,
                 top,
                 coverage: cov,
+                colors: None,
             }
         };
-        let g = Arc::new(bmp);
-        let size = g.coverage.len();
+        Some(self.keep_glyph(key, bmp))
+    }
+
+    fn keep_glyph(&self, key: GlyphKey, g: GlyphBitmap) -> Arc<GlyphBitmap> {
+        let g = Arc::new(g);
+        let size = g.bytes();
         let mut cache = self.glyphs.lock().unwrap();
         if cache.map.len() > 20_000 || cache.bytes + size > GLYPH_CACHE_BYTES {
             cache.map.clear();
             cache.bytes = 0;
         }
         if let Some(old) = cache.map.insert(key, g.clone()) {
-            cache.bytes -= old.coverage.len();
+            cache.bytes -= old.bytes();
         }
         cache.bytes += size;
-        Some(g)
+        g
     }
 }
