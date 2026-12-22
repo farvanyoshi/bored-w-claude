@@ -18,6 +18,7 @@
 
 pub(crate) mod canvas;
 mod custom;
+mod frames;
 pub(crate) mod geometry;
 mod innertext;
 pub(crate) mod modules;
@@ -58,6 +59,7 @@ const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
 const CANVAS_JS: &str = include_str!("canvas.js");
 const STREAMS_JS: &str = include_str!("streams.js");
+const FRAMES_JS: &str = include_str!("frames.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
 
 thread_local! {
@@ -87,7 +89,11 @@ pub(crate) struct Env {
     pub media: MediaContext,
     pub focus: Option<NodeId>,
     pub referrer: String,
-    pub history_len: usize,
+    /// The windows of the tab, which one this page is in, and whether it
+    /// has the keyboard.
+    pub tree: Rc<RefCell<crate::frame::Tree>>,
+    pub win: crate::frame::WinId,
+    pub has_focus: bool,
     /// `localStorage` of every site (shared by the tabs), this tab's
     /// `sessionStorage` by origin, and the tab's id for storage events.
     pub storage: Arc<std::sync::Mutex<crate::storage::Store>>,
@@ -121,6 +127,12 @@ pub(crate) enum Action {
     },
     Alert(String),
     OpenTab(String),
+    /// Navigate another window of the tab.
+    Window {
+        win: crate::frame::WinId,
+        url: String,
+        replace: bool,
+    },
     Close,
     /// A script element inserted by JS with a `src` to fetch.
     LoadScript(NodeId, String),
@@ -233,6 +245,8 @@ struct Hooks {
     js_url: ObjRef,
     /// `(hashChanged)` popstate/hashchange after history moves
     popstate: ObjRef,
+    /// `()` settles `document.fonts.ready`
+    fonts_ready: ObjRef,
     /// `(old, new, clientX, clientY, mods)` over/out/enter/leave
     hover: ObjRef,
     /// `(id, ok, status, statusText, url, redirected, type, headers, body)`:
@@ -254,6 +268,10 @@ struct Hooks {
     resize_loop_error: ObjRef,
     /// `(key, oldValue, newValue, url)` another tab changed localStorage
     storage_event: ObjRef,
+    /// `(from, origin, json, buffers, ports)`: `postMessage` to this page
+    message: ObjRef,
+    /// `(id, json, buffers, ports)`: a message for a port
+    port_message: ObjRef,
     /// `()` the viewport changed: `change` on media query lists
     media_changed: ObjRef,
     /// `(promise, reason) -> handled` a rejection nobody handles
@@ -301,7 +319,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{FRAMES_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -411,6 +429,7 @@ impl Js {
             submit: get("submit")?,
             js_url: get("jsUrl")?,
             popstate: get("popstate")?,
+            fonts_ready: get("fontsReady")?,
             hover: get("hover")?,
             fetch_done: get("fetchDone")?,
             fetch_body: get("fetchBody")?,
@@ -420,6 +439,8 @@ impl Js {
             notify_observer: get("notifyObserver")?,
             resize_loop_error: get("resizeLoopError")?,
             storage_event: get("storageEvent")?,
+            message: get("message")?,
+            port_message: get("portMessage")?,
             media_changed: get("mediaChanged")?,
             unhandled_rejection: get("unhandledRejection")?,
         };
@@ -784,6 +805,12 @@ impl Js {
     pub fn popstate(&mut self, hash_changed: bool) {
         let f = Value::Obj(self.hooks.popstate);
         self.call_hook(f, &[Value::Bool(hash_changed)], "popstate");
+    }
+
+    /// `document.fonts.ready` is due.
+    pub fn fonts_ready(&mut self) {
+        let f = Value::Obj(self.hooks.fonts_ready);
+        self.call_hook(f, &[], "document.fonts.ready");
     }
 
     /// Fire due timers (a few at a time, so a busy page can't starve input).

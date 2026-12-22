@@ -12,9 +12,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use cs_net::http::Client;
 use cs_net::lock;
 use cs_net::stream::{Body, Cancel};
-use cs_net::url::Url;
 
 use crate::fetch::{FetchOutcome, FetchPlan, FetchSpec, Step, MAX_BODY};
+use crate::origin::Origin;
 
 /// Requests that may be in flight at once; more wait for their turn.
 const MAX_RUNNING: usize = 64;
@@ -105,7 +105,7 @@ impl Requests {
 
     /// Start a request for the page or worker at `page`; returns its id.
     /// What the policy refuses fails at once (the event still comes later).
-    pub fn start(&mut self, spec: FetchSpec, page: &Url, whole: bool, keepalive: bool) -> u64 {
+    pub fn start(&mut self, spec: FetchSpec, page: &Origin, whole: bool, keepalive: bool) -> u64 {
         self.next += 1;
         let id = self.next;
         let cancel = Cancel::default();

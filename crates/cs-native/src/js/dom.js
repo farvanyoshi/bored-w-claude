@@ -538,7 +538,7 @@
     "pointerup", "progress", "reset", "resize", "scroll", "select", "selectionchange", "submit", "toggle",
     "touchcancel", "touchend", "touchmove", "touchstart", "transitionend", "animationend", "animationstart", "wheel",
   ];
-  const WINDOW_EVENTS = ["afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"];
+  const WINDOW_EVENTS = ["afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"];
   const BODY_WINDOW = new Set(["load", "error", "resize", "scroll", "focus", "blur", ...WINDOW_EVENTS]);
 
   function compileAttr(node, type, src) {
@@ -2615,8 +2615,10 @@
   html("HTMLBaseElement", ["base"]);
   reflect(G.HTMLBaseElement.prototype, [["href", "href", "url"], ["target"]]);
   html("HTMLIFrameElement", ["iframe"], HTMLElement, (B) => class extends B {
-    get contentWindow() { return null; }
-    get contentDocument() { return null; }
+    get contentWindow() { return frames.windowOf(N.frameWindow(this)); }
+    get contentDocument() { return frames.contentDocument(N.frameWindow(this)); }
+    get sandbox() { return tokenList(this, "sandbox"); }
+    set sandbox(v) { this.setAttribute("sandbox", v); }
   });
   reflect(G.HTMLIFrameElement.prototype, [["src", "src", "url"], ["srcdoc"], ["name"], ["width"], ["height"], ["allow"], ["loading"], ["referrerPolicy", "referrerpolicy"], ["allowFullscreen", "allowfullscreen", "bool"]]);
   html("HTMLCanvasElement", ["canvas"]);
@@ -2959,7 +2961,7 @@
     get timeline() { return { currentTime: N.now() }; }
     get lastModified() { return new Date().toLocaleString(); }
     get implementation() { return implementation; }
-    hasFocus() { return true; }
+    hasFocus() { return N.hasFocus(); }
     createElement(t, opts) {
       t = String(t);
       const is = opts != null && typeof opts === "object" && opts.is !== undefined ? String(opts.is) : null;
@@ -3072,7 +3074,6 @@
   }
 
   const fontSet = Object.assign(new EventTarget(), {
-    ready: Promise.resolve(),
     status: "loaded",
     size: 0,
     check: () => true,
@@ -3081,6 +3082,18 @@
     add() {},
     delete() {},
     has: () => false,
+  });
+  // `ready` settles once the page is laid out and the fonts its text needs
+  // are here (or failed). After changes that may need others it is a new one.
+  let fontsReady = Promise.resolve(fontSet);
+  let settleFonts = null;
+  Object.defineProperty(fontSet, "ready", {
+    get() {
+      if (!settleFonts && N.awaitFonts()) fontsReady = new Promise((r) => { settleFonts = r; });
+      return fontsReady;
+    },
+    enumerable: true,
+    configurable: true,
   });
 
   // ---------------------------------------------------------- traversal
@@ -3391,12 +3404,13 @@
   // EventTarget.prototype. Elements with an id, and named embed, form,
   // iframe, img and object elements, show up as properties; real
   // properties and global variables on the way win (the named property
-  // visibility algorithm). Several matches give an HTMLCollection. There
-  // are no nested browsing contexts, so a named iframe gives the element.
+  // visibility algorithm). Several matches give an HTMLCollection. The
+  // frames of the page come first: by name, and by number.
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const windowNamed = (t, k) => {
     if (typeof k !== "string" || k in t || hasOwn(G, k) || hasOwn(Window.prototype, k)) return undefined;
     const v = N.windowNamed(k);
+    if (typeof v === "number") return frames.windowOf(v);
     return Array.isArray(v) ? htmlCollection(v) : v;
   };
   const windowPropsTarget = Object.create(EventTarget.prototype);
@@ -3433,7 +3447,7 @@
     replace(u) { N.navigate(String(u), true); }
     reload() { N.reload(); }
     toString() { return N.url(); }
-    get ancestorOrigins() { return []; }
+    get ancestorOrigins() { return N.ancestorOrigins(); }
   }
   PARTS.forEach((part, i) => {
     if (i === 0) return;
@@ -4040,44 +4054,6 @@
     return out;
   }
 
-  function structuredClone(v, seen = new Map()) {
-    if (v === null || typeof v !== "object") {
-      if (typeof v === "function" || typeof v === "symbol") throw domError("DataCloneError", String(typeof v === "symbol" ? "Symbol()" : v) + " could not be cloned.");
-      return v;
-    }
-    if (seen.has(v)) return seen.get(v);
-    let out;
-    if (Array.isArray(v)) {
-      out = [];
-      seen.set(v, out);
-      for (let i = 0; i < v.length; i++) out[i] = structuredClone(v[i], seen);
-      return out;
-    }
-    if (v instanceof Date) return new Date(v.getTime());
-    if (v instanceof RegExp) return new RegExp(v.source, v.flags);
-    if (v instanceof Map) {
-      out = new Map();
-      seen.set(v, out);
-      for (const [k, x] of v) out.set(structuredClone(k, seen), structuredClone(x, seen));
-      return out;
-    }
-    if (v instanceof Set) {
-      out = new Set();
-      seen.set(v, out);
-      for (const x of v) out.add(structuredClone(x, seen));
-      return out;
-    }
-    if (v instanceof Error) {
-      out = new (v.constructor || Error)(v.message);
-      return out;
-    }
-    if (isNode(v) || v === G) throw domError("DataCloneError", "This object could not be cloned.");
-    out = {};
-    seen.set(v, out);
-    for (const k of Object.keys(v)) out[k] = structuredClone(v[k], seen);
-    return out;
-  }
-
   const CSS = {
     supports(p, v) {
       if (v === undefined) {
@@ -4188,15 +4164,13 @@
     window: { get: () => G },
     self: { get: () => G, set() {} },
     frames: { get: () => G },
-    parent: { get: () => G },
-    top: { get: () => G },
+    parent: { get: () => frames.windowOf(N.winParent(N.winSelf())) },
+    top: { get: () => frames.windowOf(1) },
     opener: { get: () => null, set() {} },
     frameElement: { get: () => null },
-    length: { get: () => 0 },
+    length: { get: () => N.winLength(N.winSelf()) },
     closed: { get: () => false },
-    name: { get: () => "", set() {} },
-    status: { get: () => "", set() {} },
-    origin: { get: () => location.origin },
+    origin: { get: () => N.docOrigin() },
     isSecureContext: { get: () => location.protocol === "https:" || location.hostname === "localhost" },
     crossOriginIsolated: { get: () => false },
     document: { get: () => N.document() },
@@ -4225,8 +4199,8 @@
     visualViewport: { get: () => ({ width: vp()[0], height: vp()[1], scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: vp()[3], pageTop: vp()[4], addEventListener() {}, removeEventListener() {} }) },
     event: { get: () => undefined },
   };
-  let winName = "", winStatus = "";
-  props.name = { get: () => winName, set: (v) => { winName = String(v); } };
+  let winStatus = "";
+  props.name = { get: () => N.winName(N.winSelf()), set: (v) => N.setWinName(String(v)) };
   props.status = { get: () => winStatus, set: (v) => { winStatus = String(v); } };
   const UNFORGEABLE = new Set(["window", "document", "location", "top", "name", "status"]);
   for (const [k, d] of Object.entries(props)) {
@@ -4275,10 +4249,7 @@
       return null;
     },
     print() {},
-    open(url) {
-      if (url !== undefined && String(url) !== "") N.open(String(url));
-      return null;
-    },
+    open(url = "", target = "_blank") { return frames.windowOf(N.openWindow(String(url), String(target))); },
     close: () => N.close(),
     stop() {},
     focus() {},
@@ -4299,14 +4270,11 @@
       N.scrollTo(v[3] + a, v[4] + b);
     },
     getSelection: () => selection,
-    postMessage(data) {
-      const origin = location.origin;
-      N.setTimer(() => fire(G, new MessageEvent("message", { data, origin, source: G })), 0, false);
-    },
+    postMessage(message, target, transfer) { frames.postMessage(message, target, transfer); },
     reportError,
     atob,
     btoa,
-    structuredClone: (v) => structuredClone(v),
+    structuredClone(value, options) { return frames.structuredClone(...arguments); },
   };
   for (const [k, f] of Object.entries(methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
 
@@ -4345,6 +4313,9 @@
   // so does the canvas, in canvas.js
   const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
   for (const [k, v] of Object.entries(canvas)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  // and other windows, in frames.js
+  const frames = installFrames(N, G, { I, hidden, domError, illegal, fire, isNode, EventTarget, MessageEvent, defineHandlers, URL, Blob: net.classes.Blob, File: net.classes.File, ImageData: canvas.ImageData });
+  for (const [k, v] of Object.entries(frames.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
 
   N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
@@ -4427,6 +4398,11 @@
       fire(G, new PopStateEvent("popstate", { state: historyStates.has(N.url()) ? historyStates.get(N.url()) : null }));
       if (hashChanged) fire(G, new HashChangeEvent("hashchange", { newURL: N.url() }));
     },
+    fontsReady() {
+      const settle = settleFonts;
+      settleFonts = null;
+      if (settle) settle(fontSet);
+    },
     deliverMutations,
     gatherResizes,
     gatherIntersections,
@@ -4452,6 +4428,8 @@
     unhandledRejection(promise, reason) {
       return !fire(G, new PromiseRejectionEvent("unhandledrejection", { promise, reason, cancelable: true }));
     },
+    message: frames.hooks.message,
+    portMessage: frames.hooks.portMessage,
     fetchDone: net.hooks.fetchDone,
     fetchBody: net.hooks.fetchBody,
     // import.meta for a module: its URL and resolve() through the import map
