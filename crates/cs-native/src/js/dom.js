@@ -729,8 +729,7 @@
     replaceChild(nc, oc) {
       if (!isNode(oc) || N.parent(oc) !== this) throw domError("NotFoundError", "The node to be replaced is not a child of this node.");
       if (nc !== oc) {
-        N.insert(this, nc, oc);
-        N.remove(oc);
+        N.insert(this, nc, oc, true);
       }
       return oc;
     }
@@ -798,12 +797,14 @@
       const k = N.kids(this, true);
       return k[k.length - 1] || null;
     },
-    append(...nodes) { N.insert(this, toNode(nodes), null); },
-    prepend(...nodes) { N.insert(this, toNode(nodes), N.first(this)); },
+    append(...nodes) { together(() => N.insert(this, toNode(nodes), null)); },
+    prepend(...nodes) { together(() => N.insert(this, toNode(nodes), N.first(this))); },
     replaceChildren(...nodes) {
-      const f = toNode(nodes);
-      for (let c; (c = N.first(this)); ) N.remove(c);
-      N.insert(this, f, null);
+      together(() => {
+        const f = toNode(nodes);
+        for (let c; (c = N.first(this)); ) N.remove(c);
+        N.insert(this, f, null);
+      });
     },
     querySelector(s) { return N.query(this, String(s), false); },
     querySelectorAll(s) { return nodeList(N.query(this, String(s), true)); },
@@ -815,22 +816,23 @@
   const childNodeMixin = {
     before(...nodes) {
       const p = N.parent(this);
-      if (p) N.insert(p, toNode(nodes), this);
+      if (p) together(() => N.insert(p, toNode(nodes), this));
     },
     after(...nodes) {
       const p = N.parent(this);
       if (!p) return;
       let next = N.next(this);
       while (next && nodes.includes(next)) next = N.next(next);
-      N.insert(p, toNode(nodes), next);
+      together(() => N.insert(p, toNode(nodes), next));
     },
     replaceWith(...nodes) {
       const p = N.parent(this);
       if (!p) return;
-      const f = toNode(nodes);
-      if (f === this) return;
-      N.insert(p, f, this);
-      N.remove(this);
+      together(() => {
+        const f = toNode(nodes);
+        if (f === this) return;
+        N.insert(p, f, this, true);
+      });
     },
     remove() {
       if (N.parent(this)) N.remove(this);
@@ -1457,14 +1459,12 @@
       const p = N.parent(this);
       if (!p) return;
       if (N.type(p) === 9) throw domError("NoModificationAllowedError", "Failed to set the 'outerHTML' property on 'Element': This element's parent is of type '#document'.");
-      const f = N.fragmentHTML(p, str(v));
-      N.insert(p, f, this);
-      N.remove(this);
+      together(() => N.insert(p, N.fragmentHTML(p, str(v)), this, true));
     }
     insertAdjacentHTML(where, html) {
       const lw = String(where).toLowerCase();
       const ctx = lw === "beforebegin" || lw === "afterend" ? N.parent(this) || this : this;
-      adjacent(this, where, N.fragmentHTML(ctx, str(html)));
+      together(() => adjacent(this, where, N.fragmentHTML(ctx, str(html))));
     }
     insertAdjacentElement(where, el) { return adjacent(this, where, el); }
     insertAdjacentText(where, t) { adjacent(this, where, N.createText(str(t))); }
@@ -1555,7 +1555,11 @@
       const b = N.box(this);
       return b ? Math.round(b[9]) : 0;
     }
-    attachShadow() { throw domError("NotSupportedError", "Shadow DOM is not supported by the native engine."); }
+    attachShadow() {
+      const e = domError("NotSupportedError", "Shadow DOM is not supported by the native engine.");
+      hidden(e, NO_SHADOW, true);
+      throw e;
+    }
     get shadowRoot() { return null; }
     animate() {
       const a = new EventTarget();
@@ -1729,7 +1733,189 @@
     }
   };
 
+  // ---------------------------------------------------------- custom elements
+  // The engine (custom.rs) knows the definitions and queues reactions as
+  // the tree changes; when the DOM method that caused them ends it calls
+  // `runReactions`.
+
+  // on an element: { def, state } with state "custom" or "failed"
+  const CE = Symbol("custom element");
+  const REACTIONS = Symbol("reactions");
+  // on an error: this engine's missing shadow DOM caused it
+  const NO_SHADOW = Symbol("no shadow DOM");
+  const ceNames = new Map(), ceCtors = new Map(), ceWaiting = new Map();
+  const INTERFACES = new Map();
+  const isKnownTag = (tag) => {
+    const proto = Object.getPrototypeOf(N.create(tag));
+    return proto !== G.HTMLUnknownElement.prototype && (proto !== HTMLElement.prototype || PLAIN_TAGS.has(tag));
+  };
+  // elements whose interface is HTMLElement itself
+  const PLAIN_TAGS = new Set(("abbr acronym address article aside b basefont bdi bdo big center cite code dd dfn dt em figcaption figure footer " +
+    "header hgroup i kbd main mark nav nobr noembed noframes noscript plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr").split(" "));
+
+  // `new HTMLElement()` and its subclasses: only for defined custom
+  // elements, either a new one or the one being upgraded
+  function constructHTMLElement(target) {
+    const def = ceCtors.get(target);
+    let C = target;
+    while (C && C !== HTMLElement && !INTERFACES.has(C)) C = Object.getPrototypeOf(C);
+    if (!def || target === HTMLElement || C !== (def.name === def.local ? HTMLElement : interfaceOf(def.local))) illegal();
+    const p = target.prototype;
+    const proto = p !== null && (typeof p === "object" || typeof p === "function") ? p : C.prototype;
+    const n = def.stack.length;
+    if (!n) {
+      const el = N.create(def.local);
+      if (def.name !== def.local) N.ceIs(el, def.name);
+      Object.setPrototypeOf(el, proto);
+      hidden(el, CE, { def, state: "custom" });
+      N.ceMark(el, def.name);
+      return el;
+    }
+    const el = def.stack[n - 1];
+    if (!el) throw new TypeError("This instance is already constructed");
+    Object.setPrototypeOf(el, proto);
+    def.stack[n - 1] = null;
+    return el;
+  }
+  const interfaceOf = (tag) => {
+    for (const [C, tags] of INTERFACES) if (tags.includes(tag)) return C;
+    return HTMLElement;
+  };
+
+  function ceFailed(el, e) {
+    reportError(e);
+    // don't let `:not(:defined)` hide what a browser would show
+    if (e && typeof e === "object" && e[NO_SHADOW]) N.ceMark(el);
+  }
+
+  function upgradeElement(el, def) {
+    if (el[CE]) return;
+    const s = { def, state: "failed" };
+    hidden(el, CE, s);
+    const queue = el[REACTIONS] || [];
+    if (def.observed.length) for (const [k, v] of N.attrs(el)) if (def.observed.includes(k)) queue.push([3, el, k, null, v]);
+    if (N.connected(el)) queue.push([1, el]);
+    def.stack.push(el);
+    try {
+      if (new def.ctor() !== el) throw new TypeError("The custom element constructor did not produce the element being upgraded.");
+      s.state = "custom";
+      N.ceMark(el, def.name);
+    } catch (e) {
+      queue.length = 0;
+      ceFailed(el, e);
+    } finally {
+      def.stack.pop();
+    }
+  }
+
+  // `createElement` of an autonomous custom element
+  function createCustom(def) {
+    try {
+      const el = new def.ctor();
+      if (!(el instanceof HTMLElement)) throw new TypeError("The result must implement HTMLElement interface");
+      const bad = N.attrs(el).length ? "attributes" : N.first(el) ? "children" : N.parent(el) ? "a parent" : "";
+      if (bad) throw domError("NotSupportedError", "The result must not have " + bad);
+      if (N.local(el) !== def.local) throw domError("NotSupportedError", "The result must have the same localName");
+      return el;
+    } catch (e) {
+      const el = N.create(def.local);
+      Object.setPrototypeOf(el, G.HTMLUnknownElement.prototype);
+      hidden(el, CE, { def, state: "failed" });
+      ceFailed(el, e);
+      return el;
+    }
+  }
+
+  function runReactions() {
+    const els = new Set();
+    for (const r of N.ceTake()) {
+      const el = r[1];
+      if (!el[REACTIONS]) hidden(el, REACTIONS, []);
+      el[REACTIONS].push(r);
+      els.add(el);
+    }
+    for (const el of els) {
+      const queue = el[REACTIONS];
+      while (queue.length) {
+        const [kind, , ...args] = queue.shift();
+        if (kind === 0) {
+          upgradeElement(el, ceNames.get(args[0]));
+          continue;
+        }
+        const s = el[CE];
+        if (!s || s.state !== "custom") continue;
+        const f = s.def.callbacks[CE_CALLBACKS_BY_KIND[kind]];
+        if (!f) continue;
+        if (kind === 3) args.push(null); // the namespace
+        try {
+          f.apply(el, args);
+        } catch (e) {
+          reportError(e);
+        }
+      }
+    }
+  }
+  const CE_CALLBACKS_BY_KIND = [null, "connectedCallback", "disconnectedCallback", "attributeChangedCallback", "adoptedCallback"];
+  N.ceInit(runReactions);
+  // a method made of several primitives: its reactions run at its end
+  const together = (f) => {
+    if (!ceNames.size) return f();
+    N.ceHold(1);
+    try {
+      return f();
+    } finally {
+      N.ceHold(-1);
+    }
+  };
+
+  class CustomStateSet extends Set {}
+  // what elements ask for in their constructor; form participation
+  // (`setFormValue` in submissions, form callbacks) is missing
+  class ElementInternals {
+    constructor() { illegal(); }
+    get shadowRoot() { return null; }
+    get states() { return this[I].states; }
+    get form() { return formOf(internalsTarget(this)); }
+    get labels() { return Object.getOwnPropertyDescriptor(formProps, "labels").get.call(internalsTarget(this)); }
+    get willValidate() { return !!internalsTarget(this); }
+    get validity() { return internalsTarget(this) && this[I].validity; }
+    get validationMessage() { return internalsTarget(this) && this[I].message; }
+    setFormValue() { internalsTarget(this); }
+    setValidity(flags, message) {
+      internalsTarget(this);
+      const v = { valid: true };
+      for (const k of VALIDITY) v[k] = !!(flags && flags[k]);
+      v.valid = !VALIDITY.some((k) => v[k]);
+      if (!v.valid && !message) throw failOn("ElementInternals", "setValidity", "The second argument should not be empty if one or more flags in the first argument are true.");
+      this[I].validity = v;
+      this[I].message = v.valid ? "" : String(message);
+    }
+    checkValidity() {
+      const el = internalsTarget(this);
+      return this[I].validity.valid || (fire(el, new Event("invalid", { cancelable: true })), false);
+    }
+    reportValidity() { return this.checkValidity(); }
+  }
+  const VALIDITY = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError"];
+  const internalsTarget = (n) => {
+    const el = n[I].el;
+    if (!el[CE].def.formAssociated) throw domError("NotSupportedError", "The target element is not a form-associated custom element.");
+    return el;
+  };
+  function attachInternals(el) {
+    const fail = (why) => domError("NotSupportedError", "Failed to execute 'attachInternals' on 'HTMLElement': " + why);
+    const s = el[CE];
+    if (!s || s.def.name !== s.def.local) throw fail("Unable to attach ElementInternals to non-custom elements.");
+    if (!s.def.internals) throw fail("ElementInternals is disabled by disabledFeature static field.");
+    if (s.internals) throw fail("ElementInternals for the specified element was already attached.");
+    s.internals = Object.create(ElementInternals.prototype);
+    hidden(s.internals, I, { el, states: new CustomStateSet(), validity: Object.assign({ valid: true }, ...VALIDITY.map((k) => ({ [k]: false }))), message: "" });
+    return s.internals;
+  }
+
   class HTMLElement extends Element {
+    constructor() { return constructHTMLElement(new.target); }
+    attachInternals() { return attachInternals(this); }
     get innerText() { const t = N.innerText(this); return t === null ? N.text(this) : t; }
     set innerText(v) {
       const lines = (v === null ? "" : str(v)).split(/\r\n|\r|\n/);
@@ -1976,6 +2162,7 @@
     const C = body ? body(Base) : class extends Base {};
     Object.defineProperty(C, "name", { value: name });
     G[name] = C;
+    INTERFACES.set(C, tags);
     for (const t of tags) TAGS.push([t, C.prototype]);
     return C;
   }
@@ -2713,10 +2900,8 @@
       const h = this.documentElement;
       if (!h) return;
       const old = this.body;
-      if (old) {
-        N.insert(h, v, old);
-        N.remove(old);
-      } else N.insert(h, v, null);
+      if (old) N.insert(h, v, old, true);
+      else N.insert(h, v, null);
     }
     get title() { return N.title(); }
     set title(v) { N.setTitle(str(v)); }
@@ -2762,8 +2947,22 @@
     get lastModified() { return new Date().toLocaleString(); }
     get implementation() { return implementation; }
     hasFocus() { return true; }
-    createElement(t) { return N.create(String(t)); }
-    createElementNS(ns, q) { return N.createNS(ns, String(q)); }
+    createElement(t, opts) {
+      t = String(t);
+      const is = opts != null && typeof opts === "object" && opts.is !== undefined ? String(opts.is) : null;
+      const local = t.toLowerCase();
+      const def = ceNames.size && this === N.document() ? ceNames.get(is === null || local.includes("-") ? local : is) : undefined;
+      if (def && def.local === local && def.name === local) return createCustom(def);
+      const el = N.create(t);
+      if (is !== null) N.ceIs(el, is);
+      if (def && def.local === local) upgradeElement(el, def);
+      return el;
+    }
+    createElementNS(ns, q, opts) {
+      q = String(q);
+      if (ns === "http://www.w3.org/1999/xhtml" && (ceNames.has(q) || opts != null)) return this.createElement(q, opts);
+      return N.createNS(ns, q);
+    }
     createTextNode(t) { return N.createText(String(t)); }
     createComment(t) { return N.createComment(String(t)); }
     createCDATASection(t) { return N.createText(String(t)); }
@@ -2804,7 +3003,7 @@
       if (N.parent(n)) N.remove(n);
       return n;
     }
-    importNode(n, deep) { return N.clone(n, !!deep); }
+    importNode(n, deep) { return N.clone(n, !!deep, this === N.document()); }
     exitFullscreen() { return Promise.resolve(); }
     exitPointerLock() {}
     startViewTransition(cb) {
@@ -3523,47 +3722,221 @@
     }
   };
 
-  // lazy-loading code waits for these: report every target as visible once
+  // IntersectionObserver and ResizeObserver: after a layout that moved or
+  // resized something the tab calls the hooks gatherResizes and
+  // gatherIntersections, which queue entries, and notifyObserver until
+  // every observer with entries was called. `N.measure` measures all
+  // targets at once.
+  const intersectionObservers = new Set(), resizeObservers = new Set();
+  const watchGeometry = (fresh) => N.watchGeometry(intersectionObservers.size + resizeObservers.size > 0, fresh);
+  const failOn = (cls, method, why) => new TypeError("Failed to execute '" + method + "' on '" + cls + "': " + why);
+  const checkTarget = (cls, method, el) => {
+    if (!(el instanceof Element)) throw failOn(cls, method, "parameter 1 is not of type 'Element'.");
+  };
+  const stopObserving = (all, ob) => {
+    const s = ob[I];
+    if (!s.targets.size) all.delete(ob);
+    watchGeometry(false);
+  };
+
+  // "10px 5%" as [px, %] for top, right, bottom, left (absolute units only)
+  function parseMargin(v, what) {
+    const parts = String(v).trim().split(/\s+/).filter(Boolean).map((p) => {
+      const m = /^([+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?)(px|%|pt|pc|mm|cm|in|q)$/i.exec(p);
+      if (!m) throw domError("SyntaxError", "Failed to construct 'IntersectionObserver': " + what + " must be specified in pixels or percent.");
+      return m[2] === "%" ? [0, +m[1]] : [m[1] * SVG_UNIT_PX[m[2].toLowerCase()], 0];
+    });
+    if (parts.length > 4) throw domError("SyntaxError", "Failed to construct 'IntersectionObserver': Extra text found at the end of " + what + ".");
+    const [t = [0, 0], r = t, b = t, l = r] = parts;
+    return [...t, ...r, ...b, ...l];
+  }
+  const marginText = (m) => [0, 2, 4, 6].map((i) => (m[i + 1] ? m[i + 1] + "%" : m[i] + "px")).join(" ");
+  const readOnlyRect = (v, i) => new DOMRectReadOnly(v[i], v[i + 1], v[i + 2], v[i + 3]);
+
+  class IntersectionObserverEntry {
+    constructor(init) {
+      hidden(this, I, Object.assign({ isVisible: false }, init));
+    }
+    get time() { return this[I].time; }
+    get rootBounds() { return this[I].rootBounds; }
+    get boundingClientRect() { return this[I].boundingClientRect; }
+    get intersectionRect() { return this[I].intersectionRect; }
+    get isIntersecting() { return this[I].isIntersecting; }
+    get isVisible() { return this[I].isVisible; }
+    get intersectionRatio() { return this[I].intersectionRatio; }
+    get target() { return this[I].target; }
+  }
   class IntersectionObserver {
     constructor(cb, opts) {
       if (typeof cb !== "function") throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'IntersectionObserverCallback'.");
-      hidden(this, I, { cb, targets: new Set(), opts: opts || {} });
+      opts = opts == null ? {} : opts;
+      const root = opts.root == null ? null : opts.root;
+      if (root && !(root instanceof Element || root instanceof Document)) throw new TypeError("Failed to construct 'IntersectionObserver': Failed to read the 'root' property from 'IntersectionObserverInit': The provided value is not of type '(Document or Element)'.");
+      const margin = parseMargin(opts.rootMargin === undefined ? "" : opts.rootMargin, "rootMargin");
+      const scrollMargin = parseMargin(opts.scrollMargin === undefined ? "" : opts.scrollMargin, "scrollMargin");
+      const th = opts.threshold === undefined ? 0 : opts.threshold;
+      const thresholds = (typeof th === "object" && th !== null ? [...th] : [th]).map(Number);
+      if (!thresholds.length) thresholds.push(0);
+      if (!thresholds.every(Number.isFinite)) throw new TypeError("Failed to construct 'IntersectionObserver': The provided double value is non-finite.");
+      if (thresholds.some((x) => x < 0 || x > 1)) throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1");
+      thresholds.sort((a, b) => a - b);
+      // targets: element -> index of the threshold last reported (0: not
+      // intersecting, -1: never reported)
+      hidden(this, I, { cb, root, margin, scrollMargin, thresholds: Object.freeze(thresholds), targets: new Map(), queue: [] });
     }
-    get root() { return this[I].opts.root || null; }
-    get rootMargin() { return this[I].opts.rootMargin || "0px 0px 0px 0px"; }
-    get thresholds() { return [].concat(this[I].opts.threshold || 0); }
+    get root() { return this[I].root; }
+    get rootMargin() { return marginText(this[I].margin); }
+    get scrollMargin() { return marginText(this[I].scrollMargin); }
+    get thresholds() { return this[I].thresholds; }
+    get delay() { return 0; }
+    get trackVisibility() { return false; }
     observe(el) {
+      checkTarget("IntersectionObserver", "observe", el);
       const s = this[I];
       if (s.targets.has(el)) return;
-      s.targets.add(el);
-      G.setTimeout(() => {
-        if (!s.targets.has(el)) return;
-        const r = el.getBoundingClientRect();
-        s.cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: new DOMRect(0, 0, vp()[0], vp()[1]), time: N.now() }], this);
-      }, 0);
+      s.targets.set(el, -1);
+      intersectionObservers.add(this);
+      watchGeometry(true);
     }
-    unobserve(el) { this[I].targets.delete(el); }
-    disconnect() { this[I].targets.clear(); }
-    takeRecords() { return []; }
+    unobserve(el) {
+      checkTarget("IntersectionObserver", "unobserve", el);
+      this[I].targets.delete(el);
+      stopObserving(intersectionObservers, this);
+    }
+    disconnect() {
+      this[I].targets.clear();
+      this[I].queue = [];
+      stopObserving(intersectionObservers, this);
+    }
+    takeRecords() {
+      const q = this[I].queue;
+      this[I].queue = [];
+      return q;
+    }
   }
+  function gatherIntersections() {
+    if (!intersectionObservers.size) return;
+    const targets = new Set(), roots = new Set();
+    for (const ob of intersectionObservers) {
+      for (const el of ob[I].targets.keys()) targets.add(el);
+      if (ob[I].root instanceof Element) roots.add(ob[I].root);
+    }
+    N.measure([...targets], [...roots]);
+    const time = N.now();
+    for (const ob of intersectionObservers) {
+      const s = ob[I];
+      for (const [el, last] of s.targets) {
+        const v = N.intersect(el, s.root instanceof Element ? s.root : null, s.margin, s.scrollMargin);
+        const area = v[3] * v[4];
+        const ratio = !v[0] ? 0 : area ? Math.min((v[7] * v[8]) / area, 1) : 1;
+        let i = 0;
+        if (v[0]) while (i < s.thresholds.length && s.thresholds[i] <= ratio) i++;
+        if (i === last) continue;
+        s.targets.set(el, i);
+        s.queue.push(new IntersectionObserverEntry({
+          target: el, time, isIntersecting: i > 0, intersectionRatio: ratio,
+          boundingClientRect: readOnlyRect(v, 1), intersectionRect: readOnlyRect(v, 5), rootBounds: readOnlyRect(v, 9),
+        }));
+      }
+    }
+  }
+
+  class ResizeObserverSize {
+    constructor() { illegal(); }
+    get inlineSize() { return this[I][0]; }
+    get blockSize() { return this[I][1]; }
+  }
+  const observerSize = (w, h) => {
+    const s = Object.create(ResizeObserverSize.prototype);
+    hidden(s, I, [w, h]);
+    return Object.freeze([s]);
+  };
+  class ResizeObserverEntry {
+    constructor() { illegal(); }
+    get target() { return this[I].target; }
+    get contentRect() { return this[I].contentRect; }
+    get borderBoxSize() { return this[I].borderBoxSize; }
+    get contentBoxSize() { return this[I].contentBoxSize; }
+    get devicePixelContentBoxSize() { return this[I].devicePixelContentBoxSize; }
+  }
+  const RESIZE_BOXES = ["border-box", "content-box", "device-pixel-content-box"];
   class ResizeObserver {
     constructor(cb) {
       if (typeof cb !== "function") throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'ResizeObserverCallback'.");
-      hidden(this, I, { cb, targets: new Set() });
+      hidden(this, I, { cb, targets: new Map(), queue: [] });
     }
-    observe(el) {
+    observe(el, opts) {
+      checkTarget("ResizeObserver", "observe", el);
+      const box = opts == null || opts.box === undefined ? "content-box" : String(opts.box);
+      if (!RESIZE_BOXES.includes(box)) throw failOn("ResizeObserver", "observe", "Failed to read the 'box' property from 'ResizeObserverOptions': The provided value '" + box + "' is not a valid enum value of type ResizeObserverBoxOptions.");
       const s = this[I];
-      if (s.targets.has(el)) return;
-      s.targets.add(el);
-      G.setTimeout(() => {
-        if (!s.targets.has(el)) return;
-        const r = el.getBoundingClientRect();
-        const size = [{ inlineSize: r.width, blockSize: r.height }];
-        s.cb([{ target: el, contentRect: r, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size }], this);
-      }, 0);
+      const old = s.targets.get(el);
+      if (old && old.box === box) return;
+      s.targets.delete(el);
+      s.targets.set(el, { box, w: -1, h: -1 });
+      resizeObservers.add(this);
+      watchGeometry(true);
     }
-    unobserve(el) { this[I].targets.delete(el); }
-    disconnect() { this[I].targets.clear(); }
+    unobserve(el) {
+      checkTarget("ResizeObserver", "unobserve", el);
+      const s = this[I];
+      s.targets.delete(el);
+      s.queue = s.queue.filter((e) => e.target !== el);
+      stopObserving(resizeObservers, this);
+    }
+    disconnect() {
+      this[I].targets.clear();
+      this[I].queue = [];
+      stopObserving(resizeObservers, this);
+    }
+  }
+  function gatherResizes(depth) {
+    if (!resizeObservers.size) return -1;
+    const targets = new Set();
+    for (const ob of resizeObservers) for (const el of ob[I].targets.keys()) targets.add(el);
+    N.measure([...targets], []);
+    const dpr = N.viewport()[2];
+    let shallowest = Infinity, skipped = false;
+    for (const ob of resizeObservers) {
+      for (const [el, o] of ob[I].targets) {
+        const [cw, ch, left, top, bw, bh, d] = N.boxSize(el);
+        const pw = Math.round(cw * dpr), ph = Math.round(ch * dpr);
+        const [w, h] = o.box === "border-box" ? [bw, bh] : o.box === "content-box" ? [cw, ch] : [pw, ph];
+        if (w === o.w && h === o.h) continue;
+        if (d <= depth) {
+          skipped = true;
+          continue;
+        }
+        o.w = w;
+        o.h = h;
+        shallowest = Math.min(shallowest, d);
+        const e = Object.create(ResizeObserverEntry.prototype);
+        hidden(e, I, {
+          target: el, contentRect: new DOMRectReadOnly(left, top, cw, ch), borderBoxSize: observerSize(bw, bh),
+          contentBoxSize: observerSize(cw, ch), devicePixelContentBoxSize: observerSize(pw, ph),
+        });
+        ob[I].queue.push(e);
+      }
+    }
+    return shallowest < Infinity ? shallowest : skipped ? -2 : -1;
+  }
+  // call one observer that has entries; 0 when none has
+  function notifyObserver() {
+    for (const all of [resizeObservers, intersectionObservers]) {
+      for (const ob of all) {
+        const s = ob[I];
+        if (!s.queue.length) continue;
+        const q = s.queue;
+        s.queue = [];
+        try {
+          s.cb.call(ob, q, ob);
+        } catch (e) {
+          reportError(e);
+        }
+        return 1;
+      }
+    }
+    return 0;
   }
 
   // performance entries aren't recorded; observers never fire
@@ -3715,21 +4088,88 @@
     },
   };
 
-  const customRegistry = new Map();
-  const customElements = {
-    define(name, cls) {
-      name = String(name);
-      if (customRegistry.has(name)) throw domError("NotSupportedError", "the name \"" + name + "\" has already been used with this registry");
-      customRegistry.set(name, cls);
-    },
-    get: (name) => customRegistry.get(String(name)),
-    getName: (cls) => {
-      for (const [k, v] of customRegistry) if (v === cls) return k;
-      return null;
-    },
-    whenDefined: (name) => (customRegistry.has(String(name)) ? Promise.resolve(customRegistry.get(String(name))) : new Promise(() => {})),
-    upgrade() {},
+  // names with a hyphen that SVG and MathML took first
+  const RESERVED_NAMES = new Set(["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"]);
+  const isCustomName = (n) => /^[a-z][^\0\t\n\f\r />A-Z]*$/.test(n) && n.includes("-") && !RESERVED_NAMES.has(n);
+  const isConstructor = (f) => {
+    try {
+      // asks for [[Construct]] without running it
+      new (new Proxy(f, { construct: () => ({}) }))();
+      return true;
+    } catch (_) {
+      return false;
+    }
   };
+  const CE_CALLBACKS = ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"];
+  let defining = false;
+  class CustomElementRegistry {
+    constructor() { illegal(); }
+    define(name, ctor, options) {
+      const fail = (type, why) => domError(type, "Failed to execute 'define' on 'CustomElementRegistry': " + why);
+      if (!isConstructor(ctor)) throw failOn("CustomElementRegistry", "define", "The provided value is not a constructor.");
+      name = String(name);
+      if (!isCustomName(name)) throw fail("SyntaxError", "\"" + name + "\" is not a valid custom element name");
+      if (ceNames.has(name)) throw fail("NotSupportedError", "the name \"" + name + "\" has already been used with this registry");
+      if (ceCtors.has(ctor)) throw fail("NotSupportedError", "this constructor has already been used with this registry");
+      let local = name;
+      if (options != null && options.extends !== undefined) {
+        local = String(options.extends);
+        if (isCustomName(local)) throw fail("NotSupportedError", "\"" + local + "\" is a valid custom element name");
+        if (!isKnownTag(local)) throw fail("NotSupportedError", "\"" + local + "\" is an HTMLUnknownElement");
+      }
+      if (defining) throw fail("NotSupportedError", "an element definition is already being processed");
+      const def = { name, local, ctor, callbacks: {}, stack: [], observed: [], internals: true, formAssociated: false };
+      defining = true;
+      try {
+        const proto = ctor.prototype;
+        if (proto === null || (typeof proto !== "object" && typeof proto !== "function")) throw failOn("CustomElementRegistry", "define", "constructor prototype is not an object");
+        for (const k of CE_CALLBACKS) {
+          const f = proto[k];
+          if (f === undefined) continue;
+          if (typeof f !== "function") throw failOn("CustomElementRegistry", "define", "\"" + k + "\" is not a callable object");
+          def.callbacks[k] = f;
+        }
+        const list = (v) => (v === undefined ? [] : Array.from(v, String));
+        if (def.callbacks.attributeChangedCallback) def.observed = list(ctor.observedAttributes);
+        def.internals = !list(ctor.disabledFeatures).includes("internals");
+        def.formAssociated = !!ctor.formAssociated;
+      } finally {
+        defining = false;
+      }
+      ceNames.set(name, def);
+      ceCtors.set(ctor, def);
+      const waiting = ceWaiting.get(name);
+      ceWaiting.delete(name);
+      // upgrades what is in the document already
+      N.ceDefine(name, local, def.observed);
+      if (waiting) waiting.resolve(ctor);
+    }
+    get(name) {
+      const d = ceNames.get(String(name));
+      return d && d.ctor;
+    }
+    getName(ctor) {
+      const d = ceCtors.get(ctor);
+      return d ? d.name : null;
+    }
+    whenDefined(name) {
+      name = String(name);
+      if (!isCustomName(name)) return Promise.reject(domError("SyntaxError", "Failed to execute 'whenDefined' on 'CustomElementRegistry': Invalid element name '" + name + "'"));
+      if (ceNames.has(name)) return Promise.resolve(ceNames.get(name).ctor);
+      let w = ceWaiting.get(name);
+      if (!w) {
+        w = {};
+        w.promise = new Promise((r) => { w.resolve = r; });
+        ceWaiting.set(name, w);
+      }
+      return w.promise;
+    }
+    upgrade(root) {
+      if (!isNode(root)) throw failOn("CustomElementRegistry", "upgrade", "parameter 1 is not of type 'Node'.");
+      N.ceUpgrade(root);
+    }
+  }
+  const customElements = Object.create(CustomElementRegistry.prototype);
 
   const crypto = {
     randomUUID() {
@@ -3879,7 +4319,8 @@
     HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
     HTMLDocument, NodeList, RadioNodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
     DOMRect, DOMRectReadOnly, Range, Selection, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
-    History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, ResizeObserver, AbortController,
+    History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, IntersectionObserverEntry,
+    ResizeObserver, ResizeObserverEntry, ResizeObserverSize, CustomElementRegistry, CustomStateSet, ElementInternals, AbortController,
     AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver,
   };
   for (const [k, v] of Object.entries(classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
@@ -3972,6 +4413,12 @@
       if (hashChanged) fire(G, new HashChangeEvent("hashchange", { newURL: N.url() }));
     },
     deliverMutations,
+    gatherResizes,
+    gatherIntersections,
+    notifyObserver,
+    resizeLoopError() {
+      fire(G, new ErrorEvent("error", { message: "ResizeObserver loop completed with undelivered notifications." }));
+    },
     // another tab changed this site's localStorage (key null: clear())
     storageEvent(key, oldValue, newValue, url) {
       fire(G, new StorageEvent("storage", { key, oldValue, newValue, url, storageArea: openStorage(localStorage) }));

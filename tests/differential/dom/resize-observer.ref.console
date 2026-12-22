@@ -1,0 +1,57 @@
+info	callback threw TypeError
+info	target threw TypeError
+info	box threw TypeError
+info	all 8 true true
+info	  box 10,5,100,50 100x50 126x66 100x50
+info	  kid 0,0,50,10 50x10 50x10 50x10
+info	  bb 10,10,60,20 60x20 80x40 60x20
+info	  inl 0,0,0,0 0x0 0x0 0x0
+info	  none 0,0,0,0 0x0 0x0 0x0
+info	  zero 0,0,0,0 0x0 0x0 0x0
+info	  svg 0,0,30,20 30x20 30x20 30x20
+info	  shape 0,0,12,8 12x8 12x8 12x8
+info	border 1 true true
+info	  box 10,5,100,50 100x50 126x66 100x50
+info	-- padding only
+info	border 1 true true
+info	  box 20,20,100,50 100x50 146x96 100x50
+info	-- width
+info	all 2 true true
+info	  box 20,20,120,50 120x50 166x96 120x50
+info	  kid 0,0,60,10 60x10 60x10 60x10
+info	border 1 true true
+info	  box 20,20,120,50 120x50 166x96 120x50
+info	-- there and back
+info	-- hide
+info	all 2 true true
+info	  box 0,0,0,0 0x0 0x0 0x0
+info	  kid 0,0,0,0 0x0 0x0 0x0
+info	border 1 true true
+info	  box 0,0,0,0 0x0 0x0 0x0
+info	-- show
+info	all 3 true true
+info	  box 20,20,120,50 120x50 166x96 120x50
+info	  kid 0,0,60,10 60x10 60x10 60x10
+info	  none 0,0,784,4 784x4 784x4 784x4
+info	border 1 true true
+info	  box 20,20,120,50 120x50 166x96 120x50
+info	-- remove
+info	all 1 true true
+info	  kid 0,0,0,0 0x0 0x0 0x0
+info	-- again, same box
+info	-- again, other box
+info	all 1 true true
+info	  bb 10,10,60,20 60x20 80x40 60x20
+info	-- deeper in one frame
+info	chain outer 200
+info	chain mid 100
+info	chain outer 300
+info	chain mid 150
+info	-- loop
+info	grow 10
+info	error ResizeObserver loop completed with undelivered notifications.
+info	grow 20
+info	error ResizeObserver loop completed with undelivered notifications.
+info	grow 30
+info	error ResizeObserver loop completed with undelivered notifications.
+info	end 40

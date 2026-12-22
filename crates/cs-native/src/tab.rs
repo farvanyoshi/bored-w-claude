@@ -831,7 +831,21 @@ impl TabCore {
     }
 
     fn render(&mut self) {
-        let Some(p) = self.page.as_ref() else { return };
+        if !self.lay_out() {
+            return;
+        }
+        if self.pump_observers() {
+            self.lay_out();
+        }
+        self.paint();
+    }
+
+    /// Bring style and layout up to date; false when the page can't be
+    /// painted yet or this has to wait.
+    fn lay_out(&mut self) -> bool {
+        let Some(p) = self.page.as_ref() else {
+            return false;
+        };
         #[cfg(test)]
         {
             if !self.showing_failure {
@@ -840,7 +854,7 @@ impl TabCore {
             test_panic(&self.url, "always");
         }
         if !p.rendered && p.render_blocked() {
-            return;
+            return false;
         }
         let needs_layout = p.style_dirty || p.layout_dirty || p.sheets_dirty;
         if p.rendered
@@ -849,12 +863,11 @@ impl TabCore {
             && self.last_render.elapsed() < RELAYOUT_THROTTLE
             && !p.paint_dirty
         {
-            return;
+            return false;
         }
         let state = self.element_state();
         let media = self.media();
         let (vw, vh) = self.css_size();
-        let scale = self.scale();
         let fonts = self.shared.fonts.clone();
         let throttled = p.rendered
             && needs_layout
@@ -893,6 +906,16 @@ impl TabCore {
             page.clamp_scroll(vw, vh);
             page.paint_dirty = true;
         }
+        true
+    }
+
+    fn paint(&mut self) {
+        let fonts = self.shared.fonts.clone();
+        let scale = self.scale();
+        let timing = std::env::var_os("CELLSURF_TIMING").is_some();
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
         if page.paint_dirty && page.rendered {
             if self.frame.width != self.viewport.width.max(1)
                 || self.frame.height != self.viewport.height.max(1)

@@ -927,7 +927,7 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
                 lang.map(|v| v == *l || v.starts_with(&format!("{l}-")))
                     .unwrap_or(false)
             }
-            PseudoClass::Defined => true,
+            PseudoClass::Defined => doc.is_defined(el),
             PseudoClass::Never => false,
         };
         if !ok {
