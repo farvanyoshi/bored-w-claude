@@ -67,6 +67,13 @@ pub(super) fn fonts(vm: &mut Vm) -> Arc<FontDb> {
     FontDb::real(&env.expect("environment lent to the VM").fonts)
 }
 
+/// `fonts` and the page's web fonts. Text that needs one that isn't loaded
+/// has it fetched, for the next drawing.
+fn text_fonts(vm: &mut Vm) -> Arc<FontDb> {
+    let system = fonts(vm);
+    page_mut(vm).fonts.db(&system)
+}
+
 /// A number property of an object; `None` when it is undefined.
 fn field(vm: &mut Vm, o: &Value, name: &str) -> Result<Option<f64>, Value> {
     match vm.get_str(o, name)? {
@@ -993,7 +1000,7 @@ fn draw_text(vm: &mut Vm, c: &Call, name: &str, stroked: bool) -> JsResult {
     if !usable || s.is_empty() || !ready(vm, &cv) {
         return Ok(Value::Undefined);
     }
-    let db = fonts(vm);
+    let db = text_fonts(vm);
     {
         let mut cv = cv.borrow_mut();
         let st = &cv.state;
@@ -1038,7 +1045,7 @@ fn n_measure(vm: &mut Vm, c: &Call) -> JsResult {
         return too_few(vm, "measureText", 1, 0);
     }
     let s = arg_str(vm, c, 0)?;
-    let db = fonts(vm);
+    let db = text_fonts(vm);
     let text = cv.borrow().state.text.clone();
     let line = text.layout(&db, &s);
     let left = text.align_offset(line.width);
