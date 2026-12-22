@@ -275,6 +275,8 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                 disable_javascript: args.no_js,
                 // sites' localStorage; kept in memory only with --temp-profile
                 storage_dir: (!args.temp_profile).then(|| paths::data_dir().join("native-storage")),
+                // and cookies that have an expiry date (logins), likewise
+                cookie_file: (!args.temp_profile).then(|| paths::data_dir().join("native-cookies")),
             };
             Ok(Box::new(cs_native::NativeEngine::new(opts, waker)))
         }

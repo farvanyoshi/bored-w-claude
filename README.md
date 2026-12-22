@@ -142,8 +142,6 @@ find-in-page, hint mode, and **JavaScript** on our own kelp engine (below).
 Not yet: subgrid, SVG filters and 3D transforms. Pages that
 need these work in the Chromium engine — press `E` to compare.
 The native cookie jar has no public-suffix list: `Domain=co.uk` is accepted.
-Find-in-page matches within one word only: a phrase with a space, or one
-that crosses an element such as `<b>`, is never found.
 
 ### JavaScript in the native engine
 
@@ -195,6 +193,10 @@ of about 80 primitives in Rust. It covers:
   saved under `~/.cellsurf/native-storage/` (5 MB per site; other tabs of
   the site get `storage` events). `sessionStorage` belongs to one tab. With
   `--temp-profile` nothing is written to disk.
+- **Cookies:** those with an expiry date (which is what keeps you logged
+  in) are saved to `~/.cellsurf/native-cookies`, readable by you only, and
+  not encrypted. Session cookies are forgotten on exit. When two cellsurfs
+  run at once, the last to save wins.
 - **Observers:** `MutationObserver` reports changes scripts make to the
   document (child lists, attributes, text).
 - **Errors:** uncaught errors and unhandled promise rejections appear in
@@ -359,9 +361,10 @@ result, and `--jobs N` and `--timeout SECS` tune the workers.
 
 `~/.cellsurf/` (or `$CELLSURF_HOME`): `config`, `bookmarks`, `history`,
 `cellsurf.log`, `cef.log`, `cef-profile/` (Chromium's profile) and
-`native-storage/` (the native engine's `localStorage`, one file per site).
+`native-storage/` (the native engine's `localStorage`, one file per site)
+and `native-cookies` (its persistent cookies).
 `--temp-profile` uses a throw-away Chromium profile and keeps the native
-engine's storage in memory. Example `config`:
+engine's storage and cookies in memory. Example `config`:
 
 ```ini
 engine = cef          # or native
