@@ -82,7 +82,7 @@ impl Term {
             libc::fcntl(master, libc::F_SETFL, fl | libc::O_NONBLOCK);
         }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cellsurf"));
-        if is_root() {
+        if is_root() && !args.contains(&"native") {
             cmd.arg("--no-sandbox"); // Chromium can't make one as root
         }
         cmd.args(args)
@@ -564,6 +564,25 @@ fn chromium_pages_run_in_a_sandbox() {
         }
     }
     assert!(renderers > 0, "no confined renderer found");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// cellsurf gives up writing outside its directories as it starts
+/// (src/confine.rs has the test of what that means).
+#[test]
+#[cfg(target_os = "linux")]
+fn it_confines_itself() {
+    let home = temp_home("confined");
+    for (args, want) in [(&[][..], "1"), (&["--no-sandbox"], "0")] {
+        let args = [args, &["--engine", "native", "--headless", "about:blank"]].concat();
+        let mut t = Term::spawn(&args, &home);
+        t.wait_for("the window", Duration::from_secs(10), |s| {
+            s.row_text(0).contains("about:blank")
+        });
+        let status = std::fs::read_to_string(format!("/proc/{}/status", t.child.id())).unwrap();
+        let got = status.lines().find_map(|l| l.strip_prefix("NoNewPrivs:"));
+        assert_eq!(got.map(str::trim), Some(want), "{args:?}");
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 

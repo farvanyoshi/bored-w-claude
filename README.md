@@ -167,7 +167,8 @@ Each page gets its own kelp VM. Scripts run in document order:
   `nomodule` fallback scripts are skipped.
 
 Modules from another site load only if that site allows it (CORS), and a
-local `file:` page can import only from its own folder.
+local `file:` page can import nothing, or with `--file-access` only from its
+own folder.
 
 Scripts can make their own requests with **`fetch`** (`Headers`, `Request`,
 `Response`, `AbortController`, `navigator.sendBeacon`) and
@@ -178,8 +179,10 @@ usual browser rules apply:
   allows it (CORS, including the preflight check for unusual requests);
 - cookies go to other sites only when the script asks
   (`credentials: 'include'`) and that site agrees;
-- an https page can't fetch plain http, and a `file:` page reads only its
-  own folder;
+- an https page can't fetch plain http, a web page nothing on the local
+  network or this computer, and a `file:` page no other file (with
+  `--file-access` those in its own folder);
+- the site's Content-Security-Policy holds;
 - when a request is refused, the reason is in the console (`c`), and the
   script just sees `TypeError: Failed to fetch`.
 
@@ -379,7 +382,6 @@ zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
 homepage = https://news.ycombinator.com
 dither = true
-sandbox = true        # Chromium: false runs it unconfined, only for pages you trust
 memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
 ```
 
@@ -387,7 +389,7 @@ memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 =
 
 ```
 cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
-         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [--no-sandbox] [URL]
+         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [--no-sandbox] [--file-access] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
 cellsurf --dump-console log.txt --dump-boxes boxes.tsv URL      # console and element boxes (with or without --dump-png)
 cellsurf --dump-layout out.txt URL                               # native fragment tree

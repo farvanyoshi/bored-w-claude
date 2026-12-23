@@ -10,8 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::gen::{css, data, html, js, svg};
+use crate::gen::{css, data, html, js, policy, svg};
 use crate::mutate::mutate;
+use crate::net;
 use crate::rng::Rng;
 
 pub struct Target {
@@ -95,6 +96,13 @@ pub const TARGETS: &[Target] = &[
         run: run_page,
     },
     Target {
+        name: "policy",
+        about: "the native engine: frames in frames, content policies, scripts that reach across",
+        weight: 1,
+        generate: gen_policy,
+        run: run_page,
+    },
+    Target {
         name: "image",
         about: "PNG, JPEG, GIF, BMP decoders; sizes agree",
         weight: 10,
@@ -150,6 +158,41 @@ pub const TARGETS: &[Target] = &[
         generate: gen_term,
         run: run_term,
     },
+    Target {
+        name: "h2",
+        about: "HTTP/2 from a local server: frames in any order, broken header blocks",
+        weight: 2,
+        generate: net::gen_h2,
+        run: net::run_h2,
+    },
+    Target {
+        name: "hpack",
+        about: "HTTP/2 header blocks; what is decoded survives a round trip, within the limit",
+        weight: 10,
+        generate: net::gen_hpack,
+        run: net::run_hpack,
+    },
+    Target {
+        name: "text",
+        about: "Content-Disposition, Content-Type, caching and HSTS headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files",
+        weight: 10,
+        generate: net::gen_text,
+        run: net::run_text,
+    },
+    Target {
+        name: "zstd",
+        about: "Zstandard streams, within the limit",
+        weight: 10,
+        generate: net::gen_zstd,
+        run: net::run_zstd,
+    },
+    Target {
+        name: "screen",
+        about: "page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through",
+        weight: 10,
+        generate: net::gen_screen,
+        run: net::run_screen,
+    },
 ];
 
 pub fn by_name(name: &str) -> Option<&'static Target> {
@@ -162,7 +205,7 @@ pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn files(dir: &Path, exts: &[&str], out: &mut Vec<Vec<u8>>) {
+pub(crate) fn files(dir: &Path, exts: &[&str], out: &mut Vec<Vec<u8>>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -679,6 +722,14 @@ fn gen_page(rng: &mut Rng) -> Vec<u8> {
     } else {
         html::page(rng).into_bytes()
     }
+}
+
+fn gen_policy(rng: &mut Rng) -> Vec<u8> {
+    let mut d = policy::page(rng, 3).into_bytes();
+    if rng.chance(1, 4) {
+        mutate(&mut d, rng, TEXT_TOKENS, &[]);
+    }
+    d
 }
 
 /// Load `d` as a page in the native engine, let it run briefly, and check
