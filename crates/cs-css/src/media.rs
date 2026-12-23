@@ -335,6 +335,15 @@ pub fn container_axes(query: &[Cv]) -> (bool, bool) {
     (inline, block)
 }
 
+/// Does a container query look at the container's style?
+pub fn queries_style(query: &[Cv]) -> bool {
+    query.iter().any(|c| match c {
+        Cv::Func(name, _) => name.eq_ignore_ascii_case("style"),
+        Cv::Block(_, a) => queries_style(a),
+        Cv::Tok(_) => false,
+    })
+}
+
 fn eval_query(q: &[Cv], env: &Env) -> bool {
     let items = significant(q);
     if items.is_empty() {

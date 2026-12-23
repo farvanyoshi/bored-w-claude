@@ -38,6 +38,11 @@ impl Features {
         self.selector(s, 0, false);
     }
 
+    /// `s` says where an `@scope` starts or ends.
+    pub fn add_scope(&mut self, s: &Selector) {
+        self.selector(s, DESCENDANTS, false);
+    }
+
     /// `reach`: how far a change of what `s` matches reaches. `nested`: `s`
     /// is the argument of a pseudo-class.
     fn selector(&mut self, s: &Selector, mut reach: u8, nested: bool) {

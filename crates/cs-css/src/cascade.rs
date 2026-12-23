@@ -145,8 +145,8 @@ struct Compiled {
     keyframes: HashMap<String, Arc<Keyframes>>,
     registered: HashMap<String, Registered>,
     features: Features,
-    /// There are `@container` or `@scope` rules.
-    conditional: bool,
+    /// There are `@container style()` rules.
+    style_queries: bool,
 }
 
 /// Cascade ranks (the first sort key), lowest first.
@@ -239,6 +239,12 @@ impl StyleMap {
     /// SVG subtree (see [`Self::svg_hidden`]).
     pub fn get_svg(&self, id: NodeId) -> Option<&Arc<ComputedStyle>> {
         self.get(id).or_else(|| self.svg_hidden.get(&id))
+    }
+
+    /// Drop the containers that have no style any more.
+    fn forget_containers(&mut self) {
+        let styles = &self.styles;
+        self.containers.retain(|n| styles[n.index()].is_some());
     }
 }
 
@@ -1040,14 +1046,11 @@ impl Cascade {
         changes: &Changes,
     ) -> Result<Updated, &'static str> {
         let compiled = match &self.compiled {
-            Some((_, r)) if r.conditional => return Err("@container or @scope rules"),
+            Some((_, r)) if r.style_queries => return Err("@container style() rules"),
             Some((c, r)) if c == ctx && doc.quirks == self.quirks => r,
             _ => return Err("other rules"),
         };
         // `shared` would keep what only old passes used
-        if !map.containers.is_empty() {
-            return Err("containers");
-        }
         if self.shared.len() > 2 * self.kept + 1000 {
             return Err("time to forget old styles");
         }
@@ -1062,6 +1065,7 @@ impl Cascade {
                 boxes.insert(*n);
             }
         }
+        map.forget_containers();
         self.pass = self.pass.wrapping_add(1);
         struct Visit {
             el: NodeId,
@@ -1093,11 +1097,26 @@ impl Cascade {
                 Some(s) if !(deep || v.own || stale.own.contains(&el)) => (s, false),
                 old => {
                     crate::stats::element_styled();
-                    let new = self.compute_element(
+                    let mut new = self.compute_element(
                         doc, el, &v.parent, root_font, ctx, state, map, &v.filter, v.item,
                     );
-                    if new.own.container_type != ContainerType::Normal {
-                        return Err("a new container");
+                    // styles that depend on `@container` rules are not
+                    // shared, so an equal one may be another (what is in
+                    // `display: contents` also depends on the box around)
+                    let equal = |o: &&Arc<ComputedStyle>| {
+                        ***o == *new.own && o.display != Display::Contents
+                    };
+                    if let Some(old) = old.as_ref().filter(equal) {
+                        new.own = old.clone();
+                    }
+                    match &old {
+                        Some(old) if container(old) != container(&new.own) => {
+                            return Err("a container changed");
+                        }
+                        None if new.own.container_type != ContainerType::Normal => {
+                            map.containers.push(el);
+                        }
+                        _ => {}
                     }
                     let same = |a: Option<&Arc<ComputedStyle>>, b: Option<&Arc<ComputedStyle>>| {
                         a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
@@ -1166,6 +1185,7 @@ impl Cascade {
             );
             stack[first..].reverse();
         }
+        map.forget_containers();
         Ok(Updated { changed: boxes })
     }
 
@@ -1558,6 +1578,13 @@ fn in_scope(
     false
 }
 
+/// What the rules for the content of `s` can depend on, if it is a query
+/// container.
+fn container(s: &ComputedStyle) -> Option<(ContainerType, &Option<Arc<Vec<String>>>, f32)> {
+    let is = s.container_type != ContainerType::Normal || s.container_names.is_some();
+    is.then_some((s.container_type, &s.container_names, s.font_size))
+}
+
 impl Cond {
     fn is_scoped(&self) -> bool {
         matches!(self.kind, CondKind::Scope { .. })
@@ -1720,6 +1747,7 @@ impl Walk<'_> {
                 }
                 Rule::Container { name, query, rules } => {
                     let (inline, block) = media::container_axes(query);
+                    self.out.style_queries |= media::queries_style(query);
                     let kind = CondKind::Container {
                         name: name.clone(),
                         query: query.clone(),
@@ -1743,6 +1771,9 @@ impl Walk<'_> {
                         },
                         None => None,
                     };
+                    for s in start.iter().chain(&end).flatten() {
+                        self.out.features.add_scope(s);
+                    }
                     let kind = CondKind::Scope {
                         start,
                         end,
@@ -1825,7 +1856,6 @@ impl Walk<'_> {
                 }
             }
             c.features.add(&s);
-            c.conditional |= cond.is_some();
             c.rules.push(CompiledRule {
                 needs: ancestor_needs(&s),
                 selector: s,
