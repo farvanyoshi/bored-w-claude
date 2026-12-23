@@ -60,7 +60,16 @@ opt-level = 3
 
 [profile.release]
 opt-level = 3
+# makes the binary a tenth smaller (its size has a budget)
+codegen-units = 1
 debug = 1
+
+# These recurse once per level of a page. In one unit more is inlined into
+# those functions, and a deeply nested page would need more stack.
+[profile.release.package.cs-layout]
+codegen-units = 16
+[profile.release.package.cs-native]
+codegen-units = 16
 
 # One lint policy for every crate (`[lints] workspace = true`). CI runs
 # clippy with `-D warnings`; the lints below are style choices this
