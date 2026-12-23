@@ -13,6 +13,9 @@ use cs_codec::webp::lossy::{
 use cs_codec::webp::tables::{AC_QUANT, BMODE_PROBS, COEFF_PROBS, COEFF_UPDATE_PROBS, DC_QUANT};
 use std::sync::Arc;
 
+mod encode;
+pub use encode::Vp8Encoder;
+
 /// `SIXTAP[eighths]`.
 const SIXTAP: [Filter; 8] = [
     [0, 0, 0, 128, 0, 0, 0, 0],
@@ -169,6 +172,20 @@ struct Quant {
     y1: [i32; 2],
     y2: [i32; 2],
     uv: [i32; 2],
+}
+
+impl Quant {
+    /// `delta`: of the DC of Y, of the DC and AC of Y2, and of chroma's.
+    fn new(q: i32, delta: [i32; 5]) -> Quant {
+        let dc = |d: i32| DC_QUANT[(q + d).clamp(0, 127) as usize] as i32;
+        let ac = |d: i32| AC_QUANT[(q + d).clamp(0, 127) as usize] as i32;
+        let [y1_dc, y2_dc, y2_ac, uv_dc, uv_ac] = delta;
+        Quant {
+            y1: [dc(y1_dc), ac(0)],
+            y2: [dc(y2_dc) * 2, ((ac(y2_ac) * 101581) >> 16).max(8)],
+            uv: [dc(uv_dc).min(132), ac(uv_ac)],
+        }
+    }
 }
 
 #[derive(Default)]
@@ -501,7 +518,7 @@ impl Vp8Decoder {
 
     fn read_quant(&self, br: &mut BoolDecoder) -> [Quant; 4] {
         let base = br.literal(7) as i32;
-        let [y1_dc, y2_dc, y2_ac, uv_dc, uv_ac] = std::array::from_fn(|_| br.flag_then_signed(4));
+        let delta = std::array::from_fn(|_| br.flag_then_signed(4));
         std::array::from_fn(|s| {
             let q = match self.segments {
                 Segments { enabled: false, .. } => base,
@@ -509,13 +526,7 @@ impl Vp8Decoder {
                 _ => base + self.segments.quant[s],
             }
             .clamp(0, 127);
-            let dc = |d: i32| DC_QUANT[(q + d).clamp(0, 127) as usize] as i32;
-            let ac = |d: i32| AC_QUANT[(q + d).clamp(0, 127) as usize] as i32;
-            Quant {
-                y1: [dc(y1_dc), ac(0)],
-                y2: [dc(y2_dc) * 2, ((ac(y2_ac) * 101581) >> 16).max(8)],
-                uv: [dc(uv_dc).min(132), ac(uv_ac)],
-            }
+            Quant::new(q, delta)
         })
     }
 
@@ -702,7 +713,33 @@ impl Vp8Decoder {
         } else {
             1
         };
-        // The vectors around, most common first. `count[0]` is for zero.
+        let near = self.near(at, room, mb.reference);
+        let p = |i: usize| MODE_CONTEXTS[near.count[i] as usize][i];
+        if !br.bool(p(0)) {
+            mb.mode = Mode::Zero;
+            return;
+        }
+        mb.mode = Mode::Moved;
+        if !br.bool(p(1)) {
+            mb.mv = near.mv[1];
+        } else if !br.bool(p(2)) {
+            mb.mv = near.mv[2];
+        } else {
+            let best = near.mv[0];
+            if br.bool(p(3)) {
+                mb.mode = Mode::Split;
+                self.read_split(br, best, modes, above, left);
+                mb.mv = modes.mvs[15];
+                return;
+            }
+            mb.mv = best.plus(read_mv(br, &self.probs.mv));
+        }
+        modes.mvs = [mb.mv; 16];
+    }
+
+    /// What the macroblocks above and to the left moved by.
+    fn near(&self, at: usize, room: Room, reference: u8) -> Near {
+        // most common first; `count[0]` is for zero
         let stride = self.width.div_ceil(16) + 1;
         let around = [at - stride, at - 1, at - stride - 1].map(|i| &self.mbs[i]);
         let mut near = [Mv::ZERO; 4];
@@ -717,7 +754,7 @@ impl Vp8Decoder {
                 continue;
             }
             let mut mv = m.mv;
-            if self.sign_bias[m.reference as usize] != self.sign_bias[mb.reference as usize] {
+            if self.sign_bias[m.reference as usize] != self.sign_bias[reference as usize] {
                 mv = Mv {
                     x: mv.x.wrapping_neg(),
                     y: mv.y.wrapping_neg(),
@@ -729,11 +766,6 @@ impl Vp8Decoder {
             }
             count[n] += weight;
         }
-        let p = |c: u8, i: usize| MODE_CONTEXTS[c as usize][i];
-        if !br.bool(p(count[0], 0)) {
-            mb.mode = Mode::Zero;
-            return;
-        }
         if count[3] > 0 && near[n] == near[1] {
             count[1] += 1;
         }
@@ -741,24 +773,13 @@ impl Vp8Decoder {
             count.swap(1, 2);
             near.swap(1, 2);
         }
-        mb.mode = Mode::Moved;
-        if !br.bool(p(count[1], 1)) {
-            mb.mv = room.clamp(near[1]);
-        } else if !br.bool(p(count[2], 2)) {
-            mb.mv = room.clamp(near[2]);
-        } else {
-            let best = room.clamp(near[(count[1] >= count[0]) as usize]);
-            let split = |m: &Mb| (m.mode == Mode::Split) as u8;
-            let splits = (split(around[0]) + split(around[1])) * 2 + split(around[2]);
-            if br.bool(p(splits, 3)) {
-                mb.mode = Mode::Split;
-                self.read_split(br, best, modes, above, left);
-                mb.mv = modes.mvs[15];
-                return;
-            }
-            mb.mv = best.plus(read_mv(br, &self.probs.mv));
+        let split = |m: &Mb| (m.mode == Mode::Split) as u8;
+        count[3] = (split(around[0]) + split(around[1])) * 2 + split(around[2]);
+        near[0] = near[(count[1] >= count[0]) as usize];
+        Near {
+            mv: [near[0], near[1], near[2]].map(|mv| room.clamp(mv)),
+            count,
         }
-        modes.mvs = [mb.mv; 16];
     }
 
     fn read_split(
@@ -822,24 +843,7 @@ impl Vp8Decoder {
         coeffs: &[i16; 384],
         nonzero: &[bool; 24],
     ) {
-        let mut ws = [[0u8; BPS * 17]; 3];
-        let reference = match (&self.refs, mb.reference) {
-            (Some(r), n @ 1..) => Some(&r[n as usize - 1]),
-            _ => None,
-        };
-        if let Some(r) = reference {
-            motion(head, r, (x, y), mb, modes, room, &mut ws);
-        } else {
-            for (i, (w, p)) in ws.iter_mut().zip(&frame.planes).enumerate() {
-                let size = if i == 0 { 16 } else { 8 };
-                load_edges(w, &p.data, p.stride, x, y, size);
-                if i > 0 {
-                    predict_square(w, size, modes.uv, x, y);
-                } else if mb.mode != Mode::Blocks {
-                    predict_square(w, size, modes.y, x, y);
-                }
-            }
-        }
+        let mut ws = self.predict(head, frame, (x, y), mb, modes, room);
         let block = |n: usize| &coeffs[n * 16..n * 16 + 16];
         let [wy, wu, wv] = &mut ws;
         if mb.mode == Mode::Blocks {
@@ -865,6 +869,37 @@ impl Vp8Decoder {
             store(w, &mut p.data, p.stride, x, y, if i == 0 { 16 } else { 8 });
         }
     }
+
+    /// The prediction of a macroblock, without 4×4 intra blocks.
+    fn predict(
+        &self,
+        head: &Header,
+        frame: &Frame,
+        (x, y): (usize, usize),
+        mb: &Mb,
+        modes: &Modes,
+        room: Room,
+    ) -> [[u8; BPS * 17]; 3] {
+        let mut ws = [[0u8; BPS * 17]; 3];
+        let reference = match (&self.refs, mb.reference) {
+            (Some(r), n @ 1..) => Some(&r[n as usize - 1]),
+            _ => None,
+        };
+        if let Some(r) = reference {
+            motion(head, r, (x, y), mb, modes, room, &mut ws);
+        } else {
+            for (i, (w, p)) in ws.iter_mut().zip(&frame.planes).enumerate() {
+                let size = if i == 0 { 16 } else { 8 };
+                load_edges(w, &p.data, p.stride, x, y, size);
+                if i > 0 {
+                    predict_square(w, size, modes.uv, x, y);
+                } else if mb.mode != Mode::Blocks {
+                    predict_square(w, size, modes.y, x, y);
+                }
+            }
+        }
+        ws
+    }
 }
 
 /// What the macroblocks above leave, by column.
@@ -879,6 +914,14 @@ struct Left {
     modes: [u8; 4],
     mvs: [Mv; 4],
     coded: Coded,
+}
+
+/// The vectors a macroblock can take over.
+struct Near {
+    /// What a new vector is relative to, the nearest and the next.
+    mv: [Mv; 3],
+    /// Contexts for the four choices.
+    count: [u8; 4],
 }
 
 /// The prediction of one macroblock in detail.
