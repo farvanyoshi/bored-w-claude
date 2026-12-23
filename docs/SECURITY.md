@@ -102,3 +102,9 @@ Found in the audit of 2026-12-22 and not fixed yet, worst first:
    browsers; such a page's requests are its own.
 4. Of a Content Security Policy these parts have no effect: `style=`
    attributes, `media-src`, Trusted Types and reports.
+5. Certificates are not checked for having been revoked, and there is no list
+   of sites that are https-only before the first visit (HSTS preload).
+6. Chromium's own network process isn't confined on Linux. Its security fixes
+   come only with a new release of cellsurf.
+7. On Linux before 5.13 cellsurf doesn't confine itself (no Landlock);
+   Chromium's processes are confined there too.

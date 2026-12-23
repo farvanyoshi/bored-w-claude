@@ -32,7 +32,8 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 - Chromium re-executes the cellsurf binary for its subprocesses.
   `cellsurf/src/main.rs` calls `cs_cef::run_subprocess_if_needed()`
   first.
-- On Linux Chromium's sandbox is on (`src/sandbox.rs`). It needs an ordinary user
+- Chromium's sandbox is on (`src/sandbox.rs`; on macOS each helper process enters
+  it in `src/macos.rs` before it loads Chromium). On Linux it needs an ordinary user
   and either user namespaces or the setuid helper; where neither works
   (root in a container, Ubuntu 23.10+ with AppArmor's limit) the engine
   refuses to start and says what to do (on Ubuntu: one command that adds an
