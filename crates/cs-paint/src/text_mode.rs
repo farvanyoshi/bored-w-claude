@@ -12,7 +12,7 @@ use cs_api::{Frame, TextCells, TextRun};
 use cs_gfx::{Color, RectF};
 use cs_layout::{Control, FragKind, Fragment};
 
-use crate::{Painter, St};
+use crate::{FieldText, Painter, St};
 
 /// The alpha of a pixel that marks a character (all others are 255).
 const MARK: u8 = 254;
@@ -176,6 +176,67 @@ impl Painter<'_, '_> {
         }
     }
 
+    /// Text mode: [`Painter::put_text`] with the part from `sel.0` to
+    /// `sel.1` pixels after its start in swapped colours.
+    pub(crate) fn put_selected(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        c: Color,
+        look: Look,
+        sel: Option<(f32, f32)>,
+    ) {
+        let (Some((a, b)), Some((cw, _))) = (sel, self.cell()) else {
+            return self.put_text(text, x, y, c, look);
+        };
+        let col = |v: f32| (v / cw).round().max(0.0) as usize;
+        let (a, b) = (col(a), col(b));
+        // where column `to` is, and which one that is
+        let cut = |p: &Self, to: usize| {
+            let mut at = 0;
+            for (i, ch) in text.char_indices() {
+                let w = p.columns(ch.encode_utf8(&mut [0; 4]));
+                if at + w > to {
+                    return (i, at);
+                }
+                at += w;
+            }
+            (text.len(), at)
+        };
+        let (a, b) = (cut(self, a), cut(self, b));
+        let on = Look {
+            reverse: true,
+            ..look
+        };
+        let ends = (text.len(), 0);
+        for (from, to, look) in [((0, 0), a, look), (a, b, on), (b, ends, look)] {
+            if from.0 < to.0 {
+                self.put_text(&text[from.0..to.0], x + from.1 as f32 * cw, y, c, look);
+            }
+        }
+    }
+
+    /// The caret over what is in the cell at `x`, `y`.
+    pub(crate) fn put_cursor(&mut self, x: f32, y: f32, c: Color) {
+        let Some((cw, ch)) = self.cell() else { return };
+        let Some(sink) = &self.text else { return };
+        let on = sink.lines.iter().rev().find_map(|l| {
+            let r = &l.run;
+            let i = ((x - r.x) / cw).round();
+            let m = l.marks.iter().find(|m| m.col as f32 == i);
+            let m = m.filter(|_| r.y <= y && y < r.y + ch)?;
+            let c = r.text[m.at..].chars().next()?;
+            Some((c, r.x + i * cw, r.y))
+        });
+        let (under, x, y) = on.unwrap_or((' ', x, y - ch / 2.0));
+        let look = Look {
+            reverse: true,
+            ..Look::default()
+        };
+        self.put_text(&under.to_string(), x, y, c, look);
+    }
+
     fn columns(&self, s: &str) -> usize {
         let Some(t) = &self.text else { return 0 };
         s.chars().map(t.cells.char_width).sum()
@@ -190,8 +251,6 @@ impl Painter<'_, '_> {
         let color = crate::col(f.style.color, st.alpha);
         let look = Look::of(f);
         let y = cb.y + (cb.h - ch) / 2.0;
-        let caret = (self.o.focus.is_some() && f.node == self.o.focus)
-            .then(|| self.o.caret.unwrap_or(usize::MAX));
         let symbol = |p: &mut Self, s: &str| {
             let r = p.dev(f.rect, st.fixed);
             // on the row of the text beside it: these boxes stand on the
@@ -201,29 +260,7 @@ impl Painter<'_, '_> {
             p.put_text(s, x, y, color, look);
         };
         match c {
-            Control::Text {
-                value,
-                placeholder,
-                password,
-            } => {
-                let hide = |s: &str| {
-                    if *password && !*placeholder {
-                        "•".repeat(s.chars().count())
-                    } else {
-                        s.to_string()
-                    }
-                };
-                let shown = hide(value);
-                let width = (cb.w / cw).round().max(1.0) as usize;
-                // the caret's column, and how far the text is scrolled for it
-                let at = caret.map(|i| {
-                    let i = if *placeholder { 0 } else { i.min(value.len()) };
-                    self.columns(&hide(value.get(..i).unwrap_or(value)))
-                });
-                let scroll = at.map_or(0, |a| (a + 1).saturating_sub(width));
-                let x = cb.x - scroll as f32 * cw;
-                let pad = (width + scroll).saturating_sub(self.columns(&shown));
-                let line = format!("{shown}{}", " ".repeat(pad.min(1000)));
+            Control::Text { placeholder, .. } => {
                 let tc = if *placeholder {
                     Color::rgba(117, 117, 117, color.a)
                 } else {
@@ -234,12 +271,7 @@ impl Painter<'_, '_> {
                     underline: true,
                     ..look
                 };
-                self.canvas.push_clip(cb.round_out());
-                self.put_text(&line, x, y, tc, field);
-                if let Some(a) = at {
-                    self.put_caret(&line, a, x, y, color);
-                }
-                self.canvas.pop_clip();
+                self.text_field(f, c, cb, (tc, color), field);
             }
             Control::Button(label) => {
                 let w = self.columns(label) as f32 * cw;
@@ -251,24 +283,7 @@ impl Painter<'_, '_> {
                 self.put_text("▾", cb.right() - cw, y, color, look);
                 self.canvas.pop_clip();
             }
-            Control::TextArea(text) => {
-                self.canvas.push_clip(cb.round_out());
-                let caret = caret.map(|i| i.min(text.len()));
-                let (mut start, mut y) = (0, cb.y);
-                for line in text.split('\n') {
-                    if y > cb.bottom() {
-                        break;
-                    }
-                    self.put_text(line, cb.x, y, color, look);
-                    if let Some(i) = caret.filter(|i| (start..=start + line.len()).contains(i)) {
-                        let a = self.columns(line.get(..i - start).unwrap_or(line));
-                        self.put_caret(line, a, cb.x, y, color);
-                    }
-                    start += line.len() + 1;
-                    y += ch;
-                }
-                self.canvas.pop_clip();
-            }
+            Control::TextArea(_) => self.text_field(f, c, cb, (color, color), look),
             Control::Checkbox(on) => symbol(self, if *on { "☑" } else { "☐" }),
             Control::Radio(on) => symbol(self, if *on { "◉" } else { "○" }),
             _ => return false,
@@ -276,18 +291,49 @@ impl Painter<'_, '_> {
         true
     }
 
-    /// The caret: the character in column `at` of `line` in swapped colours.
-    fn put_caret(&mut self, line: &str, at: usize, x: f32, y: f32, c: Color) {
-        let Some((cw, _)) = self.cell() else { return };
-        let under = line
-            .char_indices()
-            .find(|&(i, _)| self.columns(&line[..i]) == at)
-            .map_or(' ', |(_, c)| c);
-        let look = Look {
-            reverse: true,
-            ..Look::default()
+    /// Text mode: a text field, with its selection and caret; `colors` are
+    /// the text's and the caret's.
+    fn text_field(
+        &mut self,
+        f: &Fragment,
+        c: &Control,
+        cb: RectF,
+        colors: (Color, Color),
+        look: Look,
+    ) {
+        let Some((cw, ch)) = self.cell() else { return };
+        let (s, b) = (self.o.scale, f.content_box());
+        let Some(t) = FieldText::new(self.o.fonts, &f.style, c, (b.w, b.h)) else {
+            return;
         };
-        self.put_text(&under.to_string(), x + at as f32 * cw, y, c, look);
+        let m = self.field_mark(f, &t);
+        let cells = |v: f32| (v * s / cw).ceil() * cw;
+        let (x, mut y) = (cb.x - cells(m.scroll.0), cb.y - m.scroll.1 * s);
+        let one = matches!(c, Control::Text { .. });
+        if one {
+            y = cb.y + (cb.h - ch) / 2.0 - t.top * s;
+        }
+        self.canvas.push_clip(cb.round_out());
+        for (line, top) in t.lines() {
+            let top = y + top * s;
+            if top > cb.bottom() || top + ch < cb.y {
+                continue;
+            }
+            let sel = t.selected(&line, &m.range());
+            let sel = sel.map(|(a, b)| (a * s, b * s));
+            let mut text = t.shown[line].to_string();
+            if one {
+                let width = ((cb.w + cb.x - x) / cw).round().clamp(1.0, 1000.0) as usize;
+                let pad = width.saturating_sub(self.columns(&text));
+                text.extend(std::iter::repeat_n(' ', pad));
+            }
+            self.put_selected(&text, x, top, colors.0, look, sel);
+        }
+        if self.o.focus.is_some() && f.node == self.o.focus && m.anchor == m.caret {
+            let (cx, top) = t.caret(m.caret);
+            self.put_cursor(x + cx * s, y + top * s + ch / 2.0, colors.1);
+        }
+        self.canvas.pop_clip();
     }
 }
 
@@ -339,7 +385,7 @@ mod tests {
             images: &|_| None,
             backgrounds: &|_| None,
             focus: None,
-            caret: None,
+            marks: crate::Marks::default(),
             highlights: &[],
             current_highlight: &[],
         };

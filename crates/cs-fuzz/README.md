@@ -34,7 +34,7 @@ findings as a regression corpus.
 | `h2` | HTTP/2 from a local server: frames in any order, broken header blocks |
 | `ws` | WebSocket frames from a local server, whole, cut up and wrong; no message over the limit |
 | `hpack` | HTTP/2 header blocks; what is decoded survives a round trip, within the limit |
-| `text` | Content-Disposition, Content-Type, caching and HSTS headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files |
+| `text` | Content-Disposition, Content-Type, caching, HSTS and sign-in headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files |
 | `zstd` | Zstandard streams, within the limit |
 | `screen` | page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through |
 

@@ -14,7 +14,7 @@ use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::BgImage;
 use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
-use cs_dom::{Changes, Document, Namespace, NodeId, ROOT};
+use cs_dom::{Changes, Document, Namespace, NodeId, Point, ROOT};
 use cs_font::ttf::Font;
 use cs_font::FontDb;
 use cs_layout::{ImageState, LayoutResult, Rect};
@@ -26,8 +26,10 @@ use cs_paint::{PaintOptions, Raster};
 use crate::anim::{Animation, Player, FRAME_BUDGET};
 use crate::cors;
 use crate::csp::{Csp, Inline, Use};
+use crate::fields::Fields;
 use crate::geometry::Geometry;
 use crate::origin::{Origin, Sandbox};
+use crate::selection::{editing_host, Places};
 use crate::stale;
 use crate::webfont::{self, WebFonts};
 use crate::Decoder;
@@ -682,12 +684,7 @@ pub(crate) fn is_focusable(doc: &Document, n: NodeId) -> bool {
             .unwrap_or(true),
         (Namespace::Html, "textarea" | "select" | "button" | "summary" | "iframe") => true,
         (Namespace::Html, "a" | "area") => e.attr("href").is_some() || tabindex,
-        _ => {
-            tabindex
-                || e.attr("contenteditable")
-                    .map(|v| !v.eq_ignore_ascii_case("false"))
-                    .unwrap_or(false)
-        }
+        _ => tabindex || e.attr("contenteditable").is_some() && editing_host(doc, n) == Some(n),
     }
 }
 
@@ -843,12 +840,15 @@ pub(crate) struct Page {
     /// or `srcdoc` a script has set since the tab last looked.
     pub frames: Vec<NodeId>,
     pub frame_sources: Vec<NodeId>,
+    /// The selection in each text field.
+    pub fields: Fields,
 }
 
 /// How the tab wants a page painted.
 pub(crate) struct Look<'a> {
     pub focus: Option<NodeId>,
-    pub caret: Option<usize>,
+    /// Show the caret in editable content.
+    pub caret: bool,
     pub highlights: Vec<Rect>,
     pub current: &'a [Rect],
     pub frames: &'a cs_paint::Frames<'a>,
@@ -1116,6 +1116,7 @@ impl Page {
             base_set: false,
             frames: Vec::new(),
             frame_sources: Vec::new(),
+            fields: Fields::default(),
         };
         p.sync_resources(fetcher, dpr);
         p
@@ -2044,7 +2045,7 @@ impl Page {
         let changes = self.doc.take_changes();
         self.style_dirty = false;
         self.dom_dirty = false;
-        let styling = webfont::Styling::new(self.fonts.current());
+        let styling = webfont::Styling::new(self.fonts.web());
         let updated = self
             .styles
             .as_mut()
@@ -2276,6 +2277,13 @@ impl Page {
         runs
     }
 
+    /// The start and the end of what is selected in the document.
+    pub fn selected_points(&self) -> Option<(Point, Point)> {
+        let r = &self.doc.selection.as_ref()?.range;
+        let (a, b) = (r.start.get(), r.end.get());
+        self.doc.is_connected(a.node).then_some((a, b))
+    }
+
     /// Call `draw` with what it takes to paint the page.
     pub fn show(
         &self,
@@ -2284,7 +2292,7 @@ impl Page {
         look: &Look,
         draw: &mut dyn FnMut(&LayoutResult, &PaintOptions),
     ) {
-        let own = self.fonts.current();
+        let own = self.fonts.current(fonts);
         let img = |n: NodeId| -> Option<Arc<Raster>> {
             let Some((u, _)) = self.img_nodes.get(&n) else {
                 return self.canvases.raster(n);
@@ -2301,16 +2309,31 @@ impl Page {
                 _ => None,
             }
         };
+        let sel = self.selected_points();
+        let places = sel.and_then(|_| Places::new(self));
+        let (mut selected, mut caret) = (None, None);
+        if let (Some((a, b)), Some(p)) = (sel, &places) {
+            if a != b {
+                selected = Some(p.shown(a, b));
+            } else if look.caret {
+                let cs = self.styles.as_ref().and_then(|s| s.get(p.block(a.node)));
+                caret = p.caret_at(a).zip(cs.map(|c| c.color));
+            }
+        }
         let o = PaintOptions {
             frames: Some(look.frames),
-            fonts: own.as_ref().unwrap_or(fonts),
+            fonts: &own,
             scale,
             scroll_x: self.scroll_x,
             scroll_y: self.scroll_y,
             images: &img,
             backgrounds: &bg,
             focus: look.focus,
-            caret: look.caret,
+            marks: cs_paint::Marks {
+                selected: selected.as_ref(),
+                caret,
+                fields: Some(&self.fields.marks),
+            },
             highlights: &look.highlights,
             current_highlight: look.current,
         };

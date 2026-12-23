@@ -23,6 +23,7 @@ mod frames;
 mod idb;
 mod messaging;
 mod policy;
+mod selection;
 mod sockets;
 mod streaming;
 mod workers;

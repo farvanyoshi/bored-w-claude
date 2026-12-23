@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cef::*;
 use cs_api::cert::CertProblem;
@@ -37,6 +38,10 @@ pub struct TabShared {
     pub closed: bool,
     pub env: Rc<Env>,
     pub cdp: Cdp,
+    /// When the user last clicked or typed in the page.
+    pub user_acted: Option<Instant>,
+    /// What Ctrl-C just copied: the page's `copy` event tells it again.
+    pub key_copied: Option<String>,
     pub dialogs: HashMap<u64, Pending>,
     pub next_dialog: u64,
     /// Sign-ins that servers ask for, from another thread.
@@ -79,6 +84,8 @@ pub enum Stage {
 pub struct Env {
     /// Marks text mode's reports in the console (see [`crate::textmode`]).
     pub token: String,
+    /// Marks what pages copied (see [`crate::bridge::copies`]).
+    pub copy_token: String,
     pub download_dir: std::path::PathBuf,
     /// Where the user says they are (latitude, longitude).
     pub location: Option<(f64, f64)>,
@@ -90,6 +97,9 @@ pub struct Env {
     pub popups: RefCell<Vec<(u64, Shared)>>,
     pub next_popup: Cell<u64>,
 }
+
+/// How long a click or a key lets the page copy.
+const ACTED: Duration = Duration::from_secs(5);
 
 /// The most popups that may wait for the shell.
 const MAX_POPUPS: usize = 20;
@@ -130,6 +140,8 @@ impl TabShared {
             closed: false,
             env,
             cdp: Cdp::default(),
+            user_acted: None,
+            key_copied: None,
             dialogs: HashMap::new(),
             next_dialog: 1,
             last_sign_in: None,
@@ -145,6 +157,22 @@ impl TabShared {
             selected: String::new(),
             drag: None,
             closing: false,
+        }
+    }
+
+    /// Whether the user just clicked or typed in the page.
+    pub fn acted(&self) -> bool {
+        self.user_acted.is_some_and(|t| t.elapsed() <= ACTED)
+    }
+
+    /// The page says it copied `text`; it may only when the user just did
+    /// something in it.
+    fn page_copied(&mut self, text: &str) {
+        if !self.acted() {
+            return;
+        }
+        if self.key_copied.take().is_none_or(|t| t != text) {
+            cs_api::push_copy(&mut self.events, text.to_string());
         }
     }
 
@@ -475,6 +503,10 @@ wrap_display_handler! {
                 }
                 return 1;
             }
+            if let Some(text) = msg.strip_prefix(sh.env.copy_token.as_str()) {
+                sh.page_copied(text);
+                return 1;
+            }
             let level = if level == LogSeverity::ERROR || level == LogSeverity::FATAL {
                 LogLevel::Error
             } else if level == LogSeverity::WARNING {
@@ -525,7 +557,10 @@ wrap_load_handler! {
             frame: Option<&mut Frame>,
             _transition_type: TransitionType
         ) {
-            if frame.is_none_or(|f| f.is_main() == 0) {
+            let Some(frame) = frame else { return };
+            let script = CefString::from(crate::bridge::copies(&self.shared.borrow().env.copy_token).as_str());
+            frame.execute_java_script(Some(&script), None, 0);
+            if frame.is_main() == 0 {
                 return;
             }
             let stage = self.shared.borrow().stage;

@@ -52,14 +52,19 @@ pub fn run_subprocess_if_needed(root: &std::path::Path) -> Option<i32> {
     if !is_subprocess {
         return None;
     }
+    let args = cef::args::Args::new();
     let loaded = installed(root)
         .ok_or_else(|| "Chromium is not installed".to_string())
-        .and_then(|dir| load(&dir));
+        .and_then(|dir| {
+            // (on Linux Chromium does it itself, once it is loaded)
+            #[cfg(target_os = "macos")]
+            macos::enter_sandbox(&dir, args.as_main_args())?;
+            load(&dir)
+        });
     if let Err(e) = loaded {
         eprintln!("cellsurf: {e}");
         return Some(1);
     }
-    let args = cef::args::Args::new();
     let mut app = app::make_app(app::AppConfig::default(), None);
     let code = cef::execute_process(
         Some(args.as_main_args()),
