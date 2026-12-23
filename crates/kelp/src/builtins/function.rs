@@ -41,6 +41,7 @@ fn parse_dynamic(vm: &mut Vm, src: &str) -> Result<Program, Value> {
 /// CreateDynamicFunction: `Function`, `GeneratorFunction`,
 /// `AsyncFunction` and `AsyncGeneratorFunction`.
 pub fn dynamic_function(vm: &mut Vm, c: &Call, keyword: &str, fallback: ObjRef) -> JsResult {
+    vm.may_eval()?;
     let n = c.args.len();
     let mut params = Vec::new();
     for a in c.args.iter().take(n.saturating_sub(1)) {

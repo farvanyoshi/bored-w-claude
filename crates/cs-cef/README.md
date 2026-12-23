@@ -42,8 +42,10 @@ the frame's own commands.
   and either user namespaces or the setuid helper; where neither works
   (root in a container, Ubuntu 23.10+ with AppArmor's limit) the engine
   refuses to start and says what to do (on Ubuntu: one command that adds an
-  AppArmor profile for cellsurf). `--no-sandbox`, or
-  `sandbox = false` in the config, runs it unconfined.
+  AppArmor profile for cellsurf). `--no-sandbox` runs it unconfined.
+  Around both engines, cellsurf itself limits what can be written
+  (`cellsurf/src/confine.rs`): a new directory has to be named in
+  `paths::writable`.
 - Without `$DISPLAY`/`$WAYLAND_DISPLAY` it uses
   `ozone-platform=headless`.
 - Chromium's log goes to `~/.cellsurf/cef.log`. Before CEF starts,

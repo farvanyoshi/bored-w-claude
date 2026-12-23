@@ -24,7 +24,8 @@ use cs_net::url::Url;
 use cs_paint::{PaintOptions, Raster};
 
 use crate::anim::{Animation, Player, FRAME_BUDGET};
-use crate::csp::Csp;
+use crate::cors;
+use crate::csp::{Csp, Inline, Use};
 use crate::fields::Fields;
 use crate::geometry::Geometry;
 use crate::origin::{Origin, Sandbox};
@@ -625,6 +626,8 @@ pub(crate) struct Page {
     pub base: Url,
     pub origin: Origin,
     pub csp: Csp,
+    /// `csp` isn't known yet to those who have a copy.
+    pub csp_changed: bool,
     pub sandbox: Sandbox,
     pub doc: Document,
     pub cascade: Cascade,
@@ -700,6 +703,12 @@ pub(crate) struct Page {
     pub module_src: Vec<(String, String, Result<String, String>)>,
     pub dcl_fired: bool,
     pub load_fired: bool,
+    /// Scripts that a script inserted, not the parser.
+    pub inserted: HashSet<NodeId>,
+    /// The `integrity` of module scripts by URL.
+    pub integrity: HashMap<String, String>,
+    /// Policies found in the document.
+    metas: HashSet<NodeId>,
     /// Event types with inline `on…` attributes in the document.
     pub inline_handlers: HashSet<String>,
     /// Subresource URLs this page was refused, each reported once, and the
@@ -759,10 +768,9 @@ fn image_request(url: Url) -> Request {
 /// the bytes are no raster format (a PNG served as SVG is still a PNG).
 fn is_svg_image(r: &cs_net::Response) -> bool {
     use cs_codec::ImageFormat;
-    let ty = r.content_type().unwrap_or("").trim().to_ascii_lowercase();
     match cs_codec::sniff_image(&r.body) {
         ImageFormat::Svg => true,
-        ImageFormat::Unknown => ty.starts_with("image/svg+xml"),
+        ImageFormat::Unknown => r.mime() == "image/svg+xml",
         _ => false,
     }
 }
@@ -907,6 +915,7 @@ impl Page {
             url,
             origin: init.origin,
             csp: init.csp,
+            csp_changed: true,
             sandbox: init.sandbox,
             doc,
             cascade: if scripting {
@@ -968,6 +977,9 @@ impl Page {
             module_src: Vec::new(),
             dcl_fired: !scripting,
             load_fired: !scripting,
+            inserted: HashSet::new(),
+            integrity: HashMap::new(),
+            metas: HashSet::new(),
             inline_handlers: HashSet::new(),
             refused: HashSet::new(),
             blocked: Vec::new(),
@@ -997,31 +1009,119 @@ impl Page {
         }
     }
 
-    /// May this page use `u` as a script, a style sheet or an image
-    /// ([`crate::cors::may_load`])? A refusal is reported once per URL.
-    fn may_load(&mut self, u: &Url) -> bool {
-        match crate::cors::may_load(&self.origin, u) {
-            Ok(()) => true,
-            Err(why) => {
-                if self.refused.len() < 1000 && self.refused.insert(u.to_string()) {
-                    self.blocked.push(why);
+    /// May this page load `u`, as far as its origin ([`cors::may_load`])
+    /// and its policy go?
+    fn may_load(&mut self, u: &Url, what: Use) -> bool {
+        let ok = cors::may_load(&self.origin, u)
+            .and_then(|()| self.csp.allows(what, &self.origin, u, false));
+        self.noted(ok)
+    }
+
+    /// The same for the script or style sheet of element `n`.
+    fn may_load_for(&mut self, n: NodeId, u: &Url, what: Use) -> bool {
+        let ok = cors::may_load(&self.origin, u).and_then(|()| self.element_may(n, what, u, false));
+        self.noted(ok)
+    }
+
+    /// Does the page's policy let element `n` use `u`?
+    pub fn element_may(
+        &self,
+        n: NodeId,
+        what: Use,
+        u: &Url,
+        redirected: bool,
+    ) -> Result<(), String> {
+        let nonce = self.doc.attr(n, "nonce");
+        let by_parser = !self.inserted.contains(&n);
+        self.csp
+            .allows_element(what, &self.origin, u, redirected, nonce, by_parser)
+    }
+
+    /// Does it let element `n` have `text` as its script or style?
+    pub fn may_inline(&mut self, n: NodeId, what: Inline, text: &str) -> bool {
+        let ok = self
+            .csp
+            .allows_inline(what, text, self.doc.attr(n, "nonce"));
+        self.noted(ok)
+    }
+
+    /// Is it allowed? A refusal is reported once.
+    pub fn noted(&mut self, r: Result<(), String>) -> bool {
+        let Err(why) = r else { return true };
+        if self.refused.len() < 1000 && self.refused.insert(why.clone()) {
+            self.blocked.push(why);
+        }
+        false
+    }
+
+    /// `u` as the page loads it: over https where the policy asks for that,
+    /// and for images rather than not at all.
+    pub fn upgraded(&self, mut u: Url, what: Use) -> Url {
+        let image = what == Use::Image && self.origin.secure;
+        if (image || self.csp.upgrades()) && !u.is_potentially_trustworthy() {
+            cs_net::hsts::to_https(&mut u);
+        }
+        u
+    }
+
+    /// May the page use the response `r` to what it asked for?
+    fn accepts(&mut self, res: &Res, r: &cs_net::Response) -> Result<(), String> {
+        if !r.ok() {
+            return Ok(()); // nobody uses it
+        }
+        let (what, node) = match res {
+            Res::Script(n) => (Use::Script, Some(*n)),
+            Res::Sheet(i) => {
+                let s = self.sheets.get(*i);
+                let link = s.filter(|s| !s.is_import).and_then(|s| s.node);
+                (Use::Style, link)
+            }
+            Res::Preload(n) => (Use::Style, Some(*n)),
+            Res::Image(_) => (Use::Image, None),
+            Res::Font(_) => (Use::Font, None),
+            Res::Module(url, _) => {
+                if let Some(want) = self.integrity.get(url) {
+                    cors::integrity(want, r)?;
                 }
-                false
+                return self.csp.allows_import(&self.origin, &r.url, r.redirected);
+            }
+        };
+        // A redirect may have led somewhere this page may not load from
+        // (an https page's script ending on http): check the final URL.
+        cors::may_load(&self.origin, &r.url)?;
+        if r.redirected {
+            match node {
+                Some(n) => self.element_may(n, what, &r.url, true)?,
+                None => self.csp.allows(what, &self.origin, &r.url, true)?,
             }
         }
+        match res {
+            Res::Image(key) => return self.img_loads.arrived(&self.origin, key, r),
+            Res::Font(_) => return cors::font_response(&self.origin, r),
+            Res::Script(_) => cors::script_type(r)?,
+            _ => cors::style_type(r)?,
+        }
+        let attr = |k| node.and_then(|n| self.doc.attr(n, k));
+        cors::element_response(&self.origin, r, attr("crossorigin"), attr("integrity"))
     }
 
     /// Fetch a script for element `n` (counted in the load progress). A
     /// script the page may not load fails at once.
     pub fn fetch_script(&mut self, fetcher: &Fetcher, n: NodeId, url: Url) {
-        if !self.may_load(&url) {
+        let url = self.upgraded(url, Use::Script);
+        if !self.may_load_for(n, &url, Use::Script) {
             self.script_src
                 .insert(n, Err("blocked by the page's request policy".into()));
             return;
         }
         let mut r = Request::get(url);
         r.headers.set("Accept", "*/*");
+        let r = self.element_request(n, r);
         self.submit(fetcher, r, Res::Script(n));
+    }
+
+    fn element_request(&self, n: NodeId, r: Request) -> Request {
+        cors::element_request(&self.origin, r, self.doc.attr(n, "crossorigin"))
     }
 
     /// Fetch a module file for this page (counted in the load progress).
@@ -1029,9 +1129,11 @@ impl Page {
     /// the page's directory) fails at once; the reason is returned for
     /// the console.
     pub fn fetch_module(&mut self, fetcher: &Fetcher, url: String, kind: String) -> Option<String> {
-        let req = Url::parse(&url)
-            .map_err(|e| e.to_string())
-            .and_then(|u| crate::cors::module_request(&self.origin, &u, &kind));
+        let req = Url::parse(&url).map_err(|e| e.to_string()).and_then(|u| {
+            let u = self.upgraded(u, Use::Script);
+            self.csp.allows_import(&self.origin, &u, false)?;
+            cors::module_request(&self.origin, &u, &kind)
+        });
         match req {
             Ok(r) => {
                 self.submit(fetcher, r, Res::Module(url, kind));
@@ -1084,8 +1186,7 @@ impl Page {
     }
 
     fn submit(&mut self, fetcher: &Fetcher, mut req: Request, res: Res) {
-        req.partition = Some(self.origin.partition());
-        req.first_party = Some(self.origin.first_party.clone());
+        self.origin.sign(&mut req);
         let id = fetcher.submit(req);
         self.reqs.insert(id, res);
         self.total += 1;
@@ -1136,16 +1237,33 @@ impl Page {
                 "base" if !self.base_set => {
                     if let Some(href) = self.doc.attr(n, "href") {
                         if let Ok(u) = self.base.join(href.trim()) {
-                            self.base = u;
+                            let ok = self.csp.allows(Use::Base, &self.origin, &u, false);
+                            let odd = matches!(u.scheme.as_str(), "data" | "javascript");
+                            if self.noted(ok) && !odd {
+                                self.base = u;
+                            }
                         }
                         self.base_set = true;
+                    }
+                }
+                "meta" if !self.metas.contains(&n) => {
+                    let of = |k| self.doc.attr(n, k).unwrap_or("").trim();
+                    let policy = of("http-equiv").eq_ignore_ascii_case("content-security-policy");
+                    let head = self.doc.parent(n).is_some_and(|p| self.doc.is(p, "head"));
+                    if policy && head {
+                        self.csp.add_meta(of("content"));
+                        self.csp_changed = true;
+                        self.metas.insert(n);
                     }
                 }
                 "style" => {
                     if self.doc.ancestors(n).any(|a| self.doc.is(a, "svg")) {
                         continue;
                     }
-                    let css = self.doc.text_content(n);
+                    let mut css = self.doc.text_content(n);
+                    if !self.may_inline(n, Inline::Style, &css) {
+                        css.clear();
+                    }
                     let media = self.doc.attr(n, "media").map(str::to_string);
                     seen.insert(n);
                     match self
@@ -1196,7 +1314,8 @@ impl Page {
                     let Ok(u) = self.base.join(href.trim()) else {
                         continue;
                     };
-                    if !self.may_load(&u) {
+                    let u = self.upgraded(u, Use::Style);
+                    if !self.may_load_for(n, &u, Use::Style) {
                         if self.linked.len() < MAX_SHEETS && self.linked.insert(n) {
                             self.link_events.push((n, false));
                         }
@@ -1232,7 +1351,8 @@ impl Page {
                                 disabled: false,
                             });
                             let i = self.sheets.len() - 1;
-                            self.submit(fetcher, css_request(u), Res::Sheet(i));
+                            let r = self.element_request(n, css_request(u));
+                            self.submit(fetcher, r, Res::Sheet(i));
                             changed = true;
                         }
                     }
@@ -1281,8 +1401,10 @@ impl Page {
         if !style || self.linked.len() >= MAX_SHEETS || !self.linked.insert(n) {
             return;
         }
-        if self.may_load(&u) {
-            self.submit(fetcher, css_request(u), Res::Preload(n));
+        let u = self.upgraded(u, Use::Style);
+        if self.may_load_for(n, &u, Use::Style) {
+            let r = self.element_request(n, css_request(u));
+            self.submit(fetcher, r, Res::Preload(n));
         } else {
             self.link_events.push((n, false));
         }
@@ -1290,6 +1412,7 @@ impl Page {
 
     fn want_image(&mut self, n: NodeId, src: &str, density: f32, fetcher: &Fetcher) {
         let Ok(u) = self.base.join(src) else { return };
+        let u = self.upgraded(u, Use::Image);
         let key = self.image_key(n, &u);
         if self
             .img_nodes
@@ -1302,7 +1425,7 @@ impl Page {
         self.img_loads.wait(n);
         self.layout_dirty = true;
         if !self.images.contains_key(&key) {
-            if self.images.len() >= MAX_IMAGES || !self.may_load(&u) {
+            if self.images.len() >= MAX_IMAGES || !self.may_load(&u, Use::Image) {
                 self.images.insert(key, Img::Failed);
                 return;
             }
@@ -1320,9 +1443,13 @@ impl Page {
             self.bg_urls.insert(raw.to_string(), String::new());
             return;
         };
+        let u = self.upgraded(u, Use::Image);
         let key = u.to_string();
         self.bg_urls.insert(raw.to_string(), key.clone());
-        if !self.images.contains_key(&key) && self.images.len() < MAX_IMAGES && self.may_load(&u) {
+        if !self.images.contains_key(&key)
+            && self.images.len() < MAX_IMAGES
+            && self.may_load(&u, Use::Image)
+        {
             self.images.insert(key.clone(), Img::Pending);
             self.submit(fetcher, image_request(u), Res::Image(key));
         }
@@ -1359,7 +1486,8 @@ impl Page {
             if self.sheets.len() >= MAX_SHEETS {
                 break;
             }
-            if !self.may_load(&u) {
+            let u = self.upgraded(u, Use::Style);
+            if !self.may_load(&u, Use::Style) {
                 continue;
             }
             let media = (!media.trim().is_empty()).then_some(media);
@@ -1416,27 +1544,10 @@ impl Page {
     ) -> Option<String> {
         let res = self.reqs.remove(&id)?;
         self.done += 1;
-        // A redirect may have led somewhere this page may not load from
-        // (an https page's script ending on http): check the final URL.
-        let result = match result {
-            Ok(r) if matches!(res, Res::Script(_) | Res::Sheet(_) | Res::Image(_)) => {
-                let ok = crate::cors::may_load(&self.origin, &r.url).and_then(|()| match &res {
-                    Res::Image(key) => self.img_loads.arrived(&self.origin, key, &r),
-                    _ => Ok(()),
-                });
-                match ok {
-                    Ok(()) => Ok(r),
-                    Err(why) => Err(cs_net::http::NetError::new(
-                        cs_net::http::ErrorKind::Protocol,
-                        why,
-                    )),
-                }
-            }
-            Ok(r) if matches!(res, Res::Font(_)) => crate::cors::font_response(&self.origin, &r)
-                .map(|()| r)
-                .map_err(|why| cs_net::http::NetError::new(cs_net::http::ErrorKind::Protocol, why)),
-            other => other,
-        };
+        let result = result.and_then(|r| {
+            let refuse = |why| cs_net::NetError::new(cs_net::http::ErrorKind::Blocked, why);
+            self.accepts(&res, &r).map(|()| r).map_err(refuse)
+        });
         let mut warn = match &result {
             Ok(r) if !r.ok() => Some(format!(
                 "Failed to load resource: the server responded with a status of {} ({}) {}",
@@ -1471,7 +1582,7 @@ impl Page {
             }
             Res::Module(url, kind) => {
                 let r = match result {
-                    Ok(resp) => crate::cors::module_response(&self.origin, &resp, &kind),
+                    Ok(resp) => cors::module_response(&self.origin, &resp, &kind),
                     Err(e) => Err(e.message),
                 };
                 if let (Err(why), None) = (&r, &warn) {
@@ -1612,9 +1723,11 @@ impl Page {
     }
 
     fn fetch_font(&mut self, url: &str, fetcher: &Fetcher) -> bool {
-        let req = Url::parse(url)
-            .map_err(|e| e.to_string())
-            .and_then(|u| crate::cors::font_request(&self.origin, &u));
+        let req = Url::parse(url).map_err(|e| e.to_string()).and_then(|u| {
+            let u = self.upgraded(u, Use::Font);
+            self.csp.allows(Use::Font, &self.origin, &u, false)?;
+            cors::font_request(&self.origin, &u)
+        });
         match req {
             Ok(r) => self.submit(fetcher, r, Res::Font(url.to_string())),
             Err(why) => {

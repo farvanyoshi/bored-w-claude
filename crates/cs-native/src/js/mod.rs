@@ -649,10 +649,18 @@ impl Js {
         out
     }
 
+    /// From now on `eval` and its like throw an error that says `why`.
+    pub fn forbid_eval(&mut self, why: Option<String>) {
+        self.vm.no_eval = why;
+    }
+
     /// Run a `javascript:` URL.
     pub fn run_js_url(&mut self, code: &str) {
         let f = Value::Obj(self.hooks.js_url);
+        // (that the page may run it was decided before)
+        let no_eval = self.vm.no_eval.take();
         self.call_hook(f, &[Value::str(code)], "javascript: URL");
+        self.vm.no_eval = no_eval;
     }
 
     fn call_hook(&mut self, f: Value, args: &[Value], what: &str) -> Option<Value> {

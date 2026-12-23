@@ -21,7 +21,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/selection.rs` | the text model of a laid-out page (`Flow`): which place is under a point, where a caret goes from there, what a selection copies and where it is drawn |
 | `src/fields.rs` | selection, scrolling and undo in `<input>` and `<textarea>` |
 | `src/frame.rs` | `Tree`, what the windows of a tab know of each other: origins, policies, names, who may navigate whom, messages, message ports, clicks, and the limits on all of it |
-| `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; `frame-src`, `frame-ancestors` and `sandbox` of a Content-Security-Policy, and `X-Frame-Options` |
+| `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; its Content-Security-Policy (header and `<meta>`; not `style=` attributes, `media-src`, `worker-src`, Trusted Types or reports), `integrity`, and `X-Frame-Options` |
 | `src/textruns.rs` | text mode (terminals without graphics): the cell-grid fonts, the runs of the last paint, room between table cells |
 | `src/anim.rs` | animated GIF/WebP: frame budget, loop counts, per-URL `Player`s, `FrameClock` |
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |

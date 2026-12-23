@@ -8,10 +8,13 @@ use std::collections::HashMap;
 use cs_css::style::{ComputedStyle, LineHeight};
 use cs_css::values::{CColor, Color, Lp, LpAuto};
 use cs_dom::{Document, Namespace, NodeData, NodeId, ROOT};
+use cs_net::cookies::Access;
 use cs_net::url::Url;
+use kelp::builtins::function::dynamic_function;
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
 use super::{custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
+use crate::csp::Inline;
 use crate::page::{self, Page, ScriptKind};
 
 /// The host data of a node wrapper.
@@ -845,6 +848,9 @@ fn run_inserted_scripts(vm: &mut Vm, roots: &[NodeId]) {
                 }
             }
             None => {
+                if !page_mut(vm).may_inline(sc, Inline::Script, &text) {
+                    continue;
+                }
                 let prev = host(vm).current_script.replace(sc);
                 let file = format!("{}#inline", page_mut(vm).url);
                 custom::aside(vm, |vm| {
@@ -2301,16 +2307,42 @@ fn n_url_parse(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(array_of(vm, v))
 }
 
-/// Whose cookies the page's scripts see, and whether it is in a frame of
-/// another site; None where there are none, an error for documents that
+/// `handler(source)`: the function of an `on…` attribute, null if the
+/// page's policy doesn't allow such.
+fn n_handler(vm: &mut Vm, c: &Call) -> JsResult {
+    let src = arg_str(vm, c, 0)?;
+    let p = page_mut(vm);
+    let ok = p.csp.allows_inline(Inline::Handler, &src, None);
+    if !p.noted(ok) {
+        return Ok(Value::Null);
+    }
+    let no_eval = vm.no_eval.take();
+    let proto = vm.realm.function_proto;
+    let call = Call {
+        this: Value::Undefined,
+        args: &[s("event"), s(&src)],
+        new_target: None,
+        callee: c.callee,
+    };
+    let f = dynamic_function(vm, &call, "function", proto);
+    vm.no_eval = no_eval;
+    f
+}
+
+/// Whose cookies the page's scripts see, and how: it may be in a frame
+/// of another site; None where there are none, an error for documents that
 /// aren't their own origin.
-fn cookie_url(vm: &mut Vm) -> Result<Option<(Url, bool)>, Value> {
+fn cookie_url(vm: &mut Vm) -> Result<Option<(Url, Access)>, Value> {
     let o = &page_mut(vm).origin;
     if !matches!(o.url.scheme.as_str(), "http" | "https" | "data") {
         return Ok(None);
     }
     if !o.opaque {
-        return Ok(Some((o.url.clone(), o.cross_site())));
+        let by = match o.cross_site() {
+            true => Access::FrameScript,
+            false => Access::Script,
+        };
+        return Ok(Some((o.url.clone(), by)));
     }
     Err(dom_err(
         vm,
@@ -2320,24 +2352,24 @@ fn cookie_url(vm: &mut Vm) -> Result<Option<(Url, bool)>, Value> {
 }
 
 fn n_cookie(vm: &mut Vm, _c: &Call) -> JsResult {
-    let Some((url, cross)) = cookie_url(vm)? else {
+    let Some((url, by)) = cookie_url(vm)? else {
         return Ok(s(""));
     };
     let v = host(vm)
         .env
         .as_ref()
-        .and_then(|e| cs_net::lock(&e.client.cookies).get(&url, true, cross))
+        .and_then(|e| cs_net::lock(&e.client.cookies).get(&url, by))
         .unwrap_or_default();
     Ok(s(&v))
 }
 
 fn n_set_cookie(vm: &mut Vm, c: &Call) -> JsResult {
     let v = arg_str(vm, c, 0)?;
-    let Some((url, cross)) = cookie_url(vm)? else {
+    let Some((url, by)) = cookie_url(vm)? else {
         return Ok(Value::Undefined);
     };
     if let Some(e) = host(vm).env.as_ref() {
-        cs_net::lock(&e.client.cookies).set(&url, &v, true, cross);
+        cs_net::lock(&e.client.cookies).set(&url, &v, by);
     }
     Ok(Value::Undefined)
 }
@@ -2390,6 +2422,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("root", 1, n_root),
         ("order", 2, n_order),
         ("attr", 2, n_attr),
+        ("handler", 1, n_handler),
         ("cssSupports", 2, n_css_supports),
         ("setAttr", 3, n_set_attr),
         ("removeAttr", 2, n_remove_attr),

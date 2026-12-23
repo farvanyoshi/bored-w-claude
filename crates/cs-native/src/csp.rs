@@ -1,73 +1,299 @@
-//! Content Security Policy: parsing the header, matching source lists.
+//! Content Security Policy: what a page may load, run and embed, and who
+//! may embed it (with the older `X-Frame-Options`, [`may_be_framed`]).
 //!
-//! What is enforced so far concerns frames: `frame-src` (and its fallbacks
-//! `child-src` and `default-src`), `frame-ancestors` and `sandbox`; and
-//! next to them the older `X-Frame-Options` ([`may_be_framed`]).
+//! Not enforced: `style=` attributes (which can't be told from styles that
+//! scripts set), `media-src`, `worker-src`, `object-src` (there is nothing
+//! to load), and Trusted Types. Nothing is reported to the site.
 
+use std::sync::Arc;
+
+use cs_codec::sha2;
 use cs_net::http::Headers;
 use cs_net::url::Url;
 
 use crate::origin::{Origin, Sandbox};
 
-/// Directives read from one page's headers; the rest is ignored.
+/// Directives and policies read for one page; the rest is ignored.
 const MAX_DIRECTIVES: usize = 200;
+const MAX_POLICIES: usize = 50;
 
 /// The policies of a page; each one has to allow a thing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Csp {
-    policies: Vec<Policy>,
+    policies: Arc<Vec<Policy>>,
 }
 
 /// The directives of a policy: name and value, the first of a name counts.
 type Policy = Vec<(String, String)>;
 
+/// What a page does with a URL.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Use {
+    Script,
+    Style,
+    Image,
+    Font,
+    /// `fetch` and its like.
+    Connect,
+    Frame,
+    /// Sending a form there.
+    Form,
+    /// `<base href>`.
+    Base,
+}
+
+impl Use {
+    /// The directives that decide; the first one a policy has counts.
+    fn directives(self) -> &'static [&'static str] {
+        match self {
+            Use::Script => &["script-src-elem", "script-src", "default-src"],
+            Use::Style => &["style-src-elem", "style-src", "default-src"],
+            Use::Image => &["img-src", "default-src"],
+            Use::Font => &["font-src", "default-src"],
+            Use::Connect => &["connect-src", "default-src"],
+            Use::Frame => &["frame-src", "child-src", "default-src"],
+            Use::Form => &["form-action"],
+            Use::Base => &["base-uri"],
+        }
+    }
+}
+
+/// Code and styles in the page itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Inline {
+    /// A `<script>`.
+    Script,
+    /// An `on…` attribute.
+    Handler,
+    /// A `javascript:` URL.
+    Url,
+    /// A `<style>`.
+    Style,
+}
+
+fn parse(text: &str, left: &mut usize) -> Policy {
+    let mut p: Policy = Vec::new();
+    for d in text.split(';').map(str::trim).filter(|d| !d.is_empty()) {
+        let (name, value) = d.split_once(|c: char| c.is_whitespace()).unwrap_or((d, ""));
+        let name = name.to_ascii_lowercase();
+        if *left > 0 && !p.iter().any(|(n, _)| *n == name) {
+            p.push((name, value.trim().to_string()));
+            *left -= 1;
+        }
+    }
+    p
+}
+
+/// Has the source list the keyword `word` (with its quotes)?
+fn has(list: &str, word: &str) -> bool {
+    list.split_ascii_whitespace()
+        .any(|s| s.eq_ignore_ascii_case(word))
+}
+
+/// The values of `'kind-value'` sources.
+fn quoted<'a>(list: &'a str, kind: &'a str) -> impl Iterator<Item = &'a str> {
+    list.split_ascii_whitespace().filter_map(move |s| {
+        let s = s.strip_prefix('\'')?.strip_suffix('\'')?;
+        let (k, v) = s.split_once('-')?;
+        k.eq_ignore_ascii_case(kind).then_some(v)
+    })
+}
+
+fn nonce_matches(list: &str, nonce: Option<&str>) -> bool {
+    nonce.is_some_and(|n| !n.is_empty() && quoted(list, "nonce").any(|v| v == n))
+}
+
+/// Is `b64` (in either alphabet) the digest `kind` of `data`?
+fn digest_is(kind: &str, b64: &str, data: &[u8]) -> bool {
+    let got = match kind {
+        "sha256" => sha2::sha256(data).to_vec(),
+        "sha384" => sha2::sha384(data).to_vec(),
+        _ => sha2::sha512(data).to_vec(),
+    };
+    let want = b64.replace('-', "+").replace('_', "/");
+    cs_codec::base64::encode(&got).trim_end_matches('=') == want.trim_end_matches('=')
+}
+
+const DIGESTS: [&str; 3] = ["sha512", "sha384", "sha256"];
+
+/// Is `data` what the `integrity` attribute `want` says (Subresource
+/// Integrity)? The strongest kind of digest in it counts.
+pub(crate) fn intact(want: &str, data: &[u8]) -> bool {
+    for kind in DIGESTS {
+        let mut known = want.split_ascii_whitespace().filter_map(|t| {
+            let (k, v) = t.split_once('-')?;
+            k.eq_ignore_ascii_case(kind)
+                .then(|| v.split('?').next().unwrap_or(""))
+        });
+        if let Some(first) = known.next() {
+            return digest_is(kind, first, data) || known.any(|v| digest_is(kind, v, data));
+        }
+    }
+    true
+}
+
 impl Csp {
     /// The policies in a response's `Content-Security-Policy` headers.
     pub fn from_headers(h: &Headers) -> Csp {
         let mut left = MAX_DIRECTIVES;
-        let mut policies = Vec::new();
-        for text in h
+        let policies = h
             .get_all("content-security-policy")
             .flat_map(|v| v.split(','))
-        {
-            let mut p: Policy = Vec::new();
-            for d in text.split(';').map(str::trim).filter(|d| !d.is_empty()) {
-                let (name, value) = d.split_once(|c: char| c.is_whitespace()).unwrap_or((d, ""));
-                let name = name.to_ascii_lowercase();
-                if left > 0 && !p.iter().any(|(n, _)| *n == name) {
-                    p.push((name, value.trim().to_string()));
-                    left -= 1;
-                }
-            }
-            if !p.is_empty() {
-                policies.push(p);
-            }
+            .map(|text| parse(text, &mut left))
+            .filter(|p| !p.is_empty())
+            .collect();
+        Csp {
+            policies: Arc::new(policies),
         }
-        Csp { policies }
     }
 
-    /// The value of the first of `names` that each policy has.
-    fn values<'a>(&'a self, names: &'a [&str]) -> impl Iterator<Item = &'a str> {
+    /// Add the policy of a `<meta http-equiv>`, which can't say how the page
+    /// is embedded.
+    pub fn add_meta(&mut self, text: &str) {
+        let mut p = parse(text, &mut MAX_DIRECTIVES.clone());
+        p.retain(|(n, _)| !matches!(n.as_str(), "frame-ancestors" | "sandbox" | "report-uri"));
+        if !p.is_empty() && self.policies.len() < MAX_POLICIES {
+            Arc::make_mut(&mut self.policies).push(p);
+        }
+    }
+
+    /// Of each policy the first of the directives `names` that it has.
+    fn values<'a>(&'a self, names: &'a [&str]) -> impl Iterator<Item = (&'a str, &'a str)> {
         self.policies.iter().filter_map(move |p| {
             names
                 .iter()
                 .find_map(|n| p.iter().find(|(k, _)| k == n))
-                .map(|(_, v)| v.as_str())
+                .map(|(k, v)| (k.as_str(), v.as_str()))
         })
     }
 
-    /// May the page (of origin `page`) show `url` in a frame? Where a
+    /// The directive that `ok` says no to, as an error.
+    fn check(
+        &self,
+        names: &[&str],
+        what: impl Fn() -> String,
+        ok: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        match self.values(names).find(|(_, list)| !ok(list)) {
+            None => Ok(()),
+            Some((name, list)) => Err(format!(
+                "Refused to {} because it violates the page's Content Security Policy directive: \"{name} {list}\".",
+                what()
+            )),
+        }
+    }
+
+    /// May the page (of origin `page`) load or use `url` like this? Where a
     /// redirect led there (`redirected`), the paths of sources don't count,
     /// so that a page can't learn from it where another site redirects.
-    pub fn allows_frame(&self, page: &Origin, url: &Url, redirected: bool) -> bool {
-        self.values(&["frame-src", "child-src", "default-src"])
-            .all(|list| matches(list, page, url, redirected))
+    pub fn allows(
+        &self,
+        what: Use,
+        page: &Origin,
+        url: &Url,
+        redirected: bool,
+    ) -> Result<(), String> {
+        self.allows_element(what, page, url, redirected, None, true)
+    }
+
+    /// [`Csp::allows`] for a script or a style sheet with a `nonce`, which
+    /// the parser found or (`by_parser` is false) a script inserted.
+    pub fn allows_element(
+        &self,
+        what: Use,
+        page: &Origin,
+        url: &Url,
+        redirected: bool,
+        nonce: Option<&str>,
+        by_parser: bool,
+    ) -> Result<(), String> {
+        self.check(
+            what.directives(),
+            || match what {
+                Use::Frame => format!("frame '{url}'"),
+                Use::Form => format!("send a form to '{url}'"),
+                Use::Base => format!("set the base URL to '{url}'"),
+                _ => format!("load '{url}'"),
+            },
+            |list| {
+                nonce_matches(list, nonce)
+                    || match what == Use::Script && has(list, "'strict-dynamic'") {
+                        true => !by_parser,
+                        false => matches(list, page, url, redirected),
+                    }
+            },
+        )
+    }
+
+    /// May a module the page runs import `url`? What a script with a nonce
+    /// asks for is trusted as it is.
+    pub fn allows_import(&self, page: &Origin, url: &Url, redirected: bool) -> Result<(), String> {
+        self.check(
+            Use::Script.directives(),
+            || format!("load '{url}'"),
+            |list| {
+                quoted(list, "nonce").next().is_some()
+                    || has(list, "'strict-dynamic'")
+                    || matches(list, page, url, redirected)
+            },
+        )
+    }
+
+    /// May the page run (or use as styles) `text` of its own?
+    pub fn allows_inline(
+        &self,
+        what: Inline,
+        text: &str,
+        nonce: Option<&str>,
+    ) -> Result<(), String> {
+        let (names, name): (&[&str], _) = match what {
+            Inline::Script => (Use::Script.directives(), "run an inline script"),
+            Inline::Url => (Use::Script.directives(), "run a javascript: URL"),
+            Inline::Handler => (
+                &["script-src-attr", "script-src", "default-src"],
+                "run an inline event handler",
+            ),
+            Inline::Style => (Use::Style.directives(), "apply an inline style"),
+        };
+        let element = matches!(what, Inline::Script | Inline::Style);
+        self.check(
+            names,
+            || name.into(),
+            |list| {
+                let mut digests = DIGESTS
+                    .iter()
+                    .flat_map(|k| quoted(list, k).map(move |v| (*k, v)))
+                    .peekable();
+                let strict = digests.peek().is_some()
+                    || quoted(list, "nonce").next().is_some()
+                    || what != Inline::Style && has(list, "'strict-dynamic'");
+                has(list, "'unsafe-inline'") && !strict
+                    || element && nonce_matches(list, nonce)
+                    || (element || has(list, "'unsafe-hashes'"))
+                        && digests.any(|(k, v)| digest_is(k, v, text.as_bytes()))
+            },
+        )
+    }
+
+    /// Why the page may not turn strings into code, if it may not.
+    pub fn refuses_eval(&self) -> Option<String> {
+        self.check(
+            &["script-src", "default-src"],
+            || "evaluate a string as JavaScript".into(),
+            |list| has(list, "'unsafe-eval'"),
+        )
+        .err()
+    }
+
+    /// Is the page to load over https what it names with http?
+    pub fn upgrades(&self) -> bool {
+        self.values(&["upgrade-insecure-requests"]).next().is_some()
     }
 
     /// The sandbox that `sandbox` directives put the page in.
     pub fn sandbox(&self) -> Sandbox {
         self.values(&["sandbox"])
-            .fold(Sandbox::default(), |s, v| s.and(Sandbox::parse(v)))
+            .fold(Sandbox::default(), |s, (_, v)| s.and(Sandbox::parse(v)))
     }
 }
 
@@ -81,7 +307,7 @@ pub(crate) fn may_be_framed(
     let csp = Csp::from_headers(headers);
     let own = Origin::of(url);
     let mut any = false;
-    for list in csp.values(&["frame-ancestors"]) {
+    for (_, list) in csp.values(&["frame-ancestors"]) {
         any = true;
         for a in ancestors {
             if a.opaque || !matches(list, &own, &a.url, false) {
@@ -250,16 +476,100 @@ mod tests {
     fn frame_directives() {
         let own = Origin::of(&u("https://a.example/"));
         let b = u("https://b.example/");
-        assert!(csp("script-src 'none'").allows_frame(&own, &b, false));
-        assert!(!csp("default-src 'self'").allows_frame(&own, &b, false));
-        assert!(csp("default-src 'none'; frame-src b.example").allows_frame(&own, &b, false));
+        let frame = |c: &str| csp(c).allows(Use::Frame, &own, &b, false).is_ok();
+        assert!(frame("script-src 'none'") && !frame("default-src 'self'"));
+        assert!(frame("default-src 'none'; frame-src b.example"));
         // every policy has to agree
-        assert!(!csp("frame-src b.example, child-src 'none'").allows_frame(&own, &b, false));
+        assert!(!frame("frame-src b.example, child-src 'none'"));
         // the first of a name counts
-        assert!(!csp("frame-src 'none'; frame-src *").allows_frame(&own, &b, false));
+        assert!(!frame("frame-src 'none'; frame-src *"));
         let s = csp("sandbox allow-scripts").sandbox();
         assert!(s.on && s.scripts && !s.forms);
         assert!(!csp("img-src *").sandbox().on);
+    }
+
+    #[test]
+    fn script_policies() {
+        let own = Origin::of(&u("https://a.example/"));
+        let load = |c: &str, url: &str, nonce, by_parser| {
+            csp(c)
+                .allows_element(Use::Script, &own, &u(url), false, nonce, by_parser)
+                .is_ok()
+        };
+        let evil = "https://evil.example/x.js";
+        assert!(load("img-src 'none'", evil, None, true));
+        assert!(!load("script-src 'self'", evil, None, true));
+        assert!(!load(
+            "default-src 'self'; script-src-elem 'none'",
+            evil,
+            None,
+            true
+        ));
+        // a nonce, exactly as it is
+        let nonce = "script-src 'nonce-aBc'";
+        assert!(load(nonce, evil, Some("aBc"), true));
+        assert!(!load(nonce, evil, Some("abc"), true) && !load(nonce, evil, None, true));
+        assert!(!load("script-src 'nonce-'", evil, Some(""), true));
+        // trust in what trusted scripts insert, and in no address
+        let strict = "script-src 'strict-dynamic' 'nonce-a' https:";
+        assert!(load(strict, evil, None, false) && !load(strict, evil, None, true));
+        assert!(csp(strict).allows_import(&own, &u(evil), false).is_ok());
+        assert!(csp("script-src 'self'")
+            .allows_import(&own, &u(evil), false)
+            .is_err());
+
+        let inline =
+            |c: &str, what, text: &str, nonce| csp(c).allows_inline(what, text, nonce).is_ok();
+        let all = [Inline::Script, Inline::Handler, Inline::Url];
+        for what in all {
+            assert!(inline("img-src *", what, "x", None));
+            assert!(!inline("script-src * data:", what, "x", None));
+            assert!(inline("script-src 'unsafe-inline'", what, "x", None));
+            // which counts for nothing next to something better
+            for better in ["'nonce-a'", "'strict-dynamic'", "'sha256-AAAA'"] {
+                let c = format!("script-src 'unsafe-inline' {better}");
+                assert!(!inline(&c, what, "x", None), "{c}");
+            }
+        }
+        assert!(inline(
+            "script-src 'nonce-a'",
+            Inline::Script,
+            "x",
+            Some("a")
+        ));
+        assert!(!inline(
+            "script-src 'nonce-a'",
+            Inline::Handler,
+            "x",
+            Some("a")
+        ));
+        // sha256 of "abc"
+        let hash = "'sha256-ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0='";
+        let c = format!("default-src {hash}");
+        assert!(inline(&c, Inline::Script, "abc", None) && inline(&c, Inline::Style, "abc", None));
+        assert!(!inline(&c, Inline::Script, "abd", None));
+        assert!(!inline(&c, Inline::Handler, "abc", None));
+        let c = format!("script-src 'unsafe-hashes' {hash}");
+        assert!(inline(&c, Inline::Handler, "abc", None) && inline(&c, Inline::Url, "abc", None));
+
+        assert!(csp("script-src 'self'").refuses_eval().is_some());
+        assert!(csp("script-src 'unsafe-eval'").refuses_eval().is_none());
+        assert!(csp("script-src-elem 'none'").refuses_eval().is_none());
+        assert!(csp("upgrade-insecure-requests").upgrades() && !csp("img-src *").upgrades());
+
+        let mut meta = Csp::default();
+        meta.add_meta("frame-ancestors 'none'; sandbox; script-src 'none'");
+        assert!(!meta.sandbox().on && meta.refuses_eval().is_some());
+    }
+
+    #[test]
+    fn integrity() {
+        let abc = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
+        assert!(intact(abc, b"abc") && !intact(abc, b"abd"));
+        assert!(intact(&format!("sha256-AAAA {abc}?x"), b"abc"));
+        // what isn't known says nothing, and the strongest counts
+        assert!(intact("", b"x") && intact("md5-AAAA nonsense", b"x"));
+        assert!(!intact(&format!("{abc} sha512-AAAA"), b"abc"));
     }
 
     #[test]
