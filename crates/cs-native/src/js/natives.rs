@@ -2477,6 +2477,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("storageSet", 3, super::store::n_set),
         ("storageRemove", 2, super::store::n_remove),
         ("storageClear", 1, super::store::n_clear),
+        ("idb", 2, super::idb::n_idb),
         ("fetchStart", 2, super::net::n_fetch_start),
         ("fetchPull", 1, super::net::n_fetch_pull),
         ("fetchCollect", 1, super::net::n_fetch_collect),

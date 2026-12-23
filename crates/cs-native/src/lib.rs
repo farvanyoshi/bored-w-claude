@@ -14,6 +14,7 @@ mod csp;
 mod fetch;
 mod frame;
 mod geometry;
+mod idb;
 mod images;
 mod js;
 mod origin;

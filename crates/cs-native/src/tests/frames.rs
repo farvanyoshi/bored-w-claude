@@ -238,11 +238,23 @@ parent.postMessage('to another', 'https://example.com');
     assert_eq!(h.frame(&[0], "localStorage.length"), "0");
     h.frame(&[0], "localStorage.k = 'framed'");
     assert_eq!(h.js("localStorage.k"), "top");
+    // (databases too)
+    let list = "dbs = 0; indexedDB.databases().then((l) => { dbs = l.map((d) => d.name).join() + '.'; }); 0";
+    h.frame(
+        &[0],
+        "indexedDB.open('framed').onsuccess = () => { made = 1; }; 0",
+    );
+    h.wait_frame(&[0], "typeof made", "number");
+    h.frame(&[0], list);
+    h.wait_frame(&[0], "dbs", "framed.");
     let mut tab = h.open_tab(&format!("{b}/own"));
     assert_eq!(
         h.js_in(&mut tab, "localStorage.length + ',' + document.cookie"),
         "0,"
     );
+    h.js_in(&mut tab, list);
+    h.pump();
+    assert_eq!(h.js_in(&mut tab, "dbs"), ".");
 }
 
 /// Frames of the page's own site share its cookies and storage.
