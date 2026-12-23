@@ -1,7 +1,9 @@
-//! The application object Chromium expects on macOS: an `NSApplication`
-//! that tells whether it is handling an event (`CefAppProtocol`).
+//! What Chromium needs on macOS: an application object (an `NSApplication`
+//! that tells whether it is handling an event, `CefAppProtocol`), and its
+//! helper processes in their sandbox.
 
-use std::ffi::{c_char, c_int, c_long, c_void, CStr};
+use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 type Id = *mut c_void;
@@ -74,5 +76,33 @@ pub fn set_up_application() {
         // no Dock icon and no menu bar: NSApplicationActivationPolicyProhibited
         let policy: extern "C" fn(Id, Sel, c_long) -> c_int = std::mem::transmute(send);
         policy(app, sel(c"setActivationPolicy:"), 2);
+    }
+}
+
+/// Confine this helper process as the browser process says in its arguments
+/// and through a pipe (`--seatbelt-client`; nothing with `--no-sandbox`).
+/// To be called before Chromium in `dir` is loaded.
+pub fn enter_sandbox(dir: &Path, args: &cef::MainArgs) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let lib = "Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib";
+    let path = CString::new(dir.join(lib).as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: the library is part of the Chromium that install.rs verified,
+    // and the function has the signature of cef_sandbox_mac.h. What it
+    // returns, and the library, stay until the process ends.
+    let context = unsafe {
+        let lib = libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        if lib.is_null() {
+            return Err(format!("no sandbox: {}", crate::loader::error()));
+        }
+        let f = libc::dlsym(lib, c"cef_sandbox_initialize".as_ptr());
+        if f.is_null() {
+            return Err(format!("no sandbox: {}", crate::loader::error()));
+        }
+        let start: extern "C" fn(c_int, *mut *mut c_char) -> *mut c_void = std::mem::transmute(f);
+        start(args.argc, args.argv)
+    };
+    match context.is_null() {
+        true => Err("a process of Chromium could not be confined".into()),
+        false => Ok(()),
     }
 }

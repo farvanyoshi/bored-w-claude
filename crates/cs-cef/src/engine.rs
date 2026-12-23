@@ -88,9 +88,7 @@ impl CefEngine {
         let chromium = opts.chromium_dir.to_string_lossy().into_owned();
         let log = opts.log_file.to_string_lossy().into_owned();
         let settings = Settings {
-            // On macOS each helper has to call cef_sandbox_initialize first,
-            // which cellsurf doesn't do yet.
-            no_sandbox: (!opts.sandbox || cfg!(target_os = "macos")).into(),
+            no_sandbox: (!opts.sandbox).into(),
             browser_subprocess_path: CefString::from(exe.as_str()),
             multi_threaded_message_loop: 0,
             external_message_pump: 1,
@@ -112,6 +110,9 @@ impl CefEngine {
             framework_dir_path: CefString::from(
                 format!("{chromium}/Chromium Embedded Framework.framework").as_str(),
             ),
+            // what confined processes may read
+            #[cfg(target_os = "macos")]
+            main_bundle_path: CefString::from(chromium.as_str()),
             ..Default::default()
         };
         let args = cef::args::Args::new();

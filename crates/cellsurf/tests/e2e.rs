@@ -570,6 +570,54 @@ fn chromium_pages_run_in_a_sandbox() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The same on macOS, where the system says whether a process is confined.
+#[test]
+#[cfg(target_os = "macos")]
+fn chromium_pages_run_in_a_sandbox() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: needs CELLSURF_E2E_CEF=1");
+        return;
+    }
+    extern "C" {
+        // (of libSystem, and what Chromium itself asks)
+        fn sandbox_check(pid: i32, operation: *const i8, kind: i32, ...) -> i32;
+    }
+    let port = serve(vec![("/", "<!doctype html><title>confined</title>".into())]);
+    let home = temp_home("cef-sandbox");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut t = Term::spawn(
+        &["--engine", "cef", "--headless", "--temp-profile", &url],
+        &home,
+    );
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        s.row_text(0).contains("confined")
+    });
+    let ps = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    let mut renderers = 0;
+    for line in String::from_utf8_lossy(&ps.stdout).lines() {
+        let mut words = line.split_whitespace();
+        let mut id = || words.next().and_then(|w| w.parse::<i32>().ok());
+        let (Some(pid), Some(parent)) = (id(), id()) else {
+            continue;
+        };
+        if parent != t.child.id() as i32 || !line.contains("--type=") {
+            continue;
+        }
+        assert!(!line.contains("--no-sandbox"), "{line}");
+        if line.contains("--type=renderer") {
+            renderers += 1;
+            // SAFETY: no operation, so there are no further arguments.
+            let confined = unsafe { sandbox_check(pid, std::ptr::null(), 0) };
+            assert_eq!(confined, 1, "{line}");
+        }
+    }
+    assert!(renderers > 0, "no renderer found");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// cellsurf gives up writing outside its directories as it starts
 /// (src/confine.rs has the test of what that means).
 #[test]
