@@ -1308,6 +1308,11 @@ fn col_spans<'a>(ctx: &Ctx<'a>, g: &Grid<'a>, gap: f32) -> Vec<Span> {
 }
 
 impl Ctx<'_> {
+    pub(crate) fn is_subgrid(&self, b: &LBox) -> bool {
+        let subs = self.subgrids.borrow();
+        !subs.is_empty() && subs.contains_key(&(b as *const LBox))
+    }
+
     fn sub(&self, b: &LBox) -> Option<Sub> {
         let subs = self.subgrids.borrow();
         if subs.is_empty() {

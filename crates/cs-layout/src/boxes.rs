@@ -2,7 +2,8 @@
 //! anonymous block boxes, `display: contents`, `::before`/`::after`,
 //! replaced elements, form controls and list markers.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use cs_css::style::{Content, ContentItem, Display, Float, ListStyleType, Position};
@@ -74,6 +75,19 @@ pub struct LBox {
     /// Memo of "an empty block that margins collapse through" (a subtree
     /// walk; margin collapsing asks for it at every level).
     pub empty: Cell<Option<bool>>,
+    /// This is all that [`Builder::element_box`] made for `node`, and its
+    /// parent changed nothing but what `adapted` takes back.
+    pub(crate) whole: bool,
+    pub(crate) adapted: Option<Box<Adapted>>,
+    pub(crate) memos: RefCell<Vec<crate::reuse::Memo>>,
+}
+
+/// The change to an inline-level box that became a flex or grid item.
+#[derive(Debug)]
+pub(crate) struct Adapted {
+    atomic: bool,
+    style: Arc<ComputedStyle>,
+    item_style: Arc<ComputedStyle>,
 }
 
 impl LBox {
@@ -90,6 +104,9 @@ impl LBox {
             legend: None,
             intrinsic: Cell::new(None),
             empty: Cell::new(None),
+            whole: false,
+            adapted: None,
+            memos: RefCell::default(),
         }
     }
 
@@ -139,6 +156,12 @@ impl LBox {
         }
     }
 
+    /// Does it have the style of a flex or grid item now?
+    pub(crate) fn is_adapted(&self) -> bool {
+        let a = self.adapted.as_deref();
+        a.is_some_and(|a| Arc::ptr_eq(&a.item_style, &self.style))
+    }
+
     pub fn is_table_part(&self) -> bool {
         matches!(
             self.kind,
@@ -175,6 +198,8 @@ pub struct Builder<'a> {
     pub doc: &'a Document,
     pub styles: &'a StyleMap,
     pub images: &'a dyn Fn(NodeId) -> ImageState,
+    /// Boxes from the layout before that are still right.
+    pub(crate) old: RefCell<crate::reuse::Store<LBox>>,
 }
 
 fn roman(mut n: u32, upper: bool) -> String {
@@ -247,6 +272,8 @@ pub(crate) fn marker_size(shape: char, em: f32) -> f32 {
 
 /// The box of a `list-style-position: inside` marker, the first thing in
 /// the item `el`: text, or an empty box wide enough for the shape.
+// (styles are large: keep them out of `element_box`'s frame)
+#[inline(never)]
 fn inside_marker(el: NodeId, style: &Arc<ComputedStyle>, text: String) -> LBox {
     let Some(shape) = drawn_marker(&text) else {
         let text = match style.list_style_type {
@@ -269,6 +296,21 @@ fn inside_marker(el: NodeId, style: &Arc<ComputedStyle>, text: String) -> LBox {
     b.atomic = true;
     b.marker = Some(text);
     b
+}
+
+/// Does `b` begin with the [`inside_marker`] for `text`?
+fn has_inside_marker(b: &LBox, text: &str) -> bool {
+    let mut at = b.children.first();
+    while let Some(b) = at {
+        if let Some(m) = &b.marker {
+            return b.node.is_none() && m == text;
+        }
+        if let BoxKind::Text(t, None) = &b.kind {
+            return t.trim_end() == text.trim_end();
+        }
+        at = b.children.first();
+    }
+    false
 }
 
 /// Marker text for a list item with ordinal `n`.
@@ -312,6 +354,8 @@ impl<'a> Builder<'a> {
         Some(b)
     }
 
+    // (styles are large: keep them out of `element_box`'s frame)
+    #[inline(never)]
     fn generated(&self, el: NodeId, style: &Arc<ComputedStyle>) -> Option<LBox> {
         let Content::Items(items) = &style.content else {
             return None;
@@ -424,7 +468,10 @@ impl<'a> Builder<'a> {
                                 false => (None, marker),
                             };
                             if let Some(mut b) = self.element_box(c, style.clone(), inside) {
-                                b.marker = outside;
+                                if b.marker != outside {
+                                    b.marker = outside;
+                                    b.invalidate();
+                                }
                                 out.push(b);
                             }
                         }
@@ -435,7 +482,43 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// `marker`: the text of a marker inside the box.
     fn element_box(
+        &self,
+        el: NodeId,
+        style: Arc<ComputedStyle>,
+        marker: Option<String>,
+    ) -> Option<LBox> {
+        let memos = match self.old_box(el, marker.as_deref()) {
+            Ok(b) => return Some(b),
+            Err(memos) => memos,
+        };
+        let mut b = self.new_box(el, style, marker)?;
+        b.whole = true;
+        *b.memos.get_mut() = memos;
+        Some(b)
+    }
+
+    /// The box `el` had, if it can be used again; else what is left of it.
+    // (its frame must not add to the recursion through `element_box`)
+    #[inline(never)]
+    fn old_box(&self, el: NodeId, marker: Option<&str>) -> Result<LBox, Vec<crate::reuse::Memo>> {
+        let mut old = self.old.borrow_mut();
+        let mut b = old.take(el.0).ok_or_else(Vec::new)?;
+        if marker.is_none_or(|m| has_inside_marker(&b, m)) {
+            if let Some(a) = &b.adapted {
+                (b.style, b.atomic) = (a.style.clone(), a.atomic);
+            }
+            return Ok(b);
+        }
+        // another number: use what is in the box, not the box
+        b.invalidate();
+        let parts = b.children.drain(..).chain(b.legend.take().map(|l| *l));
+        parts.for_each(|c| crate::reuse::dismantle(c, &HashSet::new(), &mut old));
+        Err(b.memos.take())
+    }
+
+    fn new_box(
         &self,
         el: NodeId,
         style: Arc<ComputedStyle>,
@@ -838,11 +921,20 @@ pub fn fixup(b: &mut LBox) {
                             let mut s = (*c.style).clone();
                             s.display = Display::Block;
                             c.style = Arc::new(s);
+                            c.whole = false;
                             fixup(&mut c);
-                        } else if c.style.display.is_inline_level() {
-                            let mut s = (*c.style).clone();
-                            s.display = s.display.blockify();
-                            c.style = Arc::new(s);
+                        } else if let Some(a) = &c.adapted {
+                            c.style = a.item_style.clone();
+                        } else if c.atomic || c.style.display.is_inline_level() {
+                            let style = c.style.clone();
+                            if style.display.is_inline_level() {
+                                Arc::make_mut(&mut c.style).display = style.display.blockify();
+                            }
+                            c.adapted = Some(Box::new(Adapted {
+                                atomic: c.atomic,
+                                style,
+                                item_style: c.style.clone(),
+                            }));
                         }
                         c.atomic = false;
                         b.children.push(c);

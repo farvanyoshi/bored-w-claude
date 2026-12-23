@@ -756,7 +756,7 @@ impl TabCore {
     fn geometry(&self) -> Option<crate::js::geometry::Key> {
         let p = self.page.as_ref()?;
         let (vw, vh) = self.css_size();
-        (p.rendered && !p.style_dirty && !p.layout_dirty)
+        (p.rendered && !p.needs_style() && !p.needs_layout())
             .then_some((p.moves, [p.scroll_x, p.scroll_y, vw, vh]))
     }
 
