@@ -516,8 +516,8 @@ mod tests {
             let (mut removed, mut last) = (None, None);
             for (g, p) in glyphs.iter().zip(&places) {
                 if g.gid == u16::MAX {
-                    removed = removed
-                        .or(Some(g.cluster).filter(|_| f[2] == "rtl" && last != Some(g.cluster)));
+                    removed =
+                        removed.or((f[2] == "rtl" && last != Some(g.cluster)).then_some(g.cluster));
                 } else {
                     last = Some(g.cluster);
                     let cluster = removed.take().unwrap_or(g.cluster);

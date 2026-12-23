@@ -90,6 +90,28 @@ pub struct ShapedRun {
 }
 
 impl ShapedRun {
+    /// `letter-spacing` and `word-spacing` for a line of text.
+    pub fn add_spacing(&mut self, text: &str, letter: f32, word: f32) {
+        if letter == 0.0 && word == 0.0 {
+            return;
+        }
+        let g = &mut self.glyphs;
+        let mut order: Vec<usize> = (0..g.len()).collect();
+        order.sort_by(|&a, &b| g[a].x.total_cmp(&g[b].x));
+        let mut add = 0.0;
+        for (k, &i) in order.iter().enumerate() {
+            g[i].x += add;
+            let c = g[i].cluster;
+            if order.get(k + 1).is_none_or(|&j| g[j].cluster != c) {
+                add += letter;
+                if text[c..].starts_with([' ', '\u{a0}']) {
+                    add += word;
+                }
+            }
+        }
+        self.width += add;
+    }
+
     /// Count `x` from the other side, if the text runs from the right: the
     /// parts of such a run are measured and cut from its start.
     pub fn mirror(&mut self) {

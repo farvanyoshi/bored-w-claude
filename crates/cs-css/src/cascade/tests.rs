@@ -644,3 +644,50 @@ fn updates_match_a_full_pass() {
     }
     assert!(shortcuts * 2 > updates, "{shortcuts} of {updates}");
 }
+
+#[test]
+fn text_from_the_right() {
+    use crate::direction::UnicodeBidi;
+    use crate::style::{Float, TextAlign};
+    let s = style("p{direction:rtl;margin-inline:1px 2px;padding-inline-start:3px;border-inline-end:4px solid;inset-inline-start:5px;float:inline-start}");
+    assert_eq!(
+        (s.margin[1].resolve(0.0), s.margin[3].resolve(0.0)),
+        (Some(1.0), Some(2.0))
+    );
+    assert_eq!((s.padding[1].resolve(0.0), s.border_width[3]), (3.0, 4.0));
+    assert_eq!(s.inset[1].resolve(0.0), Some(5.0));
+    assert_eq!((s.float, s.text_align), (Float::Right, TextAlign::Right));
+    // what is declared first does not matter, and a child can turn it back
+    let of = |body: &str| style_of("div{text-align:end} b{text-align:left}", body, &[]);
+    let look = |s: &ComputedStyle| (s.rtl, s.text_align, s.unicode_bidi);
+    let (l, r) = (TextAlign::Left, TextAlign::Right);
+    for (body, want) in [
+        ("<p id=t dir=rtl>", (true, r, UnicodeBidi::Isolate)),
+        ("<p dir=rtl><i id=t>", (true, r, UnicodeBidi::Normal)),
+        (
+            "<p dir=rtl><i id=t dir=ltr>",
+            (false, l, UnicodeBidi::Isolate),
+        ),
+        (
+            "<div dir=rtl><i id=t dir=ltr>",
+            (false, r, UnicodeBidi::Isolate),
+        ),
+        ("<p dir=rtl><b id=t>", (true, l, UnicodeBidi::Normal)),
+        (
+            "<p id=t dir=auto>(1) <i dir=ltr>a</i> \u{5d0}",
+            (true, r, UnicodeBidi::Isolate),
+        ),
+        (
+            "<p id=t dir=auto>1 a\u{5d0}",
+            (false, l, UnicodeBidi::Isolate),
+        ),
+        ("<bdi id=t>\u{627}", (true, r, UnicodeBidi::Isolate)),
+        (
+            "<bdo id=t dir=rtl>a",
+            (true, r, UnicodeBidi::IsolateOverride),
+        ),
+        ("<p id=t dir=no>a", (false, l, UnicodeBidi::Normal)),
+    ] {
+        assert_eq!(look(&of(body)), want, "{body}");
+    }
+}

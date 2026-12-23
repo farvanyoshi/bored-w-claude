@@ -1,0 +1,24 @@
+<!DOCTYPE html><html dir="rtl"><meta charset="utf-8">
+<style>
+body { margin: 6px; font: 12px/14px "DejaVu Sans"; }
+i { font-style: normal; background: #9cf; display: block; } u { text-decoration: none; background: #fc9; display: block }
+.f { display: flex; gap: 6px; background: #eee; margin-bottom: 4px }
+.g { display: grid; grid-template-columns: 60px 1fr 40px; gap: 4px; background: #eee; margin-bottom: 4px }
+table { border-spacing: 3px; background: #eee } td { background: #9cf; padding: 1px 3px }
+.c td { border: 2px solid #c00; border-left-color: #00c } .c { border-collapse: collapse }
+.r { position: relative; height: 34px; background: #eee; margin: 4px 0 } .a { position: absolute; background: #fc9 }
+</style>
+<div class="f"><i style="width:40px">1</i><u style="margin-left:20px">two</u><i style="margin-inline-end:auto">3</i><u>4</u></div>
+<div class="f" style="justify-content:space-between;flex-direction:row-reverse"><i>1</i><u>two</u><i>3</i></div>
+<div class="f" style="flex-direction:column;align-items:flex-start;gap:1px"><i>1</i><u style="align-self:flex-end">two</u></div>
+<div class="g"><i>1</i><u style="justify-self:start">2</u><i>3</i><u style="grid-column:2/4">4</u></div>
+<div style="background:#eee"><i style="width:80px;margin-right:10px">w</i><u style="width:80px;margin:0 auto">m</u><i style="float:inline-start">fl</i>text</div>
+<table><tr><td>1<td>two<td rowspan=2>3<tr><td colspan=2>4</table>
+<table class="c"><tr><td>1<td>two<td>3<tr><td colspan=2>4<td>5</table>
+<div class="r"><span class="a">stat</span><span class="a" style="top:14px;left:5px;right:5px;width:50px">over</span><span class="a" style="top:14px;inset-inline-end:80px">end</span></div>
+<ol style="margin:0;position:absolute;left:10px;top:150px"><li>one<li>two</ol>
+<div style="position:absolute;left:10px;top:182px;width:200px">
+<p style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:100px;background:#eee;margin:0 0 4px">some long words here (x)</p>
+<p style="text-indent:20px;margin:0;text-align:justify;width:150px">some words that wrap over lines (yes).</p>
+</div>
+<div style="columns:3;column-gap:8px;column-rule:1px solid red;background:#eee">one two three four five six seven eight nine ten eleven twelve a b c d e f g h</div>

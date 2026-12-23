@@ -1,6 +1,8 @@
 //! Plain-text drawing helpers for the browser chrome (URL bar, status
 //! line, menus, dialogs) — drawn as terminal text on top of the graphics.
 
+use cs_font::arabic::visual_line;
+
 use crate::width::{char_width, truncate};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,12 +116,14 @@ pub fn escape_controls(text: &str) -> String {
 }
 
 /// Write `text` at (row, col), truncated with `…` / padded with spaces to
-/// exactly `width` cells. The text goes through [`safe_text`].
+/// exactly `width` cells. The text goes through [`safe_text`], and in the
+/// order it shows in: the terminal is told not to turn it round itself.
 pub fn write_field(out: &mut Vec<u8>, row: u32, col: u32, width: u32, text: &str, style: Style) {
     move_to(out, row, col);
     set_style(out, style);
     let clean = safe_text(text);
     let t = truncate(&clean, width as usize);
+    let t = visual_line(&t, false);
     let used: usize = t.chars().map(char_width).sum();
     out.extend_from_slice(t.as_bytes());
     for _ in used..width as usize {
@@ -148,6 +152,7 @@ pub fn write_spans(
         set_style(out, *style);
         let clean = safe_text(text);
         let t = truncate(&clean, width as usize - used);
+        let t = visual_line(&t, false);
         used += t.chars().map(char_width).sum::<usize>();
         out.extend_from_slice(t.as_bytes());
     }

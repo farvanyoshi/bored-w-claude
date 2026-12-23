@@ -304,6 +304,7 @@ dependencies = [
  "cef",
  "cs-api",
  "cs-codec",
+ "cs-font",
  "cs-net",
  "libc",
 ]
@@ -452,6 +453,7 @@ version = "0.1.0"
 dependencies = [
  "cs-api",
  "cs-codec",
+ "cs-font",
  "libc",
 ]
 
