@@ -545,7 +545,17 @@ onscroll = () => { y = scrollY; }; onclick = (e) => { at = e.clientX + ',' + e.c
     h.key(Key::Enter);
     h.wait_frame(&[0], "location.hash", "#there");
     // the wheel scrolls the frame, then the page around it
-    let wheel = |h: &mut H, dy| h.mouse(MouseKind::Wheel { dx: 0, dy }, 100.0, 100.0, 0);
+    let wheel = |h: &mut H, dy: i32| {
+        h.mouse(
+            MouseKind::Wheel {
+                dx: 0.0,
+                dy: dy as f32 * 100.0,
+            },
+            100.0,
+            100.0,
+            0,
+        )
+    };
     wheel(&mut h, 2);
     assert_eq!(h.frame(&[0], "scrollY + ',' + y"), "200,200");
     assert_eq!(h.js("scrollY"), "0");

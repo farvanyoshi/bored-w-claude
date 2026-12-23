@@ -297,6 +297,8 @@ struct Placement {
     col: usize,
     cols: usize,
     rows: usize,
+    /// The part of the image shown (x, y, width, height).
+    source: (usize, usize, usize, usize),
     z: i64,
 }
 
@@ -305,7 +307,7 @@ const Z_UNDER_BG: i64 = -1_073_741_824;
 
 /// A minimal terminal emulator that understands exactly what cellsurf
 /// emits: cursor positioning, SGR colors, erase, text (with combining
-/// marks), Sixel, iTerm2 and Kitty images (direct placements, virtual
+/// marks), scrolling a region, Sixel, iTerm2 and Kitty images (direct placements, virtual
 /// placements shown through Unicode placeholders, deletion) and tmux
 /// passthrough. Text cells are rendered as solid blocks of their background
 /// color (no font), with the character recorded in a text grid. Used to
@@ -323,6 +325,8 @@ pub struct VirtualScreen {
     cell_fg: Vec<Fg>,
     cur_row: usize,
     cur_col: usize,
+    /// First and last row that scroll.
+    region: (usize, usize),
     fg: Fg,
     bg: Option<[u8; 3]>,
     buf: Vec<u8>,
@@ -346,6 +350,7 @@ impl VirtualScreen {
             cell_fg: vec![Fg::Default; cols * rows],
             cur_row: 0,
             cur_col: 0,
+            region: (0, rows - 1),
             fg: Fg::Default,
             bg: None,
             buf: Vec::new(),
@@ -455,30 +460,31 @@ impl VirtualScreen {
             return None;
         }
         let img = self.images.get(&p.id)?;
-        self.image_pixel(img, x - x0, y - y0, w, h)
+        self.image_pixel(img, p.source, x - x0, y - y0, w, h)
     }
 
-    /// Pixel (dx, dy) of an image fitted into a `w` × `h` box (aspect
+    /// Pixel (dx, dy) of a part of an image fitted into a `w` × `h` box (aspect
     /// preserved, centered: Kitty letterboxes when both c and r are given).
     fn image_pixel(
         &self,
         img: &RgbaImage,
+        (sx, sy, iw, ih): (usize, usize, usize, usize),
         dx: usize,
         dy: usize,
         w: usize,
         h: usize,
     ) -> Option<[u8; 4]> {
-        if img.width == 0 || img.height == 0 {
+        if iw == 0 || ih == 0 || sx + iw > img.width as usize || sy + ih > img.height as usize {
             return None;
         }
-        let s = (w as f64 / img.width as f64).min(h as f64 / img.height as f64);
-        let (sw, sh) = (img.width as f64 * s, img.height as f64 * s);
+        let s = (w as f64 / iw as f64).min(h as f64 / ih as f64);
+        let (sw, sh) = (iw as f64 * s, ih as f64 * s);
         let (ox, oy) = ((w as f64 - sw) / 2.0, (h as f64 - sh) / 2.0);
         let (fx, fy) = ((dx as f64 - ox) / s, (dy as f64 - oy) / s);
-        if fx < 0.0 || fy < 0.0 || fx >= img.width as f64 || fy >= img.height as f64 {
+        if fx < 0.0 || fy < 0.0 || fx >= iw as f64 || fy >= ih as f64 {
             return None;
         }
-        let i = ((fy as usize) * img.width as usize + fx as usize) * 4;
+        let i = ((sy + fy as usize) * img.width as usize + sx + fx as usize) * 4;
         let p = [
             img.data[i],
             img.data[i + 1],
@@ -507,7 +513,8 @@ impl VirtualScreen {
                     pcol * self.cell_w + x % self.cell_w,
                     prow * self.cell_h + y % self.cell_h,
                 );
-                if let Some(px) = self.image_pixel(img, dx, dy, w, h) {
+                let all = (0, 0, img.width as usize, img.height as usize);
+                if let Some(px) = self.image_pixel(img, all, dx, dy, w, h) {
                     return px;
                 }
             }
@@ -725,6 +732,35 @@ impl VirtualScreen {
         }
     }
 
+    /// Delete `n` lines at the cursor (`up`), or insert them. What cells
+    /// hold moves along, Kitty images stay where they are.
+    fn shift_lines(&mut self, n: usize, up: bool) {
+        let (top, end) = (self.cur_row, self.region.1 + 1);
+        if top < self.region.0 || top >= end {
+            return;
+        }
+        let n = n.min(end - top);
+        fn shift<T>(v: &mut [T], n: usize, up: bool) {
+            if up {
+                v.rotate_left(n)
+            } else {
+                v.rotate_right(n)
+            }
+        }
+        let (cells, line) = (self.cols, self.width_px() * self.cell_h * 4);
+        shift(&mut self.text[top * cells..end * cells], n * cells, up);
+        shift(&mut self.marks[top * cells..end * cells], n * cells, up);
+        shift(&mut self.cell_fg[top * cells..end * cells], n * cells, up);
+        shift(&mut self.pixels[top * line..end * line], n * line, up);
+        let blank = if up { end - n..end } else { top..top + n };
+        for row in blank {
+            for col in 0..self.cols {
+                self.put_cell(row, col, ' ');
+            }
+        }
+        self.cur_col = 0;
+    }
+
     fn clear_screen(&mut self) {
         self.text.fill(' ');
         self.pixels.fill(0);
@@ -781,6 +817,21 @@ impl VirtualScreen {
                             self.put_cell(row, c, ' ');
                         }
                         self.fg = fg;
+                    }
+                    b'r' if !private => {
+                        let top = nums.first().copied().unwrap_or(1).max(1) as usize;
+                        let bottom = match nums.get(1) {
+                            None | Some(0) => self.rows,
+                            Some(&n) => (n as usize).min(self.rows),
+                        };
+                        if top < bottom {
+                            self.region = (top - 1, bottom - 1);
+                            (self.cur_row, self.cur_col) = (0, 0);
+                        }
+                    }
+                    b'L' | b'M' => {
+                        let n = nums.first().copied().unwrap_or(1).max(1) as usize;
+                        self.shift_lines(n, b[j] == b'M');
                     }
                     b'm' if !private => self.sgr(&nums),
                     _ => {}
@@ -904,6 +955,12 @@ impl VirtualScreen {
                     col: self.cur_col,
                     cols,
                     rows,
+                    source: (
+                        num("x").unwrap_or(0) as usize,
+                        num("y").unwrap_or(0) as usize,
+                        num("w").map_or(img.width as usize, |v| v as usize),
+                        num("h").map_or(img.height as usize, |v| v as usize),
+                    ),
                     z: num("z").unwrap_or(0),
                 });
                 if get("C") != Some("1") {
@@ -917,8 +974,12 @@ impl VirtualScreen {
                 match what.to_ascii_lowercase().as_str() {
                     "a" => self.placements.clear(),
                     "i" => {
-                        self.placements.retain(|p| p.id != id);
-                        self.virtual_placements.remove(&id);
+                        let pid = num("p").unwrap_or(0) as u32;
+                        self.placements
+                            .retain(|p| p.id != id || (pid != 0 && p.pid != pid));
+                        if pid == 0 {
+                            self.virtual_placements.remove(&id);
+                        }
                     }
                     "z" => {
                         let z = num("z").unwrap_or(0);

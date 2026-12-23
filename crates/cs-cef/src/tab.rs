@@ -272,8 +272,10 @@ impl Tab for CefTab {
                 }
             }
             MouseKind::Wheel { dx, dy } => {
-                // Chromium: positive delta scrolls up/left; 120 = one notch.
-                host.send_mouse_wheel_event(Some(&me), -dx * 120, -dy * 120);
+                // Chromium: positive delta scrolls up/left.
+                let scale = self.shared.borrow().viewport.scale;
+                let css = |d: f32| -(d / scale).round() as i32;
+                host.send_mouse_wheel_event(Some(&me), css(dx), css(dy));
             }
         }
     }

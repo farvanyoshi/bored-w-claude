@@ -57,6 +57,8 @@ wrap_app! {
             // Software output: every frame arrives through OnPaint.
             add("disable-gpu", None);
             add("disable-gpu-compositing", None);
+            // The terminal can move what it shows by whole rows only.
+            add("disable-smooth-scrolling", None);
             // No keyring prompts, and as little traffic the user did not ask
             // for as Chromium allows: background fetches to Google services
             // are off (more in `turn_off_background_traffic`; `disable-sync`

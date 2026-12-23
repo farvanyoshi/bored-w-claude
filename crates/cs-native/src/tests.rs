@@ -3509,7 +3509,15 @@ window.pageEv = 0; addEventListener('scroll', e => { if (e.target === document) 
         [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
     };
     let wheel = |h: &mut H, x: f32, y: f32, dy: i32| {
-        h.mouse(MouseKind::Wheel { dx: 0, dy }, x, y, 0);
+        h.mouse(
+            MouseKind::Wheel {
+                dx: 0.0,
+                dy: dy as f32 * 100.0,
+            },
+            x,
+            y,
+            0,
+        );
     };
     // 400px of content in a 100px box
     assert_eq!(
