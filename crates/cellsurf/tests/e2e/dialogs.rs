@@ -281,20 +281,41 @@ fn chromium_permissions_with_a_display() {
     if !chromium() {
         return;
     }
-    let display = format!(":{}", 200 + std::process::id() % 700);
-    let args = [&display, "-screen", "0", "640x480x24", "-nolisten", "tcp"];
-    let Ok(server) = Command::new("Xvfb").args(args).spawn() else {
-        eprintln!("skipped: no Xvfb command");
+    let Some((_server, display)) = display(200) else {
         return;
     };
-    let _server = Server(server);
-    std::thread::sleep(Duration::from_secs(1));
     permissions("cef", &[("DISPLAY", &display)]);
 }
 
+#[test]
+fn chromium_questions_in_the_background_with_a_display() {
+    if !chromium() {
+        return;
+    }
+    let Some((_server, display)) = display(1000) else {
+        return;
+    };
+    questions_in_the_background("cef", &[("DISPLAY", &display)]);
+}
+
+/// An X server that shows nothing, with a number from `from` on.
+fn display(from: u32) -> Option<(Server, String)> {
+    let display = format!(":{}", from + std::process::id() % 700);
+    let args = [&display, "-screen", "0", "640x480x24", "-nolisten", "tcp"];
+    let Ok(server) = Command::new("Xvfb").args(args).spawn() else {
+        eprintln!("skipped: no Xvfb command");
+        return None;
+    };
+    std::thread::sleep(Duration::from_secs(1));
+    Some((Server(server), display))
+}
+
 /// A question waits until its tab is shown, says which page a frame is in,
-/// and a script can't ask something over it.
-fn questions_in_the_background(engine: &'static str) {
+/// and a script can't ask something over it. (Chromium with a display, which
+/// a Mac always has, keeps its question to itself until then: the script's
+/// comes first.)
+fn questions_in_the_background(engine: &'static str, env: &[(&str, &str)]) {
+    let held = engine == "cef" && (!env.is_empty() || cfg!(target_os = "macos"));
     let page = r#"<!doctype html><title>start</title>
         <p><button onclick="setTimeout(ask,1500)">ask later</button>
         <script>function ask(){navigator.geolocation.getCurrentPosition(
@@ -304,7 +325,7 @@ fn questions_in_the_background(engine: &'static str) {
         ("/", page.into()),
         ("/2", "<title>two</title>".into()),
     ]);
-    let home = temp_home(&format!("background-{engine}"));
+    let home = temp_home(&format!("background-{engine}{}", env.len()));
     // (decisions of every kind are fine with the engine)
     let mut all = String::new();
     for p in cs_api::Permission::ALL {
@@ -313,7 +334,7 @@ fn questions_in_the_background(engine: &'static str) {
         }
     }
     std::fs::write(home.join("permissions"), all).unwrap();
-    let mut b = Browser::open(engine, &home, &url(port), "start");
+    let mut b = Browser::with(engine, &home, &url(port), "start", env);
     b.click("ask later");
     b.command(&format!("tabopen {}2", url(port)));
     b.title("two");
@@ -322,6 +343,11 @@ fn questions_in_the_background(engine: &'static str) {
     });
     assert!(find_text(&b.t.screen, "know your location").is_none());
     b.send("K"); // the tab on the left
+    if held {
+        b.see("Password?");
+        b.send("\x1b");
+        b.title("S null");
+    }
     b.see("know your location");
     b.t.pump(Duration::from_millis(800));
     assert!(find_text(&b.t.screen, "Password?").is_none());
@@ -331,13 +357,13 @@ fn questions_in_the_background(engine: &'static str) {
 
 #[test]
 fn native_questions_in_the_background() {
-    questions_in_the_background("native");
+    questions_in_the_background("native", &[]);
 }
 
 #[test]
 fn chromium_questions_in_the_background() {
     if chromium() {
-        questions_in_the_background("cef");
+        questions_in_the_background("cef", &[]);
     }
 }
 
