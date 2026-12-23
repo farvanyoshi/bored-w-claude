@@ -4336,7 +4336,7 @@
   // what a page asks the user for, in asking.js
   let askingApi = null;
   const asking = () => askingApi || (askingApi = installAsking(N, G, { I, hidden, Promise: D.Promise, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile: net.makeFile, reportError }));
-  for (const k of ["PermissionStatus", "Permissions", "Geolocation", "GeolocationCoordinates", "GeolocationPosition", "GeolocationPositionError", "Notification", "FileList", "MediaDevices"]) lazily(k, () => asking().classes[k]);
+  lazily(["PermissionStatus", "Permissions", "Geolocation", "GeolocationCoordinates", "GeolocationPosition", "GeolocationPositionError", "Notification", "FileList", "MediaDevices"], () => asking().classes);
   // and other windows, in frames.js
   const frames = installFrames(N, G, { I, hidden, domError, illegal, fire, isNode, EventTarget, MessageEvent, defineHandlers, URL, Blob: net.classes.Blob, File: net.classes.File, ImageData: canvas.ImageData });
   for (const [k, v] of Object.entries(frames.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
