@@ -138,6 +138,13 @@ pub const TARGETS: &[Target] = &[
         run: run_packets,
     },
     Target {
+        name: "encode",
+        about: "pictures and sound that pages could record, encoded, written to WebM and decoded; every picture is the one the encoder expects",
+        weight: 2,
+        generate: gen_encode,
+        run: run_encode,
+    },
+    Target {
         name: "inflate",
         about: "zlib, raw deflate, gzip and Brotli streams",
         weight: 10,
@@ -1162,6 +1169,103 @@ fn run_webp(d: &[u8]) -> Result<(), String> {
 
 mod media;
 use media::{gen_media, gen_sound, gen_video, run_media, run_packets};
+
+/// Two sizes, two rates and pixels, which are samples too.
+fn gen_encode(rng: &mut Rng) -> Vec<u8> {
+    let mut d = vec![
+        rng.range(1, 70) as u8,
+        rng.range(1, 70) as u8,
+        rng.below(256) as u8,
+        rng.below(256) as u8,
+    ];
+    let n = rng.range(1, 60_000);
+    // noise, flat areas and a mix
+    while d.len() < n {
+        let v = rng.next().to_le_bytes();
+        match rng.below(3) {
+            0 => d.extend(v),
+            1 => d.extend([v[0]; 200]),
+            _ => {
+                let from = rng.below(d.len());
+                d.extend_from_within(from..(from + 800).min(d.len()));
+            }
+        }
+    }
+    d
+}
+
+fn run_encode(d: &[u8]) -> Result<(), String> {
+    use cs_media::audio::opus::OpusEncoder;
+    use cs_media::video::vp8::{Vp8Decoder, Vp8Encoder};
+    use cs_media::video::{Decoder, Frame};
+    let Some((&[w, h, rate, sound_rate], data)) = d.split_first_chunk::<4>() else {
+        return Ok(());
+    };
+    let (w, h) = (w.max(1) as usize, h.max(1) as usize);
+    let mut enc = Vp8Encoder::new(rate as u32 * 8000);
+    let mut dec = Vp8Decoder::default();
+    let mut sound = OpusEncoder::new(1 + (w & 1), sound_rate as u32 * 2000);
+    let track = |kind, codec, extra| cs_media::Track {
+        kind,
+        codec,
+        extra,
+        delay_us: 0,
+        preroll_us: 0,
+    };
+    let (width, height) = (w as u32, h as u32);
+    let (rate, channels) = (48000, 1 + (w as u32 & 1));
+    let tracks = [
+        track(
+            cs_media::Kind::Video { width, height },
+            cs_media::Codec::Vp8,
+            Vec::new(),
+        ),
+        track(
+            cs_media::Kind::Audio { rate, channels },
+            cs_media::Codec::Opus,
+            sound.head(),
+        ),
+    ];
+    let mut file = cs_media::mux::WebmWriter::new(&tracks).map_err(|e| e.to_string())?;
+    let mut count = 0;
+    for (i, px) in data.chunks_exact(w * h * 4).take(12).enumerate() {
+        let src = Frame::from_rgba(w, h, px);
+        let at = (i as i64 * 33_333, 33_333);
+        let e = enc.encode(&src, 0.033, i == 5).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        dec.decode(&e.data, &mut out).map_err(|e| e.to_string())?;
+        let shown = enc.shown().map(|f| f.packed());
+        if out.len() != 1 || Some(out[0].packed()) != shown {
+            return Err(format!("picture {i} is not what the encoder expects"));
+        }
+        file.push(0, at, e.key, &e.data)
+            .map_err(|e| e.to_string())?;
+        // any bits are a number, a huge or an odd one too
+        let samples = px.as_chunks::<4>().0.iter().take(1920);
+        let pcm: Vec<f32> = samples.map(|b| f32::from_le_bytes(*b)).collect();
+        let packet = sound.encode(&pcm);
+        file.push(1, at, true, &packet).map_err(|e| e.to_string())?;
+        count += 2;
+    }
+    if count == 0 {
+        return Ok(());
+    }
+    let file = file.finish();
+    let source = Box::new(cs_media::Memory(file.into()));
+    let mut d = cs_media::demux::open(source).map_err(|e| e.to_string())?;
+    let mut hear = cs_media::audio::Stream::new(&tracks[1], None).map_err(|e| e.to_string())?;
+    while let Some(p) = d.next().map_err(|e| e.to_string())? {
+        count -= 1;
+        if p.track == 1 {
+            let mut pcm = Vec::new();
+            hear.decode(&p, &mut pcm).map_err(|e| e.to_string())?;
+        }
+    }
+    match count {
+        0 => Ok(()),
+        _ => Err(format!("{count} packets are missing")),
+    }
+}
 
 fn gen_inflate(rng: &mut Rng) -> Vec<u8> {
     let mut d = rng.pick(&seeds().streams).clone();
