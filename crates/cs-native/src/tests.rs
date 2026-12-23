@@ -4166,6 +4166,30 @@ span {{ font: 40px monospace }}</style>
     h.wait_js("w('mono') !== was", "true");
 }
 
+/// `document.fonts.ready` waits for the fonts that text needs, also those
+/// of a rule added just before, and does not wait without any.
+#[test]
+fn fonts_ready_waits_for_fonts() {
+    let page = "<p><span id=a style='font: 40px monospace'>Woof</span></p>
+<script>w = () => a.getBoundingClientRect().width; log = []; was = 0;
+document.fonts.ready.then((f) => { log.push(f === document.fonts); was = w(); add(); });
+const add = () => {
+  const s = document.createElement('style');
+  s.textContent = '@font-face { font-family: Own; src: url(/own.otf) } #a { font-family: Own !important }';
+  document.head.append(s);
+  const r = document.fonts.ready;
+  log.push(r === document.fonts.ready);
+  r.then(() => { log.push(w() !== was); a.style.color = 'red'; return document.fonts.ready; }).then(() => log.push('end'));
+};</script>";
+    let (port, _) = serve(vec![
+        route("/", "text/html", "", page),
+        route("/own.otf", "font/otf", "", "").bytes(CFF_FONT),
+    ]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut h = H::open_url(&url, fixture(&[]), NativeOptions::default());
+    h.wait_js("log.join()", "true,true,true,end");
+}
+
 /// A login cookie outlives the engine when there is a cookie file; a
 /// session cookie does not.
 #[test]

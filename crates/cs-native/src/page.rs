@@ -646,6 +646,8 @@ pub(crate) struct Page {
     pub anims: HashMap<String, Player>,
     pub img_nodes: HashMap<NodeId, (String, f32)>,
     pub img_loads: crate::images::ImageLoads,
+    /// A script waits for `document.fonts.ready`.
+    pub fonts_awaited: bool,
     /// Canvases scripts draw on.
     pub canvases: crate::js::canvas::Store,
     pub bg_urls: HashMap<String, String>,
@@ -924,6 +926,7 @@ impl Page {
             anims: HashMap::new(),
             img_nodes: HashMap::new(),
             img_loads: Default::default(),
+            fonts_awaited: false,
             canvases: Default::default(),
             bg_urls: HashMap::new(),
             reqs: HashMap::new(),
@@ -1592,6 +1595,12 @@ impl Page {
         self.images.insert(url, entry);
         self.layout_dirty = true;
         warn
+    }
+
+    /// Is the page laid out with every font it asked for?
+    pub fn fonts_settled(&self) -> bool {
+        let clean = !self.sheets_dirty && !self.style_dirty && !self.layout_dirty;
+        self.rendered && clean && !self.fonts.loading()
     }
 
     /// Fetch the web fonts that the last layout lacked.

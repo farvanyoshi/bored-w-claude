@@ -915,6 +915,7 @@ impl TabCore {
             });
         }
         self.pump_images();
+        self.pump_fonts();
         self.pump_scripts();
         self.pump_requests();
         self.pump_storage();
