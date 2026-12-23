@@ -33,17 +33,6 @@ impl Sticky {
     }
 }
 
-/// Mark the fragments with a sticky box in their subtree, so that `update`
-/// visits nothing else. Returns whether `f` is one.
-pub(crate) fn mark(f: &mut Fragment) -> bool {
-    let mut any = f.sticky.is_some();
-    for c in &mut f.children {
-        any |= mark(c);
-    }
-    f.has_sticky = any;
-    any
-}
-
 /// The part of a scroll container that shows, and the block a sticky box
 /// must stay in (both in layout coordinates).
 #[derive(Clone, Copy)]

@@ -6,7 +6,7 @@ A single file, `src/lib.rs`.
 - Removed nodes stay allocated but detached, because JavaScript may still
   hold them.
 - Every mutation bumps `Document::version`, so the engine knows when to
-  restyle and relayout.
+  restyle and relayout; `take_changes` lists what they were.
 - `is_defined` is the `:defined` state: the embedder calls `set_defined` when
   a custom element is upgraded.
 - It provides tree navigation (`children`, `descendants`, ancestors),
