@@ -12,16 +12,20 @@
 //! [`TabEvent`]s (URL changed, hovered link, cursor shape, JS dialog, ...).
 //! The shell feeds it [`MouseInput`]/[`KeyInput`] in viewport pixel space.
 
+use std::path::PathBuf;
 use std::time::Instant;
 
+pub mod cert;
 pub mod frame;
 pub mod geom;
 pub mod input;
+pub mod permission;
 pub mod text;
 
 pub use frame::Frame;
 pub use geom::{Point, Rect, Size};
 pub use input::{Key, KeyInput, Modifiers, MouseButton, MouseInput, MouseKind};
+pub use permission::Permission;
 pub use text::{TextCells, TextRun};
 
 /// Size of the graphics viewport in *device* (terminal) pixels plus the
@@ -101,17 +105,38 @@ pub enum LogLevel {
     Error,
 }
 
-/// A JavaScript `alert()` / `confirm()` / `prompt()` / `beforeunload` dialog.
+/// What a dialog asks. The shell writes the words of all but the script
+/// dialogs, so a page can't pass its own question off as the browser's.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DialogKind {
+    /// JavaScript's `alert()`, `confirm()` and `prompt()`.
     Alert,
     Confirm,
     Prompt {
         default: String,
     },
-    /// Like a prompt, but what is typed must not be shown.
-    Password,
     BeforeUnload,
+    /// May the site use these?
+    Permission(Vec<Permission>),
+    /// A user name and password for the server or proxy named in
+    /// [`DialogRequest::origin`]; `message` is the realm it gives.
+    SignIn {
+        proxy: bool,
+        /// The last answer was wrong.
+        again: bool,
+    },
+    /// Files for the page; `message` lists the types it asks for.
+    Files(Pick),
+}
+
+/// What to choose in a file dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pick {
+    File,
+    Files,
+    Folder,
+    /// Where to save, with a path to start from.
+    Save(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,15 +144,27 @@ pub struct DialogRequest {
     pub id: u64,
     pub kind: DialogKind,
     pub message: String,
+    /// The address or origin of whoever asks.
     pub origin: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum DialogResponse {
     /// OK pressed; for prompts carries the entered text.
     Accept(Option<String>),
+    SignIn {
+        user: String,
+        password: String,
+    },
+    /// They exist (or can be written, for [`Pick::Save`]).
+    Files(Vec<PathBuf>),
     Cancel,
 }
+
+/// Shows a script's dialog and waits for the answer: `confirm()` returns
+/// it, so the page's script can't go on without. Set with
+/// [`Engine::set_ask`]; called only for the tab in front.
+pub type Ask = std::rc::Rc<dyn Fn(DialogRequest) -> DialogResponse>;
 
 /// What a hint-mode target is.
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +228,16 @@ pub enum TabEvent {
         result: Result<String, String>,
     },
     Dialog(DialogRequest),
+    /// The question with this id is off (the page that asked is gone).
+    DialogGone(u64),
+    /// A desktop notification of a site that may send them.
+    Notification {
+        origin: String,
+        title: String,
+        body: String,
+    },
+    /// Something to tell the user about the page.
+    Notice(String),
     /// The page wants a new tab (`target=_blank`, `window.open`, middle click).
     OpenTab {
         url: String,
@@ -223,6 +270,10 @@ pub trait Tab {
     fn engine_name(&self) -> &'static str;
     fn url(&self) -> String;
     fn title(&self) -> String;
+    /// The tab shows the engine's error page, not one from [`Tab::url`].
+    fn failed(&self) -> bool {
+        false
+    }
 
     fn navigate(&mut self, url: &str);
     fn go_back(&mut self);
@@ -301,6 +352,13 @@ pub trait Engine {
     fn take_popup(&mut self, _id: u64) -> Option<Box<dyn Tab>> {
         None
     }
+    /// How scripts' dialogs are shown to the user. (An engine that can wait
+    /// for the answer without holding up the shell needs no such way.)
+    fn set_ask(&mut self, _ask: Ask) {}
+    /// The user's standing decision on what the site `origin` may use; None
+    /// takes it back. Pages that ask still get to the user as a
+    /// [`TabEvent::Dialog`]; the shell knows its decisions.
+    fn set_permission(&mut self, _origin: &str, _what: Permission, _allowed: Option<bool>) {}
     /// Do pending work (run the engine's message loop / tasks / timers).
     fn pump(&mut self);
     /// When the engine next needs [`Engine::pump`] to be called, if ever.

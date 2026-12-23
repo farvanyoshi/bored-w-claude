@@ -10,6 +10,23 @@ const ACTIVATION: Duration = Duration::from_secs(5);
 /// Dialogs that may wait for an answer in one tab.
 pub const MAX_DIALOGS: usize = 10;
 
+/// At most one notification in this time.
+pub const NOTIFICATION_EVERY: Duration = Duration::from_secs(2);
+
+/// A site's notification as one line. The site comes first, so the text
+/// can't pose as another's (nor as one of the terminal's own commands).
+pub fn notification(origin: &str, title: &str, body: &str) -> String {
+    let (_, host, _) = split(origin);
+    let words = format!("{title} {body}");
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let clean: String = words
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    format!("{}: {}", tail(host, 40), truncate(&clean, 200))
+}
+
 /// The user's last click or key in a page, until the page has used it.
 #[derive(Default)]
 pub struct Gesture(Option<Instant>);
@@ -112,6 +129,13 @@ pub fn pasted_address(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notification_is_one_line_with_its_site() {
+        let n = notification("https://a.example/x", "4;1\x1b]0;x\x07", "two\nlines");
+        assert_eq!(n, "a.example: 4;1]0;x two lines");
+        assert!(notification("https://a.example", &"x".repeat(9999), "").len() < 300);
+    }
 
     #[test]
     fn a_gesture_opens_one_tab() {

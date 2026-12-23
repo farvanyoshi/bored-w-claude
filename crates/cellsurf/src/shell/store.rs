@@ -234,6 +234,14 @@ impl Config {
         self.get(k).and_then(|v| v.parse().ok())
     }
 
+    /// `location = latitude, longitude`: what sites that may know the
+    /// user's place are told.
+    pub fn location(&self) -> Option<(f64, f64)> {
+        let (lat, lon) = self.get("location")?.split_once(',')?;
+        let (lat, lon): (f64, f64) = (lat.trim().parse().ok()?, lon.trim().parse().ok()?);
+        (lat.abs() <= 90.0 && lon.abs() <= 180.0).then_some((lat, lon))
+    }
+
     pub fn flag(&self, k: &str) -> Option<bool> {
         self.get(k)
             .map(|v| matches!(v, "1" | "true" | "yes" | "on"))
@@ -243,6 +251,18 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_location_is_two_numbers() {
+        let get = |v: &str| {
+            let values = HashMap::from([("location".to_string(), v.to_string())]);
+            Config { values }.location()
+        };
+        assert_eq!(get("52.5, -13.4"), Some((52.5, -13.4)));
+        for bad in ["", "52.5", "91,0", "0,181", "a,b", "NaN,0"] {
+            assert_eq!(get(bad), None, "{bad}");
+        }
+    }
 
     /// `history.pushState` in a loop fills neither memory nor disk.
     #[test]

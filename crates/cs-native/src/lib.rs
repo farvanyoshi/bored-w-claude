@@ -39,7 +39,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cs_api::{Engine, Tab, Viewport, Waker};
+use cs_api::{Ask, Engine, Permission, Tab, Viewport, Waker};
 use cs_font::FontDb;
 use cs_net::http::Client;
 
@@ -60,6 +60,8 @@ pub struct NativeOptions {
     /// Where cookies with an expiry date are kept between runs. None keeps
     /// every cookie in memory only.
     pub cookie_file: Option<PathBuf>,
+    /// Latitude and longitude, for the sites the user lets know.
+    pub location: Option<(f64, f64)>,
     /// Let `file:` pages read the files of their directory
     /// (`--file-access`).
     pub file_access: bool,
@@ -75,6 +77,7 @@ pub(crate) struct Shared {
     pub opts: NativeOptions,
     /// Every site's `localStorage`, shared by the tabs.
     pub storage: Arc<Mutex<storage::Store>>,
+    pub asking: Rc<tab::Asking>,
     /// The latest new tabs that pages asked for, and who did: the shell
     /// only passes on the address.
     pub asked: Mutex<Vec<(String, frame::Initiator)>>,
@@ -213,7 +216,7 @@ impl Decoder {
 
 /// The native engine: owns shared resources and drives every tab.
 pub struct NativeEngine {
-    shared: Arc<Shared>,
+    shared: Rc<Shared>,
     tabs: Vec<Weak<RefCell<tab::TabCore>>>,
     /// `NativeOptions::cookie_file`, unless it could not be read.
     cookie_file: Option<PathBuf>,
@@ -271,10 +274,14 @@ impl NativeEngine {
         NativeEngine {
             cookie_file,
             cookies_saved: Instant::now(),
-            shared: Arc::new(Shared {
+            shared: Rc::new(Shared {
                 client: Arc::new(client),
                 fonts,
                 waker,
+                asking: Rc::new(tab::Asking {
+                    location: opts.location,
+                    ..Default::default()
+                }),
                 opts,
                 storage,
                 asked: Mutex::default(),
@@ -346,6 +353,19 @@ impl Engine for NativeEngine {
         }
         if self.cookies_due().is_some_and(|at| at <= Instant::now()) {
             self.save_cookies();
+        }
+    }
+
+    fn set_ask(&mut self, ask: Ask) {
+        *self.shared.asking.ask.borrow_mut() = Some(ask);
+    }
+
+    fn set_permission(&mut self, origin: &str, what: Permission, allowed: Option<bool>) {
+        self.shared.asking.decide(origin.into(), what, allowed);
+        for t in self.live() {
+            if let Ok(mut c) = t.try_borrow_mut() {
+                c.contained(|c| c.permissions_changed());
+            }
         }
     }
 

@@ -26,6 +26,7 @@ mod cdp;
 mod client;
 mod dialogs;
 mod engine;
+mod hints;
 mod install;
 mod keys;
 mod loader;

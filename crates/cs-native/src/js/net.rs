@@ -20,6 +20,7 @@ use super::requests::Event;
 use super::{host, natives, HostState, Js};
 use crate::fetch::{Credentials, FetchOutcome, FetchPlan, FetchSpec, Mode, Redirect, Step};
 use crate::origin::Origin;
+use crate::page::Entry;
 
 /// How long a synchronous XMLHttpRequest may block the page.
 const SYNC_LIMIT: Duration = Duration::from_secs(10);
@@ -186,12 +187,16 @@ pub(crate) fn n_blob_revoke(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 /// Random bytes from the operating system.
-fn random(vm: &mut Vm, n: usize) -> Result<Vec<u8>, Value> {
+pub(crate) fn system_random(n: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = vec![0; n];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    match read {
-        Ok(()) => Ok(bytes),
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn random(vm: &mut Vm, n: usize) -> Result<Vec<u8>, Value> {
+    match system_random(n) {
+        Ok(bytes) => Ok(bytes),
         Err(e) => vm.throw(
             kelp::ErrKind::Error,
             format!("no random numbers from the system: {e}"),
@@ -366,8 +371,10 @@ pub(crate) fn n_fetch_sync(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Obj(vm.new_array(values)))
 }
 
-/// `formEntries(form, submitter | null) -> [name, value, …]`: what the
-/// form would submit (for `new FormData(form)`).
+/// `formEntries(form, submitter | null) -> [[name, value], …]`: what the
+/// form would submit (for `new FormData(form)`); files as in [`file_value`].
+///
+/// [`file_value`]: super::asking::file_value
 pub(crate) fn n_form_entries(vm: &mut Vm, c: &Call) -> JsResult {
     let Some(form) = natives::node_of(vm, &c.arg(0)) else {
         return vm.type_error("parameter 1 is not of type 'HTMLFormElement'");
@@ -377,11 +384,16 @@ pub(crate) fn n_form_entries(vm: &mut Vm, c: &Call) -> JsResult {
         Some(p) => crate::page::form_entries(&p.doc, form, submitter),
         None => Vec::new(),
     };
-    let flat: Vec<Value> = pairs
-        .iter()
-        .flat_map(|(k, v)| [Value::str(k), Value::str(v)])
-        .collect();
-    Ok(Value::Obj(vm.new_array(flat)))
+    super::asking::list(vm, &pairs, |vm, (k, v)| {
+        let v = match v {
+            Entry::Text(t) => Value::str(t),
+            Entry::File(f) => super::asking::file_value(vm, f)?,
+        };
+        let pair = vm.persist(v.clone());
+        let out = vm.new_array(vec![Value::str(k), v]);
+        vm.unpersist(pair);
+        Ok(Value::Obj(out))
+    })
 }
 
 impl Js {

@@ -32,6 +32,8 @@ pub struct Args {
     #[cfg(feature = "cef")]
     pub install_chromium: bool,
     pub no_sandbox: bool,
+    /// From the config file.
+    pub location: Option<(f64, f64)>,
     pub file_access: bool,
 }
 
@@ -108,6 +110,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         #[cfg(feature = "cef")]
         install_chromium: false,
         no_sandbox: false,
+        location: None,
         file_access: false,
     };
     let mut it = argv.peekable();

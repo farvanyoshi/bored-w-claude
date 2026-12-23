@@ -15,7 +15,7 @@ fn open(url: &str) -> H {
 fn open_public(url: &str, routes: Vec<Route>) -> H {
     let (port, _) = serve(routes);
     let mut engine = NativeEngine::new(NativeOptions::default(), Arc::new(|| {}));
-    let shared = Arc::get_mut(&mut engine.shared).expect("no tab yet");
+    let shared = Rc::get_mut(&mut engine.shared).expect("no tab yet");
     let client = Arc::get_mut(&mut shared.client).expect("no request yet");
     client.proxy = cs_net::proxy::ProxyConfig {
         http: Some(cs_net::proxy::ProxyAddr {

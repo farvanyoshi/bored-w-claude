@@ -1639,7 +1639,7 @@
         return;
       }
       if (tag === "select" || tag === "input" || tag === "textarea") {
-        if (tag === "select") N.activate(n, 0);
+        if (tag === "select" || (tag === "input" && inputType(n) === "file")) N.activate(n, 0);
         return;
       }
     }
@@ -2341,10 +2341,15 @@
     set type(v) { N.setAttr(this, "type", String(v)); }
     get value() {
       if (isCheckable(this)) return N.attr(this, "value") ?? "on";
+      if (inputType(this) === "file") return this.files.length ? "C:\\fakepath\\" + this.files[0].name : "";
       return N.value(this);
     }
     set value(v) {
       if (isCheckable(this)) N.setAttr(this, "value", str(v));
+      else if (inputType(this) === "file") {
+        if (str(v) !== "") throw domError("InvalidStateError", "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
+        N.clearFiles(this);
+      }
       else N.setValue(this, str(v));
     }
     get defaultValue() { return N.attr(this, "value") || ""; }
@@ -2366,14 +2371,19 @@
       return isNaN(v) ? NaN : v;
     }
     set valueAsNumber(v) { N.setValue(this, String(v)); }
-    get files() { return inputType(this) === "file" ? makeList(NodeList.prototype, []) : null; }
+    get files() { return inputType(this) === "file" ? asking().files(this) : null; }
+    // (only the user picks files)
+    set files(v) {}
     get list() {
       const id = N.attr(this, "list");
       return id ? N.byId(id, null) : null;
     }
     stepUp(n = 1) { N.setValue(this, String((parseFloat(N.value(this)) || 0) + n * (parseFloat(N.attr(this, "step")) || 1))); }
     stepDown(n = 1) { this.stepUp(-n); }
-    showPicker() {}
+    showPicker() {
+      if (!N.activated()) throw domError("NotAllowedError", "HTMLInputElement::showPicker() requires a user gesture.");
+      if (inputType(this) === "file" && !disabled(this)) N.activate(this, 0);
+    }
   });
   define(G.HTMLInputElement.prototype, formProps);
   define(G.HTMLInputElement.prototype, {
@@ -3512,7 +3522,9 @@
     get pdfViewerEnabled() { return false; }
     get plugins() { return []; }
     get mimeTypes() { return []; }
-    get permissions() { return { query: () => Promise.resolve({ state: "denied", onchange: null, addEventListener() {} }) }; }
+    get permissions() { return asking().permissions; }
+    get geolocation() { return asking().geolocation; }
+    get mediaDevices() { return N.secure() ? asking().mediaDevices : undefined; }
     get clipboard() { return { writeText: () => Promise.reject(domError("NotAllowedError", "The clipboard is not available to pages in the native engine.")), readText: () => Promise.reject(domError("NotAllowedError", "The clipboard is not available to pages in the native engine.")) }; }
     javaEnabled() { return false; }
     sendBeacon() { return false; }
@@ -4189,7 +4201,7 @@
     length: { get: () => N.winLength(N.winSelf()) },
     closed: { get: () => false },
     origin: { get: () => N.docOrigin() },
-    isSecureContext: { get: () => location.protocol === "https:" || location.hostname === "localhost" },
+    isSecureContext: { get: () => N.secure() },
     crossOriginIsolated: { get: () => false },
     document: { get: () => N.document() },
     location: { get: () => location, set: (v) => { location.href = v; } },
@@ -4257,15 +4269,9 @@
       if (mediaLists.length > 256) mediaLists.shift();
       return m;
     },
-    alert: (m) => N.alert(m === undefined ? "" : String(m)),
-    confirm(m) {
-      N.log("warn", "confirm(" + JSON.stringify(m === undefined ? "" : String(m)) + ") isn't supported by the native engine; it returned false");
-      return false;
-    },
-    prompt(m) {
-      N.log("warn", "prompt(" + JSON.stringify(m === undefined ? "" : String(m)) + ") isn't supported by the native engine; it returned null");
-      return null;
-    },
+    alert() { N.dialog(0, arguments.length ? String(arguments[0]) : "", ""); },
+    confirm(message = "") { return N.dialog(1, String(message), "") === true; },
+    prompt(message = "", initial = "") { return N.dialog(2, String(message), String(initial)); },
     print() {},
     open(url = "", target = "_blank") { return frames.windowOf(N.openWindow(String(url), String(target))); },
     close: () => N.close(),
@@ -4327,6 +4333,10 @@
   // so does the canvas, in canvas.js
   const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
   for (const [k, v] of Object.entries(canvas)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  // what a page asks the user for, in asking.js
+  let askingApi = null;
+  const asking = () => askingApi || (askingApi = installAsking(N, G, { I, hidden, Promise: D.Promise, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile: net.makeFile, reportError }));
+  lazily(["PermissionStatus", "Permissions", "Geolocation", "GeolocationCoordinates", "GeolocationPosition", "GeolocationPositionError", "Notification", "FileList", "MediaDevices"], () => asking().classes);
   // and other windows, in frames.js
   const frames = installFrames(N, G, { I, hidden, domError, illegal, fire, isNode, EventTarget, MessageEvent, defineHandlers, URL, Blob: net.classes.Blob, File: net.classes.File, ImageData: canvas.ImageData });
   for (const [k, v] of Object.entries(frames.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
@@ -4447,6 +4457,8 @@
     unhandledRejection(promise, reason) {
       return !fire(G, new PromiseRejectionEvent("unhandledrejection", { promise, reason, cancelable: true }));
     },
+    permissionAnswered: (name, allowed) => asking().hooks.permissionAnswered(name, allowed),
+    permissionsChanged: () => void (askingApi && askingApi.hooks.permissionsChanged()),
     message: frames.hooks.message,
     portMessage: frames.hooks.portMessage,
     fetchDone: net.hooks.fetchDone,
