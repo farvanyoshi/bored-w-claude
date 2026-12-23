@@ -15,6 +15,9 @@
 
 mod controls;
 mod load;
+mod record;
+
+pub(crate) use record::Plan;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
@@ -125,6 +128,8 @@ pub(crate) struct Element {
     updated: Instant,
     due: Option<Instant>,
     drawn: Option<Instant>,
+    /// Where recordings get the sound from.
+    taps: Vec<cs_audio::Tap>,
     /// When the pointer was last over it, for the controls.
     pointed: Option<Instant>,
     /// Counts what makes the promises of `play()` so far fail.
@@ -135,6 +140,19 @@ pub(crate) struct Element {
 }
 
 impl Element {
+    /// May the page read its pictures and sound?
+    pub fn is_clean(&self) -> bool {
+        let link = self.live.as_ref().map(|l| &l.link);
+        link.is_none_or(|l| !l.tainted.load(Ordering::Relaxed))
+    }
+
+    fn record(&mut self, tap: cs_audio::Tap) {
+        if let Some(l) = &self.live {
+            l.player.add_tap(&tap);
+        }
+        self.taps.push(tap);
+    }
+
     fn new(video: bool, muted: bool) -> Element {
         Element {
             video,
@@ -168,6 +186,7 @@ impl Element {
             updated: Instant::now(),
             due: None,
             drawn: None,
+            taps: Vec::new(),
             pointed: None,
             epoch: 0,
             bar: true,
@@ -400,6 +419,7 @@ pub(crate) struct Store {
     visible: HashMap<NodeId, [f32; 4]>,
     visible_at: Option<(u64, [f32; 4])>,
     ui: controls::Ui,
+    pub recorders: record::Recorders,
 }
 
 /// The mixer sound goes to: in tests one without a device, that the test
@@ -488,7 +508,9 @@ impl Store {
             return Some(Instant::now());
         }
         let due = self.elements.values().filter_map(|e| e.due);
-        due.chain(self.ui.due(self)).min()
+        due.chain(self.ui.due(self))
+            .chain(self.recorders.next_due())
+            .min()
     }
 
     /// Events for scripts, in order for each element.
@@ -692,6 +714,9 @@ impl Page {
             // opened again
             player.seek(e.at);
         }
+        for t in &e.taps {
+            player.add_tap(t);
+        }
         e.live = Some(Live {
             player,
             link,
@@ -887,6 +912,7 @@ impl Page {
     /// Bring the media elements up to the present. `active`: the page is on
     /// the screen, `vw` by `vh` CSS px large at `scale`.
     pub(crate) fn tick_media(&mut self, tools: &Tools, active: bool, scale: f32, vw: f32, vh: f32) {
+        self.tick_recorders(Instant::now());
         if self.media.elements.is_empty() {
             return;
         }
@@ -918,6 +944,7 @@ impl Page {
             let Some(e) = self.media.elements.get_mut(&n) else {
                 continue;
             };
+            e.taps.retain(cs_audio::Tap::is_shared);
             if let Some(l) = &e.live {
                 let drawn = e.drawn.is_some_and(|t| t + DRAWN > now);
                 // (the first picture is decoded in any case)

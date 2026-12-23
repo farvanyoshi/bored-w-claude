@@ -4243,6 +4243,12 @@
   // and other windows, in frames.js
   const frames = installFrames(N, G, Object.assign({ MessageEvent, messaging }, D));
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
+  // recording, in record.js
+  let recording = null;
+  const record = () => (recording ||= installRecord(N, G, { I, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, Blob: net.classes.Blob }));
+  lazily(["MediaStream", "MediaStreamTrack", "CanvasCaptureMediaStreamTrack", "MediaRecorder", "BlobEvent"], () => record().classes);
+  define(G.HTMLCanvasElement.prototype, { captureStream(rate) { return record().canvas(this, rate); } });
+  define(G.HTMLMediaElement.prototype, { captureStream() { return record().element(this); } });
   // IndexedDB, in idb.js
   let database = null;
   const idb = () => (database ||= installIdb(N, { I, PARENT, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, Blob: net.classes.Blob, File: net.classes.File }));

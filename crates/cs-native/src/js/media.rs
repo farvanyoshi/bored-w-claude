@@ -3,8 +3,8 @@
 
 use kelp::{Call, JsResult, ObjRef, Value, Vm};
 
-use super::natives::{arg_node, arg_num, arg_str, page_mut, s};
-use crate::media::{can_play, Element};
+use super::natives::{arg_node, arg_num, arg_str, dom_err, page_mut, s};
+use crate::media::{can_play, Element, Plan};
 
 /// The element's state `name`.
 fn n_get(vm: &mut Vm, c: &Call) -> JsResult {
@@ -113,6 +113,67 @@ fn n_can(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(s(can_play(&ty)))
 }
 
+/// `recordable(element, what)` throws if the page may not read what the
+/// canvas or media element shows.
+fn n_recordable(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let page = page_mut(vm);
+    let tainted = match page.media_element(n) {
+        Some(e) => !e.is_clean(),
+        None => page.canvases.is_tainted(n),
+    };
+    if tainted {
+        let msg = format!("Failed to execute {}", arg_str(vm, c, 1)?);
+        return Err(dom_err(vm, "SecurityError", &msg));
+    }
+    Ok(Value::Undefined)
+}
+
+/// `recordStart(video | null, audio | null, rate, videoBits, audioBits)`:
+/// the number of the recording.
+fn n_record_start(vm: &mut Vm, c: &Call) -> JsResult {
+    let node = |vm: &mut Vm, i| match c.arg(i) {
+        Value::Null => Ok(None),
+        _ => arg_node(vm, c, i).map(Some),
+    };
+    let plan = Plan {
+        video: node(vm, 0)?,
+        audio: node(vm, 1)?,
+        rate: arg_num(vm, c, 2)?,
+        video_bits: arg_num(vm, c, 3)? as u32,
+        audio_bits: arg_num(vm, c, 4)? as u32,
+    };
+    match page_mut(vm).record(plan) {
+        Ok(id) => Ok(Value::Num(id as f64)),
+        Err(why) => Err(dom_err(vm, "UnknownError", &why)),
+    }
+}
+
+fn n_record_pause(vm: &mut Vm, c: &Call) -> JsResult {
+    let id = arg_num(vm, c, 0)? as u32;
+    let on = matches!(c.arg(1), Value::Bool(true));
+    page_mut(vm).media.recorders.pause(id, on);
+    Ok(Value::Undefined)
+}
+
+/// `recordPart(id, last)`: ask for what was recorded.
+fn n_record_part(vm: &mut Vm, c: &Call) -> JsResult {
+    let id = arg_num(vm, c, 0)? as u32;
+    let last = matches!(c.arg(1), Value::Bool(true));
+    page_mut(vm).record_part(id, last);
+    Ok(Value::Undefined)
+}
+
+/// The next part, null while there is none, or why it failed.
+fn n_record_take(vm: &mut Vm, c: &Call) -> JsResult {
+    let id = arg_num(vm, c, 0)? as u32;
+    match page_mut(vm).media.recorders.take(id) {
+        Ok(Some(bytes)) => Ok(Value::Obj(vm.new_uint8_array(bytes)?)),
+        Ok(None) => Ok(Value::Null),
+        Err(why) => Ok(s(&why)),
+    }
+}
+
 pub(super) fn install(vm: &mut Vm, o: ObjRef) {
     vm.method(o, "mediaGet", 2, n_get);
     vm.method(o, "mediaSet", 3, n_set);
@@ -121,4 +182,9 @@ pub(super) fn install(vm: &mut Vm, o: ObjRef) {
     vm.method(o, "mediaPause", 1, n_pause);
     vm.method(o, "mediaLoad", 1, n_load);
     vm.method(o, "mediaCan", 1, n_can);
+    vm.method(o, "recordable", 2, n_recordable);
+    vm.method(o, "recordStart", 5, n_record_start);
+    vm.method(o, "recordPause", 2, n_record_pause);
+    vm.method(o, "recordPart", 2, n_record_part);
+    vm.method(o, "recordTake", 1, n_record_take);
 }

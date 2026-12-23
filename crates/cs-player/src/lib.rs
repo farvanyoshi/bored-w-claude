@@ -16,7 +16,7 @@ mod worker;
 pub use pixels::Picture;
 pub use source::{Loader, Opened, Stream};
 
-use cs_audio::{Mixer, Voice, RATE};
+use cs_audio::{Mixer, Tap, Voice, RATE};
 use source::Download;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -26,7 +26,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Run `f`; a panic, from a bug that some file reaches, becomes an error.
-fn contained<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+pub fn contained<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     CONTAINED.with(|c| c.set(true));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| {
         let why = p.downcast_ref::<String>().map(String::as_str);
@@ -39,7 +39,8 @@ thread_local! {
     static CONTAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Is this one of a player's threads? A panic on them ends only that player.
+/// Is `f` of [`contained`] running on this thread? Its panics end only one
+/// player or recording.
 pub fn in_player() -> bool {
     CONTAINED.with(|c| c.get())
 }
@@ -117,6 +118,8 @@ struct Inner {
     go: Option<Us>,
     playing: bool,
     audible: bool,
+    /// The sound is recorded, whatever the volume.
+    tapped: bool,
     pictures: bool,
     speed: f64,
     /// How large the picture is on the screen; `None`: keep its own size.
@@ -340,8 +343,20 @@ impl Player {
     /// 0 to 1. At 0 the sound of a video isn't decoded.
     pub fn set_volume(&self, volume: f64) {
         self.shared.voice.set_volume(volume as f32);
-        let audible = volume > 0.0;
+        self.set_audible(volume > 0.0, false);
+    }
+
+    /// Copy the sound to `tap`, for a recording. From now on it is decoded
+    /// at volume 0, too.
+    pub fn add_tap(&self, tap: &Tap) {
+        self.shared.voice.add_tap(tap);
+        self.set_audible(true, true);
+    }
+
+    fn set_audible(&self, audible: bool, tapped: bool) {
         self.change(|s| {
+            s.tapped |= tapped;
+            let audible = audible || s.tapped;
             if s.audible != audible {
                 let info = s.info.as_ref();
                 if info.is_none_or(|i| i.audio && i.video.is_some()) {
