@@ -10,7 +10,7 @@
 use super::asking::Question;
 use super::*;
 use cs_api::DialogKind;
-use cs_net::http::{Headers, Response};
+use cs_net::http::Response;
 use cs_paint::PaintOptions;
 
 use crate::csp::{may_be_framed, Csp};
@@ -258,17 +258,17 @@ impl TabCore {
         })
     }
 
-    /// Whose the document at `url` is and what it may do. `headers` are
-    /// those it came with; without any (`about:`, `data:`, `blob:`) it has
-    /// the policies of the page `from`, which made it.
+    /// Whose the document at `url` is and what it may do. `r` is the
+    /// response it came in; without policies there (`about:`, `data:`,
+    /// `blob:`) it has those of the page `from`, which made it.
     pub(super) fn init_for(
         &self,
         url: &Url,
         from: Option<&Initiator>,
-        headers: Option<&Headers>,
+        r: Option<&Response>,
     ) -> DocInit {
         let mut init = DocInit::of(url);
-        init.csp = headers.map(Csp::from_headers).unwrap_or_default();
+        init.csp = r.map(|r| Csp::from_headers(&r.headers)).unwrap_or_default();
         if !self.is_framed() {
             init.sandbox = init.csp.sandbox();
         } else {
@@ -291,6 +291,10 @@ impl TabCore {
             }
             init.sandbox = self.frames.sandbox.and(init.csp.sandbox());
         }
+        if let Some(r) = r.filter(|_| !matches!(url.scheme.as_str(), "data" | "blob")) {
+            init.origin.space = r.space;
+        }
+        init.origin.reads_files = self.shared.opts.file_access;
         if !init.sandbox.same_origin {
             init.origin = init.origin.into_opaque();
         }
@@ -304,11 +308,12 @@ impl TabCore {
 
     /// The request of a frame's navigation: made by, and cached for, the
     /// pages around it.
-    pub(super) fn frame_request(&self, req: &mut Request) {
+    pub(super) fn frame_request(&self, req: &mut Request, from: Option<&Initiator>) {
         let around = self.frames.tree.borrow().around(self.frames.win);
         if let Some(o) = around.first() {
+            o.sign(req);
             req.partition = Some(o.framed(&req.url).partition());
-            req.first_party = Some(o.first_party.clone());
+            req.from = from.map(|f| f.origin.space).min(req.from).or(req.from);
         }
     }
 
@@ -1004,7 +1009,7 @@ impl TabCore {
         if let Err(why) = ok {
             return self.log(cs_api::LogLevel::Error, why);
         }
-        if !self.page_may_open(url) {
+        if !self.page_may_open(url, to == TOP) {
             return;
         }
         let m = Mail::Navigate {

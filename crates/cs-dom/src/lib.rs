@@ -86,7 +86,11 @@ pub struct Document {
     pub structure: u64,
     /// Incremented when text may have made an element `:empty`, or not.
     pub empties: u64,
+    /// Quirks mode: the page has no doctype, or one from before the
+    /// standards.
     pub quirks: bool,
+    /// Limited-quirks mode ("almost standards"): only the line height quirk.
+    pub limited_quirks: bool,
     /// Whether the parser ran with scripting enabled (the `noscript`
     /// serialization rule depends on it).
     pub scripting: bool,
@@ -145,6 +149,7 @@ impl Document {
             structure: 0,
             empties: 0,
             quirks: false,
+            limited_quirks: false,
             scripting: false,
             values: HashMap::new(),
             checked: HashMap::new(),

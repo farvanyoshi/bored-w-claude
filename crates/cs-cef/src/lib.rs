@@ -41,6 +41,8 @@ pub use engine::{CefEngine, CefOptions};
 pub use install::{download_size, install, installed, Progress};
 pub use loader::load;
 pub use sandbox::check as check_sandbox;
+#[cfg(target_os = "linux")]
+pub use sandbox::needs_helper;
 
 /// If this process is a Chromium subprocess (renderer, GPU, utility...),
 /// run it to completion and return its exit code. Returns `None` in the

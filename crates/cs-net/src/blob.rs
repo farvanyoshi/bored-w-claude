@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::http::{ErrorKind, Headers, NetError, Response};
+use crate::space::Space;
 use crate::url::Url;
 
 /// How long a revoked URL still loads what was asked for before
@@ -80,6 +81,7 @@ impl Blobs {
             headers,
             body: bytes.to_vec(),
             redirected: false,
+            space: Space::Public,
         })
     }
 }

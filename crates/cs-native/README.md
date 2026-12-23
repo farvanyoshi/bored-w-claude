@@ -19,7 +19,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/tab/frames.rs` | the frames of a page, each a `TabCore` of its own: loading, size and place, drawing, input, focus, messages, find and hints |
 | `src/tab/asking.rs`, `src/js/asking.rs`, `src/js/asking.js` | questions to the user: script dialogs, permissions, files, sign-in (see below); the script part is set up when a page first uses it |
 | `src/frame.rs` | `Tree`, what the windows of a tab know of each other: origins, policies, names, who may navigate whom, messages, message ports, clicks, and the limits on all of it |
-| `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; `frame-src`, `frame-ancestors` and `sandbox` of a Content-Security-Policy, and `X-Frame-Options` |
+| `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; its Content-Security-Policy (header and `<meta>`; not `style=` attributes, `media-src`, `worker-src`, Trusted Types or reports), `integrity`, and `X-Frame-Options` |
 | `src/textruns.rs` | text mode (terminals without graphics): the cell-grid fonts, the runs of the last paint, room between table cells |
 | `src/anim.rs` | animated GIF/WebP: frame budget, loop counts, per-URL `Player`s, `FrameClock` |
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |
@@ -43,6 +43,8 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/frames.rs`, `src/js/frames.js` | `postMessage`, `MessageChannel`, `structuredClone`, and the `window` of another frame; compiled together with `dom.js` |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
+| `src/idb.rs` | the IndexedDB store: databases per origin, ordered keys, indexes, undo on abort, the 50 MiB quota, one file per origin |
+| `src/js/idb.js`, `idb.rs` | the `indexedDB` API (key and value encoding, transactions, cursors, upgrades) and the native behind it |
 | `src/tests.rs`, `src/tests/components.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
 | `src/tests/asking.rs` | questions to the user, and that pages can't answer, repeat or fake them |
@@ -188,6 +190,7 @@ like every node, so scripts that make many should reuse them or use
 | `<a download>` at once | 10 | `tab.rs` `MAX_DOWNLOADS` |
 | a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |
 | `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |
+| IndexedDB per origin | 50 MiB, 64 databases | `idb.rs` `QUOTA`, `MAX_DATABASES` |
 | a canvas | 32767 pixels a side, 32 Mpx; past them it stays blank | `js/canvas/mod.rs` `MAX_SIDE`, `MAX_PIXELS` |
 | all bitmaps of a page (canvases, `ImageBitmap`s, patterns) | 256 MiB | `js/canvas/mod.rs` `MAX_PAGE_BYTES` |
 | a canvas path / its stroke | 1 M segments / 512 K points | `js/canvas/path.rs` |

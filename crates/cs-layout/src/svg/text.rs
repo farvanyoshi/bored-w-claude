@@ -18,7 +18,7 @@ use std::sync::Arc;
 use cs_css::style::TextAnchor;
 use cs_css::{ComputedStyle, StyleMap};
 use cs_dom::{Document, Namespace, NodeData, NodeId};
-use cs_font::{FontDb, FontSpec};
+use cs_font::FontDb;
 
 use super::path::{self, Seg, Subpath};
 use super::{length, reinherit};
@@ -307,26 +307,24 @@ pub fn layout(
         let s = &st[first.style];
         let text: String = chars[i..j].iter().map(|c| c.c).collect();
         let size = s.font_size as f64;
-        let spec = FontSpec {
-            families: (*s.font_family).clone(),
-            size: s.font_size,
-            weight: s.font_weight,
-            italic: s.italic,
-        };
+        let spec = crate::font_spec(s);
         let run = fonts.shape(&text, &spec);
         let ls = s.letter_spacing as f64;
         let ws = s.word_spacing as f64;
         let mut extra = 0.0;
-        for g in &run.glyphs {
+        for (k, g) in run.glyphs.iter().enumerate() {
             glyphs.push(G {
                 style: first.style,
                 face: g.face,
                 gid: g.gid,
-                x: px + g.x as f64 + extra,
-                y: py,
+                x: px + (g.x + g.offset.0) as f64 + extra,
+                y: py + g.offset.1 as f64,
                 size,
                 slant: if g.synth.italic { 0.2 } else { 0.0 },
             });
+            if !run.ends_cluster(k) {
+                continue;
+            }
             extra += ls;
             if text[g.cluster..].starts_with(' ') {
                 extra += ws;

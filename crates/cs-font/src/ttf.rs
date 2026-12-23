@@ -5,10 +5,12 @@
 //! Every read is bounds-checked: malformed fonts yield `None`, not panics.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::bytes::{i16_at, u16_at, u32_at, u8_at};
 use crate::cff::Cff;
+use crate::shape::Shaping;
 use crate::variation::{self, Axis};
 
 /// Points, plus components of composites, that one glyph may have. Real
@@ -69,6 +71,7 @@ pub struct Font {
     long_loca: bool,
     cmap: Option<Cmap>,
     kern: Arc<HashMap<(u16, u16), i16>>,
+    pub(crate) shaping: Shaping,
     pub family: String,
     pub subfamily: String,
     pub weight: u16,
@@ -254,6 +257,7 @@ impl Font {
             max_char_width: i16_at(d, head + 40)? as i32 - i16_at(d, head + 36)? as i32,
             cmap: None,
             kern: Arc::default(),
+            shaping: Shaping::default(),
             family: String::new(),
             subfamily: String::new(),
             weight: 400,
@@ -338,6 +342,7 @@ impl Font {
     pub fn instance(&self, settings: &[([u8; 4], f32)]) -> Font {
         let mut f = self.clone();
         f.coords = variation::normalize(&self.axes, self.table(b"avar"), settings);
+        f.shaping = self.shaping.instance();
         f
     }
 
@@ -370,6 +375,23 @@ impl Font {
     fn table(&self, tag: &[u8; 4]) -> Option<&[u8]> {
         let &(o, l) = self.tables.get(tag)?;
         self.data.get(o..o + l)
+    }
+
+    pub(crate) fn table_range(&self, tag: &[u8; 4]) -> Option<Range<usize>> {
+        let &(o, l) = self.tables.get(tag)?;
+        Some(o..o + l)
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub(crate) fn coords(&self) -> &[f32] {
+        &self.coords
+    }
+
+    pub(crate) fn has_kerning(&self) -> bool {
+        !self.kern.is_empty()
     }
 
     fn find_cmap(&self) -> Option<Cmap> {

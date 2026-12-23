@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<title>clip-path shapes and gradient masks</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  body { margin: 0; }
+  .c { position: absolute; width: 100px; height: 80px; box-sizing: border-box;
+       border: 8px solid #333; padding: 6px;
+       background: linear-gradient(135deg, #e33, #33e); }
+  .m { position: absolute; width: 160px; height: 100px; background: #070; }
+  .m i { display: block; width: 60px; height: 40px; margin: 30px; background: #fb0; }
+</style>
+<div class="c" style="left:20px;top:20px;clip-path:inset(10px 20px)"></div>
+<div class="c" style="left:140px;top:20px;clip-path:inset(5% 10% round 20px)"></div>
+<div class="c" style="left:260px;top:20px;clip-path:circle(40%)"></div>
+<div class="c" style="left:380px;top:20px;clip-path:circle(closest-side at 30% 50%)"></div>
+<div class="c" style="left:500px;top:20px;clip-path:ellipse(45% 30% at 50% 50%)"></div>
+<div class="c" style="left:620px;top:20px;clip-path:polygon(50% 0,100% 100%,0 100%)"></div>
+<div class="c" style="left:20px;top:120px;clip-path:polygon(evenodd,50% 0,80% 100%,0 35%,100% 35%,20% 100%)"></div>
+<div class="c" style="left:140px;top:120px;clip-path:path('M10 40 C10 0 90 0 90 40 S50 80 10 40Z')"></div>
+<div class="c" style="left:260px;top:120px;clip-path:content-box"></div>
+<div class="c" style="left:380px;top:120px;border-radius:30px;clip-path:padding-box"></div>
+<div class="c" style="left:500px;top:120px;clip-path:circle(60px) content-box"></div>
+<div class="c" style="left:620px;top:120px;clip-path:rect(10px 80px 60px 5px)"></div>
+<div class="m" style="left:20px;top:240px;mask-image:linear-gradient(90deg,#000,transparent)"><i></i></div>
+<div class="m" style="left:200px;top:240px;-webkit-mask-image:linear-gradient(to bottom,black 40%,transparent 90%)"><i></i></div>
+<div class="m" style="left:380px;top:240px;mask:radial-gradient(circle,#000 30px,transparent 70px)"><i></i></div>
+<div class="m" style="left:560px;top:240px;mask-image:conic-gradient(#000,rgba(0,0,0,.2))"><i></i></div>
+<div class="m" style="left:20px;top:360px;transform:rotate(10deg);clip-path:ellipse(50% 40%)"><i></i></div>
+<div class="m" style="left:230px;top:360px;transform:rotate(-8deg);filter:grayscale(1)"><i></i></div>
+<div class="m" style="left:440px;top:360px;opacity:.6;clip-path:circle(50px)"><i></i></div>
+<div class="m" style="left:620px;top:360px;clip-path:inset(50%)">hidden</div>
+<div style="position:absolute;left:20px;top:490px;width:200px;height:60px;clip-path:inset(0 round 30px)">
+  <div style="width:300px;height:100px;background:#909"></div>
+</div>

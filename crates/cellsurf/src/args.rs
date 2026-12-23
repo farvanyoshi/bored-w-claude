@@ -34,6 +34,7 @@ pub struct Args {
     pub no_sandbox: bool,
     /// From the config file.
     pub location: Option<(f64, f64)>,
+    pub file_access: bool,
 }
 
 pub const USAGE: &str = "\
@@ -57,7 +58,9 @@ usage: cellsurf [OPTIONS] [URL]
   --no-js                    don't run page JavaScript (native engine)
   --install-chromium         download the Chromium engine now and exit (it is
                              otherwise downloaded when it is first used)
-  --no-sandbox               run Chromium unconfined (only for pages you trust)
+  --no-sandbox               run unconfined (only for pages you trust)
+  --file-access              let pages opened from disk read the files next to them
+                             (native engine; for developing one)
   --headless / --no-headless force/forbid Chromium's headless display mode
   --dump-png FILE            render URL headlessly to a PNG and exit
   --dump-console FILE        also (or only) write its console messages, one per line
@@ -108,6 +111,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         install_chromium: false,
         no_sandbox: false,
         location: None,
+        file_access: false,
     };
     let mut it = argv.peekable();
     while let Some(arg) = it.next() {
@@ -163,6 +167,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--install-chromium" => a.install_chromium = true,
             "--no-js" => a.no_js = true,
             "--no-sandbox" => a.no_sandbox = true,
+            "--file-access" => a.file_access = true,
             "--profile" => a.profile = Some(val("--profile")?),
             "--headless" => a.headless = Some(true),
             "--no-headless" => a.headless = Some(false),

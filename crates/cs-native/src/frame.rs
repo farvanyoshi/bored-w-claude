@@ -15,7 +15,7 @@ use cs_dom::NodeId;
 use cs_net::url::Url;
 
 use crate::cors;
-use crate::csp::Csp;
+use crate::csp::{Csp, Use};
 use crate::origin::{Origin, Sandbox};
 
 pub(crate) type WinId = u32;
@@ -301,6 +301,12 @@ impl Tree {
         }
     }
 
+    pub fn set_csp(&mut self, id: WinId, csp: &Csp) {
+        if let Some(w) = self.windows.get_mut(&id) {
+            w.csp = csp.clone();
+        }
+    }
+
     pub fn set_url(&mut self, id: WinId, url: &Url) {
         if let Some(w) = self.windows.get_mut(&id) {
             w.url = url.clone();
@@ -436,11 +442,7 @@ impl Tree {
         } else {
             cors::may_load(&p.origin, url)?;
         }
-        if !p.csp.allows_frame(&p.origin, url, redirected) {
-            return Err(format!(
-                "Refused to frame '{url}' because it violates the page's Content Security Policy."
-            ));
-        }
+        p.csp.allows(Use::Frame, &p.origin, url, redirected)?;
         // a page may show itself once (some do, with another purpose)
         let bare = url.without_fragment();
         let same = |w: &Window| w.url.without_fragment() == bare;

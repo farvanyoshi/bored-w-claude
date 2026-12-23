@@ -9,7 +9,6 @@
 /// Why pages can't be confined here, and what to do about it.
 #[cfg(target_os = "linux")]
 pub fn check() -> Result<(), String> {
-    use std::path::Path;
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         return Err(
@@ -22,13 +21,7 @@ pub fn check() -> Result<(), String> {
     if namespaces_work() {
         return Ok(());
     }
-    const VAR: &str = "CHROME_DEVEL_SANDBOX"; // where Chromium looks for it
-    let dir = std::env::current_exe().ok();
-    let dir = dir
-        .as_deref()
-        .and_then(Path::parent)
-        .unwrap_or(Path::new("/"));
-    let helper = std::env::var_os(VAR).map_or_else(|| dir.join("chrome-sandbox"), Into::into);
+    let helper = helper();
     if is_helper(&helper) {
         std::env::set_var(VAR, &helper);
         return Ok(());
@@ -44,6 +37,25 @@ pub fn check() -> Result<(), String> {
          confine web pages.{fix} You can also use the native engine (--engine native). \
          --no-sandbox runs Chromium unconfined: only for pages you trust."
     ))
+}
+
+/// Where Chromium looks for the helper.
+#[cfg(target_os = "linux")]
+const VAR: &str = "CHROME_DEVEL_SANDBOX";
+
+#[cfg(target_os = "linux")]
+fn helper() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os(VAR) {
+        return p.into();
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.with_file_name("chrome-sandbox")
+}
+
+/// Can pages be confined only with the setuid helper?
+#[cfg(target_os = "linux")]
+pub fn needs_helper() -> bool {
+    is_helper(&helper()) && !namespaces_work()
 }
 
 /// Does Ubuntu (23.10 and later) keep programs it doesn't know from using

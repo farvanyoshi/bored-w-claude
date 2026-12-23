@@ -7,10 +7,13 @@
 //! * [`hpack`]: HTTP/2's header compression
 //! * [`cache`]: the HTTP cache (in memory)
 //! * [`cookies`]: cookie jar (RFC 6265bis subset), saved between runs
+//! * [`psl`]: which part of a host name belongs to one owner
+//! * [`hsts`]: hosts to be spoken to over https only
 //! * [`site`]: which URLs belong to one site (`SameSite` cookies)
 //! * [`charset`]: UTF-8 / UTF-16 / windows-1252 / ISO-8859-15 decoding and
 //!   sniffing
 //! * [`fetch`]: background worker pool
+//! * [`space`]: the internet, the local network and this computer kept apart
 //! * [`stream`]: responses whose body is read as it arrives
 //! * [`blob`]: what `blob:` URLs stand for
 //! * [`download`]: naming and writing downloaded files
@@ -28,15 +31,20 @@ pub mod download;
 pub mod fetch;
 mod h2;
 pub mod hpack;
+pub mod hsts;
 pub mod http;
+pub mod mime;
 pub mod proxy;
+pub mod psl;
 pub mod site;
+pub mod space;
 pub mod stream;
 pub mod tls;
 pub mod url;
 
 pub use cache::CacheMode;
 pub use http::{Client, Headers, NetError, Request, Response};
+pub use space::Space;
 pub use url::Url;
 
 /// Lock `m` even if a thread panicked while it held the lock. What these

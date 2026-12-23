@@ -1,0 +1,418 @@
+//! From characters to positioned glyphs of one font: which features a
+//! script gets ([`Plan`]), and applying them.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::normalize::{normalize, Char};
+use crate::otl::{self, Applier, Glyph, Position, Step, Tables, Tag, GLOBAL};
+use crate::ttf::Font;
+use crate::ucd::SCRIPTS;
+use crate::unicode::{self, Script};
+
+/// Longer texts are shaped in parts: some of the work is quadratic.
+pub(crate) const MAX_PART: usize = 2048;
+/// Plans kept for a font.
+const MAX_PLANS: usize = 64;
+
+/// The layout tables of a font and the plans made from them.
+#[derive(Clone, Default)]
+pub(crate) struct Shaping {
+    tables: Arc<OnceLock<Tables>>,
+    plans: Arc<Mutex<Vec<(PlanKey, Arc<Plan>)>>>,
+}
+
+impl Shaping {
+    /// For another instance of the same variable font.
+    pub fn instance(&self) -> Shaping {
+        Shaping {
+            tables: self.tables.clone(),
+            plans: Arc::default(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct PlanKey {
+    script: Script,
+    rtl: bool,
+    features: Vec<(Tag, u16)>,
+}
+
+// Mask bits of features that only some glyphs get: those of fractions.
+const FRAC: u32 = 1 << 1;
+const NUMR: u32 = 1 << 2;
+const DNOM: u32 = 1 << 3;
+
+/// A feature to apply.
+struct Request {
+    tag: Tag,
+    /// Which pass of substitutions it belongs to.
+    stage: usize,
+    /// Only glyphs with this bit get it.
+    mask: u32,
+    value: u16,
+    manual_joiners: bool,
+}
+
+/// The lookups that shape a script's text, in order.
+pub(crate) struct Plan {
+    gsub: Vec<Vec<Step>>,
+    gpos: Vec<Step>,
+    /// Use the `kern` table: `GPOS` has no kerning.
+    kern: bool,
+}
+
+fn global(tag: &Tag, stage: usize) -> Request {
+    Request {
+        tag: *tag,
+        stage,
+        mask: GLOBAL,
+        value: 1,
+        manual_joiners: false,
+    }
+}
+
+/// The script tags that a font may use for `script`, best first.
+fn script_tags(script: Script) -> Vec<Tag> {
+    let iso = SCRIPTS[script as usize];
+    vec![match &iso {
+        b"zyyy" | b"zinh" => *b"DFLT",
+        b"hira" => *b"kana",
+        b"laoo" => *b"lao ",
+        b"nkoo" => *b"nko ",
+        b"vaii" => *b"vai ",
+        b"yiii" => *b"yi  ",
+        _ => iso,
+    }]
+}
+
+impl Plan {
+    fn new(font: &Font, key: &PlanKey) -> Plan {
+        let mut requests = vec![global(b"rvrn", 0)];
+        let direction: [&Tag; 2] = if key.rtl {
+            [b"rtla", b"rtlm"]
+        } else {
+            [b"ltra", b"ltrm"]
+        };
+        requests.extend(direction.map(|t| global(t, 1)));
+        for (tag, mask) in [(b"frac", FRAC), (b"numr", NUMR), (b"dnom", DNOM)] {
+            requests.push(Request {
+                mask,
+                ..global(tag, 1)
+            });
+        }
+        for t in [
+            b"abvm", b"blwm", b"ccmp", b"locl", b"mark", b"mkmk", b"rlig",
+        ] {
+            requests.push(global(t, 1));
+        }
+        for t in [
+            b"calt", b"clig", b"curs", b"dist", b"kern", b"liga", b"rclt",
+        ] {
+            requests.push(global(t, 1));
+        }
+        for &(tag, value) in &key.features {
+            match requests.iter().position(|r| r.tag == tag) {
+                Some(i) if value == 0 => {
+                    requests.remove(i);
+                }
+                Some(i) => (requests[i].value, requests[i].mask) = (value, GLOBAL),
+                None if value == 0 => {}
+                None => requests.push(Request {
+                    value,
+                    ..global(&tag, 1)
+                }),
+            }
+        }
+        let (d, tables) = (font.bytes(), font.layout_tables());
+        let scripts = script_tags(key.script);
+        let coords = font.coords();
+        let mut gsub = Vec::new();
+        if let Some(layout) = &tables.gsub {
+            let (langsys, _) = layout.find_script(d, &scripts, None);
+            let last = requests.iter().map(|r| r.stage).max().unwrap_or(0);
+            for stage in 0..=last {
+                let of_stage = requests.iter().filter(|r| r.stage == stage);
+                let find = |tag: Option<&Tag>, out: &mut Vec<u16>| {
+                    layout.feature(d, langsys, tag, coords, out)
+                };
+                gsub.push(steps(of_stage, stage == 0, find));
+            }
+        }
+        let mut gpos = Vec::new();
+        let mut kerns = false;
+        if let Some(layout) = &tables.gpos {
+            let (langsys, _) = layout.find_script(d, &scripts, None);
+            let find = |tag: Option<&Tag>, out: &mut Vec<u16>| {
+                layout.feature(d, langsys, tag, coords, out)
+            };
+            gpos = steps(requests.iter(), true, find);
+            kerns = layout.feature(d, langsys, Some(b"kern"), coords, &mut Vec::new());
+        }
+        Plan {
+            gsub,
+            gpos,
+            kern: !kerns && requests.iter().any(|r| &r.tag == b"kern"),
+        }
+    }
+}
+
+/// The lookups of some features, each once, in the font's order.
+fn steps<'a>(
+    requests: impl Iterator<Item = &'a Request>,
+    required: bool,
+    find: impl Fn(Option<&Tag>, &mut Vec<u16>) -> bool,
+) -> Vec<Step> {
+    let mut steps: BTreeMap<u16, Step> = BTreeMap::new();
+    let mut found = Vec::new();
+    // the feature that a script cannot do without has no name to ask for
+    let always = global(b"    ", 0);
+    let named = requests.map(|r| (r, true));
+    for (r, named) in required
+        .then_some((&always, false))
+        .into_iter()
+        .chain(named)
+    {
+        found.clear();
+        find(named.then_some(&r.tag), &mut found);
+        for &lookup in &found {
+            let step = Step {
+                lookup,
+                mask: r.mask,
+                value: r.value,
+                manual_zwnj: r.manual_joiners,
+                manual_zwj: r.manual_joiners,
+                per_syllable: false,
+            };
+            steps
+                .entry(lookup)
+                .and_modify(|s| {
+                    s.mask |= step.mask;
+                    s.value = step.value;
+                    s.manual_zwnj &= step.manual_zwnj;
+                    s.manual_zwj &= step.manual_zwj;
+                })
+                .or_insert(step);
+        }
+    }
+    steps.into_values().collect()
+}
+
+impl Font {
+    /// The font's layout tables, read at first use.
+    fn layout_tables(&self) -> &Tables {
+        self.shaping
+            .tables
+            .get_or_init(|| Tables::read(self.bytes(), |t| self.table_range(t)))
+    }
+
+    fn plan(&self, script: Script, rtl: bool, features: &[(Tag, u16)]) -> Arc<Plan> {
+        let same = |k: &PlanKey| k.script == script && k.rtl == rtl && k.features == features;
+        let mut plans = self.shaping.plans.lock().unwrap();
+        if let Some((_, p)) = plans.iter().find(|(k, _)| same(k)) {
+            return p.clone();
+        }
+        let key = PlanKey {
+            script,
+            rtl,
+            features: features.to_vec(),
+        };
+        let plan = Arc::new(Plan::new(self, &key));
+        if plans.len() >= MAX_PLANS {
+            plans.clear();
+        }
+        plans.push((key, plan.clone()));
+        plan
+    }
+
+    /// The glyphs for `text`, of one script in its order, and where they go.
+    /// Each character comes with its byte offset and its usual glyph. At most [`MAX_PART`] characters.
+    pub(crate) fn shape(
+        &self,
+        text: &[Char],
+        script: Script,
+        rtl: bool,
+        features: &[(Tag, u16)],
+    ) -> (Vec<Glyph>, Vec<Position>) {
+        let plan = self.plan(script, rtl, features);
+        let (d, tables) = (self.bytes(), self.layout_tables());
+        let gdef = &tables.gdef;
+        let normal = normalize(self, text, false, |_, _| true);
+        let text = normal.as_deref().unwrap_or(text);
+        let mut buf: Vec<Glyph> = Vec::with_capacity(text.len());
+        for &(cluster, ch, gid) in text {
+            let mut kind = 0;
+            if unicode::is_ignorable(ch) {
+                kind = otl::IGNORABLE;
+                kind |= match ch {
+                    '\u{200C}' => otl::ZWNJ,
+                    '\u{200D}' => otl::ZWJ,
+                    '\u{34F}' | '\u{180B}'..='\u{180F}' | '\u{E0020}'..='\u{E007F}' => otl::HIDDEN,
+                    _ => 0,
+                };
+            }
+            let (props, mark_class) = match gdef.classes {
+                0 if kind == 0 && unicode::is_nonspacing(ch) => (otl::MARK, 0),
+                0 => (otl::BASE, 0),
+                _ => gdef.props(d, gid),
+            };
+            buf.push(Glyph {
+                gid,
+                ch,
+                cluster,
+                mask: GLOBAL,
+                props,
+                mark_class,
+                kind,
+                ..Glyph::default()
+            });
+        }
+        mask_fractions(&mut buf, rtl);
+        let mut ops = otl::budget(buf.len());
+        let mut pos = Vec::new();
+        if let Some(layout) = &tables.gsub {
+            for stage in &plan.gsub {
+                Applier::new(
+                    d,
+                    layout,
+                    gdef,
+                    self.coords(),
+                    rtl,
+                    &mut buf,
+                    &mut pos,
+                    &mut ops,
+                )
+                .run(stage);
+            }
+        }
+        pos.extend(buf.iter().map(|g| Position {
+            advance: self.advance(g.gid) as i32,
+            ..Position::default()
+        }));
+        if buf.is_empty() {
+            return (buf, pos);
+        }
+        let mut ops = otl::budget(buf.len());
+        if let Some(layout) = &tables.gpos {
+            Applier::new(
+                d,
+                layout,
+                gdef,
+                self.coords(),
+                rtl,
+                &mut buf,
+                &mut pos,
+                &mut ops,
+            )
+            .run(&plan.gpos);
+        }
+        if plan.kern && self.has_kerning() {
+            self.kern_pairs(&buf, &mut pos);
+        }
+        for (g, p) in buf.iter_mut().zip(&mut pos) {
+            let hidden = g.kind & otl::IGNORABLE != 0 && g.props & otl::SUBSTITUTED == 0;
+            if g.is_mark() || hidden {
+                // a font without mark positions overlaps marks by itself
+                if !rtl && !hidden && tables.gpos.is_none() {
+                    p.x -= p.advance;
+                }
+                p.advance = 0;
+            }
+            if hidden {
+                g.gid = u16::MAX; // no glyph: draws nothing
+            }
+        }
+        otl::finish(&mut pos, rtl);
+        (buf, pos)
+    }
+
+    /// Kerning from the `kern` table.
+    fn kern_pairs(&self, buf: &[Glyph], pos: &mut [Position]) {
+        let mut bases = (0..buf.len()).filter(|&i| !buf[i].is_mark());
+        let Some(mut a) = bases.next() else { return };
+        for b in bases {
+            let k = self.kerning(buf[a].gid, buf[b].gid) as i32;
+            let half = k >> 1;
+            pos[a].advance += half;
+            pos[b].advance += k - half;
+            pos[b].x += k - half;
+            a = b;
+        }
+    }
+}
+
+/// Digits around a fraction slash make a fraction.
+fn mask_fractions(buf: &mut [Glyph], rtl: bool) {
+    let mut from = 0;
+    while let Some(i) = buf[from..].iter().position(|g| g.ch == '\u{2044}') {
+        let slash = from + i;
+        let digit = |g: &&mut Glyph| g.ch.is_numeric();
+        let (before, after) = buf.split_at_mut(slash);
+        let (first, second) = if rtl { (DNOM, NUMR) } else { (NUMR, DNOM) };
+        for g in before[from..].iter_mut().rev().take_while(digit) {
+            g.mask |= FRAC | first;
+        }
+        after[0].mask |= FRAC;
+        let mut n = 0;
+        for g in after[1..].iter_mut().take_while(digit) {
+            g.mask |= FRAC | second;
+            n += 1;
+        }
+        from = slash + 1 + n;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write;
+
+    /// Shaping gives what HarfBuzz gave (`tools/gen_shaping.py`).
+    /// `SHAPING_TSV` names another file of expectations to check.
+    #[test]
+    fn shapes_like_harfbuzz() {
+        let fonts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden/fonts/");
+        let more = std::env::var("SHAPING_TSV").ok();
+        let file = more.unwrap_or(format!("{fonts}shaping.tsv"));
+        let mut loaded = std::collections::HashMap::new();
+        let (mut checked, mut wrong) = (0, 0);
+        for line in std::fs::read_to_string(file).unwrap().lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let font = loaded.entry(f[0].to_string()).or_insert_with(|| {
+                let path = std::path::Path::new(fonts).join(f[0]);
+                let data = crate::woff::unpack(std::fs::read(path).unwrap()).unwrap();
+                Font::parse(data.into(), 0).unwrap()
+            });
+            let tag = |s: &str| -> Tag { s.as_bytes().try_into().unwrap() };
+            let script = SCRIPTS.iter().position(|s| *s == tag(f[1])).unwrap() as Script;
+            let features: Vec<(Tag, u16)> = (f[3].split(',').filter(|s| !s.is_empty()))
+                .map(|s| (tag(&s[..4]), s[5..].parse().unwrap()))
+                .collect();
+            let (mut text, mut cluster, mut prev) = (Vec::new(), 0, None);
+            for (i, c) in f[4].char_indices() {
+                if !unicode::continues(prev, c) {
+                    cluster = i as u32;
+                }
+                prev = Some(c);
+                text.push((cluster, c, font.glyph_index(c)));
+            }
+            let (glyphs, places) = font.shape(&text, script, f[2] == "rtl", &features);
+            let mut got = String::new();
+            for (g, p) in glyphs.iter().zip(&places) {
+                if g.gid != u16::MAX {
+                    let at = (g.gid, g.cluster, p.advance, p.x, p.y);
+                    let _ = write!(got, "{}={}+{}@{},{} ", at.0, at.1, at.2, at.3, at.4);
+                }
+            }
+            checked += 1;
+            if got.trim_end() != f[5] {
+                wrong += 1;
+                if wrong <= 20 {
+                    eprintln!("{} {} {}\n  got  {got}\n  want {}", f[0], f[1], f[4], f[5]);
+                }
+            }
+        }
+        assert!(checked > 0 && wrong == 0, "{wrong} of {checked} differ");
+    }
+}
