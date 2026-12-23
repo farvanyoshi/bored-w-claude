@@ -1293,7 +1293,7 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 /// cleared and the main screen back.
 /// (Under a terminal with SGR-Pixels mouse, as both harness profiles are.)
 /// (The DA1 query at the end is answered once the terminal has done it all.)
-const RESTORE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l\x1b]22;default\x1b\\\x1b[23;2t\x1b[0m\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l\x1b[c";
+const RESTORE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1004l\x1b]22;default\x1b\\\x1b[23;2t\x1b[0m\x1b[8h\x1b[?7h\x1b[?25h\x1b[2J\x1b[?1049l\x1b[c";
 
 /// The demo, forced to iTerm2 inline images (PNG tiles placed by cell):
 /// colours are exact, so the box's border shows unchanged after a click.

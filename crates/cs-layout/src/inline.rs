@@ -1424,7 +1424,11 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         self.open = next_open.unwrap_or(cont);
         if s.text_overflow_ellipsis
             && s.overflow_x != Overflow::Visible
-            && line_end > self.right + 0.01
+            && if s.rtl {
+                indent < -0.01
+            } else {
+                line_end > self.right + 0.01
+            }
         {
             let all = 0..line_frags.len();
             ellipsis::end_line(
