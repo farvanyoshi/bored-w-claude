@@ -60,7 +60,10 @@ impl CefEngine {
         }
         crate::load(&opts.chromium_dir)?;
         #[cfg(target_os = "macos")]
-        crate::macos::set_up_application();
+        {
+            crate::macos::set_main_bundle(&opts.chromium_dir)?;
+            crate::macos::set_up_application();
+        }
         use std::os::unix::fs::DirBuilderExt;
         let mut private = std::fs::DirBuilder::new();
         let _ = private
@@ -110,9 +113,6 @@ impl CefEngine {
             framework_dir_path: CefString::from(
                 format!("{chromium}/Chromium Embedded Framework.framework").as_str(),
             ),
-            // what confined processes may read
-            #[cfg(target_os = "macos")]
-            main_bundle_path: CefString::from(chromium.as_str()),
             ..Default::default()
         };
         let args = cef::args::Args::new();

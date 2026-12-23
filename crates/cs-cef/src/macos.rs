@@ -4,7 +4,8 @@
 
 use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
 
 type Id = *mut c_void;
 type Sel = *const c_void;
@@ -17,6 +18,13 @@ extern "C" {
     fn objc_registerClassPair(class: Id);
     fn class_addMethod(class: Id, name: Sel, f: *const c_void, types: *const c_char) -> i8;
     fn class_addProtocol(class: Id, protocol: Id) -> i8;
+    fn class_replaceMethod(
+        class: Id,
+        name: Sel,
+        f: *const c_void,
+        types: *const c_char,
+    ) -> *const c_void;
+    fn object_getClass(object: Id) -> Id;
     fn sel_registerName(name: *const c_char) -> Sel;
     fn objc_msgSend();
 }
@@ -77,6 +85,49 @@ pub fn set_up_application() {
         let policy: extern "C" fn(Id, Sel, c_long) -> c_int = std::mem::transmute(send);
         policy(app, sel(c"setActivationPolicy:"), 2);
     }
+}
+
+static BUNDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+
+extern "C" fn main_bundle(_: Id, _: Sel) -> Id {
+    BUNDLE.load(Relaxed)
+}
+
+/// Make `dir`, where Chromium's files are, the program's bundle
+/// (`NSBundle.mainBundle`): Chromium lets its confined processes read that,
+/// and has no setting for it. By itself it would be the directory cellsurf
+/// is in. Chromium must be loaded: it brings in Foundation.
+pub fn set_main_bundle(dir: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = CString::new(dir.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: `objc_msgSend` is called with the signatures of
+    // +stringWithUTF8String:, +bundleWithPath: and -retain, and the new
+    // +mainBundle has the signature of the old one.
+    unsafe {
+        let sel = |s: &CStr| sel_registerName(s.as_ptr());
+        let class = objc_getClass(c"NSBundle".as_ptr());
+        let send = objc_msgSend as unsafe extern "C" fn();
+        let string: extern "C" fn(Id, Sel, *const c_char) -> Id = std::mem::transmute(send);
+        let with: extern "C" fn(Id, Sel, Id) -> Id = std::mem::transmute(send);
+        let retain: extern "C" fn(Id, Sel) -> Id = std::mem::transmute(send);
+        let path = string(
+            objc_getClass(c"NSString".as_ptr()),
+            sel(c"stringWithUTF8String:"),
+            path.as_ptr(),
+        );
+        let bundle = retain(with(class, sel(c"bundleWithPath:"), path), sel(c"retain"));
+        if bundle.is_null() {
+            return Err(format!("{} is not a directory", dir.display()));
+        }
+        BUNDLE.store(bundle, Relaxed);
+        class_replaceMethod(
+            object_getClass(class),
+            sel(c"mainBundle"),
+            main_bundle as *const c_void,
+            c"@@:".as_ptr(),
+        );
+    }
+    Ok(())
 }
 
 /// Confine this helper process as the browser process says in its arguments
