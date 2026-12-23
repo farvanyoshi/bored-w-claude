@@ -4,6 +4,8 @@
 //! Pixels have five premultiplied channels: red, green, blue, alpha, and
 //! "ink", how much of the text's own colour is in the pixel.
 
+use std::borrow::Cow;
+
 use crate::bytes::{i16_at, u16_at, u32_at, u8_at};
 use crate::raster;
 use crate::ttf::{Font, Outline, Point};
@@ -99,6 +101,14 @@ impl Font {
             .any(|t| self.table_range(t).is_some())
     }
 
+    /// Part of a table of pictures, which may still be on disk.
+    fn pictures(&self, tag: &[u8; 4], at: usize, len: usize) -> Option<Cow<'_, [u8]>> {
+        match &self.on_disk {
+            Some(p) if p.tag == *tag => p.read(at, len).map(Cow::Owned),
+            _ => (self.table(tag)?.get(at..at.checked_add(len)?)).map(Cow::Borrowed),
+        }
+    }
+
     /// Glyph `gid` in colour at `size` px per em; `None` when it has none.
     pub(crate) fn color_glyph(&self, gid: u16, size: f32) -> Option<Painted> {
         let pic = self
@@ -181,12 +191,18 @@ impl Font {
 
     /// The picture for `gid` in the smallest strike that is big enough.
     fn sbix(&self, gid: u16, size: f32) -> Option<Picture> {
-        let t = self.table(b"sbix")?;
-        let strikes = (0..u32_at(t, 4)?.min(64) as usize).filter_map(|i| {
-            let s = u32_at(t, 8 + 4 * i)? as usize;
-            let ppem = u16_at(t, s)?;
-            let end = u32_at(t, s + 4 + 4 * gid as usize + 4)?;
-            (u32_at(t, s + 4 + 4 * gid as usize)? < end).then_some((ppem, s))
+        let part = |at: usize, len: usize| self.pictures(b"sbix", at, len);
+        // where a strike has a glyph
+        let place = |s: usize, g: u16| {
+            let d = part(s.checked_add(4 + 4 * g as usize)?, 8)?;
+            Some((u32_at(&d, 0)? as usize, u32_at(&d, 4)? as usize))
+        };
+        let n = u32_at(&part(4, 4)?, 0)?.min(64) as usize;
+        let strikes = (0..n).filter_map(|i| {
+            let s = u32_at(&part(8 + 4 * i, 4)?, 0)? as usize;
+            let ppem = u16_at(&part(s, 2)?, 0)?;
+            let (a, b) = place(s, gid)?;
+            (a < b).then_some((ppem, s))
         });
         let (ppem, s) = best_strike(strikes, size)?;
         let mut g = gid;
@@ -194,15 +210,14 @@ impl Font {
             if g >= self.num_glyphs {
                 return None;
             }
-            let a = s + u32_at(t, s + 4 + 4 * g as usize)? as usize;
-            let b = s + u32_at(t, s + 8 + 4 * g as usize)? as usize;
-            let d = t.get(a..b)?;
+            let (a, b) = place(s, g)?;
+            let d = part(s + a, b.checked_sub(a)?)?;
             match d.get(4..8)? {
-                b"dupe" => g = u16_at(d, 8)?,
+                b"dupe" => g = u16_at(&d, 8)?,
                 b"png " => {
                     let mut p = Picture::png(d.get(8..)?, ppem as f32)?;
-                    p.left = i16_at(d, 0)? as f32;
-                    p.top = i16_at(d, 2)? as f32 + p.h as f32;
+                    p.left = i16_at(&d, 0)? as f32;
+                    p.top = i16_at(&d, 2)? as f32 + p.h as f32;
                     return Some(p);
                 }
                 _ => return None,
@@ -212,7 +227,8 @@ impl Font {
     }
 
     fn cbdt(&self, gid: u16, size: f32) -> Option<Picture> {
-        let (loc, data) = (self.table(b"CBLC")?, self.table(b"CBDT")?);
+        let loc = self.table(b"CBLC")?;
+        let part = |at: usize, len: usize| self.pictures(b"CBDT", at, len);
         let strikes = (0..u32_at(loc, 4)?.min(64) as usize).filter_map(|i| {
             let s = 8 + 48 * i;
             let has = (u16_at(loc, s + 40)?..=u16_at(loc, s + 42)?).contains(&gid);
@@ -256,12 +272,14 @@ impl Font {
             _ => return None,
         };
         let bearing = match metrics {
-            Some(m) => (u8_at(data, m + 2)?, u8_at(data, m + 3)?),
+            Some(m) => {
+                let d = part(m + 2, 2)?;
+                (u8_at(&d, 0)?, u8_at(&d, 1)?)
+            }
             None => (u8_at(loc, sub + 14)?, u8_at(loc, sub + 15)?),
         };
-        let n = u32_at(data, at + head)? as usize;
-        let png = data.get(at + head + 4..)?.get(..n)?;
-        let mut p = Picture::png(png, ppem as f32)?;
+        let n = u32_at(&part(at + head, 4)?, 0)? as usize;
+        let mut p = Picture::png(&part(at + head + 4, n)?, ppem as f32)?;
         p.left = bearing.0 as i8 as f32;
         p.top = bearing.1 as i8 as f32;
         Some(p)

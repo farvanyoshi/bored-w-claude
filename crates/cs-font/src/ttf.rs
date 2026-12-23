@@ -5,8 +5,11 @@
 //! Every read is bounds-checked: malformed fonts yield `None`, not panics.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use crate::bytes::{i16_at, u16_at, u32_at, u8_at};
 use crate::cff::Cff;
@@ -16,6 +19,10 @@ use crate::variation::{self, Axis};
 /// Points, plus components of composites, that one glyph may have. Real
 /// glyphs stay far below; a hostile font could nest components for ever.
 const MAX_GLYPH_POINTS: usize = 100_000;
+/// A table of pictures bigger than this stays on disk.
+const MAX_PICTURES: usize = 1 << 20;
+/// The most that is read of it at once.
+const MAX_PICTURE: usize = 4 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
@@ -47,6 +54,8 @@ pub(crate) enum Cmap {
 #[derive(Clone)]
 pub struct Font {
     data: Arc<[u8]>,
+    /// Pictures left out of `data`.
+    pub(crate) on_disk: Option<Arc<OnDisk>>,
     tables: Arc<HashMap<[u8; 4], (usize, usize)>>,
     cff: Option<Arc<Cff>>,
     /// The axes of a variable font.
@@ -79,6 +88,31 @@ pub struct Font {
     pub monospace: bool,
     pub underline_position: i16,
     pub underline_thickness: i16,
+}
+
+/// A table of pictures (`CBDT` or `sbix`) that is read as needed: emoji
+/// fonts are big, 190 MB on a Mac, and pages use few of them.
+pub(crate) struct OnDisk {
+    pub tag: [u8; 4],
+    file: Mutex<File>,
+    at: u64,
+    len: usize,
+}
+
+impl OnDisk {
+    pub fn read(&self, at: usize, len: usize) -> Option<Vec<u8>> {
+        if at.checked_add(len)? > self.len || len > MAX_PICTURE {
+            return None;
+        }
+        read_at(&mut self.file.lock().unwrap(), self.at + at as u64, len)
+    }
+}
+
+pub(crate) fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
+    f.seek(SeekFrom::Start(off)).ok()?;
+    let mut v = vec![0; len];
+    f.read_exact(&mut v).ok()?;
+    Some(v)
 }
 
 impl Cmap {
@@ -204,6 +238,65 @@ impl Font {
 
     /// Parse face `index` of a font file. A variable font starts as its
     /// default instance.
+    /// Font `index` of a file. A big table of pictures stays on disk.
+    pub(crate) fn open(path: &Path, index: u32) -> Option<Font> {
+        let mut f = File::open(path).ok()?;
+        let size = usize::try_from(f.metadata().ok()?.len()).ok()?;
+        if size > MAX_PICTURES {
+            if let Some(font) = Font::open_partly(&mut f, size, index) {
+                return Some(font);
+            }
+        }
+        f.rewind().ok()?;
+        let mut data: Arc<[u8]> = std::iter::repeat_n(0, size).collect();
+        f.read_exact(Arc::get_mut(&mut data)?).ok()?;
+        Font::parse(data, index)
+    }
+
+    fn open_partly(f: &mut File, size: usize, index: u32) -> Option<Font> {
+        let mut start = 0;
+        if read_at(f, 0, 4)? == *b"ttcf" {
+            if index >= u32_at(&read_at(f, 8, 4)?, 0)? {
+                return None;
+            }
+            start = u32_at(&read_at(f, 12 + 4 * index as u64, 4)?, 0)? as u64;
+        }
+        // the font again, without the pictures
+        let mut data = read_at(f, start, 12)?;
+        let n = u16_at(&data, 4)? as usize;
+        let list = read_at(f, start + 12, 16 * n)?;
+        data.extend(&list);
+        let mut pictures = None;
+        for (i, rec) in list.chunks_exact(16).enumerate() {
+            let tag: [u8; 4] = rec[..4].try_into().ok()?;
+            let (at, len) = (u32_at(rec, 8)? as usize, u32_at(rec, 12)? as usize);
+            if at.checked_add(len)? > size {
+                return None;
+            }
+            let to = 12 + 16 * i + 8;
+            if matches!(&tag, b"CBDT" | b"sbix") && len > MAX_PICTURES {
+                pictures = Some((tag, at as u64, len));
+                data[to..to + 8].fill(0); // there, but empty
+                continue;
+            }
+            if data.len() + len > size + (16 * n + 12) {
+                return None; // tables that overlap
+            }
+            let offset = u32::try_from(data.len()).ok()?;
+            data[to..to + 4].copy_from_slice(&offset.to_be_bytes());
+            data.extend(read_at(f, at as u64, len)?);
+        }
+        let (tag, at, len) = pictures?;
+        let mut font = Font::parse(data.into(), 0)?;
+        font.on_disk = Some(Arc::new(OnDisk {
+            tag,
+            file: Mutex::new(f.try_clone().ok()?),
+            at,
+            len,
+        }));
+        Some(font)
+    }
+
     pub fn parse(data: Arc<[u8]>, index: u32) -> Option<Font> {
         let d = &data[..];
         let offset = if d.get(0..4) == Some(b"ttcf") {
@@ -249,6 +342,7 @@ impl Font {
         let hhea = tables[b"hhea"].0;
         let maxp = tables[b"maxp"].0;
         let mut f = Font {
+            on_disk: None,
             units_per_em: u16_at(d, head + 18)?.max(16),
             long_loca: i16_at(d, head + 50)? != 0,
             ascender: i16_at(d, hhea + 4)?,
@@ -757,5 +851,52 @@ impl Glyph {
                 return Some(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A font whose pictures stay on disk is like the whole one.
+    #[test]
+    fn pictures_can_stay_on_disk() {
+        let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden/fonts");
+        let path = std::env::temp_dir().join(format!("cs-font-{}", std::process::id()));
+        for name in ["emoji-cbdt", "emoji-sbix"] {
+            let packed = std::fs::read(format!("{golden}/{name}.woff2")).unwrap();
+            let mut data = crate::woff::unpack(packed).unwrap();
+            // make the table of pictures too big to read
+            let n = u16_at(&data, 4).unwrap() as usize;
+            let rec = (0..n)
+                .map(|i| 12 + 16 * i)
+                .find(|&r| [b"CBDT", b"sbix"].iter().any(|t| data[r..].starts_with(*t)))
+                .unwrap();
+            let (at, len) = (u32_at(&data, rec + 8), u32_at(&data, rec + 12));
+            let pictures = at.unwrap() as usize..(at.unwrap() + len.unwrap()) as usize;
+            let end = data.len() as u32;
+            data.extend_from_within(pictures);
+            data.resize(data.len() + MAX_PICTURES, 0);
+            let len = data.len() as u32 - end;
+            data[rec + 8..rec + 12].copy_from_slice(&end.to_be_bytes());
+            data[rec + 12..rec + 16].copy_from_slice(&len.to_be_bytes());
+            std::fs::write(&path, &data).unwrap();
+            let part = Font::open(&path, 0).unwrap();
+            let whole = Font::parse(data.into(), 0).unwrap();
+            assert!(part.on_disk.is_some() && part.is_color());
+            assert!(part.byte_len() < MAX_PICTURES);
+            let mut drawn = 0;
+            for gid in 0..whole.num_glyphs {
+                let (a, b) = (part.color_glyph(gid, 20.0), whole.color_glyph(gid, 20.0));
+                assert_eq!(a.is_some(), b.is_some(), "{name} {gid}");
+                if let (Some(a), Some(b)) = (a, b) {
+                    assert_eq!((a.width, a.height, a.left), (b.width, b.height, b.left));
+                    assert!(a.alpha == b.alpha);
+                    drawn += 1;
+                }
+            }
+            assert!(drawn > 1, "{name}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }

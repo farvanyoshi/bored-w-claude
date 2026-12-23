@@ -5,13 +5,12 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::color::Colors;
 use crate::raster;
-use crate::ttf::{Cmap, Font};
+use crate::ttf::{read_at, Cmap, Font};
 use crate::variation;
 use crate::web::Web;
 use crate::FontSpec;
@@ -144,22 +143,6 @@ const MAX_CMAP: usize = 4 << 20;
 
 /// Face ids of a page's own fonts start here.
 const WEB_ID: usize = 1 << 31;
-
-fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
-    f.seek(SeekFrom::Start(off)).ok()?;
-    let mut v = vec![0; len];
-    f.read_exact(&mut v).ok()?;
-    Some(v)
-}
-
-/// A file's bytes, read straight into the allocation that is shared.
-fn read_shared(path: &Path) -> Option<Arc<[u8]>> {
-    let mut f = File::open(path).ok()?;
-    let len = f.metadata().ok()?.len() as usize;
-    let mut data: Arc<[u8]> = std::iter::repeat_n(0, len).collect();
-    f.read_exact(Arc::get_mut(&mut data)?).ok()?;
-    Some(data)
-}
 
 fn be16(d: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))
@@ -645,9 +628,7 @@ impl FontDb {
             return f.clone();
         }
         let info = self.faces.get(face)?;
-        let font = read_shared(&info.path)
-            .and_then(|d| Font::parse(d, info.index))
-            .map(Arc::new);
+        let font = Font::open(&info.path, info.index).map(Arc::new);
         loaded.insert(face, font.clone());
         font
     }

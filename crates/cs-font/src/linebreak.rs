@@ -54,6 +54,7 @@ impl Default for Rules {
 /// The classes of UAX #14, numbered as in [`ucd::LINE_BREAK`]. `QI` and `QF`
 /// are initial and final quotation marks, `IP` and `XP` unassigned pictographs that
 /// are like `ID` and `AL`, `DC` the dotted circle.
+#[allow(clippy::upper_case_acronyms)]
 #[rustfmt::skip]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

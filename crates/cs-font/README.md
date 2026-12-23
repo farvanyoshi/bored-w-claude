@@ -32,7 +32,8 @@ database 512 instances of variable fonts.
 in colour or not. A variation selector, a skin tone, a flag, a keycap or a
 joined sequence asks for a colour font, and so does the fallback for
 characters that are emoji by default. Drawing one `COLR` glyph has a budget
-of pixels and paints; past it the plain glyph is drawn.
+of pixels and paints; past it the plain glyph is drawn. A `CBDT` or `sbix`
+table over 1 MiB stays on disk, and its pictures are read as they are needed.
 
 **Variable fonts** get `wght` from the text's weight, `opsz` from its size,
 `ital`/`slnt` from its style, and any axis from the `@font-face` rule's
