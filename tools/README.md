@@ -10,7 +10,7 @@
 | `gen_fonts.py` | regenerates `tests/golden/fonts/` (small web font subsets and fontTools' numbers for their glyphs) with fontTools; which source fonts it needs is in its header |
 | `gen_shaping.py` | regenerates the ligature, kerning and script fonts of `tests/golden/fonts/` and `shaping.tsv` (how HarfBuzz shapes sample texts); can also shape any list of texts |
 | `gen_color_fonts.py` | regenerates the colour fonts of `tests/golden/fonts/` from Noto Color Emoji and from scratch |
-| `gen_text.py` | regenerates `crates/cs-font/src/ucd.rs` (character properties for shaping) from the Unicode data files; the download commands are in its header |
+| `gen_text.py` | regenerates `crates/cs-font/src/ucd.rs` (character properties for shaping and line breaking) and `crates/cs-term/src/width_table.rs` (terminal cells per character) from the Unicode data files; the download commands are in its header |
 | `xdrive.py` | drives an X server through XTest (move, click, wheel, keys, typing, screenshots) to check cellsurf in a real terminal under Xvfb. Needs python-xlib and ImageMagick; setup in HANDOFF.md §1.7 |
 | `hostile-memory.sh` | renders five pages that try to use up memory (F9 in VERIFICATION.md) headlessly under a 4 GiB address-space limit; each must exit 0 with an image. Run by CI after the tests; takes the binary path as its argument (default `target/release/cellsurf`) |
 | `gate.sh` | runs what CI runs (fmt, clippy `-D warnings`, workspace tests, docs, GC stress, test262 `--baseline`) and, with `--push BRANCH`, pushes only if all pass. `TEST262` names the test262 checkout (default `~/tc39/test262`) |

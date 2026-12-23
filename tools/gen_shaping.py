@@ -9,12 +9,14 @@ tests/golden/fonts, and shaping.tsv: how HarfBuzz shapes sample texts.
 
 DIR holds MaterialIcons-Regular.ttf (Apache License 2.0, from
 github.com/google/material-design-icons, font/), Inter-Regular.otf (Inter 4,
-Debian's fonts-inter) and the Noto fonts named below (Debian's
+Debian's fonts-inter), NotoSansKR[wght].ttf (github.com/google/fonts,
+ofl/notosanskr/) and the other Noto fonts named below (Debian's
 fonts-noto-core); those are under the SIL Open Font License 1.1.
 """
 import io, os, sys
 from fontTools import subset
 from fontTools.ttLib import TTFont
+from fontTools.varLib import instancer
 import uharfbuzz as hb
 
 OUT = os.path.join(os.path.dirname(__file__), "..", "tests", "golden", "fonts")
@@ -23,6 +25,8 @@ ICONS = "home menu search settings arrow_back arrow_back_ios favorite"
 # font: source, characters
 FONTS = {
     "latin-layout.woff2": ("Inter-Regular.otf", "AVTWYRaeiofltvy.,-=>1234/⁄ \u0301\u0308\u0323é"),
+    "cjk.woff2": ("NotoSansKR[wght].ttf", "、。々「」すちっでとのょキシッャュー則改文日本禁章行語국꿈는단도바사서스어에이줄텍트한！（）"),
+    "thai.woff2": ("NotoSansThai-Regular.ttf", "".join(map(chr, range(0xE01, 0xE5C)))),
 }
 # font, script, direction, features, texts
 SAMPLES = [
@@ -92,7 +96,10 @@ def main(src):
                         glyphs.add(l.LigGlyph)
     save(cut(icons, glyphs), "icons.woff2")
     for name, (source, text) in FONTS.items():
-        save(cut(TTFont(f"{src}/{source}"), text=text), name)
+        font = TTFont(f"{src}/{source}")
+        if "fvar" in font:
+            instancer.instantiateVariableFont(font, {"wght": 400}, inplace=True)
+        save(cut(font, text=text), name)
     shape([(f, s, d, x, t) for f, s, d, xs, ts in SAMPLES for x in xs for t in ts], f"{OUT}/shaping.tsv")
 
 

@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Where lines end in scripts without spaces, and what CSS changes</title>
+<link rel="stylesheet" href="base.css">
+<style>
+@font-face { font-family: World; src: url(fonts/cjk.woff2) }
+@font-face { font-family: Thai; src: url(fonts/thai.woff2) }
+body { column-count: 3; column-gap: 8px; margin: 6px; font: 14px/18px World, Thai, "DejaVu Sans" }
+p { margin: 0 0 5px; background: #eef; break-inside: avoid }
+</style>
+<p>「日本語」の文章、改行（禁則）です。ちょっと！
+<p style="line-break: loose">キャッシュー々キャッシュー
+<p style="word-break: keep-all">日本語 文章、改行 日本
+<p>한국어 텍스트는 단어 사이에서도 줄바꿈
+<p>ภาษาไทยเป็นภาษาที่มีระดับเสียง
+<p style="font-family: DejaVu Sans">Some extra&shy;ordi&shy;nary hyphen&shy;ation
+<p style="font-family: DejaVu Sans; hyphens: none">Some extra&shy;ordi&shy;nary words
+<p style="font-family: DejaVu Sans">https://example.com/some-long/path?query=1
+<p style="font-family: DejaVu Sans; overflow-wrap: anywhere">Donaudampfschifffahrt
+<p style="font-family: DejaVu Sans; word-break: break-all">Break any-where, (even) here
+<p style="font-family: DejaVu Sans">one<wbr>two<nobr>three<wbr>four five</nobr> “six” — seven

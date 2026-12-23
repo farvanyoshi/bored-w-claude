@@ -7,7 +7,7 @@ of positioned `Fragment`s in CSS px.
 |---|---|
 | `src/boxes.rs` | box tree: anonymous boxes, `display: contents`, generated content, replaced elements (images; a canvas is one the size of its bitmap; iframes are empty boxes for now; `<svg>` see below), list markers |
 | `src/block.rs` | block formatting: widths/heights, margin collapsing, floats and clearance, relative/absolute/fixed positioning, the empty-block memo |
-| `src/inline.rs` | inline formatting: white-space, line breaking, line boxes, `vertical-align`, `text-align` |
+| `src/inline.rs` | inline formatting: white-space, line breaking (rules in `cs_font::linebreak`; `break-spaces` is laid out as `pre-wrap`), line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |
 | `src/sticky.rs` | `position: sticky`: layout leaves the box in place, `update` moves it (and what is in it) for the current scroll offsets |
 | `src/multicol.rs` | multi-column layout: the content is laid out as one tall column, then cut where breaks are allowed (`break-*`, `column-fill`, `column-span: all`, `column-rule`, orphans and widows of 2); at most 1,000 columns per row |
