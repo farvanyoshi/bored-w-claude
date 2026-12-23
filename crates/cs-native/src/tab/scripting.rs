@@ -723,6 +723,15 @@ impl TabCore {
 
     // ------------------------------------------------------------ timers
 
+    /// Go on with promise jobs that took more than a turn. False while
+    /// some are left: no other task of the page may start before them.
+    pub(super) fn pump_jobs(&mut self) -> bool {
+        if self.js.as_ref().is_some_and(|j| j.jobs_left) {
+            self.js_task(|js| js.resume_jobs());
+        }
+        !self.js.as_ref().is_some_and(|j| j.jobs_left)
+    }
+
     pub(super) fn pump_timers(&mut self) {
         let now = Instant::now();
         if self
@@ -809,7 +818,8 @@ impl TabCore {
         {
             return Some(Instant::now());
         }
-        if js.modules_pending
+        if js.jobs_left
+            || js.modules_pending
             || js.requests_ready()
             || js.messages_ready()
             || js.sockets_ready()

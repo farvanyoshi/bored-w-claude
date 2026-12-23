@@ -995,13 +995,16 @@ impl TabCore {
                 line: 0,
             });
         }
-        self.pump_images();
-        self.pump_fonts();
-        self.pump_scripts();
-        self.pump_requests();
-        self.pump_messages();
-        self.pump_storage();
-        self.pump_timers();
+        let idle = self.pump_jobs();
+        if idle {
+            self.pump_images();
+            self.pump_fonts();
+            self.pump_scripts();
+            self.pump_requests();
+            self.pump_messages();
+            self.pump_storage();
+            self.pump_timers();
+        }
         if let Some(t) = self.restyle_at {
             if Instant::now() >= t {
                 self.restyle_at = None;
@@ -1010,7 +1013,9 @@ impl TabCore {
                 }
             }
         }
-        self.pump_frames();
+        if idle {
+            self.pump_frames();
+        }
         self.withdraw_lost();
         self.tick_anims();
         self.render();

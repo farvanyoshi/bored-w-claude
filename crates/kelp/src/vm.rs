@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::ast::FnKind;
 use crate::builtins::proxy::is_private;
@@ -3906,8 +3906,25 @@ impl Vm {
 
     /// Run all pending microtasks.
     pub fn run_jobs(&mut self) {
+        self.run_jobs_until(None);
+    }
+
+    /// Run pending microtasks. With a limit, each may take the `Duration`,
+    /// and none starts after the `Instant` or after one was terminated: the
+    /// rest stay queued, unless memory ran out.
+    pub fn run_jobs_until(&mut self, limit: Option<(Instant, Duration)>) {
         let mut guard = 0u64;
-        while let Some(job) = self.jobs.pop_front() {
+        while !self.jobs.is_empty() {
+            if let Some((until, each)) = limit {
+                let now = Instant::now();
+                if now > until {
+                    return;
+                }
+                self.deadline = Some(now + each);
+            }
+            let Some(job) = self.jobs.pop_front() else {
+                return;
+            };
             guard += 1;
             if guard > 10_000_000 {
                 break;
@@ -3963,7 +3980,9 @@ impl Vm {
             self.temp_roots.truncate(mark);
             if let Err(e) = r {
                 if self.terminating {
-                    self.jobs.clear();
+                    if limit.is_none() || self.error_text(&e).contains("Out of memory") {
+                        self.jobs.clear();
+                    }
                     return;
                 }
                 let msg = self.error_text(&e);
