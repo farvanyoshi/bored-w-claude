@@ -14,6 +14,7 @@
 //! [`FontDb::shape`] turns a string into positioned glyphs, with fallback
 //! fonts for the characters that the first one lacks.
 
+pub mod bidi;
 mod bytes;
 mod cff;
 pub mod color;
