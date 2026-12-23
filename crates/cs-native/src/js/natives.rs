@@ -637,6 +637,7 @@ fn n_attr(vm: &mut Vm, c: &Call) -> JsResult {
 /// What elements do when a script sets or removes an attribute.
 fn attr_changed(vm: &mut Vm, n: NodeId, name: &str) {
     super::canvas::attr_changed(vm, n, name);
+    page_mut(vm).media_attr_changed(n, name);
     if matches!(name, "src" | "srcset" | "crossorigin") {
         page_mut(vm).image_source_set(n);
     }
@@ -2670,6 +2671,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         vm.method(o, name, len, f);
     }
     super::canvas::install(vm, o);
+    super::media::install(vm, o);
     super::frames::install(vm, o);
     super::ranges::install(vm, o);
     o

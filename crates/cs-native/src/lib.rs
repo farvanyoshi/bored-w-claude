@@ -18,6 +18,7 @@ mod geometry;
 mod idb;
 mod images;
 mod js;
+mod media;
 mod origin;
 mod page;
 mod selection;
@@ -143,7 +144,11 @@ thread_local! {
 /// included) and on the network and decoder threads. A panic hook uses it to tell these from a
 /// crash of the browser itself.
 pub fn panic_is_contained() -> bool {
-    in_js_task() || tab::in_page_work() || CONTAINED.with(|c| c.get()) || cs_net::fetch::in_worker()
+    in_js_task()
+        || tab::in_page_work()
+        || CONTAINED.with(|c| c.get())
+        || cs_net::fetch::in_worker()
+        || cs_player::in_player()
 }
 
 /// Image and font decoding on worker threads (large JPEGs take 100+ ms).

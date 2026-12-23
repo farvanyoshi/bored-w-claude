@@ -2,7 +2,7 @@
 //! may embed it (with the older `X-Frame-Options`, [`may_be_framed`]).
 //!
 //! Not enforced: `style=` attributes (which can't be told from styles that
-//! scripts set), `media-src`, `object-src` (there is nothing to load), and
+//! scripts set), `object-src` (there is nothing to load), and
 //! Trusted Types. Nothing is reported to the site.
 
 use std::sync::Arc;
@@ -33,6 +33,8 @@ pub(crate) enum Use {
     Style,
     Image,
     Font,
+    /// `<audio>` and `<video>`.
+    Media,
     /// `fetch`, sockets and their like.
     Connect,
     Worker,
@@ -51,6 +53,7 @@ impl Use {
             Use::Style => &["style-src-elem", "style-src", "default-src"],
             Use::Image => &["img-src", "default-src"],
             Use::Font => &["font-src", "default-src"],
+            Use::Media => &["media-src", "default-src"],
             Use::Connect => &["connect-src", "default-src"],
             Use::Worker => &["worker-src", "child-src", "script-src", "default-src"],
             Use::Frame => &["frame-src", "child-src", "default-src"],

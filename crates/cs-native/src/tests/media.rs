@@ -1,0 +1,396 @@
+//! `<video>` and `<audio>`: the clips in `tests/fixtures/media` in pages,
+//! with a mixer that the test moves in place of the speakers.
+
+use std::io::Write;
+
+use cs_audio::RATE;
+
+use super::*;
+use crate::media::TEST_MIXER;
+
+fn clip(name: &str) -> Vec<u8> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/media/");
+    std::fs::read(format!("{dir}{name}")).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// Writes down the events of the element `v` in `log`.
+const LOG: &str = "const v = document.querySelector('video, audio'), log = [];
+for (const t of ['loadstart', 'emptied', 'durationchange', 'loadedmetadata', 'resize', 'loadeddata', 'canplay',
+  'canplaythrough', 'play', 'playing', 'pause', 'seeking', 'seeked', 'ended', 'error', 'volumechange', 'ratechange',
+  'waiting', 'timeupdate'])
+  v.addEventListener(t, () => { if (log[log.length - 1] !== t) log.push(t); });
+let result = '';
+const report = (p) => p.then(() => { result = 'ok'; }, (e) => { result = e.name; });";
+
+/// A server with the clips and `body` as its page.
+fn site(body: &str) -> (u16, Seen) {
+    let mut routes = vec![route(
+        "/",
+        "text/html",
+        "",
+        &format!("<!doctype html><style>body {{ margin: 0 }}</style>{body}<script>{LOG}</script>"),
+    )];
+    for (key, name, ty) in [
+        ("/a.webm", "clip-vp9.webm", "video/webm"),
+        ("/b.webm", "clip-vp8.webm", "video/webm"),
+        ("/a.mp4", "clip-vp9.mp4", "video/mp4"),
+        ("/a.mp3", "stereo.mp3", "audio/mpeg"),
+        ("/bad.webm", "s16.wav", "video/webm"),
+    ] {
+        let mut bytes = clip(name);
+        if key == "/bad.webm" {
+            bytes = vec![7; 5000];
+        }
+        routes.push(route(key, ty, "", "").bytes(&bytes));
+    }
+    serve(routes)
+}
+
+fn open(body: &str) -> H {
+    let (port, _) = site(body);
+    open_port(port)
+}
+
+impl H {
+    /// Pump until `code` is `true`, with the sound playing.
+    fn play_until(&mut self, code: &str) {
+        let start = Instant::now();
+        while self.js(code) != "true" {
+            TEST_MIXER.with(|m| m.advance(RATE as usize / 100));
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "not {code}: {} {:?}",
+                self.js("[v.currentTime, v.readyState, v.networkState, v.paused, log].join()"),
+                self.console()
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[test]
+fn a_muted_video_plays_by_itself() {
+    let mut h = open("<video src=a.webm autoplay muted></video>");
+    h.play_until("v.ended");
+    assert_eq!(
+        h.js("log.filter((t) => t !== 'timeupdate').join()"),
+        "loadstart,durationchange,resize,loadedmetadata,loadeddata,canplay,canplaythrough,play,playing,pause,ended"
+    );
+    assert_eq!(
+        h.js("[v.videoWidth, v.videoHeight, v.duration > 0.9, v.currentTime === v.duration, v.paused].join()"),
+        "96,64,true,true,true"
+    );
+    assert_eq!(
+        h.js("const r = v.getBoundingClientRect(); [r.width, r.height].join()"),
+        "96,64"
+    );
+    // it shows its last picture
+    let px = h.pixel(48, 32);
+    assert_ne!(px, [255, 255, 255]);
+    // and starts over
+    h.js("log.length = 0; report(v.play())");
+    h.play_until("!v.ended && v.currentTime > 0.2");
+    assert_eq!(h.js("result"), "ok");
+}
+
+#[test]
+fn sound_waits_for_the_user() {
+    let mut h = open("<video src=a.mp4 autoplay controls></video>");
+    h.wait_js("v.readyState", "4");
+    h.js("report(v.play())");
+    h.wait_js("result", "NotAllowedError");
+    assert_eq!(h.js("v.paused"), "true");
+    // a click on the picture starts it
+    h.press(48.0, 10.0);
+    h.play_until("v.currentTime > 0.3 && !v.paused");
+    h.press(48.0, 10.0);
+    assert_eq!(h.js("v.paused"), "true");
+    // the page may do the same now
+    h.js("report(v.play())");
+    h.play_until("v.ended");
+    assert_eq!(h.js("result"), "ok");
+}
+
+#[test]
+fn seeking_volume_and_speed() {
+    let mut h = open("<video src=a.webm></video>");
+    h.wait_js("v.readyState", "4");
+    assert_eq!(
+        h.js("log.length = 0; v.currentTime = 0.5; [v.seeking, v.currentTime].join()"),
+        "true,0.5"
+    );
+    h.wait_js(
+        "log.join()",
+        "seeking,timeupdate,seeked,canplay,canplaythrough",
+    );
+    let before = h.pixel(48, 32);
+    h.js("v.currentTime = 0");
+    h.wait_js("v.seeking", "false");
+    h.run_for(Duration::from_millis(20));
+    assert_ne!(h.pixel(48, 32), before);
+    assert_eq!(h.js("v.volume = 0.25; v.muted = true; v.volume"), "0.25");
+    h.wait_js("log.at(-1)", "volumechange");
+    assert_eq!(h.js("v.playbackRate = 2; v.playbackRate"), "2");
+    h.wait_js("log.at(-1)", "ratechange");
+    for (code, name) in [
+        ("v.volume = 2", "IndexSizeError"),
+        ("v.playbackRate = 100", "NotSupportedError"),
+        ("v.currentTime = NaN", "TypeError"),
+        ("v.buffered.start(9)", "IndexSizeError"),
+    ] {
+        let code = format!("try {{ {code}; 'none' }} catch (e) {{ e.name }}");
+        assert_eq!(h.js(&code), name);
+    }
+    h.wait_js(
+        "v.buffered.length && v.buffered.end(0) === v.duration",
+        "true",
+    );
+}
+
+#[test]
+fn the_first_source_that_works_plays() {
+    let mut h = open(
+        "<video muted><source src=x.mp4 type='video/mp4; codecs=\"avc1.42E01E\"'>\
+         <source src=missing.webm><source src=bad.webm><source src=b.webm type=video/webm></video>",
+    );
+    h.wait_js("v.readyState", "4");
+    assert!(h.js("v.currentSrc").ends_with("/b.webm"));
+    // nothing left
+    h.js("for (const s of v.querySelectorAll('source')) s.remove(); v.innerHTML = '<source src=bad.webm>'; v.load(); report(v.play())");
+    h.wait_js("result", "NotSupportedError");
+    assert_eq!(h.js("[v.networkState, v.error].join()"), "3,");
+    // `src` has an error of its own
+    h.js("result = ''; v.src = 'bad.webm'; report(v.play())");
+    h.wait_js("result", "NotSupportedError");
+    assert_eq!(h.js("v.error.code"), "4");
+    assert!(h
+        .console()
+        .iter()
+        .any(|l| l.contains("Failed to play video")));
+}
+
+#[test]
+fn what_can_be_played() {
+    let mut h = open("<audio src=a.mp3></audio>");
+    for (ty, want) in [
+        ("video/webm; codecs=\"vp9, opus\"", "probably"),
+        ("video/webm; codecs=vp09.00.10.08", "probably"),
+        ("video/webm; codecs=vp09.02.10.10", ""),
+        ("video/webm", "maybe"),
+        ("video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"", ""),
+        ("audio/mpeg", "probably"),
+        ("application/vnd.apple.mpegurl", ""),
+        ("nonsense", ""),
+    ] {
+        assert_eq!(h.js(&format!("v.canPlayType('{ty}')")), want, "{ty}");
+    }
+    h.wait_js("v.readyState", "4");
+    assert_eq!(
+        h.js("v.videoWidth + '|' + (v instanceof HTMLAudioElement)"),
+        "undefined|true"
+    );
+}
+
+#[test]
+fn audio_plays_outside_the_document() {
+    let mut h = open("<video></video>");
+    h.press(10.0, 10.0);
+    h.js("var a = new Audio('a.mp3'), done = 0; a.onended = () => { done++; }; report(a.play())");
+    let mut loud = 0.0f32;
+    let start = Instant::now();
+    while h.js("done") != "1" {
+        let pcm = TEST_MIXER.with(|m| m.advance(RATE as usize / 100));
+        loud = pcm.iter().fold(loud, |a, v| a.max(v.abs()));
+        assert!(start.elapsed() < Duration::from_secs(10), "it doesn't end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(loud > 0.05, "{loud}");
+    assert_eq!(h.js("result"), "ok");
+}
+
+#[test]
+fn removed_and_reloaded_elements_stop() {
+    let mut h = open("<video src=a.webm muted loop></video>");
+    h.js("report(v.play())");
+    h.play_until("v.currentTime > 0.1");
+    h.js("v.remove()");
+    h.wait_js("v.paused", "true");
+    h.js("log.length = 0; document.body.append(v); v.load(); v.play().catch((e) => { result = e.name; }); v.src = 'b.webm'");
+    h.wait_js("result", "AbortError");
+    h.wait_js("v.readyState", "4");
+    assert_eq!(
+        h.js("[log[0], v.paused, v.currentTime].join()"),
+        "emptied,true,0"
+    );
+    // `loop` goes on past the end
+    h.js("log.length = 0; v.play()");
+    h.play_until("log.filter((t) => t === 'seeked').length >= 2");
+    assert_eq!(
+        h.js("[v.ended, v.paused, log.includes('ended')].join()"),
+        "false,false,false"
+    );
+}
+
+#[test]
+fn the_controls() {
+    let mut h = open("<video src=a.webm controls style='width: 480px; height: 320px'></video>");
+    h.wait_js("v.readyState", "4");
+    h.run_for(Duration::from_millis(20));
+    // the bar is dark over the picture
+    let bar = h.pixel(300, 285);
+    assert!(bar.iter().all(|&c| c < 120), "{bar:?}");
+    // the progress: the middle is half the time
+    let c = cs_paint::MediaControls {
+        sound: true,
+        duration: Some(1.0),
+        ..Default::default()
+    };
+    let p = cs_paint::media_parts(&c, 480.0, 320.0, None);
+    let r = p.progress.unwrap();
+    h.press(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.wait_js("v.seeking", "false");
+    let t: f64 = h.js("v.currentTime / v.duration").parse().unwrap();
+    assert!((t - 0.5).abs() < 0.02, "{t}");
+    assert_eq!(h.js("v.paused"), "true");
+    // drag the volume
+    let r = p.volume.unwrap();
+    let y = r.y + 20.0;
+    h.mouse(MouseKind::Down(MouseButton::Left), r.x + r.w, y, 1);
+    h.mouse(MouseKind::Move, r.x + r.w * 0.25, y, 0);
+    h.mouse(MouseKind::Up(MouseButton::Left), r.x + r.w * 0.25, y, 1);
+    assert_eq!(h.js("[v.volume, v.paused].join()"), "0.25,true");
+    let r = p.mute.unwrap();
+    h.press(r.x + 10.0, r.y + 10.0);
+    assert_eq!(h.js("v.muted"), "true");
+    // play, and the keys
+    h.press(p.play.x + 10.0, p.play.y + 10.0);
+    assert_eq!(
+        h.js("[v.paused, document.activeElement === v].join()"),
+        "false,true"
+    );
+    for (key, want) in [
+        (Key::Char(' '), "v.paused"),
+        (Key::Char('m'), "!v.muted"),
+        (Key::Up, "v.volume > 0.25"),
+        (Key::Left, "v.currentTime === 0"),
+        (Key::Char('k'), "!v.paused"),
+    ] {
+        h.tab.key(&KeyInput {
+            key,
+            mods: Modifiers::default(),
+        });
+        h.pump();
+        assert_eq!(h.js(want), "true", "{key:?}: {want}");
+    }
+}
+
+#[test]
+fn canvases_draw_videos() {
+    let (port, _) = site("<video src=a.webm muted></video>");
+    let mut h = open_port(port);
+    h.wait_js("v.readyState", "4");
+    let draw = "var c = document.createElement('canvas'), x = c.getContext('2d');
+      c.width = 96; c.height = 64; x.drawImage(v, 0, 0); x.getImageData(48, 32, 1, 1).data.join()";
+    // (another site's video: the page may show it, not read it)
+    let px = h.js(&format!("try {{ {draw} }} catch (e) {{ e.name }}"));
+    assert!(px.ends_with(",255") && px != "255,255,255,255", "{px}");
+    let mut other = open(&format!(
+        "<video src='http://127.0.0.1:{port}/a.webm' muted></video>"
+    ));
+    other.wait_js("v.readyState", "4");
+    let got = other.js(&format!("try {{ {draw} }} catch (e) {{ e.name }}"));
+    assert_eq!(got, "SecurityError");
+    // with `crossorigin` the server has to agree
+    let mut third = open(&format!(
+        "<video src='http://127.0.0.1:{port}/a.webm' crossorigin muted></video>"
+    ));
+    third.wait_js("v.error && v.error.code", "4");
+}
+
+#[test]
+fn ranges_are_asked_for() {
+    let data = clip("clip-vp9.mp4");
+    let ranges: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let log = ranges.clone();
+    let (listener, port) = bind();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        for mut s in listener.incoming().flatten() {
+            let mut head = Vec::new();
+            let mut b = [0];
+            while !head.ends_with(b"\r\n\r\n") && matches!(s.read(&mut b), Ok(1)) {
+                head.push(b[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            if head.starts_with("get / ") {
+                let page =
+                    format!("<!doctype html><video src=/v muted></video><script>{LOG}</script>");
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+                continue;
+            }
+            let range = head.lines().find_map(|l| l.strip_prefix("range: bytes="));
+            let range = range.unwrap_or("none").to_string();
+            let from: usize = range.trim_end_matches('-').parse().unwrap_or(0);
+            log.lock().unwrap().push(range);
+            let rest = &data[from.min(data.len())..];
+            let _ = write!(s, "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len() - 1, data.len(), rest.len());
+            // the connection breaks half way, the first time
+            let n = if from == 0 {
+                rest.len() / 2
+            } else {
+                rest.len()
+            };
+            let _ = s.write_all(&rest[..n]);
+        }
+    });
+    let mut h = open_port(port);
+    h.wait_js("v.readyState", "4");
+    h.js("report(v.play())");
+    h.play_until("v.ended");
+    let asked = ranges.lock().unwrap().clone();
+    assert_eq!(asked[0], "0-");
+    assert!(asked.len() >= 2 && asked[1] != "0-", "{asked:?}");
+}
+
+#[test]
+fn without_scripts_the_controls_still_work() {
+    let dir = fixture(&[(
+        "index.html",
+        "<body style='margin:0'><video src=a.webm controls muted></video>",
+    )]);
+    std::fs::write(dir.join("a.webm"), clip("clip-vp9.webm")).unwrap();
+    let url = format!("file://{}/index.html", dir.display());
+    let opts = NativeOptions {
+        disable_javascript: true,
+        ..NativeOptions::default()
+    };
+    let mut h = H::open_url(&url, dir, opts);
+    let start = Instant::now();
+    let mut first = h.pixel(48, 5);
+    while first == [255, 255, 255] {
+        assert!(start.elapsed() < Duration::from_secs(10), "no picture");
+        first = h.pixel(48, 5);
+    }
+    h.press(48.0, 5.0);
+    while h.pixel(48, 5) == first {
+        assert!(start.elapsed() < Duration::from_secs(10), "it doesn't play");
+    }
+}
+
+#[test]
+fn the_page_policy_holds() {
+    let (other, seen) = site("");
+    let page = format!(
+        "<!doctype html><video src='http://127.0.0.1:{other}/a.webm' muted></video><script>{LOG}</script>"
+    );
+    let policy = "Content-Security-Policy: media-src 'self'\r\n";
+    let (port, _) = serve(vec![
+        route("/", "text/html", policy, &page),
+        route("/a.webm", "video/webm", "", "").bytes(&clip("clip-vp9.webm")),
+    ]);
+    let mut h = open_port(port);
+    h.wait_js("v.error && v.error.code", "4");
+    assert!(seen.lock().unwrap().is_empty());
+    h.js("v.src = 'a.webm'");
+    h.wait_js("v.readyState", "4");
+}
