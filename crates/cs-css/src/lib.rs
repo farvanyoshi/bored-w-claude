@@ -9,6 +9,7 @@
 //! * [`cascade`]: UA sheet, presentational hints, author sheets, inline
 //!   styles, custom properties → a [`cascade::StyleMap`]
 
+pub mod breaking;
 pub mod cascade;
 pub mod color;
 pub mod columns;

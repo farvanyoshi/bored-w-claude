@@ -20,6 +20,7 @@ use kelp::{Call, JsResult, JsStr, Value, Vm};
 
 use super::requests::Event;
 use super::{host, natives, HostState, Js};
+use crate::csp::Use;
 use crate::fetch::{Credentials, FetchOutcome, FetchPlan, FetchSpec, Mode, Redirect, Step};
 use crate::origin::Origin;
 use crate::page::Entry;
@@ -106,6 +107,7 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
     let csp = page.map(|p| p.csp.clone()).unwrap_or_default();
     let own_headers = matches!(elem(vm, desc, 9)?, Value::Bool(true));
     Ok(FetchSpec {
+        what: Use::Connect,
         csp,
         method,
         url,

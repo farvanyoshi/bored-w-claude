@@ -7,7 +7,7 @@ use crate::Color;
 /// `y' = b x + d y + f`.
 pub type Affine = [f64; 6];
 
-fn apply(m: &Affine, x: f64, y: f64) -> (f64, f64) {
+pub(crate) fn apply(m: &Affine, x: f64, y: f64) -> (f64, f64) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 

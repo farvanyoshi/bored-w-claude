@@ -26,7 +26,7 @@ findings as a regression corpus.
 | `sound` | MP3, Vorbis, Opus, FLAC and PCM packets, damaged after the container is read so that the damage reaches the decoder; every sample is finite |
 | `video` | VP8 and VP9 packets, damaged, dropped and mixed the same way; every picture has the size it says |
 | `inflate` | zlib, raw deflate, gzip and Brotli streams |
-| `font` | TrueType/OpenType/CFF/WOFF parsing, instances, outlines and shaping (system fonts and `tests/golden/fonts` as seeds) |
+| `font` | TrueType/OpenType/CFF/WOFF parsing, instances, outlines, shaping and colour glyphs (system fonts and `tests/golden/fonts` as seeds) |
 | `url` | URL parser; serializing parses back to itself |
 | `cookie` | Set-Cookie into the jar; no control characters come out |
 | `http` | HTTP/1.1 responses from a local server: framing, encodings |

@@ -18,8 +18,9 @@ use std::sync::Arc;
 use cs_css::style::TextAnchor;
 use cs_css::{ComputedStyle, StyleMap};
 use cs_dom::{Document, Namespace, NodeData, NodeId};
-use cs_font::FontDb;
+use cs_font::{FontDb, GlyphBitmap, Synthesis};
 
+use super::model::Bounds;
 use super::path::{self, Seg, Subpath};
 use super::{length, reinherit};
 
@@ -29,11 +30,15 @@ pub const MAX_CHARS: usize = 10_000;
 const MAX_NEST: usize = 32;
 /// Points the outlines of one `text` element may flatten to.
 const MAX_POINTS: usize = 400_000;
+/// Colour glyphs are at most so big (px per em) before they are scaled.
+const MAX_PICTURE: f64 = 512.0;
 
 /// Glyph outlines drawn with one style, in user space.
 pub struct TextRun {
     pub style: Arc<ComputedStyle>,
     pub subs: Vec<Subpath>,
+    /// Colour glyphs and where they go.
+    pub pictures: Vec<(Arc<GlyphBitmap>, Bounds)>,
 }
 
 #[derive(Clone, Copy)]
@@ -259,7 +264,7 @@ pub fn layout(
         }
     }
 
-    // glyphs: (style, face, gid, x, y, font size, slant)
+    // glyphs: (style, face, gid, x, y, font size, synthesis)
     struct G {
         style: usize,
         face: usize,
@@ -267,7 +272,7 @@ pub fn layout(
         x: f64,
         y: f64,
         size: f64,
-        slant: f64,
+        synth: Synthesis,
     }
     let mut glyphs: Vec<G> = Vec::new();
     // chunks: (first glyph, anchor, start x, end x)
@@ -320,7 +325,7 @@ pub fn layout(
                 x: px + (g.x + g.offset.0) as f64 + extra,
                 y: py + g.offset.1 as f64,
                 size,
-                slant: if g.synth.italic { 0.2 } else { 0.0 },
+                synth: g.synth,
             });
             if !run.ends_cluster(k) {
                 continue;
@@ -362,27 +367,46 @@ pub fn layout(
         else {
             continue;
         };
+        if font.is_color() {
+            // twice the size, for screens with small pixels
+            let k = (2.0 * scale).clamp(1e-3, MAX_PICTURE / g.size.max(1.0));
+            let image = fonts.glyph(g.face, g.gid, (g.size * k) as f32, 0.0, g.synth);
+            if let Some(i) = image.filter(|i| i.colors.is_some()) {
+                let (x, y) = (g.x + i.left as f64 / k, g.y - i.top as f64 / k);
+                let (w, h) = (i.width as f64 / k, i.height as f64 / k);
+                run_for(&mut out, &st[g.style])
+                    .pictures
+                    .push((i, (x, y, x + w, y + h)));
+                continue;
+            }
+        }
         let outline = cache
             .entry((g.face, g.gid))
             .or_insert_with(|| font.outline(g.gid));
         let Some(o) = outline else { continue };
         let k = g.size / font.units_per_em.max(1) as f64;
-        let segs = glyph_segs(o, k, g.x, g.y, g.slant);
+        let segs = glyph_segs(o, k, g.x, g.y, if g.synth.italic { 0.2 } else { 0.0 });
         let subs = path::flatten(&segs, scale, max_points.saturating_sub(points));
         points += subs.iter().map(|s| s.pts.len()).sum::<usize>();
         if subs.is_empty() {
             continue;
         }
-        match out.last_mut() {
-            Some(r) if Arc::ptr_eq(&r.style, &st[g.style]) => r.subs.extend(subs),
-            _ => out.push(TextRun {
-                style: st[g.style].clone(),
-                subs,
-            }),
-        }
+        run_for(&mut out, &st[g.style]).subs.extend(subs);
         if points >= max_points {
             break;
         }
     }
     out
+}
+
+/// The last run, or a new one if that has another style.
+fn run_for<'a>(out: &'a mut Vec<TextRun>, style: &Arc<ComputedStyle>) -> &'a mut TextRun {
+    if !out.last().is_some_and(|r| Arc::ptr_eq(&r.style, style)) {
+        out.push(TextRun {
+            style: style.clone(),
+            subs: Vec::new(),
+            pictures: Vec::new(),
+        });
+    }
+    out.last_mut().unwrap()
 }

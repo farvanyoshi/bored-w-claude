@@ -99,6 +99,10 @@ buffer covers only the part that can reach the visible area and is capped
 past the cap it is rendered at a lower resolution. Singular, infinite or
 huge matrices paint nothing.
 
+**Media controls (`src/media.rs`).** The bar over a `<video>` or `<audio>`
+with `controls`: play, time, seek bar, sound. `media_parts` gives the places
+of its parts, for hit testing; in text mode they are characters.
+
 **Text mode (`src/text_mode.rs`).** `paint_text_mode` leaves text out of
 the frame and returns it as `cs_api::TextRun`s. Each character marks one
 pixel of the frame, so whatever is painted later hides or tints it as it

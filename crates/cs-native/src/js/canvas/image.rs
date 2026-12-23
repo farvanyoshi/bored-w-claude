@@ -121,7 +121,15 @@ fn source_of(vm: &mut Vm, v: &Value, what: &str) -> Result<Option<Source>, Value
                     }
                 }
             },
-            Some("video") => return Ok(None),
+            Some("video") => match page.media_picture(n) {
+                Some((r, (w, h), tainted)) => Source {
+                    pixels: Pixels::Raster(r),
+                    width: w as f64,
+                    height: h as f64,
+                    tainted,
+                },
+                None => return Ok(None),
+            },
             _ => return bad_source(vm, what),
         }
     } else if let Some(c) = host_ref::<OffscreenRef>(vm, v) {

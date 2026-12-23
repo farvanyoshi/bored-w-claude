@@ -13,6 +13,7 @@
 //! `position: fixed` subtrees ignore the scroll offset. `opacity`
 //! multiplies colors (no offscreen group compositing).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ use cs_layout::{Control, FragKind, Fragment, LayoutResult, MeterZone, Rect, Xf};
 
 mod effects;
 mod field;
+mod media;
 mod shadow;
 pub mod svg_image;
 pub mod svg_layer;
@@ -37,6 +39,7 @@ pub mod svg_paint;
 mod text_mode;
 
 pub use field::{FieldMark, FieldText};
+pub use media::{parts as media_parts, MediaControls};
 pub use svg_image::SvgImage;
 
 use effects::Parts;
@@ -114,6 +117,8 @@ pub struct PaintOptions<'a> {
     pub highlights: &'a [Rect],
     pub current_highlight: &'a [Rect],
     pub frames: Option<&'a Frames<'a>>,
+    /// The controls to draw over a media element.
+    pub media: &'a dyn Fn(NodeId) -> Option<MediaControls>,
 }
 
 fn col(c: CssColor, alpha: f32) -> Color {
@@ -737,6 +742,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         };
         // paint it
         let o2 = PaintOptions {
+            media: self.o.media,
             fonts: self.o.fonts,
             scale: se,
             scroll_x: 0.0,
@@ -1534,9 +1540,16 @@ impl<'a, 'c> Painter<'a, 'c> {
                 strike: deco.line_through.is_some(),
                 ..Look::of(f)
             };
+            let mut text = Cow::from(text);
+            if text.contains('\u{AD}') {
+                // the grid gives a soft hyphen a cell only where it shows
+                let shows = run.glyphs.last().is_some_and(|g| g.advance > 0.0);
+                let end = text.ends_with('\u{AD}') && shows;
+                text = (text.replace('\u{AD}', "") + if end { "-" } else { "" }).into();
+            }
             let y = (f.rect.y - oy) * s;
             let sel = sel.map(|(a, b)| (a * s, b * s));
-            self.put_selected(text, x, y, color, look, sel);
+            self.put_selected(&text, x, y, color, look, sel);
             return;
         }
         if let Some((a, b)) = sel {
@@ -1547,7 +1560,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             self.text_shadows(f, run, font, r, x, by, st);
         }
         self.canvas
-            .draw_run_scaled(self.o.fonts, run, font, x, by, s, color);
+            .draw_run_scaled(self.o.fonts, run, font, x, by, s, color, false);
         if !deco.is_none() {
             let m = self.metrics(font);
             let th = (m.underline_thickness * s).round().max(1.0);
@@ -1672,54 +1685,18 @@ impl<'a, 'c> Painter<'a, 'c> {
         let cb = self.content_box(f, st.fixed);
         match &f.kind {
             FragKind::Image { node } => {
-                let Some(img) = (self.o.images)(*node) else {
-                    return;
-                };
-                let (iw, ih) = (img.width as f32, img.height as f32);
-                if iw <= 0.0 || ih <= 0.0 || cb.is_empty() {
-                    return;
-                }
-                let (px, py) = &f.style.object_position;
-                let sc = self.o.scale;
-                let fit = |k: f32| {
-                    RectF::new(
-                        cb.x + px.resolve((cb.w - iw * k) / sc) * sc,
-                        cb.y + py.resolve((cb.h - ih * k) / sc) * sc,
-                        iw * k,
-                        ih * k,
-                    )
-                };
-                let natural = self.o.scale;
-                let dst = match f.style.object_fit {
-                    ObjectFit::Fill => cb,
-                    ObjectFit::Contain => fit((cb.w / iw).min(cb.h / ih)),
-                    ObjectFit::Cover => fit((cb.w / iw).max(cb.h / ih)),
-                    ObjectFit::None => fit(natural),
-                    ObjectFit::ScaleDown => fit(natural.min((cb.w / iw).min(cb.h / ih))),
-                };
-                let Some(px) = self.pixels_for(&img, &dst) else {
-                    return;
-                };
-                // the content box's curve: the border's, shrunk by the
-                // border and padding
-                let (rx, ry) = self.radii(f);
-                let d = std::array::from_fn(|i| (f.border[i] + f.padding[i]) * sc);
-                let (rx, ry) = shrink_radii(rx, ry, d);
-                self.canvas.push_clip(cb.round_out());
-                self.canvas.with_rounded_clip(cb, rx, ry, |c| {
-                    c.draw_image_sampled(
-                        &px.image(),
-                        dst,
-                        st.alpha,
-                        sampling(f.style.image_rendering),
-                    )
-                });
-                self.canvas.pop_clip();
+                self.image(f, *node, cb, st);
+                self.media_controls(f, cb, st);
             }
             FragKind::Control(c) => self.control(f, c, cb, st),
             FragKind::Svg(scene) => self.svg(scene, cb, st),
             FragKind::Embed => {
                 if f.node.is_some_and(|n| self.embedded(f, n, cb, st)) {
+                    return;
+                }
+                let media = f.node.and_then(|n| (self.o.media)(n));
+                if media.is_some() {
+                    self.media_controls(f, cb, st);
                     return;
                 }
                 let s = &f.style;
@@ -1735,6 +1712,53 @@ impl<'a, 'c> Painter<'a, 'c> {
             }
             _ => {}
         }
+    }
+
+    /// An image, or what stands for one: a canvas, a video's picture.
+    fn image(&mut self, f: &Fragment, node: NodeId, cb: RectF, st: St) {
+        let Some(img) = (self.o.images)(node) else {
+            return;
+        };
+        let (iw, ih) = (img.width as f32, img.height as f32);
+        if iw <= 0.0 || ih <= 0.0 || cb.is_empty() {
+            return;
+        }
+        let (px, py) = &f.style.object_position;
+        let sc = self.o.scale;
+        let fit = |k: f32| {
+            RectF::new(
+                cb.x + px.resolve((cb.w - iw * k) / sc) * sc,
+                cb.y + py.resolve((cb.h - ih * k) / sc) * sc,
+                iw * k,
+                ih * k,
+            )
+        };
+        let natural = self.o.scale;
+        let dst = match f.style.object_fit {
+            ObjectFit::Fill => cb,
+            ObjectFit::Contain => fit((cb.w / iw).min(cb.h / ih)),
+            ObjectFit::Cover => fit((cb.w / iw).max(cb.h / ih)),
+            ObjectFit::None => fit(natural),
+            ObjectFit::ScaleDown => fit(natural.min((cb.w / iw).min(cb.h / ih))),
+        };
+        let Some(px) = self.pixels_for(&img, &dst) else {
+            return;
+        };
+        // the content box's curve: the border's, shrunk by the
+        // border and padding
+        let (rx, ry) = self.radii(f);
+        let d = std::array::from_fn(|i| (f.border[i] + f.padding[i]) * sc);
+        let (rx, ry) = shrink_radii(rx, ry, d);
+        self.canvas.push_clip(cb.round_out());
+        self.canvas.with_rounded_clip(cb, rx, ry, |c| {
+            c.draw_image_sampled(
+                &px.image(),
+                dst,
+                st.alpha,
+                sampling(f.style.image_rendering),
+            )
+        });
+        self.canvas.pop_clip();
     }
 
     /// The page in the frame element `n`, whose content box is `cb`; false
@@ -2106,6 +2130,7 @@ mod tests {
             highlights: &[],
             current_highlight: &[],
             frames: None,
+            media: &|_| None,
         };
         paint(&l, &mut frame, &o);
         let px = |x: u32, y: u32| {
@@ -2268,6 +2293,7 @@ mod tests {
             highlights: &[],
             current_highlight: &[],
             frames: None,
+            media: &|_| None,
         };
         paint(&l, &mut frame, &o);
         frame
@@ -3551,6 +3577,7 @@ mod tests {
             highlights: &[],
             current_highlight: &[],
             frames: None,
+            media: &|_| None,
         };
         paint(&l, &mut f, &o);
         // tiles of 10x10, each with a green 5x5 square
