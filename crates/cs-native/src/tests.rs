@@ -21,6 +21,7 @@ mod canvas;
 mod components;
 mod frames;
 mod idb;
+mod lists;
 mod messaging;
 mod policy;
 mod selection;

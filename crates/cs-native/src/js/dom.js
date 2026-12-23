@@ -633,6 +633,7 @@
 
   class NodeList {
     constructor() { illegal(); }
+    get length() { return N.listLen(this); }
     item(i) { return this[i >>> 0] || null; }
     forEach(cb, thisArg) {
       for (let i = 0; i < this.length; i++) cb.call(thisArg, this[i], i, this);
@@ -645,6 +646,7 @@
 
   class HTMLCollection {
     constructor() { illegal(); }
+    get length() { return N.listLen(this); }
     item(i) { return this[i >>> 0] || null; }
     namedItem(name) {
       name = String(name);
@@ -657,17 +659,16 @@
   }
   HTMLCollection.prototype[Symbol.iterator] = Array.prototype.values;
 
-  function makeList(proto, arr) {
-    const l = Object.create(proto);
-    for (let i = 0; i < arr.length; i++) l[i] = arr[i];
-    Object.defineProperty(l, "length", { value: arr.length });
-    return l;
-  }
-  const nodeList = (arr) => makeList(NodeList.prototype, arr);
-  const htmlCollection = (arr) => makeList(HTMLCollection.prototype, arr);
+  // a list of the elements of an array, or a live one of what a function returns
+  const nodeList = (nodes) => N.list(NodeList.prototype, nodes);
+  const htmlCollection = (nodes) => N.list(HTMLCollection.prototype, nodes);
+  // the list at `o[k]`, made the first time
+  const once = (o, k, make) => o[k] || (hidden(o, k, make()), o[k]);
+  const KIDS = Symbol("childNodes");
+  const ELEMENTS = Symbol("children");
 
-  // `form.elements` and `document.forms`: the snapshot also gets the
-  // elements' ids and names as properties (not over built-ins); several
+  // `form.elements` and `document.forms` also get the ids and names their
+  // elements have now as properties (not over built-ins); several
   // elements of one name are a RadioNodeList, as in HTMLFormControlsCollection.
   class RadioNodeList extends NodeList {
     constructor() { illegal(); }
@@ -686,13 +687,14 @@
       }
     }
   }
-  const radioList = (arr) => makeList(RadioNodeList.prototype, arr);
+  const radioList = (arr) => N.list(RadioNodeList.prototype, arr);
   const byName = (arr, name) => {
     const m = arr.filter((e) => N.attr(e, "id") === name || N.attr(e, "name") === name);
     return m.length === 0 ? null : m.length === 1 ? m[0] : radioList(m);
   };
-  const namedCollection = (arr, multi) => {
-    const l = htmlCollection(arr);
+  const namedCollection = (find, multi) => {
+    const l = htmlCollection(find);
+    const arr = Array.from(l);
     const seen = new Set();
     for (const e of arr) {
       for (const k of [N.attr(e, "id"), N.attr(e, "name")]) {
@@ -732,7 +734,7 @@
       return p && N.type(p) === 1 ? p : null;
     }
     hasChildNodes() { return N.first(this) !== null; }
-    get childNodes() { return nodeList(N.kids(this, false)); }
+    get childNodes() { return once(this, KIDS, () => nodeList(() => N.kids(this, false))); }
     get firstChild() { return N.first(this); }
     get lastChild() { return N.last(this); }
     get previousSibling() { return N.prev(this); }
@@ -820,8 +822,9 @@
     return f;
   };
 
+  const byTag = (root, t) => htmlCollection(() => N.byTag(root, t));
   const parentNodeMixin = {
-    get children() { return htmlCollection(N.kids(this, true)); },
+    get children() { return once(this, ELEMENTS, () => htmlCollection(() => N.kids(this, true))); },
     get childElementCount() { return N.kids(this, true).length; },
     get firstElementChild() { return N.kids(this, true)[0] || null; },
     get lastElementChild() {
@@ -839,9 +842,9 @@
     },
     querySelector(s) { return N.query(this, String(s), false); },
     querySelectorAll(s) { return nodeList(N.query(this, String(s), true)); },
-    getElementsByTagName(t) { return htmlCollection(N.byTag(this, String(t))); },
-    getElementsByTagNameNS(ns, t) { return htmlCollection(N.byTag(this, String(t))); },
-    getElementsByClassName(c) { return htmlCollection(N.byClass(this, String(c))); },
+    getElementsByTagName(t) { return byTag(this, String(t)); },
+    getElementsByTagNameNS(ns, t) { return byTag(this, String(t)); },
+    getElementsByClassName(c) { c = String(c); return htmlCollection(() => N.byClass(this, c)); },
   };
 
   const childNodeMixin = {
@@ -1389,6 +1392,7 @@
   }
   class NamedNodeMap {
     constructor() { illegal(); }
+    get length() { return N.listLen(this); }
     item(i) { return this[i >>> 0] || null; }
     getNamedItem(n) {
       n = String(n).toLowerCase();
@@ -2304,12 +2308,12 @@
   html("HTMLTrackElement", ["track"]);
   html("HTMLSlotElement", ["slot"], HTMLElement, (B) => class extends B { assignedNodes() { return []; } assignedElements() { return []; } });
   html("HTMLMenuElement", ["menu"]);
-  html("HTMLFieldSetElement", ["fieldset"], HTMLElement, (B) => class extends B { get elements() { return htmlCollection(N.query(this, "button,fieldset,input,object,output,select,textarea", true)); } get type() { return "fieldset"; } });
+  html("HTMLFieldSetElement", ["fieldset"], HTMLElement, (B) => class extends B { get elements() { return htmlCollection(() => N.query(this, "button,fieldset,input,object,output,select,textarea", true)); } get type() { return "fieldset"; } });
   define(G.HTMLFieldSetElement.prototype, formProps);
   reflect(G.HTMLFieldSetElement.prototype, formReflect);
   html("HTMLLegendElement", ["legend"], HTMLElement, (B) => class extends B { get form() { const f = N.parent(this); return f ? formOf(f) : null; } });
   html("HTMLOutputElement", ["output"], HTMLElement, (B) => class extends B { get value() { return N.text(this); } set value(v) { N.setText(this, str(v)); } });
-  html("HTMLDataListElement", ["datalist"], HTMLElement, (B) => class extends B { get options() { return htmlCollection(N.byTag(this, "option")); } });
+  html("HTMLDataListElement", ["datalist"], HTMLElement, (B) => class extends B { get options() { return byTag(this, "option"); } });
   html("HTMLOptGroupElement", ["optgroup"]);
   reflect(G.HTMLOptGroupElement.prototype, [["label"], ["disabled", "disabled", "bool"]]);
 
@@ -2434,7 +2438,7 @@
     get selectedIndex() { return N.selIndex(this); }
     set selectedIndex(i) { N.setSelIndex(this, i | 0); }
     get options() {
-      const c = htmlCollection(optionsOf(this));
+      const c = htmlCollection(() => optionsOf(this));
       const sel = this;
       Object.defineProperty(c, "selectedIndex", { get: () => N.selIndex(sel), set: (i) => N.setSelIndex(sel, i | 0) });
       return c;
@@ -2511,11 +2515,15 @@
   };
   G.Option.prototype = G.HTMLOptionElement.prototype;
 
-  const FORM_CONTROLS = "button,fieldset,input,object,output,select,textarea";
-  const controlsOf = (form) => N.query(N.document(), FORM_CONTROLS, true).filter((e) => formOf(e) === form && !(N.local(e) === "input" && inputType(e) === "image"));
+  const controlsOf = (form) => N.controls(form);
+  // the control with that id or name, or a list of several
+  const controlNamed = (form, name) => {
+    const m = N.controls(form, name);
+    return m.length > 1 ? radioList(m) : m[0] || null;
+  };
   const formElements = (form) => {
-    const l = namedCollection(controlsOf(form), true);
-    hidden(l, "namedItem", (n) => byName(controlsOf(form), String(n)));
+    const l = namedCollection(() => controlsOf(form), true);
+    hidden(l, "namedItem", (n) => controlNamed(form, String(n)));
     return l;
   };
   html("HTMLFormElement", ["form"], HTMLElement, (B) => class extends B {
@@ -2543,16 +2551,14 @@
     checkValidity() { return true; }
     reportValidity() { return true; }
     item(i) { return controlsOf(this)[i >>> 0] || null; }
-    namedItem(n) { return byName(controlsOf(this), String(n)); }
+    namedItem(n) { return controlNamed(this, String(n)); }
   });
   // named properties of a form: indexed controls, then ids and names
   // (they shadow the prototype, e.g. `<input name=action>`)
   N.namedGetter((form, key) => {
     if (typeof key !== "string") return undefined;
-    const all = controlsOf(form);
-    if (/^\d+$/.test(key)) return all[+key];
-    const r = byName(all, key);
-    return r === null ? undefined : r;
+    if (/^\d+$/.test(key)) return controlsOf(form)[+key];
+    return controlNamed(form, key) || undefined;
   });
   reflect(G.HTMLFormElement.prototype, [["name"], ["target"], ["acceptCharset", "accept-charset"], ["autocomplete"], ["noValidate", "novalidate", "bool"], ["rel"]]);
 
@@ -2693,8 +2699,8 @@
     get content() { return N.templateContent(this); }
   });
   const Table = html("HTMLTableElement", ["table"], HTMLElement, (B) => class extends B {
-    get rows() { return htmlCollection(N.query(this, "tr", true).filter((r) => tableOf(r) === this)); }
-    get tBodies() { return htmlCollection(N.kids(this, true).filter((e) => N.local(e) === "tbody")); }
+    get rows() { return htmlCollection(() => N.query(this, "tr", true).filter((r) => tableOf(r) === this)); }
+    get tBodies() { return htmlCollection(() => N.kids(this, true).filter((e) => N.local(e) === "tbody")); }
     get tHead() { return N.kids(this, true).find((e) => N.local(e) === "thead") || null; }
     get tFoot() { return N.kids(this, true).find((e) => N.local(e) === "tfoot") || null; }
     get caption() { return N.kids(this, true).find((e) => N.local(e) === "caption") || null; }
@@ -2727,7 +2733,7 @@
   };
   void Table;
   html("HTMLTableSectionElement", ["thead", "tbody", "tfoot"], HTMLElement, (B) => class extends B {
-    get rows() { return htmlCollection(N.kids(this, true).filter((e) => N.local(e) === "tr")); }
+    get rows() { return htmlCollection(() => N.kids(this, true).filter((e) => N.local(e) === "tr")); }
     insertRow(i = -1) {
       const rows = this.rows;
       const tr = N.create("tr");
@@ -2740,7 +2746,7 @@
     }
   });
   html("HTMLTableRowElement", ["tr"], HTMLElement, (B) => class extends B {
-    get cells() { return htmlCollection(N.kids(this, true).filter((e) => N.local(e) === "td" || N.local(e) === "th")); }
+    get cells() { return htmlCollection(() => N.kids(this, true).filter((e) => N.local(e) === "td" || N.local(e) === "th")); }
     get rowIndex() {
       const t = tableOf(this);
       return t ? Array.prototype.indexOf.call(t.rows, this) : -1;
@@ -2881,13 +2887,13 @@
     get pointerLockElement() { return null; }
     get scrollingElement() { return this.documentElement; }
     get currentScript() { return N.currentScript(); }
-    get forms() { return namedCollection(N.byTag(this, "form"), false); }
-    get images() { return htmlCollection(N.byTag(this, "img")); }
-    get links() { return htmlCollection(N.query(this, "a[href],area[href]", true)); }
-    get anchors() { return htmlCollection(N.query(this, "a[name]", true)); }
-    get scripts() { return htmlCollection(N.byTag(this, "script")); }
-    get embeds() { return htmlCollection(N.byTag(this, "embed")); }
-    get plugins() { return htmlCollection(N.byTag(this, "embed")); }
+    get forms() { return namedCollection(() => N.byTag(this, "form"), false); }
+    get images() { return byTag(this, "img"); }
+    get links() { return htmlCollection(() => N.query(this, "a[href],area[href]", true)); }
+    get anchors() { return htmlCollection(() => N.query(this, "a[name]", true)); }
+    get scripts() { return byTag(this, "script"); }
+    get embeds() { return byTag(this, "embed"); }
+    get plugins() { return byTag(this, "embed"); }
     get styleSheets() { return []; }
     get fonts() { return fontSet; }
     get timeline() { return { currentTime: N.now() }; }
@@ -2929,7 +2935,7 @@
     createTreeWalker(root, what, filter) { return new TreeWalker(root, what, filter); }
     createNodeIterator(root, what, filter) { return new NodeIterator(root, what, filter); }
     getElementById(id) { return N.byId(String(id), this); }
-    getElementsByName(n) { return nodeList(N.byName(String(n))); }
+    getElementsByName(n) { n = String(n); return nodeList(() => N.byName(n)); }
     elementFromPoint(x, y) { return N.hit(+x, +y); }
     elementsFromPoint(x, y) {
       const out = [];
