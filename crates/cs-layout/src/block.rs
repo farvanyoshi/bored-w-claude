@@ -718,7 +718,8 @@ pub(crate) fn layout_box<'a>(
     let page_box = quirks && (is("html") || is("body"));
     let fills = c.cb_h.filter(|_| page_box && definite_h.is_none());
     let fills = fills.map(|h| (h - m[0].unwrap_or(0.0) - m[2].unwrap_or(0.0) - pbv).max(0.0));
-    let inner_h = definite_h.or(fills).or(c.cb_h.filter(|_| quirks));
+    let see_through = quirks && !c.bfc_root; // (not flex items)
+    let inner_h = definite_h.or(fills).or(c.cb_h.filter(|_| see_through));
     let own_bfc = c.bfc_root || is_bfc_root(b) || bfc.is_none();
     let flow = is_flow_container(b) && !replaced;
     let collapse_top = !own_bfc && flow && pad[0] == 0.0 && bor[0] == 0.0;

@@ -699,8 +699,9 @@ impl TabCore {
                         return self.refuse(&r.url, &why, nav.how.kind);
                     }
                 }
-                let init = self.init_for(&r.url, nav.from.as_ref(), Some(&r.headers));
+                let mut init = self.init_for(&r.url, nav.from.as_ref(), Some(&r.headers));
                 let mime = r.mime();
+                init.standards = mime == "application/xhtml+xml";
                 let url = r.url.clone();
                 let shown = mime.is_empty()
                     || mime == "text/html"

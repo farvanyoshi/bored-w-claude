@@ -427,3 +427,24 @@ fn pictures_follow_the_height_of_their_container() {
     assert!(near(boxes(&d, &r, "b").w, 80.0));
     assert!(near(boxes(&d, &r, "c").w, 80.0));
 }
+
+#[test]
+fn flex_basis_counts_for_the_width_of_the_container() {
+    let (d, r) = lay(
+        "<!doctype html><div style='display:flex'><div id=a style='display:flex;flex:none'>\
+         <i style='flex:0 0 30px;margin:0 5px'></i><i style='flex:0 0 99px;max-width:20px'></i>\
+         <i style='flex:0 1 30px'></i></div></div>",
+        800.0,
+    );
+    assert!(near(boxes(&d, &r, "a").w, 60.0));
+}
+
+#[test]
+fn a_grid_row_is_as_high_as_a_picture_sized_by_it() {
+    let page = |rows: &str| {
+        let canvas = "<canvas id=a width=100 height=100 style='height:100%'></canvas>";
+        format!("<!doctype html><div style='display:grid;grid-template-rows:{rows}'>{canvas}</div>")
+    };
+    let (d, r) = lay(&page("min-content"), 800.0);
+    assert!(near(boxes(&d, &r, "a").h, 100.0));
+}

@@ -931,3 +931,21 @@ fn effects_stay_in_their_frame() {
     assert_eq!(h.pixel(250, 75), [0, 255, 255]);
     assert_eq!(h.pixel(250, 125), [255, 255, 0]);
 }
+
+/// `srcdoc` and XHTML documents need no doctype for the standard layout.
+#[test]
+fn standards_mode_without_a_doctype() {
+    let probe = "<div id=t style='width:50'></div><script></script>";
+    let mut h = H::open(&[
+        (
+            "index.html",
+            &format!("<!doctype html><iframe srcdoc=\"{probe}\"></iframe><iframe src=old.html></iframe><iframe src=new.xhtml></iframe>"),
+        ),
+        ("old.html", probe),
+        ("new.xhtml", probe),
+    ]);
+    // a length without a unit is a quirk
+    for (i, quirk) in [(0, "false"), (1, "true"), (2, "false")] {
+        h.wait_frame(&[i], "t.offsetWidth === 50", quirk);
+    }
+}

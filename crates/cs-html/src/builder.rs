@@ -254,6 +254,8 @@ pub struct Parser {
     pending_script: Option<NodeId>,
     reprocess: Option<Token>,
     pub scripting: bool,
+    /// XHTML or `srcdoc`: never in quirks mode, whatever the doctype.
+    pub standards: bool,
     done: bool,
     /// Fragment parsing context element.
     context: Option<NodeId>,
@@ -282,6 +284,7 @@ impl Parser {
             pending_script: None,
             reprocess: None,
             scripting,
+            standards: false,
             done: false,
             context: None,
             foster: false,
@@ -872,8 +875,8 @@ impl Parser {
                 Token::Doctype { name, mode } => {
                     let d = doc.create_doctype(&name);
                     doc.append_child(ROOT, d);
-                    doc.quirks = mode == doctype::Mode::Quirks;
-                    doc.limited_quirks = mode == doctype::Mode::Limited;
+                    doc.quirks = mode == doctype::Mode::Quirks && !self.standards;
+                    doc.limited_quirks = mode == doctype::Mode::Limited && !self.standards;
                     self.mode = Mode::BeforeHtml;
                 }
                 Token::Text(t) if is_ws_text(&t) => {}
@@ -882,7 +885,7 @@ impl Parser {
                     doc.append_child(ROOT, n);
                 }
                 other => {
-                    doc.quirks = true;
+                    doc.quirks = !self.standards;
                     self.mode = Mode::BeforeHtml;
                     self.reprocess = Some(other);
                 }

@@ -714,6 +714,21 @@ fn layout_column<'a>(
 }
 
 /// (min-content, max-content) content width of a flex container.
+/// The outer width that a row's item never gets below: a `flex-basis` in
+/// pixels, if the item does not shrink.
+fn rigid_basis(cs: &ComputedStyle) -> Option<f32> {
+    let LpAuto::Lp(l) = &cs.flex_basis else {
+        return None;
+    };
+    let v = l.fixed().filter(|_| cs.flex_shrink == 0.0)?.max(0.0);
+    let max = cs.max_width.as_ref().and_then(|l| l.fixed());
+    let v = v.min(max.unwrap_or(INF));
+    let pb = hsum(&padding(cs, 0.0)) + hsum(&cs.border_width);
+    let own = if cs.border_box { v.max(pb) } else { v + pb };
+    let side = |i: usize| cs.margin[i].resolve_opt(None).unwrap_or(0.0);
+    Some(own + side(1) + side(3))
+}
+
 /// Is an item with style `cs` stretched across a row?
 fn stretches(s: &ComputedStyle, cs: &ComputedStyle) -> bool {
     align_of(s, cs) == Align::Stretch
@@ -740,8 +755,11 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
         let basis = ctx.basis.get();
         let stretch = row && !wrap && stretches(s, &c.style);
         ctx.basis.set(Basis { stretch, ..basis });
-        let (a, z) = intrinsic::outer_sizes(ctx, c);
+        let (mut a, mut z) = intrinsic::outer_sizes(ctx, c);
         ctx.basis.set(basis);
+        if let Some(v) = row.then(|| rigid_basis(&c.style)).flatten() {
+            (a, z) = (a.max(v), z.max(v));
+        }
         if row {
             mx += z;
             sum_min += a;

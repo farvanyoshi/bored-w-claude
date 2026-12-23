@@ -1539,13 +1539,12 @@ fn row_spans(ctx: &Ctx, g: &Grid, laid: &[Laid], placed: &[Placed], rgap: f32) -
             };
             // a picture with a percentage height gives way
             let squeezed = it.b.is_replaced() && intrinsic::height_by_percentage(it.b);
-            let least = |v: f32| if squeezed { 0.0 } else { v };
             Span {
                 s: it.r.0,
                 e: it.r.1,
                 c: Contrib {
-                    minimum: least(minimum),
-                    min_content: least(h),
+                    minimum: if squeezed { 0.0 } else { minimum },
+                    min_content: h,
                     max_content: h,
                 },
             }
