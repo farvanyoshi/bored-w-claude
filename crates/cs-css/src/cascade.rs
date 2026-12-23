@@ -140,12 +140,13 @@ struct Compiled {
     by_id: HashMap<String, Vec<u32>>,
     by_class: HashMap<String, Vec<u32>>,
     by_tag: HashMap<String, Vec<u32>>,
+    by_attr: HashMap<String, Vec<u32>>,
     universal: Vec<u32>,
     keyframes: HashMap<String, Arc<Keyframes>>,
     registered: HashMap<String, Registered>,
     features: Features,
-    /// There are `@container` or `@scope` rules.
-    conditional: bool,
+    /// There are `@container style()` rules.
+    style_queries: bool,
 }
 
 /// Cascade ranks (the first sort key), lowest first.
@@ -238,6 +239,12 @@ impl StyleMap {
     /// SVG subtree (see [`Self::svg_hidden`]).
     pub fn get_svg(&self, id: NodeId) -> Option<&Arc<ComputedStyle>> {
         self.get(id).or_else(|| self.svg_hidden.get(&id))
+    }
+
+    /// Drop the containers that have no style any more.
+    fn forget_containers(&mut self) {
+        let styles = &self.styles;
+        self.containers.retain(|n| styles[n.index()].is_some());
     }
 }
 
@@ -1037,19 +1044,20 @@ impl Cascade {
         state: &ElementState,
         map: &mut StyleMap,
         changes: &Changes,
-    ) -> Option<Updated> {
+    ) -> Result<Updated, &'static str> {
         let compiled = match &self.compiled {
-            Some((c, r)) if c == ctx && !r.conditional && doc.quirks == self.quirks => r,
-            _ => return None,
+            Some((_, r)) if r.style_queries => return Err("@container style() rules"),
+            Some((c, r)) if c == ctx && doc.quirks == self.quirks => r,
+            _ => return Err("other rules"),
         };
         // `shared` would keep what only old passes used
-        if !map.containers.is_empty() || self.shared.len() > 2 * self.kept + 1000 {
-            return None;
+        if self.shared.len() > 2 * self.kept + 1000 {
+            return Err("time to forget old styles");
         }
         crate::selector::reset_has_budget();
         let stale = compiled.features.stale(doc, changes, state)?;
-        let root = doc.document_element()?;
-        map.get(root)?;
+        let root = doc.document_element().ok_or("no root")?;
+        map.get(root).ok_or("no styles")?;
         map.styles.resize(doc.nodes.len(), None);
         let mut boxes = HashSet::new();
         for n in &stale.moved {
@@ -1057,6 +1065,7 @@ impl Cascade {
                 boxes.insert(*n);
             }
         }
+        map.forget_containers();
         self.pass = self.pass.wrapping_add(1);
         struct Visit {
             el: NodeId,
@@ -1088,11 +1097,26 @@ impl Cascade {
                 Some(s) if !(deep || v.own || stale.own.contains(&el)) => (s, false),
                 old => {
                     crate::stats::element_styled();
-                    let new = self.compute_element(
+                    let mut new = self.compute_element(
                         doc, el, &v.parent, root_font, ctx, state, map, &v.filter, v.item,
                     );
-                    if new.own.container_type != ContainerType::Normal {
-                        return None;
+                    // styles that depend on `@container` rules are not
+                    // shared, so an equal one may be another (what is in
+                    // `display: contents` also depends on the box around)
+                    let equal = |o: &&Arc<ComputedStyle>| {
+                        ***o == *new.own && o.display != Display::Contents
+                    };
+                    if let Some(old) = old.as_ref().filter(equal) {
+                        new.own = old.clone();
+                    }
+                    match &old {
+                        Some(old) if container(old) != container(&new.own) => {
+                            return Err("a container changed");
+                        }
+                        None if new.own.container_type != ContainerType::Normal => {
+                            map.containers.push(el);
+                        }
+                        _ => {}
                     }
                     let same = |a: Option<&Arc<ComputedStyle>>, b: Option<&Arc<ComputedStyle>>| {
                         a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
@@ -1110,7 +1134,7 @@ impl Cascade {
                             boxes.insert(el);
                         }
                         if el == root && old.is_some_and(|o| o.font_size != new.own.font_size) {
-                            return None; // `rem`
+                            return Err("rem");
                         }
                         map.styles[el.index()] = Some(new.own.clone());
                     }
@@ -1126,7 +1150,7 @@ impl Cascade {
             let inside = deep || changed || stale.above.contains(&el);
             if style.display == Display::None {
                 if inside && e.ns == cs_dom::Namespace::Svg {
-                    return None; // see `StyleMap::svg_hidden`
+                    return Err("hidden SVG"); // see `StyleMap::svg_hidden`
                 }
                 if changed {
                     for k in doc.element_children(el) {
@@ -1161,7 +1185,8 @@ impl Cascade {
             );
             stack[first..].reverse();
         }
-        Some(Updated { changed: boxes })
+        map.forget_containers();
+        Ok(Updated { changed: boxes })
     }
 
     fn inline_decls(&mut self, s: &str) -> Arc<Vec<Declaration>> {
@@ -1207,6 +1232,12 @@ impl Cascade {
             .classes
             .iter()
             .filter_map(|c| compiled.by_class.get(&*fold(self.quirks, c)));
+        let by_attr = match compiled.by_attr.is_empty() {
+            true => &[][..],
+            false => &e.attrs[..],
+        }
+        .iter()
+        .filter_map(|a| compiled.by_attr.get(&*a.name));
         let mut cands: Vec<u32> = [
             Some(&compiled.universal),
             compiled.by_tag.get(&e.name),
@@ -1216,6 +1247,7 @@ impl Cascade {
         .into_iter()
         .flatten()
         .chain(by_class)
+        .chain(by_attr)
         .flatten()
         .copied()
         .filter(|&i| above_filter.may_have(&compiled.rules[i as usize].needs))
@@ -1546,6 +1578,13 @@ fn in_scope(
     false
 }
 
+/// What the rules for the content of `s` can depend on, if it is a query
+/// container.
+fn container(s: &ComputedStyle) -> Option<(ContainerType, &Option<Arc<Vec<String>>>, f32)> {
+    let is = s.container_type != ContainerType::Normal || s.container_names.is_some();
+    is.then_some((s.container_type, &s.container_names, s.font_size))
+}
+
 impl Cond {
     fn is_scoped(&self) -> bool {
         matches!(self.kind, CondKind::Scope { .. })
@@ -1708,6 +1747,7 @@ impl Walk<'_> {
                 }
                 Rule::Container { name, query, rules } => {
                     let (inline, block) = media::container_axes(query);
+                    self.out.style_queries |= media::queries_style(query);
                     let kind = CondKind::Container {
                         name: name.clone(),
                         query: query.clone(),
@@ -1731,6 +1771,9 @@ impl Walk<'_> {
                         },
                         None => None,
                     };
+                    for s in start.iter().chain(&end).flatten() {
+                        self.out.features.add_scope(s);
+                    }
                     let kind = CondKind::Scope {
                         start,
                         end,
@@ -1806,12 +1849,13 @@ impl Walk<'_> {
                         .push(idx);
                 } else if let Some(t) = &key.tag {
                     c.by_tag.entry(t.clone()).or_default().push(idx);
+                } else if let Some(a) = key.attrs.first() {
+                    c.by_attr.entry(a.name.clone()).or_default().push(idx);
                 } else {
                     c.universal.push(idx);
                 }
             }
             c.features.add(&s);
-            c.conditional |= cond.is_some();
             c.rules.push(CompiledRule {
                 needs: ancestor_needs(&s),
                 selector: s,

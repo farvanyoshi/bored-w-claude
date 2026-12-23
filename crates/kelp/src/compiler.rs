@@ -1271,31 +1271,7 @@ impl<'a> Gen<'a> {
     }
 
     fn patch_to(&mut self, at: usize, t: u32) {
-        self.ops[at] = match self.ops[at] {
-            Op::Jump(_) => Op::Jump(t),
-            Op::JumpIfFalse(_) => Op::JumpIfFalse(t),
-            Op::JumpIfTrue(_) => Op::JumpIfTrue(t),
-            Op::JumpIfFalseKeep(_) => Op::JumpIfFalseKeep(t),
-            Op::JumpIfTrueKeep(_) => Op::JumpIfTrueKeep(t),
-            Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
-            Op::JumpIfNullishPop(_, n) => Op::JumpIfNullishPop(t, n),
-            Op::JumpIfNotUndefKeep(_) => Op::JumpIfNotUndefKeep(t),
-            Op::WithBase(c, _) => Op::WithBase(c, t),
-            Op::WithGetBase(c, _) => Op::WithGetBase(c, t),
-            Op::WithGetBaseThis(c, _) => Op::WithGetBaseThis(c, t),
-            Op::WithPut(c, _) => Op::WithPut(c, t),
-            Op::WithDelete(c, _) => Op::WithDelete(c, t),
-            Op::EnterTry(_) => Op::EnterTry(t),
-            Op::DisposeAsync(s, _) => Op::DisposeAsync(s, t),
-            Op::DisposeAsyncErr(s, _) => Op::DisposeAsyncErr(s, t),
-            Op::IterNext(_) => Op::IterNext(t),
-            Op::AsyncForNext(_) => Op::AsyncForNext(t),
-            Op::AsyncForUnwrap(_) => Op::AsyncForUnwrap(t),
-            Op::YStarCheck(_) => Op::YStarCheck(t),
-            Op::AsyncIterCloseThrow(_) => Op::AsyncIterCloseThrow(t),
-            Op::ForInNext(_) => Op::ForInNext(t),
-            o => o,
-        };
+        self.ops[at] = self.ops[at].with_target(t);
     }
 
     fn mark_line(&mut self, line: u32) {
@@ -4091,13 +4067,14 @@ impl<'a> Gen<'a> {
             None => (FnKind::Normal, false, false, None),
         };
         let nconsts = self.consts.len();
+        let mut lines = self.lines;
         Ok(Rc::new(Code {
             name,
-            ops: self.ops,
+            ops: crate::peephole::shorten(self.ops, &mut lines),
             consts: self.consts,
             funcs: self.funcs,
             templates: self.templates,
-            lines: self.lines,
+            lines,
             nparams,
             length,
             nlocals: self.nlocals,

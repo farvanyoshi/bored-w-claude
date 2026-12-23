@@ -504,6 +504,17 @@ fn updates_match_a_full_pass() {
         "x-y:not(:defined)",
         ":root > body > .a",
     ];
+    /// Around some of the rules.
+    const AROUND: &[&str] = &[
+        "@container (min-width: 200px)",
+        "@container n (max-width: 20em)",
+        "@container n",
+        "@container (min-height: 200px) and (min-width: 100px)",
+        "@scope (.a)",
+        "@scope (.a > p:first-child) to (.b)",
+        "@scope (div + .b) to (:scope > li)",
+        "@scope (.a) { @container (min-width: 300px)",
+    ];
     const DECLS: &[&str] = &[
         "color:red",
         "display:none",
@@ -514,6 +525,10 @@ fn updates_match_a_full_pass() {
         "display:contents",
         "display:flex",
         "display:inline",
+        "container-type:inline-size",
+        "container:n / size",
+        "container-name:n",
+        "margin:10cqw 0",
     ];
     const TAGS: &[&str] = &["div", "p", "li", "input", "x-y", "span", "svg", "table"];
     let mut seed = 7u32;
@@ -533,12 +548,23 @@ fn updates_match_a_full_pass() {
         let mut css = String::new();
         for _ in 0..1 + rnd(6) {
             let s = SELECTORS[rnd(SELECTORS.len())];
-            css += &format!("{s}{{{}}}", DECLS[rnd(DECLS.len())]);
+            let rule = format!("{s}{{{}}}", DECLS[rnd(DECLS.len())]);
+            css += &match rnd(3) {
+                0 => {
+                    let a = AROUND[rnd(AROUND.len())];
+                    let ends = "}".repeat(1 + a.matches('{').count());
+                    format!("{a} {{ {rule} {ends}")
+                }
+                _ => rule,
+            };
         }
         let mut doc = cs_html::parse_document(html, false);
         doc.quirks = rnd(2) == 0;
         let mut c = Cascade::new();
         c.add_author_sheet(&css, &|u| u.into(), &ctx);
+        let size = |i: u32| ((i * 97 % 500) as f32, (i * 61 % 400) as f32);
+        let sizes: HashMap<_, _> = (0..500).map(|i| (NodeId(i), size(i))).collect();
+        c.set_container_sizes(sizes.clone());
         let mut map = c.compute(&doc, &ctx, &state);
         doc.take_changes();
         for _ in 0..8 {
@@ -578,13 +604,17 @@ fn updates_match_a_full_pass() {
             let changes = doc.take_changes();
             let mut fresh = Cascade::new();
             fresh.add_author_sheet(&css, &|u| u.into(), &ctx);
-            let want = fresh.compute(&doc, &ctx, &state);
+            fresh.set_container_sizes(sizes.clone());
+            let mut want = fresh.compute(&doc, &ctx, &state);
             updates += 1;
-            let Some(u) = c.update(&doc, &ctx, &state, &mut map, &changes) else {
+            let Ok(u) = c.update(&doc, &ctx, &state, &mut map, &changes) else {
                 map = c.compute(&doc, &ctx, &state);
                 continue;
             };
             shortcuts += 1;
+            want.containers.sort();
+            map.containers.sort();
+            assert_eq!(map.containers, want.containers, "{css} {changes:?}");
             let mut moved = false;
             for i in 0..doc.nodes.len() {
                 let n = NodeId(i as u32);
@@ -594,8 +624,10 @@ fn updates_match_a_full_pass() {
                 assert_eq!(map.after.get(&n), want.after.get(&n), "{}", info());
                 assert_eq!(map.get_svg(n), want.get_svg(n), "{}", info());
                 let boxed = |m: &StyleMap| {
-                    let s = m.get(n).filter(|s| s.display != Display::None).cloned();
-                    (s, m.before.get(&n).cloned(), m.after.get(&n).cloned())
+                    // a hidden element has no boxes, nor do its pseudo-elements
+                    let s = m.get(n).filter(|s| s.display != Display::None)?;
+                    let around = (m.before.get(&n).cloned(), m.after.get(&n).cloned());
+                    Some((s.clone(), around))
                 };
                 if boxed(&old) != boxed(&want) {
                     moved = true;

@@ -1174,25 +1174,12 @@ impl TabCore {
         let text_cell = self.text.as_ref().map(|t| t.cells.width as f32 / scale);
         let page = self.page.as_mut().unwrap();
         page.text_cell = text_cell;
-        let timing = std::env::var_os("CELLSURF_TIMING").is_some();
         if !throttled {
             if page.needs_style() {
-                let t = Instant::now();
                 page.restyle(&state, &media, &self.fetcher);
-                if timing {
-                    eprintln!(
-                        "[native] restyle {:?} ({} nodes)",
-                        t.elapsed(),
-                        page.doc.nodes.len()
-                    );
-                }
             }
             if page.needs_layout() {
-                let t = Instant::now();
                 page.relayout_settled(&state, &media, &self.fetcher, &fonts, vw, vh);
-                if timing {
-                    eprintln!("[native] layout {:?}", t.elapsed());
-                }
                 self.last_render = Instant::now();
             }
         }
@@ -1233,9 +1220,7 @@ impl TabCore {
             &self.look(&frames),
             self.text.as_ref().map(|t| t.cells),
         );
-        if std::env::var_os("CELLSURF_TIMING").is_some() {
-            eprintln!("[native] paint {:?}", t.elapsed());
-        }
+        crate::page::timed(t, || "paint".into());
         self.page = Some(page);
         self.kids_painted();
         if let Some(t) = self.text.as_mut() {
