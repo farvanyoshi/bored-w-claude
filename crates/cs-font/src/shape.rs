@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::arabic;
+use crate::bidi;
 use crate::normalize::{normalize, Char};
 use crate::otl::{self, Applier, Glyph, Position, Step, Tables, Tag, GLOBAL};
 use crate::ttf::Font;
@@ -43,6 +45,10 @@ struct PlanKey {
 const FRAC: u32 = 1 << 1;
 const NUMR: u32 = 1 << 2;
 const DNOM: u32 = 1 << 3;
+/// Characters whose mirror image the font has no character for.
+const RTLM: u32 = 1 << 4;
+/// The first of the bits for [`arabic::FEATURES`].
+const FORMS: u32 = 1 << 5;
 
 /// A feature to apply.
 struct Request {
@@ -52,7 +58,8 @@ struct Request {
     /// Only glyphs with this bit get it.
     mask: u32,
     value: u16,
-    manual_joiners: bool,
+    /// It sees zero width joiners.
+    manual_zwj: bool,
 }
 
 /// The lookups that shape a script's text, in order.
@@ -61,6 +68,9 @@ pub(crate) struct Plan {
     gpos: Vec<Step>,
     /// Use the `kern` table: `GPOS` has no kerning.
     kern: bool,
+    /// Letters join; the font has features for that.
+    joins: bool,
+    has_forms: bool,
 }
 
 fn global(tag: &Tag, stage: usize) -> Request {
@@ -69,7 +79,7 @@ fn global(tag: &Tag, stage: usize) -> Request {
         stage,
         mask: GLOBAL,
         value: 1,
-        manual_joiners: false,
+        manual_zwj: false,
     }
 }
 
@@ -96,21 +106,55 @@ impl Plan {
             [b"ltra", b"ltrm"]
         };
         requests.extend(direction.map(|t| global(t, 1)));
+        if key.rtl {
+            requests.last_mut().unwrap().mask = RTLM;
+        }
         for (tag, mask) in [(b"frac", FRAC), (b"numr", NUMR), (b"dnom", DNOM)] {
             requests.push(Request {
                 mask,
                 ..global(tag, 1)
             });
         }
+        let joins = arabic::joins(&SCRIPTS[key.script as usize]);
+        if joins {
+            // one after the other, as HarfBuzz does
+            let mut add = |tag: &Tag, stage, mask| {
+                requests.push(Request {
+                    mask,
+                    manual_zwj: true,
+                    ..global(tag, stage)
+                })
+            };
+            add(b"ccmp", 2, GLOBAL);
+            add(b"locl", 2, GLOBAL);
+            for (i, tag) in arabic::FEATURES.iter().enumerate() {
+                add(tag, 3 + i, FORMS << i);
+            }
+            let stages: [(&Tag, usize); 6] = [
+                (b"rlig", 10),
+                (b"calt", 11),
+                (b"rclt", 12),
+                (b"liga", 12),
+                (b"clig", 12),
+                (b"mset", 12),
+            ];
+            for (tag, stage) in stages {
+                add(tag, stage, GLOBAL);
+            }
+        }
         for t in [
             b"abvm", b"blwm", b"ccmp", b"locl", b"mark", b"mkmk", b"rlig",
         ] {
-            requests.push(global(t, 1));
+            if !requests.iter().any(|r| r.tag == *t) {
+                requests.push(global(t, 1));
+            }
         }
         for t in [
             b"calt", b"clig", b"curs", b"dist", b"kern", b"liga", b"rclt",
         ] {
-            requests.push(global(t, 1));
+            if !requests.iter().any(|r| r.tag == *t) {
+                requests.push(global(t, 1));
+            }
         }
         for &(tag, value) in &key.features {
             match requests.iter().position(|r| r.tag == tag) {
@@ -129,8 +173,14 @@ impl Plan {
         let scripts = script_tags(key.script);
         let coords = font.coords();
         let mut gsub = Vec::new();
+        let mut has_forms = false;
         if let Some(layout) = &tables.gsub {
             let (langsys, _) = layout.find_script(d, &scripts, None);
+            let mut found = Vec::new();
+            has_forms = joins && {
+                let forms = [b"init", b"medi", b"fina"];
+                (forms.iter()).any(|t| layout.feature(d, langsys, Some(t), coords, &mut found))
+            };
             let last = requests.iter().map(|r| r.stage).max().unwrap_or(0);
             for stage in 0..=last {
                 let of_stage = requests.iter().filter(|r| r.stage == stage);
@@ -154,6 +204,8 @@ impl Plan {
             gsub,
             gpos,
             kern: !kerns && requests.iter().any(|r| &r.tag == b"kern"),
+            joins,
+            has_forms,
         }
     }
 }
@@ -181,8 +233,8 @@ fn steps<'a>(
                 lookup,
                 mask: r.mask,
                 value: r.value,
-                manual_zwnj: r.manual_joiners,
-                manual_zwj: r.manual_joiners,
+                manual_zwnj: false,
+                manual_zwj: r.manual_zwj,
                 per_syllable: false,
             };
             steps
@@ -190,8 +242,8 @@ fn steps<'a>(
                 .and_modify(|s| {
                     s.mask |= step.mask;
                     s.value = step.value;
-                    s.manual_zwnj &= step.manual_zwnj;
-                    s.manual_zwj &= step.manual_zwj;
+                    s.manual_zwnj |= step.manual_zwnj;
+                    s.manual_zwj |= step.manual_zwj;
                 })
                 .or_insert(step);
         }
@@ -238,7 +290,29 @@ impl Font {
         let plan = self.plan(script, rtl, features);
         let (d, tables) = (self.bytes(), self.layout_tables());
         let gdef = &tables.gdef;
-        let normal = normalize(self, text, false, |_, _| true);
+        let mut normal = normalize(self, text, false, |_, _| true);
+        let mut unmirrored = Vec::new();
+        if rtl {
+            let text = normal.get_or_insert_with(|| text.to_vec());
+            for (i, t) in text.iter_mut().enumerate() {
+                let c = bidi::mirror(t.1);
+                if c != t.1 {
+                    match self.glyph_index(c) {
+                        0 => unmirrored.push(i),
+                        gid => (t.1, t.2) = (c, gid),
+                    }
+                }
+            }
+        }
+        let mut forms = Vec::new();
+        if plan.joins {
+            forms = arabic::forms(normal.as_deref().unwrap_or(text).iter().map(|t| t.1));
+            if !plan.has_forms {
+                let text = normal.get_or_insert_with(|| text.to_vec());
+                arabic::use_presentation_forms(self, text, &forms);
+                forms.clear();
+            }
+        }
         let text = normal.as_deref().unwrap_or(text);
         let mut buf: Vec<Glyph> = Vec::with_capacity(text.len());
         for &(cluster, ch, gid) in text {
@@ -269,6 +343,16 @@ impl Font {
             });
         }
         mask_fractions(&mut buf, rtl);
+        for i in unmirrored {
+            if let Some(g) = buf.get_mut(i) {
+                g.mask |= RTLM;
+            }
+        }
+        for (g, &form) in buf.iter_mut().zip(&forms) {
+            if form != arabic::NONE {
+                g.mask |= FORMS << form;
+            }
+        }
         let mut ops = otl::budget(buf.len());
         let mut pos = Vec::new();
         if let Some(layout) = &tables.gsub {
@@ -308,7 +392,7 @@ impl Font {
             .run(&plan.gpos);
         }
         if plan.kern && self.has_kerning() {
-            self.kern_pairs(&buf, &mut pos);
+            self.kern_pairs(&buf, &mut pos, rtl);
         }
         for (g, p) in buf.iter_mut().zip(&mut pos) {
             let hidden = g.kind & otl::IGNORABLE != 0 && g.props & otl::SUBSTITUTED == 0;
@@ -328,16 +412,18 @@ impl Font {
     }
 
     /// Kerning from the `kern` table.
-    fn kern_pairs(&self, buf: &[Glyph], pos: &mut [Position]) {
+    fn kern_pairs(&self, buf: &[Glyph], pos: &mut [Position], rtl: bool) {
         let mut bases = (0..buf.len()).filter(|&i| !buf[i].is_mark());
         let Some(mut a) = bases.next() else { return };
-        for b in bases {
-            let k = self.kerning(buf[a].gid, buf[b].gid) as i32;
+        for next in bases {
+            // as they stand from left to right
+            let (l, r) = if rtl { (next, a) } else { (a, next) };
+            let k = self.kerning(buf[l].gid, buf[r].gid) as i32;
             let half = k >> 1;
-            pos[a].advance += half;
-            pos[b].advance += k - half;
-            pos[b].x += k - half;
-            a = b;
+            pos[l].advance += half;
+            pos[r].advance += k - half;
+            pos[r].x += k - half;
+            a = next;
         }
     }
 }

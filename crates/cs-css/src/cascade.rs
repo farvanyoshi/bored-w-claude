@@ -527,7 +527,9 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
         })
     };
     let tag = e.name.as_str();
-    if e.ns == cs_dom::Namespace::Svg {
+    if e.ns != cs_dom::Namespace::Svg {
+        crate::direction::hints(doc, el, tag, &mut css);
+    } else {
         // SVG presentation attributes are declarations of zero specificity.
         // The value is page text going into a style rule: one that could
         // end the declaration or start another is dropped.
@@ -2014,6 +2016,12 @@ impl Compiled {
                     style.font_size = scratch.font_size;
                     break;
                 }
+            }
+        }
+        // the direction too: it says which sides `start` and `end` are
+        for h in hits.iter().filter(|h| h.decl.name == "direction") {
+            if let Some(v) = value_of(h.decl) {
+                style.apply("direction", &v, parent, &u0);
             }
         }
         // 2b. the font (`ex` depends on it, whatever the declaration order)

@@ -280,7 +280,7 @@ pub(crate) struct Ctx<'a> {
     pub vw: f32,
     pub vh: f32,
     font_cache: RefCell<HashMap<u64, FontInfo>>,
-    shape_cache: RefCell<HashMap<(u64, String), Arc<ShapedRun>>>,
+    shape_cache: RefCell<HashMap<(u64, bool, String), Arc<ShapedRun>>>,
     pub abs: RefCell<Vec<AbsBox<'a>>>,
     /// Positioned ancestors of the box being laid out.
     pub positioned: RefCell<Vec<NodeId>>,
@@ -335,11 +335,19 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn shape(&self, f: &FontInfo, text: &str) -> Arc<ShapedRun> {
-        let k = (f.key, text.to_string());
+        if cs_font::bidi::is_needed(text) {
+            return Arc::new(self.fonts.shape(text, &f.spec));
+        }
+        self.shape_run(f, text, false)
+    }
+
+    /// Text that all runs one way (see [`cs_font::FontDb::shape_run`]).
+    pub fn shape_run(&self, f: &FontInfo, text: &str, rtl: bool) -> Arc<ShapedRun> {
+        let k = (f.key, rtl, text.to_string());
         if let Some(r) = self.shape_cache.borrow().get(&k) {
             return r.clone();
         }
-        let r = Arc::new(self.fonts.shape(text, &f.spec));
+        let r = Arc::new(self.fonts.shape_run(text, &f.spec, rtl));
         self.shape_cache.borrow_mut().insert(k, r.clone());
         r
     }
