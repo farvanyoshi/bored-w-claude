@@ -166,7 +166,7 @@ mod linux {
     pub const ALL: &[(&str, &AtomicPtr<c_void>)] = FUNCTIONS;
 }
 
-fn error() -> String {
+pub(crate) fn error() -> String {
     // SAFETY: dlerror returns null or a string valid until the next dl call
     // on this thread.
     let e = unsafe { libc::dlerror() };

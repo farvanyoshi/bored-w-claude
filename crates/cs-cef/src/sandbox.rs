@@ -78,7 +78,8 @@ fn allow_in_apparmor(exe: &std::path::Path) -> String {
     )
 }
 
-/// Elsewhere there is nothing to check (macOS: not confined yet, see engine.rs).
+/// Elsewhere there is nothing to check (macOS confines anybody's processes,
+/// see macos.rs).
 #[cfg(not(target_os = "linux"))]
 pub fn check() -> Result<(), String> {
     Ok(())

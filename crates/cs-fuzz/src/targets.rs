@@ -202,7 +202,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "text",
-        about: "Content-Disposition, Content-Type, caching and HSTS headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files",
+        about: "Content-Disposition, Content-Type, caching, HSTS and sign-in headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files",
         weight: 10,
         generate: net::gen_text,
         run: net::run_text,
@@ -879,7 +879,7 @@ fn run_svg(d: &[u8]) -> Result<(), String> {
             images: &images,
             backgrounds: &none,
             focus: None,
-            caret: None,
+            marks: cs_paint::Marks::default(),
             highlights: &[],
             current_highlight: &[],
             frames: None,

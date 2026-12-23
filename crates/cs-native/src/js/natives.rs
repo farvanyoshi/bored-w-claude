@@ -192,7 +192,7 @@ pub(super) fn nums(vm: &mut Vm, v: &[f64]) -> Value {
 }
 
 /// Is any MutationObserver registered (so mutations must be recorded)?
-fn observed(vm: &mut Vm) -> bool {
+pub(super) fn observed(vm: &mut Vm) -> bool {
     !host(vm).observed.is_empty()
 }
 
@@ -200,7 +200,7 @@ fn observed(vm: &mut Vm) -> bool {
 /// watched subtree: the watched nodes among the target and its ancestors
 /// right now decide who hears about it (a node changed before it is
 /// inserted somewhere watched is nobody's business).
-fn record(vm: &mut Vm, target: NodeId, m: RawMutation) {
+pub(super) fn record(vm: &mut Vm, target: NodeId, m: RawMutation) {
     let st = host(vm);
     let Some(page) = st.page.as_ref() else { return };
     let d = &page.doc;
@@ -1493,6 +1493,7 @@ fn n_set_value(vm: &mut Vm, c: &Call) -> JsResult {
         } else {
             v
         };
+        crate::fields::value_set(p, n, &v);
         p.doc.values.insert(n, v);
     }
     p.lay_out_again(n);
@@ -1900,6 +1901,7 @@ fn computed_value(
                 cs.cursor.clone()
             }
         }
+        "user-select" | "-webkit-user-select" => kebab(cs.user_select),
         "pointer-events" => if cs.pointer_events { "auto" } else { "none" }.into(),
         "box-sizing" => if cs.border_box {
             "border-box"
@@ -2669,5 +2671,6 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     }
     super::canvas::install(vm, o);
     super::frames::install(vm, o);
+    super::ranges::install(vm, o);
     o
 }

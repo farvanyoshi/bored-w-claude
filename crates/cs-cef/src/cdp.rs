@@ -14,19 +14,82 @@ use cef::*;
 use crate::bridge::{self, js_string};
 use crate::client::{Shared, Stage};
 use crate::hints::{self, Scan, Step};
-use cs_api::TabEvent;
+use cs_api::{Motion, TabEvent};
+
+/// What cellsurf runs in its isolated world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Job {
+    /// Text mode's script.
+    Text,
+    /// Keyboard selection: begin (or end) it, or move its caret.
+    Caret(Caret),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Caret {
+    Show,
+    /// `fresh`: only the caret (one selected character) shows so far.
+    Move {
+        by: Motion,
+        forward: bool,
+        extend: bool,
+        fresh: bool,
+    },
+    Clear,
+}
+
+/// Chromium draws no caret in a page that isn't editable: the character
+/// after it is selected instead.
+fn caret_script(c: Caret) -> String {
+    let run = match c {
+        Caret::Clear => "s.removeAllRanges()".to_string(),
+        Caret::Show => "if (s.isCollapsed) {
+            let r = null;
+            for (let y = 2; y < innerHeight && !(r && r.startContainer.nodeType === 3 && r.getBoundingClientRect().top >= 0); y += 8) r = document.caretRangeFromPoint(2, y);
+            if (r) { s.collapse(r.startContainer, r.startOffset); s.modify('extend', 'forward', 'character'); }
+          }"
+        .to_string(),
+        Caret::Move {
+            by,
+            forward,
+            extend,
+            fresh,
+        } => {
+            let (name, times) = match by {
+                Motion::Character => ("character", 1),
+                Motion::Word => ("word", 1),
+                Motion::Line => ("line", 1),
+                Motion::LineEdge => ("lineboundary", 1),
+                Motion::Paragraph => ("paragraph", 1),
+                Motion::Page => ("line", 10),
+                Motion::Document => ("documentboundary", 1),
+            };
+            let way = if forward { "forward" } else { "backward" };
+            let how = if extend { "extend" } else { "move" };
+            let start = match (fresh, extend) {
+                (true, _) => "if (s.rangeCount) s.collapseToStart();",
+                (false, false) => "if (s.rangeCount) s.collapse(s.focusNode, s.focusOffset);",
+                (false, true) => "",
+            };
+            let mark = if extend { "" } else { "s.modify('extend', 'forward', 'character');" };
+            format!("{start} for (let i = 0; i < {times}; i++) s.modify('{how}', '{way}', '{name}'); {mark}")
+        }
+    };
+    format!("{{ const s = getSelection(); {run}; s.toString() }}")
+}
 
 /// What a protocol reply is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Call {
-    /// Text mode's script: the page's main frame, then its isolated world.
-    FrameTree,
-    World,
+    /// A script of ours: the page's main frame, then its isolated world.
+    FrameTree(Job),
+    World(Job),
     /// Link hints.
     Scan(Step),
     Eval(u64),
     Describe(u64),
     Ignore,
+    Caret,
     /// The first page may come.
     Ready,
 }
@@ -87,7 +150,12 @@ pub fn send(shared: &Shared, session: &str, call: Call, method: &str, params: &s
 
 /// Turn text mode on or off in the page now in the main frame.
 pub fn show_text(shared: &Shared) {
-    send(shared, "", Call::FrameTree, "Page.getFrameTree", "");
+    run(shared, Job::Text);
+}
+
+/// Run `job` in the isolated world of the page now in the main frame.
+pub fn run(shared: &Shared, job: Job) {
+    send(shared, "", Call::FrameTree(job), "Page.getFrameTree", "");
 }
 
 /// Tell pages that may know the user's place where it is, or that nobody
@@ -156,29 +224,44 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
     let push = |ev| shared.borrow_mut().events.push(ev);
     match call {
         Call::Ignore => {}
+        // (Chromium only tells of selections that the mouse or a key made)
+        Call::Caret => {
+            let selected = reply.and_then(|r| text(&r, &["result", "value"]));
+            shared.borrow_mut().selected = selected.unwrap_or_default();
+        }
         Call::Ready => load_pending(shared),
         Call::Scan(step) => hints::on_reply(shared, step, reply),
-        Call::FrameTree => {
+        Call::FrameTree(job) => {
             let frame = reply.and_then(|r| text(&r, &["frameTree", "frame", "id"]));
             if let Some(frame) = frame {
                 let params = world_params(&frame);
-                send(shared, "", Call::World, "Page.createIsolatedWorld", &params);
+                send(
+                    shared,
+                    "",
+                    Call::World(job),
+                    "Page.createIsolatedWorld",
+                    &params,
+                );
             }
         }
-        Call::World => {
+        Call::World(job) => {
             let world = reply.and_then(|r| get(&r, &["executionContextId"]));
             let Some(world) = world.map(|v| v.int()) else {
                 return;
             };
-            let script = {
-                let sh = shared.borrow();
-                crate::textmode::snippet(&sh.env.token, sh.text_cells)
+            let (then, script) = match job {
+                Job::Caret(c) => (Call::Caret, caret_script(c)),
+                Job::Text => {
+                    let sh = shared.borrow();
+                    let script = crate::textmode::snippet(&sh.env.token, sh.text_cells);
+                    (Call::Ignore, script)
+                }
             };
             let params = format!(
                 r#""expression":{},"contextId":{world},"returnByValue":true"#,
                 js_string(&script)
             );
-            send(shared, "", Call::Ignore, "Runtime.evaluate", &params);
+            send(shared, "", then, "Runtime.evaluate", &params);
         }
         Call::Eval(id) => {
             let Some(r) = reply else {

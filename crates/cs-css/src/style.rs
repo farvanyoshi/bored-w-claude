@@ -216,6 +216,17 @@ impl TextAlign {
     }
 }
 
+/// `user-select`: how selecting treats an element's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UserSelect {
+    #[default]
+    Auto,
+    Text,
+    None,
+    /// As a whole or not at all.
+    All,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -630,6 +641,8 @@ pub struct ComputedStyle {
     pub list_style_inside: bool,
     pub cursor: String,
     pub pointer_events: bool,
+    /// `user-select`; `auto` takes the parent's, so it is inherited.
+    pub user_select: UserSelect,
     /// Native form-control look (`appearance: auto`).
     pub appearance: bool,
     /// Has a CSS mask that is not rendered (images; the masked background
@@ -810,6 +823,7 @@ impl Default for ComputedStyle {
             list_style_inside: false,
             cursor: "auto".into(),
             pointer_events: true,
+            user_select: UserSelect::Auto,
             appearance: false,
             has_mask: false,
             mask_image: None,
@@ -909,6 +923,8 @@ const INHERITED: &[&str] = &[
     "list-style",
     "cursor",
     "pointer-events",
+    "user-select",
+    "-webkit-user-select",
     "border-collapse",
     "border-spacing",
     "caption-side",
@@ -1608,6 +1624,7 @@ impl ComputedStyle {
             list_style_inside: parent.list_style_inside,
             cursor: parent.cursor.clone(),
             pointer_events: parent.pointer_events,
+            user_select: parent.user_select,
             border_collapse: parent.border_collapse,
             border_spacing: parent.border_spacing,
             caption_bottom: parent.caption_bottom,
@@ -1846,6 +1863,7 @@ impl ComputedStyle {
                 self.justify_self = src.justify_self;
             }
             "pointer-events" => self.pointer_events = src.pointer_events,
+            "user-select" | "-webkit-user-select" => self.user_select = src.user_select,
             "table-layout" => self.table_layout_fixed = src.table_layout_fixed,
             "text-overflow" => self.text_overflow_ellipsis = src.text_overflow_ellipsis,
             "text-wrap" | "text-wrap-mode" => self.white_space = src.white_space,
@@ -2989,6 +3007,13 @@ impl ComputedStyle {
                 self.pointer_events = k0 != Some("none");
                 true
             }
+            "user-select" | "-webkit-user-select" => set!(match k0 {
+                Some("auto") => Some(()),
+                Some("text" | "contain") => Some(self.user_select = UserSelect::Text),
+                Some("none") => Some(self.user_select = UserSelect::None),
+                Some("all") => Some(self.user_select = UserSelect::All),
+                _ => None,
+            }),
             "appearance" | "-webkit-appearance" | "-moz-appearance" => {
                 self.appearance = k0.is_some() && k0 != Some("none");
                 true
@@ -3895,6 +3920,8 @@ mod copy_tests {
             ("place-items", "center end"),
             ("place-self", "center end"),
             ("pointer-events", "none"),
+            ("user-select", "none"),
+            ("-webkit-user-select", "all"),
             ("table-layout", "fixed"),
             ("text-overflow", "ellipsis"),
             ("text-wrap", "nowrap"),

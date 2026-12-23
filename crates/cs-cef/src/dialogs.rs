@@ -206,6 +206,11 @@ wrap_permission_handler! {
         ) -> ::std::os::raw::c_int {
             let Some(cb) = callback else { return 0 };
             match wanted(requested_permissions, &PROMPTS) {
+                // (what a page that copies while it loads leads to; no
+                // decision, so that it can still ask after a click)
+                Some(what) if what == [Permission::Clipboard] && !self.shared.borrow().acted() => {
+                    cb.cont(PermissionRequestResult::DISMISS)
+                }
                 Some(what) => self.shared.borrow_mut().ask(
                     DialogKind::Permission(what),
                     String::new(),
