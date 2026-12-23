@@ -135,7 +135,8 @@ impl CefEngine {
                 token,
                 download_dir: opts.download_dir,
                 location: opts.location,
-                headless: opts.headless,
+                // (a Mac always has a display; there Chromium asks by itself)
+                headless: opts.headless && cfg!(target_os = "linux"),
                 fps: opts.fps.clamp(1, 60),
                 waker,
                 popups: RefCell::default(),
