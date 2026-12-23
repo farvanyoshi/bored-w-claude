@@ -93,6 +93,26 @@ impl CefTab {
         self.browser().and_then(|b| b.host())
     }
 
+    /// Editing keys with Ctrl do nothing in Chromium on a Mac, which expects
+    /// Cmd, a key that terminals keep for themselves.
+    fn edit_command(&self, ev: &KeyInput) {
+        let cs_api::Key::Char(c) = ev.key else { return };
+        let frame = self.browser().and_then(|b| b.focused_frame());
+        let Some(frame) = frame.filter(|_| ev.mods.ctrl && !ev.mods.alt) else {
+            return;
+        };
+        match c {
+            'a' => frame.select_all(),
+            'c' => frame.copy(),
+            'v' => frame.paste(),
+            'x' => frame.cut(),
+            'y' => frame.redo(),
+            'z' if ev.mods.shift => frame.redo(),
+            'z' => frame.undo(),
+            _ => {}
+        }
+    }
+
     fn main_frame(&self) -> Option<cef::Frame> {
         self.browser().and_then(|b| b.main_frame())
     }
@@ -308,6 +328,9 @@ impl Tab for CefTab {
             Some(events) => {
                 for e in events {
                     host.send_key_event(Some(&e));
+                }
+                if cfg!(target_os = "macos") {
+                    self.edit_command(ev);
                 }
             }
             None => {

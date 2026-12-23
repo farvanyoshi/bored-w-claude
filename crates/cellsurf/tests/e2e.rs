@@ -3152,17 +3152,20 @@ fn select_and_copy(engine: &str, mode: &str, profile: Profile) {
 <div oncopy="event.clipboardData.setData('text/plain','from the listener');event.preventDefault()">listener</div>
 <script>
 navigator.clipboard.writeText('stolen').catch(() => {});
-setTimeout(() => navigator.clipboard.readText().then(t => document.title = 'read ' + t, () => document.title = 'refused'), 200);
+const done = t => document.title = t;
+READ ? navigator.clipboard.readText().then(t => done('read ' + t), () => done('ready')) : done('ready');
 </script>"#;
-    let port = serve(vec![("/", page.to_string())]);
+    // (reading in Chromium is a permission, which it asks for in its own way)
+    let page = page.replace("READ", if engine == "native" { "1" } else { "0" });
+    let port = serve(vec![("/", page)]);
     let home = temp_home(&format!("copy-{engine}-{mode}"));
     let url = format!("http://127.0.0.1:{port}/");
     #[rustfmt::skip]
     let args = ["--engine", engine, "--protocol", mode, "--headless", "--temp-profile", "--scale", "1", &url];
     let mut t = Term::spawn_as(profile, &args, &home, &[("COLORTERM", "truecolor")]);
     let text_mode = mode == "blocks";
-    t.wait_for("a refusal to read", Duration::from_secs(30), |s| {
-        s.row_text(0).contains("refused") && (!text_mode || find_text(s, "listener").is_some())
+    t.wait_for("the page", Duration::from_secs(30), |s| {
+        s.row_text(0).contains("ready") && (!text_mode || find_text(s, "listener").is_some())
     });
     t.pump(Duration::from_millis(500));
     // the middle of a word on a line of the page: where the text is drawn in
@@ -3249,7 +3252,9 @@ setTimeout(() => navigator.clipboard.readText().then(t => document.title = 'read
     }
     t.send(b"y");
     copied(&mut t, "first bold line second line", "v g v $ j $ y");
-    assert!(!select(&t.screen), "{what}: y leaves SELECT mode");
+    t.wait_for("NORMAL mode after y", Duration::from_secs(5), |s| {
+        s.row_text(ROWS as usize - 1).contains("NORMAL")
+    });
 
     // the page's Copy button
     let (x, y) = place(&t, "copy-it", 2, 3.0);
@@ -3262,7 +3267,15 @@ setTimeout(() => navigator.clipboard.readText().then(t => document.title = 'read
     t.wait_for("INSERT mode", Duration::from_secs(10), |s| {
         s.row_text(ROWS as usize - 1).contains("INSERT")
     });
-    for keys in ["\x1b[F", "!", "\x1b[200~ pasted\x1b[201~", "\x01", "\x03"] {
+    // (End goes elsewhere on a Mac: select all, and to its end)
+    for keys in [
+        "\x01",
+        "\x1b[C",
+        "!",
+        "\x1b[200~ pasted\x1b[201~",
+        "\x01",
+        "\x03",
+    ] {
         t.send(keys.as_bytes());
         t.pump(Duration::from_millis(300));
     }

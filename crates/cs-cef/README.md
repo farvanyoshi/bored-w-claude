@@ -26,6 +26,8 @@ every frame and reports what the page copies (Copy buttons, `copy`
 listeners); it counts only within 5 s of a click or a key. Selecting with the
 keys uses `Selection.modify`, in the main frame only, and shows the caret as
 one selected character.
+On a Mac Chromium expects Cmd for editing, so Ctrl-A, C, V, X, Y and Z run
+the frame's own commands.
 
 ## Setup and gotchas
 
