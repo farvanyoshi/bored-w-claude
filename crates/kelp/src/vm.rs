@@ -1647,6 +1647,17 @@ impl Vm {
                     self.stack.push(r);
                 }};
             }
+            // the result of a comparison: a branch on it is taken at once
+            macro_rules! test {
+                ($r:expr) => {{
+                    let r: bool = $r;
+                    match code.ops[pc] {
+                        Op::JumpIfFalse(_) if r => pc += 1,
+                        Op::JumpIfFalse(t) => pc = t as usize,
+                        _ => self.stack.push(Value::Bool(r)),
+                    }
+                }};
+            }
             loop {
                 let op = code.ops[pc];
                 pc += 1;
@@ -1694,6 +1705,24 @@ impl Vm {
                     Op::GetLocal(i) => {
                         let v = self.stack[base + i as usize].clone();
                         self.stack.push(v);
+                    }
+                    Op::IncLocal(i) => {
+                        let at = base + i as usize;
+                        if let Value::Num(n) = &mut self.stack[at] {
+                            *n += 1.0;
+                        } else {
+                            let v = self.stack[at].clone();
+                            let r = match tri!(self.to_numeric(&v)) {
+                                Value::BigInt(b) => {
+                                    match b.add(&crate::bigint::BigInt::from_i64(1)) {
+                                        Some(r) => Value::from(r),
+                                        None => tri!(self.bigint_too_big()),
+                                    }
+                                }
+                                n => Value::Num(n.as_num().unwrap_or(f64::NAN) + 1.0),
+                            };
+                            self.stack[at] = r;
+                        }
                     }
                     Op::SetLocal(i) => {
                         let v = pop!();
@@ -2707,7 +2736,7 @@ impl Vm {
                     }
                     Op::Not => {
                         let v = pop!();
-                        self.stack.push(Value::Bool(!truthy(&v)));
+                        test!(!truthy(&v));
                     }
                     Op::BitNot => {
                         let v = pop!();
@@ -2738,18 +2767,17 @@ impl Vm {
                         let b = pop!();
                         let a = pop!();
                         let r = tri!(self.loose_eq(&a, &b));
-                        self.stack
-                            .push(Value::Bool(if op == Op::Eq { r } else { !r }));
+                        test!(r == (op == Op::Eq));
                     }
                     Op::StrictEq => {
                         let b = pop!();
                         let a = pop!();
-                        self.stack.push(Value::Bool(a.strict_eq(&b)));
+                        test!(a.strict_eq(&b));
                     }
                     Op::StrictNe => {
                         let b = pop!();
                         let a = pop!();
-                        self.stack.push(Value::Bool(!a.strict_eq(&b)));
+                        test!(!a.strict_eq(&b));
                     }
                     Op::Lt | Op::Gt | Op::Le | Op::Ge => {
                         let b = pop!();
@@ -2768,7 +2796,7 @@ impl Vm {
                                 _ => tri!(self.less_than(a, b, true)) == Some(false),
                             },
                         };
-                        self.stack.push(Value::Bool(r));
+                        test!(r);
                     }
                     Op::In => {
                         let o = pop!();

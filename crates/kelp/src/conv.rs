@@ -16,6 +16,10 @@ pub enum Hint {
 }
 
 pub fn f64_to_int32(n: f64) -> i32 {
+    let i = n as i32;
+    if i as f64 == n {
+        return i;
+    }
     if !n.is_finite() {
         return 0;
     }
