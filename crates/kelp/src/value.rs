@@ -477,7 +477,15 @@ impl PropKey {
         }
     }
     pub fn index(i: u32) -> PropKey {
-        PropKey::Str(JsStr::new(&i.to_string()))
+        let (mut digits, mut at, mut n) = ([0u16; 10], 10, i);
+        loop {
+            at -= 1;
+            digits[at] = b'0' as u16 + (n % 10) as u16;
+            n /= 10;
+            if n == 0 {
+                return PropKey::Str(JsStr(Repr::Flat(digits[at..].into())));
+            }
+        }
     }
 }
 

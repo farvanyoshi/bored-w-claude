@@ -893,6 +893,35 @@ impl Vm {
         }
     }
 
+    /// Is `k` the number of an element of the array `o`?
+    pub(crate) fn has_element(&self, o: ObjRef, k: &Value) -> bool {
+        let (Kind::Array(el), Value::Num(n)) = (&self.heap.get(o).kind, k) else {
+            return false;
+        };
+        let i = *n as usize;
+        i as f64 == *n && !matches!(el.get(i), None | Some(Value::Empty))
+    }
+
+    /// Define element `k` of the array `o` at once, if that needs no more
+    /// than writing or appending it.
+    pub(crate) fn define_element(&mut self, o: ObjRef, k: &Value, v: &Value) -> bool {
+        let obj = self.heap.get_mut(o);
+        let plain = obj.elem_flags == WEC && obj.extensible && !obj.len_ro;
+        let (true, Kind::Array(el), Value::Num(n)) = (plain, &mut obj.kind, k) else {
+            return false;
+        };
+        let i = *n as usize;
+        if i as f64 != *n || i > el.len() || i >= MAX_DENSE {
+            return false;
+        }
+        match el.get_mut(i) {
+            None => el.push(v.clone()),
+            Some(Value::Empty) => return false,
+            Some(e) => *e = v.clone(),
+        }
+        true
+    }
+
     pub fn has_own(&mut self, o: ObjRef, key: &PropKey) -> bool {
         self.get_own(o, key).is_some()
     }

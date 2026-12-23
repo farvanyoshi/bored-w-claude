@@ -2887,8 +2887,10 @@ impl Vm {
                             )));
                             unreachable!()
                         };
-                        let pk = tri!(self.to_property_key(&k));
-                        let r = tri!(self.has_property(oo, &pk));
+                        let r = self.has_element(oo, &k) || {
+                            let pk = tri!(self.to_property_key(&k));
+                            tri!(self.has_property(oo, &pk))
+                        };
                         self.stack.push(Value::Bool(r));
                     }
                     Op::InstanceOf => {
