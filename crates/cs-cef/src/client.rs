@@ -160,10 +160,15 @@ impl TabShared {
         }
     }
 
+    /// Whether the user just clicked or typed in the page.
+    pub fn acted(&self) -> bool {
+        self.user_acted.is_some_and(|t| t.elapsed() <= ACTED)
+    }
+
     /// The page says it copied `text`; it may only when the user just did
     /// something in it.
     fn page_copied(&mut self, text: &str) {
-        if self.user_acted.is_none_or(|t| t.elapsed() > ACTED) {
+        if !self.acted() {
             return;
         }
         if self.key_copied.take().is_none_or(|t| t != text) {

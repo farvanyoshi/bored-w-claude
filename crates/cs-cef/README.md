@@ -52,8 +52,8 @@ the frame's own commands.
   `ozone-platform=headless`.
 - Permissions: Chromium keeps the user's decisions as its settings for a
   site, which only the shell changes; those of earlier runs are cleared at the
-  start and set again from the shell's list. On Linux without a display a script in the
-  page (`permissions.js`) only has the question asked; the page can't answer
+  start and set again from the shell's list. The clipboard is asked about only
+  just after a click or a key. On Linux without a display a script in the page (`permissions.js`) only has the question asked; the page can't answer
   it, and faking the script's message needs a secret made for the tab. In that
   mode nobody is asked, and Chromium refuses: calls inside frames or on the
   first page of a pop-up, the local network, embedded storage, many downloads.

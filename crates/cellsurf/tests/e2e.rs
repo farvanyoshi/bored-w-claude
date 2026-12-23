@@ -1871,6 +1871,28 @@ fn resize_redraws_without_stale_tiles() {
     }
 }
 
+/// The next request, with its body, which may come after the head.
+fn request(s: &mut std::net::TcpStream) -> String {
+    let (mut all, mut buf) = (Vec::new(), [0u8; 4096]);
+    loop {
+        let text = String::from_utf8_lossy(&all).to_string();
+        if let Some((head, _)) = text.split_once("\r\n\r\n") {
+            let length = head.lines().find_map(|l| {
+                let (name, value) = l.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            });
+            if all.len() >= head.len() + 4 + length.unwrap_or(0) {
+                return text;
+            }
+        }
+        match s.read(&mut buf) {
+            Ok(n) if n > 0 => all.extend(&buf[..n]),
+            _ => return text,
+        }
+    }
+}
+
 /// Like `serve`, and also returns the heads (request line and headers) of
 /// the requests the server answered, in order.
 fn serve_logged(pages: Vec<(&'static str, String)>) -> (u16, Arc<Mutex<Vec<String>>>) {
@@ -1884,9 +1906,7 @@ fn serve_logged(pages: Vec<(&'static str, String)>) -> (u16, Arc<Mutex<Vec<Strin
             let seen = seen.clone();
             std::thread::spawn(move || {
                 let mut s = stream;
-                let mut buf = [0u8; 4096];
-                let n = s.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let req = request(&mut s);
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                 seen.lock().unwrap().push(req);
                 let body = pages
@@ -3162,7 +3182,7 @@ fn clipboard(raw: &[u8]) -> Vec<String> {
 
 /// Select across elements by dragging, by double-click and with the keys,
 /// copy in every way there is, and edit rich text; in one graphics mode.
-fn select_and_copy(engine: &str, mode: &str, profile: Profile) {
+fn select_and_copy(engine: &str, mode: &str, profile: Profile, display: Option<&str>) {
     let page = r#"<!doctype html><title>start</title>
 <body style="margin:0;font:20px/40px monospace;background:white;color:black">
 <div>first <b>bold</b> line</div>
@@ -3170,7 +3190,7 @@ fn select_and_copy(engine: &str, mode: &str, profile: Profile) {
 <button style="font:inherit" onclick="navigator.clipboard.writeText('from the button')">copy-it</button>
 <div id=rich contenteditable style="width:300px">rich <b>text</b></div>
 <div oncopy="event.clipboardData.setData('text/plain','from the listener');event.preventDefault()">listener</div>
-<button style="font:inherit" onclick="for (let i = 0; i < 10000; i++) navigator.clipboard.writeText('flood ' + i)">flood-it</button>
+<button style="font:inherit" onclick="for (let i = 0; i < TIMES; i++) navigator.clipboard.writeText('flood ' + i)">flood-it</button>
 <script>
 navigator.clipboard.writeText('stolen').catch(() => {});
 const done = t => document.title = t;
@@ -3178,12 +3198,22 @@ READ ? navigator.clipboard.readText().then(t => done('read ' + t), () => done('r
 </script>"#;
     // (reading in Chromium is a permission, which it asks for in its own way)
     let page = page.replace("READ", if engine == "native" { "1" } else { "0" });
+    // (an X server takes copies so slowly that 10,000 outlast the 5 seconds
+    // that Chromium gives a page after a click)
+    let times = if display.is_some() { 1000 } else { 10_000 };
+    let page = page.replace("TIMES", &times.to_string());
     let port = serve(vec![("/", page)]);
-    let home = temp_home(&format!("copy-{engine}-{mode}"));
+    let home = temp_home(&format!("copy-{engine}-{mode}{}", display.is_some()));
+    let headless = match display {
+        Some(_) => "--no-headless",
+        None => "--headless",
+    };
     let url = format!("http://127.0.0.1:{port}/");
     #[rustfmt::skip]
-    let args = ["--engine", engine, "--protocol", mode, "--headless", "--temp-profile", "--scale", "1", &url];
-    let mut t = Term::spawn_as(profile, &args, &home, &[("COLORTERM", "truecolor")]);
+    let args = ["--engine", engine, "--protocol", mode, headless, "--temp-profile", "--scale", "1", &url];
+    let mut env = vec![("COLORTERM", "truecolor")];
+    env.extend(display.map(|d| ("DISPLAY", d)));
+    let mut t = Term::spawn_as(profile, &args, &home, &env);
     let text_mode = mode == "blocks";
     t.wait_for("the page", Duration::from_secs(30), |s| {
         s.row_text(0).contains("ready") && (!text_mode || find_text(s, "listener").is_some())
@@ -3289,7 +3319,7 @@ READ ? navigator.clipboard.readText().then(t => done('read ' + t), () => done('r
     let clicked = Instant::now();
     let (x, y) = place(&t, "flood-it", 5, 4.0);
     t.click(x, y);
-    copied(&mut t, "flood 9999", "copying in a loop");
+    copied(&mut t, &format!("flood {}", times - 1), "copying in a loop");
     let copies = clipboard(&t.raw).len() - before;
     let most = 2 + 2 * (clicked.elapsed().as_secs() as usize + 1);
     assert!(copies <= most, "{what}: {copies} copies, at most {most}");
@@ -3339,7 +3369,7 @@ const MODES: [(&str, Profile); 4] = [
 #[test]
 fn native_engine_selects_and_copies_in_every_graphics_mode() {
     for (mode, profile) in MODES {
-        select_and_copy("native", mode, profile);
+        select_and_copy("native", mode, profile, None);
     }
 }
 
@@ -3351,6 +3381,6 @@ fn chromium_selects_and_copies_in_every_graphics_mode() {
         return;
     }
     for (mode, profile) in MODES {
-        select_and_copy("cef", mode, profile);
+        select_and_copy("cef", mode, profile, None);
     }
 }

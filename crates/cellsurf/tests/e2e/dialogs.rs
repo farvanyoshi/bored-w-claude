@@ -298,6 +298,19 @@ fn chromium_questions_in_the_background_with_a_display() {
     questions_in_the_background("cef", &[("DISPLAY", &display)]);
 }
 
+/// A page that copies while it loads isn't worth a question, which Chromium
+/// would ask here and on a Mac: it would take the mouse and the keys.
+#[test]
+fn chromium_selects_and_copies_with_a_display() {
+    if !chromium() {
+        return;
+    }
+    let Some((_server, display)) = display(1800) else {
+        return;
+    };
+    select_and_copy("cef", "sixel", Profile::Xterm, Some(&display));
+}
+
 /// An X server that shows nothing, with a number from `from` on.
 fn display(from: u32) -> Option<(Server, String)> {
     let display = format!(":{}", from + std::process::id() % 700);

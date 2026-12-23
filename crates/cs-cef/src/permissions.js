@@ -54,7 +54,8 @@
   wrap(window.Notification, 'requestPermission', { name: 'notifications' }, 'notifications');
   const clipboard = window.Clipboard?.prototype;
   for (const method of ['read', 'readText'])
-    wrap(clipboard, method, { name: 'clipboard-read' }, 'clipboard');
+    wrap(clipboard, method, { name: 'clipboard-read' }, 'clipboard',
+      () => navigator.userActivation.isActive);
   wrap(window.Navigator?.prototype, 'requestMIDIAccess', { name: 'midi', sysex: true }, 'midi',
     ([options]) => options?.sysex);
 })
