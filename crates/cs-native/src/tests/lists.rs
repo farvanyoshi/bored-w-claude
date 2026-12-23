@@ -1,5 +1,5 @@
 //! `NodeList` and `HTMLCollection`: live and static ones, and a form's
-//! controls.
+//! controls. Also what writing to `element.style` makes of the attribute.
 
 use super::*;
 
@@ -98,5 +98,54 @@ out.lost = document.querySelector('[name=lost]').form;
             ("after", "3"),
             ("lost", "null"),
         ],
+    );
+}
+
+#[test]
+fn style_writes_keep_the_attribute_in_order() {
+    let want = [
+        r#"color: red;"#,
+        r#"color: red; margin-top: 1px; z-index: 3;"#,
+        r#"color: blue; margin-top: 1px; z-index: 3;"#,
+        r#"color: blue; margin: 1px; z-index: 3;"#,
+        r#"color: blue; margin: 1px; z-index: 3; width: 4px;"#,
+        r#"1px"#,
+        r#"7"#,
+        r#"margin-top"#,
+        r#"color: blue; margin-top: 1px; margin-right: 1px; margin-bottom: 1px; z-index: 3; width: 4px;"#,
+        r#"color: blue; margin: 2px 3px; z-index: 3; width: 4px;"#,
+        r#"color: blue; margin: 2px 3px; z-index: 3; width: 4px; height: 5px !important;"#,
+        r#"important"#,
+        r#"top: 1px; left: 2px; right: 3px;"#,
+        r#"inset: 1px 3px 4px 2px;"#,
+        r#"."#,
+        r#"top: 1px;"#,
+        r#"false"#,
+        r#"--Some: a b; --x: "q;"; left: 1px;"#,
+        r#"a b"#,
+        r#"font-family: "A B", serif; top: 0px;"#,
+        r#"font-family: "A B", serif; top: 0px; border: 1px solid red;"#,
+        r#"font-family: "A B", serif; top: 0px; border-width: 2px 1px 1px; border-style: solid; border-color: red;"#,
+        r#"background-image: url("a;b.png"); color: red;"#,
+        r#"color: red;"#,
+        r#"top: 1px;"#,
+    ];
+    check(
+        r#"
+const log = [], el = () => document.createElement('p'), show = (e) => log.push(e.getAttribute('style'));
+let e = el(), s = e.style;
+s.color = 'red'; show(e); s.marginTop = '1px'; s.zIndex = 3; show(e); s.color = 'blue'; show(e);
+s.marginLeft = s.marginRight = s.marginBottom = ' 1px '; show(e); s.width = '4px'; show(e); log.push(s.margin, s.length, s.item(1));
+s.marginLeft = ''; show(e); s.margin = '2px 3px'; s.color = 'nonsense'; s.nope = 1; show(e);
+s.setProperty('height', '5px', 'important'); show(e); log.push(s.getPropertyPriority('height'));
+e.setAttribute('style', 'top:1px;left:2px'); s.right = '3px'; show(e); s.bottom = '4px'; show(e);
+e.removeAttribute('style'); log.push(s.cssText + '.'); s.top = '1px'; show(e); s.removeProperty('top'); log.push(e.hasAttribute('style'));
+e = el(); s = e.style; s.setProperty('--Some', 'a b'); s.setProperty('--x', ' "q;" '); s.left = '1px'; show(e); log.push(s.getPropertyValue('--Some'));
+e = el(); s = e.style; s.fontFamily = '"A B", serif'; s.top = '0px'; show(e); s.border = '1px solid red'; show(e); s.borderTopWidth = '2px'; show(e);
+e = el(); s = e.style; s.backgroundImage = 'url("a;b.png")'; s.color = 'red'; show(e);
+e = el(); const c = e.cloneNode(); e.style.color = 'red'; c.style.top = '1px'; show(e); show(c);
+out.styles = log.join('|');
+"#,
+        &[("styles", &want.join("|"))],
     );
 }

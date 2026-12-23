@@ -1034,6 +1034,8 @@
   const camel = (p) => p.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith("--") ? p : p.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, "-$1-"));
 
+  const styleName = (p) => ((p = dashed(String(p))).startsWith("--") ? p : p.toLowerCase());
+
   // the style attribute as an ordered map of declarations
   function parseStyle(text) {
     const m = new Map();
@@ -1054,7 +1056,8 @@
     for (const d of decls) {
       const c = d.indexOf(":");
       if (c < 0) continue;
-      const name = d.slice(0, c).trim().toLowerCase();
+      let name = d.slice(0, c).trim();
+      if (!name.startsWith("--")) name = name.toLowerCase();
       let value = d.slice(c + 1).trim();
       let important = false;
       const imp = value.match(/!\s*important\s*$/i);
@@ -1071,7 +1074,8 @@
   }
   const serializeStyle = (m) => [...m].map(([k, v]) => k + ": " + v.value + (v.important ? " !important" : "") + ";").join(" ");
 
-  const knownProp = (p) => p.startsWith("--") || CSS_PROPS.includes(p);
+  let KNOWN = null;
+  const knownProp = (p) => p.startsWith("--") || (KNOWN || (KNOWN = new Set(CSS_PROPS))).has(p);
 
   // Shorthands: `el.style` stores longhands (as Chromium does), so a
   // longhand reads back from a shorthand and a shorthand reads back (and
@@ -1094,6 +1098,9 @@
   // the order groups are tried in when serializing
   const GROUPS = ["border", "margin", "padding", "inset", "border-width", "border-style", "border-color", "border-radius", "overflow", "gap",
     "border-top", "border-right", "border-bottom", "border-left"];
+  // the groups each longhand is in, in that order
+  const GROUPS_OF = new Map();
+  for (const g of GROUPS) for (const l of SHORT[g].longs) GROUPS_OF.set(l, [...(GROUPS_OF.get(l) || []), g]);
   const WIDE = /^(inherit|initial|unset|revert|revert-layer)$/i;
   const BSTYLE = /^(none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset)$/i;
   const BWIDTH = /^(thin|medium|thick)$|^[-+.\d]/i;
@@ -1174,9 +1181,9 @@
     for (const [k, d] of L) {
       if (used.has(k)) continue;
       let done = false;
-      for (const g of GROUPS) {
+      for (const g of GROUPS_OF.get(k) || []) {
         const def = SHORT[g];
-        if (!def.longs.includes(k) || def.longs.some((l) => used.has(l))) continue;
+        if (def.longs.some((l) => !L.has(l) || used.has(l))) continue;
         const v = compose(g, L);
         if (v === null) continue;
         out.set(g, { value: v, important: d.important });
@@ -1188,12 +1195,65 @@
     }
     return out;
   }
-  const declared = (el) => longhands(parseStyle(N.attr(el, "style") || ""));
-  const writeStyle = (el, L) => {
-    const text = serializeStyle(compact(L));
-    if (text) N.setAttr(el, "style", text);
-    else N.removeAttr(el, "style");
+  // the longhands an element declares; a style object keeps those it read
+  // or wrote last, with the attribute's text at that time
+  const declared = (style) => {
+    const s = style[I];
+    const text = N.attr(s.el, "style") || "";
+    if (s.text !== text) {
+      s.text = text;
+      s.longs = longhands(parseStyle(text));
+      s.written = text === "";
+    }
+    return s.longs;
   };
+  const writeStyle = (style, L, simple) => {
+    const s = style[I];
+    const out = compact(L);
+    const text = serializeStyle(out);
+    // what reading `text` would give, if nothing in it can be read otherwise
+    s.text = simple && L.size ? text : null;
+    s.longs = out.size === L.size ? L : longhands(out);
+    s.written = true;
+    if (text) N.setAttr(s.el, "style", text);
+    else N.removeAttr(s.el, "style");
+  };
+  const canCompose = (L, long) => {
+    const groups = GROUPS_OF.get(long);
+    return groups !== undefined && groups.some((g) => SHORT[g].longs.every((l) => L.has(l)));
+  };
+  function setDeclaration(style, p, v, prio) {
+    const L = declared(style);
+    const simple = !p.startsWith("--") && !/["';!]/.test(v);
+    v = v == null ? "" : String(v).trim();
+    if (v === "") {
+      if (SHORT[p]) for (const l of SHORT[p].longs) L.delete(l);
+      L.delete(p);
+    }
+    // an unknown property, or an invalid value, is ignored and the valid
+    // one stays (F92); a value with var() is checked when it is used,
+    // but only for a property that exists
+    else if (!knownProp(p) || !N.cssSupports(p, v)) return;
+    else {
+      const important = String(prio || "").toLowerCase() === "important";
+      const e = expand(p, v);
+      if (e) for (const [l, x] of e) L.set(l, { value: x, important });
+      else {
+        // a shorthand that can't be expanded (var(), a slash) replaces
+        // the longhands it covers
+        if (SHORT[p]) for (const l of SHORT[p].longs) L.delete(l);
+        const s = style[I];
+        const more = simple && s.written && !SHORT[p] && !L.has(p);
+        L.set(p, { value: v, important });
+        // one more at the end of what was written here before
+        if (more && !canCompose(L, p)) {
+          s.text += (s.text && " ") + p + ": " + v + (important ? " !important;" : ";");
+          return void N.setAttr(s.el, "style", s.text);
+        }
+      }
+    }
+    writeStyle(style, L, simple);
+  }
   // a property's value in the longhand map: the shorthand composed from its longhands
   function lookup(L, p) {
     const d = L.get(p);
@@ -1207,43 +1267,20 @@
 
   class CSSStyleDeclaration {
     constructor() { illegal(); }
-    get cssText() { return N.attr(this[I].el, "style") === null ? "" : serializeStyle(compact(declared(this[I].el))); }
+    get cssText() { return N.attr(this[I].el, "style") === null ? "" : serializeStyle(compact(declared(this))); }
     set cssText(v) { N.setAttr(this[I].el, "style", str(v)); }
-    get length() { return declared(this[I].el).size; }
-    item(i) { return [...declared(this[I].el).keys()][i >>> 0] || ""; }
+    get length() { return declared(this).size; }
+    item(i) { return [...declared(this).keys()][i >>> 0] || ""; }
     getPropertyValue(p) {
-      const d = lookup(declared(this[I].el), dashed(String(p)).toLowerCase());
+      const d = lookup(declared(this), styleName(p));
       return d ? d.value : "";
     }
     getPropertyPriority(p) {
-      const d = lookup(declared(this[I].el), dashed(String(p)).toLowerCase());
+      const d = lookup(declared(this), styleName(p));
       return d && d.important ? "important" : "";
     }
     setProperty(p, v, prio) {
-      p = dashed(String(p));
-      if (!p.startsWith("--")) p = p.toLowerCase();
-      const el = this[I].el;
-      const m = declared(el);
-      if (v == null || String(v) === "") {
-        if (SHORT[p]) for (const l of SHORT[p].longs) m.delete(l);
-        m.delete(p);
-      }
-      // an unknown property, or an invalid value, is ignored and the valid
-      // one stays (F92); a value with var() is checked when it is used,
-      // but only for a property that exists
-      else if (!knownProp(p) || !N.cssSupports(p, String(v))) return;
-      else {
-        const important = String(prio || "").toLowerCase() === "important";
-        const e = expand(p, String(v));
-        if (e) for (const [l, x] of e) m.set(l, { value: x, important });
-        else {
-          // a shorthand that can't be expanded (var(), a slash) replaces
-          // the longhands it covers
-          if (SHORT[p]) for (const l of SHORT[p].longs) m.delete(l);
-          m.set(p, { value: String(v), important });
-        }
-      }
-      writeStyle(el, m);
+      setDeclaration(this, styleName(p), v, prio);
     }
     removeProperty(p) {
       const old = this.getPropertyValue(p);
@@ -1281,7 +1318,7 @@
   // one loop for both classes: this runs on every page
   for (const p of CSS_PROPS) {
     const get = function () { return this.getPropertyValue(p); };
-    const set = function (v) { this.setProperty(p, v); };
+    const set = function (v) { setDeclaration(this, p, v); };
     const c = camel(p);
     const style = { configurable: true, enumerable: true, get, set };
     const computed = { configurable: true, enumerable: true, get };
