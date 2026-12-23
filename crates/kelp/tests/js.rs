@@ -356,6 +356,8 @@ say(JSON.stringify({ ...Object.freeze({ f: 1 }) }), Object.isFrozen({ ...Object.
 say(JSON.stringify({ ...{ get g() { return 5; } } }), JSON.stringify({ ...Object.defineProperty({ v: 1 }, 'h', { value: 1 }) }));
 const forIn = (o) => { const k = []; for (const i in o) k.push(i); return k.join(''); };
 say(forIn({ b: 1, a: 2 }), forIn({ b: 1, 1: 2 }), forIn(Object.create({ p: 1, b: 2 }, { b: { enumerable: true } })), forIn(new C));
+const len = (o, n) => { if (n) o.length = n; return o.length; };
+say(len({}, 2), len([5]), len('abc'), len([1, 2]), len({}), len([], 3), (function () { return len(arguments); })(1, 2));
 out.join(' | ')
 "#,
             "t.js",
@@ -365,6 +367,6 @@ out.join(' | ')
     let want = "ak1,ak1,k1,k1 | TypeError,TypeError,k1,2 | aundefined,1 | ak1,1 | TypeError | \
                 aundefined,11 | ak1,undefined | a,2,b,1,c,3null,a,2,b,2,c,3null | \
                 {\"1\":3,\"b\":1,\"a\":2},4,x,y | x,y,w,{\"y\":9,\"z\":3},{\"x\":1,\"y\":2,\"z\":3} | \
-                {\"f\":1},false | {\"g\":5},{\"v\":1} | ba,1b,bp,a";
+                {\"f\":1},false | {\"g\":5},{\"v\":1} | ba,1b,bp,a | 2,1,3,2,undefined,3,2";
     assert_eq!(vm.inspect(&v, 0).trim_matches('\''), want);
 }

@@ -974,11 +974,18 @@ impl Vm {
             return false;
         }
         let site = &code.sites[c as usize];
-        let at = obj.props.seen(site.get()).unwrap_or_else(|| {
-            let found = obj.props.site(&Self::const_key(code, c));
-            site.set(found);
-            obj.props.seen(found).flatten()
-        });
+        let at = match obj.props.seen(site.get()) {
+            Some(at) => at,
+            None => {
+                let k = Self::const_key(code, c);
+                if !Self::is_listed_name(&k) {
+                    return false;
+                }
+                let found = obj.props.site(&k);
+                site.set(found);
+                obj.props.seen(found).flatten()
+            }
+        };
         let Some(i) = at else { return false };
         let p = obj.props.at_mut(i);
         let plain = p.writable() && matches!(p.slot, Slot::Data(_));
