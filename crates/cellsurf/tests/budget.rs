@@ -47,6 +47,8 @@ const BUDGETS: &[(&str, &str, f64)] = &[
     // 12,000 elements, 1,500 rules; then one word changes
     ("app-load", "ms", 900.0),
     ("app-change", "ms", 250.0),
+    // the same page: 40 times, a script changes a word and reads a size
+    ("app-thrash", "ms", 900.0),
     ("app-memory", "MiB", 110.0),
 ];
 
@@ -146,6 +148,7 @@ impl Term {
         while let Ok(n @ 1..) = self.master.read(&mut buf) {
             self.raw.extend_from_slice(&buf[..n]);
             any = true;
+            self.last = self.started.elapsed();
         }
         if !self.answered && find(&self.raw, b"\x1b[c").is_some() {
             self.answered = true;
@@ -173,9 +176,7 @@ impl Term {
     /// Read until nothing arrives for `d`. Returns how long after the start
     /// the last output came (ms).
     fn quiet(&mut self, d: Duration) -> f64 {
-        while self.read(d) {
-            self.last = self.started.elapsed();
-        }
+        while self.read(d) {}
         self.last.as_secs_f64() * 1e3
     }
 
@@ -267,7 +268,8 @@ fn article() -> String {
     h
 }
 
-/// 12,000 elements under 1,500 rules; a click anywhere changes one word.
+/// 12,000 elements under 1,500 rules; a click anywhere changes one word, and
+/// from the tenth on, 40 more with the height of the page read after each.
 fn application() -> String {
     let mut h = String::from("<!doctype html><title>READY</title><style>");
     for i in 0..1500 {
@@ -289,8 +291,9 @@ fn application() -> String {
         );
     }
     h.push_str(
-        "<script>let n=0,w=document.getElementById('w');\
-         addEventListener('click',()=>{w.firstChild.data='word '+ ++n})</script>",
+        "<script>let n=0,w=document.getElementById('w'),all=document.querySelectorAll('i');\
+         addEventListener('click',()=>{w.firstChild.data='word '+ ++n;if(n>9)\
+         for(let i=0;i<40;i++){all[i*50].textContent=n+i;document.body.offsetHeight}})</script>",
     );
     h
 }
@@ -375,11 +378,13 @@ fn budgets_hold() {
     t.frame_with(0, b"READY");
     got.push(("app-load".into(), t.quiet(settle)));
     let mut ms = Vec::new();
-    for _ in 0..9 {
+    for _ in 0..14 {
         t.send(b"\x1b[<0;900;500M");
         ms.push(t.respond(b"\x1b[<0;900;500m").0);
     }
+    let thrash = ms.split_off(9);
     got.push(("app-change".into(), median(ms)));
+    got.push(("app-thrash".into(), median(thrash)));
     got.push(("app-memory".into(), t.quit().peak_mib));
     let _ = std::fs::remove_dir_all(&home);
 

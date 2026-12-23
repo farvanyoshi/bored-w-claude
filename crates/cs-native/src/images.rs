@@ -114,7 +114,7 @@ impl Page {
             return;
         }
         self.img_nodes.remove(&n);
-        self.layout_dirty = true;
+        self.lay_out_again(n);
         let loads = &mut self.img_loads;
         if self.doc.attr(n, "src").is_none() && self.doc.attr(n, "srcset").is_none() {
             loads.waiting.retain(|w| *w != n);

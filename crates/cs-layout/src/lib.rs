@@ -36,13 +36,14 @@ mod inline;
 mod intrinsic;
 mod math;
 mod multicol;
+mod reuse;
 mod sticky;
 pub mod svg;
 mod table;
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -52,6 +53,7 @@ use cs_dom::{Document, NodeId};
 use cs_font::{FontDb, FontSpec, LineMetrics, ShapedRun};
 
 pub use boxes::{ImageState, LBox};
+use fragment::Reused;
 pub use fragment::{Control, DecoLine, Decoration, FragKind, Fragment, MeterZone, Rect, Xf};
 
 /// The result of laying out a document.
@@ -69,6 +71,7 @@ pub struct LayoutResult {
     pub background_node: Option<NodeId>,
     /// What the viewport shows of the page (for `position: sticky`).
     view: Rect,
+    kept: reuse::Kept,
 }
 
 /// What [`LayoutResult::scroll_info`] reports about a scroll container.
@@ -92,6 +95,7 @@ impl LayoutResult {
             canvas_background: Color::WHITE,
             background_node: None,
             view: Rect::default(),
+            kept: Default::default(),
         }
     }
 
@@ -299,6 +303,7 @@ pub(crate) struct Ctx<'a> {
     pub measured: RefCell<HashMap<block::MeasureKey, block::Measured>>,
     /// What the subgrids in the grids being laid out take from their parent.
     pub subgrids: RefCell<HashMap<*const LBox, grid::Sub>>,
+    pub reuse: reuse::Reuse,
 }
 
 impl<'a> Ctx<'a> {
@@ -374,10 +379,36 @@ pub fn layout(
     vw: f32,
     vh: f32,
 ) -> LayoutResult {
+    let old = LayoutResult::empty();
+    relayout(old, &HashSet::new(), doc, styles, fonts, images, vw, vh)
+}
+
+/// [`layout`], using again what it can of the `old` layout of the same
+/// document with the same fonts. `changed` must have every element whose
+/// style, attributes, children, text, form state or image is not what it was
+/// then, except where that makes no difference to layout.
+#[allow(clippy::too_many_arguments)]
+pub fn relayout(
+    old: LayoutResult,
+    changed: &HashSet<NodeId>,
+    doc: &Document,
+    styles: &StyleMap,
+    fonts: &FontDb,
+    images: &dyn Fn(NodeId) -> ImageState,
+    vw: f32,
+    vh: f32,
+) -> LayoutResult {
+    let same_view = (old.view.w, old.view.h) == (vw, vh);
+    let (reuse, boxes) = if same_view && old.kept.last_id < u32::MAX / 2 {
+        reuse::take_apart(old, doc, changed)
+    } else {
+        Default::default()
+    };
     let builder = boxes::Builder {
         doc,
         styles,
         images,
+        old: RefCell::new(boxes),
     };
     let Some(root_box) = builder.build_root() else {
         return LayoutResult::empty();
@@ -401,10 +432,11 @@ pub fn layout(
         basis_used: Cell::new(false),
         measured: RefCell::new(HashMap::new()),
         subgrids: RefCell::new(HashMap::new()),
+        reuse,
     };
     let mut root = block::layout_root(&ctx, &root_box);
     absolutize(&mut root, 0.0, 0.0);
-    resolve_abs(&ctx, &mut root);
+    let resolved = resolve_abs(&ctx, &mut root);
 
     // canvas background: root, else <body> (HTML)
     let mut canvas_background = Color::WHITE;
@@ -422,8 +454,8 @@ pub fn layout(
             }
         }
     }
+    root.finish();
     let o = root.overflow_rect();
-    sticky::mark(&mut root);
     let mut r = LayoutResult {
         width: o.right().max(vw),
         height: o.bottom().max(0.0),
@@ -431,16 +463,33 @@ pub fn layout(
         canvas_background,
         background_node,
         view: Rect::new(0.0, 0.0, vw, vh),
+        kept: Default::default(),
     };
+    let last_id = ctx.reuse.last_id.get();
+    drop(ctx);
+    if resolved {
+        r.kept = reuse::Kept {
+            root: Some(Box::new(root_box)),
+            last_id,
+        };
+    }
     r.update_sticky();
     r
 }
 
 /// Convert parent-relative coordinates into document coordinates.
 pub(crate) fn absolutize(f: &mut Fragment, ox: f32, oy: f32) {
-    f.rect.x += ox;
-    f.rect.y += oy;
+    if f.reused == Reused::Taken {
+        let rel = [f.rect.x, f.rect.y, 0.0];
+        f.rect.translate(ox, oy);
+        reuse::settle(f);
+        f.rel = rel;
+        return;
+    }
+    f.rel = [f.rect.x, f.rect.y, 0.0];
+    f.rect.translate(ox, oy);
     if let FragKind::Text { baseline, .. } | FragKind::Marker { baseline, .. } = &mut f.kind {
+        f.rel[2] = *baseline;
         *baseline += oy;
     }
     let (x, y) = (f.rect.x, f.rect.y);
@@ -450,12 +499,13 @@ pub(crate) fn absolutize(f: &mut Fragment, ox: f32, oy: f32) {
 }
 
 /// Second phase: lay out absolutely positioned boxes against their
-/// containing blocks and replace their placeholders.
-fn resolve_abs(ctx: &Ctx, root: &mut Fragment) {
+/// containing blocks and replace their placeholders. Returns whether it got
+/// to all of them.
+fn resolve_abs(ctx: &Ctx, root: &mut Fragment) -> bool {
     for _round in 0..64 {
         let pending: Vec<AbsBox> = std::mem::take(&mut *ctx.abs.borrow_mut());
         if pending.is_empty() {
-            return;
+            return true;
         }
         // containing blocks (padding boxes) and static positions
         let mut cbs: HashMap<NodeId, Rect> = HashMap::new();
@@ -487,36 +537,51 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) {
                         .or_insert(pb);
                 }
             }
+            if f.reused != Reused::No {
+                return; // nothing in it is needed
+            }
             for c in &f.children {
                 scan(c, fixed, cbs, statics);
             }
         }
         scan(root, false, &mut cbs, &mut statics);
-        let mut done: HashMap<u32, Fragment> = HashMap::new();
+        let mut done: HashMap<u32, (Fragment, bool)> = HashMap::new();
         for ab in &pending {
             let (sx, sy, in_fixed) = statics.get(&ab.id).copied().unwrap_or((0.0, 0.0, false));
             let fixed = ab.b.style.position == cs_css::style::Position::Fixed && ab.cb.is_none();
-            let cb = match ab.cb.and_then(|n| cbs.get(&n)) {
-                Some(r) => *r,
-                None => Rect::new(0.0, 0.0, ctx.vw, ctx.vh),
-            };
+            // an inline box without a line has no fragment
+            let cb = ab.cb.and_then(|n| cbs.get(&n)).copied();
+            let loose = cb.is_none();
+            let cb = cb.unwrap_or(Rect::new(0.0, 0.0, ctx.vw, ctx.vh));
             let mut f = block::layout_abs(ctx, ab.b, cb, (sx, sy));
             f.fixed = fixed && !in_fixed;
-            done.insert(ab.id, f);
+            done.insert(ab.id, (f, loose));
         }
-        fn replace(f: &mut Fragment, done: &mut HashMap<u32, Fragment>) {
+        // whether `f` now has a box that does not depend on it alone
+        fn replace(f: &mut Fragment, done: &mut HashMap<u32, (Fragment, bool)>) -> bool {
+            if f.reused != Reused::No {
+                return false; // nothing to replace in it
+            }
+            let mut any = false;
             for c in f.children.iter_mut() {
                 if let FragKind::Placeholder(id) = c.kind {
-                    if let Some(n) = done.remove(&id) {
+                    if let Some((n, loose)) = done.remove(&id) {
                         *c = n;
+                        any |= loose;
+                        c.rel = [c.rect.x - f.rect.x, c.rect.y - f.rect.y, 0.0];
                         continue;
                     }
                 }
-                replace(c, done);
+                any |= replace(c, done);
             }
+            if any {
+                f.memo = 0;
+            }
+            any
         }
         replace(root, &mut done);
     }
+    false
 }
 
 #[cfg(test)]
@@ -527,3 +592,6 @@ mod grid_tests;
 
 #[cfg(test)]
 mod flow_tests;
+
+#[cfg(test)]
+mod reuse_tests;

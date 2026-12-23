@@ -463,3 +463,152 @@ fn ancestors_beyond_siblings() {
         assert_ne!(s.color, LIME, "{sel}");
     }
 }
+
+/// [`Cascade::update`] gives what computing every style does, whatever the
+/// rules and the mutations are.
+#[test]
+fn updates_match_a_full_pass() {
+    const SELECTORS: &[&str] = &[
+        ".a",
+        "#x .b",
+        ".a .b",
+        ".a > p",
+        ".a + *",
+        ".b ~ .a p",
+        "p:first-child",
+        "div:last-child .b",
+        "li:nth-child(2n+1)",
+        "li:nth-last-child(2) p",
+        "p:nth-child(2 of .a)",
+        ":not(.a) > .b",
+        "p:not(:first-child)",
+        "div:not(:only-child) p",
+        ":not(.b + p)",
+        ":not(.a:first-child p)",
+        ":is(.a, #x) p",
+        ":is(.b .a, li) .b",
+        "div:has(.a)",
+        ".b:has(> .a:first-child) p",
+        ":has(+ .b)",
+        "p:empty",
+        ":empty + *",
+        "[title] p",
+        "[title=t]",
+        "input:disabled + p",
+        ":checked",
+        "li:last-of-type .a",
+        "p:first-of-type",
+        ":lang(de) p",
+        ".a::before",
+        "p:first-child::after",
+        "x-y:not(:defined)",
+        ":root > body > .a",
+    ];
+    const DECLS: &[&str] = &[
+        "color:red",
+        "display:none",
+        "font-size:2em",
+        "display:block;margin:1em",
+        "content:'x';color:blue",
+        "visibility:hidden",
+        "display:contents",
+        "display:flex",
+        "display:inline",
+    ];
+    const TAGS: &[&str] = &["div", "p", "li", "input", "x-y", "span", "svg", "table"];
+    let mut seed = 7u32;
+    let mut rnd = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    let ctx = MediaContext::default();
+    let state = ElementState::default();
+    let html = "<div class=a id=x><p>1<p class=b title=t>2<ul><li>3<li class=b><p>4</ul></div>\
+                <div><div class='a b'><p></p><p class=a>5</div><input disabled><p>6</div>\
+                <table><tr><td>7<td class=a>8</table><svg><g class=b><rect/></g></svg>";
+    let (mut updates, mut shortcuts) = (0, 0);
+    for round in 0..600 {
+        let mut css = String::new();
+        for _ in 0..1 + rnd(6) {
+            let s = SELECTORS[rnd(SELECTORS.len())];
+            css += &format!("{s}{{{}}}", DECLS[rnd(DECLS.len())]);
+        }
+        let mut doc = cs_html::parse_document(html, false);
+        doc.quirks = rnd(2) == 0;
+        let mut c = Cascade::new();
+        c.add_author_sheet(&css, &|u| u.into(), &ctx);
+        let mut map = c.compute(&doc, &ctx, &state);
+        doc.take_changes();
+        for _ in 0..8 {
+            let old = map.clone();
+            for _ in 0..1 + rnd(4) {
+                let nodes: Vec<NodeId> = (0..doc.nodes.len() as u32).map(NodeId).collect();
+                let elements: Vec<NodeId> = nodes
+                    .iter()
+                    .copied()
+                    .filter(|&n| doc.is_element(n))
+                    .collect();
+                let n = elements[rnd(elements.len())];
+                let to = elements[rnd(elements.len())];
+                match rnd(12) {
+                    0 | 1 => doc.set_attr(n, "class", ["a", "b", "a b", "c", "", "A"][rnd(6)]),
+                    2 => doc.set_attr(n, "id", ["x", "y"][rnd(2)]),
+                    3 => doc.set_attr(
+                        n,
+                        ["title", "lang", "disabled", "checked", "border", "hidden"][rnd(6)],
+                        ["t", "de"][rnd(2)],
+                    ),
+                    4 => doc.remove_attr(n, ["class", "title", "disabled", "hidden"][rnd(4)]),
+                    5 => doc.set_attr(n, "style", DECLS[rnd(DECLS.len())]),
+                    6 if doc.tag(n) != Some("html") => doc.detach(n),
+                    7 | 8 if doc.tag(n) != Some("html") => {
+                        let before = doc.children(to).nth(rnd(3));
+                        doc.insert_before(to, n, before);
+                    }
+                    9 => {
+                        let e = doc.create_element(TAGS[rnd(8)], cs_dom::Namespace::Html, vec![]);
+                        doc.insert_before(to, e, None);
+                    }
+                    10 => doc.set_text_content(n, ["", "t"][rnd(2)]),
+                    _ => doc.set_defined(n),
+                }
+            }
+            let changes = doc.take_changes();
+            let mut fresh = Cascade::new();
+            fresh.add_author_sheet(&css, &|u| u.into(), &ctx);
+            let want = fresh.compute(&doc, &ctx, &state);
+            updates += 1;
+            let Some(u) = c.update(&doc, &ctx, &state, &mut map, &changes) else {
+                map = c.compute(&doc, &ctx, &state);
+                continue;
+            };
+            shortcuts += 1;
+            let mut moved = false;
+            for i in 0..doc.nodes.len() {
+                let n = NodeId(i as u32);
+                let info = || format!("round {round}: {:?} {css} {changes:?}", doc.nodes[i].data);
+                assert_eq!(map.get(n), want.get(n), "{}", info());
+                assert_eq!(map.before.get(&n), want.before.get(&n), "{}", info());
+                assert_eq!(map.after.get(&n), want.after.get(&n), "{}", info());
+                assert_eq!(map.get_svg(n), want.get_svg(n), "{}", info());
+                let boxed = |m: &StyleMap| {
+                    let s = m.get(n).filter(|s| s.display != Display::None).cloned();
+                    (s, m.before.get(&n).cloned(), m.after.get(&n).cloned())
+                };
+                if boxed(&old) != boxed(&want) {
+                    moved = true;
+                    // a node that went is only known by its top
+                    let known = doc.ancestors(n).chain([n]).any(|n| u.changed.contains(&n));
+                    assert!(known, "{}", info());
+                }
+            }
+            assert!(
+                !u.changed.is_empty() || !moved,
+                "round {round}: {css} {changes:?}"
+            );
+        }
+    }
+    assert!(shortcuts * 2 > updates, "{shortcuts} of {updates}");
+}
