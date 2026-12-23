@@ -580,7 +580,7 @@ fn updates_match_a_full_pass() {
             fresh.add_author_sheet(&css, &|u| u.into(), &ctx);
             let want = fresh.compute(&doc, &ctx, &state);
             updates += 1;
-            let Some(u) = c.update(&doc, &ctx, &state, &mut map, &changes) else {
+            let Ok(u) = c.update(&doc, &ctx, &state, &mut map, &changes) else {
                 map = c.compute(&doc, &ctx, &state);
                 continue;
             };

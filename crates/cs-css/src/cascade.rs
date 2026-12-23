@@ -140,6 +140,7 @@ struct Compiled {
     by_id: HashMap<String, Vec<u32>>,
     by_class: HashMap<String, Vec<u32>>,
     by_tag: HashMap<String, Vec<u32>>,
+    by_attr: HashMap<String, Vec<u32>>,
     universal: Vec<u32>,
     keyframes: HashMap<String, Arc<Keyframes>>,
     registered: HashMap<String, Registered>,
@@ -1037,19 +1038,23 @@ impl Cascade {
         state: &ElementState,
         map: &mut StyleMap,
         changes: &Changes,
-    ) -> Option<Updated> {
+    ) -> Result<Updated, &'static str> {
         let compiled = match &self.compiled {
-            Some((c, r)) if c == ctx && !r.conditional && doc.quirks == self.quirks => r,
-            _ => return None,
+            Some((_, r)) if r.conditional => return Err("@container or @scope rules"),
+            Some((c, r)) if c == ctx && doc.quirks == self.quirks => r,
+            _ => return Err("other rules"),
         };
         // `shared` would keep what only old passes used
-        if !map.containers.is_empty() || self.shared.len() > 2 * self.kept + 1000 {
-            return None;
+        if !map.containers.is_empty() {
+            return Err("containers");
+        }
+        if self.shared.len() > 2 * self.kept + 1000 {
+            return Err("time to forget old styles");
         }
         crate::selector::reset_has_budget();
         let stale = compiled.features.stale(doc, changes, state)?;
-        let root = doc.document_element()?;
-        map.get(root)?;
+        let root = doc.document_element().ok_or("no root")?;
+        map.get(root).ok_or("no styles")?;
         map.styles.resize(doc.nodes.len(), None);
         let mut boxes = HashSet::new();
         for n in &stale.moved {
@@ -1092,7 +1097,7 @@ impl Cascade {
                         doc, el, &v.parent, root_font, ctx, state, map, &v.filter, v.item,
                     );
                     if new.own.container_type != ContainerType::Normal {
-                        return None;
+                        return Err("a new container");
                     }
                     let same = |a: Option<&Arc<ComputedStyle>>, b: Option<&Arc<ComputedStyle>>| {
                         a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
@@ -1110,7 +1115,7 @@ impl Cascade {
                             boxes.insert(el);
                         }
                         if el == root && old.is_some_and(|o| o.font_size != new.own.font_size) {
-                            return None; // `rem`
+                            return Err("rem");
                         }
                         map.styles[el.index()] = Some(new.own.clone());
                     }
@@ -1126,7 +1131,7 @@ impl Cascade {
             let inside = deep || changed || stale.above.contains(&el);
             if style.display == Display::None {
                 if inside && e.ns == cs_dom::Namespace::Svg {
-                    return None; // see `StyleMap::svg_hidden`
+                    return Err("hidden SVG"); // see `StyleMap::svg_hidden`
                 }
                 if changed {
                     for k in doc.element_children(el) {
@@ -1161,7 +1166,7 @@ impl Cascade {
             );
             stack[first..].reverse();
         }
-        Some(Updated { changed: boxes })
+        Ok(Updated { changed: boxes })
     }
 
     fn inline_decls(&mut self, s: &str) -> Arc<Vec<Declaration>> {
@@ -1207,6 +1212,12 @@ impl Cascade {
             .classes
             .iter()
             .filter_map(|c| compiled.by_class.get(&*fold(self.quirks, c)));
+        let by_attr = match compiled.by_attr.is_empty() {
+            true => &[][..],
+            false => &e.attrs[..],
+        }
+        .iter()
+        .filter_map(|a| compiled.by_attr.get(&*a.name));
         let mut cands: Vec<u32> = [
             Some(&compiled.universal),
             compiled.by_tag.get(&e.name),
@@ -1216,6 +1227,7 @@ impl Cascade {
         .into_iter()
         .flatten()
         .chain(by_class)
+        .chain(by_attr)
         .flatten()
         .copied()
         .filter(|&i| above_filter.may_have(&compiled.rules[i as usize].needs))
@@ -1806,6 +1818,8 @@ impl Walk<'_> {
                         .push(idx);
                 } else if let Some(t) = &key.tag {
                     c.by_tag.entry(t.clone()).or_default().push(idx);
+                } else if let Some(a) = key.attrs.first() {
+                    c.by_attr.entry(a.name.clone()).or_default().push(idx);
                 } else {
                     c.universal.push(idx);
                 }

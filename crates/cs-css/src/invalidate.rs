@@ -160,10 +160,15 @@ impl Features {
                 .any(|c| self.has.contains(&name_hash('.', c)))
     }
 
-    /// The elements whose styles `changes` can change. `None`: any.
-    pub fn stale(&self, doc: &Document, changes: &Changes, state: &ElementState) -> Option<Stale> {
+    /// The elements whose styles `changes` can change. `Err`: any, and why.
+    pub fn stale(
+        &self,
+        doc: &Document,
+        changes: &Changes,
+        state: &ElementState,
+    ) -> Result<Stale, &'static str> {
         if changes.overflow {
-            return None;
+            return Err("many changes");
         }
         let mut out = Stale::default();
         let mut parents = HashSet::new();
@@ -205,7 +210,7 @@ impl Features {
                 }
                 Change::Child { parent, child } => {
                     if *parent == ROOT {
-                        return None;
+                        return Err("a new root");
                     }
                     if !doc.is_element(*child) {
                         continue;
@@ -216,7 +221,7 @@ impl Features {
                             .any(|e| self.sought(e))
                     };
                     if self.has_any || (!self.has.is_empty() && sought()) {
-                        return None;
+                        return Err(":has() and new elements");
                     }
                     out.moved.push(*child);
                     if connected(doc, *child) {
@@ -248,7 +253,7 @@ impl Features {
                 }
             }
         }
-        Some(out)
+        Ok(out)
     }
 }
 
@@ -267,20 +272,20 @@ pub(crate) struct Stale {
 
 impl Stale {
     /// `n` changed, which reaches so far.
-    fn mark(&mut self, doc: &Document, n: NodeId, reach: u8) -> Option<()> {
+    fn mark(&mut self, doc: &Document, n: NodeId, reach: u8) -> Result<(), &'static str> {
         if reach & ALL != 0 {
-            return None;
+            return Err(":has() and a changed attribute");
         }
         if !connected(doc, n) {
-            return Some(());
+            return Ok(());
         }
         match doc.parent(n) {
-            Some(ROOT) if reach & SIBLINGS != 0 => return None,
+            Some(ROOT) if reach & SIBLINGS != 0 => return Err("siblings of the root"),
             Some(p) if reach & SIBLINGS != 0 => self.deep.insert(p),
             _ if reach & DESCENDANTS != 0 => self.deep.insert(n),
             _ => self.own.insert(n),
         };
-        Some(())
+        Ok(())
     }
 }
 
