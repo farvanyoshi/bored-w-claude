@@ -2,8 +2,8 @@
 //! may embed it (with the older `X-Frame-Options`, [`may_be_framed`]).
 //!
 //! Not enforced: `style=` attributes (which can't be told from styles that
-//! scripts set), `media-src`, `worker-src`, `object-src` (there is nothing
-//! to load), and Trusted Types. Nothing is reported to the site.
+//! scripts set), `media-src`, `object-src` (there is nothing to load), and
+//! Trusted Types. Nothing is reported to the site.
 
 use std::sync::Arc;
 
@@ -33,8 +33,9 @@ pub(crate) enum Use {
     Style,
     Image,
     Font,
-    /// `fetch` and its like.
+    /// `fetch`, sockets and their like.
     Connect,
+    Worker,
     Frame,
     /// Sending a form there.
     Form,
@@ -51,6 +52,7 @@ impl Use {
             Use::Image => &["img-src", "default-src"],
             Use::Font => &["font-src", "default-src"],
             Use::Connect => &["connect-src", "default-src"],
+            Use::Worker => &["worker-src", "child-src", "script-src", "default-src"],
             Use::Frame => &["frame-src", "child-src", "default-src"],
             Use::Form => &["form-action"],
             Use::Base => &["base-uri"],
@@ -207,6 +209,13 @@ impl Csp {
         nonce: Option<&str>,
         by_parser: bool,
     ) -> Result<(), String> {
+        // a socket is opened by an ordinary request
+        let mut asked = url.clone();
+        match url.scheme.as_str() {
+            "ws" => asked.scheme = "http".into(),
+            "wss" => asked.scheme = "https".into(),
+            _ => {}
+        }
         self.check(
             what.directives(),
             || match what {
@@ -217,9 +226,11 @@ impl Csp {
             },
             |list| {
                 nonce_matches(list, nonce)
-                    || match what == Use::Script && has(list, "'strict-dynamic'") {
+                    || match matches!(what, Use::Script | Use::Worker)
+                        && has(list, "'strict-dynamic'")
+                    {
                         true => !by_parser,
-                        false => matches(list, page, url, redirected),
+                        false => matches(list, page, &asked, redirected),
                     }
             },
         )
@@ -351,9 +362,14 @@ fn matches(list: &str, own: &Origin, url: &Url, any_path: bool) -> bool {
         .any(|s| source(s, own, url, any_path))
 }
 
-/// A scheme in a source matches itself and its secure sibling.
+/// A scheme in a source matches itself and its secure sibling. (Sockets
+/// arrive here as `http` and `https`, see [`Csp::allows_element`].)
 fn scheme_matches(want: &str, got: &str) -> bool {
-    want.eq_ignore_ascii_case(got) || (want.eq_ignore_ascii_case("http") && got == "https")
+    match want.to_ascii_lowercase().as_str() {
+        "http" | "ws" => matches!(got, "http" | "https"),
+        "wss" => got == "https",
+        w => w == got,
+    }
 }
 
 fn source(s: &str, own: &Origin, url: &Url, any_path: bool) -> bool {
@@ -461,6 +477,8 @@ mod tests {
         assert!(ok("https://b.example/dir/", "https://b.example/dir/x"));
         assert!(!ok("https://b.example/dir", "https://b.example/dir/x"));
         assert!(ok("http://[::1]:81", "http://[::1]:81/"));
+        assert!(ok("wss://b.example", "https://b.example/"));
+        assert!(!ok("wss:", "http://b.example/") && ok("ws:", "http://b.example/"));
         // after a redirect the path doesn't count
         let path = "https://b.example/dir";
         assert!(matches(path, &own, &u("https://b.example/x"), true));

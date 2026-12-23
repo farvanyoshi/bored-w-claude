@@ -32,14 +32,15 @@ findings as a regression corpus.
 | `http` | HTTP/1.1 responses from a local server: framing, encodings |
 | `term` | terminal input decoder: read whole or in pieces, the same keys |
 | `h2` | HTTP/2 from a local server: frames in any order, broken header blocks |
+| `ws` | WebSocket frames from a local server, whole, cut up and wrong; no message over the limit |
 | `hpack` | HTTP/2 header blocks; what is decoded survives a round trip, within the limit |
 | `text` | Content-Disposition, Content-Type, caching and HSTS headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files |
 | `zstd` | Zstandard streams, within the limit |
 | `screen` | page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
-(`layout` 2, `h2` 2, `js-gc` 3, `svg` 3, `page` 1, `policy` 1, `http` 3, `font` and `video` 5,
-the rest 10).
+(`layout` 2, `h2` 2, `ws` 2, `js-gc` 3, `svg` 3, `page` 1, `policy` 1, `http` 3, `font` and
+`video` 5, the rest 10).
 
 The JavaScript generator makes programs that parse: about 95% of its
 unmutated output does.

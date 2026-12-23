@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 
 use cs_net::http::ErrorKind;
+use cs_net::stream::Cancel;
+use cs_net::ws::Handshake;
 use cs_net::{Client, NetError, Request, Response, Space, Url};
 
 /// A service on this computer: its port, and how many requests it got.
@@ -147,4 +149,43 @@ fn other_sites_requests_carry_no_cookies() {
     assert_eq!(sent(Some("evil.example"), true, "GET"), "lax=1; old=1");
     assert_eq!(sent(Some("evil.example"), true, "POST"), "");
     assert_eq!(sent(Some("evil.example"), false, "GET"), "");
+}
+
+/// A WebSocket is a request like any other.
+#[test]
+fn sockets_follow_the_same_rules() {
+    let (port, asked) = service();
+    let c = client(&["rebound.example", "shop.example", "strict.example"]);
+    let strict = Url::parse("https://strict.example/").unwrap();
+    c.hsts.lock().unwrap().note(&strict, "max-age=31536000");
+    let open = |url: &str, change: fn(&mut Request)| {
+        let mut request = Request::get(Url::parse(url).unwrap());
+        change(&mut request);
+        let ask = Handshake {
+            request: &request,
+            protocols: &[],
+            max_message: 0,
+            fits: |_| true,
+        };
+        let r = c.websocket(&ask, &Cancel::default());
+        r.err().expect("nobody here speaks WebSocket").kind
+    };
+    for host in ["127.0.0.1", "rebound.example"] {
+        let url = format!("ws://{host}:{port}/");
+        assert_eq!(
+            open(&url, |r| r.from = Some(Space::Public)),
+            ErrorKind::Blocked
+        );
+    }
+    let (url, mail) = (
+        format!("ws://shop.example:{port}/"),
+        "ws://shop.example:25/",
+    );
+    assert_eq!(open(&url, |r| r.secure = true), ErrorKind::Blocked);
+    assert_eq!(open(mail, |_| ()), ErrorKind::Blocked);
+    assert_eq!(asked.load(SeqCst), 0, "a request got through");
+    // over TLS, which this server doesn't speak
+    let url_strict = format!("ws://strict.example:{port}/");
+    assert_eq!(open(&url_strict, |_| ()), ErrorKind::Tls);
+    assert_eq!(open(&url, |_| ()), ErrorKind::Protocol);
 }

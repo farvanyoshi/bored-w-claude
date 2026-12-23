@@ -122,7 +122,8 @@ pub fn limit() -> usize {
 }
 
 /// Set a limit for the calling thread's own net allocations, counted from
-/// now; 0 removes it. For tests, which run in parallel in one process.
+/// now; 0 removes it. For threads that run a script (workers), and for
+/// tests, which run in parallel in one process.
 pub fn set_thread_limit(bytes: usize) {
     THREAD.with(|t| {
         t.live.set(0);

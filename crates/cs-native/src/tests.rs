@@ -21,8 +21,11 @@ mod canvas;
 mod components;
 mod frames;
 mod idb;
+mod messaging;
 mod policy;
+mod sockets;
 mod streaming;
+mod workers;
 
 struct H {
     engine: NativeEngine,

@@ -14,6 +14,7 @@
 (function (N, G) {
   "use strict";
 
+  const builtins = Object.getOwnPropertyNames(G);
   const I = Symbol("internal");
   const LISTENERS = Symbol("listeners");
   const HANDLERS = Symbol("handlers");
@@ -67,7 +68,29 @@
       return "<error>";
     }
   };
-  const reportError = (e) => N.log("error", "Uncaught " + errorText(e));
+  // An error nobody caught (`init` is for its ErrorEvent): `error` fires at
+  // the global object, and unless a handler prevents it, it goes on to a
+  // worker's owner or the console. An error in such a handler doesn't get
+  // another `error` event.
+  let unhandled = null, reporting = false;
+  const raise = (init, text) => {
+    if (!reporting) {
+      reporting = true;
+      try {
+        if (!fire(G, new ErrorEvent("error", init))) return;
+      } finally {
+        reporting = false;
+      }
+    }
+    if (unhandled) unhandled(init);
+    else N.log("error", text());
+  };
+  const reportError = (e) => {
+    const stack = e && typeof e === "object" && typeof e.stack === "string" ? e.stack : "";
+    const at = /(?:\(| at )([^\s()]+?):(\d+)(?::(\d+))?\)?$/m.exec(stack) || ["", "", 0, 0];
+    const text = "Uncaught " + errorText(e);
+    raise({ message: text.split("\n    at ")[0], filename: at[1], lineno: +at[2], colno: +(at[3] || 0), error: e, cancelable: true }, () => text);
+  };
 
   // ---------------------------------------------------------- events
 
@@ -500,7 +523,9 @@
       if (h) {
         let r;
         try {
-          r = h.call(node, ev);
+          // window.onerror gets five arguments, and `true` means handled
+          if (node === G && ev instanceof ErrorEvent && s.type === "error") r = h.call(node, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) !== true;
+          else r = h.call(node, ev);
         } catch (e) {
           s.threw = true;
           reportError(e);
@@ -4286,11 +4311,10 @@
     scroll(x, y) { windowScrollTo(x, y); },
     scrollBy(x, y) { windowScrollBy(x, y); },
     getSelection: () => selection,
-    postMessage(message, target, transfer) { frames.postMessage(message, target, transfer); },
+    postMessage(message, target, transfer) { frames.postMessage(...arguments); },
     reportError,
     atob,
     btoa,
-    structuredClone(value, options) { return frames.structuredClone(...arguments); },
   };
   for (const [k, f] of Object.entries(methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
 
@@ -4305,7 +4329,10 @@
     ResizeObserver, ResizeObserverEntry, ResizeObserverSize, CustomElementRegistry, CustomStateSet, ElementInternals, AbortController,
     AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver, ...SVG_CLASSES,
   };
-  for (const [k, v] of Object.entries(classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  for (const [k, v] of Object.entries(classes)) {
+    Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+    if (v.prototype && !Object.hasOwn(v.prototype, Symbol.toStringTag)) Object.defineProperty(v.prototype, Symbol.toStringTag, { value: k, configurable: true });
+  }
   G.webkitURL = URL;
 
   // fetch and friends live in net.js, streams (set up on first use) in
@@ -4318,6 +4345,12 @@
   const D = { I, hidden, Promise, then: (p, f, g) => then(p, [f, g]), define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams };
   const net = installNet(N, G, D);
   const { Crypto, crypto } = installCrypto(N, D);
+  const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
+  const messaging = installMessaging(N, G, Object.assign({ MessageEvent, DOMException, isNode, classes: net.classes, blobOf: net.blobOf, ImageData: canvas.ImageData }, D));
+  D.clone = messaging.clone;
+  const websocket = installWebSocket(N, G, Object.assign({ MessageEvent, classes: net.classes, blobOf: net.blobOf }, D));
+  const eventsource = installEventSource(N, G, Object.assign({ MessageEvent, streaming: net.streaming }, D));
+  const worker = installWorker(N, G, Object.assign({ ErrorEvent, Navigator, classes: messaging.classes, ports: messaging.ports, builtins, streamClasses: STREAM_CLASSES, raise, onUnhandled: (f) => { unhandled = f; } }, D));
   Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
   Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
   // classes that are set up when a page first uses one of them
@@ -4328,18 +4361,14 @@
     }
   };
   lazily(STREAM_CLASSES, () => streams().classes);
-  for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
-  for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
-  // so does the canvas, in canvas.js
-  const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
-  for (const [k, v] of Object.entries(canvas)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  for (const [k, f] of Object.entries(Object.assign({}, net.methods, messaging.methods))) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
+  for (const [k, v] of Object.entries(Object.assign({}, net.classes, messaging.classes, websocket.classes, eventsource.classes, canvas))) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   // what a page asks the user for, in asking.js
   let askingApi = null;
   const asking = () => askingApi || (askingApi = installAsking(N, G, { I, hidden, Promise: D.Promise, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile: net.makeFile, reportError }));
   lazily(["PermissionStatus", "Permissions", "Geolocation", "GeolocationCoordinates", "GeolocationPosition", "GeolocationPositionError", "Notification", "FileList", "MediaDevices"], () => asking().classes);
   // and other windows, in frames.js
-  const frames = installFrames(N, G, { I, hidden, domError, illegal, fire, isNode, EventTarget, MessageEvent, defineHandlers, URL, Blob: net.classes.Blob, File: net.classes.File, ImageData: canvas.ImageData });
-  for (const [k, v] of Object.entries(frames.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  const frames = installFrames(N, G, Object.assign({ MessageEvent, messaging }, D));
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
   // IndexedDB, in idb.js
   let database = null;
@@ -4459,10 +4488,14 @@
     },
     permissionAnswered: (name, allowed) => asking().hooks.permissionAnswered(name, allowed),
     permissionsChanged: () => void (askingApi && askingApi.hooks.permissionsChanged()),
-    message: frames.hooks.message,
-    portMessage: frames.hooks.portMessage,
+    windowMessage: frames.windowMessage,
     fetchDone: net.hooks.fetchDone,
     fetchBody: net.hooks.fetchBody,
+    message: messaging.message,
+    socket: websocket.socket,
+    worker: worker.worker,
+    enterWorker: worker.enterWorker,
+    reportError,
     // import.meta for a module: its URL and resolve() through the import map
     importMeta(meta, url, base) {
       Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });
