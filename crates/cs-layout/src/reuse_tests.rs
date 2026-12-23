@@ -21,6 +21,9 @@ const CSS: &str = "
 .cols{columns:2} .clamp{overflow:hidden;-webkit-line-clamp:2;display:-webkit-box;-webkit-box-orient:vertical}
 .nowrap{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:90px}
 .u{text-decoration:underline} .big{font-size:22px} .center{text-align:center} .li{display:list-item;margin-left:20px}
+.min{width:min-content} .max{max-width:max-content} .fit{width:fit-content;min-width:min-content} .str{width:stretch}
+.in{display:list-item;list-style:inside} .num{display:list-item;list-style:inside decimal} .full{height:100%}
+.mid{text-align:-webkit-center} .end{text-align:-webkit-right}
 .q::before{content:'<<'} .qb::after{content:'end';display:block} .qa::before{content:'';position:absolute;top:0}
 ";
 
@@ -71,6 +74,16 @@ const CLASSES: &[&str] = &[
     "q",
     "qb",
     "qa",
+    "min",
+    "max",
+    "fit",
+    "str",
+    "in",
+    "num",
+    "num",
+    "full",
+    "mid",
+    "end",
 ];
 
 const TAGS: &[&str] = &[
@@ -183,6 +196,7 @@ fn again_is_like_a_full_layout() {
     for seed in first..first + rounds {
         let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ (seed * 7919));
         let mut doc = cs_html::parse_document("<body><p>x</p></body>", false);
+        doc.quirks = r.below(3) == 0;
         let mut cascade = Cascade::new();
         let ctx = MediaContext::default();
         cascade.add_author_sheet(CSS, &|u| u.to_string(), &ctx);

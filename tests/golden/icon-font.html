@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Ligatures: an icon font, and kerning</title>
+<link rel="stylesheet" href="base.css">
+<style>
+@font-face { font-family: Icons; src: url(fonts/icons.woff2) }
+@font-face { font-family: Text; src: url(fonts/latin-layout.woff2) }
+p { margin: 0 0 8px }
+.icon { font: 24px/1 Icons; display: inline-block; vertical-align: middle; white-space: nowrap; color: #246 }
+.bar { display: flex; gap: 12px; padding: 6px; background: #eef; margin-bottom: 8px }
+.text { font: 26px/32px Text }
+</style>
+<div class="bar">
+  <i class="icon">menu</i><i class="icon">home</i><i class="icon">search</i><i class="icon">settings</i>
+  <i class="icon" style="font-size: 40px; color: #c22">favorite</i>
+</div>
+<p><span class="icon">arrow_back</span> <span class="icon">arrow_back_ios</span> Back <button><span class="icon">home</span></button></p>
+<p class="text">AVATAR To. Ye -&gt; =&gt; 3⁄4</p>
+<p class="text" style="font-kerning: none; font-variant-ligatures: none">AVATAR To. Ye -&gt; =&gt;</p>
+<p class="text" style="letter-spacing: 2px">é ä ỵ́ <span style="font: 16px/20px DejaVu Sans; letter-spacing: 0">office affluent</span></p>

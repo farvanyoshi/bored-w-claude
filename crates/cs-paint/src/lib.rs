@@ -28,6 +28,7 @@ use cs_font::{FontDb, FontSpec, LineMetrics};
 use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
 use cs_layout::{Control, FragKind, Fragment, LayoutResult, MeterZone, Rect, Xf};
 
+mod effects;
 mod shadow;
 pub mod svg_image;
 pub mod svg_layer;
@@ -35,6 +36,8 @@ pub mod svg_paint;
 mod text_mode;
 
 pub use svg_image::SvgImage;
+
+use effects::Parts;
 use text_mode::{Look, TextSink};
 
 /// A decoded image (straight-alpha RGBA8), or an SVG image.
@@ -349,7 +352,10 @@ fn is_layer(f: &Fragment) -> bool {
             | FragKind::Marker { .. }
             | FragKind::Placeholder(_)
             | FragKind::SvgShape
-    ) && (f.positioned || f.style.opacity < 1.0 || !matches!(f.transform(), Xf::None))
+    ) && (f.positioned
+        || f.style.opacity < 1.0
+        || !matches!(f.transform(), Xf::None)
+        || effects::has_effects(f))
 }
 
 fn is_atomic(f: &Fragment) -> bool {
@@ -372,6 +378,13 @@ struct Painter<'a, 'c> {
     outlines: Vec<shadow::Outline>,
     /// Text mode: where text goes instead of the canvas.
     text: Option<TextSink>,
+    /// The page's root box: its `filter` covers the whole frame.
+    root: *const Fragment,
+    /// Something on the page has a `mix-blend-mode`.
+    blends: bool,
+    /// Layer pixels left to spend on effects, and how deep in layers.
+    budget: usize,
+    depth: u8,
 }
 
 /// The thickness of a scrollbar thumb (CSS px).
@@ -409,11 +422,14 @@ fn paint_with(
     let (fw, fh) = (frame.width as f32, frame.height as f32);
     let mut canvas = Canvas::new(frame);
     canvas.clear(Color::rgba(canvas_bg.r, canvas_bg.g, canvas_bg.b, 255));
-    paint_at(layout, canvas, o, (0.0, 0.0), (fw, fh), 1.0, text)
+    let mut budget = effects::group_budget(fw as usize * fh as usize);
+    let work = (&mut budget, 0, true);
+    paint_at(layout, canvas, o, (0.0, 0.0), (fw, fh), 1.0, text, work)
 }
 
 /// Paint `layout` with its viewport's corner at `off` (CSS px) of a canvas
-/// of `size` device pixels.
+/// of `size` device pixels. Its effects may cost `budget`, at `depth` layers;
+/// filters on its root need the canvas to be its own (`own`).
 fn paint_at(
     layout: &LayoutResult,
     canvas: Canvas,
@@ -422,6 +438,7 @@ fn paint_at(
     size: (f32, f32),
     alpha: f32,
     text: Option<TextSink>,
+    (budget, depth, own): (&mut usize, u8, bool),
 ) -> Option<TextSink> {
     let Some(root) = &layout.root else {
         return text;
@@ -437,6 +454,10 @@ fn paint_at(
         off,
         outlines: Vec::new(),
         text,
+        root: std::ptr::from_ref(root),
+        blends: effects::any_blend(root),
+        budget: *budget,
+        depth,
     };
     p.context(
         root,
@@ -446,6 +467,11 @@ fn paint_at(
         },
         None,
     );
+    *budget = p.budget;
+    if own && p.text.is_none() {
+        let filters = p.root_filters(root);
+        cs_gfx::filter::apply(p.canvas.frame, &filters, cs_gfx::filter::Edge::Mirror);
+    }
     for h in o.highlights {
         let r = p.dev(*h, false);
         let c = if o.current_highlight.contains(h) {
@@ -596,14 +622,14 @@ impl<'a, 'c> Painter<'a, 'c> {
     /// Paint the stacking context rooted at `f`, through its transform.
     fn context(&mut self, f: &Fragment, st: St, clip: Option<IRect>) {
         match f.transform() {
-            Xf::None => self.context_body(f, st, clip),
+            Xf::None => self.composited(f, st, clip, Parts::ALL),
             // singular, infinite or huge: nothing to see
             Xf::Degenerate => {}
             Xf::M(m) if m.is_translation() => {
                 // a pure translation moves the subtree: no buffer needed
                 let old = self.off;
                 self.off = (old.0 + m.e, old.1 + m.f);
-                self.context_body(f, st, clip);
+                self.composited(f, st, clip, Parts::ALL);
                 self.off = old;
             }
             Xf::M(m) if self.text.is_some() && m.det() > 0.05 && text_mode::has_text(f) => {
@@ -614,21 +640,16 @@ impl<'a, 'c> Painter<'a, 'c> {
                 let (x, y) = m.apply(cx, cy);
                 let old = self.off;
                 self.off = (old.0 + x - cx, old.1 + y - cy);
-                self.context_body(f, st, clip);
+                self.composited(f, st, clip, Parts::ALL);
                 self.off = old;
             }
-            Xf::M(m) => self.with_clip(clip, |p| p.offscreen(f, st, &m)),
+            Xf::M(m) => self.with_clip(clip, |p| p.transformed(f, st, &m)),
         }
     }
 
-    /// Paint `f` and its subtree into a buffer and draw the buffer into
-    /// this canvas resampled through `m` (document space, the box's own
-    /// transform with its origin applied).
-    ///
-    /// The canvas only blends onto opaque pixels, so the subtree is
-    /// rendered twice, over black and over white. Over black a pixel is
-    /// `colour * alpha`; the two differ by `255 * (1 - alpha)`, which gives
-    /// the alpha and the premultiplied colour exactly.
+    /// Paint `f` and its subtree into a transparent buffer and draw the
+    /// buffer into this canvas resampled through `m` (document space, the
+    /// box's own transform with its origin applied).
     fn offscreen(&mut self, f: &Fragment, st: St, m: &Mat) {
         let vis = self.canvas.clip();
         if vis.is_empty() {
@@ -678,7 +699,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             }
             k = if k > 1.0 { 1.0 } else { k / 2.0 };
         };
-        // paint twice
+        // paint it
         let o2 = PaintOptions {
             fonts: self.o.fonts,
             scale: se,
@@ -692,51 +713,33 @@ impl<'a, 'c> Painter<'a, 'c> {
             current_highlight: &[],
             frames: self.o.frames,
         };
-        let pass = |backdrop: u8| -> Frame {
-            let mut fr = Frame::filled(w, h, [backdrop, backdrop, backdrop, 255]);
-            let mut p = Painter {
-                canvas: Canvas::new(&mut fr),
-                o: &o2,
-                bg_node: self.bg_node,
-                canvas_bg: self.canvas_bg,
-                metrics: HashMap::new(),
-                fw: w as f32,
-                fh: h as f32,
-                off: (-at.0 / se, -at.1 / se),
-                outlines: Vec::new(),
-                text: None,
-            };
-            // inside, nothing is fixed: a fixed box in a transformed one
-            // is contained by it
-            p.context_body(
-                f,
-                St {
-                    fixed: false,
-                    alpha: st.alpha,
-                },
-                None,
-            );
-            drop(p);
-            fr
+        let mut buffer = Frame::filled(w, h, [0, 0, 0, 0]);
+        let mut p = Painter {
+            canvas: Canvas::new(&mut buffer),
+            o: &o2,
+            bg_node: self.bg_node,
+            canvas_bg: self.canvas_bg,
+            metrics: HashMap::new(),
+            fw: w as f32,
+            fh: h as f32,
+            off: (-at.0 / se, -at.1 / se),
+            outlines: Vec::new(),
+            text: None,
+            root: self.root,
+            blends: self.blends,
+            budget: self.budget,
+            depth: self.depth + 1,
         };
-        let black = pass(0);
-        let white = pass(255);
-        let mut tex = vec![0u8; (w as usize) * (h as usize) * 4];
-        for (i, t) in tex.chunks_exact_mut(4).enumerate() {
-            let (b, wh) = (
-                &black.pixels[i * 4..i * 4 + 4],
-                &white.pixels[i * 4..i * 4 + 4],
-            );
-            let diff: u32 = (0..3)
-                .map(|c| (wh[c] as u32).saturating_sub(b[c] as u32))
-                .sum();
-            let a = 255 - (diff / 3).min(255) as u8;
-            t[0] = b[0].min(a);
-            t[1] = b[1].min(a);
-            t[2] = b[2].min(a);
-            t[3] = a;
-        }
-        drop((black, white));
+        // inside, nothing is fixed: a fixed box in a transformed one
+        // is contained by it
+        let inside = St {
+            fixed: false,
+            alpha: st.alpha,
+        };
+        p.composited(f, inside, None, Parts::INNER);
+        self.budget = p.budget;
+        drop(p);
+        let tex = buffer.pixels;
         // buffer pixel -> device pixel
         let dm = to_dev
             .mul(&Mat::scale(1.0 / se, 1.0 / se))
@@ -803,22 +806,28 @@ impl<'a, 'c> Painter<'a, 'c> {
                 let inv_a = 1.0 - c[3] / 255.0;
                 let i = (y as usize * fw + x as usize) * 4;
                 let d = &mut self.canvas.frame.pixels[i..i + 4];
-                if c[3] > 254.0 {
-                    d[3] = 255;
-                }
-                for ch in 0..3 {
+                for ch in 0..4 {
                     d[ch] = (c[ch] + d[ch] as f32 * inv_a + 0.5).min(255.0) as u8;
                 }
             }
         }
     }
 
-    /// Paint the stacking context rooted at `f` (its transform, if any,
-    /// already dealt with).
+    /// Paint the stacking context rooted at `f` (its transform and effects,
+    /// if any, already dealt with).
     fn context_body(&mut self, f: &Fragment, st: St, clip: Option<IRect>) {
         let st = St {
-            fixed: st.fixed || f.fixed,
+            fixed: st.fixed,
             alpha: st.alpha * f.style.opacity,
+        };
+        self.stacked(f, st, clip);
+    }
+
+    /// [`Painter::context_body`] with `f`'s opacity already in `st`.
+    fn stacked(&mut self, f: &Fragment, st: St, clip: Option<IRect>) {
+        let st = St {
+            fixed: st.fixed || f.fixed,
+            ..st
         };
         let mut layers = Vec::new();
         let mut order = 0;
@@ -887,7 +896,8 @@ impl<'a, 'c> Painter<'a, 'c> {
                     || c.style.opacity < 1.0
                     || c.fixed
                     || c.sticky.is_some()
-                    || !matches!(c.transform(), Xf::None);
+                    || !matches!(c.transform(), Xf::None)
+                    || effects::has_effects(c);
                 out.push(Layer {
                     z: c.style.z_index.unwrap_or(0),
                     order: *order,
@@ -1203,48 +1213,33 @@ impl<'a, 'c> Painter<'a, 'c> {
                     self.canvas.fill_rect(clip_r, bg_c);
                 }
             }
+            let mode = s.background_blend_mode;
             match &s.background_image {
                 BgImage::None => {}
                 BgImage::Url(u) => {
                     if let Some(img) = (self.o.backgrounds)(u) {
-                        self.bg_image(f, &img, st, (r, rrx, rry));
+                        if mode.is_normal() || self.text.is_some() {
+                            self.bg_image(f, &img, st, (r, rrx, rry));
+                        } else {
+                            self.blended_background(clip_r, mode, |p, (dx, dy)| {
+                                let r = RectF::new(r.x + dx, r.y + dy, r.w, r.h);
+                                p.bg_image(f, &img, st, (r, rrx, rry));
+                            });
+                        }
                     }
                 }
-                BgImage::Linear(g) => {
-                    let angle = match g.corner {
-                        // the 50% line runs through the two other corners
-                        Some((sx, sy)) => (sx * origin.h).atan2(-sy * origin.w).to_degrees(),
-                        None => g.angle,
-                    };
-                    let a = angle.to_radians();
-                    let line = origin.w * a.sin().abs() + origin.h * a.cos().abs();
-                    let stops = resolve_stops(&g.stops, st.alpha, line, sc);
-                    self.canvas.push_clip(clip_r.round_out());
-                    self.canvas.with_rounded_clip(clip_r, crx, cry, |c| {
-                        c.linear_gradient(origin, angle, &stops, g.repeating)
-                    });
-                    self.canvas.pop_clip();
-                }
-                BgImage::Radial(g) => {
-                    let cx = origin.x + g.at.0.resolve(origin.w / sc) * sc;
-                    let cy = origin.y + g.at.1.resolve(origin.h / sc) * sc;
-                    let (rx, ry) = radial_radii(g, origin, (cx, cy), sc);
-                    let stops = resolve_stops(&g.stops, st.alpha, rx, sc);
-                    self.canvas.push_clip(clip_r.round_out());
-                    self.canvas.with_rounded_clip(clip_r, crx, cry, |c| {
-                        c.radial_gradient(origin, (cx, cy), rx, ry, &stops, g.repeating)
-                    });
-                    self.canvas.pop_clip();
-                }
-                BgImage::Conic(g) => {
-                    let cx = origin.x + g.at.0.resolve(origin.w / sc) * sc;
-                    let cy = origin.y + g.at.1.resolve(origin.h / sc) * sc;
-                    let stops = resolve_stops(&g.stops, st.alpha, 0.0, sc);
-                    self.canvas.push_clip(clip_r.round_out());
-                    self.canvas.with_rounded_clip(clip_r, crx, cry, |c| {
-                        c.conic_gradient(origin, (cx, cy), g.from, &stops, g.repeating)
-                    });
-                    self.canvas.pop_clip();
+                image => {
+                    let (alpha, sc) = (st.alpha, self.o.scale);
+                    if mode.is_normal() || self.text.is_some() {
+                        let clip = (clip_r, crx, cry);
+                        effects::gradient(&mut self.canvas, image, origin, clip, alpha, sc);
+                    } else {
+                        self.blended_background(clip_r, mode, |p, (dx, dy)| {
+                            let to = |r: RectF| RectF::new(r.x + dx, r.y + dy, r.w, r.h);
+                            let clip = (to(clip_r), crx, cry);
+                            effects::gradient(&mut p.canvas, image, to(origin), clip, alpha, sc);
+                        });
+                    }
                 }
             }
         }
@@ -1579,6 +1574,19 @@ impl<'a, 'c> Painter<'a, 'c> {
                 self.canvas
                     .fill_rounded_rect(inner, [inner.w / 2.0; 4], self.canvas_bg);
             }
+            Some(m @ ('▾' | '▸')) => {
+                let at = |x: f32, y: f32| (r.x + r.w * x, r.y + r.h * y);
+                let p = match m {
+                    '▾' => vec![at(0.0, 0.07), at(1.0, 0.07), at(0.5, 0.93)],
+                    _ => vec![at(0.07, 0.0), at(0.93, 0.5), at(0.07, 1.0)],
+                };
+                self.canvas.fill_path(
+                    &[p],
+                    cs_gfx::FillRule::NonZero,
+                    &cs_gfx::Shader::Solid(c),
+                    &[],
+                );
+            }
             Some(_) => self.canvas.fill_rect(r, c),
             None => {
                 let s = self.o.scale;
@@ -1696,16 +1704,46 @@ impl<'a, 'c> Painter<'a, 'c> {
         let save = self.canvas.begin_rounded_clip(cb, rx, ry);
         let size = (self.fw, self.fh);
         let canvas = &mut self.canvas;
+        let budget = &mut self.budget;
+        let depth = self.depth + 1;
         let mut text = self.text.take();
         let mut painted = false;
         frames(n, scale, &mut |layout, o| {
             painted = true;
-            let mut c = canvas.nested(clip);
-            if layout.background_node.is_some() {
-                c.fill_rect(cb, col(layout.canvas_background, st.alpha));
-            }
+            let bg = layout.background_node.is_some();
+            let bg = bg.then(|| col(layout.canvas_background, st.alpha));
             let off = (cb.x / scale, cb.y / scale);
-            text = paint_at(layout, c, o, off, size, st.alpha, text.take());
+            // blending and filters on its root stop at the frame's edges
+            let area = canvas.clip().intersect(&clip);
+            let layer = layout.root.as_ref().filter(|_| text.is_none());
+            let layer = layer.and_then(|r| effects::frame_layer(r, area, budget, depth));
+            if let Some(mut layer) = layer {
+                let (x, y) = (area.x as f32, area.y as f32);
+                let mut c = layer.canvas();
+                if let Some(bg) = bg {
+                    c.fill_rect(RectF::new(cb.x - x, cb.y - y, cb.w, cb.h), bg);
+                }
+                let off = (off.0 - x / scale, off.1 - y / scale);
+                let size = (area.w as f32, area.h as f32);
+                paint_at(
+                    layout,
+                    c,
+                    o,
+                    off,
+                    size,
+                    st.alpha,
+                    None,
+                    (budget, depth, true),
+                );
+                canvas.composite(&layer, 1.0, None);
+                return;
+            }
+            let mut c = canvas.nested(clip);
+            if let Some(bg) = bg {
+                c.fill_rect(cb, bg);
+            }
+            let work = (&mut *budget, depth, false);
+            text = paint_at(layout, c, o, off, size, st.alpha, text.take(), work);
         });
         self.text = text;
         self.canvas.end_rounded_clip(save);
@@ -1750,12 +1788,9 @@ impl<'a, 'c> Painter<'a, 'c> {
     }
 
     fn spec_for(&self, f: &Fragment) -> FontSpec {
-        let s = &f.style;
         FontSpec {
-            families: (*s.font_family).clone(),
-            size: s.font_size * self.o.scale,
-            weight: s.font_weight,
-            italic: s.italic,
+            size: f.style.font_size * self.o.scale,
+            ..cs_layout::font_spec(&f.style)
         }
     }
 
@@ -2222,6 +2257,76 @@ mod tests {
         let got = rgb(f, x, y);
         let close = got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2);
         assert!(close, "{what}: {got:?}, expected {want:?}");
+    }
+
+    #[test]
+    fn clip_path_and_masks_cut_what_is_painted() {
+        let f = render(
+            "<body style='margin:0'>\
+             <div style='width:40px;height:40px;background:#000;clip-path:inset(0 20px 0 0)'></div>\
+             <div style='width:40px;height:40px;background:#000;\
+                  mask-image:linear-gradient(90deg,#000 50%,transparent 50%)'></div>\
+             <div style='width:40px;height:40px;clip-path:inset(50%);overflow:hidden'>gone</div>",
+            60,
+            120,
+            None,
+        );
+        for y in [10, 50] {
+            assert_rgb(&f, 10, y, [0, 0, 0], "kept");
+            assert_rgb(&f, 30, y, [255, 255, 255], "cut");
+        }
+        assert_eq!(darkest(&f, 0, 80, 60, 120), 255);
+    }
+
+    #[test]
+    fn filters_apply_to_images_transforms_and_the_root() {
+        let red = Arc::new(Raster {
+            width: 1,
+            height: 1,
+            rgba: vec![255, 0, 0, 255],
+            svg: None,
+        });
+        let f = render(
+            "<html style='filter:invert(1)'><body style='margin:0'>\
+             <img style='display:block;width:20px;height:20px;filter:brightness(0.5)'>\
+             <div style='width:20px;height:20px;background:#00f;filter:invert(1);\
+                  transform:rotate(180deg)'></div>",
+            40,
+            60,
+            Some(red),
+        );
+        assert_rgb(
+            &f,
+            10,
+            10,
+            [127, 255, 255],
+            "half red, inverted by the root",
+        );
+        assert_rgb(&f, 10, 30, [0, 0, 255], "inverted twice");
+        assert_rgb(&f, 30, 10, [0, 0, 0], "the canvas behind is inverted too");
+    }
+
+    #[test]
+    fn a_blur_reaches_in_from_outside_the_window() {
+        let f = render(
+            "<body style='margin:0'><div style='position:absolute;left:0;top:-30px;width:40px;\
+             height:28px;background:#000;filter:blur(4px)'></div>",
+            40,
+            20,
+            None,
+        );
+        assert!(rgb(&f, 20, 0)[0] < 250);
+        assert_rgb(&f, 20, 19, [255, 255, 255], "out of reach");
+    }
+
+    #[test]
+    fn many_nested_effects_stay_within_the_budget() {
+        let html = "<div style='filter:blur(50px);backdrop-filter:blur(50px);padding:1px;\
+                    mix-blend-mode:multiply;background:#eee'>"
+            .repeat(400);
+        let t = std::time::Instant::now();
+        render(&html, 640, 480, None);
+        assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! replaced elements, form controls and list markers.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use cs_css::style::{Content, ContentItem, Display, Float, ListStyleType, Position};
@@ -51,6 +52,10 @@ pub enum BoxKind {
     LineBreak,
 }
 
+/// The (min-content, max-content) widths of a box, and the percentage basis
+/// they were found with, if they depend on it.
+pub(crate) type Intrinsic = ((f32, f32), Option<crate::Basis>);
+
 #[derive(Debug)]
 pub struct LBox {
     pub kind: BoxKind,
@@ -66,7 +71,7 @@ pub struct LBox {
     /// A fieldset's rendered legend, taken out of its children: it is laid
     /// out over the top border.
     pub legend: Option<Box<LBox>>,
-    pub intrinsic: Cell<Option<(f32, f32)>>,
+    pub(crate) intrinsic: Cell<Option<Intrinsic>>,
     /// Memo of "an empty block that margins collapse through" (a subtree
     /// walk; margin collapsing asks for it at every level).
     pub empty: Cell<Option<bool>>,
@@ -249,6 +254,65 @@ fn alpha(n: u32, upper: bool, greek: bool) -> String {
     s.iter().rev().collect()
 }
 
+/// Is this marker a shape that is drawn, not text?
+pub(crate) fn drawn_marker(text: &str) -> Option<char> {
+    match text {
+        "•" | "◦" | "▪" | "▾" | "▸" => text.chars().next(),
+        _ => None,
+    }
+}
+
+/// The width of a drawn marker, for the font size `em`.
+pub(crate) fn marker_size(shape: char, em: f32) -> f32 {
+    match shape {
+        '▾' | '▸' => em * 0.66,
+        _ => (em * 0.33).max(3.0),
+    }
+}
+
+/// The box of a `list-style-position: inside` marker, the first thing in
+/// the item `el`: text, or an empty box wide enough for the shape.
+// (styles are large: keep them out of `element_box`'s frame)
+#[inline(never)]
+fn inside_marker(el: NodeId, style: &Arc<ComputedStyle>, text: String) -> LBox {
+    let Some(shape) = drawn_marker(&text) else {
+        let text = match style.list_style_type {
+            ListStyleType::Str(_) => text,
+            _ => text + " ",
+        };
+        let mut b = LBox::new(BoxKind::Inline, None, anon(style, Display::Inline));
+        let t = LBox::new(BoxKind::Text(text, None), Some(el), b.style.clone());
+        b.children.push(t);
+        return b;
+    };
+    let em = style.font_size;
+    let mut s = ComputedStyle::anonymous(style);
+    s.display = Display::InlineBlock;
+    s.width = cs_css::LpAuto::Lp(cs_css::Lp::Px(match shape {
+        '▾' | '▸' => em * 1.06,
+        _ => em + marker_size(shape, em).floor() + 1.0,
+    }));
+    let mut b = LBox::new(BoxKind::Block(BlockKind::ListItem), None, Arc::new(s));
+    b.atomic = true;
+    b.marker = Some(text);
+    b
+}
+
+/// Does `b` begin with the [`inside_marker`] for `text`?
+fn has_inside_marker(b: &LBox, text: &str) -> bool {
+    let mut at = b.children.first();
+    while let Some(b) = at {
+        if let Some(m) = &b.marker {
+            return b.node.is_none() && m == text;
+        }
+        if let BoxKind::Text(t, None) = &b.kind {
+            return t.trim_end() == text.trim_end();
+        }
+        at = b.children.first();
+    }
+    false
+}
+
 /// Marker text for a list item with ordinal `n`.
 pub fn marker_text(t: &ListStyleType, n: i32) -> Option<String> {
     let un = n.max(0) as u32;
@@ -257,6 +321,8 @@ pub fn marker_text(t: &ListStyleType, n: i32) -> Option<String> {
         ListStyleType::Disc => "•".into(),
         ListStyleType::Circle => "◦".into(),
         ListStyleType::Square => "▪".into(),
+        ListStyleType::DisclosureOpen => "▾".into(),
+        ListStyleType::DisclosureClosed => "▸".into(),
         ListStyleType::Decimal => format!("{n}."),
         ListStyleType::DecimalLeadingZero => format!("{n:02}."),
         ListStyleType::LowerAlpha => format!("{}.", alpha(un, false, false)),
@@ -279,7 +345,7 @@ impl<'a> Builder<'a> {
     pub fn build_root(&self) -> Option<LBox> {
         let root = self.doc.document_element()?;
         let style = self.styles.get(root)?.clone();
-        let mut b = self.element_box(root, style)?;
+        let mut b = self.element_box(root, style, None)?;
         if !b.is_block_level() {
             // the root is always a block container
             b.kind = BoxKind::Block(BlockKind::Flow);
@@ -288,6 +354,8 @@ impl<'a> Builder<'a> {
         Some(b)
     }
 
+    // (styles are large: keep them out of `element_box`'s frame)
+    #[inline(never)]
     fn generated(&self, el: NodeId, style: &Arc<ComputedStyle>) -> Option<LBox> {
         let Content::Items(items) = &style.content else {
             return None;
@@ -360,8 +428,11 @@ impl<'a> Builder<'a> {
                 }
             }
         };
+        let closed = tag == "details" && self.doc.attr(el, "open").is_none();
         for c in self.doc.children(el) {
             match &self.doc.node(c).data {
+                // ua.css hides the elements
+                NodeData::Text(_) if closed => {}
                 NodeData::Text(t) => out.push(LBox::new(
                     BoxKind::Text(t.clone(), Some(c)),
                     Some(el),
@@ -389,13 +460,17 @@ impl<'a> Builder<'a> {
                                     counter += 1;
                                 }
                             }
-                            if let Some(mut b) = self.element_box(c, style.clone()) {
-                                if li {
-                                    let m = marker_text(&style.list_style_type, counter);
-                                    if b.marker != m {
-                                        b.marker = m;
-                                        b.invalidate();
-                                    }
+                            let marker = li
+                                .then(|| marker_text(&style.list_style_type, counter))
+                                .flatten();
+                            let (inside, outside) = match style.list_style_inside {
+                                true => (marker, None),
+                                false => (None, marker),
+                            };
+                            if let Some(mut b) = self.element_box(c, style.clone(), inside) {
+                                if b.marker != outside {
+                                    b.marker = outside;
+                                    b.invalidate();
                                 }
                                 out.push(b);
                             }
@@ -407,19 +482,48 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn element_box(&self, el: NodeId, style: Arc<ComputedStyle>) -> Option<LBox> {
-        if let Some(mut b) = self.old.borrow_mut().take(el.0) {
-            if let Some(a) = &b.adapted {
-                (b.style, b.atomic) = (a.style.clone(), a.atomic);
-            }
-            return Some(b);
-        }
-        let mut b = self.new_box(el, style)?;
+    /// `marker`: the text of a marker inside the box.
+    fn element_box(
+        &self,
+        el: NodeId,
+        style: Arc<ComputedStyle>,
+        marker: Option<String>,
+    ) -> Option<LBox> {
+        let memos = match self.old_box(el, marker.as_deref()) {
+            Ok(b) => return Some(b),
+            Err(memos) => memos,
+        };
+        let mut b = self.new_box(el, style, marker)?;
         b.whole = true;
+        *b.memos.get_mut() = memos;
         Some(b)
     }
 
-    fn new_box(&self, el: NodeId, style: Arc<ComputedStyle>) -> Option<LBox> {
+    /// The box `el` had, if it can be used again; else what is left of it.
+    // (its frame must not add to the recursion through `element_box`)
+    #[inline(never)]
+    fn old_box(&self, el: NodeId, marker: Option<&str>) -> Result<LBox, Vec<crate::reuse::Memo>> {
+        let mut old = self.old.borrow_mut();
+        let mut b = old.take(el.0).ok_or_else(Vec::new)?;
+        if marker.is_none_or(|m| has_inside_marker(&b, m)) {
+            if let Some(a) = &b.adapted {
+                (b.style, b.atomic) = (a.style.clone(), a.atomic);
+            }
+            return Ok(b);
+        }
+        // another number: use what is in the box, not the box
+        b.invalidate();
+        let parts = b.children.drain(..).chain(b.legend.take().map(|l| *l));
+        parts.for_each(|c| crate::reuse::dismantle(c, &HashSet::new(), &mut old));
+        Err(b.memos.take())
+    }
+
+    fn new_box(
+        &self,
+        el: NodeId,
+        style: Arc<ComputedStyle>,
+        marker: Option<String>,
+    ) -> Option<LBox> {
         cs_mem::check();
         let tag = self.doc.tag(el).unwrap_or("").to_string();
         let d = style.display;
@@ -725,6 +829,9 @@ impl<'a> Builder<'a> {
         ) || (tag == "button" && d == Display::Inline);
         if tag == "button" && d == Display::Inline {
             b.kind = BoxKind::Block(BlockKind::Flow);
+        }
+        if let Some(text) = marker {
+            b.children.push(inside_marker(el, &style, text));
         }
         // children, with generated content
         if let Some(before) = self

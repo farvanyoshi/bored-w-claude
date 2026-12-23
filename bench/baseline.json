@@ -65,8 +65,8 @@
     "css.styles_built": 17,
     "html.tokens": 5423,
     "js.gc_cycles": 0,
-    "js.peak_objects": 10665,
-    "js.steps": 9818,
+    "js.peak_objects": 10744,
+    "js.steps": 9850,
     "layout.boxes": 3960,
     "layout.fragments": 3978
   },
@@ -76,8 +76,8 @@
     "css.styles_built": 11,
     "html.tokens": 31,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9913,
-    "js.steps": 10550,
+    "js.peak_objects": 9992,
+    "js.steps": 10582,
     "layout.boxes": 11,
     "layout.fragments": 9
   },
@@ -87,8 +87,8 @@
     "css.styles_built": 10,
     "html.tokens": 75,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9659,
-    "js.steps": 7657,
+    "js.peak_objects": 9738,
+    "js.steps": 7689,
     "layout.boxes": 9,
     "layout.fragments": 14
   },
@@ -98,8 +98,8 @@
     "css.styles_built": 3,
     "html.tokens": 11,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9658,
-    "js.steps": 7617,
+    "js.peak_objects": 9737,
+    "js.steps": 7649,
     "layout.boxes": 2,
     "layout.fragments": 2
   },
@@ -109,8 +109,8 @@
     "css.styles_built": 3,
     "html.tokens": 11,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9661,
-    "js.steps": 7645,
+    "js.peak_objects": 9740,
+    "js.steps": 7677,
     "layout.boxes": 2,
     "layout.fragments": 2
   },
@@ -120,8 +120,8 @@
     "css.styles_built": 8,
     "html.tokens": 33,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9621,
-    "js.steps": 7483,
+    "js.peak_objects": 9700,
+    "js.steps": 7515,
     "layout.boxes": 13,
     "layout.fragments": 30
   },
@@ -131,8 +131,8 @@
     "css.styles_built": 13,
     "html.tokens": 62,
     "js.gc_cycles": 0,
-    "js.peak_objects": 9621,
-    "js.steps": 7483,
+    "js.peak_objects": 9700,
+    "js.steps": 7515,
     "layout.boxes": 33,
     "layout.fragments": 34
   }

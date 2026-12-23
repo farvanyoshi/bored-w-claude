@@ -114,7 +114,11 @@ pub struct Document {
     /// neither a selector (but `:empty`) nor a style sheet can see.
     pub structure: u64,
     changes: Changes,
+    /// Quirks mode: the page has no doctype, or one from before the
+    /// standards.
     pub quirks: bool,
+    /// Limited-quirks mode ("almost standards"): only the line height quirk.
+    pub limited_quirks: bool,
     /// Whether the parser ran with scripting enabled (the `noscript`
     /// serialization rule depends on it).
     pub scripting: bool,
@@ -157,6 +161,7 @@ impl Document {
             structure: 0,
             changes: Changes::default(),
             quirks: false,
+            limited_quirks: false,
             scripting: false,
             values: HashMap::new(),
             checked: HashMap::new(),

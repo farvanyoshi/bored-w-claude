@@ -3,6 +3,8 @@
 mod args;
 #[cfg(feature = "cef")]
 mod chromium;
+#[cfg(target_os = "linux")]
+mod confine;
 mod demo;
 mod paths;
 mod session;
@@ -45,6 +47,8 @@ fn main() {
     if let Some(m) = args.memory_limit {
         set_memory_limit(m);
     }
+    paths::prepare_data_dir();
+    confine(&args);
 
     #[cfg(feature = "cef")]
     if args.install_chromium {
@@ -86,7 +90,6 @@ fn main() {
         return;
     }
 
-    paths::prepare_data_dir();
     if args.dump_png.is_some()
         || args.dump_console.is_some()
         || args.dump_boxes.is_some()
@@ -181,9 +184,6 @@ fn main() {
     if config.flag("dither") == Some(false) {
         args.dither = false;
     }
-    if config.flag("sandbox") == Some(false) {
-        args.no_sandbox = true;
-    }
     if config.flag("javascript") == Some(false) {
         args.no_js = true;
     }
@@ -230,6 +230,22 @@ fn main() {
     });
     shell::Shell::new(session, engine, make, opts).run();
     paths::cleanup_temp_profile();
+}
+
+/// Write only where cellsurf keeps files, whatever happens to it (see
+/// confine.rs). To be called before there are other threads. Not where
+/// Chromium's sandbox takes a setuid helper, which would lose its rights.
+fn confine(args: &args::Args) {
+    #[cfg(target_os = "linux")]
+    if !args.no_sandbox {
+        #[cfg(feature = "cef")]
+        if cs_cef::needs_helper() {
+            return;
+        }
+        confine::write_only_below(&paths::writable(args));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = args;
 }
 
 fn start_session(args: &args::Args) -> Session {
@@ -290,6 +306,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                 storage_dir: (!args.temp_profile).then(|| paths::data_dir().join("native-storage")),
                 // and cookies that have an expiry date (logins), likewise
                 cookie_file: (!args.temp_profile).then(|| paths::data_dir().join("native-cookies")),
+                file_access: args.file_access,
             };
             Ok(Box::new(cs_native::NativeEngine::new(opts, waker)))
         }

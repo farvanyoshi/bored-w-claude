@@ -1,0 +1,10 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"><link rel=stylesheet href=../base.css><title>Quirks mode: percentage heights</title>
+<style>div{background:rgba(0,0,200,.1)}</style>
+<body><div style="float:left;width:50px;height:50%">half</div>
+<div style="margin-left:60px"><div style="width:100px;height:25%">quarter</div><p style="margin:0"><img style="height:10%;width:20px;background:#0a0">x</p></div>
+<table height="20%" style="margin-left:60px" bgcolor=#dddddd><tr><td>table</table>
+<div style="margin-left:60px;display:flex"><div style="height:10%">flex item</div></div>
+<div style="margin-left:60px;position:relative"><div style="position:absolute;height:50%;width:20px;right:0"></div>rel</div>
+<div style="margin-left:60px;display:inline-block"><div style="height:10%">ib</div></div>
+<div style="margin-left:60px;overflow:hidden"><div style="height:5%">bfc</div></div>
+</body>

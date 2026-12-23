@@ -14,6 +14,7 @@ mod csp;
 mod fetch;
 mod frame;
 mod geometry;
+mod idb;
 mod images;
 mod js;
 mod origin;
@@ -32,7 +33,7 @@ mod webfont;
 static ALLOC: cs_mem::Counting = cs_mem::Counting;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
@@ -59,6 +60,9 @@ pub struct NativeOptions {
     /// Where cookies with an expiry date are kept between runs. None keeps
     /// every cookie in memory only.
     pub cookie_file: Option<PathBuf>,
+    /// Let `file:` pages read the files of their directory
+    /// (`--file-access`).
+    pub file_access: bool,
 }
 
 /// The cookie file is rewritten at most this often.
@@ -71,6 +75,18 @@ pub(crate) struct Shared {
     pub opts: NativeOptions,
     /// Every site's `localStorage`, shared by the tabs.
     pub storage: Arc<Mutex<storage::Store>>,
+    /// The latest new tabs that pages asked for, and who did: the shell
+    /// only passes on the address.
+    pub asked: Mutex<Vec<(String, frame::Initiator)>>,
+}
+
+impl Shared {
+    /// The page that asked for a new tab with `url`, if one did.
+    fn asked_for(&self, url: &str) -> Option<frame::Initiator> {
+        let mut asked = cs_net::lock(&self.asked);
+        let at = asked.iter().position(|(u, _)| u == url)?;
+        Some(asked.remove(at).1)
+    }
 }
 
 /// Work for a decoder thread.
@@ -204,6 +220,11 @@ pub struct NativeEngine {
     cookies_saved: Instant,
 }
 
+/// Where the hosts are kept that want https only: next to the cookies.
+fn https_only_file(cookies: &Path) -> PathBuf {
+    cookies.with_file_name("native-https-only")
+}
+
 impl NativeEngine {
     pub fn new(opts: NativeOptions, waker: Waker) -> NativeEngine {
         NativeEngine::with_fonts(opts, waker, Arc::new(FontDb::system()))
@@ -225,6 +246,7 @@ impl NativeEngine {
                     size: 100.0,
                     weight,
                     italic,
+                    ..Default::default()
                 };
                 let page = webfont::styling_fonts();
                 page.as_ref().unwrap_or(&db).metrics(&spec).x_height / 100.0
@@ -232,6 +254,11 @@ impl NativeEngine {
         }
         let storage = Arc::new(Mutex::new(storage::Store::new(opts.storage_dir.clone())));
         let mut cookie_file = opts.cookie_file.clone();
+        if let Some(path) = opts.cookie_file.as_deref().map(https_only_file) {
+            if let Err(e) = cs_net::lock(&client.hsts).load(&path) {
+                eprintln!("https-only hosts: {}: {e}", path.display());
+            }
+        }
         if let Some(path) = &cookie_file {
             if let Err(e) = cs_net::lock(&client.cookies).load(path) {
                 eprintln!("cookies: {}: {e}", path.display());
@@ -250,6 +277,7 @@ impl NativeEngine {
                 waker,
                 opts,
                 storage,
+                asked: Mutex::default(),
             }),
             tabs: Vec::new(),
         }
@@ -258,9 +286,10 @@ impl NativeEngine {
     /// When the changed cookies are next to be saved.
     fn cookies_due(&self) -> Option<Instant> {
         self.cookie_file.as_ref()?;
-        cs_net::lock(&self.shared.client.cookies)
-            .changed()
-            .then(|| self.cookies_saved + SAVE_COOKIES_EVERY)
+        let client = &self.shared.client;
+        let changed =
+            cs_net::lock(&client.cookies).changed() || cs_net::lock(&client.hsts).changed();
+        changed.then(|| self.cookies_saved + SAVE_COOKIES_EVERY)
     }
 
     fn save_cookies(&mut self) {
@@ -271,6 +300,15 @@ impl NativeEngine {
         if jar.changed() {
             if let Err(e) = jar.save(path) {
                 eprintln!("cookies: can't save {}: {e}", path.display());
+            }
+            self.cookies_saved = Instant::now();
+        }
+        drop(jar);
+        let mut hsts = cs_net::lock(&self.shared.client.hsts);
+        if hsts.changed() {
+            let path = https_only_file(path);
+            if let Err(e) = hsts.save(&path) {
+                eprintln!("https-only hosts: can't save {}: {e}", path.display());
             }
             self.cookies_saved = Instant::now();
         }
@@ -293,9 +331,9 @@ impl Engine for NativeEngine {
             viewport,
         )));
         self.tabs.push(Rc::downgrade(&core));
-        let mut t = NativeTab::new(core);
+        let t = NativeTab::new(core);
         if !url.is_empty() {
-            t.navigate(url);
+            t.open(url, self.shared.asked_for(url));
         }
         Ok(Box::new(t))
     }

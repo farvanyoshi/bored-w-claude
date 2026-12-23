@@ -14,6 +14,7 @@ our own parser.
 | `src/hpack.rs` | HTTP/2 header compression (RFC 7541) |
 | `src/cache.rs` | the HTTP cache (RFC 9111), in memory: freshness, revalidation, `Vary`, and `CacheMode` (Fetch's `Request.cache`) |
 | `src/cookies.rs` | cookie jar (RFC 6265 subset; `HttpOnly` hidden from scripts; no public-suffix list) |
+| `src/mime.rs` | the type of a response from its `Content-Type` headers |
 | `src/charset.rs` | UTF-8, UTF-16, windows-1252 and ISO-8859-15 decoding and HTML charset sniffing (BOM, `Content-Type`, a simplified `<meta charset>` prescan) |
 | `src/data.rs` | `data:` URLs |
 | `src/proxy.rs` | `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` |

@@ -167,7 +167,8 @@ Each page gets its own kelp VM. Scripts run in document order:
   `nomodule` fallback scripts are skipped.
 
 Modules from another site load only if that site allows it (CORS), and a
-local `file:` page can import only from its own folder.
+local `file:` page can import nothing, or with `--file-access` only from its
+own folder.
 
 Scripts can make their own requests with **`fetch`** (`Headers`, `Request`,
 `Response`, `AbortController`, `navigator.sendBeacon`) and
@@ -178,8 +179,10 @@ usual browser rules apply:
   allows it (CORS, including the preflight check for unusual requests);
 - cookies go to other sites only when the script asks
   (`credentials: 'include'`) and that site agrees;
-- an https page can't fetch plain http, and a `file:` page reads only its
-  own folder;
+- an https page can't fetch plain http, a web page nothing on the local
+  network or this computer, and a `file:` page no other file (with
+  `--file-access` those in its own folder);
+- the site's Content-Security-Policy holds;
 - when a request is refused, the reason is in the console (`c`), and the
   script just sees `TypeError: Failed to fetch`.
 
@@ -202,7 +205,8 @@ of about 80 primitives in Rust. It covers:
   window is resized or zoomed).
 - **Storage:** `localStorage` is kept per site, shared by all tabs, and
   saved under `~/.cellsurf/native-storage/` (5 MB per site; other tabs of
-  the site get `storage` events). `sessionStorage` belongs to one tab. With
+  the site get `storage` events). `sessionStorage` belongs to one tab.
+  `indexedDB` is kept the same way, up to 50 MiB per site. With
   `--temp-profile` nothing is written to disk.
 - **Cookies:** those with an expiry date (which is what keeps you logged
   in) are saved to `~/.cellsurf/native-cookies`, readable by you only, and
@@ -228,7 +232,7 @@ listener cancelled it. The `c` console evaluates in the page and shows its
 - binary bodies (`arrayBuffer()`, `responseType = 'arraybuffer'`: the
   engine has no typed arrays yet, so `TextEncoder.encode` returns a plain
   array of bytes), streams, `blob:` URLs, WebSocket;
-- IndexedDB, Service Workers, Web Workers;
+- Service Workers, the Cache API, Web Workers;
 
 `confirm()` returns false and `prompt()` returns null: there's no nested
 event loop for blocking dialogs. `alert()` shows a non-blocking dialog.
@@ -379,7 +383,6 @@ zoom = 1.25
 scale = 1.5           # device pixels per CSS pixel (default: cell height / 18)
 homepage = https://news.ycombinator.com
 dither = true
-sandbox = true        # Chromium: false runs it unconfined, only for pages you trust
 memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
 ```
 
@@ -387,7 +390,7 @@ memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 =
 
 ```
 cellsurf [--engine cef|native] [--protocol kitty|sixel|iterm2|blocks] [--cell WxH]
-         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [--no-sandbox] [URL]
+         [--fps N] [--zoom F] [--profile DIR | --temp-profile] [--no-js] [--no-sandbox] [--file-access] [URL]
 cellsurf --dump-png out.png [--size 1280x800] [--scale 1] URL   # headless screenshot
 cellsurf --dump-console log.txt --dump-boxes boxes.tsv URL      # console and element boxes (with or without --dump-png)
 cellsurf --dump-layout out.txt URL                               # native fragment tree

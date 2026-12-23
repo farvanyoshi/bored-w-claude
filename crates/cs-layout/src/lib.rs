@@ -237,6 +237,17 @@ impl LayoutResult {
     }
 }
 
+/// The font that text of style `s` asks for, at its CSS size.
+pub fn font_spec(s: &ComputedStyle) -> FontSpec {
+    FontSpec {
+        families: (*s.font_family).clone(),
+        size: s.font_size,
+        weight: s.font_weight,
+        italic: s.italic,
+        features: Arc::new(s.font_features.all(s.letter_spacing != 0.0)),
+    }
+}
+
 /// Font information for one computed style.
 #[derive(Clone)]
 pub(crate) struct FontInfo {
@@ -252,6 +263,14 @@ pub(crate) struct AbsBox<'a> {
     pub id: u32,
     /// Containing block element (None: initial containing block / viewport).
     pub cb: Option<NodeId>,
+}
+
+/// The height percentages are of, when definite.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Basis {
+    pub h: Option<f32>,
+    /// The box itself is stretched to that height (a flex item).
+    pub stretch: bool,
 }
 
 pub(crate) struct Ctx<'a> {
@@ -276,6 +295,10 @@ pub(crate) struct Ctx<'a> {
     /// The width of the multi-column container whose block formatting
     /// context is being laid out (`column-span: all` boxes take it).
     pub span_w: Cell<Option<f32>>,
+    /// What percentage heights in the box being sized or laid out go by.
+    pub basis: Cell<Basis>,
+    /// A width was found from [`Self::basis`]: it holds for that one only.
+    pub basis_used: Cell<bool>,
     /// Sizes of flex and grid items measured before (`measure_item`).
     pub measured: RefCell<HashMap<block::MeasureKey, block::Measured>>,
     /// What the subgrids in the grids being laid out take from their parent.
@@ -290,16 +313,12 @@ impl<'a> Ctx<'a> {
         s.font_size.to_bits().hash(&mut h);
         s.font_weight.hash(&mut h);
         s.italic.hash(&mut h);
+        let spec = font_spec(s);
+        spec.features.hash(&mut h);
         let key = h.finish();
         if let Some(f) = self.font_cache.borrow().get(&key) {
             return f.clone();
         }
-        let spec = FontSpec {
-            families: (*s.font_family).clone(),
-            size: s.font_size,
-            weight: s.font_weight,
-            italic: s.italic,
-        };
         let mut m = self.fonts.metrics(&spec);
         // like Chromium, whole-pixel ascent, descent and line gap
         m.ascent = m.ascent.round();
@@ -409,6 +428,8 @@ pub fn relayout(
         next_id: Cell::new(0),
         lines: Cell::new(0),
         span_w: Cell::new(None),
+        basis: Cell::new(Basis::default()),
+        basis_used: Cell::new(false),
         measured: RefCell::new(HashMap::new()),
         subgrids: RefCell::new(HashMap::new()),
         reuse,

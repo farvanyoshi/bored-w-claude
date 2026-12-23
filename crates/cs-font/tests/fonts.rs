@@ -92,6 +92,24 @@ fn glyphs_match_fonttools() {
     assert!(checked > 50, "only {checked} glyphs");
 }
 
+/// Texts that reach the features the test fonts have.
+const TEXTS: &[&str] = &[
+    "home menu search settings arrow_back_ios",
+    "AVATAR To. Ye fi 3⁄4 e\u{301}a\u{308}y\u{323}\u{301} -> =>",
+];
+
+/// Where a font's `GSUB`, `GPOS`, `GDEF` and `cmap` are.
+fn layout_tables(font: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let word = |o: usize| u32::from_be_bytes(font[o..o + 4].try_into().unwrap()) as usize;
+    (0..font[5] as usize)
+        .map(|i| 12 + 16 * i)
+        .filter(|&r| {
+            [b"GSUB", b"GPOS", b"GDEF", b"cmap"].contains(&font[r..r + 4].try_into().unwrap())
+        })
+        .map(|r| word(r + 8)..word(r + 8) + word(r + 12))
+        .collect()
+}
+
 /// Cut and corrupted files: an error or a font, never a panic or a hang.
 #[test]
 fn corrupt_fonts_never_panic() {
@@ -102,7 +120,10 @@ fn corrupt_fonts_never_panic() {
         "sans-cff.otf",
         "sans-cff2.otf",
         "serif-variable.woff2",
+        "icons.woff2",
+        "latin-layout.woff2",
     ];
+    let bare = Arc::new(FontDb::from_dirs(&[]));
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let mut next = |n: usize| {
         seed ^= seed << 13;
@@ -115,11 +136,16 @@ fn corrupt_fonts_never_panic() {
     for name in files {
         let packed = read(name);
         let plain = woff::unpack(packed.clone()).unwrap();
+        let layout = layout_tables(&plain);
         for round in 0..rounds {
             // damage the container, or the font inside
             let mut d = if round % 4 == 0 { &packed } else { &plain }.clone();
+            let within = match layout.get(next(4)) {
+                Some(table) if round % 4 != 0 => table.clone(),
+                _ => 0..d.len(),
+            };
             for _ in 0..1 + next(6) {
-                let i = next(d.len());
+                let i = within.start + next(within.len());
                 d[i] = [0, 1, 0x7F, 0x80, 0xFF, next(256) as u8][next(6)];
             }
             if next(8) == 0 {
@@ -135,6 +161,13 @@ fn corrupt_fonts_never_panic() {
                     let _ = (f.outline(g), f.advance(g));
                 }
             }
+            let db = FontDb::with_web_faces(bare.clone(), vec![WebFace::new("F")]);
+            db.set_web_state(0, WebState::Ready(Arc::new(font)));
+            for text in TEXTS {
+                let run = db.shape(text, &spec(&["F"], 777, false));
+                assert!(run.glyphs.len() <= 64 * text.len().max(1024));
+                assert!(run.glyphs.iter().all(|g| g.cluster < text.len()));
+            }
         }
     }
 }
@@ -145,6 +178,7 @@ fn spec(families: &[&str], weight: u16, italic: bool) -> FontSpec {
         size: 100.0,
         weight,
         italic,
+        ..Default::default()
     }
 }
 

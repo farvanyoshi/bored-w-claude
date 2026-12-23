@@ -2,14 +2,15 @@
 //! onto a canvas with an opacity and a coverage mask. SVG group opacity,
 //! `<mask>` and pattern tiles use them (cs-paint).
 //!
-//! A layer's pixels are premultiplied RGBA (it starts transparent, and
-//! [`Canvas::fill_path`] keeps the destination's alpha). Only `fill_path`
-//! keeps alpha: the other `Canvas` calls assume an opaque frame.
+//! A layer's pixels are premultiplied RGBA: it starts transparent, and the
+//! `Canvas` calls that draw into it keep its alpha. CSS `filter`, clip
+//! paths, masks and blend modes paint a subtree into one (cs-paint).
 
 use cs_api::{Frame, Rect};
 
+use crate::canvas2d::{mul, BlendOp};
 use crate::raster::Mask;
-use crate::Canvas;
+use crate::{rrect_cov, Canvas, RectF};
 
 /// Pixels one layer may have.
 pub const MAX_LAYER_PIXELS: u64 = 16 << 20;
@@ -59,7 +60,89 @@ impl Layer {
     }
 }
 
+/// The coverage of a rounded rectangle over `area`.
+pub fn rounded_mask(area: Rect, r: RectF, rx: [f32; 4], ry: [f32; 4]) -> Mask {
+    let mut cov = Vec::with_capacity(area.w.max(0) as usize * area.h.max(0) as usize);
+    for y in area.y..area.bottom() {
+        cov.extend((area.x..area.right()).map(|x| rrect_cov(r, &rx, &ry, x, y) as u8));
+    }
+    Mask { rect: area, cov }
+}
+
 impl Canvas<'_> {
+    /// A layer holding a copy of the canvas's pixels under `r` (inside the
+    /// clip): the backdrop of a `backdrop-filter`.
+    pub fn snapshot(&self, r: Rect) -> Option<Layer> {
+        let mut l = Layer::new(r.intersect(&self.clip()))?;
+        let stride = self.frame.width as usize * 4;
+        let w = l.rect.w as usize * 4;
+        for (row, y) in l.frame.pixels.chunks_exact_mut(w).zip(l.rect.y..) {
+            row.copy_from_slice(
+                &self.frame.pixels[y as usize * stride + l.rect.x as usize * 4..][..w],
+            );
+        }
+        Some(l)
+    }
+
+    /// Move the canvas towards `layer` by `opacity` times the coverage of
+    /// `mask`: a filtered backdrop taking the place of what was there.
+    pub fn replace_with(&mut self, layer: &Layer, opacity: f32, mask: &Mask) {
+        self.weigh(layer, opacity, Some(mask), |s, d, w| {
+            std::array::from_fn(|i| mul(s[i], w).saturating_add(mul(d[i], 255 - w)))
+        });
+    }
+
+    /// [`Canvas::composite`] with a blend mode (`mix-blend-mode`).
+    pub fn composite_blend(
+        &mut self,
+        layer: &Layer,
+        opacity: f32,
+        mask: Option<&Mask>,
+        op: BlendOp,
+    ) {
+        if op == BlendOp::SourceOver {
+            return self.composite(layer, opacity, mask);
+        }
+        self.weigh(layer, opacity, mask, |s, d, w| {
+            op.apply(s.map(|c| mul(c, w)), d)
+        });
+    }
+
+    /// Set each pixel under `layer` to `f(layer, canvas, weight)`, the
+    /// weight being `opacity` times the mask's coverage.
+    fn weigh(
+        &mut self,
+        layer: &Layer,
+        opacity: f32,
+        mask: Option<&Mask>,
+        f: impl Fn([u8; 4], [u8; 4], u8) -> [u8; 4],
+    ) {
+        let k = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mut area = layer.rect.intersect(&self.clip());
+        if let Some(m) = mask {
+            area = area.intersect(&m.rect);
+        }
+        if area.is_empty() || k == 0 {
+            return;
+        }
+        let stride = self.frame.width as usize * 4;
+        let lstride = layer.rect.w as usize * 4;
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                let w = mask.map_or(k, |m| mul(k, m.get(x, y)));
+                if w == 0 {
+                    continue;
+                }
+                let li = (y - layer.rect.y) as usize * lstride + (x - layer.rect.x) as usize * 4;
+                let i = y as usize * stride + x as usize * 4;
+                let s = &layer.frame.pixels[li..li + 4];
+                let d = &mut self.frame.pixels[i..i + 4];
+                let out = f([s[0], s[1], s[2], s[3]], [d[0], d[1], d[2], d[3]], w);
+                d.copy_from_slice(&out);
+            }
+        }
+    }
+
     /// Composite `layer` onto the canvas (source over), each pixel's weight
     /// `opacity` times the coverage of `mask` there (none outside the
     /// mask's rectangle), inside the current clip. The canvas keeps its

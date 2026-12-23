@@ -25,5 +25,5 @@ crates	code	https://crates.io/crates/serde	serde|Documentation	300	5
 hackernews	forum	https://news.ycombinator.com/	Hacker News|comments	1000	50
 lobsters	forum	https://lobste.rs/	Lobsters|comments	1000	30
 reddit	social	https://www.reddit.com/r/rust/	r/rust|This Week in Rust	500	10
-bluesky	social	https://bsky.app/profile/bsky.app	Bluesky|followers	300	5
+bluesky	social	https://bsky.app/profile/bsky.app	Bluesky|followers	2000	5
 mastodon	social	https://mastodon.social/@Mastodon	Mastodon|Followers	300	5

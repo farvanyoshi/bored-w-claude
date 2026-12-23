@@ -512,6 +512,8 @@ fn updates_match_a_full_pass() {
         "content:'x';color:blue",
         "visibility:hidden",
         "display:contents",
+        "display:flex",
+        "display:inline",
     ];
     const TAGS: &[&str] = &["div", "p", "li", "input", "x-y", "span", "svg", "table"];
     let mut seed = 7u32;
@@ -534,6 +536,7 @@ fn updates_match_a_full_pass() {
             css += &format!("{s}{{{}}}", DECLS[rnd(DECLS.len())]);
         }
         let mut doc = cs_html::parse_document(html, false);
+        doc.quirks = rnd(2) == 0;
         let mut c = Cascade::new();
         c.add_author_sheet(&css, &|u| u.into(), &ctx);
         let mut map = c.compute(&doc, &ctx, &state);
@@ -550,7 +553,7 @@ fn updates_match_a_full_pass() {
                 let n = elements[rnd(elements.len())];
                 let to = elements[rnd(elements.len())];
                 match rnd(12) {
-                    0 | 1 => doc.set_attr(n, "class", ["a", "b", "a b", "c", ""][rnd(5)]),
+                    0 | 1 => doc.set_attr(n, "class", ["a", "b", "a b", "c", "", "A"][rnd(6)]),
                     2 => doc.set_attr(n, "id", ["x", "y"][rnd(2)]),
                     3 => doc.set_attr(
                         n,

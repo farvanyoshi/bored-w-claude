@@ -338,6 +338,7 @@ dependencies = [
  "cs-font",
  "cs-html",
  "cs-layout",
+ "cs-media",
  "cs-mem",
  "cs-native",
  "cs-net",
@@ -373,6 +374,13 @@ dependencies = [
  "cs-gfx",
  "cs-html",
  "cs-mem",
+]
+
+[[package]]
+name = "cs-media"
+version = "0.1.0"
+dependencies = [
+ "cs-codec",
 ]
 
 [[package]]

@@ -12,7 +12,7 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
                                                       ⇄ cs-native  (from scratch:
                                                            cs-net → cs-html → cs-dom ⇄ kelp
                                                            cs-css → cs-layout → cs-paint
-                                                           cs-font, cs-gfx, cs-codec)
+                                                           cs-font, cs-gfx, cs-codec, cs-media)
 ```
 
 ## Shared
@@ -23,8 +23,9 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 | [`cs-api`](cs-api/) | the `Engine`/`Tab` traits and shared types (frames, input, events) |
 | [`cs-term`](cs-term/) | terminal I/O: raw mode, capability probing, input/mouse parsing, Kitty/Sixel/iTerm2/half-block encoders, tile diffing |
 | [`cs-codec`](cs-codec/) | base64, checksums, DEFLATE, zlib/gzip, PNG, JPEG, GIF, BMP, WebP |
+| [`cs-media`](cs-media/) | WebM, MP4, Ogg, FLAC, MP3 and WAV files; PCM, FLAC, MP3, Vorbis, Opus, VP8 and VP9 decoders |
 | [`cs-bench`](cs-bench/) | benchmarks: deterministic work counters (gated in `cargo test`) next to wall-time statistics; `bench/baseline.json` |
-| [`cs-fuzz`](cs-fuzz/) | the deterministic fuzzer: 17 targets (kelp, HTML, CSS, layout, SVG, whole pages, codecs, fonts, URL, cookies, HTTP, terminal input), worker isolation, a minimiser and a regression corpus replayed by `cargo test` |
+| [`cs-fuzz`](cs-fuzz/) | the deterministic fuzzer: 20 targets (kelp, HTML, CSS, layout, SVG, whole pages, codecs, media, fonts, URL, cookies, HTTP, terminal input), worker isolation, a minimiser and a regression corpus replayed by `cargo test` |
 | [`cs-xdiff`](cs-xdiff/) | headless dumps (pixels, console, element boxes) for both engines, and the differential suite comparing the native engine with Chromium's recorded references |
 
 ## Engines

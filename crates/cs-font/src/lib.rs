@@ -4,17 +4,24 @@
 //!   kerning), variable fonts included; `cff` holds CFF outlines
 //! * [`woff`]: WOFF and WOFF2 files unpacked
 //! * [`web`]: a page's `@font-face` fonts on top of the system's
+//! * `otl`, `shape`: OpenType layout (`GSUB`, `GPOS`): ligatures, kerning,
+//!   marks; `unicode` and `ucd` hold what it asks about characters
 //! * [`raster`]: anti-aliased coverage rasterizer for quadratic outlines
 //! * [`db`]: system font discovery, CSS family matching, fallback, caches
 //!
-//! [`FontDb::shape`] turns a string into positioned glyphs (per-character
-//! fallback, kerning; no complex shaping).
+//! [`FontDb::shape`] turns a string into positioned glyphs, with fallback
+//! fonts for the characters that the first one lacks.
 
 mod bytes;
 mod cff;
 pub mod db;
+mod normalize;
+mod otl;
 pub mod raster;
+mod shape;
 pub mod ttf;
+mod ucd;
+mod unicode;
 mod variation;
 pub mod web;
 pub mod woff;
@@ -23,14 +30,19 @@ pub use web::{WebFace, WebState};
 
 pub use db::{FaceInfo, FontDb, GlyphBitmap, Synthesis, GLYPH_CACHE_BYTES, MAX_GLYPH_PIXELS};
 
+use std::sync::Arc;
+
 /// What to draw text with.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FontSpec {
     pub families: Vec<String>,
     /// Font size in device pixels.
     pub size: f32,
     pub weight: u16,
     pub italic: bool,
+    /// OpenType features to turn on (1, or which alternate) or off (0), on
+    /// top of the usual ones; a later one wins.
+    pub features: Arc<Vec<([u8; 4], u16)>>,
 }
 
 impl FontSpec {
@@ -40,6 +52,7 @@ impl FontSpec {
             size,
             weight: 400,
             italic: false,
+            features: Arc::default(),
         }
     }
 }
@@ -51,8 +64,11 @@ pub struct ShapedGlyph {
     /// Pen x position relative to the run start (pixels).
     pub x: f32,
     pub advance: f32,
+    /// Where to draw it from the pen position, in pixels (x right, y down).
+    pub offset: (f32, f32),
     pub synth: Synthesis,
-    /// Byte offset of the source character.
+    /// Byte offset of the source character: the first one of a ligature,
+    /// and of a character with its marks.
     pub cluster: usize,
 }
 
@@ -60,6 +76,15 @@ pub struct ShapedGlyph {
 pub struct ShapedRun {
     pub glyphs: Vec<ShapedGlyph>,
     pub width: f32,
+}
+
+impl ShapedRun {
+    /// Is glyph `i` the last of its character (or ligature)? That is where
+    /// letter spacing goes.
+    pub fn ends_cluster(&self, i: usize) -> bool {
+        let next = self.glyphs.get(i + 1);
+        next.is_none_or(|n| n.cluster != self.glyphs[i].cluster)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -70,6 +95,56 @@ pub struct LineMetrics {
     pub x_height: f32,
     pub underline_position: f32,
     pub underline_thickness: f32,
+}
+
+/// Text of one script in one font.
+struct Item {
+    pick: db::Pick,
+    script: unicode::Script,
+    text: Vec<(u32, char, u16)>,
+}
+
+impl Item {
+    /// Shape the text and start over.
+    fn flush(&mut self, spec: &FontSpec, run: &mut ShapedRun) {
+        let font = &self.pick.font;
+        let scale = spec.size / font.units_per_em as f32;
+        let bolder = if self.pick.synth.bold {
+            (spec.size / 24.0).max(1.0).ceil() * 0.5
+        } else {
+            0.0
+        };
+        let mut rest = &self.text[..];
+        while !rest.is_empty() {
+            let mut n = rest.len().min(shape::MAX_PART);
+            if n < rest.len() {
+                // between words, else between characters
+                let word = rest[..n].iter().rposition(|t| t.1 == ' ');
+                let whole = |i: &usize| rest[*i].0 != rest[i - 1].0;
+                n = match word {
+                    Some(i) => i + 1,
+                    None => (1..n).rev().find(whole).unwrap_or(n),
+                };
+            }
+            let (glyphs, places) = font.shape(&rest[..n], self.script, false, &spec.features);
+            rest = &rest[n..];
+            for (g, p) in glyphs.iter().zip(&places) {
+                let advance = p.advance as f32 * scale + if p.advance != 0 { bolder } else { 0.0 };
+                run.glyphs.push(ShapedGlyph {
+                    face: self.pick.face,
+                    gid: g.gid,
+                    x: run.width,
+                    advance,
+                    offset: (p.x as f32 * scale, -p.y as f32 * scale),
+                    synth: self.pick.synth,
+                    cluster: g.cluster as usize,
+                });
+                run.width += advance;
+            }
+        }
+        self.text.clear();
+        self.script = unicode::COMMON;
+    }
 }
 
 impl FontDb {
@@ -168,6 +243,7 @@ impl FontDb {
                     gid: 0,
                     x: run.width,
                     advance,
+                    offset: (0.0, 0.0),
                     synth: Synthesis::default(),
                     cluster,
                 });
@@ -195,53 +271,52 @@ impl FontDb {
             }
             return run;
         };
-        let mut x = 0.0f32;
-        let mut prev: Option<(usize, u16)> = None;
+        let mut item = Item {
+            pick: primary.clone(),
+            script: unicode::COMMON,
+            text: Vec::with_capacity(text.len().min(shape::MAX_PART)),
+        };
+        let mut prev = None;
+        let mut cluster = 0;
         for (i, c) in text.char_indices() {
-            let mut gid = primary.font.glyph_index(c);
-            let other = match &chain {
-                _ if c.is_control() => None,
-                Some(chain) => chain.pick(c),
-                None if gid != 0 => None,
-                None => system.fallback(c, spec, &primary),
-            };
-            if let Some(p) = &other {
-                gid = p.font.glyph_index(c);
+            let follows = unicode::continues(prev, c);
+            if !follows {
+                cluster = i as u32;
             }
-            let db::Pick {
-                face, font, synth, ..
-            } = other.as_ref().unwrap_or(&primary);
-            let (face, synth) = (*face, *synth);
-            let scale = spec.size / font.units_per_em as f32;
-            if let Some((pf, pg)) = prev {
-                if pf == face {
-                    let k = font.kerning(pg, gid);
-                    if k != 0 {
-                        x += k as f32 * scale;
-                        if let Some(last) = run.glyphs.last_mut() {
-                            last.advance += k as f32 * scale;
-                        }
-                    }
+            let before = prev.replace(c);
+            let mut gid = item.pick.font.glyph_index(c);
+            // a mark stays in the font of its letter, if it can
+            let hidden = c.is_control() || unicode::is_ignorable(c);
+            let whole = |a| unicode::compose(a, c).is_some_and(|c| item.pick.font.has_glyph(c));
+            if !(hidden || follows && (gid != 0 || before.is_some_and(whole))) {
+                let mut first = primary.font.glyph_index(c);
+                if first == 0 && normalize::has_parts(&primary.font, c) {
+                    first = 1;
+                }
+                let other = match &chain {
+                    Some(chain) => chain.pick(c),
+                    None if first != 0 => None,
+                    // neighbours mostly need the same font
+                    None if gid != 0 => Some(item.pick.clone()),
+                    None => system.fallback(c, spec, &primary),
+                };
+                let pick = other.as_ref().unwrap_or(&primary);
+                if (pick.face, pick.synth) != (item.pick.face, item.pick.synth) {
+                    item.flush(spec, &mut run);
+                    item.pick = pick.clone();
+                    gid = pick.font.glyph_index(c);
                 }
             }
-            let adv = font.advance(gid) as f32 * scale
-                + if synth.bold {
-                    (spec.size / 24.0).max(1.0).ceil() * 0.5
-                } else {
-                    0.0
-                };
-            run.glyphs.push(ShapedGlyph {
-                face,
-                gid,
-                x,
-                advance: adv,
-                synth,
-                cluster: i,
-            });
-            x += adv;
-            prev = Some((face, gid));
+            let script = unicode::script(c);
+            if script > unicode::INHERITED && script != item.script {
+                if item.script != unicode::COMMON {
+                    item.flush(spec, &mut run);
+                }
+                item.script = script;
+            }
+            item.text.push((cluster, c, gid));
         }
-        run.width = x;
+        item.flush(spec, &mut run);
         run
     }
 

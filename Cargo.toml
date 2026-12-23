@@ -13,6 +13,7 @@ repository = "https://github.com/farvanyoshi/bored-w-claude"
 cs-api = { path = "crates/cs-api" }
 cs-mem = { path = "crates/cs-mem" }
 cs-codec = { path = "crates/cs-codec" }
+cs-media = { path = "crates/cs-media" }
 cs-term = { path = "crates/cs-term" }
 cs-cef = { path = "crates/cs-cef" }
 cs-net = { path = "crates/cs-net" }
@@ -37,6 +38,8 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 [profile.dev.package.cs-codec]
+opt-level = 3
+[profile.dev.package.cs-media]
 opt-level = 3
 [profile.dev.package.cs-term]
 opt-level = 3

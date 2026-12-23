@@ -143,7 +143,7 @@ fn item_data(store: &[u8], index: usize) -> Option<&[u8]> {
 }
 
 /// The delta of item (`outer`, `inner`) at `coords`.
-fn item_delta(store: &[u8], outer: usize, inner: usize, coords: &[f32]) -> Option<f32> {
+pub(crate) fn item_delta(store: &[u8], outer: usize, inner: usize, coords: &[f32]) -> Option<f32> {
     let data = item_data(store, outer)?;
     if inner >= u16_at(data, 0)? as usize {
         return None;

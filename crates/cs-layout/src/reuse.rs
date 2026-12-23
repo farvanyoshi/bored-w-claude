@@ -166,7 +166,8 @@ pub(crate) fn key(
         | (absorbed as u32) << 3
         | (b.atomic as u32) << 4
         | (c.bfc_root as u32) << 5
-        | (b.is_adapted() as u32) << 6;
+        | (b.is_adapted() as u32) << 6
+        | ((c.align.block_share() * 2.0) as u32) << 7;
     let (cw, ch) = (c.cb_w.to_bits(), opt(c.cb_h));
     Some([flags, cw, ch, w.to_bits(), opt(c.height)])
 }
@@ -306,7 +307,7 @@ fn scatter(f: Fragment, inside: bool, stale: &HashSet<NodeId>, out: &mut Store<F
 }
 
 /// Collect from the old box `b` the boxes of elements that are not `stale`.
-fn dismantle(b: LBox, stale: &HashSet<NodeId>, out: &mut Store<LBox>) {
+pub(crate) fn dismantle(b: LBox, stale: &HashSet<NodeId>, out: &mut Store<LBox>) {
     match b.node {
         Some(n) if b.whole && !stale.contains(&n) => {
             out.put(n.0, b);

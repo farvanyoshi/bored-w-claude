@@ -197,7 +197,8 @@ x.send();
         &mut events,
     );
     assert_eq!(got.as_deref(), Ok("https: secure TypeError error"));
-    // the image too; each refusal is explained on the console
+    // each refusal is explained on the console (the image is asked for over
+    // https instead)
     engine.pump();
     events.extend(tab.poll_events());
     let console: Vec<String> = events
@@ -208,7 +209,7 @@ x.send();
         })
         .filter(|m| m.contains("Mixed Content"))
         .collect();
-    for what in ["data.txt", "/x", "i.png", "/frame"] {
+    for what in ["data.txt", "/x", "/frame"] {
         assert!(
             console.iter().any(|m| m.contains(what)),
             "no Mixed Content message for {what}: {console:?}"
