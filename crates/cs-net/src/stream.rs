@@ -216,6 +216,7 @@ impl Client {
             return Ok((head, body(ready)));
         }
         let mut req = req.clone();
+        crate::lock(&self.hsts).upgrade(&mut req.url);
         if !req.headers.has("accept-encoding") {
             // only what can be decoded as it arrives
             req.headers.set("Accept-Encoding", "gzip, deflate");

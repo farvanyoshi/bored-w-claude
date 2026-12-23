@@ -20,6 +20,7 @@ mod canvas;
 mod components;
 mod frames;
 mod idb;
+mod policy;
 mod streaming;
 
 struct H {
@@ -196,13 +197,19 @@ impl H {
     fn open_with(files: &[(&str, &str)], opts: NativeOptions) -> H {
         let dir = fixture(files);
         let url = format!("file://{}/{}", dir.display(), files[0].0);
+        let opts = NativeOptions {
+            file_access: true,
+            ..opts
+        };
         Self::open_url(&url, dir, opts)
     }
 
     /// Load `url` (e.g. from a test server); `dir` is removed on drop.
     fn open_url(url: &str, dir: PathBuf, opts: NativeOptions) -> H {
-        let waker: Waker = Arc::new(|| {});
-        let mut engine = NativeEngine::new(opts, waker);
+        Self::open_in(NativeEngine::new(opts, Arc::new(|| {})), url, dir)
+    }
+
+    fn open_in(mut engine: NativeEngine, url: &str, dir: PathBuf) -> H {
         let vp = Viewport {
             width: 800,
             height: 600,

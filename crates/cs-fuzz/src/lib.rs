@@ -11,6 +11,7 @@ pub mod exec;
 pub mod gen;
 pub mod minimize;
 pub mod mutate;
+pub mod net;
 pub mod pool;
 pub mod rng;
 pub mod targets;

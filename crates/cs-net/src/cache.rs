@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::cookies::parse_http_date;
 use crate::http::Headers;
+use crate::space::Space;
 
 /// Bytes kept in all, and at most for one response.
 pub const MAX_BYTES: usize = 64 << 20;
@@ -56,6 +57,8 @@ pub struct Entry {
     pub status_text: String,
     pub headers: Headers,
     pub body: Arc<Vec<u8>>,
+    /// Where it came from.
+    pub space: Space,
     /// The request headers `Vary` names, as they were.
     vary: Vec<(String, Option<String>)>,
     /// When it arrived, and how old it was then.
@@ -73,6 +76,7 @@ impl Entry {
         status_text: &str,
         headers: &Headers,
         body: Arc<Vec<u8>>,
+        space: Space,
         asked: SystemTime,
         now: SystemTime,
     ) -> Option<Entry> {
@@ -139,6 +143,7 @@ impl Entry {
             status_text: status_text.to_string(),
             headers,
             body,
+            space,
             vary,
             stored: now,
             age,
@@ -318,7 +323,16 @@ mod tests {
     fn entry(status: u16, h: &[(&str, &str)]) -> Option<Entry> {
         let body = Arc::new(b"body".to_vec());
         let none = Headers::default();
-        Entry::new(&none, status, "", &headers(h), body, at(NOW), at(NOW))
+        Entry::new(
+            &none,
+            status,
+            "",
+            &headers(h),
+            body,
+            Space::Public,
+            at(NOW),
+            at(NOW),
+        )
     }
 
     /// For how many seconds a response is fresh (`None`: not stored).
@@ -385,7 +399,7 @@ mod tests {
         let big = |n: usize| {
             let h = headers(&[("Cache-Control", "max-age=60")]);
             let body = Arc::new(vec![0; n]);
-            Entry::new(&none, 200, "", &h, body, at(NOW), at(NOW))
+            Entry::new(&none, 200, "", &h, body, Space::Public, at(NOW), at(NOW))
         };
         assert!(big(MAX_ENTRY + 1).is_none());
         let each = MAX_ENTRY / 2;

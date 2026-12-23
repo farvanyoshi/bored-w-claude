@@ -553,7 +553,7 @@
     if (c && c.src === src) return c.fn;
     let fn = null;
     try {
-      fn = Function("event", src);
+      fn = N.handler(src);
     } catch (e) {
       reportError(e);
     }

@@ -1,4 +1,5 @@
-//! The cookie jar (RFC 6265bis, simplified: no public-suffix list).
+//! The cookie jar (RFC 6265bis), with the public-suffix list, `SameSite`
+//! and the `__Host-` and `__Secure-` name prefixes.
 //! Cookies with an expiry date can be saved to a file and loaded again;
 //! session cookies are never written. Saving merges this jar's changes into
 //! the file under a lock, so several browsers can share it.
@@ -10,12 +11,17 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::psl;
 use crate::url::Url;
 
 /// The longest a cookie may live, whatever `Max-Age` or `Expires` asks
 /// for (400 days, as in current browsers).
 pub const MAX_LIFETIME: Duration = Duration::from_secs(400 * 86400);
-/// Cookies kept per domain and in all (the oldest go first), and the
+/// How long after it was set a cookie without a `SameSite` goes along with a
+/// `POST` from another site too: sign-ins come back that way (Chromium's
+/// "Lax+POST").
+const LAX_POST: Duration = Duration::from_secs(120);
+/// Cookies kept per registrable domain and in all (the oldest go first), and the
 /// most a cookie's name and value may hold together, as in current
 /// browsers.
 pub const MAX_PER_DOMAIN: usize = 180;
@@ -28,6 +34,54 @@ const MAX_ATTRIBUTE_BYTES: usize = 1024;
 const FILE_HEADER: &str = "# cellsurf cookies 1";
 const MAX_FILE_BYTES: u64 = 64 << 20;
 
+/// A cookie's `SameSite`: which requests of other sites' pages it goes
+/// along with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SameSite {
+    /// None given: like `Lax`, but for a while after it was set a `POST`
+    /// from another site has it too.
+    #[default]
+    Unset,
+    /// All of them.
+    None,
+    /// Going to the site with `GET`: a link.
+    Lax,
+    Strict,
+}
+
+/// Who is asking for cookies, or setting them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// A script of the site.
+    Script,
+    /// A script of the site, in a frame of another site's page.
+    FrameScript,
+    /// A request that the user or a page of the same site makes.
+    SameSite,
+    /// Another site's page sends the user there, with a method that only
+    /// reads (`GET`), or another one.
+    Link,
+    Post,
+    /// Another site's page loads something.
+    CrossSite,
+}
+
+impl Access {
+    /// May a request of this kind carry `c`?
+    fn sees(self, c: &Cookie, now: SystemTime) -> bool {
+        match self {
+            Access::Script => !c.http_only,
+            Access::FrameScript => !c.http_only && c.same_site == SameSite::None,
+            Access::SameSite => true,
+            Access::Link => c.same_site != SameSite::Strict,
+            Access::Post if c.same_site == SameSite::Unset => {
+                now.duration_since(c.created).unwrap_or_default() < LAX_POST
+            }
+            Access::Post | Access::CrossSite => c.same_site == SameSite::None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cookie {
     pub name: String,
@@ -38,8 +92,8 @@ pub struct Cookie {
     pub expires: Option<SystemTime>,
     pub secure: bool,
     pub http_only: bool,
-    /// `SameSite=None`: also for requests that other sites' pages make.
-    pub cross_site: bool,
+    pub same_site: SameSite,
+    pub created: SystemTime,
 }
 
 /// What makes two cookies the same one: name, domain and path.
@@ -86,7 +140,13 @@ fn parse_line(line: &str, now: SystemTime) -> Option<Cookie> {
         expires: Some(expires.min(now + MAX_LIFETIME)),
         secure: flags.contains('s'),
         http_only: flags.contains('o'),
-        cross_site: flags.contains('x'),
+        same_site: match () {
+            _ if flags.contains('n') => SameSite::None,
+            _ if flags.contains('l') => SameSite::Lax,
+            _ if flags.contains('t') => SameSite::Strict,
+            _ => SameSite::Unset,
+        },
+        created: UNIX_EPOCH,
     };
     let text = [&c.name, &c.value, &c.domain, &c.path];
     let clean = !text
@@ -122,7 +182,7 @@ fn lock_file(path: &Path) -> io::Result<std::fs::File> {
 }
 
 /// Replace `path` with `bytes` atomically, readable by the owner only.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let result = std::fs::OpenOptions::new()
@@ -152,7 +212,7 @@ fn default_path(url: &Url) -> String {
 /// in a number (the WHATWG URL Standard's test, which also covers forms
 /// such as `127.1` that the URL parser keeps as written). No host name
 /// does.
-fn is_ip_address(host: &str) -> bool {
+pub(crate) fn is_ip_address(host: &str) -> bool {
     let last = host
         .strip_suffix('.')
         .unwrap_or(host)
@@ -243,15 +303,19 @@ impl CookieJar {
         Self::default()
     }
 
-    /// Store a `Set-Cookie` header value received from `url`.
+    /// Store a `Set-Cookie` header value received from `url`, or what a
+    /// script of the site wrote to `document.cookie`.
     pub fn set_from_header(&mut self, url: &Url, header: &str, from_script: bool) {
-        self.set(url, header, from_script, false);
+        let by = if from_script {
+            Access::Script
+        } else {
+            Access::SameSite
+        };
+        self.set(url, header, by);
     }
 
-    /// [`Self::set_from_header`], for a response to a page of another site
-    /// if `cross_site`: such a page may only store cookies it would be
-    /// sent, those with `SameSite=None; Secure`.
-    pub fn set(&mut self, url: &Url, header: &str, from_script: bool, cross_site: bool) {
+    /// Store a `Set-Cookie` header value.
+    pub fn set(&mut self, url: &Url, header: &str, by: Access) {
         // RFC 6265bis 5.6: a cookie with control characters (a tab aside)
         // is ignored. Kept, a line break in it would become a header line
         // of its own in every later request to the site.
@@ -277,7 +341,8 @@ impl CookieJar {
             expires: None,
             secure: false,
             http_only: false,
-            cross_site: false,
+            same_site: SameSite::Unset,
+            created: SystemTime::now(),
         };
         let mut max_age_set = false;
         for attr in parts {
@@ -294,8 +359,15 @@ impl CookieJar {
                     if d.is_empty() {
                         continue;
                     }
-                    if !domain_match(&host, &d) || !d.contains('.') && d != host {
-                        return; // foreign or top-level domain: reject
+                    if !domain_match(&host, &d) {
+                        return;
+                    }
+                    if psl::is_public_suffix(&d) {
+                        // it would go to everybody under `d`
+                        if d != host {
+                            return;
+                        }
+                        continue;
                     }
                     c.domain = d;
                     c.host_only = false;
@@ -318,23 +390,62 @@ impl CookieJar {
                 }
                 "secure" => c.secure = true,
                 "httponly" => c.http_only = true,
-                "samesite" => c.cross_site = v.eq_ignore_ascii_case("none"),
+                "samesite" => {
+                    c.same_site = match v.to_ascii_lowercase().as_str() {
+                        "none" => SameSite::None,
+                        "lax" => SameSite::Lax,
+                        "strict" => SameSite::Strict,
+                        _ => SameSite::Unset,
+                    }
+                }
                 _ => {}
             }
+        }
+        // The name can promise how the cookie was set (a nameless one's
+        // value would be read as its name). Otherwise a subdomain, or
+        // whoever runs the network, could plant one.
+        let named = if c.name.is_empty() { &c.value } else { &c.name };
+        let promises = |prefix: &str| {
+            named
+                .get(..prefix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        };
+        let (host_prefix, secure_prefix) = (promises("__Host-"), promises("__Secure-"));
+        if (host_prefix || secure_prefix) && (!c.secure || c.name.is_empty())
+            || host_prefix && !(c.host_only && c.path == "/")
+        {
+            return;
+        }
+        // for every site to see, but not for everybody on the way
+        if c.same_site == SameSite::None && !c.secure {
+            return;
+        }
+        // another site's page can't set what it wouldn't be shown
+        let frame = matches!(by, Access::CrossSite | Access::FrameScript);
+        if frame && c.same_site != SameSite::None {
+            return;
         }
         // RFC 6265bis 5.7: a script can neither make an HttpOnly cookie nor
         // replace one
         let key = c.key();
-        if from_script
+        if matches!(by, Access::Script | Access::FrameScript)
             && (c.http_only || self.cookies.iter().any(|o| o.http_only && o.key() == key))
         {
             return;
         }
-        c.cross_site &= c.secure;
-        if cross_site && !c.cross_site {
+        let secure = url.is_potentially_trustworthy();
+        if c.secure && !secure {
             return;
         }
-        if c.secure && url.scheme != "https" {
+        // nor can plain http, where anybody may have written this, replace
+        // or hide a cookie that came over https
+        let hides = |o: &Cookie| {
+            o.secure
+                && o.name == c.name
+                && (domain_match(&o.domain, &c.domain) || domain_match(&c.domain, &o.domain))
+                && path_match(&c.path, &o.path)
+        };
+        if !secure && self.cookies.iter().any(hides) {
             return;
         }
         let now = SystemTime::now();
@@ -354,11 +465,15 @@ impl CookieJar {
         }
     }
 
-    /// Add a cookie. When full, the domain's oldest goes first, then the
-    /// jar's oldest.
+    /// Add a cookie. When full, the domain's oldest goes first (one that
+    /// scripts and plain http can write, if there is one), then the jar's
+    /// oldest.
     fn push(&mut self, c: Cookie) {
-        if self.cookies.iter().filter(|o| o.domain == c.domain).count() >= MAX_PER_DOMAIN {
-            if let Some(i) = self.cookies.iter().position(|o| o.domain == c.domain) {
+        let owner = psl::registrable(&c.domain).unwrap_or(&c.domain);
+        let theirs = self.cookies.iter().enumerate();
+        let theirs = theirs.filter(|(_, o)| domain_match(&o.domain, owner));
+        if theirs.clone().count() >= MAX_PER_DOMAIN {
+            if let Some((i, _)) = theirs.min_by_key(|(i, o)| (o.secure || o.http_only, *i)) {
                 self.cookies.remove(i);
             }
         }
@@ -393,9 +508,10 @@ impl CookieJar {
             ));
         };
         let now = SystemTime::now();
-        for c in text.lines().skip(1).filter_map(|l| parse_line(l, now)) {
-            self.push(c);
-        }
+        let saved = text.lines().skip(1).filter_map(|l| parse_line(l, now));
+        self.cookies.extend(saved);
+        let extra = self.cookies.len().saturating_sub(MAX_COOKIES);
+        self.cookies.drain(..extra);
         Ok(())
     }
 
@@ -418,7 +534,9 @@ impl CookieJar {
                 (c.host_only, 'h'),
                 (c.secure, 's'),
                 (c.http_only, 'o'),
-                (c.cross_site, 'x'),
+                (c.same_site == SameSite::None, 'n'),
+                (c.same_site == SameSite::Lax, 'l'),
+                (c.same_site == SameSite::Strict, 't'),
             ]
             .iter()
             .filter_map(|&(on, ch)| on.then_some(ch))
@@ -465,15 +583,19 @@ impl CookieJar {
         Ok(())
     }
 
-    /// The `Cookie` header value for a request to `url` (None if empty).
+    /// The cookies a request to `url` carries, or a script there sees, if
+    /// there are any.
     pub fn header_for(&self, url: &Url, from_script: bool) -> Option<String> {
-        self.get(url, from_script, false)
+        let by = if from_script {
+            Access::Script
+        } else {
+            Access::SameSite
+        };
+        self.get(url, by)
     }
 
-    /// [`Self::header_for`], for a request that a page of another site makes
-    /// if `cross_site`: only `SameSite=None` cookies go with it (one that
-    /// doesn't say counts as `Lax`, as in Chromium).
-    pub fn get(&self, url: &Url, from_script: bool, cross_site: bool) -> Option<String> {
+    /// The `Cookie` header value for a request to `url` (None if empty).
+    pub fn get(&self, url: &Url, by: Access) -> Option<String> {
         let host = url.host_str();
         let now = SystemTime::now();
         let mut matching: Vec<&Cookie> = self
@@ -485,10 +607,9 @@ impl CookieJar {
                 } else {
                     domain_match(host, &c.domain)
                 }) && path_match(&url.path, &c.path)
-                    && (!c.secure || url.scheme == "https")
+                    && (!c.secure || url.is_potentially_trustworthy())
                     && c.expires.map(|e| e > now).unwrap_or(true)
-                    && !(from_script && c.http_only)
-                    && (c.cross_site || !cross_site)
+                    && by.sees(c, now)
             })
             .collect();
         if matching.is_empty() {
@@ -734,6 +855,7 @@ mod tests {
             assert_eq!(secs(old).as_secs(), secs(new).as_secs());
             let mut old = old.clone();
             old.expires = new.expires;
+            old.created = new.created; // not in the file
             assert_eq!(&old, new);
         }
         // deleting one is saved too
@@ -766,36 +888,6 @@ mod tests {
         let names: Vec<&str> = j.cookies.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["long"]);
         assert!(j.cookies[0].expires.unwrap() <= SystemTime::now() + MAX_LIFETIME);
-        let _ = std::fs::remove_dir_all(file.parent().unwrap());
-    }
-
-    #[test]
-    fn same_site() {
-        let file = scratch("samesite");
-        let u = Url::parse("https://example.com/").unwrap();
-        let mut j = CookieJar::new();
-        for c in [
-            "plain=1; Max-Age=60",
-            "lax=1; SameSite=Lax",
-            "strict=1; SameSite=Strict",
-            "none=1; SameSite=None; Secure; Max-Age=60",
-            "loose=1; SameSite=None",
-        ] {
-            j.set_from_header(&u, c, false);
-        }
-        assert_eq!(j.get(&u, false, true).as_deref(), Some("none=1"));
-        let all = j.header_for(&u, false).unwrap();
-        assert_eq!(all.split("; ").count(), 5);
-        // kept across a restart
-        j.save(&file).unwrap();
-        let mut back = CookieJar::new();
-        back.load(&file).unwrap();
-        assert_eq!(back.get(&u, false, true).as_deref(), Some("none=1"));
-        // another site's page can't store or replace the others
-        j.set(&u, "lax=2", false, true);
-        j.set(&u, "other=2; SameSite=None; Secure", false, true);
-        assert_eq!(j.get(&u, false, true).as_deref(), Some("none=1; other=2"));
-        assert!(j.header_for(&u, false).unwrap().contains("lax=1"));
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
@@ -871,5 +963,158 @@ mod tests {
         j.set_from_header(&u, "id=2", true);
         j.set_from_header(&u, "id=; Max-Age=0", true);
         assert_eq!(j.header_for(&u, false).as_deref(), Some("id=1"));
+    }
+    fn jar_of(sets: &[(&str, &str)]) -> CookieJar {
+        let mut j = CookieJar::new();
+        for (url, header) in sets {
+            j.set_from_header(&Url::parse(url).unwrap(), header, false);
+        }
+        j
+    }
+
+    fn sees(j: &CookieJar, url: &str, by: Access) -> String {
+        j.get(&Url::parse(url).unwrap(), by).unwrap_or_default()
+    }
+
+    #[test]
+    fn same_site_keeps_cookies_from_other_sites_requests() {
+        let https = "https://bank.example/";
+        let mut j = jar_of(&[
+            (https, "strict=1; Secure; SameSite=Strict"),
+            (https, "lax=1; Secure; SameSite=lax"),
+            (https, "none=1; Secure; SameSite=None"),
+            (https, "unset=1; Secure"),
+            // shown to every site, so not in clear text
+            (https, "open=1; SameSite=None"),
+        ]);
+        let all = "strict=1; lax=1; none=1; unset=1";
+        assert_eq!(sees(&j, https, Access::SameSite), all);
+        assert_eq!(sees(&j, https, Access::Script), all);
+        assert_eq!(sees(&j, https, Access::Link), "lax=1; none=1; unset=1");
+        assert_eq!(sees(&j, https, Access::CrossSite), "none=1");
+        assert_eq!(sees(&j, https, Access::FrameScript), "none=1");
+        // a new cookie without SameSite survives the way back from a sign-in
+        assert_eq!(sees(&j, https, Access::Post), "none=1; unset=1");
+        for c in &mut j.cookies {
+            c.created -= LAX_POST;
+        }
+        assert_eq!(sees(&j, https, Access::Post), "none=1");
+        // it is kept in the file
+        let file = scratch("samesite");
+        let mut j = jar_of(&[
+            (https, "strict=1; Secure; Max-Age=60; SameSite=Strict"),
+            (https, "lax=1; Secure; Max-Age=60; SameSite=Lax"),
+            (https, "none=1; Secure; Max-Age=60; SameSite=None"),
+            (https, "unset=1; Secure; Max-Age=60"),
+        ]);
+        j.save(&file).unwrap();
+        let mut j = CookieJar::new();
+        j.load(&file).unwrap();
+        assert_eq!(sees(&j, https, Access::SameSite), all);
+        assert_eq!(sees(&j, https, Access::Link), "lax=1; none=1; unset=1");
+        assert_eq!(sees(&j, https, Access::CrossSite), "none=1");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+        // another site's page doesn't get to set the others
+        let mut j = CookieJar::new();
+        let u = Url::parse(https).unwrap();
+        for v in [
+            "a=1; Secure",
+            "b=1; Secure; SameSite=Lax",
+            "c=1; Secure; SameSite=None",
+        ] {
+            j.set(&u, v, Access::CrossSite);
+        }
+        assert_eq!(sees(&j, https, Access::SameSite), "c=1");
+    }
+
+    #[test]
+    fn nobody_sets_cookies_for_everybody() {
+        let j = jar_of(&[
+            ("https://a.example.co.uk/", "x=1; Domain=co.uk"),
+            ("https://me.github.io/", "x=1; Domain=github.io"),
+            ("https://a.example.com/", "x=1; Domain=com"),
+            ("https://a.example.com/", "x=1; Domain=other.com"),
+        ]);
+        assert!(j.cookies.is_empty(), "{:?}", j.cookies);
+        // the suffix itself may, for itself
+        let j = jar_of(&[("https://github.io/", "x=1; Domain=github.io")]);
+        assert!(j.cookies[0].host_only);
+        let j = jar_of(&[("https://a.example.co.uk/", "x=1; Domain=example.co.uk")]);
+        assert_eq!(
+            sees(&j, "https://b.example.co.uk/", Access::SameSite),
+            "x=1"
+        );
+    }
+
+    #[test]
+    fn names_keep_their_promises() {
+        let https = "https://a.example.com/";
+        for bad in [
+            "__Host-x=1",
+            "__Host-x=1; Secure; Path=/y",
+            "__Host-x=1; Secure; Path=/; Domain=example.com",
+            "__secure-x=1",
+            "=__Host-x=1; Secure; Path=/",
+            "__Secure-; Secure",
+        ] {
+            assert!(jar_of(&[(https, bad)]).cookies.is_empty(), "{bad}");
+        }
+        for good in [
+            "__Host-x=1; Secure; Path=/",
+            "__Secure-x=1; Secure; Domain=example.com",
+        ] {
+            assert_eq!(jar_of(&[(https, good)]).cookies.len(), 1, "{good}");
+        }
+    }
+
+    /// Anybody on the way can answer for an `http:` site.
+    #[test]
+    fn plain_http_cannot_replace_secure_cookies() {
+        let id = (
+            "https://www.example.com/",
+            "id=1; Secure; Domain=example.com",
+        );
+        for (url, header) in [
+            ("http://www.example.com/", "id=2"),
+            ("http://www.example.com/", "id=2; Domain=example.com"),
+            (
+                "http://www.example.com/",
+                "id=; Domain=example.com; Max-Age=0",
+            ),
+            (
+                "http://other.example.com/",
+                "id=2; Domain=example.com; Path=/login",
+            ),
+        ] {
+            let j = jar_of(&[id, (url, header)]);
+            let got = sees(&j, "https://www.example.com/login", Access::SameSite);
+            assert_eq!(got, "id=1", "{url} {header}");
+        }
+        // the site itself can, and this computer counts as safe
+        let j = jar_of(&[id, ("https://example.com/", "id=2; Domain=example.com")]);
+        assert_eq!(sees(&j, "https://example.com/", Access::SameSite), "id=2");
+        let j = jar_of(&[("http://localhost:3000/", "id=1; Secure")]);
+        assert_eq!(sees(&j, "http://localhost:3000/", Access::SameSite), "id=1");
+    }
+
+    /// Filling the jar from many subdomains doesn't sign the user out
+    /// elsewhere, and scripts can't push out what they can't write.
+    #[test]
+    fn a_site_has_its_own_share_of_the_jar() {
+        let mut j = jar_of(&[
+            ("https://bank.example/", "id=1; Secure"),
+            (
+                "https://evil.example.com/",
+                "sid=1; HttpOnly; Domain=example.com",
+            ),
+        ]);
+        for i in 0..2 * MAX_COOKIES {
+            let u = Url::parse(&format!("https://h{i}.example.com/")).unwrap();
+            j.set_from_header(&u, &format!("c{i}=1"), true);
+        }
+        assert_eq!(j.cookies.len(), MAX_PER_DOMAIN + 1);
+        assert_eq!(sees(&j, "https://bank.example/", Access::SameSite), "id=1");
+        let theirs = sees(&j, "https://www.example.com/", Access::SameSite);
+        assert_eq!(theirs, "sid=1");
     }
 }

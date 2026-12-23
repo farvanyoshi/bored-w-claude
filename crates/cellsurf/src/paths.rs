@@ -83,6 +83,31 @@ pub fn download_dir() -> PathBuf {
     home().join("Downloads")
 }
 
+/// Every directory that cellsurf and Chromium write to.
+#[cfg(target_os = "linux")]
+pub fn writable(args: &crate::args::Args) -> Vec<PathBuf> {
+    let mut dirs = vec![data_dir(), download_dir(), std::env::temp_dir()];
+    // (not made in the data directory before there is a Chromium)
+    #[cfg(feature = "cef")]
+    dirs.extend(Some(chromium_dir()).filter(|d| !d.starts_with(data_dir())));
+    dirs.extend(args.profile.as_ref().map(PathBuf::from));
+    for d in &dirs {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let files = [
+        &args.dump_png,
+        &args.dump_console,
+        &args.dump_boxes,
+        &args.dump_text,
+        &args.dump_layout,
+    ];
+    dirs.extend(files.into_iter().flatten().map(|f| {
+        let dir = Path::new(f).parent().unwrap_or(Path::new("/"));
+        Path::new(".").join(dir)
+    }));
+    dirs
+}
+
 /// `path` as people write it: `~` for the home directory.
 pub fn tidy(path: &str) -> String {
     match Path::new(path).strip_prefix(home()) {

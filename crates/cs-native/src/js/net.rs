@@ -99,7 +99,10 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
         "only-if-cached" => CacheMode::OnlyIfCached,
         _ => CacheMode::Default,
     };
+    let page = host(vm).page.as_ref();
+    let csp = page.map(|p| p.csp.clone()).unwrap_or_default();
     Ok(FetchSpec {
+        csp,
         method,
         url,
         headers,

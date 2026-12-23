@@ -388,6 +388,9 @@ pub struct Vm {
     /// [`MAX_STRING_LEN`] unless the embedder lowers it.
     pub max_string_len: usize,
     pub terminating: bool,
+    /// Set where strings may not become code (`eval`, `Function`): what the
+    /// `EvalError` says.
+    pub no_eval: Option<String>,
     /// Array.prototype or Object.prototype has had an index key defined: the
     /// array fast paths (which ignore the prototype chain) are off.
     pub proto_indexed: bool,
@@ -515,6 +518,7 @@ impl Vm {
             deadline: None,
             max_string_len: MAX_STRING_LEN,
             terminating: false,
+            no_eval: None,
             proto_indexed: false,
             over_memory: None,
             would_exceed: None,
@@ -3715,6 +3719,14 @@ impl Vm {
         self.run_code(code)
     }
 
+    /// Throw where strings may not become code (HostEnsureCanCompileStrings).
+    pub(crate) fn may_eval(&mut self) -> Result<(), Value> {
+        match self.no_eval.clone() {
+            Some(why) => self.throw(ErrKind::Eval, why),
+            None => Ok(()),
+        }
+    }
+
     /// Direct eval of `arg` from frame `fi`: push a frame running the
     /// code in the caller's environment, with its `this`, function and
     /// `new.target` (`None`), or return a non-string `arg` as it is.
@@ -3727,6 +3739,7 @@ impl Vm {
         let Value::Str(s) = arg else {
             return Ok(Some(arg));
         };
+        self.may_eval()?;
         let src = s.to_rust();
         let prog = match crate::parser::parse_eval(&src, &site.opts) {
             Ok(p) => p,
@@ -3773,6 +3786,7 @@ impl Vm {
 
     /// Indirect eval: `src` as eval code in the global scope.
     pub fn indirect_eval(&mut self, src: &str) -> JsResult {
+        self.may_eval()?;
         let site = crate::compiler::EvalSite::global();
         let prog = match crate::parser::parse_eval(src, &site.opts) {
             Ok(p) => p,
