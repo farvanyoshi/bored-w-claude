@@ -3448,6 +3448,44 @@ fn scripts_in_templates_and_has_in_the_page() {
 }
 
 #[test]
+fn offset_parent_is_the_box_offsets_count_from() {
+    let page = r#"<!doctype html><style>body { margin: 8px }</style>
+<div id=rel style="position: relative; margin-left: 30px; border: 2px solid; padding: 5px">
+<div id=plain>a<b id=deep>b</b></div><div id=abs style="position: absolute; left: 7px; top: 9px">c</div></div>
+<div id=fixed style="position: fixed; left: 4px; top: 6px"><i id=in>d</i></div>
+<div id=moved style="transform: translateX(5px)"><div id=held style="position: fixed">e</div></div>
+<table><tr><td id=td><span id=cell>f</span></table><div id=none style="display: none">g</div>
+<p id=text>h</p>"#;
+    let mut h = H::open(&[("index.html", page)]);
+    let js = "['rel', 'plain', 'deep', 'abs', 'fixed', 'in', 'held', 'cell', 'td', 'none', 'text']
+        .map((i) => { const p = document.getElementById(i).offsetParent; return p && (p.id || p.localName); }).join()";
+    assert_eq!(h.js(js), "body,rel,rel,rel,,fixed,moved,td,table,,body");
+    // a script that walks up the page ends
+    assert_eq!(
+        h.js("[document.body.offsetParent, document.documentElement.offsetParent, document.createElement('p').offsetParent].join('|')"),
+        "||"
+    );
+    let at = "['rel', 'plain', 'abs', 'fixed', 'in'].map((i) => { const e = document.getElementById(i); return e.offsetLeft + ' ' + e.offsetTop; }).join()";
+    assert_eq!(h.js(at), "38 8,5 5,7 9,4 6,0 0");
+    assert_eq!(
+        h.js("document.body.offsetLeft + document.body.offsetTop"),
+        "0"
+    );
+}
+
+/// Every timer of a turn may take its whole budget; the tab still has to
+/// get back to input in between.
+#[test]
+fn slow_timers_take_turns() {
+    let mut h = H::open(&[("index.html", "<!doctype html><p>x")]);
+    h.js("window.ran = 0; for (let i = 0; i < 30; i++) setTimeout(() => { const t = performance.now(); while (performance.now() - t < 30); ran++; })");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    // one or two turns pass until the answer
+    let ran: u32 = h.js("ran").parse().unwrap();
+    assert!((1..10).contains(&ran), "{ran} timers ran before the answer");
+}
+
+#[test]
 fn css_transforms_in_geometry_and_clicks() {
     let page = r#"<!doctype html><body style="margin:0">
 <div id="r" style="position:absolute;left:100px;top:100px;width:100px;height:20px;transform:rotate(90deg);background:red"></div>
