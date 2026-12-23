@@ -13,9 +13,18 @@
 | `src/textmode.rs` | the page without a graphics protocol: the engine's `TextRun`s as real characters over half blocks, writing only cells that changed |
 | `src/color.rs` | terminals without 24-bit colour: detection (`TERM`, `COLORTERM`, an XTVERSION answer), the nearest of 256 or 16 colours, rewriting finished output |
 | `src/tmux.rs` | DCS passthrough wrapping |
-| `src/render.rs` | cell-aligned tiles, hashing, re-encoding only changed tiles in parallel, overlay restore, `teardown` |
+| `src/render.rs` | cell-aligned tiles, hashing them row by row, encoding only rows that changed in parallel, overlay restore, `teardown` |
+| `src/scroll.rs` | finds out that the page scrolled by whole rows and moves what the terminal shows, so that only new rows are sent |
 | `src/text.rs`, `src/width.rs` | terminal text for the chrome (`safe_text` turns control characters from pages into spaces and drops bidirectional controls); character cell widths |
 | `src/decode.rs` | Sixel/OSC 1337/Kitty decoders and `VirtualScreen`, the model terminal used by tests and the e2e harness |
+
+**Scrolling** (`Caps::moves`): text mode, Kitty placeholders in tmux, iTerm2
+and WezTerm (with iTerm2 images) and Sixel in xterm scroll lines, which
+carry the images along. In kitty, Ghostty and Konsole the images are placed
+anew. Elsewhere changed tiles are sent again: Konsole and foot get Sixel
+images in scrolled lines wrong. Checked in kitty, tmux, Konsole, xterm and
+foot by comparing the screen with a full redraw; iTerm2, WezTerm and Ghostty
+could not be tried.
 
 Protocol order when auto-detecting: Kitty → iTerm2 → Sixel → half-blocks.
 Details per protocol: ARCHITECTURE.md, "Terminal protocols in one

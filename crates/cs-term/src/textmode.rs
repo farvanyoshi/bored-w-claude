@@ -2,20 +2,22 @@
 //! graphics protocol. Text from the engine ([`TextRun`]s) is drawn as real
 //! characters; everything else as half blocks (`▀`, two colours a cell).
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
 use cs_api::{Frame, Rect, TextCells, TextRun};
 
 use crate::blocks::average;
 use crate::color::{luma, readable_on, ColorDepth, Rgb};
-use crate::render::{RenderConfig, RenderStats};
+use crate::render::{Moves, RenderConfig, RenderStats};
+use crate::scroll;
 use crate::text::safe_text;
 use crate::width::{char_width, str_width};
 
 /// The most combining characters kept with one character.
 const MAX_MARKS: usize = 4;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Hash)]
 struct Attrs {
     bold: bool,
     italic: bool,
@@ -23,7 +25,7 @@ struct Attrs {
     strike: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
 struct Cell {
     /// The character; `None` in the right half of a wide one.
     c: Option<char>,
@@ -56,6 +58,8 @@ pub struct TextRenderer {
     shown: Vec<Option<Cell>>,
     /// For cells with text, where on the page the middle of it is.
     spots: Vec<Option<(f32, f32)>>,
+    /// See [`crate::Renderer::overlaid`].
+    pub overlaid: bool,
 }
 
 impl TextRenderer {
@@ -65,6 +69,7 @@ impl TextRenderer {
             pixels: vec![Cell::pixels([255; 3], [255; 3]); n],
             shown: vec![None; n],
             spots: vec![None; n],
+            overlaid: false,
             cfg,
             depth,
         }
@@ -129,15 +134,47 @@ impl TextRenderer {
             self.place(frame, r, &mut cells, &mut spots, &mut ends);
         }
         self.spots = spots;
+        let moved = self.scroll(&cells, out);
         let changed = self.write(cells, out);
         RenderStats {
             tiles_total: self.shown.len(),
             tiles_checked: checked,
             tiles_encoded: changed,
             tiles_restored: 0,
+            moved,
             bytes: out.len() - before,
             micros: start.elapsed().as_micros(),
         }
+    }
+
+    /// Move what the terminal shows if that leaves less to write for it to
+    /// show `cells`. Returns by how many rows.
+    fn scroll(&mut self, cells: &[Cell], out: &mut Vec<u8>) -> i32 {
+        if self.cfg.moves != Moves::Lines || self.overlaid {
+            return 0;
+        }
+        // compare hashes of a few cells each
+        const FEW: usize = 16;
+        fn hashes<T: Hash>(cells: &[T], cols: usize) -> Vec<u64> {
+            let few = cells.chunks(cols).flat_map(|row| row.chunks(FEW));
+            few.map(|c| {
+                let mut h = DefaultHasher::new();
+                c.hash(&mut h);
+                h.finish()
+            })
+            .collect()
+        }
+        let cols = self.cfg.cols as usize;
+        let want: Vec<Option<Cell>> = cells.iter().copied().map(Some).collect();
+        let (new, old) = (hashes(&want, cols), hashes(&self.shown, cols));
+        let n = cols.div_ceil(FEW);
+        let same = |r: usize, o: usize, c: usize| new[r * n + c] == old[o * n + c];
+        let Some(by) = scroll::find(self.cfg.rows as usize, n, 2, same) else {
+            return 0;
+        };
+        scroll::grid(&mut self.shown, cols, by, None);
+        scroll::lines(self.cfg.origin_row, self.cfg.rows, by, out);
+        by
     }
 
     /// Update the half blocks under `damage`.
@@ -387,6 +424,7 @@ mod tests {
             color_registers: 256,
             threads: 1,
             tmux: None,
+            moves: Moves::Lines,
             kitty_keeps_covered: false,
             kitty_placeholders: false,
         }
@@ -453,6 +491,34 @@ mod tests {
             t.raw()
         );
         assert_eq!(t.vs.pixel(5, 45), [0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn scrolling_writes_only_new_rows() {
+        let mut t = T::new(ColorDepth::Full);
+        let page = |t: &mut T, top: usize| {
+            let line = |i: usize| {
+                run(
+                    0.0,
+                    i as f32 * 20.0,
+                    &format!("line {} is all of it", top + i),
+                )
+            };
+            let runs: Vec<TextRun> = (0..ROWS as usize).map(line).collect();
+            t.draw(&frame(), &runs);
+            for i in 0..ROWS as usize {
+                assert_eq!(t.row(i), format!("line {} is all of it", top + i));
+            }
+            t.out.len()
+        };
+        let all = page(&mut t, 10);
+        assert!(page(&mut t, 11) < all);
+        assert!(t.raw().contains("\x1b[1M"));
+        assert!(page(&mut t, 10) < all);
+        assert!(t.raw().contains("\x1b[1L"));
+        t.r.overlaid = true;
+        page(&mut t, 11);
+        assert!(!t.raw().contains("\x1b[1M"), "a menu would move along");
     }
 
     #[test]

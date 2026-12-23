@@ -171,14 +171,44 @@ impl KittyEncoder {
         }
     }
 
-    /// Placeholder text for image `id` covering `cols` × `rows` cells
-    /// whose top-left cell is (`row`, `col`) (1-based). Every cell carries
+    /// Show the part `source` (in pixels) of image `id` at the cursor over
+    /// `cells` (columns, rows), as its placement number `p`, wherever that
+    /// was before.
+    pub fn place(&self, id: u32, p: u32, source: Rect, cells: (u32, u32), out: &mut Vec<u8>) {
+        let Rect { x, y, w, h } = source;
+        let (c, r) = cells;
+        self.emit(
+            format!(
+                "\x1b_Ga=p,i={id},p={p},x={x},y={y},w={w},h={h},c={c},r={r},C=1,z={Z_UNDER_TEXT_BG},q=2\x1b\\"
+            )
+            .as_bytes(),
+            out,
+        );
+    }
+
+    /// Take placement `p` of image `id` off the screen.
+    pub fn unplace(&self, id: u32, p: u32, out: &mut Vec<u8>) {
+        self.emit(
+            format!("\x1b_Ga=d,d=i,i={id},p={p},q=2\x1b\\").as_bytes(),
+            out,
+        );
+    }
+
+    /// Delete image `id` and all its placements.
+    pub fn delete(&self, id: u32, out: &mut Vec<u8>) {
+        self.emit(format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\").as_bytes(), out);
+    }
+
+    /// Placeholder text for `rows` rows of image `id`, from row `at` on, over
+    /// `cols` cells each, the first at (`row`, `col`) (1-based). Every cell carries
     /// its row, column and id-high-byte diacritics: a bare placeholder
     /// inherits them from its left neighbour, and would lose them when a
     /// menu covers that one.
+    #[allow(clippy::too_many_arguments)]
     pub fn placeholder_cells(
         &self,
         id: u32,
+        at: u32,
         row: u32,
         col: u32,
         cols: u32,
@@ -193,7 +223,7 @@ impl KittyEncoder {
             out.extend_from_slice(format!("\x1b[{};{}H", row + r, col).as_bytes());
             for c in 0..cols {
                 out.extend_from_slice(PLACEHOLDER.encode_utf8(&mut buf).as_bytes());
-                for d in [diacritic(r), diacritic(c), diacritic(high)] {
+                for d in [diacritic(at + r), diacritic(c), diacritic(high)] {
                     out.extend_from_slice(d.encode_utf8(&mut buf).as_bytes());
                 }
             }
@@ -207,7 +237,7 @@ impl KittyEncoder {
     pub fn teardown(&self, ids: impl IntoIterator<Item = u32>, out: &mut Vec<u8>) {
         if self.placeholders {
             for id in ids {
-                self.emit(format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\").as_bytes(), out);
+                self.delete(id, out);
             }
         } else {
             self.emit(
@@ -341,7 +371,7 @@ mod tests {
         assert_eq!(cmds[0].keys.get("U").map(String::as_str), Some("1"));
         assert!(!cmds[0].keys.contains_key("z") && !cmds[0].keys.contains_key("p"));
         let mut text = Vec::new();
-        enc.placeholder_cells(tile_id(0), 3, 5, 4, 2, &mut text);
+        enc.placeholder_cells(tile_id(0), 0, 3, 5, 4, 2, &mut text);
         let s = String::from_utf8(text).unwrap();
         assert!(s.starts_with(&format!("\x1b[0;38;5;{}m\x1b[3;5H", tile_id(0) & 0xff)));
         assert_eq!(s.matches(PLACEHOLDER).count(), 8);

@@ -42,7 +42,6 @@ use crate::page::{form_body, DocInit, FormType, Look, Page};
 use crate::textruns::TextMode;
 use crate::{Decoder, Shared};
 
-const NOTCH: f32 = 100.0;
 const RELAYOUT_THROTTLE: Duration = Duration::from_millis(150);
 const HOVER_RESTYLE_DELAY: Duration = Duration::from_millis(40);
 
@@ -1640,26 +1639,18 @@ impl TabCore {
                 }
             }
             MouseKind::Wheel { dx, dy } => {
+                let (dx, dy) = (dx / self.scale(), dy / self.scale());
                 let (fx, fy) = if ev.mods.shift { (dy, dx) } else { (dx, dy) };
                 let t = self.event_target(self.pointer_node(ev));
                 let ok = match t {
                     Some(t) if self.js_wants("wheel") => self
-                        .js_task(|js| {
-                            js.wheel(
-                                t,
-                                fx as f64 * NOTCH as f64,
-                                fy as f64 * NOTCH as f64,
-                                cx,
-                                cy,
-                                mods,
-                            )
-                        })
+                        .js_task(|js| js.wheel(t, fx as f64, fy as f64, cx, cy, mods))
                         .unwrap_or(true),
                     _ => true,
                 };
                 if ok {
                     let h = self.pointer_node(ev);
-                    self.scroll_from(h, fx as f32 * NOTCH, fy as f32 * NOTCH);
+                    self.scroll_from(h, fx, fy);
                 }
             }
         }
@@ -1727,9 +1718,10 @@ impl TabCore {
             MouseKind::Down(MouseButton::Back) => self.go(-1),
             MouseKind::Down(MouseButton::Forward) => self.go(1),
             MouseKind::Wheel { dx, dy } => {
+                let (dx, dy) = (dx / self.scale(), dy / self.scale());
                 let (fx, fy) = if ev.mods.shift { (dy, dx) } else { (dx, dy) };
                 let h = self.hit(ev.x, ev.y);
-                self.scroll_from(h, fx as f32 * NOTCH, fy as f32 * NOTCH);
+                self.scroll_from(h, fx, fy);
             }
             _ => {}
         }

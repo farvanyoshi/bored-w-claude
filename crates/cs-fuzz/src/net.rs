@@ -519,6 +519,7 @@ pub fn run_screen(d: &[u8]) -> Result<(), String> {
         tmux: None,
         kitty_placeholders: false,
         kitty_keeps_covered: false,
+        moves: cs_term::render::Moves::Lines,
     };
     let view = cs_api::Rect::new(0, 0, 160, 64);
     let frame = cs_api::Frame::new(160, 64);
