@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::input::{Event, InputParser, Response};
+use crate::render::Moves;
 use crate::tty::{Tty, WinSize};
 
 /// How page pixels are sent to the terminal.
@@ -186,6 +187,24 @@ impl Caps {
             || ["kitty", "ghostty", "konsole"]
                 .iter()
                 .any(|t| self.version_lower().starts_with(t))
+    }
+
+    /// How to scroll the images on the screen. Lines take them along in
+    /// iTerm2 and WezTerm, which keep them in the text cells, and were seen
+    /// to in xterm. Konsole and kitty leave them behind, and foot (1.16)
+    /// loses its place after a few scrolls.
+    pub fn moves(&self, protocol: Protocol) -> Moves {
+        let is = |names: &[&str]| names.iter().any(|t| self.version_lower().starts_with(t));
+        match protocol {
+            Protocol::Kitty if self.kitty_placeholders() => Moves::Lines,
+            Protocol::Kitty if self.kitty_keeps_covered() => Moves::Place,
+            Protocol::Blocks => Moves::Lines,
+            // tmux doesn't move what went around it
+            _ if self.in_tmux => Moves::None,
+            Protocol::Iterm2 if is(&["iterm2", "wezterm"]) => Moves::Lines,
+            Protocol::Sixel if is(&["xterm("]) => Moves::Lines,
+            _ => Moves::None,
+        }
     }
 
     /// Best protocol for this terminal: Kitty, then iTerm2, Sixel, blocks.
@@ -533,6 +552,19 @@ mod tests {
         for (v, keeps) in [("kitty(0.32.2)", true), ("WezTerm 2024", false)] {
             caps.version = Some(v.into());
             assert_eq!(caps.kitty_keeps_covered(), keeps, "{v}");
+        }
+        // which ones take images along when lines scroll
+        for (v, p, how) in [
+            ("XTerm(390)", Protocol::Sixel, Moves::Lines),
+            ("foot(1.16.2)", Protocol::Sixel, Moves::None),
+            ("Konsole 23.8", Protocol::Sixel, Moves::None),
+            ("Konsole 23.8", Protocol::Kitty, Moves::Place),
+            ("WezTerm 2024", Protocol::Kitty, Moves::None),
+            ("WezTerm 2024", Protocol::Iterm2, Moves::Lines),
+            ("mintty 3.7", Protocol::Iterm2, Moves::None),
+        ] {
+            caps.version = Some(v.into());
+            assert_eq!(caps.moves(p), how, "{v}");
         }
     }
 }

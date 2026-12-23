@@ -710,11 +710,8 @@ impl TabCore {
                     from, origin, data, ..
                 } => {
                     if self.js_wants("message") {
-                        self.js_task(|js| js.message(from, &origin, data));
+                        self.js_task(|js| js.window_message(from, &origin, data));
                     }
-                }
-                Mail::Port { id, data } => {
-                    self.js_task(|js| js.port_message(id, data));
                 }
                 Mail::Navigate {
                     url,

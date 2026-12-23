@@ -21,6 +21,7 @@ use kelp::module::ModuleId;
 use kelp::{Call, ErrKind, JsResult, ObjRef, PropKey, Value, Vm};
 
 use super::{host, natives, Js};
+use crate::page::ModuleFile;
 
 /// Marks the module-map key of an inline module script:
 /// `<document base URL>#inline-module-<node>`.
@@ -76,6 +77,9 @@ pub(crate) struct ModState {
     pub import_map: ImportMap,
     /// Files that failed to load or parse, by URL.
     failed: HashMap<String, ModError>,
+    /// Where files really came from, by URL, if they were redirected:
+    /// relative URLs in them start there.
+    moved: HashMap<String, String>,
     /// Requested and not answered yet.
     in_flight: HashSet<String>,
     /// To be fetched by the tab: (URL, type).
@@ -183,7 +187,7 @@ fn import_base(vm: &mut Vm, referrer: &str) -> String {
             .map(|p| p.base.to_string())
             .unwrap_or_default()
     } else {
-        referrer.to_string()
+        host(vm).modules.address(referrer)
     }
 }
 
@@ -212,11 +216,11 @@ pub(crate) fn dynamic_import_hook(vm: &mut Vm, spec: &str, referrer: &str, promi
 /// document base) and `resolve`.
 pub(crate) fn import_meta_hook(vm: &mut Vm, meta: ObjRef, key: &str) {
     let url = match key.find(INLINE) {
-        Some(i) => &key[..i],
-        None => key,
+        Some(i) => key[..i].to_string(),
+        None => host(vm).modules.address(key),
     };
     if let Some(h) = host(vm).modules.meta_hook {
-        let args = [Value::Obj(meta), Value::str(url), Value::str(key)];
+        let args = [Value::Obj(meta), Value::str(&url), Value::str(&url)];
         let _ = vm.call(&Value::Obj(h), Value::Undefined, &args);
     }
 }
@@ -248,6 +252,11 @@ impl ModState {
         self.dirty
     }
 
+    /// The final address of the module known as `url`.
+    pub fn address(&self, url: &str) -> String {
+        self.moved.get(url).map_or(url, |to| to).to_string()
+    }
+
     fn request(&mut self, url: &str, kind: &str) {
         if self.in_flight.insert(url.to_string()) {
             self.to_fetch.push((url.to_string(), kind.to_string()));
@@ -266,6 +275,12 @@ fn error_message(e: &ModError) -> (ErrKind, String) {
             m.strip_prefix("SyntaxError: ").unwrap_or(m).to_string(),
         ),
         ModError::Resolve(m) => (ErrKind::Type, m.clone()),
+    }
+}
+
+impl std::fmt::Display for ModError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&error_message(self).1)
     }
 }
 
@@ -429,6 +444,7 @@ impl Js {
         let mut waiting = false;
         while let Some(m) = stack.pop() {
             let base = self.vm.module_url(m).to_string();
+            let base = host(&mut self.vm).modules.address(&base);
             for req in self.vm.module_requests(m) {
                 let url = match resolve(
                     &host(&mut self.vm).modules.import_map,
@@ -462,14 +478,18 @@ impl Js {
     /// Compile module files that arrived (URL, type, text or failure),
     /// then move every waiting graph forward: settled module scripts wait
     /// for the tab, settled dynamic imports are evaluated now.
-    pub fn modules_pump(&mut self, arrived: Vec<(String, String, Result<String, String>)>) {
+    pub fn modules_pump(&mut self, arrived: Vec<ModuleFile>) {
         for (url, kind, r) in arrived {
             host(&mut self.vm).modules.in_flight.remove(&url);
             if self.vm.module_by_url(&url).is_some() {
                 continue;
             }
             let err = match r {
-                Ok(text) => {
+                Ok((text, address)) => {
+                    if address != url {
+                        let m = &mut host(&mut self.vm).modules;
+                        m.moved.insert(url.clone(), address);
+                    }
                     let c = if kind == "json" {
                         self.vm.module_json(&text, &url)
                     } else {

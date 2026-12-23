@@ -18,8 +18,8 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/tab/scripting.rs` | the JavaScript side of a tab: `js_task` (lend the page to the VM, contain panics, apply the actions scripts queued), the script pipeline (parser-blocking/defer/async/inserted scripts, `DOMContentLoaded`/`load`), timers, animation frames |
 | `src/tab/frames.rs` | the frames of a page, each a `TabCore` of its own: loading, size and place, drawing, input, focus, messages, find and hints |
 | `src/tab/asking.rs`, `src/js/asking.rs`, `src/js/asking.js` | questions to the user: script dialogs, permissions, files, sign-in (see below); the script part is set up when a page first uses it |
-| `src/frame.rs` | `Tree`, what the windows of a tab know of each other: origins, policies, names, who may navigate whom, messages, message ports, clicks, and the limits on all of it |
-| `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; its Content-Security-Policy (header and `<meta>`; not `style=` attributes, `media-src`, `worker-src`, Trusted Types or reports), `integrity`, and `X-Frame-Options` |
+| `src/frame.rs` | `Tree`, what the windows of a tab know of each other: origins, policies, names, who may navigate whom, messages, clicks, and the limits on all of it |
+| `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; its Content-Security-Policy (header and `<meta>`; not `style=` attributes, `media-src`, Trusted Types or reports), `integrity`, and `X-Frame-Options` |
 | `src/textruns.rs` | text mode (terminals without graphics): the cell-grid fonts, the runs of the last paint, room between table cells |
 | `src/anim.rs` | animated GIF/WebP: frame budget, loop counts, per-URL `Player`s, `FrameClock` |
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |
@@ -41,7 +41,15 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/images.rs` | `<img>` beyond showing it: `crossorigin` requests, images outside the document (`new Image()`), `load`/`error` events, which images a canvas may read |
 | `src/js/streams.js` | the Streams Standard and the text codec streams, set up when a page first uses them |
 | `src/js/crypto.js` | `crypto.getRandomValues` and `crypto.randomUUID` |
-| `src/js/frames.rs`, `src/js/frames.js` | `postMessage`, `MessageChannel`, `structuredClone`, and the `window` of another frame; compiled together with `dom.js` |
+| `src/js/clone.rs` | structured clone: a value as a flat list of nodes that can go to another realm or thread, and transfers |
+| `src/js/messaging.rs` | message ports: the channels behind `MessageChannel`, `BroadcastChannel` and workers, and the queue of ports with messages to deliver |
+| `src/js/messaging.js` | `structuredClone`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and receiving messages |
+| `src/js/sockets.rs` | a page's WebSocket connections: one thread each, and the queue of what they received |
+| `src/js/worker.rs` | dedicated workers: a thread with a VM each, its event loop, and what its owner hears of it |
+| `src/js/worker.js` | `Worker`, and the globals of a worker |
+| `src/js/websocket.js` | `WebSocket`, `CloseEvent` |
+| `src/js/eventsource.js` | `EventSource`, over the requests of `net.js` |
+| `src/js/frames.rs`, `src/js/frames.js` | the `window` of another frame and messages to it; compiled together with `dom.js` |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
 | `src/idb.rs` | the IndexedDB store: databases per origin, ordered keys, indexes, undo on abort, the 50 MiB quota, one file per origin |
@@ -49,6 +57,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/tests.rs`, `src/tests/components.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
 | `src/tests/asking.rs` | questions to the user, and that pages can't answer, repeat or fake them |
+| `src/tests/messaging.rs`, `src/tests/sockets.rs`, `src/tests/workers.rs` | tests of message ports and structured clone; of `WebSocket` and `EventSource`; of workers |
 | `src/tests/frames.rs` | tests of frames: two loopback servers are two sites (`127.0.0.1` and `localhost`) |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
@@ -74,6 +83,12 @@ containment.
   text codecs; `blob:` URLs, `<a download>`;
 - the Streams Standard (byte streams included); `crypto.getRandomValues`
   and `randomUUID`;
+- `structuredClone` with transfers, `MessageChannel`, `BroadcastChannel`
+  (between tabs of one origin), `window.postMessage`;
+- `WebSocket` (cookies go only to hosts of the page's own site) and
+  `EventSource`;
+- dedicated workers, classic and module (no `SharedWorker`; credentials
+  "include" doesn't reach a module worker's cross-origin imports);
 - `localStorage` (persistent, shared by tabs, `storage` events) and
   `sessionStorage`; `MutationObserver`; `matchMedia` change events;
   unhandled-rejection reporting;
@@ -189,6 +204,9 @@ like every node, so scripts that make many should reuse them or use
 | script requests at once per page | 64; more wait, and beyond 1024 they fail (cs-net limits the connections to one server) | `js/requests.rs` |
 | a response body the script isn't reading | 1 MiB is read ahead | `js/requests.rs` `READ_AHEAD` |
 | `<a download>` at once | 10 | `tab.rs` `MAX_DOWNLOADS` |
+| WebSockets per page | 100; messages up to 64 MiB; 1 MiB is read ahead of the script | `js/sockets.rs` |
+| workers | 32 per page (or worker) and 128 in all; 512 MiB each; no time limit, as they don't block the page | `js/worker.rs` |
+| message ports per page | 10,000; waiting messages count as the page's memory | `js/messaging.rs` `MAX_PORTS` |
 | a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |
 | `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |
 | IndexedDB per origin | 50 MiB, 64 databases | `idb.rs` `QUOTA`, `MAX_DATABASES` |
@@ -198,7 +216,7 @@ like every node, so scripts that make many should reuse them or use
 | a canvas string | 65,536 characters | `js/canvas/text.rs` `MAX_CHARS` |
 | files a page is given at once | 64 MiB, 10,000 files | `tab/asking.rs` |
 | frames | 8 deep, 100 a tab, none when less than 16 MiB of memory is left | `frame.rs` `MAX_DEPTH`, `MAX_FRAMES`, `ROOM` |
-| messages waiting in a tab / message ports | 10,000 and 64 MiB / 100,000 | `frame.rs` `MAX_MAIL`, `MAX_PORTS` |
+| messages between frames waiting in a tab | 10,000 and 64 MiB | `frame.rs` `MAX_MAIL`, `MAX_MAIL_BYTES` |
 
 Every response is also bounded by cs-net (256 MiB), and the parsers and
 decoders below have their own limits (see their READMEs).

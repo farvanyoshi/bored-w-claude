@@ -725,6 +725,10 @@ impl DocInit {
     }
 }
 
+/// A module file: URL, type, and its text and final address (redirects may
+/// lead elsewhere) or why there is none.
+pub(crate) type ModuleFile = (String, String, Result<(String, String), String>);
+
 pub(crate) struct Page {
     pub url: Url,
     pub base: Url,
@@ -812,9 +816,13 @@ pub(crate) struct Page {
     pub deferred: VecDeque<NodeId>,
     /// `async` and script-inserted external scripts, run when loaded.
     pub async_scripts: Vec<NodeId>,
-    /// Module files that arrived (or failed): (URL, type, text or reason),
-    /// waiting for `Js::modules_pump`.
-    pub module_src: Vec<(String, String, Result<String, String>)>,
+    /// Module files that arrived (or failed), waiting for
+    /// `Js::modules_pump`.
+    pub module_src: Vec<ModuleFile>,
+    /// Do cookies go with requests for module files (of this origin)?
+    pub module_cookies: bool,
+    /// In a worker that runs a module: its address, as asked for.
+    pub worker_script: Option<String>,
     pub dcl_fired: bool,
     pub load_fired: bool,
     /// Scripts that a script inserted, not the parser.
@@ -1095,6 +1103,8 @@ impl Page {
             deferred: VecDeque::new(),
             async_scripts: Vec::new(),
             module_src: Vec::new(),
+            module_cookies: true,
+            worker_script: None,
             dcl_fired: !scripting,
             load_fired: !scripting,
             inserted: HashSet::new(),
@@ -1193,6 +1203,12 @@ impl Page {
             Res::Image(_) => (Use::Image, None),
             Res::Font(_) => (Use::Font, None),
             Res::Module(url, _) => {
+                if self.is_worker_script(url) {
+                    return match cors::same_origin(&self.origin, &r.url) || !r.redirected {
+                        true => Ok(()),
+                        false => Err(format!("it was redirected to {}", r.url)),
+                    };
+                }
                 if let Some(want) = self.integrity.get(url) {
                     cors::integrity(want, r)?;
                 }
@@ -1244,11 +1260,14 @@ impl Page {
     pub fn fetch_module(&mut self, fetcher: &Fetcher, url: String, kind: String) -> Option<String> {
         let req = Url::parse(&url).map_err(|e| e.to_string()).and_then(|u| {
             let u = self.upgraded(u, Use::Script);
-            self.csp.allows_import(&self.origin, &u, false)?;
+            if !self.is_worker_script(&url) {
+                self.csp.allows_import(&self.origin, &u, false)?;
+            }
             cors::module_request(&self.origin, &u, &kind)
         });
         match req {
-            Ok(r) => {
+            Ok(mut r) => {
+                r.with_cookies = self.module_cookies;
                 self.submit(fetcher, r, Res::Module(url, kind));
                 None
             }
@@ -1258,6 +1277,12 @@ impl Page {
                 Some(warn)
             }
         }
+    }
+
+    /// Is `url` the module that a worker runs? Whoever made the worker was
+    /// asked if it may, and its response brings the policy for the rest.
+    fn is_worker_script(&self, url: &str) -> bool {
+        self.worker_script.as_deref() == Some(url)
     }
 
     /// Change the document's address without loading anything
@@ -1655,6 +1680,9 @@ impl Page {
         fetcher: &Fetcher,
         decoder: &Decoder,
     ) -> Option<String> {
+        if let Some(Res::Module(..)) = self.reqs.get(&id) {
+            return self.on_module((id, result));
+        }
         let res = self.reqs.remove(&id)?;
         self.done += 1;
         let result = result.and_then(|r| {
@@ -1693,16 +1721,7 @@ impl Page {
                 };
                 self.script_src.insert(n, r);
             }
-            Res::Module(url, kind) => {
-                let r = match result {
-                    Ok(resp) => cors::module_response(&self.origin, &resp, &kind),
-                    Err(e) => Err(e.message),
-                };
-                if let (Err(why), None) = (&r, &warn) {
-                    warn = Some(format!("Failed to load module script {url}: {why}"));
-                }
-                self.module_src.push((url, kind, r));
-            }
+            Res::Module(..) => {} // see on_module
             Res::Sheet(i) => {
                 let css = match result {
                     Ok(r) if r.ok() => Some(cs_net::charset::decode(
@@ -1766,6 +1785,29 @@ impl Page {
                 }
             },
         }
+        warn
+    }
+
+    /// Handle a finished request for a module file, like [`Page::on_fetch`].
+    pub fn on_module(&mut self, (id, result): FetchResult) -> Option<String> {
+        let Some(Res::Module(url, kind)) = self.reqs.remove(&id) else {
+            return None;
+        };
+        self.done += 1;
+        let res = Res::Module(url.clone(), kind.clone());
+        let r = result.map_err(|e| e.message).and_then(|resp| {
+            self.accepts(&res, &resp)?;
+            let text = cors::module_response(&self.origin, &resp, &kind)?;
+            if self.is_worker_script(&url) && resp.url.scheme.starts_with("http") {
+                self.csp = Csp::from_headers(&resp.headers);
+                self.origin.space = resp.space;
+            }
+            let moved = resp.redirected.then(|| resp.url.to_string());
+            Ok((text, moved.unwrap_or_else(|| url.clone())))
+        });
+        let warn = r.as_ref().err();
+        let warn = warn.map(|why| format!("Failed to load module script {url}: {why}"));
+        self.module_src.push((url, kind, r));
         warn
     }
 

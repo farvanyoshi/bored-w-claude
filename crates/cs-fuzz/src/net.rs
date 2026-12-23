@@ -152,6 +152,107 @@ pub fn run_h2(d: &[u8]) -> Result<(), String> {
     bad
 }
 
+// ------------------------------------------------------------ WebSocket
+
+pub fn gen_ws(rng: &mut Rng) -> Vec<u8> {
+    let mut d = Vec::new();
+    for _ in 0..rng.range(1, 10) {
+        let kind = *rng.pick(&[1u8, 1, 2, 0, 0, 8, 9, 10, 3, 15]);
+        let flags = *rng.pick(&[0x80u8, 0x80, 0x80, 0, 0, 0x40, 0xf0]);
+        d.push(flags | kind);
+        let payload = match kind {
+            8 => {
+                let mut p = (*rng.pick(&[1000u16, 1005, 1006, 3000, 999, 65535]))
+                    .to_be_bytes()
+                    .to_vec();
+                p.extend(*rng.pick(&[&b"bye"[..], b"", b"\xff\xfe"]));
+                p.truncate(*rng.pick(&[0, 1, 2, 9]));
+                p
+            }
+            _ => {
+                let text = *rng.pick(&["x", "\u{e9}", "\u{1F600}", "\0"]);
+                let mut p = text.repeat(rng.small() * 40).into_bytes();
+                p.truncate(rng.range(0, 1 + p.len()));
+                p
+            }
+        };
+        let claimed = match rng.chance(1, 8) {
+            true => *rng.pick(&[0, 1 << 16, 1 << 40, u64::MAX, 1 << 63]),
+            false => payload.len() as u64,
+        };
+        let masked = if rng.chance(1, 12) { 0x80 } else { 0 };
+        match claimed {
+            n @ 0..=125 if !rng.chance(1, 12) => d.push(masked | n as u8),
+            n @ 0..=0xffff if !rng.chance(1, 12) => {
+                d.push(masked | 126);
+                d.extend((n as u16).to_be_bytes());
+            }
+            n => {
+                d.push(masked | 127);
+                d.extend(n.to_be_bytes());
+            }
+        }
+        d.extend(payload);
+    }
+    if rng.chance(1, 4) {
+        mutate(&mut d, rng, &[b"\x81\x7f", b"\x00\x80", b"\x88\x02"], &[]);
+    }
+    d
+}
+
+/// A server that shakes hands and then sends the input.
+pub fn run_ws(d: &[u8]) -> Result<(), String> {
+    use cs_net::ws::{accept, Handshake, Message};
+    const MAX: usize = 4096;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("io: {e}"))?;
+    let addr = listener.local_addr().map_err(|e| format!("io: {e}"))?;
+    let body = d.to_vec();
+    let server = std::thread::spawn(move || {
+        let Ok((mut s, _)) = listener.accept() else {
+            return;
+        };
+        let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+        let (mut head, mut buf) = (Vec::new(), [0u8; 4096]);
+        while !head.ends_with(b"\r\n\r\n") {
+            match s.read(&mut buf) {
+                Ok(n) if n > 0 => head.extend(&buf[..n]),
+                _ => return,
+            }
+        }
+        let head = String::from_utf8_lossy(&head);
+        let key = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Sec-WebSocket-Key: "));
+        let _ = write!(s, "HTTP/1.1 101 OK\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept(key.unwrap_or("")));
+        let _ = s.write_all(&body);
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        while s.read(&mut buf).is_ok_and(|n| n > 0) {}
+    });
+    let url = Url::parse(&format!("ws://{addr}/")).expect("url");
+    let ask = Handshake {
+        request: &Request::get(url),
+        protocols: &[],
+        max_message: MAX,
+        fits: |_| true,
+    };
+    let result = match Client::new().websocket(&ask, &Default::default()) {
+        Err(e) => Err(format!("no connection: {}", e.message)),
+        Ok(mut o) => loop {
+            match o.incoming.next() {
+                Ok(Message::Text(s)) if s.len() > MAX => break Err("a text too long".into()),
+                Ok(Message::Binary(b)) if b.len() > MAX => break Err("too many bytes".into()),
+                Ok(_) => {}
+                Err(c) if c.clean && c.error.is_some() => {
+                    break Err("a clean end with an error".into())
+                }
+                Err(_) => break Ok(()),
+            }
+        },
+    };
+    let _ = server.join();
+    result
+}
+
 pub fn gen_hpack(rng: &mut Rng) -> Vec<u8> {
     let mut d = Vec::new();
     for _ in 0..rng.range(1, 4) {
@@ -253,7 +354,7 @@ pub fn run_text(d: &[u8]) -> Result<(), String> {
         redirected: false,
         space: Space::Public,
     };
-    for name in [download::name_for(&r), download::safe_name(&s)] {
+    for name in [download::name_for(&r, &s), download::safe_name(&s)] {
         let bad = name.is_empty()
             || name.starts_with('.')
             || name.len() > 255
@@ -418,6 +519,7 @@ pub fn run_screen(d: &[u8]) -> Result<(), String> {
         tmux: None,
         kitty_placeholders: false,
         kitty_keeps_covered: false,
+        moves: cs_term::render::Moves::Lines,
     };
     let view = cs_api::Rect::new(0, 0, 160, 64);
     let frame = cs_api::Frame::new(160, 64);

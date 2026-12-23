@@ -37,10 +37,10 @@ const BUDGETS: &[(&str, &str, f64)] = &[
     ("scroll/sixel", "ms", 100.0),
     ("scroll/iterm2", "ms", 80.0),
     ("scroll/blocks", "ms", 60.0),
-    ("scroll-bytes/kitty", "KiB", 250.0),
-    ("scroll-bytes/sixel", "KiB", 580.0),
-    ("scroll-bytes/iterm2", "KiB", 290.0),
-    ("scroll-bytes/blocks", "KiB", 13.0),
+    ("scroll-bytes/kitty", "KiB", 45.0),
+    ("scroll-bytes/sixel", "KiB", 120.0),
+    ("scroll-bytes/iterm2", "KiB", 50.0),
+    ("scroll-bytes/blocks", "KiB", 3.0),
     // nothing going on
     ("idle-cpu", "ms/s", 3.0),
     ("idle-wakeups", "/s", 5.0),
@@ -64,6 +64,7 @@ const KITTY_TILE: &[u8] = b"\x1b_Ga=T";
 struct Term {
     master: std::fs::File,
     child: Child,
+    protocol: String,
     started: Instant,
     last: Duration,
     raw: Vec<u8>,
@@ -122,6 +123,7 @@ impl Term {
         Term {
             master: unsafe { std::fs::File::from_raw_fd(master) },
             child,
+            protocol: protocol.into(),
             started,
             last: Duration::ZERO,
             raw: Vec::new(),
@@ -152,9 +154,13 @@ impl Term {
         }
         if !self.answered && find(&self.raw, b"\x1b[c").is_some() {
             self.answered = true;
-            self.send(
-                b"\x1bP>|budget\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c",
-            );
+            let name = match self.protocol.as_str() {
+                "kitty" => "kitty(0.40.0)",
+                "iterm2" => "iTerm2 3.5.0",
+                _ => "XTerm(390)",
+            };
+            self.send(format!("\x1bP>|{name}\x1b\\").as_bytes());
+            self.send(b"\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c");
         }
         any
     }

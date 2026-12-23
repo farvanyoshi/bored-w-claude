@@ -4,7 +4,7 @@
 //! (CONNECT tunnels and absolute-form requests), plus `data:`, `blob:`, `file:` and
 //! `about:` URLs so callers can load any resource the same way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -185,7 +185,7 @@ impl Request {
     }
 
     /// Which cookies go along to the request's current URL.
-    fn access(&self) -> Access {
+    pub(crate) fn access(&self) -> Access {
         match &self.first_party {
             Some(f) if site(&self.url).as_ref() != Some(f) => match self.navigation {
                 true if matches!(self.method.as_str(), "GET" | "HEAD") => Access::Link,
@@ -197,7 +197,7 @@ impl Request {
     }
 
     /// Which cookies the answer may set: all, once it is the user's page.
-    fn access_to_set(&self) -> Access {
+    pub(crate) fn access_to_set(&self) -> Access {
         match self.access() {
             Access::CrossSite => Access::CrossSite,
             _ => Access::SameSite,
@@ -610,6 +610,8 @@ pub struct Client {
     pub h2_cleartext: bool,
     /// What `blob:` URLs stand for.
     pub blobs: Blobs,
+    /// Servers a WebSocket handshake is under way with.
+    pub(crate) ws_turns: (Mutex<HashSet<String>>, Condvar),
 }
 
 pub const DEFAULT_USER_AGENT: &str =
@@ -637,6 +639,7 @@ impl Client {
             names: HashMap::new(),
             h2_cleartext: false,
             blobs: Blobs::default(),
+            ws_turns: Default::default(),
         }
     }
 
@@ -740,13 +743,12 @@ impl Client {
         }
     }
 
-    /// A connection to the server of `url`, its TLS handshake done; `h2`
-    /// offers HTTP/2.
+    /// A connection to the server of `url`, its TLS handshake done.
     #[allow(clippy::type_complexity)]
-    fn dial(
+    pub(crate) fn dial(
         &self,
         url: &Url,
-        h2: bool,
+        to: Purpose,
         from: Option<Space>,
     ) -> Result<(TcpStream, Option<rustls::ClientConnection>, Space), NetError> {
         let host = url.host_str().trim_matches(['[', ']']).to_string();
@@ -754,8 +756,10 @@ impl Client {
         let proxy = self.proxy.for_url(&url.scheme, url.host_str());
         let named = Space::of_host(url.host_str()).unwrap_or_default();
         let (mut tcp, space) = match proxy {
-            Some((p, true)) => (self.tunnel(p, &host, port)?, named),
-            Some((p, false)) => (self.tcp(&p.host, p.port, None)?.0, named),
+            Some((p, tunnel)) if tunnel || to == Purpose::WebSocket => {
+                (self.tunnel(p, &host, port)?, named)
+            }
+            Some((p, _)) => (self.tcp(&p.host, p.port, None)?.0, named),
             None => self.tcp(&host, port, from)?,
         };
         let mut tls = None;
@@ -764,7 +768,7 @@ impl Client {
                 NetError::new(ErrorKind::Tls, format!("invalid TLS server name {host}"))
             })?;
             let mut config = self.tls.clone().unwrap_or_else(crate::tls::client_config);
-            if !h2 {
+            if to != Purpose::Any {
                 Arc::make_mut(&mut config).alpn_protocols = vec![b"http/1.1".to_vec()];
             }
             let mut conn = rustls::ClientConnection::new(config, name)
@@ -791,7 +795,8 @@ impl Client {
         h2: bool,
         from: Option<Space>,
     ) -> Result<Link, NetError> {
-        let (tcp, tls, space) = self.dial(url, h2, from)?;
+        let to = if h2 { Purpose::Any } else { Purpose::Http1 };
+        let (tcp, tls, space) = self.dial(url, to, from)?;
         let speaks_h2 = match &tls {
             Some(t) => t.alpn_protocol() == Some(b"h2"),
             None => self.h2_cleartext,
@@ -1010,14 +1015,7 @@ impl Client {
         patience: Duration,
     ) -> Result<Begun, NetError> {
         let mut headers = self.request_headers(req);
-        if let Some(space) = Space::of_host(req.url.host_str()) {
-            may_reach(req.from, space, req.url.host_str())?;
-        }
-        let port = req.url.port_or_default().unwrap_or(0);
-        if blocked_port(port) {
-            let why = format!("{}: port {port} is not for web pages", req.url.host_str());
-            return Err(NetError::new(ErrorKind::Blocked, why));
-        }
+        may_ask(req)?;
         let stored = |e: &cache::Entry, headers: Headers, space| {
             may_reach(req.from, space, req.url.host_str())?;
             let (status, status_text) = (e.status, e.status_text.clone());
@@ -1314,31 +1312,10 @@ impl Client {
         req: &Request,
     ) -> Result<(Head, Framed), NetError> {
         let mut interim = 0;
-        let (status, status_text, version11, headers) = loop {
+        let (head, version11) = loop {
             let head = conn.read_head()?;
-            let text = String::from_utf8_lossy(&head);
-            let mut lines = text.split("\r\n");
-            let status_line = lines.next().unwrap_or("");
-            let mut parts = status_line.splitn(3, ' ');
-            let version = parts.next().unwrap_or("");
-            if !version.starts_with("HTTP/") {
-                return Err(NetError::new(
-                    ErrorKind::Protocol,
-                    format!("bad status line: {status_line}"),
-                ));
-            }
-            let status: u16 = parts
-                .next()
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(|| NetError::new(ErrorKind::Protocol, "bad status code"))?;
-            let reason = parts.next().unwrap_or("").to_string();
-            let mut headers = Headers::default();
-            for l in lines {
-                if let Some((k, v)) = l.split_once(':') {
-                    headers.0.push((k.trim().to_string(), v.trim().to_string()));
-                }
-            }
-            if (100..200).contains(&status) && status != 101 {
+            let (head, version11) = parse_head(&head, conn.space)?;
+            if (100..200).contains(&head.status) && head.status != 101 {
                 // 100 Continue, 103 Early Hints; a server could send them
                 // for ever
                 interim += 1;
@@ -1350,17 +1327,45 @@ impl Client {
                 }
                 continue;
             }
-            break (status, reason, version == "HTTP/1.1", headers);
+            break (head, version11);
         };
-        let framed = Framed::new(req, status, &headers, version11);
-        let head = Head {
-            status,
-            status_text,
-            headers,
-            space: conn.space,
-        };
+        let framed = Framed::new(req, head.status, &head.headers, version11);
         Ok((head, framed))
     }
+}
+
+/// The head of an HTTP/1 response that came from `space`, and whether that is version 1.1.
+pub(crate) fn parse_head(head: &[u8], space: Space) -> Result<(Head, bool), NetError> {
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let mut parts = status_line.splitn(3, ' ');
+    let version = parts.next().unwrap_or("");
+    if !version.starts_with("HTTP/") {
+        return Err(NetError::new(
+            ErrorKind::Protocol,
+            format!("bad status line: {status_line}"),
+        ));
+    }
+    let status: u16 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| NetError::new(ErrorKind::Protocol, "bad status code"))?;
+    let status_text = parts.next().unwrap_or("").to_string();
+    let mut headers = Headers::default();
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            headers.0.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    let version11 = version == "HTTP/1.1";
+    let head = Head {
+        status,
+        status_text,
+        headers,
+        space,
+    };
+    Ok((head, version11))
 }
 
 impl Drop for Client {
@@ -1386,6 +1391,21 @@ fn may_reach(from: Option<Space>, space: Space, host: &str) -> Result<(), NetErr
     }
 }
 
+/// Is the request's address one that such a request may go to, as far as it
+/// tells?
+pub(crate) fn may_ask(req: &Request) -> Result<(), NetError> {
+    let host = req.url.host_str();
+    if let Some(space) = Space::of_host(host) {
+        may_reach(req.from, space, host)?;
+    }
+    let port = req.url.port_or_default().unwrap_or(0);
+    if blocked_port(port) {
+        let why = format!("{host}: port {port} is not for web pages");
+        return Err(NetError::new(ErrorKind::Blocked, why));
+    }
+    Ok(())
+}
+
 /// How a request uses the cache: as asked, unless its method or headers
 /// have no use for it.
 fn cache_mode(req: &Request) -> CacheMode {
@@ -1408,8 +1428,18 @@ fn cache_mode(req: &Request) -> CacheMode {
     req.cache
 }
 
+/// What a new connection is for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Purpose {
+    /// Requests, over HTTP/2 if the server speaks it.
+    Any,
+    Http1,
+    /// Goes through any proxy as a tunnel.
+    WebSocket,
+}
+
 /// `host[:port]`, without a scheme's usual port.
-fn authority(url: &Url) -> String {
+pub(crate) fn authority(url: &Url) -> String {
     match url.port {
         Some(p) => format!("{}:{p}", url.host_str()),
         None => url.host_str().to_string(),

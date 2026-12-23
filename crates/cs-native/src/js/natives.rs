@@ -5,7 +5,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 
-use cs_css::style::{ComputedStyle, LineHeight};
+use cs_css::style::{ComputedStyle, LineHeight, Position};
 use cs_css::values::{CColor, Color, Lp, LpAuto};
 use cs_dom::{Document, Namespace, NodeData, NodeId, ROOT};
 use cs_net::cookies::Access;
@@ -476,6 +476,33 @@ fn n_kids(vm: &mut Vm, c: &Call) -> JsResult {
         d.children(n).collect()
     };
     Ok(wrap_all(vm, kids))
+}
+
+/// `kid(n, tag)`: the first child element (called `tag`, if given), or null.
+fn n_kid(vm: &mut Vm, c: &Call) -> JsResult {
+    let Some(n) = opt_node(vm, &c.arg(0)) else {
+        return Ok(Value::Null);
+    };
+    let tag = match c.arg(1) {
+        Value::Undefined => None,
+        _ => Some(arg_str(vm, c, 1)?),
+    };
+    let d = doc(vm);
+    let named = |k: NodeId| {
+        d.element(k)
+            .is_some_and(|e| Some(e.name.as_str()) == tag.as_deref())
+    };
+    let kid = d.element_children(n).find(|&k| tag.is_none() || named(k));
+    Ok(wrap_opt(vm, kid))
+}
+
+/// `isRootScroller(el)`: is `el` the page's root element or `<body>`?
+fn n_is_root_scroller(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let d = doc(vm);
+    Ok(Value::Bool(
+        d.document_element() == Some(n) || d.body() == Some(n),
+    ))
 }
 
 fn n_text(vm: &mut Vm, c: &Call) -> JsResult {
@@ -1596,6 +1623,66 @@ fn n_box(vm: &mut Vm, c: &Call) -> JsResult {
     })
 }
 
+/// `offsetParent`, for an element with a box and up-to-date style.
+fn offset_parent(p: &Page, n: NodeId) -> Option<NodeId> {
+    let styles = p.styles.as_ref()?;
+    let body = p.doc.body();
+    if Some(n) == body || Some(n) == p.doc.document_element() {
+        return None;
+    }
+    let position = styles.get(n)?.position;
+    p.doc.ancestors(n).find(|&a| {
+        let Some(s) = styles.get(a) else {
+            return false;
+        };
+        let holds = s.transform.is_set();
+        match position {
+            // the viewport holds a fixed box, unless a transform does
+            Position::Fixed => holds,
+            _ if holds || s.position != Position::Static || Some(a) == body => true,
+            Position::Static => ["td", "th", "table"].iter().any(|t| p.doc.is(a, t)),
+            _ => false,
+        }
+    })
+}
+
+fn n_offset_parent(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    flush(vm);
+    let p = page_mut(vm);
+    let (g, layout) = p.geometry();
+    let boxed = g.first(layout, n).is_some();
+    let parent = boxed.then(|| offset_parent(p, n)).flatten();
+    Ok(wrap_opt(vm, parent))
+}
+
+/// `offset(el)`: `[offsetLeft, offsetTop]`.
+fn n_offset(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    flush(vm);
+    let p = page_mut(vm);
+    let from = offset_parent(p, n);
+    // a static body is not where its content's offsets start: the page is
+    let from = from.filter(|&f| {
+        let s = p.styles.as_ref().and_then(|s| s.get(f));
+        Some(f) != p.doc.body()
+            || s.is_some_and(|s| s.position != Position::Static || s.transform.is_set())
+    });
+    let is_body = p.doc.body() == Some(n);
+    let (g, layout) = p.geometry();
+    let at = match g.first(layout, n) {
+        Some(f) if !is_body => {
+            let o = from
+                .and_then(|p| g.first(layout, p))
+                .map(|p| p.padding_box());
+            let (x, y) = o.map_or((0.0, 0.0), |b| (b.x, b.y));
+            [(f.rect.x - x) as f64, (f.rect.y - y) as f64]
+        }
+        _ => [0.0; 2],
+    };
+    Ok(nums(vm, &at))
+}
+
 /// `[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY, docW, docH]`
 fn n_viewport(vm: &mut Vm, _c: &Call) -> JsResult {
     flush(vm);
@@ -1948,6 +2035,14 @@ fn n_set_title(vm: &mut Vm, c: &Call) -> JsResult {
 
 fn n_url(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(s(&page_mut(vm).url.to_string()))
+}
+
+/// `sameOrigin(url)`: is it of this page's origin?
+fn n_same_origin(vm: &mut Vm, c: &Call) -> JsResult {
+    let u = arg_str(vm, c, 0)?;
+    let page = &page_mut(vm).origin;
+    let same = cs_net::Url::parse(&u).is_ok_and(|u| crate::cors::same_origin(page, &u));
+    Ok(Value::Bool(same))
 }
 
 fn n_base(vm: &mut Vm, _c: &Call) -> JsResult {
@@ -2463,6 +2558,10 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("intersect", 4, geometry::n_intersect),
         ("rects", 1, n_rects),
         ("box", 1, n_box),
+        ("offset", 1, n_offset),
+        ("offsetParent", 1, n_offset_parent),
+        ("kid", 2, n_kid),
+        ("isRootScroller", 1, n_is_root_scroller),
         ("viewport", 0, n_viewport),
         ("scrollTo", 2, n_scroll_to),
         ("elScroll", 1, n_el_scroll),
@@ -2521,6 +2620,24 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("blobRevoke", 1, super::net::n_blob_revoke),
         ("randomBytes", 1, super::net::n_random_bytes),
         ("decodeChunk", 5, super::net::n_decode_chunk),
+        ("cloneHooks", 2, super::messaging::n_clone_hooks),
+        ("structuredClone", 2, super::messaging::n_clone),
+        ("portPair", 0, super::messaging::n_port_pair),
+        ("portPost", 3, super::messaging::n_port_post),
+        ("portStart", 1, super::messaging::n_port_start),
+        ("portClose", 1, super::messaging::n_port_close),
+        ("broadcastOpen", 1, super::messaging::n_broadcast_open),
+        ("broadcastPost", 3, super::messaging::n_broadcast_post),
+        ("sameOrigin", 1, n_same_origin),
+        ("workerStart", 4, super::worker::n_start),
+        ("workerStop", 1, super::worker::n_stop),
+        ("workerClose", 0, super::worker::n_close),
+        ("workerError", 4, super::worker::n_error),
+        ("importScript", 1, super::worker::n_import_script),
+        ("socketOpen", 2, super::sockets::n_open),
+        ("socketSend", 2, super::sockets::n_send),
+        ("socketWritten", 1, super::sockets::n_written),
+        ("socketClose", 3, super::sockets::n_close),
         ("fetchCancel", 1, super::net::n_fetch_cancel),
         ("fetchSync", 1, super::net::n_fetch_sync),
         ("formEntries", 2, super::net::n_form_entries),

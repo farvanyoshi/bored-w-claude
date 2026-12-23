@@ -165,6 +165,7 @@ impl Session {
                 .then_some(self.caps.tmux.origin),
             kitty_placeholders: self.protocol == Protocol::Kitty && self.caps.kitty_placeholders(),
             kitty_keeps_covered: self.caps.kitty_keeps_covered(),
+            moves: self.caps.moves(self.protocol),
         }
     }
 
