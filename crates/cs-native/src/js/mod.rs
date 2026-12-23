@@ -84,6 +84,19 @@ thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
 }
 
+/// The message for a task that was terminated with `error`: also where it
+/// was, innermost function first.
+fn stopped(what: &str, error: &str) -> String {
+    if error.contains("Out of memory") {
+        return format!("{what} was stopped: {}", cs_mem::OOM);
+    }
+    let took = task_budget().as_secs_f64();
+    let at = error.split_once('\n').map_or("", |(_, at)| at);
+    let at = at.lines().take(12).map(|l| format!("\n{l}"));
+    let at: String = at.collect();
+    format!("{what} was stopped after {took:.1} s: it ran too long{at}")
+}
+
 fn task_budget() -> Duration {
     BUDGET.with(|b| b.get())
 }
@@ -580,15 +593,8 @@ impl Js {
     fn report(&mut self, e: &Value, what: &str) {
         if self.vm.terminating {
             self.vm.terminating = false;
-            let msg = if self.vm.error_text(e).contains("Out of memory") {
-                format!("{what} was stopped: {}", cs_mem::OOM)
-            } else {
-                format!(
-                    "{what} was stopped after {:.1} s: it ran too long",
-                    task_budget().as_secs_f64()
-                )
-            };
-            self.log(LogLevel::Error, msg);
+            let e = self.vm.error_text(e);
+            self.log(LogLevel::Error, stopped(what, &e));
             return;
         }
         self.uncaught(e);
@@ -630,15 +636,11 @@ impl Js {
         }
         self.jobs_left = !done;
         if self.vm.terminating {
-            self.jobs_stopped();
+            // an observer or a rejection handler
+            self.vm.terminating = false;
+            self.log(LogLevel::Error, stopped("a callback", ""));
         }
         self.vm.deadline = None;
-    }
-
-    fn jobs_stopped(&mut self) {
-        self.vm.terminating = false;
-        let msg = "promise jobs were stopped: they ran too long";
-        self.log(LogLevel::Error, msg.into());
     }
 
     /// Run promise jobs, each with a task's budget, for one turn. False
@@ -649,13 +651,16 @@ impl Js {
         while !self.vm.jobs.is_empty() && Instant::now() <= limit.0 {
             self.vm.run_jobs_until(Some(limit));
             if self.vm.terminating {
-                self.jobs_stopped();
+                self.vm.terminating = false;
+                let e = self.vm.stopped_job.take().unwrap_or_default();
+                self.log(LogLevel::Error, stopped("promise job", &e));
             }
         }
         self.jobs_took += start.elapsed();
         if !self.vm.jobs.is_empty() && self.jobs_took > task_budget() * JOBS_BUDGETS {
             self.vm.jobs.clear();
-            self.jobs_stopped();
+            let msg = "promise jobs were stopped: they kept adding more";
+            self.log(LogLevel::Error, msg.into());
         }
         // what comes after them has a budget of its own
         self.vm.deadline = Some(Instant::now() + task_budget());

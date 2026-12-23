@@ -374,6 +374,8 @@ pub struct Vm {
     /// cached global object property).
     global_epoch: u16,
     pub jobs: VecDeque<Job>,
+    /// The error of the last job that was terminated.
+    pub stopped_job: Option<String>,
     pub native_depth: u32,
     pub persistent: HashMap<u32, Value>,
     next_persistent: u32,
@@ -512,6 +514,7 @@ impl Vm {
             },
             global_epoch: 1,
             jobs: VecDeque::new(),
+            stopped_job: None,
             native_depth: 0,
             persistent: HashMap::new(),
             next_persistent: 1,
@@ -3980,9 +3983,11 @@ impl Vm {
             self.temp_roots.truncate(mark);
             if let Err(e) = r {
                 if self.terminating {
-                    if limit.is_none() || self.error_text(&e).contains("Out of memory") {
+                    let why = self.error_text(&e);
+                    if limit.is_none() || why.contains("Out of memory") {
                         self.jobs.clear();
                     }
+                    self.stopped_job = Some(why);
                     return;
                 }
                 let msg = self.error_text(&e);
