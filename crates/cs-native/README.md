@@ -22,6 +22,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/textruns.rs` | text mode (terminals without graphics): the cell-grid fonts, the runs of the last paint, room between table cells |
 | `src/anim.rs` | animated GIF/WebP: frame budget, loop counts, per-URL `Player`s, `FrameClock` |
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |
+| `src/stale.rs`, `src/geometry.rs` | which elements to lay out again after a change; where each element's fragments are, for scripts |
 | `src/js/mod.rs` | `Js`: the VM per document, `HostState` (what natives can reach), `Env` (tab facts), `Action` (effects outside the page), task budget, event hooks into dom.js |
 | `src/js/natives.rs` | about 110 Rust primitives that dom.js builds the DOM on (tree, attributes, mutation, queries, layout queries, forms, URL, cookies, timers, storage, requests, …), registered in one table in `natives::install` |
 | `src/js/dom.js` | the DOM and window, self-hosted: Node/Element/Document classes, events and dispatch, forms, `location`/`history`, `URL`, `Storage` (backed by `storage.rs`), `MutationObserver`, `customElements`, `IntersectionObserver`, `ResizeObserver`, …; returns the hooks the tab calls |

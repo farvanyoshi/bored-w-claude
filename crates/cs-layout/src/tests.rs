@@ -7,7 +7,7 @@ use cs_font::FontDb;
 
 use crate::*;
 
-fn db() -> &'static FontDb {
+pub(crate) fn db() -> &'static FontDb {
     // The reference font set, so results do not depend on the machine's
     // other fonts (the numeric checks come from Chromium's references).
     static DB: OnceLock<FontDb> = OnceLock::new();

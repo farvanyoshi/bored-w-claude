@@ -536,7 +536,11 @@ pub(crate) fn layout<'a>(
                 }
             }
         };
+        if off > 0.0 || collapse || c.b.atomic || c.b.is_out_of_flow() {
+            f.memo = 0; // changed here, or `reuse` does not see it is a cell
+        }
         if off > 0.0 {
+            crate::reuse::open(&mut f);
             for ch in &mut f.children {
                 shift(ch, 0.0, off);
             }
@@ -819,6 +823,7 @@ pub(crate) fn collapse_borders(doc: &Document, t: &mut LBox) {
             }
         }
         b.style = Arc::new(s);
+        b.whole = false;
     }
     fn apply(
         b: &mut LBox,
@@ -833,6 +838,7 @@ pub(crate) fn collapse_borders(doc: &Document, t: &mut LBox) {
                 let mut s = (*c.style).clone();
                 s.border_width = [0.0; 4];
                 c.style = Arc::new(s);
+                c.whole = false;
                 apply(c, cells, zero);
             }
         }

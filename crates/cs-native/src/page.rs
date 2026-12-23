@@ -14,7 +14,7 @@ use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::BgImage;
 use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
-use cs_dom::{Document, Namespace, NodeId, ROOT};
+use cs_dom::{Changes, Document, Namespace, NodeId, ROOT};
 use cs_font::ttf::Font;
 use cs_font::FontDb;
 use cs_layout::{ImageState, LayoutResult, Rect};
@@ -27,6 +27,7 @@ use crate::anim::{Animation, Player, FRAME_BUDGET};
 use crate::csp::Csp;
 use crate::geometry::Geometry;
 use crate::origin::{Origin, Sandbox};
+use crate::stale;
 use crate::webfont::{self, WebFonts};
 use crate::Decoder;
 
@@ -638,7 +639,9 @@ pub(crate) struct Page {
     pub text_cell: Option<f32>,
     pub layout: LayoutResult,
     /// `layout` indexed by element, made when first asked for.
-    geometry: Option<Geometry>,
+    geometry: Geometry,
+    /// `geometry` is that of `layout`.
+    geometry_read: bool,
     /// `<link>`s that finished loading (true) or failed, for the tab to
     /// fire their `load` and `error` events.
     pub link_events: Vec<(NodeId, bool)>,
@@ -673,8 +676,18 @@ pub(crate) struct Page {
     pub moves: u64,
     pub rendered: bool,
     pub created: Instant,
+    /// Every style has to be computed again.
     pub style_dirty: bool,
+    /// Styles, or the layout, may be out of date after changes of `doc`.
+    dom_dirty: bool,
+    /// Everything has to be laid out again.
     pub layout_dirty: bool,
+    /// The elements that changed since the last layout; `stale`: enough to
+    /// lay them out again.
+    pub(crate) changed: HashSet<NodeId>,
+    stale: bool,
+    /// The fonts of the last layout.
+    layout_fonts: Option<Arc<FontDb>>,
     pub paint_dirty: bool,
     pub total: usize,
     pub done: usize,
@@ -688,9 +701,7 @@ pub(crate) struct Page {
     pub parse: ParseState,
     pub ready: Ready,
     /// `doc.version` when styles were last computed.
-    pub styled_version: u64,
-    /// `doc.structure` and `doc.empties` then.
-    styled_structure: (u64, u64),
+    styled_version: u64,
     pub synced_version: u64,
     /// Fetched external scripts: source text or the failure.
     pub script_src: HashMap<NodeId, Result<String, String>>,
@@ -919,7 +930,8 @@ impl Page {
             styles: None,
             text_cell: None,
             layout: LayoutResult::empty(),
-            geometry: None,
+            geometry: Geometry::default(),
+            geometry_read: false,
             link_events: Vec::new(),
             linked: HashSet::new(),
             images: HashMap::new(),
@@ -941,7 +953,11 @@ impl Page {
             rendered: false,
             created: Instant::now(),
             style_dirty: true,
+            dom_dirty: false,
             layout_dirty: true,
+            changed: HashSet::new(),
+            stale: false,
+            layout_fonts: None,
             paint_dirty: true,
             total: 0,
             done: 0,
@@ -960,7 +976,6 @@ impl Page {
                 Ready::Complete
             },
             styled_version: 0,
-            styled_structure: (0, 0),
             synced_version: u64::MAX,
             script_src: HashMap::new(),
             deferred: VecDeque::new(),
@@ -979,21 +994,15 @@ impl Page {
         p
     }
 
-    /// The document changed since styles were computed: restyle.
+    /// The document changed since styles were computed: bring them up to
+    /// date.
     pub fn note_dom_changes(&mut self) {
-        if self.doc.version == self.styled_version {
-            return;
-        }
-        let (structure, empties) = self.styled_structure;
-        if self.doc.structure != structure
-            || (self.doc.empties != empties && self.cascade.uses_empty())
-        {
-            self.style_dirty = true;
-        } else {
-            // only text changed: the styles still hold
-            self.styled_version = self.doc.version;
-            self.layout_dirty = true;
-        }
+        self.dom_dirty = self.doc.version != self.styled_version;
+    }
+
+    /// Are the styles out of date?
+    pub fn needs_style(&self) -> bool {
+        self.style_dirty || self.dom_dirty || self.sheets_dirty || self.styles.is_none()
     }
 
     /// May this page use `u` as a script, a style sheet or an image
@@ -1299,7 +1308,7 @@ impl Page {
         }
         self.img_nodes.insert(n, (key.clone(), density));
         self.img_loads.wait(n);
-        self.layout_dirty = true;
+        self.lay_out_again(n);
         if !self.images.contains_key(&key) {
             if self.images.len() >= MAX_IMAGES || !self.may_load(&u) {
                 self.images.insert(key, Img::Failed);
@@ -1525,8 +1534,8 @@ impl Page {
                             Img::Failed
                         }
                     };
+                    self.image_changed(&url);
                     self.images.insert(url, entry);
-                    self.layout_dirty = true;
                 }
                 Ok(r) if r.ok() && !r.body.is_empty() => {
                     let did =
@@ -1536,8 +1545,8 @@ impl Page {
                     self.total += 1;
                 }
                 _ => {
+                    self.image_changed(&url);
                     self.images.insert(url, Img::Failed);
-                    self.layout_dirty = true;
                 }
             },
         }
@@ -1591,14 +1600,14 @@ impl Page {
                 Some(format!("Cannot decode image ({e}): {url}")),
             ),
         };
+        self.image_changed(&url);
         self.images.insert(url, entry);
-        self.layout_dirty = true;
         warn
     }
 
     /// Is the page laid out with every font it asked for?
     pub fn fonts_settled(&self) -> bool {
-        let clean = !self.sheets_dirty && !self.style_dirty && !self.layout_dirty;
+        let clean = !self.needs_style() && !self.needs_layout();
         self.rendered && clean && !self.fonts.loading()
     }
 
@@ -1761,18 +1770,79 @@ impl Page {
 
     /// Recompute styles; queues background images.
     pub fn restyle(&mut self, state: &ElementState, media: &MediaContext, fetcher: &Fetcher) {
+        let mut all = self.style_dirty || self.sheets_dirty;
         if self.sheets_dirty {
             self.rebuild_cascade(media);
             self.sheets_dirty = false;
         }
         self.styled_version = self.doc.version;
-        self.styled_structure = (self.doc.structure, self.doc.empties);
         if self.fonts.take_changed() {
             self.cascade.fonts_changed();
+            self.layout_dirty = true;
+            all = true;
         }
+        let changes = self.doc.take_changes();
+        self.style_dirty = false;
+        self.dom_dirty = false;
         let styling = webfont::Styling::new(self.fonts.current());
-        let mut styles = self.cascade.compute(&self.doc, media, state);
+        let updated = self
+            .styles
+            .as_mut()
+            .filter(|_| !all)
+            .and_then(|s| self.cascade.update(&self.doc, media, state, s, &changes));
+        if let Some(u) = updated {
+            drop(styling);
+            let boxes = !u.changed.is_empty();
+            self.stale_after(&changes, u.changed, true);
+            if boxes {
+                self.want_backgrounds(fetcher);
+            }
+            return;
+        }
+        let styles = self.cascade.compute(&self.doc, media, state);
         drop(styling);
+        let old = self.styles.replace(styles);
+        match (old, &self.styles) {
+            (Some(old), Some(new)) if !self.layout_dirty => {
+                self.stale_after(&changes, stale::differing(&old, new), false);
+            }
+            _ => self.layout_dirty = true,
+        }
+        self.want_backgrounds(fetcher);
+    }
+
+    /// The styles of `changed` are not what the layout was made with.
+    fn stale_after(&mut self, changes: &Changes, mut changed: HashSet<NodeId>, known: bool) {
+        let Some(styles) = &self.styles else { return };
+        if stale::add_changes(&self.doc, styles, changes, known, &mut changed) {
+            self.stale |= !changed.is_empty();
+            self.changed.extend(changed);
+        } else {
+            self.layout_dirty = true;
+        }
+    }
+
+    /// Lay out the element `n` again: its content is not what it was.
+    pub(crate) fn lay_out_again(&mut self, n: NodeId) {
+        self.stale = true;
+        self.changed.insert(n);
+    }
+
+    /// Lay out again the elements that show the image `url`.
+    fn image_changed(&mut self, url: &str) {
+        let with = |(n, (u, _)): (&NodeId, &(String, f32))| (u == url).then_some(*n);
+        self.changed.extend(self.img_nodes.iter().filter_map(with));
+        self.stale = true;
+    }
+
+    /// Is the layout out of date?
+    pub fn needs_layout(&self) -> bool {
+        self.layout_dirty || self.stale
+    }
+
+    /// Fetch the background images of the styles.
+    fn want_backgrounds(&mut self, fetcher: &Fetcher) {
+        let Some(styles) = &self.styles else { return };
         let mut bgs: Vec<String> = Vec::new();
         for s in styles
             .styles
@@ -1790,18 +1860,17 @@ impl Page {
         for u in bgs {
             self.want_background(&u, fetcher);
         }
-        if let Some(w) = self.text_cell {
-            crate::textruns::space_table_cells(&mut styles, w);
-        }
-        self.styles = Some(styles);
-        self.style_dirty = false;
-        self.layout_dirty = true;
     }
 
     /// `fonts` are the system's (so in `paint`): the page adds its own.
     pub fn relayout(&mut self, fonts: &Arc<FontDb>, vw: f32, vh: f32) {
         let fonts = self.fonts.db(fonts);
         let Some(styles) = &self.styles else { return };
+        let mut spaced = None;
+        if let Some(w) = self.text_cell {
+            crate::textruns::space_table_cells(spaced.insert(styles.clone()), w);
+        }
+        let styles = spaced.as_ref().unwrap_or(styles);
         let images = &self.images;
         let nodes = &self.img_nodes;
         let state = |n: NodeId| -> ImageState {
@@ -1816,10 +1885,21 @@ impl Page {
                 None => ImageState::Broken,
             }
         };
-        self.layout = cs_layout::layout(&self.doc, styles, &fonts, &state, vw, vh);
+        let same_fonts = self
+            .layout_fonts
+            .as_ref()
+            .is_some_and(|f| Arc::ptr_eq(f, &fonts));
+        let old = match same_fonts && !self.layout_dirty {
+            true => std::mem::replace(&mut self.layout, LayoutResult::empty()),
+            false => LayoutResult::empty(),
+        };
+        let changed = std::mem::take(&mut self.changed);
+        self.layout = cs_layout::relayout(old, &changed, &self.doc, styles, &fonts, &state, vw, vh);
+        self.layout_fonts = Some(fonts);
+        self.stale = false;
         self.layout.apply_scroll(&mut self.scroll_offsets);
         self.moves += 1;
-        self.geometry = None;
+        self.geometry_read = false;
         self.layout_dirty = false;
         self.paint_dirty = true;
         self.clamp_scroll(vw, vh);
@@ -1856,6 +1936,7 @@ impl Page {
             if !self.cascade.set_container_sizes(sizes) {
                 return;
             }
+            self.style_dirty = true;
             self.restyle(state, media, fetcher);
             self.relayout(fonts, vw, vh);
         }
@@ -1885,7 +1966,7 @@ impl Page {
         self.scroll_offsets.insert(n, to);
         self.layout.apply_scroll(&mut self.scroll_offsets);
         self.moves += 1;
-        self.geometry = None;
+        self.geometry_read = false;
         self.paint_dirty = true;
         if !self.scrolled_elements.contains(&n) && self.scrolled_elements.len() < 1024 {
             self.scrolled_elements.push(n);
@@ -1895,11 +1976,10 @@ impl Page {
 
     /// The fragments by element, and the layout they are in.
     pub fn geometry(&mut self) -> (&Geometry, &LayoutResult) {
-        let layout = &self.layout;
-        (
-            self.geometry.get_or_insert_with(|| Geometry::new(layout)),
-            layout,
-        )
+        if !std::mem::replace(&mut self.geometry_read, true) {
+            self.geometry.read(&self.layout);
+        }
+        (&self.geometry, &self.layout)
     }
 
     pub fn max_scroll(&self, vw: f32, vh: f32) -> (f32, f32) {

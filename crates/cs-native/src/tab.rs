@@ -951,7 +951,7 @@ impl TabCore {
             let j = self.js_wakeup();
             return t.into_iter().chain(j).min();
         }
-        if p.rendered && (p.layout_dirty || p.style_dirty) {
+        if p.rendered && (p.needs_layout() || p.needs_style()) {
             let at = self.last_render + RELAYOUT_THROTTLE;
             t = Some(t.map_or(at, |x| x.min(at)));
         }
@@ -1054,7 +1054,7 @@ impl TabCore {
         if !p.rendered && p.render_blocked() {
             return false;
         }
-        let needs_layout = p.style_dirty || p.layout_dirty || p.sheets_dirty;
+        let needs_layout = p.needs_layout() || p.needs_style();
         if p.rendered
             && needs_layout
             && p.loading()
@@ -1077,7 +1077,7 @@ impl TabCore {
         page.text_cell = text_cell;
         let timing = std::env::var_os("CELLSURF_TIMING").is_some();
         if !throttled {
-            if page.style_dirty || page.sheets_dirty {
+            if page.needs_style() {
                 let t = Instant::now();
                 page.restyle(&state, &media, &self.fetcher);
                 if timing {
@@ -1088,7 +1088,7 @@ impl TabCore {
                     );
                 }
             }
-            if page.layout_dirty {
+            if page.needs_layout() {
                 let t = Instant::now();
                 page.relayout_settled(&state, &media, &self.fetcher, &fonts, vw, vh);
                 if timing {
@@ -2181,8 +2181,10 @@ impl TabCore {
             Some(r) => patch(r, n, &v, &placeholder, password),
             None => false,
         };
+        // the next layout needs to know, even when this one is patched
+        p.changed.insert(n);
         if !patched {
-            p.layout_dirty = true;
+            p.lay_out_again(n);
         }
         p.paint_dirty = true;
     }
@@ -2733,8 +2735,8 @@ impl TabCore {
                 .map(|p| {
                     p.rendered
                         && !p.loading()
-                        && !p.layout_dirty
-                        && !p.style_dirty
+                        && !p.needs_layout()
+                        && !p.needs_style()
                         && p.parse == crate::page::ParseState::Done
                         && p.dcl_fired
                 })

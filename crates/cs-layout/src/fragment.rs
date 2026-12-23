@@ -236,6 +236,25 @@ pub struct Fragment {
     /// The lines of a block container relative to its top left corner; only
     /// recorded where `Ctx::lines` asks for them.
     pub(crate) lines: Vec<Line>,
+    /// Which layout of a box this is ([`crate::reuse::Memo`]), or 0.
+    pub(crate) memo: u32,
+    pub(crate) reused: Reused,
+    /// The position and baseline relative to the parent's position, which
+    /// `rect` has during layout. Of a `Taken` fragment: where it was.
+    pub(crate) rel: [f32; 3],
+    /// Does the style have a transform?
+    transforms: bool,
+    /// [`Fragment::overflow_rect`], once [`Fragment::finish`] ran.
+    overflow: Option<Rect>,
+}
+
+/// Whether a fragment comes from the layout before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Reused {
+    No,
+    /// Yes, and what is in it is still at its old place in the document.
+    Taken,
+    Placed,
 }
 
 impl Fragment {
@@ -246,6 +265,7 @@ impl Fragment {
         rect: Rect,
     ) -> Fragment {
         crate::stats::fragment_made();
+        let transforms = style.transform.is_set();
         Fragment {
             node,
             style,
@@ -267,12 +287,20 @@ impl Fragment {
             sticky: None,
             has_sticky: false,
             lines: Vec::new(),
+            memo: 0,
+            transforms,
+            overflow: None,
+            reused: Reused::No,
+            rel: [0.0; 3],
         }
     }
 
     /// Move this box and what is in it, except fixed boxes.
     pub fn translate(&mut self, dx: f32, dy: f32) {
         self.rect.translate(dx, dy);
+        if let Some(o) = &mut self.overflow {
+            o.translate(dx, dy);
+        }
         match &mut self.kind {
             FragKind::Text { baseline, .. } | FragKind::Marker { baseline, .. } => *baseline += dy,
             _ => {}
@@ -318,7 +346,7 @@ impl Fragment {
     /// the box's position. Text, markers and inline boxes are not
     /// transformed on their own.
     pub fn transform(&self) -> Xf {
-        if !self.style.transform.is_set()
+        if !self.transforms
             || matches!(
                 self.kind,
                 FragKind::Text { .. }
@@ -391,6 +419,9 @@ impl Fragment {
     /// Bounding box of this fragment and all descendants (that aren't clipped away).
     /// A transformed box reports the bounds of its transformed overflow.
     pub fn overflow_rect(&self) -> Rect {
+        if let Some(o) = self.overflow {
+            return o;
+        }
         let mut r = self.rect;
         if !self.clip {
             for c in &self.children {
@@ -400,6 +431,26 @@ impl Fragment {
             }
         }
         r
+    }
+
+    /// Forget what [`Self::finish`] found: this box or one in it moved.
+    pub(crate) fn unfinish(&mut self) {
+        self.overflow = None;
+    }
+
+    /// Once the layout is done, work out what depends on all that is in a
+    /// box: how far it reaches, and whether a sticky box is in it (then
+    /// `sticky::update` visits it). What is still known is not visited.
+    pub(crate) fn finish(&mut self) {
+        if self.overflow.is_some() {
+            return;
+        }
+        self.has_sticky = self.sticky.is_some();
+        for c in &mut self.children {
+            c.finish();
+            self.has_sticky |= c.has_sticky;
+        }
+        self.overflow = Some(self.overflow_rect());
     }
 
     /// The overflow as a parent sees it (through this box's transform).

@@ -4,12 +4,13 @@
 //! custom properties and `var()`, and compute every element's style.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cs_dom::{Document, ElementData, NodeData, NodeId};
+use cs_dom::{Changes, Document, ElementData, NodeData, NodeId};
 
 use crate::color::{bind_current, uses_current};
+use crate::invalidate::Features;
 use crate::media::{self, MediaContext};
 use crate::parser::{parse_inline_style, parse_stylesheet, Cv, Declaration, Keyframes, Rule};
 use crate::selector::{
@@ -142,7 +143,9 @@ struct Compiled {
     universal: Vec<u32>,
     keyframes: HashMap<String, Arc<Keyframes>>,
     registered: HashMap<String, Registered>,
-    uses_empty: bool,
+    features: Features,
+    /// There are `@container` or `@scope` rules.
+    conditional: bool,
 }
 
 /// Cascade ranks (the first sort key), lowest first.
@@ -209,7 +212,7 @@ fn single_keyword(v: &[Cv]) -> Option<&str> {
 pub const MAX_RENDER_DEPTH: usize = 512;
 
 /// Styles for a document.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StyleMap {
     /// Indexed by `NodeId::index()`; None for non-elements and elements
     /// inside `display: none` subtrees.
@@ -238,6 +241,22 @@ impl StyleMap {
     }
 }
 
+impl StyleMap {
+    /// Forget the styles of `n` and what is in it. Did any have a box?
+    fn clear(&mut self, doc: &Document, n: NodeId) -> bool {
+        let mut boxes = false;
+        for n in doc.descendants(n) {
+            if let Some(s) = self.styles.get_mut(n.index()).and_then(Option::take) {
+                boxes |= s.display != Display::None;
+                self.before.remove(&n);
+                self.after.remove(&n);
+            }
+            self.svg_hidden.remove(&n);
+        }
+        boxes
+    }
+}
+
 /// SVG elements styled inside `display: none` SVG subtrees, at most, per
 /// document.
 pub const MAX_SVG_HIDDEN: usize = 50_000;
@@ -250,8 +269,24 @@ pub struct Cascade {
     /// The parent style of the root element.
     initial: Arc<ComputedStyle>,
     shared: HashMap<StyleKey, Shared>,
-    /// Counts the calls of [`Cascade::compute`].
+    /// Counts the calls of [`Cascade::compute`] and [`Cascade::update`].
     pass: u32,
+    /// The size of `shared` after the last [`Cascade::compute`].
+    kept: usize,
+}
+
+/// What [`Cascade::update`] did.
+pub struct Updated {
+    /// The elements with boxes, now or before, whose styles changed or
+    /// that came or went. Without any the layout is still right.
+    pub changed: HashSet<NodeId>,
+}
+
+fn put<V>(map: &mut HashMap<NodeId, V>, n: NodeId, v: Option<V>) {
+    match v {
+        Some(v) => map.insert(n, v),
+        None => map.remove(&n),
+    };
 }
 
 /// Everything the style of an element depends on. Elements with equal keys
@@ -743,6 +778,7 @@ impl Cascade {
             initial: Arc::default(),
             shared: HashMap::new(),
             pass: 0,
+            kept: 0,
         }
     }
 
@@ -822,11 +858,6 @@ impl Cascade {
         let changed = sizes != self.container_sizes;
         self.container_sizes = sizes;
         changed
-    }
-
-    /// Can text that comes or goes change which rules match (`:empty`)?
-    pub fn uses_empty(&self) -> bool {
-        self.compiled.as_ref().is_none_or(|(_, c)| c.uses_empty)
     }
 
     /// The fonts that `ex` is measured with changed.
@@ -958,7 +989,140 @@ impl Cascade {
         // forget the styles of elements that changed or went away
         let pass = self.pass;
         self.shared.retain(|_, s| s.pass == pass);
+        self.kept = self.shared.len();
         map
+    }
+
+    /// Bring `map`, the last result of [`Self::compute`] or this for `doc`,
+    /// up to date with what changed in `doc` since. The media context, the
+    /// fonts and the element state must be the same as then. `None`: that
+    /// takes computing every style again (`map` is then of no use).
+    pub fn update(
+        &mut self,
+        doc: &Document,
+        ctx: &MediaContext,
+        state: &ElementState,
+        map: &mut StyleMap,
+        changes: &Changes,
+    ) -> Option<Updated> {
+        let compiled = match &self.compiled {
+            Some((c, r)) if c == ctx && !r.conditional => r,
+            _ => return None,
+        };
+        // `shared` would keep what only old passes used
+        if !map.containers.is_empty() || self.shared.len() > 2 * self.kept + 1000 {
+            return None;
+        }
+        crate::selector::reset_has_budget();
+        let stale = compiled.features.stale(doc, changes, state)?;
+        let root = doc.document_element()?;
+        map.get(root)?;
+        map.styles.resize(doc.nodes.len(), None);
+        let mut boxes = HashSet::new();
+        for n in &stale.moved {
+            if map.clear(doc, *n) {
+                boxes.insert(*n);
+            }
+        }
+        self.pass = self.pass.wrapping_add(1);
+        struct Visit {
+            el: NodeId,
+            parent: Arc<ComputedStyle>,
+            depth: usize,
+            filter: AncestorFilter,
+            /// Compute its style / those of everything in it.
+            own: bool,
+            deep: bool,
+        }
+        let mut stack = vec![Visit {
+            el: root,
+            parent: self.initial.clone(),
+            depth: 1,
+            filter: AncestorFilter::default(),
+            own: false,
+            deep: false,
+        }];
+        let mut root_font = 16.0;
+        while let Some(v) = stack.pop() {
+            let el = v.el;
+            let Some(e) = doc.element(el) else { continue };
+            let deep = v.deep || stale.deep.contains(&el);
+            let old = map.get(el).cloned();
+            let (style, changed) = match old {
+                Some(s) if !(deep || v.own || stale.own.contains(&el)) => (s, false),
+                old => {
+                    crate::stats::element_styled();
+                    let new = self
+                        .compute_element(doc, el, &v.parent, root_font, ctx, state, map, &v.filter);
+                    if new.own.container_type != ContainerType::Normal {
+                        return None;
+                    }
+                    let same = |a: Option<&Arc<ComputedStyle>>, b: Option<&Arc<ComputedStyle>>| {
+                        a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
+                    };
+                    let changed = !same(old.as_ref(), Some(&new.own));
+                    let around = !same(map.before.get(&el), new.before.as_ref())
+                        || !same(map.after.get(&el), new.after.as_ref());
+                    if around {
+                        put(&mut map.before, el, new.before);
+                        put(&mut map.after, el, new.after);
+                    }
+                    if changed {
+                        let shown = |s: &ComputedStyle| s.display != Display::None;
+                        if old.as_deref().is_some_and(shown) || shown(&new.own) {
+                            boxes.insert(el);
+                        }
+                        if el == root && old.is_some_and(|o| o.font_size != new.own.font_size) {
+                            return None; // `rem`
+                        }
+                        map.styles[el.index()] = Some(new.own.clone());
+                    }
+                    if around {
+                        boxes.insert(el);
+                    }
+                    (new.own, changed)
+                }
+            };
+            if el == root {
+                root_font = style.font_size;
+            }
+            let inside = deep || changed || stale.above.contains(&el);
+            if style.display == Display::None {
+                if inside && e.ns == cs_dom::Namespace::Svg {
+                    return None; // see `StyleMap::svg_hidden`
+                }
+                if changed {
+                    for k in doc.element_children(el) {
+                        map.clear(doc, k);
+                    }
+                }
+                continue;
+            }
+            if v.depth >= MAX_RENDER_DEPTH || !inside {
+                continue;
+            }
+            let filter = v.filter.with(e);
+            let first = stack.len();
+            stack.extend(
+                doc.element_children(el)
+                    .filter(|k| {
+                        deep || changed
+                            || stale.own.contains(k)
+                            || stale.deep.contains(k)
+                            || stale.above.contains(k)
+                    })
+                    .map(|k| Visit {
+                        el: k,
+                        parent: style.clone(),
+                        depth: v.depth + 1,
+                        filter,
+                        own: changed,
+                        deep,
+                    }),
+            );
+            stack[first..].reverse();
+        }
+        Some(Updated { changed: boxes })
     }
 
     fn inline_decls(&mut self, s: &str) -> Arc<Vec<Declaration>> {
@@ -1216,7 +1380,7 @@ impl AncestorFilter {
 }
 
 /// FNV-1a, ignoring case (tags compare that way outside HTML).
-fn name_hash(kind: char, name: &str) -> u32 {
+pub(crate) fn name_hash(kind: char, name: &str) -> u32 {
     let h = name.bytes().fold(0x811C_9DC5 ^ kind as u32, |h, b| {
         (h ^ b.to_ascii_lowercase() as u32).wrapping_mul(0x0100_0193)
     });
@@ -1564,7 +1728,8 @@ impl Walk<'_> {
                     c.universal.push(idx);
                 }
             }
-            c.uses_empty |= s.uses_empty() || cond.is_some_and(|c| c.is_scoped());
+            c.features.add(&s);
+            c.conditional |= cond.is_some();
             c.rules.push(CompiledRule {
                 needs: ancestor_needs(&s),
                 selector: s,

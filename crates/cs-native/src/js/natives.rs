@@ -299,17 +299,23 @@ fn log(vm: &mut Vm, level: cs_api::LogLevel, msg: String) {
     host(vm).console.borrow_mut().push((level, msg));
 }
 
-/// Style and layout up to date (for geometry and computed style).
+/// Style and layout up to date (for geometry).
 pub(super) fn flush(vm: &mut Vm) {
+    flush_as_far(vm, true);
+}
+
+/// Styles up to date, and the layout if `layout` or if styles depend on it.
+fn flush_as_far(vm: &mut Vm, layout: bool) {
     let st = host(vm);
     let (Some(page), Some(env)) = (st.page.as_mut(), st.env.as_ref()) else {
         return;
     };
     page.note_dom_changes();
-    if page.style_dirty || page.sheets_dirty || page.styles.is_none() {
+    if page.needs_style() {
         page.restyle(&env.state, &env.media, &env.fetcher);
     }
-    if page.layout_dirty {
+    let queried = |s: &cs_css::StyleMap| !s.containers.is_empty();
+    if page.needs_layout() && (layout || page.styles.as_ref().is_some_and(queried)) {
         page.relayout_settled(
             &env.state,
             &env.media,
@@ -1453,7 +1459,7 @@ fn n_set_value(vm: &mut Vm, c: &Call) -> JsResult {
         };
         p.doc.values.insert(n, v);
     }
-    p.layout_dirty = true;
+    p.lay_out_again(n);
     p.paint_dirty = true;
     Ok(Value::Undefined)
 }
@@ -1500,7 +1506,7 @@ fn n_set_sel_index(vm: &mut Vm, c: &Call) -> JsResult {
             "-1".into()
         },
     );
-    p.layout_dirty = true;
+    p.lay_out_again(n);
     Ok(Value::Undefined)
 }
 
@@ -1515,7 +1521,7 @@ fn fragment_rects(page: &mut Page, n: NodeId) -> Vec<[f64; 4]> {
         let (dx, dy) = if r.fixed { (0.0, 0.0) } else { (sx, sy) };
         let [x, y, w, h] = r.rect;
         out.push([(x - dx) as f64, (y - dy) as f64, w as f64, h as f64]);
-        kinds.push(r.text);
+        kinds.push(r.kind == crate::geometry::Kind::Text);
     }
     // an element's text fragments carry its node too; its rectangles are
     // its own boxes, not the text that may overflow them (a fixed-height
@@ -1875,7 +1881,8 @@ fn n_computed(vm: &mut Vm, c: &Call) -> JsResult {
     } else {
         arg_str(vm, c, 2)?
     };
-    flush(vm);
+    let sized = pseudo.is_empty() && matches!(prop.as_str(), "width" | "height");
+    flush_as_far(vm, sized);
     let p = page_mut(vm);
     let Some(styles) = p.styles.as_ref() else {
         return Ok(s(""));
@@ -1893,20 +1900,12 @@ fn n_computed(vm: &mut Vm, c: &Call) -> JsResult {
             ""
         }));
     };
-    let mut used = None;
-    if pseudo.is_empty() {
-        p.layout.walk(&mut |f| {
-            // width and height don't apply to an inline box
-            let inline = matches!(f.kind, cs_layout::FragKind::InlineBox);
-            if used.is_none() && f.node == Some(n) && !inline {
-                used = Some((
-                    [f.rect.x, f.rect.y, f.rect.w, f.rect.h],
-                    f.border,
-                    f.padding,
-                ));
-            }
-        });
-    }
+    // width and height don't apply to an inline box
+    let used = sized.then(|| p.geometry()).and_then(|(g, layout)| {
+        let f = g.first_box(layout, n)?;
+        let r = f.rect;
+        Some(([r.x, r.y, r.w, r.h], f.border, f.padding))
+    });
     Ok(s(&computed_value(&cs, used, &prop)))
 }
 
@@ -2165,7 +2164,8 @@ fn n_clear_timer(vm: &mut Vm, c: &Call) -> JsResult {
 /// Must `document.fonts.ready` wait? Then its hook runs when it is due.
 fn n_await_fonts(vm: &mut Vm, _: &Call) -> JsResult {
     let p = page_mut(vm);
-    p.fonts_awaited = !p.fonts_settled() || p.doc.version != p.styled_version;
+    p.note_dom_changes();
+    p.fonts_awaited = !p.fonts_settled();
     Ok(Value::Bool(p.fonts_awaited))
 }
 

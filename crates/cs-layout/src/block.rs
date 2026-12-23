@@ -7,7 +7,7 @@ use cs_css::ComputedStyle;
 
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::{Control, FragKind, Fragment, Line, Rect};
-use crate::{absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, table, Ctx};
+use crate::{absolutize, ellipsis, flex, grid, inline, intrinsic, multicol, reuse, table, Ctx};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative one.
@@ -366,7 +366,10 @@ pub(crate) fn measure_item<'a>(ctx: &Ctx<'a>, b: &'a LBox, c: Constraints, stamp
     if let Some(v) = seen {
         return measured(b, &c, v);
     }
-    let l = layout_box(ctx, b, &c, None, false);
+    let (mut l, whole) = reuse::measuring(ctx, || layout_box(ctx, b, &c, None, false));
+    if !whole {
+        l.again = Some(c);
+    }
     let r = l.frag.rect;
     let v = (r.w, r.h, l.margin, l.first_baseline, l.last_baseline);
     ctx.measured.borrow_mut().insert(key, v);
@@ -546,8 +549,40 @@ pub(crate) struct BfcPos<'f> {
     pub y: f32,
 }
 
-/// Lay out a box of any kind under the given constraints.
+/// Lay out a box of any kind under the given constraints, or use an earlier
+/// layout again.
 pub(crate) fn layout_box<'a>(
+    ctx: &Ctx<'a>,
+    b: &'a LBox,
+    c: &Constraints,
+    mut bfc: Option<BfcPos>,
+    absorbed: bool,
+) -> Laid {
+    let own_bfc = c.bfc_root || bfc.is_none() || is_bfc_root(b);
+    let free = |p: &Option<BfcPos>| own_bfc || p.as_ref().is_none_or(|p| p.floats.items.is_empty());
+    let key = match free(&bfc) {
+        true => reuse::key(ctx, b, c, own_bfc, absorbed),
+        false => None,
+    };
+    let Some(key) = key else {
+        return lay_out_box(ctx, b, c, bfc, absorbed);
+    };
+    if let Some(l) = reuse::find(ctx, b, c, &key) {
+        return l;
+    }
+    let before = reuse::before(ctx);
+    let pos = bfc.as_mut().map(|p| BfcPos {
+        floats: &mut *p.floats,
+        cb_x: p.cb_x,
+        y: p.y,
+    });
+    let mut laid = lay_out_box(ctx, b, c, pos, absorbed);
+    // floats that reach out of the box matter to what comes after it
+    reuse::record(ctx, b, c, free(&bfc).then_some(key), before, &mut laid);
+    laid
+}
+
+fn lay_out_box<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
     c: &Constraints,

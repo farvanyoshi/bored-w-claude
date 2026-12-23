@@ -16,14 +16,24 @@ of positioned `Fragment`s in CSS px.
 | `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
 | `src/table.rs` | tables: grid, column widths, captions outside the border box, the collapsing border model (resolved at box build; known gap: column and column-group borders are ignored) |
 | `src/intrinsic.rs` | min-/max-content widths |
+| `src/reuse.rs` | laying out again after a small change: which boxes and fragments of the last layout are used again |
 | `src/fragment.rs` | `Fragment` (incl. clipping for `overflow != visible`) and `hit_test` |
 | `src/tests.rs`, `src/grid_tests.rs`, `src/flow_tests.rs` | layout tests with numeric assertions |
+| `src/reuse_tests.rs` | random pages and changes: `relayout` must give what `layout` does (`ROUNDS=100000 FIRST=1` for a long run) |
 
 **Two phases:**
 1. Normal flow produces fragments relative to their parent; absolutely
    positioned boxes leave a placeholder.
 2. Positioned boxes are then laid out against their containing block and
    swapped in for their placeholders.
+
+**Laying out again** (`relayout`): a `LayoutResult` keeps its box tree. Given
+the elements that changed, only their boxes and those of their ancestors are
+built again. `block::layout_box` is the one place a result is used again: a
+kept box laid out under the same constraints gets its old fragment, moved
+into the new tree. So `layout_box` may depend only on the box, `Constraints`
+and what `reuse::key` checks. Code that changes a fragment's children after
+`layout_box` returned must call `reuse::open` first and set `memo` to 0.
 
 **Text mode:** with `FontDb::on_grid` fonts a line is one terminal row
 high, whatever the font size (`inline::line_height`; more only where a
