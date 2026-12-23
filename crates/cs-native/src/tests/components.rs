@@ -5,7 +5,15 @@
 use super::*;
 
 fn wheel(h: &mut H, dy: i32) {
-    h.mouse(MouseKind::Wheel { dx: 0, dy }, 400.0, 300.0, 0);
+    h.mouse(
+        MouseKind::Wheel {
+            dx: 0.0,
+            dy: dy as f32 * 100.0,
+        },
+        400.0,
+        300.0,
+        0,
+    );
 }
 
 /// Images get their `src` when they come near the viewport, not before.

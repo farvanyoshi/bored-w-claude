@@ -1070,6 +1070,20 @@ impl Shell {
         self.normal_key(k);
     }
 
+    /// Device pixels for one notch of the wheel: about 100 CSS pixels, as
+    /// in Chromium, but whole rows, which the terminal can move by itself.
+    fn notch(&self) -> f32 {
+        let row = self.vp.cell_h as f32;
+        (100.0 * self.viewport().scale / row).round().max(1.0) * row
+    }
+
+    fn wheel(&self, dx: i32, dy: i32) -> MouseKind {
+        MouseKind::Wheel {
+            dx: dx as f32 * self.notch(),
+            dy: dy as f32 * self.notch(),
+        }
+    }
+
     fn scroll(&mut self, dx: i32, dy: i32) {
         let (w, h) = self.vp.viewport_px();
         let (x, y) = if self.mouse.in_viewport {
@@ -1078,7 +1092,7 @@ impl Shell {
             (w as f32 / 2.0, h as f32 / 2.0)
         };
         let ev = MouseInput {
-            kind: MouseKind::Wheel { dx, dy },
+            kind: self.wheel(dx, dy),
             x,
             y,
             mods: Modifiers::NONE,
@@ -1090,8 +1104,7 @@ impl Shell {
 
     fn page_notches(&self, fraction: f32) -> i32 {
         let vp = self.viewport();
-        // one wheel notch scrolls ~100 CSS px in Chromium
-        ((vp.css_height() as f32 * fraction) / 100.0)
+        (vp.height as f32 * fraction / self.notch())
             .round()
             .max(1.0) as i32
     }
@@ -2279,7 +2292,7 @@ impl Shell {
             }
             TermMouseKind::Motion | TermMouseKind::Drag(_) => MouseKind::Move,
             TermMouseKind::Leave => return, // not in the viewport
-            TermMouseKind::Wheel { dx, dy } => MouseKind::Wheel { dx, dy },
+            TermMouseKind::Wheel { dx, dy } => self.wheel(dx, dy),
         };
         let ev = MouseInput {
             kind,
@@ -2427,6 +2440,9 @@ impl Shell {
                 self.renderer.invalidate_cells(r.col, r.row, r.w, r.h);
             }
         }
+        let over = overlays.as_ref().is_some_and(|o| !o.is_empty());
+        self.renderer
+            .set_overlaid(over || !self.prev_overlays.is_empty());
         let damage = std::mem::take(&mut self.damage);
         let tab = &self.tabs[self.active].tab;
         let stats = self.renderer.render(tab.as_ref(), &damage, &mut out);

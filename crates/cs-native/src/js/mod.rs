@@ -61,6 +61,8 @@ pub const TASK_BUDGET: Duration = Duration::from_secs(3);
 pub const FRAME: Duration = Duration::from_millis(33);
 /// Timers fired per pump before yielding to input and rendering.
 const MAX_TIMERS_PER_PUMP: usize = 64;
+/// No further timer starts once those of this turn took this long.
+const TIMERS_PER_PUMP: Duration = Duration::from_millis(16);
 
 const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
@@ -969,7 +971,8 @@ impl Js {
     /// Fire due timers (a few at a time, so a busy page can't starve input).
     pub fn fire_timers(&mut self, now: Instant) -> usize {
         let mut fired = 0;
-        while fired < MAX_TIMERS_PER_PUMP {
+        let start = Instant::now();
+        while fired < MAX_TIMERS_PER_PUMP && (fired == 0 || start.elapsed() < TIMERS_PER_PUMP) {
             let st = host(&mut self.vm);
             let Some(i) = st
                 .timers

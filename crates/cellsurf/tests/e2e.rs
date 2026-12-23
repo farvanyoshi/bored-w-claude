@@ -135,7 +135,7 @@ impl Term {
         match self.profile {
             // Answer like a 256-color Sixel terminal with 10x20 cells
             // and SGR-Pixels mouse support. DA1 goes last.
-            Profile::Xterm | Profile::Slow => self.send(b"\x1bP>|cellsurf-e2e\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c"),
+            Profile::Xterm | Profile::Slow => self.send(b"\x1bP>|XTerm(390)\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c"),
             // Like kitty: the graphics query is answered OK, no Sixel in DA1.
             Profile::Kitty => {
                 assert!(self.raw.windows(8).any(|w| w == b"\x1b_Gi=31,"), "the Kitty query must be sent");
@@ -2022,22 +2022,22 @@ fn normal_mode_keys_do_what_the_readme_says() {
             .count()
     };
 
-    // scrolling: one wheel notch is 100 CSS px; the viewport is 486 CSS px
-    // high (540 px at 20/18 px per CSS px), so d is 2 notches, Space 4
+    // scrolling: one wheel notch is 6 rows of 18 CSS px; the viewport is
+    // 486 CSS px high, so d is 2 notches, Space 4
     for (keys, what, want) in [
-        (&b"j"[..], "j scrolls down", "at 0,100"),
+        (&b"j"[..], "j scrolls down", "at 0,108"),
         (b"k", "k scrolls up", "at 0,0"),
-        (b"\x1b[B", "Down scrolls down", "at 0,100"),
+        (b"\x1b[B", "Down scrolls down", "at 0,108"),
         (b"\x1b[A", "Up scrolls up", "at 0,0"),
-        (b"l", "l scrolls right", "at 100,0"),
+        (b"l", "l scrolls right", "at 108,0"),
         (b"h", "h scrolls left", "at 0,0"),
-        (b"\x1b[C", "Right scrolls right", "at 100,0"),
+        (b"\x1b[C", "Right scrolls right", "at 108,0"),
         (b"\x1b[D", "Left scrolls left", "at 0,0"),
-        (b"d", "d scrolls half a page down", "at 0,200"),
+        (b"d", "d scrolls half a page down", "at 0,216"),
         (b"u", "u scrolls half a page up", "at 0,0"),
-        (b" ", "Space scrolls a page down", "at 0,400"),
-        (b"\x1b[6~", "PgDn scrolls a page down", "at 0,800"),
-        (b"\x1b[5~", "PgUp scrolls a page up", "at 0,400"),
+        (b" ", "Space scrolls a page down", "at 0,432"),
+        (b"\x1b[6~", "PgDn scrolls a page down", "at 0,864"),
+        (b"\x1b[5~", "PgUp scrolls a page up", "at 0,432"),
     ] {
         c.press(&mut t, keys, what, |s| tabs_show(s, want));
     }
@@ -2373,7 +2373,7 @@ fn mouse_actions_do_what_the_readme_says() {
     // the wheel scrolls the page; with Shift it scrolls sideways
     t.mouse(65, bx, by, true);
     c.wait(&mut t, "wheel down scrolls", Duration::from_secs(8), |s| {
-        tabs_show(s, "at 0,100")
+        tabs_show(s, "at 0,108")
     });
     t.mouse(64, bx, by, true);
     c.wait(
@@ -2387,7 +2387,7 @@ fn mouse_actions_do_what_the_readme_says() {
         &mut t,
         "Shift+wheel scrolls sideways",
         Duration::from_secs(8),
-        |s| tabs_show(s, "at 100,0"),
+        |s| tabs_show(s, "at 108,0"),
     );
     t.mouse(64 | 4, bx, by, true);
     c.wait(&mut t, "and back", Duration::from_secs(8), |s| {
@@ -3226,15 +3226,17 @@ READ ? navigator.clipboard.readText().then(t => done('read ' + t), () => done('r
         t.pump(Duration::from_millis(50));
     }
     t.mouse(0, 400, second.1, false);
-    t.pump(Duration::from_millis(500));
-    if text_mode {
-        // black text on white, reversed
-        let reversed = contains(&t.raw[drawn..], b"48;2;0;0;0");
-        assert!(reversed, "{what}: no selection drawn");
-    } else {
-        let after = t.screen.pixel(probe.0, probe.1);
-        assert_ne!(before, after, "{what}: no selection drawn");
+    // black text on white is reversed in text mode, else it gets a background
+    let shown = |t: &Term| match text_mode {
+        true => contains(&t.raw[drawn..], b"48;2;0;0;0"),
+        false => t.screen.pixel(probe.0, probe.1) != before,
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while !shown(&t) {
+        assert!(Instant::now() < end, "{what}: no selection drawn");
+        t.pump(Duration::from_millis(50));
     }
+    t.pump(Duration::from_millis(300));
     t.send(b"y");
     copied(&mut t, "first bold line second line", "drag, y");
 

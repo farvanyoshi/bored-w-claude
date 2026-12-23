@@ -414,7 +414,15 @@ fn text_areas() {
     // a long text scrolls with the caret, and with the wheel
     h.js("t.value = Array.from({ length: 50 }, (_, i) => 'l' + i).join('\\n')");
     let end = h.tab.frame().pixels.clone();
-    h.mouse(MouseKind::Wheel { dx: 0, dy: -5 }, 10.0, 30.0, 0);
+    h.mouse(
+        MouseKind::Wheel {
+            dx: 0.0,
+            dy: -500.0,
+        },
+        10.0,
+        30.0,
+        0,
+    );
     h.run_for(Duration::from_millis(20));
     assert!(h.tab.frame().pixels != end);
     drag(&mut h, (0.0, 75.0), &[(w * 11.0, 75.0)], 1);

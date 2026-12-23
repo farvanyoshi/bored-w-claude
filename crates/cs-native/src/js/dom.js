@@ -911,10 +911,7 @@
     get height() { return this[I].height; }
   }
 
-  const isRootScroller = (el) => {
-    const d = N.document();
-    return el === d.documentElement || el === d.body;
-  };
+  const isRootScroller = N.isRootScroller;
 
   // ---------------------------------------------------------- tokens, style, dataset
 
@@ -1975,15 +1972,9 @@
       if (!["true", "false", "plaintext-only"].includes(v)) throw domError("SyntaxError", "Failed to set the 'contentEditable' property on 'HTMLElement': The value provided ('" + v + "') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.");
       N.setAttr(this, "contenteditable", v);
     }
-    get offsetParent() { return N.connected(this) && N.box(this) ? N.document().body : null; }
-    get offsetTop() {
-      const b = N.box(this);
-      return b ? Math.round(b[1]) : 0;
-    }
-    get offsetLeft() {
-      const b = N.box(this);
-      return b ? Math.round(b[0]) : 0;
-    }
+    get offsetParent() { return N.offsetParent(this); }
+    get offsetTop() { return Math.round(N.offset(this)[1]); }
+    get offsetLeft() { return Math.round(N.offset(this)[0]); }
     get offsetWidth() {
       const b = N.box(this);
       return b ? Math.round(b[2]) : 0;
@@ -2847,14 +2838,12 @@
 
   // ---------------------------------------------------------- Document
 
-  const firstChildTag = (n, tag) => (n ? N.kids(n, true).find((e) => N.local(e) === tag) || null : null);
-
   class Document extends Node {
-    get documentElement() { return N.kids(this, true)[0] || null; }
-    get head() { return firstChildTag(this.documentElement, "head"); }
+    get documentElement() { return N.kid(this); }
+    get head() { return N.kid(this.documentElement, "head"); }
     get body() {
       const h = this.documentElement;
-      return firstChildTag(h, "body") || firstChildTag(h, "frameset");
+      return N.kid(h, "body") || N.kid(h, "frameset");
     }
     set body(v) {
       const h = this.documentElement;

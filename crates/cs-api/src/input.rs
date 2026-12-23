@@ -45,10 +45,10 @@ pub enum MouseKind {
     Move,
     Down(MouseButton),
     Up(MouseButton),
-    /// Wheel deltas in "notches": positive dy = scroll down, dx = right.
+    /// How far to scroll in device pixels: positive dy = down, dx = right.
     Wheel {
-        dx: i32,
-        dy: i32,
+        dx: f32,
+        dy: f32,
     },
     /// Pointer left the viewport.
     Leave,
