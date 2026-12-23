@@ -572,9 +572,8 @@ fn a_feed_refuses_nonsense() {
     let (mut t, feed, id) = fed();
     let r = feed.append(id, b"<html>not media at all</html>");
     assert!(matches!(r, Err(Refused::Bad(_))), "{r:?}");
-    feed.fail("the page gave up");
-    let s = t.until("failed", |s| s.failure.is_some());
-    assert!(matches!(s.failure, Some(Failure::Network(_))), "{s:?}");
+    assert!(feed.length().is_nan());
+    assert!(t.tick().info.is_none());
     // a player that is dropped while it waits stops
     let (t, ..) = fed();
     drop(t);

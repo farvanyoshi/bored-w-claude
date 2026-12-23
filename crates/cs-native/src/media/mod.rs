@@ -16,6 +16,7 @@
 mod controls;
 mod load;
 mod record;
+mod source;
 
 pub(crate) use record::Plan;
 
@@ -32,6 +33,7 @@ use cs_net::url::Url;
 use cs_paint::Raster;
 use cs_player::{Failure, Options, Player};
 
+use crate::csp::Use;
 use crate::fetch::Credentials;
 use crate::page::{Img, Page};
 
@@ -106,6 +108,8 @@ pub(crate) struct Element {
     /// Why there is nothing to play, for the user.
     why: Option<String>,
     pub current_src: String,
+    /// The `MediaSource` it plays.
+    pub feed: Option<u32>,
     /// The `<source>` elements that were tried, and the one in use.
     tried: Vec<NodeId>,
     source: Option<NodeId>,
@@ -171,6 +175,7 @@ impl Element {
             failing: None,
             why: None,
             current_src: String::new(),
+            feed: None,
             tried: Vec::new(),
             source: None,
             audio: None,
@@ -237,6 +242,7 @@ impl Element {
     fn empty(&mut self) {
         self.epoch += 1;
         self.live = None;
+        self.feed = None;
         self.source = None;
         self.error = None;
         self.failing = None;
@@ -309,6 +315,13 @@ impl Element {
         };
         let st = live.player.tick();
         let (mut shown, mut sized) = (false, false);
+        let length = st.info.as_ref().map(|i| i.duration);
+        if let Some(length) = length.filter(|_| self.feed.is_some() && self.ready > NOTHING) {
+            if self.duration != length {
+                self.duration = length;
+                self.event("durationchange");
+            }
+        }
         if let Some(info) = st.info.filter(|_| self.ready == NOTHING) {
             self.ready = METADATA;
             self.duration = info.duration;
@@ -420,6 +433,7 @@ pub(crate) struct Store {
     visible_at: Option<(u64, [f32; 4])>,
     ui: controls::Ui,
     pub recorders: record::Recorders,
+    pub sources: source::Sources,
 }
 
 /// The mixer sound goes to: in tests one without a device, that the test
@@ -677,6 +691,8 @@ impl Page {
         let Ok(url) = Url::parse(&e.current_src) else {
             return self.media_failed(n, NOT_SUPPORTED, "the address is invalid");
         };
+        let source = e.feed;
+        let source = source.or(self.media.sources.at(&e.current_src));
         if !self.media.make_room() {
             return self.media_failed(n, NETWORK_ERROR, "too many files play at once");
         }
@@ -688,26 +704,49 @@ impl Page {
             }
         });
         let link = load::Link::default();
-        let loader = load::Load {
-            client: tools.client.clone(),
-            page: self.origin.clone(),
-            csp: self.csp.clone(),
-            url,
-            cors,
-            link: link.clone(),
-        };
         let started = Instant::now();
-        let player = Player::new(
-            Box::new(loader),
-            Options {
-                mixer: mixer(),
-                clock: Arc::new(move || started.elapsed().as_secs_f64()),
-                wake: tools.waker.clone(),
-            },
-        );
+        let options = Options {
+            mixer: mixer(),
+            clock: Arc::new(move || started.elapsed().as_secs_f64()),
+            wake: tools.waker.clone(),
+        };
+        let mut first = false;
+        let player = if let Some(id) = source {
+            let feed = if self
+                .media
+                .elements
+                .get(&n)
+                .is_some_and(|e| e.feed.is_some())
+            {
+                self.media.sources.feed(id)
+            } else if let Err(why) = self.csp.allows(Use::Media, &self.origin, &url, false) {
+                return self.media_failed(n, NOT_SUPPORTED, &why);
+            } else {
+                first = true;
+                self.media.sources.attach(id, n)
+            };
+            let Some(feed) = feed else {
+                return self.media_failed(n, NOT_SUPPORTED, "another element plays it");
+            };
+            Player::of_feed(feed, options)
+        } else {
+            let loader = load::Load {
+                client: tools.client.clone(),
+                page: self.origin.clone(),
+                csp: self.csp.clone(),
+                url,
+                cors,
+                link: link.clone(),
+            };
+            Player::new(Box::new(loader), options)
+        };
         let Some(e) = self.media.elements.get_mut(&n) else {
             return;
         };
+        e.feed = source;
+        if first {
+            e.event("\0open");
+        }
         player.set_speed(e.rate);
         player.set_playing(!e.paused);
         if e.ready > NOTHING {
@@ -926,10 +965,13 @@ impl Page {
                 }
             }
         }
+        let store = &mut self.media;
+        store.sources.close_unused(&mut store.elements);
         if std::mem::take(&mut self.media.fresh) {
             for &n in &nodes {
                 self.media_open(n, tools);
             }
+            self.media.sources.drop_revoked();
         }
         if active {
             self.media_in_view(vw, vh);

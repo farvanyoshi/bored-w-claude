@@ -168,7 +168,7 @@ function installRecord(N, G, D) {
       s.end();
     }
     s.parts.push(last);
-    if (s.parts.length === 1) wait(r, s.id);
+    if (s.parts.length === 1) G.setTimeout(() => wait(r, s.id), 0);
   };
   const wait = (r, id) => {
     const s = r[I];

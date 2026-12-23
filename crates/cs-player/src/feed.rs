@@ -93,8 +93,11 @@ struct State {
     buffers: Vec<Buffer>,
     count: u32,
     duration: Option<Us>,
+    /// There is set-up data, or the page has said how long it is.
+    told: bool,
+    /// A player has read which tracks there are.
+    read: bool,
     ended: bool,
-    failed: Option<String>,
     bytes: usize,
     /// Where the player is.
     at: Us,
@@ -127,10 +130,11 @@ impl Feed {
         self.with(|s| s.buffers.iter_mut().find(|b| b.id == id).map(f))
     }
 
-    /// A new source buffer; `None` if there are too many.
+    /// A new source buffer; `None` if there are too many, or a player has
+    /// begun without it.
     pub fn add(&self) -> Option<u32> {
         self.with(|s| {
-            if s.buffers.len() >= MAX_BUFFERS {
+            if s.read || s.buffers.len() >= MAX_BUFFERS {
                 return None;
             }
             s.count += 1;
@@ -155,11 +159,14 @@ impl Feed {
         });
     }
 
-    /// Forget everything (the page has closed it).
+    /// Forget everything: nothing plays it any more.
     pub fn clear(&self) {
         self.with(|s| {
-            s.buffers.clear();
-            s.bytes = 0;
+            let count = s.count;
+            *s = State {
+                count,
+                ..State::default()
+            };
         });
     }
 
@@ -202,13 +209,32 @@ impl Feed {
         });
     }
 
+    /// The length as scripts see it: not a number while it isn't known,
+    /// or infinite.
+    pub fn length(&self) -> f64 {
+        let s = lock(&self.state);
+        match s.duration {
+            _ if !s.told => f64::NAN,
+            Some(d) => seconds(d),
+            None => f64::INFINITY,
+        }
+    }
+
+    /// Where the last packet ends.
+    pub fn end(&self) -> f64 {
+        seconds(lock(&self.state).end())
+    }
+
     /// `None`: not known, or without end.
     pub fn duration(&self) -> Option<f64> {
         lock(&self.state).duration.map(seconds)
     }
 
     pub fn set_duration(&self, to: Option<f64>) {
-        self.with(|s| s.duration = to.map(us));
+        self.with(|s| {
+            s.duration = to.map(us);
+            s.told = true;
+        });
     }
 
     /// Whether more will come. What there is then is all.
@@ -224,11 +250,6 @@ impl Feed {
                 s.duration = Some(s.end());
             }
         });
-    }
-
-    /// Stop with an error.
-    pub fn fail(&self, why: &str) {
-        self.with(|s| s.failed = Some(why.into()));
     }
 
     /// The parts a source buffer has, in seconds.
@@ -282,9 +303,13 @@ impl Feed {
             let bad = |e: Error| Refused::Bad(e.to_string());
             // (a bug that hostile bytes reach must not poison the page)
             let done = crate::contained(|| b.append(data));
-            let told = done.map_err(Refused::Bad)?.map_err(bad)?;
+            let length = done.map_err(Refused::Bad)?.map_err(bad)?;
+            let begun = !b.init.is_empty();
             s.count_bytes();
-            s.duration = s.duration.or(told);
+            if !s.told {
+                s.duration = length;
+                s.told = begun;
+            }
             let end = s.end();
             s.duration = s.duration.map(|d| d.max(end));
             Ok(())
@@ -520,9 +545,6 @@ impl Link {
             if self.interrupt.load(Ordering::SeqCst) || self.quit.load(Ordering::SeqCst) {
                 return Err(Error::Interrupted);
             }
-            if let Some(why) = &s.failed {
-                return Err(Error::Io(why.clone()));
-            }
             if let Some(v) = f(&mut s) {
                 return Ok(v);
             }
@@ -594,6 +616,7 @@ impl Reading {
                     places.push((b.id, i));
                 }
             }
+            s.read = true;
             Some((tracks, places, s.duration))
         })?;
         let cursors = vec![Cursor { at: 0, run: None }; tracks.len()];
