@@ -4314,10 +4314,14 @@
   const { Crypto, crypto } = installCrypto(N, D);
   Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
   Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
-  for (const k of STREAM_CLASSES) {
-    const become = (value) => Object.defineProperty(G, k, { value, writable: true, configurable: true });
-    Object.defineProperty(G, k, { get: () => become(streams().classes[k])[k], set: become, configurable: true });
-  }
+  // classes that are set up when a page first uses one of them
+  const lazily = (names, classes) => {
+    for (const k of names) {
+      const become = (value) => Object.defineProperty(G, k, { value, writable: true, configurable: true });
+      Object.defineProperty(G, k, { get: () => become(classes()[k])[k], set: become, configurable: true });
+    }
+  };
+  lazily(STREAM_CLASSES, () => streams().classes);
   for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
   for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   // so does the canvas, in canvas.js
@@ -4328,9 +4332,10 @@
   for (const [k, v] of Object.entries(frames.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
   // IndexedDB, in idb.js
-  const idb = installIdb(N, { I, PARENT, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, Blob: net.classes.Blob, File: net.classes.File });
-  for (const [k, v] of Object.entries(idb.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
-  Object.defineProperty(G, "indexedDB", { get: () => idb.indexedDB, configurable: true, enumerable: true });
+  let database = null;
+  const idb = () => (database ||= installIdb(N, { I, PARENT, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, Blob: net.classes.Blob, File: net.classes.File }));
+  lazily(["DOMStringList", "IDBCursor", "IDBCursorWithValue", "IDBDatabase", "IDBFactory", "IDBIndex", "IDBKeyRange", "IDBObjectStore", "IDBOpenDBRequest", "IDBRequest", "IDBTransaction", "IDBVersionChangeEvent"], () => idb().classes);
+  Object.defineProperty(G, "indexedDB", { get: () => idb().indexedDB, configurable: true, enumerable: true });
 
   N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
 
