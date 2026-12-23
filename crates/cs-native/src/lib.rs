@@ -15,11 +15,13 @@ mod fetch;
 mod fields;
 mod frame;
 mod geometry;
+mod idb;
 mod images;
 mod js;
 mod origin;
 mod page;
 mod selection;
+mod stale;
 mod storage;
 mod tab;
 #[cfg(test)]
@@ -246,6 +248,7 @@ impl NativeEngine {
                     size: 100.0,
                     weight,
                     italic,
+                    ..Default::default()
                 };
                 let page = webfont::styling_fonts();
                 page.as_ref().unwrap_or(&db).metrics(&spec).x_height / 100.0

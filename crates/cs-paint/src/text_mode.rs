@@ -405,6 +405,16 @@ mod tests {
         runs(html).0.into_iter().map(|r| r.text).collect()
     }
     #[test]
+    fn what_clip_path_and_a_filter_hide_has_no_text() {
+        let shown = texts(
+            "<body style='margin:0'><p style='filter:blur(2px)'>kept\
+             <p style='position:absolute;clip-path:inset(50%);width:1px;height:1px'>a\
+             <p style='filter:opacity(0)'>b",
+        );
+        assert_eq!(shown, ["kept"]);
+    }
+
+    #[test]
     fn every_line_of_a_paragraph_is_one_row_of_whole_cells() {
         let (r, f) = runs(
             "<body style='margin:0;font:11px serif;color:#102030'><h1 style='margin:0'>Big</h1>\

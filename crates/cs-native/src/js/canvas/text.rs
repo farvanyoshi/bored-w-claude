@@ -129,12 +129,7 @@ fn font_of(st: &ComputedStyle) -> Font {
     }
     Font {
         css: css.into(),
-        spec: Arc::new(FontSpec {
-            families: (*st.font_family).clone(),
-            size: st.font_size,
-            weight: st.font_weight,
-            italic: st.italic,
-        }),
+        spec: Arc::new(cs_layout::font_spec(st)),
     }
 }
 
@@ -227,10 +222,13 @@ impl TextStyle {
         let mut run = db.shape(&text, &self.font.spec);
         if self.letter.1 != 0.0 || self.word.1 != 0.0 {
             let mut add = 0.0;
-            for g in &mut run.glyphs {
-                g.x += add;
+            for i in 0..run.glyphs.len() {
+                run.glyphs[i].x += add;
+                if !run.ends_cluster(i) {
+                    continue;
+                }
                 add += self.letter.1;
-                if text[g.cluster..].starts_with([' ', '\u{a0}']) {
+                if text[run.glyphs[i].cluster..].starts_with([' ', '\u{a0}']) {
                     add += self.word.1;
                 }
             }
@@ -271,7 +269,8 @@ impl Line {
             // a synthesized bold is drawn twice, a little apart
             let bold = [0.0, spec.size as f64 / 24.0];
             for dx in &bold[..1 + g.synth.bold as usize] {
-                let segs = glyph_segs(&o, k, g.x as f64 + dx, 0.0, slant);
+                let x = (g.x + g.offset.0) as f64 + dx;
+                let segs = glyph_segs(&o, k, x, g.offset.1 as f64, slant);
                 let subs = flatten(&segs, t.max_scale(), MAX_POINTS - points);
                 points += subs.iter().map(|s| s.pts.len()).sum::<usize>();
                 out.extend(subs);
@@ -288,10 +287,10 @@ impl Line {
         let size = spec.size as f64 * t.a;
         let upright = t.b == 0.0 && t.c == 0.0 && t.a == t.d && t.a > 0.0;
         if upright && size <= MAX_BITMAP && t.e.abs() < 1e6 && t.f.abs() < 1e6 {
-            let y = t.f.round() as i32;
             let glyphs = self.run.glyphs.iter().filter_map(|g| {
                 // glyph images come at quarter pixels
-                let x = ((t.e + g.x as f64 * t.a) * 4.0).round() / 4.0;
+                let x = ((t.e + (g.x + g.offset.0) as f64 * t.a) * 4.0).round() / 4.0;
+                let y = (t.f + g.offset.1 as f64 * t.d).round() as i32;
                 let x0 = x.floor();
                 if x0.abs() > 1e6 {
                     return None;
@@ -326,10 +325,10 @@ impl Line {
             }
             let k = spec.size / font.units_per_em as f32;
             let r = (
-                g.x + o.x_min * k,
-                -o.y_max * k,
-                g.x + o.x_max * k,
-                -o.y_min * k,
+                g.x + g.offset.0 + o.x_min * k,
+                g.offset.1 - o.y_max * k,
+                g.x + g.offset.0 + o.x_max * k,
+                g.offset.1 - o.y_min * k,
             );
             b = Some(b.map_or(r, |b| {
                 (b.0.min(r.0), b.1.min(r.1), b.2.max(r.2), b.3.max(r.3))

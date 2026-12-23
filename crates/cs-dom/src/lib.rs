@@ -79,17 +79,49 @@ pub struct Node {
     pub data: NodeData,
 }
 
+/// One mutation, as far as styles and layout care.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// An attribute was set or removed. `old` is only kept for `class` and
+    /// `id`.
+    Attr {
+        node: NodeId,
+        name: String,
+        old: Option<String>,
+    },
+    /// `child`, which is not text, came to or went from `parent`.
+    Child { parent: NodeId, child: NodeId },
+    /// Text below `parent` changed; `empties`: between some and none.
+    Text { parent: NodeId, empties: bool },
+    /// A custom element was upgraded.
+    Defined(NodeId),
+}
+
+/// The mutations since the last [`Document::take_changes`].
+#[derive(Clone, Debug, Default)]
+pub struct Changes {
+    pub list: Vec<Change>,
+    /// There were more than are kept.
+    pub overflow: bool,
+}
+
+/// Most mutations kept in [`Changes`]: past it, looking at the whole
+/// document is as good.
+pub const MAX_CHANGES: usize = 4096;
+
 pub struct Document {
     pub nodes: Vec<Node>,
     /// Incremented on every mutation.
     pub version: u64,
     /// Incremented like `version`, except when only text changed that
-    /// neither a selector nor a style sheet can see. Text can matter to
-    /// `:empty`: see `empties`.
+    /// neither a selector (but `:empty`) nor a style sheet can see.
     pub structure: u64,
-    /// Incremented when text may have made an element `:empty`, or not.
-    pub empties: u64,
+    changes: Changes,
+    /// Quirks mode: the page has no doctype, or one from before the
+    /// standards.
     pub quirks: bool,
+    /// Limited-quirks mode ("almost standards"): only the line height quirk.
+    pub limited_quirks: bool,
     /// Whether the parser ran with scripting enabled (the `noscript`
     /// serialization rule depends on it).
     pub scripting: bool,
@@ -135,8 +167,9 @@ impl Document {
             }],
             version: 0,
             structure: 0,
-            empties: 0,
+            changes: Changes::default(),
             quirks: false,
+            limited_quirks: false,
             scripting: false,
             values: HashMap::new(),
             checked: HashMap::new(),
@@ -189,7 +222,7 @@ impl Document {
     /// The custom element `id` was upgraded.
     pub fn set_defined(&mut self, id: NodeId) {
         if self.defined.insert(id) {
-            self.changed(); // `:defined` matches it now
+            self.changed(Change::Defined(id));
         }
     }
 
@@ -287,27 +320,36 @@ impl Document {
 
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
         if let Some(e) = self.element_mut(id) {
-            match e.attrs.iter_mut().find(|a| a.name == name) {
-                Some(a) => a.value = value.to_string(),
-                None => e.attrs.push(Attr {
-                    name: name.to_string(),
-                    value: value.to_string(),
-                }),
-            }
+            let old = match e.attrs.iter_mut().find(|a| a.name == name) {
+                // (setting `src` again loads an image again)
+                Some(a) if a.value == value && matches!(name, "class" | "style") => return,
+                Some(a) => Some(std::mem::replace(&mut a.value, value.to_string())),
+                None => {
+                    e.attrs.push(Attr {
+                        name: name.to_string(),
+                        value: value.to_string(),
+                    });
+                    None
+                }
+            };
             if name == "class" {
                 e.classes = value.split_ascii_whitespace().map(String::from).collect();
             }
-            self.changed();
+            self.attr_changed(id, name, old);
         }
     }
 
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
         if let Some(e) = self.element_mut(id) {
+            let old = e.attr(name).map(String::from);
+            if old.is_none() {
+                return;
+            }
             e.attrs.retain(|a| a.name != name);
             if name == "class" {
                 e.classes.clear();
             }
-            self.changed();
+            self.attr_changed(id, name, old);
         }
     }
 
@@ -329,25 +371,49 @@ impl Document {
         }
     }
 
-    fn changed(&mut self) {
+    /// The mutations since the last call.
+    pub fn take_changes(&mut self) -> Changes {
+        std::mem::take(&mut self.changes)
+    }
+
+    fn log(&mut self, c: Change) {
+        let l = &mut self.changes;
+        if l.list.len() >= MAX_CHANGES {
+            l.overflow = true;
+        } else if l.list.last() != Some(&c) {
+            l.list.push(c);
+        }
+    }
+
+    fn changed(&mut self, c: Change) {
         self.version += 1;
         self.structure += 1;
+        self.log(c);
+    }
+
+    fn attr_changed(&mut self, node: NodeId, name: &str, old: Option<String>) {
+        self.changed(Change::Attr {
+            node,
+            name: name.to_string(),
+            old: old.filter(|_| matches!(name, "class" | "id")),
+        });
     }
 
     /// Text below `parent` changed; `empties`: between some and none.
     pub(crate) fn text_changed(&mut self, parent: Option<NodeId>, empties: bool) {
         self.version += 1;
-        self.empties += empties as u64;
+        let Some(parent) = parent else { return };
         // the text of a style sheet
-        if parent.is_some_and(|p| self.tag(p) == Some("style")) {
+        if self.tag(parent) == Some("style") {
             self.structure += 1;
         }
+        self.log(Change::Text { parent, empties });
     }
 
     /// `child` came to or went from `parent`.
     fn child_changed(&mut self, parent: NodeId, child: NodeId) {
         if self.text(child).is_none() {
-            return self.changed();
+            return self.changed(Change::Child { parent, child });
         }
         // is there anything else to make it non-empty?
         let others = |k: &NodeId| match &self.node(*k).data {
@@ -689,30 +755,59 @@ mod tests {
     use super::*;
     /// Text changes count apart from those that styles depend on.
     #[test]
-    fn structure_and_empties() {
+    fn mutations_are_recorded() {
         let mut d = Document::new();
         let p = d.create_element("p", Namespace::Html, vec![]);
-        d.append_child(ROOT, p);
         let style = d.create_element("style", Namespace::Html, vec![]);
+        d.append_child(ROOT, p);
         d.append_child(ROOT, style);
         let (a, b) = (d.create_text("a"), d.create_text("b"));
-        // (structure, empties) changed by a step
+        d.take_changes();
+        // whether a step changed the structure, and what it recorded
         let mut step = |f: &dyn Fn(&mut Document)| {
-            let was = (d.version, d.structure, d.empties);
+            let was = (d.version, d.structure);
             f(&mut d);
-            assert!(d.version > was.0);
-            (d.structure > was.1, d.empties > was.2)
+            let mut c = d.take_changes();
+            assert_eq!(d.version > was.0, !c.list.is_empty());
+            assert!(c.list.len() < 2);
+            (d.structure > was.1, c.list.pop())
         };
-        assert_eq!(step(&|d| d.append_child(p, a)), (false, true));
-        assert_eq!(step(&|d| d.append_child(p, b)), (false, false));
-        assert_eq!(step(&|d| d.set_text(a, "c")), (false, false));
-        assert_eq!(step(&|d| d.append_text(a, "d")), (false, false));
-        assert_eq!(step(&|d| d.set_text(a, "")), (false, true));
-        assert_eq!(step(&|d| d.detach(b)), (false, true));
-        assert_eq!(step(&|d| d.set_attr(p, "class", "x")), (true, false));
-        assert_eq!(step(&|d| d.append_child(style, b)), (true, true));
-        assert_eq!(step(&|d| d.set_text(b, "p{}")), (true, false));
-        assert_eq!(step(&|d| d.detach(p)), (true, false));
+        let text = |parent, empties| Some(Change::Text { parent, empties });
+        let class = |old: Option<&str>| {
+            Some(Change::Attr {
+                node: p,
+                name: "class".into(),
+                old: old.map(String::from),
+            })
+        };
+        assert_eq!(step(&|d| d.append_child(p, a)), (false, text(p, true)));
+        assert_eq!(step(&|d| d.append_child(p, b)), (false, text(p, false)));
+        assert_eq!(step(&|d| d.set_text(a, "c")), (false, text(p, false)));
+        assert_eq!(step(&|d| d.append_text(a, "d")), (false, text(p, false)));
+        assert_eq!(step(&|d| d.set_text(a, "")), (false, text(p, true)));
+        assert_eq!(step(&|d| d.detach(b)), (false, text(p, true)));
+        assert_eq!(step(&|d| d.set_attr(p, "class", "x")), (true, class(None)));
+        assert_eq!(step(&|d| d.set_attr(p, "class", "x")), (false, None));
+        assert_eq!(
+            step(&|d| d.remove_attr(p, "class")),
+            (true, class(Some("x")))
+        );
+        assert_eq!(step(&|d| d.remove_attr(p, "class")), (false, None));
+        assert_eq!(
+            step(&|d| d.append_child(style, b)),
+            (true, text(style, true))
+        );
+        assert_eq!(step(&|d| d.set_text(b, "p{}")), (true, text(style, false)));
+        let gone = Change::Child {
+            parent: ROOT,
+            child: p,
+        };
+        assert_eq!(step(&|d| d.detach(p)), (true, Some(gone)));
+        for i in 0..=MAX_CHANGES {
+            d.set_attr(p, "id", &i.to_string());
+        }
+        assert!(d.take_changes().overflow);
+        assert!(d.take_changes().list.is_empty());
     }
 
     #[test]

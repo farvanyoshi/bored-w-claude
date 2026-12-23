@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use cs_css::style::{ComputedStyle, LineHeight, WhiteSpace};
-use cs_font::{FontDb, FontSpec, ShapedRun};
+use cs_font::{FontDb, ShapedRun};
 use cs_layout::Control;
 
 /// The selection of a text field, as byte offsets into its value, and how
@@ -68,12 +68,7 @@ impl FieldText {
             true => "•".repeat(value.chars().count()),
             false => value.clone(),
         };
-        let spec = FontSpec {
-            families: (*style.font_family).clone(),
-            size: style.font_size,
-            weight: style.font_weight,
-            italic: style.italic,
-        };
+        let spec = cs_layout::font_spec(style);
         let m = fonts.metrics(&spec);
         let own = m.ascent + m.descent;
         let line_height = match (fonts.grid_line(), style.line_height) {

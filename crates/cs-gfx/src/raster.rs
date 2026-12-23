@@ -34,6 +34,19 @@ impl Mask {
         }
         self.cov[(y - self.rect.y) as usize * self.rect.w as usize + (x - self.rect.x) as usize]
     }
+
+    /// The product of two masks, over where their rectangles meet.
+    pub fn intersect(&self, o: &Mask) -> Mask {
+        let rect = self.rect.intersect(&o.rect);
+        let mut cov = Vec::with_capacity(rect.w.max(0) as usize * rect.h.max(0) as usize);
+        for y in rect.y..rect.bottom() {
+            cov.extend(
+                (rect.x..rect.right())
+                    .map(|x| ((self.get(x, y) as u32 * o.get(x, y) as u32 + 127) / 255) as u8),
+            );
+        }
+        Mask { rect, cov }
+    }
 }
 
 /// Which side of a crossing counts as inside.

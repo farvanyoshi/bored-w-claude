@@ -134,6 +134,7 @@ impl Cut {
 
 /// Keep the boxes of `f` but show nothing of it.
 fn hide(f: &mut Fragment) {
+    f.memo = 0;
     if let FragKind::Text { run, text, .. } = &mut f.kind {
         run.glyphs.clear();
         text.clear();

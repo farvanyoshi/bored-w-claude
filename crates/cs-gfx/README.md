@@ -1,7 +1,7 @@
 # cs-gfx: a small software 2D renderer
 
 `src/lib.rs`: a `Canvas` draws into a `cs_api::Frame`
-(opaque RGBA8):
+(RGBA8, opaque for a page, premultiplied for a layer):
 - solid and alpha-blended rectangles with anti-aliased fractional edges;
 - rounded rectangles, CSS borders, linear gradients;
 - scaled images: bilinear up, area-averaging down;
@@ -12,6 +12,12 @@
   a mask), the pieces of CSS shadows.
 
 Everything is clipped to a stack of clip rects.
+
+- `layer.rs`: a transparent `Layer`, composited with an opacity, a mask and
+  a blend mode (`canvas2d::BlendOp`), or swapped in for the pixels under it.
+- `filter.rs`: the CSS filter functions over a layer. A blur is three box
+  passes, on a copy up to 8 times smaller when it is wide, with its
+  deviation capped at 100 device px.
 
 (Resampling for CSS transforms lives in cs-paint's `offscreen`.)
 

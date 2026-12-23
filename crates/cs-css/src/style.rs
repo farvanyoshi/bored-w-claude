@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::columns::{self, ColumnStyle, COLUMNS_INITIAL};
-use crate::effects::{self, ClipShape, Filter, Motion};
+use crate::effects::{self, BlendMode, ClipShape, Filter, Motion};
 use crate::grid::{self, GridStyle, GRID_INITIAL};
 use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
@@ -188,6 +188,32 @@ pub enum TextAlign {
     Right,
     Center,
     Justify,
+    /// `-webkit-left` and so on (`<center>`, `align` attributes): blocks
+    /// inside are aligned too, not only lines.
+    WebkitLeft,
+    WebkitRight,
+    WebkitCenter,
+}
+
+impl TextAlign {
+    /// How the lines are aligned.
+    pub fn of_lines(self) -> TextAlign {
+        match self {
+            TextAlign::WebkitLeft => TextAlign::Left,
+            TextAlign::WebkitRight => TextAlign::Right,
+            TextAlign::WebkitCenter => TextAlign::Center,
+            a => a,
+        }
+    }
+
+    /// How much of the free space beside a block inside goes to its left.
+    pub fn block_share(self) -> f32 {
+        match self {
+            TextAlign::WebkitRight => 1.0,
+            TextAlign::WebkitCenter => 0.5,
+            _ => 0.0,
+        }
+    }
 }
 
 /// `user-select`: how selecting treats an element's text.
@@ -265,6 +291,8 @@ pub enum ListStyleType {
     LowerRoman,
     UpperRoman,
     LowerGreek,
+    DisclosureOpen,
+    DisclosureClosed,
     Str(String),
 }
 
@@ -507,6 +535,35 @@ pub struct TextShadow {
     pub color: CColor,
 }
 
+/// A width that depends on the content or fills the space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeKw {
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
+}
+
+impl SizeKw {
+    fn parse(s: &str) -> Option<SizeKw> {
+        Some(match s {
+            "min-content" | "-webkit-min-content" => SizeKw::MinContent,
+            "max-content" | "-webkit-max-content" => SizeKw::MaxContent,
+            "fit-content" | "-moz-fit-content" => SizeKw::FitContent,
+            "stretch" | "-webkit-fill-available" | "-moz-available" => SizeKw::Stretch,
+            _ => return None,
+        })
+    }
+}
+
+/// The sizing keywords of `width`, `min-width` and `max-width`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WidthKw {
+    pub width: Option<SizeKw>,
+    pub min: Option<SizeKw>,
+    pub max: Option<SizeKw>,
+}
+
 /// Values of all supported properties for one element.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
@@ -521,6 +578,9 @@ pub struct ComputedStyle {
     pub min_width: LpAuto,
     pub min_height: LpAuto,
     pub max_width: Option<Lp>,
+    /// Set where `width` (then `auto`), `min_width` (`auto`) or `max_width`
+    /// (`None`) is a sizing keyword.
+    pub width_kw: WidthKw,
     pub max_height: Option<Lp>,
     pub margin: [LpAuto; 4],
     pub padding: [Lp; 4],
@@ -560,6 +620,8 @@ pub struct ComputedStyle {
     pub font_weight: u16,
     pub italic: bool,
     pub small_caps: bool,
+    /// Which OpenType features the text gets (inherited).
+    pub font_features: Arc<crate::features::FontFeatures>,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub text_align_last_end: bool,
@@ -583,8 +645,16 @@ pub struct ComputedStyle {
     pub user_select: UserSelect,
     /// Native form-control look (`appearance: auto`).
     pub appearance: bool,
-    /// Has a CSS mask (not rendered: the masked background is skipped).
+    /// Has a CSS mask that is not rendered (images; the masked background
+    /// is skipped, so icon sprites don't paint as solid boxes).
     pub has_mask: bool,
+    /// `mask-image` with one gradient layer, over the border box.
+    pub mask_image: Option<Arc<BgImage>>,
+    /// `mix-blend-mode`, the first `background-blend-mode` and
+    /// `isolation: isolate` (none inherited).
+    pub mix_blend_mode: BlendMode,
+    pub background_blend_mode: BlendMode,
+    pub isolate: bool,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub justify_content: Justify,
@@ -687,6 +757,7 @@ impl Default for ComputedStyle {
             width: LpAuto::Auto,
             height: LpAuto::Auto,
             min_width: LpAuto::Auto,
+            width_kw: WidthKw::default(),
             min_height: LpAuto::Auto,
             max_width: None,
             max_height: None,
@@ -727,6 +798,7 @@ impl Default for ComputedStyle {
             font_weight: 400,
             italic: false,
             small_caps: false,
+            font_features: Arc::default(),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             text_align_last_end: false,
@@ -754,6 +826,10 @@ impl Default for ComputedStyle {
             user_select: UserSelect::Auto,
             appearance: false,
             has_mask: false,
+            mask_image: None,
+            mix_blend_mode: BlendMode::default(),
+            background_blend_mode: BlendMode::default(),
+            isolate: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
             justify_content: Justify::Normal,
@@ -820,6 +896,11 @@ impl Default for ComputedStyle {
 const INHERITED: &[&str] = &[
     "text-shadow",
     "font-variant-caps",
+    "font-variant-ligatures",
+    "font-variant-numeric",
+    "font-feature-settings",
+    "-webkit-font-feature-settings",
+    "font-kerning",
     "text-wrap",
     "text-wrap-mode",
     "color",
@@ -883,7 +964,9 @@ pub fn list_style_type(s: &str) -> Option<ListStyleType> {
         "none" => ListStyleType::None,
         "disc" => ListStyleType::Disc,
         "circle" => ListStyleType::Circle,
-        "square" | "disclosure-closed" | "disclosure-open" => ListStyleType::Square,
+        "square" => ListStyleType::Square,
+        "disclosure-open" => ListStyleType::DisclosureOpen,
+        "disclosure-closed" => ListStyleType::DisclosureClosed,
         "decimal" | "cjk-decimal" | "arabic-indic" => ListStyleType::Decimal,
         "decimal-leading-zero" => ListStyleType::DecimalLeadingZero,
         "lower-alpha" | "lower-latin" => ListStyleType::LowerAlpha,
@@ -1527,6 +1610,7 @@ impl ComputedStyle {
             font_weight: parent.font_weight,
             italic: parent.italic,
             small_caps: parent.small_caps,
+            font_features: parent.font_features.clone(),
             line_height: parent.line_height,
             text_align: parent.text_align,
             text_align_last_end: parent.text_align_last_end,
@@ -1608,6 +1692,11 @@ impl ComputedStyle {
     /// The grid properties (the initial values when none is set).
     pub fn grid_style(&self) -> &GridStyle {
         self.grid.as_deref().unwrap_or(&GRID_INITIAL)
+    }
+
+    /// Is `width` really `auto`, not a sizing keyword?
+    pub fn width_is_auto(&self) -> bool {
+        self.width.is_auto() && self.width_kw.width.is_none()
     }
 
     /// The multi-column properties (the initial values when none is set).
@@ -1702,6 +1791,9 @@ impl ComputedStyle {
                 effects::copy_motion(m, n, src.motion());
             }
             "filter" => self.filter = src.filter.clone(),
+            "mix-blend-mode" => self.mix_blend_mode = src.mix_blend_mode,
+            "background-blend-mode" => self.background_blend_mode = src.background_blend_mode,
+            "isolation" => self.isolate = src.isolate,
             "backdrop-filter" => self.backdrop_filter = src.backdrop_filter.clone(),
             "container-type" => self.container_type = src.container_type,
             "container-name" => self.container_names = src.container_names.clone(),
@@ -1714,11 +1806,20 @@ impl ComputedStyle {
             "background-repeat" => self.background_repeat = src.background_repeat,
             "background-size" => self.background_size = src.background_size.clone(),
             "block-size" => self.height = src.height.clone(),
-            "inline-size" => self.width = src.width.clone(),
+            "inline-size" | "width" => {
+                self.width = src.width.clone();
+                self.width_kw.width = src.width_kw.width;
+            }
             "min-block-size" => self.min_height = src.min_height.clone(),
-            "min-inline-size" => self.min_width = src.min_width.clone(),
+            "min-inline-size" | "min-width" => {
+                self.min_width = src.min_width.clone();
+                self.width_kw.min = src.width_kw.min;
+            }
             "max-block-size" => self.max_height = src.max_height.clone(),
-            "max-inline-size" => self.max_width = src.max_width.clone(),
+            "max-inline-size" | "max-width" => {
+                self.max_width = src.max_width.clone();
+                self.width_kw.max = src.width_kw.max;
+            }
             "border-collapse" => self.border_collapse = src.border_collapse,
             "border-spacing" => self.border_spacing = src.border_spacing,
             "caption-side" => self.caption_bottom = src.caption_bottom,
@@ -1730,7 +1831,18 @@ impl ComputedStyle {
                 self.flex_direction = src.flex_direction;
                 self.flex_wrap = src.flex_wrap;
             }
-            "font-variant" | "font-variant-caps" => self.small_caps = src.small_caps,
+            "font-variant-caps" => self.small_caps = src.small_caps,
+            "font-variant" => {
+                self.small_caps = src.small_caps;
+                Arc::make_mut(&mut self.font_features).copy(name, &src.font_features);
+            }
+            "font-feature-settings"
+            | "-webkit-font-feature-settings"
+            | "font-kerning"
+            | "font-variant-ligatures"
+            | "font-variant-numeric" => {
+                Arc::make_mut(&mut self.font_features).copy(name, &src.font_features);
+            }
             "list-style-position" => self.list_style_inside = src.list_style_inside,
             "object-fit" => self.object_fit = src.object_fit,
             "order" => self.order = src.order,
@@ -1771,11 +1883,8 @@ impl ComputedStyle {
             "bottom" => self.inset[2] = src.inset[2].clone(),
             "left" => self.inset[3] = src.inset[3].clone(),
             "inset" => self.inset = src.inset.clone(),
-            "width" => self.width = src.width.clone(),
             "height" => self.height = src.height.clone(),
-            "min-width" => self.min_width = src.min_width.clone(),
             "min-height" => self.min_height = src.min_height.clone(),
-            "max-width" => self.max_width = src.max_width.clone(),
             "max-height" => self.max_height = src.max_height.clone(),
             "margin" => self.margin = src.margin.clone(),
             "margin-top" => self.margin[0] = src.margin[0].clone(),
@@ -1906,6 +2015,7 @@ impl ComputedStyle {
             }
             "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" => {
                 self.has_mask = src.has_mask;
+                self.mask_image = src.mask_image.clone();
                 if name == "mask" {
                     self.mask = src.mask.clone();
                 }
@@ -2166,10 +2276,13 @@ impl ComputedStyle {
                     },
                 };
                 let Some(v) = v else { return false };
+                let kw = k0.and_then(SizeKw::parse);
                 match name {
-                    "width" | "inline-size" => self.width = v,
+                    "width" | "inline-size" => (self.width, self.width_kw.width) = (v, kw),
                     "height" | "block-size" => self.height = v,
-                    "min-width" | "min-inline-size" => self.min_width = v,
+                    "min-width" | "min-inline-size" => {
+                        (self.min_width, self.width_kw.min) = (v, kw)
+                    }
                     _ => self.min_height = v,
                 }
                 true
@@ -2181,7 +2294,12 @@ impl ComputedStyle {
                         | "max-content"
                         | "fit-content"
                         | "min-content"
-                        | "-webkit-fill-available",
+                        | "-webkit-fill-available"
+                        | "-moz-available"
+                        | "stretch"
+                        | "-webkit-min-content"
+                        | "-webkit-max-content"
+                        | "-moz-fit-content",
                     ) => None,
                     _ => Some(parse_lp_nonneg(first, u)),
                 };
@@ -2192,6 +2310,7 @@ impl ComputedStyle {
                 };
                 if name == "max-width" || name == "max-inline-size" {
                     self.max_width = v;
+                    self.width_kw.max = k0.and_then(SizeKw::parse);
                 } else {
                     self.max_height = v;
                 }
@@ -2649,10 +2768,21 @@ impl ComputedStyle {
                 Some("italic") | Some("oblique") => Some(self.italic = true),
                 _ => None,
             }),
-            "font-variant" | "font-variant-caps" => {
+            "font-variant-caps" => {
                 self.small_caps = k0 == Some("small-caps");
                 true
             }
+            "font-variant" => {
+                let words = items.iter().filter_map(|i| i.ident());
+                let caps = words.filter(|i| i.eq_ignore_ascii_case("small-caps"));
+                self.small_caps = caps.count() > 0;
+                Arc::make_mut(&mut self.font_features).apply(name, value)
+            }
+            "font-feature-settings"
+            | "-webkit-font-feature-settings"
+            | "font-kerning"
+            | "font-variant-ligatures"
+            | "font-variant-numeric" => Arc::make_mut(&mut self.font_features).apply(name, value),
             "font" => self.apply_font(&items, value, parent, u),
             // negative values are invalid
             "line-height" => set!(match first {
@@ -2672,7 +2802,8 @@ impl ComputedStyle {
                     .map(|px| self.line_height = LineHeight::Px(px)),
             }),
             "text-align" => set!(match k0 {
-                Some("left") | Some("-webkit-left") => Some(self.text_align = TextAlign::Left),
+                Some("left") => Some(self.text_align = TextAlign::Left),
+                Some("-webkit-left") => Some(self.text_align = TextAlign::WebkitLeft),
                 Some("start") => Some(
                     self.text_align = if self.rtl {
                         TextAlign::Right
@@ -2680,7 +2811,8 @@ impl ComputedStyle {
                         TextAlign::Left
                     }
                 ),
-                Some("right") | Some("-webkit-right") => Some(self.text_align = TextAlign::Right),
+                Some("right") => Some(self.text_align = TextAlign::Right),
+                Some("-webkit-right") => Some(self.text_align = TextAlign::WebkitRight),
                 Some("end") => Some(
                     self.text_align = if self.rtl {
                         TextAlign::Left
@@ -2688,8 +2820,18 @@ impl ComputedStyle {
                         TextAlign::Right
                     }
                 ),
-                Some("center") | Some("-webkit-center") | Some("-moz-center") =>
-                    Some(self.text_align = TextAlign::Center),
+                Some("center") => Some(self.text_align = TextAlign::Center),
+                Some("-webkit-center") => Some(self.text_align = TextAlign::WebkitCenter),
+                // a table header: centred, unless an ancestor says otherwise
+                Some("-internal-center") => {
+                    let start = match self.rtl {
+                        true => TextAlign::Right,
+                        false => TextAlign::Left,
+                    };
+                    Some(if parent.text_align == start {
+                        self.text_align = TextAlign::Center;
+                    })
+                }
                 Some("justify") | Some("justify-all") => Some(self.text_align = TextAlign::Justify),
                 Some("match-parent") => Some(self.text_align = parent.text_align),
                 _ => None,
@@ -2882,6 +3024,20 @@ impl ComputedStyle {
             | "-webkit-mask-image"
             | "-webkit-mask-box-image" => {
                 self.has_mask = k0 != Some("none");
+                self.mask_image = None;
+                // one gradient layer is drawn
+                if name != "-webkit-mask-box-image" && split_commas(value).len() == 1 {
+                    let gradient = items.iter().find_map(|c| bg_image(c, u)).filter(|i| {
+                        matches!(
+                            i,
+                            BgImage::Linear(_) | BgImage::Radial(_) | BgImage::Conic(_)
+                        )
+                    });
+                    if let Some(g) = gradient {
+                        self.has_mask = false;
+                        self.mask_image = Some(Arc::new(g));
+                    }
+                }
                 if name == "mask" {
                     // an SVG `<mask>` reference (other mask layers: none)
                     self.mask = match (items.len(), url_of(first)) {
@@ -3344,6 +3500,19 @@ impl ComputedStyle {
             "filter" => {
                 set!(effects::parse_filter(&items, u).map(|f| self.filter = Arc::new(f)))
             }
+            "mix-blend-mode" => set!(k0
+                .and_then(BlendMode::parse)
+                .map(|m| self.mix_blend_mode = m)),
+            "background-blend-mode" => set!(split_commas(value)
+                .first()
+                .and_then(|l| significant(l).first().and_then(|c| kw(c)))
+                .and_then(|k| BlendMode::parse(&k))
+                .map(|m| self.background_blend_mode = m)),
+            "isolation" => set!(match k0 {
+                Some("auto") => Some(self.isolate = false),
+                Some("isolate") => Some(self.isolate = true),
+                _ => None,
+            }),
             "backdrop-filter" => {
                 set!(effects::parse_filter(&items, u).map(|f| self.backdrop_filter = Arc::new(f)))
             }
@@ -3528,6 +3697,7 @@ impl ComputedStyle {
         self.font_weight = weight;
         self.italic = italic;
         self.small_caps = small_caps;
+        self.font_features = Arc::default();
         self.line_height = line_height;
         self.font_family = Arc::new(families);
         true
@@ -3729,6 +3899,10 @@ mod copy_tests {
             ("flex-grow", "3"),
             ("flex-shrink", "3"),
             ("font-variant", "small-caps"),
+            ("font-variant-ligatures", "none"),
+            ("font-variant-numeric", "tabular-nums"),
+            ("font-feature-settings", "'salt' 2"),
+            ("font-kerning", "none"),
             ("inset-block-end", "3px"),
             ("inset-inline", "3px 4px"),
             ("list-style", "square inside"),

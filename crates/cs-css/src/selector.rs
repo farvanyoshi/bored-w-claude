@@ -110,22 +110,6 @@ pub struct Selector {
 }
 
 impl Selector {
-    /// Does `:empty` occur in it?
-    pub fn uses_empty(&self) -> bool {
-        self.parts.iter().any(|(c, _)| {
-            c.pseudos.iter().any(|p| match p {
-                PseudoClass::Empty => true,
-                PseudoClass::Not(l)
-                | PseudoClass::Is(l)
-                | PseudoClass::Where(l)
-                | PseudoClass::NthChild(_, _, Some(l))
-                | PseudoClass::NthLastChild(_, _, Some(l)) => l.iter().any(Selector::uses_empty),
-                PseudoClass::Has(l) => l.iter().any(|(_, s)| s.uses_empty()),
-                _ => false,
-            })
-        })
-    }
-
     /// The rightmost compound (used for rule bucketing).
     pub fn key(&self) -> &Compound {
         &self.parts[0].0
@@ -801,7 +785,7 @@ fn is_form_control(doc: &Document, el: NodeId) -> bool {
     )
 }
 
-fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -> bool {
+pub(crate) fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -> bool {
     let Some(e) = doc.element(el) else {
         return false;
     };
@@ -816,12 +800,14 @@ fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -
         }
     }
     if let Some(id) = &c.id {
-        if e.id() != Some(id.as_str()) {
+        let same = |have: &str| have == id || (doc.quirks && have.eq_ignore_ascii_case(id));
+        if !e.id().is_some_and(same) {
             return false;
         }
     }
     for cls in &c.classes {
-        if !e.has_class(cls) {
+        let folded = || doc.quirks && e.classes.iter().any(|c| c.eq_ignore_ascii_case(cls));
+        if !e.has_class(cls) && !folded() {
             return false;
         }
     }

@@ -14,6 +14,7 @@ around those. Look at the screenshots too: a page can pass and still be laid
 out badly. Video playback is not checked.
 
 This uses the live network, so it is not part of tools/gate.sh or CI.
+Chromium refuses to run as root: run --engine cef as an ordinary user.
 """
 import argparse
 import concurrent.futures

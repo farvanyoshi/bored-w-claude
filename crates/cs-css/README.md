@@ -12,7 +12,20 @@
 | `src/media.rs` | media queries (`MediaContext`), container query conditions and `@supports`, with unknown features making a query false |
 | `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values; negative values are invalid where CSS forbids them (`padding`, `line-height`, sizes, border widths, …). SVG: `fill`/`stroke` (`SvgPaint`: none, colour, `currentColor`, `url(#id)` with its fallback), their opacities, `fill-rule`, `stroke-width`, `-linejoin`, `-linecap`, `-miterlimit`, `-dasharray`, `-dashoffset`, `clip-rule`, `text-anchor` (all inherited), `stop-color`, `stop-opacity`, `clip-path` (an id) |
 | `src/columns.rs` | multi-column values (`columns`, `column-rule`, `column-fill`, `column-span`, `break-*`) → `ColumnStyle`; `ColumnStyle::used` gives the column count and width |
+| `src/features.rs` | `font-feature-settings`, `font-kerning`, `font-variant-ligatures`, `font-variant-numeric` |
 | `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints (SVG presentation attributes too, a bare number being px for `font-size` and the spacings), author sheets, inline styles, `@layer`, `@scope`, `@container`, `@property`, `revert`/`revert-layer`, `var()`, `env()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512). SVG elements inside a `display: none` SVG element (sprite sheets) are styled too, into `StyleMap::svg_hidden` (at most `MAX_SVG_HIDDEN`), which only `StyleMap::get_svg` sees |
+
+**Styling again** (`Cascade::update`, `src/invalidate.rs`): from the
+document's list of changes and the names the sheets' selectors use, only the
+elements a change can reach are styled. A random test compares it with a
+full pass. It returns `None` where a full pass is needed (container queries,
+`rem` after a root font change, conditional sheets).
+
+**Quirks mode** (`src/quirks.rs`, when `Document::quirks`): tables do not
+inherit the font or alignment, lengths may lack a unit and colours their
+`#`, and class and ID selectors match in any case. Scripts are not told:
+`document.compatMode` stays `CSS1Compat`, because the window's size and
+scrolling are still read from the root element.
 
 **Transforms** (`src/transform.rs`): `transform` (translate, scale,
 rotate, skew and matrix with their X/Y variants; 3D functions are reduced

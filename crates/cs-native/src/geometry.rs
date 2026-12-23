@@ -2,8 +2,6 @@
 //! script reading the geometry of many elements does not walk the whole
 //! fragment tree for each one.
 
-use std::collections::HashMap;
-
 use cs_css::transform::Mat;
 use cs_dom::NodeId;
 use cs_layout::{FragKind, Fragment, LayoutResult, Xf};
@@ -15,30 +13,48 @@ pub struct NodeRect {
     pub rect: [f32; 4],
     /// In a `position: fixed` box: viewport coordinates already.
     pub fixed: bool,
-    pub text: bool,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Box,
+    Inline,
+    Text,
+    Marker,
+}
+
+const NONE: u32 = u32::MAX;
+
+struct Entry {
+    r: NodeRect,
+    /// Its parent's place among the entries and its index among the
+    /// parent's children.
+    link: (u32, u32),
+    /// The next fragment of the same node.
+    next: u32,
 }
 
 #[derive(Default)]
 pub struct Geometry {
-    rects: HashMap<NodeId, Vec<NodeRect>>,
-    /// Per fragment in preorder: its parent's place here and its index
-    /// among the parent's children.
-    links: Vec<(u32, u32)>,
-    first: HashMap<NodeId, u32>,
+    /// The fragments, in preorder.
+    all: Vec<Entry>,
+    /// The first and last fragment of each node.
+    ends: Vec<(u32, u32)>,
 }
 
 impl Geometry {
-    pub fn new(layout: &LayoutResult) -> Geometry {
-        let mut g = Geometry::default();
+    /// Make this the geometry of `layout`.
+    pub fn read(&mut self, layout: &LayoutResult) {
+        self.all.clear();
+        self.ends.clear();
         if let Some(root) = &layout.root {
-            g.add(root, (0, 0), false, None);
+            self.add(root, (0, 0), false, None);
         }
-        g
     }
 
     fn add(&mut self, f: &Fragment, link: (u32, u32), fixed: bool, acc: Option<Mat>) {
-        let at = self.links.len() as u32;
-        self.links.push(link);
+        let at = self.all.len() as u32;
         let fixed = fixed || f.fixed;
         // like Chromium, the rectangle is the bounds of the box taken
         // through its own transform and those of its ancestors
@@ -53,22 +69,34 @@ impl Geometry {
             }),
             Xf::M(t) => Some(acc.map_or(t, |a| a.mul(&t))),
         };
-        if let Some(n) = f.node {
-            self.first.entry(n).or_insert(at);
-            if !matches!(f.kind, FragKind::Marker { .. }) {
-                let rect = match acc {
-                    None => [f.rect.x, f.rect.y, f.rect.w, f.rect.h],
-                    Some(m) => {
-                        let (x0, y0, x1, y1) = m.bounds(f.rect.x, f.rect.y, f.rect.w, f.rect.h);
-                        [x0, y0, x1 - x0, y1 - y0]
-                    }
-                };
-                self.rects.entry(n).or_default().push(NodeRect {
-                    rect,
-                    fixed,
-                    text: matches!(f.kind, FragKind::Text { .. }),
-                });
+        let rect = match acc {
+            None => [f.rect.x, f.rect.y, f.rect.w, f.rect.h],
+            Some(m) => {
+                let (x0, y0, x1, y1) = m.bounds(f.rect.x, f.rect.y, f.rect.w, f.rect.h);
+                [x0, y0, x1 - x0, y1 - y0]
             }
+        };
+        let kind = match f.kind {
+            FragKind::Text { .. } => Kind::Text,
+            FragKind::Marker { .. } => Kind::Marker,
+            FragKind::InlineBox => Kind::Inline,
+            _ => Kind::Box,
+        };
+        self.all.push(Entry {
+            r: NodeRect { rect, fixed, kind },
+            link,
+            next: NONE,
+        });
+        if let Some(n) = f.node {
+            if self.ends.len() <= n.index() {
+                self.ends.resize(n.index() + 1, (NONE, NONE));
+            }
+            let (first, last) = &mut self.ends[n.index()];
+            match *last {
+                NONE => *first = at,
+                l => self.all[l as usize].next = at,
+            }
+            *last = at;
         }
         // a scrolled box shows its children moved by minus its offset
         let inner = if f.scroll != (0.0, 0.0) {
@@ -83,16 +111,34 @@ impl Geometry {
         }
     }
 
-    pub fn rects(&self, n: NodeId) -> &[NodeRect] {
-        self.rects.get(&n).map_or(&[], Vec::as_slice)
+    /// The places of the fragments of `n`.
+    fn of(&self, n: NodeId) -> impl Iterator<Item = u32> + '_ {
+        let first = self.ends.get(n.index()).map(|e| e.0);
+        std::iter::successors(first.filter(|&i| i != NONE), |&i| {
+            Some(self.all[i as usize].next).filter(|&i| i != NONE)
+        })
     }
 
-    /// The first fragment of `n` in `layout`, which this was made from.
+    pub fn rects(&self, n: NodeId) -> impl Iterator<Item = &NodeRect> {
+        let rects = self.of(n).map(|i| &self.all[i as usize].r);
+        rects.filter(|r| r.kind != Kind::Marker)
+    }
+
+    /// The first fragment of `n` in `layout`, which was read last.
     pub fn first<'a>(&self, layout: &'a LayoutResult, n: NodeId) -> Option<&'a Fragment> {
-        let mut at = *self.first.get(&n)?;
+        self.fragment(layout, self.of(n).next()?)
+    }
+
+    /// The same, but not a piece of an inline box.
+    pub fn first_box<'a>(&self, layout: &'a LayoutResult, n: NodeId) -> Option<&'a Fragment> {
+        let inline = |i: &u32| self.all[*i as usize].r.kind == Kind::Inline;
+        self.fragment(layout, self.of(n).find(|i| !inline(i))?)
+    }
+
+    fn fragment<'a>(&self, layout: &'a LayoutResult, mut at: u32) -> Option<&'a Fragment> {
         let mut path = Vec::new();
         while at != 0 {
-            let (parent, child) = self.links[at as usize];
+            let (parent, child) = self.all[at as usize].link;
             path.push(child);
             at = parent;
         }
