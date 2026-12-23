@@ -1301,7 +1301,7 @@ impl<'a> Gen<'a> {
     }
 
     fn name_const(&mut self, n: &str) -> u32 {
-        self.konst(Value::Str(JsStr::new(n)))
+        self.konst(Value::Str(crate::value::shared_name(n)))
     }
 
     fn str_const(&mut self, s: &Str16) -> u32 {
@@ -4088,6 +4088,7 @@ impl<'a> Gen<'a> {
             file: self.file,
             gcache: (0..nconsts).map(|_| std::cell::Cell::new(0)).collect(),
             sites: vec![Default::default(); nconsts],
+            steps: (0..nconsts).map(|_| Default::default()).collect(),
             module: self.r.module,
             evals: self.evals,
             is_eval: self.is_eval,

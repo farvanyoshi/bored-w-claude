@@ -326,6 +326,11 @@ pub trait HostData: Any {
     fn legacy_named(&self) -> bool {
         false
     }
+    /// The elements of a list, which its number keys read. `Vm::fresh_list`
+    /// is called before.
+    fn items(&self) -> Option<&[Value]> {
+        None
+    }
 }
 
 /// A Proxy exotic object. Revoking clears `target` and `handler`;

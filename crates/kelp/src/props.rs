@@ -19,6 +19,13 @@ impl Vm {
     }
 
     pub fn get_own(&mut self, o: ObjRef, key: &PropKey) -> Option<Prop> {
+        if matches!(self.heap.get(o).kind, Kind::Host(_)) {
+            if let Some(i) = key.as_index() {
+                if let Some(v) = self.list_item(o, i as usize) {
+                    return Some(Prop::data(v, ENUMERABLE | CONFIGURABLE));
+                }
+            }
+        }
         if self.heap.get(o).lazy && Self::is_lazy_key(key) {
             self.materialize(o);
         }
@@ -294,6 +301,31 @@ impl Vm {
     }
 
     /// `obj[key]` with fast paths for arrays and strings.
+    /// The number keys of a host list can't be written.
+    pub(crate) fn is_list_index(&self, o: ObjRef, key: &PropKey) -> bool {
+        matches!(&self.heap.get(o).kind, Kind::Host(h) if h.items().is_some())
+            && key.as_index().is_some()
+    }
+
+    /// The elements of host list `o`, up to date.
+    pub fn list_items(&mut self, o: ObjRef) -> Option<&[Value]> {
+        let Kind::Host(h) = &self.heap.get(o).kind else {
+            return None;
+        };
+        h.items()?;
+        if let Some(f) = self.fresh_list {
+            f(self, o);
+        }
+        match &self.heap.get(o).kind {
+            Kind::Host(h) => h.items(),
+            _ => None,
+        }
+    }
+
+    fn list_item(&mut self, o: ObjRef, i: usize) -> Option<Value> {
+        self.list_items(o)?.get(i).cloned()
+    }
+
     pub fn get_elem(&mut self, v: &Value, k: &Value) -> JsResult {
         if let Value::Num(n) = k {
             let i = *n as usize;
@@ -307,6 +339,8 @@ impl Vm {
                                 }
                             }
                         } else if let Some(x) = self.ta_fast_get(*o, i) {
+                            return Ok(x);
+                        } else if let Some(x) = self.list_item(*o, i) {
                             return Ok(x);
                         }
                     }
@@ -557,6 +591,9 @@ impl Vm {
 
     /// `[[DefineOwnProperty]]` (descriptor already complete).
     pub fn define_own(&mut self, o: ObjRef, key: PropKey, p: Prop) -> bool {
+        if self.is_list_index(o, &key) {
+            return false;
+        }
         // a mapped argument writes through to its parameter, and stops being
         // mapped once it is no longer a writable data property
         if let Some((env, slot)) = self.mapped_argument(o, &key) {
@@ -782,6 +819,9 @@ impl Vm {
     }
 
     fn ordinary_delete(&mut self, o: ObjRef, key: &PropKey) -> bool {
+        if self.is_list_index(o, key) && self.has_own(o, key) {
+            return false;
+        }
         if self.heap.get(o).lazy && Self::is_lazy_key(key) {
             self.materialize(o);
         }
@@ -912,8 +952,11 @@ impl Vm {
         if self.heap.get(o).lazy {
             self.materialize(o);
         }
+        let mut idx: Vec<u32> = match self.list_items(o) {
+            Some(l) => (0..l.len() as u32).collect(),
+            None => Vec::new(),
+        };
         let obj = self.heap.get(o);
-        let mut idx: Vec<u32> = Vec::new();
         let mut strs: Vec<PropKey> = Vec::new();
         let mut syms: Vec<PropKey> = Vec::new();
         match &obj.kind {
@@ -954,6 +997,17 @@ impl Vm {
         (idx, strs)
     }
 
+    /// The properties of an object that has no others, in their order: a
+    /// plain object without number-like or symbol keys.
+    pub fn plain_props(&self, o: ObjRef) -> Option<&PropMap> {
+        let obj = self.heap.get(o);
+        let plain = matches!(obj.kind, Kind::Ordinary)
+            && !obj.lazy
+            && (obj.props.keys().iter())
+                .all(|k| matches!(k, PropKey::Str(s) if s.as_index().is_none()));
+        plain.then_some(&obj.props)
+    }
+
     /// Copy own enumerable properties of `src` onto `target` (object spread).
     pub fn copy_data_props(
         &mut self,
@@ -964,7 +1018,33 @@ impl Vm {
         match src {
             Value::Obj(s) => {
                 let s = *s;
-                // fast path: plain arrays
+                let plain = self.plain_props(s).filter(|ps| {
+                    let mut all = ps.iter();
+                    all.all(|(_, p)| p.flags == WEC && matches!(p.slot, Slot::Data(_)))
+                });
+                if let Some(ps) = plain {
+                    let to = self.heap.get(target);
+                    if excluded.is_empty() && self.is_plain(target) && to.props.is_empty() {
+                        let ps = ps.clone();
+                        for _ in 0..ps.len() {
+                            self.tick()?;
+                        }
+                        self.heap.get_mut(target).props = ps;
+                        return Ok(());
+                    }
+                    let ps: Vec<(PropKey, Value)> = (ps.iter())
+                        .filter(|(k, _)| !excluded.contains(k))
+                        .filter_map(|(k, p)| match &p.slot {
+                            Slot::Data(v) => Some((k.clone(), v.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    for (k, v) in ps {
+                        self.tick()?;
+                        self.define_data(target, k, v);
+                    }
+                    return Ok(());
+                }
                 for k in self.own_keys(s)? {
                     // a page controls how many keys there are (F53)
                     self.tick()?;

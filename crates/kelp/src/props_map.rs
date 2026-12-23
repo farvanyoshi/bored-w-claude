@@ -25,7 +25,7 @@ struct Shape {
     keys: Vec<PropKey>,
     index: OnceCell<Index>,
     /// Keeps the shorter lists, which lead here, from being made again.
-    _parent: Option<Rc<Shape>>,
+    parent: Option<Rc<Shape>>,
     next: RefCell<Next>,
 }
 
@@ -92,7 +92,7 @@ impl Next {
             id: NEXT_ID.with(|n| n.replace(n.get() + 1)),
             keys,
             index: OnceCell::new(),
-            _parent: parent.cloned(),
+            parent: parent.cloned(),
             next: RefCell::default(),
         });
         self.last = Rc::downgrade(&s);
@@ -101,7 +101,7 @@ impl Next {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct OwnKeys {
     keys: Vec<PropKey>,
     /// From [`INDEX_AT`] keys on.
@@ -119,7 +119,7 @@ impl OwnKeys {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 enum Keys {
     #[default]
     None,
@@ -128,7 +128,7 @@ enum Keys {
 }
 
 /// Insertion-ordered property storage.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct PropMap {
     keys: Keys,
     vals: Vec<Prop>,
@@ -152,7 +152,52 @@ pub enum Seen {
     Unknown,
 }
 
+/// How a site last gave a plain object a new key: the key list before and
+/// after, and those of the objects it inherits from, none of which has the
+/// key. An object with the same lists can take the step at once.
+#[derive(Debug)]
+pub struct Step {
+    from: u64,
+    to: Weak<Shape>,
+    pub protos: Protos,
+}
+
+/// The lists of the objects on a prototype chain.
+pub type Protos = [Option<u64>; 3];
+
 impl PropMap {
+    /// Which list this is: 0 without keys, None if it is not shared.
+    pub fn list_id(&self) -> Option<u64> {
+        match &self.keys {
+            Keys::None => Some(0),
+            Keys::Shared(s) => Some(s.id),
+            Keys::Own(_) => None,
+        }
+    }
+    /// The step that led here, if it was one from list `from`.
+    pub fn step_from(&self, from: u64, protos: Protos) -> Option<Step> {
+        let Keys::Shared(s) = &self.keys else {
+            return None;
+        };
+        (s.parent.as_ref().map_or(0, |p| p.id) == from).then(|| Step {
+            from,
+            to: Rc::downgrade(s),
+            protos,
+        })
+    }
+    /// Take `step` with value `p`, if this has the list it starts from.
+    #[inline]
+    pub fn take_step(&mut self, step: &Step, p: Prop) -> bool {
+        if self.list_id() != Some(step.from) {
+            return false;
+        }
+        let Some(to) = step.to.upgrade() else {
+            return false;
+        };
+        self.keys = Keys::Shared(to);
+        self.vals.push(p);
+        true
+    }
     pub fn len(&self) -> usize {
         self.vals.len()
     }
