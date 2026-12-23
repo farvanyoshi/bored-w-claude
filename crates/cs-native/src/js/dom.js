@@ -3084,7 +3084,6 @@
   }
 
   const fontSet = Object.assign(new EventTarget(), {
-    ready: Promise.resolve(),
     status: "loaded",
     size: 0,
     check: () => true,
@@ -3093,6 +3092,18 @@
     add() {},
     delete() {},
     has: () => false,
+  });
+  // `ready` settles once the page is laid out and the fonts its text needs
+  // are here (or failed). After changes that may need others it is a new one.
+  let fontsReady = Promise.resolve(fontSet);
+  let settleFonts = null;
+  Object.defineProperty(fontSet, "ready", {
+    get() {
+      if (!settleFonts && N.awaitFonts()) fontsReady = new Promise((r) => { settleFonts = r; });
+      return fontsReady;
+    },
+    enumerable: true,
+    configurable: true,
   });
 
   // ---------------------------------------------------------- traversal
@@ -4398,6 +4409,11 @@
     popstate(hashChanged) {
       fire(G, new PopStateEvent("popstate", { state: historyStates.has(N.url()) ? historyStates.get(N.url()) : null }));
       if (hashChanged) fire(G, new HashChangeEvent("hashchange", { newURL: N.url() }));
+    },
+    fontsReady() {
+      const settle = settleFonts;
+      settleFonts = null;
+      if (settle) settle(fontSet);
     },
     deliverMutations,
     gatherResizes,

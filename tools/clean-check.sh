@@ -4,9 +4,10 @@
 #
 #   tools/clean-check.sh path/to/cellsurf
 #
-# As root in a Linux container, the system libraries Chromium needs are
-# installed with the command cellsurf prints, and Chromium runs without its
-# sandbox, which root can't have (CI's e2e tests run it with the sandbox).
+# As root in a Linux container, the pages are opened by an ordinary user, as
+# Chromium's sandbox needs; root installs the system libraries Chromium needs,
+# with the command cellsurf prints. Docker must allow user namespaces:
+# --security-opt seccomp=unconfined.
 set -euo pipefail
 cellsurf=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 work=$(mktemp -d)
@@ -14,7 +15,11 @@ trap 'rm -rf "$work"' EXIT
 export HOME=$work
 unset CELLSURF_HOME CELLSURF_CHROMIUM
 cd "$work"
-root=; [ "$(id -u)" = 0 ] && [ "$(uname)" = Linux ] && root=1
+as_user=
+if [ "$(id -u)" = 0 ] && [ "$(uname)" = Linux ]; then
+  chown 12345:12345 "$work"
+  as_user="setpriv --reuid=12345 --regid=12345 --clear-groups"
+fi
 cat > page.html <<'HTML'
 <!doctype html><title>t</title><h1 style="background:#08f">Hello</h1>
 <script>console.log('height', document.querySelector('h1').offsetHeight > 10,
@@ -25,7 +30,7 @@ HTML
 # there is a picture
 open_page() {
   rm -f out.png out.txt
-  "$cellsurf" ${root:+--no-sandbox} --engine "$1" --dump-png out.png --dump-console out.txt "file://$work/page.html" || return
+  $as_user "$cellsurf" --engine "$1" --dump-png out.png --dump-console out.txt "file://$work/page.html" || return
   grep -q "height true chromium $2" out.txt && [ "$(wc -c < out.png)" -gt 2000 ] || {
     echo "$1: wrong output"; cat out.txt; ls -l; return 1
   }
@@ -34,7 +39,10 @@ open_page() {
 
 open_page native false
 [ ! -e .cellsurf/chromium ] || { echo "the native engine downloaded Chromium"; exit 1; }
-if [ "$root" ]; then
+if [ "$as_user" ]; then
+  # root is told why not, before the download
+  "$cellsurf" --engine cef --dump-png out.png page.html 2>&1 | tee error.txt || true
+  grep -q "runs as root. Start cellsurf as an ordinary user" error.txt && ! grep -q downloading error.txt || exit 1
   if open_page cef true 2> error.txt; then
     echo "Chromium's libraries were already there"
   else
@@ -49,5 +57,5 @@ if ! open_page cef true; then
   exit 1
 fi
 # installed: starts at once, without the download
-"$cellsurf" --install-chromium 2>&1 | grep . && { echo "downloaded again"; exit 1; }
+$as_user "$cellsurf" --install-chromium 2>&1 | grep . && { echo "downloaded again"; exit 1; }
 du -sh .cellsurf/chromium

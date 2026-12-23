@@ -856,7 +856,10 @@ fn floods_of_messages_end() {
     h.pump();
     assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     h.wait_js("n > 5", "true");
+    // (10,000 messages under KELP_GC_STRESS on a busy machine)
+    crate::js::set_task_budget(Duration::from_secs(60));
     h.js("sent = 0; try { for (; sent < 30000; sent++) frames[1].postMessage(sent, '*'); } catch (e) { why = e.name; }");
+    crate::js::set_task_budget(crate::js::TASK_BUDGET);
     assert_eq!(h.js("why + (sent <= 10000)"), "QuotaExceededErrortrue");
     h.wait_frame(&[1], "m > 5000", "true");
     h.run_for(Duration::from_millis(100));

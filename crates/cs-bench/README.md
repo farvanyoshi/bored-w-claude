@@ -1,6 +1,6 @@
 # cs-bench: benchmarks with deterministic counters (audit A3)
 
-`cs-bench` runs 19 benchmarks and reports two kinds of numbers:
+`cs-bench` runs 20 benchmarks and reports two kinds of numbers:
 
 - **counters**: work done, counted by the engine crates (see
   [`BENCHMARKS.md`](../../BENCHMARKS.md) for what each means). Two runs give

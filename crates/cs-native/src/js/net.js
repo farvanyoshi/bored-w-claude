@@ -774,7 +774,12 @@ function installNet(N, G, D) {
       const start = (bin) => {
         if (aborted) return;
         id = startRequest(s, bin, false, (ok, status, statusText, url, redirected, type, headers) => {
-          if (!ok) {
+          let head = null;
+          if (ok) {
+            // a header no server may send makes it a network error
+            try { head = guarded(pairs(headers), "immutable"); } catch { N.fetchCancel(id); }
+          }
+          if (!head) {
             unlisten();
             return reject(new TypeError("Failed to fetch"));
           }
@@ -786,7 +791,7 @@ function installNet(N, G, D) {
             net = newNet(id);
             net.stop = unlisten;
           }
-          resolve(makeResponse({ type, url, redirected, status, statusText }, noBody ? { bin: null } : { net }, guarded(pairs(headers), "immutable")));
+          resolve(makeResponse({ type, url, redirected, status, statusText }, noBody ? { bin: null } : { net }, head));
           // the response alone keeps its body alive
           if (net && !signal) net = null;
         });

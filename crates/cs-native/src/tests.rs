@@ -4178,6 +4178,30 @@ span {{ font: 40px monospace }}</style>
     h.wait_js("w('mono') !== was", "true");
 }
 
+/// `document.fonts.ready` waits for the fonts that text needs, also those
+/// of a rule added just before, and does not wait without any.
+#[test]
+fn fonts_ready_waits_for_fonts() {
+    let page = "<p><span id=a style='font: 40px monospace'>Woof</span></p>
+<script>w = () => a.getBoundingClientRect().width; log = []; was = 0;
+document.fonts.ready.then((f) => { log.push(f === document.fonts); was = w(); add(); });
+const add = () => {
+  const s = document.createElement('style');
+  s.textContent = '@font-face { font-family: Own; src: url(/own.otf) } #a { font-family: Own !important }';
+  document.head.append(s);
+  const r = document.fonts.ready;
+  log.push(r === document.fonts.ready);
+  r.then(() => { log.push(w() !== was); a.style.color = 'red'; return document.fonts.ready; }).then(() => log.push('end'));
+};</script>";
+    let (port, _) = serve(vec![
+        route("/", "text/html", "", page),
+        route("/own.otf", "font/otf", "", "").bytes(CFF_FONT),
+    ]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut h = H::open_url(&url, fixture(&[]), NativeOptions::default());
+    h.wait_js("log.join()", "true,true,true,end");
+}
+
 /// A login cookie outlives the engine when there is a cookie file; a
 /// session cookie does not.
 #[test]
@@ -4358,4 +4382,35 @@ fn svg_interfaces_answer_instanceof() {
         h.js("const l = document.getElementById('l'), h = document.getElementById('h'); [l instanceof SVGAElement, l instanceof SVGElement, h instanceof SVGAElement, l instanceof SVGSVGElement].join()"),
         "true,true,false,false"
     );
+}
+
+/// Text that changes leaves the styles alone, except where a style sheet
+/// can tell (`:empty`, the text of `<style>`); the layout follows always.
+#[test]
+fn text_changes_and_styles() {
+    let page = |css: &str| {
+        format!(
+            "<!doctype html><style id=s>{css}</style><p id=p>one</p><div id=d></div>\
+             <script>const $=i=>document.getElementById(i),w=()=>getComputedStyle($('d')).color;\
+             const h=()=>$('p').offsetHeight</script>"
+        )
+    };
+    let plain = page("p{font:20px/20px serif;width:100px}");
+    let mut h = H::open(&[("a.html", &plain)]);
+    h.js("h()");
+    cs_css::stats::reset();
+    assert_eq!(
+        h.js("$('p').firstChild.data='some words that need several lines'; h() > 20"),
+        "true"
+    );
+    assert_eq!(h.js("$('p').textContent='x'; h()"), "20");
+    assert_eq!(cs_css::stats::elements_styled(), 0, "no restyle");
+    h.js("$('s').firstChild.data='div{color:rgb(1,2,3)}'");
+    assert_eq!(h.js("w()"), "rgb(1, 2, 3)");
+
+    let empty = page("div:not(:empty){color:rgb(0,255,0)}");
+    let mut h = H::open(&[("a.html", &empty)]);
+    let was = h.js("w()");
+    assert_eq!(h.js("$('d').append('x'); w()"), "rgb(0, 255, 0)");
+    assert_eq!(h.js("$('d').firstChild.data=''; w()"), was);
 }

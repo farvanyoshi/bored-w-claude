@@ -746,6 +746,8 @@ pub(crate) struct Page {
     pub anims: HashMap<String, Player>,
     pub img_nodes: HashMap<NodeId, (String, f32)>,
     pub img_loads: crate::images::ImageLoads,
+    /// A script waits for `document.fonts.ready`.
+    pub fonts_awaited: bool,
     /// Canvases scripts draw on.
     pub canvases: crate::js::canvas::Store,
     pub bg_urls: HashMap<String, String>,
@@ -782,8 +784,10 @@ pub(crate) struct Page {
     pub parser: Option<cs_html::Parser>,
     pub parse: ParseState,
     pub ready: Ready,
-    /// `doc.version` when styles were last computed / resources synced.
+    /// `doc.version` when styles were last computed.
     pub styled_version: u64,
+    /// `doc.structure` and `doc.empties` then.
+    styled_structure: (u64, u64),
     pub synced_version: u64,
     /// Fetched external scripts: source text or the failure.
     pub script_src: HashMap<NodeId, Result<String, String>>,
@@ -1019,6 +1023,7 @@ impl Page {
             anims: HashMap::new(),
             img_nodes: HashMap::new(),
             img_loads: Default::default(),
+            fonts_awaited: false,
             canvases: Default::default(),
             bg_urls: HashMap::new(),
             reqs: HashMap::new(),
@@ -1052,6 +1057,7 @@ impl Page {
                 Ready::Complete
             },
             styled_version: 0,
+            styled_structure: (0, 0),
             synced_version: u64::MAX,
             script_src: HashMap::new(),
             deferred: VecDeque::new(),
@@ -1072,8 +1078,18 @@ impl Page {
 
     /// The document changed since styles were computed: restyle.
     pub fn note_dom_changes(&mut self) {
-        if self.doc.version != self.styled_version {
+        if self.doc.version == self.styled_version {
+            return;
+        }
+        let (structure, empties) = self.styled_structure;
+        if self.doc.structure != structure
+            || (self.doc.empties != empties && self.cascade.uses_empty())
+        {
             self.style_dirty = true;
+        } else {
+            // only text changed: the styles still hold
+            self.styled_version = self.doc.version;
+            self.layout_dirty = true;
         }
     }
 
@@ -1175,10 +1191,10 @@ impl Page {
     /// document (after parsing steps and scripts). Cheap when nothing
     /// changed.
     pub fn sync_resources(&mut self, fetcher: &Fetcher, dpr: f32) {
-        if self.synced_version == self.doc.version {
+        if self.synced_version == self.doc.structure {
             return;
         }
-        self.synced_version = self.doc.version;
+        self.synced_version = self.doc.structure;
         for n in self.img_loads.take_loose() {
             if let Some((src, density)) = pick_src(&self.doc, n, dpr) {
                 self.want_image(n, &src, density, fetcher);
@@ -1677,6 +1693,12 @@ impl Page {
         warn
     }
 
+    /// Is the page laid out with every font it asked for?
+    pub fn fonts_settled(&self) -> bool {
+        let clean = !self.sheets_dirty && !self.style_dirty && !self.layout_dirty;
+        self.rendered && clean && !self.fonts.loading()
+    }
+
     /// Fetch the web fonts that the last layout lacked.
     pub fn load_fonts(&mut self, fetcher: &Fetcher) {
         let mut fonts = std::mem::take(&mut self.fonts);
@@ -1841,6 +1863,10 @@ impl Page {
             self.sheets_dirty = false;
         }
         self.styled_version = self.doc.version;
+        self.styled_structure = (self.doc.structure, self.doc.empties);
+        if self.fonts.take_changed() {
+            self.cascade.fonts_changed();
+        }
         let styling = webfont::Styling::new(self.fonts.current());
         let mut styles = self.cascade.compute(&self.doc, media, state);
         drop(styling);
