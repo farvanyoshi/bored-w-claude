@@ -349,7 +349,11 @@ mod tests {
     const CELLS: TextCells = TextCells {
         width: 8,
         height: 16,
-        char_width: |c| if c as u32 > 0x2e80 { 2 } else { 1 },
+        char_width: |c| match c {
+            '\u{AD}' => 0,
+            '\u{2e81}'.. => 2,
+            _ => 1,
+        },
     };
 
     fn runs(html: &str) -> (Vec<TextRun>, Frame) {
@@ -453,6 +457,12 @@ mod tests {
         assert_eq!((&*r[0].text, &*r[1].text), ("be", "low"));
         assert_eq!(r[0].color, [0, 0, 0, 255]);
         assert!((120..136).contains(&r[1].color[0]), "{:?}", r[1].color);
+    }
+
+    #[test]
+    fn soft_hyphens_show_only_at_the_end_of_a_line() {
+        let t = texts("<body style='margin:0'><p style='width:72px'>con&shy;ti&shy;nen&shy;tal");
+        assert_eq!(t, ["continen-", "tal"]);
     }
 
     #[test]

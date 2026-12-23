@@ -7,13 +7,13 @@ use cs_css::parser::parse_component_values;
 use cs_css::values::{significant, x_height_ratio, UnitCtx};
 use cs_css::ComputedStyle;
 use cs_font::{FontDb, FontSpec, ShapedRun};
-use cs_gfx::canvas2d::Shape;
+use cs_gfx::canvas2d::{transformed, PlacedGlyph, Shape};
 use cs_gfx::raster::Poly;
-use cs_gfx::FillRule;
 use cs_layout::svg::path::{flatten, Subpath};
 use cs_layout::svg::text::glyph_segs;
 use cs_layout::svg::transform::Tf;
 
+use super::affine;
 use super::path::{stroke_subpaths, to_poly, Stroke};
 
 /// Characters of one string that are drawn or measured.
@@ -23,6 +23,10 @@ const MAX_POINTS: usize = 1 << 20;
 /// Glyphs larger than this (device pixels per em) are drawn from their
 /// outlines.
 const MAX_BITMAP: f64 = 200.0;
+/// Colour glyphs are at most so big (px per em) before they are scaled, and
+/// the scaled ones of one string have at most so many pixels.
+const MAX_PICTURE: f64 = 512.0;
+const MAX_PICTURES: usize = 1 << 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
@@ -298,16 +302,43 @@ impl Line {
                 let g = db.glyph(g.face, g.gid, size as f32, (x - x0) as f32, g.synth)?;
                 Some((g, x0 as i32, y))
             });
-            return Shape::Glyphs(glyphs.collect());
+            return Shape::Text(Vec::new(), glyphs.collect());
         }
         let subs = self.outlines(db, spec, t);
         let polys: Vec<Poly> = subs.iter().map(|s| to_poly(&s.pts, t)).collect();
-        Shape::Polys(polys, FillRule::NonZero)
+        Shape::Text(polys, self.pictures(db, spec, t))
+    }
+
+    /// The colour glyphs, seen through `t`.
+    fn pictures(&self, db: &FontDb, spec: &FontSpec, t: &Tf) -> Vec<PlacedGlyph> {
+        let k = t.max_scale().min(MAX_PICTURE / spec.size.max(1.0) as f64);
+        let mut room = MAX_PICTURES;
+        let mut out = Vec::new();
+        for g in &self.run.glyphs {
+            if !db.font(g.face).is_some_and(|f| f.is_color()) {
+                continue;
+            }
+            let Some(image) = db.glyph(g.face, g.gid, spec.size * k as f32, 0.0, g.synth) else {
+                continue;
+            };
+            let (x, y) = ((g.x + g.offset.0) as f64, g.offset.1 as f64);
+            let m = t
+                .then_after(Tf::translate(x, y))
+                .then_after(Tf::scale(1.0 / k, 1.0 / k));
+            if let Some(p) = transformed(&image, affine(&m)) {
+                let Some(left) = room.checked_sub(p.0.coverage.len()) else {
+                    break;
+                };
+                room = left;
+                out.push(p);
+            }
+        }
+        out
     }
 
     pub fn stroke(&self, db: &FontDb, spec: &FontSpec, t: &Tf, s: &Stroke) -> Shape {
         let subs = self.outlines(db, spec, t);
-        Shape::Polys(stroke_subpaths(&subs, t, s), FillRule::NonZero)
+        Shape::Text(stroke_subpaths(&subs, t, s), self.pictures(db, spec, t))
     }
 
     /// The ink's bounds `(left, top, right, bottom)` around the origin.
@@ -317,19 +348,25 @@ impl Line {
             let Some(font) = db.font(g.face) else {
                 continue;
             };
-            let Some(o) = font.outline(g.gid) else {
-                continue;
+            let (x, y) = (g.x + g.offset.0, g.offset.1);
+            let r = if font.is_color() {
+                let Some(i) = db.glyph(g.face, g.gid, spec.size, 0.0, g.synth) else {
+                    continue;
+                };
+                let (left, top) = (x + i.left as f32, y - i.top as f32);
+                (left, top, left + i.width as f32, top + i.height as f32)
+            } else {
+                let Some(o) = font.outline(g.gid).filter(|o| !o.contours.is_empty()) else {
+                    continue;
+                };
+                let k = spec.size / font.units_per_em as f32;
+                (
+                    x + o.x_min * k,
+                    y - o.y_max * k,
+                    x + o.x_max * k,
+                    y - o.y_min * k,
+                )
             };
-            if o.contours.is_empty() {
-                continue;
-            }
-            let k = spec.size / font.units_per_em as f32;
-            let r = (
-                g.x + g.offset.0 + o.x_min * k,
-                g.offset.1 - o.y_max * k,
-                g.x + g.offset.0 + o.x_max * k,
-                g.offset.1 - o.y_min * k,
-            );
             b = Some(b.map_or(r, |b| {
                 (b.0.min(r.0), b.1.min(r.1), b.2.max(r.2), b.3.max(r.3))
             }));

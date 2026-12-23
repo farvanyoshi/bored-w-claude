@@ -2700,7 +2700,7 @@ impl TabCore {
                 FragKind::InlineBox => "Inline".to_string(),
                 FragKind::Text { text, baseline, .. } => format!(
                     "Text {:?} bl={:.1}",
-                    text.chars().take(40).collect::<String>(),
+                    text.chars().take(200).collect::<String>(),
                     baseline
                 ),
                 FragKind::Image { .. } => "Image".to_string(),

@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use cs_dom::NodeId;
+use cs_font::GlyphBitmap;
 
 use super::transform::Tf;
 use super::{SvgClip, SvgScene};
@@ -30,13 +31,21 @@ pub struct SvgPattern {
     pub content: SvgScene,
 }
 
-/// An `<image>` as a paint ([`super::SvgFill::Image`]): the item's polygon
+/// Where the pixels of an [`SvgImageRef`] are.
+#[derive(Clone, Debug)]
+pub enum SvgPixels {
+    /// The raster the page fetched for this `<image>` (cs-paint's `images`
+    /// callback).
+    Element(NodeId),
+    /// A colour glyph, in text of this colour.
+    Glyph(Arc<GlyphBitmap>, [u8; 3]),
+}
+
+/// An `<image>` or a colour glyph as a paint ([`super::SvgFill::Image`]): the item's polygon
 /// is the viewport rectangle; the painter maps the raster into it.
 #[derive(Clone, Debug)]
 pub struct SvgImageRef {
-    /// The `<image>` element: its raster is the one the page fetched for
-    /// this node (cs-paint's `images` callback).
-    pub node: NodeId,
+    pub pixels: SvgPixels,
     /// The viewport (`x`, `y`, `width`, `height`) in user space.
     pub viewport: Bounds,
     /// `preserveAspectRatio`, as written (`viewbox_transform` parses it).

@@ -18,7 +18,7 @@ use cs_dom::{Document, Namespace, NodeId};
 use cs_font::FontDb;
 use cs_gfx::raster::Mask;
 use cs_gfx::{Canvas, Color, FillRule, Shader};
-use cs_layout::svg::{server, SvgFill, SvgScene};
+use cs_layout::svg::{server, SvgFill, SvgPixels, SvgScene};
 
 use crate::Raster;
 
@@ -260,7 +260,10 @@ impl<'a> SceneDraw<'a> {
                 &clip_refs,
             ),
             SvgFill::Image(img) => {
-                let raster = (self.images)(img.node);
+                let raster = match &img.pixels {
+                    SvgPixels::Element(n) => (self.images)(*n),
+                    SvgPixels::Glyph(g, text) => crate::svg_paint::glyph(g, *text),
+                };
                 crate::svg_paint::fill_image(
                     self,
                     canvas,

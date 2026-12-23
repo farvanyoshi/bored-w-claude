@@ -534,6 +534,13 @@ impl<'a> Builder<'a> {
         // replaced and special elements
         match tag.as_str() {
             "br" => return Some(LBox::new(BoxKind::LineBreak, Some(el), style)),
+            "wbr" => {
+                // a line may end here even in `nowrap` text
+                let mut st = (*style).clone();
+                st.white_space = cs_css::style::WhiteSpace::Normal;
+                let space = BoxKind::Text("\u{200B}".into(), None);
+                return Some(LBox::new(space, Some(el), Arc::new(st)));
+            }
             "img" => {
                 let natural = match (self.images)(el) {
                     ImageState::Loaded(w, h) => Some((w, h)),

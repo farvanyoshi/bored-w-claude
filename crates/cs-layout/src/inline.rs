@@ -6,13 +6,15 @@
 
 use std::sync::Arc;
 
+use cs_css::breaking::{LineBreak, WordBreak};
 use cs_css::style::{
     BorderStyle, LineHeight, Overflow, Position, TextAlign, TextTransform, VerticalAlign,
     WhiteSpace,
 };
 use cs_css::ComputedStyle;
 use cs_dom::NodeId;
-use cs_font::ShapedRun;
+use cs_font::linebreak::{Breaker, Rules, Strictness, Words};
+use cs_font::{ShapedGlyph, ShapedRun};
 
 use crate::block::{self, shift, Constraints, ContentOut, Floats, Laid, WidthMode};
 use crate::boxes::{BlockKind, BoxKind, LBox};
@@ -46,8 +48,11 @@ pub(crate) struct TextItem<'a> {
     pub text: String,
     pub font: FontInfo,
     pub run: Arc<ShapedRun>,
-    /// Soft wrap opportunities: byte offsets a line may end at.
+    /// Soft wrap opportunities: byte offsets a line may end at, the end of
+    /// the text included.
     pub breaks: Vec<usize>,
+    /// What to show at a soft hyphen that ends a line, if there are any.
+    pub hyphen: Option<Arc<ShapedRun>>,
     pub deco: Decoration,
     pub dom: Option<NodeId>,
     /// The white space between the previous text and this one.
@@ -76,6 +81,19 @@ impl<'a> TextItem<'a> {
     pub fn width(&self, a: usize, b: usize) -> f32 {
         self.x_at(b) - self.x_at(a)
     }
+    /// The hyphen that shows if a line ends at `b`.
+    fn hyphen_at(&self, b: usize) -> Option<&ShapedRun> {
+        let run = self.hyphen.as_deref()?;
+        self.text[..b].ends_with('\u{AD}').then_some(run)
+    }
+    /// How much of the width of [a, b) does not count when a line ends at
+    /// `b`: spaces hang, a hyphen is added.
+    fn trail(&self, a: usize, b: usize) -> f32 {
+        match self.hyphen_at(b) {
+            Some(run) => -run.width,
+            None => self.width(self.trim_end(a, b), b),
+        }
+    }
     /// End of [a, b) without its trailing (hanging) spaces.
     pub fn trim_end(&self, a: usize, b: usize) -> usize {
         let ws = self.b.style.white_space;
@@ -95,82 +113,83 @@ pub(crate) enum Item<'a> {
     Text(TextItem<'a>),
     Open(&'a LBox),
     Close(&'a LBox),
-    Atomic(&'a LBox),
+    /// A box like an image, and whether a line may end after it.
+    Atomic(&'a LBox, bool),
     Break(&'a LBox),
     Float(&'a LBox),
     Abs(&'a LBox),
 }
 
-fn is_cjk(c: char) -> bool {
-    matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FFFF)
-}
-
-fn no_break_before(c: char) -> bool {
-    matches!(
-        c,
-        '、' | '。'
-            | '，'
-            | '．'
-            | '）'
-            | '」'
-            | '』'
-            | '】'
-            | '〕'
-            | '！'
-            | '？'
-            | '：'
-            | '；'
-            | 'ー'
-            | '々'
-            | ')'
-            | ']'
-            | '}'
-            | ','
-            | '.'
-            | '!'
-            | '?'
-            | ':'
-            | ';'
-    )
-}
-
-fn no_break_after(c: char) -> bool {
-    matches!(c, '（' | '「' | '『' | '【' | '〔' | '(' | '[' | '{')
-}
-
-/// Soft wrap opportunities in `text`.
-fn compute_breaks(text: &str, s: &ComputedStyle) -> Vec<usize> {
-    let mut v = Vec::new();
-    if !s.white_space.wraps() {
-        return v;
+/// How lines of `s` may end.
+fn rules(s: &ComputedStyle) -> Rules {
+    let b = &s.breaking;
+    Rules {
+        wrap: s.white_space.wraps(),
+        words: match b.words {
+            WordBreak::BreakAll => Words::BreakAll,
+            WordBreak::KeepAll => Words::KeepAll,
+            WordBreak::Normal | WordBreak::BreakWord => Words::Normal,
+        },
+        strictness: match b.lines {
+            LineBreak::Loose => Strictness::Loose,
+            LineBreak::Normal => Strictness::Normal,
+            LineBreak::Strict => Strictness::Strict,
+            LineBreak::Anywhere => Strictness::Anywhere,
+        },
+        hyphens: !b.no_hyphens,
+        ..Rules::default()
     }
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    for (k, &(i, c)) in chars.iter().enumerate() {
-        let j = i + c.len_utf8();
-        let prev = if k > 0 { Some(chars[k - 1].1) } else { None };
-        let next = chars.get(k + 1).map(|x| x.1);
-        let brk = match c {
-            ' ' => next != Some(' '),
-            '\u{200B}' => true,
-            '-' | '\u{2010}' | '\u{2013}' => {
-                prev.is_some_and(|p| p.is_alphanumeric()) && next.is_some_and(|n| n.is_alphabetic())
+}
+
+/// Soft wrap opportunities of each item: byte offsets in a text's own text,
+/// and 1 after an atomic box.
+fn compute_breaks(raw: &[Raw]) -> Vec<Vec<usize>> {
+    let mut out = vec![Vec::new(); raw.len()];
+    let mut breaker = Breaker::default();
+    // the items of the paragraph and where they start in it
+    let mut parts: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    let mut flush = |breaker: &mut Breaker, parts: &mut Vec<(usize, usize)>| {
+        let mut k = 0;
+        for b in breaker.finish() {
+            while parts.get(k + 1).is_some_and(|p| p.1 < b) {
+                k += 1;
             }
-            _ => match next {
-                None => false,
-                Some(n) => {
-                    (s.break_all && !n.is_whitespace() && !c.is_whitespace())
-                        || ((is_cjk(c) || is_cjk(n))
-                            && n != ' '
-                            && !no_break_before(n)
-                            && !no_break_after(c))
-                }
-            },
-        };
-        if brk {
-            v.push(j);
+            out[parts[k].0].push(b - parts[k].1);
+        }
+        parts.clear();
+    };
+    for (i, r) in raw.iter().enumerate() {
+        match r {
+            Raw::Text(t) if !t.text.is_empty() => {
+                parts.push((i, at));
+                breaker.text(&t.text, rules(&t.b.style));
+                at += t.text.len();
+            }
+            Raw::Other(Item::Atomic(b, _)) => {
+                parts.push((i, at));
+                breaker.object(1, wraps(b));
+                at += 1;
+            }
+            Raw::Other(Item::Break(_)) => {
+                flush(&mut breaker, &mut parts);
+                at = 0;
+            }
+            _ => {}
         }
     }
-    v
+    flush(&mut breaker, &mut parts);
+    out
+}
+
+/// The hyphen that shows where a word is broken at a soft hyphen.
+fn hyphen(ctx: &Ctx, font: &FontInfo) -> Arc<ShapedRun> {
+    let has = |c| {
+        let face = ctx.fonts.primary_face(&font.spec);
+        face.and_then(|f| ctx.fonts.font(f))
+            .is_some_and(|f| f.has_glyph(c))
+    };
+    ctx.shape(font, if has('\u{2010}') { "\u{2010}" } else { "-" })
 }
 
 fn apply_spacing(run: &ShapedRun, text: &str, ls: f32, ws: f32) -> ShapedRun {
@@ -238,7 +257,7 @@ impl<'a> Collector<'a> {
                     self.col = 0;
                 }
                 _ => {
-                    self.raw.push(Raw::Other(Item::Atomic(c)));
+                    self.raw.push(Raw::Other(Item::Atomic(c, false)));
                     self.prev_space = false;
                     self.word_start = false;
                 }
@@ -375,13 +394,18 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
     c.walk(b, deco);
     c.trim_last_space();
     let mut before = None;
+    let breaks = compute_breaks(&c.raw);
     c.raw
         .into_iter()
-        .filter_map(|r| match r {
-            Raw::Other(i) => {
-                match i {
+        .zip(breaks)
+        .filter_map(|(r, breaks)| match r {
+            Raw::Other(mut i) => {
+                match &mut i {
                     Item::Break(_) => before = Some('\n'),
-                    Item::Atomic(_) => before = None,
+                    Item::Atomic(_, ends) => {
+                        before = None;
+                        *ends = !breaks.is_empty();
+                    }
                     _ => {}
                 }
                 Some(i)
@@ -408,7 +432,7 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
                         s.word_spacing,
                     ));
                 }
-                let breaks = compute_breaks(&t.text, s);
+                let hyphen = t.text.contains('\u{AD}').then(|| hyphen(ctx, &font));
                 let gap = std::mem::replace(&mut before, t.text.ends_with(' ').then_some(' '));
                 Some(Item::Text(TextItem {
                     b: t.b,
@@ -416,6 +440,7 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
                     font,
                     run,
                     breaks,
+                    hyphen,
                     deco: t.deco,
                     dom: t.dom,
                     before: gap,
@@ -448,6 +473,14 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let mut line_trail = 0.0;
     let mut seg = indent;
     let mut seg_trail = 0.0;
+    // a line may end before the next content
+    let mut ends = false;
+    let end = |ends: &mut bool, min: &mut f32, seg: &mut f32, trail: &mut f32| {
+        if std::mem::take(ends) {
+            *min = min.max(*seg - *trail);
+            (*seg, *trail) = (0.0, 0.0);
+        }
+    };
     for it in &items {
         match it {
             Item::Text(t) => {
@@ -463,39 +496,46 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
                     if bp <= pos {
                         continue;
                     }
+                    end(&mut ends, &mut min, &mut seg, &mut seg_trail);
                     let w = t.width(pos, bp);
-                    let wt = t.width(pos, t.trim_end(pos, bp));
+                    seg_trail = t.trail(pos, bp);
+                    line_trail = seg_trail.max(0.0);
                     seg += w;
                     line += w;
-                    seg_trail = w - wt;
-                    line_trail = seg_trail;
-                    if is_break {
-                        min = min.max(seg - seg_trail);
-                        seg = 0.0;
-                        seg_trail = 0.0;
+                    if t.b.style.breaking.shrinks() {
+                        let hi = t.run.glyphs.partition_point(|g| g.cluster < bp);
+                        let lo = t.run.glyphs.partition_point(|g| g.cluster < pos);
+                        let widest = t.run.glyphs[lo..hi].iter().map(|g| g.advance);
+                        min = widest.fold(min, f32::max);
+                        (seg, seg_trail) = (0.0, 0.0);
                     }
+                    ends = is_break;
                     pos = bp;
                 }
             }
-            Item::Open(c) | Item::Close(c) => {
-                let (a, e) = edges(c, 0.0);
-                let w = if matches!(it, Item::Open(_)) { a } else { e };
+            Item::Open(c) => {
+                end(&mut ends, &mut min, &mut seg, &mut seg_trail);
+                let w = edges(c, 0.0).0;
                 seg += w;
                 line += w;
             }
-            Item::Atomic(c) => {
+            // what closes stays with the content
+            Item::Close(c) => {
+                let w = edges(c, 0.0).1;
+                seg += w;
+                line += w;
+            }
+            Item::Atomic(c, after) => {
+                end(&mut ends, &mut min, &mut seg, &mut seg_trail);
                 let (mn, mx) = intrinsic::outer_sizes(ctx, c);
-                if wraps(c) {
-                    min = min.max(seg - seg_trail).max(mn);
-                    seg = 0.0;
-                } else {
-                    seg += mx;
-                }
+                seg += if wraps(c) { mn } else { mx };
                 seg_trail = 0.0;
                 line += mx;
                 line_trail = 0.0;
+                ends = *after;
             }
             Item::Break(_) => {
+                ends = false;
                 max = max.max(line - line_trail);
                 min = min.max(seg - seg_trail);
                 line = 0.0;
@@ -533,6 +573,8 @@ struct Piece {
     x: f32,
     /// Extra space per justification opportunity.
     justify: f32,
+    /// It ends with a soft hyphen that shows.
+    hyphen: bool,
 }
 
 impl Piece {
@@ -542,6 +584,7 @@ impl Piece {
             w,
             x: 0.0,
             justify: 0.0,
+            hyphen: false,
         }
     }
 }
@@ -572,6 +615,8 @@ struct Lines<'c, 'a, 'f> {
     seg: Vec<Piece>,
     seg_w: f32,
     seg_trail: f32,
+    /// A line may end after the segment.
+    ends: bool,
     left: f32,
     right: f32,
     started: bool,
@@ -642,7 +687,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
     }
 
     fn seg_breakable(&self) -> bool {
-        self.seg.iter().any(|p| matches!(p.kind, PieceKind::Text { item, .. } if self.text(item).b.style.break_word))
+        self.seg.iter().any(|p| matches!(p.kind, PieceKind::Text { item, .. } if self.text(item).b.style.breaking.breaks_words()))
     }
 
     fn text(&self, item: usize) -> &TextItem<'a> {
@@ -656,7 +701,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         match self.items[item] {
             Item::Open(b)
             | Item::Close(b)
-            | Item::Atomic(b)
+            | Item::Atomic(b, _)
             | Item::Break(b)
             | Item::Float(b)
             | Item::Abs(b) => b,
@@ -764,8 +809,19 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         self.seg.push(p);
     }
 
+    /// Commit the segment if a line may end after it.
+    fn end_segment(&mut self) {
+        if std::mem::take(&mut self.ends) {
+            self.commit();
+        }
+    }
+
     fn run(&mut self) {
         for i in 0..self.items.len() {
+            // what closes after a break opportunity stays with the content
+            if !matches!(self.items[i], Item::Close(_)) {
+                self.end_segment();
+            }
             match &self.items[i] {
                 Item::Text(t) => {
                     let len = t.text.len();
@@ -781,9 +837,10 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                         if bp <= pos {
                             continue;
                         }
+                        self.end_segment();
                         let t = self.text(i);
                         let w = t.width(pos, bp);
-                        let trail = w - t.width(pos, t.trim_end(pos, bp));
+                        let trail = t.trail(pos, bp);
                         self.push_seg(Piece::new(
                             PieceKind::Text {
                                 item: i,
@@ -793,9 +850,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                             w,
                         ));
                         self.seg_trail = trail;
-                        if is_break {
-                            self.commit();
-                        }
+                        self.ends = is_break;
                         pos = bp;
                     }
                 }
@@ -808,17 +863,12 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     let w = edges(b, self.cw).1;
                     self.push_seg(Piece::new(PieceKind::Close { item: i }, w));
                 }
-                Item::Atomic(b) => {
-                    let b = *b;
-                    if wraps(b) {
-                        self.commit();
-                    }
+                Item::Atomic(_, after) => {
+                    let after = *after;
                     let w = self.atomics[i].as_ref().map(|l| l.outer_w()).unwrap_or(0.0);
                     self.push_seg(Piece::new(PieceKind::Atomic { item: i }, w));
                     self.seg_trail = 0.0;
-                    if wraps(b) {
-                        self.commit();
-                    }
+                    self.ends = after;
                 }
                 Item::Break(_) => {
                     self.commit();
@@ -956,11 +1006,16 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         self.start_line();
         let mut pieces = std::mem::take(&mut self.line);
         self.line_w = 0.0;
-        // trailing spaces hang
+        // trailing spaces hang, and a soft hyphen shows
         for k in (0..pieces.len()).rev() {
             match pieces[k].kind {
                 PieceKind::Text { item, a, b } => {
                     let t = self.text(item);
+                    if let Some(h) = t.hyphen_at(b).filter(|_| !last) {
+                        pieces[k].w += h.width;
+                        pieces[k].hyphen = true;
+                        break;
+                    }
                     let e = t.trim_end(a, b);
                     if e < b {
                         pieces[k].kind = PieceKind::Text { item, a, b: e };
@@ -974,6 +1029,21 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 _ => break,
             }
         }
+        // text without a break in it is one fragment
+        pieces.dedup_by(|p, last| match (p.kind, &mut last.kind) {
+            (
+                PieceKind::Text { item, a, b },
+                PieceKind::Text {
+                    item: i, b: end, ..
+                },
+            ) if item == *i && a == *end => {
+                *end = b;
+                last.w += p.w;
+                last.hyphen = p.hyphen;
+                true
+            }
+            _ => false,
+        });
         let has_content = pieces.iter().any(|p| match p.kind {
             PieceKind::Text { a, b, .. } => b > a,
             PieceKind::Atomic { .. } | PieceKind::Break => true,
@@ -1374,6 +1444,14 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 g.advance += p.justify;
             }
         }
+        if let Some(h) = t.hyphen_at(b).filter(|_| p.hyphen) {
+            let x = p.w - h.width;
+            glyphs.extend(h.glyphs.iter().map(|g| ShapedGlyph {
+                x: g.x + x,
+                cluster: b - '\u{AD}'.len_utf8(),
+                ..*g
+            }));
+        }
         let run = ShapedRun { glyphs, width: p.w };
         let fi = &t.font;
         let rect = Rect::new(p.x, baseline - fi.m.ascent, p.w, fi.m.ascent + fi.m.descent);
@@ -1420,7 +1498,7 @@ pub(crate) fn layout<'a>(
     let mut atomics: Vec<Option<Laid>> = Vec::with_capacity(items.len());
     for it in &items {
         atomics.push(match it {
-            Item::Atomic(a) => {
+            Item::Atomic(a, _) => {
                 let mut c = Constraints::new(cw, ch, WidthMode::Shrink(cw));
                 c.bfc_root = true;
                 Some(block::layout_box(ctx, a, &c, None, false))
@@ -1447,6 +1525,7 @@ pub(crate) fn layout<'a>(
         seg: Vec::new(),
         seg_w: 0.0,
         seg_trail: 0.0,
+        ends: false,
         left: 0.0,
         right: cw,
         started: false,

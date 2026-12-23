@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Colour glyphs: COLR version 0 and 1, CBDT, sbix; in SVG and canvas</title>
+<link rel="stylesheet" href="base.css">
+<style>
+@font-face { font-family: Layers; src: url(fonts/color-layers.woff2) }
+@font-face { font-family: Pictures; src: url(fonts/emoji-cbdt.woff2) }
+@font-face { font-family: Apple; src: url(fonts/emoji-sbix.woff2) }
+.layers { font: 36px/40px Layers; color: #808; width: 360px; overflow-wrap: anywhere }
+p { margin: 4px 0 }
+.big { font: 26px/32px "DejaVu Sans", Pictures; color: rgba(0, 0, 0, .8) }
+.sbix { font-family: "DejaVu Sans", Apple }
+</style>
+<div class="layers">ABCDEFGHIJKLMNOPQRST</div>
+<p class="big">😀 😀&#xfe0f; ❤ ❤️ ⭐ 👍👍🏽 👩‍💻 1️⃣ 🇺🇸</p>
+<p class="big sbix">⭐ ❤️<b>👍🏽</b> <span style="font-size: 14px">👩‍💻 1️⃣🇺🇸</span> <span style="text-shadow: 3px 3px 2px red">⭐</span></p>
+<svg width="180" height="56" font-size="26" font-family="DejaVu Sans, Pictures"><text x="4" y="24" transform="rotate(8)" fill="rgba(0, 128, 0, .6)">a😀️b⭐</text><text x="100" y="48" fill="none" stroke="red" font-family="Layers">AHK</text></svg>
+<canvas width="180" height="56"></canvas>
+<script>
+const c = document.querySelector('canvas').getContext('2d')
+const width = () => {
+  c.font = '26px "DejaVu Sans", Pictures'
+  return c.measureText('⭐').width
+}
+const before = width()
+const timer = setInterval(() => {
+  // wait for the font
+  if (width() === before) return
+  clearInterval(timer)
+  c.shadowColor = 'blue'
+  c.shadowOffsetX = c.shadowOffsetY = 3
+  c.fillText('a😀\ufe0f', 4, 30)
+  c.rotate(0.3)
+  c.globalAlpha = 0.7
+  c.fillText('b⭐🇺🇸', 80, 0)
+}, 20)
+</script>

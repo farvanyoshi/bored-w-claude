@@ -13,6 +13,7 @@
 //! `position: fixed` subtrees ignore the scroll offset. `opacity`
 //! multiplies colors (no offscreen group compositing).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -1534,9 +1535,16 @@ impl<'a, 'c> Painter<'a, 'c> {
                 strike: deco.line_through.is_some(),
                 ..Look::of(f)
             };
+            let mut text = Cow::from(text);
+            if text.contains('\u{AD}') {
+                // the grid gives a soft hyphen a cell only where it shows
+                let shows = run.glyphs.last().is_some_and(|g| g.advance > 0.0);
+                let end = text.ends_with('\u{AD}') && shows;
+                text = (text.replace('\u{AD}', "") + if end { "-" } else { "" }).into();
+            }
             let y = (f.rect.y - oy) * s;
             let sel = sel.map(|(a, b)| (a * s, b * s));
-            self.put_selected(text, x, y, color, look, sel);
+            self.put_selected(&text, x, y, color, look, sel);
             return;
         }
         if let Some((a, b)) = sel {
@@ -1547,7 +1555,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             self.text_shadows(f, run, font, r, x, by, st);
         }
         self.canvas
-            .draw_run_scaled(self.o.fonts, run, font, x, by, s, color);
+            .draw_run_scaled(self.o.fonts, run, font, x, by, s, color, false);
         if !deco.is_none() {
             let m = self.metrics(font);
             let th = (m.underline_thickness * s).round().max(1.0);

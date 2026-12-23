@@ -96,15 +96,19 @@ fn glyphs_match_fonttools() {
 const TEXTS: &[&str] = &[
     "home menu search settings arrow_back_ios",
     "AVATAR To. Ye fi 3⁄4 e\u{301}a\u{308}y\u{323}\u{301} -> =>",
+    "ABCDEFGHIJKLMNOPQRST 😀⭐👍🏽👩\u{200D}💻1\u{FE0F}\u{20E3}🇺🇸",
 ];
 
-/// Where a font's `GSUB`, `GPOS`, `GDEF` and `cmap` are.
+/// Where a font's layout, `cmap` and colour tables are.
 fn layout_tables(font: &[u8]) -> Vec<std::ops::Range<usize>> {
     let word = |o: usize| u32::from_be_bytes(font[o..o + 4].try_into().unwrap()) as usize;
     (0..font[5] as usize)
         .map(|i| 12 + 16 * i)
         .filter(|&r| {
-            [b"GSUB", b"GPOS", b"GDEF", b"cmap"].contains(&font[r..r + 4].try_into().unwrap())
+            let tables = [
+                b"GSUB", b"GPOS", b"GDEF", b"cmap", b"COLR", b"CPAL", b"CBLC", b"CBDT", b"sbix",
+            ];
+            tables.contains(&font[r..r + 4].try_into().unwrap())
         })
         .map(|r| word(r + 8)..word(r + 8) + word(r + 12))
         .collect()
@@ -122,6 +126,9 @@ fn corrupt_fonts_never_panic() {
         "serif-variable.woff2",
         "icons.woff2",
         "latin-layout.woff2",
+        "color-layers.woff2",
+        "emoji-cbdt.woff2",
+        "emoji-sbix.woff2",
     ];
     let bare = Arc::new(FontDb::from_dirs(&[]));
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
@@ -167,6 +174,16 @@ fn corrupt_fonts_never_panic() {
                 let run = db.shape(text, &spec(&["F"], 777, false));
                 assert!(run.glyphs.len() <= 64 * text.len().max(1024));
                 assert!(run.glyphs.iter().all(|g| g.cluster < text.len()));
+                for g in run.glyphs.iter().take(24) {
+                    let Some(image) = db.glyph(g.face, g.gid, 20.0, 0.0, g.synth) else {
+                        continue;
+                    };
+                    let n = (image.width * image.height) as usize;
+                    assert_eq!(image.coverage.len(), n);
+                    assert!(
+                        n == 0 || image.colors.is_none() || image.color_at(n - 1, [9; 3]).is_some()
+                    );
+                }
             }
         }
     }

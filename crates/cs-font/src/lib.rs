@@ -6,6 +6,8 @@
 //! * [`web`]: a page's `@font-face` fonts on top of the system's
 //! * `otl`, `shape`: OpenType layout (`GSUB`, `GPOS`): ligatures, kerning,
 //!   marks; `unicode` and `ucd` hold what it asks about characters
+//! * [`linebreak`]: where lines may end (UAX #14)
+//! * [`color`]: colour glyphs (`COLR`, `CBDT`, `sbix`)
 //! * [`raster`]: anti-aliased coverage rasterizer for quadratic outlines
 //! * [`db`]: system font discovery, CSS family matching, fallback, caches
 //!
@@ -14,7 +16,9 @@
 
 mod bytes;
 mod cff;
+pub mod color;
 pub mod db;
+pub mod linebreak;
 mod normalize;
 mod otl;
 pub mod raster;
@@ -31,6 +35,8 @@ pub use web::{WebFace, WebState};
 pub use db::{FaceInfo, FontDb, GlyphBitmap, Synthesis, GLYPH_CACHE_BYTES, MAX_GLYPH_PIXELS};
 
 use std::sync::Arc;
+
+use unicode::Presentation;
 
 /// What to draw text with.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -216,13 +222,21 @@ impl FontDb {
 
     /// The font for a character that the primary face lacks: another
     /// family of the list, else any system face that has it.
-    fn fallback(&self, c: char, spec: &FontSpec, primary: &db::Pick) -> Option<db::Pick> {
+    fn fallback(
+        &self,
+        c: char,
+        look: Presentation,
+        spec: &FontSpec,
+        primary: &db::Pick,
+    ) -> Option<db::Pick> {
         let listed = spec.families.iter().find_map(|f| {
             let i = self.in_family(f, spec.weight, spec.italic)?;
-            self.pick_system(i, spec).filter(|p| p.font.has_glyph(c))
+            let color = look != Presentation::Color || self.faces[i].color;
+            let pick = self.pick_system(i, spec).filter(|_| color)?;
+            pick.font.has_glyph(c).then_some(pick)
         });
         listed.or_else(|| {
-            let i = self.fallback_for(c, primary.monospace)?;
+            let i = self.fallback_for(c, primary.monospace, look != Presentation::Text)?;
             let synth = primary.synth;
             Some(db::Pick {
                 synth,
@@ -267,7 +281,7 @@ impl FontDb {
         let Some(primary) = primary else {
             // nothing to draw with yet: note the web fonts it takes
             for c in text.chars() {
-                let _ = chain.as_ref().and_then(|chain| chain.pick(c));
+                let _ = (chain.as_ref()).and_then(|chain| chain.pick(c, Presentation::Text));
             }
             return run;
         };
@@ -278,10 +292,16 @@ impl FontDb {
         };
         let mut prev = None;
         let mut cluster = 0;
+        let mut look = Presentation::Text;
+        // the last character is the first letter of a flag
+        let mut flag = false;
         for (i, c) in text.char_indices() {
-            let follows = unicode::continues(prev, c);
+            flag = unicode::is_flag_letter(c) && !flag;
+            let paired = !flag && unicode::is_flag_letter(c);
+            let follows = paired || unicode::continues(prev, c);
             if !follows {
                 cluster = i as u32;
+                look = unicode::presentation(&text[i..]);
             }
             let before = prev.replace(c);
             let mut gid = item.pick.font.glyph_index(c);
@@ -289,16 +309,16 @@ impl FontDb {
             let hidden = c.is_control() || unicode::is_ignorable(c);
             let whole = |a| unicode::compose(a, c).is_some_and(|c| item.pick.font.has_glyph(c));
             if !(hidden || follows && (gid != 0 || before.is_some_and(whole))) {
-                let mut first = primary.font.glyph_index(c);
-                if first == 0 && normalize::has_parts(&primary.font, c) {
-                    first = 1;
-                }
+                let fits = |p: &db::Pick| look != Presentation::Color || p.font.is_color();
+                let first = fits(&primary)
+                    && (primary.font.has_glyph(c) || normalize::has_parts(&primary.font, c));
+                // neighbours mostly need the same font
+                let same = || item.pick.font.is_color() == (look != Presentation::Text);
                 let other = match &chain {
-                    Some(chain) => chain.pick(c),
-                    None if first != 0 => None,
-                    // neighbours mostly need the same font
-                    None if gid != 0 => Some(item.pick.clone()),
-                    None => system.fallback(c, spec, &primary),
+                    Some(chain) => chain.pick(c, look),
+                    None if first => None,
+                    None if gid != 0 && same() => Some(item.pick.clone()),
+                    None => system.fallback(c, look, spec, &primary),
                 };
                 let pick = other.as_ref().unwrap_or(&primary);
                 if (pick.face, pick.synth) != (item.pick.face, item.pick.synth) {
