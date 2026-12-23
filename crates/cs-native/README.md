@@ -50,6 +50,8 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/frames.rs`, `src/js/frames.js` | the `window` of another frame and messages to it; compiled together with `dom.js` |
 | `src/storage.rs` | Web Storage: per-origin areas with the 5 MiB quota, the shared `Store` (files in `storage_dir`, the change log for `storage` events) |
 | `src/js/store.rs` | natives behind `localStorage` and `sessionStorage` |
+| `src/idb.rs` | the IndexedDB store: databases per origin, ordered keys, indexes, undo on abort, the 50 MiB quota, one file per origin |
+| `src/js/idb.js`, `idb.rs` | the `indexedDB` API (key and value encoding, transactions, cursors, upgrades) and the native behind it |
 | `src/tests.rs`, `src/tests/components.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
 | `src/tests/messaging.rs`, `src/tests/sockets.rs`, `src/tests/workers.rs` | tests of message ports and structured clone; of `WebSocket` and `EventSource`; of workers |
@@ -184,6 +186,7 @@ like every node, so scripts that make many should reuse them or use
 | message ports per page | 10,000; waiting messages count as the page's memory | `js/messaging.rs` `MAX_PORTS` |
 | a `fetch` or XHR response body | 64 MiB | `fetch.rs` `MAX_BODY` |
 | `localStorage` per origin | 5 MiB | `storage.rs` `QUOTA` |
+| IndexedDB per origin | 50 MiB, 64 databases | `idb.rs` `QUOTA`, `MAX_DATABASES` |
 | a canvas | 32767 pixels a side, 32 Mpx; past them it stays blank | `js/canvas/mod.rs` `MAX_SIDE`, `MAX_PIXELS` |
 | all bitmaps of a page (canvases, `ImageBitmap`s, patterns) | 256 MiB | `js/canvas/mod.rs` `MAX_PAGE_BYTES` |
 | a canvas path / its stroke | 1 M segments / 512 K points | `js/canvas/path.rs` |

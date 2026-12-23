@@ -117,6 +117,27 @@ pub const TARGETS: &[Target] = &[
         run: run_webp,
     },
     Target {
+        name: "media",
+        about: "WebM, MP4, Ogg, FLAC, MP3 and WAV files, damaged whole, then played and seeked; samples and pictures have the sizes they should",
+        weight: 10,
+        generate: gen_media,
+        run: run_media,
+    },
+    Target {
+        name: "sound",
+        about: "MP3, Vorbis, Opus, FLAC and PCM packets damaged after the container is read; every sample is finite",
+        weight: 10,
+        generate: gen_sound,
+        run: run_packets,
+    },
+    Target {
+        name: "video",
+        about: "VP8 and VP9 packets damaged, dropped and mixed after the container is read; every picture has the size it says",
+        weight: 5,
+        generate: gen_video,
+        run: run_packets,
+    },
+    Target {
         name: "inflate",
         about: "zlib, raw deflate, gzip and Brotli streams",
         weight: 10,
@@ -242,6 +263,7 @@ struct Seeds {
     webp: Vec<Vec<u8>>,
     streams: Vec<Vec<u8>>,
     fonts: Vec<Vec<u8>>,
+    media: Vec<Vec<u8>>,
 }
 
 fn seeds() -> &'static Seeds {
@@ -301,6 +323,12 @@ fn seeds() -> &'static Seeds {
                 fonts.extend(cs_font::woff::unpack(f));
             }
         }
+        let mut media = Vec::new();
+        files(
+            &r.join("tests/fixtures/media"),
+            &["wav", "flac", "mp3", "ogg", "opus", "webm", "mp4", "ivf"],
+            &mut media,
+        );
         Seeds {
             html,
             js,
@@ -309,6 +337,7 @@ fn seeds() -> &'static Seeds {
             webp,
             streams,
             fonts,
+            media,
         }
     })
 }
@@ -1130,6 +1159,9 @@ fn run_webp(d: &[u8]) -> Result<(), String> {
     }
 }
 
+mod media;
+use media::{gen_media, gen_sound, gen_video, run_media, run_packets};
+
 fn gen_inflate(rng: &mut Rng) -> Vec<u8> {
     let mut d = rng.pick(&seeds().streams).clone();
     mutate(&mut d, rng, &[], &seeds().streams);
@@ -1167,6 +1199,11 @@ fn gen_font(rng: &mut Rng) -> Vec<u8> {
             b"HVAR",
             b"kern",
             b"GPOS",
+            b"GSUB",
+            b"GDEF",
+            b"liga",
+            b"kern",
+            b"DFLT",
             b"maxp",
             b"\x00\x01\x00\x00",
             b"ttcf",
@@ -1193,6 +1230,32 @@ fn run_font(d: &[u8]) -> Result<(), String> {
         for g in [0u16, 1, 2, 3, 100, 1000, 30000, 65535] {
             let _ = f.outline(g);
             let _ = f.advance(g);
+        }
+        shape_with(f)?;
+    }
+    Ok(())
+}
+
+/// Shape some text in `font`: every glyph has its place in the text.
+fn shape_with(font: cs_font::ttf::Font) -> Result<(), String> {
+    use cs_font::{FontDb, FontSpec, WebFace, WebState};
+    static NONE: std::sync::OnceLock<std::sync::Arc<FontDb>> = std::sync::OnceLock::new();
+    let none = NONE.get_or_init(|| FontDb::from_dirs(&[]).into());
+    let db = FontDb::with_web_faces(none.clone(), vec![WebFace::new("F")]);
+    db.set_web_state(0, WebState::Ready(font.into()));
+    for text in [
+        "office AVATAR To. 3⁄4 -> => home arrow_back",
+        "e\u{301}a\u{308}\u{304} q\u{307}\u{323} f\u{200c}i f\u{200d}i",
+    ] {
+        for size in [16.0, 1e6] {
+            let run = db.shape(text, &FontSpec::new("F", size));
+            if let Some(g) = run
+                .glyphs
+                .iter()
+                .find(|g| g.cluster >= text.len() || !g.x.is_finite() || !g.offset.0.is_finite())
+            {
+                return Err(format!("{g:?} in {text:?} at {size} px"));
+            }
         }
     }
     Ok(())

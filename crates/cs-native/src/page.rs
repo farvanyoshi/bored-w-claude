@@ -610,6 +610,8 @@ pub(crate) struct DocInit {
     pub sandbox: Sandbox,
     /// What relative URLs resolve against, if not the page's own address.
     pub base: Option<Url>,
+    /// Never in quirks mode, whatever the doctype.
+    pub standards: bool,
 }
 
 impl DocInit {
@@ -620,6 +622,7 @@ impl DocInit {
             csp: Csp::default(),
             sandbox: Sandbox::default(),
             base: None,
+            standards: url.scheme == "about" && url.path == "srcdoc",
         }
     }
 }
@@ -914,9 +917,14 @@ impl Page {
         scripting: bool,
     ) -> Page {
         let (doc, parser) = if scripting {
-            (Document::new(), Some(cs_html::Parser::new(html, true)))
+            let mut parser = cs_html::Parser::new(html, true);
+            parser.standards = init.standards;
+            (Document::new(), Some(parser))
         } else {
-            (cs_html::parse_document(html, false), None)
+            let mut doc = cs_html::parse_document(html, false);
+            doc.quirks &= !init.standards;
+            doc.limited_quirks &= !init.standards;
+            (doc, None)
         };
         let mut p = Page {
             base: init.base.unwrap_or_else(|| url.clone()),

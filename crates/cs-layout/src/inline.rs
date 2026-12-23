@@ -68,6 +68,11 @@ impl<'a> TextItem<'a> {
             self.run.width
         }
     }
+    /// Does a glyph's text start at byte offset `i`?
+    fn starts_cluster(&self, i: usize) -> bool {
+        let g = &self.run.glyphs;
+        g.binary_search_by_key(&i, |g| g.cluster).is_ok()
+    }
     pub fn width(&self, a: usize, b: usize) -> f32 {
         self.x_at(b) - self.x_at(a)
     }
@@ -171,13 +176,16 @@ fn compute_breaks(text: &str, s: &ComputedStyle) -> Vec<usize> {
 fn apply_spacing(run: &ShapedRun, text: &str, ls: f32, ws: f32) -> ShapedRun {
     let mut r = run.clone();
     let mut acc = 0.0;
-    for g in r.glyphs.iter_mut() {
-        g.x += acc;
+    for i in 0..r.glyphs.len() {
+        r.glyphs[i].x += acc;
+        if !r.ends_cluster(i) {
+            continue;
+        }
         let mut extra = ls;
-        if text[g.cluster..].starts_with(' ') {
+        if text[r.glyphs[i].cluster..].starts_with(' ') {
             extra += ws;
         }
-        g.advance += extra;
+        r.glyphs[i].advance += extra;
         acc += extra;
     }
     r.width += acc;
@@ -578,6 +586,36 @@ struct Lines<'c, 'a, 'f> {
 }
 
 impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
+    /// Does the line hold text of the block itself, not only of inline
+    /// boxes in it? A list item's marker counts, and so does a line break
+    /// that is alone on its line.
+    fn own_text(&self, pieces: &[Piece]) -> bool {
+        let mut depth = self.open.len();
+        let mut empty = true;
+        for p in pieces {
+            match p.kind {
+                PieceKind::Open { .. } => depth += 1,
+                PieceKind::Close { .. } => depth = depth.saturating_sub(1),
+                PieceKind::Text { a, b, .. } if b > a => {
+                    empty = false;
+                    if depth == 0 {
+                        return true;
+                    }
+                }
+                PieceKind::Atomic { item } => {
+                    let b = self.box_of(item);
+                    if b.node.is_none() && b.marker.is_some() {
+                        return true;
+                    }
+                    empty = false;
+                }
+                PieceKind::Break if empty => return true,
+                _ => {}
+            }
+        }
+        self.first_line && self.root.style.display == cs_css::style::Display::ListItem
+    }
+
     fn start_line(&mut self) {
         if self.started {
             return;
@@ -684,6 +722,10 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                         let mut end = start;
                         for (off, ch) in t.text[start..b].char_indices() {
                             let e = start + off + ch.len_utf8();
+                            // not inside a ligature or before a mark
+                            if e < b && !t.starts_cluster(e) {
+                                continue;
+                            }
                             if t.width(start, e) > avail && end > start {
                                 break;
                             }
@@ -973,7 +1015,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         let avail = self.right - self.left - indent;
         let used: f32 = pieces.iter().map(|p| p.w).sum();
         let s = &self.root.style;
-        let mut align = s.text_align;
+        let mut align = s.text_align.of_lines();
         // spaces are whole cells in text mode
         let on_grid = self.root_font.grid_line.is_some();
         if align == TextAlign::Justify && (last || on_grid) {
@@ -1026,6 +1068,12 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         let hl = leading_above(rl, &rf);
         let mut top = -(rf.m.ascent + hl);
         let mut bottom = rl - rf.m.ascent - hl;
+        // quirks: a line without text of its own is as high as what is in it
+        // (in text mode every line is a terminal row)
+        let quirk = self.ctx.doc.quirks || self.ctx.doc.limited_quirks;
+        if quirk && !on_grid && !self.own_text(&pieces) {
+            (top, bottom) = (0.0, 0.0);
+        }
         // shift stack: (item, shift, font)
         let mut stack: Vec<(usize, f32, FontInfo)> = Vec::new();
         let replay = self.open.clone();

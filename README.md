@@ -205,7 +205,8 @@ of about 80 primitives in Rust. It covers:
   window is resized or zoomed).
 - **Storage:** `localStorage` is kept per site, shared by all tabs, and
   saved under `~/.cellsurf/native-storage/` (5 MB per site; other tabs of
-  the site get `storage` events). `sessionStorage` belongs to one tab. With
+  the site get `storage` events). `sessionStorage` belongs to one tab.
+  `indexedDB` is kept the same way, up to 50 MiB per site. With
   `--temp-profile` nothing is written to disk.
 - **Cookies:** those with an expiry date (which is what keeps you logged
   in) are saved to `~/.cellsurf/native-cookies`, readable by you only, and
@@ -231,7 +232,7 @@ listener cancelled it. The `c` console evaluates in the page and shows its
 - binary bodies (`arrayBuffer()`, `responseType = 'arraybuffer'`: the
   engine has no typed arrays yet, so `TextEncoder.encode` returns a plain
   array of bytes), streams, `blob:` URLs, WebSocket;
-- IndexedDB, Service Workers, Web Workers;
+- Service Workers, the Cache API, Web Workers;
 
 `confirm()` returns false and `prompt()` returns null: there's no nested
 event loop for blocking dialogs. `alert()` shows a non-blocking dialog.

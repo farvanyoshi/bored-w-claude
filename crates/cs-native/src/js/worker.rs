@@ -456,6 +456,7 @@ impl Start {
             },
             sandbox: Sandbox::default(),
             base: None,
+            standards: true,
         };
         if !self.module {
             let client = self.env.client.clone();

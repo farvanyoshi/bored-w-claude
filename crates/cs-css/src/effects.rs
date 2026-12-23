@@ -715,6 +715,50 @@ fn filter(cv: &Cv, u: &UnitCtx) -> Option<Filter> {
     })
 }
 
+// ------------------------------------------------------------- blend modes
+
+/// The keywords of `mix-blend-mode` and `background-blend-mode`.
+const BLEND_MODES: [&str; 18] = [
+    "normal",
+    "multiply",
+    "screen",
+    "overlay",
+    "darken",
+    "lighten",
+    "color-dodge",
+    "color-burn",
+    "hard-light",
+    "soft-light",
+    "difference",
+    "exclusion",
+    "hue",
+    "saturation",
+    "color",
+    "luminosity",
+    "plus-darker",
+    "plus-lighter",
+];
+
+/// A blend mode; the default is `normal`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlendMode(u8);
+
+impl BlendMode {
+    pub fn parse(keyword: &str) -> Option<BlendMode> {
+        let i = BLEND_MODES.iter().position(|m| *m == keyword)?;
+        // plus-darker is not supported
+        (keyword != "plus-darker").then_some(BlendMode(i as u8))
+    }
+
+    pub fn name(self) -> &'static str {
+        BLEND_MODES[self.0 as usize]
+    }
+
+    pub fn is_normal(self) -> bool {
+        self.0 == 0
+    }
+}
+
 // -------------------------------------------------------------- clip-path
 
 /// The radius of a `circle()` or one axis of an `ellipse()`.

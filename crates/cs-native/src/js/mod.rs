@@ -21,6 +21,7 @@ pub(crate) mod clone;
 mod custom;
 mod frames;
 pub(crate) mod geometry;
+mod idb;
 mod innertext;
 mod messaging;
 pub(crate) mod modules;
@@ -65,6 +66,7 @@ const CANVAS_JS: &str = include_str!("canvas.js");
 const STREAMS_JS: &str = include_str!("streams.js");
 const FRAMES_JS: &str = include_str!("frames.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
+const IDB_JS: &str = include_str!("idb.js");
 const MESSAGING_JS: &str = include_str!("messaging.js");
 const WEBSOCKET_JS: &str = include_str!("websocket.js");
 const EVENTSOURCE_JS: &str = include_str!("eventsource.js");
@@ -229,12 +231,20 @@ pub(crate) struct HostState {
     pub geometry: geometry::Geometry,
     /// The named properties of `window`, rebuilt when the document changes.
     pub window_names: natives::WindowNames,
+    /// This page's open IndexedDB transactions.
+    pub idb_txns: Vec<u64>,
 }
 
 impl Drop for HostState {
     fn drop(&mut self) {
         for url in &self.blob_urls {
             self.client.blobs.remove(url);
+        }
+        if let Some(env) = &self.env {
+            let mut s = env.storage.lock().unwrap_or_else(|e| e.into_inner());
+            for &t in &self.idb_txns {
+                s.idb.abort(t);
+            }
         }
     }
 }
@@ -345,7 +355,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{FRAMES_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{IDB_JS}\n{FRAMES_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -401,6 +411,7 @@ impl Js {
             }
         });
         vm.host.data = Some(Box::new(HostState {
+            idb_txns: Vec::new(),
             page: None,
             env: None,
             wrappers: HashMap::new(),

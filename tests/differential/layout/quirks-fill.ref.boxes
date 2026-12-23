@@ -1,0 +1,5 @@
+body	17	17	766	566	block
+body/table[0]	18	18	100	564	table
+body/table[0]/tbody[0]	20	20	96	560	table-row-group
+body/table[0]/tbody[0]/tr[0]	20	20	96	560	table-row
+body/table[0]/tbody[0]/tr[0]/td[0]	20	20	96	560	table-cell

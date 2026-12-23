@@ -20,7 +20,7 @@ pub fn shape_mask(w: usize, h: usize, draw: impl FnOnce(&mut Canvas)) -> Vec<u8>
 }
 
 /// Box sizes of three passes that approximate a Gaussian of `sigma`.
-fn box_sizes(sigma: f32) -> [usize; 3] {
+pub(crate) fn box_sizes(sigma: f32) -> [usize; 3] {
     let n = 3.0f32;
     let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
     let mut wl = ideal.floor() as usize;
