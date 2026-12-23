@@ -22,7 +22,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/fields.rs` | selection, scrolling and undo in `<input>` and `<textarea>` |
 | `src/tab/asking.rs`, `src/js/asking.rs`, `src/js/asking.js` | questions to the user: script dialogs, permissions, files, sign-in (see below); the script part is set up when a page first uses it |
 | `src/frame.rs` | `Tree`, what the windows of a tab know of each other: origins, policies, names, who may navigate whom, messages, clicks, and the limits on all of it |
-| `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; its Content-Security-Policy (header and `<meta>`; not `style=` attributes, `media-src`, Trusted Types or reports), `integrity`, and `X-Frame-Options` |
+| `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; its Content-Security-Policy (header and `<meta>`; not `style=` attributes, Trusted Types or reports), `integrity`, and `X-Frame-Options` |
 | `src/textruns.rs` | text mode (terminals without graphics): the cell-grid fonts, the runs of the last paint, room between table cells |
 | `src/anim.rs` | animated GIF/WebP: frame budget, loop counts, per-URL `Player`s, `FrameClock` |
 | `src/page.rs` | one loaded document: subresources (stylesheets with `@import`, images, scripts) through `Page::submit`/`on_fetch` (counted in load progress), cascade → layout → paint, `script_kind` |
@@ -42,6 +42,8 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/canvas/` | the 2D canvas: `mod.rs` (the bitmap, state, shadows, limits, tainting), `ctx.rs` (the context's methods and properties, `Path2D`), `image.rs` (`drawImage`, patterns, `ImageBitmap`, `ImageData`, PNG export), `path.rs`, `text.rs`; the pixels are cs-gfx's `canvas2d` |
 | `src/js/canvas.js` | the canvas interfaces around those natives, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, `DOMPoint`; compiled together with `dom.js` |
 | `src/images.rs` | `<img>` beyond showing it: `crossorigin` requests, images outside the document (`new Image()`), `load`/`error` events, which images a canvas may read |
+| `src/media/` | `<video>` and `<audio>`: `mod.rs` (the elements' state, events, limits), `load.rs` (requests with byte ranges, local files), `controls.rs` (mouse and keys on the controls cs-paint draws); cs-player plays |
+| `src/js/media.rs`, `src/js/media.js` | the interfaces of the two and the promises of `play()`; compiled together with `dom.js` |
 | `src/js/streams.js` | the Streams Standard and the text codec streams, set up when a page first uses them |
 | `src/js/crypto.js` | `crypto.getRandomValues` and `crypto.randomUUID` |
 | `src/js/ranges.rs`, `src/js/range.js` | `Range`, `Selection`, the clipboard; the ends of a range live in cs-dom (`LiveRange`) and follow changes to the document |
@@ -64,6 +66,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/tests/asking.rs` | questions to the user, and that pages can't answer, repeat or fake them |
 | `src/tests/messaging.rs`, `src/tests/sockets.rs`, `src/tests/workers.rs` | tests of message ports and structured clone; of `WebSocket` and `EventSource`; of workers |
 | `src/tests/frames.rs` | tests of frames: two loopback servers are two sites (`127.0.0.1` and `localhost`) |
+| `src/tests/media.rs` | tests of video and audio: the clips in `tests/fixtures/media`, with a mixer that the test moves in place of the speakers |
 | `tests/campaign.rs` | seeded mutations through the parsers that read untrusted data (fonts, HTML, CSS, URLs, JavaScript): no panic, and every URL survives serialize-then-parse. 2 rounds per seed by default (a few seconds); `CAMPAIGN=n` for more, `ONLY=font\|html\|css\|url\|js` for one target |
 | `tests/https.rs` | end to end over HTTPS (`openssl s_server` with a test certificate trusted through `SSL_CERT_FILE`, so it needs a process of its own): an https page can't fetch, XHR or load images over plain http. Skipped when `openssl` is missing |
 
@@ -185,6 +188,18 @@ itself.
 - Missing: cameras and microphones (a hint to use Chromium instead), Digest
   sign-in, `beforeunload`.
 
+**Video and audio.** `<video>`, `<audio>` and `new Audio()` play WebM, MP4,
+Ogg, MP3, FLAC and WAV files with VP8, 8-bit VP9, Opus, Vorbis, FLAC and MP3
+(cs-media decodes, cs-player keeps time, cs-audio is the sound). Not H.264,
+H.265 and AAC, which are patented, nor AV1, HLS, Media Source Extensions,
+subtitles or DRM. Until the user has clicked or typed in the page it may
+start only what is muted or has no sound; else `play()` rejects with
+`NotAllowedError`. `controls` are drawn by cs-paint, in text mode with
+characters; with the focus, Space or `k` plays and pauses, the arrows skip
+5 s and change the volume, `m` mutes. A file that can't be played says why
+in its place and in the console. Pictures nobody sees aren't decoded, and
+visible ones only as large as they are shown.
+
 **Canvas.** `getContext("2d")` on `<canvas>` and `OffscreenCanvas`: paths,
 text, images, patterns, gradients, transforms, clips, shadows, all 26
 compositing modes, pixel access and PNG export. A canvas gets its pixels on
@@ -232,6 +247,9 @@ like every node, so scripts that make many should reuse them or use
 | all bitmaps of a page (canvases, `ImageBitmap`s, patterns) | 256 MiB | `js/canvas/mod.rs` `MAX_PAGE_BYTES` |
 | a canvas path / its stroke | 1 M segments / 512 K points | `js/canvas/path.rs` |
 | a canvas string | 65,536 characters | `js/canvas/text.rs` `MAX_CHARS` |
+| media files open at once | 16; the ones paused longest close, and open again when they play | `media/mod.rs` `MAX_PLAYERS` |
+| a media file | 48 MiB kept, 12 MiB read ahead | cs-player `source.rs` |
+| media elements of a page | 2,000 | `media/mod.rs` `MAX_ELEMENTS` |
 | undo in a text field | 200 changes, 1 MiB | `fields.rs` `MAX_UNDO` |
 | undo in a rich text box | 300 changes | `js/edit.js` `MAX` |
 | files a page is given at once | 64 MiB, 10,000 files | `tab/asking.rs` |

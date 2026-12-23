@@ -1019,6 +1019,7 @@ impl TabCore {
             self.pump_frames();
         }
         self.withdraw_lost();
+        self.pump_media(idle);
         self.tick_anims();
         self.notice_selection();
         self.render();
@@ -1045,7 +1046,8 @@ impl TabCore {
         if self.is_hidden() {
             // not laid out, but its scripts run
             let j = self.js_wakeup();
-            return t.into_iter().chain(j).min();
+            let m = p.media.next_due();
+            return t.into_iter().chain(j).chain(m).min();
         }
         if p.rendered && (p.needs_layout() || p.needs_style()) {
             let at = self.last_render + RELAYOUT_THROTTLE;
@@ -1066,6 +1068,9 @@ impl TabCore {
         }
         if let Some(j) = self.js_wakeup() {
             t = Some(t.map_or(j, |x| x.min(j)));
+        }
+        if let Some(at) = p.media.next_due() {
+            t = Some(t.map_or(at, |x| x.min(at)));
         }
         // the next frame of a visible animated image
         if let Some(due) = p.anim_next_due() {
@@ -1691,6 +1696,7 @@ impl TabCore {
 
     /// A pointer event that is not for a frame.
     fn own_mouse(&mut self, ev: &MouseInput) {
+        self.mouse_on_media(ev);
         if self.js_on() {
             self.mouse_js(ev);
             return;
@@ -1745,6 +1751,19 @@ impl TabCore {
                 let h = self.hit(ev.x, ev.y);
                 self.scroll_from(h, fx, fy);
             }
+            _ => {}
+        }
+    }
+
+    fn mouse_on_media(&mut self, ev: &MouseInput) {
+        let over = self.pointer_node(ev);
+        let s = self.scale();
+        let (x, y) = (ev.x / s, ev.y / s);
+        let Some(p) = self.page.as_mut() else { return };
+        match (ev.kind, over) {
+            (MouseKind::Move, _) => p.media_mouse_move(over, x, y),
+            (MouseKind::Down(MouseButton::Left), Some(n)) => p.media_mouse_down(n, x, y),
+            (MouseKind::Up(MouseButton::Left), _) => p.media_mouse_up(x, y),
             _ => {}
         }
     }
@@ -1973,6 +1992,10 @@ impl TabCore {
                 }
                 "input" | "button" | "select" => {
                     self.activate_control(x);
+                    return;
+                }
+                "video" | "audio" => {
+                    self.media_click(x);
                     return;
                 }
                 "summary" => {
@@ -2290,6 +2313,11 @@ impl TabCore {
     fn key_default(&mut self, k: &KeyInput) {
         if self.text_key(k) {
             return;
+        }
+        if let (Some(n), Some(p)) = (self.focus, self.page.as_mut()) {
+            if p.media_key(n, k) {
+                return;
+            }
         }
         let (_, vh) = self.css_size();
         // keys scroll the scroll container around the focus or the last

@@ -683,6 +683,7 @@ pub(crate) fn is_focusable(doc: &Document, n: NodeId) -> bool {
             .map(|t| !t.eq_ignore_ascii_case("hidden"))
             .unwrap_or(true),
         (Namespace::Html, "textarea" | "select" | "button" | "summary" | "iframe") => true,
+        (Namespace::Html, "video" | "audio") => e.attr("controls").is_some() || tabindex,
         (Namespace::Html, "a" | "area") => e.attr("href").is_some() || tabindex,
         _ => tabindex || e.attr("contenteditable").is_some() && editing_host(doc, n) == Some(n),
     }
@@ -760,6 +761,7 @@ pub(crate) struct Page {
     pub fonts_awaited: bool,
     /// Canvases scripts draw on.
     pub canvases: crate::js::canvas::Store,
+    pub media: crate::media::Store,
     pub bg_urls: HashMap<String, String>,
     pub reqs: HashMap<u64, Res>,
     pub decodes: HashMap<u64, String>,
@@ -1062,6 +1064,7 @@ impl Page {
             img_loads: Default::default(),
             fonts_awaited: false,
             canvases: Default::default(),
+            media: Default::default(),
             bg_urls: HashMap::new(),
             reqs: HashMap::new(),
             decodes: HashMap::new(),
@@ -1497,6 +1500,13 @@ impl Page {
                     }
                 }
                 "iframe" => self.frames.push(n),
+                "video" | "audio" => {
+                    if let Some(poster) = self.doc.attr(n, "poster").map(str::to_string) {
+                        self.want_image(n, &poster, 1.0, fetcher);
+                        self.img_loads.forget(n);
+                    }
+                    self.media_seen(n);
+                }
                 "img" => {
                     if let Some((src, density)) = pick_src(&self.doc, n, dpr) {
                         self.want_image(n, &src, density, fetcher);
@@ -2134,7 +2144,11 @@ impl Page {
         let styles = spaced.as_ref().unwrap_or(styles);
         let images = &self.images;
         let nodes = &self.img_nodes;
+        let media = &self.media;
         let state = |n: NodeId| -> ImageState {
+            if let Some((w, h)) = media.size(n) {
+                return ImageState::Loaded(w as f32, h as f32);
+            }
             match nodes.get(&n) {
                 Some((u, d)) => match images.get(u) {
                     Some(Img::Loaded(r)) => {
@@ -2294,6 +2308,10 @@ impl Page {
     ) {
         let own = self.fonts.current(fonts);
         let img = |n: NodeId| -> Option<Arc<Raster>> {
+            if let Some(e) = self.media.get(n) {
+                let poster = self.poster(n).filter(|_| e.shows_poster());
+                return poster.or_else(|| e.raster());
+            }
             let Some((u, _)) = self.img_nodes.get(&n) else {
                 return self.canvases.raster(n);
             };
@@ -2322,6 +2340,7 @@ impl Page {
         }
         let o = PaintOptions {
             frames: Some(look.frames),
+            media: &|n| self.media_controls(n),
             fonts: &own,
             scale,
             scroll_x: self.scroll_x,

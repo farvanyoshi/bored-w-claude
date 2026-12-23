@@ -44,6 +44,11 @@ impl ImageLoads {
         }
     }
 
+    /// `n` is no `<img>`: nobody hears of it.
+    pub fn forget(&mut self, n: NodeId) {
+        self.waiting.retain(|w| *w != n);
+    }
+
     pub fn take_loose(&mut self) -> Vec<NodeId> {
         std::mem::take(&mut self.loose)
     }

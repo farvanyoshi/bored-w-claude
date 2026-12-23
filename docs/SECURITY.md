@@ -101,7 +101,7 @@ Found in the audit of 2026-12-22 and not fixed yet, worst first:
 3. Following a link may lead to a device of the local network, as in other
    browsers; such a page's requests are its own.
 4. Of a Content Security Policy these parts have no effect: `style=`
-   attributes, `media-src`, Trusted Types and reports.
+   attributes, Trusted Types and reports.
 5. Certificates are not checked for having been revoked, and there is no list
    of sites that are https-only before the first visit (HSTS preload).
 6. Chromium's own network process isn't confined on Linux. Its security fixes
