@@ -8,7 +8,8 @@ head, link, meta, script, style, template, title, base, area, datalist, noembed,
 [hidden]:not([hidden=until-found]), input[type=hidden], dialog:not([open]) { display: none; }
 img, video, canvas, iframe, embed, object, audio[controls] { display: inline; }
 iframe { border: 2px inset; width: 300px; height: 150px; }
-video { width: 300px; height: 150px; }
+video { object-fit: contain; }
+audio[controls] { width: 300px; height: 54px; }
 body { margin: 8px; }
 p, dl, multicol { margin-top: 1em; margin-bottom: 1em; }
 blockquote, figure { margin: 1em 40px; }

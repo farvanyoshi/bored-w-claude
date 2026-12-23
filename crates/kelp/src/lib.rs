@@ -30,6 +30,7 @@ pub mod normalize_data;
 pub mod numfmt;
 pub mod object;
 pub mod parser;
+pub mod peephole;
 pub mod prelude;
 pub mod promise;
 pub mod props;

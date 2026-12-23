@@ -13,10 +13,13 @@ cs-dom.workspace = true
 cs-font.workspace = true
 cs-gfx.workspace = true
 cs-html.workspace = true
+cs-audio.workspace = true
 cs-layout.workspace = true
+cs-media.workspace = true
 cs-mem.workspace = true
 cs-net.workspace = true
 cs-paint.workspace = true
+cs-player.workspace = true
 kelp.workspace = true
 
 [lints]

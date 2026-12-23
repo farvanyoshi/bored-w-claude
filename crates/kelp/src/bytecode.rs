@@ -31,6 +31,8 @@ pub enum Op {
     // variables
     GetLocal(u32),
     SetLocal(u32),
+    /// `i++` with the result unused.
+    IncLocal(u32),
     GetEnv(u16, u16),
     SetEnv(u16, u16),
     /// Like `GetLocal`/`GetEnv`, for a binding that may still be in its
@@ -354,6 +356,66 @@ pub enum Op {
     DisposeAsyncErr(u32, u32),
     Debugger,
     Nop,
+}
+
+impl Op {
+    /// Where the instruction may jump to.
+    pub fn target(self) -> Option<u32> {
+        match self {
+            Op::Jump(t)
+            | Op::JumpIfFalse(t)
+            | Op::JumpIfTrue(t)
+            | Op::JumpIfFalseKeep(t)
+            | Op::JumpIfTrueKeep(t)
+            | Op::JumpIfNotNullishKeep(t)
+            | Op::JumpIfNullishPop(t, _)
+            | Op::JumpIfNotUndefKeep(t)
+            | Op::WithBase(_, t)
+            | Op::WithGetBase(_, t)
+            | Op::WithGetBaseThis(_, t)
+            | Op::WithPut(_, t)
+            | Op::WithDelete(_, t)
+            | Op::EnterTry(t)
+            | Op::DisposeAsync(_, t)
+            | Op::DisposeAsyncErr(_, t)
+            | Op::IterNext(t)
+            | Op::AsyncForNext(t)
+            | Op::AsyncForUnwrap(t)
+            | Op::YStarCheck(t)
+            | Op::AsyncIterCloseThrow(t)
+            | Op::ForInNext(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The same instruction, jumping to `t`; one that doesn't jump as it is.
+    pub fn with_target(self, t: u32) -> Op {
+        match self {
+            Op::Jump(_) => Op::Jump(t),
+            Op::JumpIfFalse(_) => Op::JumpIfFalse(t),
+            Op::JumpIfTrue(_) => Op::JumpIfTrue(t),
+            Op::JumpIfFalseKeep(_) => Op::JumpIfFalseKeep(t),
+            Op::JumpIfTrueKeep(_) => Op::JumpIfTrueKeep(t),
+            Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
+            Op::JumpIfNullishPop(_, n) => Op::JumpIfNullishPop(t, n),
+            Op::JumpIfNotUndefKeep(_) => Op::JumpIfNotUndefKeep(t),
+            Op::WithBase(c, _) => Op::WithBase(c, t),
+            Op::WithGetBase(c, _) => Op::WithGetBase(c, t),
+            Op::WithGetBaseThis(c, _) => Op::WithGetBaseThis(c, t),
+            Op::WithPut(c, _) => Op::WithPut(c, t),
+            Op::WithDelete(c, _) => Op::WithDelete(c, t),
+            Op::EnterTry(_) => Op::EnterTry(t),
+            Op::DisposeAsync(s, _) => Op::DisposeAsync(s, t),
+            Op::DisposeAsyncErr(s, _) => Op::DisposeAsyncErr(s, t),
+            Op::IterNext(_) => Op::IterNext(t),
+            Op::AsyncForNext(_) => Op::AsyncForNext(t),
+            Op::AsyncForUnwrap(_) => Op::AsyncForUnwrap(t),
+            Op::YStarCheck(_) => Op::YStarCheck(t),
+            Op::AsyncIterCloseThrow(_) => Op::AsyncIterCloseThrow(t),
+            Op::ForInNext(_) => Op::ForInNext(t),
+            o => o,
+        }
+    }
 }
 
 /// A template site: cooked strings, raw strings.

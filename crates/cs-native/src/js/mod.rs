@@ -24,6 +24,7 @@ mod frames;
 pub(crate) mod geometry;
 mod idb;
 mod innertext;
+mod media;
 mod messaging;
 pub(crate) mod modules;
 mod natives;
@@ -71,6 +72,7 @@ const JOBS_BUDGETS: u32 = 5;
 const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
 const CANVAS_JS: &str = include_str!("canvas.js");
+const MEDIA_JS: &str = include_str!("media.js");
 const STREAMS_JS: &str = include_str!("streams.js");
 const FRAMES_JS: &str = include_str!("frames.js");
 const ASKING_JS: &str = include_str!("asking.js");
@@ -85,6 +87,19 @@ const WORKER_JS: &str = include_str!("worker.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
+}
+
+/// The message for a task that was terminated with `error`: also where it
+/// was, innermost function first.
+fn stopped(what: &str, error: &str) -> String {
+    if error.contains("Out of memory") {
+        return format!("{what} was stopped: {}", cs_mem::OOM);
+    }
+    let took = task_budget().as_secs_f64();
+    let at = error.split_once('\n').map_or("", |(_, at)| at);
+    let at = at.lines().take(12).map(|l| format!("\n{l}"));
+    let at: String = at.collect();
+    format!("{what} was stopped after {took:.1} s: it ran too long{at}")
 }
 
 fn task_budget() -> Duration {
@@ -279,6 +294,8 @@ struct Hooks {
     key: ObjRef,
     /// `(target, type, related) -> notCanceled`
     focus: ObjRef,
+    /// `(element, type)`
+    media: ObjRef,
     /// `(target, type, bubbles, cancelable) -> notCanceled`; `target`
     /// null means window
     simple: ObjRef,
@@ -415,7 +432,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{IDB_JS}\n{FRAMES_JS}\n{ASKING_JS}\n{RANGE_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{MEDIA_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{IDB_JS}\n{FRAMES_JS}\n{ASKING_JS}\n{RANGE_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
         );
         let code = compiled(&source, "dom.js")?;
         *c.borrow_mut() = Some(code.clone());
@@ -523,6 +540,7 @@ impl Js {
             key: get("key")?,
             focus: get("focus")?,
             simple: get("simple")?,
+            media: get("media")?,
             wheel: get("wheel")?,
             input: get("input")?,
             edit: get("edit")?,
@@ -614,15 +632,8 @@ impl Js {
     fn report(&mut self, e: &Value, what: &str) {
         if self.vm.terminating {
             self.vm.terminating = false;
-            let msg = if self.vm.error_text(e).contains("Out of memory") {
-                format!("{what} was stopped: {}", cs_mem::OOM)
-            } else {
-                format!(
-                    "{what} was stopped after {:.1} s: it ran too long",
-                    task_budget().as_secs_f64()
-                )
-            };
-            self.log(LogLevel::Error, msg);
+            let e = self.vm.error_text(e);
+            self.log(LogLevel::Error, stopped(what, &e));
             return;
         }
         self.uncaught(e);
@@ -664,15 +675,11 @@ impl Js {
         }
         self.jobs_left = !done;
         if self.vm.terminating {
-            self.jobs_stopped();
+            // an observer or a rejection handler
+            self.vm.terminating = false;
+            self.log(LogLevel::Error, stopped("a callback", ""));
         }
         self.vm.deadline = None;
-    }
-
-    fn jobs_stopped(&mut self) {
-        self.vm.terminating = false;
-        let msg = "promise jobs were stopped: they ran too long";
-        self.log(LogLevel::Error, msg.into());
     }
 
     /// Run promise jobs, each with a task's budget, for one turn. False
@@ -683,13 +690,16 @@ impl Js {
         while !self.vm.jobs.is_empty() && Instant::now() <= limit.0 {
             self.vm.run_jobs_until(Some(limit));
             if self.vm.terminating {
-                self.jobs_stopped();
+                self.vm.terminating = false;
+                let e = self.vm.stopped_job.take().unwrap_or_default();
+                self.log(LogLevel::Error, stopped("promise job", &e));
             }
         }
         self.jobs_took += start.elapsed();
         if !self.vm.jobs.is_empty() && self.jobs_took > task_budget() * JOBS_BUDGETS {
             self.vm.jobs.clear();
-            self.jobs_stopped();
+            let msg = "promise jobs were stopped: they kept adding more";
+            self.log(LogLevel::Error, msg.into());
         }
         // what comes after them has a budget of its own
         self.vm.deadline = Some(Instant::now() + task_budget());
@@ -945,6 +955,14 @@ impl Js {
             ),
             Some(Value::Bool(false))
         )
+    }
+
+    /// Something happened to a media element: an event for its listeners,
+    /// or for `media.js` alone if the name starts with a NUL.
+    pub fn media_event(&mut self, n: NodeId, ty: &str) {
+        let t = self.node(Some(n));
+        let f = Value::Obj(self.hooks.media);
+        self.call_hook(f, &[t, Value::str(ty)], ty);
     }
 
     pub fn input(&mut self, target: NodeId, data: Option<&str>, input_type: &str) {

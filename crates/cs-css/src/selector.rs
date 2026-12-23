@@ -1,6 +1,7 @@
 //! Selectors Level 4 (the commonly used subset): parsing, specificity and
 //! right-to-left matching against the DOM.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashSet;
 
@@ -816,19 +817,22 @@ pub(crate) fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &Elem
             return false;
         };
         let ci = a.case_insensitive || a.name == "type";
-        let (v, want) = if ci {
-            (v.to_ascii_lowercase(), a.value.to_ascii_lowercase())
-        } else {
-            (v.to_string(), a.value.clone())
-        };
+        let (mut v, mut want) = (Cow::from(v), Cow::from(&a.value));
+        if ci && a.op != AttrOp::Exists {
+            v = v.to_ascii_lowercase().into();
+            want = want.to_ascii_lowercase().into();
+        }
+        let (v, want) = (&*v, &*want);
         let ok = match a.op {
             AttrOp::Exists => true,
             AttrOp::Equals => v == want,
             AttrOp::Includes => v.split_ascii_whitespace().any(|w| w == want),
-            AttrOp::DashMatch => v == want || v.starts_with(&format!("{want}-")),
-            AttrOp::Prefix => !want.is_empty() && v.starts_with(&want),
-            AttrOp::Suffix => !want.is_empty() && v.ends_with(&want),
-            AttrOp::Substring => !want.is_empty() && v.contains(&want),
+            AttrOp::DashMatch => v
+                .strip_prefix(want)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
+            AttrOp::Prefix => !want.is_empty() && v.starts_with(want),
+            AttrOp::Suffix => !want.is_empty() && v.ends_with(want),
+            AttrOp::Substring => !want.is_empty() && v.contains(want),
         };
         if !ok {
             return false;
@@ -854,28 +858,20 @@ pub(crate) fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &Elem
             | PseudoClass::NthLastOfType(..) => {
                 let name = &e.name;
                 let same = |n: NodeId| doc.tag(n) == Some(name.as_str());
-                let mut before = 0;
-                let mut cur = prev_element(doc, el);
-                while let Some(p) = cur {
-                    if same(p) {
-                        before += 1;
-                    }
-                    cur = prev_element(doc, p);
-                }
-                let mut after = 0;
-                let mut cur = next_element(doc, el);
-                while let Some(p) = cur {
-                    if same(p) {
-                        after += 1;
-                    }
-                    cur = next_element(doc, p);
-                }
+                let before =
+                    || std::iter::successors(prev_element(doc, el), |&n| prev_element(doc, n));
+                let after =
+                    || std::iter::successors(next_element(doc, el), |&n| next_element(doc, n));
                 match p {
-                    PseudoClass::FirstOfType => before == 0,
-                    PseudoClass::LastOfType => after == 0,
-                    PseudoClass::OnlyOfType => before == 0 && after == 0,
-                    PseudoClass::NthOfType(a, b) => nth_matches(*a, *b, before + 1),
-                    PseudoClass::NthLastOfType(a, b) => nth_matches(*a, *b, after + 1),
+                    PseudoClass::FirstOfType => !before().any(same),
+                    PseudoClass::LastOfType => !after().any(same),
+                    PseudoClass::OnlyOfType => !before().any(same) && !after().any(same),
+                    PseudoClass::NthOfType(a, b) => {
+                        nth_matches(*a, *b, before().filter(|&n| same(n)).count() as i32 + 1)
+                    }
+                    PseudoClass::NthLastOfType(a, b) => {
+                        nth_matches(*a, *b, after().filter(|&n| same(n)).count() as i32 + 1)
+                    }
                     _ => unreachable!(),
                 }
             }

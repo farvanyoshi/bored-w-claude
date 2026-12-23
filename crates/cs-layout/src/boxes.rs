@@ -803,7 +803,19 @@ impl<'a> Builder<'a> {
                     style,
                 ));
             }
-            "iframe" | "video" | "embed" | "object" | "audio" => {
+            "video" => {
+                // the size of its picture or poster, once that is known
+                let natural = match (self.images)(el) {
+                    ImageState::Loaded(w, h) => Some((w, h)),
+                    _ => Some((300.0, 150.0)),
+                };
+                return Some(LBox::new(
+                    BoxKind::Image { node: el, natural },
+                    Some(el),
+                    style,
+                ));
+            }
+            "iframe" | "embed" | "object" | "audio" => {
                 if tag == "audio" && attr("controls").is_none() {
                     return None;
                 }

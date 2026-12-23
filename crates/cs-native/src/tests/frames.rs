@@ -34,7 +34,7 @@ impl H {
     }
 
     /// The colour on the screen.
-    fn pixel(&mut self, x: usize, y: usize) -> [u8; 3] {
+    pub(super) fn pixel(&mut self, x: usize, y: usize) -> [u8; 3] {
         self.pump();
         self.tab.take_damage();
         let f = self.tab.frame();
@@ -42,7 +42,7 @@ impl H {
         [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
     }
 
-    fn press(&mut self, x: f32, y: f32) {
+    pub(super) fn press(&mut self, x: f32, y: f32) {
         self.mouse(MouseKind::Move, x, y, 0);
         self.mouse(MouseKind::Down(MouseButton::Left), x, y, 1);
         self.mouse(MouseKind::Up(MouseButton::Left), x, y, 1);

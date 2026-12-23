@@ -571,6 +571,8 @@
     "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover",
     "pointerup", "progress", "reset", "resize", "scroll", "select", "selectionchange", "selectstart", "submit", "toggle",
     "touchcancel", "touchend", "touchmove", "touchstart", "transitionend", "animationend", "animationstart", "wheel",
+    "canplay", "canplaythrough", "durationchange", "emptied", "ended", "loadeddata", "loadedmetadata", "pause", "play",
+    "playing", "ratechange", "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange", "waiting",
   ];
   const WINDOW_EVENTS = ["afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"];
   const BODY_WINDOW = new Set(["load", "error", "resize", "scroll", "focus", "blur", ...WINDOW_EVENTS]);
@@ -1644,6 +1646,11 @@
         }
         return;
       }
+      if (tag === "video" || tag === "audio") {
+        if (N.attr(n, "controls") === null) continue;
+        N.activate(n, modBits(ev));
+        return;
+      }
       if (tag === "summary") {
         const d = N.parent(n);
         if (d && N.local(d) === "details") {
@@ -2641,41 +2648,9 @@
   });
   reflect(G.HTMLIFrameElement.prototype, [["src", "src", "url"], ["srcdoc"], ["name"], ["width"], ["height"], ["allow"], ["loading"], ["referrerPolicy", "referrerpolicy"], ["allowFullscreen", "allowfullscreen", "bool"]]);
   html("HTMLCanvasElement", ["canvas"]);
-  const Media = html("HTMLMediaElement", [], HTMLElement, (B) => class extends B {
-    play() { return Promise.reject(domError("NotSupportedError", "Media playback is not supported by the native engine.")); }
-    pause() {}
-    load() {}
-    canPlayType() { return ""; }
-    get paused() { return true; }
-    get ended() { return false; }
-    get currentTime() { return 0; }
-    set currentTime(v) {}
-    get duration() { return NaN; }
-    get readyState() { return 0; }
-    get networkState() { return 3; }
-    get volume() { return 1; }
-    set volume(v) {}
-    get muted() { return N.attr(this, "muted") !== null; }
-    set muted(v) {}
-    get playbackRate() { return 1; }
-    set playbackRate(v) {}
-    get buffered() { return { length: 0, start() { return 0; }, end() { return 0; } }; }
-    get textTracks() { return []; }
-    get currentSrc() { return this.src; }
-  });
-  reflect(Media.prototype, [["src", "src", "url"], ["autoplay", "autoplay", "bool"], ["loop", "loop", "bool"], ["controls", "controls", "bool"], ["preload"], ["crossOrigin", "crossorigin"]]);
-  html("HTMLVideoElement", ["video"], Media, (B) => class extends B {
-    get videoWidth() { return 0; }
-    get videoHeight() { return 0; }
-  });
-  reflect(G.HTMLVideoElement.prototype, [["poster", "poster", "url"], ["width", "width", "int", 0], ["height", "height", "int", 0], ["playsInline", "playsinline", "bool"]]);
-  html("HTMLAudioElement", ["audio"], Media);
-  G.Audio = function Audio(src) {
-    const a = N.create("audio");
-    if (src !== undefined) N.setAttr(a, "src", String(src));
-    return a;
-  };
-  G.Audio.prototype = G.HTMLAudioElement.prototype;
+  // <video> and <audio>, in media.js
+  const media = installMedia(N, G, { I, hidden, domError, illegal, fire, Event, html, reflect, HTMLElement });
+  for (const [k, v] of Object.entries(media.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   html("HTMLDetailsElement", ["details"]);
   reflect(G.HTMLDetailsElement.prototype, [["open", "open", "bool"], ["name"]]);
   html("HTMLDialogElement", ["dialog"], HTMLElement, (B) => class extends B {
@@ -4337,6 +4312,7 @@
     simple(target, type, bubbles, cancelable) {
       return fire(target || G, new Event(type, { bubbles, cancelable }));
     },
+    media(el, type) { media.event(el, type); },
     wheel(target, dx, dy, x, y, mods) {
       return fire(target, new WheelEvent("wheel", Object.assign({ bubbles: true, cancelable: true, composed: true, view: G, deltaX: dx, deltaY: dy, deltaMode: 0, clientX: x, clientY: y }, modsInitFrom(mods))));
     },
