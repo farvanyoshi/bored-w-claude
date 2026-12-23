@@ -1,6 +1,7 @@
 # cs-dom: the document tree
 
-A single file, `src/lib.rs`.
+`src/lib.rs` is the tree; `src/range.rs` has points in it, live ranges
+(kept in place by every mutation) and the selection.
 - Nodes live in a `Vec` and refer to each other by `NodeId(u32)`; the
   document is `ROOT`.
 - Removed nodes stay allocated but detached, because JavaScript may still

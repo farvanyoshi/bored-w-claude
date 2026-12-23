@@ -522,12 +522,15 @@ impl Connection {
                 enc.set_table_size(size);
             }
             let max = s.peer_frame;
+            // what is queued goes first: the end of an earlier request makes
+            // room for this one
+            let mut out = std::mem::take(&mut s.queue);
             drop(s);
             let mut block = Vec::new();
             for (k, v) in headers {
                 enc.encode(k, v, &mut block);
             }
-            let mut out = Vec::with_capacity(block.len() + 9);
+            out.reserve(block.len() + 9);
             let mut parts = block.chunks(max).peekable();
             let mut kind = HEADERS;
             while let Some(p) = parts.next() {

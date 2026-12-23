@@ -29,12 +29,14 @@ use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
 use cs_layout::{Control, FragKind, Fragment, LayoutResult, MeterZone, Rect, Xf};
 
 mod effects;
+mod field;
 mod shadow;
 pub mod svg_image;
 pub mod svg_layer;
 pub mod svg_paint;
 mod text_mode;
 
+pub use field::{FieldMark, FieldText};
 pub use svg_image::SvgImage;
 
 use effects::Parts;
@@ -66,6 +68,34 @@ impl Raster {
 /// or not at all.
 pub type Frames<'a> = dyn Fn(NodeId, f32, &mut dyn FnMut(&LayoutResult, &PaintOptions)) + 'a;
 
+/// What is selected in a page, and where its caret is.
+#[derive(Clone, Copy, Default)]
+pub struct Marks<'a> {
+    /// The selected part of the texts and boxes, from their left edge: by
+    /// the address of the fragment.
+    pub selected: Option<&'a HashMap<usize, (f32, f32)>>,
+    /// The caret in editable content, in the document, and its colour.
+    pub caret: Option<(Rect, CssColor)>,
+    /// The selection in each text field.
+    pub fields: Option<&'a HashMap<NodeId, FieldMark>>,
+}
+
+impl Marks<'_> {
+    fn selected(&self, f: &Fragment) -> Option<(f32, f32)> {
+        self.selected?
+            .get(&(std::ptr::from_ref(f) as usize))
+            .copied()
+    }
+}
+
+/// The colour of what is selected.
+const SELECTED: Color = Color {
+    r: 60,
+    g: 130,
+    b: 246,
+    a: 115,
+};
+
 pub struct PaintOptions<'a> {
     pub fonts: &'a FontDb,
     /// Device pixels per CSS px (includes zoom).
@@ -79,8 +109,7 @@ pub struct PaintOptions<'a> {
     pub backgrounds: &'a dyn Fn(&str) -> Option<Arc<Raster>>,
     /// Focused element (focus ring, caret).
     pub focus: Option<NodeId>,
-    /// Caret position (byte offset into the focused control's value).
-    pub caret: Option<usize>,
+    pub marks: Marks<'a>,
     /// Find-in-page matches (document coordinates).
     pub highlights: &'a [Rect],
     pub current_highlight: &'a [Rect],
@@ -467,6 +496,13 @@ fn paint_at(
         },
         None,
     );
+    if let Some((r, c)) = o.marks.caret {
+        let (r, c) = (p.dev(r, false), col(c, 1.0));
+        match p.text.is_some() {
+            true => p.put_cursor(r.x, r.y + r.h / 2.0, c),
+            false => p.caret_line(r.x, r.y, r.h, c),
+        }
+    }
     *budget = p.budget;
     if own && p.text.is_none() {
         let filters = p.root_filters(root);
@@ -708,7 +744,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             images: self.o.images,
             backgrounds: self.o.backgrounds,
             focus: self.o.focus,
-            caret: self.o.caret,
+            marks: self.o.marks,
             highlights: &[],
             current_highlight: &[],
             frames: self.o.frames,
@@ -1491,14 +1527,21 @@ impl<'a, 'c> Painter<'a, 'c> {
         let x = (f.rect.x - ox) * s;
         let by = (baseline - oy) * s;
         let color = col(f.style.color, st.alpha);
+        let sel = self.o.marks.selected(f);
         if self.text.is_some() {
             let look = Look {
                 underline: deco.underline.is_some(),
                 strike: deco.line_through.is_some(),
                 ..Look::of(f)
             };
-            self.put_text(text, x, (f.rect.y - oy) * s, color, look);
+            let y = (f.rect.y - oy) * s;
+            let sel = sel.map(|(a, b)| (a * s, b * s));
+            self.put_selected(text, x, y, color, look, sel);
             return;
+        }
+        if let Some((a, b)) = sel {
+            let r = RectF::new(x + a * s, r.y, (b - a) * s, r.h);
+            self.canvas.fill_rect(r, SELECTED);
         }
         if !f.style.text_shadow.is_empty() {
             self.text_shadows(f, run, font, r, x, by, st);
@@ -1619,6 +1662,13 @@ impl<'a, 'c> Painter<'a, 'c> {
         if !self.on_screen(&r) {
             return;
         }
+        self.replaced_content(f, st);
+        if self.o.marks.selected(f).is_some() {
+            self.canvas.fill_rect(r, SELECTED);
+        }
+    }
+
+    fn replaced_content(&mut self, f: &Fragment, st: St) {
         let cb = self.content_box(f, st.fixed);
         match &f.kind {
             FragKind::Image { node } => {
@@ -1803,56 +1853,16 @@ impl<'a, 'c> Painter<'a, 'c> {
         let m = self.o.fonts.metrics(&spec);
         let color = col(s.color, st.alpha);
         let baseline = cb.y + ((cb.h - (m.ascent + m.descent)) / 2.0).max(0.0) + m.ascent;
-        let focused = self.o.focus.is_some() && f.node == self.o.focus;
         let accent = Color::rgba(0, 117, 255, (255.0 * st.alpha) as u8);
         match c {
-            Control::Text {
-                value,
-                placeholder,
-                password,
-            } => {
-                let shown: String = if *password && !*placeholder {
-                    "•".repeat(value.chars().count())
-                } else {
-                    value.clone()
-                };
+            Control::Text { placeholder, .. } => {
                 let tc = if *placeholder {
                     Color::rgba(117, 117, 117, color.a)
                 } else {
                     color
                 };
-                self.canvas
-                    .push_clip(cb.inset(-1.0, -1.0, -1.0, -1.0).round_out());
-                // keep the caret visible: scroll the text left if needed
-                let caret_x = if focused && !*placeholder {
-                    let off = self.o.caret.unwrap_or(value.len()).min(value.len());
-                    let pre: String = if *password {
-                        "•".repeat(value[..off].chars().count())
-                    } else {
-                        value[..off].to_string()
-                    };
-                    Some(self.o.fonts.measure(&pre, &spec))
-                } else if focused {
-                    Some(0.0)
-                } else {
-                    None
-                };
-                let scroll = caret_x.map(|cx| (cx - cb.w + 2.0).max(0.0)).unwrap_or(0.0);
-                self.canvas
-                    .draw_text(self.o.fonts, &shown, &spec, cb.x - scroll, baseline, tc);
-                if let Some(cx) = caret_x {
-                    let x = (cb.x + cx - scroll).round();
-                    self.canvas.fill_rect(
-                        RectF::new(
-                            x,
-                            baseline - m.ascent,
-                            (self.o.scale).round().max(1.0),
-                            m.ascent + m.descent,
-                        ),
-                        color,
-                    );
-                }
-                self.canvas.pop_clip();
+                let clip = cb.inset(-1.0, -1.0, -1.0, -1.0);
+                self.field(f, c, cb, clip, (tc, color));
             }
             Control::Button(label) => {
                 let w = self.o.fonts.measure(label, &spec);
@@ -1998,28 +2008,56 @@ impl<'a, 'c> Painter<'a, 'c> {
                     self.canvas.pop_clip();
                 }
             }
-            Control::TextArea(text) => {
-                self.canvas.push_clip(cb.round_out());
-                let lh = (m.ascent + m.descent + m.line_gap).max(spec.size);
-                let mut y = cb.y + m.ascent;
-                for line in text.split('\n') {
-                    if y - m.ascent > cb.bottom() {
-                        break;
-                    }
-                    self.canvas
-                        .draw_text(self.o.fonts, line, &spec, cb.x, y, color);
-                    y += lh;
-                }
-                if focused {
-                    let x = cb.x;
-                    self.canvas.fill_rect(
-                        RectF::new(x, cb.y, self.o.scale.round().max(1.0), m.ascent + m.descent),
-                        color,
-                    );
-                }
-                self.canvas.pop_clip();
-            }
+            Control::TextArea(_) => self.field(f, c, cb, cb, (color, color)),
         }
+    }
+
+    /// The text of a text field, with its selection and caret; `colors` are
+    /// the text's and the caret's.
+    fn field(&mut self, f: &Fragment, c: &Control, cb: RectF, clip: RectF, colors: (Color, Color)) {
+        let s = self.o.scale;
+        let b = f.content_box();
+        let Some(t) = FieldText::new(self.o.fonts, &f.style, c, (b.w, b.h)) else {
+            return;
+        };
+        let spec = self.spec_for(f);
+        let m = self.field_mark(f, &t);
+        let (x, y) = (cb.x - m.scroll.0 * s, cb.y - m.scroll.1 * s);
+        self.canvas.push_clip(clip.round_out());
+        for (line, top) in t.lines() {
+            let top = y + top * s;
+            if top > clip.bottom() || top + t.line_height * s < clip.y {
+                continue;
+            }
+            if let Some((a, b)) = t.selected(&line, &m.range()) {
+                let r = RectF::new(x + a * s, top, (b - a) * s, t.line_height * s);
+                self.canvas.fill_rect(r, SELECTED);
+            }
+            let base = top + t.baseline * s;
+            self.canvas
+                .draw_text(self.o.fonts, &t.shown[line], &spec, x, base, colors.0);
+        }
+        if self.o.focus.is_some() && f.node == self.o.focus && m.anchor == m.caret {
+            let (cx, top) = t.caret(m.caret);
+            self.caret_line(x + cx * s, y + top * s, t.line_height * s, colors.1);
+        }
+        self.canvas.pop_clip();
+    }
+
+    /// The selection of a field, inside its text.
+    fn field_mark(&self, f: &Fragment, t: &FieldText) -> FieldMark {
+        let marks = f.node.and_then(|n| self.o.marks.fields?.get(&n).copied());
+        let mut m = marks.unwrap_or_default();
+        m.scroll = t.limit(m.scroll);
+        if self.o.focus.is_none() || self.o.focus != f.node {
+            m.anchor = m.caret;
+        }
+        m
+    }
+
+    fn caret_line(&mut self, x: f32, y: f32, h: f32, c: Color) {
+        let r = RectF::new(x.round(), y, self.o.scale.round().max(1.0), h);
+        self.canvas.fill_rect(r, c);
     }
 }
 
@@ -2064,7 +2102,7 @@ mod tests {
             images: &none,
             backgrounds: &nobg,
             focus: None,
-            caret: None,
+            marks: Marks::default(),
             highlights: &[],
             current_highlight: &[],
             frames: None,
@@ -2226,7 +2264,7 @@ mod tests {
             images: &images,
             backgrounds: &nobg,
             focus: None,
-            caret: None,
+            marks: Marks::default(),
             highlights: &[],
             current_highlight: &[],
             frames: None,
@@ -3509,7 +3547,7 @@ mod tests {
             images: &images,
             backgrounds: &bg,
             focus: None,
-            caret: None,
+            marks: Marks::default(),
             highlights: &[],
             current_highlight: &[],
             frames: None,

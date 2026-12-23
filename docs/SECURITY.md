@@ -40,8 +40,9 @@ terminal emulator, and a hostile certificate authority.
   Policy, from headers and `<meta>`, for scripts, `eval`, styles, images,
   fonts, connections, workers, frames, forms and `<base>`; `integrity`;
   `nosniff`.
-- **On Linux Chromium's processes are confined** by its own sandbox, or it
-  doesn't start (`cs-cef/src/sandbox.rs`). `--no-sandbox` is the user's call.
+- **Chromium's processes are confined** by its own sandbox, or it doesn't
+  start (`cs-cef/src/sandbox.rs`, on macOS `macos.rs`). `--no-sandbox` is the
+  user's call.
 - **On Linux cellsurf can only write its own directories**
   (`cellsurf/src/confine.rs`, Landlock, kernel 5.13 or later): the profile,
   `~/Downloads`, the temporary directory, and those named on the command
@@ -93,10 +94,17 @@ to the code, and the terminal tests in `crates/cellsurf/tests/e2e.rs`.
 
 Found in the audit of 2026-12-22 and not fixed yet, worst first:
 
-1. On macOS neither Chromium's processes nor cellsurf itself are confined.
-2. The native engine runs pages in cellsurf's own process: on Linux it can't
+1. The native engine runs pages in cellsurf's own process: on Linux it can't
    write elsewhere, but could still read the user's files.
+2. On macOS cellsurf doesn't confine itself. (It would then be unable to
+   confine Chromium's processes, which may be started later.)
 3. Following a link may lead to a device of the local network, as in other
    browsers; such a page's requests are its own.
 4. Of a Content Security Policy these parts have no effect: `style=`
    attributes, `media-src`, Trusted Types and reports.
+5. Certificates are not checked for having been revoked, and there is no list
+   of sites that are https-only before the first visit (HSTS preload).
+6. Chromium's own network process isn't confined on Linux. Its security fixes
+   come only with a new release of cellsurf.
+7. On Linux before 5.13 cellsurf doesn't confine itself (no Landlock);
+   Chromium's processes are confined there too.

@@ -28,6 +28,7 @@ mod messaging;
 pub(crate) mod modules;
 mod natives;
 pub(crate) mod net;
+mod ranges;
 mod requests;
 mod sockets;
 mod store;
@@ -74,6 +75,8 @@ const STREAMS_JS: &str = include_str!("streams.js");
 const FRAMES_JS: &str = include_str!("frames.js");
 const ASKING_JS: &str = include_str!("asking.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
+const RANGE_JS: &str = include_str!("range.js");
+const EDIT_JS: &str = include_str!("edit.js");
 const IDB_JS: &str = include_str!("idb.js");
 const MESSAGING_JS: &str = include_str!("messaging.js");
 const WEBSOCKET_JS: &str = include_str!("websocket.js");
@@ -158,6 +161,8 @@ pub(crate) enum Action {
         submitter: Option<NodeId>,
     },
     Alert(String),
+    /// Put text on the clipboard.
+    Copy(String),
     /// Ask the user for it; the answer goes to the hook.
     Permission(cs_api::Permission),
     Notify {
@@ -292,8 +297,14 @@ struct Hooks {
     simple: ObjRef,
     /// `(target, dx, dy, clientX, clientY, mods) -> notCanceled`
     wheel: ObjRef,
-    /// `(target, data, inputType) -> undefined`
+    /// `(target, data, inputType, before) -> notCanceled`
     input: ObjRef,
+    /// `(target, type, data) -> done` a change to editable content: with
+    /// its `beforeinput` and `input`
+    edit: ObjRef,
+    /// `(target, type, text) -> text | null` a `copy`, `cut` or `paste`
+    /// event; null unless a listener canceled it
+    clipboard: ObjRef,
     /// `(form, submitter) -> notCanceled`
     submit: ObjRef,
     /// `(code) -> value` for `javascript:` URLs
@@ -378,8 +389,32 @@ pub(crate) struct Js {
 }
 
 // `dom.js` compiled once per thread (the code is shared by every VM).
+type CodeCell = RefCell<Option<Rc<kelp::bytecode::Code>>>;
+
 thread_local! {
-    static DOM_CODE: RefCell<Option<Rc<kelp::bytecode::Code>>> = const { RefCell::new(None) };
+    static DOM_CODE: CodeCell = const { RefCell::new(None) };
+    static EDIT_CODE: CodeCell = const { RefCell::new(None) };
+}
+
+fn compiled(source: &str, name: &str) -> Result<Rc<kelp::bytecode::Code>, String> {
+    let prog = kelp::parser::parse(source)
+        .map_err(|e| format!("{name}:{}:{}: {}", e.line, e.col, e.msg))?;
+    kelp::compiler::compile_program(&prog, name, true)
+        .map_err(|e| format!("{name}:{}: {}", e.line, e.msg))
+}
+
+/// `installEdit` of edit.js. Apart from dom.js, as few pages edit rich text
+/// and compiling it takes memory.
+fn edit_code() -> Result<Rc<kelp::bytecode::Code>, String> {
+    EDIT_CODE.with(|c| {
+        if let Some(code) = c.borrow().as_ref() {
+            return Ok(code.clone());
+        }
+        let source = format!("(function () {{ {EDIT_JS}\nreturn installEdit; }})()");
+        let code = compiled(&source, "edit.js")?;
+        *c.borrow_mut() = Some(code.clone());
+        Ok(code)
+    })
 }
 
 fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
@@ -393,12 +428,9 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{IDB_JS}\n{FRAMES_JS}\n{ASKING_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{IDB_JS}\n{FRAMES_JS}\n{ASKING_JS}\n{RANGE_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
         );
-        let prog = kelp::parser::parse(&source)
-            .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
-        let code = kelp::compiler::compile_program(&prog, "dom.js", true)
-            .map_err(|e| format!("dom.js:{}: {}", e.line, e.msg))?;
+        let code = compiled(&source, "dom.js")?;
         *c.borrow_mut() = Some(code.clone());
         Ok(code)
     })
@@ -506,6 +538,8 @@ impl Js {
             simple: get("simple")?,
             wheel: get("wheel")?,
             input: get("input")?,
+            edit: get("edit")?,
+            clipboard: get("clipboard")?,
             submit: get("submit")?,
             js_url: get("jsUrl")?,
             popstate: get("popstate")?,
@@ -923,6 +957,41 @@ impl Js {
         let d = data.map(Value::str).unwrap_or(Value::Null);
         let f = Value::Obj(self.hooks.input);
         self.call_hook(f, &[t, d, Value::str(input_type)], "input");
+    }
+
+    /// The `beforeinput` event of a text field; false when canceled.
+    pub fn before_input(&mut self, target: NodeId, data: Option<&str>, input_type: &str) -> bool {
+        let t = self.node(Some(target));
+        let d = data.map(Value::str).unwrap_or(Value::Null);
+        let f = Value::Obj(self.hooks.input);
+        let args = [t, d, Value::str(input_type), Value::Bool(true)];
+        !matches!(
+            self.call_hook(f, &args, "beforeinput"),
+            Some(Value::Bool(false))
+        )
+    }
+
+    /// Change editable content as the user asked; false when a listener
+    /// prevented it.
+    pub fn edit(&mut self, target: NodeId, input_type: &str, data: Option<&str>) -> bool {
+        let t = self.node(Some(target));
+        let d = data.map(Value::str).unwrap_or(Value::Null);
+        let f = Value::Obj(self.hooks.edit);
+        !matches!(
+            self.call_hook(f, &[t, Value::str(input_type), d], "input"),
+            Some(Value::Bool(false))
+        )
+    }
+
+    /// The `copy`, `cut` or `paste` event `ty` on `target` with `text`. None
+    /// when no listener canceled it; else the text a listener put there.
+    pub fn clipboard(&mut self, target: Option<NodeId>, ty: &str, text: &str) -> Option<String> {
+        let t = self.node(target);
+        let f = Value::Obj(self.hooks.clipboard);
+        match self.call_hook(f, &[t, Value::str(ty), Value::str(text)], ty) {
+            Some(Value::Str(s)) => Some(s.to_rust()),
+            _ => None,
+        }
     }
 
     /// The `submit` event; false when a listener prevented submission.

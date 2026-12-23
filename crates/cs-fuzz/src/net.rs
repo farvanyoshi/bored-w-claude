@@ -306,6 +306,7 @@ pub fn gen_text(rng: &mut Rng) -> Vec<u8> {
             "data:text/html;charset=utf-8;base64,PHA+aGk8L3A+",
             "# cellsurf cookies 1\nexample.com\t/\t4102444800\ths\ta\t1\n",
             "# cellsurf https-only hosts 1\n4102444800\t1\texample.com\n",
+            "Basic realm=\"a, \\\"b\", charset=UTF-8, Digest realm=c, nonce=d",
         ])
         .as_bytes()
         .to_vec();
@@ -346,6 +347,7 @@ pub fn run_text(d: &[u8]) -> Result<(), String> {
             header("expires"),
             header("date"),
             header("vary"),
+            header("www-authenticate"),
         ]),
         url: url.clone(),
         status: 200,
@@ -375,6 +377,7 @@ pub fn run_text(d: &[u8]) -> Result<(), String> {
     let _ = cs_net::auth::Challenge::of(&challenge);
     let mut hsts = cs_net::hsts::Hsts::default();
     hsts.note(&url, &s);
+    let _ = cs_net::auth::Challenge::of(&r.headers);
 
     // the same as files somebody changed
     let dir = std::env::temp_dir().join(format!("cs-fuzz-text-{}", std::process::id()));
