@@ -4,6 +4,7 @@
 //! * [`selector`]: Selectors Level 4 subset, specificity, matching
 //! * [`values`], [`math`], [`color`]: lengths, math functions, colours
 //! * [`media`]: media queries and @supports
+//! * [`features`]: the properties that choose OpenType features
 //! * [`style`]: the computed style of an element
 //! * [`cascade`]: UA sheet, presentational hints, author sheets, inline
 //!   styles, custom properties → a [`cascade::StyleMap`]
@@ -12,10 +13,12 @@ pub mod cascade;
 pub mod color;
 pub mod columns;
 pub mod effects;
+pub mod features;
 pub mod grid;
 pub mod math;
 pub mod media;
 pub mod parser;
+pub mod quirks;
 pub mod selector;
 pub mod stats;
 pub mod style;

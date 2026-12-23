@@ -238,11 +238,23 @@ parent.postMessage('to another', 'https://example.com');
     assert_eq!(h.frame(&[0], "localStorage.length"), "0");
     h.frame(&[0], "localStorage.k = 'framed'");
     assert_eq!(h.js("localStorage.k"), "top");
+    // (databases too)
+    let list = "dbs = 0; indexedDB.databases().then((l) => { dbs = l.map((d) => d.name).join() + '.'; }); 0";
+    h.frame(
+        &[0],
+        "indexedDB.open('framed').onsuccess = () => { made = 1; }; 0",
+    );
+    h.wait_frame(&[0], "typeof made", "number");
+    h.frame(&[0], list);
+    h.wait_frame(&[0], "dbs", "framed.");
     let mut tab = h.open_tab(&format!("{b}/own"));
     assert_eq!(
         h.js_in(&mut tab, "localStorage.length + ',' + document.cookie"),
         "0,"
     );
+    h.js_in(&mut tab, list);
+    h.pump();
+    assert_eq!(h.js_in(&mut tab, "dbs"), ".");
 }
 
 /// Frames of the page's own site share its cookies and storage.
@@ -901,4 +913,39 @@ fn attachments_in_frames() {
     );
     assert_eq!(h.frame(&[1], "stays"), "1");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Blending and filters on a frame's root stop at the edges of the frame.
+#[test]
+fn effects_stay_in_their_frame() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<body style="margin:0;background:#ff0"><style>iframe { position:absolute; top:50px; width:100px; height:100px; border:0 }</style>
+<iframe style="left:0" srcdoc="<html style='filter:invert(1)'><body style='margin:0;background:#f00'>"></iframe>
+<iframe style="left:200px" srcdoc="<body style='margin:0'><div style='height:50px;background:#0ff;mix-blend-mode:multiply'>"></iframe>"#,
+    )]);
+    h.wait("both frames", |h| h.core.borrow().is_settled());
+    assert_eq!(h.pixel(50, 20), [255, 255, 0]);
+    assert_eq!(h.pixel(150, 100), [255, 255, 0]);
+    // not multiplied with the page's yellow
+    assert_eq!(h.pixel(250, 75), [0, 255, 255]);
+    assert_eq!(h.pixel(250, 125), [255, 255, 0]);
+}
+
+/// `srcdoc` and XHTML documents need no doctype for the standard layout.
+#[test]
+fn standards_mode_without_a_doctype() {
+    let probe = "<div id=t style='width:50'></div><script></script>";
+    let mut h = H::open(&[
+        (
+            "index.html",
+            &format!("<!doctype html><iframe srcdoc=\"{probe}\"></iframe><iframe src=old.html></iframe><iframe src=new.xhtml></iframe>"),
+        ),
+        ("old.html", probe),
+        ("new.xhtml", probe),
+    ]);
+    // a length without a unit is a quirk
+    for (i, quirk) in [(0, "false"), (1, "true"), (2, "false")] {
+        h.wait_frame(&[i], "t.offsetWidth === 50", quirk);
+    }
 }

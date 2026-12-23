@@ -51,6 +51,10 @@ pub enum BoxKind {
     LineBreak,
 }
 
+/// The (min-content, max-content) widths of a box, and the percentage basis
+/// they were found with, if they depend on it.
+pub(crate) type Intrinsic = ((f32, f32), Option<crate::Basis>);
+
 #[derive(Debug)]
 pub struct LBox {
     pub kind: BoxKind,
@@ -66,7 +70,7 @@ pub struct LBox {
     /// A fieldset's rendered legend, taken out of its children: it is laid
     /// out over the top border.
     pub legend: Option<Box<LBox>>,
-    pub intrinsic: Cell<Option<(f32, f32)>>,
+    pub(crate) intrinsic: Cell<Option<Intrinsic>>,
     /// Memo of "an empty block that margins collapse through" (a subtree
     /// walk; margin collapsing asks for it at every level).
     pub empty: Cell<Option<bool>>,
@@ -225,6 +229,48 @@ fn alpha(n: u32, upper: bool, greek: bool) -> String {
     s.iter().rev().collect()
 }
 
+/// Is this marker a shape that is drawn, not text?
+pub(crate) fn drawn_marker(text: &str) -> Option<char> {
+    match text {
+        "•" | "◦" | "▪" | "▾" | "▸" => text.chars().next(),
+        _ => None,
+    }
+}
+
+/// The width of a drawn marker, for the font size `em`.
+pub(crate) fn marker_size(shape: char, em: f32) -> f32 {
+    match shape {
+        '▾' | '▸' => em * 0.66,
+        _ => (em * 0.33).max(3.0),
+    }
+}
+
+/// The box of a `list-style-position: inside` marker, the first thing in
+/// the item `el`: text, or an empty box wide enough for the shape.
+fn inside_marker(el: NodeId, style: &Arc<ComputedStyle>, text: String) -> LBox {
+    let Some(shape) = drawn_marker(&text) else {
+        let text = match style.list_style_type {
+            ListStyleType::Str(_) => text,
+            _ => text + " ",
+        };
+        let mut b = LBox::new(BoxKind::Inline, None, anon(style, Display::Inline));
+        let t = LBox::new(BoxKind::Text(text, None), Some(el), b.style.clone());
+        b.children.push(t);
+        return b;
+    };
+    let em = style.font_size;
+    let mut s = ComputedStyle::anonymous(style);
+    s.display = Display::InlineBlock;
+    s.width = cs_css::LpAuto::Lp(cs_css::Lp::Px(match shape {
+        '▾' | '▸' => em * 1.06,
+        _ => em + marker_size(shape, em).floor() + 1.0,
+    }));
+    let mut b = LBox::new(BoxKind::Block(BlockKind::ListItem), None, Arc::new(s));
+    b.atomic = true;
+    b.marker = Some(text);
+    b
+}
+
 /// Marker text for a list item with ordinal `n`.
 pub fn marker_text(t: &ListStyleType, n: i32) -> Option<String> {
     let un = n.max(0) as u32;
@@ -233,6 +279,8 @@ pub fn marker_text(t: &ListStyleType, n: i32) -> Option<String> {
         ListStyleType::Disc => "•".into(),
         ListStyleType::Circle => "◦".into(),
         ListStyleType::Square => "▪".into(),
+        ListStyleType::DisclosureOpen => "▾".into(),
+        ListStyleType::DisclosureClosed => "▸".into(),
         ListStyleType::Decimal => format!("{n}."),
         ListStyleType::DecimalLeadingZero => format!("{n:02}."),
         ListStyleType::LowerAlpha => format!("{}.", alpha(un, false, false)),
@@ -255,7 +303,7 @@ impl<'a> Builder<'a> {
     pub fn build_root(&self) -> Option<LBox> {
         let root = self.doc.document_element()?;
         let style = self.styles.get(root)?.clone();
-        let mut b = self.element_box(root, style)?;
+        let mut b = self.element_box(root, style, None)?;
         if !b.is_block_level() {
             // the root is always a block container
             b.kind = BoxKind::Block(BlockKind::Flow);
@@ -336,8 +384,11 @@ impl<'a> Builder<'a> {
                 }
             }
         };
+        let closed = tag == "details" && self.doc.attr(el, "open").is_none();
         for c in self.doc.children(el) {
             match &self.doc.node(c).data {
+                // ua.css hides the elements
+                NodeData::Text(_) if closed => {}
                 NodeData::Text(t) => out.push(LBox::new(
                     BoxKind::Text(t.clone(), Some(c)),
                     Some(el),
@@ -365,10 +416,15 @@ impl<'a> Builder<'a> {
                                     counter += 1;
                                 }
                             }
-                            if let Some(mut b) = self.element_box(c, style.clone()) {
-                                if li {
-                                    b.marker = marker_text(&style.list_style_type, counter);
-                                }
+                            let marker = li
+                                .then(|| marker_text(&style.list_style_type, counter))
+                                .flatten();
+                            let (inside, outside) = match style.list_style_inside {
+                                true => (marker, None),
+                                false => (None, marker),
+                            };
+                            if let Some(mut b) = self.element_box(c, style.clone(), inside) {
+                                b.marker = outside;
                                 out.push(b);
                             }
                         }
@@ -379,7 +435,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn element_box(&self, el: NodeId, style: Arc<ComputedStyle>) -> Option<LBox> {
+    fn element_box(
+        &self,
+        el: NodeId,
+        style: Arc<ComputedStyle>,
+        marker: Option<String>,
+    ) -> Option<LBox> {
         cs_mem::check();
         let tag = self.doc.tag(el).unwrap_or("").to_string();
         let d = style.display;
@@ -685,6 +746,9 @@ impl<'a> Builder<'a> {
         ) || (tag == "button" && d == Display::Inline);
         if tag == "button" && d == Display::Inline {
             b.kind = BoxKind::Block(BlockKind::Flow);
+        }
+        if let Some(text) = marker {
+            b.children.push(inside_marker(el, &style, text));
         }
         // children, with generated content
         if let Some(before) = self

@@ -1,6 +1,6 @@
 # cs-paint: painting fragment trees
 
-A single file, `src/lib.rs`. `paint(layout, frame, &PaintOptions)` draws a
+`src/lib.rs`: `paint(layout, frame, &PaintOptions)` draws a
 `cs_layout::LayoutResult` into an RGBA `Frame` at a device scale and scroll
 offset.
 
@@ -33,10 +33,25 @@ dashed, wavy), colour and thickness are carried per line in
 `cs_layout::DecoLine` and drawn by `deco_line`. `<img>` follows
 `object-fit` and `object-position`.
 
-`opacity` on an HTML element multiplies the colours of what it paints;
-there is no offscreen group compositing for HTML, so where content inside
-one translucent element overlaps itself it blends differently from
-Chromium. (SVG groups are composited offscreen: see below.)
+`opacity` on an HTML element multiplies the colours of what it paints, so
+where content inside one translucent element overlaps itself it blends
+differently from Chromium. (An element with an effect below is composited
+as a group, as SVG groups are.)
+
+**Effects (`src/effects.rs`).** `filter` (every function but `url()`),
+`backdrop-filter`, `mix-blend-mode`, `background-blend-mode`, `isolation`,
+`clip-path` shapes and reference boxes, and `mask-image`/`mask` with one
+gradient make their element a stacking context. Its subtree is painted into
+a transparent `cs_gfx::Layer`, filtered, cut by a coverage mask and
+composited. A layer covers only the canvas's clip, widened by how far the
+filters reach. `backdrop-filter` filters a copy of what is behind the border
+box, mirrored at its edges. Each paint has a budget of layer pixels
+(`group_budget`: 24 frames, at least 32M) and layers nest at most 24 deep;
+past either, elements are painted without their effects. A filter on the
+root covers the whole frame. Text mode applies none of this but still hides
+what `clip-path` or `filter: opacity(0)` hides. Not done: `url()` filters,
+`clip-path: url()` on HTML elements, image and multi-layer masks (the masked
+background is skipped), and clipped-away areas still take clicks.
 
 **Shadows and outlines (`src/shadow.rs`).** `box-shadow` (outer and inset,
 offset, blur, spread, several layers with the first on top, following
@@ -77,8 +92,7 @@ and `<image>` rasters (bilinear, nearest for `pixelated`).
 
 **Transforms.** A transformed box is a stacking context. A pure
 translation just offsets its subtree. Any other matrix paints the subtree
-(text and images included) into an offscreen buffer, twice, over black and
-over white, which recovers premultiplied colour and alpha; the buffer is
+(text and images included) into a transparent offscreen buffer, which is
 then resampled through the inverse matrix with bilinear filtering. The
 buffer covers only the part that can reach the visible area and is capped
 (`MAX_OFFSCREEN_PIXELS`, `MAX_OFFSCREEN_SIDE`, and the `cs-mem` budget);

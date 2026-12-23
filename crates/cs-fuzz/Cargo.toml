@@ -9,6 +9,7 @@ license.workspace = true
 cs-api.workspace = true
 cs-mem.workspace = true
 cs-codec.workspace = true
+cs-media.workspace = true
 cs-term.workspace = true
 cs-net.workspace = true
 cs-font.workspace = true

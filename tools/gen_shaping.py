@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Generate the fonts for ligatures, kerning and complex scripts in
+tests/golden/fonts, and shaping.tsv: how HarfBuzz shapes sample texts.
+
+    pip install fonttools brotli uharfbuzz
+    python3 tools/gen_shaping.py DIR            # fonts and shaping.tsv
+    python3 tools/gen_shaping.py - OUT < LIST   # only shape a list of
+                                                # font, script, ltr or rtl, features, text
+
+DIR holds MaterialIcons-Regular.ttf (Apache License 2.0, from
+github.com/google/material-design-icons, font/), Inter-Regular.otf (Inter 4,
+Debian's fonts-inter) and the Noto fonts named below (Debian's
+fonts-noto-core); those are under the SIL Open Font License 1.1.
+"""
+import io, os, sys
+from fontTools import subset
+from fontTools.ttLib import TTFont
+import uharfbuzz as hb
+
+OUT = os.path.join(os.path.dirname(__file__), "..", "tests", "golden", "fonts")
+ICONS = "home menu search settings arrow_back arrow_back_ios favorite"
+
+# font: source, characters
+FONTS = {
+    "latin-layout.woff2": ("Inter-Regular.otf", "AVTWYRaeiofltvy.,-=>1234/⁄ \u0301\u0308\u0323é"),
+}
+# font, script, direction, features, texts
+SAMPLES = [
+    ("icons.woff2", "latn", "ltr", ["", "liga=0"], ["home", "menu search", "arrow_back_ios arrow_bac", "h\u200come"]),
+    (
+        "latin-layout.woff2", "latn", "ltr", ["", "kern=0,calt=0"],
+        ["AVATAR To. Ye, fi ffl", "e\u0301a\u0308y\u0323\u0301\u0308", "-> => 1/2 3⁄4", "T\u200bo A\u200dV"],
+    ),
+]
+
+
+def cut(font, glyphs=(), **populate):
+    o = subset.Options(hinting=False, name_IDs=[0, 1, 2, 4, 6, 13, 14], notdef_outline=True)
+    o.layout_features = "ccmp locl rlig calt clig liga kern mark mkmk curs dist frac numr dnom rclt rvrn".split() + (
+        "isol init medi med2 fina fin2 fin3 nukt akhn rphf rkrf pref blwf abvf half pstf cjct vatu cfar"
+        " pres abvs blws psts haln abvm blwm ljmo vjmo tjmo".split()
+    )
+    o.layout_closure = not glyphs
+    o.drop_tables += ["STAT", "DSIG", "meta"]
+    s = subset.Subsetter(o)
+    s.populate(glyphs=glyphs, **populate)
+    s.subset(font)
+    return font
+
+
+def save(font, name):
+    font.flavor = "woff2"
+    font["head"].modified = font["head"].created
+    font.recalcTimestamp = False
+    font.save(f"{OUT}/{name}")
+
+
+def shape(rows, out):
+    fonts = {}
+    with open(out, "w", encoding="utf-8") as f:
+        for name, script, direction, features, text in rows:
+            if name not in fonts:
+                font, data = TTFont(os.path.join(OUT, name), fontNumber=0), io.BytesIO()
+                font.flavor = None
+                font.save(data)
+                fonts[name] = hb.Font(hb.Face(data.getvalue()))
+            buf = hb.Buffer()
+            buf.add_utf8(text.encode())
+            buf.script, buf.direction, buf.language = script.capitalize(), direction, "en"
+            buf.flags = hb.BufferFlags.REMOVE_DEFAULT_IGNORABLES
+            hb.shape(fonts[name], buf, {x[:4]: int(x[5:]) for x in features.split(",") if x})
+            glyphs = list(zip(buf.glyph_infos, buf.glyph_positions))
+            if direction == "rtl":
+                glyphs.reverse()
+            glyphs = (f"{i.codepoint}={i.cluster}+{p.x_advance}@{p.x_offset},{p.y_offset}" for i, p in glyphs)
+            f.write("\t".join([name, script, direction, features, text, " ".join(glyphs)]) + "\n")
+
+
+def main(src):
+    icons = TTFont(f"{src}/MaterialIcons-Regular.ttf")
+    names = set(ICONS.split())
+    cmap = icons.getBestCmap()
+    letters = {cmap[ord(c)] for c in ICONS.replace(" ", "")}
+    char = {g: chr(c) for c, g in cmap.items()}
+    glyphs = set(letters)
+    for lookup in icons["GSUB"].table.LookupList.Lookup:
+        for table in lookup.SubTable:
+            table = getattr(table, "ExtSubTable", table)
+            for first, ligatures in table.ligatures.items():
+                for l in ligatures:
+                    if "".join(char[g] for g in [first, *l.Component]) in names:
+                        glyphs.add(l.LigGlyph)
+    save(cut(icons, glyphs), "icons.woff2")
+    for name, (source, text) in FONTS.items():
+        save(cut(TTFont(f"{src}/{source}"), text=text), name)
+    shape([(f, s, d, x, t) for f, s, d, xs, ts in SAMPLES for x in xs for t in ts], f"{OUT}/shaping.tsv")
+
+
+if sys.argv[1] == "-":
+    shape([line.rstrip("\n").split("\t") for line in sys.stdin], sys.argv[2])
+else:
+    main(sys.argv[1])

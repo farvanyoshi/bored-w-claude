@@ -22,8 +22,11 @@ findings as a regression corpus.
 | `policy` | the native engine: pages with frames in frames (`srcdoc`, `sandbox`), content security policies, nonces, integrity, and scripts that reach into other frames, navigate, remove or rewrite them |
 | `image` | PNG, JPEG, GIF, BMP, WebP decoders; sizes agree |
 | `webp` | WebP: VP8, VP8L, ALPH, VP8X and ANMF, mutated inside valid containers (seeds: the WebP fixtures, mutated whole, one chunk mutated with sizes fixed up, or reassembled into random extended files); every frame is the canvas size and the first is the still image |
+| `media` | WebM, MP4, Ogg, FLAC, MP3 and WAV files, damaged whole, then played and seeked; samples and pictures have the sizes they should |
+| `sound` | MP3, Vorbis, Opus, FLAC and PCM packets, damaged after the container is read so that the damage reaches the decoder; every sample is finite |
+| `video` | VP8 and VP9 packets, damaged, dropped and mixed the same way; every picture has the size it says |
 | `inflate` | zlib, raw deflate, gzip and Brotli streams |
-| `font` | TrueType/OpenType/CFF/WOFF parsing, instances and outlines (system fonts and `tests/golden/fonts` as seeds) |
+| `font` | TrueType/OpenType/CFF/WOFF parsing, instances, outlines and shaping (system fonts and `tests/golden/fonts` as seeds) |
 | `url` | URL parser; serializing parses back to itself |
 | `cookie` | Set-Cookie into the jar; no control characters come out |
 | `http` | HTTP/1.1 responses from a local server: framing, encodings |
@@ -35,7 +38,8 @@ findings as a regression corpus.
 | `screen` | page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
-(`layout` 2, `h2` 2, `js-gc` 3, `svg` 3, `page` 1, `policy` 1, `http` 3, `font` 5, the rest 10).
+(`layout` 2, `h2` 2, `js-gc` 3, `svg` 3, `page` 1, `policy` 1, `http` 3, `font` and `video` 5,
+the rest 10).
 
 The JavaScript generator makes programs that parse: about 95% of its
 unmutated output does.
