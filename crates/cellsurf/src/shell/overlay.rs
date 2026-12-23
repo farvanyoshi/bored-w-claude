@@ -23,9 +23,7 @@ impl CellRect {
 pub enum Hit {
     None,
     MenuItem(usize),
-    DialogOk,
-    DialogCancel,
-    DialogMute,
+    Dialog(super::dialogs::Press),
     Suggestion(usize),
     Close,
 }

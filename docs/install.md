@@ -7,13 +7,6 @@ and macOS (Apple silicon, Intel):
 curl -fsSL https://github.com/farvanyoshi/bored-w-claude/releases/latest/download/install.sh | sh
 ```
 
-While the repository is private, use the [GitHub CLI](https://cli.github.com),
-signed in with `gh auth login` to an account that can read it:
-
-```sh
-gh release download -R farvanyoshi/bored-w-claude -p install.sh -O - | sh
-```
-
 The program goes to `~/.local/bin/cellsurf`, after its SHA-256 is checked
 against the release's `SHA256SUMS`. The script says if that directory is not
 on your `PATH`.

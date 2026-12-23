@@ -1,17 +1,15 @@
 //! What scripts know of the other windows of their tab: natives over the
-//! [`Tree`] for `frames.js`, which makes `parent`, `contentWindow` and the
-//! ports of `MessageChannel` out of them. A window is a number here; who
+//! [`Tree`] for `frames.js`, which makes `parent`, `contentWindow` and
+//! `postMessage` out of them. A window is a number here; who
 //! may do what to it is checked on this side.
 
 use cs_dom::{NodeId, ROOT};
 use kelp::{Call, JsResult, Value, Vm};
 
+use super::clone::{serialize, Message};
 use super::natives::{self, arg_node, arg_str, dom_err, page_mut, s};
-use super::{host, net, Action, Js};
-use crate::frame::{Data, Dest, Initiator, Mail, PostError, Tree, WinId};
-
-/// Ports and buffers one message may carry.
-const MAX_PARTS: usize = 10_000;
+use super::{host, Action, Js};
+use crate::frame::{Dest, Initiator, Mail, Tree, WinId};
 
 fn this_window(vm: &mut Vm) -> WinId {
     host(vm).env.as_ref().map_or(0, |e| e.win)
@@ -155,35 +153,6 @@ fn n_has_focus(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(Value::Bool(on))
 }
 
-/// The message in the arguments from `i` on: `json, buffers, ports`.
-fn data(vm: &mut Vm, c: &Call, i: usize) -> Result<Data, Value> {
-    let json = arg_str(vm, c, i)?;
-    let len = |vm: &mut Vm, v: &Value| -> Result<usize, Value> {
-        let n = vm.get_str(v, "length")?;
-        Ok((vm.to_number(&n)? as usize).min(MAX_PARTS))
-    };
-    let (bufs, list) = (c.arg(i + 1), c.arg(i + 2));
-    let mut buffers = Vec::new();
-    for k in 0..len(vm, &bufs)? {
-        let b = net::elem(vm, &bufs, k)?;
-        buffers.push(net::bytes_of(vm, &b)?);
-    }
-    let mut ports = Vec::new();
-    let win = this_window(vm);
-    for k in 0..len(vm, &list)? {
-        let p = net::elem(vm, &list, k)?;
-        let p = vm.to_number(&p)? as u32;
-        if with_tree(vm, |t| t.owns_port(win, p)) == Some(true) {
-            ports.push(p);
-        }
-    }
-    Ok(Data {
-        json,
-        buffers,
-        ports,
-    })
-}
-
 fn too_much(vm: &mut Vm) -> Value {
     dom_err(
         vm,
@@ -192,19 +161,22 @@ fn too_much(vm: &mut Vm) -> Value {
     )
 }
 
-/// `winPost(id, targetOrigin, json, buffers, ports)`
+/// `winPost(id, targetOrigin, value, transfer)`
 fn n_post(vm: &mut Vm, c: &Call) -> JsResult {
     let id = arg_id(vm, c, 0)?;
     let target = arg_str(vm, c, 1)?;
-    let d = data(vm, c, 2)?;
     let win = this_window(vm);
-    match with_tree(vm, |t| t.post(win, id, &target, d)) {
-        Some(Err(PostError::Origin)) => Err(dom_err(
+    let Some(Ok(meant)) = with_tree(vm, |t| t.meant_for(win, &target)) else {
+        return Err(dom_err(
             vm,
             "SyntaxError",
             &format!("Failed to execute 'postMessage' on 'Window': Invalid target origin '{target}' in a call to 'postMessage'."),
-        )),
-        Some(Err(PostError::Full)) => Err(too_much(vm)),
+        ));
+    };
+    let transfer = vm.array_items(&c.arg(3));
+    let data = serialize(vm, &c.arg(2), &transfer, None)?;
+    match with_tree(vm, |t| t.post(win, id, meant, data)) {
+        Some(Err(_)) => Err(too_much(vm)),
         _ => Ok(Value::Undefined),
     }
 }
@@ -299,54 +271,6 @@ fn n_open(vm: &mut Vm, c: &Call) -> JsResult {
     id_or_null(Some(to))
 }
 
-/// `portNew() -> [id, id]`: two connected ports.
-fn n_port_new(vm: &mut Vm, _c: &Call) -> JsResult {
-    let win = this_window(vm);
-    match with_tree(vm, |t| t.channel(win)).flatten() {
-        Some((a, b)) => Ok(natives::nums(vm, &[a as f64, b as f64])),
-        None => Err(too_much(vm)),
-    }
-}
-
-/// The port in argument 0, if it is this page's.
-fn own_port(vm: &mut Vm, c: &Call) -> Result<Option<u32>, Value> {
-    let id = arg_id(vm, c, 0)?;
-    let win = this_window(vm);
-    let own = with_tree(vm, |t| t.owns_port(win, id)).unwrap_or(false);
-    Ok(own.then_some(id))
-}
-
-/// `portPost(id, json, buffers, ports)`
-fn n_port_post(vm: &mut Vm, c: &Call) -> JsResult {
-    let Some(id) = own_port(vm, c)? else {
-        return Ok(Value::Undefined);
-    };
-    let d = data(vm, c, 1)?;
-    match with_tree(vm, |t| t.port_send(id, d)) {
-        Some(false) => Err(too_much(vm)),
-        _ => Ok(Value::Undefined),
-    }
-}
-
-fn n_port_start(vm: &mut Vm, c: &Call) -> JsResult {
-    if let Some(id) = own_port(vm, c)? {
-        with_tree(vm, |t| t.port_start(id));
-    }
-    Ok(Value::Undefined)
-}
-
-fn n_port_close(vm: &mut Vm, c: &Call) -> JsResult {
-    if let Some(id) = own_port(vm, c)? {
-        with_tree(vm, |t| t.close_port(id));
-    }
-    Ok(Value::Undefined)
-}
-
-/// `detach(buffer)`: it was transferred.
-fn n_detach(vm: &mut Vm, c: &Call) -> JsResult {
-    Ok(Value::Bool(vm.detach_array_buffer(&c.arg(0))))
-}
-
 pub(super) fn install(vm: &mut Vm, o: kelp::ObjRef) {
     let fns: &[(&str, u32, kelp::NativeFn)] = &[
         ("frameWindow", 1, n_frame_window),
@@ -360,7 +284,7 @@ pub(super) fn install(vm: &mut Vm, o: kelp::ObjRef) {
         ("winName", 1, n_name),
         ("setWinName", 1, n_set_name),
         ("winUrl", 1, n_url),
-        ("winPost", 5, n_post),
+        ("winPost", 4, n_post),
         ("winNavigate", 3, n_navigate),
         ("winWrite", 2, n_write),
         ("winFocus", 1, n_focus),
@@ -368,11 +292,6 @@ pub(super) fn install(vm: &mut Vm, o: kelp::ObjRef) {
         ("docOrigin", 0, n_origin),
         ("ancestorOrigins", 0, n_ancestor_origins),
         ("hasFocus", 0, n_has_focus),
-        ("portNew", 0, n_port_new),
-        ("portPost", 4, n_port_post),
-        ("portStart", 1, n_port_start),
-        ("portClose", 1, n_port_close),
-        ("detach", 1, n_detach),
     ];
     for &(name, len, f) in fns {
         vm.method(o, name, len, f);
@@ -380,31 +299,12 @@ pub(super) fn install(vm: &mut Vm, o: kelp::ObjRef) {
 }
 
 impl Js {
-    /// `json, buffers, ports` for a hook.
-    fn data(&mut self, d: Data) -> [Value; 3] {
-        let bufs: Vec<Value> = d.buffers.iter().map(|b| net::binary(b)).collect();
-        let bufs = natives::array_of(&mut self.vm, bufs);
-        // (only we hold it while the next array is made)
-        let pin = self.vm.persist(bufs.clone());
-        let ports: Vec<f64> = d.ports.iter().map(|&p| p as f64).collect();
-        let ports = natives::nums(&mut self.vm, &ports);
-        self.vm.unpersist(pin);
-        [s(&d.json), bufs, ports]
-    }
-
     /// Another window (or this one) posted a message to this page.
-    pub fn message(&mut self, from: WinId, origin: &str, d: Data) {
-        let [json, bufs, ports] = self.data(d);
-        let args = [Value::Num(from as f64), s(origin), json, bufs, ports];
-        let f = Value::Obj(self.hooks.message);
-        self.call_hook(f, &args, "message");
-    }
-
-    /// A message came in at the port `id`.
-    pub fn port_message(&mut self, id: u32, d: Data) {
-        let [json, bufs, ports] = self.data(d);
-        let args = [Value::Num(id as f64), json, bufs, ports];
-        let f = Value::Obj(self.hooks.port_message);
+    pub fn window_message(&mut self, from: WinId, origin: &str, m: Message) {
+        self.start_task();
+        let [data, ports] = self.read_message(m);
+        let args = [Value::Num(from as f64), s(origin), data, ports];
+        let f = Value::Obj(self.hooks.window_message);
         self.call_hook(f, &args, "message");
     }
 }

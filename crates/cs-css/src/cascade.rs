@@ -4,12 +4,13 @@
 //! custom properties and `var()`, and compute every element's style.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cs_dom::{Document, ElementData, NodeData, NodeId};
+use cs_dom::{Changes, Document, ElementData, NodeData, NodeId};
 
 use crate::color::{bind_current, uses_current};
+use crate::invalidate::Features;
 use crate::media::{self, MediaContext};
 use crate::parser::{parse_inline_style, parse_stylesheet, Cv, Declaration, Keyframes, Rule};
 use crate::selector::{
@@ -142,7 +143,9 @@ struct Compiled {
     universal: Vec<u32>,
     keyframes: HashMap<String, Arc<Keyframes>>,
     registered: HashMap<String, Registered>,
-    uses_empty: bool,
+    features: Features,
+    /// There are `@container` or `@scope` rules.
+    conditional: bool,
 }
 
 /// Cascade ranks (the first sort key), lowest first.
@@ -209,7 +212,7 @@ fn single_keyword(v: &[Cv]) -> Option<&str> {
 pub const MAX_RENDER_DEPTH: usize = 512;
 
 /// Styles for a document.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StyleMap {
     /// Indexed by `NodeId::index()`; None for non-elements and elements
     /// inside `display: none` subtrees.
@@ -238,6 +241,22 @@ impl StyleMap {
     }
 }
 
+impl StyleMap {
+    /// Forget the styles of `n` and what is in it. Did any have a box?
+    fn clear(&mut self, doc: &Document, n: NodeId) -> bool {
+        let mut boxes = false;
+        for n in doc.descendants(n) {
+            if let Some(s) = self.styles.get_mut(n.index()).and_then(Option::take) {
+                boxes |= s.display != Display::None;
+                self.before.remove(&n);
+                self.after.remove(&n);
+            }
+            self.svg_hidden.remove(&n);
+        }
+        boxes
+    }
+}
+
 /// SVG elements styled inside `display: none` SVG subtrees, at most, per
 /// document.
 pub const MAX_SVG_HIDDEN: usize = 50_000;
@@ -245,13 +264,31 @@ pub const MAX_SVG_HIDDEN: usize = 50_000;
 pub struct Cascade {
     sheets: Vec<Sheet>,
     compiled: Option<(MediaContext, Compiled)>,
+    /// The document is in quirks mode (see [`crate::quirks`]).
+    quirks: bool,
     inline_cache: HashMap<String, Arc<Vec<Declaration>>>,
     container_sizes: HashMap<NodeId, (f32, f32)>,
     /// The parent style of the root element.
     initial: Arc<ComputedStyle>,
     shared: HashMap<StyleKey, Shared>,
-    /// Counts the calls of [`Cascade::compute`].
+    /// Counts the calls of [`Cascade::compute`] and [`Cascade::update`].
     pass: u32,
+    /// The size of `shared` after the last [`Cascade::compute`].
+    kept: usize,
+}
+
+/// What [`Cascade::update`] did.
+pub struct Updated {
+    /// The elements with boxes, now or before, whose styles changed or
+    /// that came or went. Without any the layout is still right.
+    pub changed: HashSet<NodeId>,
+}
+
+fn put<V>(map: &mut HashMap<NodeId, V>, n: NodeId, v: Option<V>) {
+    match v {
+        Some(v) => map.insert(n, v),
+        None => map.remove(&n),
+    };
 }
 
 /// Everything the style of an element depends on. Elements with equal keys
@@ -269,6 +306,8 @@ struct StyleKey {
     units: [u32; 3],
     /// Can the element have generated content?
     generates: bool,
+    /// Is it a flex or grid item?
+    item: bool,
 }
 
 /// An element's style and those of its `::before` and `::after`.
@@ -492,13 +531,20 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
         // SVG presentation attributes are declarations of zero specificity.
         // The value is page text going into a style rule: one that could
         // end the declaration or start another is dropped.
-        for name in SVG_PRESENTATION {
+        let size: &[&str] = if tag == "svg" {
+            &["width", "height"]
+        } else {
+            &[]
+        };
+        for name in SVG_PRESENTATION.iter().chain(size) {
             if let Some(v) = a(name) {
                 if !v.contains([';', '{', '}', '!', '\\', '/']) {
                     // a presentation attribute's length may be a bare
                     // number of user units (px)
-                    let bare = matches!(*name, "font-size" | "letter-spacing" | "word-spacing")
-                        && v.trim().parse::<f64>().is_ok_and(|n| n.is_finite());
+                    let bare = matches!(
+                        *name,
+                        "font-size" | "letter-spacing" | "word-spacing" | "width" | "height"
+                    ) && v.trim().parse::<f64>().is_ok_and(|n| n.is_finite());
                     let unit = if bare { "px" } else { "" };
                     css.push_str(&format!("{name}: {}{unit};", v.trim()));
                 }
@@ -738,11 +784,13 @@ impl Cascade {
                 source: SheetSource::default(),
             }],
             compiled: None,
+            quirks: false,
             inline_cache: HashMap::new(),
             container_sizes: HashMap::new(),
             initial: Arc::default(),
             shared: HashMap::new(),
             pass: 0,
+            kept: 0,
         }
     }
 
@@ -824,11 +872,6 @@ impl Cascade {
         changed
     }
 
-    /// Can text that comes or goes change which rules match (`:empty`)?
-    pub fn uses_empty(&self) -> bool {
-        self.compiled.as_ref().is_none_or(|(_, c)| c.uses_empty)
-    }
-
     /// The fonts that `ex` is measured with changed.
     pub fn fonts_changed(&mut self) {
         self.shared.clear();
@@ -859,7 +902,11 @@ impl Cascade {
             order: 0,
             origin: Origin::UserAgent,
             scope_root: None,
+            quirks: self.quirks,
         };
+        if self.quirks {
+            w.rules(&parse_stylesheet(crate::quirks::UA_CSS), 0, None);
+        }
         for s in &self.sheets {
             w.origin = s.origin;
             w.scope_root = s.source.scope_root;
@@ -887,6 +934,12 @@ impl Cascade {
         ctx: &MediaContext,
         state: &ElementState,
     ) -> StyleMap {
+        if doc.quirks != self.quirks {
+            self.quirks = doc.quirks;
+            self.compiled = None;
+            self.inline_cache.clear();
+            self.shared.clear();
+        }
         self.compile(ctx);
         crate::selector::reset_has_budget();
         let mut map = StyleMap {
@@ -901,16 +954,26 @@ impl Cascade {
         // depth, .., filter); elements nested deeper than MAX_RENDER_DEPTH get no style,
         // so layout and paint (which recurse) stay bounded
         // the fourth field: the element is inside a display:none SVG
-        // element (its style goes to `svg_hidden`)
-        let mut stack: Vec<(NodeId, Arc<ComputedStyle>, usize, bool, AncestorFilter)> = vec![(
+        // element (its style goes to `svg_hidden`); the fifth: its box is
+        // a flex or grid item
+        type Todo = (
+            NodeId,
+            Arc<ComputedStyle>,
+            usize,
+            bool,
+            bool,
+            AncestorFilter,
+        );
+        let mut stack: Vec<Todo> = vec![(
             root,
             self.initial.clone(),
             1,
             false,
+            false,
             AncestorFilter::default(),
         )];
         let mut root_font = 16.0;
-        while let Some((el, parent, depth, hidden, filter)) = stack.pop() {
+        while let Some((el, parent, depth, hidden, item, filter)) = stack.pop() {
             let is_svg = doc
                 .element(el)
                 .is_some_and(|e| e.ns == cs_dom::Namespace::Svg);
@@ -922,13 +985,14 @@ impl Cascade {
                 own: style,
                 before,
                 after,
-            } = self.compute_element(doc, el, &parent, root_font, ctx, state, &map, &filter);
+            } = self.compute_element(doc, el, &parent, root_font, ctx, state, &map, &filter, item);
             if style.container_type != ContainerType::Normal && !hidden {
                 map.containers.push(el);
             }
             if el == root {
                 root_font = style.font_size;
             }
+            let item = items_inside(&style, item);
             if hidden {
                 map.svg_hidden.insert(el, style.clone());
             } else {
@@ -951,21 +1015,164 @@ impl Cascade {
             let first = stack.len();
             stack.extend(
                 doc.element_children(el)
-                    .map(|k| (k, style.clone(), depth + 1, hide, filter)),
+                    .map(|k| (k, style.clone(), depth + 1, hide, item, filter)),
             );
             stack[first..].reverse();
         }
         // forget the styles of elements that changed or went away
         let pass = self.pass;
         self.shared.retain(|_, s| s.pass == pass);
+        self.kept = self.shared.len();
         map
+    }
+
+    /// Bring `map`, the last result of [`Self::compute`] or this for `doc`,
+    /// up to date with what changed in `doc` since. The media context, the
+    /// fonts and the element state must be the same as then. `None`: that
+    /// takes computing every style again (`map` is then of no use).
+    pub fn update(
+        &mut self,
+        doc: &Document,
+        ctx: &MediaContext,
+        state: &ElementState,
+        map: &mut StyleMap,
+        changes: &Changes,
+    ) -> Option<Updated> {
+        let compiled = match &self.compiled {
+            Some((c, r)) if c == ctx && !r.conditional && doc.quirks == self.quirks => r,
+            _ => return None,
+        };
+        // `shared` would keep what only old passes used
+        if !map.containers.is_empty() || self.shared.len() > 2 * self.kept + 1000 {
+            return None;
+        }
+        crate::selector::reset_has_budget();
+        let stale = compiled.features.stale(doc, changes, state)?;
+        let root = doc.document_element()?;
+        map.get(root)?;
+        map.styles.resize(doc.nodes.len(), None);
+        let mut boxes = HashSet::new();
+        for n in &stale.moved {
+            if map.clear(doc, *n) {
+                boxes.insert(*n);
+            }
+        }
+        self.pass = self.pass.wrapping_add(1);
+        struct Visit {
+            el: NodeId,
+            parent: Arc<ComputedStyle>,
+            depth: usize,
+            filter: AncestorFilter,
+            /// Is its box a flex or grid item?
+            item: bool,
+            /// Compute its style / those of everything in it.
+            own: bool,
+            deep: bool,
+        }
+        let mut stack = vec![Visit {
+            el: root,
+            parent: self.initial.clone(),
+            depth: 1,
+            filter: AncestorFilter::default(),
+            item: false,
+            own: false,
+            deep: false,
+        }];
+        let mut root_font = 16.0;
+        while let Some(v) = stack.pop() {
+            let el = v.el;
+            let Some(e) = doc.element(el) else { continue };
+            let deep = v.deep || stale.deep.contains(&el);
+            let old = map.get(el).cloned();
+            let (style, changed) = match old {
+                Some(s) if !(deep || v.own || stale.own.contains(&el)) => (s, false),
+                old => {
+                    crate::stats::element_styled();
+                    let new = self.compute_element(
+                        doc, el, &v.parent, root_font, ctx, state, map, &v.filter, v.item,
+                    );
+                    if new.own.container_type != ContainerType::Normal {
+                        return None;
+                    }
+                    let same = |a: Option<&Arc<ComputedStyle>>, b: Option<&Arc<ComputedStyle>>| {
+                        a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
+                    };
+                    let changed = !same(old.as_ref(), Some(&new.own));
+                    let around = !same(map.before.get(&el), new.before.as_ref())
+                        || !same(map.after.get(&el), new.after.as_ref());
+                    if around {
+                        put(&mut map.before, el, new.before);
+                        put(&mut map.after, el, new.after);
+                    }
+                    if changed {
+                        let shown = |s: &ComputedStyle| s.display != Display::None;
+                        if old.as_deref().is_some_and(shown) || shown(&new.own) {
+                            boxes.insert(el);
+                        }
+                        if el == root && old.is_some_and(|o| o.font_size != new.own.font_size) {
+                            return None; // `rem`
+                        }
+                        map.styles[el.index()] = Some(new.own.clone());
+                    }
+                    if around {
+                        boxes.insert(el);
+                    }
+                    (new.own, changed)
+                }
+            };
+            if el == root {
+                root_font = style.font_size;
+            }
+            let inside = deep || changed || stale.above.contains(&el);
+            if style.display == Display::None {
+                if inside && e.ns == cs_dom::Namespace::Svg {
+                    return None; // see `StyleMap::svg_hidden`
+                }
+                if changed {
+                    for k in doc.element_children(el) {
+                        map.clear(doc, k);
+                    }
+                }
+                continue;
+            }
+            if v.depth >= MAX_RENDER_DEPTH || !inside {
+                continue;
+            }
+            let filter = v.filter.with(e);
+            let item = items_inside(&style, v.item);
+            let first = stack.len();
+            stack.extend(
+                doc.element_children(el)
+                    .filter(|k| {
+                        deep || changed
+                            || stale.own.contains(k)
+                            || stale.deep.contains(k)
+                            || stale.above.contains(k)
+                    })
+                    .map(|k| Visit {
+                        el: k,
+                        parent: style.clone(),
+                        depth: v.depth + 1,
+                        filter,
+                        item,
+                        own: changed,
+                        deep,
+                    }),
+            );
+            stack[first..].reverse();
+        }
+        Some(Updated { changed: boxes })
     }
 
     fn inline_decls(&mut self, s: &str) -> Arc<Vec<Declaration>> {
         if let Some(d) = self.inline_cache.get(s) {
             return d.clone();
         }
-        let d = Arc::new(parse_inline_style(s));
+        let mut decls = parse_inline_style(s);
+        if self.quirks {
+            crate::quirks::fix(&mut decls);
+        }
+        let d = Arc::new(decls);
         if self.inline_cache.len() > 4096 {
             self.inline_cache.clear();
         }
@@ -984,6 +1191,7 @@ impl Cascade {
         state: &ElementState,
         map: &StyleMap,
         above_filter: &AncestorFilter,
+        item: bool,
     ) -> Styled {
         let Some(e) = doc.element(el) else {
             return Styled {
@@ -995,11 +1203,15 @@ impl Cascade {
         let inline = e.attr("style").map(|s| self.inline_decls(s));
         let compiled = &self.compiled.as_ref().unwrap().1;
         // candidate rules
-        let by_class = e.classes.iter().filter_map(|c| compiled.by_class.get(c));
+        let by_class = e
+            .classes
+            .iter()
+            .filter_map(|c| compiled.by_class.get(&*fold(self.quirks, c)));
         let mut cands: Vec<u32> = [
             Some(&compiled.universal),
             compiled.by_tag.get(&e.name),
-            e.id().and_then(|id| compiled.by_id.get(id)),
+            e.id()
+                .and_then(|id| compiled.by_id.get(&*fold(self.quirks, id))),
         ]
         .into_iter()
         .flatten()
@@ -1086,6 +1298,7 @@ impl Cascade {
             hints: hints.clone(),
             units: [root_font, units.cqw, units.cqh].map(f32::to_bits),
             generates,
+            item,
         });
         if let Some(s) = key.as_ref().and_then(|k| self.shared.get_mut(k)) {
             s.pass = self.pass;
@@ -1125,7 +1338,10 @@ impl Cascade {
             hits.sort_by_key(|h| (h.level(), h.specificity, h.proximity, h.order));
             hits
         };
-        let style = compiled.style_from(hits_of(None, None), parent, &units);
+        let mut style = compiled.style_from(hits_of(None, None), parent, &units);
+        if item {
+            style.display = style.display.blockify();
+        }
         crate::stats::style_built();
         // generated content
         let pseudo = |which: PseudoElement| -> Option<ComputedStyle> {
@@ -1169,6 +1385,24 @@ impl Cascade {
             self.shared.insert(key, entry);
         }
         styled
+    }
+}
+
+/// Are the boxes in an element with style `s` flex or grid items? `item`: is
+/// its own.
+fn items_inside(s: &ComputedStyle, item: bool) -> bool {
+    match s.display {
+        Display::Contents => item,
+        Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => true,
+        _ => false,
+    }
+}
+
+/// A class or ID to look rules up by: they match in any case in quirks mode.
+fn fold(quirks: bool, name: &str) -> Cow<'_, str> {
+    match quirks {
+        true => name.to_ascii_lowercase().into(),
+        false => name.into(),
     }
 }
 
@@ -1216,7 +1450,7 @@ impl AncestorFilter {
 }
 
 /// FNV-1a, ignoring case (tags compare that way outside HTML).
-fn name_hash(kind: char, name: &str) -> u32 {
+pub(crate) fn name_hash(kind: char, name: &str) -> u32 {
     let h = name.bytes().fold(0x811C_9DC5 ^ kind as u32, |h, b| {
         (h ^ b.to_ascii_lowercase() as u32).wrapping_mul(0x0100_0193)
     });
@@ -1442,6 +1676,7 @@ struct Walk<'a> {
     order: u32,
     origin: Origin,
     scope_root: Option<NodeId>,
+    quirks: bool,
 }
 
 impl Walk<'_> {
@@ -1549,22 +1784,34 @@ impl Walk<'_> {
         } else {
             parse_selector_list(prelude)
         };
-        let decls = Arc::new(decls.to_vec());
+        let mut decls = decls.to_vec();
+        let quirks = self.quirks && self.origin == Origin::Author;
+        if quirks {
+            crate::quirks::fix(&mut decls);
+        }
+        let decls = Arc::new(decls);
         let c = &mut self.out;
         for s in sels.unwrap_or_default() {
             let idx = c.rules.len() as u32;
             for key in bucket_keys(s.key()) {
                 if let Some(id) = &key.id {
-                    c.by_id.entry(id.clone()).or_default().push(idx);
+                    c.by_id
+                        .entry(fold(self.quirks, id).into())
+                        .or_default()
+                        .push(idx);
                 } else if let Some(cl) = key.classes.first() {
-                    c.by_class.entry(cl.clone()).or_default().push(idx);
+                    c.by_class
+                        .entry(fold(self.quirks, cl).into())
+                        .or_default()
+                        .push(idx);
                 } else if let Some(t) = &key.tag {
                     c.by_tag.entry(t.clone()).or_default().push(idx);
                 } else {
                     c.universal.push(idx);
                 }
             }
-            c.uses_empty |= s.uses_empty() || cond.is_some_and(|c| c.is_scoped());
+            c.features.add(&s);
+            c.conditional |= cond.is_some();
             c.rules.push(CompiledRule {
                 needs: ancestor_needs(&s),
                 selector: s,

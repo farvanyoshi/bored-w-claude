@@ -8,13 +8,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cef::*;
+use cs_api::cert::CertProblem;
 use cs_api::{
     CursorShape, DialogKind, DownloadInfo, Frame as CsFrame, LogLevel, Rect as CsRect, TabEvent,
     TextCells, TextRun, Viewport,
 };
 
 use crate::cdp::{self, Cdp};
-use crate::dialogs::{AuthQueue, OsrDialogHandler, Pending};
+use crate::dialogs::{
+    page_url, AuthQueue, OsrDialogHandler, OsrPermissionHandler, Pending, SignIn,
+};
 
 /// State shared between a tab and its CEF handlers (main thread only).
 pub struct TabShared {
@@ -38,6 +41,8 @@ pub struct TabShared {
     pub next_dialog: u64,
     /// Sign-ins that servers ask for, from another thread.
     pub auth: Arc<AuthQueue>,
+    /// The one asked for last, until the page has loaded.
+    pub last_sign_in: Option<SignIn>,
     pub painted: bool,
     /// Zoom factor. Chromium keeps zoom per host, so it is applied again at
     /// every navigation.
@@ -45,6 +50,7 @@ pub struct TabShared {
     pub active: bool,
     /// A navigation asked for before Chromium had created the browser.
     pub pending_url: Option<String>,
+    pub stage: Stage,
     /// The tab shows our error page for `url`.
     pub error_page: bool,
     /// Text mode: the grid, and the page's text.
@@ -59,11 +65,25 @@ pub struct TabShared {
     pub closing: bool,
 }
 
+/// How far a tab is with its first page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stage {
+    /// An empty page is there, only so that Chromium takes commands.
+    Blank,
+    /// The page that was asked for is on its way.
+    Loading,
+    Open,
+}
+
 /// What all tabs of an engine share.
 pub struct Env {
     /// Marks text mode's reports in the console (see [`crate::textmode`]).
     pub token: String,
     pub download_dir: std::path::PathBuf,
+    /// Where the user says they are (latitude, longitude).
+    pub location: Option<(f64, f64)>,
+    /// Chromium has no display.
+    pub headless: bool,
     pub fps: u32,
     pub waker: cs_api::Waker,
     /// Tabs that pages opened and the shell has not taken yet.
@@ -112,10 +132,12 @@ impl TabShared {
             cdp: Cdp::default(),
             dialogs: HashMap::new(),
             next_dialog: 1,
+            last_sign_in: None,
             painted: false,
             zoom: 1.0,
             active: true,
             pending_url: None,
+            stage: Stage::Open,
             error_page: false,
             text_cells: None,
             text: Arc::default(),
@@ -403,7 +425,8 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             let main = frame.map(|f| f.is_main() != 0).unwrap_or(true);
-            if main {
+            let blank = self.shared.borrow().stage == Stage::Blank;
+            if main && !blank {
                 let shown = s(url);
                 let failed = crate::tab::failed_url(&shown);
                 let zoom = {
@@ -446,6 +469,9 @@ wrap_display_handler! {
             if let Some(rest) = msg.strip_prefix(sh.env.token.as_str()) {
                 if let Some(runs) = crate::textmode::parse(rest) {
                     sh.show_text(runs);
+                } else if let Some(what) = rest.strip_prefix("|ask|") {
+                    drop(sh);
+                    crate::dialogs::ask_for_page(&self.shared, what);
                 }
                 return 1;
             }
@@ -502,14 +528,19 @@ wrap_load_handler! {
             if frame.is_none_or(|f| f.is_main() == 0) {
                 return;
             }
+            let stage = self.shared.borrow().stage;
+            if stage == Stage::Loading {
+                self.shared.borrow_mut().stage = Stage::Open;
+                cdp::forget_blank(&self.shared);
+            }
             {
                 let mut sh = self.shared.borrow_mut();
-                if sh.text_cells.is_none() {
+                if stage == Stage::Blank || sh.text_cells.is_none() {
                     return;
                 }
                 sh.show_text(Vec::new());
             }
-            cdp::run(&self.shared, cdp::Job::Text);
+            cdp::show_text(&self.shared);
         }
 
         fn on_loading_state_change(
@@ -519,7 +550,14 @@ wrap_load_handler! {
             can_go_back: ::std::os::raw::c_int,
             can_go_forward: ::std::os::raw::c_int
         ) {
-            self.shared.borrow_mut().events.push(TabEvent::LoadingState {
+            let mut sh = self.shared.borrow_mut();
+            if sh.stage == Stage::Blank {
+                return;
+            }
+            if is_loading == 0 {
+                sh.last_sign_in = None;
+            }
+            sh.events.push(TabEvent::LoadingState {
                 loading: is_loading != 0,
                 can_go_back: can_go_back != 0,
                 can_go_forward: can_go_forward != 0,
@@ -540,7 +578,10 @@ wrap_load_handler! {
             if !main || code == -3 {
                 return;
             }
-            let (url, text) = (s(failed_url), s(error_text));
+            let (url, mut text) = (s(failed_url), s(error_text));
+            if let Some(p) = CertProblem::from_chromium(code) {
+                text = p.summary().into();
+            }
             self.shared.borrow_mut().events.push(TabEvent::LoadError { url: url.clone(), code, text: text.clone() });
             if let Some(f) = frame {
                 let page = crate::tab::error_page(&url, code, &text);
@@ -606,21 +647,24 @@ wrap_life_span_handler! {
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             let Some(b) = browser else { return };
-            let (zoom, active, pending) = {
+            let (zoom, active, headless) = {
                 let mut sh = self.shared.borrow_mut();
                 sh.browser = Some(b.clone());
-                (sh.zoom, sh.active, sh.pending_url.take())
+                (sh.zoom, sh.active, sh.env.headless)
             };
             // what the shell asked for before the browser existed
             if let Some(h) = b.host() {
                 cdp::attach(&self.shared, &h);
+                cdp::set_location(&self.shared);
                 crate::tab::apply_zoom(&h, zoom);
                 if !active {
                     h.was_hidden(1);
                 }
             }
-            if let (Some(url), Some(f)) = (pending, b.main_frame()) {
-                f.load_url(Some(&CefString::from(url.as_str())));
+            if headless {
+                cdp::ask_without_display(&self.shared);
+            } else {
+                cdp::load_pending(&self.shared);
             }
         }
 
@@ -672,16 +716,20 @@ wrap_jsdialog_handler! {
 
         fn on_before_unload_dialog(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             message_text: Option<&CefString>,
             _is_reload: ::std::os::raw::c_int,
             callback: Option<&mut JsdialogCallback>
         ) -> ::std::os::raw::c_int {
             let Some(cb) = callback else { return 0 };
+            let origin = page_url(browser.as_deref());
             let mut sh = self.shared.borrow_mut();
-            let origin = sh.url.clone();
             sh.ask(DialogKind::BeforeUnload, s(message_text), origin, Pending::Js(cb.clone()));
             1
+        }
+
+        fn on_reset_dialog_state(&self, _browser: Option<&mut Browser>) {
+            self.shared.borrow_mut().withdraw(|p| matches!(p, Pending::Js(_)));
         }
     }
 }
@@ -764,7 +812,7 @@ wrap_request_handler! {
         fn auth_credentials(
             &self,
             _browser: Option<&mut Browser>,
-            _origin_url: Option<&CefString>,
+            origin_url: Option<&CefString>,
             is_proxy: ::std::os::raw::c_int,
             host: Option<&CefString>,
             port: ::std::os::raw::c_int,
@@ -773,7 +821,13 @@ wrap_request_handler! {
             callback: Option<&mut AuthCallback>
         ) -> ::std::os::raw::c_int {
             let Some(cb) = callback else { return 0 };
-            self.auth.push(is_proxy != 0, format!("{}:{port}", s(host)), s(realm), cb.clone());
+            let proxy = is_proxy != 0;
+            let origin = if proxy {
+                format!("http://{}:{port}", s(host))
+            } else {
+                s(origin_url)
+            };
+            self.auth.push(SignIn { proxy, origin, realm: s(realm) }, cb.clone());
             1
         }
 
@@ -857,6 +911,7 @@ wrap_client! {
         find: FindHandler,
         request: RequestHandler,
         download: DownloadHandler,
+        permission: PermissionHandler,
     }
 
     impl Client {
@@ -870,6 +925,7 @@ wrap_client! {
         fn find_handler(&self) -> Option<FindHandler> { Some(self.find.clone()) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(self.request.clone()) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(self.download.clone()) }
+        fn permission_handler(&self) -> Option<PermissionHandler> { Some(self.permission.clone()) }
     }
 }
 
@@ -887,6 +943,7 @@ pub fn make_client(shared: &Shared) -> Client {
         OsrFindHandler::new(shared.clone()),
         OsrRequestHandler::new(shared.clone(), auth),
         OsrDownloadHandler::new(shared.clone()),
+        OsrPermissionHandler::new(shared.clone()),
     )
 }
 

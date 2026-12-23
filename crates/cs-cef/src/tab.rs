@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cef::*;
+use cs_api::cert::CertProblem;
 use cs_api::{
     DialogResponse, KeyInput, MouseButton, MouseInput, MouseKind, Rect as CsRect, Tab, TabEvent,
     TextCells, TextRun, Viewport,
@@ -12,8 +13,9 @@ use cs_api::{
 
 use crate::bridge;
 use crate::cdp;
-use crate::client::{Env, Shared, TabShared};
+use crate::client::{Env, Shared, Stage, TabShared};
 use crate::dialogs;
+use crate::hints;
 use crate::keys;
 
 pub struct CefTab {
@@ -32,13 +34,15 @@ pub fn error_page(url: &str, code: i32, text: &str) -> String {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
-    let html = format!(
-        "<body style='font:16px sans-serif;margin:3em;color:#333'>\
-         <h2>Could not load page</h2><p><code>{}</code></p><p>{} (error {})</p></body>",
-        esc(url),
-        esc(text),
-        code
-    );
+    let what = match CertProblem::from_chromium(code) {
+        Some(p) => p.page(&esc(url.split('/').nth(2).unwrap_or(url))),
+        None => format!(
+            "<h2>Could not load page</h2><p><code>{}</code></p><p>{} (error {code})</p>",
+            esc(url),
+            esc(text)
+        ),
+    };
+    let html = format!("<body style='font:16px sans-serif;margin:3em;color:#333'>{what}</body>");
     format!(
         "{ERROR_PAGE}{}#{}",
         percent_encode(&html),
@@ -166,8 +170,13 @@ impl Tab for CefTab {
         self.shared.borrow().title.clone()
     }
 
+    fn failed(&self) -> bool {
+        self.shared.borrow().error_page
+    }
+
     fn navigate(&mut self, url: &str) {
-        match self.main_frame() {
+        let blank = self.shared.borrow().stage == Stage::Blank;
+        match self.main_frame().filter(|_| !blank) {
             Some(f) => {
                 self.shared.borrow_mut().url = url.to_string();
                 f.load_url(Some(&CefString::from(url)));
@@ -272,8 +281,10 @@ impl Tab for CefTab {
                 }
             }
             MouseKind::Wheel { dx, dy } => {
-                // Chromium: positive delta scrolls up/left; 120 = one notch.
-                host.send_mouse_wheel_event(Some(&me), -dx * 120, -dy * 120);
+                // Chromium: positive delta scrolls up/left.
+                let scale = self.shared.borrow().viewport.scale;
+                let css = |d: f32| -(d / scale).round() as i32;
+                host.send_mouse_wheel_event(Some(&me), css(dx), css(dy));
             }
         }
     }
@@ -344,7 +355,7 @@ impl Tab for CefTab {
     }
 
     fn request_hints(&mut self) {
-        cdp::run(&self.shared, cdp::Job::Hints);
+        hints::find(&self.shared);
     }
 
     fn respond_dialog(&mut self, id: u64, response: DialogResponse) {
@@ -362,6 +373,9 @@ impl Tab for CefTab {
     fn poll_events(&mut self) -> Vec<TabEvent> {
         let mut sh = self.shared.borrow_mut();
         dialogs::take_sign_ins(&mut sh);
+        drop(sh);
+        hints::give_up_waiting(&self.shared);
+        let mut sh = self.shared.borrow_mut();
         std::mem::take(&mut sh.events)
     }
 
@@ -374,7 +388,7 @@ impl Tab for CefTab {
             sh.text_cells = cells;
             sh.show_text(Vec::new());
         }
-        cdp::run(&self.shared, cdp::Job::Text);
+        cdp::show_text(&self.shared);
     }
 
     fn text_runs(&self) -> Arc<Vec<TextRun>> {
@@ -413,5 +427,8 @@ mod tests {
         assert_eq!(failed_url(&page).as_deref(), Some(url));
         assert_eq!(failed_url("data:text/html,x#y"), None);
         assert_eq!(failed_url(url), None);
+        let page = error_page(url, -202, "ERR_CERT_AUTHORITY_INVALID");
+        assert_eq!(failed_url(&page).as_deref(), Some(url));
+        assert!(page.contains("not%20safe") && page.contains("%3Cb%3Ea.b%3C%2Fb%3E"));
     }
 }

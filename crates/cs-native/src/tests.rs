@@ -16,10 +16,16 @@ use cs_api::{
 use crate::tab::TabCore;
 use crate::{NativeEngine, NativeOptions, NativeTab};
 
+mod asking;
 mod canvas;
 mod components;
 mod frames;
+mod idb;
+mod messaging;
+mod policy;
+mod sockets;
 mod streaming;
+mod workers;
 
 struct H {
     engine: NativeEngine,
@@ -102,6 +108,20 @@ fn bind() -> (std::net::TcpListener, u16) {
 
 /// Serve `routes` on `listener`, recording every request.
 fn serve_on(listener: std::net::TcpListener, routes: Vec<Route>) -> Seen {
+    serve_with(listener, move |hit| {
+        let path = hit.line.split(' ').nth(1);
+        let found = routes.iter().find(|r| r.key == hit.line);
+        found
+            .or_else(|| routes.iter().find(|r| Some(r.key) == path))
+            .cloned()
+    })
+}
+
+/// Serve what `answer` makes of each request (None: 404), recording them.
+fn serve_with(
+    listener: std::net::TcpListener,
+    answer: impl Fn(&Hit) -> Option<Route> + Send + 'static,
+) -> Seen {
     use std::io::{Read, Write};
     let seen: Seen = Arc::default();
     let log = seen.clone();
@@ -136,15 +156,13 @@ fn serve_on(listener: std::net::TcpListener, routes: Vec<Route>) -> Seen {
             let method = first.next().unwrap_or("").to_string();
             let path = first.next().unwrap_or("/").to_string();
             let line = format!("{method} {path}");
-            log.lock().unwrap().push(Hit {
-                line: line.clone(),
+            let hit = Hit {
+                line,
                 headers: head,
                 body: String::from_utf8_lossy(&buf[end.min(buf.len())..]).into_owned(),
-            });
-            let found = routes
-                .iter()
-                .find(|r| r.key == line)
-                .or_else(|| routes.iter().find(|r| r.key == path));
+            };
+            let found = answer(&hit);
+            log.lock().unwrap().push(hit);
             let resp = match found {
                 Some(r) => {
                     let mut out = format!(
@@ -195,13 +213,19 @@ impl H {
     fn open_with(files: &[(&str, &str)], opts: NativeOptions) -> H {
         let dir = fixture(files);
         let url = format!("file://{}/{}", dir.display(), files[0].0);
+        let opts = NativeOptions {
+            file_access: true,
+            ..opts
+        };
         Self::open_url(&url, dir, opts)
     }
 
     /// Load `url` (e.g. from a test server); `dir` is removed on drop.
     fn open_url(url: &str, dir: PathBuf, opts: NativeOptions) -> H {
-        let waker: Waker = Arc::new(|| {});
-        let mut engine = NativeEngine::new(opts, waker);
+        Self::open_in(NativeEngine::new(opts, Arc::new(|| {})), url, dir)
+    }
+
+    fn open_in(mut engine: NativeEngine, url: &str, dir: PathBuf) -> H {
         let vp = Viewport {
             width: 800,
             height: 600,
@@ -3427,6 +3451,71 @@ fn scripts_in_templates_and_has_in_the_page() {
 }
 
 #[test]
+fn offset_parent_is_the_box_offsets_count_from() {
+    let page = r#"<!doctype html><style>body { margin: 8px }</style>
+<div id=rel style="position: relative; margin-left: 30px; border: 2px solid; padding: 5px">
+<div id=plain>a<b id=deep>b</b></div><div id=abs style="position: absolute; left: 7px; top: 9px">c</div></div>
+<div id=fixed style="position: fixed; left: 4px; top: 6px"><i id=in>d</i></div>
+<div id=moved style="transform: translateX(5px)"><div id=held style="position: fixed">e</div></div>
+<table><tr><td id=td><span id=cell>f</span></table><div id=none style="display: none">g</div>
+<p id=text>h</p>"#;
+    let mut h = H::open(&[("index.html", page)]);
+    let js = "['rel', 'plain', 'deep', 'abs', 'fixed', 'in', 'held', 'cell', 'td', 'none', 'text']
+        .map((i) => { const p = document.getElementById(i).offsetParent; return p && (p.id || p.localName); }).join()";
+    assert_eq!(h.js(js), "body,rel,rel,rel,,fixed,moved,td,table,,body");
+    // a script that walks up the page ends
+    assert_eq!(
+        h.js("[document.body.offsetParent, document.documentElement.offsetParent, document.createElement('p').offsetParent].join('|')"),
+        "||"
+    );
+    let at = "['rel', 'plain', 'abs', 'fixed', 'in'].map((i) => { const e = document.getElementById(i); return e.offsetLeft + ' ' + e.offsetTop; }).join()";
+    assert_eq!(h.js(at), "38 8,5 5,7 9,4 6,0 0");
+    assert_eq!(
+        h.js("document.body.offsetLeft + document.body.offsetTop"),
+        "0"
+    );
+}
+
+/// Long chains of promise jobs give way to input and are finished before
+/// the next timer; endless ones are stopped.
+#[test]
+fn promise_jobs_take_turns() {
+    crate::js::set_task_budget(Duration::from_millis(200));
+    let mut h = H::open(&[("index.html", "<!doctype html><p>x")]);
+    // 500 ms in all, more than one job may take
+    h.js("window.log = []; window.n = 0;
+        const busy = () => { const t = performance.now(); while (performance.now() - t < 10); };
+        setTimeout(() => log.push('timer ' + n));
+        (async () => { for (; n < 50; n++) { busy(); await null; } log.push('done'); })(); 0");
+    let seen: u32 = h.js("n").parse().unwrap();
+    assert!((5..45).contains(&seen), "{seen} jobs ran before the answer");
+    h.run_for(Duration::from_millis(1500));
+    assert_eq!(h.js("log.join()"), "done,timer 50");
+    assert!(!h.console().join("\n").contains("stopped"));
+    // a job that runs too long loses its turn, not everyone's
+    h.js("log = []; Promise.resolve().then(() => { for (;;); }); Promise.resolve().then(() => log.push('next')); 0");
+    h.run_for(Duration::from_millis(400));
+    assert_eq!(h.js("log.join()"), "next");
+    // and an endless chain ends after a while
+    h.js("log = []; const again = () => Promise.resolve().then(again); again(); setTimeout(() => log.push('timer')); 0");
+    h.run_for(Duration::from_millis(2000));
+    assert_eq!(h.js("log.join()"), "timer");
+    assert!(h.console().join("\n").contains("promise jobs were stopped"));
+}
+
+/// Every timer of a turn may take its whole budget; the tab still has to
+/// get back to input in between.
+#[test]
+fn slow_timers_take_turns() {
+    let mut h = H::open(&[("index.html", "<!doctype html><p>x")]);
+    h.js("window.ran = 0; for (let i = 0; i < 30; i++) setTimeout(() => { const t = performance.now(); while (performance.now() - t < 30); ran++; })");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    // one or two turns pass until the answer
+    let ran: u32 = h.js("ran").parse().unwrap();
+    assert!((1..10).contains(&ran), "{ran} timers ran before the answer");
+}
+
+#[test]
 fn css_transforms_in_geometry_and_clicks() {
     let page = r#"<!doctype html><body style="margin:0">
 <div id="r" style="position:absolute;left:100px;top:100px;width:100px;height:20px;transform:rotate(90deg);background:red"></div>
@@ -3501,7 +3590,15 @@ window.pageEv = 0; addEventListener('scroll', e => { if (e.target === document) 
         [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]]
     };
     let wheel = |h: &mut H, x: f32, y: f32, dy: i32| {
-        h.mouse(MouseKind::Wheel { dx: 0, dy }, x, y, 0);
+        h.mouse(
+            MouseKind::Wheel {
+                dx: 0.0,
+                dy: dy as f32 * 100.0,
+            },
+            x,
+            y,
+            0,
+        );
     };
     // 400px of content in a 100px box
     assert_eq!(
@@ -4165,6 +4262,30 @@ span {{ font: 40px monospace }}</style>
     h.wait_js("w('mono') !== was", "true");
 }
 
+/// `document.fonts.ready` waits for the fonts that text needs, also those
+/// of a rule added just before, and does not wait without any.
+#[test]
+fn fonts_ready_waits_for_fonts() {
+    let page = "<p><span id=a style='font: 40px monospace'>Woof</span></p>
+<script>w = () => a.getBoundingClientRect().width; log = []; was = 0;
+document.fonts.ready.then((f) => { log.push(f === document.fonts); was = w(); add(); });
+const add = () => {
+  const s = document.createElement('style');
+  s.textContent = '@font-face { font-family: Own; src: url(/own.otf) } #a { font-family: Own !important }';
+  document.head.append(s);
+  const r = document.fonts.ready;
+  log.push(r === document.fonts.ready);
+  r.then(() => { log.push(w() !== was); a.style.color = 'red'; return document.fonts.ready; }).then(() => log.push('end'));
+};</script>";
+    let (port, _) = serve(vec![
+        route("/", "text/html", "", page),
+        route("/own.otf", "font/otf", "", "").bytes(CFF_FONT),
+    ]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut h = H::open_url(&url, fixture(&[]), NativeOptions::default());
+    h.wait_js("log.join()", "true,true,true,end");
+}
+
 /// A login cookie outlives the engine when there is a cookie file; a
 /// session cookie does not.
 #[test]
@@ -4376,4 +4497,21 @@ fn text_changes_and_styles() {
     let was = h.js("w()");
     assert_eq!(h.js("$('d').append('x'); w()"), "rgb(0, 255, 0)");
     assert_eq!(h.js("$('d').firstChild.data=''; w()"), was);
+}
+
+#[test]
+fn a_scroll_polyfill_does_not_recurse() {
+    // what smoothscroll does: keep the old `scroll`, replace all of them
+    let mut h = H::open(&[(
+        "index.html",
+        "<div id=d style='height:50px;overflow:auto'><div style='height:500px'></div></div><div style='height:2000px'></div>",
+    )]);
+    h.js("const oe = Element.prototype.scroll, ow = window.scroll;
+Element.prototype.scroll = Element.prototype.scrollTo = function (x, y) { oe.call(this, x, y); };
+window.scroll = window.scrollTo = function (x, y) { ow.call(window, x, y); };
+document.getElementById('d').scrollTo(0, 20); window.scrollTo(0, 30); 0");
+    assert_eq!(
+        h.js("[document.getElementById('d').scrollTop, scrollY].join()"),
+        "20,30"
+    );
 }

@@ -61,6 +61,14 @@ impl PageView {
         }
     }
 
+    /// Say if anything is drawn over the page: see [`Renderer::overlaid`].
+    pub fn set_overlaid(&mut self, yes: bool) {
+        match self {
+            PageView::Images(r) => r.overlaid = yes,
+            PageView::Text(r, _) => r.overlaid = yes,
+        }
+    }
+
     pub fn render(&mut self, tab: &dyn Tab, damage: &[Rect], out: &mut Vec<u8>) -> RenderStats {
         let frame = tab.frame();
         match self {

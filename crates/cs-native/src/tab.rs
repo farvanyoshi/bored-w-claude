@@ -4,11 +4,14 @@
 //! events first and the default actions run only when they aren't
 //! prevented; [`scripting`] runs the page's scripts.
 
+mod asking;
 mod find;
 mod frames;
 mod scripting;
 
+pub(crate) use asking::Asking;
 pub use scripting::in_js_task;
+pub(crate) use scripting::only_js_here;
 
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -27,18 +30,18 @@ use cs_font::FontDb;
 use cs_layout::{Control, FragKind, Fragment, Rect as LRect};
 use cs_net::cache::CacheMode;
 use cs_net::fetch::{FetchResult, Fetcher};
-use cs_net::http::{referrer_for, Request};
+use cs_net::http::{referrer_for, ErrorKind, Request};
 use cs_net::url::Url;
 use find::{fold, FindText};
 use frames::{show_kid, Found, Frames, Spill};
 
+use crate::csp::Use;
 use crate::frame::{Initiator, WinId, TOP};
 use crate::js::{mods_bits, Js, FRAME};
-use crate::page::{DocInit, Look, Page};
+use crate::page::{form_body, DocInit, FormType, Look, Page};
 use crate::textruns::TextMode;
 use crate::{Decoder, Shared};
 
-const NOTCH: f32 = 100.0;
 const RELAYOUT_THROTTLE: Duration = Duration::from_millis(150);
 const HOVER_RESTYLE_DELAY: Duration = Duration::from_millis(40);
 
@@ -50,6 +53,8 @@ struct HistEntry {
     doc: u64,
     /// The frame whose navigation made the entry (the page stayed).
     frame: Option<WinId>,
+    /// The site of the page that led there; None: the user went.
+    by: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -73,6 +78,8 @@ struct Arrival {
     referrer: Option<String>,
     /// A hard reload: what the page loads isn't taken from the cache either.
     fresh: bool,
+    /// For [`HistEntry::by`].
+    by: Option<String>,
 }
 
 struct PendingNav {
@@ -81,10 +88,14 @@ struct PendingNav {
     how: Arrival,
     /// The page that asked for it.
     from: Option<Initiator>,
+    /// What it posts, to post it again with a sign-in.
+    post: Option<(Vec<u8>, String)>,
+    /// The name and password in the address the user typed.
+    login: Option<(String, String)>,
 }
 
 pub(crate) struct TabCore {
-    shared: Arc<Shared>,
+    shared: Rc<Shared>,
     fetcher: Rc<Fetcher>,
     decoder: Decoder,
     viewport: Viewport,
@@ -136,6 +147,10 @@ pub(crate) struct TabCore {
     /// Id of the current document (see [`HistEntry::doc`]).
     doc_seq: u64,
     next_dialog: u64,
+    /// What the page wants to know from the user.
+    questions: Vec<(u64, asking::Question)>,
+    /// The page says why the one at its address could not be shown.
+    failed: bool,
     /// This tab's id for `storage` events, its `sessionStorage` by origin,
     /// and the last `localStorage` change it has seen.
     tab_id: u64,
@@ -225,7 +240,7 @@ fn is_text_input_type(t: &str) -> bool {
 }
 
 impl TabCore {
-    pub fn new(shared: Arc<Shared>, viewport: Viewport) -> TabCore {
+    pub fn new(shared: Rc<Shared>, viewport: Viewport) -> TabCore {
         // many requests can share an HTTP/2 connection; HTTP/1.1 servers
         // are held to six by the client
         TabCore::build(shared, viewport, 24, Frames::default())
@@ -233,7 +248,7 @@ impl TabCore {
 
     /// The core of a tab or a frame, which makes up to `fetches` requests
     /// at once.
-    fn build(shared: Arc<Shared>, viewport: Viewport, fetches: usize, frames: Frames) -> TabCore {
+    fn build(shared: Rc<Shared>, viewport: Viewport, fetches: usize, frames: Frames) -> TabCore {
         let fetcher = Rc::new(Fetcher::new(
             shared.client.clone(),
             fetches,
@@ -286,6 +301,8 @@ impl TabCore {
             focus_value: None,
             doc_seq: 0,
             next_dialog: 0,
+            questions: Vec::new(),
+            failed: false,
             tab_id,
             session: Rc::default(),
             storage_seen,
@@ -415,6 +432,7 @@ impl TabCore {
     /// address and history stay, so reloading works as usual.
     fn page_failed(&mut self, what: &str) {
         self.frames_failed();
+        self.withdraw(|_| true);
         self.js = None;
         self.nav = None;
         self.page = None;
@@ -475,19 +493,25 @@ impl TabCore {
 
     /// May content of the current page send the user to `url`: a link, a
     /// form, `location`, `window.open`? A web page may not point the
-    /// browser at a local file (the user still can, from the address bar).
+    /// browser at a local file (the user still can, from the address bar),
+    /// nor (`top`) fill a tab with a `data:` page of its making, whose
+    /// address says nothing about who made it.
     /// A refusal is reported in the console.
-    fn page_may_open(&mut self, url: &str) -> bool {
+    fn page_may_open(&mut self, url: &str, top: bool) -> bool {
         let Some(p) = &self.page else { return true };
         let target = p.base.join(url.trim()).or_else(|_| Url::parse(url.trim()));
         match target {
             Ok(t)
                 if (t.scheme == "file" && (p.origin.url.scheme != "file" || p.origin.opaque))
+                    || (t.scheme == "data" && top)
                     || (t.scheme == "blob" && !crate::cors::same_origin(&p.origin, &t)) =>
             {
                 self.events.push(TabEvent::Console {
                     level: cs_api::LogLevel::Error,
-                    message: format!("Not allowed to load local resource: {t}"),
+                    message: match t.scheme.as_str() {
+                        "data" => "Not allowed to show a data: URL in a whole tab".into(),
+                        _ => format!("Not allowed to load local resource: {t}"),
+                    },
                     source: String::new(),
                     line: 0,
                 });
@@ -500,7 +524,7 @@ impl TabCore {
     /// A navigation asked for by the page's content (see
     /// [`TabCore::page_may_open`]).
     fn nav_from_page(&mut self, url: &str, post: Option<(Vec<u8>, String)>, kind: NavKind) {
-        if self.page_may_open(url) {
+        if self.page_may_open(url, !self.is_framed()) {
             let from = self.initiator();
             self.start_nav(url, post, kind, None, from);
         }
@@ -508,9 +532,19 @@ impl TabCore {
 
     /// A new tab asked for by the page's content.
     fn open_tab_from_page(&mut self, url: String, background: bool) {
-        if self.page_may_open(&url) && self.may_open_tab(&url) {
+        if self.page_may_open(&url, true) && self.may_open_tab(&url) {
+            if let Some(from) = self.initiator() {
+                let mut asked = cs_net::lock(&self.shared.asked);
+                asked.truncate(15);
+                asked.insert(0, (url.clone(), from));
+            }
             self.events.push(TabEvent::OpenTab { url, background });
         }
+    }
+
+    /// [`HistEntry::by`] for another entry of the same page.
+    fn led_here(&self) -> Option<String> {
+        self.history.get(self.index).and_then(|e| e.by.clone())
     }
 
     /// Go to `url`. If the page `from` asks for it, the request tells the
@@ -530,11 +564,26 @@ impl TabCore {
             Some(p) => p.base.join(url).or_else(|_| Url::parse(url)),
             None => Url::parse(url),
         };
-        let Ok(u) = parsed else {
+        let Ok(mut u) = parsed else {
             self.events
                 .push(TabEvent::StatusText(Some(format!("invalid URL: {url}"))));
             return;
         };
+        // a name and password in the address are for the server only, and
+        // only if the user wrote them (a link's could pass for a site)
+        let (user, password) = (
+            std::mem::take(&mut u.username),
+            std::mem::take(&mut u.password),
+        );
+        let decode = cs_net::url::percent_decode_str;
+        let login = (from.is_none() && !(user.is_empty() && password.is_empty()))
+            .then(|| (decode(&user), decode(&password)));
+        if let Some(f) = from.as_ref().filter(|f| f.csp.upgrades()) {
+            let near = self.is_framed() || f.origin.url.host == u.host;
+            if near && !u.is_potentially_trustworthy() {
+                cs_net::hsts::to_https(&mut u);
+            }
+        }
         match u.scheme.as_str() {
             "javascript" => {
                 if !self.run_js_url(url) {
@@ -575,6 +624,7 @@ impl TabCore {
                         scroll_y: 0.0,
                         doc: self.doc_seq,
                         frame: None,
+                        by: self.led_here(),
                     });
                     self.index = self.history.len() - 1;
                     self.note_push();
@@ -598,10 +648,10 @@ impl TabCore {
             return;
         }
         let mut req = Request::get(u.clone());
-        if let Some((body, ctype)) = post {
+        if let Some((body, ctype)) = &post {
             req.method = "POST".into();
-            req.headers.set("Content-Type", &ctype);
-            req.body = body;
+            req.headers.set("Content-Type", ctype);
+            req.body = body.clone();
         }
         let referrer = from.as_ref().and_then(|f| referrer_for(&f.origin.url, &u));
         if let Some(r) = &referrer {
@@ -609,11 +659,19 @@ impl TabCore {
         }
         // back and forward show what is stored, however old
         req.cache = match kind {
-            NavKind::History(_) => CacheMode::ForceCache,
+            NavKind::History(_) if cache == CacheMode::Default => CacheMode::ForceCache,
             _ => cache,
         };
+        // (going back is as going there was)
+        let by = match kind {
+            NavKind::History(i) => self.history.get(i).and_then(|e| e.by.clone()),
+            _ => from.as_ref().map(|f| f.origin.first_party.clone()),
+        };
         if self.is_framed() {
-            self.frame_request(&mut req);
+            self.frame_request(&mut req, from.as_ref());
+        } else {
+            req.first_party = by.clone();
+            req.navigation = true;
         }
         self.fetcher.bypass_cache(false);
         let id = self.fetcher.submit(req);
@@ -625,8 +683,11 @@ impl TabCore {
                 restore,
                 referrer,
                 fresh: cache == CacheMode::Reload,
+                by,
             },
             from,
+            post,
+            login,
         });
         self.url = u.to_string();
         self.loading = true;
@@ -651,23 +712,19 @@ impl TabCore {
     }
 
     /// Save a response in the download directory, as `name` if the page
-    /// gave one; returns the path.
-    fn save(&mut self, r: &cs_net::http::Response, name: &str) -> std::io::Result<String> {
+    /// gave one; its path, or why it isn't there.
+    fn save(&mut self, r: &cs_net::http::Response, name: &str) -> Result<String, String> {
         use cs_net::download;
-        let dir = &self.shared.opts.download_dir;
-        let saved = if name.is_empty() {
-            download::save(dir, &download::name_for(r), &r.body)
-        } else {
-            download::save(dir, name, &r.body)
-        };
-        let saved = saved.map(|p| p.display().to_string());
-        let size = r.body.len() as i64;
+        let name = download::name_for(r, name);
+        let saved = download::save(&self.shared.opts.download_dir, &name, &r.body)
+            .map(|p| p.display().to_string())
+            .map_err(|e| e.to_string());
         self.events.push(TabEvent::Download(DownloadInfo {
             id: 1,
             url: r.url.to_string(),
-            path: saved.as_deref().unwrap_or_default().to_string(),
-            received: size,
-            total: size,
+            path: saved.clone().unwrap_or_default(),
+            received: r.body.len() as i64,
+            total: r.body.len() as i64,
             complete: saved.is_ok(),
             canceled: saved.is_err(),
         }));
@@ -684,23 +741,33 @@ impl TabCore {
                 esc(&r.mime()),
                 esc(&path)
             ),
-            Err(e) => format!("Could not save <code>{url}</code>: {}", esc(&e.to_string())),
+            Err(e) => format!("Could not save <code>{url}</code>: {}", esc(&e)),
         };
         format!("<!doctype html><title>Download</title><body style=\"font-family:sans-serif;margin:3em\"><p>{text}</p>")
     }
 
     fn finish_nav(&mut self, (_, res): FetchResult) {
-        let Some(nav) = self.nav.take() else { return };
+        let Some(mut nav) = self.nav.take() else {
+            return;
+        };
         let framed = self.is_framed();
+        let mut sign_in = None;
+        let mut failed = false;
         let (final_url, html, init) = match res {
             Ok(r) => {
                 if framed {
                     if let Err(why) = self.frame_shows(&r) {
                         return self.refuse(&r.url, &why, nav.how.kind);
                     }
+                } else {
+                    sign_in = match self.challenged(&r, &mut nav) {
+                        Ok(s) => s,
+                        Err(()) => return,
+                    };
                 }
-                let init = self.init_for(&r.url, nav.from.as_ref(), Some(&r.headers));
+                let mut init = self.init_for(&r.url, nav.from.as_ref(), Some(&r));
                 let mime = r.mime();
+                init.standards = mime == "application/xhtml+xml";
                 let url = r.url.clone();
                 let shown = mime.is_empty()
                     || mime == "text/html"
@@ -740,27 +807,45 @@ impl TabCore {
                 (url, html, init)
             }
             Err(e) => {
+                let cert = match e.kind {
+                    ErrorKind::Certificate(b) => Some(asking::cert_problem(b)),
+                    _ => None,
+                };
+                let why = cert.map_or(e.message.as_str(), |c| c.summary());
                 if framed {
-                    return self.refuse(&nav.url, &e.message, nav.how.kind);
+                    return self.refuse(&nav.url, why, nav.how.kind);
                 }
+                failed = true;
                 self.events.push(TabEvent::LoadError {
                     url: nav.url.to_string(),
                     code: -2,
-                    text: e.message.clone(),
+                    text: why.to_string(),
                 });
                 (
                     nav.url.clone(),
-                    error_page(&nav.url.to_string(), &e.message),
+                    match cert {
+                        Some(c) => format!(
+                            "<!doctype html><title>Not safe</title><body style=\"font-family:sans-serif;margin:3em;color:#333;line-height:1.5\">{}",
+                            c.page(&esc(nav.url.origin().trim_start_matches("https://")))
+                        ),
+                        None => error_page(&nav.url.to_string(), why),
+                    },
                     DocInit::of(&nav.url),
                 )
             }
         };
         self.commit(final_url, &html, init, nav.how);
+        self.failed = failed;
+        if let Some((s, again)) = sign_in {
+            self.ask_sign_in(s, again);
+        }
     }
 
     /// Show the document `html` that is now at `final_url`.
     fn commit(&mut self, final_url: Url, html: &str, init: DocInit, how: Arrival) {
         let dpr = self.scale();
+        self.withdraw(|_| true);
+        self.failed = false;
         // what the last request of a redirect chain carried
         self.referrer = how
             .referrer
@@ -791,6 +876,7 @@ impl TabCore {
             scroll_y: 0.0,
             doc: self.doc_seq,
             frame: None,
+            by: how.by,
         };
         match how.kind {
             NavKind::Push => {
@@ -880,19 +966,15 @@ impl TabCore {
             if self.nav.as_ref().map(|n| n.id) == Some(r.0) {
                 self.finish_nav(r);
             } else if let Some(name) = self.downloads.remove(&r.0) {
-                match r.1 {
-                    Ok(resp) => {
-                        let text = match self.save(&resp, &name) {
-                            Ok(path) => format!("saved {path}"),
-                            Err(e) => format!("download failed: {e}"),
-                        };
-                        self.events.push(TabEvent::StatusText(Some(text)));
-                    }
-                    Err(e) => self.events.push(TabEvent::StatusText(Some(format!(
-                        "download failed: {}",
-                        e.message
-                    )))),
-                }
+                let saved = match r.1 {
+                    Ok(resp) => self.save(&resp, &name),
+                    Err(e) => Err(e.message),
+                };
+                let text = match saved {
+                    Ok(path) => format!("saved {path}"),
+                    Err(why) => format!("download failed: {why}"),
+                };
+                self.events.push(TabEvent::StatusText(Some(text)));
             } else if let Some(p) = self.page.as_mut() {
                 warnings.extend(p.on_fetch(r, &self.fetcher, &self.decoder));
             }
@@ -913,11 +995,16 @@ impl TabCore {
                 line: 0,
             });
         }
-        self.pump_images();
-        self.pump_scripts();
-        self.pump_requests();
-        self.pump_storage();
-        self.pump_timers();
+        let idle = self.pump_jobs();
+        if idle {
+            self.pump_images();
+            self.pump_fonts();
+            self.pump_scripts();
+            self.pump_requests();
+            self.pump_messages();
+            self.pump_storage();
+            self.pump_timers();
+        }
         if let Some(t) = self.restyle_at {
             if Instant::now() >= t {
                 self.restyle_at = None;
@@ -926,7 +1013,10 @@ impl TabCore {
                 }
             }
         }
-        self.pump_frames();
+        if idle {
+            self.pump_frames();
+        }
+        self.withdraw_lost();
         self.tick_anims();
         self.render();
         self.record_steps();
@@ -950,7 +1040,7 @@ impl TabCore {
             let j = self.js_wakeup();
             return t.into_iter().chain(j).min();
         }
-        if p.rendered && (p.layout_dirty || p.style_dirty) {
+        if p.rendered && (p.needs_layout() || p.needs_style()) {
             let at = self.last_render + RELAYOUT_THROTTLE;
             t = Some(t.map_or(at, |x| x.min(at)));
         }
@@ -1053,7 +1143,7 @@ impl TabCore {
         if !p.rendered && p.render_blocked() {
             return false;
         }
-        let needs_layout = p.style_dirty || p.layout_dirty || p.sheets_dirty;
+        let needs_layout = p.needs_layout() || p.needs_style();
         if p.rendered
             && needs_layout
             && p.loading()
@@ -1076,7 +1166,7 @@ impl TabCore {
         page.text_cell = text_cell;
         let timing = std::env::var_os("CELLSURF_TIMING").is_some();
         if !throttled {
-            if page.style_dirty || page.sheets_dirty {
+            if page.needs_style() {
                 let t = Instant::now();
                 page.restyle(&state, &media, &self.fetcher);
                 if timing {
@@ -1087,7 +1177,7 @@ impl TabCore {
                     );
                 }
             }
-            if page.layout_dirty {
+            if page.needs_layout() {
                 let t = Instant::now();
                 page.relayout_settled(&state, &media, &self.fetcher, &fonts, vw, vh);
                 if timing {
@@ -1554,26 +1644,18 @@ impl TabCore {
                 }
             }
             MouseKind::Wheel { dx, dy } => {
+                let (dx, dy) = (dx / self.scale(), dy / self.scale());
                 let (fx, fy) = if ev.mods.shift { (dy, dx) } else { (dx, dy) };
                 let t = self.event_target(self.pointer_node(ev));
                 let ok = match t {
                     Some(t) if self.js_wants("wheel") => self
-                        .js_task(|js| {
-                            js.wheel(
-                                t,
-                                fx as f64 * NOTCH as f64,
-                                fy as f64 * NOTCH as f64,
-                                cx,
-                                cy,
-                                mods,
-                            )
-                        })
+                        .js_task(|js| js.wheel(t, fx as f64, fy as f64, cx, cy, mods))
                         .unwrap_or(true),
                     _ => true,
                 };
                 if ok {
                     let h = self.pointer_node(ev);
-                    self.scroll_from(h, fx as f32 * NOTCH, fy as f32 * NOTCH);
+                    self.scroll_from(h, fx, fy);
                 }
             }
         }
@@ -1641,9 +1723,10 @@ impl TabCore {
             MouseKind::Down(MouseButton::Back) => self.go(-1),
             MouseKind::Down(MouseButton::Forward) => self.go(1),
             MouseKind::Wheel { dx, dy } => {
+                let (dx, dy) = (dx / self.scale(), dy / self.scale());
                 let (fx, fy) = if ev.mods.shift { (dy, dx) } else { (dx, dy) };
                 let h = self.hit(ev.x, ev.y);
-                self.scroll_from(h, fx as f32 * NOTCH, fy as f32 * NOTCH);
+                self.scroll_from(h, fx, fy);
             }
             _ => {}
         }
@@ -1831,7 +1914,11 @@ impl TabCore {
         if let Some(name) = self.download_name(link, &url) {
             if self.downloads.len() < MAX_DOWNLOADS && self.may_download() {
                 if let Ok(u) = Url::parse(&url) {
-                    let id = self.fetcher.submit(Request::get(u));
+                    let mut r = Request::get(u);
+                    if let Some(p) = &self.page {
+                        p.origin.sign(&mut r);
+                    }
+                    let id = self.fetcher.submit(r);
                     self.downloads.insert(id, name);
                 }
             }
@@ -1978,6 +2065,7 @@ impl TabCore {
                         self.reset_form(f);
                     }
                 }
+                "file" => self.pick_files(n),
                 _ => {}
             },
             "button" => {
@@ -2055,7 +2143,7 @@ impl TabCore {
         let Some(form) = form else { return };
         let Some(p) = self.page.as_ref() else { return };
         let d = &p.doc;
-        let pairs = crate::page::form_entries(d, form, submitter);
+        let entries = crate::page::form_entries(d, form, submitter);
         let attr = |k: &str| {
             submitter
                 .and_then(|s| d.attr(s, &format!("form{k}")))
@@ -2068,7 +2156,11 @@ impl TabCore {
             None => Ok(p.url.clone()),
         };
         let Ok(mut target) = target else { return };
+        if p.csp.upgrades() && !target.is_potentially_trustworthy() {
+            cs_net::hsts::to_https(&mut target);
+        }
         let method = attr("method").unwrap_or_default().to_ascii_lowercase();
+        let enctype = attr("enctype").unwrap_or_default();
         let name = attr("target")
             .or_else(|| p.base_target().map(str::to_string))
             .unwrap_or_default();
@@ -2078,25 +2170,20 @@ impl TabCore {
                 "Blocked a form submission: the page is sandboxed.".into(),
             );
         }
-        let body = pairs
-            .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    cs_net::url::form_encode(k),
-                    cs_net::url::form_encode(v)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("&");
+        if let Err(why) = p.csp.allows(Use::Form, &p.origin, &target, false) {
+            return self.log(cs_api::LogLevel::Error, why);
+        }
         if method == "post" {
-            let post = (
-                body.into_bytes(),
-                "application/x-www-form-urlencoded".into(),
-            );
+            let how = match enctype.to_ascii_lowercase().as_str() {
+                "multipart/form-data" => FormType::Multipart,
+                "text/plain" => FormType::Plain,
+                _ => FormType::UrlEncoded,
+            };
+            let post = form_body(&entries, how);
             self.go_to(&target.to_string(), Some(post), &name);
         } else {
-            target.query = Some(body);
+            let (query, _) = form_body(&entries, FormType::UrlEncoded);
+            target.query = String::from_utf8(query).ok();
             target.fragment = None;
             self.go_to(&target.to_string(), None, &name);
         }
@@ -2175,8 +2262,10 @@ impl TabCore {
             Some(r) => patch(r, n, &v, &placeholder, password),
             None => false,
         };
+        // the next layout needs to know, even when this one is patched
+        p.changed.insert(n);
         if !patched {
-            p.layout_dirty = true;
+            p.lay_out_again(n);
         }
         p.paint_dirty = true;
     }
@@ -2438,6 +2527,7 @@ impl TabCore {
                 scroll_y: y,
                 doc: self.doc_seq,
                 frame: Some(win),
+                by: self.led_here(),
             });
             self.index += 1;
         }
@@ -2727,8 +2817,8 @@ impl TabCore {
                 .map(|p| {
                     p.rendered
                         && !p.loading()
-                        && !p.layout_dirty
-                        && !p.style_dirty
+                        && !p.needs_layout()
+                        && !p.needs_style()
                         && p.parse == crate::page::ParseState::Done
                         && p.dcl_fired
                 })
@@ -2857,6 +2947,13 @@ impl NativeTab {
     pub(crate) fn new(core: Rc<RefCell<TabCore>>) -> NativeTab {
         NativeTab { core }
     }
+
+    /// Go to `url`, for the page `from` or the user.
+    pub(crate) fn open(&self, url: &str, from: Option<Initiator>) {
+        self.core
+            .borrow_mut()
+            .contained(|c| c.start_nav(url, None, NavKind::Push, None, from));
+    }
 }
 
 impl Tab for NativeTab {
@@ -2878,9 +2975,7 @@ impl Tab for NativeTab {
     }
 
     fn navigate(&mut self, url: &str) {
-        self.core
-            .borrow_mut()
-            .contained(|c| c.start_nav(url, None, NavKind::Push, None, None));
+        self.open(url, None);
     }
 
     fn go_back(&mut self) {
@@ -2907,7 +3002,11 @@ impl Tab for NativeTab {
                 false => CacheMode::NoCache,
             };
             let from = c.initiator();
-            c.start_nav(&url, None, NavKind::Replace, y, from);
+            let kind = match c.index < c.history.len() {
+                true => NavKind::History(c.index),
+                false => NavKind::Replace,
+            };
+            c.start_nav(&url, None, kind, y, from);
         });
     }
 
@@ -2935,6 +3034,7 @@ impl Tab for NativeTab {
     fn set_active(&mut self, active: bool) {
         self.core.borrow_mut().contained(|c| {
             c.active = active;
+            c.frames.tree.borrow_mut().front = active;
             c.tick_anims(); // freezes or resumes the animated images
             if active {
                 c.mark_paint();
@@ -3000,7 +3100,14 @@ impl Tab for NativeTab {
         self.core.borrow_mut().contained(|c| c.hints());
     }
 
-    fn respond_dialog(&mut self, _id: u64, _response: DialogResponse) {}
+    fn respond_dialog(&mut self, id: u64, response: DialogResponse) {
+        self.core.borrow_mut().contained(|c| c.answer(id, response));
+    }
+
+    fn failed(&self) -> bool {
+        let c = self.core.borrow();
+        c.failed || c.showing_failure
+    }
 
     fn frame(&self) -> FrameGuard<'_> {
         Box::new(Ref::map(self.core.borrow(), |c| &c.frame))

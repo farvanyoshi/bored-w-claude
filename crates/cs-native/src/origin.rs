@@ -5,8 +5,10 @@
 //! `srcdoc` document has its parent's, and a sandboxed or `data:` document
 //! has an opaque one: nobody else's, not even that of a copy of itself.
 
+use cs_net::http::Request;
 use cs_net::site::site;
 use cs_net::url::Url;
+use cs_net::Space;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Origin {
@@ -19,6 +21,11 @@ pub(crate) struct Origin {
     /// The site whose cookies may all go with the page's requests
     /// ([`cs_net::Request::first_party`]).
     pub first_party: String,
+    /// Where the page came from: it can load nothing from anywhere more
+    /// private ([`cs_net::space`]).
+    pub space: Space,
+    /// A `file:` page may read the files of its directory.
+    pub reads_files: bool,
     /// For a page in a frame: the origin and the site of the tab's page.
     pub top: Option<(String, Option<String>)>,
 }
@@ -30,6 +37,11 @@ impl Origin {
             opaque: url.origin() == "null" && url.scheme != "file",
             secure: url.scheme == "https",
             first_party: site(url).unwrap_or_default(),
+            space: match url.scheme.as_str() {
+                "file" => Space::Loopback,
+                _ => Space::of_host(url.host_str()).unwrap_or_default(),
+            },
+            reads_files: false,
             top: None,
             url: url.clone(),
         }
@@ -46,6 +58,9 @@ impl Origin {
                 o.first_party.clear();
             }
             o.secure |= self.secure;
+            if matches!(url.scheme.as_str(), "data" | "blob") {
+                o.space = self.space;
+            }
             o
         };
         o.top = Some(self.top());
@@ -108,6 +123,14 @@ impl Origin {
             Some((top, _)) => format!("{top} {}", self.serialized()),
             None => self.serialized(),
         }
+    }
+
+    /// Say in a request that this page makes it.
+    pub fn sign(&self, req: &mut Request) {
+        req.partition = Some(self.partition());
+        req.first_party = Some(self.first_party.clone());
+        req.secure = self.secure;
+        req.from = Some(self.space);
     }
 
     /// The key of the page's storage: its origin, one shared key for all

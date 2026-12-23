@@ -16,17 +16,23 @@
 //!   console output) are queued as [`Action`]s and applied by the tab once
 //!   the VM returns.
 
+mod asking;
 pub(crate) mod canvas;
+pub(crate) mod clone;
 mod custom;
 mod frames;
 pub(crate) mod geometry;
+mod idb;
 mod innertext;
+mod messaging;
 pub(crate) mod modules;
 mod natives;
-mod net;
+pub(crate) mod net;
 mod requests;
+mod sockets;
 mod store;
 mod svg_dom;
+pub(crate) mod worker;
 
 #[cfg(test)]
 pub(crate) use net::set_sync_limit;
@@ -54,13 +60,25 @@ pub const TASK_BUDGET: Duration = Duration::from_secs(3);
 pub const FRAME: Duration = Duration::from_millis(33);
 /// Timers fired per pump before yielding to input and rendering.
 const MAX_TIMERS_PER_PUMP: usize = 64;
+/// No further timer starts once those of this turn took this long.
+const TIMERS_PER_PUMP: Duration = Duration::from_millis(16);
+/// Promise jobs that start later than this wait until input was handled.
+const JOBS_PER_TURN: Duration = Duration::from_millis(100);
+/// Promise jobs that lead to each other may take this many task budgets.
+const JOBS_BUDGETS: u32 = 5;
 
 const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
 const CANVAS_JS: &str = include_str!("canvas.js");
 const STREAMS_JS: &str = include_str!("streams.js");
 const FRAMES_JS: &str = include_str!("frames.js");
+const ASKING_JS: &str = include_str!("asking.js");
 const CRYPTO_JS: &str = include_str!("crypto.js");
+const IDB_JS: &str = include_str!("idb.js");
+const MESSAGING_JS: &str = include_str!("messaging.js");
+const WEBSOCKET_JS: &str = include_str!("websocket.js");
+const EVENTSOURCE_JS: &str = include_str!("eventsource.js");
+const WORKER_JS: &str = include_str!("worker.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -94,6 +112,7 @@ pub(crate) struct Env {
     pub tree: Rc<RefCell<crate::frame::Tree>>,
     pub win: crate::frame::WinId,
     pub has_focus: bool,
+    pub asking: Rc<crate::tab::Asking>,
     /// `localStorage` of every site (shared by the tabs), this tab's
     /// `sessionStorage` by origin, and the tab's id for storage events.
     pub storage: Arc<std::sync::Mutex<crate::storage::Store>>,
@@ -126,6 +145,14 @@ pub(crate) enum Action {
         submitter: Option<NodeId>,
     },
     Alert(String),
+    /// Ask the user for it; the answer goes to the hook.
+    Permission(cs_api::Permission),
+    Notify {
+        title: String,
+        body: String,
+    },
+    /// The page wants a camera or a microphone.
+    NoDevices,
     OpenTab(String),
     /// Navigate another window of the tab.
     Window {
@@ -195,6 +222,13 @@ pub(crate) struct HostState {
     /// The requests scripts started (`fetch`, XHR).
     pub requests: requests::Requests,
     pub client: Arc<Client>,
+    /// Message ports, and what dom.js adds to the clone algorithm.
+    pub messaging: messaging::Messaging,
+    pub sockets: sockets::Sockets,
+    pub workers: worker::Workers,
+    /// In a worker: what it needs to talk to its owner.
+    pub own: Option<worker::Own>,
+    pub clone_hooks: Option<clone::Hooks>,
     /// `blob:` URLs made here, revoked when the page ends.
     pub blob_urls: HashSet<String>,
     /// Nodes MutationObservers watch (with how many registrations), and
@@ -214,12 +248,20 @@ pub(crate) struct HostState {
     pub geometry: geometry::Geometry,
     /// The named properties of `window`, rebuilt when the document changes.
     pub window_names: natives::WindowNames,
+    /// This page's open IndexedDB transactions.
+    pub idb_txns: Vec<u64>,
 }
 
 impl Drop for HostState {
     fn drop(&mut self) {
         for url in &self.blob_urls {
             self.client.blobs.remove(url);
+        }
+        if let Some(env) = &self.env {
+            let mut s = env.storage.lock().unwrap_or_else(|e| e.into_inner());
+            for &t in &self.idb_txns {
+                s.idb.abort(t);
+            }
         }
     }
 }
@@ -245,6 +287,8 @@ struct Hooks {
     js_url: ObjRef,
     /// `(hashChanged)` popstate/hashchange after history moves
     popstate: ObjRef,
+    /// `()` settles `document.fonts.ready`
+    fonts_ready: ObjRef,
     /// `(old, new, clientX, clientY, mods)` over/out/enter/leave
     hover: ObjRef,
     /// `(id, ok, status, statusText, url, redirected, type, headers, body)`:
@@ -252,6 +296,17 @@ struct Hooks {
     fetch_done: ObjRef,
     /// `(id, kind, data)`: more of the body of a script's request
     fetch_body: ObjRef,
+    /// `(port id, data, ports)`: a message arrived
+    message: ObjRef,
+    /// `(socket id, kind, …)`: news about a WebSocket
+    socket: ObjRef,
+    /// `(worker id, …)`: news about a worker of this page
+    worker: ObjRef,
+    /// `(port, name, isModule, secure)` make this global a worker's, then
+    /// `()` let messages in
+    enter_worker: ObjRef,
+    /// `(error)`: nobody caught it
+    report_error: ObjRef,
     /// `()` hand recorded mutations to MutationObservers
     deliver_mutations: ObjRef,
     /// `(depth) -> depth`: queue ResizeObserver entries for targets deeper
@@ -266,12 +321,14 @@ struct Hooks {
     resize_loop_error: ObjRef,
     /// `(key, oldValue, newValue, url)` another tab changed localStorage
     storage_event: ObjRef,
-    /// `(from, origin, json, buffers, ports)`: `postMessage` to this page
-    message: ObjRef,
-    /// `(id, json, buffers, ports)`: a message for a port
-    port_message: ObjRef,
+    /// `(from, origin, data, ports)`: `postMessage` to this page
+    window_message: ObjRef,
     /// `()` the viewport changed: `change` on media query lists
     media_changed: ObjRef,
+    /// `(name, allowed)` the user answered `askPermission`
+    permission_answered: ObjRef,
+    /// `()` the user's decisions changed
+    permissions_changed: ObjRef,
     /// `(promise, reason) -> handled` a rejection nobody handles
     unhandled_rejection: ObjRef,
 }
@@ -291,10 +348,16 @@ pub(crate) struct Js {
     /// The next timer and whether animation frames are pending (cached
     /// after each task for `next_wakeup`).
     pub next_due: Option<Instant>,
+    /// Promise jobs are left for the next turn ([`Js::resume_jobs`]).
+    pub jobs_left: bool,
+    /// How long promise jobs have run without coming to an end.
+    jobs_took: Duration,
     pub frames_pending: bool,
     /// Module graphs were added (an `import()`, a module script) and need
     /// the tab's `pump_modules`.
     pub modules_pending: bool,
+    /// Tasks may take as long as they like (in a worker).
+    pub endless: bool,
     /// The page defined custom elements (the parser's must be upgraded).
     pub custom_elements: bool,
     /// When IntersectionObservers and ResizeObservers are due.
@@ -317,7 +380,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{FRAMES_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{IDB_JS}\n{FRAMES_JS}\n{ASKING_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
         );
         let prog = kelp::parser::parse(&source)
             .map_err(|e| format!("dom.js:{}:{}: {}", e.line, e.col, e.msg))?;
@@ -373,6 +436,7 @@ impl Js {
             }
         });
         vm.host.data = Some(Box::new(HostState {
+            idb_txns: Vec::new(),
             page: None,
             env: None,
             wrappers: HashMap::new(),
@@ -387,7 +451,12 @@ impl Js {
             wanted: HashMap::new(),
             console: console.clone(),
             modules: modules::ModState::default(),
-            requests: requests::Requests::new(client.clone(), waker),
+            requests: requests::Requests::new(client.clone(), waker.clone()),
+            messaging: messaging::Messaging::new(waker.clone()),
+            sockets: sockets::Sockets::new(client.clone(), waker.clone()),
+            workers: worker::Workers::new(waker),
+            own: None,
+            clone_hooks: None,
             client,
             blob_urls: HashSet::new(),
             observed: HashMap::new(),
@@ -427,18 +496,25 @@ impl Js {
             submit: get("submit")?,
             js_url: get("jsUrl")?,
             popstate: get("popstate")?,
+            fonts_ready: get("fontsReady")?,
             hover: get("hover")?,
             fetch_done: get("fetchDone")?,
             fetch_body: get("fetchBody")?,
+            message: get("message")?,
+            socket: get("socket")?,
+            worker: get("worker")?,
+            enter_worker: get("enterWorker")?,
+            report_error: get("reportError")?,
             deliver_mutations: get("deliverMutations")?,
             gather_resizes: get("gatherResizes")?,
             gather_intersections: get("gatherIntersections")?,
             notify_observer: get("notifyObserver")?,
             resize_loop_error: get("resizeLoopError")?,
             storage_event: get("storageEvent")?,
-            message: get("message")?,
-            port_message: get("portMessage")?,
+            window_message: get("windowMessage")?,
             media_changed: get("mediaChanged")?,
+            permission_answered: get("permissionAnswered")?,
+            permissions_changed: get("permissionsChanged")?,
             unhandled_rejection: get("unhandledRejection")?,
         };
         // modules: the tab fetches, kelp links and evaluates
@@ -453,8 +529,11 @@ impl Js {
             console,
             last_frame: Instant::now(),
             next_due: None,
+            jobs_left: false,
+            jobs_took: Duration::ZERO,
             frames_pending: false,
             modules_pending: false,
+            endless: false,
             custom_elements: false,
             observers: Default::default(),
         })
@@ -493,7 +572,7 @@ impl Js {
     }
 
     fn start_task(&mut self) {
-        self.vm.deadline = Some(Instant::now() + task_budget());
+        self.vm.deadline = (!self.endless).then(|| Instant::now() + task_budget());
         self.vm.terminating = false;
     }
 
@@ -512,35 +591,81 @@ impl Js {
             self.log(LogLevel::Error, msg);
             return;
         }
-        let text = self.vm.error_text(e);
-        self.log(LogLevel::Error, format!("Uncaught {text}"));
+        self.uncaught(e);
+    }
+
+    /// Nobody caught `e`: scripts hear of it (`window.onerror`), and the
+    /// console unless they prevent it.
+    fn uncaught(&mut self, e: &Value) {
+        // (only a Rust local holds it while the handlers run)
+        let pin = self.vm.persist(e.clone());
+        let f = Value::Obj(self.hooks.report_error);
+        let r = self.vm.call(&f, Value::Undefined, std::slice::from_ref(e));
+        if r.is_err() {
+            let text = self.vm.error_text(e);
+            self.log(LogLevel::Error, format!("Uncaught {text}"));
+        }
+        self.vm.unpersist(pin);
     }
 
     /// Finish a task: microtasks (promise jobs), MutationObserver
-    /// callbacks, and rejections that
-    /// nobody handled.
+    /// callbacks, and rejections that nobody handled. When the promise
+    /// jobs take long, the rest wait for [`Js::resume_jobs`].
     fn end_task(&mut self) {
-        self.vm.run_jobs();
+        let mut done = self.run_jobs();
         // observers may change the document again and queue microtasks
         for _ in 0..16 {
-            if host(&mut self.vm).mutations.is_empty() {
+            if !done || host(&mut self.vm).mutations.is_empty() {
                 break;
             }
             let f = Value::Obj(self.hooks.deliver_mutations);
             let _ = self.vm.call(&f, Value::Undefined, &[]);
-            self.vm.run_jobs();
+            done = self.run_jobs();
         }
-        host(&mut self.vm).mutations.clear();
-        host(&mut self.vm).custom.reset();
-        self.report_rejections();
+        if done {
+            host(&mut self.vm).mutations.clear();
+            host(&mut self.vm).custom.reset();
+            self.report_rejections();
+            self.jobs_took = Duration::ZERO;
+        }
+        self.jobs_left = !done;
         if self.vm.terminating {
-            self.vm.terminating = false;
-            self.log(
-                LogLevel::Error,
-                "promise jobs were stopped: they ran too long".into(),
-            );
+            self.jobs_stopped();
         }
         self.vm.deadline = None;
+    }
+
+    fn jobs_stopped(&mut self) {
+        self.vm.terminating = false;
+        let msg = "promise jobs were stopped: they ran too long";
+        self.log(LogLevel::Error, msg.into());
+    }
+
+    /// Run promise jobs, each with a task's budget, for one turn. False
+    /// when some are left for the next one.
+    fn run_jobs(&mut self) -> bool {
+        let start = Instant::now();
+        let limit = (start + JOBS_PER_TURN, task_budget());
+        while !self.vm.jobs.is_empty() && Instant::now() <= limit.0 {
+            self.vm.run_jobs_until(Some(limit));
+            if self.vm.terminating {
+                self.jobs_stopped();
+            }
+        }
+        self.jobs_took += start.elapsed();
+        if !self.vm.jobs.is_empty() && self.jobs_took > task_budget() * JOBS_BUDGETS {
+            self.vm.jobs.clear();
+            self.jobs_stopped();
+        }
+        // what comes after them has a budget of its own
+        self.vm.deadline = Some(Instant::now() + task_budget());
+        self.vm.jobs.is_empty()
+    }
+
+    /// Go on with the promise jobs a task left.
+    pub fn resume_jobs(&mut self) {
+        self.start_task();
+        self.end_task();
     }
 
     /// Promises rejected in this task that still have no handler: fire
@@ -562,8 +687,7 @@ impl Js {
                 };
                 // a module script that failed is an ordinary uncaught error
                 if host(&mut self.vm).modules.is_evaluation(p) {
-                    let text = self.vm.error_text(&reason);
-                    self.log(LogLevel::Error, format!("Uncaught {text}"));
+                    self.uncaught(&reason);
                     continue;
                 }
                 let f = Value::Obj(self.hooks.unhandled_rejection);
@@ -633,10 +757,18 @@ impl Js {
         out
     }
 
+    /// From now on `eval` and its like throw an error that says `why`.
+    pub fn forbid_eval(&mut self, why: Option<String>) {
+        self.vm.no_eval = why;
+    }
+
     /// Run a `javascript:` URL.
     pub fn run_js_url(&mut self, code: &str) {
         let f = Value::Obj(self.hooks.js_url);
+        // (that the page may run it was decided before)
+        let no_eval = self.vm.no_eval.take();
         self.call_hook(f, &[Value::str(code)], "javascript: URL");
+        self.vm.no_eval = no_eval;
     }
 
     fn call_hook(&mut self, f: Value, args: &[Value], what: &str) -> Option<Value> {
@@ -804,10 +936,17 @@ impl Js {
         self.call_hook(f, &[Value::Bool(hash_changed)], "popstate");
     }
 
+    /// `document.fonts.ready` is due.
+    pub fn fonts_ready(&mut self) {
+        let f = Value::Obj(self.hooks.fonts_ready);
+        self.call_hook(f, &[], "document.fonts.ready");
+    }
+
     /// Fire due timers (a few at a time, so a busy page can't starve input).
     pub fn fire_timers(&mut self, now: Instant) -> usize {
         let mut fired = 0;
-        while fired < MAX_TIMERS_PER_PUMP {
+        let start = Instant::now();
+        while fired < MAX_TIMERS_PER_PUMP && (fired == 0 || start.elapsed() < TIMERS_PER_PUMP) {
             let st = host(&mut self.vm);
             let Some(i) = st
                 .timers

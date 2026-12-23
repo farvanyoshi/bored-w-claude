@@ -14,7 +14,7 @@ use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::BgImage;
 use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
-use cs_dom::{Document, Namespace, NodeId, ROOT};
+use cs_dom::{Changes, Document, Namespace, NodeId, ROOT};
 use cs_font::ttf::Font;
 use cs_font::FontDb;
 use cs_layout::{ImageState, LayoutResult, Rect};
@@ -24,9 +24,11 @@ use cs_net::url::Url;
 use cs_paint::{PaintOptions, Raster};
 
 use crate::anim::{Animation, Player, FRAME_BUDGET};
-use crate::csp::Csp;
+use crate::cors;
+use crate::csp::{Csp, Inline, Use};
 use crate::geometry::Geometry;
 use crate::origin::{Origin, Sandbox};
+use crate::stale;
 use crate::webfont::{self, WebFonts};
 use crate::Decoder;
 
@@ -412,6 +414,7 @@ pub(crate) fn reset_form(doc: &mut Document, form: NodeId) {
     for n in controls {
         doc.values.remove(&n);
         doc.checked.remove(&n);
+        doc.files.remove(&n);
     }
 }
 
@@ -426,14 +429,102 @@ pub(crate) fn resanitize_input(doc: &mut Document, n: NodeId) {
     }
 }
 
+/// The value of a form entry.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Entry {
+    Text(String),
+    File(cs_dom::File),
+}
+
+fn no_file() -> cs_dom::File {
+    cs_dom::File {
+        id: 0,
+        name: String::new(),
+        path: String::new(),
+        mime: "application/octet-stream".into(),
+        modified: 0.0,
+        bytes: Vec::new().into(),
+    }
+}
+
+/// How a form's entries are written into a request.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FormType {
+    UrlEncoded,
+    Multipart,
+    Plain,
+}
+
+/// The body of a form's request, and its type.
+pub(crate) fn form_body(entries: &[(String, Entry)], how: FormType) -> (Vec<u8>, String) {
+    let plain = |v: &Entry| match v {
+        Entry::Text(t) => t.clone(),
+        Entry::File(f) => f.name.clone(),
+    };
+    match how {
+        FormType::UrlEncoded => {
+            let encode = cs_net::url::form_encode;
+            let pairs: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| format!("{}={}", encode(k), encode(&plain(v))))
+                .collect();
+            let ty = "application/x-www-form-urlencoded";
+            (pairs.join("&").into_bytes(), ty.into())
+        }
+        FormType::Plain => {
+            let lines = entries.iter().map(|(k, v)| format!("{k}={}\r\n", plain(v)));
+            (lines.collect::<String>().into_bytes(), "text/plain".into())
+        }
+        FormType::Multipart => {
+            let mut boundary = String::from("----cellsurfFormBoundary");
+            for b in crate::js::net::system_random(16).unwrap_or_default() {
+                boundary += &format!("{b:02x}");
+            }
+            let name = |s: &str| {
+                let s = s.replace("\r\n", "\n").replace(['\r', '\n'], "%0D%0A");
+                s.replace('"', "%22")
+            };
+            let mut out = Vec::new();
+            for (k, v) in entries {
+                let head = format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"",
+                    name(k)
+                );
+                out.extend_from_slice(head.as_bytes());
+                match v {
+                    Entry::Text(t) => {
+                        out.extend_from_slice(format!("\r\n\r\n{t}").as_bytes());
+                    }
+                    Entry::File(f) => {
+                        let mime = match f.mime.as_str() {
+                            "" => "application/octet-stream",
+                            m => m,
+                        };
+                        let head = format!(
+                            "; filename=\"{}\"\r\nContent-Type: {mime}\r\n\r\n",
+                            name(&f.name)
+                        );
+                        out.extend_from_slice(head.as_bytes());
+                        out.extend_from_slice(&f.bytes);
+                    }
+                }
+                out.extend_from_slice(b"\r\n");
+            }
+            out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+            (out, format!("multipart/form-data; boundary={boundary}"))
+        }
+    }
+}
+
 /// The entries a form submits (its "successful controls"), in tree order:
 /// what `<form>` submission sends and `new FormData(form)` holds.
 pub(crate) fn form_entries(
     d: &Document,
     form: NodeId,
     submitter: Option<NodeId>,
-) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = Vec::new();
+) -> Vec<(String, Entry)> {
+    let mut pairs: Vec<(String, Entry)> = Vec::new();
+    let text = |s: &str| Entry::Text(s.to_string());
     let controls: Vec<NodeId> = d.descendants(form).collect();
     for n in controls {
         let Some(tag) = d.tag(n) else { continue };
@@ -449,7 +540,7 @@ pub(crate) fn form_entries(
                 match ty.as_str() {
                     "submit" | "button" | "reset" => {
                         if Some(n) == submitter && ty == "submit" && !name.is_empty() {
-                            pairs.push((name, d.attr(n, "value").unwrap_or("Submit").to_string()));
+                            pairs.push((name, text(d.attr(n, "value").unwrap_or("Submit"))));
                         }
                     }
                     "image" => {
@@ -459,23 +550,31 @@ pub(crate) fn form_entries(
                             } else {
                                 format!("{name}.")
                             };
-                            pairs.push((format!("{pre}x"), "0".into()));
-                            pairs.push((format!("{pre}y"), "0".into()));
+                            pairs.push((format!("{pre}x"), text("0")));
+                            pairs.push((format!("{pre}y"), text("0")));
                         }
                     }
                     "checkbox" | "radio" => {
                         if !name.is_empty() && checked_of(d, n) {
-                            pairs.push((name, d.attr(n, "value").unwrap_or("on").to_string()));
+                            pairs.push((name, text(d.attr(n, "value").unwrap_or("on"))));
                         }
                     }
                     "file" => {
+                        let files = d.files.get(&n).cloned().unwrap_or_default();
+                        // (none is one without a name)
+                        let files = if files.is_empty() {
+                            vec![no_file()]
+                        } else {
+                            files
+                        };
                         if !name.is_empty() {
-                            pairs.push((name, String::new()));
+                            let files = files.into_iter().map(|f| (name.clone(), Entry::File(f)));
+                            pairs.extend(files);
                         }
                     }
                     _ => {
                         if !name.is_empty() {
-                            pairs.push((name, value_of(d, n)));
+                            pairs.push((name, Entry::Text(value_of(d, n))));
                         }
                     }
                 }
@@ -484,7 +583,7 @@ pub(crate) fn form_entries(
                 if !name.is_empty() {
                     pairs.push((
                         name,
-                        value_of(d, n).replace("\r\n", "\n").replace('\n', "\r\n"),
+                        text(&value_of(d, n).replace("\r\n", "\n").replace('\n', "\r\n")),
                     ));
                 }
             }
@@ -499,12 +598,12 @@ pub(crate) fn form_entries(
                                 .collect::<Vec<_>>()
                                 .join(" ")
                         });
-                        pairs.push((name, v));
+                        pairs.push((name, Entry::Text(v)));
                     }
                 }
             }
             "button" if Some(n) == submitter && !name.is_empty() => {
-                pairs.push((name, d.attr(n, "value").unwrap_or("").to_string()));
+                pairs.push((name, text(d.attr(n, "value").unwrap_or(""))));
             }
             _ => {}
         }
@@ -609,6 +708,8 @@ pub(crate) struct DocInit {
     pub sandbox: Sandbox,
     /// What relative URLs resolve against, if not the page's own address.
     pub base: Option<Url>,
+    /// Never in quirks mode, whatever the doctype.
+    pub standards: bool,
 }
 
 impl DocInit {
@@ -619,15 +720,22 @@ impl DocInit {
             csp: Csp::default(),
             sandbox: Sandbox::default(),
             base: None,
+            standards: url.scheme == "about" && url.path == "srcdoc",
         }
     }
 }
+
+/// A module file: URL, type, and its text and final address (redirects may
+/// lead elsewhere) or why there is none.
+pub(crate) type ModuleFile = (String, String, Result<(String, String), String>);
 
 pub(crate) struct Page {
     pub url: Url,
     pub base: Url,
     pub origin: Origin,
     pub csp: Csp,
+    /// `csp` isn't known yet to those who have a copy.
+    pub csp_changed: bool,
     pub sandbox: Sandbox,
     pub doc: Document,
     pub cascade: Cascade,
@@ -638,7 +746,9 @@ pub(crate) struct Page {
     pub text_cell: Option<f32>,
     pub layout: LayoutResult,
     /// `layout` indexed by element, made when first asked for.
-    geometry: Option<Geometry>,
+    geometry: Geometry,
+    /// `geometry` is that of `layout`.
+    geometry_read: bool,
     /// `<link>`s that finished loading (true) or failed, for the tab to
     /// fire their `load` and `error` events.
     pub link_events: Vec<(NodeId, bool)>,
@@ -649,6 +759,8 @@ pub(crate) struct Page {
     pub anims: HashMap<String, Player>,
     pub img_nodes: HashMap<NodeId, (String, f32)>,
     pub img_loads: crate::images::ImageLoads,
+    /// A script waits for `document.fonts.ready`.
+    pub fonts_awaited: bool,
     /// Canvases scripts draw on.
     pub canvases: crate::js::canvas::Store,
     pub bg_urls: HashMap<String, String>,
@@ -671,8 +783,18 @@ pub(crate) struct Page {
     pub moves: u64,
     pub rendered: bool,
     pub created: Instant,
+    /// Every style has to be computed again.
     pub style_dirty: bool,
+    /// Styles, or the layout, may be out of date after changes of `doc`.
+    dom_dirty: bool,
+    /// Everything has to be laid out again.
     pub layout_dirty: bool,
+    /// The elements that changed since the last layout; `stale`: enough to
+    /// lay them out again.
+    pub(crate) changed: HashSet<NodeId>,
+    stale: bool,
+    /// The fonts of the last layout.
+    layout_fonts: Option<Arc<FontDb>>,
     pub paint_dirty: bool,
     pub total: usize,
     pub done: usize,
@@ -686,9 +808,7 @@ pub(crate) struct Page {
     pub parse: ParseState,
     pub ready: Ready,
     /// `doc.version` when styles were last computed.
-    pub styled_version: u64,
-    /// `doc.structure` and `doc.empties` then.
-    styled_structure: (u64, u64),
+    styled_version: u64,
     pub synced_version: u64,
     /// Fetched external scripts: source text or the failure.
     pub script_src: HashMap<NodeId, Result<String, String>>,
@@ -696,11 +816,21 @@ pub(crate) struct Page {
     pub deferred: VecDeque<NodeId>,
     /// `async` and script-inserted external scripts, run when loaded.
     pub async_scripts: Vec<NodeId>,
-    /// Module files that arrived (or failed): (URL, type, text or reason),
-    /// waiting for `Js::modules_pump`.
-    pub module_src: Vec<(String, String, Result<String, String>)>,
+    /// Module files that arrived (or failed), waiting for
+    /// `Js::modules_pump`.
+    pub module_src: Vec<ModuleFile>,
+    /// Do cookies go with requests for module files (of this origin)?
+    pub module_cookies: bool,
+    /// In a worker that runs a module: its address, as asked for.
+    pub worker_script: Option<String>,
     pub dcl_fired: bool,
     pub load_fired: bool,
+    /// Scripts that a script inserted, not the parser.
+    pub inserted: HashSet<NodeId>,
+    /// The `integrity` of module scripts by URL.
+    pub integrity: HashMap<String, String>,
+    /// Policies found in the document.
+    metas: HashSet<NodeId>,
     /// Event types with inline `on…` attributes in the document.
     pub inline_handlers: HashSet<String>,
     /// Subresource URLs this page was refused, each reported once, and the
@@ -757,10 +887,9 @@ fn image_request(url: Url) -> Request {
 /// the bytes are no raster format (a PNG served as SVG is still a PNG).
 fn is_svg_image(r: &cs_net::Response) -> bool {
     use cs_codec::ImageFormat;
-    let ty = r.content_type().unwrap_or("").trim().to_ascii_lowercase();
     match cs_codec::sniff_image(&r.body) {
         ImageFormat::Svg => true,
-        ImageFormat::Unknown => ty.starts_with("image/svg+xml"),
+        ImageFormat::Unknown => r.mime() == "image/svg+xml",
         _ => false,
     }
 }
@@ -896,15 +1025,21 @@ impl Page {
         scripting: bool,
     ) -> Page {
         let (doc, parser) = if scripting {
-            (Document::new(), Some(cs_html::Parser::new(html, true)))
+            let mut parser = cs_html::Parser::new(html, true);
+            parser.standards = init.standards;
+            (Document::new(), Some(parser))
         } else {
-            (cs_html::parse_document(html, false), None)
+            let mut doc = cs_html::parse_document(html, false);
+            doc.quirks &= !init.standards;
+            doc.limited_quirks &= !init.standards;
+            (doc, None)
         };
         let mut p = Page {
             base: init.base.unwrap_or_else(|| url.clone()),
             url,
             origin: init.origin,
             csp: init.csp,
+            csp_changed: true,
             sandbox: init.sandbox,
             doc,
             cascade: if scripting {
@@ -917,13 +1052,15 @@ impl Page {
             styles: None,
             text_cell: None,
             layout: LayoutResult::empty(),
-            geometry: None,
+            geometry: Geometry::default(),
+            geometry_read: false,
             link_events: Vec::new(),
             linked: HashSet::new(),
             images: HashMap::new(),
             anims: HashMap::new(),
             img_nodes: HashMap::new(),
             img_loads: Default::default(),
+            fonts_awaited: false,
             canvases: Default::default(),
             bg_urls: HashMap::new(),
             reqs: HashMap::new(),
@@ -938,7 +1075,11 @@ impl Page {
             rendered: false,
             created: Instant::now(),
             style_dirty: true,
+            dom_dirty: false,
             layout_dirty: true,
+            changed: HashSet::new(),
+            stale: false,
+            layout_fonts: None,
             paint_dirty: true,
             total: 0,
             done: 0,
@@ -957,14 +1098,18 @@ impl Page {
                 Ready::Complete
             },
             styled_version: 0,
-            styled_structure: (0, 0),
             synced_version: u64::MAX,
             script_src: HashMap::new(),
             deferred: VecDeque::new(),
             async_scripts: Vec::new(),
             module_src: Vec::new(),
+            module_cookies: true,
+            worker_script: None,
             dcl_fired: !scripting,
             load_fired: !scripting,
+            inserted: HashSet::new(),
+            integrity: HashMap::new(),
+            metas: HashSet::new(),
             inline_handlers: HashSet::new(),
             refused: HashSet::new(),
             blocked: Vec::new(),
@@ -976,48 +1121,136 @@ impl Page {
         p
     }
 
-    /// The document changed since styles were computed: restyle.
+    /// The document changed since styles were computed: bring them up to
+    /// date.
     pub fn note_dom_changes(&mut self) {
-        if self.doc.version == self.styled_version {
-            return;
-        }
-        let (structure, empties) = self.styled_structure;
-        if self.doc.structure != structure
-            || (self.doc.empties != empties && self.cascade.uses_empty())
-        {
-            self.style_dirty = true;
-        } else {
-            // only text changed: the styles still hold
-            self.styled_version = self.doc.version;
-            self.layout_dirty = true;
-        }
+        self.dom_dirty = self.doc.version != self.styled_version;
     }
 
-    /// May this page use `u` as a script, a style sheet or an image
-    /// ([`crate::cors::may_load`])? A refusal is reported once per URL.
-    fn may_load(&mut self, u: &Url) -> bool {
-        match crate::cors::may_load(&self.origin, u) {
-            Ok(()) => true,
-            Err(why) => {
-                if self.refused.len() < 1000 && self.refused.insert(u.to_string()) {
-                    self.blocked.push(why);
+    /// Are the styles out of date?
+    pub fn needs_style(&self) -> bool {
+        self.style_dirty || self.dom_dirty || self.sheets_dirty || self.styles.is_none()
+    }
+
+    /// May this page load `u`, as far as its origin ([`cors::may_load`])
+    /// and its policy go?
+    fn may_load(&mut self, u: &Url, what: Use) -> bool {
+        let ok = cors::may_load(&self.origin, u)
+            .and_then(|()| self.csp.allows(what, &self.origin, u, false));
+        self.noted(ok)
+    }
+
+    /// The same for the script or style sheet of element `n`.
+    fn may_load_for(&mut self, n: NodeId, u: &Url, what: Use) -> bool {
+        let ok = cors::may_load(&self.origin, u).and_then(|()| self.element_may(n, what, u, false));
+        self.noted(ok)
+    }
+
+    /// Does the page's policy let element `n` use `u`?
+    pub fn element_may(
+        &self,
+        n: NodeId,
+        what: Use,
+        u: &Url,
+        redirected: bool,
+    ) -> Result<(), String> {
+        let nonce = self.doc.attr(n, "nonce");
+        let by_parser = !self.inserted.contains(&n);
+        self.csp
+            .allows_element(what, &self.origin, u, redirected, nonce, by_parser)
+    }
+
+    /// Does it let element `n` have `text` as its script or style?
+    pub fn may_inline(&mut self, n: NodeId, what: Inline, text: &str) -> bool {
+        let ok = self
+            .csp
+            .allows_inline(what, text, self.doc.attr(n, "nonce"));
+        self.noted(ok)
+    }
+
+    /// Is it allowed? A refusal is reported once.
+    pub fn noted(&mut self, r: Result<(), String>) -> bool {
+        let Err(why) = r else { return true };
+        if self.refused.len() < 1000 && self.refused.insert(why.clone()) {
+            self.blocked.push(why);
+        }
+        false
+    }
+
+    /// `u` as the page loads it: over https where the policy asks for that,
+    /// and for images rather than not at all.
+    pub fn upgraded(&self, mut u: Url, what: Use) -> Url {
+        let image = what == Use::Image && self.origin.secure;
+        if (image || self.csp.upgrades()) && !u.is_potentially_trustworthy() {
+            cs_net::hsts::to_https(&mut u);
+        }
+        u
+    }
+
+    /// May the page use the response `r` to what it asked for?
+    fn accepts(&mut self, res: &Res, r: &cs_net::Response) -> Result<(), String> {
+        if !r.ok() {
+            return Ok(()); // nobody uses it
+        }
+        let (what, node) = match res {
+            Res::Script(n) => (Use::Script, Some(*n)),
+            Res::Sheet(i) => {
+                let s = self.sheets.get(*i);
+                let link = s.filter(|s| !s.is_import).and_then(|s| s.node);
+                (Use::Style, link)
+            }
+            Res::Preload(n) => (Use::Style, Some(*n)),
+            Res::Image(_) => (Use::Image, None),
+            Res::Font(_) => (Use::Font, None),
+            Res::Module(url, _) => {
+                if self.is_worker_script(url) {
+                    return match cors::same_origin(&self.origin, &r.url) || !r.redirected {
+                        true => Ok(()),
+                        false => Err(format!("it was redirected to {}", r.url)),
+                    };
                 }
-                false
+                if let Some(want) = self.integrity.get(url) {
+                    cors::integrity(want, r)?;
+                }
+                return self.csp.allows_import(&self.origin, &r.url, r.redirected);
+            }
+        };
+        // A redirect may have led somewhere this page may not load from
+        // (an https page's script ending on http): check the final URL.
+        cors::may_load(&self.origin, &r.url)?;
+        if r.redirected {
+            match node {
+                Some(n) => self.element_may(n, what, &r.url, true)?,
+                None => self.csp.allows(what, &self.origin, &r.url, true)?,
             }
         }
+        match res {
+            Res::Image(key) => return self.img_loads.arrived(&self.origin, key, r),
+            Res::Font(_) => return cors::font_response(&self.origin, r),
+            Res::Script(_) => cors::script_type(r)?,
+            _ => cors::style_type(r)?,
+        }
+        let attr = |k| node.and_then(|n| self.doc.attr(n, k));
+        cors::element_response(&self.origin, r, attr("crossorigin"), attr("integrity"))
     }
 
     /// Fetch a script for element `n` (counted in the load progress). A
     /// script the page may not load fails at once.
     pub fn fetch_script(&mut self, fetcher: &Fetcher, n: NodeId, url: Url) {
-        if !self.may_load(&url) {
+        let url = self.upgraded(url, Use::Script);
+        if !self.may_load_for(n, &url, Use::Script) {
             self.script_src
                 .insert(n, Err("blocked by the page's request policy".into()));
             return;
         }
         let mut r = Request::get(url);
         r.headers.set("Accept", "*/*");
+        let r = self.element_request(n, r);
         self.submit(fetcher, r, Res::Script(n));
+    }
+
+    fn element_request(&self, n: NodeId, r: Request) -> Request {
+        cors::element_request(&self.origin, r, self.doc.attr(n, "crossorigin"))
     }
 
     /// Fetch a module file for this page (counted in the load progress).
@@ -1025,11 +1258,16 @@ impl Page {
     /// the page's directory) fails at once; the reason is returned for
     /// the console.
     pub fn fetch_module(&mut self, fetcher: &Fetcher, url: String, kind: String) -> Option<String> {
-        let req = Url::parse(&url)
-            .map_err(|e| e.to_string())
-            .and_then(|u| crate::cors::module_request(&self.origin, &u, &kind));
+        let req = Url::parse(&url).map_err(|e| e.to_string()).and_then(|u| {
+            let u = self.upgraded(u, Use::Script);
+            if !self.is_worker_script(&url) {
+                self.csp.allows_import(&self.origin, &u, false)?;
+            }
+            cors::module_request(&self.origin, &u, &kind)
+        });
         match req {
-            Ok(r) => {
+            Ok(mut r) => {
+                r.with_cookies = self.module_cookies;
                 self.submit(fetcher, r, Res::Module(url, kind));
                 None
             }
@@ -1039,6 +1277,12 @@ impl Page {
                 Some(warn)
             }
         }
+    }
+
+    /// Is `url` the module that a worker runs? Whoever made the worker was
+    /// asked if it may, and its response brings the policy for the rest.
+    fn is_worker_script(&self, url: &str) -> bool {
+        self.worker_script.as_deref() == Some(url)
     }
 
     /// Change the document's address without loading anything
@@ -1080,8 +1324,7 @@ impl Page {
     }
 
     fn submit(&mut self, fetcher: &Fetcher, mut req: Request, res: Res) {
-        req.partition = Some(self.origin.partition());
-        req.first_party = Some(self.origin.first_party.clone());
+        self.origin.sign(&mut req);
         let id = fetcher.submit(req);
         self.reqs.insert(id, res);
         self.total += 1;
@@ -1132,16 +1375,33 @@ impl Page {
                 "base" if !self.base_set => {
                     if let Some(href) = self.doc.attr(n, "href") {
                         if let Ok(u) = self.base.join(href.trim()) {
-                            self.base = u;
+                            let ok = self.csp.allows(Use::Base, &self.origin, &u, false);
+                            let odd = matches!(u.scheme.as_str(), "data" | "javascript");
+                            if self.noted(ok) && !odd {
+                                self.base = u;
+                            }
                         }
                         self.base_set = true;
+                    }
+                }
+                "meta" if !self.metas.contains(&n) => {
+                    let of = |k| self.doc.attr(n, k).unwrap_or("").trim();
+                    let policy = of("http-equiv").eq_ignore_ascii_case("content-security-policy");
+                    let head = self.doc.parent(n).is_some_and(|p| self.doc.is(p, "head"));
+                    if policy && head {
+                        self.csp.add_meta(of("content"));
+                        self.csp_changed = true;
+                        self.metas.insert(n);
                     }
                 }
                 "style" => {
                     if self.doc.ancestors(n).any(|a| self.doc.is(a, "svg")) {
                         continue;
                     }
-                    let css = self.doc.text_content(n);
+                    let mut css = self.doc.text_content(n);
+                    if !self.may_inline(n, Inline::Style, &css) {
+                        css.clear();
+                    }
                     let media = self.doc.attr(n, "media").map(str::to_string);
                     seen.insert(n);
                     match self
@@ -1192,7 +1452,8 @@ impl Page {
                     let Ok(u) = self.base.join(href.trim()) else {
                         continue;
                     };
-                    if !self.may_load(&u) {
+                    let u = self.upgraded(u, Use::Style);
+                    if !self.may_load_for(n, &u, Use::Style) {
                         if self.linked.len() < MAX_SHEETS && self.linked.insert(n) {
                             self.link_events.push((n, false));
                         }
@@ -1228,7 +1489,8 @@ impl Page {
                                 disabled: false,
                             });
                             let i = self.sheets.len() - 1;
-                            self.submit(fetcher, css_request(u), Res::Sheet(i));
+                            let r = self.element_request(n, css_request(u));
+                            self.submit(fetcher, r, Res::Sheet(i));
                             changed = true;
                         }
                     }
@@ -1277,8 +1539,10 @@ impl Page {
         if !style || self.linked.len() >= MAX_SHEETS || !self.linked.insert(n) {
             return;
         }
-        if self.may_load(&u) {
-            self.submit(fetcher, css_request(u), Res::Preload(n));
+        let u = self.upgraded(u, Use::Style);
+        if self.may_load_for(n, &u, Use::Style) {
+            let r = self.element_request(n, css_request(u));
+            self.submit(fetcher, r, Res::Preload(n));
         } else {
             self.link_events.push((n, false));
         }
@@ -1286,6 +1550,7 @@ impl Page {
 
     fn want_image(&mut self, n: NodeId, src: &str, density: f32, fetcher: &Fetcher) {
         let Ok(u) = self.base.join(src) else { return };
+        let u = self.upgraded(u, Use::Image);
         let key = self.image_key(n, &u);
         if self
             .img_nodes
@@ -1296,9 +1561,9 @@ impl Page {
         }
         self.img_nodes.insert(n, (key.clone(), density));
         self.img_loads.wait(n);
-        self.layout_dirty = true;
+        self.lay_out_again(n);
         if !self.images.contains_key(&key) {
-            if self.images.len() >= MAX_IMAGES || !self.may_load(&u) {
+            if self.images.len() >= MAX_IMAGES || !self.may_load(&u, Use::Image) {
                 self.images.insert(key, Img::Failed);
                 return;
             }
@@ -1316,9 +1581,13 @@ impl Page {
             self.bg_urls.insert(raw.to_string(), String::new());
             return;
         };
+        let u = self.upgraded(u, Use::Image);
         let key = u.to_string();
         self.bg_urls.insert(raw.to_string(), key.clone());
-        if !self.images.contains_key(&key) && self.images.len() < MAX_IMAGES && self.may_load(&u) {
+        if !self.images.contains_key(&key)
+            && self.images.len() < MAX_IMAGES
+            && self.may_load(&u, Use::Image)
+        {
             self.images.insert(key.clone(), Img::Pending);
             self.submit(fetcher, image_request(u), Res::Image(key));
         }
@@ -1355,7 +1624,8 @@ impl Page {
             if self.sheets.len() >= MAX_SHEETS {
                 break;
             }
-            if !self.may_load(&u) {
+            let u = self.upgraded(u, Use::Style);
+            if !self.may_load(&u, Use::Style) {
                 continue;
             }
             let media = (!media.trim().is_empty()).then_some(media);
@@ -1410,29 +1680,15 @@ impl Page {
         fetcher: &Fetcher,
         decoder: &Decoder,
     ) -> Option<String> {
+        if let Some(Res::Module(..)) = self.reqs.get(&id) {
+            return self.on_module((id, result));
+        }
         let res = self.reqs.remove(&id)?;
         self.done += 1;
-        // A redirect may have led somewhere this page may not load from
-        // (an https page's script ending on http): check the final URL.
-        let result = match result {
-            Ok(r) if matches!(res, Res::Script(_) | Res::Sheet(_) | Res::Image(_)) => {
-                let ok = crate::cors::may_load(&self.origin, &r.url).and_then(|()| match &res {
-                    Res::Image(key) => self.img_loads.arrived(&self.origin, key, &r),
-                    _ => Ok(()),
-                });
-                match ok {
-                    Ok(()) => Ok(r),
-                    Err(why) => Err(cs_net::http::NetError::new(
-                        cs_net::http::ErrorKind::Protocol,
-                        why,
-                    )),
-                }
-            }
-            Ok(r) if matches!(res, Res::Font(_)) => crate::cors::font_response(&self.origin, &r)
-                .map(|()| r)
-                .map_err(|why| cs_net::http::NetError::new(cs_net::http::ErrorKind::Protocol, why)),
-            other => other,
-        };
+        let result = result.and_then(|r| {
+            let refuse = |why| cs_net::NetError::new(cs_net::http::ErrorKind::Blocked, why);
+            self.accepts(&res, &r).map(|()| r).map_err(refuse)
+        });
         let mut warn = match &result {
             Ok(r) if !r.ok() => Some(format!(
                 "Failed to load resource: the server responded with a status of {} ({}) {}",
@@ -1465,16 +1721,7 @@ impl Page {
                 };
                 self.script_src.insert(n, r);
             }
-            Res::Module(url, kind) => {
-                let r = match result {
-                    Ok(resp) => crate::cors::module_response(&self.origin, &resp, &kind),
-                    Err(e) => Err(e.message),
-                };
-                if let (Err(why), None) = (&r, &warn) {
-                    warn = Some(format!("Failed to load module script {url}: {why}"));
-                }
-                self.module_src.push((url, kind, r));
-            }
+            Res::Module(..) => {} // see on_module
             Res::Sheet(i) => {
                 let css = match result {
                     Ok(r) if r.ok() => Some(cs_net::charset::decode(
@@ -1522,8 +1769,8 @@ impl Page {
                             Img::Failed
                         }
                     };
+                    self.image_changed(&url);
                     self.images.insert(url, entry);
-                    self.layout_dirty = true;
                 }
                 Ok(r) if r.ok() && !r.body.is_empty() => {
                     let did =
@@ -1533,11 +1780,34 @@ impl Page {
                     self.total += 1;
                 }
                 _ => {
+                    self.image_changed(&url);
                     self.images.insert(url, Img::Failed);
-                    self.layout_dirty = true;
                 }
             },
         }
+        warn
+    }
+
+    /// Handle a finished request for a module file, like [`Page::on_fetch`].
+    pub fn on_module(&mut self, (id, result): FetchResult) -> Option<String> {
+        let Some(Res::Module(url, kind)) = self.reqs.remove(&id) else {
+            return None;
+        };
+        self.done += 1;
+        let res = Res::Module(url.clone(), kind.clone());
+        let r = result.map_err(|e| e.message).and_then(|resp| {
+            self.accepts(&res, &resp)?;
+            let text = cors::module_response(&self.origin, &resp, &kind)?;
+            if self.is_worker_script(&url) && resp.url.scheme.starts_with("http") {
+                self.csp = Csp::from_headers(&resp.headers);
+                self.origin.space = resp.space;
+            }
+            let moved = resp.redirected.then(|| resp.url.to_string());
+            Ok((text, moved.unwrap_or_else(|| url.clone())))
+        });
+        let warn = r.as_ref().err();
+        let warn = warn.map(|why| format!("Failed to load module script {url}: {why}"));
+        self.module_src.push((url, kind, r));
         warn
     }
 
@@ -1588,9 +1858,15 @@ impl Page {
                 Some(format!("Cannot decode image ({e}): {url}")),
             ),
         };
+        self.image_changed(&url);
         self.images.insert(url, entry);
-        self.layout_dirty = true;
         warn
+    }
+
+    /// Is the page laid out with every font it asked for?
+    pub fn fonts_settled(&self) -> bool {
+        let clean = !self.needs_style() && !self.needs_layout();
+        self.rendered && clean && !self.fonts.loading()
     }
 
     /// Fetch the web fonts that the last layout lacked.
@@ -1602,9 +1878,11 @@ impl Page {
     }
 
     fn fetch_font(&mut self, url: &str, fetcher: &Fetcher) -> bool {
-        let req = Url::parse(url)
-            .map_err(|e| e.to_string())
-            .and_then(|u| crate::cors::font_request(&self.origin, &u));
+        let req = Url::parse(url).map_err(|e| e.to_string()).and_then(|u| {
+            let u = self.upgraded(u, Use::Font);
+            self.csp.allows(Use::Font, &self.origin, &u, false)?;
+            cors::font_request(&self.origin, &u)
+        });
         match req {
             Ok(r) => self.submit(fetcher, r, Res::Font(url.to_string())),
             Err(why) => {
@@ -1752,18 +2030,79 @@ impl Page {
 
     /// Recompute styles; queues background images.
     pub fn restyle(&mut self, state: &ElementState, media: &MediaContext, fetcher: &Fetcher) {
+        let mut all = self.style_dirty || self.sheets_dirty;
         if self.sheets_dirty {
             self.rebuild_cascade(media);
             self.sheets_dirty = false;
         }
         self.styled_version = self.doc.version;
-        self.styled_structure = (self.doc.structure, self.doc.empties);
         if self.fonts.take_changed() {
             self.cascade.fonts_changed();
+            self.layout_dirty = true;
+            all = true;
         }
+        let changes = self.doc.take_changes();
+        self.style_dirty = false;
+        self.dom_dirty = false;
         let styling = webfont::Styling::new(self.fonts.current());
-        let mut styles = self.cascade.compute(&self.doc, media, state);
+        let updated = self
+            .styles
+            .as_mut()
+            .filter(|_| !all)
+            .and_then(|s| self.cascade.update(&self.doc, media, state, s, &changes));
+        if let Some(u) = updated {
+            drop(styling);
+            let boxes = !u.changed.is_empty();
+            self.stale_after(&changes, u.changed, true);
+            if boxes {
+                self.want_backgrounds(fetcher);
+            }
+            return;
+        }
+        let styles = self.cascade.compute(&self.doc, media, state);
         drop(styling);
+        let old = self.styles.replace(styles);
+        match (old, &self.styles) {
+            (Some(old), Some(new)) if !self.layout_dirty => {
+                self.stale_after(&changes, stale::differing(&old, new), false);
+            }
+            _ => self.layout_dirty = true,
+        }
+        self.want_backgrounds(fetcher);
+    }
+
+    /// The styles of `changed` are not what the layout was made with.
+    fn stale_after(&mut self, changes: &Changes, mut changed: HashSet<NodeId>, known: bool) {
+        let Some(styles) = &self.styles else { return };
+        if stale::add_changes(&self.doc, styles, changes, known, &mut changed) {
+            self.stale |= !changed.is_empty();
+            self.changed.extend(changed);
+        } else {
+            self.layout_dirty = true;
+        }
+    }
+
+    /// Lay out the element `n` again: its content is not what it was.
+    pub(crate) fn lay_out_again(&mut self, n: NodeId) {
+        self.stale = true;
+        self.changed.insert(n);
+    }
+
+    /// Lay out again the elements that show the image `url`.
+    fn image_changed(&mut self, url: &str) {
+        let with = |(n, (u, _)): (&NodeId, &(String, f32))| (u == url).then_some(*n);
+        self.changed.extend(self.img_nodes.iter().filter_map(with));
+        self.stale = true;
+    }
+
+    /// Is the layout out of date?
+    pub fn needs_layout(&self) -> bool {
+        self.layout_dirty || self.stale
+    }
+
+    /// Fetch the background images of the styles.
+    fn want_backgrounds(&mut self, fetcher: &Fetcher) {
+        let Some(styles) = &self.styles else { return };
         let mut bgs: Vec<String> = Vec::new();
         for s in styles
             .styles
@@ -1781,18 +2120,17 @@ impl Page {
         for u in bgs {
             self.want_background(&u, fetcher);
         }
-        if let Some(w) = self.text_cell {
-            crate::textruns::space_table_cells(&mut styles, w);
-        }
-        self.styles = Some(styles);
-        self.style_dirty = false;
-        self.layout_dirty = true;
     }
 
     /// `fonts` are the system's (so in `paint`): the page adds its own.
     pub fn relayout(&mut self, fonts: &Arc<FontDb>, vw: f32, vh: f32) {
         let fonts = self.fonts.db(fonts);
         let Some(styles) = &self.styles else { return };
+        let mut spaced = None;
+        if let Some(w) = self.text_cell {
+            crate::textruns::space_table_cells(spaced.insert(styles.clone()), w);
+        }
+        let styles = spaced.as_ref().unwrap_or(styles);
         let images = &self.images;
         let nodes = &self.img_nodes;
         let state = |n: NodeId| -> ImageState {
@@ -1807,10 +2145,21 @@ impl Page {
                 None => ImageState::Broken,
             }
         };
-        self.layout = cs_layout::layout(&self.doc, styles, &fonts, &state, vw, vh);
+        let same_fonts = self
+            .layout_fonts
+            .as_ref()
+            .is_some_and(|f| Arc::ptr_eq(f, &fonts));
+        let old = match same_fonts && !self.layout_dirty {
+            true => std::mem::replace(&mut self.layout, LayoutResult::empty()),
+            false => LayoutResult::empty(),
+        };
+        let changed = std::mem::take(&mut self.changed);
+        self.layout = cs_layout::relayout(old, &changed, &self.doc, styles, &fonts, &state, vw, vh);
+        self.layout_fonts = Some(fonts);
+        self.stale = false;
         self.layout.apply_scroll(&mut self.scroll_offsets);
         self.moves += 1;
-        self.geometry = None;
+        self.geometry_read = false;
         self.layout_dirty = false;
         self.paint_dirty = true;
         self.clamp_scroll(vw, vh);
@@ -1847,6 +2196,7 @@ impl Page {
             if !self.cascade.set_container_sizes(sizes) {
                 return;
             }
+            self.style_dirty = true;
             self.restyle(state, media, fetcher);
             self.relayout(fonts, vw, vh);
         }
@@ -1876,7 +2226,7 @@ impl Page {
         self.scroll_offsets.insert(n, to);
         self.layout.apply_scroll(&mut self.scroll_offsets);
         self.moves += 1;
-        self.geometry = None;
+        self.geometry_read = false;
         self.paint_dirty = true;
         if !self.scrolled_elements.contains(&n) && self.scrolled_elements.len() < 1024 {
             self.scrolled_elements.push(n);
@@ -1886,11 +2236,10 @@ impl Page {
 
     /// The fragments by element, and the layout they are in.
     pub fn geometry(&mut self) -> (&Geometry, &LayoutResult) {
-        let layout = &self.layout;
-        (
-            self.geometry.get_or_insert_with(|| Geometry::new(layout)),
-            layout,
-        )
+        if !std::mem::replace(&mut self.geometry_read, true) {
+            self.geometry.read(&self.layout);
+        }
+        (&self.geometry, &self.layout)
     }
 
     pub fn max_scroll(&self, vw: f32, vh: f32) -> (f32, f32) {

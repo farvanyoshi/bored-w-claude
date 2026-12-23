@@ -102,11 +102,13 @@ pub fn safe_name(suggested: &str) -> String {
     name
 }
 
-/// The name to save a response under.
-pub fn name_for(r: &Response) -> String {
+/// The name to save a response under: the server's, else the one a page
+/// suggested, else the URL's.
+pub fn name_for(r: &Response, suggested: &str) -> String {
     let given = r.headers.get("content-disposition");
     let given = given.and_then(disposition_name).filter(|n| !n.is_empty());
-    safe_name(&given.unwrap_or_else(|| r.url.file_name()))
+    let page = (!suggested.is_empty()).then(|| suggested.to_string());
+    safe_name(&given.or(page).unwrap_or_else(|| r.url.file_name()))
 }
 
 /// Write `body` to a new file `name` in `dir` (`1-name`, `2-name`, ... if
@@ -155,6 +157,7 @@ mod tests {
             headers,
             body: Vec::new(),
             redirected: false,
+            space: crate::Space::Public,
         }
     }
 
@@ -183,7 +186,7 @@ mod tests {
 
     #[test]
     fn the_server_may_name_the_file() {
-        let name = |d| name_for(&response("https://a.example/get%2Fx?id=1", Some(d)));
+        let name = |d| name_for(&response("https://a.example/get%2Fx?id=1", Some(d)), "");
         assert_eq!(
             name("attachment; filename=\"a \\\"b\\\".txt\""),
             "a _b_.txt"
@@ -196,6 +199,11 @@ mod tests {
         assert_eq!(name("attachment; filename=\"/etc/passwd\""), "passwd");
         assert_eq!(name("attachment; filename*=UTF-8''..%2F..%2F.ssh%2Fx"), "x");
         assert_eq!(name("attachment"), "x");
+        // a page may only suggest one
+        let r = response("https://a.example/x", Some("attachment; filename=a"));
+        assert_eq!(name_for(&r, "../b"), "a");
+        let r = response("https://a.example/x", None);
+        assert_eq!(name_for(&r, "../b"), "b");
         for (d, want) in [
             (None, false),
             (Some("inline; filename=a"), false),

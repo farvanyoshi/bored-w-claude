@@ -9,13 +9,16 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::ast::FnKind;
 use crate::builtins::proxy::is_private;
 use crate::bytecode::{Code, Op};
 use crate::conv::f64_to_int32;
 use crate::object::*;
+use crate::props_map::Seen;
 use crate::value::*;
 
 pub type JsResult = Result<Value, Value>;
@@ -384,10 +387,15 @@ pub struct Vm {
     /// Instruction budget and deadline for the current task.
     pub budget: Option<u64>,
     pub deadline: Option<Instant>,
+    /// Set from another thread: the running script ends as at its deadline.
+    pub interrupt: Option<Arc<AtomicBool>>,
     /// The longest string scripts may build, in code units:
     /// [`MAX_STRING_LEN`] unless the embedder lowers it.
     pub max_string_len: usize,
     pub terminating: bool,
+    /// Set where strings may not become code (`eval`, `Function`): what the
+    /// `EvalError` says.
+    pub no_eval: Option<String>,
     /// Array.prototype or Object.prototype has had an index key defined: the
     /// array fast paths (which ignore the prototype chain) are off.
     pub proto_indexed: bool,
@@ -513,8 +521,10 @@ impl Vm {
             host: Host::default(),
             budget: None,
             deadline: None,
+            interrupt: None,
             max_string_len: MAX_STRING_LEN,
             terminating: false,
+            no_eval: None,
             proto_indexed: false,
             over_memory: None,
             would_exceed: None,
@@ -839,6 +849,55 @@ impl Vm {
             Value::Num(n) => PropKey::Str(JsStr::new(&crate::numfmt::to_js_string(*n))),
             _ => PropKey::Str(JsStr::empty()),
         }
+    }
+
+    /// `o.name` in bytecode, `name` being constant `c`: at once if `o` is
+    /// a plain object with the same keys as the one before it here.
+    #[inline]
+    fn get_at(&mut self, o: &Value, code: &Code, c: u32) -> JsResult {
+        let k = Self::const_key(code, c);
+        if let Value::Obj(r) = o {
+            let obj = self.heap.get(*r);
+            if matches!(obj.kind, Kind::Ordinary) && !obj.lazy {
+                match obj.props.seen(&code.sites[c as usize], &k) {
+                    Seen::At(i) => {
+                        if let Slot::Data(v) = &obj.props.at(i).slot {
+                            return Ok(v.clone());
+                        }
+                    }
+                    Seen::Absent => {
+                        return match obj.proto {
+                            Some(p) => self.get_prop(p, &k, o),
+                            None => Ok(Value::Undefined),
+                        }
+                    }
+                    Seen::Unknown => {}
+                }
+            }
+        }
+        self.get(o, &k)
+    }
+
+    /// `o.name = v` likewise, if `o` has a writable `name` of its own;
+    /// false when it is not done.
+    #[inline]
+    fn set_at(&mut self, o: &Value, code: &Code, c: u32, v: &Value) -> bool {
+        let (Value::Obj(r), k) = (o, Self::const_key(code, c)) else {
+            return false;
+        };
+        let obj = self.heap.get_mut(*r);
+        if !matches!(obj.kind, Kind::Ordinary) || obj.lazy {
+            return false;
+        }
+        let Seen::At(i) = obj.props.seen(&code.sites[c as usize], &k) else {
+            return false;
+        };
+        let p = obj.props.at_mut(i);
+        let plain = p.writable() && matches!(p.slot, Slot::Data(_));
+        if plain {
+            p.slot = Slot::Data(v.clone());
+        }
+        plain
     }
 
     fn const_str(code: &Code, c: u32) -> JsStr {
@@ -2009,21 +2068,21 @@ impl Vm {
                     }
                     Op::GetProp(c) => {
                         let o = pop!();
-                        let k = Self::const_key(&code, c);
-                        let v = tri!(self.get(&o, &k));
+                        let v = tri!(self.get_at(&o, &code, c));
                         self.stack.push(v);
                     }
                     Op::GetPropKeep(c) => {
                         let o = top!().clone();
-                        let k = Self::const_key(&code, c);
-                        let v = tri!(self.get(&o, &k));
+                        let v = tri!(self.get_at(&o, &code, c));
                         self.stack.push(v);
                     }
                     Op::SetProp(c) => {
                         let v = pop!();
                         let o = pop!();
-                        let k = Self::const_key(&code, c);
-                        tri!(self.put(&o, k, v.clone(), code.strict));
+                        if !self.set_at(&o, &code, c, &v) {
+                            let k = Self::const_key(&code, c);
+                            tri!(self.put(&o, k, v.clone(), code.strict));
+                        }
                         self.stack.push(v);
                     }
                     Op::GetElem => {
@@ -3210,6 +3269,12 @@ impl Vm {
     }
 
     fn check_limits(&mut self) -> Result<(), Value> {
+        if let Some(stop) = &self.interrupt {
+            if stop.load(Ordering::Relaxed) {
+                self.terminating = true;
+                return self.throw(ErrKind::Range, "Script was stopped");
+            }
+        }
         if let Some(d) = self.deadline {
             if Instant::now() > d {
                 self.terminating = true;
@@ -3715,6 +3780,14 @@ impl Vm {
         self.run_code(code)
     }
 
+    /// Throw where strings may not become code (HostEnsureCanCompileStrings).
+    pub(crate) fn may_eval(&mut self) -> Result<(), Value> {
+        match self.no_eval.clone() {
+            Some(why) => self.throw(ErrKind::Eval, why),
+            None => Ok(()),
+        }
+    }
+
     /// Direct eval of `arg` from frame `fi`: push a frame running the
     /// code in the caller's environment, with its `this`, function and
     /// `new.target` (`None`), or return a non-string `arg` as it is.
@@ -3727,6 +3800,7 @@ impl Vm {
         let Value::Str(s) = arg else {
             return Ok(Some(arg));
         };
+        self.may_eval()?;
         let src = s.to_rust();
         let prog = match crate::parser::parse_eval(&src, &site.opts) {
             Ok(p) => p,
@@ -3773,6 +3847,7 @@ impl Vm {
 
     /// Indirect eval: `src` as eval code in the global scope.
     pub fn indirect_eval(&mut self, src: &str) -> JsResult {
+        self.may_eval()?;
         let site = crate::compiler::EvalSite::global();
         let prog = match crate::parser::parse_eval(src, &site.opts) {
             Ok(p) => p,
@@ -3831,8 +3906,25 @@ impl Vm {
 
     /// Run all pending microtasks.
     pub fn run_jobs(&mut self) {
+        self.run_jobs_until(None);
+    }
+
+    /// Run pending microtasks. With a limit, each may take the `Duration`,
+    /// and none starts after the `Instant` or after one was terminated: the
+    /// rest stay queued, unless memory ran out.
+    pub fn run_jobs_until(&mut self, limit: Option<(Instant, Duration)>) {
         let mut guard = 0u64;
-        while let Some(job) = self.jobs.pop_front() {
+        while !self.jobs.is_empty() {
+            if let Some((until, each)) = limit {
+                let now = Instant::now();
+                if now > until {
+                    return;
+                }
+                self.deadline = Some(now + each);
+            }
+            let Some(job) = self.jobs.pop_front() else {
+                return;
+            };
             guard += 1;
             if guard > 10_000_000 {
                 break;
@@ -3888,7 +3980,9 @@ impl Vm {
             self.temp_roots.truncate(mark);
             if let Err(e) = r {
                 if self.terminating {
-                    self.jobs.clear();
+                    if limit.is_none() || self.error_text(&e).contains("Out of memory") {
+                        self.jobs.clear();
+                    }
                     return;
                 }
                 let msg = self.error_text(&e);

@@ -238,11 +238,23 @@ parent.postMessage('to another', 'https://example.com');
     assert_eq!(h.frame(&[0], "localStorage.length"), "0");
     h.frame(&[0], "localStorage.k = 'framed'");
     assert_eq!(h.js("localStorage.k"), "top");
+    // (databases too)
+    let list = "dbs = 0; indexedDB.databases().then((l) => { dbs = l.map((d) => d.name).join() + '.'; }); 0";
+    h.frame(
+        &[0],
+        "indexedDB.open('framed').onsuccess = () => { made = 1; }; 0",
+    );
+    h.wait_frame(&[0], "typeof made", "number");
+    h.frame(&[0], list);
+    h.wait_frame(&[0], "dbs", "framed.");
     let mut tab = h.open_tab(&format!("{b}/own"));
     assert_eq!(
         h.js_in(&mut tab, "localStorage.length + ',' + document.cookie"),
         "0,"
     );
+    h.js_in(&mut tab, list);
+    h.pump();
+    assert_eq!(h.js_in(&mut tab, "dbs"), ".");
 }
 
 /// Frames of the page's own site share its cookies and storage.
@@ -533,7 +545,17 @@ onscroll = () => { y = scrollY; }; onclick = (e) => { at = e.clientX + ',' + e.c
     h.key(Key::Enter);
     h.wait_frame(&[0], "location.hash", "#there");
     // the wheel scrolls the frame, then the page around it
-    let wheel = |h: &mut H, dy| h.mouse(MouseKind::Wheel { dx: 0, dy }, 100.0, 100.0, 0);
+    let wheel = |h: &mut H, dy: i32| {
+        h.mouse(
+            MouseKind::Wheel {
+                dx: 0.0,
+                dy: dy as f32 * 100.0,
+            },
+            100.0,
+            100.0,
+            0,
+        )
+    };
     wheel(&mut h, 2);
     assert_eq!(h.frame(&[0], "scrollY + ',' + y"), "200,200");
     assert_eq!(h.js("scrollY"), "0");
@@ -844,6 +866,8 @@ fn quiet_frames_let_the_browser_sleep() {
 /// fill the memory or hold up the tab.
 #[test]
 fn floods_of_messages_end() {
+    // (30,000 clones take a while when every allocation may collect)
+    crate::js::set_task_budget(Duration::from_secs(60));
     let mut h = H::open(&[(
         "index.html",
         r#"<script>n = 0; onmessage = (e) => { n++; e.source.postMessage(1, '*'); };</script>
@@ -854,7 +878,10 @@ fn floods_of_messages_end() {
     h.pump();
     assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     h.wait_js("n > 5", "true");
+    // (10,000 messages under KELP_GC_STRESS on a busy machine)
+    crate::js::set_task_budget(Duration::from_secs(60));
     h.js("sent = 0; try { for (; sent < 30000; sent++) frames[1].postMessage(sent, '*'); } catch (e) { why = e.name; }");
+    crate::js::set_task_budget(crate::js::TASK_BUDGET);
     assert_eq!(h.js("why + (sent <= 10000)"), "QuotaExceededErrortrue");
     h.wait_frame(&[1], "m > 5000", "true");
     h.run_for(Duration::from_millis(100));
@@ -898,4 +925,39 @@ fn attachments_in_frames() {
     );
     assert_eq!(h.frame(&[1], "stays"), "1");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Blending and filters on a frame's root stop at the edges of the frame.
+#[test]
+fn effects_stay_in_their_frame() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<body style="margin:0;background:#ff0"><style>iframe { position:absolute; top:50px; width:100px; height:100px; border:0 }</style>
+<iframe style="left:0" srcdoc="<html style='filter:invert(1)'><body style='margin:0;background:#f00'>"></iframe>
+<iframe style="left:200px" srcdoc="<body style='margin:0'><div style='height:50px;background:#0ff;mix-blend-mode:multiply'>"></iframe>"#,
+    )]);
+    h.wait("both frames", |h| h.core.borrow().is_settled());
+    assert_eq!(h.pixel(50, 20), [255, 255, 0]);
+    assert_eq!(h.pixel(150, 100), [255, 255, 0]);
+    // not multiplied with the page's yellow
+    assert_eq!(h.pixel(250, 75), [0, 255, 255]);
+    assert_eq!(h.pixel(250, 125), [255, 255, 0]);
+}
+
+/// `srcdoc` and XHTML documents need no doctype for the standard layout.
+#[test]
+fn standards_mode_without_a_doctype() {
+    let probe = "<div id=t style='width:50'></div><script></script>";
+    let mut h = H::open(&[
+        (
+            "index.html",
+            &format!("<!doctype html><iframe srcdoc=\"{probe}\"></iframe><iframe src=old.html></iframe><iframe src=new.xhtml></iframe>"),
+        ),
+        ("old.html", probe),
+        ("new.xhtml", probe),
+    ]);
+    // a length without a unit is a quirk
+    for (i, quirk) in [(0, "false"), (1, "true"), (2, "false")] {
+        h.wait_frame(&[i], "t.offsetWidth === 50", quirk);
+    }
 }

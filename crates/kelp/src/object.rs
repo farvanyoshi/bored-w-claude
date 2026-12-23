@@ -10,7 +10,8 @@ use std::any::Any;
 use std::rc::Rc;
 
 use crate::bytecode::Code;
-use crate::value::{JsStr, ObjRef, PropKey, Sym, Value};
+pub use crate::props_map::PropMap;
+use crate::value::{JsStr, ObjRef, Sym, Value};
 use crate::vm::{NativeFn, SavedFrame};
 
 pub const WRITABLE: u8 = 1;
@@ -48,96 +49,6 @@ impl Prop {
     }
     pub fn configurable(&self) -> bool {
         self.flags & CONFIGURABLE != 0
-    }
-}
-
-/// Insertion-ordered property storage.
-#[derive(Default, Debug)]
-pub struct PropMap {
-    keys: Vec<PropKey>,
-    vals: Vec<Prop>,
-    index: Option<FxHashMap<PropKey, u32>>,
-}
-
-const INDEX_AT: usize = 12;
-
-impl PropMap {
-    pub fn len(&self) -> usize {
-        self.keys.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
-    }
-    fn find(&self, k: &PropKey) -> Option<usize> {
-        match &self.index {
-            Some(ix) => ix.get(k).map(|i| *i as usize),
-            None => self.keys.iter().position(|x| x == k),
-        }
-    }
-    pub fn get(&self, k: &PropKey) -> Option<&Prop> {
-        self.find(k).map(|i| &self.vals[i])
-    }
-    pub fn position(&self, k: &PropKey) -> Option<usize> {
-        self.find(k)
-    }
-    pub fn key_at(&self, i: usize) -> Option<&PropKey> {
-        self.keys.get(i)
-    }
-    pub fn at_mut(&mut self, i: usize) -> &mut Prop {
-        &mut self.vals[i]
-    }
-    pub fn at(&self, i: usize) -> &Prop {
-        &self.vals[i]
-    }
-    pub fn get_mut(&mut self, k: &PropKey) -> Option<&mut Prop> {
-        self.find(k).map(move |i| &mut self.vals[i])
-    }
-    pub fn contains(&self, k: &PropKey) -> bool {
-        self.find(k).is_some()
-    }
-    pub fn insert(&mut self, k: PropKey, p: Prop) {
-        if let Some(i) = self.find(&k) {
-            self.vals[i] = p;
-            return;
-        }
-        if let Some(ix) = &mut self.index {
-            ix.insert(k.clone(), self.keys.len() as u32);
-        } else if self.keys.len() + 1 >= INDEX_AT {
-            let mut ix: FxHashMap<PropKey, u32> = self
-                .keys
-                .iter()
-                .enumerate()
-                .map(|(i, k)| (k.clone(), i as u32))
-                .collect();
-            ix.insert(k.clone(), self.keys.len() as u32);
-            self.index = Some(ix);
-        }
-        self.keys.push(k);
-        self.vals.push(p);
-    }
-    pub fn remove(&mut self, k: &PropKey) -> Option<Prop> {
-        let i = self.find(k)?;
-        self.keys.remove(i);
-        let p = self.vals.remove(i);
-        if self.index.is_some() {
-            self.index = Some(
-                self.keys
-                    .iter()
-                    .enumerate()
-                    .map(|(i, k)| (k.clone(), i as u32))
-                    .collect(),
-            );
-        }
-        Some(p)
-    }
-    pub fn iter(&self) -> impl Iterator<Item = (&PropKey, &Prop)> {
-        self.keys.iter().zip(self.vals.iter())
-    }
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&PropKey, &mut Prop)> {
-        self.keys.iter().zip(self.vals.iter_mut())
-    }
-    pub fn keys(&self) -> &[PropKey] {
-        &self.keys
     }
 }
 

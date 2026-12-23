@@ -14,9 +14,12 @@
 (function (N, G) {
   "use strict";
 
+  const builtins = Object.getOwnPropertyNames(G);
   const I = Symbol("internal");
   const LISTENERS = Symbol("listeners");
   const HANDLERS = Symbol("handlers");
+  // what a target outside the tree bubbles to
+  const PARENT = Symbol("parent");
   const COMPILED = Symbol("compiled");
   const CACHE = Symbol("cache");
   const hidden = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true });
@@ -65,7 +68,29 @@
       return "<error>";
     }
   };
-  const reportError = (e) => N.log("error", "Uncaught " + errorText(e));
+  // An error nobody caught (`init` is for its ErrorEvent): `error` fires at
+  // the global object, and unless a handler prevents it, it goes on to a
+  // worker's owner or the console. An error in such a handler doesn't get
+  // another `error` event.
+  let unhandled = null, reporting = false;
+  const raise = (init, text) => {
+    if (!reporting) {
+      reporting = true;
+      try {
+        if (!fire(G, new ErrorEvent("error", init))) return;
+      } finally {
+        reporting = false;
+      }
+    }
+    if (unhandled) unhandled(init);
+    else N.log("error", text());
+  };
+  const reportError = (e) => {
+    const stack = e && typeof e === "object" && typeof e.stack === "string" ? e.stack : "";
+    const at = /(?:\(| at )([^\s()]+?):(\d+)(?::(\d+))?\)?$/m.exec(stack) || ["", "", 0, 0];
+    const text = "Uncaught " + errorText(e);
+    raise({ message: text.split("\n    at ")[0], filename: at[1], lineno: +at[2], colno: +(at[3] || 0), error: e, cancelable: true }, () => text);
+  };
 
   // ---------------------------------------------------------- events
 
@@ -451,6 +476,7 @@
   // events on a document element reach window unless they're `load`
   function parentTarget(t, ev) {
     if (t === G) return null;
+    if (t[PARENT] !== undefined) return t[PARENT];
     if (isNode(t)) {
       const p = N.parent(t);
       if (p) return p;
@@ -497,8 +523,11 @@
       if (h) {
         let r;
         try {
-          r = h.call(node, ev);
+          // window.onerror gets five arguments, and `true` means handled
+          if (node === G && ev instanceof ErrorEvent && s.type === "error") r = h.call(node, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) !== true;
+          else r = h.call(node, ev);
         } catch (e) {
+          s.threw = true;
           reportError(e);
         }
         if (r === false && s.type !== "mouseover") ev.preventDefault();
@@ -515,7 +544,8 @@
         if (typeof l.cb === "function") l.cb.call(node, ev);
         else if (l.cb && typeof l.cb.handleEvent === "function") l.cb.handleEvent(ev);
       } catch (e) {
-        reportError(e);
+        s.threw = true;
+          reportError(e);
       }
       s.passive = false;
       if (s.stopNow) break;
@@ -548,7 +578,7 @@
     if (c && c.src === src) return c.fn;
     let fn = null;
     try {
-      fn = Function("event", src);
+      fn = N.handler(src);
     } catch (e) {
       reportError(e);
     }
@@ -880,10 +910,7 @@
     get height() { return this[I].height; }
   }
 
-  const isRootScroller = (el) => {
-    const d = N.document();
-    return el === d.documentElement || el === d.body;
-  };
+  const isRootScroller = N.isRootScroller;
 
   // ---------------------------------------------------------- tokens, style, dataset
 
@@ -1493,16 +1520,12 @@
       const y = alignEnd ? b[1] + b[3] - vp[1] : center ? b[1] + b[3] / 2 - vp[1] / 2 : b[1];
       N.scrollTo(vp[3], y);
     }
-    scroll(x, y) { this.scrollTo(x, y); }
-    scrollTo(x, y) {
-      if (isRootScroller(this)) return G.scrollTo(x, y);
-      const s = N.elScroll(this);
-      if (!s) return;
-      const [a, b] = normScroll(x, y, [s[0], s[1]]);
-      N.elScrollTo(this, a, b);
-    }
+    // scroll, scrollTo and scrollBy don't call one another through the
+    // object: polyfills replace one and have it call the old other
+    scroll(x, y) { elementScrollTo(this, x, y); }
+    scrollTo(x, y) { elementScrollTo(this, x, y); }
     scrollBy(x, y) {
-      if (isRootScroller(this)) return G.scrollBy(x, y);
+      if (isRootScroller(this)) return windowScrollBy(x, y);
       const s = N.elScroll(this);
       if (!s) return;
       const [a, b] = normScroll(x, y, [0, 0]);
@@ -1638,7 +1661,7 @@
         return;
       }
       if (tag === "select" || tag === "input" || tag === "textarea") {
-        if (tag === "select") N.activate(n, 0);
+        if (tag === "select" || (tag === "input" && inputType(n) === "file")) N.activate(n, 0);
         return;
       }
     }
@@ -1939,15 +1962,9 @@
     get isContentEditable() { return false; }
     get contentEditable() { return N.attr(this, "contenteditable") === null ? "inherit" : N.attr(this, "contenteditable"); }
     set contentEditable(v) { N.setAttr(this, "contenteditable", String(v)); }
-    get offsetParent() { return N.connected(this) && N.box(this) ? N.document().body : null; }
-    get offsetTop() {
-      const b = N.box(this);
-      return b ? Math.round(b[1]) : 0;
-    }
-    get offsetLeft() {
-      const b = N.box(this);
-      return b ? Math.round(b[0]) : 0;
-    }
+    get offsetParent() { return N.offsetParent(this); }
+    get offsetTop() { return Math.round(N.offset(this)[1]); }
+    get offsetLeft() { return Math.round(N.offset(this)[0]); }
     get offsetWidth() {
       const b = N.box(this);
       return b ? Math.round(b[2]) : 0;
@@ -2340,10 +2357,15 @@
     set type(v) { N.setAttr(this, "type", String(v)); }
     get value() {
       if (isCheckable(this)) return N.attr(this, "value") ?? "on";
+      if (inputType(this) === "file") return this.files.length ? "C:\\fakepath\\" + this.files[0].name : "";
       return N.value(this);
     }
     set value(v) {
       if (isCheckable(this)) N.setAttr(this, "value", str(v));
+      else if (inputType(this) === "file") {
+        if (str(v) !== "") throw domError("InvalidStateError", "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
+        N.clearFiles(this);
+      }
       else N.setValue(this, str(v));
     }
     get defaultValue() { return N.attr(this, "value") || ""; }
@@ -2365,14 +2387,19 @@
       return isNaN(v) ? NaN : v;
     }
     set valueAsNumber(v) { N.setValue(this, String(v)); }
-    get files() { return inputType(this) === "file" ? makeList(NodeList.prototype, []) : null; }
+    get files() { return inputType(this) === "file" ? asking().files(this) : null; }
+    // (only the user picks files)
+    set files(v) {}
     get list() {
       const id = N.attr(this, "list");
       return id ? N.byId(id, null) : null;
     }
     stepUp(n = 1) { N.setValue(this, String((parseFloat(N.value(this)) || 0) + n * (parseFloat(N.attr(this, "step")) || 1))); }
     stepDown(n = 1) { this.stepUp(-n); }
-    showPicker() {}
+    showPicker() {
+      if (!N.activated()) throw domError("NotAllowedError", "HTMLInputElement::showPicker() requires a user gesture.");
+      if (inputType(this) === "file" && !disabled(this)) N.activate(this, 0);
+    }
   });
   define(G.HTMLInputElement.prototype, formProps);
   define(G.HTMLInputElement.prototype, {
@@ -2902,14 +2929,12 @@
 
   // ---------------------------------------------------------- Document
 
-  const firstChildTag = (n, tag) => (n ? N.kids(n, true).find((e) => N.local(e) === tag) || null : null);
-
   class Document extends Node {
-    get documentElement() { return N.kids(this, true)[0] || null; }
-    get head() { return firstChildTag(this.documentElement, "head"); }
+    get documentElement() { return N.kid(this); }
+    get head() { return N.kid(this.documentElement, "head"); }
     get body() {
       const h = this.documentElement;
-      return firstChildTag(h, "body") || firstChildTag(h, "frameset");
+      return N.kid(h, "body") || N.kid(h, "frameset");
     }
     set body(v) {
       const h = this.documentElement;
@@ -3074,7 +3099,6 @@
   }
 
   const fontSet = Object.assign(new EventTarget(), {
-    ready: Promise.resolve(),
     status: "loaded",
     size: 0,
     check: () => true,
@@ -3083,6 +3107,18 @@
     add() {},
     delete() {},
     has: () => false,
+  });
+  // `ready` settles once the page is laid out and the fonts its text needs
+  // are here (or failed). After changes that may need others it is a new one.
+  let fontsReady = Promise.resolve(fontSet);
+  let settleFonts = null;
+  Object.defineProperty(fontSet, "ready", {
+    get() {
+      if (!settleFonts && N.awaitFonts()) fontsReady = new Promise((r) => { settleFonts = r; });
+      return fontsReady;
+    },
+    enumerable: true,
+    configurable: true,
   });
 
   // ---------------------------------------------------------- traversal
@@ -3500,7 +3536,9 @@
     get pdfViewerEnabled() { return false; }
     get plugins() { return []; }
     get mimeTypes() { return []; }
-    get permissions() { return { query: () => Promise.resolve({ state: "denied", onchange: null, addEventListener() {} }) }; }
+    get permissions() { return asking().permissions; }
+    get geolocation() { return asking().geolocation; }
+    get mediaDevices() { return N.secure() ? asking().mediaDevices : undefined; }
     get clipboard() { return { writeText: () => Promise.reject(domError("NotAllowedError", "The clipboard is not available to pages in the native engine.")), readText: () => Promise.reject(domError("NotAllowedError", "The clipboard is not available to pages in the native engine.")) }; }
     javaEnabled() { return false; }
     sendBeacon() { return false; }
@@ -3624,6 +3662,23 @@
     }
     return [x === undefined ? cur[0] : +x, y === undefined ? cur[1] : +y];
   };
+  function windowScrollTo(x, y) {
+    const v = N.viewport();
+    const [a, b] = normScroll(x, y, [v[3], v[4]]);
+    N.scrollTo(a, b);
+  }
+  function windowScrollBy(x, y) {
+    const v = N.viewport();
+    const [a, b] = normScroll(x, y, [0, 0]);
+    N.scrollTo(v[3] + a, v[4] + b);
+  }
+  function elementScrollTo(el, x, y) {
+    if (isRootScroller(el)) return windowScrollTo(x, y);
+    const s = N.elScroll(el);
+    if (!s) return;
+    const [a, b] = normScroll(x, y, [s[0], s[1]]);
+    N.elScrollTo(el, a, b);
+  }
 
   // the lists made last, re-checked when the viewport changes
   const mediaLists = [];
@@ -4160,7 +4215,7 @@
     length: { get: () => N.winLength(N.winSelf()) },
     closed: { get: () => false },
     origin: { get: () => N.docOrigin() },
-    isSecureContext: { get: () => location.protocol === "https:" || location.hostname === "localhost" },
+    isSecureContext: { get: () => N.secure() },
     crossOriginIsolated: { get: () => false },
     document: { get: () => N.document() },
     location: { get: () => location, set: (v) => { location.href = v; } },
@@ -4228,15 +4283,9 @@
       if (mediaLists.length > 256) mediaLists.shift();
       return m;
     },
-    alert: (m) => N.alert(m === undefined ? "" : String(m)),
-    confirm(m) {
-      N.log("warn", "confirm(" + JSON.stringify(m === undefined ? "" : String(m)) + ") isn't supported by the native engine; it returned false");
-      return false;
-    },
-    prompt(m) {
-      N.log("warn", "prompt(" + JSON.stringify(m === undefined ? "" : String(m)) + ") isn't supported by the native engine; it returned null");
-      return null;
-    },
+    alert() { N.dialog(0, arguments.length ? String(arguments[0]) : "", ""); },
+    confirm(message = "") { return N.dialog(1, String(message), "") === true; },
+    prompt(message = "", initial = "") { return N.dialog(2, String(message), String(initial)); },
     print() {},
     open(url = "", target = "_blank") { return frames.windowOf(N.openWindow(String(url), String(target))); },
     close: () => N.close(),
@@ -4247,23 +4296,14 @@
     moveBy() {},
     resizeTo() {},
     resizeBy() {},
-    scrollTo(x, y) {
-      const v = vp();
-      const [a, b] = normScroll(x, y, [v[3], v[4]]);
-      N.scrollTo(a, b);
-    },
-    scroll(x, y) { G.scrollTo(x, y); },
-    scrollBy(x, y) {
-      const v = vp();
-      const [a, b] = normScroll(x, y, [0, 0]);
-      N.scrollTo(v[3] + a, v[4] + b);
-    },
+    scrollTo(x, y) { windowScrollTo(x, y); },
+    scroll(x, y) { windowScrollTo(x, y); },
+    scrollBy(x, y) { windowScrollBy(x, y); },
     getSelection: () => selection,
-    postMessage(message, target, transfer) { frames.postMessage(message, target, transfer); },
+    postMessage(message, target, transfer) { frames.postMessage(...arguments); },
     reportError,
     atob,
     btoa,
-    structuredClone(value, options) { return frames.structuredClone(...arguments); },
   };
   for (const [k, f] of Object.entries(methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
 
@@ -4278,7 +4318,10 @@
     ResizeObserver, ResizeObserverEntry, ResizeObserverSize, CustomElementRegistry, CustomStateSet, ElementInternals, AbortController,
     AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver, ...SVG_CLASSES,
   };
-  for (const [k, v] of Object.entries(classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  for (const [k, v] of Object.entries(classes)) {
+    Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+    if (v.prototype && !Object.hasOwn(v.prototype, Symbol.toStringTag)) Object.defineProperty(v.prototype, Symbol.toStringTag, { value: k, configurable: true });
+  }
   G.webkitURL = URL;
 
   // fetch and friends live in net.js, streams (set up on first use) in
@@ -4291,21 +4334,36 @@
   const D = { I, hidden, Promise, then: (p, f, g) => then(p, [f, g]), define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams };
   const net = installNet(N, G, D);
   const { Crypto, crypto } = installCrypto(N, D);
+  const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
+  const messaging = installMessaging(N, G, Object.assign({ MessageEvent, DOMException, isNode, classes: net.classes, blobOf: net.blobOf, ImageData: canvas.ImageData }, D));
+  D.clone = messaging.clone;
+  const websocket = installWebSocket(N, G, Object.assign({ MessageEvent, classes: net.classes, blobOf: net.blobOf }, D));
+  const eventsource = installEventSource(N, G, Object.assign({ MessageEvent, streaming: net.streaming }, D));
+  const worker = installWorker(N, G, Object.assign({ ErrorEvent, Navigator, classes: messaging.classes, ports: messaging.ports, builtins, streamClasses: STREAM_CLASSES, raise, onUnhandled: (f) => { unhandled = f; } }, D));
   Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
   Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
-  for (const k of STREAM_CLASSES) {
-    const become = (value) => Object.defineProperty(G, k, { value, writable: true, configurable: true });
-    Object.defineProperty(G, k, { get: () => become(streams().classes[k])[k], set: become, configurable: true });
-  }
-  for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
-  for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
-  // so does the canvas, in canvas.js
-  const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
-  for (const [k, v] of Object.entries(canvas)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  // classes that are set up when a page first uses one of them
+  const lazily = (names, classes) => {
+    for (const k of names) {
+      const become = (value) => Object.defineProperty(G, k, { value, writable: true, configurable: true });
+      Object.defineProperty(G, k, { get: () => become(classes()[k])[k], set: become, configurable: true });
+    }
+  };
+  lazily(STREAM_CLASSES, () => streams().classes);
+  for (const [k, f] of Object.entries(Object.assign({}, net.methods, messaging.methods))) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
+  for (const [k, v] of Object.entries(Object.assign({}, net.classes, messaging.classes, websocket.classes, eventsource.classes, canvas))) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  // what a page asks the user for, in asking.js
+  let askingApi = null;
+  const asking = () => askingApi || (askingApi = installAsking(N, G, { I, hidden, Promise: D.Promise, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile: net.makeFile, reportError }));
+  lazily(["PermissionStatus", "Permissions", "Geolocation", "GeolocationCoordinates", "GeolocationPosition", "GeolocationPositionError", "Notification", "FileList", "MediaDevices"], () => asking().classes);
   // and other windows, in frames.js
-  const frames = installFrames(N, G, { I, hidden, domError, illegal, fire, isNode, EventTarget, MessageEvent, defineHandlers, URL, Blob: net.classes.Blob, File: net.classes.File, ImageData: canvas.ImageData });
-  for (const [k, v] of Object.entries(frames.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  const frames = installFrames(N, G, Object.assign({ MessageEvent, messaging }, D));
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
+  // IndexedDB, in idb.js
+  let database = null;
+  const idb = () => (database ||= installIdb(N, { I, PARENT, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, Blob: net.classes.Blob, File: net.classes.File }));
+  lazily(["DOMStringList", "IDBCursor", "IDBCursorWithValue", "IDBDatabase", "IDBFactory", "IDBIndex", "IDBKeyRange", "IDBObjectStore", "IDBOpenDBRequest", "IDBRequest", "IDBTransaction", "IDBVersionChangeEvent"], () => idb().classes);
+  Object.defineProperty(G, "indexedDB", { get: () => idb().indexedDB, configurable: true, enumerable: true });
 
   N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
 
@@ -4387,6 +4445,11 @@
       fire(G, new PopStateEvent("popstate", { state: historyStates.has(N.url()) ? historyStates.get(N.url()) : null }));
       if (hashChanged) fire(G, new HashChangeEvent("hashchange", { newURL: N.url() }));
     },
+    fontsReady() {
+      const settle = settleFonts;
+      settleFonts = null;
+      if (settle) settle(fontSet);
+    },
     deliverMutations,
     gatherResizes,
     gatherIntersections,
@@ -4412,10 +4475,16 @@
     unhandledRejection(promise, reason) {
       return !fire(G, new PromiseRejectionEvent("unhandledrejection", { promise, reason, cancelable: true }));
     },
-    message: frames.hooks.message,
-    portMessage: frames.hooks.portMessage,
+    permissionAnswered: (name, allowed) => asking().hooks.permissionAnswered(name, allowed),
+    permissionsChanged: () => void (askingApi && askingApi.hooks.permissionsChanged()),
+    windowMessage: frames.windowMessage,
     fetchDone: net.hooks.fetchDone,
     fetchBody: net.hooks.fetchBody,
+    message: messaging.message,
+    socket: websocket.socket,
+    worker: worker.worker,
+    enterWorker: worker.enterWorker,
+    reportError,
     // import.meta for a module: its URL and resolve() through the import map
     importMeta(meta, url, base) {
       Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });

@@ -14,6 +14,7 @@ use cs_html::Step;
 use cs_net::url::Url;
 
 use super::{HistEntry, NavKind, TabCore};
+use crate::csp::{Inline, Use};
 use crate::frame::{Mail, TOP};
 use crate::js::modules::{GraphState, ModError};
 use crate::js::{Action, Env, Js, FRAME};
@@ -31,6 +32,11 @@ thread_local! {
 /// crash handling for it.
 pub fn in_js_task() -> bool {
     IN_JS.with(|c| c.get())
+}
+
+/// This thread runs nothing but JavaScript (a worker), and contains panics.
+pub(crate) fn only_js_here() {
+    IN_JS.with(|c| c.set(true));
 }
 
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
@@ -66,6 +72,7 @@ impl TabCore {
             tree: self.frames.tree.clone(),
             win: self.frames.win,
             has_focus: self.frames.has_focus,
+            asking: self.shared.asking.clone(),
             storage: self.shared.storage.clone(),
             session: self.session.clone(),
             tab_id: self.tab_id,
@@ -129,6 +136,7 @@ impl TabCore {
                 self.events.push(TabEvent::TitleChanged(shown));
             }
         }
+        self.sync_policy();
         for a in actions {
             self.apply_action(a);
         }
@@ -174,6 +182,7 @@ impl TabCore {
                             scroll_y: y,
                             doc,
                             frame: None,
+                            by: None,
                         }),
                     }
                 } else {
@@ -186,6 +195,7 @@ impl TabCore {
                         scroll_y: y,
                         doc,
                         frame: None,
+                        by: self.led_here(),
                     });
                     self.index = self.history.len() - 1;
                     self.note_push();
@@ -211,6 +221,7 @@ impl TabCore {
                     .to_string();
                 match tag.as_str() {
                     "a" | "area" => self.follow(n, mods),
+                    "input" if self.input_type(n) == "file" => self.pick_files(n),
                     "select" => {
                         self.activate_control(n);
                         self.js_task(|js| {
@@ -227,11 +238,7 @@ impl TabCore {
                     return;
                 }
                 self.next_dialog += 1;
-                let origin = self
-                    .page
-                    .as_ref()
-                    .map(|p| p.origin.serialized())
-                    .unwrap_or_default();
+                let origin = self.own_origin();
                 self.events.push(TabEvent::Dialog(DialogRequest {
                     id: self.next_dialog,
                     kind: DialogKind::Alert,
@@ -239,12 +246,23 @@ impl TabCore {
                     origin,
                 }));
             }
+            Action::Permission(what) => self.ask_permission(what),
+            Action::Notify { title, body } => self.notify(title, body),
+            Action::NoDevices => self.events.push(TabEvent::Notice(
+                "Cameras and microphones need Chromium: press E to open the page in it".into(),
+            )),
             Action::OpenTab(url) => self.open_tab_from_page(url, false),
             Action::Window { win, url, replace } => self.navigate_window(win, &url, None, replace),
             Action::Close => self.events.push(TabEvent::CloseRequested),
-            Action::PrepareScript(n) => self.prepare_script(n, false),
+            Action::PrepareScript(n) => {
+                if let Some(p) = self.page.as_mut() {
+                    p.inserted.insert(n);
+                }
+                self.prepare_script(n, false);
+            }
             Action::LoadScript(n, url) => {
                 if let (Some(p), Ok(u)) = (self.page.as_mut(), Url::parse(&url)) {
+                    p.inserted.insert(n);
                     p.fetch_script(&self.fetcher, n, u);
                     p.async_scripts.push(n);
                 }
@@ -289,6 +307,7 @@ impl TabCore {
                         }
                     };
                     p.sync_resources(&self.fetcher, dpr);
+                    self.sync_policy();
                     if self.js.as_ref().is_some_and(|j| j.custom_elements) {
                         self.js_task(|js| js.upgrade_parsed());
                     }
@@ -316,6 +335,25 @@ impl TabCore {
         self.pump_modules();
         self.run_ready_scripts();
         self.check_ready_states();
+    }
+
+    fn may_inline(&mut self, n: NodeId, text: &str) -> bool {
+        let p = self.page.as_mut();
+        p.is_some_and(|p| p.may_inline(n, Inline::Script, text))
+    }
+
+    /// The page's policy is new, or a `<meta>` added to it: tell those who
+    /// have a copy.
+    pub(super) fn sync_policy(&mut self) {
+        let Some(p) = self.page.as_mut() else { return };
+        if !std::mem::take(&mut p.csp_changed) {
+            return;
+        }
+        if let Some(js) = self.js.as_mut() {
+            js.forbid_eval(p.csp.refuses_eval());
+        }
+        let mut tree = self.frames.tree.borrow_mut();
+        tree.set_csp(self.frames.win, &p.csp);
     }
 
     fn parser_script(&mut self, n: NodeId) {
@@ -346,6 +384,10 @@ impl TabCore {
         match src {
             None => {
                 let text = p.doc.text_content(n);
+                if !self.may_inline(n, &text) {
+                    return;
+                }
+                let Some(p) = self.page.as_ref() else { return };
                 let file = format!("{}#inline", p.url.without_fragment());
                 self.js_task(|js| js.run_script(&text, &file, Some(n)));
             }
@@ -405,6 +447,10 @@ impl TabCore {
         let text = p.doc.text_content(n);
         let base = p.base.clone();
         let is_async = !parser_inserted || p.doc.attr(n, "async").is_some();
+        if src.is_none() && !self.may_inline(n, &text) {
+            self.js_task(|js| js.simple(Some(n), "error", false, false));
+            return;
+        }
         match kind {
             ScriptKind::ImportMap => {
                 if src.is_some() {
@@ -429,6 +475,16 @@ impl TabCore {
                         }
                     },
                 };
+                if let (Some(u), Some(p)) = (&url, self.page.as_mut()) {
+                    let ok = p.element_may(n, Use::Script, u, false);
+                    if !p.noted(ok) {
+                        self.js_task(|js| js.simple(Some(n), "error", false, false));
+                        return;
+                    }
+                    if let Some(want) = p.doc.attr(n, "integrity") {
+                        p.integrity.insert(u.to_string(), want.to_string());
+                    }
+                }
                 self.js_task(|js| js.prepare_module_script(n, url.as_ref(), &text, &base));
                 let Some(p) = self.page.as_mut() else { return };
                 if is_async {
@@ -506,6 +562,20 @@ impl TabCore {
                 self.js_task(|js| js.request_event(e));
             }
         }
+    }
+
+    /// Deliver what message ports, WebSockets and workers sent, but let the page draw and take
+    /// input between long runs of messages.
+    pub(super) fn pump_messages(&mut self) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(8)
+            && self
+                .js
+                .as_ref()
+                .is_some_and(|js| js.messages_ready() || js.sockets_ready() || js.workers_ready())
+            && self.js_task(|js| js.deliver_message() | js.socket_event() | js.worker_event())
+                == Some(true)
+        {}
     }
 
     /// `localStorage`: save what changed (not more often than the store
@@ -653,6 +723,15 @@ impl TabCore {
 
     // ------------------------------------------------------------ timers
 
+    /// Go on with promise jobs that took more than a turn. False while
+    /// some are left: no other task of the page may start before them.
+    pub(super) fn pump_jobs(&mut self) -> bool {
+        if self.js.as_ref().is_some_and(|j| j.jobs_left) {
+            self.js_task(|js| js.resume_jobs());
+        }
+        !self.js.as_ref().is_some_and(|j| j.jobs_left)
+    }
+
     pub(super) fn pump_timers(&mut self) {
         let now = Instant::now();
         if self
@@ -687,11 +766,28 @@ impl TabCore {
         }
     }
 
+    /// Is `document.fonts.ready` due? (A hidden page has no layout to
+    /// wait for.)
+    fn fonts_due(&self) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(|p| p.fonts_awaited && (p.fonts_settled() || self.is_hidden()))
+    }
+
+    pub(super) fn pump_fonts(&mut self) {
+        if self.fonts_due() {
+            if let Some(p) = self.page.as_mut() {
+                p.fonts_awaited = false;
+            }
+            self.js_task(|js| js.fonts_ready());
+        }
+    }
+
     /// What the page's geometry is now, once it is laid out.
     fn geometry(&self) -> Option<crate::js::geometry::Key> {
         let p = self.page.as_ref()?;
         let (vw, vh) = self.css_size();
-        (p.rendered && !p.style_dirty && !p.layout_dirty)
+        (p.rendered && !p.needs_style() && !p.needs_layout())
             .then_some((p.moves, [p.scroll_x, p.scroll_y, vw, vh]))
     }
 
@@ -722,11 +818,17 @@ impl TabCore {
         {
             return Some(Instant::now());
         }
-        if js.modules_pending || js.requests_ready() {
-            // for pump_modules or pump_requests
+        if js.jobs_left
+            || js.modules_pending
+            || js.requests_ready()
+            || js.messages_ready()
+            || js.sockets_ready()
+            || js.workers_ready()
+        {
+            // for their pumps
             return Some(Instant::now());
         }
-        if self.page.as_ref().is_some_and(|p| p.image_events_due()) {
+        if self.fonts_due() || self.page.as_ref().is_some_and(|p| p.image_events_due()) {
             return Some(Instant::now());
         }
         let frame = (js.frames_pending && self.animates()).then(|| js.last_frame + FRAME);
@@ -787,6 +889,10 @@ impl TabCore {
         let may = self.page.as_ref().is_some_and(|p| p.sandbox.scripts);
         if self.js.is_none() && self.is_framed() && may && self.javascript_enabled() {
             self.start_js();
+            if let Some(p) = self.page.as_mut() {
+                p.csp_changed = true;
+            }
+            self.sync_policy();
         }
         if !self.js_on() {
             return false;
@@ -795,6 +901,12 @@ impl TabCore {
             url.trim_start_matches(|c: char| c != ':')
                 .trim_start_matches(':'),
         );
+        if let Some(p) = self.page.as_mut() {
+            let ok = p.csp.allows_inline(Inline::Url, &code, None);
+            if !p.noted(ok) {
+                return true;
+            }
+        }
         self.js_task(|js| js.run_js_url(&code));
         true
     }

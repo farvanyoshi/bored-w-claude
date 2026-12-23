@@ -12,7 +12,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cs_codec::{bzip2, sha256, tar};
+use cs_codec::{bzip2, sha2, tar};
 use cs_net::http::{Client, Request};
 use cs_net::url::Url;
 
@@ -98,6 +98,11 @@ pub fn in_use_marker(dir: &Path) -> io::Result<File> {
     File::open(dir.join("LICENSE.txt"))
 }
 
+fn hex_sum(data: &[u8]) -> String {
+    let sum = sha2::sha256(data);
+    sum.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Bytes asked for at a time.
 const CHUNK: u64 = 8 << 20;
 
@@ -126,7 +131,7 @@ impl Build {
         let unpacked = (|| {
             let file = File::open(&part)?;
             let map = Map::new(&file)?;
-            let sum = sha256::hex(&map);
+            let sum = hex_sum(&map);
             if sum != self.sha256 {
                 fs::remove_file(&part)?;
                 return Err(io::Error::other(format!(
@@ -400,7 +405,7 @@ mod tests {
     fn continues_a_download_and_unpacks_it() {
         let root = temp("install");
         let (url, asked) = serve();
-        let sum = Box::leak(sha256::hex(ARCHIVE).into_boxed_str());
+        let sum = Box::leak(hex_sum(ARCHIVE).into_boxed_str());
         let b = build(url, sum);
         fs::write(root.join("2-test.part"), &ARCHIVE[..100]).unwrap();
         for old in ["1-test", "0-test"] {

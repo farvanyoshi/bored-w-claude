@@ -5,7 +5,7 @@ of positioned `Fragment`s in CSS px.
 
 | File | Contents |
 |---|---|
-| `src/boxes.rs` | box tree: anonymous boxes, `display: contents`, generated content, replaced elements (images; a canvas is one the size of its bitmap; iframes are empty boxes for now; `<svg>` see below), list markers |
+| `src/boxes.rs` | box tree: anonymous boxes, `display: contents`, generated content, replaced elements (images; a canvas is one the size of its bitmap; iframes are empty boxes for now; `<svg>` see below), list markers (`inside_marker`: text, or an empty inline box the shape is drawn in) |
 | `src/block.rs` | block formatting: widths/heights, margin collapsing, floats and clearance, relative/absolute/fixed positioning, the empty-block memo |
 | `src/inline.rs` | inline formatting: white-space, line breaking (rules in `cs_font::linebreak`; `break-spaces` is laid out as `pre-wrap`), line boxes, `vertical-align`, `text-align` |
 | `src/flex.rs` | flexbox |
@@ -16,8 +16,10 @@ of positioned `Fragment`s in CSS px.
 | `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
 | `src/table.rs` | tables: grid, column widths, captions outside the border box, the collapsing border model (resolved at box build; known gap: column and column-group borders are ignored) |
 | `src/intrinsic.rs` | min-/max-content widths |
+| `src/reuse.rs` | laying out again after a small change: which boxes and fragments of the last layout are used again |
 | `src/fragment.rs` | `Fragment` (incl. clipping for `overflow != visible`) and `hit_test` |
 | `src/tests.rs`, `src/grid_tests.rs`, `src/flow_tests.rs` | layout tests with numeric assertions |
+| `src/reuse_tests.rs` | random pages and changes: `relayout` must give what `layout` does (`ROUNDS=100000 FIRST=1` for a long run) |
 
 **Two phases:**
 1. Normal flow produces fragments relative to their parent; absolutely
@@ -25,10 +27,29 @@ of positioned `Fragment`s in CSS px.
 2. Positioned boxes are then laid out against their containing block and
    swapped in for their placeholders.
 
+**Laying out again** (`relayout`): a `LayoutResult` keeps its box tree. Given
+the elements that changed, only their boxes and those of their ancestors are
+built again. `block::layout_box` is the one place a result is used again: a
+kept box laid out under the same constraints gets its old fragment, moved
+into the new tree. So `layout_box` may depend only on the box, `Constraints`
+and what `reuse::key` checks. Code that changes a fragment's children after
+`layout_box` returned must call `reuse::open` first and set `memo` to 0.
+
 **Text mode:** with `FontDb::on_grid` fonts a line is one terminal row
 high, whatever the font size (`inline::line_height`; more only where a
 large `line-height` centres the text), and letter spacing, word spacing
 and justification are ignored, so characters stay on the cell grid.
+
+**Quirks mode** (pages without a modern doctype): percentage heights see
+through boxes of automatic height, `html` and `body` fill the window, and a
+line without text of its own is only as high as what is in it (the last
+also in limited quirks mode, but not in text mode).
+
+**Replaced boxes:** percentage heights are also resolved while widths are
+sized from content (`Ctx::basis`), so a logo with `height: 100%` gives its
+link the right width. A picture whose width or `max-width` is a percentage
+asks for no width of its own (`intrinsic::gives_way`), and an `<svg>` with
+only a `viewBox` is as wide as there is room.
 
 **Form controls and fieldsets:** controls are replaced boxes sized like
 Chromium's (`block.rs` `control_size`: text input `size`, textarea

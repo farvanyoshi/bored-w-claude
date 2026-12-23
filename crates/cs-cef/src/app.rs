@@ -57,6 +57,8 @@ wrap_app! {
             // Software output: every frame arrives through OnPaint.
             add("disable-gpu", None);
             add("disable-gpu-compositing", None);
+            // The terminal can move what it shows by whole rows only.
+            add("disable-smooth-scrolling", None);
             // No keyring prompts, and as little traffic the user did not ask
             // for as Chromium allows: background fetches to Google services
             // are off (more in `turn_off_background_traffic`; `disable-sync`
@@ -95,6 +97,7 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             turn_off_background_traffic();
+            forget_permissions();
         }
 
         fn on_schedule_message_pump_work(&self, delay_ms: i64) {
@@ -124,17 +127,6 @@ wrap_browser_process_handler! {
 /// has no Google API key, so that check can't protect anyone; it only tells
 /// Google what was downloaded.
 fn turn_off_background_traffic() {
-    fn set(prefs: &impl ImplPreferenceManager, name: &str, make: &dyn Fn(&Value) -> i32) {
-        let Some(mut value) = value_create() else {
-            return;
-        };
-        make(&value);
-        let mut error = CefString::from("");
-        let name = CefString::from(name);
-        if prefs.set_preference(Some(&name), Some(&mut value), Some(&mut error)) != 1 {
-            eprintln!("cellsurf: could not set the Chromium preference {name}: {error}");
-        }
-    }
     if let Some(profile) = request_context_get_global_context() {
         set(&profile, "safebrowsing.enabled", &|v| v.set_bool(0));
     }
@@ -152,6 +144,47 @@ fn turn_off_background_traffic() {
     set(&prefs, "dns_over_https.mode", &|v| {
         v.set_string(Some(&CefString::from("off")))
     });
+}
+
+fn set(prefs: &impl ImplPreferenceManager, name: &str, make: &dyn Fn(&Value) -> i32) {
+    let Some(mut value) = value_create() else {
+        return;
+    };
+    make(&value);
+    let mut error = CefString::from("");
+    let name = CefString::from(name);
+    if prefs.set_preference(Some(&name), Some(&mut value), Some(&mut error)) != 1 {
+        eprintln!("cellsurf: could not set the Chromium preference {name}: {error}");
+    }
+}
+
+/// Chromium keeps every answer to a permission request in its profile. The
+/// user's decisions are the shell's to keep (it tells them to the engine),
+/// so answers meant for one visit end here at the latest.
+fn forget_permissions() {
+    let Some(profile) = request_context_get_global_context() else {
+        return;
+    };
+    for name in [
+        "geolocation",
+        "geolocation_with_options",
+        "notifications",
+        "media_stream_mic",
+        "media_stream_camera",
+        "automatic_downloads",
+        "midi_sysex",
+        "clipboard",
+        "storage_access",
+        "top_level_storage_access",
+        "local_network_access",
+        "local_network",
+        "loopback_network",
+    ] {
+        let name = format!("profile.content_settings.exceptions.{name}");
+        set(&profile, &name, &|v| {
+            v.set_dictionary(dictionary_value_create().as_mut())
+        });
+    }
 }
 
 pub fn make_app(config: AppConfig, pump: Option<Arc<PumpState>>) -> App {

@@ -14,10 +14,12 @@ mod csp;
 mod fetch;
 mod frame;
 mod geometry;
+mod idb;
 mod images;
 mod js;
 mod origin;
 mod page;
+mod stale;
 mod storage;
 mod tab;
 #[cfg(test)]
@@ -31,13 +33,13 @@ mod webfont;
 static ALLOC: cs_mem::Counting = cs_mem::Counting;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cs_api::{Engine, Tab, Viewport, Waker};
+use cs_api::{Ask, Engine, Permission, Tab, Viewport, Waker};
 use cs_font::FontDb;
 use cs_net::http::Client;
 
@@ -58,6 +60,11 @@ pub struct NativeOptions {
     /// Where cookies with an expiry date are kept between runs. None keeps
     /// every cookie in memory only.
     pub cookie_file: Option<PathBuf>,
+    /// Latitude and longitude, for the sites the user lets know.
+    pub location: Option<(f64, f64)>,
+    /// Let `file:` pages read the files of their directory
+    /// (`--file-access`).
+    pub file_access: bool,
 }
 
 /// The cookie file is rewritten at most this often.
@@ -70,6 +77,19 @@ pub(crate) struct Shared {
     pub opts: NativeOptions,
     /// Every site's `localStorage`, shared by the tabs.
     pub storage: Arc<Mutex<storage::Store>>,
+    pub asking: Rc<tab::Asking>,
+    /// The latest new tabs that pages asked for, and who did: the shell
+    /// only passes on the address.
+    pub asked: Mutex<Vec<(String, frame::Initiator)>>,
+}
+
+impl Shared {
+    /// The page that asked for a new tab with `url`, if one did.
+    fn asked_for(&self, url: &str) -> Option<frame::Initiator> {
+        let mut asked = cs_net::lock(&self.asked);
+        let at = asked.iter().position(|(u, _)| u == url)?;
+        Some(asked.remove(at).1)
+    }
 }
 
 /// Work for a decoder thread.
@@ -196,11 +216,16 @@ impl Decoder {
 
 /// The native engine: owns shared resources and drives every tab.
 pub struct NativeEngine {
-    shared: Arc<Shared>,
+    shared: Rc<Shared>,
     tabs: Vec<Weak<RefCell<tab::TabCore>>>,
     /// `NativeOptions::cookie_file`, unless it could not be read.
     cookie_file: Option<PathBuf>,
     cookies_saved: Instant,
+}
+
+/// Where the hosts are kept that want https only: next to the cookies.
+fn https_only_file(cookies: &Path) -> PathBuf {
+    cookies.with_file_name("native-https-only")
 }
 
 impl NativeEngine {
@@ -232,6 +257,11 @@ impl NativeEngine {
         }
         let storage = Arc::new(Mutex::new(storage::Store::new(opts.storage_dir.clone())));
         let mut cookie_file = opts.cookie_file.clone();
+        if let Some(path) = opts.cookie_file.as_deref().map(https_only_file) {
+            if let Err(e) = cs_net::lock(&client.hsts).load(&path) {
+                eprintln!("https-only hosts: {}: {e}", path.display());
+            }
+        }
         if let Some(path) = &cookie_file {
             if let Err(e) = cs_net::lock(&client.cookies).load(path) {
                 eprintln!("cookies: {}: {e}", path.display());
@@ -244,12 +274,17 @@ impl NativeEngine {
         NativeEngine {
             cookie_file,
             cookies_saved: Instant::now(),
-            shared: Arc::new(Shared {
+            shared: Rc::new(Shared {
                 client: Arc::new(client),
                 fonts,
                 waker,
+                asking: Rc::new(tab::Asking {
+                    location: opts.location,
+                    ..Default::default()
+                }),
                 opts,
                 storage,
+                asked: Mutex::default(),
             }),
             tabs: Vec::new(),
         }
@@ -258,9 +293,10 @@ impl NativeEngine {
     /// When the changed cookies are next to be saved.
     fn cookies_due(&self) -> Option<Instant> {
         self.cookie_file.as_ref()?;
-        cs_net::lock(&self.shared.client.cookies)
-            .changed()
-            .then(|| self.cookies_saved + SAVE_COOKIES_EVERY)
+        let client = &self.shared.client;
+        let changed =
+            cs_net::lock(&client.cookies).changed() || cs_net::lock(&client.hsts).changed();
+        changed.then(|| self.cookies_saved + SAVE_COOKIES_EVERY)
     }
 
     fn save_cookies(&mut self) {
@@ -271,6 +307,15 @@ impl NativeEngine {
         if jar.changed() {
             if let Err(e) = jar.save(path) {
                 eprintln!("cookies: can't save {}: {e}", path.display());
+            }
+            self.cookies_saved = Instant::now();
+        }
+        drop(jar);
+        let mut hsts = cs_net::lock(&self.shared.client.hsts);
+        if hsts.changed() {
+            let path = https_only_file(path);
+            if let Err(e) = hsts.save(&path) {
+                eprintln!("https-only hosts: can't save {}: {e}", path.display());
             }
             self.cookies_saved = Instant::now();
         }
@@ -293,9 +338,9 @@ impl Engine for NativeEngine {
             viewport,
         )));
         self.tabs.push(Rc::downgrade(&core));
-        let mut t = NativeTab::new(core);
+        let t = NativeTab::new(core);
         if !url.is_empty() {
-            t.navigate(url);
+            t.open(url, self.shared.asked_for(url));
         }
         Ok(Box::new(t))
     }
@@ -308,6 +353,19 @@ impl Engine for NativeEngine {
         }
         if self.cookies_due().is_some_and(|at| at <= Instant::now()) {
             self.save_cookies();
+        }
+    }
+
+    fn set_ask(&mut self, ask: Ask) {
+        *self.shared.asking.ask.borrow_mut() = Some(ask);
+    }
+
+    fn set_permission(&mut self, origin: &str, what: Permission, allowed: Option<bool>) {
+        self.shared.asking.decide(origin.into(), what, allowed);
+        for t in self.live() {
+            if let Ok(mut c) = t.try_borrow_mut() {
+                c.contained(|c| c.permissions_changed());
+            }
         }
     }
 

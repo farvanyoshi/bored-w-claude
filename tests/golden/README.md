@@ -11,6 +11,8 @@ no caret, no animation).
 | `floats`, `float-clear`, `positioned`, `sticky`, `opacity-zindex`, `overflow-scroll` | floats, clearing, positioning, sticky boxes in scrolled pages and boxes, stacking, scroll bars and scroll offsets |
 | `line-clamp` | `-webkit-line-clamp` and `text-overflow: ellipsis` |
 | `multicol` | multi-column layout: balancing, rules, spanning headings, breaks, a split box |
+| `list-inside` | list markers inside the item, `details`, a `fit-content` box |
+| `quirks` | an old-style page without a doctype: tables, `<center>`, `align`, lengths without units |
 | `subgrid` | rows and columns shared with the parent grid |
 | `flex-*`, `grid-*`, `table-*` | flex rows, wrapping and columns; grid tracks, spans and areas; tables, spans, fixed layout |
 | `transforms`, `gradients`, `borders`, `border-radius`, `backgrounds` | transforms, linear/radial/conic gradients, border styles, radii, background images |

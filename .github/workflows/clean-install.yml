@@ -43,7 +43,7 @@ jobs:
       - name: Bare containers of several distributions
         run: |
           check() {
-            echo "== $1"; docker run --rm -v "$PWD:/src:ro" "$1" bash -c "$2 /src/tools/clean-check.sh /src/target/release/cellsurf"
+            echo "== $1"; docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined -v "$PWD:/src:ro" "$1" bash -c "$2 /src/tools/clean-check.sh /src/target/release/cellsurf"
           }
           # Debian's images have no certificates; a person with curl does
           certs='apt-get update -q && apt-get install -y -q ca-certificates &&'

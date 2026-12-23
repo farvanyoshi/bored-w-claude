@@ -10,8 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::gen::{css, data, html, js, svg};
+use crate::gen::{css, data, html, js, policy, svg};
 use crate::mutate::mutate;
+use crate::net;
 use crate::rng::Rng;
 
 pub struct Target {
@@ -95,6 +96,13 @@ pub const TARGETS: &[Target] = &[
         run: run_page,
     },
     Target {
+        name: "policy",
+        about: "the native engine: frames in frames, content policies, scripts that reach across",
+        weight: 1,
+        generate: gen_policy,
+        run: run_page,
+    },
+    Target {
         name: "image",
         about: "PNG, JPEG, GIF, BMP decoders; sizes agree",
         weight: 10,
@@ -107,6 +115,27 @@ pub const TARGETS: &[Target] = &[
         weight: 10,
         generate: gen_webp,
         run: run_webp,
+    },
+    Target {
+        name: "media",
+        about: "WebM, MP4, Ogg, FLAC, MP3 and WAV files, damaged whole, then played and seeked; samples and pictures have the sizes they should",
+        weight: 10,
+        generate: gen_media,
+        run: run_media,
+    },
+    Target {
+        name: "sound",
+        about: "MP3, Vorbis, Opus, FLAC and PCM packets damaged after the container is read; every sample is finite",
+        weight: 10,
+        generate: gen_sound,
+        run: run_packets,
+    },
+    Target {
+        name: "video",
+        about: "VP8 and VP9 packets damaged, dropped and mixed after the container is read; every picture has the size it says",
+        weight: 5,
+        generate: gen_video,
+        run: run_packets,
     },
     Target {
         name: "inflate",
@@ -150,6 +179,48 @@ pub const TARGETS: &[Target] = &[
         generate: gen_term,
         run: run_term,
     },
+    Target {
+        name: "h2",
+        about: "HTTP/2 from a local server: frames in any order, broken header blocks",
+        weight: 2,
+        generate: net::gen_h2,
+        run: net::run_h2,
+    },
+    Target {
+        name: "ws",
+        about: "WebSocket frames from a local server, whole, cut up and wrong; no message over the limit",
+        weight: 2,
+        generate: net::gen_ws,
+        run: net::run_ws,
+    },
+    Target {
+        name: "hpack",
+        about: "HTTP/2 header blocks; what is decoded survives a round trip, within the limit",
+        weight: 10,
+        generate: net::gen_hpack,
+        run: net::run_hpack,
+    },
+    Target {
+        name: "text",
+        about: "Content-Disposition, Content-Type, caching and HSTS headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files",
+        weight: 10,
+        generate: net::gen_text,
+        run: net::run_text,
+    },
+    Target {
+        name: "zstd",
+        about: "Zstandard streams, within the limit",
+        weight: 10,
+        generate: net::gen_zstd,
+        run: net::run_zstd,
+    },
+    Target {
+        name: "screen",
+        about: "page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through",
+        weight: 10,
+        generate: net::gen_screen,
+        run: net::run_screen,
+    },
 ];
 
 pub fn by_name(name: &str) -> Option<&'static Target> {
@@ -162,7 +233,7 @@ pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn files(dir: &Path, exts: &[&str], out: &mut Vec<Vec<u8>>) {
+pub(crate) fn files(dir: &Path, exts: &[&str], out: &mut Vec<Vec<u8>>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -192,6 +263,7 @@ struct Seeds {
     webp: Vec<Vec<u8>>,
     streams: Vec<Vec<u8>>,
     fonts: Vec<Vec<u8>>,
+    media: Vec<Vec<u8>>,
 }
 
 fn seeds() -> &'static Seeds {
@@ -251,6 +323,12 @@ fn seeds() -> &'static Seeds {
                 fonts.extend(cs_font::woff::unpack(f));
             }
         }
+        let mut media = Vec::new();
+        files(
+            &r.join("tests/fixtures/media"),
+            &["wav", "flac", "mp3", "ogg", "opus", "webm", "mp4", "ivf"],
+            &mut media,
+        );
         Seeds {
             html,
             js,
@@ -259,6 +337,7 @@ fn seeds() -> &'static Seeds {
             webp,
             streams,
             fonts,
+            media,
         }
     })
 }
@@ -681,6 +760,14 @@ fn gen_page(rng: &mut Rng) -> Vec<u8> {
     }
 }
 
+fn gen_policy(rng: &mut Rng) -> Vec<u8> {
+    let mut d = policy::page(rng, 3).into_bytes();
+    if rng.chance(1, 4) {
+        mutate(&mut d, rng, TEXT_TOKENS, &[]);
+    }
+    d
+}
+
 /// Load `d` as a page in the native engine, let it run briefly, and check
 /// the layout: no box may have a coordinate or size that is not finite.
 fn load(d: &[u8], wait_ms: u64) -> Result<(), String> {
@@ -1071,6 +1158,9 @@ fn run_webp(d: &[u8]) -> Result<(), String> {
         _ => Ok(()),
     }
 }
+
+mod media;
+use media::{gen_media, gen_sound, gen_video, run_media, run_packets};
 
 fn gen_inflate(rng: &mut Rng) -> Vec<u8> {
     let mut d = rng.pick(&seeds().streams).clone();

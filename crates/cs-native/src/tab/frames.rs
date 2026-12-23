@@ -7,9 +7,10 @@
 //! failure in one ends that frame only; the tab's memory budget and the
 //! time of a turn are shared by all of them.
 
+use super::asking::Question;
 use super::*;
 use cs_api::DialogKind;
-use cs_net::http::{Headers, Response};
+use cs_net::http::Response;
 use cs_paint::PaintOptions;
 
 use crate::csp::{may_be_framed, Csp};
@@ -199,7 +200,11 @@ impl TabCore {
 
     /// Run `f` on the frame of element `n` as a step of its own: a failure
     /// in it ends the frame, not the page.
-    fn with_kid<R>(&mut self, n: NodeId, f: impl FnOnce(&mut TabCore) -> R) -> Option<R> {
+    pub(super) fn with_kid<R>(
+        &mut self,
+        n: NodeId,
+        f: impl FnOnce(&mut TabCore) -> R,
+    ) -> Option<R> {
         let mut kids = std::mem::take(&mut self.frames.kids);
         let done = kids.iter_mut().find(|k| k.node == n).map(|k| {
             let outer = IN_TAB.with(|c| c.replace(false));
@@ -220,17 +225,20 @@ impl TabCore {
         for e in events {
             match e {
                 TabEvent::Cursor(c) if self.frames.over == Some(n) => self.cursor = c,
-                TabEvent::Dialog(ref d) => {
-                    self.next_dialog += 1;
-                    let mut d = d.clone();
-                    d.id = self.next_dialog;
-                    self.events.push(TabEvent::Dialog(d));
+                TabEvent::Dialog(d) => {
+                    self.adopt_dialog(n, d);
+                    continue;
+                }
+                TabEvent::DialogGone(id) => {
+                    self.withdraw(|q| matches!(q, Question::Kid(k, i) if *k == n && *i == id));
                     continue;
                 }
                 TabEvent::EditableFocus(_) if types => {}
                 TabEvent::Console { .. }
                 | TabEvent::OpenTab { .. }
                 | TabEvent::StatusText(_)
+                | TabEvent::Notification { .. }
+                | TabEvent::Notice(_)
                 | TabEvent::Download(_) => {}
                 // the rest is about pages, and a frame's isn't the tab's
                 _ => continue,
@@ -250,17 +258,17 @@ impl TabCore {
         })
     }
 
-    /// Whose the document at `url` is and what it may do. `headers` are
-    /// those it came with; without any (`about:`, `data:`, `blob:`) it has
-    /// the policies of the page `from`, which made it.
+    /// Whose the document at `url` is and what it may do. `r` is the
+    /// response it came in; without policies there (`about:`, `data:`,
+    /// `blob:`) it has those of the page `from`, which made it.
     pub(super) fn init_for(
         &self,
         url: &Url,
         from: Option<&Initiator>,
-        headers: Option<&Headers>,
+        r: Option<&Response>,
     ) -> DocInit {
         let mut init = DocInit::of(url);
-        init.csp = headers.map(Csp::from_headers).unwrap_or_default();
+        init.csp = r.map(|r| Csp::from_headers(&r.headers)).unwrap_or_default();
         if !self.is_framed() {
             init.sandbox = init.csp.sandbox();
         } else {
@@ -283,6 +291,10 @@ impl TabCore {
             }
             init.sandbox = self.frames.sandbox.and(init.csp.sandbox());
         }
+        if let Some(r) = r.filter(|_| !matches!(url.scheme.as_str(), "data" | "blob")) {
+            init.origin.space = r.space;
+        }
+        init.origin.reads_files = self.shared.opts.file_access;
         if !init.sandbox.same_origin {
             init.origin = init.origin.into_opaque();
         }
@@ -296,11 +308,12 @@ impl TabCore {
 
     /// The request of a frame's navigation: made by, and cached for, the
     /// pages around it.
-    pub(super) fn frame_request(&self, req: &mut Request) {
+    pub(super) fn frame_request(&self, req: &mut Request, from: Option<&Initiator>) {
         let around = self.frames.tree.borrow().around(self.frames.win);
         if let Some(o) = around.first() {
+            o.sign(req);
             req.partition = Some(o.framed(&req.url).partition());
-            req.first_party = Some(o.first_party.clone());
+            req.from = from.map(|f| f.origin.space).min(req.from).or(req.from);
         }
     }
 
@@ -697,11 +710,8 @@ impl TabCore {
                     from, origin, data, ..
                 } => {
                     if self.js_wants("message") {
-                        self.js_task(|js| js.message(from, &origin, data));
+                        self.js_task(|js| js.window_message(from, &origin, data));
                     }
-                }
-                Mail::Port { id, data } => {
-                    self.js_task(|js| js.port_message(id, data));
                 }
                 Mail::Navigate {
                     url,
@@ -996,7 +1006,7 @@ impl TabCore {
         if let Err(why) = ok {
             return self.log(cs_api::LogLevel::Error, why);
         }
-        if !self.page_may_open(url) {
+        if !self.page_may_open(url, to == TOP) {
             return;
         }
         let m = Mail::Navigate {
@@ -1033,7 +1043,7 @@ impl TabCore {
         false
     }
 
-    fn activated(&self) -> bool {
+    pub(super) fn activated(&self) -> bool {
         self.frames.tree.borrow().activated(self.frames.win)
     }
 
@@ -1059,8 +1069,7 @@ impl TabCore {
     /// the tab's own.
     pub(super) fn may_show(&mut self, kind: DialogKind) -> bool {
         let allowed = self.page.as_ref().is_none_or(|p| p.sandbox.modals);
-        let f = &self.frames;
-        if allowed && f.tree.borrow().same(f.win, TOP) {
+        if allowed && self.frames.of_tab() {
             return true;
         }
         self.log(

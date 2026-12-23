@@ -26,6 +26,7 @@ pub mod kitty;
 pub mod mouse;
 pub mod probe;
 pub mod render;
+pub mod scroll;
 pub mod sixel;
 pub mod text;
 pub mod textmode;

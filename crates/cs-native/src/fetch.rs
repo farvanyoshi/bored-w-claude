@@ -22,6 +22,7 @@ use cs_net::http::{Headers, NetError, Request, Response};
 use cs_net::url::Url;
 
 use crate::cors;
+use crate::csp::{Csp, Use};
 use crate::origin::Origin;
 
 /// Redirects followed for one request.
@@ -55,6 +56,8 @@ pub(crate) enum Redirect {
 
 /// What the script asked for.
 pub(crate) struct FetchSpec {
+    /// The policy of the page.
+    pub csp: Csp,
     pub method: String,
     pub url: Url,
     pub headers: Vec<(String, String)>,
@@ -63,6 +66,9 @@ pub(crate) struct FetchSpec {
     pub credentials: Credentials,
     pub redirect: Redirect,
     pub cache: CacheMode,
+    /// The browser itself chose the headers (EventSource): they need no
+    /// preflight.
+    pub own_headers: bool,
 }
 
 /// What the script gets back.
@@ -75,8 +81,23 @@ pub(crate) struct FetchResponse {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub redirected: bool,
-    /// `Response.type`: basic, cors, opaque or opaqueredirect.
+    /// `Response.type`: basic, cors, opaque or opaqueredirect; "error" for
+    /// a request of the browser's own that didn't get through.
     pub kind: &'static str,
+}
+
+impl FetchResponse {
+    fn empty(url: &Url) -> FetchResponse {
+        FetchResponse {
+            url: url.without_fragment().to_string(),
+            status: 0,
+            status_text: String::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            redirected: false,
+            kind: "opaqueredirect",
+        }
+    }
 }
 
 /// The outcome of a request: the response, or why it failed (for the
@@ -101,6 +122,7 @@ enum Stage {
 
 pub(crate) struct FetchPlan {
     page: Origin,
+    csp: Csp,
     origin: String,
     method: String,
     /// The URL of the current hop.
@@ -111,6 +133,7 @@ pub(crate) struct FetchPlan {
     credentials: Credentials,
     redirect: Redirect,
     cache: CacheMode,
+    own_headers: bool,
     stage: Stage,
     hops: u8,
     /// Some hop left the page's origin: from then on every response needs
@@ -129,6 +152,7 @@ impl FetchPlan {
         }
         let mut plan = FetchPlan {
             page: page.clone(),
+            csp: spec.csp,
             origin: page.serialized(),
             method,
             url: spec.url,
@@ -138,6 +162,7 @@ impl FetchPlan {
             credentials: spec.credentials,
             redirect: spec.redirect,
             cache: spec.cache,
+            own_headers: spec.own_headers,
             stage: Stage::Main,
             hops: 0,
             cross: false,
@@ -158,7 +183,7 @@ impl FetchPlan {
             return fail(format!("Invalid request header '{k}'."));
         }
         self.headers
-            .retain(|(k, _)| !cors::forbidden_request_header(k));
+            .retain(|(k, v)| !cors::forbidden_request_header(k, v));
         if self.mode == Mode::NoCors {
             if !cors::simple_method(&self.method) {
                 return fail(format!("'{}' is unsupported in no-cors mode.", self.method));
@@ -180,7 +205,14 @@ impl FetchPlan {
 
     /// Check the current URL and send to it, a preflight first if needed.
     fn hop(&mut self) -> Step {
-        if let Err(e) = cors::may_request(&self.page, &self.url) {
+        if self.csp.upgrades() && !self.url.is_potentially_trustworthy() {
+            cs_net::hsts::to_https(&mut self.url);
+        }
+        let ok = cors::may_request(&self.page, &self.url).and_then(|()| {
+            let (page, url) = (&self.page, &self.url);
+            self.csp.allows(Use::Connect, page, url, self.hops > 0)
+        });
+        if let Err(e) = ok {
             return fail(e);
         }
         if !cors::same_origin(&self.page, &self.url) {
@@ -196,7 +228,10 @@ impl FetchPlan {
                 }
                 Mode::NoCors => {}
                 Mode::Cors => {
-                    let names = cors::unsafe_header_names(&self.headers);
+                    let names = match self.own_headers {
+                        true => Vec::new(),
+                        false => cors::unsafe_header_names(&self.headers),
+                    };
                     if !cors::simple_method(&self.method) || !names.is_empty() {
                         self.stage = Stage::Preflight;
                         return Step::Send(Box::new(self.preflight(&names)));
@@ -211,6 +246,7 @@ impl FetchPlan {
     fn preflight(&self, names: &[String]) -> Request {
         let mut r = Request::get(self.url.clone());
         r.method = "OPTIONS".into();
+        self.page.sign(&mut r);
         r.follow_redirects = false;
         r.with_cookies = false;
         let mut h = Headers::default();
@@ -230,8 +266,7 @@ impl FetchPlan {
         r.body = self.body.clone();
         r.follow_redirects = false;
         r.cache = self.cache;
-        r.partition = Some(self.page.partition());
-        r.first_party = Some(self.page.first_party.clone());
+        self.page.sign(&mut r);
         match self.credentials {
             Credentials::Omit => r.with_cookies = false,
             // only while the URL is the page's own origin
@@ -253,6 +288,12 @@ impl FetchPlan {
     pub fn on_response(&mut self, result: Result<Response, NetError>) -> Step {
         let resp = match result {
             Ok(r) => r,
+            // the script asks again after a while (EventSource)
+            Err(_) if self.own_headers => {
+                let mut r = FetchResponse::empty(&self.url);
+                r.kind = "error";
+                return Step::Done(Box::new(Ok(r)));
+            }
             Err(e) => return fail(format!("{} {}: {}", self.method, self.url, e.message)),
         };
         if self.stage == Stage::Preflight {
@@ -291,15 +332,7 @@ impl FetchPlan {
                 "{} was redirected, but the request's redirect mode is \"error\".",
                 self.url
             )),
-            Redirect::Manual => Step::Done(Box::new(Ok(FetchResponse {
-                url: self.url.without_fragment().to_string(),
-                status: 0,
-                status_text: String::new(),
-                headers: Vec::new(),
-                body: Vec::new(),
-                redirected: false,
-                kind: "opaqueredirect",
-            }))),
+            Redirect::Manual => Step::Done(Box::new(Ok(FetchResponse::empty(&self.url)))),
             Redirect::Follow => {
                 if self.hops >= MAX_REDIRECTS {
                     return fail(format!("{}: too many redirects", self.url));
@@ -368,6 +401,7 @@ mod tests {
 
     fn spec(method: &str, url: &str, headers: &[(&str, &str)]) -> FetchSpec {
         FetchSpec {
+            csp: Csp::default(),
             method: method.into(),
             url: u(url),
             headers: headers
@@ -379,6 +413,7 @@ mod tests {
             credentials: Credentials::SameOrigin,
             redirect: Redirect::Follow,
             cache: CacheMode::Default,
+            own_headers: false,
         }
     }
 
@@ -395,6 +430,7 @@ mod tests {
             ),
             body: b"body".to_vec(),
             redirected: false,
+            space: cs_net::Space::Public,
         })
     }
 
@@ -679,7 +715,10 @@ mod tests {
         assert!(bad(spec("GET", "http://b.example/", &[]), &page).contains("Mixed Content"));
         assert!(bad(spec("GET", "file:///etc/passwd", &[]), &page).contains("local resource"));
         assert!(bad(spec("GET", "ftp://a.example/", &[]), &page).contains("not supported"));
-        let file = Origin::of(&u("file:///home/me/site/index.html"));
+        let file = Origin {
+            reads_files: true,
+            ..Origin::of(&u("file:///home/me/site/index.html"))
+        };
         assert!(bad(spec("GET", "file:///home/me/other/x", &[]), &file).contains("local resource"));
         let (_, step) = FetchPlan::start(spec("GET", "file:///home/me/site/data.json", &[]), &file);
         assert_eq!(sent(step).url.path, "/home/me/site/data.json");

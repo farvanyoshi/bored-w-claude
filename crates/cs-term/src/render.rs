@@ -1,23 +1,29 @@
 //! Tile-based frame renderer.
 //!
-//! The graphics viewport is split into tiles aligned to terminal cells.
-//! Each frame, only tiles that intersect the engine's damage rectangles are
-//! examined; their pixels are hashed and compared with what the terminal
-//! currently shows, and only tiles that really changed are encoded (in
-//! parallel) and written, each preceded by a cursor move to its cell.
+//! The graphics viewport is split into columns of tiles aligned to terminal
+//! cells, and each column into strips one cell high. Each frame, only strips
+//! that intersect the engine's damage rectangles are examined; their pixels
+//! are hashed and compared with what the terminal currently shows. Runs of
+//! strips that changed become images, at most a tile high, which are encoded
+//! in parallel and written, each preceded by a cursor move to its cell.
 //!
-//! For Sixel, tile heights are chosen so every tile edge falls on a
-//! 6-pixel band boundary: `k = 6 / gcd(cell_h, 6)` rows makes `k·cell_h`
-//! a multiple of 6. The last row of tiles overlaps the one above it if it
-//! must: Konsole rounds an image's height up to whole bands, and would
-//! scroll the screen for one that reaches into the status line.
+//! When the page scrolled by whole cells, what the terminal shows is moved
+//! first ([`Moves`]) and only the rows that came into view are sent.
 //!
-//! With Kitty graphics the terminal keeps every tile as an image (one id
-//! per tile slot) on a layer under text cells that have a background.
-//! Text drawn over the viewport (menus, dialogs) therefore hides a tile
-//! without destroying it, and [`Renderer::invalidate_cells`] only has to
-//! erase those cells again ("restore") instead of re-sending pixels. In
-//! placeholder mode (tmux) the tile *is* text, and restoring re-writes it.
+//! For Sixel, image heights are chosen so every edge falls on a 6-pixel
+//! band boundary: `k = 6 / gcd(cell_h, 6)` rows makes `k·cell_h` a multiple
+//! of 6. An image at the bottom overlaps the one above it if it must:
+//! Konsole rounds an image's height up to whole bands, and would scroll the
+//! screen for one that reaches into the status line.
+//!
+//! With Kitty graphics the terminal keeps every image under an id, on a
+//! layer under text cells that have a background. Text drawn over the
+//! viewport (menus, dialogs) therefore hides an image without destroying
+//! it, and [`Renderer::invalidate_cells`] only has to erase those cells
+//! again ("restore") instead of re-sending pixels. In placeholder mode
+//! (tmux) the image *is* text, and restoring re-writes it. An image that is
+//! partly replaced or scrolled out stays, shown in parts, until none of its
+//! rows is visible; when there are too many, everything is sent afresh.
 
 use std::time::Instant;
 
@@ -27,7 +33,19 @@ use crate::blocks;
 use crate::iterm2::Iterm2Encoder;
 use crate::kitty::{self, KittyEncoder};
 use crate::probe::Protocol;
+use crate::scroll;
 use crate::sixel::{Scratch, SixelEncoder};
+
+/// How to scroll what the terminal shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moves {
+    /// It can't be relied on: changed tiles are sent again, whole.
+    None,
+    /// Its lines carry the images along (see [`crate::Caps::moves`]).
+    Lines,
+    /// Kitty images stay where they are and are placed anew.
+    Place,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderConfig {
@@ -54,6 +72,7 @@ pub struct RenderConfig {
     /// Kitty: images survive text drawn over them
     /// ([`crate::Caps::kitty_keeps_covered`]).
     pub kitty_keeps_covered: bool,
+    pub moves: Moves,
 }
 
 impl RenderConfig {
@@ -71,39 +90,73 @@ impl RenderConfig {
     }
 }
 
+/// A strip of a tile column, one cell high.
+#[derive(Clone, Copy, Debug, Default)]
+struct Strip {
+    /// Of the pixels the terminal shows; None if it shows something else.
+    hash: Option<u64>,
+    /// Kitty: the image is intact but text was drawn over the cells.
+    covered: bool,
+    /// Kitty: the image shown here, and which of its rows.
+    image: Option<(usize, u32)>,
+}
+
+/// An image to send.
 #[derive(Clone, Copy, Debug)]
-struct Tile {
-    /// cells relative to the viewport origin
-    col: u32,
+struct Piece {
+    /// Its tile column.
+    column: usize,
+    /// Its first row, relative to the viewport.
     row: u32,
-    cols: u32,
     rows: u32,
-    px: Rect,
+    /// Kitty: the id to keep it under.
+    slot: usize,
+}
+
+/// Rows of a Kitty image that are shown together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Run {
+    /// Row of the viewport and row of the image it starts at.
+    row: u32,
+    at: u32,
+    rows: u32,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct RenderStats {
     pub tiles_total: usize,
+    /// Cell-high strips whose pixels were compared.
     pub tiles_checked: usize,
+    /// Images sent.
     pub tiles_encoded: usize,
-    /// Kitty tiles whose cells were restored without re-sending pixels.
+    /// Kitty images whose cells were restored without re-sending pixels.
     pub tiles_restored: usize,
+    /// How many rows the picture on the screen was moved up.
+    pub moved: i32,
     pub bytes: usize,
     pub micros: u128,
 }
 
 pub struct Renderer {
     cfg: RenderConfig,
-    tiles: Vec<Tile>,
-    tile_cols: u32,
-    hashes: Vec<u64>,
-    valid: Vec<bool>,
-    /// Kitty: the image is intact but text was drawn over its cells.
-    restore: Vec<bool>,
+    /// Tile size in cells.
+    tile: (u32, u32),
+    tile_cols: usize,
+    /// What the terminal shows: `tile_cols` strips for each row.
+    strips: Vec<Strip>,
+    /// Text lies over the page: moving lines would drag it along.
+    pub overlaid: bool,
+    /// Kitty: the placements of each image, and the unused slots.
+    placed: Vec<Vec<Run>>,
+    free: Vec<usize>,
     sixel: SixelEncoder,
     iterm: Iterm2Encoder,
     kitty: KittyEncoder,
 }
+
+/// Kitty: up to this many times the number of tiles in images at once. They
+/// get small when the page scrolls a little at a time.
+const MAX_IMAGES: usize = 4;
 
 fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 {
@@ -115,39 +168,14 @@ fn gcd(a: u32, b: u32) -> u32 {
 
 impl Renderer {
     pub fn new(cfg: RenderConfig) -> Renderer {
-        let (tw, th) = tile_cells(&cfg);
-        let mut tiles = Vec::new();
-        let mut row = 0;
-        while row < cfg.rows {
-            let rows = th.min(cfg.rows - row);
-            let (row0, rows) = match cfg.protocol {
-                Protocol::Sixel => {
-                    let k = 6 / gcd(cfg.cell_h.max(1), 6);
-                    let whole = rows.next_multiple_of(k).min(cfg.rows);
-                    (row + rows - whole, whole)
-                }
-                _ => (row, rows),
-            };
-            let mut col = 0;
-            while col < cfg.cols {
-                let cols = tw.min(cfg.cols - col);
-                tiles.push(Tile {
-                    col,
-                    row: row0,
-                    cols,
-                    rows,
-                    px: Rect::new(
-                        (col * cfg.cell_w) as i32,
-                        (row0 * cfg.cell_h) as i32,
-                        (cols * cfg.cell_w) as i32,
-                        (rows * cfg.cell_h) as i32,
-                    ),
-                });
-                col += cols;
-            }
-            row = row0 + rows;
-        }
-        let n = tiles.len();
+        let tile = tile_cells(&cfg);
+        let tile_cols = cfg.cols.div_ceil(tile.0) as usize;
+        let tiles = tile_cols * cfg.rows.div_ceil(tile.1) as usize;
+        // enough to replace the most images there can be with new ones
+        let slots = match cfg.protocol {
+            Protocol::Kitty => (MAX_IMAGES + 1) * tiles,
+            _ => 0,
+        };
         Renderer {
             sixel: SixelEncoder::new(cfg.color_registers.max(2), cfg.dither),
             iterm: Iterm2Encoder {
@@ -159,12 +187,13 @@ impl Renderer {
                 tmux: cfg.tmux.is_some(),
                 placeholders: cfg.kitty_placeholders,
             },
-            tile_cols: cfg.cols.div_ceil(tw.max(1)),
+            tile,
+            tile_cols,
+            strips: vec![Strip::default(); tile_cols * cfg.rows as usize],
+            overlaid: false,
+            placed: vec![Vec::new(); slots],
+            free: (0..slots).rev().collect(),
             cfg,
-            tiles,
-            hashes: vec![0; n],
-            valid: vec![false; n],
-            restore: vec![false; n],
         }
     }
 
@@ -174,7 +203,7 @@ impl Renderer {
     pub fn teardown(&self, out: &mut Vec<u8>) {
         if self.cfg.protocol == Protocol::Kitty {
             self.kitty
-                .teardown((0..self.tiles.len()).map(kitty::tile_id), out);
+                .teardown((0..self.placed.len()).map(kitty::tile_id), out);
         }
     }
 
@@ -190,13 +219,15 @@ impl Renderer {
     }
 
     pub fn tile_count(&self) -> usize {
-        self.tiles.len()
+        self.tile_cols * self.cfg.rows.div_ceil(self.tile.1) as usize
     }
 
     /// Forget what the terminal shows; everything is redrawn next frame.
     pub fn invalidate_all(&mut self) {
-        self.valid.fill(false);
-        self.restore.fill(false);
+        for s in &mut self.strips {
+            s.hash = None;
+            s.covered = false;
+        }
     }
 
     /// Absolute terminal cells were overwritten (e.g. by a text overlay).
@@ -205,13 +236,15 @@ impl Renderer {
             .translate(-(self.cfg.origin_col as i32), -(self.cfg.origin_row as i32));
         let kept = self.cfg.protocol == Protocol::Kitty
             && (self.cfg.kitty_keeps_covered || self.cfg.kitty_placeholders);
-        for (i, t) in self.tiles.iter().enumerate() {
-            let tr = Rect::new(t.col as i32, t.row as i32, t.cols as i32, t.rows as i32);
-            if tr.intersects(&r) {
-                if kept && self.valid[i] {
-                    self.restore[i] = true;
+        for i in 0..self.strips.len() {
+            let (row, column) = (i / self.tile_cols, i % self.tile_cols);
+            let (col, cols) = self.column(column);
+            if Rect::new(col as i32, row as i32, cols as i32, 1).intersects(&r) {
+                let s = &mut self.strips[i];
+                if kept && s.hash.is_some() {
+                    s.covered = true;
                 } else {
-                    self.valid[i] = false;
+                    s.hash = None;
                 }
             }
         }
@@ -219,55 +252,164 @@ impl Renderer {
 
     /// Number of tile columns (for debugging/tests).
     pub fn tile_columns(&self) -> u32 {
-        self.tile_cols
+        self.tile_cols as u32
+    }
+
+    /// First cell and width in cells of a tile column.
+    fn column(&self, i: usize) -> (u32, u32) {
+        let col = i as u32 * self.tile.0;
+        (col, self.tile.0.min(self.cfg.cols - col))
+    }
+
+    /// The pixels of `rows` rows of a tile column.
+    fn area(&self, column: usize, row: u32, rows: u32) -> Rect {
+        let (col, cols) = self.column(column);
+        let (w, h) = (self.cfg.cell_w, self.cfg.cell_h);
+        Rect::new(
+            (col * w) as i32,
+            (row * h) as i32,
+            (cols * w) as i32,
+            (rows * h) as i32,
+        )
+    }
+
+    /// The terminal cell (1-based row and column) where a strip starts.
+    fn cell(&self, column: usize, row: u32) -> (u32, u32) {
+        (
+            self.cfg.origin_row + row + 1,
+            self.cfg.origin_col + self.column(column).0 + 1,
+        )
     }
 
     /// Encode the changed parts of `frame` and append them to `out`.
     /// `damage` lists frame rectangles that may have changed since the
-    /// previous call; tiles invalidated by overlays are always redrawn.
+    /// previous call; cells invalidated by overlays are always redrawn.
     pub fn render(&mut self, frame: &Frame, damage: &[Rect], out: &mut Vec<u8>) -> RenderStats {
         let start = Instant::now();
+        let before = out.len();
         let mut stats = RenderStats {
-            tiles_total: self.tiles.len(),
+            tiles_total: self.tile_count(),
             ..Default::default()
         };
-        let mut changed: Vec<usize> = Vec::new();
-        for (i, t) in self.tiles.iter().enumerate() {
-            let candidate = !self.valid[i] || damage.iter().any(|d| d.intersects(&t.px));
-            if !candidate {
-                continue;
-            }
-            stats.tiles_checked += 1;
-            let h = hash_rect(frame, t.px);
-            if !self.valid[i] || h != self.hashes[i] {
-                self.hashes[i] = h;
-                changed.push(i);
+        let mut want: Vec<Option<u64>> = self.strips.iter().map(|s| s.hash).collect();
+        for (i, want) in want.iter_mut().enumerate() {
+            let px = self.area(i % self.tile_cols, (i / self.tile_cols) as u32, 1);
+            if want.is_none() || damage.iter().any(|d| d.intersects(&px)) {
+                stats.tiles_checked += 1;
+                *want = Some(hash_rect(frame, px));
             }
         }
-        let restores: Vec<usize> = (0..self.tiles.len())
-            .filter(|&i| self.restore[i] && self.valid[i] && !changed.contains(&i))
-            .collect();
-        self.restore.fill(false);
-        for &i in &restores {
-            let t = &self.tiles[i];
-            let (row, col) = (
-                self.cfg.origin_row + t.row + 1,
-                self.cfg.origin_col + t.col + 1,
-            );
-            let before = out.len();
-            if self.kitty.placeholders {
-                self.kitty
-                    .placeholder_cells(kitty::tile_id(i), row, col, t.cols, t.rows, out);
-            } else {
-                erase_cells(out, row, col, t.cols, t.rows);
+        stats.moved = self.scroll(&want, out);
+
+        let mut pieces = self.pieces(&want);
+        if self.cfg.protocol == Protocol::Kitty {
+            if self.placed.len() - self.free.len() + pieces.len() > MAX_IMAGES * self.tile_count() {
+                self.invalidate_all();
+                pieces = self.pieces(&want);
             }
-            stats.bytes += out.len() - before;
+            for p in &mut pieces {
+                p.slot = self.free.pop().expect("a slot for each image");
+                self.placed[p.slot] = vec![Run {
+                    row: p.row,
+                    at: 0,
+                    rows: p.rows,
+                }];
+            }
         }
-        stats.tiles_restored = restores.len();
-        if changed.is_empty() {
-            stats.micros = start.elapsed().as_micros();
-            return stats;
+        for part in self.encode(frame, &pieces) {
+            out.extend_from_slice(&part);
         }
+        for p in &pieces {
+            for r in 0..p.rows {
+                let i = (p.row + r) as usize * self.tile_cols + p.column;
+                self.strips[i] = Strip {
+                    hash: want[i],
+                    covered: false,
+                    image: (self.cfg.protocol == Protocol::Kitty).then_some((p.slot, r)),
+                };
+            }
+        }
+        if self.cfg.protocol == Protocol::Kitty {
+            stats.tiles_restored = self.restore(out);
+            self.place(out);
+        }
+        stats.tiles_encoded = pieces.len();
+        stats.bytes = out.len() - before;
+        stats.micros = start.elapsed().as_micros();
+        stats
+    }
+
+    /// Move what the terminal shows if that saves sending much of the frame
+    /// whose strips should have the hashes `want`. Returns by how many rows.
+    fn scroll(&mut self, want: &[Option<u64>], out: &mut Vec<u8>) -> i32 {
+        if self.cfg.moves == Moves::None || (self.cfg.moves == Moves::Lines && self.overlaid) {
+            return 0;
+        }
+        let cols = self.tile_cols;
+        let found = scroll::find(
+            self.cfg.rows as usize,
+            cols,
+            2 * cols as i32,
+            |new, old, c| want[new * cols + c] == self.strips[old * cols + c].hash,
+        );
+        let Some(by) = found else { return 0 };
+        let covered: Vec<bool> = self.strips.iter().map(|s| s.covered).collect();
+        scroll::grid(&mut self.strips, cols, by, Strip::default());
+        if self.cfg.moves == Moves::Lines {
+            scroll::lines(self.cfg.origin_row, self.cfg.rows, by, out);
+        } else {
+            // the text over the images stays where it is
+            for (s, covered) in self.strips.iter_mut().zip(covered) {
+                s.covered = covered;
+            }
+        }
+        by
+    }
+
+    /// The images to send so that the terminal shows the strips `want`.
+    fn pieces(&self, want: &[Option<u64>]) -> Vec<Piece> {
+        let (cols, rows, tall) = (self.tile_cols, self.cfg.rows, self.tile.1);
+        let whole = match self.cfg.protocol {
+            Protocol::Sixel => 6 / gcd(self.cfg.cell_h.max(1), 6),
+            _ => 1,
+        };
+        let mut out = Vec::new();
+        for column in 0..cols {
+            let changed = |row: u32| {
+                let i = row as usize * cols + column;
+                self.strips[i].hash.is_none() || self.strips[i].hash != want[i]
+            };
+            let mut row = 0;
+            while row < rows {
+                let (mut first, mut n) = (row, tall.min(rows - row));
+                if self.cfg.moves == Moves::None {
+                    // whole tiles
+                    row += n;
+                    if !(first..first + n).any(changed) {
+                        continue;
+                    }
+                } else {
+                    if !changed(row) {
+                        row += 1;
+                        continue;
+                    }
+                    n = (1..n).find(|&i| !changed(first + i)).unwrap_or(n);
+                }
+                n = n.next_multiple_of(whole).min(rows);
+                first = first.min(rows - n);
+                row = row.max(first + n);
+                out.push(Piece {
+                    column,
+                    row: first,
+                    rows: n,
+                    slot: 0,
+                });
+            }
+        }
+        out
+    }
+
+    fn encode(&self, frame: &Frame, pieces: &[Piece]) -> Vec<Vec<u8>> {
         let threads = if self.cfg.threads == 0 {
             std::thread::available_parallelism()
                 .map(|n| n.get())
@@ -276,85 +418,157 @@ impl Renderer {
         } else {
             self.cfg.threads
         };
-        let encode_one = |i: usize, scratch: &mut Scratch| -> Vec<u8> {
-            let t = &self.tiles[i];
-            let mut buf = Vec::new();
-            let row = self.cfg.origin_row + t.row + 1;
-            let col = self.cfg.origin_col + t.col + 1;
-            match self.cfg.protocol {
-                Protocol::Sixel | Protocol::Iterm2 => {
-                    // tmux doesn't move the outer cursor for a passthrough:
-                    // the position goes inside. Its own cells are blanked.
-                    let (left, top) = self.cfg.tmux.unwrap_or_default();
-                    let mut seq = format!("\x1b[{};{}H", top + row, left + col).into_bytes();
-                    if self.cfg.protocol == Protocol::Sixel {
-                        self.sixel.encode(frame, t.px, scratch, &mut seq);
-                    } else {
-                        self.iterm.encode(frame, t.px, t.cols, t.rows, &mut seq);
-                    }
-                    if self.cfg.tmux.is_some() {
-                        erase_cells(&mut buf, row, col, t.cols, t.rows);
-                        crate::tmux::wrap(&seq, &mut buf);
-                    } else {
-                        buf = seq;
-                    }
+        let encode = |pieces: &[Piece]| -> Vec<Vec<u8>> {
+            let mut scratch = Scratch::default();
+            pieces
+                .iter()
+                .map(|p| self.encode_one(frame, p, &mut scratch))
+                .collect()
+        };
+        if threads <= 1 || pieces.len() < 4 {
+            return encode(pieces);
+        }
+        std::thread::scope(|s| {
+            let handles: Vec<_> = pieces
+                .chunks(pieces.len().div_ceil(threads))
+                .map(|part| s.spawn(|| encode(part)))
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("encoder thread panicked"))
+                .collect()
+        })
+    }
+
+    fn encode_one(&self, frame: &Frame, p: &Piece, scratch: &mut Scratch) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let px = self.area(p.column, p.row, p.rows);
+        let (row, col) = self.cell(p.column, p.row);
+        let (cols, rows) = (self.column(p.column).1, p.rows);
+        match self.cfg.protocol {
+            Protocol::Sixel | Protocol::Iterm2 => {
+                // tmux doesn't move the outer cursor for a passthrough:
+                // the position goes inside. Its own cells are blanked.
+                let (left, top) = self.cfg.tmux.unwrap_or_default();
+                let mut seq = format!("\x1b[{};{}H", top + row, left + col).into_bytes();
+                if self.cfg.protocol == Protocol::Sixel {
+                    self.sixel.encode(frame, px, scratch, &mut seq);
+                } else {
+                    self.iterm.encode(frame, px, cols, rows, &mut seq);
                 }
-                Protocol::Kitty => {
-                    let id = kitty::tile_id(i);
-                    if self.kitty.placeholders {
-                        self.kitty.encode(frame, t.px, t.cols, t.rows, id, &mut buf);
-                        self.kitty
-                            .placeholder_cells(id, row, col, t.cols, t.rows, &mut buf);
-                    } else {
-                        // cells with the default background show the image
-                        erase_cells(&mut buf, row, col, t.cols, t.rows);
-                        buf.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
-                        self.kitty.encode(frame, t.px, t.cols, t.rows, id, &mut buf);
-                    }
-                }
-                Protocol::Blocks => {
-                    blocks::encode(frame, t.px, t.cols, t.rows, row, col, &mut buf);
+                if self.cfg.tmux.is_some() {
+                    erase_cells(&mut buf, row, col, cols, rows);
+                    crate::tmux::wrap(&seq, &mut buf);
+                } else {
+                    buf = seq;
                 }
             }
-            buf
-        };
-        let parts: Vec<Vec<u8>> = if threads <= 1 || changed.len() < 4 {
-            let mut scratch = Scratch::default();
-            changed
-                .iter()
-                .map(|&i| encode_one(i, &mut scratch))
-                .collect()
-        } else {
-            let chunk = changed.len().div_ceil(threads);
-            std::thread::scope(|s| {
-                let handles: Vec<_> = changed
-                    .chunks(chunk)
-                    .map(|ids| {
-                        let encode_one = &encode_one;
-                        s.spawn(move || {
-                            let mut scratch = Scratch::default();
-                            ids.iter()
-                                .map(|&i| encode_one(i, &mut scratch))
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .flat_map(|h| h.join().expect("encoder thread panicked"))
-                    .collect()
-            })
-        };
-        for p in parts {
-            stats.bytes += p.len();
-            out.extend_from_slice(&p);
+            Protocol::Kitty => {
+                let id = kitty::tile_id(p.slot);
+                if self.kitty.placeholders {
+                    self.kitty.encode(frame, px, cols, rows, id, &mut buf);
+                    self.kitty
+                        .placeholder_cells(id, 0, row, col, cols, rows, &mut buf);
+                } else {
+                    // cells with the default background show the image
+                    erase_cells(&mut buf, row, col, cols, rows);
+                    buf.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
+                    self.kitty.encode(frame, px, cols, rows, id, &mut buf);
+                }
+            }
+            Protocol::Blocks => blocks::encode(frame, px, cols, rows, row, col, &mut buf),
         }
-        for &i in &changed {
-            self.valid[i] = true;
+        buf
+    }
+
+    /// Kitty: the parts of images that a tile column shows, top to bottom.
+    fn runs(&self, column: usize) -> Vec<(usize, Run)> {
+        let mut out: Vec<(usize, Run)> = Vec::new();
+        for row in 0..self.cfg.rows {
+            let Some((slot, at)) = self.strips[row as usize * self.tile_cols + column].image else {
+                continue;
+            };
+            match out.last_mut() {
+                Some((s, r)) if *s == slot && r.row + r.rows == row && r.at + r.rows == at => {
+                    r.rows += 1
+                }
+                _ => out.push((slot, Run { row, at, rows: 1 })),
+            }
         }
-        stats.tiles_encoded = changed.len();
-        stats.micros = start.elapsed().as_micros();
-        stats
+        out
+    }
+
+    /// Kitty: clear the text off images that are intact under it. Returns
+    /// how many.
+    fn restore(&mut self, out: &mut Vec<u8>) -> usize {
+        let mut n = 0;
+        for column in 0..self.tile_cols {
+            let covered = |r: u32| self.strips[r as usize * self.tile_cols + column].covered;
+            for (slot, run) in self.runs(column) {
+                let rows = run.row..run.row + run.rows;
+                let Some(first) = rows.clone().find(|&r| covered(r)) else {
+                    continue;
+                };
+                let last = rows.rev().find(|&r| covered(r)).unwrap_or(first);
+                let (row, col) = self.cell(column, first);
+                let (cols, rows) = (self.column(column).1, last - first + 1);
+                if self.kitty.placeholders {
+                    let at = run.at + first - run.row;
+                    let id = kitty::tile_id(slot);
+                    self.kitty
+                        .placeholder_cells(id, at, row, col, cols, rows, out);
+                } else {
+                    erase_cells(out, row, col, cols, rows);
+                }
+                n += 1;
+            }
+        }
+        for s in &mut self.strips {
+            s.covered = false;
+        }
+        n
+    }
+
+    /// Kitty: put images where the strips say they are, and free those that
+    /// are no longer shown.
+    fn place(&mut self, out: &mut Vec<u8>) {
+        let mut runs: Vec<Vec<Run>> = vec![Vec::new(); self.placed.len()];
+        let mut column_of = vec![0; self.placed.len()];
+        for column in 0..self.tile_cols {
+            for (slot, run) in self.runs(column) {
+                runs[slot].push(run);
+                column_of[slot] = column;
+            }
+        }
+        for (slot, runs) in runs.into_iter().enumerate() {
+            let old = std::mem::take(&mut self.placed[slot]);
+            let id = kitty::tile_id(slot);
+            if runs.is_empty() {
+                if !old.is_empty() {
+                    self.kitty.delete(id, out);
+                    self.free.push(slot);
+                }
+                continue;
+            }
+            // placeholder cells have moved with the text already
+            if !self.kitty.placeholders {
+                let column = column_of[slot];
+                for (i, r) in runs.iter().enumerate() {
+                    if old.get(i) != Some(r) {
+                        let (row, col) = self.cell(column, r.row);
+                        out.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
+                        let source = self.area(column, r.at, r.rows);
+                        let source = Rect { x: 0, ..source };
+                        let cells = (self.column(column).1, r.rows);
+                        self.kitty.place(id, i as u32 + 1, source, cells, out);
+                    }
+                }
+                for i in runs.len()..old.len() {
+                    self.kitty.unplace(id, i as u32 + 1, out);
+                }
+            }
+            self.placed[slot] = runs;
+        }
     }
 }
 
@@ -429,18 +643,165 @@ mod tests {
             tmux: None,
             kitty_placeholders: false,
             kitty_keeps_covered: true,
+            moves: Moves::Lines,
+        }
+    }
+
+    fn whole(r: &mut Renderer) -> Vec<Piece> {
+        let want = vec![Some(1); r.strips.len()];
+        r.pieces(&want)
+    }
+
+    /// Whatever happens to the page, and in whatever order, the terminal
+    /// ends up showing the last frame.
+    #[test]
+    fn the_screen_shows_every_frame() {
+        use Protocol::*;
+        let mut seed = 7u32;
+        let mut rnd = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % n
+        };
+        for (protocol, placeholders, moves) in [
+            (Sixel, false, Moves::Lines),
+            (Sixel, false, Moves::None),
+            (Iterm2, false, Moves::Lines),
+            (Iterm2, false, Moves::None),
+            (Blocks, false, Moves::Lines),
+            (Kitty, true, Moves::Lines),
+            (Kitty, false, Moves::Place),
+            (Kitty, false, Moves::None),
+        ] {
+            let mut c = cfg(protocol, 6, 12);
+            // two tile columns, the last of them narrow
+            (c.cols, c.rows) = (46, 23);
+            (c.kitty_placeholders, c.moves) = (placeholders, moves);
+            let (w, h) = c.viewport_px();
+            let page = 4000;
+            // a page of random blocks in Sixel's colours, blank in places
+            let mut colors: Vec<[u8; 4]> = Vec::new();
+            for _ in 0..page / 4 * w / 23 {
+                let v = [0, 255][rnd(2) as usize];
+                let c = [v, [0, 255][rnd(2) as usize], 255, 255];
+                colors.push(if rnd(3) > 0 { [255; 4] } else { c });
+            }
+            let color = |x: u32, y: u32| {
+                // text mode shows half a cell in one colour
+                let (x, y) = (x / 6 * 6, y / 6 * 6);
+                colors[((y / 4 * (w / 23) + x / 23) as usize) % colors.len()]
+            };
+            let mut r = Renderer::new(c.clone());
+            let mut vs = VirtualScreen::new(46, 25, 6, 12);
+            let (mut y, mut moved, mut menu) = (1200u32, 0, None);
+            let mut spots: Vec<(u32, u32)> = Vec::new();
+            for step in 0..150 {
+                match rnd(8) {
+                    0..=3 => y = (y + 12 * rnd(9)).saturating_sub(48).min(page - h),
+                    4 => y = (y + rnd(300)).saturating_sub(150).min(page - h),
+                    5 => spots.push((rnd(w), y + rnd(h))),
+                    6 => spots.clear(),
+                    _ => {}
+                }
+                if protocol == Blocks {
+                    y = y / 6 * 6;
+                }
+                let mut f = Frame::filled(w, h, [255; 4]);
+                for (i, px) in f.pixels.chunks_exact_mut(4).enumerate() {
+                    let (x, fy) = (i as u32 % w, i as u32 / w);
+                    // a header that stays
+                    px.copy_from_slice(&if fy < 24 {
+                        [0, 0, 255, 255]
+                    } else {
+                        color(x, y + fy)
+                    });
+                }
+                for &(x, sy) in &spots {
+                    let r = Rect::new(x as i32 / 6 * 6, (sy as i32 - y as i32) / 6 * 6, 18, 6);
+                    f.fill_rect(r.intersect(&f.bounds()), [255, 0, 0, 255]);
+                }
+                let mut out = Vec::new();
+                if let Some((row, col)) = menu.take() {
+                    r.invalidate_cells(col, row, 9, 4);
+                }
+                if rnd(4) == 0 {
+                    menu = Some((1 + rnd(19), rnd(37)));
+                }
+                r.overlaid = menu.is_some();
+                let s = r.render(&f, &[f.bounds()], &mut out);
+                moved += (s.moved != 0) as u32;
+                if let Some((row, col)) = menu {
+                    overlay(&mut out, row, col, 9, 4);
+                }
+                vs.feed(&out);
+                for (i, want) in f.pixels.chunks_exact(4).enumerate().step_by(7) {
+                    let (x, fy) = (i as u32 % w, i as u32 / w);
+                    let (col, row) = (x / 6, fy / 12 + 1);
+                    if protocol == Blocks && fy % 12 < 6 {
+                        continue; // the model terminal has no upper halves
+                    }
+                    let under = menu.is_some_and(|(r, c)| {
+                        (r..r + 4).contains(&row) && (c..c + 9).contains(&col)
+                    });
+                    let want = if under { &[0, 200, 0, 255] } else { want };
+                    let seen = vs.pixel(x as usize, fy as usize + 12);
+                    assert_eq!(seen, want, "{protocol:?} {moves:?} {step}: {x},{fy}");
+                }
+                let (images, placements, _) = vs.kitty_counts();
+                assert!(images <= MAX_IMAGES * r.tile_count(), "{images} images");
+                assert!(placements <= r.strips.len(), "{placements} placements");
+                assert_eq!(vs.pixel(3, 3)[3], 0, "above the page");
+                assert_eq!(vs.pixel(3, 24 * 12 + 3)[3], 0, "below the page");
+            }
+            assert_eq!(moved > 30, moves != Moves::None, "{protocol:?}: {moved}");
+        }
+    }
+
+    /// Scrolling sends the rows that come into view and little else.
+    #[test]
+    fn scrolling_sends_only_new_rows() {
+        for (protocol, moves) in [
+            (Protocol::Sixel, Moves::Lines),
+            (Protocol::Iterm2, Moves::Lines),
+            (Protocol::Kitty, Moves::Place),
+        ] {
+            let mut c = cfg(protocol, 10, 20);
+            (c.rows, c.moves) = (30, moves);
+            let (w, h) = c.viewport_px();
+            let mut r = Renderer::new(c);
+            let frame = |top: u32| {
+                let mut f = Frame::filled(w, h, [255; 4]);
+                for (i, px) in f.pixels.chunks_exact_mut(4).enumerate() {
+                    let i = (i as u32 + top * w).wrapping_mul(0x9E37_79B1);
+                    px[..3].copy_from_slice(&i.to_le_bytes()[1..]);
+                }
+                f
+            };
+            let all = r.render(
+                &frame(0),
+                &[Rect::new(0, 0, w as i32, h as i32)],
+                &mut vec![],
+            );
+            let s = r.render(
+                &frame(60),
+                &[Rect::new(0, 0, w as i32, h as i32)],
+                &mut vec![],
+            );
+            assert_eq!((all.moved, s.moved), (0, 3), "{protocol:?}");
+            assert!(s.bytes < all.bytes / 7, "{} of {}", s.bytes, all.bytes);
         }
     }
 
     #[test]
     fn sixel_tiles_are_band_aligned() {
         for ch in 8..40 {
-            let r = Renderer::new(cfg(Protocol::Sixel, 9, ch));
-            for t in &r.tiles {
-                assert_eq!(t.px.h % 6, 0, "cell_h {ch} tile {:?}", t.px);
-                assert!(t.row + t.rows <= 12);
+            let mut r = Renderer::new(cfg(Protocol::Sixel, 9, ch));
+            let pieces = whole(&mut r);
+            assert_eq!(pieces.len(), r.tile_count());
+            for p in &pieces {
+                assert_eq!(p.rows * ch % 6, 0, "cell_h {ch}: {p:?}");
+                assert!(p.row + p.rows <= 12);
             }
-            let last = r.tiles.last().unwrap();
+            let last = pieces.last().unwrap();
             assert_eq!(last.row + last.rows, 12, "cell_h {ch}: down to the end");
         }
     }

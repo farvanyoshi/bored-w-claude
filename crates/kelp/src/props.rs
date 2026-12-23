@@ -353,8 +353,17 @@ impl Vm {
         let mut cur = Some(o);
         let mut depth = 0;
         while let Some(c) = cur {
-            if matches!(self.heap.get(c).kind, Kind::Proxy(_)) {
+            let obj = self.heap.get(c);
+            if matches!(obj.kind, Kind::Proxy(_)) {
                 return self.proxy_set(c, key, val, receiver);
+            }
+            if matches!(obj.kind, Kind::Ordinary) && !obj.lazy && !obj.props.contains(&key) {
+                cur = obj.proto;
+                depth += 1;
+                if depth > 10_000 {
+                    break;
+                }
+                continue;
             }
             if matches!(self.heap.get(c).kind, Kind::TypedArray(_)) {
                 if let Some(n) = canonical_numeric(&key) {

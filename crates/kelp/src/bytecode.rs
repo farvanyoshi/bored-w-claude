@@ -391,6 +391,8 @@ pub struct Code {
     /// Inline cache for global variable access, one entry per constant
     /// (all sites naming the same global share it). See `Vm::global_ic`.
     pub gcache: Vec<std::cell::Cell<u64>>,
+    /// Where property accesses found their key, one entry per constant.
+    pub sites: Vec<std::cell::Cell<crate::props_map::Site>>,
     /// The module this code belongs to (`Vm::modules` index).
     pub module: Option<u32>,
     /// Direct `eval` call sites (`Op::CallEval`).

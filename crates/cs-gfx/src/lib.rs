@@ -8,6 +8,7 @@
 
 pub mod canvas2d;
 pub mod canvas2d_paint;
+pub mod filter;
 pub mod layer;
 pub mod raster;
 mod rounded;
@@ -184,6 +185,9 @@ fn best_dash_gap(len: f32, dash: f32, gap: f32) -> (u32, f32) {
     }
 }
 
+/// Source-over onto a pixel. On an opaque frame only the colour changes; on
+/// a transparent one (a [`Layer`]) the result is premultiplied and the alpha
+/// grows. An alpha of 254 is left alone: text mode marks pixels with it.
 #[inline]
 fn blend(dst: &mut [u8], c: Color, cov: u32) {
     // cov in 0..=255, combined with the color's alpha
@@ -199,22 +203,12 @@ fn blend(dst: &mut [u8], c: Color, cov: u32) {
         return;
     }
     let ia = 255 - a;
+    if dst[3] < 254 {
+        dst[3] = (a + (dst[3] as u32 * ia + 127) / 255).min(255) as u8;
+    }
     dst[0] = ((c.r as u32 * a + dst[0] as u32 * ia + 127) / 255) as u8;
     dst[1] = ((c.g as u32 * a + dst[1] as u32 * ia + 127) / 255) as u8;
     dst[2] = ((c.b as u32 * a + dst[2] as u32 * ia + 127) / 255) as u8;
-}
-
-/// [`blend`], also keeping the destination's alpha (source over): a frame
-/// that starts transparent ends with premultiplied colour channels; an
-/// opaque one stays opaque.
-#[inline]
-fn blend_over(dst: &mut [u8], c: Color, cov: u32) {
-    let a = (c.a as u32 * cov + 127) / 255;
-    if a == 0 {
-        return;
-    }
-    dst[3] = (a + (dst[3] as u32 * (255 - a) + 127) / 255).min(255) as u8;
-    blend(dst, c, cov);
 }
 
 /// How [`Canvas::fill_path`] colours a pixel.
@@ -474,7 +468,7 @@ impl<'a> Canvas<'a> {
                     Shader::Solid(c) => *c,
                     Shader::Function(f) => f(px as f32 + 0.5, py as f32 + 0.5),
                 };
-                blend_over(&mut row[px * 4..px * 4 + 4], c, cv as u32);
+                blend(&mut row[px * 4..px * 4 + 4], c, cv as u32);
             }
         }
     }

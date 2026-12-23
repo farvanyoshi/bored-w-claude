@@ -336,3 +336,115 @@ fn columns_stay_bounded() {
     scrolled(&format!("<div style='columns:2'>{deep}"), &[]);
     assert!(started.elapsed().as_secs() < 60);
 }
+
+#[test]
+fn sizing_keywords_for_widths() {
+    let (d, r) = scrolled(
+        "<style>i{display:inline-block;width:30px;height:10px}body{margin:0;width:200px}</style>\
+         <div id=a style='width:max-content'><i></i><i></i></div>\
+         <div id=b style='width:min-content'><i></i><i></i></div>\
+         <div id=c style='width:fit-content;margin:auto'><i></i><i></i></div>\
+         <div id=e style='max-width:max-content'><i></i><i></i></div>\
+         <div id=f style='width:0;min-width:min-content'><i></i><i></i></div>\
+         <div style='display:flex'><div id=g style='flex:1;max-width:max-content'><i></i></div>\
+         <div id=h style='width:stretch;flex:none'><i></i></div></div>\
+         <div style='display:grid'><div id=j style='width:fit-content'><i></i></div></div>",
+        &[],
+    );
+    for (id, x, w) in [
+        ("a", 0.0, 60.0),
+        ("b", 0.0, 30.0),
+        ("c", 70.0, 60.0),
+        ("e", 0.0, 60.0),
+        ("f", 0.0, 30.0),
+        ("g", 0.0, 30.0),
+        ("h", 30.0, 200.0),
+        ("j", 0.0, 30.0),
+    ] {
+        let b = pieces(&d, &r, id)[0];
+        assert_eq!((b[0], b[2]), (x, w), "#{id}");
+    }
+}
+
+#[test]
+fn inside_markers_and_details() {
+    let (d, r) = scrolled(
+        "<style>ul{list-style-position:inside;padding:0;margin:0}</style>\
+         <ul><li><i id=a>x</i><li id=b><p id=p style='margin:0'>y</ul>\
+         <details id=c>hidden<summary id=s><i id=t>z</i></summary>hidden</details>",
+        &[],
+    );
+    // 16px text: a gap of 1em after a 5px bullet
+    at(&d, &r, "a", 22.0, boxes(&d, &r, "a").y);
+    // the marker has a line of its own above a block
+    let (b, p) = (boxes(&d, &r, "b"), boxes(&d, &r, "p"));
+    assert!(p.y > b.y + 10.0);
+    assert!(near(boxes(&d, &r, "t").x, 16.96));
+    assert_eq!(boxes(&d, &r, "c").h, boxes(&d, &r, "s").h);
+}
+
+#[test]
+fn old_pages_are_laid_out_in_quirks_mode() {
+    let page = "<style>body{margin:8px;font:16px/20px 'DejaVu Sans'}img{width:20px;height:10px}</style>\
+                <center><table id=t width=100><tr><td id=c>x</table><div id=d style='width:50'>x</div></center>\
+                <div id=l><img></div><div id=b><br></div><div id=p style='height:25%'></div>";
+    let (d, r) = lay(page, 800.0);
+    // the table is centred, but not what is in it
+    assert!(near(boxes(&d, &r, "t").x, 350.0));
+    let x = frag(&d, &r, "c").children[0].rect.x;
+    assert!(near(x, boxes(&d, &r, "c").x + 1.0), "{x}");
+    assert!(near(boxes(&d, &r, "d").w, 50.0));
+    // a line is as high as the picture in it, unless it is empty
+    assert!(near(boxes(&d, &r, "l").h, 10.0));
+    assert!(near(boxes(&d, &r, "b").h, 20.0));
+    assert!(boxes(&d, &r, "p").h > 100.0);
+
+    let (d, r) = lay(&format!("<!doctype html>{page}"), 800.0);
+    assert!(near(boxes(&d, &r, "t").x, 350.0));
+    let x = frag(&d, &r, "c").children[0].rect.x;
+    assert!(x > boxes(&d, &r, "c").x + 20.0, "{x}");
+    assert!(near(boxes(&d, &r, "l").h, 20.0));
+    assert!(near(boxes(&d, &r, "p").h, 0.0));
+}
+
+#[test]
+fn pictures_follow_the_height_of_their_container() {
+    let logo = "viewBox='0 0 40 10' style='display:block;height:100%'";
+    let (d, r) = lay(
+        &format!(
+            "<!doctype html><style>body{{margin:0}}div{{height:20px}}</style>\
+             <div style='display:grid;place-items:center'><svg id=a {logo}></svg></div>\
+             <div style='display:flex'><a id=b><svg {logo}></svg></a></div>\
+             <div style='float:left' id=c><svg {logo}></svg></div>"
+        ),
+        800.0,
+    );
+    let a = boxes(&d, &r, "a");
+    assert!(
+        near(a.x, 360.0) && near(a.w, 80.0) && near(a.h, 20.0),
+        "{a:?}"
+    );
+    assert!(near(boxes(&d, &r, "b").w, 80.0));
+    assert!(near(boxes(&d, &r, "c").w, 80.0));
+}
+
+#[test]
+fn flex_basis_counts_for_the_width_of_the_container() {
+    let (d, r) = lay(
+        "<!doctype html><div style='display:flex'><div id=a style='display:flex;flex:none'>\
+         <i style='flex:0 0 30px;margin:0 5px'></i><i style='flex:0 0 99px;max-width:20px'></i>\
+         <i style='flex:0 1 30px'></i></div></div>",
+        800.0,
+    );
+    assert!(near(boxes(&d, &r, "a").w, 60.0));
+}
+
+#[test]
+fn a_grid_row_is_as_high_as_a_picture_sized_by_it() {
+    let page = |rows: &str| {
+        let canvas = "<canvas id=a width=100 height=100 style='height:100%'></canvas>";
+        format!("<!doctype html><div style='display:grid;grid-template-rows:{rows}'>{canvas}</div>")
+    };
+    let (d, r) = lay(&page("min-content"), 800.0);
+    assert!(near(boxes(&d, &r, "a").h, 100.0));
+}

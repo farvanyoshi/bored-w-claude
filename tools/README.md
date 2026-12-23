@@ -7,6 +7,7 @@
 | `gen_unicode.py` | regenerates `crates/kelp/src/unicode_data.rs` (the property tables behind `\p{…}` in regular expressions) from the Unicode Character Database files, which it expects in a directory you download first; the commands are in its header |
 | `gen_normalize.py` | regenerates `crates/kelp/src/normalize_data.rs` (the decomposition, combining-class and composition tables behind `String.prototype.normalize`) from UnicodeData.txt and DerivedNormalizationProps.txt; the commands are in its header |
 | `gen_fixtures.py` | regenerates `tests/fixtures/codec/` (PNG/BMP/… plus raw RGBA references) with PIL, and WebP files with libwebp's tools (`cwebp`, `img2webp`, `webpmux`, `dwebp` for the references; `apt-get install webp`), for cs-codec's fixture tests |
+| `gen_media.sh` | regenerates the clips in `tests/fixtures/media/` with ffmpeg, for cs-media and cs-fuzz |
 | `gen_fonts.py` | regenerates `tests/golden/fonts/` (small web font subsets and fontTools' numbers for their glyphs) with fontTools; which source fonts it needs is in its header |
 | `gen_shaping.py` | regenerates the ligature, kerning and script fonts of `tests/golden/fonts/` and `shaping.tsv` (how HarfBuzz shapes sample texts); can also shape any list of texts |
 | `gen_color_fonts.py` | regenerates the colour fonts of `tests/golden/fonts/` from Noto Color Emoji and from scratch |

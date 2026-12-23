@@ -36,6 +36,9 @@ enum Profile {
     Slow,
 }
 
+#[path = "e2e/dialogs.rs"]
+mod dialogs;
+
 struct Term {
     master: std::fs::File,
     child: Child,
@@ -82,7 +85,7 @@ impl Term {
             libc::fcntl(master, libc::F_SETFL, fl | libc::O_NONBLOCK);
         }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cellsurf"));
-        if is_root() {
+        if is_root() && !args.contains(&"native") {
             cmd.arg("--no-sandbox"); // Chromium can't make one as root
         }
         cmd.args(args)
@@ -99,9 +102,9 @@ impl Term {
             .env_remove("TMUX")
             .env_remove("COLORTERM")
             .env_remove("CELLSURF_KITTY_PLACEHOLDERS")
-            .envs(env.iter().copied())
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
+            .envs(env.iter().copied())
             .stdin(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
             .stdout(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
             .stderr(unsafe { Stdio::from_raw_fd(libc::dup(slave)) });
@@ -130,7 +133,7 @@ impl Term {
         match self.profile {
             // Answer like a 256-color Sixel terminal with 10x20 cells
             // and SGR-Pixels mouse support. DA1 goes last.
-            Profile::Xterm | Profile::Slow => self.send(b"\x1bP>|cellsurf-e2e\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c"),
+            Profile::Xterm | Profile::Slow => self.send(b"\x1bP>|XTerm(390)\x1b\\\x1b[6;20;10t\x1b[?1;0;256S\x1b[?1016;2$y\x1b[?63;1;2;4;6;9c"),
             // Like kitty: the graphics query is answered OK, no Sixel in DA1.
             Profile::Kitty => {
                 assert!(self.raw.windows(8).any(|w| w == b"\x1b_Gi=31,"), "the Kitty query must be sent");
@@ -564,6 +567,25 @@ fn chromium_pages_run_in_a_sandbox() {
         }
     }
     assert!(renderers > 0, "no confined renderer found");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// cellsurf gives up writing outside its directories as it starts
+/// (src/confine.rs has the test of what that means).
+#[test]
+#[cfg(target_os = "linux")]
+fn it_confines_itself() {
+    let home = temp_home("confined");
+    for (args, want) in [(&[][..], "1"), (&["--no-sandbox"], "0")] {
+        let args = [args, &["--engine", "native", "--headless", "about:blank"]].concat();
+        let mut t = Term::spawn(&args, &home);
+        t.wait_for("the window", Duration::from_secs(10), |s| {
+            s.row_text(0).contains("about:blank")
+        });
+        let status = std::fs::read_to_string(format!("/proc/{}/status", t.child.id())).unwrap();
+        let got = status.lines().find_map(|l| l.strip_prefix("NoNewPrivs:"));
+        assert_eq!(got.map(str::trim), Some(want), "{args:?}");
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -1561,8 +1583,9 @@ fn chromium_forms_uploads_popups_and_sign_in() {
 
     click(&mut t, "upload here");
     t.wait_for("the question", s10, |s| {
-        find_text(s, "File to give this page").is_some()
+        find_text(s, "a copy of the file").is_some()
     });
+    t.pump(Duration::from_millis(700)); // it listens after a moment of quiet
     t.send(format!("{}\r", file.display()).as_bytes());
     title(&mut t, "F my file.txt inside");
 
@@ -1591,11 +1614,8 @@ fn chromium_forms_uploads_popups_and_sign_in() {
     t.wait_for("the user name", s10, |s| {
         find_text(s, "It says: vault").is_some() && find_text(s, "User name:").is_some()
     });
-    t.send(b"u\r");
-    t.wait_for("the password", s10, |s| {
-        find_text(s, "Password for u:").is_some()
-    });
-    t.send(b"p");
+    t.pump(Duration::from_millis(700));
+    t.send(b"u\rp");
     t.wait_for("a dot", s10, |s| find_text(s, "•").is_some());
     t.send(b"\r");
     title(&mut t, "members");
@@ -2000,22 +2020,22 @@ fn normal_mode_keys_do_what_the_readme_says() {
             .count()
     };
 
-    // scrolling: one wheel notch is 100 CSS px; the viewport is 486 CSS px
-    // high (540 px at 20/18 px per CSS px), so d is 2 notches, Space 4
+    // scrolling: one wheel notch is 6 rows of 18 CSS px; the viewport is
+    // 486 CSS px high, so d is 2 notches, Space 4
     for (keys, what, want) in [
-        (&b"j"[..], "j scrolls down", "at 0,100"),
+        (&b"j"[..], "j scrolls down", "at 0,108"),
         (b"k", "k scrolls up", "at 0,0"),
-        (b"\x1b[B", "Down scrolls down", "at 0,100"),
+        (b"\x1b[B", "Down scrolls down", "at 0,108"),
         (b"\x1b[A", "Up scrolls up", "at 0,0"),
-        (b"l", "l scrolls right", "at 100,0"),
+        (b"l", "l scrolls right", "at 108,0"),
         (b"h", "h scrolls left", "at 0,0"),
-        (b"\x1b[C", "Right scrolls right", "at 100,0"),
+        (b"\x1b[C", "Right scrolls right", "at 108,0"),
         (b"\x1b[D", "Left scrolls left", "at 0,0"),
-        (b"d", "d scrolls half a page down", "at 0,200"),
+        (b"d", "d scrolls half a page down", "at 0,216"),
         (b"u", "u scrolls half a page up", "at 0,0"),
-        (b" ", "Space scrolls a page down", "at 0,400"),
-        (b"\x1b[6~", "PgDn scrolls a page down", "at 0,800"),
-        (b"\x1b[5~", "PgUp scrolls a page up", "at 0,400"),
+        (b" ", "Space scrolls a page down", "at 0,432"),
+        (b"\x1b[6~", "PgDn scrolls a page down", "at 0,864"),
+        (b"\x1b[5~", "PgUp scrolls a page up", "at 0,432"),
     ] {
         c.press(&mut t, keys, what, |s| tabs_show(s, want));
     }
@@ -2351,7 +2371,7 @@ fn mouse_actions_do_what_the_readme_says() {
     // the wheel scrolls the page; with Shift it scrolls sideways
     t.mouse(65, bx, by, true);
     c.wait(&mut t, "wheel down scrolls", Duration::from_secs(8), |s| {
-        tabs_show(s, "at 0,100")
+        tabs_show(s, "at 0,108")
     });
     t.mouse(64, bx, by, true);
     c.wait(
@@ -2365,7 +2385,7 @@ fn mouse_actions_do_what_the_readme_says() {
         &mut t,
         "Shift+wheel scrolls sideways",
         Duration::from_secs(8),
-        |s| tabs_show(s, "at 100,0"),
+        |s| tabs_show(s, "at 108,0"),
     );
     t.mouse(64 | 4, bx, by, true);
     c.wait(&mut t, "and back", Duration::from_secs(8), |s| {

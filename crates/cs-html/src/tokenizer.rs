@@ -5,10 +5,13 @@
 
 use cs_dom::Attr;
 
+use crate::doctype::Mode;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
     Doctype {
         name: String,
+        mode: Mode,
     },
     StartTag {
         name: String,
@@ -380,13 +383,9 @@ impl Tokenizer {
             }
             if rest.len() >= 9 && rest.as_bytes()[2..9].eq_ignore_ascii_case(b"doctype") {
                 let end = rest.find('>').unwrap_or(rest.len());
-                let name = rest[9..end]
-                    .split_ascii_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
+                let (name, mode) = crate::doctype::parse(&rest[9..end], end < rest.len());
                 self.pos += (end + 1).min(rest.len());
-                return Some(Token::Doctype { name });
+                return Some(Token::Doctype { name, mode });
             }
             if let Some(body) = rest.strip_prefix("<![CDATA[") {
                 if self.foreign {
@@ -617,7 +616,8 @@ mod tests {
         assert_eq!(
             v[7],
             Token::Doctype {
-                name: "html".into()
+                name: "html".into(),
+                mode: Mode::NoQuirks,
             }
         );
         let v = all("a < b <3");
