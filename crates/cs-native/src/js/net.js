@@ -192,8 +192,15 @@ function installNet(N, G, D) {
     }
     get name() { return this[I].name; }
     get lastModified() { return this[I].lastModified; }
-    get webkitRelativePath() { return ""; }
+    get webkitRelativePath() { return this[I].path || ""; }
   }
+  // one the user gave the page
+  const makeFile = ([name, type, lastModified, bin, path]) => {
+    const f = new File([], name, { type, lastModified });
+    f[I].bin = bin;
+    f[I].path = path;
+    return f;
+  };
 
   // FormData: a list of [name, string | File].
   const formEntry = (name, value, filename) => {
@@ -211,8 +218,7 @@ function installNet(N, G, D) {
       hidden(this, I, []);
       if (form === undefined || form === null) return;
       if (!(form instanceof G.HTMLFormElement)) throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
-      const flat = N.formEntries(form, submitter === undefined ? null : submitter);
-      for (let i = 0; i + 1 < flat.length; i += 2) this[I].push([flat[i], flat[i + 1]]);
+      for (const [k, v] of N.formEntries(form, submitter === undefined ? null : submitter)) this[I].push([k, typeof v === "string" ? v : makeFile(v)]);
     }
     append(name, value, filename) { this[I].push(formEntry(name, value, filename)); }
     delete(name) {
@@ -360,7 +366,7 @@ function installNet(N, G, D) {
   // split a body for clone(): both halves can be read
   const cloneBody = (b) => {
     if (!b.net && !b.stream) return { bin: b.bin };
-    const [one, two] = streams().tee(bodyStream(b));
+    const [one, two] = streams().tee(bodyStream(b), D.clone);
     b.stream = one;
     return { stream: two };
   };
@@ -673,6 +679,27 @@ function installNet(N, G, D) {
     pending.delete(id);
     N.fetchCancel(id);
   };
+  // for EventSource: a GET whose answer comes piece by piece. Its headers
+  // are the browser's own, so they need no preflight.
+  const streaming = {
+    start(url, headers, credentials, done) {
+      const flat = headers.flat();
+      const id = N.fetchStart(["GET", url, flat, null, "cors", credentials ? "include" : "same-origin", "follow", "no-store", false, true], false);
+      pending.set(id, done);
+      return id;
+    },
+    pull(id, f) {
+      readers.set(id, (kind, data) => {
+        readers.delete(id);
+        f(kind, data);
+      });
+      N.fetchPull(id);
+    },
+    cancel(id) {
+      readers.delete(id);
+      cancelRequest(id);
+    },
+  };
   const pairs = (flat) => {
     const out = [];
     for (let i = 0; i + 1 < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
@@ -948,7 +975,7 @@ function installNet(N, G, D) {
       const request = { method: s.method, url: s.url, headers: s.headers, mode: "cors", credentials: s.withCredentials ? "include" : "same-origin", redirect: "follow" };
       s.failed = false;
       if (!s.async) {
-        if (!syncWarned) {
+        if (!syncWarned && "document" in G) {
           syncWarned = true;
           N.log("warn", "Synchronous XMLHttpRequest on the main thread is deprecated: the page is blocked while it waits.");
         }
@@ -1084,7 +1111,10 @@ function installNet(N, G, D) {
   for (const [name, C] of Object.entries(classes)) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   return {
     createObjectURL,
+    blobOf,
+    streaming,
     classes,
+    makeFile,
     methods: { fetch },
     sendBeacon,
     hooks: {

@@ -674,7 +674,8 @@ function installStreams(N, G, D) {
 
   // The branches of a byte stream are byte streams, each with bytes of its
   // own; a read into a buffer on a branch becomes one on the source.
-  const tee = (stream) => {
+  // `clone` copies the second branch's chunks.
+  const tee = (stream, clone) => {
     const source = stream[I].ctrl;
     const bytes = source.bytes;
     const both = deferred();
@@ -710,7 +711,16 @@ function installStreams(N, G, D) {
     const plain = {
       chunk(v) {
         deliver(() => {
-          const second = bytes && !gone[0] && !gone[1] ? v.slice() : v;
+          let second = v;
+          if (bytes && !gone[0] && !gone[1]) second = v.slice();
+          else if (clone && !bytes && !gone[1]) {
+            try {
+              second = clone(v);
+            } catch (e) {
+              for (const b of branches) controllerError(b[I].ctrl, e);
+              return both.resolve(readableCancel(stream, e));
+            }
+          }
           each((C, i) => (bytes ? byteEnqueue : defaultEnqueue)(C, i ? second : v));
         });
       },

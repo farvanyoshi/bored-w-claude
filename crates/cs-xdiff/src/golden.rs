@@ -196,6 +196,7 @@ fn engine(dir: &Path) -> cs_native::NativeEngine {
             disable_javascript: false,
             storage_dir: None,
             cookie_file: None,
+            location: None,
             file_access: false,
         },
         std::sync::Arc::new(|| {}),

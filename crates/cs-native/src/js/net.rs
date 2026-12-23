@@ -6,13 +6,15 @@
 //! boundary as "binary strings" (one UTF-16 unit per byte); `arrayBuffer()`
 //! and friends convert at the edge (`binaryToBuffer`, `bufferToBinary`).
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cs_api::LogLevel;
 use cs_net::cache::CacheMode;
 use cs_net::charset::{self, Encoding};
-use cs_net::http::Client;
+use cs_net::http::{Client, ErrorKind, NetError, Request, Response};
 use cs_net::url::Url;
 use kelp::{Call, JsResult, JsStr, Value, Vm};
 
@@ -20,6 +22,7 @@ use super::requests::Event;
 use super::{host, natives, HostState, Js};
 use crate::fetch::{Credentials, FetchOutcome, FetchPlan, FetchSpec, Mode, Redirect, Step};
 use crate::origin::Origin;
+use crate::page::Entry;
 
 /// How long a synchronous XMLHttpRequest may block the page.
 const SYNC_LIMIT: Duration = Duration::from_secs(10);
@@ -56,7 +59,7 @@ fn elem_str(vm: &mut Vm, v: &Value, i: usize) -> Result<String, Value> {
 }
 
 /// `[method, url, [name, value, …], body | null, mode, credentials, redirect,
-/// cache, keepalive]`
+/// cache, keepalive, own headers]`
 fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
     let method = elem_str(vm, desc, 0)?;
     let url = elem_str(vm, desc, 1)?;
@@ -101,6 +104,7 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
     };
     let page = host(vm).page.as_ref();
     let csp = page.map(|p| p.csp.clone()).unwrap_or_default();
+    let own_headers = matches!(elem(vm, desc, 9)?, Value::Bool(true));
     Ok(FetchSpec {
         csp,
         method,
@@ -111,6 +115,7 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
         credentials,
         redirect,
         cache,
+        own_headers,
     })
 }
 
@@ -186,12 +191,16 @@ pub(crate) fn n_blob_revoke(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 /// Random bytes from the operating system.
-fn random(vm: &mut Vm, n: usize) -> Result<Vec<u8>, Value> {
+pub(crate) fn system_random(n: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = vec![0; n];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    match read {
-        Ok(()) => Ok(bytes),
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn random(vm: &mut Vm, n: usize) -> Result<Vec<u8>, Value> {
+    match system_random(n) {
+        Ok(bytes) => Ok(bytes),
         Err(e) => vm.throw(
             kelp::ErrKind::Error,
             format!("no random numbers from the system: {e}"),
@@ -304,13 +313,51 @@ fn outcome_values(vm: &mut Vm, outcome: FetchOutcome) -> (Vec<Value>, Option<Str
     }
 }
 
-/// Run a request to its end on this thread: every HTTP exchange happens
-/// on a helper thread so the wait can be cut off at `limit`.
+/// Fetch on a helper thread and wait for the answer: until `until`, or
+/// until `stop` is set (looked at every now and then).
+pub(super) fn fetch_blocking(
+    client: &Arc<Client>,
+    req: Request,
+    until: Instant,
+    stop: Option<&AtomicBool>,
+) -> Option<Result<Response, NetError>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let c = client.clone();
+    let spawned = std::thread::Builder::new()
+        .name("sync-fetch".into())
+        .spawn(move || {
+            let _ = tx.send(c.fetch(req));
+        });
+    if let Err(e) = spawned {
+        return Some(Err(NetError::new(ErrorKind::Io, e.to_string())));
+    }
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || stop.is_some_and(|s| s.load(Relaxed)) {
+            return None;
+        }
+        let slice = match stop {
+            Some(_) => left.min(Duration::from_millis(50)),
+            None => left,
+        };
+        match rx.recv_timeout(slice) {
+            Ok(r) => return Some(r),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                let e = NetError::new(ErrorKind::Io, "the request failed");
+                return Some(Err(e));
+            }
+        }
+    }
+}
+
+/// Run a request to its end, at most for `limit`.
 fn run_blocking(
     spec: FetchSpec,
     page: &Origin,
     client: Arc<Client>,
     limit: Duration,
+    stop: Option<&AtomicBool>,
 ) -> FetchOutcome {
     let target = spec.url.to_string();
     let until = Instant::now() + limit;
@@ -320,19 +367,9 @@ fn run_blocking(
             Step::Done(outcome) => return *outcome,
             Step::Send(req) => req,
         };
-        let (tx, rx) = std::sync::mpsc::channel();
-        let c = client.clone();
-        let spawned = std::thread::Builder::new()
-            .name("sync-xhr".into())
-            .spawn(move || {
-                let _ = tx.send(c.fetch(*req));
-            });
-        if spawned.is_err() {
-            return Err(format!("{target}: couldn't start the request"));
-        }
-        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok(result) => step = plan.on_response(result),
-            Err(_) => {
+        match fetch_blocking(&client, *req, until, stop) {
+            Some(result) => step = plan.on_response(result),
+            None => {
                 return Err(format!(
                     "Synchronous request to {target} gave no answer within {:.0} s",
                     limit.as_secs_f64().ceil()
@@ -346,12 +383,16 @@ fn run_blocking(
 /// (synchronous XMLHttpRequest), under the same rules as any other.
 pub(crate) fn n_fetch_sync(vm: &mut Vm, c: &Call) -> JsResult {
     let spec = spec_from(vm, &c.arg(0))?;
+    let stop = vm.interrupt.clone();
     let st = host(vm);
     let page = st.page.as_ref().map(|p| p.origin.clone());
     let client = st.env.as_ref().map(|e| e.client.clone());
     let started = Instant::now();
     let outcome = match (page, client) {
-        (Some(page), Some(client)) => run_blocking(spec, &page, client, SYNC.with(|s| s.get())),
+        (Some(page), Some(client)) => {
+            let stop = stop.as_deref();
+            run_blocking(spec, &page, client, SYNC.with(|s| s.get()), stop)
+        }
         _ => Err("no page to make the request for".into()),
     };
     // the script wasn't running while it waited: don't charge its budget
@@ -366,8 +407,10 @@ pub(crate) fn n_fetch_sync(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Obj(vm.new_array(values)))
 }
 
-/// `formEntries(form, submitter | null) -> [name, value, …]`: what the
-/// form would submit (for `new FormData(form)`).
+/// `formEntries(form, submitter | null) -> [[name, value], …]`: what the
+/// form would submit (for `new FormData(form)`); files as in [`file_value`].
+///
+/// [`file_value`]: super::asking::file_value
 pub(crate) fn n_form_entries(vm: &mut Vm, c: &Call) -> JsResult {
     let Some(form) = natives::node_of(vm, &c.arg(0)) else {
         return vm.type_error("parameter 1 is not of type 'HTMLFormElement'");
@@ -377,11 +420,16 @@ pub(crate) fn n_form_entries(vm: &mut Vm, c: &Call) -> JsResult {
         Some(p) => crate::page::form_entries(&p.doc, form, submitter),
         None => Vec::new(),
     };
-    let flat: Vec<Value> = pairs
-        .iter()
-        .flat_map(|(k, v)| [Value::str(k), Value::str(v)])
-        .collect();
-    Ok(Value::Obj(vm.new_array(flat)))
+    super::asking::list(vm, &pairs, |vm, (k, v)| {
+        let v = match v {
+            Entry::Text(t) => Value::str(t),
+            Entry::File(f) => super::asking::file_value(vm, f)?,
+        };
+        let pair = vm.persist(v.clone());
+        let out = vm.new_array(vec![Value::str(k), v]);
+        vm.unpersist(pair);
+        Ok(Value::Obj(out))
+    })
 }
 
 impl Js {

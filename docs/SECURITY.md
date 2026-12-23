@@ -38,7 +38,8 @@ terminal emulator, and a hostile certificate authority.
   that the browser controls.
 - **A page's own rules hold** (`cs-native/src/csp.rs`): its Content Security
   Policy, from headers and `<meta>`, for scripts, `eval`, styles, images,
-  fonts, connections, frames, forms and `<base>`; `integrity`; `nosniff`.
+  fonts, connections, workers, frames, forms and `<base>`; `integrity`;
+  `nosniff`.
 - **On Linux Chromium's processes are confined** by its own sandbox, or it
   doesn't start (`cs-cef/src/sandbox.rs`). `--no-sandbox` is the user's call.
 - **On Linux cellsurf can only write its own directories**
@@ -54,6 +55,12 @@ terminal emulator, and a hostile certificate authority.
   new tab per click or key, `http(s):` and `about:blank` only; it closes only
   tabs that a page opened; dialogs wait until their tab is in front, and the
   user can refuse all further ones.
+- **A page can ask, but not answer** (`cellsurf/src/shell/dialogs.rs`,
+  `cs-native/src/tab/asking.rs`): questions are drawn outside the page and
+  name the origin that asks. Permissions need https and are refused in frames
+  of other sites; a file dialog needs a click and gives only the files picked;
+  sign-ins stay in memory and go only to the part of the site that asked. A
+  refused certificate can't be overridden.
 - **The address tells the truth:** no user names, a long host keeps its end,
   the host is bold. Pasted `javascript:` loses its scheme.
 - **The profile is private:** `~/.cellsurf` is 0700, temporary profiles come
@@ -61,9 +68,9 @@ terminal emulator, and a hostile certificate authority.
   `shell/store.rs`).
 - **The internet is kept out of the local network** (`cs-net/src/space.rs`):
   the address connected to is judged, not its name, on every redirect, kept
-  connection and cached copy, for pages, frames and downloads. Ports of mail,
-  chat and similar services are refused. Chromium has the same rule, and
-  cellsurf grants no exceptions.
+  connection and cached copy, for pages, frames, workers, sockets and
+  downloads. Ports of mail, chat and similar services are refused. Chromium
+  has the same rule, and cellsurf grants no exceptions.
 - **Cookies follow RFC 6265bis** (`cs-net/src/cookies.rs`, `psl.rs`): the
   public-suffix list, `SameSite` with Lax as the default, `__Host-` and
   `__Secure-` names; scripts can't replace `HttpOnly` cookies nor plain http
@@ -92,4 +99,4 @@ Found in the audit of 2026-12-22 and not fixed yet, worst first:
 3. Following a link may lead to a device of the local network, as in other
    browsers; such a page's requests are its own.
 4. Of a Content Security Policy these parts have no effect: `style=`
-   attributes, `media-src`, `worker-src`, Trusted Types and reports.
+   attributes, `media-src`, Trusted Types and reports.

@@ -106,13 +106,13 @@ impl Shell {
         let mut seq = Vec::new();
         text::clipboard(&mut seq, text);
         let mut out = Vec::new();
-        if self.session.caps.in_tmux {
+        if self.session.borrow().caps.in_tmux {
             // tmux keeps programs from the clipboard unless `set-clipboard`
             // is on, but may let the sequence through to its terminal
             cs_term::tmux::wrap(&seq, &mut out);
         }
         out.extend(seq);
-        self.session.write(&out);
+        self.session.borrow().write(&out);
         copy_here(text);
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
         self.flash(format!("copied {}", truncate(&line, 70)));

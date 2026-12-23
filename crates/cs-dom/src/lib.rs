@@ -128,6 +128,8 @@ pub struct Document {
     /// Form control state that is not reflected in attributes.
     pub values: HashMap<NodeId, String>,
     pub checked: HashMap<NodeId, bool>,
+    /// What the user gave `<input type=file>`.
+    pub files: HashMap<NodeId, Vec<File>>,
     /// `<template>` element -> its contents (a detached fragment: it is
     /// not a child of the template, so the template renders nothing and
     /// selectors and queries of the document never see inside it).
@@ -145,6 +147,20 @@ impl Default for Document {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A file the user gave the page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    /// No other file has it.
+    pub id: u64,
+    pub name: String,
+    /// `webkitRelativePath`: where it is in the folder that was chosen.
+    pub path: String,
+    pub mime: String,
+    /// Milliseconds since 1970.
+    pub modified: f64,
+    pub bytes: std::sync::Arc<[u8]>,
 }
 
 pub const ROOT: NodeId = NodeId(0);
@@ -173,6 +189,7 @@ impl Document {
             scripting: false,
             values: HashMap::new(),
             checked: HashMap::new(),
+            files: HashMap::new(),
             template_contents: HashMap::new(),
             defined: HashSet::new(),
             ranges: Default::default(),

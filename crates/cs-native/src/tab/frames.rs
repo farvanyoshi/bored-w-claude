@@ -7,6 +7,7 @@
 //! failure in one ends that frame only; the tab's memory budget and the
 //! time of a turn are shared by all of them.
 
+use super::asking::Question;
 use super::*;
 use cs_api::DialogKind;
 use cs_net::http::Response;
@@ -224,17 +225,20 @@ impl TabCore {
         for e in events {
             match e {
                 TabEvent::Cursor(c) if self.frames.over == Some(n) => self.cursor = c,
-                TabEvent::Dialog(ref d) => {
-                    self.next_dialog += 1;
-                    let mut d = d.clone();
-                    d.id = self.next_dialog;
-                    self.events.push(TabEvent::Dialog(d));
+                TabEvent::Dialog(d) => {
+                    self.adopt_dialog(n, d);
+                    continue;
+                }
+                TabEvent::DialogGone(id) => {
+                    self.withdraw(|q| matches!(q, Question::Kid(k, i) if *k == n && *i == id));
                     continue;
                 }
                 TabEvent::EditableFocus(_) if types => {}
                 TabEvent::Console { .. }
                 | TabEvent::OpenTab { .. }
                 | TabEvent::StatusText(_)
+                | TabEvent::Notification { .. }
+                | TabEvent::Notice(_)
                 | TabEvent::Download(_) => {}
                 // the rest is about pages, and a frame's isn't the tab's
                 _ => continue,
@@ -706,11 +710,8 @@ impl TabCore {
                     from, origin, data, ..
                 } => {
                     if self.js_wants("message") {
-                        self.js_task(|js| js.message(from, &origin, data));
+                        self.js_task(|js| js.window_message(from, &origin, data));
                     }
-                }
-                Mail::Port { id, data } => {
-                    self.js_task(|js| js.port_message(id, data));
                 }
                 Mail::Navigate {
                     url,
@@ -1042,7 +1043,7 @@ impl TabCore {
         false
     }
 
-    fn activated(&self) -> bool {
+    pub(super) fn activated(&self) -> bool {
         self.frames.tree.borrow().activated(self.frames.win)
     }
 
@@ -1068,8 +1069,7 @@ impl TabCore {
     /// the tab's own.
     pub(super) fn may_show(&mut self, kind: DialogKind) -> bool {
         let allowed = self.page.as_ref().is_none_or(|p| p.sandbox.modals);
-        let f = &self.frames;
-        if allowed && f.tree.borrow().same(f.win, TOP) {
+        if allowed && self.frames.of_tab() {
             return true;
         }
         self.log(

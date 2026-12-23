@@ -385,6 +385,14 @@ fn n_may_copy(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(Value::Bool(own && activated(vm)))
 }
 
+/// `editor()`: the function that sets up edit.js.
+fn n_editor(vm: &mut Vm, _c: &Call) -> JsResult {
+    match super::edit_code() {
+        Ok(code) => vm.run_code(code),
+        Err(e) => vm.type_error(e),
+    }
+}
+
 pub(super) fn install(vm: &mut Vm, o: ObjRef) {
     let fns: &[(&str, u32, kelp::NativeFn)] = &[
         ("range", 4, n_range),
@@ -411,6 +419,7 @@ pub(super) fn install(vm: &mut Vm, o: ObjRef) {
         ("setFieldSelection", 4, n_set_field),
         ("copy", 1, n_copy),
         ("mayCopy", 0, n_may_copy),
+        ("editor", 0, n_editor),
     ];
     for &(name, len, f) in fns {
         vm.method(o, name, len, f);

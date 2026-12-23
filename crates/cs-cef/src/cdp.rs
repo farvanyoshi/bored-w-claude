@@ -12,13 +12,14 @@ use std::collections::HashMap;
 use cef::*;
 
 use crate::bridge::{self, js_string};
-use crate::client::Shared;
+use crate::client::{Shared, Stage};
+use crate::hints::{self, Scan, Step};
 use cs_api::{Motion, TabEvent};
 
 /// What cellsurf runs in its isolated world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Job {
-    Hints,
+    /// Text mode's script.
     Text,
     /// Keyboard selection: begin (or end) it, or move its caret.
     Caret(Caret),
@@ -79,22 +80,34 @@ fn caret_script(c: Caret) -> String {
 
 /// What a protocol reply is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Call {
+pub enum Call {
+    /// A script of ours: the page's main frame, then its isolated world.
     FrameTree(Job),
     World(Job),
-    Hints,
+    /// Link hints.
+    Scan(Step),
     Eval(u64),
     Describe(u64),
     Ignore,
     Caret,
+    /// The first page may come.
+    Ready,
 }
 
 #[derive(Default)]
 pub struct Cdp {
     last_id: i32,
     waiting: HashMap<i32, Call>,
+    pub scan: Option<Scan>,
     /// Keeps the observer attached.
     registration: Option<Registration>,
+}
+
+impl Cdp {
+    /// Replies for a scan that is over mean nothing.
+    pub fn forget_scan(&mut self) {
+        self.waiting.retain(|_, c| !matches!(c, Call::Scan(_)));
+    }
 }
 
 /// Start listening for replies; called once the browser exists.
@@ -110,26 +123,88 @@ pub fn detach(shared: &Shared) {
     drop(old);
 }
 
-fn send(shared: &Shared, call: Call, method: &str, params: &str) {
+/// Send a command to a process of the page (its session; empty for the
+/// tab's own).
+pub fn send(shared: &Shared, session: &str, call: Call, method: &str, params: &str) -> bool {
     let (host, id) = {
         let mut sh = shared.borrow_mut();
         let Some(host) = sh.browser.as_ref().and_then(|b| b.host()) else {
-            return;
+            return false;
         };
         sh.cdp.last_id = sh.cdp.last_id.wrapping_add(1).max(1);
         let id = sh.cdp.last_id;
         sh.cdp.waiting.insert(id, call);
         (host, id)
     };
-    let message = format!(r#"{{"id":{id},"method":"{method}","params":{{{params}}}}}"#);
-    if host.send_dev_tools_message(Some(message.as_bytes())) != 1 {
+    let session = match session {
+        "" => String::new(),
+        s => format!(r#","sessionId":{}"#, js_string(s)),
+    };
+    let message = format!(r#"{{"id":{id},"method":"{method}","params":{{{params}}}{session}}}"#);
+    let sent = host.send_dev_tools_message(Some(message.as_bytes())) == 1;
+    if !sent {
         shared.borrow_mut().cdp.waiting.remove(&id);
     }
+    sent
+}
+
+/// Turn text mode on or off in the page now in the main frame.
+pub fn show_text(shared: &Shared) {
+    run(shared, Job::Text);
 }
 
 /// Run `job` in the isolated world of the page now in the main frame.
 pub fn run(shared: &Shared, job: Job) {
-    send(shared, Call::FrameTree(job), "Page.getFrameTree", "");
+    send(shared, "", Call::FrameTree(job), "Page.getFrameTree", "");
+}
+
+/// Tell pages that may know the user's place where it is, or that nobody
+/// knows. Chromium itself never looks it up.
+pub fn set_location(shared: &Shared) {
+    let place = shared.borrow().env.location;
+    let params = place.map_or(String::new(), |(lat, lon)| {
+        format!(r#""latitude":{lat},"longitude":{lon},"accuracy":100"#)
+    });
+    let method = "Emulation.setGeolocationOverride";
+    send(shared, "", Call::Ignore, method, &params);
+}
+
+/// Without a display Chromium refuses what a page asks for before anyone is
+/// asked (camera and microphone aside). `permissions.js` then has the page's
+/// calls wait until the user has decided.
+pub fn ask_without_display(shared: &Shared) {
+    let script = include_str!("permissions.js").trim_end();
+    let script = format!("{script}({});", js_string(&shared.borrow().env.token));
+    let params = format!(r#""source":{}"#, js_string(&script));
+    let method = "Page.addScriptToEvaluateOnNewDocument";
+    send(shared, "", Call::Ignore, "Page.enable", "");
+    if !send(shared, "", Call::Ready, method, &params) {
+        load_pending(shared);
+    }
+}
+
+/// The first page is there: forget the empty one before it.
+pub fn forget_blank(shared: &Shared) {
+    let method = "Page.resetNavigationHistory";
+    send(shared, "", Call::Ignore, method, "");
+}
+
+/// Go to the address that was asked for before the tab was ready.
+pub fn load_pending(shared: &Shared) {
+    let (browser, url) = {
+        let mut sh = shared.borrow_mut();
+        if sh.stage == Stage::Blank {
+            sh.stage = Stage::Loading;
+        }
+        (sh.browser.clone(), sh.pending_url.take())
+    };
+    if let (Some(url), Some(f)) = (url, browser.and_then(|b| b.main_frame())) {
+        f.load_url(Some(&CefString::from(url.as_str())));
+    }
+}
+
+pub fn world_params(frame: &str) -> String {
+    format!(r#""frameId":{},"worldName":"cellsurf""#, js_string(frame))
 }
 
 /// Evaluate console input in the page's world. `replMode` allows top-level
@@ -139,7 +214,7 @@ pub fn eval(shared: &Shared, id: u64, code: &str) {
         r#""expression":{},"objectGroup":"console","replMode":true,"awaitPromise":true"#,
         js_string(code)
     );
-    send(shared, Call::Eval(id), "Runtime.evaluate", &params);
+    send(shared, "", Call::Eval(id), "Runtime.evaluate", &params);
 }
 
 fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
@@ -154,12 +229,15 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
             let selected = reply.and_then(|r| text(&r, &["result", "value"]));
             shared.borrow_mut().selected = selected.unwrap_or_default();
         }
+        Call::Ready => load_pending(shared),
+        Call::Scan(step) => hints::on_reply(shared, step, reply),
         Call::FrameTree(job) => {
             let frame = reply.and_then(|r| text(&r, &["frameTree", "frame", "id"]));
             if let Some(frame) = frame {
-                let params = format!(r#""frameId":{},"worldName":"cellsurf""#, js_string(&frame));
+                let params = world_params(&frame);
                 send(
                     shared,
+                    "",
                     Call::World(job),
                     "Page.createIsolatedWorld",
                     &params,
@@ -172,7 +250,6 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
                 return;
             };
             let (then, script) = match job {
-                Job::Hints => (Call::Hints, bridge::HINTS.to_string()),
                 Job::Caret(c) => (Call::Caret, caret_script(c)),
                 Job::Text => {
                     let sh = shared.borrow();
@@ -184,12 +261,7 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
                 r#""expression":{},"contextId":{world},"returnByValue":true"#,
                 js_string(&script)
             );
-            send(shared, then, "Runtime.evaluate", &params);
-        }
-        Call::Hints => {
-            if let Some(list) = reply.and_then(|r| text(&r, &["result", "value"])) {
-                push(TabEvent::HintTargets(bridge::parse_hints(&list)));
-            }
+            send(shared, "", then, "Runtime.evaluate", &params);
         }
         Call::Eval(id) => {
             let Some(r) = reply else {
@@ -210,12 +282,14 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
                     js_string(&object),
                     js_string(bridge::DESCRIBE)
                 );
-                return send(
+                send(
                     shared,
+                    "",
                     Call::Describe(id),
                     "Runtime.callFunctionOn",
                     &params,
                 );
+                return;
             }
             let shown = get(&r, &["result", "value"])
                 .map(show)
@@ -229,6 +303,7 @@ fn on_reply(shared: &Shared, id: i32, reply: Option<DictionaryValue>) {
             push(result(id, Ok(shown.unwrap_or_else(|| "[object]".into()))));
             send(
                 shared,
+                "",
                 Call::Ignore,
                 "Runtime.releaseObjectGroup",
                 r#""objectGroup":"console""#,
@@ -242,7 +317,7 @@ fn result(id: u64, result: Result<String, String>) -> TabEvent {
 }
 
 /// The value at `path` in nested dictionaries.
-fn get(root: &DictionaryValue, path: &[&str]) -> Option<Value> {
+pub fn get(root: &DictionaryValue, path: &[&str]) -> Option<Value> {
     let (last, parents) = path.split_last()?;
     let mut at = root.clone();
     for key in parents {
@@ -251,9 +326,14 @@ fn get(root: &DictionaryValue, path: &[&str]) -> Option<Value> {
     at.value(Some(&CefString::from(*last)))
 }
 
-fn text(root: &DictionaryValue, path: &[&str]) -> Option<String> {
+pub fn text(root: &DictionaryValue, path: &[&str]) -> Option<String> {
     let v = get(root, path)?;
     (v.get_type() == ValueType::STRING).then(|| CefString::from(&v.string()).to_string())
+}
+
+pub fn number(root: &DictionaryValue, path: &[&str]) -> Option<i32> {
+    let v = get(root, path)?;
+    (v.get_type() == ValueType::INT).then(|| v.int())
 }
 
 fn show(v: Value) -> String {
@@ -272,18 +352,25 @@ wrap_dev_tools_message_observer! {
     }
 
     impl DevToolsMessageObserver {
-        fn on_dev_tools_method_result(
+        // (CEF's own split of replies doesn't know those of sessions)
+        fn on_dev_tools_message(
             &self,
             _browser: Option<&mut Browser>,
-            message_id: ::std::os::raw::c_int,
-            success: ::std::os::raw::c_int,
-            result: Option<&[u8]>
-        ) {
-            let reply = result
-                .filter(|_| success != 0)
-                .and_then(|r| parse_json_buffer(Some(r), JsonParserOptions::RFC))
-                .and_then(|v| v.dictionary());
-            on_reply(&self.shared, message_id, reply);
+            message: Option<&[u8]>
+        ) -> ::std::os::raw::c_int {
+            let m = parse_json_buffer(message, JsonParserOptions::RFC).and_then(|v| v.dictionary());
+            let Some(m) = m else { return 1 };
+            let part = |name| get(&m, &[name]).and_then(|v| v.dictionary());
+            if let Some(id) = number(&m, &["id"]) {
+                on_reply(&self.shared, id, part("result"));
+                return 1;
+            }
+            let Some(params) = part("params") else { return 1 };
+            if text(&m, &["method"]).as_deref() == Some("Target.attachedToTarget") {
+                let session = text(&m, &["sessionId"]).unwrap_or_default();
+                hints::on_attached(&self.shared, &session, &params);
+            }
+            1
         }
     }
 }

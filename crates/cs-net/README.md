@@ -11,9 +11,12 @@ our own parser.
 | `src/stream.rs` | `Client::open`: a response whose `Body` is read piece by piece, and which a `Cancel` ends from another thread |
 | `src/blob.rs` | the bytes behind `blob:` URLs (`Client::blobs`) |
 | `src/h2.rs` | HTTP/2 (RFC 9113): a connection shared by all requests to a server, with a reading thread of its own; flow control both ways |
+| `src/ws.rs` | WebSocket (RFC 6455, no extensions): `Client::websocket` shakes hands; a thread per connection writes, the caller reads |
+| `src/duplex.rs` | a plain or TLS connection that one thread reads while another writes (for `h2.rs` and `ws.rs`) |
 | `src/hpack.rs` | HTTP/2 header compression (RFC 7541) |
 | `src/cache.rs` | the HTTP cache (RFC 9111), in memory: freshness, revalidation, `Vary`, and `CacheMode` (Fetch's `Request.cache`) |
 | `src/cookies.rs` | cookie jar (RFC 6265 subset; `HttpOnly` hidden from scripts; no public-suffix list) |
+| `src/auth.rs` | HTTP Basic sign-in: the server's challenge, and what the user answered, kept in memory by origin, realm and directory |
 | `src/mime.rs` | the type of a response from its `Content-Type` headers |
 | `src/charset.rs` | UTF-8, UTF-16, windows-1252 and ISO-8859-15 decoding and HTML charset sniffing (BOM, `Content-Type`, a simplified `<meta charset>` prescan) |
 | `src/data.rs` | `data:` URLs |
@@ -23,6 +26,7 @@ our own parser.
 | `examples/fetch.rs` | `cargo run -p cs-net --example fetch URL` |
 | `tests/server.rs` | local HTTP server tests, including hostile servers and a seeded campaign of mutated responses (`HTTP_ROUNDS=n` for more than the default 60 per seed); live HTTPS-through-proxy test gated by `CELLSURF_NET_TESTS=1` |
 | `tests/h2.rs` | HTTP/2 against scripted servers: multiplexing, windows, connections going away, some 40 attacks, a seeded campaign (also `HTTP_ROUNDS`), and negotiation over TLS (needs `openssl`) |
+| `tests/ws.rs` | WebSocket against scripted servers: handshakes, fragments, broken frames, endings, TLS (needs `openssl`) |
 | `tests/cache.rs` | the cache, content codings, and HTTP/1.1 connection limits and retries |
 | `tests/corrupt.rs` | seeded mutations of `data:` URLs, IP-address hosts and text in every encoding: an error or a result, never a panic (300 rounds per seed; `CORRUPT_ROUNDS=n` for more) |
 
@@ -31,6 +35,13 @@ our own parser.
 - `Request.cookie_origin` restricts them to one origin, even across
   redirects. That is fetch's `credentials: "same-origin"`, used by
   cs-native's CORS code.
+
+**Sign-in.** `Client::logins` adds `Authorization` to requests for the origin
+and directory the user signed in to, under the rules of cookies (never for a
+page of another site). Digest and other schemes are not supported.
+
+**Certificates.** A refused certificate is `ErrorKind::Certificate` with the
+reason. There is no way to go on without a valid one.
 
 **Cache.** Entries are keyed by URL, by the page's origin
 (`Request.partition`), and by whether cookies were allowed, so one site
@@ -49,6 +60,9 @@ before any answer). A POST that timed out is never repeated.
 - HTTP/2 connections are closed after 10,000 frames in a row that bring no
   request forward, 64 CONTINUATION frames for one header block, or 1 MiB
   of replies the server doesn't read.
+- WebSocket: one handshake at a time per server; the caller sets the
+  largest message; one answer to a ping waits at most; 10 s for the
+  server's goodbye.
 - At most four content codings on one response.
 - Response bodies: 256 MiB (`Client::max_body`), checked without overflow;
   compressed bodies are inflated up to the same limit.

@@ -13,7 +13,7 @@ use cs_net::url::Url;
 use kelp::builtins::function::dynamic_function;
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
-use super::{custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
+use super::{asking, custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
 use crate::csp::Inline;
 use crate::page::{self, Page, ScriptKind};
 
@@ -1028,6 +1028,9 @@ fn n_clone(vm: &mut Vm, c: &Call) -> JsResult {
         if let Some(v) = d.checked.get(&from).copied() {
             d.checked.insert(to, v);
         }
+        if let Some(v) = d.files.get(&from).cloned() {
+            d.files.insert(to, v);
+        }
     }
     let st = host(vm);
     let started: Vec<NodeId> = pairs
@@ -1949,6 +1952,14 @@ fn n_url(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(s(&page_mut(vm).url.to_string()))
 }
 
+/// `sameOrigin(url)`: is it of this page's origin?
+fn n_same_origin(vm: &mut Vm, c: &Call) -> JsResult {
+    let u = arg_str(vm, c, 0)?;
+    let page = &page_mut(vm).origin;
+    let same = cs_net::Url::parse(&u).is_ok_and(|u| crate::cors::same_origin(page, &u));
+    Ok(Value::Bool(same))
+}
+
 fn n_base(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(s(&page_mut(vm).base.to_string()))
 }
@@ -2107,16 +2118,6 @@ fn n_active(vm: &mut Vm, _c: &Call) -> JsResult {
 fn n_focusable(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     Ok(Value::Bool(page::is_focusable(doc(vm), n)))
-}
-
-fn n_alert(vm: &mut Vm, c: &Call) -> JsResult {
-    let m = if c.args.is_empty() {
-        String::new()
-    } else {
-        arg_str(vm, c, 0)?
-    };
-    push_action(vm, Action::Alert(m));
-    Ok(Value::Undefined)
 }
 
 fn n_close(vm: &mut Vm, _c: &Call) -> JsResult {
@@ -2494,7 +2495,17 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("focus", 1, n_focus),
         ("active", 0, n_active),
         ("focusable", 1, n_focusable),
-        ("alert", 1, n_alert),
+        ("dialog", 3, asking::n_dialog),
+        ("permission", 1, asking::n_permission),
+        ("askPermission", 1, asking::n_ask_permission),
+        ("activated", 0, asking::n_activated),
+        ("position", 0, asking::n_position),
+        ("notify", 2, asking::n_notify),
+        ("noDevices", 0, asking::n_no_devices),
+        ("secure", 0, asking::n_secure),
+        ("filesKey", 1, asking::n_files_key),
+        ("files", 1, asking::n_files),
+        ("clearFiles", 1, asking::n_clear_files),
         ("close", 0, n_close),
         ("log", 2, n_log),
         ("now", 0, n_now),
@@ -2520,6 +2531,24 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("blobRevoke", 1, super::net::n_blob_revoke),
         ("randomBytes", 1, super::net::n_random_bytes),
         ("decodeChunk", 5, super::net::n_decode_chunk),
+        ("cloneHooks", 2, super::messaging::n_clone_hooks),
+        ("structuredClone", 2, super::messaging::n_clone),
+        ("portPair", 0, super::messaging::n_port_pair),
+        ("portPost", 3, super::messaging::n_port_post),
+        ("portStart", 1, super::messaging::n_port_start),
+        ("portClose", 1, super::messaging::n_port_close),
+        ("broadcastOpen", 1, super::messaging::n_broadcast_open),
+        ("broadcastPost", 3, super::messaging::n_broadcast_post),
+        ("sameOrigin", 1, n_same_origin),
+        ("workerStart", 4, super::worker::n_start),
+        ("workerStop", 1, super::worker::n_stop),
+        ("workerClose", 0, super::worker::n_close),
+        ("workerError", 4, super::worker::n_error),
+        ("importScript", 1, super::worker::n_import_script),
+        ("socketOpen", 2, super::sockets::n_open),
+        ("socketSend", 2, super::sockets::n_send),
+        ("socketWritten", 1, super::sockets::n_written),
+        ("socketClose", 3, super::sockets::n_close),
         ("fetchCancel", 1, super::net::n_fetch_cancel),
         ("fetchSync", 1, super::net::n_fetch_sync),
         ("formEntries", 2, super::net::n_form_entries),

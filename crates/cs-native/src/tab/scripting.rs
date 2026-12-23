@@ -34,6 +34,11 @@ pub fn in_js_task() -> bool {
     IN_JS.with(|c| c.get())
 }
 
+/// This thread runs nothing but JavaScript (a worker), and contains panics.
+pub(crate) fn only_js_here() {
+    IN_JS.with(|c| c.set(true));
+}
+
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     p.downcast_ref::<&str>()
         .map(|s| s.to_string())
@@ -67,6 +72,7 @@ impl TabCore {
             tree: self.frames.tree.clone(),
             win: self.frames.win,
             has_focus: self.frames.has_focus,
+            asking: self.shared.asking.clone(),
             storage: self.shared.storage.clone(),
             session: self.session.clone(),
             tab_id: self.tab_id,
@@ -216,6 +222,7 @@ impl TabCore {
                     .to_string();
                 match tag.as_str() {
                     "a" | "area" => self.follow(n, mods),
+                    "input" if self.input_type(n) == "file" => self.pick_files(n),
                     "select" => {
                         self.activate_control(n);
                         self.js_task(|js| {
@@ -232,11 +239,7 @@ impl TabCore {
                     return;
                 }
                 self.next_dialog += 1;
-                let origin = self
-                    .page
-                    .as_ref()
-                    .map(|p| p.origin.serialized())
-                    .unwrap_or_default();
+                let origin = self.own_origin();
                 self.events.push(TabEvent::Dialog(DialogRequest {
                     id: self.next_dialog,
                     kind: DialogKind::Alert,
@@ -244,6 +247,11 @@ impl TabCore {
                     origin,
                 }));
             }
+            Action::Permission(what) => self.ask_permission(what),
+            Action::Notify { title, body } => self.notify(title, body),
+            Action::NoDevices => self.events.push(TabEvent::Notice(
+                "Cameras and microphones need Chromium: press E to open the page in it".into(),
+            )),
             Action::OpenTab(url) => self.open_tab_from_page(url, false),
             Action::Window { win, url, replace } => self.navigate_window(win, &url, None, replace),
             Action::Close => self.events.push(TabEvent::CloseRequested),
@@ -557,6 +565,20 @@ impl TabCore {
         }
     }
 
+    /// Deliver what message ports, WebSockets and workers sent, but let the page draw and take
+    /// input between long runs of messages.
+    pub(super) fn pump_messages(&mut self) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(8)
+            && self
+                .js
+                .as_ref()
+                .is_some_and(|js| js.messages_ready() || js.sockets_ready() || js.workers_ready())
+            && self.js_task(|js| js.deliver_message() | js.socket_event() | js.worker_event())
+                == Some(true)
+        {}
+    }
+
     /// `localStorage`: save what changed (not more often than the store
     /// allows) and fire `storage` events for changes other tabs made to
     /// this page's site.
@@ -788,8 +810,13 @@ impl TabCore {
         {
             return Some(Instant::now());
         }
-        if js.modules_pending || js.requests_ready() {
-            // for pump_modules or pump_requests
+        if js.modules_pending
+            || js.requests_ready()
+            || js.messages_ready()
+            || js.sockets_ready()
+            || js.workers_ready()
+        {
+            // for their pumps
             return Some(Instant::now());
         }
         if self.fonts_due() || self.page.as_ref().is_some_and(|p| p.image_events_due()) {

@@ -14,6 +14,7 @@
 (function (N, G) {
   "use strict";
 
+  const builtins = Object.getOwnPropertyNames(G);
   const I = Symbol("internal");
   const LISTENERS = Symbol("listeners");
   const HANDLERS = Symbol("handlers");
@@ -67,7 +68,29 @@
       return "<error>";
     }
   };
-  const reportError = (e) => N.log("error", "Uncaught " + errorText(e));
+  // An error nobody caught (`init` is for its ErrorEvent): `error` fires at
+  // the global object, and unless a handler prevents it, it goes on to a
+  // worker's owner or the console. An error in such a handler doesn't get
+  // another `error` event.
+  let unhandled = null, reporting = false;
+  const raise = (init, text) => {
+    if (!reporting) {
+      reporting = true;
+      try {
+        if (!fire(G, new ErrorEvent("error", init))) return;
+      } finally {
+        reporting = false;
+      }
+    }
+    if (unhandled) unhandled(init);
+    else N.log("error", text());
+  };
+  const reportError = (e) => {
+    const stack = e && typeof e === "object" && typeof e.stack === "string" ? e.stack : "";
+    const at = /(?:\(| at )([^\s()]+?):(\d+)(?::(\d+))?\)?$/m.exec(stack) || ["", "", 0, 0];
+    const text = "Uncaught " + errorText(e);
+    raise({ message: text.split("\n    at ")[0], filename: at[1], lineno: +at[2], colno: +(at[3] || 0), error: e, cancelable: true }, () => text);
+  };
 
   // ---------------------------------------------------------- events
 
@@ -504,7 +527,9 @@
       if (h) {
         let r;
         try {
-          r = h.call(node, ev);
+          // window.onerror gets five arguments, and `true` means handled
+          if (node === G && ev instanceof ErrorEvent && s.type === "error") r = h.call(node, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) !== true;
+          else r = h.call(node, ev);
         } catch (e) {
           s.threw = true;
           reportError(e);
@@ -1640,7 +1665,7 @@
         return;
       }
       if (tag === "select" || tag === "input" || tag === "textarea") {
-        if (tag === "select") N.activate(n, 0);
+        if (tag === "select" || (tag === "input" && inputType(n) === "file")) N.activate(n, 0);
         return;
       }
     }
@@ -2343,10 +2368,15 @@
     set type(v) { N.setAttr(this, "type", String(v)); }
     get value() {
       if (isCheckable(this)) return N.attr(this, "value") ?? "on";
+      if (inputType(this) === "file") return this.files.length ? "C:\\fakepath\\" + this.files[0].name : "";
       return N.value(this);
     }
     set value(v) {
       if (isCheckable(this)) N.setAttr(this, "value", str(v));
+      else if (inputType(this) === "file") {
+        if (str(v) !== "") throw domError("InvalidStateError", "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
+        N.clearFiles(this);
+      }
       else N.setValue(this, str(v));
     }
     get defaultValue() { return N.attr(this, "value") || ""; }
@@ -2368,14 +2398,19 @@
       return isNaN(v) ? NaN : v;
     }
     set valueAsNumber(v) { N.setValue(this, String(v)); }
-    get files() { return inputType(this) === "file" ? makeList(NodeList.prototype, []) : null; }
+    get files() { return inputType(this) === "file" ? asking().files(this) : null; }
+    // (only the user picks files)
+    set files(v) {}
     get list() {
       const id = N.attr(this, "list");
       return id ? N.byId(id, null) : null;
     }
     stepUp(n = 1) { N.setValue(this, String((parseFloat(N.value(this)) || 0) + n * (parseFloat(N.attr(this, "step")) || 1))); }
     stepDown(n = 1) { this.stepUp(-n); }
-    showPicker() {}
+    showPicker() {
+      if (!N.activated()) throw domError("NotAllowedError", "HTMLInputElement::showPicker() requires a user gesture.");
+      if (inputType(this) === "file" && !disabled(this)) N.activate(this, 0);
+    }
   });
   define(G.HTMLInputElement.prototype, formProps);
   reflect(G.HTMLInputElement.prototype, [...formReflect, ["placeholder"], ["readOnly", "readonly", "bool"], ["required", "required", "bool"], ["multiple", "multiple", "bool"], ["min"], ["max"], ["step"], ["pattern"], ["size", "size", "int", 20], ["maxLength", "maxlength", "int", -1], ["minLength", "minlength", "int", -1], ["accept"], ["alt"], ["autocomplete"], ["src", "src", "url"], ["formAction", "formaction", "url"], ["formMethod", "formmethod"], ["formTarget", "formtarget"], ["formNoValidate", "formnovalidate", "bool"], ["dirName", "dirname"]]);
@@ -3413,7 +3448,9 @@
     get pdfViewerEnabled() { return false; }
     get plugins() { return []; }
     get mimeTypes() { return []; }
-    get permissions() { return { query: () => Promise.resolve({ state: "denied", onchange: null, addEventListener() {} }) }; }
+    get permissions() { return asking().permissions; }
+    get geolocation() { return asking().geolocation; }
+    get mediaDevices() { return N.secure() ? asking().mediaDevices : undefined; }
     get clipboard() { return ranges.clipboard; }
     javaEnabled() { return false; }
     sendBeacon() { return false; }
@@ -4090,7 +4127,7 @@
     length: { get: () => N.winLength(N.winSelf()) },
     closed: { get: () => false },
     origin: { get: () => N.docOrigin() },
-    isSecureContext: { get: () => location.protocol === "https:" || location.hostname === "localhost" },
+    isSecureContext: { get: () => N.secure() },
     crossOriginIsolated: { get: () => false },
     document: { get: () => N.document() },
     location: { get: () => location, set: (v) => { location.href = v; } },
@@ -4158,15 +4195,9 @@
       if (mediaLists.length > 256) mediaLists.shift();
       return m;
     },
-    alert: (m) => N.alert(m === undefined ? "" : String(m)),
-    confirm(m) {
-      N.log("warn", "confirm(" + JSON.stringify(m === undefined ? "" : String(m)) + ") isn't supported by the native engine; it returned false");
-      return false;
-    },
-    prompt(m) {
-      N.log("warn", "prompt(" + JSON.stringify(m === undefined ? "" : String(m)) + ") isn't supported by the native engine; it returned null");
-      return null;
-    },
+    alert() { N.dialog(0, arguments.length ? String(arguments[0]) : "", ""); },
+    confirm(message = "") { return N.dialog(1, String(message), "") === true; },
+    prompt(message = "", initial = "") { return N.dialog(2, String(message), String(initial)); },
     print() {},
     open(url = "", target = "_blank") { return frames.windowOf(N.openWindow(String(url), String(target))); },
     close: () => N.close(),
@@ -4181,11 +4212,10 @@
     scroll(x, y) { windowScrollTo(x, y); },
     scrollBy(x, y) { windowScrollBy(x, y); },
     getSelection: () => ranges.selection,
-    postMessage(message, target, transfer) { frames.postMessage(message, target, transfer); },
+    postMessage(message, target, transfer) { frames.postMessage(...arguments); },
     reportError,
     atob,
     btoa,
-    structuredClone(value, options) { return frames.structuredClone(...arguments); },
   };
   for (const [k, f] of Object.entries(methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
 
@@ -4200,7 +4230,10 @@
     ResizeObserver, ResizeObserverEntry, ResizeObserverSize, CustomElementRegistry, CustomStateSet, ElementInternals, AbortController,
     AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver, ...SVG_CLASSES,
   };
-  for (const [k, v] of Object.entries(classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  for (const [k, v] of Object.entries(classes)) {
+    Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+    if (v.prototype && !Object.hasOwn(v.prototype, Symbol.toStringTag)) Object.defineProperty(v.prototype, Symbol.toStringTag, { value: k, configurable: true });
+  }
   G.webkitURL = URL;
 
   // fetch and friends live in net.js, streams (set up on first use) in
@@ -4213,6 +4246,12 @@
   const D = { I, hidden, Promise, then: (p, f, g) => then(p, [f, g]), define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams };
   const net = installNet(N, G, D);
   const { Crypto, crypto } = installCrypto(N, D);
+  const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
+  const messaging = installMessaging(N, G, Object.assign({ MessageEvent, DOMException, isNode, classes: net.classes, blobOf: net.blobOf, ImageData: canvas.ImageData }, D));
+  D.clone = messaging.clone;
+  const websocket = installWebSocket(N, G, Object.assign({ MessageEvent, classes: net.classes, blobOf: net.blobOf }, D));
+  const eventsource = installEventSource(N, G, Object.assign({ MessageEvent, streaming: net.streaming }, D));
+  const worker = installWorker(N, G, Object.assign({ ErrorEvent, Navigator, classes: messaging.classes, ports: messaging.ports, builtins, streamClasses: STREAM_CLASSES, raise, onUnhandled: (f) => { unhandled = f; } }, D));
   Object.defineProperty(G, "Crypto", { value: Crypto, writable: true, configurable: true });
   Object.defineProperty(G, "crypto", { get: () => crypto, configurable: true, enumerable: true });
   // classes that are set up when a page first uses one of them
@@ -4223,22 +4262,22 @@
     }
   };
   lazily(STREAM_CLASSES, () => streams().classes);
-  for (const [k, f] of Object.entries(net.methods)) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
-  for (const [k, v] of Object.entries(net.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
-  // so does the canvas, in canvas.js
-  const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
-  for (const [k, v] of Object.entries(canvas)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  for (const [k, f] of Object.entries(Object.assign({}, net.methods, messaging.methods))) Object.defineProperty(G, k, { value: f, writable: true, configurable: true, enumerable: true });
+  for (const [k, v] of Object.entries(Object.assign({}, net.classes, messaging.classes, websocket.classes, eventsource.classes, canvas))) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  // what a page asks the user for, in asking.js
+  let askingApi = null;
+  const asking = () => askingApi || (askingApi = installAsking(N, G, { I, hidden, Promise: D.Promise, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile: net.makeFile, reportError }));
+  lazily(["PermissionStatus", "Permissions", "Geolocation", "GeolocationCoordinates", "GeolocationPosition", "GeolocationPositionError", "Notification", "FileList", "MediaDevices"], () => asking().classes);
   // selecting, in range.js, and editing (set up on first use), in edit.js
   let editor = null;
-  const edit = () => editor || (editor = installEdit(N, G, { I, fire, InputEvent, StaticRange: ranges.classes.StaticRange, DataTransfer: ranges.DataTransfer, selection: ranges.selection, ranges, domError }));
+  const edit = () => editor || (editor = N.editor()(N, G, { I, fire, InputEvent, StaticRange: ranges.classes.StaticRange, DataTransfer: ranges.DataTransfer, selection: ranges.selection, ranges, domError }));
   const ranges = installRange(N, G, { I, hidden, define, domError, illegal, fire, isNode, Event, EventTarget, DOMRect, Attr, edit, focus: focusElement, noFiles: () => makeList(NodeList.prototype, []) });
   for (const [k, v] of Object.entries(ranges.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Document.prototype, ranges.docProps);
   define(G.HTMLInputElement.prototype, ranges.fieldProps);
   define(G.HTMLTextAreaElement.prototype, ranges.fieldProps);
   // and other windows, in frames.js
-  const frames = installFrames(N, G, { I, hidden, domError, illegal, fire, isNode, EventTarget, MessageEvent, defineHandlers, URL, Blob: net.classes.Blob, File: net.classes.File, ImageData: canvas.ImageData });
-  for (const [k, v] of Object.entries(frames.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
+  const frames = installFrames(N, G, Object.assign({ MessageEvent, messaging }, D));
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
   // IndexedDB, in idb.js
   let database = null;
@@ -4361,10 +4400,16 @@
     unhandledRejection(promise, reason) {
       return !fire(G, new PromiseRejectionEvent("unhandledrejection", { promise, reason, cancelable: true }));
     },
-    message: frames.hooks.message,
-    portMessage: frames.hooks.portMessage,
+    permissionAnswered: (name, allowed) => asking().hooks.permissionAnswered(name, allowed),
+    permissionsChanged: () => void (askingApi && askingApi.hooks.permissionsChanged()),
+    windowMessage: frames.windowMessage,
     fetchDone: net.hooks.fetchDone,
     fetchBody: net.hooks.fetchBody,
+    message: messaging.message,
+    socket: websocket.socket,
+    worker: worker.worker,
+    enterWorker: worker.enterWorker,
+    reportError,
     // import.meta for a module: its URL and resolve() through the import map
     importMeta(meta, url, base) {
       Object.defineProperty(meta, "url", { value: url, writable: true, enumerable: true, configurable: true });

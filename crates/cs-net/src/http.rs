@@ -4,7 +4,7 @@
 //! (CONNECT tunnels and absolute-form requests), plus `data:`, `blob:`, `file:` and
 //! `about:` URLs so callers can load any resource the same way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -27,6 +27,8 @@ pub enum ErrorKind {
     Dns,
     Connect,
     Tls,
+    /// The server's certificate was refused.
+    Certificate(BadCertificate),
     Proxy,
     Protocol,
     Timeout,
@@ -37,6 +39,40 @@ pub enum ErrorKind {
     TooLarge,
     /// Not allowed, whatever the server would say.
     Blocked,
+}
+
+/// Why a certificate was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadCertificate {
+    Expired,
+    NotYetValid,
+    WrongName,
+    UnknownIssuer,
+    Revoked,
+    Weak,
+    Other,
+}
+
+impl BadCertificate {
+    fn of(e: &rustls::Error) -> Option<BadCertificate> {
+        use rustls::CertificateError as C;
+        let rustls::Error::InvalidCertificate(e) = e else {
+            return None;
+        };
+        Some(match e {
+            C::Expired | C::ExpiredContext { .. } => BadCertificate::Expired,
+            C::NotValidYet | C::NotValidYetContext { .. } => BadCertificate::NotYetValid,
+            C::NotValidForName | C::NotValidForNameContext { .. } => BadCertificate::WrongName,
+            C::UnknownIssuer => BadCertificate::UnknownIssuer,
+            C::Revoked => BadCertificate::Revoked,
+            C::UnsupportedSignatureAlgorithmContext { .. } => BadCertificate::Weak,
+            // signed by itself: nobody else vouches for it
+            C::Other(e) if format!("{e:?}").contains("CaUsedAsEndEntity") => {
+                BadCertificate::UnknownIssuer
+            }
+            _ => BadCertificate::Other,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,7 +185,7 @@ impl Request {
     }
 
     /// Which cookies go along to the request's current URL.
-    fn access(&self) -> Access {
+    pub(crate) fn access(&self) -> Access {
         match &self.first_party {
             Some(f) if site(&self.url).as_ref() != Some(f) => match self.navigation {
                 true if matches!(self.method.as_str(), "GET" | "HEAD") => Access::Link,
@@ -161,7 +197,7 @@ impl Request {
     }
 
     /// Which cookies the answer may set: all, once it is the user's page.
-    fn access_to_set(&self) -> Access {
+    pub(crate) fn access_to_set(&self) -> Access {
         match self.access() {
             Access::CrossSite => Access::CrossSite,
             _ => Access::SameSite,
@@ -559,6 +595,8 @@ pub struct Client {
     pool: Arc<Pool>,
     pub cache: Mutex<Cache>,
     pub cookies: Arc<Mutex<CookieJar>>,
+    /// What the user signed in to with HTTP authentication.
+    pub logins: Mutex<crate::auth::Logins>,
     pub hsts: Mutex<Hsts>,
     pub proxy: ProxyConfig,
     pub user_agent: String,
@@ -572,6 +610,8 @@ pub struct Client {
     pub h2_cleartext: bool,
     /// What `blob:` URLs stand for.
     pub blobs: Blobs,
+    /// Servers a WebSocket handshake is under way with.
+    pub(crate) ws_turns: (Mutex<HashSet<String>>, Condvar),
 }
 
 pub const DEFAULT_USER_AGENT: &str =
@@ -589,6 +629,7 @@ impl Client {
             pool: Arc::default(),
             cache: Mutex::default(),
             cookies: Arc::new(Mutex::new(CookieJar::new())),
+            logins: Mutex::default(),
             hsts: Mutex::default(),
             proxy: ProxyConfig::from_env(),
             user_agent: DEFAULT_USER_AGENT.into(),
@@ -598,6 +639,7 @@ impl Client {
             names: HashMap::new(),
             h2_cleartext: false,
             blobs: Blobs::default(),
+            ws_turns: Default::default(),
         }
     }
 
@@ -701,13 +743,12 @@ impl Client {
         }
     }
 
-    /// A connection to the server of `url`, its TLS handshake done; `h2`
-    /// offers HTTP/2.
+    /// A connection to the server of `url`, its TLS handshake done.
     #[allow(clippy::type_complexity)]
-    fn dial(
+    pub(crate) fn dial(
         &self,
         url: &Url,
-        h2: bool,
+        to: Purpose,
         from: Option<Space>,
     ) -> Result<(TcpStream, Option<rustls::ClientConnection>, Space), NetError> {
         let host = url.host_str().trim_matches(['[', ']']).to_string();
@@ -715,8 +756,10 @@ impl Client {
         let proxy = self.proxy.for_url(&url.scheme, url.host_str());
         let named = Space::of_host(url.host_str()).unwrap_or_default();
         let (mut tcp, space) = match proxy {
-            Some((p, true)) => (self.tunnel(p, &host, port)?, named),
-            Some((p, false)) => (self.tcp(&p.host, p.port, None)?.0, named),
+            Some((p, tunnel)) if tunnel || to == Purpose::WebSocket => {
+                (self.tunnel(p, &host, port)?, named)
+            }
+            Some((p, _)) => (self.tcp(&p.host, p.port, None)?.0, named),
             None => self.tcp(&host, port, from)?,
         };
         let mut tls = None;
@@ -725,15 +768,20 @@ impl Client {
                 NetError::new(ErrorKind::Tls, format!("invalid TLS server name {host}"))
             })?;
             let mut config = self.tls.clone().unwrap_or_else(crate::tls::client_config);
-            if !h2 {
+            if to != Purpose::Any {
                 Arc::make_mut(&mut config).alpn_protocols = vec![b"http/1.1".to_vec()];
             }
             let mut conn = rustls::ClientConnection::new(config, name)
                 .map_err(|e| NetError::new(ErrorKind::Tls, e.to_string()))?;
             // complete the handshake now to report TLS errors clearly
             while conn.is_handshaking() {
-                conn.complete_io(&mut tcp)
-                    .map_err(|e| NetError::new(ErrorKind::Tls, format!("{host}: {e}")))?;
+                conn.complete_io(&mut tcp).map_err(|e| {
+                    let tls = e.get_ref().and_then(|e| e.downcast_ref());
+                    let kind = tls
+                        .and_then(BadCertificate::of)
+                        .map_or(ErrorKind::Tls, ErrorKind::Certificate);
+                    NetError::new(kind, format!("{host}: {e}"))
+                })?;
             }
             tls = Some(conn);
         }
@@ -747,7 +795,8 @@ impl Client {
         h2: bool,
         from: Option<Space>,
     ) -> Result<Link, NetError> {
-        let (tcp, tls, space) = self.dial(url, h2, from)?;
+        let to = if h2 { Purpose::Any } else { Purpose::Http1 };
+        let (tcp, tls, space) = self.dial(url, to, from)?;
         let speaks_h2 = match &tls {
             Some(t) => t.alpn_protocol() == Some(b"h2"),
             None => self.h2_cleartext,
@@ -966,14 +1015,7 @@ impl Client {
         patience: Duration,
     ) -> Result<Begun, NetError> {
         let mut headers = self.request_headers(req);
-        if let Some(space) = Space::of_host(req.url.host_str()) {
-            may_reach(req.from, space, req.url.host_str())?;
-        }
-        let port = req.url.port_or_default().unwrap_or(0);
-        if blocked_port(port) {
-            let why = format!("{}: port {port} is not for web pages", req.url.host_str());
-            return Err(NetError::new(ErrorKind::Blocked, why));
-        }
+        may_ask(req)?;
         let stored = |e: &cache::Entry, headers: Headers, space| {
             may_reach(req.from, space, req.url.host_str())?;
             let (status, status_text) = (e.status, e.status_text.clone());
@@ -1107,6 +1149,12 @@ impl Client {
         if req.cookies_allowed() {
             if let Some(c) = crate::lock(&self.cookies).get(&req.url, req.access()) {
                 add("Cookie", &c);
+            }
+            // (another site's page can't use the user's sign-in at all)
+            if req.access() != Access::CrossSite {
+                if let Some(a) = crate::lock(&self.logins).header(&req.url) {
+                    add("Authorization", a);
+                }
             }
         }
         if !req.body.is_empty() || matches!(req.method.as_str(), "POST" | "PUT" | "PATCH") {
@@ -1264,31 +1312,10 @@ impl Client {
         req: &Request,
     ) -> Result<(Head, Framed), NetError> {
         let mut interim = 0;
-        let (status, status_text, version11, headers) = loop {
+        let (head, version11) = loop {
             let head = conn.read_head()?;
-            let text = String::from_utf8_lossy(&head);
-            let mut lines = text.split("\r\n");
-            let status_line = lines.next().unwrap_or("");
-            let mut parts = status_line.splitn(3, ' ');
-            let version = parts.next().unwrap_or("");
-            if !version.starts_with("HTTP/") {
-                return Err(NetError::new(
-                    ErrorKind::Protocol,
-                    format!("bad status line: {status_line}"),
-                ));
-            }
-            let status: u16 = parts
-                .next()
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(|| NetError::new(ErrorKind::Protocol, "bad status code"))?;
-            let reason = parts.next().unwrap_or("").to_string();
-            let mut headers = Headers::default();
-            for l in lines {
-                if let Some((k, v)) = l.split_once(':') {
-                    headers.0.push((k.trim().to_string(), v.trim().to_string()));
-                }
-            }
-            if (100..200).contains(&status) && status != 101 {
+            let (head, version11) = parse_head(&head, conn.space)?;
+            if (100..200).contains(&head.status) && head.status != 101 {
                 // 100 Continue, 103 Early Hints; a server could send them
                 // for ever
                 interim += 1;
@@ -1300,17 +1327,45 @@ impl Client {
                 }
                 continue;
             }
-            break (status, reason, version == "HTTP/1.1", headers);
+            break (head, version11);
         };
-        let framed = Framed::new(req, status, &headers, version11);
-        let head = Head {
-            status,
-            status_text,
-            headers,
-            space: conn.space,
-        };
+        let framed = Framed::new(req, head.status, &head.headers, version11);
         Ok((head, framed))
     }
+}
+
+/// The head of an HTTP/1 response that came from `space`, and whether that is version 1.1.
+pub(crate) fn parse_head(head: &[u8], space: Space) -> Result<(Head, bool), NetError> {
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let mut parts = status_line.splitn(3, ' ');
+    let version = parts.next().unwrap_or("");
+    if !version.starts_with("HTTP/") {
+        return Err(NetError::new(
+            ErrorKind::Protocol,
+            format!("bad status line: {status_line}"),
+        ));
+    }
+    let status: u16 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| NetError::new(ErrorKind::Protocol, "bad status code"))?;
+    let status_text = parts.next().unwrap_or("").to_string();
+    let mut headers = Headers::default();
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            headers.0.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    let version11 = version == "HTTP/1.1";
+    let head = Head {
+        status,
+        status_text,
+        headers,
+        space,
+    };
+    Ok((head, version11))
 }
 
 impl Drop for Client {
@@ -1336,6 +1391,21 @@ fn may_reach(from: Option<Space>, space: Space, host: &str) -> Result<(), NetErr
     }
 }
 
+/// Is the request's address one that such a request may go to, as far as it
+/// tells?
+pub(crate) fn may_ask(req: &Request) -> Result<(), NetError> {
+    let host = req.url.host_str();
+    if let Some(space) = Space::of_host(host) {
+        may_reach(req.from, space, host)?;
+    }
+    let port = req.url.port_or_default().unwrap_or(0);
+    if blocked_port(port) {
+        let why = format!("{host}: port {port} is not for web pages");
+        return Err(NetError::new(ErrorKind::Blocked, why));
+    }
+    Ok(())
+}
+
 /// How a request uses the cache: as asked, unless its method or headers
 /// have no use for it.
 fn cache_mode(req: &Request) -> CacheMode {
@@ -1358,8 +1428,18 @@ fn cache_mode(req: &Request) -> CacheMode {
     req.cache
 }
 
+/// What a new connection is for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Purpose {
+    /// Requests, over HTTP/2 if the server speaks it.
+    Any,
+    Http1,
+    /// Goes through any proxy as a tunnel.
+    WebSocket,
+}
+
 /// `host[:port]`, without a scheme's usual port.
-fn authority(url: &Url) -> String {
+pub(crate) fn authority(url: &Url) -> String {
     match url.port {
         Some(p) => format!("{}:{p}", url.host_str()),
         None => url.host_str().to_string(),
@@ -1555,6 +1635,19 @@ fn load_file(url: &Url, max_body: usize) -> Result<Response, NetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn why_a_certificate_is_refused() {
+        use rustls::CertificateError as C;
+        let of = |c| BadCertificate::of(&rustls::Error::InvalidCertificate(c));
+        assert_eq!(of(C::Expired), Some(BadCertificate::Expired));
+        assert_eq!(of(C::NotValidYet), Some(BadCertificate::NotYetValid));
+        assert_eq!(of(C::NotValidForName), Some(BadCertificate::WrongName));
+        assert_eq!(of(C::UnknownIssuer), Some(BadCertificate::UnknownIssuer));
+        assert_eq!(of(C::Revoked), Some(BadCertificate::Revoked));
+        assert_eq!(of(C::BadSignature), Some(BadCertificate::Other));
+        assert_eq!(BadCertificate::of(&rustls::Error::DecryptError), None);
+    }
 
     #[test]
     fn referrer_policy() {

@@ -416,6 +416,7 @@ pub(crate) fn reset_form(doc: &mut Document, form: NodeId) {
     for n in controls {
         doc.values.remove(&n);
         doc.checked.remove(&n);
+        doc.files.remove(&n);
     }
 }
 
@@ -430,14 +431,102 @@ pub(crate) fn resanitize_input(doc: &mut Document, n: NodeId) {
     }
 }
 
+/// The value of a form entry.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Entry {
+    Text(String),
+    File(cs_dom::File),
+}
+
+fn no_file() -> cs_dom::File {
+    cs_dom::File {
+        id: 0,
+        name: String::new(),
+        path: String::new(),
+        mime: "application/octet-stream".into(),
+        modified: 0.0,
+        bytes: Vec::new().into(),
+    }
+}
+
+/// How a form's entries are written into a request.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FormType {
+    UrlEncoded,
+    Multipart,
+    Plain,
+}
+
+/// The body of a form's request, and its type.
+pub(crate) fn form_body(entries: &[(String, Entry)], how: FormType) -> (Vec<u8>, String) {
+    let plain = |v: &Entry| match v {
+        Entry::Text(t) => t.clone(),
+        Entry::File(f) => f.name.clone(),
+    };
+    match how {
+        FormType::UrlEncoded => {
+            let encode = cs_net::url::form_encode;
+            let pairs: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| format!("{}={}", encode(k), encode(&plain(v))))
+                .collect();
+            let ty = "application/x-www-form-urlencoded";
+            (pairs.join("&").into_bytes(), ty.into())
+        }
+        FormType::Plain => {
+            let lines = entries.iter().map(|(k, v)| format!("{k}={}\r\n", plain(v)));
+            (lines.collect::<String>().into_bytes(), "text/plain".into())
+        }
+        FormType::Multipart => {
+            let mut boundary = String::from("----cellsurfFormBoundary");
+            for b in crate::js::net::system_random(16).unwrap_or_default() {
+                boundary += &format!("{b:02x}");
+            }
+            let name = |s: &str| {
+                let s = s.replace("\r\n", "\n").replace(['\r', '\n'], "%0D%0A");
+                s.replace('"', "%22")
+            };
+            let mut out = Vec::new();
+            for (k, v) in entries {
+                let head = format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"",
+                    name(k)
+                );
+                out.extend_from_slice(head.as_bytes());
+                match v {
+                    Entry::Text(t) => {
+                        out.extend_from_slice(format!("\r\n\r\n{t}").as_bytes());
+                    }
+                    Entry::File(f) => {
+                        let mime = match f.mime.as_str() {
+                            "" => "application/octet-stream",
+                            m => m,
+                        };
+                        let head = format!(
+                            "; filename=\"{}\"\r\nContent-Type: {mime}\r\n\r\n",
+                            name(&f.name)
+                        );
+                        out.extend_from_slice(head.as_bytes());
+                        out.extend_from_slice(&f.bytes);
+                    }
+                }
+                out.extend_from_slice(b"\r\n");
+            }
+            out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+            (out, format!("multipart/form-data; boundary={boundary}"))
+        }
+    }
+}
+
 /// The entries a form submits (its "successful controls"), in tree order:
 /// what `<form>` submission sends and `new FormData(form)` holds.
 pub(crate) fn form_entries(
     d: &Document,
     form: NodeId,
     submitter: Option<NodeId>,
-) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = Vec::new();
+) -> Vec<(String, Entry)> {
+    let mut pairs: Vec<(String, Entry)> = Vec::new();
+    let text = |s: &str| Entry::Text(s.to_string());
     let controls: Vec<NodeId> = d.descendants(form).collect();
     for n in controls {
         let Some(tag) = d.tag(n) else { continue };
@@ -453,7 +542,7 @@ pub(crate) fn form_entries(
                 match ty.as_str() {
                     "submit" | "button" | "reset" => {
                         if Some(n) == submitter && ty == "submit" && !name.is_empty() {
-                            pairs.push((name, d.attr(n, "value").unwrap_or("Submit").to_string()));
+                            pairs.push((name, text(d.attr(n, "value").unwrap_or("Submit"))));
                         }
                     }
                     "image" => {
@@ -463,23 +552,31 @@ pub(crate) fn form_entries(
                             } else {
                                 format!("{name}.")
                             };
-                            pairs.push((format!("{pre}x"), "0".into()));
-                            pairs.push((format!("{pre}y"), "0".into()));
+                            pairs.push((format!("{pre}x"), text("0")));
+                            pairs.push((format!("{pre}y"), text("0")));
                         }
                     }
                     "checkbox" | "radio" => {
                         if !name.is_empty() && checked_of(d, n) {
-                            pairs.push((name, d.attr(n, "value").unwrap_or("on").to_string()));
+                            pairs.push((name, text(d.attr(n, "value").unwrap_or("on"))));
                         }
                     }
                     "file" => {
+                        let files = d.files.get(&n).cloned().unwrap_or_default();
+                        // (none is one without a name)
+                        let files = if files.is_empty() {
+                            vec![no_file()]
+                        } else {
+                            files
+                        };
                         if !name.is_empty() {
-                            pairs.push((name, String::new()));
+                            let files = files.into_iter().map(|f| (name.clone(), Entry::File(f)));
+                            pairs.extend(files);
                         }
                     }
                     _ => {
                         if !name.is_empty() {
-                            pairs.push((name, value_of(d, n)));
+                            pairs.push((name, Entry::Text(value_of(d, n))));
                         }
                     }
                 }
@@ -488,7 +585,7 @@ pub(crate) fn form_entries(
                 if !name.is_empty() {
                     pairs.push((
                         name,
-                        value_of(d, n).replace("\r\n", "\n").replace('\n', "\r\n"),
+                        text(&value_of(d, n).replace("\r\n", "\n").replace('\n', "\r\n")),
                     ));
                 }
             }
@@ -503,12 +600,12 @@ pub(crate) fn form_entries(
                                 .collect::<Vec<_>>()
                                 .join(" ")
                         });
-                        pairs.push((name, v));
+                        pairs.push((name, Entry::Text(v)));
                     }
                 }
             }
             "button" if Some(n) == submitter && !name.is_empty() => {
-                pairs.push((name, d.attr(n, "value").unwrap_or("").to_string()));
+                pairs.push((name, text(d.attr(n, "value").unwrap_or(""))));
             }
             _ => {}
         }
@@ -625,6 +722,10 @@ impl DocInit {
     }
 }
 
+/// A module file: URL, type, and its text and final address (redirects may
+/// lead elsewhere) or why there is none.
+pub(crate) type ModuleFile = (String, String, Result<(String, String), String>);
+
 pub(crate) struct Page {
     pub url: Url,
     pub base: Url,
@@ -712,9 +813,13 @@ pub(crate) struct Page {
     pub deferred: VecDeque<NodeId>,
     /// `async` and script-inserted external scripts, run when loaded.
     pub async_scripts: Vec<NodeId>,
-    /// Module files that arrived (or failed): (URL, type, text or reason),
-    /// waiting for `Js::modules_pump`.
-    pub module_src: Vec<(String, String, Result<String, String>)>,
+    /// Module files that arrived (or failed), waiting for
+    /// `Js::modules_pump`.
+    pub module_src: Vec<ModuleFile>,
+    /// Do cookies go with requests for module files (of this origin)?
+    pub module_cookies: bool,
+    /// In a worker that runs a module: its address, as asked for.
+    pub worker_script: Option<String>,
     pub dcl_fired: bool,
     pub load_fired: bool,
     /// Scripts that a script inserted, not the parser.
@@ -998,6 +1103,8 @@ impl Page {
             deferred: VecDeque::new(),
             async_scripts: Vec::new(),
             module_src: Vec::new(),
+            module_cookies: true,
+            worker_script: None,
             dcl_fired: !scripting,
             load_fired: !scripting,
             inserted: HashSet::new(),
@@ -1097,6 +1204,12 @@ impl Page {
             Res::Image(_) => (Use::Image, None),
             Res::Font(_) => (Use::Font, None),
             Res::Module(url, _) => {
+                if self.is_worker_script(url) {
+                    return match cors::same_origin(&self.origin, &r.url) || !r.redirected {
+                        true => Ok(()),
+                        false => Err(format!("it was redirected to {}", r.url)),
+                    };
+                }
                 if let Some(want) = self.integrity.get(url) {
                     cors::integrity(want, r)?;
                 }
@@ -1148,11 +1261,14 @@ impl Page {
     pub fn fetch_module(&mut self, fetcher: &Fetcher, url: String, kind: String) -> Option<String> {
         let req = Url::parse(&url).map_err(|e| e.to_string()).and_then(|u| {
             let u = self.upgraded(u, Use::Script);
-            self.csp.allows_import(&self.origin, &u, false)?;
+            if !self.is_worker_script(&url) {
+                self.csp.allows_import(&self.origin, &u, false)?;
+            }
             cors::module_request(&self.origin, &u, &kind)
         });
         match req {
-            Ok(r) => {
+            Ok(mut r) => {
+                r.with_cookies = self.module_cookies;
                 self.submit(fetcher, r, Res::Module(url, kind));
                 None
             }
@@ -1162,6 +1278,12 @@ impl Page {
                 Some(warn)
             }
         }
+    }
+
+    /// Is `url` the module that a worker runs? Whoever made the worker was
+    /// asked if it may, and its response brings the policy for the rest.
+    fn is_worker_script(&self, url: &str) -> bool {
+        self.worker_script.as_deref() == Some(url)
     }
 
     /// Change the document's address without loading anything
@@ -1559,6 +1681,9 @@ impl Page {
         fetcher: &Fetcher,
         decoder: &Decoder,
     ) -> Option<String> {
+        if let Some(Res::Module(..)) = self.reqs.get(&id) {
+            return self.on_module((id, result));
+        }
         let res = self.reqs.remove(&id)?;
         self.done += 1;
         let result = result.and_then(|r| {
@@ -1597,16 +1722,7 @@ impl Page {
                 };
                 self.script_src.insert(n, r);
             }
-            Res::Module(url, kind) => {
-                let r = match result {
-                    Ok(resp) => cors::module_response(&self.origin, &resp, &kind),
-                    Err(e) => Err(e.message),
-                };
-                if let (Err(why), None) = (&r, &warn) {
-                    warn = Some(format!("Failed to load module script {url}: {why}"));
-                }
-                self.module_src.push((url, kind, r));
-            }
+            Res::Module(..) => {} // see on_module
             Res::Sheet(i) => {
                 let css = match result {
                     Ok(r) if r.ok() => Some(cs_net::charset::decode(
@@ -1670,6 +1786,29 @@ impl Page {
                 }
             },
         }
+        warn
+    }
+
+    /// Handle a finished request for a module file, like [`Page::on_fetch`].
+    pub fn on_module(&mut self, (id, result): FetchResult) -> Option<String> {
+        let Some(Res::Module(url, kind)) = self.reqs.remove(&id) else {
+            return None;
+        };
+        self.done += 1;
+        let res = Res::Module(url.clone(), kind.clone());
+        let r = result.map_err(|e| e.message).and_then(|resp| {
+            self.accepts(&res, &resp)?;
+            let text = cors::module_response(&self.origin, &resp, &kind)?;
+            if self.is_worker_script(&url) && resp.url.scheme.starts_with("http") {
+                self.csp = Csp::from_headers(&resp.headers);
+                self.origin.space = resp.space;
+            }
+            let moved = resp.redirected.then(|| resp.url.to_string());
+            Ok((text, moved.unwrap_or_else(|| url.clone())))
+        });
+        let warn = r.as_ref().err();
+        let warn = warn.map(|why| format!("Failed to load module script {url}: {why}"));
+        self.module_src.push((url, kind, r));
         warn
     }
 

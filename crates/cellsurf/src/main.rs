@@ -187,6 +187,7 @@ fn main() {
     if config.flag("javascript") == Some(false) {
         args.no_js = true;
     }
+    args.location = config.location();
     #[allow(unused_mut)]
     let mut notice = None;
     #[cfg(feature = "cef")]
@@ -220,6 +221,7 @@ fn main() {
             .map_or(1.0, shell::zoom_factor),
         scale: (args.scale != 1.0).then_some(args.scale),
         homepage: config.get("homepage").unwrap_or("start").to_string(),
+        remember: !args.temp_profile,
         notice,
     };
     let args2 = args.clone();
@@ -294,6 +296,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                 extra_switches: Vec::new(),
                 download_dir: paths::download_dir(),
                 user_agent: None,
+                location: args.location,
             };
             Ok(Box::new(cs_cef::CefEngine::new(opts, waker)?))
         }
@@ -306,6 +309,7 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                 storage_dir: (!args.temp_profile).then(|| paths::data_dir().join("native-storage")),
                 // and cookies that have an expiry date (logins), likewise
                 cookie_file: (!args.temp_profile).then(|| paths::data_dir().join("native-cookies")),
+                location: args.location,
                 file_access: args.file_access,
             };
             Ok(Box::new(cs_native::NativeEngine::new(opts, waker)))

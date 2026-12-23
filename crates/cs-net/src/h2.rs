@@ -9,12 +9,13 @@
 //! endless header blocks) costs more than a closed connection.
 
 use std::collections::HashMap;
-use std::io::{ErrorKind as Io, Read, Write};
+use std::io::{ErrorKind as Io, Read};
 use std::net::{Shutdown, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
+use crate::duplex::Duplex;
 use crate::hpack::{Decoder, Encoder};
 use crate::http::{ErrorKind, Headers, NetError, MAX_HEAD, MAX_INTERIM};
 use crate::lock;
@@ -148,9 +149,8 @@ struct State {
 }
 
 pub struct Connection {
-    sock: TcpStream,
-    tls: Option<Mutex<rustls::ClientConnection>>,
-    /// Held while frames go out. It is taken before `state` or `tls`, and
+    io: Duplex,
+    /// Held while frames go out. It is taken before `state`, and
     /// the reading thread never waits for it: it queues its frames instead.
     writer: Mutex<Encoder>,
     state: Mutex<State>,
@@ -260,12 +260,7 @@ impl Connection {
         let more = (CONN_WINDOW - 65_535) as u32;
         frame(WINDOW_UPDATE, 0, 0, &more.to_be_bytes(), &mut hello);
         let conn = Arc::new(Connection {
-            sock,
-            tls: tls.map(|mut t| {
-                // what we write is sent at once, so nothing piles up
-                t.set_buffer_limit(None);
-                Mutex::new(t)
-            }),
+            io: Duplex::new(sock, tls),
             writer: Mutex::new(Encoder::default()),
             state: Mutex::new(State {
                 streams: HashMap::new(),
@@ -337,25 +332,14 @@ impl Connection {
         if code != NO_ERROR {
             self.flush();
         }
-        let _ = self.sock.shutdown(Shutdown::Both);
+        let _ = self.io.sock.shutdown(Shutdown::Both);
     }
 
     // ------------------------------------------------------------ writing
 
-    /// Write to the socket, encrypted if need be. The caller holds `writer`.
+    /// Write to the socket. The caller holds `writer`.
     fn send(&self, bytes: &[u8]) -> std::io::Result<()> {
-        let Some(tls) = &self.tls else {
-            return (&self.sock).write_all(bytes);
-        };
-        let mut out = Vec::with_capacity(bytes.len() + 64);
-        {
-            let mut t = lock(tls);
-            t.writer().write_all(bytes)?;
-            while t.wants_write() {
-                t.write_tls(&mut out)?;
-            }
-        }
-        (&self.sock).write_all(&out)
+        self.io.send(bytes, || false)
     }
 
     /// Send what is queued, unless another thread is writing: it calls this
@@ -640,7 +624,7 @@ impl Connection {
                 };
             buf.drain(..used);
             self.flush();
-            let n = match (&self.sock).read(&mut raw) {
+            let n = match (&self.io.sock).read(&mut raw) {
                 Ok(0) => {
                     let why = NetError::new(ErrorKind::Io, "the server closed the connection");
                     return Fatal(NO_ERROR, why);
@@ -667,30 +651,8 @@ impl Connection {
         }
     }
 
-    /// Append what `raw` decrypts to (or `raw` itself without TLS).
-    fn decrypt(&self, mut raw: &[u8], out: &mut Vec<u8>) -> Result<(), Fatal> {
-        let Some(tls) = &self.tls else {
-            out.extend_from_slice(raw);
-            return Ok(());
-        };
-        let failed = |e: String| Fatal(NO_ERROR, NetError::new(ErrorKind::Tls, e));
-        let mut t = lock(tls);
-        loop {
-            if !raw.is_empty() {
-                t.read_tls(&mut raw).map_err(|e| failed(e.to_string()))?;
-            }
-            let io = t.process_new_packets().map_err(|e| failed(e.to_string()))?;
-            let (at, n) = (out.len(), io.plaintext_bytes_to_read());
-            out.resize(at + n, 0);
-            if n > 0 {
-                t.reader()
-                    .read_exact(&mut out[at..])
-                    .map_err(|e| failed(e.to_string()))?;
-            }
-            if raw.is_empty() {
-                return Ok(());
-            }
-        }
+    fn decrypt(&self, raw: &[u8], out: &mut Vec<u8>) -> Result<(), Fatal> {
+        self.io.decrypt(raw, out).map_err(|e| Fatal(NO_ERROR, e))
     }
 
     /// Handle every whole frame in `buf`; how many bytes they took.

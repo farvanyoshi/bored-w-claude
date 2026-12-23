@@ -1,6 +1,5 @@
 // Editing `contenteditable` content: what keys and `execCommand` do to the
-// document, and undoing it. Compiled together with dom.js; set up when a
-// page first edits.
+// document, and undoing it. Compiled and set up when a page first edits.
 
 function installEdit(N, G, D) {
   "use strict";

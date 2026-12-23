@@ -15,18 +15,21 @@
 //! * [`fetch`]: background worker pool
 //! * [`space`]: the internet, the local network and this computer kept apart
 //! * [`stream`]: responses whose body is read as it arrives
+//! * [`ws`]: WebSocket connections
 //! * [`blob`]: what `blob:` URLs stand for
 //! * [`download`]: naming and writing downloaded files
 //!
 //! TLS is the one part delegated to a library (`rustls`); root
 //! certificates are loaded from the system bundle by [`tls`].
 
+pub mod auth;
 pub mod blob;
 pub mod cache;
 pub mod charset;
 pub mod cookies;
 pub mod data;
 pub mod download;
+mod duplex;
 pub mod fetch;
 mod h2;
 pub mod hpack;
@@ -40,6 +43,7 @@ pub mod space;
 pub mod stream;
 pub mod tls;
 pub mod url;
+pub mod ws;
 
 pub use cache::CacheMode;
 pub use http::{Client, Headers, NetError, Request, Response};
