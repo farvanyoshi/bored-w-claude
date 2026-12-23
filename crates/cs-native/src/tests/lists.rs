@@ -59,6 +59,8 @@ let n = 0; still.forEach((e, i, l) => { n += i + (l === still); });
 out.each = n;
 const strict = (f) => { 'use strict'; try { f(); return 'none'; } catch (e) { return e.name; } };
 out.fixed = [strict(() => { 'use strict'; all[0] = 1; }), strict(() => { 'use strict'; all[9] = 1; }), strict(() => { 'use strict'; delete all[0]; }), delete all[9], strict(() => Object.defineProperty(all, 0, { value: 1 })), all[0].tagName].join();
+const at = $('f').elements[0].attributes;
+out.attributes = [at.length, at[0].name, at.name.value, at.getNamedItem('name').value, [...at].length, Object.keys(at)].join();
 all.mine = 1;
 out.expando = all.mine + Object.keys(all).join('');
 "#,
@@ -73,6 +75,7 @@ out.expando = all.mine + Object.keys(all).join('');
             ("array", "2,4,2,LILILI"),
             ("each", "3"),
             ("fixed", "TypeError,TypeError,TypeError,true,TypeError,LI"),
+            ("attributes", "1,name,q,q,1,0"),
             ("expando", "1012mine"),
         ],
     );

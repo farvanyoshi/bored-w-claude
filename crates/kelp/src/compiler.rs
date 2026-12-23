@@ -4088,6 +4088,7 @@ impl<'a> Gen<'a> {
             file: self.file,
             gcache: (0..nconsts).map(|_| std::cell::Cell::new(0)).collect(),
             sites: vec![Default::default(); nconsts],
+            paths: (0..nconsts).map(|_| Default::default()).collect(),
             steps: (0..nconsts).map(|_| Default::default()).collect(),
             module: self.r.module,
             evals: self.evals,

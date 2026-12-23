@@ -1415,7 +1415,7 @@
       hidden(a, I, { el, name, value });
       return a;
     });
-    const m = makeList(NamedNodeMap.prototype, list);
+    const m = N.list(NamedNodeMap.prototype, list);
     hidden(m, I, el);
     for (const a of list) if (/^[a-z_][\w-]*$/i.test(a.name) && !(a.name in m)) hidden(m, a.name, a);
     return m;
@@ -4266,7 +4266,7 @@
   // selecting, in range.js, and editing (set up on first use), in edit.js
   let editor = null;
   const edit = () => editor || (editor = N.editor()(N, G, { I, fire, InputEvent, StaticRange: ranges.classes.StaticRange, DataTransfer: ranges.DataTransfer, selection: ranges.selection, ranges, domError }));
-  const ranges = installRange(N, G, { I, hidden, define, domError, illegal, fire, isNode, Event, EventTarget, DOMRect, Attr, edit, focus: focusElement, noFiles: () => makeList(NodeList.prototype, []) });
+  const ranges = installRange(N, G, { I, hidden, define, domError, illegal, fire, isNode, Event, EventTarget, DOMRect, Attr, edit, focus: focusElement, noFiles: () => N.list(NodeList.prototype, []) });
   for (const [k, v] of Object.entries(ranges.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Document.prototype, ranges.docProps);
   define(G.HTMLInputElement.prototype, ranges.fieldProps);
