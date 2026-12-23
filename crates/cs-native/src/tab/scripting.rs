@@ -735,6 +735,23 @@ impl TabCore {
         }
     }
 
+    /// Is `document.fonts.ready` due? (A hidden page has no layout to
+    /// wait for.)
+    fn fonts_due(&self) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(|p| p.fonts_awaited && (p.fonts_settled() || self.is_hidden()))
+    }
+
+    pub(super) fn pump_fonts(&mut self) {
+        if self.fonts_due() {
+            if let Some(p) = self.page.as_mut() {
+                p.fonts_awaited = false;
+            }
+            self.js_task(|js| js.fonts_ready());
+        }
+    }
+
     /// What the page's geometry is now, once it is laid out.
     fn geometry(&self) -> Option<crate::js::geometry::Key> {
         let p = self.page.as_ref()?;
@@ -774,7 +791,7 @@ impl TabCore {
             // for pump_modules or pump_requests
             return Some(Instant::now());
         }
-        if self.page.as_ref().is_some_and(|p| p.image_events_due()) {
+        if self.fonts_due() || self.page.as_ref().is_some_and(|p| p.image_events_due()) {
             return Some(Instant::now());
         }
         let frame = (js.frames_pending && self.animates()).then(|| js.last_frame + FRAME);

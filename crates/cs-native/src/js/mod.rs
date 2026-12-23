@@ -245,6 +245,8 @@ struct Hooks {
     js_url: ObjRef,
     /// `(hashChanged)` popstate/hashchange after history moves
     popstate: ObjRef,
+    /// `()` settles `document.fonts.ready`
+    fonts_ready: ObjRef,
     /// `(old, new, clientX, clientY, mods)` over/out/enter/leave
     hover: ObjRef,
     /// `(id, ok, status, statusText, url, redirected, type, headers, body)`:
@@ -427,6 +429,7 @@ impl Js {
             submit: get("submit")?,
             js_url: get("jsUrl")?,
             popstate: get("popstate")?,
+            fonts_ready: get("fontsReady")?,
             hover: get("hover")?,
             fetch_done: get("fetchDone")?,
             fetch_body: get("fetchBody")?,
@@ -810,6 +813,12 @@ impl Js {
     pub fn popstate(&mut self, hash_changed: bool) {
         let f = Value::Obj(self.hooks.popstate);
         self.call_hook(f, &[Value::Bool(hash_changed)], "popstate");
+    }
+
+    /// `document.fonts.ready` is due.
+    pub fn fonts_ready(&mut self) {
+        let f = Value::Obj(self.hooks.fonts_ready);
+        self.call_hook(f, &[], "document.fonts.ready");
     }
 
     /// Fire due timers (a few at a time, so a busy page can't starve input).
