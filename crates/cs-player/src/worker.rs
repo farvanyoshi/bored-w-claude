@@ -1,11 +1,11 @@
 //! The decoding thread.
 
 use crate::pixels::convert;
-use crate::source::{Download, Reading};
+use crate::source::Input;
 use crate::{lock, seconds, Failure, Info, Inner, Shared, Shot, Us};
 use cs_audio::{Convert, RATE};
 use cs_media::audio::Stream;
-use cs_media::demux::{self, Demuxer};
+use cs_media::demux::Demuxer;
 use cs_media::video::{self, Decoder, Frame};
 use cs_media::{Error, Kind, Packet};
 use std::collections::VecDeque;
@@ -102,14 +102,18 @@ enum Job {
     Picture,
 }
 
-pub(crate) fn run(shared: &Shared, download: &Arc<Download>) -> Result<(), Failure> {
+pub(crate) fn run(
+    shared: &Shared,
+    input: &dyn Input,
+    mut open: impl FnMut() -> cs_media::Result<Box<dyn Demuxer>>,
+) -> Result<(), Failure> {
     let file = loop {
-        match demux::open(Box::new(Reading(download.clone()))) {
+        match open() {
             Err(Error::Interrupted) => {
                 if lock(&shared.inner).quit {
                     return Ok(());
                 }
-                download.interrupt(false);
+                input.interrupt(false);
             }
             Ok(file) => break file,
             // whatever it is, nothing of it can be played
@@ -179,11 +183,11 @@ pub(crate) fn run(shared: &Shared, download: &Arc<Download>) -> Result<(), Failu
     lock(&shared.inner).info = Some(info);
     shared.wake();
     loop {
-        let Some(job) = w.next_job(download) else {
+        let Some(job) = w.next_job(input) else {
             return Ok(());
         };
         let r = match job {
-            Job::Go(t) => w.go(t, download),
+            Job::Go(t) => w.go(t, input),
             Job::Sound => w.decode_sound(),
             Job::Silence => {
                 w.push_silence();
@@ -202,7 +206,7 @@ pub(crate) fn run(shared: &Shared, download: &Arc<Download>) -> Result<(), Failu
 
 impl Worker<'_> {
     /// Wait for something to do; `None` to quit.
-    fn next_job(&mut self, download: &Download) -> Option<Job> {
+    fn next_job(&mut self, input: &dyn Input) -> Option<Job> {
         let voice = &self.shared.voice;
         let mut s = lock(&self.shared.inner);
         loop {
@@ -210,7 +214,7 @@ impl Worker<'_> {
                 return None;
             }
             if let Some(t) = s.go {
-                download.interrupt(false);
+                input.interrupt(false);
                 return Some(Job::Go(t));
             }
             let queued = voice.queued();
@@ -261,7 +265,7 @@ impl Worker<'_> {
     }
 
     /// Start a new run at `t`.
-    fn go(&mut self, t: Us, download: &Download) -> cs_media::Result<()> {
+    fn go(&mut self, t: Us, input: &dyn Input) -> cs_media::Result<()> {
         if !(self.fresh && t == 0) {
             self.file.seek(t)?;
         }
@@ -273,7 +277,7 @@ impl Worker<'_> {
             return Ok(());
         }
         // (the same one may have come again)
-        download.interrupt(false);
+        input.interrupt(false);
         self.use_sound = self.sound.is_some() && (s.audible || self.video.is_none());
         if let Some(a) = &mut self.sound {
             a.stream.reset();

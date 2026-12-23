@@ -2,7 +2,7 @@
 //! moves.
 
 use cs_audio::{Mixer, RATE};
-use cs_player::{Failure, Loader, Opened, Options, Player, State, Stream};
+use cs_player::{Failure, Feed, Loader, Opened, Options, Player, Refused, State, Stream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -98,6 +98,10 @@ struct Test {
 }
 
 fn test(server: Server) -> Test {
+    test_with(|options| Player::new(Box::new(server), options))
+}
+
+fn test_with(player: impl FnOnce(Options) -> Player) -> Test {
     let clock = Arc::new(AtomicU64::new(0));
     let c = clock.clone();
     let mixer = Mixer::manual();
@@ -107,7 +111,7 @@ fn test(server: Server) -> Test {
         wake: Arc::new(|| {}),
     };
     Test {
-        player: Player::new(Box::new(server), options),
+        player: player(options),
         mixer,
         clock,
         shown: Vec::new(),
@@ -448,4 +452,135 @@ fn damaged_files_end() {
             }
         }
     }
+}
+
+/// A player of a feed with one source buffer.
+fn fed() -> (Test, Arc<Feed>, u32) {
+    let feed = Arc::new(Feed::default());
+    let id = feed.add().unwrap();
+    (test_with(|o| Player::of_feed(feed.clone(), o)), feed, id)
+}
+
+#[test]
+fn a_feed_plays() {
+    for name in CLIPS {
+        if name == "clip-vp9.mp4" {
+            continue; // not in segments
+        }
+        let (mut t, feed, id) = fed();
+        assert!(feed.buffered(id).is_empty());
+        for piece in file(name).chunks(777) {
+            feed.append(id, piece).unwrap();
+        }
+        feed.set_ended(true);
+        let pcm = t.play_out();
+        let long = pcm.len() as f64 / 2.0 / RATE as f64;
+        assert!((long - 1.0).abs() < 0.12, "{name}: {long} s");
+        assert!(loudness(&pcm) > 0.01, "{name}: silent");
+        assert_eq!(t.shown.len(), 10, "{name}: {:?}", t.shown);
+        let b = feed.buffered(id);
+        assert_eq!(b.len(), 1, "{name}: {b:?}");
+        assert!(b[0].0 < 0.03 && (b[0].1 - 1.0).abs() < 0.05, "{b:?}");
+        // back again
+        t.player.set_playing(false);
+        t.player.seek(0.35);
+        let s = t.until("there", |s| s.ready && !s.seeking);
+        assert!((s.time - 0.35).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn a_feed_waits_for_more() {
+    let (mut t, feed, id) = fed();
+    let all = file("clip-vp8.webm");
+    feed.append(id, &all).unwrap();
+    feed.set_offset(id, 1.0);
+    t.player.set_playing(true);
+    let mut seconds = 0.0;
+    let started = Instant::now();
+    let s = loop {
+        let s = t.tick();
+        if s.running {
+            t.step();
+            seconds += 0.01;
+            assert!(seconds < 1.5);
+        } else if seconds > 0.0 && t.player.is_loading() {
+            break s;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{s:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(s.time > 0.7 && s.time < 1.1 && !s.ended, "{s:?}");
+    // the second part goes on where the first stopped
+    feed.append(id, &all).unwrap();
+    feed.set_ended(true);
+    let b = feed.buffered(id);
+    assert!(b.len() == 1 && (b[0].1 - 2.0).abs() < 0.05, "{b:?}");
+    t.play_out();
+    let s = t.tick();
+    assert!(s.ended && (s.time - 2.0).abs() < 0.1, "{s:?}");
+    assert_eq!(t.shown.len(), 20, "{:?}", t.shown);
+}
+
+#[test]
+fn a_feed_has_holes_and_replacements() {
+    let (mut t, feed, id) = fed();
+    let all = file("clip-vp8.webm");
+    feed.append(id, &all).unwrap();
+    feed.set_offset(id, 5.0);
+    feed.append(id, &all).unwrap();
+    let b = feed.buffered(id);
+    assert_eq!(b.len(), 2, "{b:?}");
+    assert!((b[1].0 - 5.0).abs() < 0.05, "{b:?}");
+    // a seek into the hole waits until it is filled
+    t.player.seek(3.2);
+    let started = Instant::now();
+    while !t.player.is_loading() {
+        t.tick();
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(t.tick().seeking);
+    feed.set_offset(id, 3.0);
+    feed.append(id, &all).unwrap();
+    let s = t.until("there", |s| s.ready && !s.seeking);
+    assert!((s.time - 3.2).abs() < 1e-3);
+    // the same again over it changes nothing
+    let before = feed.buffered(id);
+    feed.append(id, &all).unwrap();
+    assert_eq!(feed.buffered(id), before);
+    feed.remove(id, 0.0, 4.5);
+    let b = feed.buffered(id);
+    assert_eq!(b.len(), 1, "{b:?}");
+    // the window cuts
+    feed.set_offset(id, 10.0);
+    feed.set_window(id, 0.0, 10.5);
+    feed.append(id, &all).unwrap();
+    let b = feed.buffered(id);
+    assert!(b[1].1 <= 10.51 && b[1].1 > 10.3, "{b:?}");
+    // one after the other, whatever their times say
+    let (_, feed, id) = fed();
+    feed.set_sequence(id, true);
+    feed.append(id, &all).unwrap();
+    feed.append(id, &all).unwrap();
+    let b = feed.buffered(id);
+    assert!(b.len() == 1 && (b[0].1 - 2.0).abs() < 0.08, "{b:?}");
+}
+
+#[test]
+fn a_feed_refuses_nonsense() {
+    let (mut t, feed, id) = fed();
+    let r = feed.append(id, b"<html>not media at all</html>");
+    assert!(matches!(r, Err(Refused::Bad(_))), "{r:?}");
+    feed.fail("the page gave up");
+    let s = t.until("failed", |s| s.failure.is_some());
+    assert!(matches!(s.failure, Some(Failure::Network(_))), "{s:?}");
+    // a player that is dropped while it waits stops
+    let (t, ..) = fed();
+    drop(t);
+    // far too much at once
+    let (_, feed, id) = fed();
+    let r = feed.room(1 << 30);
+    assert_eq!(r, Err(Refused::Full));
+    assert!(feed.buffered(id).is_empty());
 }
