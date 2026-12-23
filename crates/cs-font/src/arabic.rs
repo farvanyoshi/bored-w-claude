@@ -2,6 +2,8 @@
 //! takes, for fonts with features for them, for fonts with only the old
 //! presentation forms, and for terminals.
 
+use std::borrow::Cow;
+
 use crate::ttf::Font;
 use crate::unicode::{self, is_mark};
 use crate::{bidi, ucd};
@@ -134,6 +136,29 @@ pub(crate) fn use_presentation_forms(
     *text = out;
 }
 
+/// Is this an alef that makes one letter with the lam before it?
+pub(crate) fn joins_lam(before: Option<char>, c: char) -> bool {
+    before == Some('\u{644}') && matches!(c, '\u{622}' | '\u{623}' | '\u{625}' | '\u{627}')
+}
+
+/// A line of text of any direction as [`left_to_right`] gives it.
+pub fn visual_line(text: &str, rtl: bool) -> Cow<'_, str> {
+    if !rtl && !bidi::is_needed(text) {
+        return text.into();
+    }
+    let (_, runs) = bidi::levels(text, Some(rtl));
+    let levels: Vec<u8> = runs.iter().map(|r| r.1).collect();
+    let mut out = String::with_capacity(text.len());
+    for i in bidi::order(&levels) {
+        let part = &text[runs[i].0..runs.get(i + 1).map_or(text.len(), |r| r.0)];
+        match levels[i] % 2 {
+            1 => out.push_str(&left_to_right(part)),
+            _ => out.push_str(part),
+        }
+    }
+    out.into()
+}
+
 /// A right-to-left text as a terminal without a clue should show it from
 /// left to right: characters in that order (marks after their letters),
 /// letters in their joined forms, brackets turned round.
@@ -187,5 +212,7 @@ mod tests {
         assert_eq!(left_to_right("שלום (א)"), "(א) םולש");
         assert_eq!(left_to_right("سلام"), "\u{FEE1}\u{FEFC}\u{FEB3}");
         assert_eq!(left_to_right("בָּא"), "אבָּ");
+        assert_eq!(visual_line("a שלום 12 (b)", false), "a 12 םולש (b)");
+        assert_eq!(visual_line("שלום a!", true), "!a םולש");
     }
 }

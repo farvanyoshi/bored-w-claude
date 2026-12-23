@@ -1433,7 +1433,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 s,
                 &mut line_frags,
                 all,
-                self.right,
+                (self.left, self.right),
                 baseline,
             );
         }

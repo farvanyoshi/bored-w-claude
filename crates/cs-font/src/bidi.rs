@@ -5,6 +5,7 @@ use crate::{ucd, unicode};
 
 /// Classes of characters, numbered as in [`ucd::BIDI`].
 #[rustfmt::skip]
+#[allow(clippy::upper_case_acronyms)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Class {

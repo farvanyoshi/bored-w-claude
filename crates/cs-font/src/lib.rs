@@ -305,8 +305,12 @@ impl FontDb {
             ..ShapedRun::default()
         };
         if let Some(g) = &self.grid {
+            let mut before = None;
             for (cluster, c) in text.char_indices() {
-                let advance = (g.char_width)(c) as f32 * g.width;
+                let mut advance = (g.char_width)(c) as f32 * g.width;
+                if rtl && arabic::joins_lam(before.replace(c), c) {
+                    advance = 0.0; // one character on the screen
+                }
                 run.glyphs.push(ShapedGlyph {
                     face: 0,
                     gid: 0,
