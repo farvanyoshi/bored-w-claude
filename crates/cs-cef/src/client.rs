@@ -68,6 +68,8 @@ pub struct TabShared {
 pub struct Env {
     /// Marks text mode's reports in the console (see [`crate::textmode`]).
     pub token: String,
+    /// Marks what pages copied (see [`crate::bridge::copies`]).
+    pub copy_token: String,
     pub download_dir: std::path::PathBuf,
     pub fps: u32,
     pub waker: cs_api::Waker,
@@ -470,7 +472,7 @@ wrap_display_handler! {
                 }
                 return 1;
             }
-            if let Some(text) = crate::bridge::copied(&msg) {
+            if let Some(text) = msg.strip_prefix(sh.env.copy_token.as_str()) {
                 sh.page_copied(text);
                 return 1;
             }
@@ -525,7 +527,7 @@ wrap_load_handler! {
             _transition_type: TransitionType
         ) {
             let Some(frame) = frame else { return };
-            let script = CefString::from(crate::bridge::COPIES);
+            let script = CefString::from(crate::bridge::copies(&self.shared.borrow().env.copy_token).as_str());
             frame.execute_java_script(Some(&script), None, 0);
             if frame.is_main() == 0 {
                 return;

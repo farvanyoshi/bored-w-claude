@@ -21,6 +21,12 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 | `src/bridge.rs` | the scripts for hint targets and console results, and what they report |
 | `src/textmode.rs`, `src/textmode.js` | text mode (terminals without graphics): a script in the page sets text in a monospace font that fits the cells, makes it transparent and reports its place, colour and clipping. Not covered: text in frames from other origins, in open `<select>` popups, canvases and images stays pixels |
 
+Copying: Chromium's clipboard is not the terminal's. `bridge::copies` runs in
+every frame and reports what the page copies (Copy buttons, `copy`
+listeners); it counts only within 5 s of a click or a key. Selecting with the
+keys uses `Selection.modify`, in the main frame only, and shows the caret as
+one selected character.
+
 ## Setup and gotchas
 
 - Chromium is not linked: building this crate needs no download. `install`

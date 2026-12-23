@@ -61,24 +61,24 @@ return out.join(';');
 
 /// Report what pages copy (Copy buttons, `copy` listeners): Chromium's own
 /// clipboard is not the terminal's. Runs in the page's world, as it must see
-/// the page's calls; what it logs counts only just after the user did
-/// something (see `client.rs`), as `writeText` itself does.
-pub const COPIES: &str = r#"(function(){
-const log=console.debug.bind(console),tell=t=>{t=String(t);if(t&&t.length<=1048576)log('cellsurf:copy:'+t)};
+/// the page's calls, before the page's scripts, which can't get at the token.
+/// A report counts only just after the user did something (see `client.rs`).
+pub fn copies(token: &str) -> String {
+    COPIES.replacen("TOKEN", &js_string(token), 1)
+}
+
+const COPIES: &str = r#"(function(){
+const mark=TOKEN,log=console.debug.bind(console),tell=t=>{t=String(t);if(t&&t.length<=1048576)log(mark+t)};
 const picked=()=>{const a=document.activeElement;
  if(a&&/^(INPUT|TEXTAREA)$/.test(a.tagName)&&a.type!=='password'){try{if(a.selectionEnd>a.selectionStart)return a.value.slice(a.selectionStart,a.selectionEnd)}catch{}}
  return getSelection().toString()};
 for(const type of ['copy','cut'])addEventListener(type,e=>{if(e.isTrusted)tell(e.defaultPrevented?e.clipboardData.getData('text/plain'):picked())});
 if(!window.Clipboard)return;
-const wrap=(name,see)=>{const f=Clipboard.prototype[name];if(f)Clipboard.prototype[name]=new Proxy(f,{apply(f,self,args){try{see(...args)}catch{}return Reflect.apply(f,self,args)}})};
+const {apply}=Reflect,then=Function.prototype.call.bind(Promise.prototype.then);
+const wrap=(name,see)=>{const f=Clipboard.prototype[name];if(f)Clipboard.prototype[name]=new Proxy(f,{apply(f,self,args){const done=apply(f,self,args);then(done,()=>see(...args),()=>{});return done}})};
 wrap('writeText',tell);
 wrap('write',async items=>{for(const i of items)if(i.types.includes('text/plain'))return tell(await(await i.getType('text/plain')).text())});
 })()"#;
-
-/// The text in a message of [`COPIES`].
-pub fn copied(message: &str) -> Option<&str> {
-    message.strip_prefix("cellsurf:copy:")
-}
 
 pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();

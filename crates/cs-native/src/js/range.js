@@ -4,24 +4,33 @@
 
 function installRange(N, G, D) {
   "use strict";
-  const { I, hidden, domError, illegal, fire, isNode, Event, EventTarget, DOMRect, edit } = D;
+  const { I, hidden, domError, illegal, fire, isNode, Event, EventTarget, DOMRect, Attr, edit } = D;
   const fail = (name, what, why) => domError(name, "Failed to execute '" + what + "': " + why);
   const isText = (n) => { const t = N.type(n); return t === 3 || t === 4; };
   const isData = (n) => isText(n) || N.type(n) === 8;
 
+  // Attributes aren't in Rust's tree: the ranges in one. It has no children,
+  // so there is one place in it.
+  const inAttr = new WeakMap();
+  const isAttr = (n) => n instanceof Attr;
+
   const node = (n, what, i = 1) => {
-    if (!isNode(n)) throw new TypeError("Failed to execute '" + what + "': parameter " + i + " is not of type 'Node'.");
+    if (!isNode(n) && !isAttr(n)) throw new TypeError("Failed to execute '" + what + "': parameter " + i + " is not of type 'Node'.");
     return n;
   };
   const checked = (n, o, what) => {
     node(n, what);
     o >>>= 0;
+    if (isAttr(n)) {
+      if (o) throw fail("IndexSizeError", what, "The offset " + o + " is larger than the node's length (0).");
+      return 0;
+    }
     if (N.type(n) === 10) throw fail("InvalidNodeTypeError", what, "The node provided is of type '" + N.name(n) + "'.");
     if (o > N.length(n)) throw fail("IndexSizeError", what, "The offset " + o + " is larger than the node's length (" + N.length(n) + ").");
     return o;
   };
   const parentOf = (n, what) => {
-    const p = N.parent(node(n, what));
+    const p = isAttr(node(n, what)) ? null : N.parent(n);
     if (!p) throw fail("InvalidNodeTypeError", what, "the given Node has no parent.");
     return p;
   };
@@ -35,10 +44,10 @@ function installRange(N, G, D) {
 
   class AbstractRange {
     constructor() { illegal(); }
-    get startContainer() { return N.rangeGet(this[I], 0); }
-    get startOffset() { return N.rangeGet(this[I], 1); }
-    get endContainer() { return N.rangeGet(this[I], 2); }
-    get endOffset() { return N.rangeGet(this[I], 3); }
+    get startContainer() { return inAttr.get(this) || N.rangeGet(this[I], 0); }
+    get startOffset() { return inAttr.has(this) ? 0 : N.rangeGet(this[I], 1); }
+    get endContainer() { return inAttr.get(this) || N.rangeGet(this[I], 2); }
+    get endOffset() { return inAttr.has(this) ? 0 : N.rangeGet(this[I], 3); }
     get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
   }
 
@@ -58,6 +67,17 @@ function installRange(N, G, D) {
     get endContainer() { return this[I][2]; }
     get endOffset() { return this[I][3]; }
   }
+
+  // Move the ends of `r`.
+  function put(r, a, ao, b, bo) {
+    if (isAttr(a)) return void inAttr.set(r, a);
+    inAttr.delete(r);
+    N.rangeSet(r[I], a, ao, b, bo);
+  }
+
+  // Compare two places; NaN if they are in different trees.
+  const compare = (a, ao, b, bo) => isAttr(a) || isAttr(b) ? (a === b ? 0 : NaN) : N.cmpPoints(a, ao, b, bo);
+  const sameRoot = (a, b) => isAttr(a) || isAttr(b) ? a === b : N.root(a) === N.root(b);
 
   // Take what is in the range out of the document (`take`), or a copy of
   // it, or nothing but remove it.
@@ -137,20 +157,21 @@ function installRange(N, G, D) {
     get commonAncestorContainer() {
       let n = this.startContainer;
       const e = this.endContainer;
+      if (isAttr(n)) return n;
       while (!N.contains(n, e)) n = N.parent(n);
       return n;
     }
     setStart(n, o) {
       o = checked(n, o, "setStart' on 'Range");
       const [e, eo] = [this.endContainer, this.endOffset];
-      if (N.cmpPoints(n, o, e, eo) <= 0) N.rangeSet(this[I], n, o, e, eo);
-      else N.rangeSet(this[I], n, o, n, o);
+      if (compare(n, o, e, eo) <= 0) put(this, n, o, e, eo);
+      else put(this, n, o, n, o);
     }
     setEnd(n, o) {
       o = checked(n, o, "setEnd' on 'Range");
       const [s, so] = [this.startContainer, this.startOffset];
-      if (N.cmpPoints(s, so, n, o) <= 0) N.rangeSet(this[I], s, so, n, o);
-      else N.rangeSet(this[I], n, o, n, o);
+      if (compare(s, so, n, o) <= 0) put(this, s, so, n, o);
+      else put(this, n, o, n, o);
     }
     setStartBefore(n) { this.setStart(parentOf(n, "setStartBefore' on 'Range"), N.index(n)); }
     setStartAfter(n) { this.setStart(parentOf(n, "setStartAfter' on 'Range"), N.index(n) + 1); }
@@ -158,15 +179,15 @@ function installRange(N, G, D) {
     setEndAfter(n) { this.setEnd(parentOf(n, "setEndAfter' on 'Range"), N.index(n) + 1); }
     collapse(toStart = false) {
       const [n, o] = toStart ? [this.startContainer, this.startOffset] : [this.endContainer, this.endOffset];
-      N.rangeSet(this[I], n, o, n, o);
+      put(this, n, o, n, o);
     }
     selectNode(n) {
       const p = parentOf(n, "selectNode' on 'Range"), i = N.index(n);
-      N.rangeSet(this[I], p, i, p, i + 1);
+      put(this, p, i, p, i + 1);
     }
     selectNodeContents(n) {
       checked(n, 0, "selectNodeContents' on 'Range");
-      N.rangeSet(this[I], n, 0, n, N.length(n));
+      put(this, n, 0, n, isAttr(n) ? 0 : N.length(n));
     }
     compareBoundaryPoints(how, other) {
       if (!(other instanceof Range)) throw new TypeError("Failed to execute 'compareBoundaryPoints' on 'Range': parameter 2 is not of type 'Range'.");
@@ -175,28 +196,28 @@ function installRange(N, G, D) {
       const start = (r) => [r.startContainer, r.startOffset];
       const end = (r) => [r.endContainer, r.endOffset];
       const [a, b] = [[start, start], [end, start], [end, end], [start, end]][how];
-      const c = N.cmpPoints(...a(this), ...b(other));
+      const c = compare(...a(this), ...b(other));
       if (c !== c) throw fail("WrongDocumentError", "compareBoundaryPoints' on 'Range", "The two Ranges are not in the same tree.");
       return c;
     }
     comparePoint(n, o) {
       node(n, "comparePoint' on 'Range");
-      if (N.root(n) !== N.root(this.startContainer)) throw fail("WrongDocumentError", "comparePoint' on 'Range", "The node provided and the Range are not in the same tree.");
+      if (!sameRoot(n, this.startContainer)) throw fail("WrongDocumentError", "comparePoint' on 'Range", "The node provided and the Range are not in the same tree.");
       o = checked(n, o, "comparePoint' on 'Range");
-      if (N.cmpPoints(n, o, this.startContainer, this.startOffset) < 0) return -1;
-      return N.cmpPoints(n, o, this.endContainer, this.endOffset) > 0 ? 1 : 0;
+      if (compare(n, o, this.startContainer, this.startOffset) < 0) return -1;
+      return compare(n, o, this.endContainer, this.endOffset) > 0 ? 1 : 0;
     }
     isPointInRange(n, o) {
       node(n, "isPointInRange' on 'Range");
-      return N.root(n) === N.root(this.startContainer) && this.comparePoint(n, o) === 0;
+      return sameRoot(n, this.startContainer) && this.comparePoint(n, o) === 0;
     }
     intersectsNode(n) {
       node(n, "intersectsNode' on 'Range");
-      if (N.root(n) !== N.root(this.startContainer)) return false;
-      const p = N.parent(n);
+      if (!sameRoot(n, this.startContainer)) return false;
+      const p = isAttr(n) ? null : N.parent(n);
       if (!p) return true;
       const i = N.index(n);
-      return N.cmpPoints(p, i, this.endContainer, this.endOffset) < 0 && N.cmpPoints(p, i + 1, this.startContainer, this.startOffset) > 0;
+      return compare(p, i, this.endContainer, this.endOffset) < 0 && compare(p, i + 1, this.startContainer, this.startOffset) > 0;
     }
     deleteContents() { contents(this, false, false); }
     extractContents() { return contents(this, true, false); }
@@ -204,6 +225,7 @@ function installRange(N, G, D) {
     insertNode(n) {
       node(n, "insertNode' on 'Range");
       const s = this.startContainer, o = this.startOffset;
+      if (isAttr(s) || isAttr(n)) throw fail("HierarchyRequestError", "insertNode' on 'Range", "An attribute can't hold a node, or be put in one.");
       const t = N.type(s);
       if (t === 7 || t === 8 || isText(s) && !N.parent(s) || s === n) throw fail("HierarchyRequestError", "insertNode' on 'Range", "The node can't be inserted there.");
       const p = isText(s) ? N.parent(s) : s;
@@ -215,11 +237,12 @@ function installRange(N, G, D) {
       let at = ref ? N.index(ref) : N.length(p);
       at += N.type(n) === 11 ? N.length(n) : 1;
       N.insert(p, n, ref);
-      if (collapsed) N.rangeSet(this[I], this.startContainer, this.startOffset, p, at);
+      if (collapsed) put(this, this.startContainer, this.startOffset, p, at);
     }
     surroundContents(n) {
       node(n, "surroundContents' on 'Range");
       const c = this.commonAncestorContainer;
+      if (isAttr(c) || isAttr(n)) throw fail("HierarchyRequestError", "surroundContents' on 'Range", "An attribute can't hold a node, or be put in one.");
       for (const end of [this.startContainer, this.endContainer]) {
         const p = isText(end) ? N.parent(end) : end;
         if (p !== c && end !== c) throw fail("InvalidStateError", "surroundContents' on 'Range", "The Range has partially selected a non-Text node.");
@@ -236,7 +259,8 @@ function installRange(N, G, D) {
     detach() {}
     createContextualFragment(html) {
       let n = this.startContainer;
-      if (N.type(n) !== 1) n = N.parent(n);
+      if (isAttr(n)) n = null;
+      else if (N.type(n) !== 1) n = N.parent(n);
       if (!n || N.type(n) !== 1 || N.local(n) === "html") n = N.document().body || N.document();
       return N.fragmentHTML(n, String(html));
     }
@@ -252,6 +276,7 @@ function installRange(N, G, D) {
     }
     toString() {
       const [a, ao, b, bo] = [this.startContainer, this.startOffset, this.endContainer, this.endOffset];
+      if (isAttr(a)) return "";
       if (a === b && isText(a)) return N.text(a).slice(ao, bo);
       let out = isText(a) ? N.text(a).slice(ao) : "";
       const next = (n, down) => {
@@ -275,9 +300,14 @@ function installRange(N, G, D) {
     hidden(r, I, native);
     return r;
   };
-  const make = (a, ao, b, bo) => over(N.range(a, ao, b, bo));
+  const make = (a, ao, b, bo) => {
+    if (!isAttr(a)) return over(N.range(a, ao, b, bo));
+    const r = new Range();
+    inAttr.set(r, a);
+    return r;
+  };
   const rects = (r) => {
-    const v = N.rangeRects(r[I]), out = [];
+    const v = inAttr.has(r) ? [] : N.rangeRects(r[I]), out = [];
     for (let i = 0; i < v.length; i += 4) out.push(new DOMRect(v[i], v[i + 1], v[i + 2], v[i + 3]));
     return out;
   };
@@ -292,7 +322,7 @@ function installRange(N, G, D) {
     if (!given || !N.sameRange(given[I], s[0])) given = over(s[0]);
     return given;
   };
-  const inDocument = (n) => N.root(n) === N.document();
+  const inDocument = (n) => !isAttr(n) && N.root(n) === N.document();
   // the end the user (or a script) moves, and the other one
   const ends = () => {
     const s = N.selection();

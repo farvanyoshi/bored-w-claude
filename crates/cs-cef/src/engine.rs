@@ -123,13 +123,14 @@ impl CefEngine {
         }
         // std's hash keys come from the system's random source
         let random = || RandomState::new().build_hasher().finish();
-        let token = format!("\u{1}cellsurf-{:016x}{:016x}", random(), random());
+        let token = || format!("\u{1}cellsurf-{:016x}{:016x}", random(), random());
         Ok(CefEngine {
             pump,
             last_pump: Instant::now() - MAX_PUMP_INTERVAL,
             tabs: Vec::new(),
             env: Rc::new(Env {
-                token,
+                token: token(),
+                copy_token: token(),
                 download_dir: opts.download_dir,
                 fps: opts.fps.clamp(1, 60),
                 waker,

@@ -4206,7 +4206,7 @@
   // selecting, in range.js, and editing (set up on first use), in edit.js
   let editor = null;
   const edit = () => editor || (editor = installEdit(N, G, { I, fire, InputEvent, StaticRange: ranges.classes.StaticRange, DataTransfer: ranges.DataTransfer, selection: ranges.selection, ranges, domError }));
-  const ranges = installRange(N, G, { I, hidden, define, domError, illegal, fire, isNode, Event, EventTarget, DOMRect, edit, focus: focusElement, noFiles: () => makeList(NodeList.prototype, []) });
+  const ranges = installRange(N, G, { I, hidden, define, domError, illegal, fire, isNode, Event, EventTarget, DOMRect, Attr, edit, focus: focusElement, noFiles: () => makeList(NodeList.prototype, []) });
   for (const [k, v] of Object.entries(ranges.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   define(Document.prototype, ranges.docProps);
   define(G.HTMLInputElement.prototype, ranges.fieldProps);
