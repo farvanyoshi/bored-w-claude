@@ -1,0 +1,364 @@
+//! Property storage: values per object, key lists shared by objects that
+//! got the same keys in the same order.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
+
+use crate::fxhash::FxHashMap;
+use crate::object::Prop;
+use crate::value::PropKey;
+
+/// From this many keys on, a list has an index.
+const INDEX_AT: usize = 12;
+/// Longer lists are not shared: each step to one copies what is before it.
+const MAX_SHARED: usize = 64;
+/// How many lists may continue one list. A script that uses objects as
+/// maps makes a new one for each key; past this they are not shared.
+const MAX_NEXT: usize = 1024;
+
+/// A key list that objects share. Never changes, so an access site can
+/// remember where in it a key is (see [`Site`]).
+#[derive(Debug)]
+struct Shape {
+    /// Never 0, never used again.
+    id: u64,
+    keys: Vec<PropKey>,
+    index: OnceCell<Index>,
+    /// Keeps the shorter lists, which lead here, from being made again.
+    _parent: Option<Rc<Shape>>,
+    next: RefCell<Next>,
+}
+
+type Index = FxHashMap<PropKey, u32>;
+
+fn index_of(keys: &[PropKey]) -> Index {
+    let at = keys.iter().enumerate();
+    at.map(|(i, k)| (k.clone(), i as u32)).collect()
+}
+
+impl Shape {
+    fn position(&self, k: &PropKey) -> Option<usize> {
+        if self.keys.len() < INDEX_AT {
+            return self.keys.iter().position(|x| x == k);
+        }
+        let ix = self.index.get_or_init(|| index_of(&self.keys));
+        ix.get(k).map(|&i| i as usize)
+    }
+}
+
+/// The lists with one more key.
+#[derive(Debug, Default)]
+struct Next {
+    /// The one used last.
+    last: Weak<Shape>,
+    all: FxHashMap<PropKey, Weak<Shape>>,
+    /// Look for dead entries after this many more lists.
+    prune_in: usize,
+}
+
+thread_local! {
+    /// What the first key of an object leads to.
+    static FIRST: RefCell<Next> = RefCell::default();
+    static NEXT_ID: Cell<u64> = const { Cell::new(1) };
+}
+
+impl Next {
+    fn find(&mut self, k: &PropKey) -> Option<Rc<Shape>> {
+        if let Some(s) = self.last.upgrade() {
+            if s.keys.last() == Some(k) {
+                return Some(s);
+            }
+        }
+        let s = self.all.get(k)?.upgrade()?;
+        self.last = Rc::downgrade(&s);
+        Some(s)
+    }
+
+    /// The list `parent` and then `k`; None when there are too many.
+    fn add(&mut self, parent: Option<&Rc<Shape>>, k: PropKey) -> Option<Rc<Shape>> {
+        if self.prune_in == 0 {
+            self.all.retain(|_, s| s.strong_count() > 0);
+            self.prune_in = self.all.len().max(8);
+        }
+        self.prune_in -= 1;
+        if self.all.len() >= MAX_NEXT {
+            return None;
+        }
+        let before = parent.map_or(&[][..], |p| &p.keys);
+        let mut keys = Vec::with_capacity(before.len() + 1);
+        keys.extend_from_slice(before);
+        keys.push(k.clone());
+        let s = Rc::new(Shape {
+            id: NEXT_ID.with(|n| n.replace(n.get() + 1)),
+            keys,
+            index: OnceCell::new(),
+            _parent: parent.cloned(),
+            next: RefCell::default(),
+        });
+        self.last = Rc::downgrade(&s);
+        self.all.insert(k, self.last.clone());
+        Some(s)
+    }
+}
+
+#[derive(Debug)]
+struct OwnKeys {
+    keys: Vec<PropKey>,
+    /// From [`INDEX_AT`] keys on.
+    index: Option<Index>,
+}
+
+impl OwnKeys {
+    fn new(keys: Vec<PropKey>) -> Box<OwnKeys> {
+        let mut o = Box::new(OwnKeys { keys, index: None });
+        o.set_index();
+        o
+    }
+    fn set_index(&mut self) {
+        self.index = (self.keys.len() >= INDEX_AT).then(|| index_of(&self.keys));
+    }
+}
+
+#[derive(Debug, Default)]
+enum Keys {
+    #[default]
+    None,
+    Shared(Rc<Shape>),
+    Own(Box<OwnKeys>),
+}
+
+/// Insertion-ordered property storage.
+#[derive(Default, Debug)]
+pub struct PropMap {
+    keys: Keys,
+    vals: Vec<Prop>,
+}
+
+/// What an access site saw last: a shared key list, and where its key is
+/// in it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Site {
+    shape: u64,
+    at: u32,
+}
+
+/// [`Site::at`] of a list without the key.
+const ABSENT: u32 = u32::MAX;
+
+/// What a [`Site`] knows about an object.
+pub enum Seen {
+    At(usize),
+    Absent,
+    Unknown,
+}
+
+impl PropMap {
+    pub fn len(&self) -> usize {
+        self.vals.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.vals.is_empty()
+    }
+    pub fn position(&self, k: &PropKey) -> Option<usize> {
+        match &self.keys {
+            Keys::None => None,
+            Keys::Shared(s) => s.position(k),
+            Keys::Own(o) => match &o.index {
+                Some(ix) => ix.get(k).map(|&i| i as usize),
+                None => o.keys.iter().position(|x| x == k),
+            },
+        }
+    }
+    /// Where `k` is, from the site's memory if this object has the key
+    /// list the site saw last; otherwise look, and remember.
+    #[inline]
+    pub fn seen(&self, site: &Cell<Site>, k: &PropKey) -> Seen {
+        let Keys::Shared(s) = &self.keys else {
+            return Seen::Unknown;
+        };
+        let mut known = site.get();
+        if known.shape != s.id {
+            let at = s.position(k);
+            known = Site {
+                shape: s.id,
+                at: at.map_or(ABSENT, |i| i as u32),
+            };
+            site.set(known);
+        }
+        match known.at {
+            ABSENT => Seen::Absent,
+            i => Seen::At(i as usize),
+        }
+    }
+    pub fn get(&self, k: &PropKey) -> Option<&Prop> {
+        self.position(k).map(|i| &self.vals[i])
+    }
+    pub fn key_at(&self, i: usize) -> Option<&PropKey> {
+        self.keys().get(i)
+    }
+    pub fn at_mut(&mut self, i: usize) -> &mut Prop {
+        &mut self.vals[i]
+    }
+    pub fn at(&self, i: usize) -> &Prop {
+        &self.vals[i]
+    }
+    pub fn get_mut(&mut self, k: &PropKey) -> Option<&mut Prop> {
+        self.position(k).map(move |i| &mut self.vals[i])
+    }
+    pub fn contains(&self, k: &PropKey) -> bool {
+        self.position(k).is_some()
+    }
+    pub fn insert(&mut self, k: PropKey, p: Prop) {
+        // a list that some object continued with `k` has no `k` yet
+        let next = match &self.keys {
+            Keys::None => FIRST.with(|f| f.borrow_mut().find(&k)),
+            Keys::Shared(s) => s.next.borrow_mut().find(&k),
+            Keys::Own(_) => None,
+        };
+        if let Some(s) = next {
+            self.keys = Keys::Shared(s);
+            self.vals.push(p);
+            return;
+        }
+        if let Some(i) = self.position(&k) {
+            self.vals[i] = p;
+            return;
+        }
+        self.vals.push(p);
+        let longer = match &mut self.keys {
+            Keys::None => FIRST.with(|f| f.borrow_mut().add(None, k.clone())),
+            Keys::Shared(s) if s.keys.len() < MAX_SHARED => {
+                s.next.borrow_mut().add(Some(s), k.clone())
+            }
+            Keys::Shared(_) => None,
+            Keys::Own(o) => {
+                if let Some(ix) = &mut o.index {
+                    ix.insert(k.clone(), o.keys.len() as u32);
+                }
+                o.keys.push(k);
+                if o.index.is_none() && o.keys.len() >= INDEX_AT {
+                    o.set_index();
+                }
+                return;
+            }
+        };
+        self.keys = match longer {
+            Some(s) => Keys::Shared(s),
+            None => {
+                let mut keys = self.keys().to_vec();
+                keys.push(k);
+                Keys::Own(OwnKeys::new(keys))
+            }
+        };
+    }
+    pub fn remove(&mut self, k: &PropKey) -> Option<Prop> {
+        let i = self.position(k)?;
+        if let Keys::Own(o) = &mut self.keys {
+            o.keys.remove(i);
+            o.set_index();
+        } else {
+            let mut keys = self.keys().to_vec();
+            keys.remove(i);
+            self.keys = Keys::Own(OwnKeys::new(keys));
+        }
+        Some(self.vals.remove(i))
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&PropKey, &Prop)> {
+        self.keys().iter().zip(self.vals.iter())
+    }
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&PropKey, &mut Prop)> {
+        let keys = match &self.keys {
+            Keys::None => &[][..],
+            Keys::Shared(s) => &s.keys,
+            Keys::Own(o) => &o.keys,
+        };
+        keys.iter().zip(self.vals.iter_mut())
+    }
+    pub fn keys(&self) -> &[PropKey] {
+        match &self.keys {
+            Keys::None => &[],
+            Keys::Shared(s) => &s.keys,
+            Keys::Own(o) => &o.keys,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::object::WEC;
+    use crate::value::Value;
+
+    /// Many maps, filled and emptied at random, against plain lists.
+    #[test]
+    fn behaves_like_a_list_of_pairs() {
+        let mut seed = 7u32;
+        let mut rnd = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % n
+        };
+        let sites: Vec<Cell<Site>> = (0..20).map(|_| Cell::default()).collect();
+        let mut maps: Vec<(PropMap, Vec<(u32, f64)>)> = Vec::new();
+        for step in 0..60_000 {
+            if maps.len() < 30 {
+                maps.push(Default::default());
+            }
+            let i = rnd(maps.len() as u32) as usize;
+            if rnd(40) == 0 {
+                maps.swap_remove(i);
+                continue;
+            }
+            let (m, l) = &mut maps[i];
+            let n = if rnd(3) == 0 {
+                rnd(20)
+            } else {
+                l.len() as u32 % 20
+            };
+            let k = PropKey::index(n);
+            let old = l.iter().position(|e| e.0 == n);
+            if rnd(12) == 0 {
+                assert_eq!(m.remove(&k).is_some(), old.is_some());
+                l.retain(|e| e.0 != n);
+            } else {
+                m.insert(k.clone(), Prop::data(Value::Num(step as f64), WEC));
+                match old {
+                    Some(o) => l[o].1 = step as f64,
+                    None => l.push((n, step as f64)),
+                }
+            }
+            let at = l.iter().position(|e| e.0 == n);
+            assert_eq!(m.position(&k), at);
+            match m.seen(&sites[n as usize], &k) {
+                Seen::At(i) => assert_eq!(Some(i), at),
+                Seen::Absent => assert_eq!(at, None),
+                Seen::Unknown => {}
+            }
+            assert_eq!((m.len(), m.keys().len()), (l.len(), l.len()));
+            for ((k, p), (n, v)) in m.iter().zip(l.iter()) {
+                assert_eq!(*k, PropKey::index(*n));
+                assert!(matches!(&p.slot, crate::object::Slot::Data(Value::Num(x)) if x == v));
+            }
+        }
+    }
+
+    #[test]
+    fn objects_used_as_maps_do_not_pile_up_lists() {
+        let many: Vec<PropMap> = (0..5000)
+            .map(|i| {
+                let mut m = PropMap::default();
+                m.insert(PropKey::index(i), Prop::data(Value::Null, WEC));
+                m
+            })
+            .collect();
+        let shared = |m: &&PropMap| matches!(m.keys, Keys::Shared(_));
+        assert!(many.iter().filter(shared).count() <= MAX_NEXT);
+        drop(many);
+        // new ones are shared again once it is noticed that those are gone
+        let again = (0..2000).any(|i| {
+            let mut m = PropMap::default();
+            m.insert(PropKey::index(i), Prop::data(Value::Null, WEC));
+            shared(&&m)
+        });
+        assert!(again);
+    }
+}

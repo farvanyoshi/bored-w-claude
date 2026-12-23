@@ -3476,6 +3476,33 @@ fn offset_parent_is_the_box_offsets_count_from() {
     );
 }
 
+/// Long chains of promise jobs give way to input and are finished before
+/// the next timer; endless ones are stopped.
+#[test]
+fn promise_jobs_take_turns() {
+    crate::js::set_task_budget(Duration::from_millis(200));
+    let mut h = H::open(&[("index.html", "<!doctype html><p>x")]);
+    // 500 ms in all, more than one job may take
+    h.js("window.log = []; window.n = 0;
+        const busy = () => { const t = performance.now(); while (performance.now() - t < 10); };
+        setTimeout(() => log.push('timer ' + n));
+        (async () => { for (; n < 50; n++) { busy(); await null; } log.push('done'); })(); 0");
+    let seen: u32 = h.js("n").parse().unwrap();
+    assert!((5..45).contains(&seen), "{seen} jobs ran before the answer");
+    h.run_for(Duration::from_millis(1500));
+    assert_eq!(h.js("log.join()"), "done,timer 50");
+    assert!(!h.console().join("\n").contains("stopped"));
+    // a job that runs too long loses its turn, not everyone's
+    h.js("log = []; Promise.resolve().then(() => { for (;;); }); Promise.resolve().then(() => log.push('next')); 0");
+    h.run_for(Duration::from_millis(400));
+    assert_eq!(h.js("log.join()"), "next");
+    // and an endless chain ends after a while
+    h.js("log = []; const again = () => Promise.resolve().then(again); again(); setTimeout(() => log.push('timer')); 0");
+    h.run_for(Duration::from_millis(2000));
+    assert_eq!(h.js("log.join()"), "timer");
+    assert!(h.console().join("\n").contains("promise jobs were stopped"));
+}
+
 /// Every timer of a turn may take its whole budget; the tab still has to
 /// get back to input in between.
 #[test]

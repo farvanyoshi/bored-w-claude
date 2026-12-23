@@ -62,6 +62,10 @@ pub const FRAME: Duration = Duration::from_millis(33);
 const MAX_TIMERS_PER_PUMP: usize = 64;
 /// No further timer starts once those of this turn took this long.
 const TIMERS_PER_PUMP: Duration = Duration::from_millis(16);
+/// Promise jobs that start later than this wait until input was handled.
+const JOBS_PER_TURN: Duration = Duration::from_millis(100);
+/// Promise jobs that lead to each other may take this many task budgets.
+const JOBS_BUDGETS: u32 = 5;
 
 const DOM_JS: &str = include_str!("dom.js");
 const NET_JS: &str = include_str!("net.js");
@@ -344,6 +348,10 @@ pub(crate) struct Js {
     /// The next timer and whether animation frames are pending (cached
     /// after each task for `next_wakeup`).
     pub next_due: Option<Instant>,
+    /// Promise jobs are left for the next turn ([`Js::resume_jobs`]).
+    pub jobs_left: bool,
+    /// How long promise jobs have run without coming to an end.
+    jobs_took: Duration,
     pub frames_pending: bool,
     /// Module graphs were added (an `import()`, a module script) and need
     /// the tab's `pump_modules`.
@@ -521,6 +529,8 @@ impl Js {
             console,
             last_frame: Instant::now(),
             next_due: None,
+            jobs_left: false,
+            jobs_took: Duration::ZERO,
             frames_pending: false,
             modules_pending: false,
             endless: false,
@@ -599,30 +609,63 @@ impl Js {
     }
 
     /// Finish a task: microtasks (promise jobs), MutationObserver
-    /// callbacks, and rejections that
-    /// nobody handled.
+    /// callbacks, and rejections that nobody handled. When the promise
+    /// jobs take long, the rest wait for [`Js::resume_jobs`].
     fn end_task(&mut self) {
-        self.vm.run_jobs();
+        let mut done = self.run_jobs();
         // observers may change the document again and queue microtasks
         for _ in 0..16 {
-            if host(&mut self.vm).mutations.is_empty() {
+            if !done || host(&mut self.vm).mutations.is_empty() {
                 break;
             }
             let f = Value::Obj(self.hooks.deliver_mutations);
             let _ = self.vm.call(&f, Value::Undefined, &[]);
-            self.vm.run_jobs();
+            done = self.run_jobs();
         }
-        host(&mut self.vm).mutations.clear();
-        host(&mut self.vm).custom.reset();
-        self.report_rejections();
+        if done {
+            host(&mut self.vm).mutations.clear();
+            host(&mut self.vm).custom.reset();
+            self.report_rejections();
+            self.jobs_took = Duration::ZERO;
+        }
+        self.jobs_left = !done;
         if self.vm.terminating {
-            self.vm.terminating = false;
-            self.log(
-                LogLevel::Error,
-                "promise jobs were stopped: they ran too long".into(),
-            );
+            self.jobs_stopped();
         }
         self.vm.deadline = None;
+    }
+
+    fn jobs_stopped(&mut self) {
+        self.vm.terminating = false;
+        let msg = "promise jobs were stopped: they ran too long";
+        self.log(LogLevel::Error, msg.into());
+    }
+
+    /// Run promise jobs, each with a task's budget, for one turn. False
+    /// when some are left for the next one.
+    fn run_jobs(&mut self) -> bool {
+        let start = Instant::now();
+        let limit = (start + JOBS_PER_TURN, task_budget());
+        while !self.vm.jobs.is_empty() && Instant::now() <= limit.0 {
+            self.vm.run_jobs_until(Some(limit));
+            if self.vm.terminating {
+                self.jobs_stopped();
+            }
+        }
+        self.jobs_took += start.elapsed();
+        if !self.vm.jobs.is_empty() && self.jobs_took > task_budget() * JOBS_BUDGETS {
+            self.vm.jobs.clear();
+            self.jobs_stopped();
+        }
+        // what comes after them has a budget of its own
+        self.vm.deadline = Some(Instant::now() + task_budget());
+        self.vm.jobs.is_empty()
+    }
+
+    /// Go on with the promise jobs a task left.
+    pub fn resume_jobs(&mut self) {
+        self.start_task();
+        self.end_task();
     }
 
     /// Promises rejected in this task that still have no handler: fire

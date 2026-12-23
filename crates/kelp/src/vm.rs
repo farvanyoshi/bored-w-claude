@@ -11,13 +11,14 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::ast::FnKind;
 use crate::builtins::proxy::is_private;
 use crate::bytecode::{Code, Op};
 use crate::conv::f64_to_int32;
 use crate::object::*;
+use crate::props_map::Seen;
 use crate::value::*;
 
 pub type JsResult = Result<Value, Value>;
@@ -848,6 +849,55 @@ impl Vm {
             Value::Num(n) => PropKey::Str(JsStr::new(&crate::numfmt::to_js_string(*n))),
             _ => PropKey::Str(JsStr::empty()),
         }
+    }
+
+    /// `o.name` in bytecode, `name` being constant `c`: at once if `o` is
+    /// a plain object with the same keys as the one before it here.
+    #[inline]
+    fn get_at(&mut self, o: &Value, code: &Code, c: u32) -> JsResult {
+        let k = Self::const_key(code, c);
+        if let Value::Obj(r) = o {
+            let obj = self.heap.get(*r);
+            if matches!(obj.kind, Kind::Ordinary) && !obj.lazy {
+                match obj.props.seen(&code.sites[c as usize], &k) {
+                    Seen::At(i) => {
+                        if let Slot::Data(v) = &obj.props.at(i).slot {
+                            return Ok(v.clone());
+                        }
+                    }
+                    Seen::Absent => {
+                        return match obj.proto {
+                            Some(p) => self.get_prop(p, &k, o),
+                            None => Ok(Value::Undefined),
+                        }
+                    }
+                    Seen::Unknown => {}
+                }
+            }
+        }
+        self.get(o, &k)
+    }
+
+    /// `o.name = v` likewise, if `o` has a writable `name` of its own;
+    /// false when it is not done.
+    #[inline]
+    fn set_at(&mut self, o: &Value, code: &Code, c: u32, v: &Value) -> bool {
+        let (Value::Obj(r), k) = (o, Self::const_key(code, c)) else {
+            return false;
+        };
+        let obj = self.heap.get_mut(*r);
+        if !matches!(obj.kind, Kind::Ordinary) || obj.lazy {
+            return false;
+        }
+        let Seen::At(i) = obj.props.seen(&code.sites[c as usize], &k) else {
+            return false;
+        };
+        let p = obj.props.at_mut(i);
+        let plain = p.writable() && matches!(p.slot, Slot::Data(_));
+        if plain {
+            p.slot = Slot::Data(v.clone());
+        }
+        plain
     }
 
     fn const_str(code: &Code, c: u32) -> JsStr {
@@ -2018,21 +2068,21 @@ impl Vm {
                     }
                     Op::GetProp(c) => {
                         let o = pop!();
-                        let k = Self::const_key(&code, c);
-                        let v = tri!(self.get(&o, &k));
+                        let v = tri!(self.get_at(&o, &code, c));
                         self.stack.push(v);
                     }
                     Op::GetPropKeep(c) => {
                         let o = top!().clone();
-                        let k = Self::const_key(&code, c);
-                        let v = tri!(self.get(&o, &k));
+                        let v = tri!(self.get_at(&o, &code, c));
                         self.stack.push(v);
                     }
                     Op::SetProp(c) => {
                         let v = pop!();
                         let o = pop!();
-                        let k = Self::const_key(&code, c);
-                        tri!(self.put(&o, k, v.clone(), code.strict));
+                        if !self.set_at(&o, &code, c, &v) {
+                            let k = Self::const_key(&code, c);
+                            tri!(self.put(&o, k, v.clone(), code.strict));
+                        }
                         self.stack.push(v);
                     }
                     Op::GetElem => {
@@ -3856,8 +3906,25 @@ impl Vm {
 
     /// Run all pending microtasks.
     pub fn run_jobs(&mut self) {
+        self.run_jobs_until(None);
+    }
+
+    /// Run pending microtasks. With a limit, each may take the `Duration`,
+    /// and none starts after the `Instant` or after one was terminated: the
+    /// rest stay queued, unless memory ran out.
+    pub fn run_jobs_until(&mut self, limit: Option<(Instant, Duration)>) {
         let mut guard = 0u64;
-        while let Some(job) = self.jobs.pop_front() {
+        while !self.jobs.is_empty() {
+            if let Some((until, each)) = limit {
+                let now = Instant::now();
+                if now > until {
+                    return;
+                }
+                self.deadline = Some(now + each);
+            }
+            let Some(job) = self.jobs.pop_front() else {
+                return;
+            };
             guard += 1;
             if guard > 10_000_000 {
                 break;
@@ -3913,7 +3980,9 @@ impl Vm {
             self.temp_roots.truncate(mark);
             if let Err(e) = r {
                 if self.terminating {
-                    self.jobs.clear();
+                    if limit.is_none() || self.error_text(&e).contains("Out of memory") {
+                        self.jobs.clear();
+                    }
                     return;
                 }
                 let msg = self.error_text(&e);

@@ -33,6 +33,7 @@ pub mod parser;
 pub mod prelude;
 pub mod promise;
 pub mod props;
+pub mod props_map;
 pub mod regex;
 pub mod regexp;
 pub mod stack;

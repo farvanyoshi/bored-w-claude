@@ -4110,6 +4110,7 @@ impl<'a> Gen<'a> {
             source,
             file: self.file,
             gcache: (0..nconsts).map(|_| std::cell::Cell::new(0)).collect(),
+            sites: vec![Default::default(); nconsts],
             module: self.r.module,
             evals: self.evals,
             is_eval: self.is_eval,
