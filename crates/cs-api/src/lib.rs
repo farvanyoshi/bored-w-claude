@@ -220,6 +220,13 @@ pub enum TabEvent {
     Crashed(String),
 }
 
+/// Tell the shell to copy `text`. A page can ask thousands of times in a
+/// moment, and only the last one counts.
+pub fn push_copy(events: &mut Vec<TabEvent>, text: String) {
+    events.retain(|e| !matches!(e, TabEvent::Copy(_)));
+    events.push(TabEvent::Copy(text));
+}
+
 /// How far to move a caret ([`Tab::move_caret`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {

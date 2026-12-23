@@ -364,6 +364,9 @@ fn n_copy(vm: &mut Vm, c: &Call) -> JsResult {
     if !activated(vm) {
         return Ok(Value::Bool(false));
     }
+    // (only the last of many counts)
+    let actions = &mut host(vm).actions;
+    actions.retain(|a| !matches!(a, Action::Copy(_)));
     push_action(vm, Action::Copy(text));
     Ok(Value::Bool(true))
 }

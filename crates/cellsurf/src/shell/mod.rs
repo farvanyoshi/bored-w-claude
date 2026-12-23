@@ -40,6 +40,10 @@ const BOTTOM_ROWS: u32 = 1;
 /// The most text a page may copy, in bytes.
 const MAX_COPY: usize = 1 << 20;
 
+/// How soon after a page copied something it can do so again. Each copy goes
+/// through the terminal and may start a program.
+const COPY_PAUSE: Duration = Duration::from_millis(500);
+
 const ZOOM_STEPS: &[f32] = &[
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
 ];
@@ -216,6 +220,9 @@ pub struct Shell {
     scale_override: Option<f32>,
     insert: bool,
     selecting: Option<Selecting>,
+    /// What a page copied, until it is on the clipboard.
+    page_copy: Option<String>,
+    page_copied: Option<Instant>,
     chord: String,
     url_edit: Option<UrlEdit>,
     prompt: Option<Prompt>,
@@ -372,6 +379,8 @@ impl Shell {
             scale_override: opts.scale,
             insert: false,
             selecting: None,
+            page_copy: None,
+            page_copied: None,
             chord: String::new(),
             url_edit: None,
             prompt: None,
@@ -608,6 +617,7 @@ impl Shell {
                         .saturating_sub(self.last_frame.elapsed()),
                 );
             }
+            timeout = timeout.min(self.copy_wait().unwrap_or(timeout));
             let events = self.session.poll(Some(timeout));
             let mut last_move: Option<TermMouse> = None;
             for ev in events {
@@ -633,6 +643,9 @@ impl Shell {
                 e.pump();
             }
             self.collect_tab_events();
+            if self.copy_wait().is_some_and(|t| t.is_zero()) {
+                self.copy_for_page();
+            }
             if let Some((_, t, _)) = &self.message {
                 if t.elapsed() > Duration::from_secs(4) {
                     self.message = None;
@@ -886,7 +899,7 @@ impl Shell {
             // (engines only send this for what the user did)
             TabEvent::Copy(text) => {
                 if active && text.len() <= MAX_COPY {
-                    self.copy(&text);
+                    self.page_copy = Some(text);
                 }
             }
             TabEvent::FindResult {

@@ -138,8 +138,9 @@ modes show it reversed. Copied text is laid out as the page shows it (a line
 for a block, a tab between table cells, nothing hidden or `user-select:
 none`), and becomes a `TabEvent::Copy`: the engine never touches a clipboard
 itself.
-- A page may write to the clipboard only within a task the user started, and
-  reading it is always refused. It sees pasted text in the `paste` event, as
+- A page may write to the clipboard only just after a click or a key, and
+  only the last of many writes counts (the shell also takes at most two a
+  second). Reading it is always refused. It sees pasted text in the `paste` event, as
   that is the user's action.
 - Missing: a selection that spans frames, dragging selected text, and rich
   formats (only `text/plain` is copied and pasted).

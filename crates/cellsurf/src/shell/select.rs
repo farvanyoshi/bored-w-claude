@@ -3,12 +3,13 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use cs_api::{Key, KeyInput, Motion};
 use cs_term::text;
 use cs_term::width::truncate;
 
-use super::Shell;
+use super::{Shell, COPY_PAUSE};
 
 /// SELECT mode.
 #[derive(Clone, Copy, Default)]
@@ -85,8 +86,23 @@ impl Shell {
         self.selecting = Some(s);
     }
 
+    /// How long until what a page copied may go to the clipboard.
+    pub(super) fn copy_wait(&self) -> Option<Duration> {
+        self.page_copy.as_ref()?;
+        let since = self.page_copied.map_or(COPY_PAUSE, |t| t.elapsed());
+        Some(COPY_PAUSE.saturating_sub(since))
+    }
+
+    pub(super) fn copy_for_page(&mut self) {
+        if let Some(text) = self.page_copy.take() {
+            self.copy(&text);
+            self.page_copied = Some(Instant::now());
+        }
+    }
+
     /// Put `text` on the clipboard of the terminal, and of this computer.
     pub(super) fn copy(&mut self, text: &str) {
+        self.page_copy = None; // (older)
         let mut seq = Vec::new();
         text::clipboard(&mut seq, text);
         let mut out = Vec::new();

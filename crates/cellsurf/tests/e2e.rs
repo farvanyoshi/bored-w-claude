@@ -3150,6 +3150,7 @@ fn select_and_copy(engine: &str, mode: &str, profile: Profile) {
 <button style="font:inherit" onclick="navigator.clipboard.writeText('from the button')">copy-it</button>
 <div id=rich contenteditable style="width:300px">rich <b>text</b></div>
 <div oncopy="event.clipboardData.setData('text/plain','from the listener');event.preventDefault()">listener</div>
+<button style="font:inherit" onclick="for (let i = 0; i < 10000; i++) navigator.clipboard.writeText('flood ' + i)">flood-it</button>
 <script>
 navigator.clipboard.writeText('stolen').catch(() => {});
 const done = t => document.title = t;
@@ -3260,6 +3261,16 @@ READ ? navigator.clipboard.readText().then(t => done('read ' + t), () => done('r
     let (x, y) = place(&t, "copy-it", 2, 3.0);
     t.click(x, y);
     copied(&mut t, "from the button", "Copy button");
+
+    // a page that copies in a loop is slowed down, and the last copy wins
+    let before = clipboard(&t.raw).len();
+    let clicked = Instant::now();
+    let (x, y) = place(&t, "flood-it", 5, 4.0);
+    t.click(x, y);
+    copied(&mut t, "flood 9999", "copying in a loop");
+    let copies = clipboard(&t.raw).len() - before;
+    let most = 2 + 2 * (clicked.elapsed().as_secs() as usize + 1);
+    assert!(copies <= most, "{what}: {copies} copies, at most {most}");
 
     // rich text
     let (x, y) = place(&t, "rich", 3, 2.0);

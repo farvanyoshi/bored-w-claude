@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use cs_api::{Key, KeyInput, Motion, MouseInput, TabEvent};
+use cs_api::{Key, KeyInput, Motion, MouseInput};
 use cs_css::style::UserSelect;
 use cs_dom::{NodeId, Point, ROOT};
 
@@ -656,7 +656,7 @@ impl TabCore {
         if out.is_empty() {
             return own.is_some();
         }
-        self.events.push(TabEvent::Copy(out));
+        cs_api::push_copy(&mut self.events, out);
         if cut && own.is_none() {
             if let Some(f) = field {
                 let r = self.page.as_ref().map(|p| fields::mark(p, f).range());

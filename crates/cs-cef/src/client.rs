@@ -145,7 +145,7 @@ impl TabShared {
             return;
         }
         if self.key_copied.take().is_none_or(|t| t != text) {
-            self.events.push(TabEvent::Copy(text.to_string()));
+            cs_api::push_copy(&mut self.events, text.to_string());
         }
     }
 

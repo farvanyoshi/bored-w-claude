@@ -321,7 +321,7 @@ impl Tab for CefTab {
             if !text.is_empty() && (cuts || ev.key == cs_api::Key::Char('c')) {
                 let mut sh = self.shared.borrow_mut();
                 sh.key_copied = Some(text.clone());
-                sh.events.push(TabEvent::Copy(text));
+                cs_api::push_copy(&mut sh.events, text);
             }
         }
         match keys::key_events(ev) {

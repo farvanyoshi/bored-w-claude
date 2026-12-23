@@ -196,7 +196,7 @@ impl TabCore {
                 self.loading_event();
             }
             Action::Focus(n) => self.focus_quietly(n),
-            Action::Copy(text) => self.events.push(TabEvent::Copy(text)),
+            Action::Copy(text) => cs_api::push_copy(&mut self.events, text),
             Action::Activate(n, bits) => {
                 let mods = Modifiers {
                     shift: bits & 1 != 0,
