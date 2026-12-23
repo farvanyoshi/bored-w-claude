@@ -87,8 +87,9 @@ pub fn download_dir() -> PathBuf {
 #[cfg(target_os = "linux")]
 pub fn writable(args: &crate::args::Args) -> Vec<PathBuf> {
     let mut dirs = vec![data_dir(), download_dir(), std::env::temp_dir()];
+    // (not made in the data directory before there is a Chromium)
     #[cfg(feature = "cef")]
-    dirs.push(chromium_dir());
+    dirs.extend(Some(chromium_dir()).filter(|d| !d.starts_with(data_dir())));
     dirs.extend(args.profile.as_ref().map(PathBuf::from));
     for d in &dirs {
         let _ = std::fs::create_dir_all(d);
