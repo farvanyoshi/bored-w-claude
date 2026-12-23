@@ -3246,9 +3246,10 @@ READ ? navigator.clipboard.readText().then(t => done('read ' + t), () => done('r
 </script>"#;
     // (reading in Chromium is a permission, which it asks for in its own way)
     let page = page.replace("READ", if engine == "native" { "1" } else { "0" });
-    // (an X server takes copies so slowly that 10,000 outlast the 5 seconds
-    // that Chromium gives a page after a click)
-    let times = if display.is_some() { 1000 } else { 10_000 };
+    // (Chromium gives a page 5 seconds after a click, which 10,000 copies
+    // outlast where it has a system's clipboard, on X11 and on a Mac)
+    let slow = display.is_some() || (engine == "cef" && cfg!(target_os = "macos"));
+    let times = if slow { 1000 } else { 10_000 };
     let page = page.replace("TIMES", &times.to_string());
     let port = serve(vec![("/", page)]);
     let home = temp_home(&format!("copy-{engine}-{mode}{}", display.is_some()));
