@@ -60,7 +60,10 @@ impl CefEngine {
         }
         crate::load(&opts.chromium_dir)?;
         #[cfg(target_os = "macos")]
-        crate::macos::set_up_application();
+        {
+            crate::macos::set_main_bundle(&opts.chromium_dir)?;
+            crate::macos::set_up_application();
+        }
         use std::os::unix::fs::DirBuilderExt;
         let mut private = std::fs::DirBuilder::new();
         let _ = private
@@ -88,9 +91,7 @@ impl CefEngine {
         let chromium = opts.chromium_dir.to_string_lossy().into_owned();
         let log = opts.log_file.to_string_lossy().into_owned();
         let settings = Settings {
-            // On macOS each helper has to call cef_sandbox_initialize first,
-            // which cellsurf doesn't do yet.
-            no_sandbox: (!opts.sandbox || cfg!(target_os = "macos")).into(),
+            no_sandbox: (!opts.sandbox).into(),
             browser_subprocess_path: CefString::from(exe.as_str()),
             multi_threaded_message_loop: 0,
             external_message_pump: 1,

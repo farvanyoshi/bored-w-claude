@@ -202,7 +202,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "text",
-        about: "Content-Disposition, Content-Type, caching and HSTS headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files",
+        about: "Content-Disposition, Content-Type, caching, HSTS and sign-in headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files",
         weight: 10,
         generate: net::gen_text,
         run: net::run_text,
