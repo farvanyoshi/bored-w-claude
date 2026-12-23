@@ -16,6 +16,7 @@ use cs_api::{
 use crate::tab::TabCore;
 use crate::{NativeEngine, NativeOptions, NativeTab};
 
+mod asking;
 mod canvas;
 mod components;
 mod frames;
@@ -104,6 +105,20 @@ fn bind() -> (std::net::TcpListener, u16) {
 
 /// Serve `routes` on `listener`, recording every request.
 fn serve_on(listener: std::net::TcpListener, routes: Vec<Route>) -> Seen {
+    serve_with(listener, move |hit| {
+        let path = hit.line.split(' ').nth(1);
+        let found = routes.iter().find(|r| r.key == hit.line);
+        found
+            .or_else(|| routes.iter().find(|r| Some(r.key) == path))
+            .cloned()
+    })
+}
+
+/// Serve what `answer` makes of each request (None: 404), recording them.
+fn serve_with(
+    listener: std::net::TcpListener,
+    answer: impl Fn(&Hit) -> Option<Route> + Send + 'static,
+) -> Seen {
     use std::io::{Read, Write};
     let seen: Seen = Arc::default();
     let log = seen.clone();
@@ -138,15 +153,13 @@ fn serve_on(listener: std::net::TcpListener, routes: Vec<Route>) -> Seen {
             let method = first.next().unwrap_or("").to_string();
             let path = first.next().unwrap_or("/").to_string();
             let line = format!("{method} {path}");
-            log.lock().unwrap().push(Hit {
-                line: line.clone(),
+            let hit = Hit {
+                line,
                 headers: head,
                 body: String::from_utf8_lossy(&buf[end.min(buf.len())..]).into_owned(),
-            });
-            let found = routes
-                .iter()
-                .find(|r| r.key == line)
-                .or_else(|| routes.iter().find(|r| r.key == path));
+            };
+            let found = answer(&hit);
+            log.lock().unwrap().push(hit);
             let resp = match found {
                 Some(r) => {
                     let mut out = format!(

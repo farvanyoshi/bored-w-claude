@@ -200,6 +200,7 @@ pub fn gen_text(rng: &mut Rng) -> Vec<u8> {
             "max-age=31536000; includeSubDomains; preload",
             "public, max-age=60, s-maxage=\"5\"",
             "Wed, 21 Oct 2015 07:28:00 GMT",
+            "Digest realm=\"d, e\", nonce=\"\\\"\", Basic realm=\"staff\"",
             "/a/b/../../etc/passwd?x#y",
             "data:text/html;charset=utf-8;base64,PHA+aGk8L3A+",
             "# cellsurf cookies 1\nexample.com\t/\t4102444800\ths\ta\t1\n",
@@ -269,6 +270,8 @@ pub fn run_text(d: &[u8]) -> Result<(), String> {
     {
         let _ = (e.is_fresh(now), e.updated(&r.headers), e.conditions());
     }
+    let challenge = Headers(vec![header("www-authenticate")]);
+    let _ = cs_net::auth::Challenge::of(&challenge);
     let mut hsts = cs_net::hsts::Hsts::default();
     hsts.note(&url, &s);
 

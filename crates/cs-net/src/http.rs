@@ -27,6 +27,8 @@ pub enum ErrorKind {
     Dns,
     Connect,
     Tls,
+    /// The server's certificate was refused.
+    Certificate(BadCertificate),
     Proxy,
     Protocol,
     Timeout,
@@ -37,6 +39,40 @@ pub enum ErrorKind {
     TooLarge,
     /// Not allowed, whatever the server would say.
     Blocked,
+}
+
+/// Why a certificate was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadCertificate {
+    Expired,
+    NotYetValid,
+    WrongName,
+    UnknownIssuer,
+    Revoked,
+    Weak,
+    Other,
+}
+
+impl BadCertificate {
+    fn of(e: &rustls::Error) -> Option<BadCertificate> {
+        use rustls::CertificateError as C;
+        let rustls::Error::InvalidCertificate(e) = e else {
+            return None;
+        };
+        Some(match e {
+            C::Expired | C::ExpiredContext { .. } => BadCertificate::Expired,
+            C::NotValidYet | C::NotValidYetContext { .. } => BadCertificate::NotYetValid,
+            C::NotValidForName | C::NotValidForNameContext { .. } => BadCertificate::WrongName,
+            C::UnknownIssuer => BadCertificate::UnknownIssuer,
+            C::Revoked => BadCertificate::Revoked,
+            C::UnsupportedSignatureAlgorithmContext { .. } => BadCertificate::Weak,
+            // signed by itself: nobody else vouches for it
+            C::Other(e) if format!("{e:?}").contains("CaUsedAsEndEntity") => {
+                BadCertificate::UnknownIssuer
+            }
+            _ => BadCertificate::Other,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -559,6 +595,8 @@ pub struct Client {
     pool: Arc<Pool>,
     pub cache: Mutex<Cache>,
     pub cookies: Arc<Mutex<CookieJar>>,
+    /// What the user signed in to with HTTP authentication.
+    pub logins: Mutex<crate::auth::Logins>,
     pub hsts: Mutex<Hsts>,
     pub proxy: ProxyConfig,
     pub user_agent: String,
@@ -589,6 +627,7 @@ impl Client {
             pool: Arc::default(),
             cache: Mutex::default(),
             cookies: Arc::new(Mutex::new(CookieJar::new())),
+            logins: Mutex::default(),
             hsts: Mutex::default(),
             proxy: ProxyConfig::from_env(),
             user_agent: DEFAULT_USER_AGENT.into(),
@@ -732,8 +771,13 @@ impl Client {
                 .map_err(|e| NetError::new(ErrorKind::Tls, e.to_string()))?;
             // complete the handshake now to report TLS errors clearly
             while conn.is_handshaking() {
-                conn.complete_io(&mut tcp)
-                    .map_err(|e| NetError::new(ErrorKind::Tls, format!("{host}: {e}")))?;
+                conn.complete_io(&mut tcp).map_err(|e| {
+                    let tls = e.get_ref().and_then(|e| e.downcast_ref());
+                    let kind = tls
+                        .and_then(BadCertificate::of)
+                        .map_or(ErrorKind::Tls, ErrorKind::Certificate);
+                    NetError::new(kind, format!("{host}: {e}"))
+                })?;
             }
             tls = Some(conn);
         }
@@ -1107,6 +1151,12 @@ impl Client {
         if req.cookies_allowed() {
             if let Some(c) = crate::lock(&self.cookies).get(&req.url, req.access()) {
                 add("Cookie", &c);
+            }
+            // (another site's page can't use the user's sign-in at all)
+            if req.access() != Access::CrossSite {
+                if let Some(a) = crate::lock(&self.logins).header(&req.url) {
+                    add("Authorization", a);
+                }
             }
         }
         if !req.body.is_empty() || matches!(req.method.as_str(), "POST" | "PUT" | "PATCH") {
@@ -1555,6 +1605,19 @@ fn load_file(url: &Url, max_body: usize) -> Result<Response, NetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn why_a_certificate_is_refused() {
+        use rustls::CertificateError as C;
+        let of = |c| BadCertificate::of(&rustls::Error::InvalidCertificate(c));
+        assert_eq!(of(C::Expired), Some(BadCertificate::Expired));
+        assert_eq!(of(C::NotValidYet), Some(BadCertificate::NotYetValid));
+        assert_eq!(of(C::NotValidForName), Some(BadCertificate::WrongName));
+        assert_eq!(of(C::UnknownIssuer), Some(BadCertificate::UnknownIssuer));
+        assert_eq!(of(C::Revoked), Some(BadCertificate::Revoked));
+        assert_eq!(of(C::BadSignature), Some(BadCertificate::Other));
+        assert_eq!(BadCertificate::of(&rustls::Error::DecryptError), None);
+    }
 
     #[test]
     fn referrer_policy() {

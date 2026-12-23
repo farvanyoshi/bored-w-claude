@@ -13,7 +13,7 @@ use cs_net::url::Url;
 use kelp::builtins::function::dynamic_function;
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
-use super::{custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
+use super::{asking, custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
 use crate::csp::Inline;
 use crate::page::{self, Page, ScriptKind};
 
@@ -1027,6 +1027,9 @@ fn n_clone(vm: &mut Vm, c: &Call) -> JsResult {
         }
         if let Some(v) = d.checked.get(&from).copied() {
             d.checked.insert(to, v);
+        }
+        if let Some(v) = d.files.get(&from).cloned() {
+            d.files.insert(to, v);
         }
     }
     let st = host(vm);
@@ -2107,16 +2110,6 @@ fn n_focusable(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Bool(page::is_focusable(doc(vm), n)))
 }
 
-fn n_alert(vm: &mut Vm, c: &Call) -> JsResult {
-    let m = if c.args.is_empty() {
-        String::new()
-    } else {
-        arg_str(vm, c, 0)?
-    };
-    push_action(vm, Action::Alert(m));
-    Ok(Value::Undefined)
-}
-
 fn n_close(vm: &mut Vm, _c: &Call) -> JsResult {
     push_action(vm, Action::Close);
     Ok(Value::Undefined)
@@ -2492,7 +2485,17 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("focus", 1, n_focus),
         ("active", 0, n_active),
         ("focusable", 1, n_focusable),
-        ("alert", 1, n_alert),
+        ("dialog", 3, asking::n_dialog),
+        ("permission", 1, asking::n_permission),
+        ("askPermission", 1, asking::n_ask_permission),
+        ("activated", 0, asking::n_activated),
+        ("position", 0, asking::n_position),
+        ("notify", 2, asking::n_notify),
+        ("noDevices", 0, asking::n_no_devices),
+        ("secure", 0, asking::n_secure),
+        ("filesKey", 1, asking::n_files_key),
+        ("files", 1, asking::n_files),
+        ("clearFiles", 1, asking::n_clear_files),
         ("close", 0, n_close),
         ("log", 2, n_log),
         ("now", 0, n_now),

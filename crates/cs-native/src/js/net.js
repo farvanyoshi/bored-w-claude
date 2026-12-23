@@ -192,8 +192,15 @@ function installNet(N, G, D) {
     }
     get name() { return this[I].name; }
     get lastModified() { return this[I].lastModified; }
-    get webkitRelativePath() { return ""; }
+    get webkitRelativePath() { return this[I].path || ""; }
   }
+  // one the user gave the page
+  const makeFile = ([name, type, lastModified, bin, path]) => {
+    const f = new File([], name, { type, lastModified });
+    f[I].bin = bin;
+    f[I].path = path;
+    return f;
+  };
 
   // FormData: a list of [name, string | File].
   const formEntry = (name, value, filename) => {
@@ -211,8 +218,7 @@ function installNet(N, G, D) {
       hidden(this, I, []);
       if (form === undefined || form === null) return;
       if (!(form instanceof G.HTMLFormElement)) throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
-      const flat = N.formEntries(form, submitter === undefined ? null : submitter);
-      for (let i = 0; i + 1 < flat.length; i += 2) this[I].push([flat[i], flat[i + 1]]);
+      for (const [k, v] of N.formEntries(form, submitter === undefined ? null : submitter)) this[I].push([k, typeof v === "string" ? v : makeFile(v)]);
     }
     append(name, value, filename) { this[I].push(formEntry(name, value, filename)); }
     delete(name) {
@@ -1085,6 +1091,7 @@ function installNet(N, G, D) {
   return {
     createObjectURL,
     classes,
+    makeFile,
     methods: { fetch },
     sendBeacon,
     hooks: {

@@ -54,6 +54,12 @@ terminal emulator, and a hostile certificate authority.
   new tab per click or key, `http(s):` and `about:blank` only; it closes only
   tabs that a page opened; dialogs wait until their tab is in front, and the
   user can refuse all further ones.
+- **A page can ask, but not answer** (`cellsurf/src/shell/dialogs.rs`,
+  `cs-native/src/tab/asking.rs`): questions are drawn outside the page and
+  name the origin that asks. Permissions need https and are refused in frames
+  of other sites; a file dialog needs a click and gives only the files picked;
+  sign-ins stay in memory and go only to the part of the site that asked. A
+  refused certificate can't be overridden.
 - **The address tells the truth:** no user names, a long host keeps its end,
   the host is bold. Pasted `javascript:` loses its scheme.
 - **The profile is private:** `~/.cellsurf` is 0700, temporary profiles come
