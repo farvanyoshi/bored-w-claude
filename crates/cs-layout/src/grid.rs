@@ -1723,12 +1723,13 @@ fn place_down<'a>(
     };
     for c in &b.children {
         if c.is_abs() {
-            out.children.push(ctx.defer_abs(
-                c,
-                ctx.nearest_positioned(),
-                (if b.style.rtl { cw } else { 0.0 }, 0.0),
-                b.style.rtl,
-            ));
+            // (their alignment is only done for the end of lines from the
+            // right)
+            let own = self_align(b.style.justify_items, c.style.justify_self);
+            let right = b.style.rtl && own != Align::End;
+            let x = if right { cw } else { 0.0 };
+            let cb = ctx.nearest_positioned();
+            out.children.push(ctx.defer_abs(c, cb, (x, 0.0), right));
         }
     }
     let gap = b.style.row_gap.resolve(ch.unwrap_or(0.0)).max(0.0);

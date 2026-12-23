@@ -3182,11 +3182,14 @@ impl ComputedStyle {
                 set!(k.and_then(|k| align(&k)).map(|a| self.justify_items = a))
             }
             "justify-self" => {
+                // the last baseline is at the end when nothing shares it
+                let last = k0 == Some("last");
                 let k = items
                     .iter()
                     .filter_map(|c| kw(c))
                     .rfind(|k| k != "safe" && k != "unsafe");
-                set!(k.and_then(|k| align(&k)).map(|a| self.justify_self = a))
+                let a = k.and_then(|k| align(&k));
+                set!(a.map(|a| self.justify_self = if last { Align::End } else { a }))
             }
             "place-items" | "place-self" => {
                 let ks: Vec<String> = items
