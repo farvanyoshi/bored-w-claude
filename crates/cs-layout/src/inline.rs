@@ -1112,9 +1112,14 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     }
                     PieceKind::Abs { item } => {
                         let cb = self.positioned_cb(&[]);
-                        let ph =
-                            self.ctx
-                                .defer_abs(self.box_of(item), cb, self.left + indent, self.y);
+                        let rtl = self.root.style.rtl;
+                        let x = if rtl {
+                            self.right - indent
+                        } else {
+                            self.left + indent
+                        };
+                        let b = self.box_of(item);
+                        let ph = self.ctx.defer_abs(b, cb, (x, self.y), rtl);
                         self.out.children.push(ph);
                     }
                     _ => {}
@@ -1392,7 +1397,12 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 }
                 PieceKind::Abs { item } => {
                     let cb = self.positioned_cb(&stack);
-                    let ph = self.ctx.defer_abs(self.box_of(item), cb, p.x, line_top);
+                    let ph = self.ctx.defer_abs(
+                        self.box_of(item),
+                        cb,
+                        (p.x, line_top),
+                        self.root.style.rtl,
+                    );
                     add(&mut stack, &mut line_frags, ph);
                 }
                 PieceKind::Break | PieceKind::Empty => {}

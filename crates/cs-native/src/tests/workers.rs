@@ -71,10 +71,13 @@ postMessage([self === globalThis, no.length, name, location.pathname, location.h
     h.wait_js("out.port", "through");
     let log = h.js("log.join('|')");
     assert!(
-        log.starts_with("true,0,bee,/w.js,true,true,[object DedicatedWorkerGlobalScope],true,function,function,function,true,36,false|{\"fib\":6765,\"added\":2}|bytes 8|"),
+        log.starts_with("true,0,bee,/w.js,true,true,[object DedicatedWorkerGlobalScope],true,function,function,function,true,36,false|"),
         "{log}"
     );
-    assert!(log.ends_with("net 77|timer"), "{log}");
+    // messages stay in order; the network may answer at any time
+    let at = |part: &str| log.split('|').position(|l| l == part).expect(part);
+    assert!(at(r#"{"fib":6765,"added":2}"#) < at("bytes 8"), "{log}");
+    assert!(at("net 77") < at("timer"), "{log}");
     assert!(h.console().is_empty(), "{:?} {port}", h.console());
 }
 

@@ -196,8 +196,12 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -
     let mut kids: Vec<&'a LBox> = Vec::new();
     for c in &b.children {
         if c.is_abs() {
-            out.children
-                .push(ctx.defer_abs(c, ctx.nearest_positioned(), 0.0, 0.0));
+            out.children.push(ctx.defer_abs(
+                c,
+                ctx.nearest_positioned(),
+                (if b.style.rtl { cw } else { 0.0 }, 0.0),
+                b.style.rtl,
+            ));
         } else if !matches!(c.kind, BoxKind::Text(..) | BoxKind::LineBreak) {
             kids.push(c);
         }
@@ -211,6 +215,8 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -
         s.flex_direction,
         FlexDirection::RowReverse | FlexDirection::ColumnReverse
     );
+    // a row runs like text
+    let reverse = reverse != (row && s.rtl);
     let wrap = s.flex_wrap != FlexWrap::NoWrap;
     let col_gap = s.column_gap.resolve(cw);
     let row_gap = s.row_gap.resolve(ch.unwrap_or(0.0));
@@ -685,19 +691,22 @@ fn layout_column<'a>(
             finish_item(ctx, it.b, &mut laid);
             let w = laid.frag.rect.w;
             let al = align_of(s, &it.b.style);
-            let x_in = match (it.m[3], it.m[1]) {
+            // from the side where the row starts
+            let x_in = match (it.m[s.start()], it.m[s.end()]) {
                 (None, None) => ((lc - w) / 2.0).max(0.0),
-                (None, Some(mr)) => lc - w - mr,
-                (Some(ml), None) => ml,
-                (Some(ml), Some(mr)) => match al {
-                    Align::End => lc - w - mr,
-                    Align::Center => ml + (lc - w - ml - mr) / 2.0,
-                    _ => ml,
+                (None, Some(me)) => lc - w - me,
+                (Some(ms), None) => ms,
+                (Some(ms), Some(me)) => match al {
+                    Align::End => lc - w - me,
+                    Align::Center => ms + (lc - w - ms - me) / 2.0,
+                    _ => ms,
                 },
             };
+            let x = cross_pos + x_in;
+            let x = if s.rtl { cw - x - w } else { x };
             let mut f = laid.frag;
             let (dx, dy) = rel_offset(&it.b.style, cw, ch);
-            f.rect.x = cross_pos + x_in + dx;
+            f.rect.x = x + dx;
             f.rect.y = y + dy;
             if first_baseline.is_none() {
                 first_baseline = laid.first_baseline.map(|v| v + y);

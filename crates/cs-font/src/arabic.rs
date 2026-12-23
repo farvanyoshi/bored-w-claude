@@ -45,6 +45,17 @@ pub(crate) fn joins(script: &[u8; 4]) -> bool {
     .contains(&script)
 }
 
+/// Does this script run from right to left?
+pub(crate) fn is_rtl(script: &[u8; 4]) -> bool {
+    [
+        b"adlm", b"arab", b"armi", b"avst", b"chrs", b"cprt", b"elym", b"gara", b"hatr", b"hebr",
+        b"hung", b"khar", b"lydi", b"mand", b"mani", b"mend", b"merc", b"mero", b"narb", b"nbat",
+        b"nkoo", b"orkh", b"ougr", b"palm", b"phli", b"phlp", b"phnx", b"prti", b"rohg", b"samr",
+        b"sarb", b"sidt", b"sogd", b"sogo", b"syrc", b"thaa", b"todr", b"yezi",
+    ]
+    .contains(&script)
+}
+
 /// The form of each character: an index in [`FEATURES`], or [`NONE`].
 pub(crate) fn forms(text: impl Iterator<Item = char>) -> Vec<u8> {
     let mut out = Vec::new();

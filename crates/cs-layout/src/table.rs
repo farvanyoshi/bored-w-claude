@@ -177,6 +177,12 @@ fn build<'a>(doc: &Document, t: &'a LBox) -> Grid<'a> {
     for o in &occupied {
         g.ncols = g.ncols.max(o.len());
     }
+    if t.style.rtl {
+        // the first column is on the right
+        for c in &mut g.cells {
+            c.col = g.ncols.saturating_sub(c.col + c.colspan);
+        }
+    }
     g
 }
 

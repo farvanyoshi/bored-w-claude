@@ -1398,6 +1398,7 @@ fn height_sensitive(b: &LBox) -> bool {
 
 /// Where an item goes in its columns.
 struct Placed {
+    /// From the side where the columns start.
     x: f32,
     aw: f32,
     m: [Option<f32>; 4],
@@ -1498,16 +1499,14 @@ fn place_across(
     let (x, aw) = extent(cols, xs, it.c.0, it.c.1);
     let m = margins(cs, aw);
     let (js, al) = item_align(s, it.b);
-    let ml = m[3].unwrap_or(0.0);
-    let mr = m[1].unwrap_or(0.0);
-    let x_in = match (m[3], m[1]) {
+    let x_in = match (m[s.start()], m[s.end()]) {
         (None, None) => ((aw - w) / 2.0).max(0.0),
-        (None, Some(mr)) => aw - w - mr,
-        (Some(ml), None) => ml,
-        (Some(_), Some(_)) => match js {
-            Align::End => aw - w - mr,
-            Align::Center => ml + (aw - w - ml - mr) / 2.0,
-            _ => ml,
+        (None, Some(me)) => aw - w - me,
+        (Some(ms), None) => ms,
+        (Some(ms), Some(me)) => match js {
+            Align::End => aw - w - me,
+            Align::Center => ms + (aw - w - ms - me) / 2.0,
+            _ => ms,
         },
     };
     let stretch_h = al == Align::Stretch && cs.height.is_auto() && m[0].is_some() && m[2].is_some();
@@ -1634,7 +1633,7 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -
         return ContentOut::default();
     };
     finish_items(ctx, &b.style, &g, (&xs, &ys), &mut placed, &mut laid);
-    place_down(ctx, b, &g, &ys, laid, &placed, ch)
+    place_down(ctx, b, &g, &ys, laid, &placed, (cw, ch))
 }
 
 /// The tracks a subgrid was given: sets their sizes, returns their starts.
@@ -1716,7 +1715,7 @@ fn place_down<'a>(
     ys: &[f32],
     laid: Vec<Laid>,
     placed: &[Placed],
-    ch: Option<f32>,
+    (cw, ch): (f32, Option<f32>),
 ) -> ContentOut {
     let mut out = ContentOut {
         empty: true,
@@ -1724,8 +1723,12 @@ fn place_down<'a>(
     };
     for c in &b.children {
         if c.is_abs() {
-            out.children
-                .push(ctx.defer_abs(c, ctx.nearest_positioned(), 0.0, 0.0));
+            out.children.push(ctx.defer_abs(
+                c,
+                ctx.nearest_positioned(),
+                (if b.style.rtl { cw } else { 0.0 }, 0.0),
+                b.style.rtl,
+            ));
         }
     }
     let gap = b.style.row_gap.resolve(ch.unwrap_or(0.0)).max(0.0);
@@ -1749,7 +1752,12 @@ fn place_down<'a>(
         };
         let mut f = laid.frag;
         let (dx, dy) = rel_offset(cs, p.aw, Some(ah));
-        f.rect.x = p.x + dx;
+        let x = if b.style.rtl {
+            cw - p.x - f.rect.w
+        } else {
+            p.x
+        };
+        f.rect.x = x + dx;
         f.rect.y = y + y_in + dy;
         if let Some(bl) = laid.first_baseline {
             let key = (it.r.0, it.c.0);

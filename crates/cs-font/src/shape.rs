@@ -287,12 +287,37 @@ impl Font {
         rtl: bool,
         features: &[(Tag, u16)],
     ) -> (Vec<Glyph>, Vec<Position>) {
+        // Letters can be made to run the wrong way, but fonts only know the
+        // right one: shape the text as it looks that way.
+        let digits = || !text.iter().any(|t| t.1.is_alphabetic());
+        if rtl == arabic::is_rtl(&SCRIPTS[script as usize]) || !rtl && digits() {
+            return self.shape_native(text, script, rtl, rtl, features);
+        }
+        let mut turned = Vec::with_capacity(text.len());
+        for letter in text.chunk_by(|a, b| a.0 == b.0).rev() {
+            turned.extend_from_slice(letter);
+        }
+        let (mut glyphs, mut places) = self.shape_native(&turned, script, !rtl, rtl, features);
+        glyphs.reverse();
+        places.reverse();
+        (glyphs, places)
+    }
+
+    /// `rtl` is how the script runs, and `mirrored` how the text does.
+    fn shape_native(
+        &self,
+        text: &[Char],
+        script: Script,
+        rtl: bool,
+        mirrored: bool,
+        features: &[(Tag, u16)],
+    ) -> (Vec<Glyph>, Vec<Position>) {
         let plan = self.plan(script, rtl, features);
         let (d, tables) = (self.bytes(), self.layout_tables());
         let gdef = &tables.gdef;
         let mut normal = normalize(self, text, false, |_, _| true);
         let mut unmirrored = Vec::new();
-        if rtl {
+        if mirrored {
             let text = normal.get_or_insert_with(|| text.to_vec());
             for (i, t) in text.iter_mut().enumerate() {
                 let c = bidi::mirror(t.1);
@@ -477,7 +502,8 @@ mod tests {
                 .collect();
             let (mut text, mut cluster, mut prev) = (Vec::new(), 0, None);
             for (i, c) in f[4].char_indices() {
-                if !unicode::continues(prev, c) {
+                // (HarfBuzz starts a cluster at a ZWNJ)
+                if c == '\u{200C}' || !unicode::continues(prev, c) {
                     cluster = i as u32;
                 }
                 prev = Some(c);
@@ -485,9 +511,17 @@ mod tests {
             }
             let (glyphs, places) = font.shape(&text, script, f[2] == "rtl", &features);
             let mut got = String::new();
+            // HarfBuzz gives the cluster of what it removes to the glyph on
+            // its left, or to the one before in Latin (which has it here)
+            let (mut removed, mut last) = (None, None);
             for (g, p) in glyphs.iter().zip(&places) {
-                if g.gid != u16::MAX {
-                    let at = (g.gid, g.cluster, p.advance, p.x, p.y);
+                if g.gid == u16::MAX {
+                    removed = removed
+                        .or(Some(g.cluster).filter(|_| f[2] == "rtl" && last != Some(g.cluster)));
+                } else {
+                    last = Some(g.cluster);
+                    let cluster = removed.take().unwrap_or(g.cluster);
+                    let at = (g.gid, cluster, p.advance, p.x, p.y);
                     let _ = write!(got, "{}={}+{}@{},{} ", at.0, at.1, at.2, at.3, at.4);
                 }
             }
