@@ -33,7 +33,7 @@ function installAsking(N, G, D) {
   const NAMES = { geolocation: "location", notifications: "notifications", push: "notifications" };
   const REFUSED = ["camera", "microphone", "clipboard-read", "clipboard-write", "midi", "background-sync", "persistent-storage", "storage-access", "accelerometer", "gyroscope", "magnetometer", "screen-wake-lock", "display-capture"];
   const statuses = [];
-  const stateOf = (name) => (NAMES[name] ? N.permission(NAMES[name]) : "denied");
+  const stateOf = (name) => (NAMES[name] ? N.permission(NAMES[name]) : name === "clipboard-write" ? "granted" : "denied");
   class PermissionStatus extends EventTarget {
     constructor() { illegal(); }
     get name() { return this[I].name; }

@@ -218,8 +218,19 @@
       }
     }
     const d = deco(e), flags = (d & 1 ? 4 : 0) | (d & 2 ? 8 : 0);
+    const chosen = selected(node, range);
     for (const l of lines) {
       const show = (text, x, w) => {
+        const s = chosen.find(r => r.top <= l.mid && r.bottom >= l.mid);
+        const per = w / text.length;
+        const at = v => Math.min(text.length, Math.max(0, Math.round((v - x) / per)));
+        const [a, b] = s ? [at(s.left), at(s.right)] : [0, 0];
+        if (a >= b) return part(text, x, w, flags);
+        for (const [i, j, f] of [[0, a, flags], [a, b, flags | 16], [b, text.length, flags]]) {
+          if (i < j) part(text.slice(i, j), x + i * per, (j - i) * per, f);
+        }
+      };
+      const part = (text, x, w, flags) => {
         if (!covered(e, x + step / 2, l.mid) || !covered(e, x + w - step / 2, l.mid)) {
           put(o, e, transform(e, text), x, l.mid, w, flags);
         }
@@ -236,6 +247,16 @@
       }
     }
     return lines.length ? [e, lines[0], lines[lines.length - 1]] : null;
+  }
+
+  // where the selected part of a text node is
+  function selected(node, range) {
+    const s = node.ownerDocument.getSelection();
+    if (!s || !s.rangeCount || s.isCollapsed || !s.containsNode(node, true)) return [];
+    const r = s.getRangeAt(0);
+    range.setStart(node, r.startContainer === node ? r.startOffset : 0);
+    range.setEnd(node, r.endContainer === node ? r.endOffset : node.length);
+    return range.collapsed || getComputedStyle(node.parentElement).userSelect === 'none' ? [] : [...range.getClientRects()];
   }
 
   // ::before and ::after with plain text, beside the text of e
@@ -286,6 +307,12 @@
       try { return e.selectionEnd === null ? e.value.length : e.selectionEnd; } catch { return e.value.length; }
     };
     const caret = (line, at, x, y) => put(o, e, line[at] || ' ', x, y, step, 16);
+    // the selected part of a line that starts with character `i`
+    const chosen = (line, i, x, y) => {
+      if (!focused || !e.value) return;
+      const a = Math.max(0, e.selectionStart - i), b = Math.min(line.length, e.selectionEnd - i);
+      if (a < b) put(o, e, line.slice(a, b), x + a * step, y, (b - a) * step, 16);
+    };
     const type = e.tagName === 'INPUT' ? e.type : e.tagName;
     if (type === 'checkbox' || type === 'radio') {
       const c = type === 'radio' ? (e.checked ? '◉' : '○') : (e.checked ? '☑' : '☐');
@@ -310,6 +337,7 @@
           const more = n < rest.length, t = rest.slice(0, n);
           if (y > r.top && y < r.bottom) {
             put(o, e, t, left, y, t.length * step, 0, e.value ? '' : grey);
+            chosen(t, i, left, y);
             if (at >= i && (at < i + n || (at === i + n && !more))) {
               caret(t, at - i, left + (at - i) * step, y);
             }
@@ -326,6 +354,7 @@
       const from = Math.round(e.scrollLeft / step);
       const text = (v || e.placeholder).slice(from, from + cols).padEnd(cols);
       put(o, e, text, left, mid, cols * step, 4, v ? '' : grey);
+      try { chosen(text, from, left, mid); } catch { /* no selection in this type */ }
       const at = caretAt() - from;
       if (focused && at >= 0 && at <= cols) {
         caret(text, at, left + Math.min(at, cols - 1) * step, mid);

@@ -376,8 +376,14 @@ impl WebFonts {
     }
 
     /// The database as last built, if the page has web fonts.
-    pub fn current(&self) -> Option<Arc<FontDb>> {
+    pub fn web(&self) -> Option<Arc<FontDb>> {
         self.db.clone()
+    }
+
+    /// The same as [`WebFonts::db`], as last built.
+    pub fn current(&self, system: &Arc<FontDb>) -> Arc<FontDb> {
+        let own = self.db.as_ref().filter(|_| system.grid_line().is_none());
+        own.unwrap_or(system).clone()
     }
 
     /// Start loading the fonts that text has asked for. `fetch` requests a

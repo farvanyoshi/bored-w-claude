@@ -189,7 +189,7 @@ impl TabCore {
         c
     }
 
-    fn kid(&self, n: NodeId) -> Option<&Kid> {
+    pub(super) fn kid(&self, n: NodeId) -> Option<&Kid> {
         self.frames.kids.iter().find(|k| k.node == n)
     }
 
@@ -783,7 +783,7 @@ impl TabCore {
         let current = self.find_current.and_then(|i| self.find_matches.get(i));
         Look {
             focus: self.focus.filter(|_| own),
-            caret: (own && self.editable).then_some(self.caret),
+            caret: own && (self.editable || self.selecting.caret_mode),
             highlights: self.find_matches.concat(),
             current: current.map(Vec::as_slice).unwrap_or_default(),
             frames,

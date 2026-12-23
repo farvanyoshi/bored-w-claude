@@ -3,12 +3,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use cef::*;
 use cs_api::cert::CertProblem;
 use cs_api::{
-    DialogResponse, KeyInput, MouseButton, MouseInput, MouseKind, Rect as CsRect, Tab, TabEvent,
-    TextCells, TextRun, Viewport,
+    DialogResponse, KeyInput, Motion, MouseButton, MouseInput, MouseKind, Rect as CsRect, Tab,
+    TabEvent, TextCells, TextRun, Viewport,
 };
 
 use crate::bridge;
@@ -22,6 +23,8 @@ pub struct CefTab {
     shared: Shared,
     next_eval: u64,
     buttons: u32,
+    /// Keyboard selection shows only its caret, one selected character.
+    caret_fresh: bool,
 }
 
 /// How every error page's address starts; the failed URL follows the `#`.
@@ -82,6 +85,7 @@ impl CefTab {
             shared,
             next_eval: 1,
             buttons: 0,
+            caret_fresh: false,
         }
     }
 
@@ -91,6 +95,26 @@ impl CefTab {
 
     fn host(&self) -> Option<BrowserHost> {
         self.browser().and_then(|b| b.host())
+    }
+
+    /// Editing keys with Ctrl do nothing in Chromium on a Mac, which expects
+    /// Cmd, a key that terminals keep for themselves.
+    fn edit_command(&self, ev: &KeyInput) {
+        let cs_api::Key::Char(c) = ev.key else { return };
+        let frame = self.browser().and_then(|b| b.focused_frame());
+        let Some(frame) = frame.filter(|_| ev.mods.ctrl && !ev.mods.alt) else {
+            return;
+        };
+        match c {
+            'a' => frame.select_all(),
+            'c' => frame.copy(),
+            'v' => frame.paste(),
+            'x' => frame.cut(),
+            'y' => frame.redo(),
+            'z' if ev.mods.shift => frame.redo(),
+            'z' => frame.undo(),
+            _ => {}
+        }
     }
 
     fn main_frame(&self) -> Option<cef::Frame> {
@@ -264,6 +288,9 @@ impl Tab for CefTab {
             MouseButton::Right => Some(MouseButtonType::RIGHT),
             _ => None,
         };
+        if matches!(ev.kind, MouseKind::Down(_) | MouseKind::Up(_)) {
+            self.shared.borrow_mut().user_acted = Some(Instant::now());
+        }
         match ev.kind {
             MouseKind::Move => host.send_mouse_move_event(Some(&me), 0),
             MouseKind::Leave => host.send_mouse_move_event(Some(&me), 1),
@@ -291,14 +318,30 @@ impl Tab for CefTab {
 
     fn key(&mut self, ev: &KeyInput) {
         let Some(host) = self.host() else { return };
+        if ev.key != cs_api::Key::Escape {
+            self.shared.borrow_mut().user_acted = Some(Instant::now());
+        }
         if ev.key == cs_api::Key::Escape && host.is_fullscreen() != 0 {
             // browsers end full screen themselves; the page cannot refuse
             return host.exit_fullscreen(0);
+        }
+        // Chromium's own clipboard is not the terminal's
+        if ev.mods.ctrl && matches!(ev.key, cs_api::Key::Char('c' | 'x')) {
+            let text = self.selected_text();
+            let cuts = self.shared.borrow().editable;
+            if !text.is_empty() && (cuts || ev.key == cs_api::Key::Char('c')) {
+                let mut sh = self.shared.borrow_mut();
+                sh.key_copied = Some(text.clone());
+                cs_api::push_copy(&mut sh.events, text);
+            }
         }
         match keys::key_events(ev) {
             Some(events) => {
                 for e in events {
                     host.send_key_event(Some(&e));
+                }
+                if cfg!(target_os = "macos") {
+                    self.edit_command(ev);
                 }
             }
             None => {
@@ -316,6 +359,28 @@ impl Tab for CefTab {
 
     fn selected_text(&self) -> String {
         self.shared.borrow().selected.clone()
+    }
+
+    fn caret_mode(&mut self, on: bool) {
+        self.caret_fresh = on && self.selected_text().is_empty();
+        if on {
+            cdp::run(&self.shared, cdp::Job::Caret(cdp::Caret::Show));
+        }
+    }
+
+    fn move_caret(&mut self, by: Motion, forward: bool, extend: bool) {
+        let fresh = std::mem::replace(&mut self.caret_fresh, !extend);
+        let c = cdp::Caret::Move {
+            by,
+            forward,
+            extend,
+            fresh,
+        };
+        cdp::run(&self.shared, cdp::Job::Caret(c));
+    }
+
+    fn clear_selection(&mut self) {
+        cdp::run(&self.shared, cdp::Job::Caret(cdp::Caret::Clear));
     }
 
     fn set_zoom(&mut self, zoom: f32) {

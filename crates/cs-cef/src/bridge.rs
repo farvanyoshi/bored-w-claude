@@ -59,6 +59,32 @@ for(var i=0;i<els.length&&out.length<400;i++){var e=els[i];var rs=e.getClientRec
 return out.join(';');
 })()"#;
 
+/// Report what pages copy (Copy buttons, `copy` listeners): Chromium's own
+/// clipboard is not the terminal's. Runs in the page's world, as it must see
+/// the page's calls, before the page's scripts, which can't get at the token.
+/// A report counts only just after the user did something (see `client.rs`),
+/// and a page that copies in a loop is heard at most ten times a second.
+pub fn copies(token: &str) -> String {
+    COPIES.replacen("TOKEN", &js_string(token), 1)
+}
+
+const COPIES: &str = r#"(function(){
+'use strict';
+const mark=TOKEN,log=console.debug.bind(console),later=setTimeout.bind(window);
+let quiet=true,next=null;
+const say=()=>{if(next===null){quiet=true;return}log(mark+next);next=null;quiet=false;later(say,100)};
+const tell=t=>{t=String(t);if(t&&t.length<=1048576){next=t;if(quiet)say()}};
+const picked=()=>{const a=document.activeElement;
+ if(a&&/^(INPUT|TEXTAREA)$/.test(a.tagName)&&a.type!=='password'){try{if(a.selectionEnd>a.selectionStart)return a.value.slice(a.selectionStart,a.selectionEnd)}catch{}}
+ return getSelection().toString()};
+for(const type of ['copy','cut'])addEventListener(type,e=>{if(e.isTrusted)tell(e.defaultPrevented?e.clipboardData.getData('text/plain'):picked())});
+if(!window.Clipboard)return;
+const {apply}=Reflect,then=Function.prototype.call.bind(Promise.prototype.then);
+const wrap=(name,see)=>{const f=Clipboard.prototype[name];if(f)Clipboard.prototype[name]=new Proxy(f,{apply(f,self,args){const done=apply(f,self,args);then(done,()=>see(...args),()=>{});return done}})};
+wrap('writeText',tell);
+wrap('write',async items=>{for(const i of items)if(i.types.includes('text/plain'))return tell(await(await i.getType('text/plain')).text())});
+})()"#;
+
 pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());

@@ -23,6 +23,14 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 | `src/bridge.rs` | the scripts for hint targets and console results, and what they report |
 | `src/textmode.rs`, `src/textmode.js` | text mode (terminals without graphics): a script in the page sets text in a monospace font that fits the cells, makes it transparent and reports its place, colour and clipping. Not covered: text in frames from other origins, in open `<select>` popups, canvases and images stays pixels |
 
+Copying: Chromium's clipboard is not the terminal's. `bridge::copies` runs in
+every frame and reports what the page copies (Copy buttons, `copy`
+listeners); it counts only within 5 s of a click or a key. Selecting with the
+keys uses `Selection.modify`, in the main frame only, and shows the caret as
+one selected character.
+On a Mac Chromium expects Cmd for editing, so Ctrl-A, C, V, X, Y and Z run
+the frame's own commands.
+
 ## Setup and gotchas
 
 - Chromium is not linked: building this crate needs no download. `install`
@@ -44,8 +52,8 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
   `ozone-platform=headless`.
 - Permissions: Chromium keeps the user's decisions as its settings for a
   site, which only the shell changes; those of earlier runs are cleared at the
-  start and set again from the shell's list. On Linux without a display a script in the
-  page (`permissions.js`) only has the question asked; the page can't answer
+  start and set again from the shell's list. The clipboard is asked about only
+  just after a click or a key. On Linux without a display a script in the page (`permissions.js`) only has the question asked; the page can't answer
   it, and faking the script's message needs a secret made for the tab. In that
   mode nobody is asked, and Chromium refuses: calls inside frames or on the
   first page of a pop-up, the local network, embedded storage, many downloads.
