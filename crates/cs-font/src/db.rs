@@ -708,6 +708,8 @@ impl FontDb {
                 1
             } else if fam.contains("liberation") {
                 2
+            } else if fam.starts_with("wenquanyi") {
+                3 // has Chinese, Japanese and Korean, so lines do not mix fonts
             } else {
                 5
             };

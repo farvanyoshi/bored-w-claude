@@ -3,7 +3,7 @@
 use crate::ucd;
 
 /// The value of `c` in a table of sorted ranges (0: not listed).
-fn look_up(table: &[(u32, u32, u8)], c: char) -> u8 {
+pub(crate) fn look_up(table: &[(u32, u32, u8)], c: char) -> u8 {
     let c = c as u32;
     let i = table.partition_point(|r| r.1 < c);
     table.get(i).filter(|r| r.0 <= c).map_or(0, |r| r.2)

@@ -32,6 +32,7 @@ pub mod textmode;
 pub mod tmux;
 pub mod tty;
 pub mod width;
+mod width_table;
 
 pub use input::{Event, InputParser, Response};
 pub use probe::{Caps, Protocol};

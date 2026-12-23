@@ -6,6 +6,7 @@
 //! * [`web`]: a page's `@font-face` fonts on top of the system's
 //! * `otl`, `shape`: OpenType layout (`GSUB`, `GPOS`): ligatures, kerning,
 //!   marks; `unicode` and `ucd` hold what it asks about characters
+//! * [`linebreak`]: where lines may end (UAX #14)
 //! * [`color`]: colour glyphs (`COLR`, `CBDT`, `sbix`)
 //! * [`raster`]: anti-aliased coverage rasterizer for quadratic outlines
 //! * [`db`]: system font discovery, CSS family matching, fallback, caches
@@ -17,6 +18,7 @@ mod bytes;
 mod cff;
 pub mod color;
 pub mod db;
+pub mod linebreak;
 mod normalize;
 mod otl;
 pub mod raster;

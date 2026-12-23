@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::breaking::Breaking;
 use crate::columns::{self, ColumnStyle, COLUMNS_INITIAL};
 use crate::effects::{self, ClipShape, Filter, Motion};
 use crate::grid::{self, GridStyle, GRID_INITIAL};
@@ -562,10 +563,8 @@ pub struct ComputedStyle {
     pub word_spacing: f32,
     pub vertical_align: VerticalAlign,
     pub text_overflow_ellipsis: bool,
-    /// overflow-wrap: break-word/anywhere: break long words when nothing else fits.
-    pub break_word: bool,
-    /// word-break: break-all: break between any two letters.
-    pub break_all: bool,
+    /// `word-break`, `line-break`, `overflow-wrap`, `hyphens`.
+    pub breaking: Breaking,
     pub list_style_type: ListStyleType,
     pub list_style_inside: bool,
     pub cursor: String,
@@ -735,8 +734,7 @@ impl Default for ComputedStyle {
             word_spacing: 0.0,
             vertical_align: VerticalAlign::Baseline,
             text_overflow_ellipsis: false,
-            break_word: false,
-            break_all: false,
+            breaking: Breaking::default(),
             list_style_type: ListStyleType::Disc,
             list_style_inside: false,
             cursor: "auto".into(),
@@ -843,6 +841,9 @@ const INHERITED: &[&str] = &[
     "overflow-wrap",
     "word-wrap",
     "word-break",
+    "line-break",
+    "hyphens",
+    "-webkit-hyphens",
     "text-align-last",
     "quotes",
     "image-rendering",
@@ -1536,8 +1537,7 @@ impl ComputedStyle {
             border_collapse: parent.border_collapse,
             border_spacing: parent.border_spacing,
             caption_bottom: parent.caption_bottom,
-            break_word: parent.break_word,
-            break_all: parent.break_all,
+            breaking: parent.breaking,
             rtl: parent.rtl,
             image_rendering: parent.image_rendering,
             fill: parent.fill.clone(),
@@ -1739,8 +1739,10 @@ impl ComputedStyle {
             "order" => self.order = src.order,
             "overflow-x" | "overflow-inline" => self.overflow_x = src.overflow_x,
             "overflow-y" | "overflow-block" => self.overflow_y = src.overflow_y,
-            "overflow-wrap" | "word-wrap" => self.break_word = src.break_word,
-            "word-break" => self.break_all = src.break_all,
+            "overflow-wrap" | "word-wrap" | "word-break" | "line-break" | "hyphens"
+            | "-webkit-hyphens" => {
+                self.breaking.copy(name, &src.breaking);
+            }
             "place-content" => {
                 self.align_content = src.align_content;
                 self.justify_content = src.justify_content;
@@ -2832,17 +2834,8 @@ impl ComputedStyle {
                 self.text_overflow_ellipsis = k0 == Some("ellipsis");
                 true
             }
-            "overflow-wrap" | "word-wrap" => {
-                self.break_word = matches!(k0, Some("break-word" | "anywhere"));
-                true
-            }
-            "word-break" => {
-                self.break_all = k0 == Some("break-all");
-                if k0 == Some("break-word") {
-                    self.break_word = true;
-                }
-                true
-            }
+            "overflow-wrap" | "word-wrap" | "word-break" | "line-break" | "hyphens"
+            | "-webkit-hyphens" => self.breaking.apply(name, k0),
             "list-style-type" => set!(match first {
                 Cv::Tok(Token::Str(s)) => Some(ListStyleType::Str(s.clone())),
                 _ => k0.and_then(list_style_type),
@@ -3753,6 +3746,8 @@ mod copy_tests {
             ("overflow-x", "hidden"),
             ("overflow-wrap", "anywhere"),
             ("word-break", "break-all"),
+            ("line-break", "strict"),
+            ("hyphens", "none"),
             ("place-content", "center end"),
             ("place-items", "center end"),
             ("place-self", "center end"),
