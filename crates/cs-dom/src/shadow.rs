@@ -367,6 +367,10 @@ impl Document {
         !self.shadows.before.is_empty()
     }
 
+    pub fn has_slot_changes(&self) -> bool {
+        !self.shadows.before.is_empty()
+    }
+
     /// The slots whose assigned nodes are not what they were at the last
     /// call: the ones that get a `slotchange` event.
     pub fn take_slot_changes(&mut self) -> Vec<NodeId> {

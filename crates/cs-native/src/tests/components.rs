@@ -149,11 +149,11 @@ fn custom_elements_that_fail() {
     let mut h = H::open(&[(
         "index.html",
         r#"<!doctype html><style>:not(:defined) { display: none }</style>
-<x-throws id=t>gone</x-throws><x-shadow id=s>fallback</x-shadow><x-loop id=l></x-loop>
+<x-throws id=t>gone</x-throws><x-shadow id=s>unslotted</x-shadow><x-loop id=l></x-loop>
 <script>
 window.log = [];
 customElements.define('x-throws', class extends HTMLElement { constructor() { super(); throw new Error('ctor'); } connectedCallback() { log.push('never'); } });
-customElements.define('x-shadow', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }); } });
+customElements.define('x-shadow', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<b>private</b>'; } });
 customElements.define('x-callback', class extends HTMLElement { connectedCallback() { throw new Error('callback'); } });
 customElements.define('x-attrs', class extends HTMLElement { constructor() { super(); this.id = 'x'; } });
 customElements.define('x-again', class A extends HTMLElement { constructor(again) { super(); if (!again) new A(true); } });
@@ -165,15 +165,14 @@ log.push(document.querySelector('x-callback').matches(':defined'), t.matches(':d
     )]);
     assert_eq!(h.js("log.join()"), "true,true,false");
     let dump = h.core.borrow().layout_dump();
-    // without shadow DOM here, a component that needs it shows its content
+    // a component with a shadow tree shows that, not its unslotted content
     assert!(
-        !dump.contains("gone") && dump.contains("fallback"),
+        !dump.contains("gone") && !dump.contains("unslotted") && dump.contains("private"),
         "{dump}"
     );
     let console = h.console().join("\n");
     for what in [
         "ctor",
-        "Shadow DOM",
         "callback",
         "attributes",
         "already constructed",

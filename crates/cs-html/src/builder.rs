@@ -1855,10 +1855,11 @@ impl Parser {
         context: NodeId,
         html: &str,
         scripting: bool,
+        shadows: bool,
     ) -> Vec<NodeId> {
         let holder = doc.create_element("html", Namespace::Html, Vec::new());
         let mut p = Parser::new(html, scripting);
-        p.declarative_shadows = false;
+        p.declarative_shadows = shadows;
         p.open.push(holder);
         p.context = Some(context);
         p.head = Some(holder);

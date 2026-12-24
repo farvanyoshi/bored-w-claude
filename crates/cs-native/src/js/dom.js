@@ -138,7 +138,12 @@
     }
     stopPropagation() { this[I].stop = true; }
     stopImmediatePropagation() { this[I].stop = this[I].stopNow = true; }
-    composedPath() { return this[I].path && this[I].dispatching ? this[I].path.slice() : []; }
+    composedPath() {
+      const s = this[I];
+      if (!s.path || !s.dispatching) return [];
+      // nodes of closed shadow trees are hidden from listeners outside them
+      return s.closed ? s.path.filter((n) => !N.closedTo(n, s.current)) : s.path.slice();
+    }
     initEvent(type, bubbles, cancelable) {
       const s = this[I];
       if (s.dispatching) return;
@@ -489,30 +494,53 @@
     return null;
   }
 
+  // set by shadow.js: the path of an event where there are shadow trees,
+  // and what each step of it sees as the target
+  let shadowPath = null;
+
   function dispatch(target, ev) {
     const s = ev[I];
     s.dispatching = true;
     s.target = target;
-    s.stop = s.stopNow = false;
-    const path = [target];
-    for (let p = parentTarget(target, ev); p; p = parentTarget(p, ev)) path.push(p);
+    s.stop = s.stopNow = s.closed = false;
+    let path = [target];
+    const seen = isNode(target) && N.hasShadows() ? shadowPath(target, ev) : null;
+    if (seen) path = seen.path;
+    else for (let p = parentTarget(target, ev); p; p = parentTarget(p, ev)) path.push(p);
     s.path = path;
-    try {
-      s.phase = 1;
-      for (let i = path.length - 1; i > 0 && !s.stop; i--) invoke(path[i], ev, 1);
-      if (!s.stop) {
-        s.phase = 2;
-        invoke(target, ev, 1);
-        if (!s.stopNow) invoke(target, ev, 2);
+    // a shadow host is "at the target" for events from inside its tree
+    const host = (i) => seen !== null && seen.targets[i] === path[i];
+    const step = (i, phase) => {
+      if (seen) {
+        s.target = seen.targets[i];
+        if (seen.relateds) s.related = seen.relateds[i];
       }
-      if (s.bubbles) {
-        s.phase = 3;
-        for (let i = 1; i < path.length && !s.stop; i++) invoke(path[i], ev, 3);
+      s.phase = i === 0 || host(i) ? 2 : phase;
+    };
+    try {
+      for (let i = path.length - 1; i > 0 && !s.stop; i--) {
+        step(i, 1);
+        invoke(path[i], ev, 1);
+      }
+      if (!s.stop && path.length) {
+        step(0, 2);
+        invoke(path[0], ev, 1);
+        if (!s.stopNow) invoke(path[0], ev, 2);
+      }
+      for (let i = 1; i < path.length && !s.stop; i++) {
+        if (!s.bubbles && !host(i)) continue;
+        step(i, 3);
+        invoke(path[i], ev, 3);
       }
     } finally {
       s.phase = 0;
       s.current = null;
       s.dispatching = false;
+      // what was inside a shadow tree stays private
+      if (seen && seen.forget) {
+        s.target = null;
+        if (seen.relateds) s.related = null;
+      }
     }
     return !s.canceled;
   }
@@ -729,7 +757,7 @@
       const r = N.root(this);
       return N.type(r) === 9 ? r : N.document();
     }
-    getRootNode() { return N.root(this); }
+    getRootNode(opts) { return opts && opts.composed ? N.composedRoot(this) : N.root(this); }
     get parentNode() { return N.parent(this); }
     get parentElement() {
       const p = N.parent(this);
@@ -1497,7 +1525,6 @@
     get classList() { return tokenList(this, "class"); }
     set classList(v) { N.setAttr(this, "class", String(v)); }
     get attributes() { return attributesOf(this); }
-    get slot() { return N.attr(this, "slot") || ""; }
     getAttribute(n) { return N.attr(this, String(n)); }
     getAttributeNS(ns, n) { return N.attr(this, String(n)); }
     getAttributeNode(n) { return attributesOf(this).getNamedItem(n); }
@@ -1621,12 +1648,6 @@
       const b = N.box(this);
       return b ? Math.round(b[9]) : 0;
     }
-    attachShadow() {
-      const e = domError("NotSupportedError", "Shadow DOM is not supported by the native engine.");
-      hidden(e, NO_SHADOW, true);
-      throw e;
-    }
-    get shadowRoot() { return null; }
     animate() {
       const a = new EventTarget();
       return Object.assign(a, { finished: Promise.resolve(a), ready: Promise.resolve(a), playState: "finished", onfinish: null, cancel() {}, play() {}, pause() {}, finish() {}, reverse() {} });
@@ -1644,17 +1665,18 @@
   // ---------------------------------------------------------- focus and activation
 
   function focusElement(el) {
+    if (el && N.hasShadows()) el = N.focusDelegate(el);
     const prev = N.active();
     if (prev === el) return;
     if (el && !N.focusable(el)) return;
     N.focus(el);
     if (prev) {
-      fire(prev, new FocusEvent("blur", { relatedTarget: el, view: G }));
-      fire(prev, new FocusEvent("focusout", { bubbles: true, relatedTarget: el, view: G }));
+      fire(prev, new FocusEvent("blur", { composed: true, relatedTarget: el, view: G }));
+      fire(prev, new FocusEvent("focusout", { bubbles: true, composed: true, relatedTarget: el, view: G }));
     }
     if (el) {
-      fire(el, new FocusEvent("focus", { relatedTarget: prev, view: G }));
-      fire(el, new FocusEvent("focusin", { bubbles: true, relatedTarget: prev, view: G }));
+      fire(el, new FocusEvent("focus", { composed: true, relatedTarget: prev, view: G }));
+      fire(el, new FocusEvent("focusin", { bubbles: true, composed: true, relatedTarget: prev, view: G }));
     }
   }
 
@@ -1761,7 +1783,7 @@
   function labelControl(label) {
     const f = N.attr(label, "for");
     if (f !== null) {
-      const c = N.byId(f, null);
+      const c = N.byId(f, N.root(label));
       return c && LABELABLE.includes(N.local(c)) ? c : null;
     }
     const all = N.query(label, LABELABLE.join(","), true);
@@ -1812,8 +1834,6 @@
   // on an element: { def, state } with state "custom" or "failed"
   const CE = Symbol("custom element");
   const REACTIONS = Symbol("reactions");
-  // on an error: this engine's missing shadow DOM caused it
-  const NO_SHADOW = Symbol("no shadow DOM");
   const ceNames = new Map(), ceCtors = new Map(), ceWaiting = new Map();
   const INTERFACES = new Map();
   const isKnownTag = (tag) => {
@@ -1853,12 +1873,6 @@
     return HTMLElement;
   };
 
-  function ceFailed(el, e) {
-    reportError(e);
-    // don't let `:not(:defined)` hide what a browser would show
-    if (e && typeof e === "object" && e[NO_SHADOW]) N.ceMark(el);
-  }
-
   function upgradeElement(el, def) {
     if (el[CE]) return;
     const s = { def, state: "failed" };
@@ -1873,7 +1887,7 @@
       N.ceMark(el, def.name);
     } catch (e) {
       queue.length = 0;
-      ceFailed(el, e);
+      reportError(e);
     } finally {
       def.stack.pop();
     }
@@ -1892,7 +1906,7 @@
       const el = N.create(def.local);
       Object.setPrototypeOf(el, G.HTMLUnknownElement.prototype);
       hidden(el, CE, { def, state: "failed" });
-      ceFailed(el, e);
+      reportError(e);
       return el;
     }
   }
@@ -1944,7 +1958,7 @@
   // (`setFormValue` in submissions, form callbacks) is missing
   class ElementInternals {
     constructor() { illegal(); }
-    get shadowRoot() { return null; }
+    get shadowRoot() { return N.shadowRootOf(this[I].el); }
     get states() { return this[I].states; }
     get form() { return formOf(internalsTarget(this)); }
     get labels() { return Object.getOwnPropertyDescriptor(formProps, "labels").get.call(internalsTarget(this)); }
@@ -2350,7 +2364,7 @@
   html("HTMLEmbedElement", ["embed"]);
   html("HTMLObjectElement", ["object"], HTMLElement, (B) => class extends B { get contentDocument() { return null; } get contentWindow() { return null; } });
   html("HTMLTrackElement", ["track"]);
-  html("HTMLSlotElement", ["slot"], HTMLElement, (B) => class extends B { assignedNodes() { return []; } assignedElements() { return []; } });
+  html("HTMLSlotElement", ["slot"]);
   html("HTMLMenuElement", ["menu"]);
   html("HTMLFieldSetElement", ["fieldset"], HTMLElement, (B) => class extends B { get elements() { return htmlCollection(() => N.query(this, "button,fieldset,input,object,output,select,textarea", true)); } get type() { return "fieldset"; } });
   define(G.HTMLFieldSetElement.prototype, formProps);
@@ -2636,6 +2650,12 @@
 
   // CSSOM for <style>: rules inserted with insertRule are appended to the
   // element's text, which the cascade reads
+  // `el`: a <style> sheet writes its rules back; `adopters`: a constructed
+  // one tells the roots that adopted it (shadow.js)
+  const sheetChanged = (st) => {
+    if (st.el) N.setText(st.el, st.base + "\n" + st.rules.join("\n"));
+    if (st.adopters) for (const tell of st.adopters.values()) tell();
+  };
   class CSSStyleSheet {
     constructor() {
       hidden(this, I, { el: null, rules: [] });
@@ -2650,16 +2670,19 @@
       const st = this[I];
       index = index === undefined ? 0 : index >>> 0;
       st.rules.splice(Math.min(index, st.rules.length), 0, String(rule));
-      if (st.el) N.setText(st.el, st.base + "\n" + st.rules.join("\n"));
+      sheetChanged(st);
       return index;
     }
     deleteRule(index) {
       const st = this[I];
       st.rules.splice(index >>> 0, 1);
-      if (st.el) N.setText(st.el, st.base + "\n" + st.rules.join("\n"));
+      sheetChanged(st);
     }
     addRule(sel, style, index) { return this.insertRule(sel + "{" + style + "}", index === undefined ? this[I].rules.length : index); }
-    replaceSync(text) { this[I].rules = [String(text)]; }
+    replaceSync(text) {
+      this[I].rules = [String(text)];
+      sheetChanged(this[I]);
+    }
     replace(text) {
       this.replaceSync(text);
       return Promise.resolve(this);
@@ -2831,7 +2854,6 @@
     splitText(off) {
       return N.splitText(this, dataOffset(N.text(this), off));
     }
-    get assignedSlot() { return null; }
   }
   class CDATASection extends Text {}
   class Comment extends CharacterData {
@@ -2890,7 +2912,10 @@
     get compatMode() { return "CSS1Compat"; }
     get dir() { return this.documentElement ? N.attr(this.documentElement, "dir") || "" : ""; }
     get doctype() { return N.kids(this, false).find((n) => N.type(n) === 10) || null; }
-    get activeElement() { return N.active() || this.body; }
+    get activeElement() {
+      const a = N.active();
+      return a ? N.retarget(a, this) : this.body;
+    }
     get defaultView() { return G; }
     get visibilityState() { return "visible"; }
     get hidden() { return false; }
@@ -2948,10 +2973,16 @@
     createNodeIterator(root, what, filter) { return new NodeIterator(root, what, filter); }
     getElementById(id) { return N.byId(String(id), this); }
     getElementsByName(n) { n = String(n); return nodeList(() => N.byName(n)); }
-    elementFromPoint(x, y) { return N.hit(+x, +y); }
+    elementFromPoint(x, y) {
+      const n = N.hit(+x, +y);
+      return n && N.retarget(n, this);
+    }
     elementsFromPoint(x, y) {
       const out = [];
-      for (let n = N.hit(+x, +y); n && N.type(n) === 1; n = N.parent(n)) out.push(n);
+      for (let n = N.hit(+x, +y); n && N.type(n) === 1; n = N.flatParent(n)) {
+        const seen = N.retarget(n, this);
+        if (!out.includes(seen)) out.push(seen);
+      }
       return out;
     }
     write(...s) { N.write(s.join("")); }
@@ -4083,7 +4114,9 @@
         }
         const list = (v) => (v === undefined ? [] : Array.from(v, String));
         if (def.callbacks.attributeChangedCallback) def.observed = list(ctor.observedAttributes);
-        def.internals = !list(ctor.disabledFeatures).includes("internals");
+        const disabled = list(ctor.disabledFeatures);
+        def.internals = !disabled.includes("internals");
+        def.shadow = !disabled.includes("shadow");
         def.formAssociated = !!ctor.formAssociated;
       } finally {
         defining = false;
@@ -4292,7 +4325,10 @@
   lazily(["DOMStringList", "IDBCursor", "IDBCursorWithValue", "IDBDatabase", "IDBFactory", "IDBIndex", "IDBKeyRange", "IDBObjectStore", "IDBOpenDBRequest", "IDBRequest", "IDBTransaction", "IDBVersionChangeEvent"], () => idb().classes);
   Object.defineProperty(G, "indexedDB", { get: () => idb().indexedDB, configurable: true, enumerable: true });
 
-  N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
+  // shadow trees, in shadow.js
+  shadowPath = installShadow(N, G, { I, hidden, define, domError, fire, isNode, Event, Element, Text, Document, ShadowRoot, CSSStyleSheet, tokenList, reflect, defineHandlers, sheetChanged, shadowAllowed: (el) => (ceNames.get(N.local(el)) || {}).shadow !== false });
+
+  N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError, ShadowRoot.prototype);
 
   // ---------------------------------------------------------- hooks for the tab
 
@@ -4314,7 +4350,7 @@
       const base = Object.assign({ composed: true, view: G, clientX: x, clientY: y }, modsInitFrom(mods));
       const chain = (n) => {
         const out = [];
-        for (; n && N.type(n) === 1; n = N.parent(n)) out.push(n);
+        for (; n && N.type(n) === 1; n = N.flatParent(n)) out.push(n);
         return out;
       };
       const oldChain = chain(old), newChain = chain(nu);
@@ -4323,8 +4359,8 @@
         fire(old, new MouseEvent("mouseout", Object.assign({ bubbles: true, cancelable: true, relatedTarget: nu }, base)));
         for (const n of oldChain) {
           if (newChain.includes(n)) break;
-          fire(n, new PointerEvent("pointerleave", Object.assign({ relatedTarget: nu }, base)));
-          fire(n, new MouseEvent("mouseleave", Object.assign({ relatedTarget: nu }, base)));
+          fire(n, new PointerEvent("pointerleave", Object.assign({ relatedTarget: nu }, base, { composed: false })));
+          fire(n, new MouseEvent("mouseleave", Object.assign({ relatedTarget: nu }, base, { composed: false })));
         }
       }
       if (nu) {
@@ -4336,8 +4372,8 @@
           entered.push(n);
         }
         for (const n of entered.reverse()) {
-          fire(n, new PointerEvent("pointerenter", Object.assign({ relatedTarget: old }, base)));
-          fire(n, new MouseEvent("mouseenter", Object.assign({ relatedTarget: old }, base)));
+          fire(n, new PointerEvent("pointerenter", Object.assign({ relatedTarget: old }, base, { composed: false })));
+          fire(n, new MouseEvent("mouseenter", Object.assign({ relatedTarget: old }, base, { composed: false })));
         }
       }
     },

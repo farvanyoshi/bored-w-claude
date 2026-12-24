@@ -42,7 +42,14 @@ pub fn parse_inert_document(html: &str) -> Document {
 /// Returns the new (detached) top-level nodes.
 pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
     let scripting = doc.scripting;
-    Parser::parse_fragment(doc, context, html, scripting)
+    Parser::parse_fragment(doc, context, html, scripting, false)
+}
+
+/// [`parse_fragment`] for markup that may make shadow roots
+/// (`setHTMLUnsafe`).
+pub fn parse_fragment_unsafe(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
+    let scripting = doc.scripting;
+    Parser::parse_fragment(doc, context, html, scripting, true)
 }
 
 #[cfg(test)]

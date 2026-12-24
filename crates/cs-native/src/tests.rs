@@ -26,6 +26,7 @@ mod media;
 mod messaging;
 mod policy;
 mod selection;
+mod shadow;
 mod sockets;
 mod streaming;
 mod workers;

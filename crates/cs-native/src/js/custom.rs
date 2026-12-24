@@ -87,8 +87,9 @@ impl CustomElements {
     }
 }
 
+/// The top of `n`'s tree, out of any shadow trees it is in.
 fn root(d: &Document, n: NodeId) -> NodeId {
-    d.ancestors(n).last().unwrap_or(n)
+    d.composed_ancestors(n).last().unwrap_or(n)
 }
 
 /// In a document: the page's, or one made by a script (`DOMParser`).
@@ -128,7 +129,7 @@ pub(super) fn inserted(vm: &mut Vm, roots: &[NodeId]) {
         return;
     };
     let upgrade = owner(d, first) == ROOT;
-    for n in roots.iter().flat_map(|&r| d.descendants(r)) {
+    for n in roots.iter().flat_map(|&r| d.shadow_including_descendants(r)) {
         if ce.custom.contains_key(&n) {
             ce.queue.push(Reaction::Connected(n));
         } else if upgrade {
@@ -152,7 +153,7 @@ pub(super) fn removing(vm: &mut Vm, roots: &[NodeId], to: Option<NodeId>) {
     if !was && docs.is_none() {
         return;
     }
-    for n in roots.iter().flat_map(|&r| d.descendants(r)) {
+    for n in roots.iter().flat_map(|&r| d.shadow_including_descendants(r)) {
         if ce.custom.contains_key(&n) {
             if was {
                 ce.queue.push(Reaction::Disconnected(n));
@@ -216,7 +217,7 @@ pub(super) fn cloned(vm: &mut Vm, pairs: &[(NodeId, NodeId)], import: bool) {
 pub(super) fn parsed(vm: &mut Vm, roots: &[NodeId], context: NodeId) {
     let Some((ce, d)) = parts(vm) else { return };
     let before = ce.queue.len();
-    for n in roots.iter().flat_map(|&r| d.descendants(r)) {
+    for n in roots.iter().flat_map(|&r| d.shadow_including_descendants(r)) {
         ce.try_upgrade(d, n);
     }
     if ce.queue.len() > before && inert(d, context) {
@@ -226,6 +227,7 @@ pub(super) fn parsed(vm: &mut Vm, roots: &[NodeId], context: NodeId) {
 
 /// Run the reactions that are due (at the end of every primitive).
 pub(super) fn flush(vm: &mut Vm) -> Result<(), Value> {
+    super::shadow::slots_changed(vm);
     let ce = &host(vm).custom;
     match ce.run {
         Some(f) if ce.hold == 0 && !ce.queue.is_empty() => {
@@ -248,6 +250,7 @@ pub(super) fn aside(vm: &mut Vm, f: impl FnOnce(&mut Vm)) {
 impl super::Js {
     /// The parser added nodes: upgrade the custom elements among them.
     pub fn upgrade_parsed(&mut self) {
+        super::shadow::slots_changed(&mut self.vm);
         let Some((ce, d)) = parts(&mut self.vm) else {
             return;
         };
@@ -292,7 +295,7 @@ pub(super) fn n_define(vm: &mut Vm, c: &Call) -> JsResult {
     let def = Def { local, observed };
     host(vm).custom.defs.insert(name.clone(), def);
     if let Some((ce, d)) = parts(vm) {
-        for n in d.descendants(ROOT) {
+        for n in d.shadow_including_descendants(ROOT) {
             if ce.definition(d, n) == Some(name.as_str()) {
                 ce.try_upgrade(d, n);
             }
@@ -306,7 +309,7 @@ pub(super) fn n_define(vm: &mut Vm, c: &Call) -> JsResult {
 pub(super) fn n_upgrade(vm: &mut Vm, c: &Call) -> JsResult {
     let root = arg_node(vm, c, 0)?;
     if let Some((ce, d)) = parts(vm) {
-        for n in d.descendants(root) {
+        for n in d.shadow_including_descendants(root) {
             ce.try_upgrade(d, n);
         }
     }
