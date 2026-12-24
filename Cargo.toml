@@ -70,14 +70,17 @@ opt-level = 3
 codegen-units = 1
 debug = 1
 
-# These recurse once per level of a page. In one unit more is inlined into
-# those functions, and a deeply nested page would need more stack.
-[profile.release.package.cs-layout]
-codegen-units = 16
+# Small instead of fast: no slower on pages that build elements, run React or
+# lay out long documents. Not for cs-media, where "s" makes video decoding 4
+# times slower.
 [profile.release.package.cs-native]
-codegen-units = 16
-
-# Crates whose own code is never what a page waits for: small, not fast.
+opt-level = "s"
+[profile.release.package.cs-layout]
+opt-level = "s"
+[profile.release.package.cs-player]
+opt-level = "s"
+[profile.release.package.cs-audio]
+opt-level = "s"
 [profile.release.package.cellsurf]
 opt-level = "s"
 [profile.release.package.cs-net]

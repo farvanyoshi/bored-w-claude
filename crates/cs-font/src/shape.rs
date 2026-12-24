@@ -8,6 +8,7 @@ use crate::arabic;
 use crate::bidi;
 use crate::normalize::{normalize, Char};
 use crate::otl::{self, Applier, Glyph, Position, Step, Tables, Tag, GLOBAL};
+use crate::syllable::{self, Ask, Shaper};
 use crate::ttf::Font;
 use crate::ucd::SCRIPTS;
 use crate::unicode::{self, Script};
@@ -51,19 +52,23 @@ const RTLM: u32 = 1 << 4;
 const FORMS: u32 = 1 << 5;
 
 /// A feature to apply.
-struct Request {
-    tag: Tag,
+pub(crate) struct Request {
+    pub tag: Tag,
     /// Which pass of substitutions it belongs to.
-    stage: usize,
+    pub stage: usize,
     /// Only glyphs with this bit get it.
-    mask: u32,
-    value: u16,
-    /// It sees zero width joiners.
-    manual_zwj: bool,
+    pub mask: u32,
+    pub value: u16,
+    /// It sees zero width joiners and non-joiners.
+    pub manual_zwj: bool,
+    pub manual_zwnj: bool,
+    /// It stays inside a syllable.
+    pub per_syllable: bool,
 }
 
 /// The lookups that shape a script's text, in order.
 pub(crate) struct Plan {
+    stages: usize,
     gsub: Vec<Vec<Step>>,
     gpos: Vec<Step>,
     /// Use the `kern` table: `GPOS` has no kerning.
@@ -71,22 +76,40 @@ pub(crate) struct Plan {
     /// Letters join; the font has features for that.
     joins: bool,
     has_forms: bool,
+    /// For scripts that are shaped by syllable.
+    shaper: Option<Box<dyn Shaper>>,
 }
 
-fn global(tag: &Tag, stage: usize) -> Request {
+pub(crate) fn global(tag: &Tag, stage: usize) -> Request {
     Request {
         tag: *tag,
         stage,
         mask: GLOBAL,
         value: 1,
         manual_zwj: false,
+        manual_zwnj: false,
+        per_syllable: false,
     }
 }
 
 /// The script tags that a font may use for `script`, best first.
 fn script_tags(script: Script) -> Vec<Tag> {
     let iso = SCRIPTS[script as usize];
-    vec![match &iso {
+    // these had two specifications
+    let new = match &iso {
+        b"deva" => Some(b"dev2"),
+        b"beng" => Some(b"bng2"),
+        b"guru" => Some(b"gur2"),
+        b"gujr" => Some(b"gjr2"),
+        b"orya" => Some(b"ory2"),
+        b"taml" => Some(b"tml2"),
+        b"telu" => Some(b"tel2"),
+        b"knda" => Some(b"knd2"),
+        b"mlym" => Some(b"mlm2"),
+        b"mymr" => Some(b"mym2"),
+        _ => None,
+    };
+    let old = match &iso {
         b"zyyy" | b"zinh" => *b"DFLT",
         b"hira" => *b"kana",
         b"laoo" => *b"lao ",
@@ -94,11 +117,23 @@ fn script_tags(script: Script) -> Vec<Tag> {
         b"vaii" => *b"vai ",
         b"yiii" => *b"yi  ",
         _ => iso,
-    }]
+    };
+    new.copied().into_iter().chain([old]).collect()
 }
 
 impl Plan {
     fn new(font: &Font, key: &PlanKey) -> Plan {
+        let (d, tables) = (font.bytes(), font.layout_tables());
+        let scripts = script_tags(key.script);
+        let coords = font.coords();
+        let gsub = tables.gsub.as_ref();
+        let found = gsub.map(|l| l.find_script(d, &scripts, None));
+        let langsys = found.map_or(0, |f| f.0);
+        let has = |tag: &Tag| {
+            gsub.is_some_and(|l| l.feature(d, langsys, Some(tag), coords, &mut Vec::new()))
+        };
+        let iso = &SCRIPTS[key.script as usize];
+        let shaper = syllable::shaper(iso, found.map(|f| f.1), has);
         let mut requests = vec![global(b"rvrn", 0)];
         let direction: [&Tag; 2] = if key.rtl {
             [b"rtla", b"rtlm"]
@@ -115,7 +150,7 @@ impl Plan {
                 ..global(tag, 1)
             });
         }
-        let joins = arabic::joins(&SCRIPTS[key.script as usize]);
+        let joins = arabic::joins(iso);
         if joins {
             // one after the other, as HarfBuzz does
             let mut add = |tag: &Tag, stage, mask| {
@@ -142,18 +177,23 @@ impl Plan {
                 add(tag, stage, GLOBAL);
             }
         }
+        if let Some(shaper) = &shaper {
+            requests.extend(shaper.requests());
+        }
+        let last = requests.iter().map(|r| r.stage).max().unwrap_or(1);
         for t in [
             b"abvm", b"blwm", b"ccmp", b"locl", b"mark", b"mkmk", b"rlig",
         ] {
             if !requests.iter().any(|r| r.tag == *t) {
-                requests.push(global(t, 1));
+                requests.push(global(t, last));
             }
         }
         for t in [
             b"calt", b"clig", b"curs", b"dist", b"kern", b"liga", b"rclt",
         ] {
-            if !requests.iter().any(|r| r.tag == *t) {
-                requests.push(global(t, 1));
+            let unwanted = t == b"liga" && shaper.as_ref().is_some_and(|s| !s.has_liga());
+            if !unwanted && !requests.iter().any(|r| r.tag == *t) {
+                requests.push(global(t, last));
             }
         }
         for &(tag, value) in &key.features {
@@ -165,23 +205,13 @@ impl Plan {
                 None if value == 0 => {}
                 None => requests.push(Request {
                     value,
-                    ..global(&tag, 1)
+                    ..global(&tag, last)
                 }),
             }
         }
-        let (d, tables) = (font.bytes(), font.layout_tables());
-        let scripts = script_tags(key.script);
-        let coords = font.coords();
+        let has_forms = joins && [b"init", b"medi", b"fina"].into_iter().any(has);
         let mut gsub = Vec::new();
-        let mut has_forms = false;
         if let Some(layout) = &tables.gsub {
-            let (langsys, _) = layout.find_script(d, &scripts, None);
-            let mut found = Vec::new();
-            has_forms = joins && {
-                let forms = [b"init", b"medi", b"fina"];
-                (forms.iter()).any(|t| layout.feature(d, langsys, Some(t), coords, &mut found))
-            };
-            let last = requests.iter().map(|r| r.stage).max().unwrap_or(0);
             for stage in 0..=last {
                 let of_stage = requests.iter().filter(|r| r.stage == stage);
                 let find = |tag: Option<&Tag>, out: &mut Vec<u16>| {
@@ -201,11 +231,13 @@ impl Plan {
             kerns = layout.feature(d, langsys, Some(b"kern"), coords, &mut Vec::new());
         }
         Plan {
+            stages: last + 1,
             gsub,
             gpos,
             kern: !kerns && requests.iter().any(|r| &r.tag == b"kern"),
             joins,
             has_forms,
+            shaper,
         }
     }
 }
@@ -233,9 +265,9 @@ fn steps<'a>(
                 lookup,
                 mask: r.mask,
                 value: r.value,
-                manual_zwnj: false,
+                manual_zwnj: r.manual_zwnj,
                 manual_zwj: r.manual_zwj,
-                per_syllable: false,
+                per_syllable: r.per_syllable,
             };
             steps
                 .entry(lookup)
@@ -315,7 +347,15 @@ impl Font {
         let plan = self.plan(script, rtl, features);
         let (d, tables) = (self.bytes(), self.layout_tables());
         let gdef = &tables.gdef;
-        let mut normal = normalize(self, text, false, |_, _| true);
+        let shaper = plan.shaper.as_ref();
+        let parted = shaper.and_then(|s| s.prepare(self, text));
+        let text = parted.as_deref().unwrap_or(text);
+        let mut normal = match shaper {
+            Some(s) => normalize(self, text, true, &|c| s.decompose(c), &|a, b| {
+                s.compose(a, b)
+            }),
+            None => normalize(self, text, false, &unicode::decompose, &unicode::compose),
+        };
         let mut unmirrored = Vec::new();
         if mirrored {
             let text = normal.get_or_insert_with(|| text.to_vec());
@@ -380,8 +420,18 @@ impl Font {
         }
         let mut ops = otl::budget(buf.len());
         let mut pos = Vec::new();
-        if let Some(layout) = &tables.gsub {
-            for stage in &plan.gsub {
+        let mut left = otl::budget(buf.len());
+        for i in 0..plan.stages {
+            if let Some(shaper) = shaper {
+                let ask = &mut Ask {
+                    font: self,
+                    layout: tables.gsub.as_ref(),
+                    stages: &plan.gsub,
+                    ops: &mut left,
+                };
+                shaper.before(i, &mut buf, ask);
+            }
+            if let (Some(layout), Some(stage)) = (&tables.gsub, plan.gsub.get(i)) {
                 Applier::new(
                     d,
                     layout,
@@ -402,6 +452,11 @@ impl Font {
         if buf.is_empty() {
             return (buf, pos);
         }
+        if shaper.is_some_and(|s| !s.wide_marks()) {
+            for (g, p) in buf.iter().zip(&mut pos) {
+                p.advance *= !g.is_mark() as i32;
+            }
+        }
         let mut ops = otl::budget(buf.len());
         if let Some(layout) = &tables.gpos {
             Applier::new(
@@ -421,7 +476,7 @@ impl Font {
         }
         for (g, p) in buf.iter_mut().zip(&mut pos) {
             let hidden = g.kind & otl::IGNORABLE != 0 && g.props & otl::SUBSTITUTED == 0;
-            if g.is_mark() || hidden {
+            if g.is_mark() && shaper.is_none() || hidden {
                 // a font without mark positions overlaps marks by itself
                 if !rtl && !hidden && tables.gpos.is_none() {
                     p.x -= p.advance;
@@ -516,8 +571,8 @@ mod tests {
             let (mut removed, mut last) = (None, None);
             for (g, p) in glyphs.iter().zip(&places) {
                 if g.gid == u16::MAX {
-                    removed =
-                        removed.or((f[2] == "rtl" && last != Some(g.cluster)).then_some(g.cluster));
+                    let before = last.is_some() && f[2] != "rtl" || last == Some(g.cluster);
+                    removed = removed.or((!before).then_some(g.cluster));
                 } else {
                     last = Some(g.cluster);
                     let cluster = removed.take().unwrap_or(g.cluster);

@@ -16,7 +16,7 @@ use cs_css::style::{
 use cs_css::ComputedStyle;
 use cs_dom::NodeId;
 use cs_font::linebreak::{Breaker, Rules, Strictness, Words};
-use cs_font::{ShapedGlyph, ShapedRun};
+use cs_font::{OtherFont, ShapedGlyph, ShapedRun};
 
 use crate::block::{self, shift, Constraints, ContentOut, Floats, Laid, WidthMode};
 use crate::boxes::{BlockKind, BoxKind, LBox};
@@ -1263,6 +1263,13 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     shifts[k] = ps;
                     top = top.min(ps - fi.m.ascent - h);
                     bottom = bottom.max(ps + l - fi.m.ascent - h);
+                    if t.b.style.line_height == LineHeight::Normal {
+                        let used = |o: &&OtherFont| o.range.start < b && a < o.range.end;
+                        for o in t.run.others.iter().filter(used) {
+                            top = top.min(ps - o.above);
+                            bottom = bottom.max(ps + o.below);
+                        }
+                    }
                 }
                 PieceKind::Atomic { item } => {
                     let b = self.box_of(item);
@@ -1542,6 +1549,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
             glyphs,
             width: p.w,
             rtl: t.run.rtl,
+            others: Vec::new(),
         };
         run.mirror();
         let fi = &t.font;
@@ -1568,6 +1576,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
 
 /// Lay out the inline content of `b` in a content box `cw` wide whose
 /// origin is at (`bx`, `by`) in the BFC.
+#[inline(never)]
 pub(crate) fn layout<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
