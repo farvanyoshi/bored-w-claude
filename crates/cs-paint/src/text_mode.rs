@@ -277,6 +277,16 @@ impl Painter<'_, '_> {
                 let w = self.columns(label) as f32 * cw;
                 self.put_text(label, cb.x + (cb.w - w) / 2.0, y, color, look);
             }
+            Control::List { rows, size } => {
+                let row = cb.h / (*size).max(1) as f32;
+                self.canvas.push_clip(cb.round_out());
+                for (i, (label, on)) in rows.iter().enumerate() {
+                    let mark = if *on { "✓ " } else { "  " };
+                    let top = cb.y + row * i as f32;
+                    self.put_text(&format!("{mark}{label}"), cb.x, top, color, look);
+                }
+                self.canvas.pop_clip();
+            }
             Control::Select(label) => {
                 self.canvas.push_clip(cb.round_out());
                 self.put_text(label, cb.x, y, color, look);

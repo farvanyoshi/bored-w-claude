@@ -13,6 +13,7 @@ mod cors;
 mod csp;
 mod fetch;
 mod fields;
+mod forms;
 mod frame;
 mod geometry;
 mod idb;

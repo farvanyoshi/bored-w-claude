@@ -88,6 +88,16 @@ pub enum PseudoClass {
     Target,
     Lang(String),
     Defined,
+    /// What constraint validation says of controls, forms and field sets
+    /// ([`cs_dom::forms`]).
+    Valid,
+    Invalid,
+    UserValid,
+    UserInvalid,
+    InRange,
+    OutOfRange,
+    /// The button Enter presses, and what was checked or selected at first.
+    Default,
     /// Valid but unsupported (e.g. `:dir()`): never matches.
     Never,
 }
@@ -423,12 +433,17 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                                 "read-only" => PseudoClass::ReadOnly,
                                 "read-write" => PseudoClass::ReadWrite,
                                 "placeholder-shown" => PseudoClass::PlaceholderShown,
+                                "valid" => PseudoClass::Valid,
+                                "invalid" => PseudoClass::Invalid,
+                                "user-valid" => PseudoClass::UserValid,
+                                "user-invalid" => PseudoClass::UserInvalid,
+                                "in-range" => PseudoClass::InRange,
+                                "out-of-range" => PseudoClass::OutOfRange,
+                                "default" => PseudoClass::Default,
                                 "target" => PseudoClass::Target,
                                 "defined" => PseudoClass::Defined,
                                 "scope" => PseudoClass::Scope,
-                                "indeterminate" | "default" | "valid" | "invalid" | "in-range"
-                                | "out-of-range" | "autofill" | "user-invalid" | "user-valid"
-                                | "playing" | "paused" | "fullscreen" | "modal"
+                                "indeterminate" | "autofill" | "playing" | "paused" | "fullscreen" | "modal"
                                 | "popover-open" => PseudoClass::Never,
                                 _ => return None,
                             };
@@ -779,11 +794,24 @@ fn match_from(
     }
 }
 
-fn is_form_control(doc: &Document, el: NodeId) -> bool {
+/// Can `:enabled` or `:disabled` speak of `el`?
+fn can_be_disabled(doc: &Document, el: NodeId) -> bool {
     matches!(
         doc.tag(el),
         Some("input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset")
-    )
+    ) || doc.form.associated.contains_key(&el)
+}
+
+/// Can `el` be `required`?
+fn is_field(doc: &Document, el: NodeId) -> bool {
+    matches!(doc.tag(el), Some("input" | "select" | "textarea"))
+}
+
+/// `:read-write`: a text the user can change.
+fn writable(doc: &Document, el: NodeId) -> bool {
+    matches!(doc.tag(el), Some("input" | "textarea"))
+        && doc.attr(el, "readonly").is_none()
+        && !doc.is_disabled(el)
 }
 
 pub(crate) fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &ElementState) -> bool {
@@ -918,34 +946,49 @@ pub(crate) fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &Elem
             PseudoClass::Active => st.active.contains(&el),
             PseudoClass::Focus | PseudoClass::FocusVisible => st.focus == Some(el),
             PseudoClass::FocusWithin => st.focus_within.contains(&el),
-            PseudoClass::Checked => {
-                (e.name == "input"
-                    && (doc
-                        .checked
-                        .get(&el)
-                        .copied()
-                        .unwrap_or(e.attr("checked").is_some())))
-                    || (e.name == "option" && e.attr("selected").is_some())
-            }
-            PseudoClass::Disabled => is_form_control(doc, el) && e.attr("disabled").is_some(),
-            PseudoClass::Enabled => is_form_control(doc, el) && e.attr("disabled").is_none(),
-            PseudoClass::Required => is_form_control(doc, el) && e.attr("required").is_some(),
-            PseudoClass::Optional => is_form_control(doc, el) && e.attr("required").is_none(),
-            PseudoClass::ReadOnly => {
-                !(matches!(e.name.as_str(), "input" | "textarea") && e.attr("readonly").is_none())
-            }
-            PseudoClass::ReadWrite => {
-                matches!(e.name.as_str(), "input" | "textarea") && e.attr("readonly").is_none()
-            }
+            PseudoClass::Checked => match e.name.as_str() {
+                "input" => matches!(doc.input_type(el), "checkbox" | "radio") && doc.is_checked(el),
+                "option" => doc
+                    .ancestors(el)
+                    .find(|&a| doc.is(a, "select"))
+                    .map_or(e.attr("selected").is_some(), |sel| {
+                        doc.selected_options(sel).contains(&el)
+                    }),
+                _ => false,
+            },
+            PseudoClass::Disabled => doc.is_disabled(el),
+            PseudoClass::Enabled => can_be_disabled(doc, el) && !doc.is_disabled(el),
+            PseudoClass::Required => is_field(doc, el) && e.attr("required").is_some(),
+            PseudoClass::Optional => is_field(doc, el) && e.attr("required").is_none(),
+            PseudoClass::ReadOnly => !writable(doc, el),
+            PseudoClass::ReadWrite => writable(doc, el),
             PseudoClass::PlaceholderShown => {
                 matches!(e.name.as_str(), "input" | "textarea")
                     && e.attr("placeholder").is_some()
-                    && doc
-                        .values
-                        .get(&el)
-                        .map(|v| v.is_empty())
-                        .unwrap_or(e.attr("value").map(|v| v.is_empty()).unwrap_or(true))
+                    && doc.raw_value(el).is_empty()
             }
+            PseudoClass::Valid => doc.validity_of(el) == Some(true),
+            PseudoClass::Invalid => doc.validity_of(el) == Some(false),
+            PseudoClass::UserValid => {
+                doc.form.touched.contains(&el) && doc.validity_of(el) == Some(true)
+            }
+            PseudoClass::UserInvalid => {
+                doc.form.touched.contains(&el) && doc.validity_of(el) == Some(false)
+            }
+            PseudoClass::InRange => doc.in_range(el) == Some(true),
+            PseudoClass::OutOfRange => doc.in_range(el) == Some(false),
+            PseudoClass::Default => match e.name.as_str() {
+                "option" => e.attr("selected").is_some(),
+                "input" if matches!(doc.input_type(el), "checkbox" | "radio") => {
+                    e.attr("checked").is_some()
+                }
+                _ => {
+                    doc.is_submit_button(el)
+                        && doc
+                            .form_owner(el)
+                            .is_some_and(|f| doc.default_button(f) == Some(el))
+                }
+            },
             PseudoClass::Target => st.target == Some(el),
             PseudoClass::Lang(l) => {
                 let mut cur = Some(el);

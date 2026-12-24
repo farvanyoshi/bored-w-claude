@@ -127,6 +127,43 @@ pub enum DialogKind {
     },
     /// Files for the page; `message` lists the types it asks for.
     Files(Pick),
+    /// The options of a `<select>`; `message` is the field's label. Answered
+    /// with [`DialogResponse::Chosen`].
+    Choose {
+        items: Vec<ChoiceItem>,
+        multiple: bool,
+    },
+    /// A date, time or colour for a field; `message` is its label, and the
+    /// values are written as HTML writes them (empty: none). Answered with
+    /// [`DialogResponse::Accept`] and the value.
+    Value {
+        of: ValueKind,
+        value: String,
+        min: String,
+        max: String,
+    },
+}
+
+/// One line of a [`DialogKind::Choose`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChoiceItem {
+    pub label: String,
+    /// The `<optgroup>` it is in.
+    pub group: Option<String>,
+    pub disabled: bool,
+    pub selected: bool,
+}
+
+/// What a [`DialogKind::Value`] picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueKind {
+    Date,
+    Month,
+    Week,
+    Time,
+    /// A local date and time.
+    DateTime,
+    Color,
 }
 
 /// What to choose in a file dialog.
@@ -158,6 +195,8 @@ pub enum DialogResponse {
     },
     /// They exist (or can be written, for [`Pick::Save`]).
     Files(Vec<PathBuf>),
+    /// The places of the chosen items of a [`DialogKind::Choose`].
+    Chosen(Vec<usize>),
     Cancel,
 }
 

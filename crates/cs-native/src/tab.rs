@@ -6,6 +6,7 @@
 
 mod asking;
 mod editing;
+mod forms;
 mod find;
 mod frames;
 mod scripting;
@@ -36,10 +37,9 @@ use cs_net::url::Url;
 use find::{fold, FindText};
 use frames::{show_kid, Found, Frames, Spill};
 
-use crate::csp::Use;
 use crate::frame::{Initiator, WinId, TOP};
 use crate::js::{mods_bits, Js, FRAME};
-use crate::page::{form_body, DocInit, FormType, Look, Page};
+use crate::page::{DocInit, Look, Page};
 use crate::textruns::TextMode;
 use crate::{Decoder, Shared};
 
@@ -145,6 +145,8 @@ pub(crate) struct TabCore {
     referrer: String,
     /// The focused control's value when it got focus (for `change`).
     focus_value: Option<String>,
+    /// The slider being dragged, and the value it had.
+    sliding: Option<(NodeId, String)>,
     /// Id of the current document (see [`HistEntry::doc`]).
     doc_seq: u64,
     next_dialog: u64,
@@ -300,6 +302,7 @@ impl TabCore {
             js: None,
             referrer: String::new(),
             focus_value: None,
+            sliding: None,
             doc_seq: 0,
             next_dialog: 0,
             questions: Vec::new(),
@@ -913,6 +916,7 @@ impl TabCore {
         self.showing_failure = false;
         self.failures = 0;
         self.focus_value = None;
+        self.sliding = None;
         self.hover = None;
         self.pressed = None;
         self.scroll_anchor = None;
@@ -1310,7 +1314,7 @@ impl TabCore {
         let Some(p) = self.page.as_ref() else {
             return false;
         };
-        if p.doc.attr(n, "disabled").is_some() || p.doc.attr(n, "readonly").is_some() {
+        if p.doc.is_disabled(n) || p.doc.attr(n, "readonly").is_some() {
             return false;
         }
         p.doc.is(n, "textarea") || (p.doc.is(n, "input") && is_text_input_type(&self.input_type(n)))
@@ -1350,15 +1354,8 @@ impl TabCore {
     fn value_of(&self, n: NodeId) -> String {
         self.page
             .as_ref()
-            .map(|p| crate::page::value_of(&p.doc, n))
+            .map(|p| p.doc.raw_value(n))
             .unwrap_or_default()
-    }
-
-    fn checked_of(&self, n: NodeId) -> bool {
-        self.page
-            .as_ref()
-            .map(|p| crate::page::checked_of(&p.doc, n))
-            .unwrap_or(false)
     }
 
     fn cursor_for(&self, hit: Option<NodeId>) -> CursorShape {
@@ -1442,6 +1439,10 @@ impl TabCore {
             (Some(o), Some(v)) => self.is_text_control(o) && v != self.value_of(o),
             _ => false,
         };
+        if let (Some(o), true, Some(p)) = (old, changed, self.page.as_mut()) {
+            p.doc.form.touched.insert(o);
+            p.state_changed(o);
+        }
         self.focus = n;
         self.focus_value = n.map(|f| self.value_of(f));
         let editable = n.is_some_and(|n| self.takes_text(n));
@@ -1472,18 +1473,6 @@ impl TabCore {
             });
         }
         self.focus_moved(moved.0, moved.1);
-    }
-
-    /// Submit a form: with JavaScript the `submit` event comes first and
-    /// may cancel it.
-    fn request_submit(&mut self, form: Option<NodeId>, submitter: Option<NodeId>) {
-        let Some(f) = form else { return };
-        if self.js_on() {
-            // dom.js fires `submit` and, unless prevented, queues the submission
-            self.js_task(|js| js.submit(f, submitter));
-        } else {
-            self.submit_form(Some(f), submitter);
-        }
     }
 
     /// The pointer as a DOM event in CSS px.
@@ -1682,6 +1671,7 @@ impl TabCore {
     /// A pointer event that is not for a frame.
     fn own_mouse(&mut self, ev: &MouseInput) {
         self.mouse_on_media(ev);
+        self.slide(ev);
         if self.js_on() {
             self.mouse_js(ev);
             return;
@@ -2000,191 +1990,6 @@ impl TabCore {
         }
     }
 
-    fn form_of(&self, n: NodeId) -> Option<NodeId> {
-        let p = self.page.as_ref()?;
-        if let Some(id) = p.doc.attr(n, "form") {
-            if let Some(f) = p.doc.get_element_by_id(id) {
-                return Some(f);
-            }
-        }
-        p.doc.ancestors(n).find(|&a| p.doc.is(a, "form"))
-    }
-
-    fn activate_control(&mut self, n: NodeId) {
-        let Some(p) = self.page.as_ref() else { return };
-        if p.doc.attr(n, "disabled").is_some() {
-            return;
-        }
-        let tag = p.doc.tag(n).unwrap_or("").to_string();
-        match tag.as_str() {
-            "input" => match self.input_type(n).as_str() {
-                "checkbox" => {
-                    let v = !self.checked_of(n);
-                    let p = self.page.as_mut().unwrap();
-                    p.doc.checked.insert(n, v);
-                    p.layout_dirty = true;
-                    p.style_dirty = true;
-                }
-                "radio" => {
-                    let name = p.doc.attr(n, "name").unwrap_or("").to_string();
-                    let form = self.form_of(n);
-                    let p = self.page.as_ref().unwrap();
-                    let group: Vec<NodeId> = p
-                        .doc
-                        .descendants(cs_dom::ROOT)
-                        .filter(|&r| {
-                            p.doc.is(r, "input")
-                                && p.doc
-                                    .attr(r, "type")
-                                    .map(|t| t.eq_ignore_ascii_case("radio"))
-                                    .unwrap_or(false)
-                                && p.doc.attr(r, "name").unwrap_or("") == name
-                        })
-                        .collect();
-                    let group: Vec<NodeId> = group
-                        .into_iter()
-                        .filter(|&r| name.is_empty() && r == n || self.form_of(r) == form)
-                        .collect();
-                    let p = self.page.as_mut().unwrap();
-                    for r in group {
-                        p.doc.checked.insert(r, r == n);
-                    }
-                    p.layout_dirty = true;
-                    p.style_dirty = true;
-                }
-                "submit" | "image" => {
-                    let f = self.form_of(n);
-                    self.request_submit(f, Some(n));
-                }
-                "reset" => {
-                    if let Some(f) = self.form_of(n) {
-                        self.reset_form(f);
-                    }
-                }
-                "file" => self.pick_files(n),
-                _ => {}
-            },
-            "button" => {
-                let ty = p
-                    .doc
-                    .attr(n, "type")
-                    .unwrap_or("submit")
-                    .to_ascii_lowercase();
-                match ty.as_str() {
-                    "reset" => {
-                        if let Some(f) = self.form_of(n) {
-                            self.reset_form(f);
-                        }
-                    }
-                    "button" => {}
-                    _ => {
-                        let f = self.form_of(n);
-                        self.request_submit(f, Some(n));
-                    }
-                }
-            }
-            "select" => {
-                // no popup yet: cycle through the options
-                let opts: Vec<NodeId> = p
-                    .doc
-                    .descendants(n)
-                    .filter(|&o| p.doc.is(o, "option") && p.doc.attr(o, "disabled").is_none())
-                    .collect();
-                let all: Vec<NodeId> = p
-                    .doc
-                    .descendants(n)
-                    .filter(|&o| p.doc.is(o, "option"))
-                    .collect();
-                if opts.is_empty() {
-                    return;
-                }
-                let cur = self.selected_index(n);
-                let cur_node = all.get(cur).copied();
-                let pos = cur_node
-                    .and_then(|c| opts.iter().position(|&o| o == c))
-                    .unwrap_or(0);
-                let next = opts[(pos + 1) % opts.len()];
-                let idx = all.iter().position(|&o| o == next).unwrap_or(0);
-                let label = p
-                    .doc
-                    .text_content(next)
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let p = self.page.as_mut().unwrap();
-                p.doc.values.insert(n, idx.to_string());
-                p.layout_dirty = true;
-                self.events
-                    .push(TabEvent::StatusText(Some(format!("selected: {label}"))));
-            }
-            _ => {}
-        }
-    }
-
-    fn selected_index(&self, sel: NodeId) -> usize {
-        self.page
-            .as_ref()
-            .map(|p| crate::page::selected_index(&p.doc, sel).max(0) as usize)
-            .unwrap_or(0)
-    }
-
-    fn reset_form(&mut self, form: NodeId) {
-        let Some(p) = self.page.as_mut() else { return };
-        crate::page::reset_form(&mut p.doc, form);
-        p.style_dirty = true;
-        p.layout_dirty = true;
-    }
-
-    fn submit_form(&mut self, form: Option<NodeId>, submitter: Option<NodeId>) {
-        let Some(form) = form else { return };
-        let Some(p) = self.page.as_ref() else { return };
-        let d = &p.doc;
-        let entries = crate::page::form_entries(d, form, submitter);
-        let attr = |k: &str| {
-            submitter
-                .and_then(|s| d.attr(s, &format!("form{k}")))
-                .or_else(|| d.attr(form, k))
-                .map(str::to_string)
-        };
-        let action = attr("action").filter(|a| !a.trim().is_empty());
-        let target = match action {
-            Some(a) => p.base.join(a.trim()),
-            None => Ok(p.url.clone()),
-        };
-        let Ok(mut target) = target else { return };
-        if p.csp.upgrades() && !target.is_potentially_trustworthy() {
-            cs_net::hsts::to_https(&mut target);
-        }
-        let method = attr("method").unwrap_or_default().to_ascii_lowercase();
-        let enctype = attr("enctype").unwrap_or_default();
-        let name = attr("target")
-            .or_else(|| p.base_target().map(str::to_string))
-            .unwrap_or_default();
-        if !p.sandbox.forms {
-            return self.log(
-                cs_api::LogLevel::Error,
-                "Blocked a form submission: the page is sandboxed.".into(),
-            );
-        }
-        if let Err(why) = p.csp.allows(Use::Form, &p.origin, &target, false) {
-            return self.log(cs_api::LogLevel::Error, why);
-        }
-        if method == "post" {
-            let how = match enctype.to_ascii_lowercase().as_str() {
-                "multipart/form-data" => FormType::Multipart,
-                "text/plain" => FormType::Plain,
-                _ => FormType::UrlEncoded,
-            };
-            let post = form_body(&entries, how);
-            self.go_to(&target.to_string(), Some(post), &name);
-        } else {
-            let (query, _) = form_body(&entries, FormType::UrlEncoded);
-            target.query = String::from_utf8(query).ok();
-            target.fragment = None;
-            self.go_to(&target.to_string(), None, &name);
-        }
-    }
-
     /// What Tab stops at, in order.
     fn focus_order(&self) -> Vec<NodeId> {
         let Some(p) = self.page.as_ref() else {
@@ -2233,6 +2038,8 @@ impl TabCore {
         let password = self.input_type(n) == "password";
         let Some(p) = self.page.as_mut() else { return };
         p.doc.values.insert(n, v.clone());
+        p.doc.form.edited.insert(n);
+        p.state_changed(n);
         fn patch(f: &mut Fragment, n: NodeId, v: &str, ph: &str, pw: bool) -> bool {
             if f.node == Some(n) {
                 if let FragKind::Control(c) = &mut f.kind {
@@ -2296,7 +2103,7 @@ impl TabCore {
     }
 
     fn key_default(&mut self, k: &KeyInput) {
-        if self.text_key(k) {
+        if self.control_key(k) || self.text_key(k) {
             return;
         }
         if let (Some(n), Some(p)) = (self.focus, self.page.as_mut()) {
@@ -2330,8 +2137,7 @@ impl TabCore {
                     let checkable = self.page.as_ref().is_some_and(|p| p.doc.is(f, "input"))
                         && matches!(self.input_type(f).as_str(), "checkbox" | "radio");
                     if checkable {
-                        let form = self.form_of(f);
-                        self.request_submit(form, None);
+                        self.implicit_submit(f);
                     } else {
                         self.activate(f, k.mods);
                     }

@@ -224,17 +224,12 @@ impl TabCore {
                     "a" | "area" => self.follow(n, mods),
                     "video" | "audio" => self.media_click(n),
                     "input" if self.input_type(n) == "file" => self.pick_files(n),
-                    "select" => {
-                        self.activate_control(n);
-                        self.js_task(|js| {
-                            js.input(n, None, "insertReplacementText");
-                            js.simple(Some(n), "change", true, false);
-                        });
-                    }
+                    "input" | "select" => self.open_picker(n),
                     _ => {}
                 }
             }
             Action::Submit { form, submitter } => self.submit_form(Some(form), submitter),
+            Action::Invalid(n) => self.report_invalid(n),
             Action::Alert(message) => {
                 if !self.may_show(DialogKind::Alert) {
                     return;

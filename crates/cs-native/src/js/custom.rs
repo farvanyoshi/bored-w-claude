@@ -31,6 +31,8 @@ enum Reaction {
         new: Option<String>,
     },
     Adopted(NodeId, NodeId, NodeId),
+    /// The form owner or the disabled state may be another.
+    Form(NodeId),
 }
 
 #[derive(Default)]
@@ -161,6 +163,24 @@ pub(super) fn removing(vm: &mut Vm, roots: &[NodeId], to: Option<NodeId>) {
                 ce.queue.push(Reaction::Adopted(n, from, to));
             }
         }
+    }
+}
+
+/// The attribute `name` of `n` changed: form-associated elements there or
+/// in that field set look at their form and whether they are disabled.
+pub(super) fn form_attribute(vm: &mut Vm, n: NodeId, name: &str) {
+    if !matches!(name, "form" | "disabled") {
+        return;
+    }
+    let Some((ce, d)) = parts(vm) else { return };
+    if !d.is(n, "fieldset") {
+        if ce.custom.contains_key(&n) {
+            ce.queue.push(Reaction::Form(n));
+        }
+        return;
+    }
+    for c in d.descendants(n).filter(|c| ce.custom.contains_key(c)) {
+        ce.queue.push(Reaction::Form(c));
     }
 }
 
@@ -349,7 +369,7 @@ pub(super) fn n_hold(vm: &mut Vm, c: &Call) -> JsResult {
 
 /// `ceTake()`: the queued reactions, each `[kind, element, ...]`: 0 upgrade
 /// `name`, 1 connected, 2 disconnected, 3 attribute `name, old, new`,
-/// 4 adopted `oldDocument, newDocument`.
+/// 4 adopted `oldDocument, newDocument`, 5 form owner or disabled.
 pub(super) fn n_take(vm: &mut Vm, _c: &Call) -> JsResult {
     let list = std::mem::take(&mut host(vm).custom.queue);
     let mut out = Vec::with_capacity(list.len());
@@ -368,6 +388,7 @@ pub(super) fn n_take(vm: &mut Vm, _c: &Call) -> JsResult {
                 (3.0, node, v)
             }
             Reaction::Adopted(n, a, b) => (4.0, n, vec![wrap(vm, a), wrap(vm, b)]),
+            Reaction::Form(n) => (5.0, n, vec![]),
         };
         let mut v = vec![Value::Num(kind), wrap(vm, n)];
         v.extend(rest);

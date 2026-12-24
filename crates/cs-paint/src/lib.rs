@@ -1932,6 +1932,23 @@ impl<'a, 'c> Painter<'a, 'c> {
                     self.canvas.fill_rounded_rect(inner, [d / 2.0; 4], accent);
                 }
             }
+            Control::List { rows, size } => {
+                let row = cb.h / (*size).max(1) as f32;
+                self.canvas.push_clip(cb.round_out());
+                for (i, (label, on)) in rows.iter().enumerate() {
+                    let top = cb.y + row * i as f32;
+                    let mut ink = color;
+                    if *on {
+                        let back = RectF::new(cb.x, top, cb.w, row);
+                        self.canvas.fill_rect(back, accent);
+                        ink = Color::WHITE;
+                    }
+                    let base = baseline - cb.y + top;
+                    self.canvas
+                        .draw_text(self.o.fonts, label, &spec, cb.x, base, ink);
+                }
+                self.canvas.pop_clip();
+            }
             Control::Select(label) => {
                 self.canvas.push_clip(cb.round_out());
                 self.canvas
