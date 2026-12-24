@@ -15,6 +15,10 @@ Everything is clipped to a stack of clip rects.
 
 - `layer.rs`: a transparent `Layer`, composited with an opacity, a mask and
   a blend mode (`canvas2d::BlendOp`), or swapped in for the pixels under it.
+- `trace.rs`: `Canvas::tracing` draws nothing but sums up what would be
+  drawn, by 32-pixel tile, and `Trace::changes` tells where two frames
+  differ. New drawing code must call `Canvas::note` with everything its
+  pixels depend on, or `Canvas::lose` if it can't.
 - `filter.rs`: the CSS filter functions over a layer. A blur is three box
   passes, on a copy up to 8 times smaller when it is wide, with its
   deviation capped at 100 device px.
