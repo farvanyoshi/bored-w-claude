@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use crate::protocol::Outcome;
 
 /// The areas run by default, one per standard.
-pub const AREAS: [(&str, &str); 4] = [
+pub const AREAS: [(&str, &str); 5] = [
     ("DOM", "dom"),
+    ("Shadow DOM", "shadow-dom"),
     ("Flexbox", "css/css-flexbox"),
     ("Grid", "css/css-grid"),
     ("Fetch", "fetch"),

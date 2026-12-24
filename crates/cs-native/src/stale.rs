@@ -38,14 +38,30 @@ pub(crate) fn add_changes(
                 )
         })
     };
+    // what a host's children look like is up to the slots they are in
+    let slots_of = |p: NodeId, stale: &mut HashSet<NodeId>| {
+        stale.extend(doc.slots_of(p));
+    };
     for c in &changes.list {
         let (n, seen) = match c {
             Change::Child { parent, child } => {
-                (*parent, special(*parent) || !known || stale.contains(child))
+                slots_of(*parent, stale);
+                let parent = doc.shadow_host(*parent).unwrap_or(*parent);
+                (parent, special(parent) || !known || stale.contains(child))
             }
-            Change::Text { parent, .. } => (*parent, shown(*parent) || special(*parent)),
+            Change::Text { parent, .. } => {
+                slots_of(*parent, stale);
+                let parent = doc.shadow_host(*parent).unwrap_or(*parent);
+                (parent, shown(parent) || special(parent))
+            }
+            Change::Shadow(host) => (*host, true),
             Change::Defined(_) => continue,
             Change::Attr { node, name, .. } => {
+                if name == "slot" {
+                    if let Some(host) = doc.parent(*node) {
+                        slots_of(host, stale);
+                    }
+                }
                 let inert = matches!(name.as_str(), "class" | "style" | "id" | "role" | "title")
                     || name.starts_with("data-")
                     || name.starts_with("aria-")

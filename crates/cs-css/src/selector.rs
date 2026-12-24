@@ -16,6 +16,12 @@ pub enum Combinator {
     Child,
     NextSibling,
     SubsequentSibling,
+    /// `::slotted()`: what is left of it matches a slot that the element
+    /// is assigned to.
+    Slot,
+    /// `::part()`: what is left of it matches a shadow host that the
+    /// element is a part of.
+    Part,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +94,11 @@ pub enum PseudoClass {
     Target,
     Lang(String),
     Defined,
+    /// `:host` and `:host(x)`: the host of the sheet's shadow tree.
+    Host(Option<Vec<Selector>>),
+    /// `:host-context(x)`: that host, when it or an element around it
+    /// matches.
+    HostContext(Vec<Selector>),
     /// What constraint validation says of controls, forms and field sets
     /// ([`cs_dom::forms`]).
     Valid,
@@ -110,6 +121,8 @@ pub struct Compound {
     pub classes: Vec<String>,
     pub attrs: Vec<AttrSel>,
     pub pseudos: Vec<PseudoClass>,
+    /// The names in `::part()`.
+    pub parts: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -290,6 +303,8 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
     let mut pending_comb: Option<Combinator> = None;
     let mut spec = (0u32, 0u32, 0u32);
     let mut pseudo_element = None;
+    // after ::slotted() and ::part() the selector can't go on
+    let mut tree_pseudo: Option<Combinator> = None;
     let mut i = 0;
     let push_compound =
         |compounds: &mut Vec<(Compound, Combinator)>, cur: &mut Compound, comb: Combinator| {
@@ -322,7 +337,7 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
         }
         // a simple selector: if a combinator is pending, close the compound
         if let Some(comb) = pending_comb.take() {
-            if cur_empty {
+            if cur_empty || tree_pseudo.is_some() {
                 return None;
             }
             push_compound(&mut compounds, &mut cur, comb_for_cur);
@@ -332,6 +347,14 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
         if pseudo_element.is_some() {
             // only pseudo-classes like :hover may follow a pseudo-element; ignore them
             if !matches!(cv, Cv::Tok(Token::Colon)) {
+                return None;
+            }
+        }
+        // after `::slotted()` only a pseudo-element, after `::part()`
+        // also pseudo-classes
+        if let Some(t) = tree_pseudo {
+            let colon = |c: Option<&Cv>| matches!(c, Some(Cv::Tok(Token::Colon)));
+            if !colon(Some(cv)) || (t == Combinator::Slot && !colon(cvs.get(i + 1))) {
                 return None;
             }
         }
@@ -443,6 +466,7 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                                 "target" => PseudoClass::Target,
                                 "defined" => PseudoClass::Defined,
                                 "scope" => PseudoClass::Scope,
+                                "host" => PseudoClass::Host(None),
                                 "indeterminate" | "autofill" | "playing" | "paused"
                                 | "fullscreen" | "modal" | "popover-open" => PseudoClass::Never,
                                 _ => return None,
@@ -456,8 +480,55 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                     Some(Cv::Func(name, args)) => {
                         let n = name.to_ascii_lowercase();
                         if double {
-                            // ::part(), ::slotted(), ::highlight() ...
-                            return None;
+                            if pseudo_element.is_some() || tree_pseudo.is_some() {
+                                return None;
+                            }
+                            let (comb, next) = match n.as_str() {
+                                "slotted" => {
+                                    let inner: Vec<Cv> =
+                                        args.iter().filter(|c| !c.is_ws()).cloned().collect();
+                                    let mut s = parse_selector(&inner)?;
+                                    // one compound, and no spaces in it
+                                    if s.parts.len() != 1
+                                        || s.pseudo_element.is_some()
+                                        || args.iter().skip_while(|c| c.is_ws()).count()
+                                            != inner.len()
+                                                + args
+                                                    .iter()
+                                                    .rev()
+                                                    .take_while(|c| c.is_ws())
+                                                    .count()
+                                    {
+                                        return None;
+                                    }
+                                    spec = add(spec, s.specificity);
+                                    (Combinator::Slot, s.parts.pop()?.0)
+                                }
+                                "part" => {
+                                    let mut names = Vec::new();
+                                    for a in args.iter().filter(|c| !c.is_ws()) {
+                                        names.push(a.ident()?.to_string());
+                                    }
+                                    if names.is_empty() {
+                                        return None;
+                                    }
+                                    let part = Compound {
+                                        parts: names,
+                                        ..Default::default()
+                                    };
+                                    (Combinator::Part, part)
+                                }
+                                // ::highlight() and others
+                                _ => return None,
+                            };
+                            push_compound(&mut compounds, &mut cur, comb_for_cur);
+                            comb_for_cur = comb;
+                            cur = next;
+                            cur_empty = false;
+                            tree_pseudo = Some(comb);
+                            spec.2 += 1;
+                            i = j + 1;
+                            continue;
                         }
                         let pc = match n.as_str() {
                             "not" => {
@@ -512,7 +583,25 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                                     to_css(args).trim().trim_matches('"').to_ascii_lowercase(),
                                 )
                             }
-                            "dir" | "state" | "host" | "host-context" => {
+                            "host" => {
+                                let list = parse_selector_list(args)?;
+                                if list.len() != 1 || list[0].parts.len() != 1 {
+                                    return None;
+                                }
+                                spec = add(spec, max_spec(&list));
+                                spec.1 += 1;
+                                PseudoClass::Host(Some(list))
+                            }
+                            "host-context" => {
+                                let list = parse_selector_list(args)?;
+                                if list.len() != 1 || list[0].parts.len() != 1 {
+                                    return None;
+                                }
+                                spec = add(spec, max_spec(&list));
+                                spec.1 += 1;
+                                PseudoClass::HostContext(list)
+                            }
+                            "dir" | "state" => {
                                 spec.1 += 1;
                                 PseudoClass::Never
                             }
@@ -622,6 +711,23 @@ pub struct ElementState {
     /// What `:scope` matches: the root of an `@scope` rule, or the element a
     /// script queries from. The document element when unset.
     pub scope: Cell<Option<NodeId>>,
+    /// The host of the shadow tree whose style sheet is being matched.
+    pub host: Cell<Option<NodeId>>,
+}
+
+/// Run `f` as a rule of no shadow tree would: the arguments of `:host()`
+/// are about the host as the tree around it sees it.
+fn outside<T>(st: &ElementState, f: impl FnOnce() -> T) -> T {
+    let host = st.host.replace(None);
+    let out = f();
+    st.host.set(host);
+    out
+}
+
+/// The top of the tree whose style sheet is being matched.
+fn sheet_tree(doc: &Document, st: &ElementState) -> NodeId {
+    let shadow = st.host.get().and_then(|h| doc.shadow_root(h));
+    shadow.unwrap_or(doc.root())
 }
 
 fn prev_element(doc: &Document, n: NodeId) -> Option<NodeId> {
@@ -646,8 +752,66 @@ fn next_element(doc: &Document, n: NodeId) -> Option<NodeId> {
     None
 }
 
-fn parent_element(doc: &Document, n: NodeId) -> Option<NodeId> {
-    doc.parent(n).filter(|&p| doc.is_element(p))
+fn parent_element(doc: &Document, n: NodeId, st: &ElementState) -> Option<NodeId> {
+    let p = doc.parent(n)?;
+    if doc.is_element(p) {
+        // the host has nothing above it in its own shadow tree's sheets
+        return (st.host.get() != Some(n)).then_some(p);
+    }
+    // the top of the shadow tree: `:host` can be its parent
+    st.host.get().filter(|&h| doc.shadow_root(h) == Some(p))
+}
+
+/// The names under which `exportparts` passes `names` on.
+fn exported(exportparts: &str, names: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for map in exportparts.split(',') {
+        let (inner, outer) = match map.split_once(':') {
+            Some((a, b)) => (a.trim(), b.trim()),
+            None => (map.trim(), map.trim()),
+        };
+        if !outer.is_empty() && names.iter().any(|n| n == inner) {
+            out.push(outer.to_string());
+        }
+    }
+    out
+}
+
+/// Match `parts[idx..]` for `el` as a `::part()`: `parts[idx - 1]` named it.
+fn match_part(
+    parts: &[(Compound, Combinator)],
+    idx: usize,
+    doc: &Document,
+    el: NodeId,
+    st: &ElementState,
+) -> bool {
+    let want = &parts[idx - 1].0.parts;
+    let mut names: Vec<String> = doc
+        .attr(el, "part")
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .map(String::from)
+        .collect();
+    let mut tree = doc.containing_shadow_root(el);
+    while let Some(host) = tree.and_then(|t| doc.shadow_host(t)) {
+        if names.is_empty() {
+            break;
+        }
+        // `:host::part()` reaches into the sheet's own tree
+        let own = st.host.get() == Some(host);
+        if (own || doc.tree_root(host) == sheet_tree(doc, st))
+            && want.iter().all(|w| names.contains(w))
+            && match_from(parts, idx, doc, host, st, None)
+        {
+            return true;
+        }
+        if own {
+            break;
+        }
+        names = exported(doc.attr(host, "exportparts").unwrap_or(""), &names);
+        tree = doc.containing_shadow_root(host);
+    }
+    false
 }
 
 fn nth_matches(a: i32, b: i32, index: i32) -> bool {
@@ -710,6 +874,7 @@ fn has_match(
         false
     };
     match lead {
+        Combinator::Slot | Combinator::Part => false,
         Combinator::Descendant | Combinator::Child => doc.children(el).any(try_subtree),
         Combinator::NextSibling | Combinator::SubsequentSibling => {
             let mut cur = next_element(doc, el);
@@ -765,6 +930,8 @@ fn match_from(
             None => true,
             Some((a, Combinator::Descendant)) => doc.ancestors(el).any(|x| x == a),
             Some((a, Combinator::Child)) => doc.parent(el) == Some(a),
+            // never the combinator `:has()` leads with
+            Some((_, Combinator::Slot | Combinator::Part)) => false,
             Some((a, Combinator::NextSibling)) => prev_element(doc, el) == Some(a),
             Some((a, Combinator::SubsequentSibling)) => {
                 let mut cur = prev_element(doc, el);
@@ -779,17 +946,30 @@ fn match_from(
         };
     }
     match comb {
+        Combinator::Slot => {
+            let mut slot = doc.assigned_slot(el);
+            while let Some(s) = slot {
+                if doc.tree_root(s) == sheet_tree(doc, st)
+                    && match_from(parts, idx + 1, doc, s, st, anchor)
+                {
+                    return true;
+                }
+                slot = doc.assigned_slot(s);
+            }
+            false
+        }
+        Combinator::Part => match_part(parts, idx + 1, doc, el, st),
         Combinator::Descendant => {
-            let mut cur = parent_element(doc, el);
+            let mut cur = parent_element(doc, el, st);
             while let Some(p) = cur {
                 if match_from(parts, idx + 1, doc, p, st, anchor) {
                     return true;
                 }
-                cur = parent_element(doc, p);
+                cur = parent_element(doc, p, st);
             }
             false
         }
-        Combinator::Child => parent_element(doc, el)
+        Combinator::Child => parent_element(doc, el, st)
             .map(|p| match_from(parts, idx + 1, doc, p, st, anchor))
             .unwrap_or(false),
         Combinator::NextSibling => prev_element(doc, el)
@@ -832,6 +1012,16 @@ pub(crate) fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &Elem
     let Some(e) = doc.element(el) else {
         return false;
     };
+    // in its own shadow tree's sheets, the host is only `:host`
+    if st.host.get() == Some(el) {
+        let named =
+            c.tag.is_some() || c.id.is_some() || !c.classes.is_empty() || !c.attrs.is_empty();
+        let host =
+            |p: &PseudoClass| matches!(p, PseudoClass::Host(_) | PseudoClass::HostContext(_));
+        if named || !c.pseudos.iter().any(host) {
+            return false;
+        }
+    }
     if let Some(t) = &c.tag {
         let ok = if e.ns == Namespace::Html {
             e.name == *t
@@ -1019,6 +1209,20 @@ pub(crate) fn match_compound(c: &Compound, doc: &Document, el: NodeId, st: &Elem
             }
             PseudoClass::Defined => doc.is_defined(el),
             PseudoClass::Never => false,
+            PseudoClass::Host(list) => {
+                st.host.get() == Some(el)
+                    && list
+                        .as_ref()
+                        .is_none_or(|l| outside(st, || matches_any(l, doc, el, st)))
+            }
+            PseudoClass::HostContext(list) => {
+                st.host.get() == Some(el)
+                    && outside(st, || {
+                        std::iter::once(el)
+                            .chain(doc.composed_ancestors(el))
+                            .any(|n| doc.is_element(n) && matches_any(list, doc, n, st))
+                    })
+            }
         };
         if !ok {
             return false;

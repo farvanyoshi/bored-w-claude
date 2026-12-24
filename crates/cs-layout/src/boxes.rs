@@ -431,7 +431,7 @@ impl<'a> Builder<'a> {
         let reversed = tag == "ol" && self.doc.attr(el, "reversed").is_some();
         let item_count = if reversed {
             self.doc
-                .element_children(el)
+                .flat_element_children(el)
                 .filter(|&c| {
                     self.styles
                         .get(c)
@@ -457,7 +457,7 @@ impl<'a> Builder<'a> {
             }
         };
         let closed = tag == "details" && self.doc.attr(el, "open").is_none();
-        for c in self.doc.children(el) {
+        for c in self.doc.flat_children(el) {
             match &self.doc.node(c).data {
                 // ua.css hides the elements
                 NodeData::Text(_) if closed => {}
@@ -626,8 +626,9 @@ impl<'a> Builder<'a> {
             let at = b.children.iter().position(|c| {
                 matches!(c.kind, BoxKind::Block(_))
                     && !c.is_out_of_flow()
-                    && c.node
-                        .is_some_and(|n| self.doc.is(n, "legend") && self.doc.parent(n) == Some(el))
+                    && c.node.is_some_and(|n| {
+                        self.doc.is(n, "legend") && self.doc.flat_parent(n) == Some(el)
+                    })
             });
             if let Some(i) = at {
                 b.legend = Some(Box::new(b.children.remove(i)));

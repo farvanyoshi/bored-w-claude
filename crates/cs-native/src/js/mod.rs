@@ -33,6 +33,7 @@ mod natives;
 pub(crate) mod net;
 mod ranges;
 mod requests;
+mod shadow;
 mod sockets;
 mod store;
 mod svg_dom;
@@ -88,6 +89,7 @@ const MESSAGING_JS: &str = include_str!("messaging.js");
 const WEBSOCKET_JS: &str = include_str!("websocket.js");
 const EVENTSOURCE_JS: &str = include_str!("eventsource.js");
 const WORKER_JS: &str = include_str!("worker.js");
+const SHADOW_JS: &str = include_str!("shadow.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -264,6 +266,10 @@ pub(crate) struct HostState {
     pub observed: HashMap<NodeId, usize>,
     pub mutations: Vec<(Vec<NodeId>, RawMutation)>,
     pub mutations_lost: bool,
+    /// shadow.js's function that fires `slotchange`, and whether a
+    /// microtask to call it is queued.
+    pub slot_hook: Option<ObjRef>,
+    pub slots_queued: bool,
     /// dom.js's `deliverMutations`, and whether a microtask to call it is
     /// queued: the first record of a batch queues one, as the DOM standard
     /// does, so observers hear before later promise jobs run.
@@ -440,7 +446,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         // dom.js's first line (a comment), so its line numbers stay exact;
         // the lines of the others follow after dom.js's.
         let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{MEDIA_JS}\n{MEDIA_SOURCE_JS}\n{RECORD_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{IDB_JS}\n{FRAMES_JS}\n{ASKING_JS}\n{RANGE_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\nreturn dom; }})()"
+            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{MEDIA_JS}\n{MEDIA_SOURCE_JS}\n{RECORD_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{IDB_JS}\n{FRAMES_JS}\n{ASKING_JS}\n{RANGE_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\n{SHADOW_JS}\nreturn dom; }})()"
         );
         let code = compiled(&source, "dom.js")?;
         *c.borrow_mut() = Some(code.clone());
@@ -519,6 +525,8 @@ impl Js {
             observed: HashMap::new(),
             mutations: Vec::new(),
             mutations_lost: false,
+            slot_hook: None,
+            slots_queued: false,
             deliver_mutations: None,
             mutations_queued: false,
             custom: Default::default(),
