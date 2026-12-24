@@ -13,7 +13,7 @@ cd "$DIR"
 git remote get-url origin >/dev/null 2>&1 ||
     git remote add origin https://github.com/web-platform-tests/wpt
 git sparse-checkout set resources common fonts images interfaces tools docs \
-    css/support css/reference css/fonts dom shadow-dom css/css-flexbox css/css-grid fetch
+    css/support css/reference css/fonts html/resources dom shadow-dom css/css-flexbox css/css-grid fetch
 # the runner overwrites resources/testharnessreport.js
 git checkout -q -- . 2>/dev/null || true
 git cat-file -e "$SHA^{commit}" 2>/dev/null ||
