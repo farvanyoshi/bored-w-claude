@@ -1548,6 +1548,15 @@ fn control_size(ctx: &Ctx, b: &LBox, c: &Control) -> (f32, f32) {
             }
             (w.ceil() + 12.0, lh)
         }
+        Control::List { size, .. } => {
+            let mut w = 0.0f32;
+            if let Some(n) = b.node {
+                for o in ctx.doc.options(n) {
+                    w = w.max(ctx.shape(&fi, &ctx.doc.option_text(o)).width);
+                }
+            }
+            (w.ceil() + 12.0, lh * *size as f32)
+        }
         Control::TextArea(_) => {
             let cols = attr_count(ctx.doc, b.node, "cols", 20.0);
             let rows = attr_count(ctx.doc, b.node, "rows", 2.0);

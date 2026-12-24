@@ -177,6 +177,34 @@ impl LBox {
     }
 }
 
+/// A `<select>` as drawn: the chosen option, or for a list box the options
+/// it has room to show, from the top or far enough down to show the first
+/// that is selected.
+fn select_control(doc: &Document, el: NodeId) -> Control {
+    let chosen = doc.selected_options(el);
+    let multiple = doc.attr(el, "multiple").is_some();
+    let size = match doc.select_size(el) {
+        0 if multiple => 4,
+        n => n.min(1000),
+    };
+    if !multiple && size <= 1 {
+        let label = chosen.first().map(|&o| doc.option_text(o));
+        return Control::Select(label.unwrap_or_default());
+    }
+    let options = doc.options(el);
+    let first = chosen
+        .first()
+        .and_then(|c| options.iter().position(|o| o == c));
+    let from = first.map_or(0, |i| (i + 1).saturating_sub(size));
+    let rows = options.iter().skip(from).take(size);
+    Control::List {
+        rows: rows
+            .map(|&o| (doc.option_text(o), chosen.contains(&o)))
+            .collect(),
+        size,
+    }
+}
+
 /// The size of a canvas's bitmap: its `width` and `height` attributes by
 /// HTML's rules for non-negative integers, 300 by 150 without them.
 pub fn canvas_size(doc: &Document, n: NodeId) -> (u32, u32) {
@@ -700,37 +728,8 @@ impl<'a> Builder<'a> {
                 ));
             }
             "select" => {
-                let opts: Vec<NodeId> = self
-                    .doc
-                    .descendants(el)
-                    .filter(|&n| self.doc.is(n, "option"))
-                    .collect();
-                let sel = self
-                    .doc
-                    .values
-                    .get(&el)
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .and_then(|i| opts.get(i).copied())
-                    .or_else(|| {
-                        opts.iter()
-                            .copied()
-                            .find(|&o| self.doc.attr(o, "selected").is_some())
-                    })
-                    .or_else(|| opts.first().copied());
-                let label = sel
-                    .map(|o| {
-                        self.doc
-                            .text_content(o)
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
-                    .unwrap_or_default();
-                return Some(LBox::new(
-                    BoxKind::Control(Control::Select(label)),
-                    Some(el),
-                    style,
-                ));
+                let control = select_control(self.doc, el);
+                return Some(LBox::new(BoxKind::Control(control), Some(el), style));
             }
             "progress" => {
                 let value = attr("value")

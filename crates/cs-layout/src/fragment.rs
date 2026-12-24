@@ -67,6 +67,12 @@ pub enum Control {
     Checkbox(bool),
     Radio(bool),
     Select(String),
+    /// A `<select>` shown as a list: the rows in view, with whether each is
+    /// selected, and how many rows tall it is.
+    List {
+        rows: Vec<(String, bool)>,
+        size: usize,
+    },
     TextArea(String),
     /// `<progress>`: the fraction done, or `None` when indeterminate.
     Progress(Option<f32>),

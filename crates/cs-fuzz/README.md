@@ -40,6 +40,7 @@ findings as a regression corpus.
 | `text` | Content-Disposition, Content-Type, caching, HSTS and sign-in headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files |
 | `zstd` | Zstandard streams, within the limit |
 | `screen` | page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through |
+| `form` | form fields: values, limits, steps and validity of every input type; cleaning a value twice is cleaning it once, and dates and numbers read back as written |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
 (`layout` 2, `h2` 2, `ws` 2, `js-gc` 3, `svg` 3, `page` 1, `policy` 1, `http` 3, `font` and
