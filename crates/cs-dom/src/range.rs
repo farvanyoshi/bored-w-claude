@@ -170,7 +170,7 @@ impl Document {
 
     /// Is `n` in the document (not in a removed tree or a template)?
     pub fn is_connected(&self, n: NodeId) -> bool {
-        n == ROOT || self.ancestors(n).last() == Some(ROOT)
+        n == ROOT || self.composed_ancestors(n).last() == Some(ROOT)
     }
 
     /// Which point comes first; `None` if they are in different trees.

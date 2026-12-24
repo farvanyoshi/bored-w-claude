@@ -503,6 +503,26 @@ fn updates_match_a_full_pass() {
         "p:first-child::after",
         "x-y:not(:defined)",
         ":root > body > .a",
+        // of use only in the sheets of shadow trees
+        ":host",
+        ":host(.a)",
+        ":host(.b) p",
+        ":host([title]) > .a",
+        ":host-context(.a) p",
+        ":host-context(div)::before",
+        "::slotted(.a)",
+        "::slotted(p):empty",
+        "slot::slotted(*)",
+        ".b slot::slotted(.a)",
+        "::slotted(.b)::after",
+        "slot",
+        "slot > p:first-child",
+        ":host::part(q)",
+        // and of those around them
+        "::part(q)",
+        ".a::part(q)",
+        ".b x-y::part(r)",
+        "::part(q):empty",
     ];
     /// Around some of the rules.
     const AROUND: &[&str] = &[
@@ -544,20 +564,49 @@ fn updates_match_a_full_pass() {
                 <div><div class='a b'><p></p><p class=a>5</div><input disabled><p>6</div>\
                 <table><tr><td>7<td class=a>8</table><svg><g class=b><rect/></g></svg>";
     let (mut updates, mut shortcuts) = (0, 0);
-    for round in 0..600 {
-        let mut css = String::new();
-        for _ in 0..1 + rnd(6) {
-            let s = SELECTORS[rnd(SELECTORS.len())];
-            let rule = format!("{s}{{{}}}", DECLS[rnd(DECLS.len())]);
-            css += &match rnd(3) {
-                0 => {
-                    let a = AROUND[rnd(AROUND.len())];
-                    let ends = "}".repeat(1 + a.matches('{').count());
-                    format!("{a} {{ {rule} {ends}")
-                }
-                _ => rule,
-            };
-        }
+    let shadowed = "<div class=a id=x><template shadowrootmode=open><p class=b>\
+        <slot></slot></p><slot name=s class=a><i>f</i></slot><x-y part=q><template \
+        shadowrootmode=open><b part=q class=a>1</b><slot></slot></template><slot></slot>\
+        </x-y></template><p>1<p class=b title=t slot=s>2<ul><li>3<li class=b><p>4</ul></div>\
+        <x-y exportparts='q: r'><template shadowrootmode=closed><div part=q><slot>\
+        <p class=a></p></slot></div><span part='q r'></span></template></x-y>\
+        <div><div class='a b'><p></p><p class=a>5</div><input disabled><p>6</div>";
+    for round in 0..1600 {
+        // the last thousand rounds have shadow trees
+        let shadows = round >= 600;
+        let html = if shadows { shadowed } else { html };
+        let selectors = if shadows { SELECTORS.len() } else { 34 };
+        let mut sheet = |most: usize| {
+            let mut css = String::new();
+            for _ in 0..1 + rnd(most) {
+                let s = SELECTORS[rnd(selectors)];
+                let rule = format!("{s}{{{}}}", DECLS[rnd(DECLS.len())]);
+                css += &match rnd(3) {
+                    0 => {
+                        let a = AROUND[rnd(AROUND.len())];
+                        let ends = "}".repeat(1 + a.matches('{').count());
+                        format!("{a} {{ {rule} {ends}")
+                    }
+                    _ => rule,
+                };
+            }
+            css
+        };
+        let css = sheet(6);
+        let parts = [sheet(8), sheet(8), sheet(8)];
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|css| Arc::new(ShadowSheet::new(css, &|u| u.into())))
+            .collect();
+        // which of them each shadow root has
+        let style_shadows = |c: &mut Cascade, doc: &Document| {
+            for (root, _) in doc.shadow_roots() {
+                let host = doc.shadow_host(root).unwrap().0 as usize;
+                let first = parts[host % parts.len()].clone();
+                let more = parts[host / 3 % parts.len()].clone();
+                c.set_shadow_sheets(root, vec![first, more]);
+            }
+        };
         let mut doc = cs_html::parse_document(html, false);
         doc.quirks = rnd(2) == 0;
         let mut c = Cascade::new();
@@ -565,6 +614,7 @@ fn updates_match_a_full_pass() {
         let size = |i: u32| ((i * 97 % 500) as f32, (i * 61 % 400) as f32);
         let sizes: HashMap<_, _> = (0..500).map(|i| (NodeId(i), size(i))).collect();
         c.set_container_sizes(sizes.clone());
+        style_shadows(&mut c, &doc);
         let mut map = c.compute(&doc, &ctx, &state);
         doc.take_changes();
         for _ in 0..8 {
@@ -578,7 +628,24 @@ fn updates_match_a_full_pass() {
                     .collect();
                 let n = elements[rnd(elements.len())];
                 let to = elements[rnd(elements.len())];
-                match rnd(12) {
+                let inside: Vec<NodeId> = doc
+                    .shadow_including_descendants(cs_dom::ROOT)
+                    .collect();
+                match rnd(if shadows { 17 } else { 12 }) {
+                    12 => doc.set_attr(n, "slot", ["", "s", "t"][rnd(3)]),
+                    13 => doc.set_attr(n, "name", ["", "s"][rnd(2)]),
+                    14 => doc.set_attr(n, "part", ["q", "r", "q r", ""][rnd(4)]),
+                    15 => doc.set_attr(n, "exportparts", ["q", "q: r", "r: q", ""][rnd(4)]),
+                    16 if inside.contains(&n) && doc.may_host_shadow(n) => {
+                        if let Some(root) = doc.attach_shadow(n, Default::default()) {
+                            let slot = doc.create_element(
+                                "slot",
+                                cs_dom::Namespace::Html,
+                                vec![],
+                            );
+                            doc.append_child(root, slot);
+                        }
+                    }
                     0 | 1 => doc.set_attr(n, "class", ["a", "b", "a b", "c", "", "A"][rnd(6)]),
                     2 => doc.set_attr(n, "id", ["x", "y"][rnd(2)]),
                     3 => doc.set_attr(
@@ -594,7 +661,13 @@ fn updates_match_a_full_pass() {
                         doc.insert_before(to, n, before);
                     }
                     9 => {
-                        let e = doc.create_element(TAGS[rnd(8)], cs_dom::Namespace::Html, vec![]);
+                        let name = if shadows && rnd(3) == 0 {
+                            "slot"
+                        } else {
+                            TAGS[rnd(8)]
+                        };
+                        let e = doc.create_element(name, cs_dom::Namespace::Html, vec![]);
+                        let to = doc.shadow_root(to).filter(|_| rnd(2) == 0).unwrap_or(to);
                         doc.insert_before(to, e, None);
                     }
                     10 => doc.set_text_content(n, ["", "t"][rnd(2)]),
@@ -605,6 +678,8 @@ fn updates_match_a_full_pass() {
             let mut fresh = Cascade::new();
             fresh.add_author_sheet(&css, &|u| u.into(), &ctx);
             fresh.set_container_sizes(sizes.clone());
+            style_shadows(&mut fresh, &doc);
+            style_shadows(&mut c, &doc);
             let mut want = fresh.compute(&doc, &ctx, &state);
             updates += 1;
             let Ok(u) = c.update(&doc, &ctx, &state, &mut map, &changes) else {
@@ -632,7 +707,14 @@ fn updates_match_a_full_pass() {
                 if boxed(&old) != boxed(&want) {
                     moved = true;
                     // a node that went is only known by its top
-                    let known = doc.ancestors(n).chain([n]).any(|n| u.changed.contains(&n));
+                    // above it, as it is rendered or as it is in its trees
+                    let mut above = vec![n];
+                    let mut known = false;
+                    while let Some(n) = above.pop() {
+                        known |= u.changed.contains(&n);
+                        above.extend(doc.composed_parent(n));
+                        above.extend(doc.assigned_slot(n));
+                    }
                     assert!(known, "{}", info());
                 }
             }
@@ -643,4 +725,51 @@ fn updates_match_a_full_pass() {
         }
     }
     assert!(shortcuts * 2 > updates, "{shortcuts} of {updates}");
+}
+
+#[test]
+fn shadow_trees_are_scoped() {
+    let doc = cs_html::parse_document(
+        "<style>p { color: red } x-a { color: red; margin-left: 1px } \
+         x-a::part(q) { color: lime } x-a > p { font-weight: bold }</style>\
+         <x-a class=on><template shadowrootmode=open>\
+         <p id=inner>in</p><p part=q id=part>part</p><div><slot></slot></div></template>\
+         <p id=light>light</p></x-a><p id=out>out</p>",
+        false,
+    );
+    let ctx = MediaContext::default();
+    let mut c = Cascade::new();
+    for st in doc.elements_by_tag(cs_dom::ROOT, "style") {
+        c.add_author_sheet(&doc.text_content(st), &|u| u.into(), &ctx);
+    }
+    let body = doc.body().unwrap();
+    let host = doc.element_children(body).next().unwrap();
+    let root = doc.shadow_root(host).unwrap();
+    let shadow = "p { color: blue } .nothing p { color: red } \
+        :host { color: blue; margin-left: 2px; margin-top: 3px } \
+        :host(.on) { margin-top: 4px } :host(.off) { margin-top: 5px } \
+        div { color: lime } ::slotted(p) { font-style: italic; color: blue } \
+        #part { color: red }";
+    c.set_shadow_sheets(root, vec![Arc::new(ShadowSheet::new(shadow, &|u| u.into()))]);
+    let m = c.compute(&doc, &ctx, &ElementState::default());
+    let id = |id: &str| {
+        let n = doc
+            .shadow_including_descendants(cs_dom::ROOT)
+            .find(|&n| doc.attr(n, "id") == Some(id));
+        &**m.get(n.unwrap()).unwrap()
+    };
+    // each tree has its own rules
+    assert_eq!((id("inner").color, id("out").color), (BLUE, RED));
+    // the tree around wins over `:host`, `::part()` over the tree's own
+    let h = m.get(host).unwrap();
+    let px = |v| LpAuto::Lp(crate::values::Lp::Px(v));
+    // (top, right, bottom, left)
+    assert_eq!((h.color, &h.margin[3]), (RED, &px(1.0)));
+    assert_eq!(h.margin[0], px(4.0));
+    assert_eq!(id("part").color, LIME);
+    // a slotted element matches the document's selectors by where it is in
+    // the document, and inherits from its slot's ancestors
+    let light = id("light");
+    assert_eq!((light.color, light.italic), (RED, true));
+    assert_eq!(light.font_weight, 700);
 }

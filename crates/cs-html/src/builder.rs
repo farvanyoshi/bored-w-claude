@@ -3,7 +3,7 @@
 //! parenting and reconstruction of active formatting elements. It never
 //! fails: any input produces a tree.
 
-use cs_dom::{Attr, Document, Namespace, NodeId, ROOT};
+use cs_dom::{Attr, Document, Namespace, NodeId, ShadowInit, ROOT};
 
 use crate::doctype;
 use crate::tokenizer::{RawKind, Token, Tokenizer};
@@ -268,6 +268,11 @@ pub struct Parser {
     /// Where the next `document.write` goes while a script runs (after
     /// the previous write, so several writes keep their order).
     write_point: Option<usize>,
+    /// `<template shadowrootmode>` makes a shadow root (documents do,
+    /// `innerHTML` and `DOMParser` don't).
+    pub declarative_shadows: bool,
+    /// Those templates and the roots their content goes to.
+    shadow_templates: Vec<(NodeId, NodeId)>,
 }
 
 impl Parser {
@@ -291,6 +296,8 @@ impl Parser {
             mode_raw: false,
             head_pushed: false,
             write_point: None,
+            declarative_shadows: true,
+            shadow_templates: Vec::new(),
         }
     }
 
@@ -441,7 +448,8 @@ impl Parser {
             }
         }
         // the contents of a template are not its children
-        if let Some(c) = doc.template_content(cur) {
+        let shadow = self.shadow_templates.iter().find(|t| t.0 == cur);
+        if let Some(c) = shadow.map(|t| t.1).or_else(|| doc.template_content(cur)) {
             return (c, None);
         }
         (cur, None)
@@ -505,6 +513,41 @@ impl Parser {
         doc.insert_before(parent, el, before);
         self.open.push(el);
         el
+    }
+
+    /// A `<template shadowrootmode>` in an element that can have a shadow
+    /// root: the template stays out of the tree and its content goes there.
+    fn declarative_shadow(&mut self, doc: &mut Document, attrs: &[Attr]) -> bool {
+        let value = |name: &str| attrs.iter().find(|a| a.name == name).map(|a| &*a.value);
+        let has = |name| value(name).is_some();
+        let mode = value("shadowrootmode").map(str::to_ascii_lowercase);
+        let open = match mode.as_deref() {
+            Some("open") => true,
+            Some("closed") => false,
+            _ => return false,
+        };
+        // the current node; not the `<html>` element at the bottom
+        let Some(&host) = self.open.last().filter(|_| self.open.len() > 1) else {
+            return false;
+        };
+        if !self.declarative_shadows || !doc.may_host_shadow(host) {
+            return false;
+        }
+        let init = ShadowInit {
+            open,
+            delegates_focus: has("shadowrootdelegatesfocus"),
+            manual: false,
+            clonable: has("shadowrootclonable"),
+            serializable: has("shadowrootserializable"),
+            declarative: true,
+        };
+        let Some(root) = doc.attach_shadow(host, init) else {
+            return false;
+        };
+        let t = doc.create_element("template", Namespace::Html, attrs.to_vec());
+        self.shadow_templates.push((t, root));
+        self.open.push(t);
+        true
     }
 
     fn insert_void(&mut self, doc: &mut Document, name: &str, attrs: Vec<Attr>) -> NodeId {
@@ -1042,7 +1085,9 @@ impl Parser {
                     self.insert_element(doc, "noscript", attrs, Namespace::Html);
                 }
                 "template" => {
-                    self.insert_element(doc, "template", attrs, Namespace::Html);
+                    if !self.declarative_shadow(doc, &attrs) {
+                        self.insert_element(doc, "template", attrs, Namespace::Html);
+                    }
                     self.formatting.push(None);
                     self.tmpl_modes.push(Mode::InTemplate);
                     self.mode = Mode::InTemplate;
@@ -1813,6 +1858,7 @@ impl Parser {
     ) -> Vec<NodeId> {
         let holder = doc.create_element("html", Namespace::Html, Vec::new());
         let mut p = Parser::new(html, scripting);
+        p.declarative_shadows = false;
         p.open.push(holder);
         p.context = Some(context);
         p.head = Some(holder);

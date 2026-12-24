@@ -803,7 +803,7 @@ fn n_create_document(vm: &mut Vm, _c: &Call) -> JsResult {
 fn n_parse_document(vm: &mut Vm, c: &Call) -> JsResult {
     let html = arg_str(vm, c, 0)?;
     markup_fits(vm, &html)?;
-    let parsed = cs_html::parse_document(&html, false);
+    let parsed = cs_html::parse_inert_document(&html);
     let root = doc(vm).import(&parsed, ROOT);
     mark_scripts(vm, &[root]);
     Ok(wrap(vm, root))

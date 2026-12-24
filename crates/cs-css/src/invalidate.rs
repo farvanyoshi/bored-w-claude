@@ -17,7 +17,7 @@ const ALL: u8 = 4;
 
 /// The parts of the rules' selectors that matter to elements other than the
 /// one that has them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Features {
     /// By class, id, attribute or `:pseudo-class`: how far it reaches.
     reach: HashMap<u32, u8>,
@@ -34,6 +34,21 @@ pub(crate) struct Features {
 }
 
 impl Features {
+    /// Also see what the rules behind `other` see.
+    pub fn merge(&mut self, other: &Features) {
+        for (&k, &v) in &other.reach {
+            *self.reach.entry(k).or_default() |= v;
+        }
+        self.places |= other.places;
+        for c in &other.place_above {
+            if !self.place_above.contains(c) {
+                self.place_above.push(c.clone());
+            }
+        }
+        self.has.extend(&other.has);
+        self.has_any |= other.has_any;
+    }
+
     pub fn add(&mut self, s: &Selector) {
         self.selector(s, 0, false);
     }
@@ -114,6 +129,16 @@ impl Features {
                     }
                     &[]
                 }
+                PseudoClass::Host(Some(l)) => {
+                    l.iter().for_each(|s| self.selector(s, reach, true));
+                    &[]
+                }
+                PseudoClass::HostContext(l) => {
+                    // about elements around the host, so around all in it
+                    l.iter()
+                        .for_each(|s| self.selector(s, reach | DESCENDANTS, true));
+                    &[]
+                }
                 PseudoClass::Empty => {
                     self.reaches(':', "empty", reach);
                     &[]
@@ -182,6 +207,18 @@ impl Features {
                 Change::Attr { node, name, old } => {
                     let n = *node;
                     let Some(e) = doc.element(n) else { continue };
+                    if doc.has_shadows() {
+                        // what is slotted where, and what is which part
+                        match name.as_str() {
+                            "slot" => out.reslot(doc, doc.parent(n)),
+                            "name" if e.name == "slot" => {
+                                let root = doc.containing_shadow_root(n);
+                                out.reslot(doc, root.and_then(|r| doc.shadow_host(r)));
+                            }
+                            "part" | "exportparts" => out.mark(doc, n, DESCENDANTS)?,
+                            _ => {}
+                        }
+                    }
                     let mut reach = 0;
                     match name.as_str() {
                         "class" => {
@@ -207,13 +244,17 @@ impl Features {
                 }
                 Change::Defined(n) => out.mark(doc, *n, self.reach(':', "defined"))?,
                 Change::Text { parent, empties } => {
+                    out.slots(doc, *parent);
                     let empties = *empties && self.sees_empty();
                     // a hint for `<mi>` looks at its text
                     if empties || doc.tag(*parent) == Some("mi") {
                         out.mark(doc, *parent, self.reach(':', "empty"))?;
                     }
                 }
+                Change::Shadow(host) => out.reslot(doc, Some(*host)),
                 Change::Child { parent, child } => {
+                    // a slot's fallback shows or hides
+                    out.slots(doc, *parent);
                     if *parent == ROOT {
                         return Err("a new root");
                     }
@@ -229,13 +270,13 @@ impl Features {
                         return Err(":has() and new elements");
                     }
                     out.moved.push(*child);
-                    if connected(doc, *child) {
+                    if doc.is_connected(*child) {
                         out.deep.insert(*child);
                     }
                     if self.sees_empty() {
                         out.mark(doc, *parent, self.reach(':', "empty"))?;
                     }
-                    if self.places && connected(doc, *parent) {
+                    if self.places && doc.is_connected(*parent) {
                         parents.insert(*parent);
                     }
                 }
@@ -252,7 +293,7 @@ impl Features {
             }
         }
         for n in out.own.iter().chain(&out.deep) {
-            for a in doc.ancestors(*n) {
+            for a in doc.flat_ancestors(*n) {
                 if !out.above.insert(a) {
                     break;
                 }
@@ -276,26 +317,48 @@ pub(crate) struct Stale {
 }
 
 impl Stale {
+    /// The slots of `host`'s shadow tree may show other nodes now.
+    fn reslot(&mut self, doc: &Document, host: Option<NodeId>) {
+        if let Some(h) = host.filter(|&h| doc.shadow_root(h).is_some() && doc.is_connected(h)) {
+            // some of what had a style may not be rendered any more
+            self.moved.push(h);
+            self.deep.insert(h);
+        }
+    }
+
+    /// The children of `parent` changed: if it is a shadow host, look into
+    /// its slots for elements that have no style yet.
+    fn slots(&mut self, doc: &Document, parent: NodeId) {
+        for &slot in doc.slots_of(parent) {
+            if !doc.assigned_nodes(slot).is_empty() {
+                // the fallback is not rendered
+                self.moved.extend(doc.children(slot));
+            }
+            for a in std::iter::once(slot).chain(doc.flat_ancestors(slot)) {
+                if !self.above.insert(a) {
+                    break;
+                }
+            }
+        }
+    }
+
     /// `n` changed, which reaches so far.
     fn mark(&mut self, doc: &Document, n: NodeId, reach: u8) -> Result<(), &'static str> {
         if reach & ALL != 0 {
             return Err(":has() and a changed attribute");
         }
-        if !connected(doc, n) {
+        if !doc.is_connected(n) {
             return Ok(());
         }
         match doc.parent(n) {
             Some(ROOT) if reach & SIBLINGS != 0 => return Err("siblings of the root"),
-            Some(p) if reach & SIBLINGS != 0 => self.deep.insert(p),
+            // the walk goes by the host, not by its shadow root
+            Some(p) if reach & SIBLINGS != 0 => self.deep.insert(doc.shadow_host(p).unwrap_or(p)),
             _ if reach & DESCENDANTS != 0 => self.deep.insert(n),
             _ => self.own.insert(n),
         };
         Ok(())
     }
-}
-
-pub(crate) fn connected(doc: &Document, n: NodeId) -> bool {
-    n == ROOT || doc.ancestors(n).any(|a| a == ROOT)
 }
 
 fn is_sibling(c: Combinator) -> bool {

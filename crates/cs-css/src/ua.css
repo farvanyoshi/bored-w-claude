@@ -90,3 +90,5 @@ math[display=block i] { display: block math; }
 mi, mn, mo, ms, mtext, mspace, mrow, mfrac, msqrt, mroot, msup, msub, msubsup, munder, mover, munderover, mmultiscripts, mstyle, mpadded, mphantom, merror, menclose, mtable, mtr, mtd, mlabeledtr, maction, semantics { display: block math; }
 mtd { padding: 0.5ex 0.4em; }
 math annotation, math annotation-xml { display: none; }
+
+slot { display: contents }
