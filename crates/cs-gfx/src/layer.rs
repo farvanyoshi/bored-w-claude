@@ -72,7 +72,10 @@ pub fn rounded_mask(area: Rect, r: RectF, rx: [f32; 4], ry: [f32; 4]) -> Mask {
 impl Canvas<'_> {
     /// A layer holding a copy of the canvas's pixels under `r` (inside the
     /// clip): the backdrop of a `backdrop-filter`.
-    pub fn snapshot(&self, r: Rect) -> Option<Layer> {
+    pub fn snapshot(&mut self, r: Rect) -> Option<Layer> {
+        if self.lose() {
+            return None;
+        }
         let mut l = Layer::new(r.intersect(&self.clip()))?;
         let stride = self.frame.width as usize * 4;
         let w = l.rect.w as usize * 4;
@@ -103,9 +106,23 @@ impl Canvas<'_> {
         if op == BlendOp::SourceOver {
             return self.composite(layer, opacity, mask);
         }
+        if self.note_layer(layer, opacity, mask, op as u64 + 1) {
+            return;
+        }
         self.weigh(layer, opacity, mask, |s, d, w| {
             op.apply(s.map(|c| mul(c, w)), d)
         });
+    }
+
+    /// Compositing `layer` some way on a canvas that traces.
+    fn note_layer(&mut self, layer: &Layer, opacity: f32, mask: Option<&Mask>, way: u64) -> bool {
+        self.note(layer.rect, |k| {
+            k.n(23).n(way).f(&[opacity]).bytes(&layer.frame.pixels);
+            if let Some(m) = mask {
+                k.n((m.rect.x as u64) << 32 | m.rect.y as u32 as u64);
+                k.n(m.rect.w as u64).bytes(&m.cov);
+            }
+        })
     }
 
     /// Set each pixel under `layer` to `f(layer, canvas, weight)`, the
@@ -122,7 +139,7 @@ impl Canvas<'_> {
         if let Some(m) = mask {
             area = area.intersect(&m.rect);
         }
-        if area.is_empty() || k == 0 {
+        if area.is_empty() || k == 0 || self.lose() {
             return;
         }
         let stride = self.frame.width as usize * 4;
@@ -149,7 +166,7 @@ impl Canvas<'_> {
     /// alpha as [`Canvas::fill_path`] does.
     pub fn composite(&mut self, layer: &Layer, opacity: f32, mask: Option<&Mask>) {
         let k = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
-        if k == 0 {
+        if k == 0 || self.note_layer(layer, opacity, mask, 0) {
             return;
         }
         let mut area = layer.rect.intersect(&self.clip());

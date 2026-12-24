@@ -27,6 +27,7 @@ pub fn glyph(g: &GlyphBitmap, text: [u8; 3]) -> Option<Arc<Raster>> {
         height: g.height,
         rgba: px.flat_map(unpremul).collect(),
         svg: None,
+        id: Default::default(),
     }))
 }
 
@@ -284,6 +285,7 @@ mod tests {
             height: h,
             rgba: rgba.to_vec(),
             svg: None,
+            id: Default::default(),
         }
     }
 
