@@ -2,8 +2,9 @@
 //! composed or taken apart into what the font has glyphs for. This is
 //! HarfBuzz's way, since fonts are tested with it.
 
+use crate::syllable::sort_by_place;
 use crate::ttf::Font;
-use crate::unicode::{compose, decompose, is_mark, mark_order};
+use crate::unicode::{self, is_mark, mark_order};
 
 /// Longer runs of marks stay as they are: sorting them takes too long.
 const MAX_MARKS: usize = 32;
@@ -18,7 +19,8 @@ pub(crate) fn normalize(
     font: &Font,
     text: &[Char],
     apart: bool,
-    may_compose: impl Fn(char, char) -> bool,
+    decompose: &dyn Fn(char) -> Option<(char, Option<char>)>,
+    compose: &dyn Fn(char, char) -> Option<char>,
 ) -> Option<Vec<Char>> {
     let plain = |t: &Char| t.1 < '\u{300}' || !is_mark(t.1);
     if !apart && text.iter().all(|t| t.2 != 0 && plain(t)) {
@@ -29,9 +31,10 @@ pub(crate) fn normalize(
     for (i, t) in text.iter().enumerate() {
         // a letter that marks follow is taken apart, to be put together
         // with them
-        let alone = !apart && plain(t) && text.get(i + 1).is_none_or(plain);
-        any_marks |= !alone;
-        if alone && t.2 != 0 || !take_apart(font, t.0, t.1, alone, &mut out) {
+        let simple = (i == 0 || plain(t)) && text.get(i + 1).is_none_or(plain);
+        any_marks |= !simple;
+        let alone = simple && !apart;
+        if alone && t.2 != 0 || !take_apart(font, t.0, t.1, alone, decompose, &mut out) {
             let gid = match t {
                 // a hyphen that does not break
                 (_, '\u{2011}', 0) => font.glyph_index('\u{2010}'),
@@ -45,9 +48,11 @@ pub(crate) fn normalize(
     }
     let mut i = 0;
     while i < out.len() {
-        let n = out[i..].iter().take_while(|t| mark_order(t.1) != 0).count();
+        // (text that runs the wrong way can put a mark after another letter)
+        let sorts = |t: &&Char| t.0 == out[i].0 && mark_order(t.1) != 0;
+        let n = out[i..].iter().take_while(sorts).count();
         if (2..=MAX_MARKS).contains(&n) {
-            out[i..i + n].sort_by_key(|t| mark_order(t.1));
+            sort_by_place(&mut out[i..i + n], |t| mark_order(t.1));
         }
         i += n.max(1);
     }
@@ -55,12 +60,9 @@ pub(crate) fn normalize(
     let mut starter = 0;
     for i in 0..out.len() {
         let t = out[i];
-        if len > 0 && is_mark(t.1) {
+        if len > 0 && is_mark(t.1) && t.0 == out[starter].0 {
             let next = len - 1 == starter || mark_order(out[len - 1].1) < mark_order(t.1);
-            let whole = Some(starter)
-                .filter(|&s| next && may_compose(out[s].1, t.1))
-                .and_then(|s| compose(out[s].1, t.1));
-            if let Some(c) = whole {
+            if let Some(c) = compose(out[starter].1, t.1).filter(|_| next) {
                 let gid = font.glyph_index(c);
                 if gid != 0 {
                     (out[starter].1, out[starter].2) = (c, gid);
@@ -80,7 +82,14 @@ pub(crate) fn normalize(
 
 /// Add the parts of `c`, if the font has them: as few as will do with
 /// `shortest`.
-fn take_apart(font: &Font, at: u32, c: char, shortest: bool, out: &mut Vec<Char>) -> bool {
+fn take_apart(
+    font: &Font,
+    at: u32,
+    c: char,
+    shortest: bool,
+    decompose: &dyn Fn(char) -> Option<(char, Option<char>)>,
+    out: &mut Vec<Char>,
+) -> bool {
     let Some((a, b)) = decompose(c) else {
         return false;
     };
@@ -89,7 +98,7 @@ fn take_apart(font: &Font, at: u32, c: char, shortest: bool, out: &mut Vec<Char>
         return false;
     }
     let gid = font.glyph_index(a);
-    if !(shortest && gid != 0) && take_apart(font, at, a, shortest, out) {
+    if !(shortest && gid != 0) && take_apart(font, at, a, shortest, decompose, out) {
         out.extend(b);
         return true;
     }
@@ -102,5 +111,5 @@ fn take_apart(font: &Font, at: u32, c: char, shortest: bool, out: &mut Vec<Char>
 
 /// Does the font have what `c` is made of?
 pub(crate) fn has_parts(font: &Font, c: char) -> bool {
-    c >= '\u{C0}' && take_apart(font, 0, c, true, &mut Vec::new())
+    c >= '\u{C0}' && take_apart(font, 0, c, true, &unicode::decompose, &mut Vec::new())
 }

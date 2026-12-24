@@ -20,11 +20,14 @@ mod bytes;
 mod cff;
 pub mod color;
 pub mod db;
+mod indic;
 pub mod linebreak;
 mod normalize;
 mod otl;
 pub mod raster;
 mod shape;
+mod southeast;
+mod syllable;
 pub mod ttf;
 mod ucd;
 mod unicode;
@@ -36,6 +39,7 @@ pub use web::{WebFace, WebState};
 
 pub use db::{FaceInfo, FontDb, GlyphBitmap, Synthesis, GLYPH_CACHE_BYTES, MAX_GLYPH_PIXELS};
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use unicode::Presentation;
@@ -87,6 +91,18 @@ pub struct ShapedRun {
     pub width: f32,
     /// It all runs from right to left.
     pub rtl: bool,
+    /// Parts in other fonts than the first one asked for.
+    pub others: Vec<OtherFont>,
+}
+
+/// A part of a text in a font that makes its line higher.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OtherFont {
+    /// Bytes of the text.
+    pub range: Range<usize>,
+    /// The part of the line above and below the baseline.
+    pub above: f32,
+    pub below: f32,
 }
 
 impl ShapedRun {
@@ -146,6 +162,8 @@ struct Item {
     script: unicode::Script,
     rtl: bool,
     text: Vec<(u32, char, u16)>,
+    /// The face of the first font.
+    primary: usize,
 }
 
 impl Item {
@@ -158,6 +176,19 @@ impl Item {
         } else {
             0.0
         };
+        let clusters = self.text.first().zip(self.text.last());
+        if let Some((a, b)) = clusters.filter(|_| self.pick.face != self.primary) {
+            // whole pixels, like Chromium
+            let ascent = (font.ascender as f32 * scale).round();
+            let descent = (-(font.descender as f32) * scale).round();
+            let gap = (font.line_gap as f32 * scale).round();
+            let above = ascent + (gap / 2.0).floor();
+            run.others.push(OtherFont {
+                range: a.0 as usize..b.0 as usize + 1,
+                above,
+                below: ascent + descent + gap - above,
+            });
+        }
         let mut rest = &self.text[..];
         while !rest.is_empty() {
             let mut n = rest.len().min(shape::MAX_PART);
@@ -305,6 +336,9 @@ impl FontDb {
             for g in &mut run.glyphs {
                 g.cluster += from;
             }
+            for o in &mut run.others {
+                o.range = o.range.start + from..o.range.end + from;
+            }
             runs.push(run);
         }
         let levels: Vec<u8> = starts.iter().map(|s| s.1).collect();
@@ -315,7 +349,10 @@ impl FontDb {
             }
             line.width += runs[i].width;
         }
-        line.glyphs = runs.into_iter().flat_map(|r| r.glyphs).collect();
+        for run in runs {
+            line.glyphs.extend(run.glyphs);
+            line.others.extend(run.others);
+        }
         line
     }
 
@@ -368,6 +405,7 @@ impl FontDb {
         };
         let mut item = Item {
             pick: primary.clone(),
+            primary: primary.face,
             script: unicode::COMMON,
             rtl,
             text: Vec::with_capacity(text.len().min(shape::MAX_PART)),
@@ -404,7 +442,31 @@ impl FontDb {
                 };
                 let pick = other.as_ref().unwrap_or(&primary);
                 if (pick.face, pick.synth) != (item.pick.face, item.pick.synth) {
+                    // the letter goes with its mark, if the font has both
+                    let n = item
+                        .text
+                        .iter()
+                        .rev()
+                        .take_while(|t| t.0 == cluster)
+                        .count();
+                    let mut letter = item.text.split_off(item.text.len() - n);
+                    for t in &mut letter {
+                        t.2 = pick.font.glyph_index(t.1);
+                    }
+                    if letter
+                        .iter()
+                        .any(|t| t.2 == 0 && !unicode::is_ignorable(t.1))
+                    {
+                        for t in &mut letter {
+                            t.2 = item.pick.font.glyph_index(t.1);
+                        }
+                        item.text.append(&mut letter);
+                    }
+                    let script = item.script;
                     item.flush(spec, &mut run);
+                    if !letter.is_empty() {
+                        (item.text, item.script) = (letter, script);
+                    }
                     item.pick = pick.clone();
                     gid = pick.font.glyph_index(c);
                 }

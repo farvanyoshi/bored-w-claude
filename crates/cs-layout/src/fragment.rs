@@ -495,6 +495,11 @@ impl Fragment {
         if self.clip && !self.padding_box().contains(px, py) && !self.rect.contains(px, py) {
             return None;
         }
+        let at = (px - self.rect.x, py - self.rect.y);
+        let placed = !matches!(self.kind, FragKind::Placeholder(_));
+        if placed && self.style.clipped_away(at, (self.rect.w, self.rect.h)) {
+            return None;
+        }
         // positioned children paint on top: test them first, then the rest, in reverse order
         for pass in [true, false] {
             for c in self.children.iter().rev() {

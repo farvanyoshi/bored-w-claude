@@ -2,11 +2,11 @@
 
 use crate::ucd;
 
-/// The value of `c` in a table of sorted ranges (0: not listed).
-pub(crate) fn look_up(table: &[(u32, u32, u8)], c: char) -> u8 {
-    let c = c as u32;
-    let i = table.partition_point(|r| r.1 < c);
-    table.get(i).filter(|r| r.0 <= c).map_or(0, |r| r.2)
+/// The value of `c` in a table of where runs of characters start, with their
+/// value in the low byte (0: not listed).
+pub(crate) fn look_up(table: &[u32], c: char) -> u8 {
+    let i = table.partition_point(|&r| r >> 8 <= c as u32);
+    i.checked_sub(1).map_or(0, |i| table[i] as u8)
 }
 
 /// A script, as an index into [`ucd::SCRIPTS`].
@@ -45,8 +45,9 @@ pub(crate) fn mark_order(c: char) -> u8 {
         // Arabic: shadda first
         (_, n @ 27..=32) => n + 1,
         (_, 33) => 27,
-        // Telugu length marks, Thai sara u
-        (_, 84 | 91) => 0,
+        // Telugu length marks (before the halant), Thai sara u
+        (_, 84) => 4,
+        (_, 91) => 5,
         (_, 103) => 3,
         (_, 130) => 132,
         (_, 132) => 131,
