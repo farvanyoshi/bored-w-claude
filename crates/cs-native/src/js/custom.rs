@@ -129,7 +129,10 @@ pub(super) fn inserted(vm: &mut Vm, roots: &[NodeId]) {
         return;
     };
     let upgrade = owner(d, first) == ROOT;
-    for n in roots.iter().flat_map(|&r| d.shadow_including_descendants(r)) {
+    for n in roots
+        .iter()
+        .flat_map(|&r| d.shadow_including_descendants(r))
+    {
         if ce.custom.contains_key(&n) {
             ce.queue.push(Reaction::Connected(n));
         } else if upgrade {
@@ -153,7 +156,10 @@ pub(super) fn removing(vm: &mut Vm, roots: &[NodeId], to: Option<NodeId>) {
     if !was && docs.is_none() {
         return;
     }
-    for n in roots.iter().flat_map(|&r| d.shadow_including_descendants(r)) {
+    for n in roots
+        .iter()
+        .flat_map(|&r| d.shadow_including_descendants(r))
+    {
         if ce.custom.contains_key(&n) {
             if was {
                 ce.queue.push(Reaction::Disconnected(n));
@@ -217,7 +223,10 @@ pub(super) fn cloned(vm: &mut Vm, pairs: &[(NodeId, NodeId)], import: bool) {
 pub(super) fn parsed(vm: &mut Vm, roots: &[NodeId], context: NodeId) {
     let Some((ce, d)) = parts(vm) else { return };
     let before = ce.queue.len();
-    for n in roots.iter().flat_map(|&r| d.shadow_including_descendants(r)) {
+    for n in roots
+        .iter()
+        .flat_map(|&r| d.shadow_including_descendants(r))
+    {
         ce.try_upgrade(d, n);
     }
     if ce.queue.len() > before && inert(d, context) {

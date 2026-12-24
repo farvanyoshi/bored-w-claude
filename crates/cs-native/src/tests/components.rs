@@ -171,12 +171,7 @@ log.push(document.querySelector('x-callback').matches(':defined'), t.matches(':d
         "{dump}"
     );
     let console = h.console().join("\n");
-    for what in [
-        "ctor",
-        "callback",
-        "attributes",
-        "already constructed",
-    ] {
+    for what in ["ctor", "callback", "attributes", "already constructed"] {
         assert!(console.contains(what), "{what}: {console}");
     }
     // a callback that never ends is stopped, and the next one runs

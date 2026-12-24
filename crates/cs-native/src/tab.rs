@@ -1960,9 +1960,10 @@ impl TabCore {
                     let p = self.page.as_ref().unwrap();
                     let ctl = match p.doc.attr(x, "for") {
                         // an id in the label's own tree
-                        Some(id) => p.doc.descendants(p.doc.tree_root(x)).find(|&d| {
-                            p.doc.element(d).and_then(|e| e.id()) == Some(id)
-                        }),
+                        Some(id) => p
+                            .doc
+                            .descendants(p.doc.tree_root(x))
+                            .find(|&d| p.doc.element(d).and_then(|e| e.id()) == Some(id)),
                         None => p.doc.descendants(x).find(|&d| {
                             matches!(
                                 p.doc.tag(d),

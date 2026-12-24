@@ -36,7 +36,10 @@ fn shadow_trees_from_script() {
     for gone in ["nobody", "secret"] {
         assert!(!dump.contains(gone), "{gone}: {dump}");
     }
-    assert_eq!(h.js("log.sort().join()"), "slotchange - 1,slotchange name 1");
+    assert_eq!(
+        h.js("log.sort().join()"),
+        "slotchange - 1,slotchange name 1"
+    );
     let checks = [
         ("card.shadowRoot.mode + ' ' + (card.shadowRoot.host === card)", "open true"),
         ("card.shadowRoot instanceof ShadowRoot && card.shadowRoot instanceof DocumentFragment", "true"),
@@ -65,7 +68,9 @@ fn shadow_trees_from_script() {
 fn events_leave_shadow_trees_retargeted() {
     let mut h = H::open(&[("index.html", CARD)]);
     h.js("log.length = 0");
-    let y = h.js("const r = card.shadowRoot.querySelector('button').getBoundingClientRect(); r.top + 25");
+    let y = h.js(
+        "const r = card.shadowRoot.querySelector('button').getBoundingClientRect(); r.top + 25",
+    );
     let y: f32 = y.parse().unwrap();
     h.mouse(MouseKind::Down(MouseButton::Left), 20.0, y, 1);
     h.mouse(MouseKind::Up(MouseButton::Left), 20.0, y, 1);

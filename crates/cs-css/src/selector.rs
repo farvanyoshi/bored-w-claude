@@ -741,7 +741,7 @@ fn parent_element(doc: &Document, n: NodeId, st: &ElementState) -> Option<NodeId
     let p = doc.parent(n)?;
     if doc.is_element(p) {
         // the host has nothing above it in its own shadow tree's sheets
-        return Some(p).filter(|_| st.host.get() != Some(n));
+        return (st.host.get() != Some(n)).then_some(p);
     }
     // the top of the shadow tree: `:host` can be its parent
     st.host.get().filter(|&h| doc.shadow_root(h) == Some(p))

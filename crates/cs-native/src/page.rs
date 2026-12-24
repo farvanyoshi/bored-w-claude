@@ -1521,7 +1521,9 @@ impl Page {
                             // sheet: one request and one limit for all
                             let alias = root.and_then(|_| {
                                 self.sheets.iter().position(|s| {
-                                    s.alias.is_none() && !s.pending && s.source == key
+                                    s.alias.is_none()
+                                        && !s.pending
+                                        && s.source == key
                                         && s.css.is_some()
                                 })
                             });
@@ -2112,7 +2114,8 @@ impl Page {
                 Ok(x) => x.to_string(),
                 Err(_) => u.to_string(),
             };
-            self.cascade.add_sheet(&css, &resolve, media, SheetSource::default());
+            self.cascade
+                .add_sheet(&css, &resolve, media, SheetSource::default());
         }
         self.has_hover_rules = hover;
         self.fonts.set_rules(font_rules);
