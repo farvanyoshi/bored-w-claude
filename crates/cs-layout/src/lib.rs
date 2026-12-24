@@ -263,6 +263,8 @@ pub(crate) struct AbsBox<'a> {
     pub id: u32,
     /// Containing block element (None: initial containing block / viewport).
     pub cb: Option<NodeId>,
+    /// Its static position is where its right edge goes.
+    pub rtl: bool,
 }
 
 /// The height percentages are of, when definite.
@@ -280,7 +282,7 @@ pub(crate) struct Ctx<'a> {
     pub vw: f32,
     pub vh: f32,
     font_cache: RefCell<HashMap<u64, FontInfo>>,
-    shape_cache: RefCell<HashMap<(u64, String), Arc<ShapedRun>>>,
+    shape_cache: RefCell<HashMap<(u64, bool, String), Arc<ShapedRun>>>,
     pub abs: RefCell<Vec<AbsBox<'a>>>,
     /// Positioned ancestors of the box being laid out.
     pub positioned: RefCell<Vec<NodeId>>,
@@ -335,17 +337,32 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn shape(&self, f: &FontInfo, text: &str) -> Arc<ShapedRun> {
-        let k = (f.key, text.to_string());
+        if cs_font::bidi::is_needed(text) {
+            return Arc::new(self.fonts.shape(text, &f.spec));
+        }
+        self.shape_run(f, text, false)
+    }
+
+    /// Text that all runs one way (see [`cs_font::FontDb::shape_run`]).
+    pub fn shape_run(&self, f: &FontInfo, text: &str, rtl: bool) -> Arc<ShapedRun> {
+        let k = (f.key, rtl, text.to_string());
         if let Some(r) = self.shape_cache.borrow().get(&k) {
             return r.clone();
         }
-        let r = Arc::new(self.fonts.shape(text, &f.spec));
+        let r = Arc::new(self.fonts.shape_run(text, &f.spec, rtl));
         self.shape_cache.borrow_mut().insert(k, r.clone());
         r
     }
 
-    /// Register an absolutely positioned box; returns its placeholder.
-    pub fn defer_abs(&self, b: &'a LBox, cb: Option<NodeId>, x: f32, y: f32) -> Fragment {
+    /// Register an absolutely positioned box, which would start at `x` in a
+    /// box of this direction; returns its placeholder.
+    pub fn defer_abs(
+        &self,
+        b: &'a LBox,
+        cb: Option<NodeId>,
+        (x, y): (f32, f32),
+        rtl: bool,
+    ) -> Fragment {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
         // a fixed box is contained by the nearest transformed ancestor,
@@ -355,7 +372,7 @@ impl<'a> Ctx<'a> {
         } else {
             cb
         };
-        self.abs.borrow_mut().push(AbsBox { b, id, cb });
+        self.abs.borrow_mut().push(AbsBox { b, id, cb, rtl });
         Fragment::new(
             b.node,
             b.style.clone(),
@@ -553,7 +570,7 @@ fn resolve_abs(ctx: &Ctx, root: &mut Fragment) -> bool {
             let cb = ab.cb.and_then(|n| cbs.get(&n)).copied();
             let loose = cb.is_none();
             let cb = cb.unwrap_or(Rect::new(0.0, 0.0, ctx.vw, ctx.vh));
-            let mut f = block::layout_abs(ctx, ab.b, cb, (sx, sy));
+            let mut f = block::layout_abs(ctx, ab.b, cb, (sx, sy), ab.rtl);
             f.fixed = fixed && !in_fixed;
             done.insert(ab.id, (f, loose));
         }

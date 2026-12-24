@@ -44,15 +44,23 @@ table over 1 MiB stays on disk, and its pictures are read as they are needed.
 Khmer and Burmese have no spaces between words; without dictionaries, their
 lines end where a syllable surely does, so sometimes inside a word.
 
+**Direction** (`src/bidi.rs`) passes all of Unicode's BidiTest.txt and
+BidiCharacterTest.txt (a sample is in `src/bidi.txt`; `BIDI_TEST` and
+`BIDI_CHARACTER_TEST` name the whole files). `shape_line` puts the parts of a
+line where they show; `shape_run` is for one part, whose glyphs stay in the
+order of the text and count `x` from the right (`ShapedRun::mirror` turns
+that into places). `src/arabic.rs` joins letters: with the font's features,
+or with presentation forms in fonts without them and in terminals
+(`visual_line`), which get text in the order it shows in.
+
 **Missing:**
-- shaping of scripts with rules of their own (Arabic, Indic), and features
-  that depend on the language (`locl`);
+- shaping of Indic and other scripts whose letters change places, and
+  features that depend on the language (`locl`);
 - the `font-variation-settings` and `font-stretch` properties of elements;
 - `MVAR` (line metrics that vary), `avar` version 2; `COLR` paints
   that vary with an axis (their default is used), the `SVG ` table, other
   palettes than the first;
-- hinting;
-- bidi.
+- hinting.
 
 Results depend on the installed fonts. The original environment's font set
 is listed in HANDOFF.md §1.2.

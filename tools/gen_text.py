@@ -6,7 +6,8 @@ characters take, from the Unicode Character Database. Download its files first:
     V=17.0.0; D=.cache/ucd-$V; mkdir -p $D
     for f in Scripts.txt PropertyValueAliases.txt UnicodeData.txt \\
              CompositionExclusions.txt emoji/emoji-data.txt \\
-             LineBreak.txt EastAsianWidth.txt \\
+             LineBreak.txt EastAsianWidth.txt BidiBrackets.txt \\
+             BidiMirroring.txt ArabicShaping.txt extracted/DerivedBidiClass.txt \\
              extracted/DerivedGeneralCategory.txt; do
       curl -sS -o $D/$(basename $f) https://www.unicode.org/Public/$V/ucd/$f
     done
@@ -187,6 +188,68 @@ text.append("/// The entries of [`DECOMPOSED`] that also compose, sorted by thei
 text.append("#[rustfmt::skip]")
 text.append(f"pub(crate) static COMPOSED: &[u16; {len(pairs)}] = &[")
 wrapped([str(keys.index(c)) for c in pairs])
+text.extend(["];", ""])
+
+# bidirectional classes, by their place in bidi.rs's `Class`
+BIDI = """L R AL EN ES ET AN CS NSM BN B S WS ON LRE LRO RLE RLO PDF LRI RLI FSI PDI""".split()
+LONG = {"Right_To_Left": "R", "Arabic_Letter": "AL", "European_Terminator": "ET"}
+bidi = {}
+with open(f"{UCD}/DerivedBidiClass.txt", encoding="utf-8") as f:
+    for line in f:
+        if line.startswith("# @missing:"):  # the classes of unassigned characters
+            span, name = line[len("# @missing:") :].split(";")
+            a, b = span.split("..")
+            if name.strip() in LONG:
+                bidi.update(dict.fromkeys(range(int(a, 16), int(b, 16) + 1), LONG[name.strip()]))
+bidi.update(values("DerivedBidiClass.txt"))
+table(
+    "BIDI",
+    "Bidirectional class, by its place in `bidi::Class`; the others are 0.",
+    merge([(c, c, BIDI.index(v)) for c, v in bidi.items() if v != "L"]),
+)
+table(
+    "BRACKETS",
+    "Brackets: 1 opens, 2 closes. Their partners are in [`MIRROR`].",
+    [(int(a, 16),) * 2 + ({"o": 1, "c": 2}[k],) for a, _, k in lines("BidiBrackets.txt")],
+)
+mirror = [(int(a, 16), int(b, 16)) for a, b in lines("BidiMirroring.txt")]
+partner = {int(a, 16): int(b, 16) for a, b, _ in lines("BidiBrackets.txt")}
+assert partner.items() <= dict(mirror).items()
+text.append("/// Characters and their mirror images.")
+text.append("#[rustfmt::skip]")
+text.append("pub(crate) static MIRROR: &[(u32, u32)] = &[")
+wrapped([f"({a:#x},{b:#x})" for a, b in sorted(mirror)])
+text.extend(["];", ""])
+
+# how letters join their neighbours, by their place in arabic.rs's `Joining`
+JOINING = ["U", "R", "L", "D", "C", "T", "ALAPH", "DALATH RISH"]
+joining = {c: "T" for c, v in category.items() if v in ("Mn", "Me", "Cf")}
+for f in lines("ArabicShaping.txt"):
+    joining[int(f[0], 16)] = f[3] if f[3] in JOINING else f[2]
+table(
+    "JOINING",
+    "How letters join their neighbours, by its place in `arabic::Joining`; the others are 0.",
+    merge([(c, c, JOINING.index(v)) for c, v in joining.items() if v != "U"]),
+)
+forms = {}
+for f in data:
+    if f[5].startswith(("<isolated>", "<final>", "<initial>", "<medial>")):
+        kind, *parts = f[5].split()
+        parts = tuple(int(x, 16) for x in parts)
+        if parts[0] != 0x20 and len(parts) < 3:
+            i = ["<isolated>", "<final>", "<initial>", "<medial>"].index(kind)
+            forms.setdefault(parts, [0] * 4)[i] = int(f[0], 16)
+# of two letters, only lam-alef, which must be written so
+forms = {k: v for k, v in forms.items() if len(k) == 1 or k[0] == 0x644 and v[2:] == [0, 0]
+         and k[1] in (0x622, 0x623, 0x625, 0x627)}
+text.append("/// Arabic presentation forms: letters (the second is 0 if there is one),")
+text.append("/// and their isolated, final, initial and medial forms (0 if there is none).")
+text.append("#[rustfmt::skip]")
+text.append("pub(crate) static ARABIC_FORMS: &[([u16; 2], [u16; 4])] = &[")
+wrapped([
+    f"([{(k + (0,))[0]:#x},{(k + (0,))[1]:#x}],[{','.join(f'{x:#x}' for x in v)}])"
+    for k, v in sorted(forms.items())
+])
 text.extend(["];", ""])
 
 with open(OUT, "w", encoding="utf-8") as f:

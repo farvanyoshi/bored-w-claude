@@ -95,9 +95,10 @@ fn part_rect(f: &Fragment, a: usize, b: usize) -> Rect {
         run.glyphs
             .iter()
             .find(|g| g.cluster - base >= i)
-            .map(|g| g.x)
-            .unwrap_or(run.width)
+            .map(|g| if run.rtl { g.x + g.advance } else { g.x })
+            .unwrap_or(if run.rtl { 0.0 } else { run.width })
     };
     let (x0, x1) = (x_at(original(a)), x_at(original(b)));
+    let (x0, x1) = (x0.min(x1), x0.max(x1));
     Rect::new(f.rect.x + x0, f.rect.y, (x1 - x0).max(1.0), f.rect.h)
 }

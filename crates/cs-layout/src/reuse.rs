@@ -167,7 +167,8 @@ pub(crate) fn key(
         | (b.atomic as u32) << 4
         | (c.bfc_root as u32) << 5
         | (b.is_adapted() as u32) << 6
-        | ((c.align.block_share() * 2.0) as u32) << 7;
+        | ((c.align.block_share() * 2.0) as u32) << 7
+        | (c.rtl as u32) << 9;
     let (cw, ch) = (c.cb_w.to_bits(), opt(c.cb_h));
     Some([flags, cw, ch, w.to_bits(), opt(c.height)])
 }

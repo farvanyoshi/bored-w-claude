@@ -2692,7 +2692,8 @@
   reflect(G.HTMLIFrameElement.prototype, [["src", "src", "url"], ["srcdoc"], ["name"], ["width"], ["height"], ["allow"], ["loading"], ["referrerPolicy", "referrerpolicy"], ["allowFullscreen", "allowfullscreen", "bool"]]);
   html("HTMLCanvasElement", ["canvas"]);
   // <video> and <audio>, in media.js
-  const media = installMedia(N, G, { I, hidden, domError, illegal, fire, Event, html, reflect, HTMLElement });
+  let mediaSource, mediaSourceApi = null;
+  const media = installMedia(N, G, { I, hidden, domError, illegal, fire, Event, html, reflect, HTMLElement, source: () => mediaSource() });
   for (const [k, v] of Object.entries(media.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   html("HTMLDetailsElement", ["details"]);
   reflect(G.HTMLDetailsElement.prototype, [["open", "open", "bool"], ["name"]]);
@@ -3305,7 +3306,7 @@
         return null;
       }
     }
-    static createObjectURL(blob) { return net.createObjectURL(blob); }
+    static createObjectURL(o) { return mediaSourceApi?.is(o) ? mediaSourceApi.url(o) : net.createObjectURL(o); }
     static revokeObjectURL(url) { N.blobRevoke(String(url)); }
   }
   PARTS.forEach((part, i) => {
@@ -4286,6 +4287,15 @@
   // and other windows, in frames.js
   const frames = installFrames(N, G, Object.assign({ MessageEvent, messaging }, D));
   define(Navigator.prototype, { sendBeacon(url, data) { return net.sendBeacon(url, data); } });
+  // media handed over in pieces, in media-source.js
+  mediaSource = () => (mediaSourceApi ||= installMediaSource(N, G, { I, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, ranges: media.ranges }));
+  lazily(["MediaSource", "SourceBuffer", "SourceBufferList"], () => mediaSource().classes);
+  // recording, in record.js
+  let recording = null;
+  const record = () => (recording ||= installRecord(N, G, { I, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, Blob: net.classes.Blob }));
+  lazily(["MediaStream", "MediaStreamTrack", "CanvasCaptureMediaStreamTrack", "MediaRecorder", "BlobEvent"], () => record().classes);
+  define(G.HTMLCanvasElement.prototype, { captureStream(rate) { return record().canvas(this, rate); } });
+  define(G.HTMLMediaElement.prototype, { captureStream() { return record().element(this); } });
   // IndexedDB, in idb.js
   let database = null;
   const idb = () => (database ||= installIdb(N, { I, PARENT, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, Blob: net.classes.Blob, File: net.classes.File }));

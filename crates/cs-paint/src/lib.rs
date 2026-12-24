@@ -25,6 +25,7 @@ use cs_css::style::{
 use cs_css::transform::Mat;
 use cs_css::Color as CssColor;
 use cs_dom::NodeId;
+use cs_font::arabic::visual_line;
 use cs_font::{FontDb, FontSpec, LineMetrics};
 use cs_gfx::trace::Key;
 use cs_gfx::{BorderStyle, Canvas, Color, Image, ImageId, RectF, Sampling, Trace};
@@ -1601,9 +1602,12 @@ impl<'a, 'c> Painter<'a, 'c> {
                 let end = text.ends_with('\u{AD}') && shows;
                 text = (text.replace('\u{AD}', "") + if end { "-" } else { "" }).into();
             }
+            if run.rtl {
+                text = cs_font::arabic::left_to_right(&text).into();
+            }
             let y = (f.rect.y - oy) * s;
-            let sel = sel.map(|(a, b)| (a * s, b * s));
-            self.put_selected(&text, x, y, color, look, sel);
+            let sel: Vec<_> = sel.iter().map(|(a, b)| (a * s, b * s)).collect();
+            self.put_selected(&text, x, y, color, look, &sel);
             return;
         }
         if let Some((a, b)) = sel {
@@ -1672,7 +1676,8 @@ impl<'a, 'c> Painter<'a, 'c> {
                 Some(_) => r.x + (r.w - cw) / 2.0,
                 None => r.x,
             };
-            self.put_text(text, x, y, c, Look::of(f));
+            let text = visual_line(text, false);
+            self.put_text(&text, x, y, c, Look::of(f));
             return;
         }
         match bullet {
@@ -1993,11 +1998,15 @@ impl<'a, 'c> Painter<'a, 'c> {
             }
             Control::Select(label) => {
                 self.canvas.push_clip(cb.round_out());
-                self.canvas
-                    .draw_text(self.o.fonts, label, &spec, cb.x, baseline, color);
-                self.canvas.pop_clip();
+                let run = self.o.fonts.shape_line(label, &spec, f.style.rtl);
                 let aw = 8.0 * self.o.scale;
-                let ax = cb.right() - aw;
+                let (x, ax) = match f.style.rtl {
+                    true => (cb.right() - run.width, cb.x),
+                    false => (cb.x, cb.right() - aw),
+                };
+                self.canvas
+                    .draw_run(self.o.fonts, &run, &spec, x, baseline, color);
+                self.canvas.pop_clip();
                 let ah = aw / 2.0;
                 let ay = cb.y + (cb.h - ah) / 2.0;
                 let rows = ah.ceil() as i32;
@@ -2107,18 +2116,19 @@ impl<'a, 'c> Painter<'a, 'c> {
         let m = self.field_mark(f, &t);
         let (x, y) = (cb.x - m.scroll.0 * s, cb.y - m.scroll.1 * s);
         self.canvas.push_clip(clip.round_out());
-        for (line, top) in t.lines() {
+        for (line, (left, top)) in t.lines() {
             let top = y + top * s;
             if top > clip.bottom() || top + t.line_height * s < clip.y {
                 continue;
             }
-            if let Some((a, b)) = t.selected(&line, &m.range()) {
+            for (a, b) in t.selected(&line, &m.range()) {
                 let r = RectF::new(x + a * s, top, (b - a) * s, t.line_height * s);
                 self.canvas.fill_rect(r, SELECTED);
             }
             let base = top + t.baseline * s;
+            let run = self.o.fonts.shape_line(&t.shown[line], &spec, t.rtl);
             self.canvas
-                .draw_text(self.o.fonts, &t.shown[line], &spec, x, base, colors.0);
+                .draw_run(self.o.fonts, &run, &spec, x + left * s, base, colors.0);
         }
         if self.o.focus.is_some() && f.node == self.o.focus && m.anchor == m.caret {
             let (cx, top) = t.caret(m.caret);

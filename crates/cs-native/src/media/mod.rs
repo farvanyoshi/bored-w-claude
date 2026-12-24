@@ -15,6 +15,10 @@
 
 mod controls;
 mod load;
+mod record;
+mod source;
+
+pub(crate) use record::Plan;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
@@ -29,6 +33,7 @@ use cs_net::url::Url;
 use cs_paint::Raster;
 use cs_player::{Failure, Options, Player};
 
+use crate::csp::Use;
 use crate::fetch::Credentials;
 use crate::page::{Img, Page};
 
@@ -103,6 +108,8 @@ pub(crate) struct Element {
     /// Why there is nothing to play, for the user.
     why: Option<String>,
     pub current_src: String,
+    /// The `MediaSource` it plays.
+    pub feed: Option<u32>,
     /// The `<source>` elements that were tried, and the one in use.
     tried: Vec<NodeId>,
     source: Option<NodeId>,
@@ -125,6 +132,8 @@ pub(crate) struct Element {
     updated: Instant,
     due: Option<Instant>,
     drawn: Option<Instant>,
+    /// Where recordings get the sound from.
+    taps: Vec<cs_audio::Tap>,
     /// When the pointer was last over it, for the controls.
     pointed: Option<Instant>,
     /// Counts what makes the promises of `play()` so far fail.
@@ -135,6 +144,19 @@ pub(crate) struct Element {
 }
 
 impl Element {
+    /// May the page read its pictures and sound?
+    pub fn is_clean(&self) -> bool {
+        let link = self.live.as_ref().map(|l| &l.link);
+        link.is_none_or(|l| !l.tainted.load(Ordering::Relaxed))
+    }
+
+    fn record(&mut self, tap: cs_audio::Tap) {
+        if let Some(l) = &self.live {
+            l.player.add_tap(&tap);
+        }
+        self.taps.push(tap);
+    }
+
     fn new(video: bool, muted: bool) -> Element {
         Element {
             video,
@@ -153,6 +175,7 @@ impl Element {
             failing: None,
             why: None,
             current_src: String::new(),
+            feed: None,
             tried: Vec::new(),
             source: None,
             audio: None,
@@ -168,6 +191,7 @@ impl Element {
             updated: Instant::now(),
             due: None,
             drawn: None,
+            taps: Vec::new(),
             pointed: None,
             epoch: 0,
             bar: true,
@@ -218,6 +242,7 @@ impl Element {
     fn empty(&mut self) {
         self.epoch += 1;
         self.live = None;
+        self.feed = None;
         self.source = None;
         self.error = None;
         self.failing = None;
@@ -290,6 +315,13 @@ impl Element {
         };
         let st = live.player.tick();
         let (mut shown, mut sized) = (false, false);
+        let length = st.info.as_ref().map(|i| i.duration);
+        if let Some(length) = length.filter(|_| self.feed.is_some() && self.ready > NOTHING) {
+            if self.duration != length {
+                self.duration = length;
+                self.event("durationchange");
+            }
+        }
         if let Some(info) = st.info.filter(|_| self.ready == NOTHING) {
             self.ready = METADATA;
             self.duration = info.duration;
@@ -401,6 +433,8 @@ pub(crate) struct Store {
     visible: HashMap<NodeId, [f32; 4]>,
     visible_at: Option<(u64, [f32; 4])>,
     ui: controls::Ui,
+    pub recorders: record::Recorders,
+    pub sources: source::Sources,
 }
 
 /// The mixer sound goes to: in tests one without a device, that the test
@@ -489,7 +523,9 @@ impl Store {
             return Some(Instant::now());
         }
         let due = self.elements.values().filter_map(|e| e.due);
-        due.chain(self.ui.due(self)).min()
+        due.chain(self.ui.due(self))
+            .chain(self.recorders.next_due())
+            .min()
     }
 
     /// Events for scripts, in order for each element.
@@ -656,6 +692,8 @@ impl Page {
         let Ok(url) = Url::parse(&e.current_src) else {
             return self.media_failed(n, NOT_SUPPORTED, "the address is invalid");
         };
+        let source = e.feed;
+        let source = source.or(self.media.sources.at(&e.current_src));
         if !self.media.make_room() {
             return self.media_failed(n, NETWORK_ERROR, "too many files play at once");
         }
@@ -667,31 +705,57 @@ impl Page {
             }
         });
         let link = load::Link::default();
-        let loader = load::Load {
-            client: tools.client.clone(),
-            page: self.origin.clone(),
-            csp: self.csp.clone(),
-            url,
-            cors,
-            link: link.clone(),
-        };
         let started = Instant::now();
-        let player = Player::new(
-            Box::new(loader),
-            Options {
-                mixer: mixer(),
-                clock: Arc::new(move || started.elapsed().as_secs_f64()),
-                wake: tools.waker.clone(),
-            },
-        );
+        let options = Options {
+            mixer: mixer(),
+            clock: Arc::new(move || started.elapsed().as_secs_f64()),
+            wake: tools.waker.clone(),
+        };
+        let mut first = false;
+        let player = if let Some(id) = source {
+            let feed = if self
+                .media
+                .elements
+                .get(&n)
+                .is_some_and(|e| e.feed.is_some())
+            {
+                self.media.sources.feed(id)
+            } else if let Err(why) = self.csp.allows(Use::Media, &self.origin, &url, false) {
+                return self.media_failed(n, NOT_SUPPORTED, &why);
+            } else {
+                first = true;
+                self.media.sources.attach(id, n)
+            };
+            let Some(feed) = feed else {
+                return self.media_failed(n, NOT_SUPPORTED, "another element plays it");
+            };
+            Player::of_feed(feed, options)
+        } else {
+            let loader = load::Load {
+                client: tools.client.clone(),
+                page: self.origin.clone(),
+                csp: self.csp.clone(),
+                url,
+                cors,
+                link: link.clone(),
+            };
+            Player::new(Box::new(loader), options)
+        };
         let Some(e) = self.media.elements.get_mut(&n) else {
             return;
         };
+        e.feed = source;
+        if first {
+            e.event("\0open");
+        }
         player.set_speed(e.rate);
         player.set_playing(!e.paused);
         if e.ready > NOTHING {
             // opened again
             player.seek(e.at);
+        }
+        for t in &e.taps {
+            player.add_tap(t);
         }
         e.live = Some(Live {
             player,
@@ -888,11 +952,13 @@ impl Page {
     /// Bring the media elements up to the present. `active`: the page is on
     /// the screen, `vw` by `vh` CSS px large at `scale`.
     pub(crate) fn tick_media(&mut self, tools: &Tools, active: bool, scale: f32, vw: f32, vh: f32) {
+        self.tick_recorders(Instant::now());
         if self.media.elements.is_empty() {
             return;
         }
-        let nodes: Vec<NodeId> = self.media.elements.keys().copied().collect();
-        // removed from the document: it stops
+        let mut nodes: Vec<NodeId> = self.media.elements.keys().copied().collect();
+        nodes.sort_unstable(); // (the first one gets a `MediaSource`)
+                               // removed from the document: it stops
         for &n in &nodes {
             let inside = self.doc.is_ancestor(ROOT, n);
             if let Some(e) = self.media.elements.get_mut(&n) {
@@ -901,10 +967,13 @@ impl Page {
                 }
             }
         }
+        let store = &mut self.media;
+        store.sources.close_unused(&mut store.elements);
         if std::mem::take(&mut self.media.fresh) {
             for &n in &nodes {
                 self.media_open(n, tools);
             }
+            self.media.sources.drop_revoked();
         }
         if active {
             self.media_in_view(vw, vh);
@@ -919,6 +988,7 @@ impl Page {
             let Some(e) = self.media.elements.get_mut(&n) else {
                 continue;
             };
+            e.taps.retain(cs_audio::Tap::is_shared);
             if let Some(l) = &e.live {
                 let drawn = e.drawn.is_some_and(|t| t + DRAWN > now);
                 // (the first picture is decoded in any case)

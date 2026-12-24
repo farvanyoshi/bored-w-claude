@@ -652,13 +652,18 @@ pub(crate) fn cut(
             if cs.rule_px() > 0.0 {
                 for k in 1..made.len() {
                     let x = k as f32 * (col_w + gap) - gap / 2.0;
+                    let x = if b.style.rtl { cw - x } else { x };
                     rules.push(rule(b, cs, x, y, h));
                 }
             }
             cols.extend(made.into_iter().enumerate().map(|(k, (from, origin))| Col {
                 from,
                 origin,
-                x: k as f32 * (col_w + gap),
+                x: if b.style.rtl {
+                    cw - col_w - k as f32 * (col_w + gap)
+                } else {
+                    k as f32 * (col_w + gap)
+                },
                 y,
                 h,
             }));

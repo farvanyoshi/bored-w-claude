@@ -9,6 +9,7 @@
 
 mod bands;
 mod celt;
+mod encode;
 mod range;
 mod silk;
 mod tables;
@@ -18,6 +19,8 @@ use crate::{Error, Result};
 use celt::{Celt, Shape};
 use range::{Coder, Decoder as Range};
 use silk::Silk;
+
+pub use encode::OpusEncoder;
 
 /// Longest packet, in samples per channel.
 const MAX_SAMPLES: usize = 5760;
