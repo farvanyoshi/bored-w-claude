@@ -33,6 +33,8 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/natives.rs` | about 110 Rust primitives that dom.js builds the DOM on (tree, attributes, mutation, queries, layout queries, forms, URL, cookies, timers, storage, requests, …), registered in one table in `natives::install` |
 | `src/js/dom.js` | the DOM and window, self-hosted: Node/Element/Document classes, events and dispatch, forms, `location`/`history`, `URL`, `Storage` (backed by `storage.rs`), `MutationObserver`, `customElements`, `IntersectionObserver`, `ResizeObserver`, …; returns the hooks the tab calls |
 | `src/js/custom.rs` | custom elements: definitions, which elements are upgraded, and the queue of reactions the mutating primitives fill and `dom.js` runs (`runReactions`) |
+| `src/js/shadow.rs`, `src/js/shadow.js` | `attachShadow`, `ShadowRoot`, slots and `slotchange`, `adoptedStyleSheets`, and the path of events through shadow trees |
+| `src/page/shadow.rs` | which style sheets each shadow root and the document's `adoptedStyleSheets` give the cascade |
 | `src/js/geometry.rs` | `IntersectionObserver` and `ResizeObserver`: one layout walk measures all targets (`measure`), when the observers are due (`Schedule`), the rounds of a frame (`Js::run_observers`) |
 | `src/js/modules.rs` | module scripts: import maps, module graphs, `import()` / `import.meta` hooks, module script evaluation |
 | `src/webfont.rs` | `@font-face`: a small parser for the rules, and `WebFonts`, a page's font files, fetched when a layout first needs them |
@@ -120,9 +122,7 @@ of several primitives. Differences from browsers:
 - elements the parser makes are upgraded when it pauses for a script or
   ends, so constructors and `connectedCallback` already see attributes and
   children;
-- there is no shadow DOM: `attachShadow` throws, and an element that fails
-  to upgrade for that reason still counts as `:defined`, so that
-  `:not(:defined)` rules don't hide its content;
+
 **Forms.** What a form holds and what is wrong with it is in cs-dom
 `forms.rs`, one answer for scripts, `:invalid` and submitting, with and
 without scripts.
@@ -138,6 +138,18 @@ without scripts.
   `setFormValue`, take part in validation and hear of reset and disabling.
 - Missing: the list of `<datalist>` suggestions, and
   `formStateRestoreCallback`.
+
+**Shadow trees.** The tree is cs-dom's: a shadow root is a fragment with no
+parent, tied to its host, so queries and `getElementById` stay inside one
+tree. Layout, painting, the keyboard, find, selection and pointer hits follow
+the flat tree (`Document::flat_children`), where a host shows its shadow tree
+and a slot the nodes assigned to it. Events go from a node to its slot, then
+up to the shadow root and on to the host if `composed`; `eventPath`
+(`js/shadow.rs`) says what each step sees as `target` and `relatedTarget`.
+`<style>`, `<link>` and `adoptedStyleSheets` of a shadow root apply to its
+tree (`page/shadow.rs`). Missing: `innerText` and copying across the edge of
+a tree follow the DOM order, `getHTML` leaves shadow trees out, and
+`:focus` does not match a host whose tree holds the focus.
 
 **Observers.** `TabCore::render` runs them between layout and paint, when a
 layout, a scroll or the viewport changed (`Page::moves` and the scroll

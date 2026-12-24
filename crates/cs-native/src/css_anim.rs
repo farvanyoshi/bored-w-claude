@@ -476,7 +476,7 @@ impl Motion {
             return false;
         }
         let above = n.1.map(|_| n.0);
-        above.into_iter().chain(doc.ancestors(n.0)).any(|a| {
+        above.into_iter().chain(doc.flat_ancestors(n.0)).any(|a| {
             self.elements.get(&(a, None)).is_some_and(|e| {
                 e.transitions.iter().any(|t| t.prop == p)
                     || e.css.iter().any(|r| r.frames.animates(p))
@@ -532,7 +532,7 @@ impl Motion {
             }
         }
         let mut e = self.elements.remove(&t).unwrap_or_default();
-        self.reconcile_animations(cascade, t, &mut e, new, now);
+        self.reconcile_animations(cascade, doc, t, &mut e, new, now);
 
         let target = cascade.transition_target(t).unwrap_or(new).clone();
         let before = e.target.clone().or_else(|| old.cloned());
@@ -555,6 +555,7 @@ impl Motion {
     fn reconcile_animations(
         &mut self,
         cascade: &mut Cascade,
+        doc: &Document,
         t: Target,
         e: &mut Element,
         new: &ComputedStyle,
@@ -567,7 +568,7 @@ impl Motion {
         let mut old = std::mem::take(&mut e.css);
         for a in wanted {
             let Some(name) = &a.name else { continue };
-            let Some(frames) = cascade.keyframes(name) else {
+            let Some(frames) = cascade.keyframes(doc, t.0, name) else {
                 continue;
             };
             let timing = Timing::of(&a);

@@ -11,6 +11,7 @@ use cs_dom::{Document, Namespace, NodeData, NodeId, ROOT};
 use cs_net::cookies::Access;
 use cs_net::url::Url;
 use kelp::builtins::function::dynamic_function;
+use kelp::builtins::object::{define_from_desc, Desc};
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
 use super::{asking, custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
@@ -47,6 +48,7 @@ pub(crate) struct Protos {
     tags: HashMap<String, ObjRef>,
     /// `(name, message) -> DOMException`
     dom_error: ObjRef,
+    shadow: ObjRef,
 }
 
 // ------------------------------------------------------------ helpers
@@ -130,6 +132,7 @@ pub(crate) fn wrap(vm: &mut Vm, id: NodeId) -> Value {
             NodeData::Element(_) => p.foreign,
             NodeData::Text(_) => p.text,
             NodeData::Comment(_) => p.comment,
+            NodeData::Fragment if page.doc.shadow_info(id).is_some() => p.shadow,
             NodeData::Fragment => p.fragment,
             NodeData::Doctype { .. } => p.doctype,
         }
@@ -145,7 +148,7 @@ pub(crate) fn wrap(vm: &mut Vm, id: NodeId) -> Value {
     Value::Obj(o)
 }
 
-fn wrap_opt(vm: &mut Vm, id: Option<NodeId>) -> Value {
+pub(super) fn wrap_opt(vm: &mut Vm, id: Option<NodeId>) -> Value {
     match id {
         Some(n) => wrap(vm, n),
         None => Value::Null,
@@ -343,6 +346,7 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
         Some(fragment),
         Some(doctype),
         Some(dom_error),
+        Some(shadow),
     ) = (
         obj(0),
         obj(1),
@@ -352,6 +356,7 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
         obj(5),
         obj(6),
         obj(8),
+        obj(9),
     )
     else {
         return vm.type_error("registerProtos: bad arguments");
@@ -368,7 +373,7 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
         }
     }
     for o in [
-        element, foreign, text, comment, document, fragment, doctype, dom_error,
+        element, foreign, text, comment, document, fragment, doctype, dom_error, shadow,
     ]
     .into_iter()
     .chain(tags.values().copied())
@@ -385,6 +390,7 @@ fn n_register(vm: &mut Vm, c: &Call) -> JsResult {
         doctype,
         tags,
         dom_error,
+        shadow,
     });
     Ok(Value::Undefined)
 }
@@ -627,6 +633,69 @@ fn n_css_supports(vm: &mut Vm, c: &Call) -> JsResult {
     )))
 }
 
+/// hide(object, key, value): a property that doesn't enumerate. For what the
+/// DOM keeps on its objects, so there is one for every node a script sees.
+fn n_hide(vm: &mut Vm, c: &Call) -> JsResult {
+    let Value::Obj(o) = c.arg(0) else {
+        return vm.type_error("not an object");
+    };
+    let key = vm.to_property_key(&c.arg(1))?;
+    let d = Desc {
+        value: Some(c.arg(2)),
+        writable: Some(true),
+        configurable: Some(true),
+        ..Desc::default()
+    };
+    if !define_from_desc(vm, o, key, d)? {
+        return vm.type_error("Cannot define property, object is not extensible");
+    }
+    Ok(Value::Undefined)
+}
+
+/// The declarations of a `style` attribute, as [name, value, important,
+/// name, …].
+fn n_parse_style(vm: &mut Vm, c: &Call) -> JsResult {
+    let text = arg_str(vm, c, 0)?;
+    let mut flat = Vec::new();
+    let mut declare = |d: &str| {
+        let Some((name, value)) = d.split_once(':') else {
+            return;
+        };
+        let (name, mut value) = (name.trim(), value.trim());
+        let bang = value.rfind('!');
+        let important = bang.filter(|&i| value[i + 1..].trim().eq_ignore_ascii_case("important"));
+        if let Some(i) = important {
+            value = value[..i].trim_end();
+        }
+        if !name.is_empty() && !value.is_empty() {
+            flat.push(match name.starts_with("--") {
+                true => s(name),
+                false => s(&name.to_lowercase()),
+            });
+            flat.push(s(value));
+            flat.push(Value::Bool(important.is_some()));
+        }
+    };
+    let (mut depth, mut quote, mut start) = (0, None, 0);
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            _ if quote.is_some() => quote = quote.filter(|&q| q != b),
+            b'"' | b'\'' => quote = Some(b),
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b';' if depth <= 0 => {
+                declare(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if quote.is_none() {
+        declare(&text[start..]);
+    }
+    Ok(Value::Obj(vm.new_array(flat)))
+}
+
 fn n_attr(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
     let name = arg_str(vm, c, 1)?;
@@ -804,7 +873,7 @@ fn n_create_document(vm: &mut Vm, _c: &Call) -> JsResult {
 fn n_parse_document(vm: &mut Vm, c: &Call) -> JsResult {
     let html = arg_str(vm, c, 0)?;
     markup_fits(vm, &html)?;
-    let parsed = cs_html::parse_document(&html, false);
+    let parsed = cs_html::parse_inert_document(&html);
     let root = doc(vm).import(&parsed, ROOT);
     mark_scripts(vm, &[root]);
     Ok(wrap(vm, root))
@@ -919,6 +988,7 @@ fn n_insert(vm: &mut Vm, c: &Call) -> JsResult {
             || matches!(d.node(child).data, NodeData::Document)
             || child == parent
             || d.is_ancestor(child, parent)
+            || d.composed_ancestors(parent).any(|a| a == child)
         {
             Some((
                 "HierarchyRequestError",
@@ -1095,9 +1165,15 @@ fn n_template_content(vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
-    let mut n = arg_node(vm, c, 0)?;
+    let n = arg_node(vm, c, 0)?;
     let html = arg_str(vm, c, 1)?;
-    markup_fits(vm, &html)?;
+    replace_html(vm, n, &html, false)
+}
+
+/// Replace the children of `n` with what `html` parses to; with `shadows`
+/// the markup may make shadow roots.
+pub(super) fn replace_html(vm: &mut Vm, mut n: NodeId, html: &str, shadows: bool) -> JsResult {
+    markup_fits(vm, html)?;
     let d = doc(vm);
     // on a template, the contents are replaced; the context is the template
     let mut template = None;
@@ -1114,9 +1190,13 @@ fn n_set_inner_html(vm: &mut Vm, c: &Call) -> JsResult {
     let context = match template {
         Some(t) => t,
         None if matches!(d.node(n).data, NodeData::Element(_)) => n,
-        None => d.body().unwrap_or(n),
+        None => d.shadow_host(n).or_else(|| d.body()).unwrap_or(n),
     };
-    let nodes = cs_html::parse_fragment(d, context, &html);
+    let nodes = if shadows {
+        cs_html::parse_fragment_unsafe(d, context, html)
+    } else {
+        cs_html::parse_fragment(d, context, html)
+    };
     for &k in &nodes {
         d.append_child(n, k);
     }
@@ -2422,7 +2502,7 @@ fn n_natural(vm: &mut Vm, c: &Call) -> JsResult {
 pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     let o = vm.new_object();
     let fns: &[(&str, u32, kelp::NativeFn)] = &[
-        ("registerProtos", 9, n_register),
+        ("registerProtos", 10, n_register),
         ("namedGetter", 1, n_named_getter),
         ("windowNamed", 1, n_window_named),
         ("windowNames", 0, n_window_names),
@@ -2450,6 +2530,8 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("attr", 2, n_attr),
         ("handler", 1, n_handler),
         ("cssSupports", 2, n_css_supports),
+        ("parseStyle", 1, n_parse_style),
+        ("hide", 3, n_hide),
         ("setAttr", 3, n_set_attr),
         ("removeAttr", 2, n_remove_attr),
         ("attrs", 1, n_attrs),
@@ -2632,5 +2714,6 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     super::frames::install(vm, o);
     super::lists::install(vm, o);
     super::ranges::install(vm, o);
+    super::shadow::install(vm, o);
     o
 }

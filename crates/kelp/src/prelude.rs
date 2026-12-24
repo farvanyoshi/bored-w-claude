@@ -142,6 +142,31 @@ fn promise_resolve_intrinsic(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Obj(vm.promise_resolve(c.arg(0))?))
 }
 
+/// The next [key, value] of a Map or Set iterator over its entries, or
+/// undefined at the end.
+fn next_entry(vm: &mut Vm, c: &Call) -> JsResult {
+    let Value::Obj(it) = c.arg(0) else {
+        return Ok(Value::Undefined);
+    };
+    Ok(vm.iter_step(it)?.unwrap_or(Value::Undefined))
+}
+
+/// restOf(next, iterator): an array of what is left in a built-in iterator,
+/// or undefined for any other one.
+fn rest_of(vm: &mut Vm, c: &Call) -> JsResult {
+    let Some(it) = vm.builtin_iter(&c.arg(0), &c.arg(1)) else {
+        return Ok(Value::Undefined);
+    };
+    let a = vm.new_array(Vec::new());
+    while let Some(v) = vm.iter_step(it)? {
+        vm.tick()?;
+        if let Kind::Array(items) = &mut vm.heap.get_mut(a).kind {
+            items.push(v);
+        }
+    }
+    Ok(Value::Obj(a))
+}
+
 /// PerformPromiseThen(p, onFulfilled, onRejected, capability promise).
 fn perform_then(vm: &mut Vm, c: &Call) -> JsResult {
     let (Value::Obj(p), Value::Obj(cap)) = (c.arg(0), c.arg(3)) else {
@@ -217,7 +242,7 @@ pub fn install(vm: &mut Vm) {
         }
     };
     let h = vm.new_object();
-    let fns: [(&str, u32, crate::vm::NativeFn); 24] = [
+    let fns: [(&str, u32, crate::vm::NativeFn); 26] = [
         ("classOf", 1, class_of),
         ("toObject", 1, to_object),
         ("toLength", 1, to_length),
@@ -235,6 +260,8 @@ pub fn install(vm: &mut Vm) {
         ("rejectPromise", 2, reject_promise),
         ("promiseResolve", 1, promise_resolve_intrinsic),
         ("performThen", 4, perform_then),
+        ("nextEntry", 1, next_entry),
+        ("restOf", 2, rest_of),
         ("setAsyncFromSync", 1, set_async_from_sync),
         ("setUsingHelpers", 3, set_using_helpers),
         ("taValidate", 1, ta::h_validate),

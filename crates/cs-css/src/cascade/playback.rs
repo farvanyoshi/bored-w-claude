@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cs_dom::NodeId;
+use cs_dom::{Document, NodeId};
 
 use super::{rank, Cascade, Compiled, Hit};
 use crate::effects::{self, Easing};
@@ -169,8 +169,9 @@ pub(super) struct Playback {
     pub(super) targets: HashMap<Target, Arc<ComputedStyle>>,
     /// Elements whose effects changed since the last pass.
     pub(super) touched: HashSet<NodeId>,
-    /// Keyframes by name, made from the rules when first asked for.
-    pub(super) frames: HashMap<String, Arc<Frames>>,
+    /// Keyframes made from the rules when first asked for, by the rule's
+    /// address (which the `Arc` keeps its own).
+    pub(super) frames: HashMap<usize, (Arc<Keyframes>, Arc<Frames>)>,
 }
 
 impl Playback {
@@ -227,14 +228,22 @@ impl Cascade {
         self.play.targets.get(&target)
     }
 
-    /// The `@keyframes` called `name`, as of the last computed styles.
-    pub fn keyframes(&mut self, name: &str) -> Option<Arc<Frames>> {
-        if let Some(f) = self.play.frames.get(name) {
+    /// The `@keyframes` called `name` for `el`, as of the last computed
+    /// styles of `doc`.
+    pub fn keyframes(&mut self, doc: &Document, el: NodeId, name: &str) -> Option<Arc<Frames>> {
+        let (_, compiled) = self.compiled.as_ref()?;
+        let trees = self.shadows.keyframe_trees(doc, el);
+        let k = compiled.find_keyframes(trees, name)?;
+        let key = Arc::as_ptr(k) as usize;
+        if let Some((_, f)) = self.play.frames.get(&key) {
             return Some(f.clone());
         }
-        let k = self.compiled.as_ref()?.1.keyframes.get(name)?;
+        // forget those of sheets that are gone
+        if self.play.frames.len() >= 64 {
+            self.play.frames.retain(|_, (k, _)| Arc::strong_count(k) > 1);
+        }
         let f = Arc::new(Frames::from_rule(k));
-        self.play.frames.insert(name.to_string(), f.clone());
+        self.play.frames.insert(key, (k.clone(), f.clone()));
         Some(f)
     }
 }
@@ -293,6 +302,7 @@ impl Compiled {
                 at..at,
                 decls.map(|decl| Hit {
                     rank: rank::ANIMATION,
+                    context: 0,
                     layer: 0,
                     specificity: (0, 0, 0),
                     proximity: 0,

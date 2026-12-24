@@ -147,6 +147,60 @@ struct Compiled {
     features: Features,
     /// There are `@container style()` rules.
     style_queries: bool,
+    /// Rules whose subject is `:host`, `::slotted()` or `::part()`: not
+    /// looked up by what an element has, as they are about elements of
+    /// another tree than their sheet's.
+    host: Vec<u32>,
+    slotted: Vec<u32>,
+    part: Vec<u32>,
+}
+
+/// A style sheet of shadow trees, parsed (see
+/// [`Cascade::set_shadow_sheets`]).
+pub struct ShadowSheet {
+    rules: Vec<Rule>,
+}
+
+impl ShadowSheet {
+    /// Relative URLs are resolved with `resolve`. `@import` is not followed.
+    pub fn new(css: &str, resolve: &dyn Fn(&str) -> String) -> ShadowSheet {
+        let mut rules = parse_stylesheet(css);
+        resolve_rule_urls(&mut rules, resolve);
+        ShadowSheet { rules }
+    }
+}
+
+/// The compiled rules of one list of sheets; shadow trees with equal lists
+/// share it.
+struct Scope {
+    /// Never 0, which is the document's.
+    id: u32,
+    rules: Compiled,
+    /// Keeps the addresses in the cache key theirs.
+    _sheets: Vec<Arc<ShadowSheet>>,
+}
+
+/// The shadow rules with `@keyframes` an element can use: those of the tree
+/// it is in, and of its own tree (which `:host` rules come from).
+type Trees<'a> = [Option<&'a Compiled>; 2];
+
+#[derive(Default)]
+struct Shadows {
+    /// The sheets of each shadow root, in cascade order.
+    sheets: HashMap<NodeId, Vec<Arc<ShadowSheet>>>,
+    /// Compiled, by the addresses of the sheets.
+    compiled: HashMap<Vec<usize>, Arc<Scope>>,
+    roots: HashMap<NodeId, Arc<Scope>>,
+    /// Roots whose sheets changed since the last pass.
+    dirty: Vec<NodeId>,
+    next_id: u32,
+}
+
+impl Shadows {
+    fn keyframe_trees(&self, doc: &Document, el: NodeId) -> Trees<'_> {
+        [doc.containing_shadow_root(el), doc.shadow_root(el)]
+            .map(|r| self.roots.get(&r?).map(|s| &s.rules))
+    }
 }
 
 mod playback;
@@ -166,11 +220,27 @@ mod rank {
     pub const USER_AGENT_IMPORTANT: u8 = 7;
 }
 
+/// Where a declaration stands before specificity and order: its tier (the
+/// origin and importance), its context (which tree's sheet it is from), its
+/// rank and its layer.
+type Level = (u8, u32, u8, u32);
+
+fn tier(rank: u8) -> u8 {
+    match rank {
+        rank::INLINE => rank::AUTHOR,
+        rank::INLINE_IMPORTANT => rank::AUTHOR_IMPORTANT,
+        r => r,
+    }
+}
+
 /// A declaration that applies to the element, with its place in the
 /// cascade.
 #[derive(Clone, Copy)]
 struct Hit<'a> {
     rank: u8,
+    /// Higher wins: of normal declarations those of the outer tree, of
+    /// important ones those of the inner.
+    context: u32,
     /// Layer rank; reversed for important declarations.
     layer: u32,
     specificity: (u32, u32, u32),
@@ -181,19 +251,23 @@ struct Hit<'a> {
 }
 
 impl Hit<'_> {
-    fn level(&self) -> (u8, u32) {
-        (self.rank, self.layer)
+    fn level(&self) -> Level {
+        (tier(self.rank), self.context, self.rank, self.layer)
     }
 
     /// For `revert` and `revert-layer`: the level that declarations must be
     /// below to count.
-    fn rolls_back_to(&self) -> Option<(u8, u32)> {
+    fn rolls_back_to(&self) -> Option<Level> {
+        // of a normal declaration from the same tree as this important one
+        let normal = u32::MAX - self.context;
         match single_keyword(&self.decl.value)? {
-            "revert" if self.rank != rank::ANIMATION => Some((rank::HINT, 0)),
+            "revert" if self.rank != rank::ANIMATION => Some((rank::HINT, 0, 0, 0)),
             "revert-layer" => Some(match self.rank {
                 // the normal declarations of the layer are dropped too
-                rank::AUTHOR_IMPORTANT => (rank::AUTHOR, u32::MAX - self.layer),
-                rank::INLINE_IMPORTANT => (rank::INLINE, 0),
+                rank::AUTHOR_IMPORTANT => {
+                    (rank::AUTHOR, normal, rank::AUTHOR, u32::MAX - self.layer)
+                }
+                rank::INLINE_IMPORTANT => (rank::AUTHOR, normal, rank::INLINE, 0),
                 _ => self.level(),
             }),
             _ => None,
@@ -256,7 +330,12 @@ impl StyleMap {
     /// Forget the styles of `n` and what is in it. Did any have a box?
     fn clear(&mut self, doc: &Document, n: NodeId) -> bool {
         let mut boxes = false;
-        for n in doc.descendants(n) {
+        // what is in `n`, in its shadow trees and in the slots among them
+        let mut stack = vec![n];
+        while let Some(n) = stack.pop() {
+            stack.extend(doc.children(n));
+            stack.extend(doc.shadow_root(n));
+            stack.extend(doc.assigned_nodes(n));
             if let Some(s) = self.styles.get_mut(n.index()).and_then(Option::take) {
                 boxes |= s.display != Display::None;
                 self.before.remove(&n);
@@ -297,6 +376,9 @@ pub struct Cascade {
     /// The size of `shared` after the last [`Cascade::compute`].
     kept: usize,
     play: playback::Playback,
+    shadows: Shadows,
+    /// What all compiled rules look at.
+    features: Features,
 }
 
 /// What [`Cascade::update`] did.
@@ -325,7 +407,7 @@ struct StyleKey {
     parent: *const ComputedStyle,
     inline: Option<*const Vec<Declaration>>,
     /// The rules that match, in order.
-    rules: Vec<u32>,
+    rules: Vec<u64>,
     hints: String,
     /// Root font size and the `cq*` units' sizes, as bits.
     units: [u32; 3],
@@ -819,6 +901,8 @@ impl Cascade {
             pass: 0,
             kept: 0,
             play: Default::default(),
+            shadows: Shadows::default(),
+            features: Features::default(),
         }
     }
 
@@ -889,6 +973,65 @@ impl Cascade {
         imports
     }
 
+    /// The sheets that style the shadow tree under `root`, none of them
+    /// from [`Self::add_sheet`]. Equal lists (of the same `Arc`s) are
+    /// compiled once. Returns whether the list is another than before.
+    pub fn set_shadow_sheets(&mut self, root: NodeId, sheets: Vec<Arc<ShadowSheet>>) -> bool {
+        let old = self
+            .shadows
+            .sheets
+            .get(&root)
+            .map_or(&[][..], Vec::as_slice);
+        let same =
+            old.len() == sheets.len() && old.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b));
+        if same {
+            return false;
+        }
+        if sheets.is_empty() {
+            self.shadows.sheets.remove(&root);
+        } else {
+            self.shadows.sheets.insert(root, sheets);
+        }
+        self.shadows.roots.remove(&root);
+        self.shadows.dirty.push(root);
+        true
+    }
+
+    /// Compile the scopes of roots that have none.
+    fn compile_scopes(&mut self, ctx: &MediaContext) {
+        let shadows = &mut self.shadows;
+        if shadows.roots.len() == shadows.sheets.len() {
+            return;
+        }
+        for (&root, sheets) in &shadows.sheets {
+            if shadows.roots.contains_key(&root) {
+                continue;
+            }
+            let key: Vec<usize> = sheets.iter().map(|s| Arc::as_ptr(s) as usize).collect();
+            let scope = match shadows.compiled.get(&key) {
+                Some(s) => s.clone(),
+                None => {
+                    let mut w = Walk::new(ctx, self.quirks);
+                    w.origin = Origin::Author;
+                    for s in sheets {
+                        w.rules(&s.rules, 0, None);
+                    }
+                    let rules = w.finish();
+                    self.features.merge(&rules.features);
+                    shadows.next_id += 1;
+                    let scope = Arc::new(Scope {
+                        id: shadows.next_id,
+                        rules,
+                        _sheets: sheets.clone(),
+                    });
+                    shadows.compiled.insert(key, scope.clone());
+                    scope
+                }
+            };
+            shadows.roots.insert(root, scope);
+        }
+    }
+
     /// The content box sizes of the query containers
     /// ([`StyleMap::containers`]), from the last layout. The next
     /// [`Self::compute`] uses them for `@container` and the `cq*` units. A
@@ -928,16 +1071,7 @@ impl Cascade {
         if matches!(&self.compiled, Some((c, _)) if c == ctx) {
             return;
         }
-        let mut w = Walk {
-            ctx,
-            out: Compiled::default(),
-            layers: Layers(vec![(None, Vec::new())]),
-            keyframes: Vec::new(),
-            order: 0,
-            origin: Origin::UserAgent,
-            scope_root: None,
-            quirks: self.quirks,
-        };
+        let mut w = Walk::new(ctx, self.quirks);
         if self.quirks {
             w.rules(&parse_stylesheet(crate::quirks::UA_CSS), 0, None);
         }
@@ -947,16 +1081,10 @@ impl Cascade {
             let layer = w.layers.path(0, &s.source.layer);
             w.rules(&s.rules, layer, None);
         }
-        let ranks = w.layers.ranks();
-        let mut c = w.out;
-        for r in &mut c.rules {
-            r.layer = ranks[r.layer as usize];
-        }
-        // the last @keyframes of the highest layer wins
-        w.keyframes.sort_by_key(|(layer, _)| ranks[*layer as usize]);
-        for (_, k) in w.keyframes {
-            c.keyframes.insert(k.name.clone(), k);
-        }
+        let c = w.finish();
+        self.features = c.features.clone();
+        self.shadows.compiled.clear();
+        self.shadows.roots.clear();
         self.shared.clear();
         self.play.frames.clear();
         self.compiled = Some((*ctx, c));
@@ -976,13 +1104,27 @@ impl Cascade {
             self.shared.clear();
         }
         self.compile(ctx);
-        crate::selector::reset_has_budget();
-        if let Some((_, c)) = &mut self.compiled {
-            c.features.refresh(doc, state);
+        self.compile_scopes(ctx);
+        self.shadows.dirty.clear();
+        // forget the scopes no tree has any more
+        let roots = &self.shadows.roots;
+        if self.shadows.compiled.len() > 2 * roots.len() + 16 {
+            let used: HashSet<u32> = roots.values().map(|s| s.id).collect();
+            self.shadows.compiled.retain(|_, s| used.contains(&s.id));
+            // and what only their selectors looked for
+            if let Some((_, c)) = &self.compiled {
+                self.features = c.features.clone();
+                for scope in self.shadows.compiled.values() {
+                    self.features.merge(&scope.rules.features);
+                }
+            }
         }
         crate::selector::reset_has_budget();
         self.play.touched.clear();
         self.play.targets.clear();
+        // the answers of `:has()` that `update` remembers
+        self.features.refresh(doc, state);
+        crate::selector::reset_has_budget();
         let mut map = StyleMap {
             styles: vec![None; doc.nodes.len()],
             ..Default::default()
@@ -1055,7 +1197,7 @@ impl Cascade {
             let filter = doc.element(el).map_or(filter, |e| filter.with(e));
             let first = stack.len();
             stack.extend(
-                doc.element_children(el)
+                doc.flat_element_children(el)
                     .map(|k| (k, style.clone(), depth + 1, hide, item, filter)),
             );
             stack[first..].reverse();
@@ -1079,17 +1221,28 @@ impl Cascade {
         map: &mut StyleMap,
         changes: &Changes,
     ) -> Result<Updated, &'static str> {
-        let compiled = match &mut self.compiled {
-            Some((c, r)) if c == ctx && doc.quirks == self.quirks => r,
+        match &self.compiled {
+            Some((c, _)) if c == ctx && doc.quirks == self.quirks => {}
             _ => return Err("other rules"),
-        };
+        }
+        self.compile_scopes(ctx);
         // `shared` would keep what only old passes used
         if self.shared.len() > 2 * self.kept + 1000 {
             return Err("time to forget old styles");
         }
         crate::selector::reset_has_budget();
-        let style_queries = compiled.style_queries;
-        let mut stale = compiled.features.stale(doc, changes, state)?;
+        let document = self.compiled.as_ref().is_some_and(|(_, r)| r.style_queries);
+        let mut scopes = self.shadows.compiled.values();
+        let style_queries = document || scopes.any(|s| s.rules.style_queries);
+        let mut stale = self.features.stale(doc, changes, state)?;
+        // trees with other sheets than before
+        for root in std::mem::take(&mut self.shadows.dirty) {
+            let host = doc.shadow_host(root).filter(|&h| doc.is_connected(h));
+            if let Some(h) = host {
+                stale.deep.insert(h);
+                stale.above.extend(doc.flat_ancestors(h));
+            }
+        }
         let root = doc.document_element().ok_or("no root")?;
         map.get(root).ok_or("no styles")?;
         map.styles.resize(doc.nodes.len(), None);
@@ -1103,15 +1256,13 @@ impl Cascade {
         // elements to style again only because their animations moved on
         let mut ticked = HashSet::new();
         for n in std::mem::take(&mut self.play.touched) {
-            if !crate::invalidate::connected(doc, n) || stale.deep.contains(&n) {
+            if !doc.is_connected(n) || stale.deep.contains(&n) {
                 continue;
             }
             if stale.own.insert(n) {
                 ticked.insert(n);
             }
-            for a in doc.ancestors(n) {
-                stale.above.insert(a);
-            }
+            stale.above.extend(doc.flat_ancestors(n));
         }
         let mut moving = Vec::new();
         self.pass = self.pass.wrapping_add(1);
@@ -1243,7 +1394,8 @@ impl Cascade {
                     false => Vec::new(),
                 };
                 if changed {
-                    for k in doc.element_children(el) {
+                    let inside = doc.children(el).chain(doc.shadow_root(el));
+                    for k in inside.chain(doc.assigned_nodes(el).iter().copied()) {
                         map.clear(doc, k);
                     }
                 }
@@ -1278,12 +1430,14 @@ impl Cascade {
             let item = items_inside(&style, v.item);
             let first = stack.len();
             stack.extend(
-                doc.element_children(el)
+                doc.flat_element_children(el)
                     .filter(|k| {
                         deep || spread
                             || stale.own.contains(k)
                             || stale.deep.contains(k)
                             || stale.above.contains(k)
+                            // newly in a slot, or fallback that shows now
+                            || map.get(*k).is_none()
                     })
                     .map(|k| Visit {
                         el: k,
@@ -1382,36 +1536,24 @@ impl Cascade {
         };
         let inline = e.attr("style").map(|s| self.inline_decls(s));
         let compiled = &self.compiled.as_ref().unwrap().1;
-        // candidate rules
-        let by_class = e
-            .classes
-            .iter()
-            .filter_map(|c| compiled.by_class.get(&*fold(self.quirks, c)));
-        let by_attr = match compiled.by_attr.is_empty() {
-            true => &[][..],
-            false => &e.attrs[..],
+        // the rules that could apply, by where they come from
+        let mut sources = vec![Source {
+            rules: compiled,
+            id: 0,
+            cands: candidates(compiled, e, self.quirks, above_filter),
+            depth: 0,
+            host: None,
+            ua_only: false,
+        }];
+        let mut depth = 0;
+        if doc.has_shadows() {
+            let what = (compiled, &self.shadows, self.quirks);
+            depth = shadow_sources(what, doc, el, e, above_filter, &mut sources);
         }
-        .iter()
-        .filter_map(|a| compiled.by_attr.get(&*a.name));
-        let mut cands: Vec<u32> = [
-            Some(&compiled.universal),
-            compiled.by_tag.get(&e.name),
-            e.id()
-                .and_then(|id| compiled.by_id.get(&*fold(self.quirks, id))),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(by_class)
-        .chain(by_attr)
-        .flatten()
-        .copied()
-        .filter(|&i| above_filter.may_have(&compiled.rules[i as usize].needs))
-        .collect();
-        cands.sort_unstable();
-        cands.dedup();
-        crate::stats::add_selectors_tried(cands.len());
+        crate::stats::add_selectors_tried(sources.iter().map(|s| s.cands.len()).sum());
         struct Matched {
             rank: u8,
+            context: u32,
             layer: u32,
             specificity: (u32, u32, u32),
             proximity: u32,
@@ -1426,34 +1568,42 @@ impl Cascade {
             doc,
             map,
             own: None,
-            first: doc.parent(el),
+            first: doc.flat_parent(el),
             root_font,
             ctx,
         };
         let mut matched: Vec<Matched> = Vec::new();
         let mut rules = Vec::new();
-        for &i in &cands {
-            let r = &compiled.rules[i as usize];
-            let cond = r.cond.as_deref();
-            let Some(proximity) = rule_matches(&r.selector, cond, doc, el, state) else {
-                continue;
-            };
-            if r.selector.pseudo_element.is_none() && !above.satisfy(cond) {
-                continue;
+        for source in &sources {
+            state.host.set(source.host);
+            for &i in &source.cands {
+                let r = &source.rules.rules[i as usize];
+                let ua = r.origin == Origin::UserAgent;
+                if source.ua_only && !ua {
+                    continue;
+                }
+                let cond = r.cond.as_deref();
+                let Some(proximity) = rule_matches(&r.selector, cond, doc, el, state) else {
+                    continue;
+                };
+                if r.selector.pseudo_element.is_none() && !above.satisfy(cond) {
+                    continue;
+                }
+                rules.push((source.id as u64) << 40 | (source.depth as u64) << 32 | i as u64);
+                matched.push(Matched {
+                    rank: if ua { rank::USER_AGENT } else { rank::AUTHOR },
+                    context: if ua { 0 } else { source.depth },
+                    layer: if ua { 0 } else { r.layer },
+                    specificity: r.selector.specificity,
+                    proximity,
+                    order: r.order,
+                    decls: r.decls.clone(),
+                    pseudo: r.selector.pseudo_element,
+                    cond: r.cond.clone(),
+                });
             }
-            let ua = r.origin == Origin::UserAgent;
-            rules.push(i);
-            matched.push(Matched {
-                rank: if ua { rank::USER_AGENT } else { rank::AUTHOR },
-                layer: if ua { 0 } else { r.layer },
-                specificity: r.selector.specificity,
-                proximity,
-                order: r.order,
-                decls: r.decls.clone(),
-                pseudo: r.selector.pseudo_element,
-                cond: r.cond.clone(),
-            });
         }
+        state.host.set(None);
         let mut units = UnitCtx {
             root_font_size: root_font,
             vw: ctx.width,
@@ -1463,6 +1613,7 @@ impl Cascade {
         (units.cqw, units.cqh) = above.unit_sizes();
         let own = |rank: u8, decls: Arc<Vec<Declaration>>| Matched {
             rank,
+            context: depth,
             layer: 0,
             specificity: (0, 0, 0),
             proximity: 0,
@@ -1515,8 +1666,14 @@ impl Cascade {
                         (true, rank::INLINE) => (rank::INLINE_IMPORTANT, 0),
                         (true, _) => (rank::AUTHOR_IMPORTANT, u32::MAX - m.layer),
                     };
+                    let context = if decl.important {
+                        m.context
+                    } else {
+                        u32::MAX - m.context
+                    };
                     Hit {
                         rank,
+                        context,
                         layer,
                         specificity: m.specificity,
                         proximity: m.proximity,
@@ -1528,11 +1685,13 @@ impl Cascade {
             hits.sort_by_key(|h| (h.level(), h.specificity, h.proximity, h.order));
             hits
         };
+        // the animations of the element's own shadow tree come first
+        let trees = self.shadows.keyframe_trees(doc, el);
         let play = &self.play;
         let effects = |which| play.on.then(|| play.effects.get(&(el, which)));
         let mut targets = Vec::new();
         let (mut style, target) =
-            compiled.style_from(hits_of(None, None), parent, &units, effects(None));
+            compiled.style_from(hits_of(None, None), parent, &units, trees, effects(None));
         if let Some(mut t) = target {
             if item {
                 t.display = t.display.blockify();
@@ -1560,7 +1719,8 @@ impl Cascade {
             }
             let mut units = units;
             (units.cqw, units.cqh) = around.unit_sizes();
-            let (ps, target) = compiled.style_from(hits, &style, &units, effects(Some(which)));
+            let (ps, target) =
+                compiled.style_from(hits, &style, &units, trees, effects(Some(which)));
             if let Some(t) = target {
                 targets.push(((el, Some(which)), Arc::new(t)));
             }
@@ -1590,6 +1750,137 @@ impl Cascade {
         }
         styled
     }
+}
+
+/// Add to `sources` the rules of shadow trees that could apply to `el`, and
+/// return how many shadow roots it is in.
+fn shadow_sources<'a>(
+    (document, shadows, quirks): (&'a Compiled, &'a Shadows, bool),
+    doc: &Document,
+    el: NodeId,
+    e: &ElementData,
+    filter: &AncestorFilter,
+    sources: &mut Vec<Source<'a>>,
+) -> u32 {
+    // how deep the tree under `root` is
+    let depth_of = |root: Option<NodeId>| {
+        std::iter::successors(root, |&r| doc.containing_shadow_root(doc.shadow_host(r)?)).count()
+            as u32
+    };
+    let tree = doc.containing_shadow_root(el);
+    let depth = depth_of(tree);
+    // the rules of `root`'s scope that `pick` takes from them
+    let add =
+        |sources: &mut Vec<Source<'a>>, root: NodeId, pick: &dyn Fn(&Compiled) -> Vec<u32>| {
+            let Some(scope) = shadows.roots.get(&root) else {
+                return;
+            };
+            let cands = pick(&scope.rules);
+            if !cands.is_empty() {
+                sources.push(Source {
+                    rules: &scope.rules,
+                    id: scope.id,
+                    cands,
+                    depth: depth_of(Some(root)),
+                    host: doc.shadow_host(root),
+                    ua_only: false,
+                });
+            }
+        };
+    // the sheets of its own tree
+    if let Some(root) = tree {
+        add(sources, root, &|c| candidates(c, e, quirks, filter));
+    }
+    // `:host` in its shadow tree's sheets
+    if let Some(root) = doc.shadow_root(el) {
+        add(sources, root, &|c| c.host.clone());
+    }
+    // `::slotted()` in the sheets of the trees it is slotted into
+    let mut slot = doc.assigned_slot(el);
+    while let Some(s) = slot {
+        if let Some(root) = doc.containing_shadow_root(s) {
+            add(sources, root, &|c| c.slotted.clone());
+        }
+        slot = doc.assigned_slot(s);
+    }
+    // `::part()` from the trees around
+    if tree.is_some() && e.attr("part").is_some() {
+        let parts = |c: &Compiled| c.part.clone();
+        if let Some(root) = tree {
+            add(sources, root, &parts);
+        }
+        let mut inner = tree;
+        while let Some(host) = inner.and_then(|r| doc.shadow_host(r)) {
+            inner = doc.containing_shadow_root(host);
+            match inner {
+                Some(root) => add(sources, root, &parts),
+                None => sources.push(Source {
+                    rules: document,
+                    id: 0,
+                    cands: parts(document),
+                    depth: 0,
+                    host: None,
+                    ua_only: false,
+                }),
+            }
+            if doc.attr(host, "exportparts").is_none() {
+                break;
+            }
+        }
+    }
+    // the document's sheets stay out of shadow trees
+    if tree.is_some() {
+        sources[0].ua_only = true;
+    }
+    depth
+}
+
+/// Rules that could apply to an element, from one list of sheets.
+struct Source<'a> {
+    rules: &'a Compiled,
+    /// The list's (0 is the document's).
+    id: u32,
+    cands: Vec<u32>,
+    /// How many shadow roots the sheets are in.
+    depth: u32,
+    /// The host of their shadow tree.
+    host: Option<NodeId>,
+    ua_only: bool,
+}
+
+/// The rules of `compiled` that are filed under something `e` has.
+fn candidates(
+    compiled: &Compiled,
+    e: &ElementData,
+    quirks: bool,
+    above_filter: &AncestorFilter,
+) -> Vec<u32> {
+    let by_class = e
+        .classes
+        .iter()
+        .filter_map(|c| compiled.by_class.get(&*fold(quirks, c)));
+    let by_attr = match compiled.by_attr.is_empty() {
+        true => &[][..],
+        false => &e.attrs[..],
+    }
+    .iter()
+    .filter_map(|a| compiled.by_attr.get(&*a.name));
+    let mut cands: Vec<u32> = [
+        Some(&compiled.universal),
+        compiled.by_tag.get(&e.name),
+        e.id().and_then(|id| compiled.by_id.get(&*fold(quirks, id))),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(by_class)
+    .chain(by_attr)
+    .flatten()
+    .copied()
+    .filter(|&i| above_filter.may_have(&compiled.rules[i as usize].needs))
+    .collect();
+    cands.sort_unstable();
+    cands.dedup();
+    cands
 }
 
 /// Are the boxes in an element with style `s` flex or grid items? `item`: is
@@ -1732,7 +2023,13 @@ fn in_scope(
     for (hops, root) in chain().enumerate() {
         let is_root = in_scope(outer, doc, root, state, &mut |_| match start {
             Some(list) => matches_any(list, doc, root, state),
-            None => implicit.or(doc.document_element()) == Some(root),
+            None => match implicit {
+                Some(i) => i == root,
+                // the root of a document or of a shadow tree
+                None => doc
+                    .parent(root)
+                    .is_some_and(|p| p == doc.root() || doc.shadow_host(p).is_some()),
+            },
         });
         if !is_root {
             continue;
@@ -1789,7 +2086,7 @@ impl Containers<'_> {
             if let Some(s) = style.filter(|s| ok(s)) {
                 return Some((n, s));
             }
-            cur = self.doc.parent(n);
+            cur = self.doc.flat_parent(n);
         }
         None
     }
@@ -1890,7 +2187,36 @@ struct Walk<'a> {
     quirks: bool,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    fn new(ctx: &'a MediaContext, quirks: bool) -> Walk<'a> {
+        Walk {
+            ctx,
+            out: Compiled::default(),
+            layers: Layers(vec![(None, Vec::new())]),
+            keyframes: Vec::new(),
+            order: 0,
+            origin: Origin::UserAgent,
+            scope_root: None,
+            quirks,
+        }
+    }
+
+    /// The rules walked, with their layers ranked.
+    fn finish(self) -> Compiled {
+        let ranks = self.layers.ranks();
+        let mut c = self.out;
+        for r in &mut c.rules {
+            r.layer = ranks[r.layer as usize];
+        }
+        // the last @keyframes of the highest layer wins
+        let mut keyframes = self.keyframes;
+        keyframes.sort_by_key(|(layer, _)| ranks[*layer as usize]);
+        for (_, k) in keyframes {
+            c.keyframes.insert(k.name.clone(), k);
+        }
+        c
+    }
+
     fn rules(&mut self, rules: &[Rule], layer: u32, cond: Option<&Arc<Cond>>) {
         for r in rules {
             match r {
@@ -2008,7 +2334,22 @@ impl Walk<'_> {
         let c = &mut self.out;
         for s in sels.unwrap_or_default() {
             let idx = c.rules.len() as u32;
-            for key in bucket_keys(s.key()) {
+            let is_host =
+                |p: &PseudoClass| matches!(p, PseudoClass::Host(_) | PseudoClass::HostContext(_));
+            let apart = match s.parts[0].1 {
+                Combinator::Slot => Some(&mut c.slotted),
+                Combinator::Part => Some(&mut c.part),
+                _ if s.key().pseudos.iter().any(is_host) => Some(&mut c.host),
+                _ => None,
+            };
+            let keys = match apart {
+                Some(list) => {
+                    list.push(idx);
+                    Vec::new()
+                }
+                None => bucket_keys(s.key()),
+            };
+            for key in keys {
                 if let Some(id) = &key.id {
                     c.by_id
                         .entry(fold(self.quirks, id).into())
@@ -2056,6 +2397,7 @@ impl Compiled {
         hits: Vec<Hit>,
         parent: &ComputedStyle,
         base: &UnitCtx,
+        trees: Trees,
         playing: Option<Option<&Effects>>,
     ) -> (ComputedStyle, Option<ComputedStyle>) {
         let mut style = ComputedStyle::inherit_from(parent);
@@ -2064,7 +2406,7 @@ impl Compiled {
             let target = effects.and_then(|fx| self.play(&mut style, parent, &hits, base, fx));
             return (style, target);
         }
-        let frames = self.resting_frames(&style);
+        let frames = self.resting_frames(&style, trees);
         if !frames.is_empty() {
             let mut hits: Vec<Hit> = hits.clone();
             let at = hits.partition_point(|h| h.rank < rank::ANIMATION);
@@ -2076,6 +2418,7 @@ impl Compiled {
                 at..at,
                 animated.map(|decl| Hit {
                     rank: rank::ANIMATION,
+                    context: 0,
                     layer: 0,
                     specificity: (0, 0, 0),
                     proximity: 0,
@@ -2089,15 +2432,34 @@ impl Compiled {
         (style, None)
     }
 
+    /// The `@keyframes` called `name` of these rules, the document's, or of
+    /// the shadow trees around an element.
+    fn find_keyframes<'a>(
+        &'a self,
+        [local, hosted]: Trees<'a>,
+        name: &str,
+    ) -> Option<&'a Arc<Keyframes>> {
+        let local = local.and_then(|c| c.keyframes.get(name));
+        local
+            .or_else(|| self.keyframes.get(name))
+            .or_else(|| hosted?.keyframes.get(name))
+    }
+
     /// The keyframe declarations the element's animations come to rest at
     /// (nothing plays yet). Between two keyframes, the earlier one counts.
-    fn resting_frames(&self, style: &ComputedStyle) -> Vec<Arc<Vec<Declaration>>> {
+    fn resting_frames(
+        &self,
+        style: &ComputedStyle,
+        trees: Trees,
+    ) -> Vec<Arc<Vec<Declaration>>> {
         let mut out = Vec::new();
-        if self.keyframes.is_empty() || !style.motion().is_animated() {
+        let mut all = trees.iter().flatten().copied().chain([self]);
+        let none = all.all(|c| c.keyframes.is_empty());
+        if none || !style.motion().is_animated() {
             return out;
         }
         for a in style.motion().animations() {
-            let k = a.name.as_deref().and_then(|n| self.keyframes.get(n));
+            let k = a.name.as_deref().and_then(|n| self.find_keyframes(trees, n));
             let (Some(k), Some(p)) = (k, a.resting_progress()) else {
                 continue;
             };
@@ -2222,7 +2584,7 @@ impl Compiled {
             x_height: x_height_ratio(&parent.font_family, parent.font_weight, parent.italic),
             ..*base
         };
-        let mut below = (u8::MAX, 0);
+        let mut below = (u8::MAX, 0, 0, 0);
         for h in hits.iter().rev() {
             let name = match h.decl.name.as_str() {
                 n @ ("font-size" | "font") => n,
@@ -2290,7 +2652,7 @@ impl Compiled {
         // 3. everything in cascade order. `revert` and `revert-layer` go
         // back to the style as it was before an origin or layer
         let rolls_back = hits.iter().any(|h| h.rolls_back_to().is_some());
-        let mut history: Vec<((u8, u32), ComputedStyle)> = Vec::new();
+        let mut history: Vec<(Level, ComputedStyle)> = Vec::new();
         for h in hits {
             let name = h.decl.name.as_str();
             if name.starts_with("--") {
@@ -2334,7 +2696,7 @@ pub fn text_style<'a>(
     text: NodeId,
 ) -> Option<&'a Arc<ComputedStyle>> {
     match doc.node(text).data {
-        NodeData::Text(_) => doc.parent(text).and_then(|p| styles.get(p)),
+        NodeData::Text(_) => doc.flat_parent(text).and_then(|p| styles.get(p)),
         _ => styles.get(text),
     }
 }

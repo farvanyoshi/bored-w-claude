@@ -336,3 +336,51 @@ fn a_very_long_transition_holds_nothing_up() {
     m.at(100);
     assert!(m.h.core.borrow().is_settled());
 }
+
+#[test]
+fn shadow_trees_animate_with_their_own_keyframes() {
+    let mut m = M::open(
+        "<style>@keyframes w { from { width: 0px } to { width: 400px } }
+         @keyframes tall { from { height: 0px } to { height: 100px } }</style>
+         <div id=host></div><div id=other></div>
+         <script>
+         const root = host.attachShadow({ mode: 'open' });
+         root.innerHTML = `<style>
+           @keyframes w { from { width: 0px } to { width: 200px } }
+           @keyframes dim { from { opacity: 1 } to { opacity: 0 } }
+           :host { animation: dim 1s linear forwards }
+           #own { animation: w 1s linear forwards }
+           #outer { animation: tall 1s linear forwards }
+           #turn { width: 100px; transition: width 1s linear }</style>
+           <div id=own></div><div id=outer></div><div id=turn></div>`;
+         other.attachShadow({ mode: 'open' }).innerHTML =
+           '<style>#x { animation: w 1s linear forwards }</style><div id=x></div>';
+         window.read = (id, p) => getComputedStyle(root.getElementById(id)).getPropertyValue(p);
+         </script>",
+    );
+    m.js("root.getElementById('turn').style.width = '300px'");
+    m.at(500);
+    assert_eq!(m.js("read('own', 'width')"), "100px", "its tree's first");
+    assert_eq!(m.js("read('outer', 'height')"), "50px", "the document's");
+    assert_eq!(m.style("host", "opacity"), "0.5", ":host");
+    assert_eq!(m.js("read('turn', 'width')"), "200px");
+    let x = "getComputedStyle(other.shadowRoot.getElementById('x')).width";
+    assert_eq!(m.js(x), "200px", "no other tree's keyframes");
+    m.at(600);
+    assert!(m.sleeping());
+}
+
+#[test]
+fn a_colour_moving_outside_reaches_into_a_shadow_tree() {
+    let mut m = M::open(
+        "<style>@keyframes c { from { color: rgb(0, 0, 0) } to { color: rgb(200, 0, 0) } }
+         #host { animation: c 1s linear }</style><div id=host></div>
+         <script>
+         const root = host.attachShadow({ mode: 'open' });
+         root.innerHTML = '<span id=s>x</span>';
+         </script>",
+    );
+    m.at(500);
+    let colour = "getComputedStyle(root.getElementById('s')).color";
+    assert_eq!(m.js(colour), "rgb(100, 0, 0)");
+}

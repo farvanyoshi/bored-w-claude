@@ -29,6 +29,7 @@ mod motion;
 mod policy;
 mod repaint;
 mod selection;
+mod shadow;
 mod sockets;
 mod streaming;
 mod workers;

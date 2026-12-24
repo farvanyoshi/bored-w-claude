@@ -37,7 +37,7 @@ fn security(vm: &mut Vm, msg: &str) -> Value {
 pub(super) fn window_of(vm: &mut Vm, n: NodeId) -> Option<WinId> {
     let win = this_window(vm);
     let d = &page_mut(vm).doc;
-    if !d.is(n, "iframe") || d.ancestors(n).last() != Some(ROOT) {
+    if !d.is(n, "iframe") || d.composed_ancestors(n).last() != Some(ROOT) {
         return None;
     }
     let name = d.attr(n, "name").unwrap_or_default().to_string();

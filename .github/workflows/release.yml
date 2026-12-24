@@ -16,7 +16,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_PROFILE_RELEASE_STRIP: "true"
 
 permissions:
   contents: read
@@ -92,6 +91,12 @@ jobs:
         with:
           name: release
           path: dist
-      - run: gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+      # the notes go above the generated list of changes
+      - run: gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" --verify-tag --notes "$NOTES" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            **Chromium** is downloaded the first time it is used (135 to 431 MB), or with `cellsurf --install-chromium`.
+
+            **Ubuntu 23.10 and later need one setup command for it:** run `cellsurf --engine cef` once and it prints the command. Until then, plain `cellsurf` uses the native engine.
+

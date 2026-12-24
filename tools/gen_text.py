@@ -9,8 +9,11 @@ characters take, from the Unicode Character Database. Download its files first:
              IndicSyllabicCategory.txt IndicPositionalCategory.txt \\
              LineBreak.txt EastAsianWidth.txt BidiBrackets.txt \\
              BidiMirroring.txt ArabicShaping.txt extracted/DerivedBidiClass.txt \\
-             extracted/DerivedGeneralCategory.txt; do
+             extracted/DerivedGeneralCategory.txt DerivedCoreProperties.txt; do
       curl -sS -o $D/$(basename $f) https://www.unicode.org/Public/$V/ucd/$f
+    done
+    for f in IndicSyllabicCategory-Additional.txt IndicPositionalCategory-Additional.txt; do
+      curl -sS -o $D/$f https://raw.githubusercontent.com/harfbuzz/harfbuzz/main/src/ms-use/$f
     done
     python3 -I tools/gen_text.py $D crates/cs-font/src/ucd.rs \\
         crates/cs-term/src/width_table.rs
@@ -352,6 +355,92 @@ table(
     "VOWEL_PLACES",
     "Where vowel signs go in a syllable, by the positions in `indic.rs`.",
     merge([(c, c, v) for c, v in places.items()]),
+)
+
+# the same for all other scripts with syllables: the classes of Microsoft's
+# universal shaping engine, with its corrections to Unicode's properties, as
+# HarfBuzz reads them. Letters of the grammar in universal.rs.
+JOINED = {c for c, v in joining.items() if v not in "UT"}
+# shaped in other ways
+OTHER_BLOCKS = (0x100, 0x7C0), (0x800, 0x840), (0x860, 0xD80), (0xE00, 0xF00), *MYANMAR, *KHMER
+general = values("DerivedGeneralCategory.txt")
+ignorable = values("DerivedCoreProperties.txt", only="Default_Ignorable_Code_Point")
+syllabic |= values("IndicSyllabicCategory-Additional.txt")
+place |= values("IndicPositionalCategory-Additional.txt")
+UNIVERSAL = {
+    "Brahmi_Joining_Number": "N", "Number_Joiner": "n", "Consonant_Placeholder": "G",
+    "Consonant_With_Stacker": "C", "Consonant_Subjoined": "S", "Non_Joiner": "Z", "Joiner": "J",
+    "Invisible_Stacker": "I", "Virama": "H", "Reordering_Killer": "k",
+    "Consonant_Preceding_Repha": "R", "Consonant_Prefixed": "R",
+    "Hieroglyph": "E", "Hieroglyph_Joiner": "j", "Hieroglyph_Mirror": "W",
+    "Hieroglyph_Modifier": "D", "Hieroglyph_Mark_Begin": "[", "Hieroglyph_Segment_Begin": "[",
+    "Hieroglyph_Mark_End": "]", "Hieroglyph_Segment_End": "]",
+}
+# above, below, right, left
+PLACED = {
+    ("Consonant_Final", "Consonant_Succeeding_Repha"): "fgF",
+    ("Consonant_Medial", "Consonant_Initial_Postfixed"): "mwMq",
+    ("Nukta", "Gemination_Mark", "Consonant_Killer"): "cd",
+    ("Vowel", "Vowel_Dependent", "Pure_Killer"): "abpl",
+    ("Tone_Mark", "Cantillation_Mark", "Register_Shifter", "Visarga", "Bindu"): "tuTL",
+    ("Syllable_Modifier", "Consonant_Final_Modifier"): "xyz",
+    ("Symbol_Modifier",): "sr",
+}
+BASES = ("Number", "Consonant", "Consonant_Head_Letter", "Tone_Letter", "Vowel_Independent")
+LETTERS = ("Avagraha", "Bindu", "Consonant_Final", "Consonant_Medial", "Consonant_Subjoined",
+           "Vowel", "Vowel_Dependent")
+
+
+def side(letters, where):
+    if letters == "abpl":  # signs with several parts are where the first is
+        where = {"Top_And_Bottom": "Top", "Top_And_Bottom_And_Right": "Top", "Top_And_Right": "Top",
+                 "Bottom_And_Right": "Bottom"}.get(where, where)
+        where = "Left" if "Left" in where else where
+    elif letters == "mwMq":
+        where = {"Bottom_And_Left": "Bottom", "Bottom_And_Right": "Bottom",
+                 "Top_And_Bottom_And_Left": "Left"}.get(where, where)
+    elif letters == "xyz" and where == "Not_Applicable":
+        where = "Right"
+    return letters[["Top", "Bottom", "Right", "Left"].index(where.replace("Overstruck", "Bottom"))]
+
+
+def universal(c):
+    """The class of a character; None for those of no class."""
+    kind, category = syllabic.get(c, "Other"), general.get(c, "Cn")
+    if 0x1CE2 <= c <= 0x1CE8:
+        kind = "Cantillation_Mark"
+    elif c == 0x1CED:
+        kind = "Tone_Mark"
+    elif c in (0xF18, 0xF19, 0xF3E, 0xF3F):
+        kind = "Vowel_Dependent"
+    if c == 0xDCA:
+        return "h"
+    if c == 0x1A60:
+        return "K"
+    if kind in BASES or c in JOINED and kind != "Joiner" or category == "Lo" and kind in LETTERS:
+        return "B"
+    if c in ignorable and category in ("Mc", "Me", "Mn") and kind not in UNIVERSAL:
+        return "J"
+    if kind in UNIVERSAL:
+        return UNIVERSAL[kind]
+    for names, letters in PLACED.items():
+        if kind in names:
+            where = "Top" if c in (0x11302, 0x11303, 0x114C1) else place.get(c, "Not_Applicable")
+            return side(letters, where)
+    if c in ignorable and kind == "Other" and not (category == "Lo" or 0x1BCA0 <= c < 0x1BCA4):
+        return "."
+    return None
+
+
+classes = {
+    c: universal(c)
+    for c in {*syllabic, *place, *JOINED, *ignorable}
+    if not any(a <= c < b for a, b in OTHER_BLOCKS)
+}
+table(
+    "UNIVERSAL",
+    "What characters are in syllables of other scripts: letters of the grammar in\n/// `universal.rs`.",
+    merge([(c, c, ord(v)) for c, v in classes.items() if v]),
 )
 
 with open(OUT, "w", encoding="utf-8") as f:

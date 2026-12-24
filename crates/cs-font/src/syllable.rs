@@ -10,6 +10,7 @@ use crate::southeast::{Khmer, Myanmar};
 use crate::ttf::Font;
 use crate::ucd;
 use crate::unicode::{self, look_up};
+use crate::universal::Universal;
 
 /// How the syllables of a script are shaped.
 pub(crate) trait Shaper: Send + Sync {
@@ -55,7 +56,10 @@ pub(crate) fn shaper(
         b"khmr" => Some(Box::new(Khmer::new(has))),
         _ if unknown => None,
         b"mymr" => (chosen != Some(*b"mymr")).then(|| Box::new(Myanmar) as _),
-        _ => Some(Box::new(Indic::new(script, chosen, has)?)),
+        _ => match Universal::new(script) {
+            Some(universal) => Some(Box::new(universal)),
+            None => Some(Box::new(Indic::new(script, chosen, has)?)),
+        },
     }
 }
 
@@ -84,11 +88,18 @@ pub(crate) fn find(grammar: &Grammar, buf: &mut [Glyph]) {
     for g in buf.iter_mut() {
         g.cat = look_up(ucd::INDIC, g.ch).max(OTHER);
     }
+    find_among(grammar, buf, &(0..buf.len()).collect::<Vec<_>>());
+}
+
+/// The same with the kinds set, and for only some of the glyphs: the others
+/// are in the syllable of the one before them.
+pub(crate) fn find_among(grammar: &Grammar, buf: &mut [Glyph], seen: &[usize]) {
     let (mut at, mut serial) = (0, 1);
-    while at < buf.len() {
-        let kinds = buf[at..].iter().map(|g| g.cat);
+    while at < seen.len() {
+        let kinds = seen[at..].iter().map(|&i| buf[i].cat);
         let (len, rule) = grammar.longest(kinds).unwrap_or((1, 15));
-        for g in &mut buf[at..at + len] {
+        let end = seen.get(at + len).copied().unwrap_or(buf.len());
+        for g in &mut buf[seen[at]..end] {
             g.syllable = serial << 4 | rule as u8;
         }
         serial = if serial == 15 { 1 } else { serial + 1 };
@@ -142,9 +153,25 @@ pub(crate) fn flip_left_signs(signs: &mut [Glyph], is_sign: impl Fn(&Glyph) -> b
 
 pub(crate) const CIRCLE: char = '\u{25CC}';
 
+/// Put a dotted circle after each character `i` for which `bad(i)`: with the
+/// next one it would look like something else.
+pub(crate) fn part(font: &Font, text: &[Char], bad: impl Fn(usize) -> bool) -> Option<Vec<Char>> {
+    if !(0..text.len()).any(&bad) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() + 4);
+    for (i, t) in text.iter().enumerate() {
+        out.push(*t);
+        if bad(i) {
+            out.push((text[i + 1].0, CIRCLE, font.glyph_index(CIRCLE)));
+        }
+    }
+    Some(out)
+}
+
 /// Give syllables without a base (those that fit rule `broken`) a dotted
-/// circle, after a glyph of kind `after`.
-pub(crate) fn complete(buf: &mut Vec<Glyph>, font: &Font, broken: usize, after: u8) {
+/// circle of kind `kind`, after a glyph of kind `after`.
+pub(crate) fn complete(buf: &mut Vec<Glyph>, font: &Font, broken: usize, after: u8, kind: u8) {
     let gid = font.glyph_index(CIRCLE);
     if gid == 0 || !buf.iter().any(|g| rule(g) == broken) {
         return;
@@ -159,7 +186,7 @@ pub(crate) fn complete(buf: &mut Vec<Glyph>, font: &Font, broken: usize, after: 
             out.push(Glyph {
                 gid,
                 ch: CIRCLE,
-                cat: b'D',
+                cat: kind,
                 pos: u8::MAX,
                 props: otl::BASE,
                 mark_class: 0,

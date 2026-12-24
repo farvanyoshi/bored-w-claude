@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin: 8px; font: 14px/20px DejaVu Sans, sans-serif; }
+div { margin-bottom: 8px; }
+.a::before { content: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='16'><rect width='24' height='16' fill='%23c33'/></svg>"); margin-right: 6px; }
+.b::after { display: block; content: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='40'><rect width='60' height='40' fill='%2336c'/></svg>"); }
+.c { width: 30px; height: 20px; overflow: hidden; }
+.c::after { content: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'><circle cx='25' cy='25' r='25' fill='%236a3'/></svg>"); }
+</style>
+<div><span class="a">after a picture</span></div>
+<div class="b">before a picture</div>
+<div class="c"></div>
+<p>below</p>

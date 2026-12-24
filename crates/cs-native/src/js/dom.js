@@ -22,7 +22,7 @@
   const PARENT = Symbol("parent");
   const COMPILED = Symbol("compiled");
   const CACHE = Symbol("cache");
-  const hidden = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true });
+  const hidden = N.hide;
   const define = (proto, props) => {
     for (const k of Reflect.ownKeys(props)) {
       const d = Object.getOwnPropertyDescriptor(props, k);
@@ -138,7 +138,12 @@
     }
     stopPropagation() { this[I].stop = true; }
     stopImmediatePropagation() { this[I].stop = this[I].stopNow = true; }
-    composedPath() { return this[I].path && this[I].dispatching ? this[I].path.slice() : []; }
+    composedPath() {
+      const s = this[I];
+      if (!s.path || !s.dispatching) return [];
+      // nodes of closed shadow trees are hidden from listeners outside them
+      return s.closed ? s.path.filter((n) => !N.closedTo(n, s.current)) : s.path.slice();
+    }
     initEvent(type, bubbles, cancelable) {
       const s = this[I];
       if (s.dispatching) return;
@@ -519,30 +524,60 @@
     return null;
   }
 
+  // set by shadow.js: the path of an event where there are shadow trees,
+  // and what each step of it sees as the target
+  let shadowPath = null;
+
   function dispatch(target, ev) {
     const s = ev[I];
     s.dispatching = true;
     s.target = target;
-    s.stop = s.stopNow = false;
-    const path = [target];
-    for (let p = parentTarget(target, ev); p; p = parentTarget(p, ev)) path.push(p);
+    s.stop = s.stopNow = s.closed = false;
+    let path = [target];
+    const seen = isNode(target) && N.hasShadows() ? shadowPath(target, ev) : null;
+    if (seen) path = seen.path;
+    else for (let p = parentTarget(target, ev); p; p = parentTarget(p, ev)) path.push(p);
     s.path = path;
+    // what step `i` sees; a shadow host is "at the target" for events from
+    // inside its tree
+    const step = (i, phase) => {
+      s.target = seen.targets[i];
+      if (seen.relateds) s.related = seen.relateds[i];
+      const host = seen.targets[i] === path[i];
+      s.phase = i === 0 || host ? 2 : phase;
+      return host;
+    };
     try {
       s.phase = 1;
-      for (let i = path.length - 1; i > 0 && !s.stop; i--) invoke(path[i], ev, 1);
-      if (!s.stop) {
-        s.phase = 2;
-        invoke(target, ev, 1);
-        if (!s.stopNow) invoke(target, ev, 2);
+      for (let i = path.length - 1; i > 0 && !s.stop; i--) {
+        if (seen) step(i, 1);
+        invoke(path[i], ev, 1);
       }
-      if (s.bubbles) {
-        s.phase = 3;
-        for (let i = 1; i < path.length && !s.stop; i++) invoke(path[i], ev, 3);
+      if (!s.stop && path.length) {
+        if (seen) step(0, 2);
+        else s.phase = 2;
+        invoke(path[0], ev, 1);
+        if (!s.stopNow) invoke(path[0], ev, 2);
+      }
+      if (!seen) {
+        if (s.bubbles) {
+          s.phase = 3;
+          for (let i = 1; i < path.length && !s.stop; i++) invoke(path[i], ev, 3);
+        }
+      } else {
+        for (let i = 1; i < path.length && !s.stop; i++) {
+          if (step(i, 3) || s.bubbles) invoke(path[i], ev, 3);
+        }
       }
     } finally {
       s.phase = 0;
       s.current = null;
       s.dispatching = false;
+      // what was inside a shadow tree stays private
+      if (seen && seen.forget) {
+        s.target = null;
+        if (seen.relateds) s.related = null;
+      }
     }
     return !s.canceled;
   }
@@ -760,7 +795,7 @@
       const r = N.root(this);
       return N.type(r) === 9 ? r : N.document();
     }
-    getRootNode() { return N.root(this); }
+    getRootNode(opts) { return opts && opts.composed ? N.composedRoot(this) : N.root(this); }
     get parentNode() { return N.parent(this); }
     get parentElement() {
       const p = N.parent(this);
@@ -1078,48 +1113,27 @@
   const camel = (p) => p.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith("--") ? p : p.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, "-$1-"));
 
-  const styleName = (p) => ((p = dashed(String(p))).startsWith("--") ? p : p.toLowerCase());
+  const styleName = (p) => (isCssProp(p) ? p : (p = dashed(String(p))).startsWith("--") ? p : p.toLowerCase());
 
   // the style attribute as an ordered map of declarations
   function parseStyle(text) {
     const m = new Map();
-    let depth = 0, quote = "", start = 0;
-    const decls = [];
-    for (let i = 0; i <= text.length; i++) {
-      const ch = text[i];
-      if (quote) {
-        if (ch === quote) quote = "";
-      } else if (ch === '"' || ch === "'") quote = ch;
-      else if (ch === "(") depth++;
-      else if (ch === ")") depth--;
-      else if ((ch === ";" && depth <= 0) || i === text.length) {
-        decls.push(text.slice(start, i));
-        start = i + 1;
-      }
-    }
-    for (const d of decls) {
-      const c = d.indexOf(":");
-      if (c < 0) continue;
-      let name = d.slice(0, c).trim();
-      if (!name.startsWith("--")) name = name.toLowerCase();
-      let value = d.slice(c + 1).trim();
-      let important = false;
-      const imp = value.match(/!\s*important\s*$/i);
-      if (imp) {
-        important = true;
-        value = value.slice(0, imp.index).trim();
-      }
-      if (name && value) {
-        m.delete(name);
-        m.set(name, { value, important });
-      }
+    const flat = N.parseStyle(text);
+    for (let i = 0; i < flat.length; i += 3) {
+      m.delete(flat[i]);
+      m.set(flat[i], { value: flat[i + 1], important: flat[i + 2] });
     }
     return m;
   }
-  const serializeStyle = (m) => [...m].map(([k, v]) => k + ": " + v.value + (v.important ? " !important" : "") + ";").join(" ");
+  const serializeOne = (k, d) => k + ": " + d.value + (d.important ? " !important;" : ";");
+  function serializeStyle(m) {
+    let text = "";
+    for (const [k, d] of m) text += (text && " ") + serializeOne(k, d);
+    return text;
+  }
 
   let KNOWN = null;
-  const knownProp = (p) => p.startsWith("--") || (KNOWN || (KNOWN = new Set(CSS_PROPS))).has(p);
+  const isCssProp = (p) => (KNOWN || (KNOWN = new Set(CSS_PROPS))).has(p);
 
   // Shorthands: `el.style` stores longhands (as Chromium does), so a
   // longhand reads back from a shorthand and a shorthand reads back (and
@@ -1145,11 +1159,16 @@
   // the groups each longhand is in, in that order
   const GROUPS_OF = new Map();
   for (const g of GROUPS) for (const l of SHORT[g].longs) GROUPS_OF.set(l, [...(GROUPS_OF.get(l) || []), g]);
+  // the shorthands that setting one replaces: itself and those within it
+  // (they stand in a declaration list when they can't be expanded)
+  const within = (g) => (SHORT[g].within ??= GROUPS.filter((h) => SHORT[h].longs.every((l) => SHORT[g].longs.includes(l))));
   const WIDE = /^(inherit|initial|unset|revert|revert-layer)$/i;
+  const isWide = (v) => v.length > 4 && WIDE.test(v);
   const BSTYLE = /^(none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset)$/i;
   const BWIDTH = /^(thin|medium|thick)$|^[-+.\d]/i;
 
   function splitValue(v) {
+    if (!/["'()]/.test(v)) return v.trim().split(/\s+/);
     const out = [];
     let depth = 0, quote = "", cur = "";
     for (const ch of v.trim()) {
@@ -1167,7 +1186,7 @@
   function expand(name, value) {
     const def = SHORT[name];
     if (!def) return null;
-    if (WIDE.test(value.trim())) return def.longs.map((l) => [l, value.trim()]);
+    if (isWide(value.trim())) return def.longs.map((l) => [l, value.trim()]);
     if (/var\(|\//.test(value)) return null;
     const t = splitValue(value);
     if (def.kind === "box") {
@@ -1206,7 +1225,9 @@
     const ds = def.longs.map((l) => L.get(l));
     if (ds.some((d) => !d) || ds.some((d) => d.important !== ds[0].important)) return null;
     const v = ds.map((d) => d.value);
-    if (v.some((x) => WIDE.test(x)) && !v.every((x) => x === v[0])) return null;
+    // a shorthand with var() could not be read back into its longhands
+    if (v.some((x) => x.includes("var("))) return null;
+    if (v.some(isWide)) return v.every((x) => x === v[0]) ? v[0] : null;
     if (def.kind === "box") {
       const [t, r, b, l] = v;
       return l === r ? (t === b ? (t === r ? t : t + " " + r) : t + " " + r + " " + b) : v.join(" ");
@@ -1218,8 +1239,13 @@
     for (let i = 3; i < 12; i++) if (v[i] !== v[i % 3]) return null;
     return trio(v.slice(0, 3)).join(" ") || v[1];
   }
-  // longhands back into declarations, shorthands where a group is complete
-  function compact(L) {
+  // longhands back into declarations, shorthands where a group is complete;
+  // `longs`, if given, gets the longhands in the order these declare them
+  function compact(L, longs) {
+    if (L.size < 2) return L;
+    let grouped = 0;
+    for (const k of L.keys()) if (GROUPS_OF.has(k)) grouped++;
+    if (grouped < 2) return L;
     const out = new Map();
     const used = new Set();
     for (const [k, d] of L) {
@@ -1231,11 +1257,17 @@
         const v = compose(g, L);
         if (v === null) continue;
         out.set(g, { value: v, important: d.important });
-        for (const l of def.longs) used.add(l);
+        for (const l of def.longs) {
+          used.add(l);
+          if (longs) longs.set(l, L.get(l));
+        }
         done = true;
         break;
       }
-      if (!done) out.set(k, d);
+      if (!done) {
+        out.set(k, d);
+        if (longs) longs.set(k, d);
+      }
     }
     return out;
   }
@@ -1253,11 +1285,12 @@
   };
   const writeStyle = (style, L, simple) => {
     const s = style[I];
-    const out = compact(L);
+    const longs = new Map();
+    const out = compact(L, longs);
     const text = serializeStyle(out);
     // what reading `text` would give, if nothing in it can be read otherwise
     s.text = simple && L.size ? text : null;
-    s.longs = out.size === L.size ? L : longhands(out);
+    s.longs = out.size === L.size ? L : longs;
     s.written = true;
     if (text) N.setAttr(s.el, "style", text);
     else N.removeAttr(s.el, "style");
@@ -1268,30 +1301,36 @@
   };
   function setDeclaration(style, p, v, prio) {
     const L = declared(style);
-    const simple = !p.startsWith("--") && !/["';!]/.test(v);
+    const s = style[I];
     v = v == null ? "" : String(v).trim();
+    const custom = p.startsWith("--");
+    const simple = !(custom ? /[^\w\s.,#%+-]/ : /["';!]/).test(v);
+    const important = !!prio && String(prio).toLowerCase() === "important";
+    const old = L.get(p);
+    // the same again: only observers can tell
+    if (old && old.value === v && old.important === important && s.written && s.text) return void N.setAttr(s.el, "style", s.text);
     if (v === "") {
-      if (SHORT[p]) for (const l of SHORT[p].longs) L.delete(l);
+      if (SHORT[p]) for (const l of [...SHORT[p].longs, ...within(p)]) L.delete(l);
       L.delete(p);
     }
     // an unknown property, or an invalid value, is ignored and the valid
     // one stays (F92); a value with var() is checked when it is used,
     // but only for a property that exists
-    else if (!knownProp(p) || !N.cssSupports(p, v)) return;
+    else if (!(custom || isCssProp(p)) || !N.cssSupports(p, v)) return;
     else {
-      const important = String(prio || "").toLowerCase() === "important";
       const e = expand(p, v);
-      if (e) for (const [l, x] of e) L.set(l, { value: x, important });
-      else {
+      if (e) {
+        for (const g of within(p)) L.delete(g);
+        for (const [l, x] of e) L.set(l, { value: x, important });
+      } else {
         // a shorthand that can't be expanded (var(), a slash) replaces
         // the longhands it covers
-        if (SHORT[p]) for (const l of SHORT[p].longs) L.delete(l);
-        const s = style[I];
+        if (SHORT[p]) for (const l of [...SHORT[p].longs, ...within(p)]) L.delete(l);
         const more = simple && s.written && !SHORT[p] && !L.has(p);
         L.set(p, { value: v, important });
         // one more at the end of what was written here before
         if (more && !canCompose(L, p)) {
-          s.text += (s.text && " ") + p + ": " + v + (important ? " !important;" : ";");
+          s.text += (s.text && " ") + serializeOne(p, L.get(p));
           return void N.setAttr(s.el, "style", s.text);
         }
       }
@@ -1348,8 +1387,7 @@
   class CSSComputedStyle {
     constructor() { illegal(); }
     getPropertyValue(p) {
-      p = String(p);
-      return N.computed(this[I].el, p.startsWith("--") ? p : dashed(p).toLowerCase(), this[I].pseudo);
+      return N.computed(this[I].el, styleName(p), this[I].pseudo);
     }
     getPropertyPriority() { return ""; }
     setProperty() { throw domError("NoModificationAllowedError", "These styles are computed, and therefore read-only."); }
@@ -1539,7 +1577,6 @@
     get classList() { return tokenList(this, "class"); }
     set classList(v) { N.setAttr(this, "class", String(v)); }
     get attributes() { return attributesOf(this); }
-    get slot() { return N.attr(this, "slot") || ""; }
     getAttribute(n) { return N.attr(this, String(n)); }
     getAttributeNS(ns, n) { return N.attr(this, String(n)); }
     getAttributeNode(n) { return attributesOf(this).getNamedItem(n); }
@@ -1587,6 +1624,7 @@
       const rs = N.rects(this);
       if (!rs.length) return new DOMRect(0, 0, 0, 0);
       let [x0, y0, w, h] = rs[0];
+      if (rs.length === 1) return new DOMRect(x0, y0, w, h);
       let x1 = x0 + w, y1 = y0 + h;
       for (const [x, y, rw, rh] of rs) {
         x0 = Math.min(x0, x);
@@ -1663,12 +1701,6 @@
       const b = N.box(this);
       return b ? Math.round(b[9]) : 0;
     }
-    attachShadow() {
-      const e = domError("NotSupportedError", "Shadow DOM is not supported by the native engine.");
-      hidden(e, NO_SHADOW, true);
-      throw e;
-    }
-    get shadowRoot() { return null; }
     animate(keyframes, options) { return animations().animate(this, keyframes, options); }
     getAnimations(options) { return animationApi ? animationApi.animationsOf(this, !!(options && options.subtree)) : []; }
     requestFullscreen() { return Promise.reject(domError("NotSupportedError", "Fullscreen is not supported.")); }
@@ -1683,17 +1715,18 @@
   // ---------------------------------------------------------- focus and activation
 
   function focusElement(el) {
+    if (el && N.hasShadows()) el = N.focusDelegate(el);
     const prev = N.active();
     if (prev === el) return;
     if (el && !N.focusable(el)) return;
     N.focus(el);
     if (prev) {
-      fire(prev, new FocusEvent("blur", { relatedTarget: el, view: G }));
-      fire(prev, new FocusEvent("focusout", { bubbles: true, relatedTarget: el, view: G }));
+      fire(prev, new FocusEvent("blur", { composed: true, relatedTarget: el, view: G }));
+      fire(prev, new FocusEvent("focusout", { bubbles: true, composed: true, relatedTarget: el, view: G }));
     }
     if (el) {
-      fire(el, new FocusEvent("focus", { relatedTarget: prev, view: G }));
-      fire(el, new FocusEvent("focusin", { bubbles: true, relatedTarget: prev, view: G }));
+      fire(el, new FocusEvent("focus", { composed: true, relatedTarget: prev, view: G }));
+      fire(el, new FocusEvent("focusin", { bubbles: true, composed: true, relatedTarget: prev, view: G }));
     }
   }
 
@@ -1841,7 +1874,7 @@
   function labelControl(label) {
     const f = N.attr(label, "for");
     if (f !== null) {
-      const c = N.byId(f, null);
+      const c = N.byId(f, N.root(label));
       return c && LABELABLE.includes(N.local(c)) ? c : null;
     }
     const all = N.query(label, LABELABLE.join(","), true);
@@ -1892,8 +1925,6 @@
   // on an element: { def, state } with state "custom" or "failed"
   const CE = Symbol("custom element");
   const REACTIONS = Symbol("reactions");
-  // on an error: this engine's missing shadow DOM caused it
-  const NO_SHADOW = Symbol("no shadow DOM");
   const ceNames = new Map(), ceCtors = new Map(), ceWaiting = new Map();
   const INTERFACES = new Map();
   const isKnownTag = (tag) => {
@@ -1933,12 +1964,6 @@
     return HTMLElement;
   };
 
-  function ceFailed(el, e) {
-    reportError(e);
-    // don't let `:not(:defined)` hide what a browser would show
-    if (e && typeof e === "object" && e[NO_SHADOW]) N.ceMark(el);
-  }
-
   function upgradeElement(el, def) {
     if (el[CE]) return;
     const s = { def, state: "failed" };
@@ -1957,7 +1982,7 @@
       }
     } catch (e) {
       queue.length = 0;
-      ceFailed(el, e);
+      reportError(e);
     } finally {
       def.stack.pop();
     }
@@ -1976,7 +2001,7 @@
       const el = N.create(def.local);
       Object.setPrototypeOf(el, G.HTMLUnknownElement.prototype);
       hidden(el, CE, { def, state: "failed" });
-      ceFailed(el, e);
+      reportError(e);
       return el;
     }
   }
@@ -2057,7 +2082,7 @@
   // what elements ask for in their constructor
   class ElementInternals {
     constructor() { illegal(); }
-    get shadowRoot() { return null; }
+    get shadowRoot() { return N.shadowRootOf(this[I].el); }
     get states() { return this[I].states; }
     get form() { return formOf(internalsTarget(this)); }
     get labels() { return Object.getOwnPropertyDescriptor(formProps, "labels").get.call(internalsTarget(this)); }
@@ -2487,7 +2512,7 @@
   html("HTMLEmbedElement", ["embed"]);
   html("HTMLObjectElement", ["object"], HTMLElement, (B) => class extends B { get contentDocument() { return null; } get contentWindow() { return null; } });
   html("HTMLTrackElement", ["track"]);
-  html("HTMLSlotElement", ["slot"], HTMLElement, (B) => class extends B { assignedNodes() { return []; } assignedElements() { return []; } });
+  html("HTMLSlotElement", ["slot"]);
   html("HTMLMenuElement", ["menu"]);
   html("HTMLFieldSetElement", ["fieldset"], HTMLElement, (B) => class extends B { get elements() { return htmlCollection(() => N.query(this, "button,fieldset,input,object,output,select,textarea", true)); } get type() { return "fieldset"; } });
   define(G.HTMLFieldSetElement.prototype, formProps);
@@ -2812,6 +2837,12 @@
 
   // CSSOM for <style>: rules inserted with insertRule are appended to the
   // element's text, which the cascade reads
+  // `el`: a <style> sheet writes its rules back; `adopters`: a constructed
+  // one tells the roots that adopted it (shadow.js)
+  const sheetChanged = (st) => {
+    if (st.el) N.setText(st.el, st.base + "\n" + st.rules.join("\n"));
+    if (st.adopters) for (const tell of st.adopters.values()) tell();
+  };
   class CSSStyleSheet {
     constructor() {
       hidden(this, I, { el: null, rules: [] });
@@ -2826,16 +2857,19 @@
       const st = this[I];
       index = index === undefined ? 0 : index >>> 0;
       st.rules.splice(Math.min(index, st.rules.length), 0, String(rule));
-      if (st.el) N.setText(st.el, st.base + "\n" + st.rules.join("\n"));
+      sheetChanged(st);
       return index;
     }
     deleteRule(index) {
       const st = this[I];
       st.rules.splice(index >>> 0, 1);
-      if (st.el) N.setText(st.el, st.base + "\n" + st.rules.join("\n"));
+      sheetChanged(st);
     }
     addRule(sel, style, index) { return this.insertRule(sel + "{" + style + "}", index === undefined ? this[I].rules.length : index); }
-    replaceSync(text) { this[I].rules = [String(text)]; }
+    replaceSync(text) {
+      this[I].rules = [String(text)];
+      sheetChanged(this[I]);
+    }
     replace(text) {
       this.replaceSync(text);
       return Promise.resolve(this);
@@ -3008,7 +3042,6 @@
     splitText(off) {
       return N.splitText(this, dataOffset(N.text(this), off));
     }
-    get assignedSlot() { return null; }
   }
   class CDATASection extends Text {}
   class Comment extends CharacterData {
@@ -3067,7 +3100,10 @@
     get compatMode() { return "CSS1Compat"; }
     get dir() { return this.documentElement ? N.attr(this.documentElement, "dir") || "" : ""; }
     get doctype() { return N.kids(this, false).find((n) => N.type(n) === 10) || null; }
-    get activeElement() { return N.active() || this.body; }
+    get activeElement() {
+      const a = N.active();
+      return a ? N.retarget(a, this) : this.body;
+    }
     get defaultView() { return G; }
     get visibilityState() { return "visible"; }
     get hidden() { return false; }
@@ -3126,10 +3162,16 @@
     createNodeIterator(root, what, filter) { return new NodeIterator(root, what, filter); }
     getElementById(id) { return N.byId(String(id), this); }
     getElementsByName(n) { n = String(n); return nodeList(() => N.byName(n)); }
-    elementFromPoint(x, y) { return N.hit(+x, +y); }
+    elementFromPoint(x, y) {
+      const n = N.hit(+x, +y);
+      return n && N.retarget(n, this);
+    }
     elementsFromPoint(x, y) {
       const out = [];
-      for (let n = N.hit(+x, +y); n && N.type(n) === 1; n = N.parent(n)) out.push(n);
+      for (let n = N.hit(+x, +y); n && N.type(n) === 1; n = N.flatParent(n)) {
+        const seen = N.retarget(n, this);
+        if (!out.includes(seen)) out.push(seen);
+      }
       return out;
     }
     write(...s) { N.write(s.join("")); }
@@ -4195,13 +4237,14 @@
     return out;
   }
 
+  const known = (p) => p.startsWith("--") || isCssProp(p.toLowerCase());
   const CSS = {
     supports(p, v) {
       if (v === undefined) {
         const m = /^\s*\(\s*([\w-]+)\s*:([^]*)\)\s*$/.exec(String(p));
-        return !!m && knownProp(m[1].toLowerCase()) && N.cssSupports(m[1], m[2].trim());
+        return !!m && known(m[1]) && N.cssSupports(m[1], m[2].trim());
       }
-      return knownProp(String(p).toLowerCase()) && N.cssSupports(String(p), String(v));
+      return known(String(p)) && N.cssSupports(String(p), String(v));
     },
     escape(s) {
       s = String(s);
@@ -4262,7 +4305,9 @@
         }
         const list = (v) => (v === undefined ? [] : Array.from(v, String));
         if (def.callbacks.attributeChangedCallback) def.observed = list(ctor.observedAttributes);
-        def.internals = !list(ctor.disabledFeatures).includes("internals");
+        const disabled = list(ctor.disabledFeatures);
+        def.internals = !disabled.includes("internals");
+        def.shadow = !disabled.includes("shadow");
         def.formAssociated = !!ctor.formAssociated;
         for (const k of def.formAssociated ? FORM_CALLBACKS : []) {
           const f = proto[k];
@@ -4490,7 +4535,10 @@
   lazily(["DOMStringList", "IDBCursor", "IDBCursorWithValue", "IDBDatabase", "IDBFactory", "IDBIndex", "IDBKeyRange", "IDBObjectStore", "IDBOpenDBRequest", "IDBRequest", "IDBTransaction", "IDBVersionChangeEvent"], () => idb().classes);
   Object.defineProperty(G, "indexedDB", { get: () => idb().indexedDB, configurable: true, enumerable: true });
 
-  N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError);
+  // shadow trees, in shadow.js
+  shadowPath = installShadow(N, G, { I, hidden, define, domError, fire, isNode, Event, Element, Text, Document, ShadowRoot, CSSStyleSheet, tokenList, reflect, defineHandlers, sheetChanged, shadowAllowed: (el) => (ceNames.get(N.local(el)) || {}).shadow !== false });
+
+  N.registerProtos(HTMLElement.prototype, SVGElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, DocumentType.prototype, TAGS, domError, ShadowRoot.prototype);
 
   // ---------------------------------------------------------- hooks for the tab
 
@@ -4512,7 +4560,7 @@
       const base = Object.assign({ composed: true, view: G, clientX: x, clientY: y }, modsInitFrom(mods));
       const chain = (n) => {
         const out = [];
-        for (; n && N.type(n) === 1; n = N.parent(n)) out.push(n);
+        for (; n && N.type(n) === 1; n = N.flatParent(n)) out.push(n);
         return out;
       };
       const oldChain = chain(old), newChain = chain(nu);
@@ -4521,8 +4569,8 @@
         fire(old, new MouseEvent("mouseout", Object.assign({ bubbles: true, cancelable: true, relatedTarget: nu }, base)));
         for (const n of oldChain) {
           if (newChain.includes(n)) break;
-          fire(n, new PointerEvent("pointerleave", Object.assign({ relatedTarget: nu }, base)));
-          fire(n, new MouseEvent("mouseleave", Object.assign({ relatedTarget: nu }, base)));
+          fire(n, new PointerEvent("pointerleave", Object.assign({ relatedTarget: nu }, base, { composed: false })));
+          fire(n, new MouseEvent("mouseleave", Object.assign({ relatedTarget: nu }, base, { composed: false })));
         }
       }
       if (nu) {
@@ -4534,8 +4582,8 @@
           entered.push(n);
         }
         for (const n of entered.reverse()) {
-          fire(n, new PointerEvent("pointerenter", Object.assign({ relatedTarget: old }, base)));
-          fire(n, new MouseEvent("mouseenter", Object.assign({ relatedTarget: old }, base)));
+          fire(n, new PointerEvent("pointerenter", Object.assign({ relatedTarget: old }, base, { composed: false })));
+          fire(n, new MouseEvent("mouseenter", Object.assign({ relatedTarget: old }, base, { composed: false })));
         }
       }
     },

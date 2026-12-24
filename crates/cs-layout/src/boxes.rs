@@ -6,7 +6,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use cs_css::style::{Content, ContentItem, Display, Float, ListStyleType, Position};
+use cs_css::style::{
+    BgImage, BgRepeat, Content, ContentItem, Display, Float, ListStyleType, Position,
+};
+use cs_css::values::{Lp, LpAuto};
 use cs_css::{ComputedStyle, StyleMap};
 use cs_dom::{Document, NodeData, NodeId};
 
@@ -389,12 +392,14 @@ impl<'a> Builder<'a> {
             return None;
         };
         let mut text = String::new();
+        let mut pictures = Vec::new();
         for it in items {
             match it {
                 ContentItem::Text(t) => text.push_str(t),
                 ContentItem::Attr(a) => text.push_str(self.doc.attr(el, a).unwrap_or("")),
                 ContentItem::OpenQuote => text.push('“'),
                 ContentItem::CloseQuote => text.push('”'),
+                ContentItem::Picture(url, w, h) => pictures.push(picture(style, url, (*w, *h))),
                 ContentItem::Counter(_, _) | ContentItem::Url(_) => {}
             }
         }
@@ -406,6 +411,8 @@ impl<'a> Builder<'a> {
                 style.clone(),
             ));
         }
+        // (text and pictures are not kept in their order)
+        b.children.extend(pictures);
         match style.display {
             Display::Inline => Some(b),
             d => {
@@ -431,7 +438,7 @@ impl<'a> Builder<'a> {
         let reversed = tag == "ol" && self.doc.attr(el, "reversed").is_some();
         let item_count = if reversed {
             self.doc
-                .element_children(el)
+                .flat_element_children(el)
                 .filter(|&c| {
                     self.styles
                         .get(c)
@@ -457,7 +464,7 @@ impl<'a> Builder<'a> {
             }
         };
         let closed = tag == "details" && self.doc.attr(el, "open").is_none();
-        for c in self.doc.children(el) {
+        for c in self.doc.flat_children(el) {
             match &self.doc.node(c).data {
                 // ua.css hides the elements
                 NodeData::Text(_) if closed => {}
@@ -626,8 +633,9 @@ impl<'a> Builder<'a> {
             let at = b.children.iter().position(|c| {
                 matches!(c.kind, BoxKind::Block(_))
                     && !c.is_out_of_flow()
-                    && c.node
-                        .is_some_and(|n| self.doc.is(n, "legend") && self.doc.parent(n) == Some(el))
+                    && c.node.is_some_and(|n| {
+                        self.doc.is(n, "legend") && self.doc.flat_parent(n) == Some(el)
+                    })
             });
             if let Some(i) = at {
                 b.legend = Some(Box::new(b.children.remove(i)));
@@ -935,6 +943,20 @@ fn anon_block(
     let mut a = LBox::new(BoxKind::Block(kind), None, anon(parent, display));
     a.children = children;
     a
+}
+/// The box of a picture in generated content: inline, of its own size.
+fn picture(parent: &ComputedStyle, url: &str, (w, h): (u32, u32)) -> LBox {
+    let mut st = ComputedStyle::inherit_from(parent);
+    st.display = Display::InlineBlock;
+    // (no border style: no border)
+    st.border_width = [0.0; 4];
+    st.width = LpAuto::Lp(Lp::Px(w as f32));
+    st.height = LpAuto::Lp(Lp::Px(h as f32));
+    st.background_image = BgImage::Url(url.to_string());
+    st.background_repeat = BgRepeat::NoRepeat;
+    let mut b = LBox::new(BoxKind::Block(BlockKind::Flow), None, Arc::new(st));
+    b.atomic = true;
+    b
 }
 
 /// Ensure block containers hold either only block-level or only
