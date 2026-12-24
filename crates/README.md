@@ -12,8 +12,8 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
                                                       ⇄ cs-native  (from scratch:
                                                            cs-net → cs-html → cs-dom ⇄ kelp
                                                            cs-css → cs-layout → cs-paint
-                                                           cs-font, cs-gfx, cs-codec, cs-media, cs-audio,
-                                                           cs-player)
+                                                           cs-font, cs-gfx, cs-codec, cs-media, cs-video,
+                                                           cs-audio, cs-player)
 ```
 
 ## Shared
@@ -24,7 +24,8 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 | [`cs-api`](cs-api/) | the `Engine`/`Tab` traits and shared types (frames, input, events) |
 | [`cs-term`](cs-term/) | terminal I/O: raw mode, capability probing, input/mouse parsing, Kitty/Sixel/iTerm2/half-block encoders, tile diffing |
 | [`cs-codec`](cs-codec/) | base64, checksums, DEFLATE, zlib/gzip, PNG, JPEG, GIF, BMP, WebP |
-| [`cs-media`](cs-media/) | WebM, MP4, Ogg, FLAC, MP3 and WAV files; PCM, FLAC, MP3, Vorbis, Opus, VP8 and VP9 decoders |
+| [`cs-media`](cs-media/) | WebM, MP4, Ogg, FLAC, MP3 and WAV files; PCM, FLAC, MP3, Vorbis and Opus decoders |
+| [`cs-video`](cs-video/) | VP8, VP9 and AV1 decoders, and a VP8 encoder |
 | [`cs-audio`](cs-audio/) | sound output: a mixer over ALSA or AudioToolbox, resampling, speed without a change of pitch |
 | [`cs-player`](cs-player/) | plays one media file: downloading, decoding ahead, sound and picture in time |
 | [`cs-bench`](cs-bench/) | benchmarks: deterministic work counters (gated in `cargo test`) next to wall-time statistics; `bench/baseline.json` |

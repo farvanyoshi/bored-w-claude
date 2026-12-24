@@ -42,14 +42,14 @@ fn mix<const N: usize>(a: V<N>, x: i32, b: V<N>, y: i32) -> [i32; N] {
 }
 
 /// Turn (a, b) by the angle `x`: `COS[x]` with `COS[32 - x]` as its sine.
-#[inline(always)]
+#[inline(never)]
 fn turn<const N: usize>(a: V<N>, b: V<N>, x: usize) -> (V<N>, V<N>) {
     let (c, s) = (COS[x], COS[32 - x]);
     (mix(a, c, b, -s).map(round), mix(a, s, b, c).map(round))
 }
 
 /// The same with both of the first result's signs flipped.
-#[inline(always)]
+#[inline(never)]
 fn turn_neg<const N: usize>(a: V<N>, b: V<N>, x: usize) -> (V<N>, V<N>) {
     let (c, s) = (COS[x], COS[32 - x]);
     (mix(a, -c, b, -s).map(round), mix(a, -s, b, c).map(round))
@@ -74,7 +74,7 @@ fn dct4<const N: usize>(i: [V<N>; 4]) -> [V<N>; 4] {
     join([a, b], [c, d])
 }
 
-#[inline(always)]
+#[inline(never)]
 fn dct8<const N: usize>(i: [V<N>; 8]) -> [V<N>; 8] {
     let (a4, a7) = turn(i[1], i[7], 28);
     let (a5, a6) = turn(i[5], i[3], 12);
@@ -83,7 +83,7 @@ fn dct8<const N: usize>(i: [V<N>; 8]) -> [V<N>; 8] {
     join(dct4([i[0], i[2], i[4], i[6]]), [b4, c5, c6, b7])
 }
 
-#[inline(always)]
+#[inline(never)]
 fn dct16<const N: usize>(i: [V<N>; 16]) -> [V<N>; 16] {
     let (a8, a15) = turn(i[1], i[15], 30);
     let (a9, a14) = turn(i[9], i[7], 14);
@@ -163,7 +163,7 @@ fn adst4<const N: usize>(i: [V<N>; 4]) -> [V<N>; 4] {
 }
 
 /// Two turned pairs, added and subtracted before rounding.
-#[inline(always)]
+#[inline(never)]
 fn cross<const N: usize>(a: [i32; N], b: [i32; N]) -> (V<N>, V<N>) {
     (
         std::array::from_fn(|i| round(a[i].wrapping_add(b[i]))),
@@ -172,20 +172,20 @@ fn cross<const N: usize>(a: [i32; N], b: [i32; N]) -> (V<N>, V<N>) {
 }
 
 /// `(a, b)` reflected at the angle `x`.
-#[inline(always)]
+#[inline(never)]
 fn reflect<const N: usize>(a: V<N>, b: V<N>, x: usize) -> ([i32; N], [i32; N]) {
     let (c, s) = (COS[x], COS[32 - x]);
     (mix(a, c, b, s), mix(a, s, b, -c))
 }
 
 /// `a * x + b * y`, times cos(π/4). `x` and `y` are signs.
-#[inline(always)]
+#[inline(never)]
 fn halves<const N: usize>(a: V<N>, b: V<N>, x: i32, y: i32) -> V<N> {
     mix(a, x * COS[16], b, y * COS[16]).map(round)
 }
 
 /// The end both larger ADSTs share.
-#[inline(always)]
+#[inline(never)]
 fn adst_quad<const N: usize>(x: [V<N>; 4]) -> [V<N>; 4] {
     let (a0, a1) = reflect(x[0], x[1], 8);
     let (a2, a3) = (
@@ -281,14 +281,15 @@ fn adst16<const N: usize>(i: [V<N>; 16]) -> [V<N>; 16] {
 
 /// Transform the rows and then the columns of a block, `N` at a time, and
 /// add the result to `dst`. Only the first `rows` rows hold anything.
-#[inline(always)]
+// (one copy for each size, whatever the transforms)
+#[inline(never)]
 fn both<const S: usize, const N: usize>(
     coefs: &mut [i16; 1024],
     rows: usize,
     dst: &mut [u8],
     stride: usize,
-    row: impl Fn([V<N>; S]) -> [V<N>; S],
-    col: impl Fn([V<N>; S]) -> [V<N>; S],
+    row: fn([V<N>; S]) -> [V<N>; S],
+    col: fn([V<N>; S]) -> [V<N>; S],
 ) {
     let shift = [4, 5, 6, 6][S.trailing_zeros() as usize - 2];
     // by column, then row

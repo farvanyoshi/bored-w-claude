@@ -3,7 +3,6 @@
 //! picture itself, which are predicted one transform at a time.
 
 use super::block::*;
-use super::header::*;
 use super::intra::{Ask, FIRST};
 use super::size::*;
 use super::tables::{AC_Q, DC_Q, QUANT_MATRICES};
@@ -193,7 +192,13 @@ impl Tile<'_> {
     }
 
     /// Look at the pixels around a block, for a prediction from them.
-    pub fn intra(&mut self, b: &Cur, plane: usize, at: (usize, usize), size: (usize, usize)) -> Ask {
+    pub fn intra(
+        &mut self,
+        b: &Cur,
+        plane: usize,
+        at: (usize, usize),
+        size: (usize, usize),
+    ) -> Ask {
         let ((x, y), (w, h)) = (at, size);
         let (sx, sy) = self.sub(plane);
         let (x0, y0) = (b.c >> sx << 2, b.r >> sy << 2);
@@ -204,7 +209,7 @@ impl Tile<'_> {
         let have_left = left || x > x0;
         let have_above = up || y > y0;
         let (right, below) = self.corners(plane, x >> 2, y >> 2, w >> 2, h >> 2);
-        let (max_x, max_y) = (self.h.mi_cols * 4 >> sx, self.h.mi_rows * 4 >> sy);
+        let (max_x, max_y) = ((self.h.mi_cols * 4) >> sx, (self.h.mi_rows * 4) >> sy);
         let p = &self.pic.planes[plane];
         let e = &mut *self.edges;
         let n = w + h;
@@ -229,7 +234,11 @@ impl Tile<'_> {
             let last = col[seen - 1];
             col[seen..].fill(last);
         } else {
-            col.fill(if have_above { pixel(x, y - 1) } else { half + 1 });
+            col.fill(if have_above {
+                pixel(x, y - 1)
+            } else {
+                half + 1
+            });
         }
         let corner = match (have_above, have_left) {
             (true, true) => pixel(x - 1, y - 1),
@@ -343,9 +352,9 @@ impl Tile<'_> {
                 ask.smooth = (V..=D67).contains(&mode) && self.is_smooth(b, plane);
                 let p = &mut self.pic.planes[plane];
                 let out = &mut p.data[y * p.stride + x..];
-                ask.predict(&mut self.edges, out, p.stride);
+                ask.predict(self.edges, out, p.stride);
                 if mode == CFL {
-                    self.from_luma(plane, x, y, w, h, b.cfl[plane - 1]);
+                    self.add_luma(plane, x, y, w, h, b.cfl[plane - 1]);
                 }
             }
             if plane == 0 {
@@ -358,7 +367,7 @@ impl Tile<'_> {
         self.mark_drawn(plane, x4, y4, w4, h4);
     }
 
-    fn from_luma(&mut self, plane: usize, x: usize, y: usize, w: usize, h: usize, alpha: i32) {
+    fn add_luma(&mut self, plane: usize, x: usize, y: usize, w: usize, h: usize, alpha: i32) {
         let (sx, sy) = self.sub(plane);
         let top = (1 << self.s.depth) - 1;
         let [luma, colors @ ..] = &mut self.pic.planes;
@@ -604,8 +613,12 @@ impl Tile<'_> {
                     1 => 26 + 5 * col.min(2),
                     _ => 26 + 5 * r.min(2),
                 };
-                let ctx = if class == 0 && pos == 0 { 0 } else { ctx + place };
-                sym.symbol(&mut base[ctx])
+                let ctx = if class == 0 && pos == 0 {
+                    0
+                } else {
+                    ctx + place
+                };
+                sym.fast(&mut base[ctx])
             };
             if level > 2 {
                 let sum = l(1)
@@ -627,7 +640,7 @@ impl Tile<'_> {
                         _ => 14,
                     };
                 for _ in 0..4 {
-                    let v = sym.symbol(&mut more[ctx]);
+                    let v = sym.fast(&mut more[ctx]);
                     level += v;
                     if v < 3 {
                         break;
@@ -671,7 +684,7 @@ impl Tile<'_> {
             if let Some(m) = matrix {
                 k = (k * matrix_at(m, uv, (tw, th), r, col) + 16) >> 5;
             }
-            let v = (level as u64 * k as u64 & 0xffffff) as i32 >> denominator;
+            let v = ((level as u64 * k as u64) & 0xffffff) as i32 >> denominator;
             self.scratch.coefs[pos] = if negative {
                 (-v).max(-top)
             } else {

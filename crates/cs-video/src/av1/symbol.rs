@@ -4,20 +4,36 @@
 /// What can be told of a value: 32768 less the probability that it is below
 /// each next one, highest first. The last place counts how often it was used;
 /// there can be zeros before it.
-trait Learned {
-    fn restart(&mut self);
+trait Learned: Sized {
+    /// How long one is.
+    const LEN: usize;
+    fn flat(all: &mut [Self]) -> &mut [u16];
 }
 
 impl<const N: usize> Learned for [u16; N] {
-    fn restart(&mut self) {
-        self[N - 1] = 0;
+    const LEN: usize = N;
+    fn flat(all: &mut [Self]) -> &mut [u16] {
+        all.as_flattened_mut()
     }
 }
 
 impl<T: Learned, const N: usize> Learned for [T; N] {
-    fn restart(&mut self) {
-        self.iter_mut().for_each(T::restart);
+    const LEN: usize = T::LEN;
+    fn flat(all: &mut [Self]) -> &mut [u16] {
+        T::flat(all.as_flattened_mut())
     }
+}
+
+/// Forget how often each was used.
+#[inline(never)]
+fn restart(all: &mut [u16], len: usize) {
+    for one in all.chunks_exact_mut(len) {
+        one[len - 1] = 0;
+    }
+}
+
+fn restart_all<T: Learned>(all: &mut T) {
+    restart(T::flat(std::slice::from_mut(all)), T::LEN);
 }
 
 macro_rules! learned {
@@ -31,9 +47,8 @@ macro_rules! learned {
         }
 
         impl $name {
-            /// Forget how often each was used.
             pub fn restart(&mut self) {
-                $(self.$field.restart();)*
+                $(restart_all(&mut self.$field);)*
             }
         }
     };
@@ -187,7 +202,7 @@ impl<'a> Symbols<'a> {
 
     fn fill(&mut self) {
         let n = ((48 - self.spare) / 8) as usize;
-        let at = 16 + self.spare as u32;
+        let at = (16 + self.spare) as u32;
         if let Some(b) = self.data.first_chunk::<8>() {
             let w = u64::from_be_bytes(*b) >> (64 - 8 * n) << (64 - 8 * n);
             self.window ^= w >> at;
@@ -252,19 +267,29 @@ impl<'a> Symbols<'a> {
         v
     }
 
-    #[inline(always)]
+    /// The same, where speed matters less than size.
+    #[inline(never)]
+    fn small(&mut self, cdf: &mut [u16], n: usize) -> usize {
+        self.read(cdf, n)
+    }
+
     pub fn symbol<const N: usize>(&mut self, cdf: &mut [u16; N]) -> usize {
-        self.read(cdf, N)
+        self.small(cdf, N)
     }
 
     /// As `symbol`, for one of only `n` values.
     pub fn some<const N: usize>(&mut self, cdf: &mut [u16; N], n: usize) -> usize {
-        self.read(cdf, n)
+        self.small(cdf, n)
     }
 
+    /// As `symbol`, but faster.
     #[inline(always)]
+    pub fn fast<const N: usize>(&mut self, cdf: &mut [u16; N]) -> usize {
+        self.read(cdf, N)
+    }
+
     pub fn bool(&mut self, cdf: &mut [u16; 2]) -> bool {
-        self.read(cdf, 2) == 1
+        self.small(cdf, 2) == 1
     }
 
     /// Whether something happens that is as likely as `p`, of 32768.

@@ -382,7 +382,12 @@ impl Tile<'_> {
                         }
                     }
                 }
-                i += 1 << if left { high(near.size) } else { wide(near.size) };
+                i += 1
+                    << if left {
+                        high(near.size)
+                    } else {
+                        wide(near.size)
+                    };
             }
         }
         if !two {

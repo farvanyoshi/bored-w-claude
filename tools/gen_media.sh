@@ -2,7 +2,7 @@
 # Rebuild the generated part of tests/fixtures/media: short clips of a
 # made-up sound and picture in every format cs-media reads, and next to
 # each lossy sound (NAME.EXT) what ffmpeg decodes it to (NAME.EXT.ref.flac).
-# Needs ffmpeg with libopus, libvorbis, libmp3lame and libvpx.
+# Needs ffmpeg with libopus, libvorbis, libmp3lame, libvpx and libaom, and aomenc.
 # The vp8-*/vp9-* files are test vectors of libvpx and are not made here.
 set -euo pipefail
 cd "$(dirname "$0")/../tests/fixtures/media"
@@ -53,3 +53,28 @@ ff "${picture[@]}" "${second[@]}" "${exact[@]}" -c:v libvpx -b:v 60k -g 5 -c:a l
 ff "${picture[@]}" "${second[@]}" "${exact[@]}" -c:v libvpx-vp9 -b:v 60k -g 5 -c:a libopus -b:a 32k clip-vp9.webm
 ff -i clip-vp9.webm "${exact[@]}" -c copy -movflags +faststart clip-vp9.mp4
 ff -i clip-vp9.webm "${exact[@]}" -c copy -movflags frag_keyframe+empty_moov+default_base_moof clip-vp9-frag.mp4
+
+ff "${picture[@]}" "${second[@]}" "${exact[@]}" -c:v libaom-av1 -crf 45 -b:v 0 -cpu-used 4 -g 5 -c:a libopus -b:a 32k clip-av1.webm
+ff -i clip-av1.webm "${exact[@]}" -c copy -movflags +faststart clip-av1.mp4
+ff -i clip-av1.webm "${exact[@]}" -c copy -movflags frag_keyframe+empty_moov+default_base_moof clip-av1-frag.mp4
+
+# AV1 with everything its encoder has, for the decoder alone
+raw=$(mktemp -d)
+trap 'rm -r "$raw"' EXIT
+source() { # NAME FORMAT FILTER
+    ff -f lavfi -i "$3" -pix_fmt "$2" -strict -1 "$raw/$1.y4m"
+}
+moving="testsrc2=s=208x120:r=25:d=1,rotate=a=n*0.03:c=gray,zoompan=z='1+0.01*on':d=1:s=208x120:fps=25,noise=alls=8:allf=t"
+source 420 yuv420p "$moving"
+source 420-10 yuv420p10le "$moving"
+source 422-10 yuv422p10le "$moving"
+source 444 yuv444p "testsrc=s=160x96:r=25:d=1,drawgrid=w=20:h=12:color=white"
+av1() { # NAME SOURCE OPTIONS...
+    aomenc -q --ivf --end-usage=q -o "$1.ivf" "$raw/$2.y4m" "${@:3}" >/dev/null
+}
+av1 av1-tools 420 --limit=24 --cpu-used=1 --cq-level=50 --sb-size=128
+av1 av1-superres 420-10 --limit=12 --cpu-used=2 --cq-level=45 --film-grain-test=14 --superres-mode=1 --superres-denominator=13 --superres-kf-denominator=11
+av1 av1-scaled 420 --limit=16 --cpu-used=2 --cq-level=50 --resize-mode=1 --resize-denominator=13 --resize-kf-denominator=9
+av1 av1-tiles 422-10 --limit=10 --profile=2 --cpu-used=2 --cq-level=45 --sb-size=64 --tile-columns=1 --tile-rows=1 --num-tile-groups=2 --enable-qm=1 --deltaq-mode=2 --delta-lf-mode=1 --aq-mode=2
+av1 av1-screen 444 --limit=8 --profile=1 --cpu-used=2 --cq-level=30 --tune-content=screen --enable-intrabc=1 --kf-max-dist=4
+av1 av1-exact 420 --limit=1 --cpu-used=2 --lossless=1 --monochrome

@@ -69,6 +69,10 @@ trait Target: Copy + Send + 'static {
     /// How far to shift after both filters.
     const SHIFT: u32;
     fn new(v: i32, top: i32) -> Self;
+    /// The same with 8 bits.
+    fn short(v: i16) -> Self;
+    /// Pixels as they are.
+    fn copy(from: &[u16], to: &mut [Self]);
 }
 
 impl Target for u16 {
@@ -77,6 +81,14 @@ impl Target for u16 {
     fn new(v: i32, top: i32) -> u16 {
         v.clamp(0, top) as u16
     }
+    #[inline(always)]
+    fn short(v: i16) -> u16 {
+        v.clamp(0, 255) as u16
+    }
+    #[inline(always)]
+    fn copy(from: &[u16], to: &mut [u16]) {
+        to.copy_from_slice(from);
+    }
 }
 
 impl Target for i16 {
@@ -84,6 +96,16 @@ impl Target for i16 {
     #[inline(always)]
     fn new(v: i32, _: i32) -> i16 {
         v as i16
+    }
+    #[inline(always)]
+    fn short(v: i16) -> i16 {
+        v
+    }
+    #[inline(always)]
+    fn copy(from: &[u16], to: &mut [i16]) {
+        for (o, &v) in to.iter_mut().zip(from) {
+            *o = (v << 4) as i16;
+        }
     }
 }
 
@@ -94,23 +116,67 @@ fn round(v: i32, bits: u32) -> i32 {
     (v + (1 << bits >> 1)) >> bits
 }
 
+/// How many pixels are worked on at once. Blocks less wide are widened.
+const LANES: usize = 8;
+
+#[inline(always)]
+fn load<S: Copy>(s: &[S], at: usize) -> [S; LANES] {
+    *s[at..].first_chunk().expect("rows as long as whole lanes")
+}
+
+/// The sum of eight pixels, and those `step` further each, through the `N`
+/// middle ones of a filter.
+#[inline(always)]
+fn sums<const N: usize, S: Copy>(
+    src: &[S],
+    step: usize,
+    f: &Taps,
+    get: impl Fn(S) -> i16,
+) -> [i32; LANES] {
+    let mut sum = [0; LANES];
+    for (k, &f) in f.iter().enumerate().skip((8 - N) / 2).take(N) {
+        let s = load(src, k * step);
+        for i in 0..LANES {
+            sum[i] += get(s[i]) as i32 * f as i32;
+        }
+    }
+    sum
+}
+
+/// The same for pixels of 8 bits, but half of it: all numbers of the filters
+/// are even, and of half of them the sum fits 16 bits.
+#[inline(always)]
+fn short_sums<const N: usize>(src: &[u16], step: usize, f: &Taps) -> [i16; LANES] {
+    let mut sum = [0i16; LANES];
+    for (k, &f) in f.iter().enumerate().skip((8 - N) / 2).take(N) {
+        let s = load(src, k * step);
+        for i in 0..LANES {
+            sum[i] = sum[i].wrapping_add((s[i] as i16).wrapping_mul(f >> 1));
+        }
+    }
+    sum
+}
+
 /// One row through a filter that lies across it.
 #[inline(always)]
-fn across<const N: usize>(src: &[u16], f: &Taps, out: &mut [i16]) {
-    let w = out.len();
-    let skip = (8 - N) / 2;
-    let src = &src[skip..][..w + N - 1];
-    for (i, o) in out.iter_mut().enumerate() {
-        let s = &src[i..i + N];
-        let mut sum = 0;
-        for k in 0..N {
-            sum += s[k] as i16 as i32 * f[k + skip] as i32;
+fn across<const N: usize, const LOW: bool>(src: &[u16], f: &Taps, out: &mut [i16]) {
+    for (x, out) in out.chunks_exact_mut(LANES).enumerate() {
+        let src = &src[x * LANES..];
+        if LOW {
+            let sum = short_sums::<N>(src, 1, f);
+            for i in 0..LANES {
+                out[i] = (sum[i] + 2) >> 2;
+            }
+        } else {
+            let sum = sums::<N, _>(src, 1, f, |v| v as i16);
+            for i in 0..LANES {
+                out[i] = round(sum[i], 3) as i16;
+            }
         }
-        *o = round(sum, 3) as i16;
     }
 }
 
-/// Rows through a filter that lies along columns.
+/// One row through a filter that lies along columns.
 #[inline(always)]
 fn down<const N: usize, S: Copy, T: Target>(
     src: &[S],
@@ -119,23 +185,35 @@ fn down<const N: usize, S: Copy, T: Target>(
     shift: u32,
     top: i32,
     out: &mut [T],
-    get: impl Fn(S) -> i16,
+    get: impl Fn(S) -> i16 + Copy,
 ) {
-    let w = out.len();
-    let skip = (8 - N) / 2;
-    let rows: [&[S]; N] = std::array::from_fn(|k| &src[(k + skip) * stride..][..w]);
-    for (i, o) in out.iter_mut().enumerate() {
-        let mut sum = 0;
-        for k in 0..N {
-            sum += get(rows[k][i]) as i32 * f[k + skip] as i32;
-        }
-        *o = T::new(round(sum, shift), top);
+    for (x, out) in out.chunks_mut(LANES).enumerate() {
+        let sum = sums::<N, _>(&src[x * LANES..], stride, f, get);
+        put(out, sum.map(|v| T::new(round(v, shift), top)));
+    }
+}
+
+/// The same for pixels of 8 bits.
+#[inline(always)]
+fn short_down<const N: usize, T: Target>(src: &[u16], stride: usize, f: &Taps, out: &mut [T]) {
+    let shift = T::SHIFT - 5;
+    for (x, out) in out.chunks_mut(LANES).enumerate() {
+        let sum = short_sums::<N>(&src[x * LANES..], stride, f);
+        put(out, sum.map(|v| T::short((v + (1 << shift >> 1)) >> shift)));
+    }
+}
+
+/// Store as many as there is room for.
+#[inline(always)]
+fn put<T: Copy>(out: &mut [T], v: [T; LANES]) {
+    match out.first_chunk_mut() {
+        Some(out) => *out = v,
+        None => out.copy_from_slice(&v[..out.len()]),
     }
 }
 
 /// A block moved by sixteenths of a pixel. `src` starts 3 pixels before it
-/// and above it.
-#[allow(clippy::too_many_arguments)]
+/// and above it, and has room for whole lanes.
 fn moved<T: Target>(
     src: &[u16],
     stride: usize,
@@ -147,51 +225,58 @@ fn moved<T: Target>(
     out: &mut [T],
     out_stride: usize,
 ) {
+    let wide = w.next_multiple_of(LANES);
     let six = |f: &Taps| f[0] == 0 && f[7] == 0;
-    let rows = out.chunks_mut(out_stride).take(h);
+    let low = top == 255;
+    let across = |s: &[u16], f: &Taps, half: &mut [i16]| match (six(f), low) {
+        (true, true) => across::<6, true>(s, f, half),
+        (true, false) => across::<6, false>(s, f, half),
+        (false, true) => across::<8, true>(s, f, half),
+        (false, false) => across::<8, false>(s, f, half),
+    };
+    let rows = out.chunks_mut(out_stride).take(h).map(|o| &mut o[..w]);
     match (fx, fy) {
         (None, None) => {
             for (o, s) in rows.zip(src.chunks(stride).skip(BEFORE)) {
-                for (o, &s) in o[..w].iter_mut().zip(&s[BEFORE..][..w]) {
-                    *o = T::new((s as i32) << (11 - T::SHIFT), top);
-                }
+                T::copy(&s[BEFORE..][..w], o);
             }
         }
         (Some(f), None) => {
+            let shift = T::SHIFT - 7;
+            let half = &mut half[..wide];
             for (o, s) in rows.zip(src.chunks(stride).skip(BEFORE)) {
-                let half = &mut half[..w];
-                match six(f) {
-                    true => across::<6>(s, f, half),
-                    false => across::<8>(s, f, half),
-                }
-                for (o, &v) in o[..w].iter_mut().zip(&*half) {
-                    *o = T::new(round(v as i32, T::SHIFT - 7), top);
+                across(s, f, half);
+                for (o, half) in o.chunks_mut(LANES).zip(half.chunks_exact(LANES)) {
+                    let v = load(half, 0);
+                    put(
+                        o,
+                        v.map(|v| T::new((v + (1 << shift >> 1)) as i32 >> shift, top)),
+                    );
                 }
             }
         }
         (None, Some(f)) => {
             let shift = T::SHIFT - 4;
             for (y, o) in rows.enumerate() {
-                let (s, o) = (&src[y * stride + BEFORE..], &mut o[..w]);
-                match six(f) {
-                    true => down::<6, _, _>(s, stride, f, shift, top, o, |v| v as i16),
-                    false => down::<8, _, _>(s, stride, f, shift, top, o, |v| v as i16),
+                let s = &src[y * stride + BEFORE..];
+                match (six(f), low) {
+                    (true, true) => short_down::<6, _>(s, stride, f, o),
+                    (false, true) => short_down::<8, _>(s, stride, f, o),
+                    (true, _) => down::<6, _, _>(s, stride, f, shift, top, o, |v| v as i16),
+                    _ => down::<8, _, _>(s, stride, f, shift, top, o, |v| v as i16),
                 }
             }
         }
         (Some(fx), Some(fy)) => {
-            let lines = half.chunks_exact_mut(w).zip(src.chunks(stride));
+            let lines = half.chunks_exact_mut(wide).zip(src.chunks(stride));
             for (half, s) in lines.take(h + AROUND) {
-                match six(fx) {
-                    true => across::<6>(s, fx, half),
-                    false => across::<8>(s, fx, half),
-                }
+                across(s, fx, half);
             }
             for (y, o) in rows.enumerate() {
-                let (s, o) = (&half[y * w..], &mut o[..w]);
+                let s = &half[y * wide..];
                 match six(fy) {
-                    true => down::<6, _, _>(s, w, fy, T::SHIFT, top, o, |v| v),
-                    false => down::<8, _, _>(s, w, fy, T::SHIFT, top, o, |v| v),
+                    true => down::<6, _, _>(s, wide, fy, T::SHIFT, top, o, |v| v),
+                    false => down::<8, _, _>(s, wide, fy, T::SHIFT, top, o, |v| v),
                 }
             }
         }
@@ -218,12 +303,13 @@ impl<'a> View<'a> {
     where
         'a: 'b,
     {
-        let inside = x >= 0
-            && y >= 0
-            && x as usize + w <= self.width
-            && y as usize + h <= self.height;
+        let inside =
+            x >= 0 && y >= 0 && x as usize + w <= self.width && y as usize + h <= self.height;
         if inside {
-            return (&self.data[y as usize * self.stride + x as usize..], self.stride);
+            return (
+                &self.data[y as usize * self.stride + x as usize..],
+                self.stride,
+            );
         }
         self.copy((x, y), (w, h), around);
         (around, w)
@@ -257,7 +343,6 @@ fn taps(kind: u8, size: usize, part: i32) -> &'static Taps {
 /// Where the block is, and how it is made.
 #[derive(Clone, Copy)]
 struct Part {
-    plane: usize,
     x: usize,
     y: usize,
     w: usize,
@@ -284,7 +369,8 @@ impl Part {
         let at_y = ((y as i32) << 4) + ((2 * self.mv.y as i32) >> sy);
         let Some((scale_x, scale_y)) = scale else {
             let from = ((at_x >> 4) - BEFORE as i32, (at_y >> 4) - BEFORE as i32);
-            let (src, src_stride) = view.get(from, (w + AROUND, h + AROUND), around);
+            let size = (w.next_multiple_of(LANES) + AROUND, h + AROUND);
+            let (src, src_stride) = view.get(from, size, around);
             let fx = (at_x & 15 != 0).then(|| taps(self.filters[1], w, at_x));
             let fy = (at_y & 15 != 0).then(|| taps(self.filters[0], h, at_y));
             return moved(src, src_stride, (w, h), fx, fy, half, top, out, stride);
@@ -302,8 +388,10 @@ impl Part {
         let size = (whole(at_x, step_x, w), whole(at_y, step_y, h));
         let from = ((at_x >> 10) - BEFORE as i32, (at_y >> 10) - BEFORE as i32);
         let (src, src_stride) = view.get(from, size, around);
-        for (half, src) in half.chunks_exact_mut(w).zip(src.chunks(src_stride)).take(size.1) {
-            for (i, o) in half.iter_mut().enumerate() {
+        let wide = w.next_multiple_of(LANES);
+        let lines = half.chunks_exact_mut(wide).zip(src.chunks(src_stride));
+        for (half, src) in lines.take(size.1) {
+            for (i, o) in half[..w].iter_mut().enumerate() {
                 let p = (at_x & 1023) + i as i32 * step_x;
                 let f = taps(self.filters[1], w, p >> 6);
                 let s = &src[(p >> 10) as usize..][..8];
@@ -314,13 +402,14 @@ impl Part {
         for (i, out) in out.chunks_mut(stride).take(h).enumerate() {
             let p = (at_y & 1023) + i as i32 * step_y;
             let f = taps(self.filters[0], h, p >> 6);
-            let src = &half[(p >> 10) as usize * w..];
-            down::<8, _, _>(src, w, f, T::SHIFT, top, &mut out[..w], |v| v);
+            let src = &half[(p >> 10) as usize * wide..];
+            down::<8, _, _>(src, wide, f, T::SHIFT, top, &mut out[..w], |v| v);
         }
     }
 
     /// The same, but turned and stretched, in blocks of 8 by 8.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn warp<T: Target>(
         &self,
         view: View,
@@ -459,7 +548,9 @@ const OVERLAPS: [&[i32]; 5] = [
     &[45, 64],
     &[39, 50, 59, 64],
     &[36, 42, 48, 53, 57, 61, 64, 64],
-    &[34, 37, 40, 43, 46, 49, 52, 54, 56, 58, 60, 61, 64, 64, 64, 64],
+    &[
+        34, 37, 40, 43, 46, 49, 52, 54, 56, 58, 60, 61, 64, 64, 64, 64,
+    ],
     &[
         33, 35, 36, 38, 40, 41, 43, 44, 45, 47, 48, 50, 51, 52, 53, 55, 56, 57, 58, 59, 60, 60, 61,
         62, 64, 64, 64, 64, 64, 64, 64, 64,
@@ -580,7 +671,7 @@ impl Tile<'_> {
             let whole = Place { plane, x, y, w, h };
             // the colours of small blocks come from all of them
             let (first_r, first_c) = (b.r >> sy << sy, b.c >> sx << sx);
-            let many = plane > 0 && (b.w * 4 >> sx < w || b.h * 4 >> sy < h) && {
+            let many = plane > 0 && ((b.w * 4) >> sx < w || (b.h * 4) >> sy < h) && {
                 let rows = first_r..first_r + (h >> 2 << sy);
                 let all = |r: usize| (first_c..first_c + (w >> 2 << sx)).map(move |c| (r, c));
                 let (cols, end) = (self.h.mi_cols, self.h.mi_rows);
@@ -589,7 +680,7 @@ impl Tile<'_> {
                 all.all(|(r, c)| self.at(r, c).refs[0] > 0)
             };
             if many {
-                let (pw, ph) = (b.w * 4 >> sx, b.h * 4 >> sy);
+                let (pw, ph) = ((b.w * 4) >> sx, (b.h * 4) >> sy);
                 for (i, y) in (y..y + h).step_by(ph).enumerate() {
                     for (j, x) in (x..x + w).step_by(pw).enumerate() {
                         let near = *self.at(first_r + i, first_c + j);
@@ -629,7 +720,6 @@ impl Tile<'_> {
         };
         let top = (1 << self.s.depth) - 1;
         let part = Part {
-            plane,
             x,
             y,
             w,
@@ -643,8 +733,8 @@ impl Tile<'_> {
             let view = View {
                 data: &p.data,
                 stride: p.stride,
-                width: self.h.mi_cols * 4 >> sub.0,
-                height: self.h.mi_rows * 4 >> sub.1,
+                width: (self.h.mi_cols * 4) >> sub.0,
+                height: (self.h.mi_rows * 4) >> sub.1,
             };
             let (around, half) = (&mut buf.around, &mut buf.half);
             part.predict(view, None, sub, around, half, top, &mut buf.plain, w);
@@ -722,6 +812,10 @@ impl Tile<'_> {
         };
         let depth = self.s.depth;
         let top = (1 << depth) - 1;
+        let distance = match two && b.compound == Compound::Distance {
+            true => self.distance_weights(from),
+            false => (8, 8),
+        };
         let p = &mut self.pic.planes[plane];
         let stride = p.stride;
         let rows = p.data[y * stride + x..].chunks_mut(stride).take(h);
@@ -765,8 +859,7 @@ impl Tile<'_> {
         let deep = d0.chunks_exact(w).zip(d1.chunks_exact(w));
         let rows = rows.zip(deep);
         let weights = match b.compound {
-            Compound::Average | Compound::Intra => (8, 8),
-            Compound::Distance => self.distance_weights(from),
+            Compound::Average | Compound::Intra | Compound::Distance => distance,
             Compound::Wedge | Compound::Difference => {
                 if b.compound == Compound::Difference && plane == 0 {
                     let mask = buf.mask.chunks_exact_mut(w).zip(d0.chunks_exact(w));
@@ -849,24 +942,28 @@ impl Tile<'_> {
                     false => self.at(b.r - 1, at | 1),
                     true => self.at(at | 1, b.c - 1),
                 };
-                let long = if left { high(near.size) } else { wide(near.size) };
+                let long = if left {
+                    high(near.size)
+                } else {
+                    wide(near.size)
+                };
                 let step = (1usize << long).clamp(2, 16);
                 if near.refs[0] > 0 {
                     left_to_do -= 1;
                     let place = match left {
                         false => Place {
                             plane,
-                            x: at * 4 >> sx,
-                            y: b.r * 4 >> sy,
-                            w: w.min(step * 4 >> sx),
+                            x: (at * 4) >> sx,
+                            y: (b.r * 4) >> sy,
+                            w: w.min((step * 4) >> sx),
                             h: (h >> 1).min(32 >> sy),
                         },
                         true => Place {
                             plane,
-                            x: b.c * 4 >> sx,
-                            y: at * 4 >> sy,
+                            x: (b.c * 4) >> sx,
+                            y: (at * 4) >> sy,
                             w: (w >> 1).min(32 >> sx),
-                            h: h.min(step * 4 >> sy),
+                            h: h.min((step * 4) >> sy),
                         },
                     };
                     self.one(&near, 0, place, None, Out::Plain)?;

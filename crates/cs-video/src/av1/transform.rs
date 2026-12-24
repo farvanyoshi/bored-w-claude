@@ -65,7 +65,8 @@ struct Lines<'a> {
 
 impl Lines<'_> {
     /// Turn two values; `swap` them after.
-    #[inline(always)]
+    // (called and not copied: that is six times smaller and as fast)
+    #[inline(never)]
     fn b(&mut self, a: usize, b: usize, angle: i32, swap: bool) {
         let (c, s) = (cos(angle), cos(angle - 64));
         let (x, y) = (self.t[a & 63], self.t[b & 63]);
@@ -81,7 +82,7 @@ impl Lines<'_> {
     }
 
     /// The sum of two and their difference.
-    #[inline(always)]
+    #[inline(never)]
     fn h(&mut self, a: usize, b: usize, swap: bool) {
         let (a, b) = if swap { (b, a) } else { (a, b) };
         let (x, y) = (self.t[a & 63], self.t[b & 63]);
@@ -97,10 +98,10 @@ impl Lines<'_> {
         }
     }
 
-    /// The steps are those of section 7.13.2.3, for `4 << N`.
-    fn dct<const N: u32>(&mut self) {
-        let (n8, n16, n32, n64) = (N >= 1, N >= 2, N >= 3, N >= 4);
-        self.permute(4 << N, |i| brev(N + 2, i));
+    /// The steps are those of section 7.13.2.3, for `4 << n`.
+    fn dct(&mut self, n: u32) {
+        let (n8, n16, n32, n64) = (n >= 1, n >= 2, n >= 3, n >= 4);
+        self.permute(4 << n, |i| brev(n + 2, i));
         if n64 {
             for i in 0..16 {
                 self.b(32 + i, 63 - i, 63 - 4 * brev(4, i) as i32, false);
@@ -263,7 +264,7 @@ impl Lines<'_> {
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| self.t[i].0);
         for i in 0..8 {
             let sum = |k: [i32; 4]| {
-                let v = [a[i], b[i], c[i], d[i]].map(|v| v.max(-(1 << 17)).min(1 << 17));
+                let v = [a[i], b[i], c[i], d[i]].map(|v| v.clamp(-(1 << 17), 1 << 17));
                 (v[0] * k[0] + v[1] * k[1] + v[2] * k[2] + v[3] * k[3] + 2048) >> 12
             };
             self.t[0].0[i] = sum([1321, 3344, 3803, 2482]);
@@ -345,11 +346,7 @@ impl Lines<'_> {
     fn run(&mut self, kind: Kind, n: u32) {
         let all = 4 << n;
         match (kind, n) {
-            (Kind::Dct, 0) => self.dct::<0>(),
-            (Kind::Dct, 1) => self.dct::<1>(),
-            (Kind::Dct, 2) => self.dct::<2>(),
-            (Kind::Dct, 3) => self.dct::<3>(),
-            (Kind::Dct, _) => self.dct::<4>(),
+            (Kind::Dct, _) => self.dct(n),
             (Kind::Adst, 0) => self.adst4(),
             (Kind::Adst, 1) => self.adst8(),
             (Kind::Adst, _) => self.adst16(),

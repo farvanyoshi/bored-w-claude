@@ -66,7 +66,6 @@ pub fn has_wedge(size: u8) -> bool {
 }
 
 pub const TX_4X4: u8 = 0;
-pub const TX_64X64: u8 = 4;
 
 const TXS: [(u32, u32); 19] = [
     (0, 0),
@@ -140,10 +139,12 @@ mod tests {
         }
         // 64x16 to 32x16 to 16x16, 16x4 to 8x4, 32x32 to 16x16
         assert_eq!([18, 10, 14, 3].map(split_tx), [10, 2, 6, 2]);
-        assert_eq!(max_tx(15), TX_64X64);
+        assert_eq!(max_tx(15), 4);
         let wedges = (0..22).filter(|&i| has_wedge(i));
         assert!(wedges.eq([3, 4, 5, 6, 7, 8, 9, 18, 19]));
-        let groups = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2];
+        let groups = [
+            0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2,
+        ];
         assert!((0..22).map(size_group).eq(groups));
     }
 }

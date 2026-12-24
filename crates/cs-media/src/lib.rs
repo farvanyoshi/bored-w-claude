@@ -4,7 +4,7 @@
 //!   Ogg, FLAC, MP3 and WAV, read through a [`Source`] so that a file can
 //!   still be downloading
 //! * [`audio`] — packets into samples: PCM, FLAC, MP3, Vorbis, Opus
-//! * [`video`] — packets into pictures: VP8, VP9
+//! * [`video`] — packets into pictures: VP8, VP9, AV1 (all in `cs-video`)
 //!
 //! Everything here reads hostile input: no `unsafe`, sizes are checked
 //! before anything is allocated, and every length a file claims is bounded.
@@ -101,6 +101,7 @@ pub enum Codec {
     Opus,
     Vp8,
     Vp9,
+    Av1,
     /// Something else, named for the error message ("H.264", "AAC", …).
     Other(String),
 }
@@ -118,6 +119,7 @@ impl Codec {
             Codec::Opus => "Opus",
             Codec::Vp8 => "VP8",
             Codec::Vp9 => "VP9",
+            Codec::Av1 => "AV1",
             Codec::Other(s) => s,
         }
     }

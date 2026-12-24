@@ -27,6 +27,7 @@ impl WebmWriter {
             let codec = match &t.codec {
                 Codec::Vp8 => "V_VP8",
                 Codec::Vp9 => "V_VP9",
+                Codec::Av1 => "V_AV1",
                 Codec::Opus => "A_OPUS",
                 Codec::Vorbis => "A_VORBIS",
                 c => return Err(Error::Unsupported(format!("{} in WebM", c.name()))),

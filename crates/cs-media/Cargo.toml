@@ -1,12 +1,13 @@
 [package]
 name = "cs-media"
-description = "From-scratch audio and video: WebM, MP4, Ogg, FLAC, MP3 and WAV files; PCM, FLAC, MP3, Vorbis, Opus, VP8 and VP9 decoders"
+description = "From-scratch audio and video: WebM, MP4, Ogg, FLAC, MP3 and WAV files; PCM, FLAC, MP3, Vorbis, Opus, VP8, VP9 and AV1 decoders"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 cs-codec.workspace = true
+cs-video.workspace = true
 
 [lints]
 workspace = true

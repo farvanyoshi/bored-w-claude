@@ -25,8 +25,13 @@ use intra::Edges;
 use recon::Scratch;
 use restore::Unit;
 use size::{high, tx_size, wide, TX_4X4};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use symbol::{Cdfs, Symbols};
+
+/// Most pictures in a packet, and most of them that are shown. (Only one is
+/// meant to be, or one for each layer.)
+const PICTURES: usize = 32;
+const SHOWN: usize = 8;
 
 /// Instead of a second reference.
 const NONE: i8 = -1;
@@ -199,6 +204,28 @@ struct Work {
     scratch: Box<Scratch>,
     buffers: Box<Buffers>,
     color_maps: Vec<[u8; 4096]>,
+    copies: [Vec<i16>; 3],
+    /// The pixels of a picture that is no longer needed.
+    spare: [Vec<u16>; 3],
+}
+
+/// Do the work on parts of a picture, in a few threads if it is large.
+fn share<T>(pixels: usize, parts: impl Iterator<Item = T> + Send, work: impl Fn(T) + Sync) {
+    static CORES: OnceLock<usize> = OnceLock::new();
+    let threads = match pixels {
+        0..500_000 => 1,
+        _ => *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get())),
+    };
+    let parts = Mutex::new(parts);
+    let next = || parts.lock().ok()?.next();
+    let run = || std::iter::from_fn(next).for_each(&work);
+    std::thread::scope(|s| {
+        for _ in 1..threads.min(4) {
+            // (what threads there are do it all)
+            let _ = std::thread::Builder::new().spawn_scoped(s, run);
+        }
+        run();
+    });
 }
 
 /// One tile.
@@ -344,9 +371,20 @@ impl Decoder for Av1Decoder {
 }
 
 impl Av1Decoder {
+    /// `config` is what a file says of the whole track (`av1C`).
+    pub fn new(config: &[u8]) -> Result<Av1Decoder> {
+        let mut new = Av1Decoder::default();
+        // (it can have the sequence header, after 4 bytes of its own)
+        match new.units(config.get(4..).unwrap_or(&[]), &mut Vec::new()) {
+            Err(Error::Unsupported(what)) => Err(Error::Unsupported(what)),
+            _ => Ok(new),
+        }
+    }
+
     /// Read the units (OBUs) of a packet.
     fn units(&mut self, mut data: &[u8], out: &mut Vec<Arc<super::Frame>>) -> Result<()> {
         const SHORT: Error = Error::Invalid("AV1 unit too short");
+        let (mut pictures, start) = (0, out.len());
         while let Some((&head, rest)) = data.split_first() {
             data = rest;
             let (kind, extended, sized) = (head >> 3 & 15, head & 4 != 0, head & 2 != 0);
@@ -395,6 +433,10 @@ impl Av1Decoder {
                 if !wanted {
                     continue;
                 }
+            }
+            pictures += matches!(kind, 3 | 6) as usize;
+            if pictures > PICTURES || out.len() - start >= SHOWN {
+                return Err(Error::Invalid("AV1 packet with too many pictures"));
             }
             match kind {
                 2 => self.current = None,
@@ -446,7 +488,8 @@ impl Av1Decoder {
         }
         let prev = h.primary.and_then(|p| self.slots[h.refs[p]].as_ref());
         let prev = prev.map(|p| &p.state);
-        let same_size = |p: &&Arc<State>| (p.motion.rows, p.motion.cols) == (h.mi_rows >> 1, h.mi_cols >> 1);
+        let same_size =
+            |p: &&Arc<State>| (p.motion.rows, p.motion.cols) == (h.mi_rows >> 1, h.mi_cols >> 1);
         let old_segments = prev
             .filter(|_| h.seg.enabled)
             .filter(same_size)
@@ -482,8 +525,10 @@ impl Av1Decoder {
             let (sx, sy) = if i > 0 { s.sub } else { (false, false) };
             let stride = h.width.next_multiple_of(128) >> sx as u32;
             let rows = h.height.next_multiple_of(128) >> sy as u32;
+            let mut data = std::mem::take(&mut w.spare[i]);
+            data.resize(stride * rows, 0);
             pic.planes[i] = Plane {
-                data: vec![0; stride * rows],
+                data,
                 stride,
                 width: (h.width + sx as usize) >> sx as u32,
                 height: (h.height + sy as usize) >> sy as u32,
@@ -501,7 +546,8 @@ impl Av1Decoder {
         w.info.blocks.clear();
         w.info.palettes.clear();
         w.cdef.clear();
-        w.cdef.resize(h.mi_cols.div_ceil(16) * h.mi_rows.div_ceil(16), -1);
+        w.cdef
+            .resize(h.mi_cols.div_ceil(16) * h.mi_rows.div_ceil(16), -1);
         w.color_maps.resize(2, [0; 4096]);
         self.current = Some(Box::new(Current {
             h,
@@ -608,13 +654,13 @@ impl Av1Decoder {
             old_segments,
             ..
         } = *cur;
-        let w = &self.work;
+        let w = &mut self.work;
         filter::picture(&mut pic, &h, &w.info);
         // (what comes after works on parts of what this left)
         let filtered = h.restore.iter().any(|&r| r != header::Restore::None);
-        let mut before = filtered.then(|| pic.clone());
+        let mut before = filtered.then(|| restore::borders(&pic, &h));
         if s.cdef && !h.coded_lossless && !h.intrabc {
-            cdef::picture(&mut pic, &h, &w.info, &w.cdef);
+            cdef::picture(&mut pic, &h, &w.info, &w.cdef, &mut w.copies);
         }
         if h.upscaled != h.width {
             restore::widen(&mut pic, &h);
@@ -669,9 +715,11 @@ impl Av1Decoder {
         if h.show {
             out.push(Arc::new(grain::show(&slot.pic, h.grain.as_ref())));
         }
-        for (i, s) in self.slots.iter_mut().enumerate() {
-            if h.refresh >> i & 1 == 1 {
-                *s = Some(slot.clone());
+        let new = |i: usize| h.refresh >> i & 1 == 1;
+        for (_, s) in self.slots.iter_mut().enumerate().filter(|(i, _)| new(*i)) {
+            let old = s.replace(slot.clone());
+            if let Some(pic) = old.and_then(|s| Arc::into_inner(s.pic)) {
+                self.work.spare = pic.planes.map(|p| p.data);
             }
         }
         Ok(())

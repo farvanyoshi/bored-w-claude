@@ -200,6 +200,7 @@ fn pictures(name: &str) -> (usize, (usize, usize), u64) {
         let data = read(name);
         let codec = match &data[8..12] {
             b"VP90" => Codec::Vp9,
+            b"AV01" => Codec::Av1,
             _ => Codec::Vp8,
         };
         let mut dec = video::for_codec(codec).unwrap();
@@ -228,7 +229,8 @@ fn pictures(name: &str) -> (usize, (usize, usize), u64) {
 }
 
 /// Decoding video is exact. The digests were taken when every picture had
-/// the MD5 that libvpx publishes with its test vectors.
+/// the MD5 that libvpx publishes with its test vectors, and every one of AV1
+/// was the same as from libdav1d.
 #[test]
 fn video_is_bit_exact() {
     let mut wrong = String::new();
@@ -245,6 +247,15 @@ fn video_is_bit_exact() {
         ("clip-vp9.webm", 10, (96, 64), 0x138bcea403b557d5),
         ("clip-vp9.mp4", 10, (96, 64), 0x138bcea403b557d5),
         ("clip-vp9-frag.mp4", 10, (96, 64), 0x138bcea403b557d5),
+        ("clip-av1.webm", 10, (96, 64), 0xfbbb5d60392f9088),
+        ("clip-av1.mp4", 10, (96, 64), 0xfbbb5d60392f9088),
+        ("clip-av1-frag.mp4", 10, (96, 64), 0xfbbb5d60392f9088),
+        ("av1-tools.ivf", 24, (208, 120), 0xff2bf8df77a29647),
+        ("av1-superres.ivf", 12, (208, 120), 0xc070fd96d5e6509d),
+        ("av1-scaled.ivf", 16, (128, 74), 0x416b0ab2cf09fc97),
+        ("av1-tiles.ivf", 10, (208, 120), 0x9ee6c7590869439f),
+        ("av1-screen.ivf", 8, (160, 96), 0x0d9641f932d85bd3),
+        ("av1-exact.ivf", 1, (208, 120), 0x2b3d3b7b8f5d2a8c),
     ] {
         let got = pictures(name);
         if got != (count, size, digest) {
@@ -261,6 +272,9 @@ fn video_seeks_to_a_key_frame() {
         "clip-vp9.webm",
         "clip-vp9.mp4",
         "clip-vp9-frag.mp4",
+        "clip-av1.webm",
+        "clip-av1.mp4",
+        "clip-av1-frag.mp4",
     ] {
         let mut d = open(name);
         let n = track(&*d, false);
@@ -314,6 +328,9 @@ fn damaged_files_are_survived() {
         "clip-vp9.webm",
         "clip-vp9.mp4",
         "clip-vp9-frag.mp4",
+        "clip-av1.webm",
+        "clip-av1.mp4",
+        "clip-av1-frag.mp4",
     ] {
         let good = read(name);
         for round in 0..24 {

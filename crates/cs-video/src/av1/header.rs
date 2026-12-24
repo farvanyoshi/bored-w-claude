@@ -16,6 +16,7 @@ impl<'a> Bits<'a> {
         Bits { data, pos: 0 }
     }
 
+    #[inline(never)]
     pub fn f(&mut self, n: u32) -> u32 {
         let mut v = 0;
         for _ in 0..n {
@@ -574,7 +575,7 @@ impl Frame {
                 h.sign_bias[i + 1] = s.distance(hint, h.order) > 0;
             }
         }
-        super::super::check_size(h.upscaled as u32, h.height as u32)?;
+        crate::check_size(h.upscaled as u32, h.height as u32)?;
         h.mi_cols = 2 * ((h.width + 7) >> 3);
         h.mi_rows = 2 * ((h.height + 7) >> 3);
         h.end_update_cdf = h.update_cdf && !s.reduced_still && !b.flag();
@@ -704,7 +705,7 @@ impl Frame {
     }
 
     fn quantization(&mut self, b: &mut Bits, s: &Sequence) {
-        let mut delta = |b: &mut Bits| if b.flag() { b.su(7) } else { 0 };
+        let delta = |b: &mut Bits| if b.flag() { b.su(7) } else { 0 };
         self.q = b.f(8) as u8;
         self.q_delta[0].0 = delta(b);
         if !s.mono {
@@ -856,8 +857,7 @@ impl Frame {
         let first = before?;
         if after.is_none() {
             for (i, &hint) in self.order_hints.iter().enumerate().skip(1) {
-                if s.distance(hint, first.1) < 0
-                    && after.is_none_or(|a| s.distance(hint, a.1) > 0)
+                if s.distance(hint, first.1) < 0 && after.is_none_or(|a| s.distance(hint, a.1) > 0)
                 {
                     after = Some((i, hint));
                 }
@@ -944,7 +944,11 @@ impl Frame {
         let luma = !g.points[0].is_empty();
         for i in 0..3 {
             let used = !g.points[i].is_empty() || (i > 0 && g.from_luma);
-            let n = if used { n + (i > 0 && luma) as usize } else { 0 };
+            let n = if used {
+                n + (i > 0 && luma) as usize
+            } else {
+                0
+            };
             g.coeffs[i] = (0..n).map(|_| b.f(8) as i32 - 128).collect();
         }
         g.coeff_shift = b.f(2) + 6;

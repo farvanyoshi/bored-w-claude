@@ -476,7 +476,7 @@ impl Worker<'_> {
             Err(e) => {
                 v.damaged += 1;
                 if v.damaged > MAX_DAMAGED {
-                    return Err(e);
+                    return Err(e.into());
                 }
             }
         }

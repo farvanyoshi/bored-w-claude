@@ -47,7 +47,13 @@ fn both_modes(mode: u8) -> [u8; 2] {
 }
 
 fn neg_deinterleave(diff: i32, r: i32, max: i32) -> i32 {
-    let near = |d: i32| if d & 1 == 1 { r + (d + 1) / 2 } else { r - d / 2 };
+    let near = |d: i32| {
+        if d & 1 == 1 {
+            r + (d + 1) / 2
+        } else {
+            r - d / 2
+        }
+    };
     if r == 0 {
         diff
     } else if r >= max - 1 {
@@ -200,8 +206,18 @@ impl Tile<'_> {
             up,
             left,
             chroma,
-            up_uv: chroma && if sy && h == 1 { r >= self.rows.0 + 2 } else { up },
-            left_uv: chroma && if sx && w == 1 { c >= self.cols.0 + 2 } else { left },
+            up_uv: chroma
+                && if sy && h == 1 {
+                    r >= self.rows.0 + 2
+                } else {
+                    up
+                },
+            left_uv: chroma
+                && if sx && w == 1 {
+                    c >= self.cols.0 + 2
+                } else {
+                    left
+                },
             above: if up { Some(*self.at(r - 1, c)) } else { None },
             before: if left { Some(*self.at(r, c - 1)) } else { None },
             ..Default::default()
@@ -258,7 +274,7 @@ impl Tile<'_> {
     fn intra_modes(&mut self, b: &mut Cur) {
         let mode = b.b.mode;
         let size = b.b.size as usize;
-        let mut angle = |t: &mut Self, mode: u8| match (V..=D67).contains(&mode) {
+        let angle = |t: &mut Self, mode: u8| match (V..=D67).contains(&mode) {
             true if size >= BLOCK_8X8 as usize => {
                 t.sym.symbol(&mut t.cdf.m.angle[mode as usize - 1]) as i32 - 3
             }
@@ -368,7 +384,7 @@ impl Tile<'_> {
             return;
         }
         let Some(res) = h.delta_q else { return };
-        let mut delta = |t: &mut Self, i: Option<usize>| {
+        let delta = |t: &mut Self, i: Option<usize>| {
             let cdf = match i {
                 None => &mut t.cdf.m.delta_q,
                 Some(i) => &mut t.cdf.m.delta_lf[i],
@@ -988,7 +1004,11 @@ impl Tile<'_> {
                     c = (c + sym.literal(bits) as i32 + step).min((1 << depth) - 1);
                     *color = c as u16;
                     let range = (1 << depth) - c - step;
-                    let need = if range < 2 { 0 } else { (range - 1).ilog2() + 1 };
+                    let need = if range < 2 {
+                        0
+                    } else {
+                        (range - 1).ilog2() + 1
+                    };
                     bits = bits.min(need);
                 }
             }

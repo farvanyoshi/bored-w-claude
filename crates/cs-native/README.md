@@ -208,10 +208,9 @@ itself.
   sign-in, `beforeunload`.
 
 **Video and audio.** `<video>`, `<audio>` and `new Audio()` play WebM, MP4,
-Ogg, MP3, FLAC and WAV files with VP8, 8-bit VP9, Opus, Vorbis, FLAC and MP3
-(cs-media decodes, cs-player keeps time, cs-audio is the sound). Not H.264,
-H.265 and AAC, which are patented, nor AV1, HLS, subtitles
-or DRM. Until the user has clicked or typed in the page it may
+Ogg, MP3, FLAC and WAV files with VP8, 8-bit VP9, AV1, Opus, Vorbis, FLAC
+and MP3 (cs-media decodes, cs-player keeps time, cs-audio is the sound). Not H.264,
+H.265 and AAC, which are patented, nor HLS, subtitles or DRM. Until the user has clicked or typed in the page it may
 start only what is muted or has no sound; else `play()` rejects with
 `NotAllowedError`. `controls` are drawn by cs-paint, in text mode with
 characters; with the focus, Space or `k` plays and pauses, the arrows skip

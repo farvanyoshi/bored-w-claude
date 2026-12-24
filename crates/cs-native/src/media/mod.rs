@@ -460,7 +460,7 @@ pub(crate) fn can_play(ty: &str) -> &'static str {
         let v = v.trim().trim_matches(['"', '\'']);
         k.trim().eq_ignore_ascii_case("codecs").then_some(v)
     });
-    const VIDEO: [Codec; 2] = [Codec::Vp8, Codec::Vp9];
+    const VIDEO: [Codec; 3] = [Codec::Vp8, Codec::Vp9, Codec::Av1];
     const AUDIO: [Codec; 4] = [Codec::Opus, Codec::Vorbis, Codec::Flac, Codec::Mp3];
     let (sure, allowed): (bool, &[&[Codec]]) = match kind.as_str() {
         "video/webm" => (false, &[&VIDEO, &AUDIO[..2]]),
@@ -492,6 +492,12 @@ pub(crate) fn can_play(ty: &str) -> &'static str {
             c if c.starts_with("vp08") => Codec::Vp8,
             // profile 0 and 1 have 8 bits
             c if c.starts_with("vp09.00") || c.starts_with("vp09.01") => Codec::Vp9,
+            "av1" => Codec::Av1,
+            // the fourth part is how many bits a pixel has
+            c if c.starts_with("av01.") => match c.split('.').nth(3) {
+                Some("08" | "10") => Codec::Av1,
+                _ => return false,
+            },
             _ => return false,
         };
         allowed.iter().any(|a| a.contains(&codec))
