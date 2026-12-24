@@ -753,7 +753,7 @@ pub struct ComputedStyle {
     pub clip_path: Option<Arc<str>>,
     /// `clip-path` with a basic shape or a reference box.
     pub clip_shape: Option<Arc<ClipShape>>,
-    /// `clip: rect()`; see [`ComputedStyle::clipping`].
+    /// `clip: rect()`; see [`ComputedStyle::shape`].
     pub clip_rect: Option<Arc<ClipShape>>,
     /// `filter` and `backdrop-filter` (empty: `none`).
     pub filter: Arc<Vec<Filter>>,
