@@ -6,7 +6,11 @@
 //! the raster work it spent beyond the fill itself (a tile's rendering),
 //! which the caller adds to the scene's budget.
 
+use std::sync::Arc;
+
 use cs_api::Rect;
+use cs_font::GlyphBitmap;
+use cs_gfx::canvas2d::unpremul;
 use cs_gfx::raster::Mask;
 use cs_gfx::{Canvas, Color, FillRule, Layer, Shader};
 use cs_layout::svg::transform::{viewbox_transform, Tf};
@@ -14,6 +18,17 @@ use cs_layout::svg::{SvgImageRef, SvgPattern};
 
 use crate::svg_image::{work_of, DevPolys, SceneDraw, MAX_RENDER_PIXELS};
 use crate::Raster;
+
+/// The pixels of a colour glyph.
+pub fn glyph(g: &GlyphBitmap, text: [u8; 3]) -> Option<Arc<Raster>> {
+    let px = (0..g.coverage.len()).map_while(|i| g.color_at(i, text));
+    Some(Arc::new(Raster {
+        width: g.width,
+        height: g.height,
+        rgba: px.flat_map(unpremul).collect(),
+        svg: None,
+    }))
+}
 
 /// The device-space map of a content-box space `tf`.
 fn to_device(d: &SceneDraw, tf: Tf) -> Tf {

@@ -277,6 +277,13 @@ name = "cs-api"
 version = "0.1.0"
 
 [[package]]
+name = "cs-audio"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "cs-bench"
 version = "0.1.0"
 dependencies = [
@@ -392,6 +399,7 @@ name = "cs-native"
 version = "0.1.0"
 dependencies = [
  "cs-api",
+ "cs-audio",
  "cs-codec",
  "cs-css",
  "cs-dom",
@@ -399,9 +407,11 @@ dependencies = [
  "cs-gfx",
  "cs-html",
  "cs-layout",
+ "cs-media",
  "cs-mem",
  "cs-net",
  "cs-paint",
+ "cs-player",
  "kelp",
 ]
 
@@ -424,6 +434,15 @@ dependencies = [
  "cs-gfx",
  "cs-html",
  "cs-layout",
+ "cs-mem",
+]
+
+[[package]]
+name = "cs-player"
+version = "0.1.0"
+dependencies = [
+ "cs-audio",
+ "cs-media",
  "cs-mem",
 ]
 

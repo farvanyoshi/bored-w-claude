@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 /// (name, unit, ceiling)
 const BUDGETS: &[(&str, &str, f64)] = &[
     // code and data of the binary, without symbols
-    ("binary", "MiB", 11.5),
+    // (13.0 since video and audio: their decoders are most of a MiB)
+    ("binary", "MiB", 13.0),
     // the start page: complete on screen, and CPU time until it quits
     ("startup", "ms", 500.0),
     ("startup-cpu", "ms", 400.0),

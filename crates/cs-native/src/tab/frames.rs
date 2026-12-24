@@ -890,6 +890,9 @@ impl TabCore {
     /// The user did something in this page.
     pub(super) fn touch(&mut self) {
         self.frames.tree.borrow_mut().touch(self.frames.win);
+        if let Some(p) = self.page.as_mut() {
+            p.media.activate();
+        }
     }
 
     /// The focus moved between this page and one of its frames (`from` and

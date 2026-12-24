@@ -8,7 +8,8 @@ head, link, meta, script, style, template, title, base, area, datalist, noembed,
 [hidden]:not([hidden=until-found]), input[type=hidden], dialog:not([open]) { display: none; }
 img, video, canvas, iframe, embed, object, audio[controls] { display: inline; }
 iframe { border: 2px inset; width: 300px; height: 150px; }
-video { width: 300px; height: 150px; }
+video { object-fit: contain; }
+audio[controls] { width: 300px; height: 54px; }
 body { margin: 8px; }
 p, dl, multicol { margin-top: 1em; margin-bottom: 1em; }
 blockquote, figure { margin: 1em 40px; }
@@ -23,6 +24,7 @@ h5 { font-size: 0.83em; margin: 1.67em 0; font-weight: bold; }
 h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold; }
 :is(article, aside, nav, section) h1 { font-size: 1.5em; margin: 0.83em 0; }
 pre, listing, xmp, plaintext { white-space: pre; margin: 1em 0; }
+nobr { white-space: nowrap }
 pre, code, kbd, samp, tt, listing, xmp, plaintext { font-family: monospace; font-size: 0.8125em; }
 pre code, pre kbd, pre samp, pre tt { font-size: 1em; }
 ol, ul, menu, dir { margin-top: 1em; margin-bottom: 1em; padding-left: 40px; }

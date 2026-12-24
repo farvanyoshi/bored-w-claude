@@ -5,12 +5,12 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::color::Colors;
 use crate::raster;
-use crate::ttf::{Cmap, Font};
+use crate::ttf::{read_at, Cmap, Font};
 use crate::variation;
 use crate::web::Web;
 use crate::FontSpec;
@@ -34,6 +34,8 @@ pub struct FaceInfo {
     pub weights: (u16, u16),
     pub italic: bool,
     pub monospace: bool,
+    /// Has colour glyphs.
+    pub color: bool,
     /// Full and PostScript names, lowercase (what `local()` matches).
     pub names: Vec<String>,
     /// Where the `cmap` table is in the file, and its length.
@@ -70,6 +72,27 @@ pub struct GlyphBitmap {
     pub left: i32,
     pub top: i32,
     pub coverage: Vec<u8>,
+    /// The colours of a colour glyph; `coverage` is then its alpha.
+    pub colors: Option<Colors>,
+}
+
+impl GlyphBitmap {
+    fn bytes(&self) -> usize {
+        let colors = self.colors.as_ref();
+        self.coverage.len() + colors.map_or(0, |c| 3 * c.rgb.len() + c.ink.len())
+    }
+
+    /// Premultiplied RGBA of pixel `i` of a colour glyph, in text of colour
+    /// `text`.
+    pub fn color_at(&self, i: usize, text: [u8; 3]) -> Option<[u8; 4]> {
+        let c = self.colors.as_ref()?;
+        let [mut r, mut g, mut b] = *c.rgb.get(i)?;
+        if let Some(&ink) = c.ink.get(i) {
+            let add = |v: u8, t: u8| v.saturating_add((t as u32 * ink as u32 / 255) as u8);
+            (r, g, b) = (add(r, text[0]), add(g, text[1]), add(b, text[2]));
+        }
+        Some([r, g, b, self.coverage[i]])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -98,7 +121,7 @@ pub struct FontDb {
     instances: Mutex<Instances>,
     loaded: Mutex<HashMap<usize, Option<Arc<Font>>>>,
     glyphs: Mutex<GlyphCache>,
-    fallback: Mutex<HashMap<(char, bool), Option<usize>>>,
+    fallback: Mutex<HashMap<(char, bool, bool), Option<usize>>>,
     /// The `cmap` tables that fallback has looked at, by face.
     cmaps: Mutex<HashMap<usize, Vec<u8>>>,
     pub(crate) grid: Option<Grid>,
@@ -120,22 +143,6 @@ const MAX_CMAP: usize = 4 << 20;
 
 /// Face ids of a page's own fonts start here.
 const WEB_ID: usize = 1 << 31;
-
-fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
-    f.seek(SeekFrom::Start(off)).ok()?;
-    let mut v = vec![0; len];
-    f.read_exact(&mut v).ok()?;
-    Some(v)
-}
-
-/// A file's bytes, read straight into the allocation that is shared.
-fn read_shared(path: &Path) -> Option<Arc<[u8]>> {
-    let mut f = File::open(path).ok()?;
-    let len = f.metadata().ok()?.len() as usize;
-    let mut data: Arc<[u8]> = std::iter::repeat_n(0, len).collect();
-    f.read_exact(Arc::get_mut(&mut data)?).ok()?;
-    Some(data)
-}
 
 fn be16(d: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))
@@ -166,8 +173,10 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
         );
     }
     let outlines = [b"glyf", b"CFF ", b"CFF2"];
-    if !outlines.iter().any(|t| tables.contains_key(*t)) {
-        return None; // bitmap-only fonts are not supported
+    let pictures = [b"CBDT", b"sbix"].iter().any(|t| tables.contains_key(*t));
+    let color = pictures || tables.contains_key(b"COLR");
+    if !(pictures || outlines.iter().any(|t| tables.contains_key(*t))) {
+        return None; // black and white bitmap fonts are not supported
     }
     let cmap = *tables.get(b"cmap")?;
     let mut weight = 400;
@@ -243,6 +252,7 @@ fn scan_face(f: &mut File, path: &Path, index: u32, offset: u64) -> Option<FaceI
         weights,
         italic,
         monospace,
+        color,
         names,
         cmap,
     })
@@ -382,8 +392,16 @@ pub fn generic_candidates(name: &str) -> &'static [&'static str] {
             "Courier New",
             "Courier",
         ],
+        "emoji" => &[
+            "Noto Color Emoji",
+            "Apple Color Emoji",
+            "Twemoji",
+            "Twitter Color Emoji",
+            "JoyPixels",
+            "DejaVu Sans",
+        ],
         "cursive" | "fantasy" | "sans-serif" | "system-ui" | "ui-sans-serif" | "-apple-system"
-        | "blinkmacsystemfont" | "emoji" | "math" | "fangsong" | "ui-rounded" => &[
+        | "blinkmacsystemfont" | "math" | "fangsong" | "ui-rounded" => &[
             "Liberation Sans",
             "Arimo",
             "Arial",
@@ -610,9 +628,7 @@ impl FontDb {
             return f.clone();
         }
         let info = self.faces.get(face)?;
-        let font = read_shared(&info.path)
-            .and_then(|d| Font::parse(d, info.index))
-            .map(Arc::new);
+        let font = Font::open(&info.path, info.index).map(Arc::new);
         loaded.insert(face, font.clone());
         font
     }
@@ -655,9 +671,11 @@ impl FontDb {
             .or((!self.faces.is_empty()).then_some(0))
     }
 
-    /// A face containing `c`, for when the primary face lacks it.
-    pub fn fallback_for(&self, c: char, mono: bool) -> Option<usize> {
-        if let Some(r) = self.fallback.lock().unwrap().get(&(c, mono)) {
+    /// A face containing `c`, for when the primary face lacks it: if it can,
+    /// one with colour glyphs for `color`, and one without them otherwise.
+    pub fn fallback_for(&self, c: char, mono: bool, color: bool) -> Option<usize> {
+        let key = (c, mono, color);
+        if let Some(r) = self.fallback.lock().unwrap().get(&key) {
             return *r;
         }
         let mut order: Vec<usize> = (0..self.faces.len()).collect();
@@ -671,10 +689,13 @@ impl FontDb {
                 1
             } else if fam.contains("liberation") {
                 2
+            } else if fam.starts_with("wenquanyi") {
+                3 // has Chinese, Japanese and Korean, so lines do not mix fonts
             } else {
                 5
             };
             (
+                (f.color != color) as u8,
                 pref,
                 f.italic as u8,
                 (f.weight as i32 - 400).abs(),
@@ -685,7 +706,7 @@ impl FontDb {
         let found = order
             .into_iter()
             .find(|&i| self.covers(i, c) && self.font(i).is_some_and(|f| f.has_glyph(c)));
-        self.fallback.lock().unwrap().insert((c, mono), found);
+        self.fallback.lock().unwrap().insert(key, found);
         found
     }
 
@@ -722,6 +743,21 @@ impl FontDb {
             return Some(g.clone());
         }
         let font = self.font(face)?;
+        if font.is_color() {
+            if let Some(p) = font.color_glyph(gid, px) {
+                return Some(self.keep_glyph(
+                    key,
+                    GlyphBitmap {
+                        width: p.width,
+                        height: p.height,
+                        left: p.left,
+                        top: p.top,
+                        coverage: p.alpha,
+                        colors: Some(p.colors),
+                    },
+                ));
+            }
+        }
         let outline = font.outline(gid)?;
         let scale = px / font.units_per_em as f32;
         let skew = if synth.italic { 0.2 } else { 0.0 };
@@ -737,6 +773,7 @@ impl FontDb {
                 left: 0,
                 top: 0,
                 coverage: Vec::new(),
+                colors: None,
             }
         } else {
             let xmin = outline.x_min * scale + outline.y_min.min(0.0) * scale * skew;
@@ -786,19 +823,24 @@ impl FontDb {
                 left,
                 top,
                 coverage: cov,
+                colors: None,
             }
         };
-        let g = Arc::new(bmp);
-        let size = g.coverage.len();
+        Some(self.keep_glyph(key, bmp))
+    }
+
+    fn keep_glyph(&self, key: GlyphKey, g: GlyphBitmap) -> Arc<GlyphBitmap> {
+        let g = Arc::new(g);
+        let size = g.bytes();
         let mut cache = self.glyphs.lock().unwrap();
         if cache.map.len() > 20_000 || cache.bytes + size > GLYPH_CACHE_BYTES {
             cache.map.clear();
             cache.bytes = 0;
         }
         if let Some(old) = cache.map.insert(key, g.clone()) {
-            cache.bytes -= old.coverage.len();
+            cache.bytes -= old.bytes();
         }
         cache.bytes += size;
-        Some(g)
+        g
     }
 }

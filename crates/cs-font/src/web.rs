@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::db::{family_name, generic_candidates, FontDb, Pick, Synthesis};
 use crate::ttf::Font;
+use crate::unicode::Presentation;
 use crate::FontSpec;
 
 /// The descriptors of an `@font-face` rule, `src` aside.
@@ -246,7 +247,9 @@ impl Chain<'_> {
     }
 
     /// The font for `c`; `None` leaves it to the primary font.
-    pub fn pick(&self, c: char) -> Option<Pick> {
+    pub fn pick(&self, c: char, look: Presentation) -> Option<Pick> {
+        let fits =
+            |p: &Pick| p.font.has_glyph(c) && (look != Presentation::Color || p.font.is_color());
         for l in &self.links {
             match l {
                 Link::Web(f, i, None) if f.covers(c) => {
@@ -255,14 +258,12 @@ impl Chain<'_> {
                         self.web.wanted.lock().unwrap().insert(*i);
                     }
                 }
-                Link::Web(f, _, Some(p)) if f.covers(c) && p.font.has_glyph(c) => {
-                    return Some(p.clone())
-                }
-                Link::System(p) if p.font.has_glyph(c) => return Some(p.clone()),
+                Link::Web(f, _, Some(p)) if f.covers(c) && fits(p) => return Some(p.clone()),
+                Link::System(p) if fits(p) => return Some(p.clone()),
                 _ => {}
             }
         }
         let base = &self.web.base;
-        base.fallback(c, self.spec, &self.primary()?)
+        base.fallback(c, look, self.spec, &self.primary()?)
     }
 }

@@ -45,19 +45,19 @@
   },
   "layout/flex-grid": {
     "layout.boxes": 20402,
-    "layout.fragments": 47385
+    "layout.fragments": 26549
   },
   "layout/nested-floats": {
     "layout.boxes": 2162,
-    "layout.fragments": 8962
+    "layout.fragments": 8370
   },
   "layout/table": {
     "layout.boxes": 23686,
-    "layout.fragments": 47214
+    "layout.fragments": 34643
   },
   "layout/text": {
     "layout.boxes": 29602,
-    "layout.fragments": 95824
+    "layout.fragments": 32027
   },
   "page/changes": {
     "css.elements_styled": 1845,
@@ -65,10 +65,10 @@
     "css.styles_built": 15,
     "html.tokens": 5423,
     "js.gc_cycles": 0,
-    "js.peak_objects": 11427,
-    "js.steps": 9956,
+    "js.peak_objects": 11877,
+    "js.steps": 10206,
     "layout.boxes": 3820,
-    "layout.fragments": 3887
+    "layout.fragments": 3866
   },
   "page/dom-forms": {
     "css.elements_styled": 13,
@@ -76,8 +76,8 @@
     "css.styles_built": 11,
     "html.tokens": 31,
     "js.gc_cycles": 0,
-    "js.peak_objects": 10533,
-    "js.steps": 9233,
+    "js.peak_objects": 10983,
+    "js.steps": 9483,
     "layout.boxes": 11,
     "layout.fragments": 9
   },
@@ -87,8 +87,8 @@
     "css.styles_built": 10,
     "html.tokens": 75,
     "js.gc_cycles": 0,
-    "js.peak_objects": 10379,
-    "js.steps": 8314,
+    "js.peak_objects": 10829,
+    "js.steps": 8564,
     "layout.boxes": 9,
     "layout.fragments": 14
   },
@@ -98,8 +98,8 @@
     "css.styles_built": 3,
     "html.tokens": 11,
     "js.gc_cycles": 0,
-    "js.peak_objects": 10379,
-    "js.steps": 8274,
+    "js.peak_objects": 10829,
+    "js.steps": 8524,
     "layout.boxes": 2,
     "layout.fragments": 2
   },
@@ -109,8 +109,8 @@
     "css.styles_built": 3,
     "html.tokens": 11,
     "js.gc_cycles": 0,
-    "js.peak_objects": 10382,
-    "js.steps": 8302,
+    "js.peak_objects": 10832,
+    "js.steps": 8552,
     "layout.boxes": 2,
     "layout.fragments": 2
   },
@@ -120,10 +120,10 @@
     "css.styles_built": 8,
     "html.tokens": 33,
     "js.gc_cycles": 0,
-    "js.peak_objects": 10342,
-    "js.steps": 8140,
+    "js.peak_objects": 10792,
+    "js.steps": 8390,
     "layout.boxes": 13,
-    "layout.fragments": 30
+    "layout.fragments": 13
   },
   "page/layout-table": {
     "css.elements_styled": 23,
@@ -131,9 +131,9 @@
     "css.styles_built": 13,
     "html.tokens": 62,
     "js.gc_cycles": 0,
-    "js.peak_objects": 10342,
-    "js.steps": 8140,
+    "js.peak_objects": 10792,
+    "js.steps": 8390,
     "layout.boxes": 33,
-    "layout.fragments": 34
+    "layout.fragments": 32
   }
 }

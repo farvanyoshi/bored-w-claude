@@ -56,6 +56,8 @@ pub(crate) enum Redirect {
 
 /// What the script asked for.
 pub(crate) struct FetchSpec {
+    /// What the page's policy has to allow.
+    pub what: Use,
     /// The policy of the page.
     pub csp: Csp,
     pub method: String,
@@ -122,6 +124,7 @@ enum Stage {
 
 pub(crate) struct FetchPlan {
     page: Origin,
+    what: Use,
     csp: Csp,
     origin: String,
     method: String,
@@ -152,6 +155,7 @@ impl FetchPlan {
         }
         let mut plan = FetchPlan {
             page: page.clone(),
+            what: spec.what,
             csp: spec.csp,
             origin: page.serialized(),
             method,
@@ -205,12 +209,14 @@ impl FetchPlan {
 
     /// Check the current URL and send to it, a preflight first if needed.
     fn hop(&mut self) -> Step {
-        if self.csp.upgrades() && !self.url.is_potentially_trustworthy() {
+        // (media, like images, is tried over https before it is refused)
+        let upgrade = self.csp.upgrades() || self.what == Use::Media && self.page.secure;
+        if upgrade && !self.url.is_potentially_trustworthy() {
             cs_net::hsts::to_https(&mut self.url);
         }
         let ok = cors::may_request(&self.page, &self.url).and_then(|()| {
             let (page, url) = (&self.page, &self.url);
-            self.csp.allows(Use::Connect, page, url, self.hops > 0)
+            self.csp.allows(self.what, page, url, self.hops > 0)
         });
         if let Err(e) = ok {
             return fail(e);
@@ -401,6 +407,7 @@ mod tests {
 
     fn spec(method: &str, url: &str, headers: &[(&str, &str)]) -> FetchSpec {
         FetchSpec {
+            what: Use::Connect,
             csp: Csp::default(),
             method: method.into(),
             url: u(url),

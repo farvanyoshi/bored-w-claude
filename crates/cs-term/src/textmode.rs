@@ -351,7 +351,8 @@ impl TextRenderer {
                 out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
             }
             // the terminal may think otherwise about the width of these
-            let sure = cell.marks[0].is_none() && (w == 1 && c < '\u{2600}');
+            let usual = matches!(c, ..'\u{58F}' | '\u{1E00}'..'\u{2600}');
+            let sure = cell.marks[0].is_none() && w == 1 && usual;
             at = if sure { i + w } else { usize::MAX };
             n += w;
         }

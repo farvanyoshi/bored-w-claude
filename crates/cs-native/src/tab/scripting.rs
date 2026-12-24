@@ -222,6 +222,7 @@ impl TabCore {
                     .to_string();
                 match tag.as_str() {
                     "a" | "area" => self.follow(n, mods),
+                    "video" | "audio" => self.media_click(n),
                     "input" if self.input_type(n) == "file" => self.pick_files(n),
                     "select" => {
                         self.activate_control(n);
@@ -764,6 +765,44 @@ impl TabCore {
             if self.js_wants(ty) {
                 self.js_task(|js| js.simple(Some(n), ty, false, false));
             }
+        }
+    }
+
+    /// Bring audio and video up to the present and, if they are `idle`,
+    /// tell scripts about it.
+    pub(super) fn pump_media(&mut self, idle: bool) {
+        let tools = crate::media::Tools {
+            client: self.shared.client.clone(),
+            waker: self.shared.waker.clone(),
+        };
+        let (vw, vh) = self.css_size();
+        let (scale, focus) = (self.scale(), self.focus);
+        let active = self.active && !self.is_hidden();
+        let cell = self.text.as_ref().map(|t| t.cells.width as f32 / scale);
+        let Some(p) = self.page.as_mut() else { return };
+        p.media_look(focus, cell);
+        p.tick_media(&tools, active, scale, vw, vh);
+        let warnings = p.media.take_warnings();
+        let events = if idle {
+            p.media.take_events()
+        } else {
+            Vec::new()
+        };
+        for w in warnings {
+            self.log(LogLevel::Warn, w);
+        }
+        for (n, ty) in events {
+            // (the first ones settle promises, too)
+            let for_play = matches!(ty, "playing" | "pause" | "emptied" | "error" | "\0failed");
+            if for_play && self.js_on() || self.js_wants(ty) {
+                self.js_task(|js| js.media_event(n, ty));
+            }
+        }
+    }
+
+    pub(super) fn media_click(&mut self, n: NodeId) {
+        if let Some(p) = self.page.as_mut() {
+            p.media_click(n);
         }
     }
 

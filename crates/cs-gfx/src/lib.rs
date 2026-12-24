@@ -1067,8 +1067,9 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Draw one glyph bitmap with its pen position at (x, baseline).
-    pub fn draw_glyph(&mut self, g: &GlyphBitmap, x: i32, baseline: i32, c: Color) {
+    /// Draw one glyph bitmap with its pen position at (x, baseline). `flat`
+    /// draws a colour glyph in `c` too.
+    fn draw_glyph(&mut self, g: &GlyphBitmap, x: i32, baseline: i32, c: Color, flat: bool) {
         if g.width == 0 {
             return;
         }
@@ -1086,9 +1087,25 @@ impl<'a> Canvas<'a> {
                 if cov == 0 {
                     continue;
                 }
+                let i = y as usize * stride + x as usize * 4;
+                if g.colors.is_some() {
+                    if flat {
+                        blend(&mut self.frame.pixels[i..i + 4], c, cov as u32);
+                    } else if let Some(p) = g.color_at(srow + (x - gx) as usize, [c.r, c.g, c.b]) {
+                        let d = &mut self.frame.pixels[i..i + 4];
+                        let a = c.a as u32;
+                        // an alpha of 254 marks a pixel in text mode
+                        let n = if d[3] < 254 { 4 } else { 3 };
+                        for (d, s) in d[..n].iter_mut().zip(p) {
+                            let under = *d as u32 * (255 * 255 - p[3] as u32 * a);
+                            let v = (s as u32 * a * 255 + under + 32512) / (255 * 255);
+                            *d = v.min(255) as u8;
+                        }
+                    }
+                    continue;
+                }
                 // slight contrast boost for small text without hinting
                 let cov = ((cov as f32 / 255.0).powf(0.85) * 255.0) as u32;
-                let i = y as usize * stride + x as usize * 4;
                 blend(&mut self.frame.pixels[i..i + 4], c, cov);
             }
         }
@@ -1109,13 +1126,14 @@ impl<'a> Canvas<'a> {
             let by = (baseline + g.offset.1).round() as i32;
             let ix = pen.floor();
             if let Some(bmp) = db.glyph(g.face, g.gid, spec.size, pen - ix, g.synth) {
-                self.draw_glyph(&bmp, ix as i32, by, c);
+                self.draw_glyph(&bmp, ix as i32, by, c, false);
             }
         }
     }
 
     /// Draw a run shaped at `spec.size` in layout units, scaled by `scale`
     /// into device pixels; (x, baseline) are device coordinates.
+    /// `shadow`: draw colour glyphs in `c`, as a shadow of the text.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_run_scaled(
         &mut self,
@@ -1126,6 +1144,7 @@ impl<'a> Canvas<'a> {
         baseline: f32,
         scale: f32,
         c: Color,
+        shadow: bool,
     ) {
         let size = spec.size * scale;
         let clip = self.clip();
@@ -1137,7 +1156,7 @@ impl<'a> Canvas<'a> {
             }
             let ix = pen.floor();
             if let Some(bmp) = db.glyph(g.face, g.gid, size, pen - ix, g.synth) {
-                self.draw_glyph(&bmp, ix as i32, by, c);
+                self.draw_glyph(&bmp, ix as i32, by, c, shadow);
             }
         }
     }

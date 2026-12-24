@@ -9,11 +9,12 @@
 
 use std::sync::Arc;
 
-use cs_css::style::ImageRendering;
+use cs_css::style::{ImageRendering, SvgPaint};
 use cs_css::ComputedStyle;
 use cs_dom::{Document, Namespace, NodeId};
 
-use super::model::{Bounds, ImageAttrs};
+use super::model::{Bounds, ImageAttrs, SvgPixels};
+use super::text::TextRun;
 use super::transform::Tf;
 use super::{attr_ci, length, Builder, SvgFill, SvgImageRef};
 
@@ -93,7 +94,7 @@ impl Builder<'_> {
             (a.x, a.y + qh),
         ];
         let img = SvgImageRef {
-            node: el,
+            pixels: SvgPixels::Element(el),
             viewport: (a.x, a.y, w, h),
             par: a.par,
             tf: ctm,
@@ -102,6 +103,31 @@ impl Builder<'_> {
         };
         self.push(&[&quad], ctm, false, SvgFill::Image(Arc::new(img)));
         Some(bounds)
+    }
+
+    /// The colour glyphs of `run`.
+    pub(super) fn pictures(&mut self, run: &TextRun, ctm: Tf, opacity: f64) {
+        let c = match (&run.style.fill, &run.style.stroke) {
+            (SvgPaint::Color(c), _) | (SvgPaint::None, SvgPaint::Color(c)) => *c,
+            _ => run.style.color,
+        };
+        let opacity = opacity * run.style.fill_opacity as f64 * c.a as f64 / 255.0;
+        if !run.style.visible || opacity <= 0.0 {
+            return;
+        }
+        for (glyph, (x0, y0, x1, y1)) in &run.pictures {
+            let (x0, y0, x1, y1) = (*x0, *y0, *x1, *y1);
+            let quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+            let img = SvgImageRef {
+                pixels: SvgPixels::Glyph(glyph.clone(), [c.r, c.g, c.b]),
+                viewport: (x0, y0, x1 - x0, y1 - y0),
+                par: "none".into(),
+                tf: ctm,
+                opacity: opacity as f32,
+                pixelated: false,
+            };
+            self.push(&[&quad], ctm, false, SvgFill::Image(Arc::new(img)));
+        }
     }
 }
 

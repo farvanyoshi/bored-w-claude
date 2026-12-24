@@ -10,6 +10,7 @@ on:
       - .github/workflows/clean-install.yml
       - tools/clean-check.sh
       - crates/cs-cef/**
+      - crates/cs-audio/**
       - crates/cellsurf/src/chromium.rs
       - crates/cellsurf/src/main.rs
       - crates/cs-codec/src/bzip2.rs

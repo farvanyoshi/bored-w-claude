@@ -22,6 +22,7 @@ mod components;
 mod frames;
 mod idb;
 mod lists;
+mod media;
 mod messaging;
 mod policy;
 mod selection;
@@ -1391,7 +1392,7 @@ fn javascript_can_be_turned_off() {
     let mut h = H::open_with(&[("index.html", "<p id=p>static</p><script>document.getElementById('p').textContent = 'scripted'</script><noscript>no js</noscript>")], opts);
     let dump = h.core.borrow().layout_dump();
     assert!(
-        dump.contains("\"static\"") && dump.contains("\"no \"") && !dump.contains("scripted"),
+        dump.contains("\"static\"") && dump.contains("\"no js\"") && !dump.contains("scripted"),
         "{dump}"
     );
     let err = h.eval("1").unwrap_err();

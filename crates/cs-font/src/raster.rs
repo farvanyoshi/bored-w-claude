@@ -22,7 +22,41 @@ impl Rasterizer {
         }
     }
 
+    /// Add a line of an outline. Left and right of the image count as its
+    /// edges.
     pub fn line(&mut self, p0: (f32, f32), p1: (f32, f32)) {
+        let w = self.w as f32;
+        let inside = |x: f32| (0.0..=w).contains(&x);
+        if inside(p0.0) && inside(p1.0) {
+            return self.line_inside(p0, p1);
+        }
+        // cut where it crosses the edges
+        let mut cuts = [0.0, 1.0, 1.0, 1.0];
+        let mut n = 1;
+        for edge in [0.0, w] {
+            let t = (edge - p0.0) / (p1.0 - p0.0);
+            if t > 0.0 && t < 1.0 {
+                cuts[n] = t;
+                n += 1;
+            }
+        }
+        if n == 3 && cuts[1] > cuts[2] {
+            cuts.swap(1, 2);
+        }
+        let at = |t: f32| {
+            let p = if t == 1.0 {
+                p1
+            } else {
+                (p0.0 + (p1.0 - p0.0) * t, p0.1 + (p1.1 - p0.1) * t)
+            };
+            (p.0.clamp(0.0, w), p.1)
+        };
+        for c in cuts[..n + 1].windows(2) {
+            self.line_inside(at(c[0]), at(c[1]));
+        }
+    }
+
+    fn line_inside(&mut self, p0: (f32, f32), p1: (f32, f32)) {
         if (p0.1 - p1.1).abs() <= f32::EPSILON {
             return;
         }

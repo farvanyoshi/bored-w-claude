@@ -224,7 +224,7 @@ impl Painter<'_, '_> {
             let sigma = (sh.blur * s / 2.0).min(MAX_SIGMA);
             if sigma < 0.3 {
                 self.canvas
-                    .draw_run_scaled(self.o.fonts, run, font, x + dx, by + dy, s, c);
+                    .draw_run_scaled(self.o.fonts, run, font, x + dx, by + dy, s, c, true);
                 continue;
             }
             let reach = font.size * s;
@@ -247,6 +247,7 @@ impl Painter<'_, '_> {
                     by + dy - a.y as f32,
                     s,
                     WHITE,
+                    true,
                 )
             });
             if m.is_empty() {
