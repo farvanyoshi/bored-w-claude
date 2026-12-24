@@ -1375,12 +1375,13 @@ impl<'a> Applier<'a> {
             3 => self.cursive(o, i, g),
             4 => {
                 self.covered(o, g)?;
-                let base = self.mark_base(i)?;
+                let bases = o + self.u16(o + 4)? as usize;
+                let base = self.mark_base(i, Some(bases))?;
                 self.attach(o, i, base, None)
             }
             5 => {
                 self.covered(o, g)?;
-                let base = self.mark_base(i)?;
+                let base = self.mark_base(i, None)?;
                 let (lig, mark) = (&self.buf[base], &self.buf[i]);
                 let same = lig.lig_id != 0 && lig.lig_id == mark.lig_id;
                 let comp = if same && mark.lig_num == 0 {
@@ -1416,20 +1417,23 @@ impl<'a> Applier<'a> {
         }
     }
 
-    /// The glyph that mark `i` stands on.
-    fn mark_base(&mut self, i: usize) -> Option<usize> {
+    /// The glyph that mark `i` stands on. With `bases` (a coverage table) it
+    /// is one of those or the first of the glyphs that one was split into.
+    fn mark_base(&mut self, i: usize, bases: Option<usize>) -> Option<usize> {
         for j in (0..i).rev() {
             *self.ops = self.ops.checked_sub(1)?;
             let g = &self.buf[j];
             if g.is_mark() || g.kind & IGNORABLE != 0 && g.props & SUBSTITUTED == 0 {
                 continue;
             }
-            // of the glyphs one was split into, the first
-            let first = g.props & MULTIPLIED == 0 || g.lig_comp == 0 || j == 0 || {
-                let p = &self.buf[j - 1];
-                p.is_mark() || p.lig_id != g.lig_id || p.lig_comp as u16 + 1 != g.lig_comp as u16
-            };
-            if first {
+            let first =
+                bases.is_none() || g.props & MULTIPLIED == 0 || g.lig_comp == 0 || j == 0 || {
+                    let p = &self.buf[j - 1];
+                    p.is_mark()
+                        || p.lig_id != g.lig_id
+                        || p.lig_comp as u16 + 1 != g.lig_comp as u16
+                };
+            if first || bases.is_some_and(|o| coverage(self.t, o, g.gid).is_some()) {
                 return Some(j);
             }
         }

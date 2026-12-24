@@ -7,11 +7,12 @@
 use std::sync::OnceLock;
 
 use crate::normalize::Char;
-use crate::otl::{Glyph, Layout, Step, Tag, GLOBAL, LIGATED, MULTIPLIED, SUBSTITUTED};
-use crate::syllable::Grammar;
+use crate::otl::{Glyph, Tag, GLOBAL, LIGATED, MULTIPLIED, SUBSTITUTED};
+use crate::shape::{global, Request};
+use crate::syllable::{self, bounds, merge_clusters, Ask, Grammar, Shaper, FIRST_STAGE};
 use crate::ttf::Font;
 use crate::ucd;
-use crate::unicode::{is_ignorable, is_mark, look_up};
+use crate::unicode::{compose, decompose, is_ignorable, is_mark, look_up};
 
 /// Letters of the grammar; [`ucd::INDIC`] has what each character is.
 const CONSONANT: u8 = b'C';
@@ -135,11 +136,6 @@ static SCRIPTS: [Script; 9] = [
     script(b"mlym", b"mlm2", '\u{D4D}', place::AFTER_MAIN, Reph::Letter, true),
 ];
 
-/// The tag of fonts for `code`, if it is one of these scripts.
-pub(crate) fn new_tag(code: &Tag) -> Option<Tag> {
-    SCRIPTS.iter().find(|s| s.code == *code).map(|s| s.tag)
-}
-
 // Mask bits of features that only some letters get.
 const RPHF: u32 = 1 << 5;
 const PREF: u32 = 1 << 6;
@@ -149,15 +145,13 @@ const HALF: u32 = 1 << 9;
 const PSTF: u32 = 1 << 10;
 const INIT: u32 = 1 << 11;
 
-/// The stage that `locl` and `ccmp` are in; syllables are found before it.
-pub(crate) const FIRST_STAGE: usize = 2;
 /// The stage after the features that make forms of letters, each of which
 /// has a stage of its own.
-pub(crate) const LAST_STAGE: usize = FIRST_STAGE + 12;
+const LAST_STAGE: usize = FIRST_STAGE + 12;
 
 /// The features of these scripts, and who gets them.
 #[rustfmt::skip]
-pub(crate) const FEATURES: [(&Tag, u32); 17] = [
+const FEATURES: [(&Tag, u32); 17] = [
     (b"nukt", GLOBAL), (b"akhn", GLOBAL), (b"rphf", RPHF), (b"rkrf", GLOBAL), (b"pref", PREF),
     (b"blwf", BLWF), (b"abvf", ABVF), (b"half", HALF), (b"pstf", PSTF), (b"vatu", GLOBAL),
     (b"cjct", GLOBAL),
@@ -166,8 +160,15 @@ pub(crate) const FEATURES: [(&Tag, u32); 17] = [
 ];
 
 /// The stage of feature `i`.
-pub(crate) fn stage(i: usize) -> usize {
+fn stage(i: usize) -> usize {
     (FIRST_STAGE + 1 + i).min(LAST_STAGE)
+}
+
+fn stage_of(tag: &Tag) -> usize {
+    FEATURES
+        .iter()
+        .position(|f| f.0 == tag)
+        .map_or(usize::MAX, stage)
 }
 
 /// Vowel letters with a vowel sign that would make them look like another
@@ -193,7 +194,7 @@ const LOOKALIKES: &[(char, &str)] = &[
 ];
 
 /// Put dotted circles where a sign would change a vowel into another one.
-pub(crate) fn part_lookalikes(font: &Font, text: &[Char]) -> Option<Vec<Char>> {
+fn part_lookalikes(font: &Font, text: &[Char]) -> Option<Vec<Char>> {
     let bad = |i: usize| {
         let (a, b) = (text[i].1, text.get(i + 1)?.1);
         let short_i = || {
@@ -209,28 +210,15 @@ pub(crate) fn part_lookalikes(font: &Font, text: &[Char]) -> Option<Vec<Char>> {
         for (i, t) in text.iter().enumerate() {
             out.push(*t);
             if bad(i).is_some() {
-                out.push((text[i + 1].0, CIRCLE_CHAR, font.glyph_index(CIRCLE_CHAR)));
+                out.push((
+                    text[i + 1].0,
+                    syllable::CIRCLE,
+                    font.glyph_index(syllable::CIRCLE),
+                ));
             }
         }
         out
     })
-}
-
-const CIRCLE_CHAR: char = '\u{25CC}';
-
-/// Letters that fonts want whole, though Unicode can take them apart.
-pub(crate) fn stays_whole(c: char) -> bool {
-    matches!(c, '\u{931}' | '\u{9DC}' | '\u{9DD}' | '\u{B94}')
-}
-
-/// The character that `a` and `b` make: not the vowel signs that were just
-/// taken apart.
-pub(crate) fn compose(a: char, b: char) -> Option<char> {
-    match (a, b) {
-        ('\u{9AF}', '\u{9BC}') => Some('\u{9DF}'),
-        _ if is_mark(a) => None,
-        _ => crate::unicode::compose(a, b),
-    }
 }
 
 /// How one font shapes one of these scripts.
@@ -243,29 +231,6 @@ pub(crate) struct Indic {
     present: u32,
 }
 
-/// What the font would do, and the work left to find out.
-pub(crate) struct Ask<'a> {
-    pub font: &'a Font,
-    pub layout: Option<&'a Layout>,
-    pub stages: &'a [Vec<Step>],
-    pub ops: &'a mut usize,
-}
-
-impl Ask<'_> {
-    /// Would the feature of `bit` change these glyphs?
-    fn changes(&mut self, tag: &Tag, gids: &[u16], in_context: bool) -> bool {
-        let i = FEATURES.iter().position(|f| f.0 == tag);
-        let (Some(layout), Some(i)) = (self.layout, i) else {
-            return false;
-        };
-        let steps = self.stages.get(stage(i)).map_or(&[][..], |s| s);
-        let d = self.font.bytes();
-        steps
-            .iter()
-            .any(|s| layout.would_change(d, s.lookup, gids, in_context, self.ops))
-    }
-}
-
 fn is(g: &Glyph, kinds: &[u8]) -> bool {
     // a ligature is no longer what its first letter was
     g.props & LIGATED == 0 && kinds.contains(&g.cat)
@@ -276,88 +241,75 @@ fn ligated(g: &Glyph) -> bool {
     g.props & (LIGATED | MULTIPLIED) == LIGATED
 }
 
-/// Make glyphs that changed places one unit of text.
-fn merge_clusters(buf: &mut [Glyph], start: usize, end: usize) {
-    let end = end.min(buf.len());
-    if start + 1 >= end {
-        return;
-    }
-    let cluster = buf[start..end].iter().map(|g| g.cluster).min().unwrap_or(0);
-    let (first, last) = (buf[start].cluster, buf[end - 1].cluster);
-    let before = buf[..start]
-        .iter()
-        .rev()
-        .take_while(|g| g.cluster == first)
-        .count();
-    let after = buf[end..].iter().take_while(|g| g.cluster == last).count();
-    for g in &mut buf[start - before..end + after] {
-        g.cluster = cluster;
-    }
-}
-
-/// Where each syllable starts, and the end.
-fn bounds(buf: &[Glyph]) -> Vec<usize> {
-    let mut out: Vec<usize> = (0..buf.len())
-        .filter(|&i| i == 0 || buf[i].syllable != buf[i - 1].syllable)
-        .collect();
-    out.push(buf.len());
-    out
-}
-
-impl Indic {
-    pub fn new(code: &Tag, chosen: Option<Tag>, has: impl Fn(&Tag) -> bool) -> Option<Indic> {
-        let script = SCRIPTS.iter().find(|s| s.code == *code)?;
-        // a font that does not know the script gets no special treatment
-        if chosen.is_some_and(|t| [*b"DFLT", *b"dflt", *b"latn"].contains(&t)) {
-            return None;
-        }
-        let bits = FEATURES
-            .iter()
-            .filter(|(tag, bit)| *bit != GLOBAL && has(tag));
-        Some(Indic {
-            script,
-            old: chosen != Some(script.tag),
-            present: bits.map(|f| f.1).sum(),
-        })
+impl Shaper for Indic {
+    fn requests(&self) -> Vec<Request> {
+        let first = [b"locl", b"ccmp"].map(|t| Request {
+            per_syllable: true,
+            ..global(t, FIRST_STAGE)
+        });
+        let forms = FEATURES.iter().enumerate().map(|(i, (tag, mask))| Request {
+            mask: *mask,
+            manual_zwj: true,
+            manual_zwnj: true,
+            per_syllable: true,
+            ..global(tag, stage(i))
+        });
+        first.into_iter().chain(forms).collect()
     }
 
-    /// What there is to do before the substitutions of `stage`.
-    pub fn before(&self, stage: usize, buf: &mut Vec<Glyph>, ask: &mut Ask) {
+    fn before(&self, stage: usize, buf: &mut Vec<Glyph>, ask: &mut Ask) {
         const REORDER: usize = FIRST_STAGE + 1;
         match stage {
-            FIRST_STAGE => self.find_syllables(buf),
+            FIRST_STAGE => {
+                syllable::find(grammar(), buf);
+                for g in buf {
+                    g.pos = match g.cat {
+                        SIGN | LATE_SIGN => look_up(ucd::VOWEL_PLACES, g.ch),
+                        _ if g.ch == '\u{B01}' => place::BEFORE_BELOW,
+                        MODIFIER | b's' | TONE | SYMBOL => place::MODIFIER,
+                        c if BASES.contains(&c) => place::BASE,
+                        _ => place::END,
+                    };
+                }
+            }
             REORDER => self.reorder(buf, ask),
             LAST_STAGE => {
                 let halant = ask.font.glyph_index(self.script.halant);
-                for b in bounds(buf).windows(2) {
-                    self.finish(buf, b[0], b[1], halant);
+                for (start, end) in bounds(buf) {
+                    self.finish(buf, start, end, halant);
                 }
             }
             _ => {}
         }
     }
 
-    fn find_syllables(&self, buf: &mut [Glyph]) {
-        for g in buf.iter_mut() {
-            g.cat = look_up(ucd::INDIC, g.ch).max(b'.');
-            g.pos = match g.cat {
-                SIGN | LATE_SIGN => look_up(ucd::VOWEL_PLACES, g.ch),
-                _ if g.ch == '\u{B01}' => place::BEFORE_BELOW,
-                MODIFIER | b's' | TONE | SYMBOL => place::MODIFIER,
-                c if BASES.contains(&c) => place::BASE,
-                _ => place::END,
-            };
+    fn prepare(&self, font: &Font, text: &[Char]) -> Option<Vec<Char>> {
+        part_lookalikes(font, text)
+    }
+
+    fn decompose(&self, c: char) -> Option<(char, Option<char>)> {
+        // letters that fonts want whole
+        let whole = matches!(c, '\u{931}' | '\u{9DC}' | '\u{9DD}' | '\u{B94}');
+        decompose(c).filter(|_| !whole)
+    }
+
+    fn compose(&self, a: char, b: char) -> Option<char> {
+        match (a, b) {
+            ('\u{9AF}', '\u{9BC}') => Some('\u{9DF}'),
+            _ => compose(a, b).filter(|_| !is_mark(a)),
         }
-        let (mut at, mut serial) = (0, 1);
-        while at < buf.len() {
-            let kinds = buf[at..].iter().map(|g| g.cat);
-            let (len, rule) = grammar().longest(kinds).unwrap_or((1, BROKEN + 1));
-            for g in &mut buf[at..at + len] {
-                g.syllable = serial << 4 | rule as u8;
-            }
-            serial = if serial == 15 { 1 } else { serial + 1 };
-            at += len;
-        }
+    }
+}
+
+impl Indic {
+    pub fn new(code: &Tag, chosen: Option<Tag>, has: impl Fn(&Tag) -> bool) -> Option<Indic> {
+        let script = SCRIPTS.iter().find(|s| s.code == *code)?;
+        let limited = FEATURES.iter().filter(|f| f.1 != GLOBAL && has(f.0));
+        Some(Indic {
+            script,
+            old: chosen != Some(script.tag),
+            present: limited.map(|f| f.1).sum(),
+        })
     }
 
     /// Put the letters in the order that the font's features expect.
@@ -368,11 +320,11 @@ impl Indic {
                 g.pos = self.consonant_place(g.gid, halant, ask);
             }
         }
-        self.complete(buf, ask.font);
-        for b in bounds(buf).windows(2) {
-            let rule = (buf[b[0]].syllable & 15) as usize;
+        syllable::complete(buf, ask.font, BROKEN, REPHA);
+        for (start, end) in bounds(buf) {
+            let rule = syllable::rule(&buf[start]);
             if rule <= STANDS_ALONE || rule == BROKEN {
-                self.reorder_syllable(buf, b[0], b[1], ask);
+                self.reorder_syllable(buf, start, end, ask);
             }
         }
     }
@@ -381,7 +333,11 @@ impl Indic {
     fn consonant_place(&self, gid: u16, halant: u16, ask: &mut Ask) -> u8 {
         // some fonts for the new specification keep the old order
         let pairs = [[halant, gid], [gid, halant]];
-        let mut has = |tag: &Tag| pairs.iter().any(|p| ask.changes(tag, p, self.in_context()));
+        let mut has = |tag: &Tag| {
+            pairs
+                .iter()
+                .any(|p| ask.changes(stage_of(tag), p, self.in_context()))
+        };
         if has(b"blwf") || has(b"vatu") {
             place::BELOW
         } else if has(b"pstf") || has(b"pref") {
@@ -394,36 +350,6 @@ impl Indic {
     /// Do rules that look at the letters around count for that?
     fn in_context(&self) -> bool {
         self.old || self.script.code == *b"mlym"
-    }
-
-    /// Give syllables without a base a dotted circle.
-    fn complete(&self, buf: &mut Vec<Glyph>, font: &Font) {
-        let broken = |g: &Glyph| (g.syllable & 15) as usize == BROKEN;
-        let gid = font.glyph_index(CIRCLE_CHAR);
-        if gid == 0 || !buf.iter().any(broken) {
-            return;
-        }
-        let mut out = Vec::with_capacity(buf.len() + 8);
-        for syllable in buf.chunk_by(|a, b| a.syllable == b.syllable) {
-            let mut rest = syllable;
-            if broken(&syllable[0]) {
-                let n = syllable.iter().take_while(|g| g.cat == REPHA).count();
-                out.extend_from_slice(&syllable[..n]);
-                rest = &syllable[n..];
-                out.push(Glyph {
-                    gid,
-                    ch: CIRCLE_CHAR,
-                    cat: CIRCLE,
-                    pos: place::END,
-                    props: crate::otl::BASE,
-                    mark_class: 0,
-                    kind: 0,
-                    ..rest.first().copied().unwrap_or(syllable[0])
-                });
-            }
-            out.extend_from_slice(rest);
-        }
-        *buf = out;
     }
 
     /// The base of a syllable, and does it have a reph?
@@ -439,8 +365,8 @@ impl Indic {
         if self.present & RPHF != 0 && may_have {
             let gids = [0, 1, 2].map(|i| buf[start + i].gid);
             let context = self.in_context();
-            if ask.changes(b"rphf", &gids[..2], context)
-                || explicit && ask.changes(b"rphf", &gids, context)
+            if ask.changes(stage_of(b"rphf"), &gids[..2], context)
+                || explicit && ask.changes(stage_of(b"rphf"), &gids, context)
             {
                 (limit, has_reph) = (start + 2, true);
             }
@@ -557,7 +483,7 @@ impl Indic {
             // a halant and ra that go before the base
             let context = self.in_context();
             let pair = (base + 1..end - 1)
-                .find(|&i| ask.changes(b"pref", &[buf[i].gid, buf[i + 1].gid], context));
+                .find(|&i| ask.changes(stage_of(b"pref"), &[buf[i].gid, buf[i + 1].gid], context));
             if let Some(i) = pair {
                 buf[i].mask |= PREF;
                 buf[i + 1].mask |= PREF;
@@ -589,15 +515,8 @@ impl Indic {
         // the last of several signs on the left is the leftmost, each with
         // what belongs to it
         let mut left = (start..base).filter(|&i| buf[i].pos == place::LEFT_SIGN);
-        if let Some((first, last)) = left.next().and_then(|a| Some((a, left.last()?))) {
-            buf[first..=last].reverse();
-            let mut from = first;
-            for i in first..=last {
-                if SIGNS.contains(&buf[i].cat) {
-                    buf[from..=i].reverse();
-                    from = i + 1;
-                }
-            }
+        if let Some((first, last)) = left.next().and_then(|a| Some((a, left.next_back()?))) {
+            syllable::flip_left_signs(&mut buf[first..=last], |g| SIGNS.contains(&g.cat));
         }
         // letters after the base that changed places are one unit
         if self.old {

@@ -2,9 +2,8 @@
 //! composed or taken apart into what the font has glyphs for. This is
 //! HarfBuzz's way, since fonts are tested with it.
 
-use crate::indic;
 use crate::ttf::Font;
-use crate::unicode::{decompose, is_mark, mark_order};
+use crate::unicode::{self, is_mark, mark_order};
 
 /// Longer runs of marks stay as they are: sorting them takes too long.
 const MAX_MARKS: usize = 32;
@@ -19,6 +18,7 @@ pub(crate) fn normalize(
     font: &Font,
     text: &[Char],
     apart: bool,
+    decompose: impl Fn(char) -> Option<(char, Option<char>)> + Copy,
     compose: impl Fn(char, char) -> Option<char>,
 ) -> Option<Vec<Char>> {
     let plain = |t: &Char| t.1 < '\u{300}' || !is_mark(t.1);
@@ -33,10 +33,7 @@ pub(crate) fn normalize(
         let simple = (i == 0 || plain(t)) && text.get(i + 1).is_none_or(plain);
         any_marks |= !simple;
         let alone = simple && !apart;
-        if alone && t.2 != 0
-            || apart && indic::stays_whole(t.1)
-            || !take_apart(font, t.0, t.1, alone, &mut out)
-        {
+        if alone && t.2 != 0 || !take_apart(font, t.0, t.1, alone, decompose, &mut out) {
             let gid = match t {
                 // a hyphen that does not break
                 (_, '\u{2011}', 0) => font.glyph_index('\u{2010}'),
@@ -82,7 +79,14 @@ pub(crate) fn normalize(
 
 /// Add the parts of `c`, if the font has them: as few as will do with
 /// `shortest`.
-fn take_apart(font: &Font, at: u32, c: char, shortest: bool, out: &mut Vec<Char>) -> bool {
+fn take_apart(
+    font: &Font,
+    at: u32,
+    c: char,
+    shortest: bool,
+    decompose: impl Fn(char) -> Option<(char, Option<char>)> + Copy,
+    out: &mut Vec<Char>,
+) -> bool {
     let Some((a, b)) = decompose(c) else {
         return false;
     };
@@ -91,7 +95,7 @@ fn take_apart(font: &Font, at: u32, c: char, shortest: bool, out: &mut Vec<Char>
         return false;
     }
     let gid = font.glyph_index(a);
-    if !(shortest && gid != 0) && take_apart(font, at, a, shortest, out) {
+    if !(shortest && gid != 0) && take_apart(font, at, a, shortest, decompose, out) {
         out.extend(b);
         return true;
     }
@@ -104,5 +108,5 @@ fn take_apart(font: &Font, at: u32, c: char, shortest: bool, out: &mut Vec<Char>
 
 /// Does the font have what `c` is made of?
 pub(crate) fn has_parts(font: &Font, c: char) -> bool {
-    c >= '\u{C0}' && take_apart(font, 0, c, true, &mut Vec::new())
+    c >= '\u{C0}' && take_apart(font, 0, c, true, unicode::decompose, &mut Vec::new())
 }

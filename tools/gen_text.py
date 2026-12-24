@@ -253,21 +253,26 @@ wrapped([
 ])
 text.extend(["];", ""])
 
-# what characters do in the syllables of the scripts of India: the letters of
-# the grammar in indic.rs. HarfBuzz's table, which departs from Unicode's.
+# what characters do in syllables: the letters of the grammars in indic.rs and
+# southeast.rs. HarfBuzz's table, which departs from Unicode's.
 KINDS = {
     "Avagraha": "Y", "Bindu": "S", "Cantillation_Mark": "A", "Consonant": "C",
-    "Consonant_Dead": "C", "Consonant_Final": "c", "Consonant_Medial": "c",
+    "Consonant_Dead": "C", "Consonant_Final": "c", "Consonant_Succeeding_Repha": "c", "Consonant_Medial": "c",
     "Consonant_Placeholder": "P", "Consonant_Preceding_Repha": "r",
-    "Consonant_With_Stacker": "K", "Gemination_Mark": "S", "Joiner": "J", "Non_Joiner": "Z",
-    "Nukta": "N", "Number": "P", "Pure_Killer": "M", "Syllable_Modifier": "S", "Virama": "H",
+    "Consonant_With_Stacker": "K", "Invisible_Stacker": "H",
+    "Gemination_Mark": "S", "Joiner": "J", "Non_Joiner": "Z",
+    "Nukta": "N", "Number": "P", "Pure_Killer": "M", "Syllable_Modifier": "S", "Tone_Mark": "N",
+    "Virama": "H",
     "Visarga": "S", "Vowel_Dependent": "M", "Vowel_Independent": "V",
 }
+MYANMAR = (0x1000, 0x10A0), (0xA9E0, 0xAA00), (0xAA60, 0xAA80)
+KHMER = ((0x1780, 0x1800),)
+BLOCKS = ((0, 0xD80), (0x1CD0, 0x1D00), (0x2000, 0x2600), (0xA8E0, 0xA900), *MYANMAR, *KHMER)
 syllabic = values("IndicSyllabicCategory.txt")
 place = values("IndicPositionalCategory.txt")
 kinds = {}
 for c, v in syllabic.items():
-    if c < 0xD80 or 0x1CD0 <= c < 0x1D00 or 0x2000 <= c < 0x2600 or 0xA8E0 <= c < 0xA900:
+    if any(a <= c < b for a, b in BLOCKS):
         kinds[c] = KINDS.get(v, "X")
         if kinds[c] == "S" and c not in place:
             kinds[c] = "s"
@@ -284,9 +289,35 @@ for letter, chars in {
     "D": [0x25CC],
 }.items():
     kinds.update(dict.fromkeys(chars, letter))
+# Khmer and Burmese vowel signs, by where they go: above, below, left, right
+for c, side in place.items():
+    if kinds.get(c) == "M" and any(a <= c < b for a, b in (*MYANMAR, *KHMER)):
+        kinds[c] = {"Top": "a", "Bottom": "b", "Left": "l", "Top_And_Left": "a"}.get(side, "p")
+for letter, chars in {
+    # Khmer
+    "R": [0x179A],
+    "o": [0x17C9, 0x17CA, 0x17CC],
+    "x": [0x17C6, 0x17CB, *range(0x17CD, 0x17D2)],
+    "y": [0x17C7, 0x17C8, 0x17D3, 0x17DD],
+    "P": [0x17D9, 0x104A],
+    # Burmese: medials and tones
+    "C": [0x104E],
+    "A": [0x1032, 0x1036],
+    "t": [0x103A],
+    "h": [0x103E],
+    "n": [0x1060],
+    "e": [0x103C],
+    "w": [0x103D, 0x1082],
+    "i": [0x103B, 0x105E, 0x105F],
+    "T": [0x1063, 0x1064, *range(0x1069, 0x106E), 0xAA7B],
+    "S": [0x1038, *range(0x1087, 0x108E), 0x108F, 0x109A, 0x109B, 0x109C],
+    "v": [*range(0xFE00, 0xFE10)],
+}.items():
+    kinds.update(dict.fromkeys(chars, letter))
+kinds.update({0x1004: "R", 0x101B: "R", 0x105A: "R"})
 table(
     "INDIC",
-    "What characters are in the syllables of Indian scripts (see `indic.rs`).",
+    "What characters are in syllables: letters of the grammars in `indic.rs` and\n/// `southeast.rs`.",
     merge([(c, c, f"b'{v}'") for c, v in kinds.items() if v != "X"]),
 )
 
@@ -313,7 +344,7 @@ def vowel_place(c):
 
 PRE_M, MAIN, BEFORE, BELOW, SUB, POST = 2, 5, 7, 8, 9, 12
 places = {c: vowel_place(c) for c, v in kinds.items() if v in "Mm" and c < 0xD80}
-places |= {c: SUB for c, v in kinds.items() if v in "Mm" and c >= 0xD80}
+places[0xA8FF] = SUB
 table(
     "VOWEL_PLACES",
     "Where vowel signs go in a syllable, by the positions in `indic.rs`.",

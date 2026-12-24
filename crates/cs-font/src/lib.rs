@@ -26,6 +26,7 @@ mod normalize;
 mod otl;
 pub mod raster;
 mod shape;
+mod southeast;
 mod syllable;
 pub mod ttf;
 mod ucd;
