@@ -23,7 +23,7 @@ use super::{host, natives, HostState, Js};
 use crate::csp::Use;
 use crate::fetch::{Credentials, FetchOutcome, FetchPlan, FetchSpec, Mode, Redirect, Step};
 use crate::origin::Origin;
-use crate::page::Entry;
+use cs_dom::Entry;
 
 /// How long a synchronous XMLHttpRequest may block the page.
 const SYNC_LIMIT: Duration = Duration::from_secs(10);
@@ -162,6 +162,15 @@ pub(crate) fn n_fetch_collect(vm: &mut Vm, c: &Call) -> JsResult {
 pub(crate) fn n_blob_url(vm: &mut Vm, c: &Call) -> JsResult {
     let bytes = bytes_of(vm, &c.arg(0))?;
     let mime = vm.to_string(&c.arg(1))?.to_rust();
+    let url = new_blob_url(vm)?;
+    let st = host(vm);
+    st.client.blobs.insert(url.clone(), bytes, mime);
+    st.blob_urls.insert(url.clone());
+    Ok(Value::str(&url))
+}
+
+/// An address for something of this page.
+pub(super) fn new_blob_url(vm: &mut Vm) -> Result<String, Value> {
     let mut id = String::new();
     for (i, b) in random(vm, 16)?.into_iter().enumerate() {
         if matches!(i, 4 | 6 | 8 | 10) {
@@ -176,10 +185,8 @@ pub(crate) fn n_blob_url(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let st = host(vm);
     let origin = st.page.as_ref().map(|p| p.origin.serialized());
-    let url = format!("blob:{}/{id}", origin.unwrap_or_else(|| "null".into()));
-    st.client.blobs.insert(url.clone(), bytes, mime);
-    st.blob_urls.insert(url.clone());
-    Ok(Value::str(&url))
+    let origin = origin.unwrap_or_else(|| "null".into());
+    Ok(format!("blob:{origin}/{id}"))
 }
 
 /// `blobRevoke(url)`: only a page's own URLs can be revoked.
@@ -188,6 +195,9 @@ pub(crate) fn n_blob_revoke(vm: &mut Vm, c: &Call) -> JsResult {
     let st = host(vm);
     if st.blob_urls.remove(&url) {
         st.client.blobs.revoke(&url);
+    }
+    if let Some(p) = &mut st.page {
+        p.media.sources.revoke(&url);
     }
     Ok(Value::Undefined)
 }
@@ -419,7 +429,7 @@ pub(crate) fn n_form_entries(vm: &mut Vm, c: &Call) -> JsResult {
     };
     let submitter = natives::node_of(vm, &c.arg(1));
     let pairs = match host(vm).page.as_ref() {
-        Some(p) => crate::page::form_entries(&p.doc, form, submitter),
+        Some(p) => crate::forms::form_entries(&p.doc, form, submitter),
         None => Vec::new(),
     };
     super::asking::list(vm, &pairs, |vm, (k, v)| {

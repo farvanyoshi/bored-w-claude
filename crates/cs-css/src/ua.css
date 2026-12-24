@@ -13,7 +13,7 @@ audio[controls] { width: 300px; height: 54px; }
 body { margin: 8px; }
 p, dl, multicol { margin-top: 1em; margin-bottom: 1em; }
 blockquote, figure { margin: 1em 40px; }
-dd { margin-left: 40px; }
+dd { margin-inline-start: 40px; }
 address, i, cite, em, var, dfn { font-style: italic; }
 b, strong, th { font-weight: bold; }
 h1 { font-size: 2em; margin: 0.67em 0; font-weight: bold; }
@@ -27,7 +27,7 @@ pre, listing, xmp, plaintext { white-space: pre; margin: 1em 0; }
 nobr { white-space: nowrap }
 pre, code, kbd, samp, tt, listing, xmp, plaintext { font-family: monospace; font-size: 0.8125em; }
 pre code, pre kbd, pre samp, pre tt { font-size: 1em; }
-ol, ul, menu, dir { margin-top: 1em; margin-bottom: 1em; padding-left: 40px; }
+ol, ul, menu, dir { margin-top: 1em; margin-bottom: 1em; padding-inline-start: 40px; }
 :is(ol, ul, menu, dir) :is(ol, ul, menu, dir) { margin-top: 0; margin-bottom: 0; }
 ol { list-style-type: decimal; }
 ul, menu, dir { list-style-type: disc; }

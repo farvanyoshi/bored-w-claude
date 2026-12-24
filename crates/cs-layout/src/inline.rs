@@ -4,6 +4,8 @@
 //! justification, `text-indent`, letter/word spacing, text-transform, and
 //! nested inline-box fragments that continue across lines.
 
+mod bidi;
+
 use std::sync::Arc;
 
 use cs_css::breaking::{LineBreak, WordBreak};
@@ -47,7 +49,11 @@ pub(crate) struct TextItem<'a> {
     pub b: &'a LBox,
     pub text: String,
     pub font: FontInfo,
+    /// Its `x` count from where the text starts, on the right if it is
+    /// `rtl`.
     pub run: Arc<ShapedRun>,
+    /// The bidirectional level.
+    pub level: u8,
     /// Soft wrap opportunities: byte offsets a line may end at, the end of
     /// the text included.
     pub breaks: Vec<usize>,
@@ -113,8 +119,8 @@ pub(crate) enum Item<'a> {
     Text(TextItem<'a>),
     Open(&'a LBox),
     Close(&'a LBox),
-    /// A box like an image, and whether a line may end after it.
-    Atomic(&'a LBox, bool),
+    /// A box like an image, whether a line may end after it, and its level.
+    Atomic(&'a LBox, bool, u8),
     Break(&'a LBox),
     Float(&'a LBox),
     Abs(&'a LBox),
@@ -166,7 +172,7 @@ fn compute_breaks(raw: &[Raw]) -> Vec<Vec<usize>> {
                 breaker.text(&t.text, rules(&t.b.style));
                 at += t.text.len();
             }
-            Raw::Other(Item::Atomic(b, _)) => {
+            Raw::Other(Item::Atomic(b, ..)) => {
                 parts.push((i, at));
                 breaker.object(1, wraps(b));
                 at += 1;
@@ -257,7 +263,7 @@ impl<'a> Collector<'a> {
                     self.col = 0;
                 }
                 _ => {
-                    self.raw.push(Raw::Other(Item::Atomic(c, false)));
+                    self.raw.push(Raw::Other(Item::Atomic(c, false, 0)));
                     self.prev_space = false;
                     self.word_start = false;
                 }
@@ -395,24 +401,26 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
     c.trim_last_space();
     let mut before = None;
     let breaks = compute_breaks(&c.raw);
-    c.raw
-        .into_iter()
-        .zip(breaks)
-        .filter_map(|(r, breaks)| match r {
+    let levels = bidi::levels(&c.raw, b).unwrap_or_else(|| vec![Vec::new(); c.raw.len()]);
+    let mut items = Vec::with_capacity(c.raw.len());
+    for ((r, breaks), levels) in c.raw.into_iter().zip(breaks).zip(levels) {
+        let level = levels.first().map_or(0, |l| l.1);
+        match r {
             Raw::Other(mut i) => {
                 match &mut i {
                     Item::Break(_) => before = Some('\n'),
-                    Item::Atomic(_, ends) => {
+                    Item::Atomic(_, ends, at) => {
                         before = None;
                         *ends = !breaks.is_empty();
+                        *at = level;
                     }
                     _ => {}
                 }
-                Some(i)
+                items.push(i);
             }
             Raw::Text(t) => {
                 if t.text.is_empty() {
-                    return None;
+                    continue;
                 }
                 let s = &t.b.style;
                 let font = ctx.font(s);
@@ -423,31 +431,38 @@ pub(crate) fn collect<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Vec<Item<'a>> {
                         .len()
                         .saturating_mul(2 * std::mem::size_of::<cs_font::ShapedGlyph>()),
                 );
-                let mut run = ctx.shape(&font, &t.text);
-                if (s.letter_spacing != 0.0 || s.word_spacing != 0.0) && font.grid_line.is_none() {
-                    run = Arc::new(apply_spacing(
-                        &run,
-                        &t.text,
-                        s.letter_spacing,
-                        s.word_spacing,
-                    ));
+                let mut breaks = breaks.into_iter().peekable();
+                for (k, from) in (0..levels.len().max(1)).map(|k| (k, levels.get(k))) {
+                    let (from, level) = from.copied().unwrap_or((0, 0));
+                    let to = levels.get(k + 1).map_or(t.text.len(), |l| l.0);
+                    let text = &t.text[from..to];
+                    let mut run = ctx.shape_run(&font, text, level % 2 == 1);
+                    if (s.letter_spacing != 0.0 || s.word_spacing != 0.0)
+                        && font.grid_line.is_none()
+                    {
+                        let (ls, ws) = (s.letter_spacing, s.word_spacing);
+                        run = Arc::new(apply_spacing(&run, text, ls, ws));
+                    }
+                    let gap = std::mem::replace(&mut before, text.ends_with(' ').then_some(' '));
+                    items.push(Item::Text(TextItem {
+                        b: t.b,
+                        text: text.to_string(),
+                        font: font.clone(),
+                        run,
+                        level,
+                        breaks: std::iter::from_fn(|| breaks.next_if(|b| *b <= to))
+                            .map(|b| b - from)
+                            .collect(),
+                        hyphen: text.contains('\u{AD}').then(|| hyphen(ctx, &font)),
+                        deco: t.deco,
+                        dom: t.dom,
+                        before: gap,
+                    }));
                 }
-                let hyphen = t.text.contains('\u{AD}').then(|| hyphen(ctx, &font));
-                let gap = std::mem::replace(&mut before, t.text.ends_with(' ').then_some(' '));
-                Some(Item::Text(TextItem {
-                    b: t.b,
-                    text: t.text,
-                    font,
-                    run,
-                    breaks,
-                    hyphen,
-                    deco: t.deco,
-                    dom: t.dom,
-                    before: gap,
-                }))
             }
-        })
-        .collect()
+        }
+    }
+    items
 }
 
 /// Horizontal (start, end) edge widths of an inline box.
@@ -460,8 +475,24 @@ fn edges(b: &LBox, cw: f32) -> (f32, f32) {
     (ml + s.border_width[3] + pl, mr + s.border_width[1] + pr)
 }
 
+/// The width of the edge where an inline box starts, and where it ends.
+fn start_and_end(b: &LBox, cw: f32) -> (f32, f32) {
+    let (left, right) = edges(b, cw);
+    if b.style.rtl {
+        (right, left)
+    } else {
+        (left, right)
+    }
+}
+
 fn wraps(b: &LBox) -> bool {
     b.style.white_space.wraps()
+}
+
+/// May a word too long for its line be split? Never where lines don't wrap,
+/// whatever `overflow-wrap` and `word-break` say.
+fn may_split(s: &ComputedStyle) -> bool {
+    s.white_space.wraps() && s.breaking.breaks_words()
 }
 
 /// (min-content, max-content) width of an inline formatting context.
@@ -502,7 +533,7 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
                     line_trail = seg_trail.max(0.0);
                     seg += w;
                     line += w;
-                    if t.b.style.breaking.shrinks() {
+                    if may_split(&t.b.style) && t.b.style.breaking.shrinks() {
                         let hi = t.run.glyphs.partition_point(|g| g.cluster < bp);
                         let lo = t.run.glyphs.partition_point(|g| g.cluster < pos);
                         let widest = t.run.glyphs[lo..hi].iter().map(|g| g.advance);
@@ -515,17 +546,17 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
             }
             Item::Open(c) => {
                 end(&mut ends, &mut min, &mut seg, &mut seg_trail);
-                let w = edges(c, 0.0).0;
+                let w = start_and_end(c, 0.0).0;
                 seg += w;
                 line += w;
             }
             // what closes stays with the content
             Item::Close(c) => {
-                let w = edges(c, 0.0).1;
+                let w = start_and_end(c, 0.0).1;
                 seg += w;
                 line += w;
             }
-            Item::Atomic(c, after) => {
+            Item::Atomic(c, after, _) => {
                 end(&mut ends, &mut min, &mut seg, &mut seg_trail);
                 let (mn, mx) = intrinsic::outer_sizes(ctx, c);
                 seg += if wraps(c) { mn } else { mx };
@@ -558,12 +589,26 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
 
 #[derive(Clone, Copy, Debug)]
 enum PieceKind {
-    Text { item: usize, a: usize, b: usize },
-    Open { item: usize },
-    Close { item: usize },
-    Atomic { item: usize },
-    Abs { item: usize },
+    Text {
+        item: usize,
+        a: usize,
+        b: usize,
+    },
+    Open {
+        item: usize,
+    },
+    Close {
+        item: usize,
+    },
+    Atomic {
+        item: usize,
+    },
+    Abs {
+        item: usize,
+    },
     Break,
+    /// Where a box without content is.
+    Empty,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -575,6 +620,8 @@ struct Piece {
     justify: f32,
     /// It ends with a soft hyphen that shows.
     hyphen: bool,
+    /// `Open` and `Close`: the box has its left, or right, edge here.
+    edge: bool,
 }
 
 impl Piece {
@@ -585,6 +632,7 @@ impl Piece {
             x: 0.0,
             justify: 0.0,
             hyphen: false,
+            edge: true,
         }
     }
 }
@@ -599,6 +647,8 @@ struct OpenBox {
 }
 
 struct Lines<'c, 'a, 'f> {
+    /// Some of the text runs from the right.
+    bidi: bool,
     ctx: &'c Ctx<'a>,
     root: &'a LBox,
     items: Vec<Item<'a>>,
@@ -687,7 +737,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
     }
 
     fn seg_breakable(&self) -> bool {
-        self.seg.iter().any(|p| matches!(p.kind, PieceKind::Text { item, .. } if self.text(item).b.style.breaking.breaks_words()))
+        self.seg.iter().any(|p| {
+            matches!(p.kind, PieceKind::Text { item, .. } if may_split(&self.text(item).b.style))
+        })
     }
 
     fn text(&self, item: usize) -> &TextItem<'a> {
@@ -701,7 +753,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         match self.items[item] {
             Item::Open(b)
             | Item::Close(b)
-            | Item::Atomic(b, _)
+            | Item::Atomic(b, ..)
             | Item::Break(b)
             | Item::Float(b)
             | Item::Abs(b) => b,
@@ -855,15 +907,15 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     }
                 }
                 Item::Open(b) => {
-                    let w = edges(b, self.cw).0;
+                    let w = start_and_end(b, self.cw).0;
                     self.push_seg(Piece::new(PieceKind::Open { item: i }, w));
                     self.seg_trail = 0.0;
                 }
                 Item::Close(b) => {
-                    let w = edges(b, self.cw).1;
+                    let w = start_and_end(b, self.cw).1;
                     self.push_seg(Piece::new(PieceKind::Close { item: i }, w));
                 }
-                Item::Atomic(_, after) => {
+                Item::Atomic(_, after, _) => {
                     let after = *after;
                     let w = self.atomics[i].as_ref().map(|l| l.outer_w()).unwrap_or(0.0);
                     self.push_seg(Piece::new(PieceKind::Atomic { item: i }, w));
@@ -1048,9 +1100,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
             PieceKind::Text { a, b, .. } => b > a,
             PieceKind::Atomic { .. } | PieceKind::Break => true,
             PieceKind::Open { .. } | PieceKind::Close { .. } => p.w > 0.0,
-            PieceKind::Abs { .. } => false,
+            PieceKind::Abs { .. } | PieceKind::Empty => false,
         });
-        let indent = if self.first_line { self.indent } else { 0.0 };
+        let mut indent = if self.first_line { self.indent } else { 0.0 };
         if !has_content {
             // no line box: only keep the inline-box nesting and placeholders
             for p in &pieces {
@@ -1068,9 +1120,14 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     }
                     PieceKind::Abs { item } => {
                         let cb = self.positioned_cb(&[]);
-                        let ph =
-                            self.ctx
-                                .defer_abs(self.box_of(item), cb, self.left + indent, self.y);
+                        let rtl = self.root.style.rtl;
+                        let x = if rtl {
+                            self.right - indent
+                        } else {
+                            self.left + indent
+                        };
+                        let b = self.box_of(item);
+                        let ph = self.ctx.defer_abs(b, cb, (x, self.y), rtl);
                         self.out.children.push(ph);
                     }
                     _ => {}
@@ -1081,6 +1138,14 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
             return;
         }
 
+        // text of both directions: every part of a box has its own ends, so
+        // none is open before the line or after it
+        let mut next_open = None;
+        if self.bidi {
+            pieces = self.reorder(pieces);
+            next_open = Some(std::mem::take(&mut self.open));
+        }
+
         // ---- horizontal placement ----
         let avail = self.right - self.left - indent;
         let used: f32 = pieces.iter().map(|p| p.w).sum();
@@ -1089,13 +1154,18 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
         // spaces are whole cells in text mode
         let on_grid = self.root_font.grid_line.is_some();
         if align == TextAlign::Justify && (last || on_grid) {
-            align = if s.text_align_last_end {
+            align = if s.text_align_last_end != s.rtl {
                 TextAlign::Right
             } else {
                 TextAlign::Left
             };
         }
         let free = avail - used;
+        if s.rtl {
+            // the line starts at the other side, and too long a one goes
+            // past this one
+            indent = free.min(0.0);
+        }
         let mut x = self.left + indent;
         match align {
             TextAlign::Right if free > 0.0 => x += free,
@@ -1276,7 +1346,11 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     let b = self.box_of(item);
                     let fi = self.ctx.font(&b.style);
                     let ml = b.style.margin[3].resolve(self.cw).unwrap_or(0.0);
-                    let f = self.inline_frag(b, &fi, p.x + ml, baseline + shifts[k]);
+                    let ml = if p.edge { ml } else { 0.0 };
+                    let mut f = self.inline_frag(b, &fi, p.x + ml, baseline + shifts[k]);
+                    if !p.edge {
+                        (f.border[3], f.padding[3]) = (0.0, 0.0);
+                    }
                     stack.push(OpenBox {
                         item,
                         frag: f,
@@ -1296,7 +1370,10 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     while stack.len() > pos {
                         let mut o = stack.pop().unwrap();
                         let b = self.box_of(o.item);
-                        let end = if std::ptr::eq(b, closing) {
+                        if !p.edge {
+                            (o.frag.border[1], o.frag.padding[1]) = (0.0, 0.0);
+                        }
+                        let end = if std::ptr::eq(b, closing) && p.edge {
                             let mr = b.style.margin[1].resolve(self.cw).unwrap_or(0.0);
                             p.x + p.w - mr
                         } else {
@@ -1328,10 +1405,15 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 }
                 PieceKind::Abs { item } => {
                     let cb = self.positioned_cb(&stack);
-                    let ph = self.ctx.defer_abs(self.box_of(item), cb, p.x, line_top);
+                    let ph = self.ctx.defer_abs(
+                        self.box_of(item),
+                        cb,
+                        (p.x, line_top),
+                        self.root.style.rtl,
+                    );
                     add(&mut stack, &mut line_frags, ph);
                 }
-                PieceKind::Break => {}
+                PieceKind::Break | PieceKind::Empty => {}
             }
         }
         // boxes continuing on the next line
@@ -1347,10 +1429,14 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
             add(&mut stack, &mut line_frags, o.frag);
         }
         cont.reverse();
-        self.open = cont;
+        self.open = next_open.unwrap_or(cont);
         if s.text_overflow_ellipsis
             && s.overflow_x != Overflow::Visible
-            && line_end > self.right + 0.01
+            && if s.rtl {
+                indent < -0.01
+            } else {
+                line_end > self.right + 0.01
+            }
         {
             let all = 0..line_frags.len();
             ellipsis::end_line(
@@ -1359,7 +1445,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 s,
                 &mut line_frags,
                 all,
-                self.right,
+                (self.left, self.right),
                 baseline,
             );
         }
@@ -1452,7 +1538,12 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                 ..*g
             }));
         }
-        let run = ShapedRun { glyphs, width: p.w };
+        let mut run = ShapedRun {
+            glyphs,
+            width: p.w,
+            rtl: t.run.rtl,
+        };
+        run.mirror();
         let fi = &t.font;
         let rect = Rect::new(p.x, baseline - fi.m.ascent, p.w, fi.m.ascent + fi.m.descent);
         Fragment::new(
@@ -1477,6 +1568,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
 
 /// Lay out the inline content of `b` in a content box `cw` wide whose
 /// origin is at (`bx`, `by`) in the BFC.
+#[inline(never)]
 pub(crate) fn layout<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
@@ -1498,7 +1590,7 @@ pub(crate) fn layout<'a>(
     let mut atomics: Vec<Option<Laid>> = Vec::with_capacity(items.len());
     for it in &items {
         atomics.push(match it {
-            Item::Atomic(a, _) => {
+            Item::Atomic(a, ..) => {
                 let mut c = Constraints::new(cw, ch, WidthMode::Shrink(cw));
                 c.bfc_root = true;
                 Some(block::layout_box(ctx, a, &c, None, false))
@@ -1509,7 +1601,15 @@ pub(crate) fn layout<'a>(
     let root_font = ctx.font(&b.style);
     let strut_h = line_height(&b.style, &root_font);
     let indent = b.style.text_indent.resolve(cw);
+    // is there anything to put in another order?
+    let bidi = b.style.rtl
+        || items.iter().any(|i| match i {
+            Item::Text(t) => t.level > 0,
+            Item::Atomic(_, _, level) => *level > 0,
+            _ => false,
+        });
     let mut lines = Lines {
+        bidi,
         ctx,
         root: b,
         items,

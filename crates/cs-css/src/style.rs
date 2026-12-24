@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::breaking::Breaking;
 use crate::columns::{self, ColumnStyle, COLUMNS_INITIAL};
+use crate::direction::UnicodeBidi;
 use crate::effects::{self, BlendMode, ClipShape, Filter, Motion};
 use crate::grid::{self, GridStyle, GRID_INITIAL};
 use crate::parser::{split_commas, Cv};
@@ -360,6 +361,8 @@ pub enum Align {
     End,
     Center,
     Baseline,
+    /// Only from `justify-self`.
+    LastBaseline,
 }
 
 /// `container-type`: which axes of the box can be queried.
@@ -457,6 +460,25 @@ pub enum BgSize {
     Cover,
     Contain,
     Explicit(LpAuto, LpAuto),
+}
+
+/// Where an image mask is drawn: `mask-repeat`, `mask-position` and
+/// `mask-size`, over the border box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskGeometry {
+    pub repeat: BgRepeat,
+    pub position: (Lp, Lp),
+    pub size: BgSize,
+}
+
+impl Default for MaskGeometry {
+    fn default() -> Self {
+        MaskGeometry {
+            repeat: BgRepeat::Repeat,
+            position: (Lp::ZERO, Lp::ZERO),
+            size: BgSize::Auto,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -624,7 +646,11 @@ pub struct ComputedStyle {
     /// Which OpenType features the text gets (inherited).
     pub font_features: Arc<crate::features::FontFeatures>,
     pub line_height: LineHeight,
+    /// `start` and `end` are the side that they mean here.
     pub text_align: TextAlign,
+    /// It is `start` (false) or `end`, for children that run the other way.
+    #[doc(hidden)]
+    pub align_logical: Option<bool>,
     pub text_align_last_end: bool,
     pub text_decoration: TextDecoration,
     pub text_transform: TextTransform,
@@ -647,8 +673,11 @@ pub struct ComputedStyle {
     /// Has a CSS mask that is not rendered (images; the masked background
     /// is skipped, so icon sprites don't paint as solid boxes).
     pub has_mask: bool,
-    /// `mask-image` with one gradient layer, over the border box.
+    /// `mask-image` with one layer, a gradient or an image, over the
+    /// border box.
     pub mask_image: Option<Arc<BgImage>>,
+    /// `None` when the `mask-*` properties have their initial values.
+    pub mask_geometry: Option<Arc<MaskGeometry>>,
     /// `mix-blend-mode`, the first `background-blend-mode` and
     /// `isolation: isolate` (none inherited).
     pub mix_blend_mode: BlendMode,
@@ -697,6 +726,7 @@ pub struct ComputedStyle {
     pub image_rendering: ImageRendering,
     pub aspect_ratio: Option<f32>,
     pub rtl: bool,
+    pub unicode_bidi: UnicodeBidi,
     /// SVG painting properties (all inherited).
     pub fill: SvgPaint,
     pub fill_opacity: f32,
@@ -800,6 +830,7 @@ impl Default for ComputedStyle {
             font_features: Arc::default(),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
+            align_logical: Some(false),
             text_align_last_end: false,
             text_decoration: TextDecoration {
                 underline: false,
@@ -825,6 +856,7 @@ impl Default for ComputedStyle {
             appearance: false,
             has_mask: false,
             mask_image: None,
+            mask_geometry: None,
             mix_blend_mode: BlendMode::default(),
             background_blend_mode: BlendMode::default(),
             isolate: false,
@@ -859,6 +891,7 @@ impl Default for ComputedStyle {
             image_rendering: ImageRendering::Auto,
             aspect_ratio: None,
             rtl: false,
+            unicode_bidi: UnicodeBidi::Normal,
             fill: SvgPaint::Color(Color::BLACK),
             fill_opacity: 1.0,
             fill_evenodd: false,
@@ -1450,6 +1483,71 @@ fn parse_conic_gradient(f: &str, args: &[Cv], u: &UnitCtx) -> Option<ConicGradie
     })
 }
 
+fn repeat_of(k: Option<&str>) -> Option<BgRepeat> {
+    match k {
+        Some("repeat" | "round" | "space") => Some(BgRepeat::Repeat),
+        Some("repeat-x") => Some(BgRepeat::RepeatX),
+        Some("repeat-y") => Some(BgRepeat::RepeatY),
+        Some("no-repeat") => Some(BgRepeat::NoRepeat),
+        _ => None,
+    }
+}
+
+/// A `background-size` or `mask-size` value.
+fn size_of(items: &[&Cv], u: &UnitCtx) -> Option<BgSize> {
+    let first = *items.first()?;
+    match kw(first).as_deref() {
+        Some("cover") => Some(BgSize::Cover),
+        Some("contain") => Some(BgSize::Contain),
+        _ => {
+            let a = parse_lp_auto_nonneg(first, u);
+            let b = match items.get(1) {
+                Some(c) => parse_lp_auto_nonneg(c, u),
+                None => Some(LpAuto::Auto),
+            };
+            match (a, b) {
+                (Some(LpAuto::Auto), Some(LpAuto::Auto)) => Some(BgSize::Auto),
+                (Some(a), Some(b)) => Some(BgSize::Explicit(a, b)),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Repeat, position and `/ size` of a one-layer `mask` shorthand.
+fn mask_shorthand(items: &[&Cv], u: &UnitCtx) -> MaskGeometry {
+    let mut g = MaskGeometry::default();
+    let slash = items
+        .iter()
+        .position(|c| matches!(c, Cv::Tok(Token::Delim('/'))));
+    let mut position: Vec<&Cv> = Vec::new();
+    for (i, &c) in items.iter().enumerate() {
+        if let Some(r) = repeat_of(kw(c).as_deref()) {
+            g.repeat = r;
+        } else if slash.is_some_and(|s| i > s) {
+            continue;
+        } else if matches!(
+            kw(c).as_deref(),
+            Some("left" | "right" | "top" | "bottom" | "center")
+        ) || parse_lp(c, u).is_some()
+        {
+            position.push(c);
+        }
+    }
+    if let Some(p) = bg_position(&position, u) {
+        g.position = p;
+    }
+    if let Some(s) = slash {
+        // one or two values follow the slash
+        let after = &items[s + 1..];
+        let size = size_of(&after[..after.len().min(2)], u).or_else(|| size_of(&after[..1], u));
+        if let Some(size) = size {
+            g.size = size;
+        }
+    }
+    g
+}
+
 fn bg_image(cv: &Cv, u: &UnitCtx) -> Option<BgImage> {
     match cv {
         Cv::Tok(Token::Url(u)) => Some(BgImage::Url(u.clone())),
@@ -1600,7 +1698,19 @@ fn svg_opacity(first: &Cv) -> Option<f32> {
     }
 }
 
+fn align_side(end: bool, rtl: bool) -> TextAlign {
+    if end == rtl {
+        TextAlign::Left
+    } else {
+        TextAlign::Right
+    }
+}
+
 impl ComputedStyle {
+    fn mask_geometry_mut(&mut self) -> &mut MaskGeometry {
+        Arc::make_mut(self.mask_geometry.get_or_insert_with(Default::default))
+    }
+
     /// Initial values with the inherited properties copied from `parent`.
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
@@ -1614,6 +1724,7 @@ impl ComputedStyle {
             font_features: parent.font_features.clone(),
             line_height: parent.line_height,
             text_align: parent.text_align,
+            align_logical: parent.align_logical,
             text_align_last_end: parent.text_align_last_end,
             text_transform: parent.text_transform,
             text_indent: parent.text_indent.clone(),
@@ -1733,6 +1844,27 @@ impl ComputedStyle {
         )
     }
 
+    fn set_direction(&mut self, rtl: bool) {
+        self.rtl = rtl;
+        if let Some(end) = self.align_logical {
+            self.text_align = align_side(end, rtl);
+        }
+    }
+
+    /// The side (an index of `margin` and the like) that lines start at.
+    pub fn start(&self) -> usize {
+        if self.rtl {
+            1
+        } else {
+            3
+        }
+    }
+
+    /// The side that lines end at.
+    pub fn end(&self) -> usize {
+        4 - self.start()
+    }
+
     /// Copy one property (or every longhand of a shorthand) from `src`.
     pub fn copy_property(&mut self, name: &str, src: &ComputedStyle) {
         let name = effects::unprefixed(name);
@@ -1740,8 +1872,11 @@ impl ComputedStyle {
         for (prefix, sides) in [
             ("-block-start", &["-top"][..]),
             ("-block-end", &["-bottom"]),
-            ("-inline-start", &["-left"]),
-            ("-inline-end", &["-right"]),
+            (
+                "-inline-start",
+                [&["-left"], &["-right"]][self.rtl as usize],
+            ),
+            ("-inline-end", [&["-right"], &["-left"]][self.rtl as usize]),
             ("-block", &["-top", "-bottom"]),
             ("-inline", &["-left", "-right"]),
         ] {
@@ -1823,7 +1958,7 @@ impl ComputedStyle {
             "border-collapse" => self.border_collapse = src.border_collapse,
             "border-spacing" => self.border_spacing = src.border_spacing,
             "caption-side" => self.caption_bottom = src.caption_bottom,
-            "direction" => self.rtl = src.rtl,
+            "direction" => self.set_direction(src.rtl),
             "flex-basis" => self.flex_basis = src.flex_basis.clone(),
             "flex-grow" => self.flex_grow = src.flex_grow,
             "flex-shrink" => self.flex_shrink = src.flex_shrink,
@@ -1956,7 +2091,12 @@ impl ComputedStyle {
             "font-weight" => self.font_weight = src.font_weight,
             "font-style" => self.italic = src.italic,
             "line-height" => self.line_height = src.line_height,
-            "text-align" => self.text_align = src.text_align,
+            "text-align" => {
+                self.text_align = src.text_align;
+                self.align_logical = src.align_logical;
+                self.set_direction(self.rtl);
+            }
+            "unicode-bidi" => self.unicode_bidi = src.unicode_bidi,
             "text-decoration" | "text-decoration-line" => {
                 self.text_decoration = src.text_decoration.clone()
             }
@@ -2018,9 +2158,24 @@ impl ComputedStyle {
             "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" => {
                 self.has_mask = src.has_mask;
                 self.mask_image = src.mask_image.clone();
+                if name == "mask" || name == "-webkit-mask" {
+                    self.mask_geometry = src.mask_geometry.clone();
+                }
                 if name == "mask" {
                     self.mask = src.mask.clone();
                 }
+            }
+            "mask-repeat" | "-webkit-mask-repeat" => {
+                let v = src.mask_geometry.as_deref().cloned().unwrap_or_default();
+                self.mask_geometry_mut().repeat = v.repeat;
+            }
+            "mask-position" | "-webkit-mask-position" => {
+                let v = src.mask_geometry.as_deref().cloned().unwrap_or_default();
+                self.mask_geometry_mut().position = v.position;
+            }
+            "mask-size" | "-webkit-mask-size" => {
+                let v = src.mask_geometry.as_deref().cloned().unwrap_or_default();
+                self.mask_geometry_mut().size = v.size;
             }
             "overflow" => {
                 self.overflow_x = src.overflow_x;
@@ -2228,14 +2383,28 @@ impl ComputedStyle {
             }),
             "float" => set!(match k0 {
                 Some("none") => Some(self.float = Float::None),
-                Some("left") | Some("inline-start") => Some(self.float = Float::Left),
-                Some("right") | Some("inline-end") => Some(self.float = Float::Right),
+                Some("left") => Some(self.float = Float::Left),
+                Some("right") => Some(self.float = Float::Right),
+                Some(k @ ("inline-start" | "inline-end")) => Some(
+                    self.float = if (k == "inline-end") != self.rtl {
+                        Float::Right
+                    } else {
+                        Float::Left
+                    }
+                ),
                 _ => None,
             }),
             "clear" => set!(match k0 {
                 Some("none") => Some(self.clear = Clear::None),
-                Some("left") | Some("inline-start") => Some(self.clear = Clear::Left),
-                Some("right") | Some("inline-end") => Some(self.clear = Clear::Right),
+                Some("left") => Some(self.clear = Clear::Left),
+                Some("right") => Some(self.clear = Clear::Right),
+                Some(k @ ("inline-start" | "inline-end")) => Some(
+                    self.clear = if (k == "inline-end") != self.rtl {
+                        Clear::Right
+                    } else {
+                        Clear::Left
+                    }
+                ),
                 Some("both") => Some(self.clear = Clear::Both),
                 _ => None,
             }),
@@ -2248,9 +2417,11 @@ impl ComputedStyle {
             | "inset-block-end" | "inset-inline-start" => {
                 let i = match name {
                     "top" | "inset-block-start" => 0,
-                    "right" | "inset-inline-end" => 1,
+                    "right" => 1,
                     "bottom" | "inset-block-end" => 2,
-                    _ => 3,
+                    "left" => 3,
+                    "inset-inline-start" => self.start(),
+                    _ => self.end(),
                 };
                 set!(parse_lp_auto(first, u).map(|v| self.inset[i] = v))
             }
@@ -2332,9 +2503,11 @@ impl ComputedStyle {
             | "margin-inline-end" => {
                 let i = match name {
                     "margin-top" | "margin-block-start" => 0,
-                    "margin-right" | "margin-inline-end" => 1,
+                    "margin-right" => 1,
                     "margin-bottom" | "margin-block-end" => 2,
-                    _ => 3,
+                    "margin-left" => 3,
+                    "margin-inline-start" => self.start(),
+                    _ => self.end(),
                 };
                 set!(parse_lp_auto(first, u).map(|v| self.margin[i] = v))
             }
@@ -2346,8 +2519,8 @@ impl ComputedStyle {
                     self.margin[0] = a;
                     self.margin[2] = b;
                 } else {
-                    self.margin[3] = a;
-                    self.margin[1] = b;
+                    let (start, end) = (self.start(), self.end());
+                    (self.margin[start], self.margin[end]) = (a, b);
                 }
                 true
             }
@@ -2361,7 +2534,8 @@ impl ComputedStyle {
                 if name == "inset-block" {
                     (self.inset[0], self.inset[2]) = (a, b);
                 } else {
-                    (self.inset[3], self.inset[1]) = (a, b);
+                    let (start, end) = (self.start(), self.end());
+                    (self.inset[start], self.inset[end]) = (a, b);
                 }
                 true
             }
@@ -2379,9 +2553,11 @@ impl ComputedStyle {
             | "padding-inline-end" => {
                 let i = match name {
                     "padding-top" | "padding-block-start" => 0,
-                    "padding-right" | "padding-inline-end" => 1,
+                    "padding-right" => 1,
                     "padding-bottom" | "padding-block-end" => 2,
-                    _ => 3,
+                    "padding-left" => 3,
+                    "padding-inline-start" => self.start(),
+                    _ => self.end(),
                 };
                 set!(parse_lp_nonneg(first, u).map(|v| self.padding[i] = v))
             }
@@ -2393,8 +2569,8 @@ impl ComputedStyle {
                     self.padding[0] = a;
                     self.padding[2] = b;
                 } else {
-                    self.padding[3] = a;
-                    self.padding[1] = b;
+                    let (start, end) = (self.start(), self.end());
+                    (self.padding[start], self.padding[end]) = (a, b);
                 }
                 true
             }
@@ -2424,9 +2600,11 @@ impl ComputedStyle {
                 let sides: &[usize] = match name {
                     "border" => &[0, 1, 2, 3],
                     "border-top" | "border-block-start" => &[0],
-                    "border-right" | "border-inline-end" => &[1],
+                    "border-right" => &[1],
                     "border-bottom" | "border-block-end" => &[2],
-                    "border-left" | "border-inline-start" => &[3],
+                    "border-left" => &[3],
+                    "border-inline-start" => &[self.start()],
+                    "border-inline-end" => &[self.end()],
                     "border-block" => &[0, 2],
                     _ => &[1, 3],
                 };
@@ -2460,9 +2638,11 @@ impl ComputedStyle {
                 let side = &name[7..name.len() - 6];
                 let i = match side {
                     "top" | "block-start" => 0,
-                    "right" | "inline-end" => 1,
+                    "right" => 1,
                     "bottom" | "block-end" => 2,
-                    "left" | "inline-start" => 3,
+                    "left" => 3,
+                    "inline-start" => self.start(),
+                    "inline-end" => self.end(),
                     _ => return false,
                 };
                 if name.ends_with("-width") {
@@ -2624,14 +2804,7 @@ impl ComputedStyle {
             })),
             "background-color" => set!(parse_color(first).map(|c| self.background_color = c)),
             "background-image" => set!(bg_image(first, u).map(|b| self.background_image = b)),
-            "background-repeat" => set!(match k0 {
-                Some("repeat") | Some("round") | Some("space") =>
-                    Some(self.background_repeat = BgRepeat::Repeat),
-                Some("repeat-x") => Some(self.background_repeat = BgRepeat::RepeatX),
-                Some("repeat-y") => Some(self.background_repeat = BgRepeat::RepeatY),
-                Some("no-repeat") => Some(self.background_repeat = BgRepeat::NoRepeat),
-                _ => None,
-            }),
+            "background-repeat" => set!(repeat_of(k0).map(|r| self.background_repeat = r)),
             "background-clip" | "-webkit-background-clip" => set!(match k0 {
                 Some("border-box") => Some(self.background_clip = BgBox::Border),
                 Some("padding-box") => Some(self.background_clip = BgBox::Padding),
@@ -2647,25 +2820,7 @@ impl ComputedStyle {
             "background-position" => {
                 set!(bg_position(&items, u).map(|p| self.background_position = p))
             }
-            "background-size" => {
-                let v = match k0 {
-                    Some("cover") => Some(BgSize::Cover),
-                    Some("contain") => Some(BgSize::Contain),
-                    _ => {
-                        let a = parse_lp_auto_nonneg(first, u);
-                        let b = match items.get(1) {
-                            Some(c) => parse_lp_auto_nonneg(c, u),
-                            None => Some(LpAuto::Auto),
-                        };
-                        match (a, b) {
-                            (Some(LpAuto::Auto), Some(LpAuto::Auto)) => Some(BgSize::Auto),
-                            (Some(a), Some(b)) => Some(BgSize::Explicit(a, b)),
-                            _ => None,
-                        }
-                    }
-                };
-                set!(v.map(|v| self.background_size = v))
-            }
+            "background-size" => set!(size_of(&items, u).map(|v| self.background_size = v)),
             "background" => {
                 let layers = split_commas(value);
                 let mut color = CColor::Rgba(Color::TRANSPARENT);
@@ -2803,41 +2958,42 @@ impl ComputedStyle {
                     .and_then(|l| l.fixed())
                     .map(|px| self.line_height = LineHeight::Px(px)),
             }),
-            "text-align" => set!(match k0 {
-                Some("left") => Some(self.text_align = TextAlign::Left),
-                Some("-webkit-left") => Some(self.text_align = TextAlign::WebkitLeft),
-                Some("start") => Some(
-                    self.text_align = if self.rtl {
-                        TextAlign::Right
-                    } else {
-                        TextAlign::Left
+            "text-align" => {
+                let set = match k0 {
+                    Some("left") => Some(self.text_align = TextAlign::Left),
+                    Some("-webkit-left") => Some(self.text_align = TextAlign::WebkitLeft),
+                    Some(k @ ("start" | "end")) => {
+                        self.align_logical = Some(k == "end");
+                        self.text_align = align_side(k == "end", self.rtl);
+                        return true;
                     }
-                ),
-                Some("right") => Some(self.text_align = TextAlign::Right),
-                Some("-webkit-right") => Some(self.text_align = TextAlign::WebkitRight),
-                Some("end") => Some(
-                    self.text_align = if self.rtl {
-                        TextAlign::Left
-                    } else {
-                        TextAlign::Right
+                    Some("right") => Some(self.text_align = TextAlign::Right),
+                    Some("-webkit-right") => Some(self.text_align = TextAlign::WebkitRight),
+
+                    Some("center") => Some(self.text_align = TextAlign::Center),
+                    Some("-webkit-center") => Some(self.text_align = TextAlign::WebkitCenter),
+                    // a table header: centred, unless an ancestor says otherwise
+                    Some("-internal-center") => {
+                        let start = match self.rtl {
+                            true => TextAlign::Right,
+                            false => TextAlign::Left,
+                        };
+                        Some(if parent.text_align == start {
+                            self.text_align = TextAlign::Center;
+                        })
                     }
-                ),
-                Some("center") => Some(self.text_align = TextAlign::Center),
-                Some("-webkit-center") => Some(self.text_align = TextAlign::WebkitCenter),
-                // a table header: centred, unless an ancestor says otherwise
-                Some("-internal-center") => {
-                    let start = match self.rtl {
-                        true => TextAlign::Right,
-                        false => TextAlign::Left,
-                    };
-                    Some(if parent.text_align == start {
-                        self.text_align = TextAlign::Center;
-                    })
+                    Some("justify") | Some("justify-all") => {
+                        Some(self.text_align = TextAlign::Justify)
+                    }
+                    Some("match-parent") => Some(self.text_align = parent.text_align),
+                    _ => None,
+                };
+                let same = self.text_align == parent.text_align;
+                if set.is_some() && !(k0 == Some("-internal-center") && same) {
+                    self.align_logical = None;
                 }
-                Some("justify") | Some("justify-all") => Some(self.text_align = TextAlign::Justify),
-                Some("match-parent") => Some(self.text_align = parent.text_align),
-                _ => None,
-            }),
+                set!(set)
+            }
             "text-decoration-line" => {
                 let mut td = self.text_decoration.clone();
                 (td.underline, td.overline, td.line_through) = (false, false, false);
@@ -3018,18 +3174,25 @@ impl ComputedStyle {
             | "-webkit-mask-box-image" => {
                 self.has_mask = k0 != Some("none");
                 self.mask_image = None;
-                // one gradient layer is drawn
+                // one layer is drawn: a gradient or an image
                 if name != "-webkit-mask-box-image" && split_commas(value).len() == 1 {
-                    let gradient = items.iter().find_map(|c| bg_image(c, u)).filter(|i| {
-                        matches!(
-                            i,
-                            BgImage::Linear(_) | BgImage::Radial(_) | BgImage::Conic(_)
-                        )
-                    });
-                    if let Some(g) = gradient {
+                    let image = items
+                        .iter()
+                        .find_map(|c| bg_image(c, u))
+                        .filter(|i| match i {
+                            BgImage::None => false,
+                            // `url(#id)` names an SVG `<mask>`, not an image
+                            BgImage::Url(url) => !url.starts_with('#'),
+                            _ => true,
+                        });
+                    if let Some(image) = image {
                         self.has_mask = false;
-                        self.mask_image = Some(Arc::new(g));
+                        self.mask_image = Some(Arc::new(image));
                     }
+                }
+                if name == "mask" || name == "-webkit-mask" {
+                    let g = mask_shorthand(&items, u);
+                    self.mask_geometry = (g != MaskGeometry::default()).then(|| Arc::new(g));
                 }
                 if name == "mask" {
                     // an SVG `<mask>` reference (other mask layers: none)
@@ -3039,6 +3202,15 @@ impl ComputedStyle {
                     };
                 }
                 true
+            }
+            "mask-repeat" | "-webkit-mask-repeat" => {
+                set!(repeat_of(k0).map(|r| self.mask_geometry_mut().repeat = r))
+            }
+            "mask-position" | "-webkit-mask-position" => {
+                set!(bg_position(&items, u).map(|p| self.mask_geometry_mut().position = p))
+            }
+            "mask-size" | "-webkit-mask-size" => {
+                set!(size_of(&items, u).map(|v| self.mask_geometry_mut().size = v))
             }
             "flex-direction" | "-webkit-flex-direction" => set!(match k0 {
                 Some("row") => Some(FlexDirection::Row),
@@ -3110,11 +3282,13 @@ impl ComputedStyle {
                 set!(k.and_then(|k| align(&k)).map(|a| self.justify_items = a))
             }
             "justify-self" => {
+                let last = k0 == Some("last");
                 let k = items
                     .iter()
                     .filter_map(|c| kw(c))
                     .rfind(|k| k != "safe" && k != "unsafe");
-                set!(k.and_then(|k| align(&k)).map(|a| self.justify_self = a))
+                let a = k.and_then(|k| align(&k));
+                set!(a.map(|a| self.justify_self = if last { Align::LastBaseline } else { a }))
             }
             "place-items" | "place-self" => {
                 let ks: Vec<String> = items
@@ -3569,8 +3743,17 @@ impl ComputedStyle {
                 true
             }
             "direction" => {
-                self.rtl = k0 == Some("rtl");
+                match k0 {
+                    Some("ltr") => self.set_direction(false),
+                    Some("rtl") => self.set_direction(true),
+                    _ => return false,
+                }
                 true
+            }
+            "unicode-bidi" => {
+                set!(k0
+                    .and_then(UnicodeBidi::parse)
+                    .map(|v| self.unicode_bidi = v))
             }
             _ => false,
         }

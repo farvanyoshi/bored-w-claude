@@ -162,10 +162,12 @@ struct Survey {
     fixed: bool,
 }
 
-fn survey(f: &Fragment, out: &mut Survey) {
+/// How far past its box `f` itself may paint (CSS px), without its filters.
+pub(crate) fn margin(f: &Fragment) -> f32 {
     let s = &f.style;
     // glyphs can overhang their boxes
-    let mut m = 4.0 + s.font_size / 4.0;
+    let mut m = 4.0 + s.font_size;
+    m = m.max(f.paint_offset[0].abs().max(f.paint_offset[1].abs()));
     for b in s.box_shadow.iter().filter(|b| !b.inset) {
         m = m.max(b.x.abs().max(b.y.abs()) + b.blur + b.spread.max(0.0) + 2.0);
     }
@@ -175,6 +177,12 @@ fn survey(f: &Fragment, out: &mut Survey) {
     if s.outline_style.visible() {
         m = m.max(s.outline_width + s.outline_offset.max(0.0) + 2.0);
     }
+    m
+}
+
+fn survey(f: &Fragment, out: &mut Survey) {
+    let s = &f.style;
+    let mut m = margin(f);
     for x in s.filter.iter() {
         match x {
             CssFilter::Blur(b) => m = m.max(3.0 * b),
@@ -239,7 +247,7 @@ impl Painter<'_, '_> {
     /// Paint `f` into a layer and put the layer on the canvas. `m` is the
     /// box's own transform when the layer is around it (`Parts::OUTER`).
     pub(crate) fn group(&mut self, f: &Fragment, st: St, parts: Parts, m: Option<&Mat>) {
-        let vis = self.canvas.clip();
+        let vis = self.canvas.whole_clip();
         let unseen = m.is_none() && st.alpha * f.style.opacity <= 0.0;
         if vis.is_empty() || unseen {
             return;
@@ -310,7 +318,8 @@ impl Painter<'_, '_> {
             None => border,
         };
         // a box with no content can still filter what is behind it
-        if region.is_empty() && backdrop.is_empty() {
+        let seen = region.intersects(&self.canvas.clip());
+        if !seen && backdrop.is_empty() {
             return;
         }
 
@@ -323,6 +332,7 @@ impl Painter<'_, '_> {
             || cost > self.budget
             || self.depth >= MAX_GROUP_DEPTH
             || cs_mem::would_exceed(pixels * 16)
+            || self.canvas.lose_layer(pixels)
         {
             // too much: paint it plain
             match m {
@@ -370,7 +380,10 @@ impl Painter<'_, '_> {
         filter::apply(&mut layer.frame, &filters, Edge::Transparent);
         let mut mask = shape.map(|g| g.mask(layer.rect));
         if let Some(image) = gradient {
-            let alpha = self.gradient_mask(image, border, box_radii, layer.rect);
+            let alpha = match &**image {
+                BgImage::Url(url) => self.image_mask(f, url, st, border, box_radii, layer.rect),
+                _ => self.gradient_mask(image, border, box_radii, layer.rect),
+            };
             mask = Some(match mask {
                 Some(m) => m.intersect(&alpha),
                 None => alpha,
@@ -417,6 +430,74 @@ impl Painter<'_, '_> {
             cover = cover.intersect(&g.mask(snap.rect));
         }
         self.canvas.replace_with(&snap, opacity, &cover);
+    }
+
+    /// The alpha of an image `mask-image`, tiled over the border box. An
+    /// image that has not arrived (or never does) hides the element.
+    fn image_mask(
+        &mut self,
+        f: &Fragment,
+        url: &str,
+        st: St,
+        border: RectF,
+        (rx, ry): ([f32; 4], [f32; 4]),
+        area: IRect,
+    ) -> Mask {
+        let area = area.intersect(&border.round_out());
+        let empty = Mask {
+            rect: IRect::new(area.x, area.y, 0, 0),
+            cov: Vec::new(),
+        };
+        let Some(img) = (self.o.backgrounds)(url) else {
+            return empty;
+        };
+        let Some(mut l) = Layer::new(area) else {
+            return empty;
+        };
+        let geometry = f.style.mask_geometry.as_deref().cloned();
+        let geometry = geometry.unwrap_or_default();
+        let tiling = Tiling {
+            origin: BgBox::Border,
+            clip: BgBox::Border,
+            position: &geometry.position,
+            size: &geometry.size,
+            repeat: geometry.repeat,
+        };
+        let s = self.o.scale;
+        let off = (
+            self.off.0 - area.x as f32 / s,
+            self.off.1 - area.y as f32 / s,
+        );
+        let mut p = Painter {
+            canvas: l.canvas(),
+            o: self.o,
+            bg_node: self.bg_node,
+            canvas_bg: self.canvas_bg,
+            metrics: std::mem::take(&mut self.metrics),
+            fw: area.w as f32,
+            fh: area.h as f32,
+            off,
+            outlines: Vec::new(),
+            text: None,
+            root: self.root,
+            blends: self.blends,
+            budget: self.budget,
+            depth: self.depth + 1,
+        };
+        let r = RectF::new(
+            border.x - area.x as f32,
+            border.y - area.y as f32,
+            border.w,
+            border.h,
+        );
+        let st = St {
+            fixed: st.fixed,
+            alpha: 1.0,
+        };
+        p.tile_image(f, &img, st, (r, rx, ry), &tiling);
+        self.metrics = std::mem::take(&mut p.metrics);
+        drop(p);
+        l.to_mask(|p| p[3])
     }
 
     /// The alpha of a gradient `mask-image` laid over the border box.
@@ -583,9 +664,9 @@ impl Painter<'_, '_> {
         mode: BlendMode,
         draw: impl FnOnce(&mut Painter, (f32, f32)),
     ) {
-        let r = area.round_out().intersect(&self.canvas.clip());
+        let r = area.round_out().intersect(&self.canvas.whole_clip());
         let pixels = r.w.max(0) as usize * r.h.max(0) as usize;
-        if pixels > self.budget {
+        if pixels > self.budget || self.canvas.lose_layer(pixels) {
             return draw(self, (0.0, 0.0));
         }
         self.budget -= pixels;

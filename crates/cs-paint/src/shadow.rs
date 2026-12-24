@@ -9,6 +9,7 @@ use cs_api::Rect as IRect;
 use cs_css::style::{BorderStyle as CssBorder, BoxShadow};
 use cs_font::{FontSpec, ShapedRun};
 use cs_gfx::shadow::{blur_mask, shape_mask};
+use cs_gfx::trace::Key;
 use cs_gfx::{BorderStyle, Color, RectF};
 use cs_layout::Fragment;
 
@@ -112,8 +113,9 @@ impl Painter<'_, '_> {
     /// The mask area for painting `area` (device px) under a blur of
     /// deviation `sigma`: the part on screen, grown by the blur's reach.
     fn mask_area(&self, area: IRect, sigma: f32) -> Option<IRect> {
-        let vis = area.intersect(&self.canvas.clip());
-        (!vis.is_empty()).then(|| grow(vis, (sigma * 3.0).ceil() as i32))
+        let seen = area.intersects(&self.canvas.clip());
+        let vis = area.intersect(&self.canvas.whole_clip());
+        seen.then(|| grow(vis, (sigma * 3.0).ceil() as i32))
     }
 
     /// Outer shadows of the box `r` (device px, with corner `radii`),
@@ -134,8 +136,8 @@ impl Painter<'_, '_> {
             }
             let sigma = (sh.blur * s / 2.0).min(MAX_SIGMA);
             let (srx, sry) = spread_radii(radii, sp, sr);
-            let Some(a) = self.mask_area(grow(sr.round_out(), (sigma * 3.0).ceil() as i32), sigma)
-            else {
+            let around = grow(sr.round_out(), (sigma * 3.0).ceil() as i32);
+            let Some(a) = self.mask_area(around, sigma) else {
                 continue;
             };
             let (w, h) = (a.w as usize, a.h as usize);
@@ -148,7 +150,13 @@ impl Painter<'_, '_> {
                 hole_radii: radii,
                 sigma,
             };
-            self.canvas.fill_mask(a.x, a.y, w, h, &shape.mask(), c);
+            let traced = self.canvas.note(a, |k| {
+                k.rect(&shape.shadow).f(&srx).f(&sry).color(c);
+                k.rect(&shape.hole).f(&radii.0).f(&radii.1).f(&[sigma]);
+            });
+            if !traced {
+                self.canvas.fill_mask(a.x, a.y, w, h, &shape.mask(), c);
+            }
         }
     }
 
@@ -180,6 +188,13 @@ impl Painter<'_, '_> {
             let Some(a) = self.mask_area(p.round_out(), sigma) else {
                 continue;
             };
+            let key = |k: &mut Key| {
+                k.rect(&hole).f(&hrx).f(&hry).color(c);
+                k.rect(&p).f(&radii.0).f(&radii.1).f(&[sigma]);
+            };
+            if self.canvas.note(p.round_out(), key) {
+                continue;
+            }
             let (w, h) = (a.w as usize, a.h as usize);
             let mut m = shape_mask(w, h, |cv| {
                 cv.fill_rect(RectF::new(0.0, 0.0, w as f32, h as f32), WHITE);

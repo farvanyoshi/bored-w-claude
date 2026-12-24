@@ -33,6 +33,8 @@ pub struct TabShared {
     pub damage: Vec<CsRect>,
     pub events: Vec<TabEvent>,
     pub browser: Option<Browser>,
+    /// In the private context (see `engine.rs`).
+    pub private: bool,
     pub url: String,
     pub title: String,
     pub closed: bool,
@@ -126,6 +128,7 @@ impl TabShared {
             frame: CsFrame::new(viewport.width, viewport.height),
             popup_rect: CsRect::default(),
             popup_visible: false,
+            private: false,
             popup: CsFrame::default(),
             damage: vec![CsRect::new(
                 0,
@@ -668,6 +671,8 @@ wrap_life_span_handler! {
             // other (sign-in windows need it); the shell then takes it
             let mut popup = TabShared::new(sh.viewport, &url, env.clone());
             popup.text_cells = sh.text_cells;
+            // (Chromium puts it in its opener's context)
+            popup.private = sh.private;
             let popup = Rc::new(RefCell::new(popup));
             info.windowless_rendering_enabled = 1;
             settings.windowless_frame_rate = env.fps as i32;

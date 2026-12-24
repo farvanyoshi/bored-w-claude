@@ -19,12 +19,14 @@ use crate::{NativeEngine, NativeOptions, NativeTab};
 mod asking;
 mod canvas;
 mod components;
+mod forms;
 mod frames;
 mod idb;
 mod lists;
 mod media;
 mod messaging;
 mod policy;
+mod repaint;
 mod selection;
 mod sockets;
 mod streaming;
@@ -948,7 +950,7 @@ fn input_value_sanitization() {
     );
     assert_eq!(
         h.js("JSON.stringify([t('range', '250'), t('range', '-3'), t('range', 'abc'), t('range', '42.5')])"),
-        r#"["100","0","50","42.5"]"#
+        r#"["100","0","50","43"]"#
     );
     assert_eq!(
         h.js("JSON.stringify([t('color', '#ABCDEF'), t('color', 'red'), t('color', '#abc')])"),

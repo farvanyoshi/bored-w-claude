@@ -9,6 +9,7 @@
 //! they have, and each is replaced by the background beside it.
 
 use cs_api::{Frame, TextCells, TextRun};
+use cs_font::arabic::visual_line;
 use cs_gfx::{Color, RectF};
 use cs_layout::{Control, FragKind, Fragment};
 
@@ -176,8 +177,8 @@ impl Painter<'_, '_> {
         }
     }
 
-    /// Text mode: [`Painter::put_text`] with the part from `sel.0` to
-    /// `sel.1` pixels after its start in swapped colours.
+    /// Text mode: [`Painter::put_text`] with the parts in `sel`, in pixels
+    /// from its start, in swapped colours.
     pub(crate) fn put_selected(
         &mut self,
         text: &str,
@@ -185,13 +186,12 @@ impl Painter<'_, '_> {
         y: f32,
         c: Color,
         look: Look,
-        sel: Option<(f32, f32)>,
+        sel: &[(f32, f32)],
     ) {
-        let (Some((a, b)), Some((cw, _))) = (sel, self.cell()) else {
+        let Some((cw, _)) = self.cell().filter(|_| !sel.is_empty()) else {
             return self.put_text(text, x, y, c, look);
         };
         let col = |v: f32| (v / cw).round().max(0.0) as usize;
-        let (a, b) = (col(a), col(b));
         // where column `to` is, and which one that is
         let cut = |p: &Self, to: usize| {
             let mut at = 0;
@@ -204,13 +204,20 @@ impl Painter<'_, '_> {
             }
             (text.len(), at)
         };
-        let (a, b) = (cut(self, a), cut(self, b));
         let on = Look {
             reverse: true,
             ..look
         };
         let ends = (text.len(), 0);
-        for (from, to, look) in [((0, 0), a, look), (a, b, on), (b, ends, look)] {
+        let mut parts = Vec::with_capacity(sel.len() * 2 + 1);
+        let mut from = (0, 0);
+        for &(a, b) in sel {
+            let (a, b) = (cut(self, col(a)), cut(self, col(b)));
+            parts.extend([(from, a, look), (a, b, on)]);
+            from = b;
+        }
+        parts.push((from, ends, look));
+        for (from, to, look) in parts {
             if from.0 < to.0 {
                 self.put_text(&text[from.0..to.0], x + from.1 as f32 * cw, y, c, look);
             }
@@ -274,13 +281,29 @@ impl Painter<'_, '_> {
                 self.text_field(f, c, cb, (tc, color), field);
             }
             Control::Button(label) => {
-                let w = self.columns(label) as f32 * cw;
-                self.put_text(label, cb.x + (cb.w - w) / 2.0, y, color, look);
+                let label = visual_line(label, f.style.rtl);
+                let w = self.columns(&label) as f32 * cw;
+                self.put_text(&label, cb.x + (cb.w - w) / 2.0, y, color, look);
+            }
+            Control::List { rows, size } => {
+                let row = cb.h / (*size).max(1) as f32;
+                self.canvas.push_clip(cb.round_out());
+                for (i, (label, on)) in rows.iter().enumerate() {
+                    let mark = if *on { "✓ " } else { "  " };
+                    let top = cb.y + row * i as f32;
+                    self.put_text(&format!("{mark}{label}"), cb.x, top, color, look);
+                }
+                self.canvas.pop_clip();
             }
             Control::Select(label) => {
                 self.canvas.push_clip(cb.round_out());
-                self.put_text(label, cb.x, y, color, look);
-                self.put_text("▾", cb.right() - cw, y, color, look);
+                let label = visual_line(label, f.style.rtl);
+                let (x, arrow) = match f.style.rtl {
+                    true => (cb.right() - self.columns(&label) as f32 * cw, cb.x),
+                    false => (cb.x, cb.right() - cw),
+                };
+                self.put_text(&label, x, y, color, look);
+                self.put_text("▾", arrow, y, color, look);
                 self.canvas.pop_clip();
             }
             Control::TextArea(_) => self.text_field(f, c, cb, (color, color), look),
@@ -314,20 +337,27 @@ impl Painter<'_, '_> {
             y = cb.y + (cb.h - ch) / 2.0 - t.top * s;
         }
         self.canvas.push_clip(cb.round_out());
-        for (line, top) in t.lines() {
+        for (line, (left, top)) in t.lines() {
             let top = y + top * s;
             if top > cb.bottom() || top + ch < cb.y {
                 continue;
             }
             let sel = t.selected(&line, &m.range());
-            let sel = sel.map(|(a, b)| (a * s, b * s));
-            let mut text = t.shown[line].to_string();
+            // on whole cells, after spaces if it does not start on the left
+            let left = (left * s / cw).round();
+            let lead = if one { left.clamp(0.0, 1000.0) } else { 0.0 };
+            let x = x + (left - lead) * cw;
+            let from = (left - lead) * cw;
+            let sel: Vec<_> = (sel.iter())
+                .map(|p| (p.0 * s - from, p.1 * s - from))
+                .collect();
+            let mut text = " ".repeat(lead as usize) + &visual_line(&t.shown[line], t.rtl);
             if one {
                 let width = ((cb.w + cb.x - x) / cw).round().clamp(1.0, 1000.0) as usize;
                 let pad = width.saturating_sub(self.columns(&text));
                 text.extend(std::iter::repeat_n(' ', pad));
             }
-            self.put_selected(&text, x, top, colors.0, look, sel);
+            self.put_selected(&text, x, top, colors.0, look, &sel);
         }
         if self.o.focus.is_some() && f.node == self.o.focus && m.anchor == m.caret {
             let (cx, top) = t.caret(m.caret);

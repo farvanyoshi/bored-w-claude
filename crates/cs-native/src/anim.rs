@@ -198,6 +198,7 @@ impl Animation {
                     height: f.height,
                     rgba: f.data,
                     svg: None,
+                    id: Default::default(),
                 })
             })
             .collect();

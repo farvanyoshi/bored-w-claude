@@ -177,6 +177,12 @@ fn build<'a>(doc: &Document, t: &'a LBox) -> Grid<'a> {
     for o in &occupied {
         g.ncols = g.ncols.max(o.len());
     }
+    if t.style.rtl {
+        // the first column is on the right
+        for c in &mut g.cells {
+            c.col = g.ncols.saturating_sub(c.col + c.colspan);
+        }
+    }
     g
 }
 
@@ -350,6 +356,7 @@ fn distribute(cols: &[Col], width: f32) -> Vec<f32> {
 
 /// Lay out the table grid in a content box `cw` wide, and the captions
 /// above and below the table's border box (`bw` wide).
+#[inline(never)]
 pub(crate) fn layout<'a>(
     ctx: &Ctx<'a>,
     t: &'a LBox,
@@ -553,16 +560,20 @@ pub(crate) fn layout<'a>(
         f.rect.h = h.max(content_h);
         if collapse {
             // each grid line is drawn once: by the table at its outer
-            // edges, by the cell right of / below it elsewhere
+            // edges, by the cell after / below it elsewhere
             let bd = f.border;
-            f.paint_border = Some([
-                if c.row > 0 { bd[0] * 2.0 } else { 0.0 },
-                0.0,
-                0.0,
-                if c.col > 0 { bd[3] * 2.0 } else { 0.0 },
-            ]);
+            let (first, side) = if ts.rtl {
+                (c.col + c.colspan >= nc, 1)
+            } else {
+                (c.col == 0, 3)
+            };
+            let mut lines = [if c.row > 0 { bd[0] * 2.0 } else { 0.0 }, 0.0, 0.0, 0.0];
+            if !first {
+                lines[side] = bd[side] * 2.0;
+            }
+            f.paint_border = Some(lines);
             // the line is centred on the grid line, which is the cell's edge
-            f.paint_offset = [-bd[3], -bd[0]];
+            f.paint_offset = [if ts.rtl { bd[1] } else { -bd[3] }, -bd[0]];
         }
         put(&mut out.children, &parent[c.row], f);
     }
@@ -753,6 +764,9 @@ pub(crate) fn collapse_borders(doc: &Document, t: &mut LBox) {
                 if let Some((gb, ..)) = group_of[r] {
                     push(&mut v, edge(&gb.style, 1, 2));
                 }
+            }
+            if ts.rtl {
+                v.reverse(); // the cell before wins a tie
             }
             v
         };

@@ -13,6 +13,7 @@ pub mod breaking;
 pub mod cascade;
 pub mod color;
 pub mod columns;
+pub mod direction;
 pub mod effects;
 pub mod features;
 pub mod grid;
@@ -216,7 +217,7 @@ mod tests {
         assert_eq!((b.mask.clone(), b.mask_type_alpha), (None, false));
         assert_eq!(b.marker_end.as_deref(), Some("e"));
         assert_eq!(b.marker_mid.as_deref(), Some("m"));
-        assert_eq!(get("c").mask, None, "CSS mask images are not supported");
+        assert_eq!(get("c").mask, None, "an image is not a `<mask>` reference");
     }
 
     #[test]

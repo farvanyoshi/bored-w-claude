@@ -224,17 +224,12 @@ impl TabCore {
                     "a" | "area" => self.follow(n, mods),
                     "video" | "audio" => self.media_click(n),
                     "input" if self.input_type(n) == "file" => self.pick_files(n),
-                    "select" => {
-                        self.activate_control(n);
-                        self.js_task(|js| {
-                            js.input(n, None, "insertReplacementText");
-                            js.simple(Some(n), "change", true, false);
-                        });
-                    }
+                    "input" | "select" => self.open_picker(n),
                     _ => {}
                 }
             }
             Action::Submit { form, submitter } => self.submit_form(Some(form), submitter),
+            Action::Invalid(n) => self.report_invalid(n),
             Action::Alert(message) => {
                 if !self.may_show(DialogKind::Alert) {
                     return;
@@ -793,7 +788,8 @@ impl TabCore {
         }
         for (n, ty) in events {
             // (the first ones settle promises, too)
-            let for_play = matches!(ty, "playing" | "pause" | "emptied" | "error" | "\0failed");
+            let for_play =
+                matches!(ty, "playing" | "pause" | "emptied" | "error") || ty.starts_with('\0');
             if for_play && self.js_on() || self.js_wants(ty) {
                 self.js_task(|js| js.media_event(n, ty));
             }

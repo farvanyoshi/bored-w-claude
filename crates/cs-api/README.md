@@ -19,5 +19,9 @@ shell's thread goes through `Ask` (`Engine::set_ask`) and waits. The shell
 writes the words of all but the script dialogs, from `DialogKind`. It tells
 engines what was decided for good with `Engine::set_permission`.
 
+`Engine::create_private_tab` makes a tab whose cookies and storage only the
+other private tabs see, kept in memory until the last of them closes. What it
+opens is private too.
+
 Change these carefully: both engines and the shell implement or consume
 them. `cargo test -p cs-api`.

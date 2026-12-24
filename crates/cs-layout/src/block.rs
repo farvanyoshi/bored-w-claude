@@ -327,11 +327,11 @@ pub(crate) fn rel_offset(s: &ComputedStyle, cb_w: f32, cb_h: Option<f32>) -> (f3
         return (0.0, 0.0);
     }
     let l = s.inset[3].resolve(cb_w);
-    let r = s.inset[1].resolve(cb_w);
+    let r = s.inset[1].resolve(cb_w).map(|r| -r);
     let t = s.inset[0].resolve_opt(cb_h);
     let b = s.inset[2].resolve_opt(cb_h);
     (
-        l.or(r.map(|r| -r)).unwrap_or(0.0),
+        if s.rtl { r.or(l) } else { l.or(r) }.unwrap_or(0.0),
         t.or(b.map(|b| -b)).unwrap_or(0.0),
     )
 }
@@ -369,6 +369,8 @@ pub(crate) struct Constraints {
     pub bfc_root: bool,
     /// `text-align` of the parent, which can align blocks too.
     pub align: TextAlign,
+    /// The containing block's lines start on the right.
+    pub rtl: bool,
 }
 
 impl Constraints {
@@ -380,6 +382,7 @@ impl Constraints {
             height: None,
             bfc_root: false,
             align: TextAlign::Left,
+            rtl: false,
         }
     }
 }
@@ -655,6 +658,8 @@ pub(crate) fn layout_box<'a>(
     laid
 }
 
+// Nested boxes recurse through here. What lays out one kind of content is
+// never inlined: the frames of all kinds would add up at every level.
 fn lay_out_box<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
@@ -729,6 +734,7 @@ fn lay_out_box<'a>(
             } else {
                 let free = avail - used - pbh;
                 match (m[3], m[1]) {
+                    _ if c.rtl && free < ml0 + mr0 => (used, free - mr0, mr0),
                     (None, None) => {
                         let h = (free / 2.0).max(0.0);
                         (used, h, free - h)
@@ -736,7 +742,11 @@ fn lay_out_box<'a>(
                     (None, Some(r)) => (used, if free - r > 0.0 { free - r } else { 0.0 }, r),
                     (Some(l), None) => (used, l, free - l),
                     (Some(l), Some(r)) => {
-                        let extra = (free - l - r).max(0.0) * c.align.block_share();
+                        let mut share = c.align.block_share();
+                        if c.rtl && c.align == c.align.of_lines() {
+                            share = 1.0;
+                        }
+                        let extra = (free - l - r).max(0.0) * share;
                         (used, l + extra, r)
                     }
                 }
@@ -1078,7 +1088,7 @@ fn build_frag(ctx: &Ctx, b: &LBox, c: &Constraints, out: &mut ContentOut, size: 
                 ctx,
                 b,
                 text,
-                content_x,
+                (content_x, cw),
                 out.first_baseline.map(|v| v + content_y),
                 content_y,
             ),
@@ -1127,7 +1137,7 @@ fn marker(
     ctx: &Ctx,
     b: &LBox,
     text: &str,
-    content_x: f32,
+    (content_x, cw): (f32, f32),
     first_baseline: Option<f32>,
     content_y: f32,
 ) -> Fragment {
@@ -1144,7 +1154,13 @@ fn marker(
         let inside = b.node.is_none();
         let baseline = if inside { content_y } else { baseline };
         let cx = if inside {
-            content_x + d / 2.0
+            if s.rtl {
+                content_x + cw - d / 2.0
+            } else {
+                content_x + d / 2.0
+            }
+        } else if s.rtl {
+            content_x + cw + em * 0.9
         } else {
             content_x - em * 0.9
         };
@@ -1153,7 +1169,11 @@ fn marker(
     } else {
         let w = ctx.shape(&fi, text).width + ctx.shape(&fi, " ").width;
         Rect::new(
-            content_x - w,
+            if s.rtl {
+                content_x + cw + ctx.shape(&fi, " ").width
+            } else {
+                content_x - w
+            },
             baseline - fi.m.ascent,
             w,
             fi.m.ascent + fi.m.descent,
@@ -1166,7 +1186,11 @@ fn marker(
         b.node,
         std::sync::Arc::new(st),
         FragKind::Marker {
-            text: text.to_string(),
+            text: match s.rtl {
+                // what is around the text makes it run like the list
+                true => format!("\u{200F}{text}\u{200F}"),
+                false => text.to_string(),
+            },
             font: fi.spec.clone(),
             baseline,
             bullet,
@@ -1179,6 +1203,7 @@ fn marker(
 
 /// Normal flow of block-level children (content-box coordinates).
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 fn layout_blocks<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
@@ -1199,8 +1224,12 @@ fn layout_blocks<'a>(
     for child in &b.children {
         let here = cursor + if absorbing { 0.0 } else { pending.resolve() };
         if child.is_abs() {
-            out.children
-                .push(ctx.defer_abs(child, ctx.nearest_positioned(), 0.0, here));
+            out.children.push(ctx.defer_abs(
+                child,
+                ctx.nearest_positioned(),
+                (if b.style.rtl { cw } else { 0.0 }, here),
+                b.style.rtl,
+            ));
             continue;
         }
         if child.is_float() {
@@ -1251,6 +1280,7 @@ fn layout_blocks<'a>(
                 None => Constraints::new(cw, ch, WidthMode::Fill(avail)),
             };
             cons.align = b.style.text_align;
+            cons.rtl = b.style.rtl;
             let pos = if child_bfc {
                 None
             } else {
@@ -1521,6 +1551,15 @@ fn control_size(ctx: &Ctx, b: &LBox, c: &Control) -> (f32, f32) {
             }
             (w.ceil() + 12.0, lh)
         }
+        Control::List { size, .. } => {
+            let mut w = 0.0f32;
+            if let Some(n) = b.node {
+                for o in ctx.doc.options(n) {
+                    w = w.max(ctx.shape(&fi, &ctx.doc.option_text(o)).width);
+                }
+            }
+            (w.ceil() + 12.0, lh * *size as f32)
+        }
         Control::TextArea(_) => {
             let cols = attr_count(ctx.doc, b.node, "cols", 20.0);
             let rows = attr_count(ctx.doc, b.node, "rows", 2.0);
@@ -1549,8 +1588,15 @@ pub(crate) fn layout_root<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> Fragment {
 
 /// Lay out an absolutely positioned box against its containing block
 /// (padding box `cb`, document coordinates); `stat` is its static
-/// position. Returns the fragment in document coordinates.
-pub(crate) fn layout_abs<'a>(ctx: &Ctx<'a>, b: &'a LBox, cb: Rect, stat: (f32, f32)) -> Fragment {
+/// position, of its right edge if `rtl`. Returns the fragment in document
+/// coordinates.
+pub(crate) fn layout_abs<'a>(
+    ctx: &Ctx<'a>,
+    b: &'a LBox,
+    cb: Rect,
+    stat: (f32, f32),
+    rtl: bool,
+) -> Fragment {
     let s = &b.style;
     let pad = padding(s, cb.w);
     let bor = s.border_width;
@@ -1567,7 +1613,12 @@ pub(crate) fn layout_abs<'a>(ctx: &Ctx<'a>, b: &'a LBox, cb: Rect, stat: (f32, f
     let (ml0, mr0) = (m[3].unwrap_or(0.0), m[1].unwrap_or(0.0));
     let room = cb.w - left.unwrap_or(0.0) - right.unwrap_or(0.0) - ml0 - mr0 - pbh;
     let room = if left.is_none() && right.is_none() {
-        (cb.x + cb.w - stat.0 - ml0 - mr0 - pbh).max(room.min(cb.w))
+        let beside = if rtl {
+            stat.0 - cb.x
+        } else {
+            cb.x + cb.w - stat.0
+        };
+        (beside - ml0 - mr0 - pbh).max(room.min(cb.w))
     } else {
         room
     };
@@ -1598,6 +1649,8 @@ pub(crate) fn layout_abs<'a>(ctx: &Ctx<'a>, b: &'a LBox, cb: Rect, stat: (f32, f
             let free = cb.w - l - r - bw;
             if free >= 0.0 {
                 (free / 2.0, free / 2.0)
+            } else if rtl {
+                (free, 0.0)
             } else {
                 (0.0, free)
             }
@@ -1644,9 +1697,10 @@ pub(crate) fn layout_abs<'a>(ctx: &Ctx<'a>, b: &'a LBox, cb: Rect, stat: (f32, f
         _ => (mt0, mb0),
     };
     let x = match (left, right) {
-        (Some(l), _) => cb.x + l + ml,
-        (None, Some(r)) => cb.x + cb.w - r - mr - bw,
-        (None, None) => stat.0 + ml,
+        (Some(l), r) if r.is_none() || !rtl => cb.x + l + ml,
+        (_, Some(r)) => cb.x + cb.w - r - mr - bw,
+        _ if rtl => stat.0 - mr - bw,
+        _ => stat.0 + ml,
     };
     let y = match (top, bottom) {
         (Some(t), _) => cb.y + t + mt,

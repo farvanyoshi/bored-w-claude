@@ -150,6 +150,10 @@ impl Imdct {
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.m
+    }
+
     /// The DCT-IV of `x(0), x(1), …`, which holds everything the inverse
     /// MDCT does: its output is `c[m/2..]`, then `-c` reversed, then
     /// `-c[..m/2]`.

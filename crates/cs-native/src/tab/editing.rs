@@ -9,7 +9,6 @@ use cs_dom::{NodeId, Point, ROOT};
 
 use super::{is_text_input_type, TabCore};
 use crate::fields;
-use crate::page::value_of;
 use crate::selection::{self, editing_host, Flow, Places, Step};
 
 /// How often the page scrolls while a selection is dragged past its edge.
@@ -110,12 +109,22 @@ fn undo_key(k: &KeyInput) -> Option<bool> {
 impl TabCore {
     // -------------------------------------------------------- what is where
 
+    /// [`motion`] in `n`, where the left arrow goes on if text starts on the
+    /// right.
+    fn motion(&self, n: NodeId, k: &KeyInput) -> Option<(Step, bool)> {
+        let (by, forward) = motion(k)?;
+        let styles = self.page.as_ref().and_then(|p| p.styles.as_ref());
+        let rtl = styles.and_then(|s| s.get(n)).is_some_and(|s| s.rtl);
+        let turned = rtl && matches!(k.key, Key::Left | Key::Right);
+        Some((by, forward != turned))
+    }
+
     /// A field with text that can be selected (it may be read-only).
     pub(super) fn is_text_field(&self, n: NodeId) -> bool {
         let Some(p) = self.page.as_ref() else {
             return false;
         };
-        p.doc.attr(n, "disabled").is_none()
+        !p.doc.is_disabled(n)
             && (p.doc.is(n, "textarea")
                 || p.doc.is(n, "input")
                     && is_text_input_type(&self.input_type(n))
@@ -162,7 +171,7 @@ impl TabCore {
             let Some(p) = self.page.as_mut() else { return };
             p.doc.selection = None;
             if !p.fields.marks.contains_key(&n) {
-                let end = value_of(&p.doc, n).len();
+                let end = p.doc.raw_value(n).len();
                 fields::select(p, n, end, end);
             }
         } else if self.focused_host() == Some(n) {
@@ -214,7 +223,7 @@ impl TabCore {
         let (a, b) = match unit {
             1 if ev.mods.shift => (fields::mark(p, f).anchor, at),
             1 => (at, at),
-            _ => field_unit(&value_of(&p.doc, f), at, unit),
+            _ => field_unit(&p.doc.raw_value(f), at, unit),
         };
         fields::select(p, f, a, b);
         Some(match unit {
@@ -317,7 +326,7 @@ impl TabCore {
         let d = self.selecting.drag.as_ref()?;
         let at = self.field_at(f, d.x, d.y)?;
         let p = self.page.as_mut()?;
-        let (s, e) = field_unit(&value_of(&p.doc, f), at, unit);
+        let (s, e) = field_unit(&p.doc.raw_value(f), at, unit);
         let (anchor, caret) = if s < a { (b, s) } else { (a, e.max(b)) };
         let old = fields::mark(p, f);
         if (old.anchor, old.caret) == (anchor, caret) {
@@ -422,7 +431,7 @@ impl TabCore {
             if r.is_empty() || self.input_type(f) == "password" && !p.doc.is(f, "textarea") {
                 return String::new();
             }
-            return value_of(&p.doc, f)[r].to_string();
+            return p.doc.raw_value(f)[r].to_string();
         }
         match p.selected_points() {
             Some((a, b)) if a != b => selection::text_between(p, a, b),
@@ -727,7 +736,7 @@ impl TabCore {
                 false => "insertParagraph",
             };
             self.edit_host(host, ty, None);
-        } else if let Some((by, forward)) = motion(k) {
+        } else if let Some((by, forward)) = self.motion(host, k) {
             self.move_point(by, forward, k.mods.shift, 1);
         } else if matches!(k.key, Key::PageUp | Key::PageDown) {
             self.move_point(Step::Line, k.key == Key::PageDown, k.mods.shift, 10);
@@ -747,7 +756,7 @@ impl TabCore {
             return false;
         };
         let textarea = p.doc.is(f, "textarea");
-        let v = value_of(&p.doc, f);
+        let v = p.doc.raw_value(f);
         let m = fields::mark(p, f);
         let r = m.range();
         if let Some(c) = plain_char(k).filter(|_| editable) {
@@ -771,12 +780,11 @@ impl TabCore {
             if textarea && editable {
                 self.change_field(f, "insertLineBreak", Some("\n"), r);
             } else if !textarea {
-                let form = self.form_of(f);
-                self.request_submit(form, None);
+                self.implicit_submit(f);
             }
         } else if k.key == Key::Char('a') && k.mods.ctrl {
             self.select_field(f, 0, v.len());
-        } else if let Some((by, forward)) = motion(k) {
+        } else if let Some((by, forward)) = self.motion(f, k) {
             self.move_in_field(f, by, forward, k.mods.shift, 1);
         } else if textarea && matches!(k.key, Key::PageUp | Key::PageDown) {
             self.move_in_field(f, Step::Line, k.key == Key::PageDown, k.mods.shift, 10);
@@ -812,7 +820,7 @@ impl TabCore {
         }
         let mut goal = self.selecting.goal.take();
         let Some(p) = self.page.as_ref() else { return };
-        let v = value_of(&p.doc, f);
+        let v = p.doc.raw_value(f);
         let m = fields::mark(p, f);
         let r = m.range();
         let mut at = m.caret;
@@ -884,7 +892,7 @@ impl TabCore {
             return;
         }
         let Some(p) = self.page.as_mut() else { return };
-        let old = value_of(&p.doc, f);
+        let old = p.doc.raw_value(f);
         // (a listener may have changed it)
         let cut = |i: usize| {
             (0..=i.min(old.len()))
@@ -894,12 +902,11 @@ impl TabCore {
         let end = cut(range.end).unwrap_or(0);
         let start = cut(range.start).unwrap_or(0).min(end);
         let mut text = data.unwrap_or_default().to_string();
-        let max = p.doc.attr(f, "maxlength").and_then(|m| m.parse().ok());
-        if let Some(max) = max {
-            let rest = cs_dom::utf16_len(&old) - cs_dom::utf16_len(&old[start..end]);
-            let room = usize::saturating_sub(max, rest);
-            text.truncate(cs_dom::byte_at(&text, room));
+        if p.doc.is(f, "input") && p.doc.input_type(f) == "number" {
+            text.retain(|c| c.is_ascii_digit() || "+-.eE".contains(c));
         }
+        let rest = cs_dom::utf16_len(&old) - cs_dom::utf16_len(&old[start..end]);
+        let text = p.doc.room_for(f, rest, &text).to_string();
         if text.is_empty() && start == end {
             return;
         }

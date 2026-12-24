@@ -1089,6 +1089,7 @@ impl<'a> Applier<'a> {
             .map(|g| g.cluster)
             .min()
             .unwrap_or(0);
+        let last_cluster = self.buf[at[m.count - 1]].cluster;
         let rest_are_marks = at[1..].iter().all(|&i| self.buf[i].is_mark());
         let first = self.buf[start];
         let of_marks = first.is_mark() && rest_are_marks;
@@ -1140,7 +1141,10 @@ impl<'a> Applier<'a> {
                 g.lig_comp = so_far - last_n + g.lig_comp.min(last_n);
             }
         }
-        for g in &mut self.buf[start..out] {
+        // and what followed in the last one's cluster is in this one too
+        let same = |g: &&Glyph| g.cluster == last_cluster;
+        let end = out + self.buf[out..].iter().take_while(same).count();
+        for g in &mut self.buf[start..end] {
             g.cluster = cluster;
         }
     }

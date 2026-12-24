@@ -219,46 +219,58 @@ fn edge(
     let y_first = p0.1.max(0.0) as usize;
     let y_last = (p1.1.ceil() as usize).min(h);
     for y in y_first..y_last {
-        let line = y * stride;
+        let line = &mut acc[y * stride..][..stride];
         let dy = ((y + 1) as f32).min(p1.1) - (y as f32).max(p0.1);
         let xnext = x + dxdy * dy;
         let d = dy * dir;
         let (a, b) = if x < xnext { (x, xnext) } else { (xnext, x) };
-        // an edge outside the buffer still changes the sum of the pixels
-        // to its right: pin it to the border
-        let (a, b) = (a.clamp(0.0, wf), b.clamp(0.0, wf));
-        let a_floor = a.floor();
-        let a_i = a_floor as usize;
-        let b_ceil = b.ceil();
-        let b_i = b_ceil as usize;
+        // the parts of an edge outside the buffer still change the sum of
+        // the pixels to their right: pin them to the border
+        let part = |from: f32, to: f32| if b > a { (to - from) / (b - a) } else { 1.0 };
+        let (ca, cb) = (a.clamp(0.0, wf), b.clamp(0.0, wf));
+        if a < 0.0 && b > 0.0 {
+            add(line, 0.0, 0.0, d * part(a, 0.0));
+        }
+        if a < wf && b > wf {
+            add(line, wf, wf, d * part(wf, b));
+        }
+        let inside = if ca < cb { d * part(ca, cb) } else { d };
+        add(line, ca, cb, inside);
+        let (a_i, b_i) = (ca.floor() as usize, cb.ceil() as usize);
         let sp = &mut spans[y];
         sp.0 = sp.0.min(a_i as u32);
         sp.1 = sp.1.max(b_i.max(a_i + 1) as u32 + 1);
-        if b_i <= a_i + 1 {
-            let xmf = 0.5 * (a + b) - a_floor;
-            acc[line + a_i] += d - d * xmf;
-            acc[line + a_i + 1] += d * xmf;
-        } else {
-            let s = 1.0 / (b - a);
-            let af = a - a_floor;
-            let a0 = 0.5 * s * (1.0 - af) * (1.0 - af);
-            let bf = b - b_ceil + 1.0;
-            let am = 0.5 * s * bf * bf;
-            acc[line + a_i] += d * a0;
-            if b_i == a_i + 2 {
-                acc[line + a_i + 1] += d * (1.0 - a0 - am);
-            } else {
-                let a1 = s * (1.5 - af);
-                acc[line + a_i + 1] += d * (a1 - a0);
-                for xi in a_i + 2..b_i - 1 {
-                    acc[line + xi] += d * s;
-                }
-                let a2 = a1 + (b_i - a_i - 3) as f32 * s;
-                acc[line + b_i - 1] += d * (1.0 - a2 - am);
-            }
-            acc[line + b_i] += d * am;
-        }
         x = xnext;
+    }
+}
+
+/// Add the area of an edge from `a` to `b` that crosses `d` of a row.
+fn add(line: &mut [f32], a: f32, b: f32, d: f32) {
+    let (a_floor, b_ceil) = (a.floor(), b.ceil());
+    let (a_i, b_i) = (a_floor as usize, b_ceil as usize);
+    if b_i <= a_i + 1 {
+        let xmf = 0.5 * (a + b) - a_floor;
+        line[a_i] += d - d * xmf;
+        line[a_i + 1] += d * xmf;
+    } else {
+        let s = 1.0 / (b - a);
+        let af = a - a_floor;
+        let a0 = 0.5 * s * (1.0 - af) * (1.0 - af);
+        let bf = b - b_ceil + 1.0;
+        let am = 0.5 * s * bf * bf;
+        line[a_i] += d * a0;
+        if b_i == a_i + 2 {
+            line[a_i + 1] += d * (1.0 - a0 - am);
+        } else {
+            let a1 = s * (1.5 - af);
+            line[a_i + 1] += d * (a1 - a0);
+            for xi in a_i + 2..b_i - 1 {
+                line[xi] += d * s;
+            }
+            let a2 = a1 + (b_i - a_i - 3) as f32 * s;
+            line[b_i - 1] += d * (1.0 - a2 - am);
+        }
+        line[b_i] += d * am;
     }
 }
 

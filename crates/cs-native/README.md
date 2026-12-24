@@ -13,13 +13,14 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 
 | File | Contents |
 |---|---|
-| `src/lib.rs` | `NativeEngine` (shared HTTP client, fonts, options; pumps every tab), `NativeOptions`, the image `Decoder` pool, `dump_layout`, `load_settled` (a headless load with its own fonts and JS counters, for `cs-bench`) |
+| `src/lib.rs` | `NativeEngine` (shared HTTP client, fonts, options; pumps every tab), `NativeOptions`, private tabs (a second set of the shared state, in memory only), the image `Decoder` pool, `dump_layout`, `load_settled` (a headless load with its own fonts and JS counters, for `cs-bench`) |
 | `src/tab.rs` | `TabCore`: navigation and history, the per-tab loop (`process`), rendering, hover/click/keys/forms, find, hints; `NativeTab` (the `cs_api::Tab` wrapper) |
 | `src/tab/scripting.rs` | the JavaScript side of a tab: `js_task` (lend the page to the VM, contain panics, apply the actions scripts queued), the script pipeline (parser-blocking/defer/async/inserted scripts, `DOMContentLoaded`/`load`), timers, animation frames |
 | `src/tab/frames.rs` | the frames of a page, each a `TabCore` of its own: loading, size and place, drawing, input, focus, messages, find and hints |
 | `src/tab/editing.rs` | selecting and editing by the user: presses and drags, keys, copy, cut and paste, the caret of keyboard selection, `selectionchange` |
 | `src/selection.rs` | the text model of a laid-out page (`Flow`): which place is under a point, where a caret goes from there, what a selection copies and where it is drawn |
 | `src/fields.rs` | selection, scrolling and undo in `<input>` and `<textarea>` |
+| `src/forms.rs`, `src/tab/forms.rs`, `src/js/forms.rs` | forms: what is submitted; validating, submitting, resetting, the pickers and the keys of controls; the natives behind the form interfaces and `ElementInternals` |
 | `src/tab/asking.rs`, `src/js/asking.rs`, `src/js/asking.js` | questions to the user: script dialogs, permissions, files, sign-in (see below); the script part is set up when a page first uses it |
 | `src/frame.rs` | `Tree`, what the windows of a tab know of each other: origins, policies, names, who may navigate whom, messages, clicks, and the limits on all of it |
 | `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; its Content-Security-Policy (header and `<meta>`; not `style=` attributes, Trusted Types or reports), `integrity`, and `X-Frame-Options` |
@@ -42,8 +43,10 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/canvas/` | the 2D canvas: `mod.rs` (the bitmap, state, shadows, limits, tainting), `ctx.rs` (the context's methods and properties, `Path2D`), `image.rs` (`drawImage`, patterns, `ImageBitmap`, `ImageData`, PNG export), `path.rs`, `text.rs`; the pixels are cs-gfx's `canvas2d` |
 | `src/js/canvas.js` | the canvas interfaces around those natives, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, `DOMPoint`; compiled together with `dom.js` |
 | `src/images.rs` | `<img>` beyond showing it: `crossorigin` requests, images outside the document (`new Image()`), `load`/`error` events, which images a canvas may read |
-| `src/media/` | `<video>` and `<audio>`: `mod.rs` (the elements' state, events, limits), `load.rs` (requests with byte ranges, local files), `controls.rs` (mouse and keys on the controls cs-paint draws); cs-player plays |
+| `src/media/` | `<video>` and `<audio>`: `mod.rs` (the elements' state, events, limits), `load.rs` (requests with byte ranges, local files), `controls.rs` (mouse and keys on the controls cs-paint draws), `record.rs` (recordings, encoded on a thread each), `source.rs` (Media Source Extensions: which element plays which `MediaSource`); cs-player plays |
 | `src/js/media.rs`, `src/js/media.js` | the interfaces of the two and the promises of `play()`; compiled together with `dom.js` |
+| `src/js/media-source.js` | `MediaSource`, `SourceBuffer`; set up when a page first uses one |
+| `src/js/record.js` | `MediaRecorder`, `MediaStream` and its tracks, `captureStream()`; set up when a page first uses one |
 | `src/js/streams.js` | the Streams Standard and the text codec streams, set up when a page first uses them |
 | `src/js/crypto.js` | `crypto.getRandomValues` and `crypto.randomUUID` |
 | `src/js/ranges.rs`, `src/js/range.js` | `Range`, `Selection`, the clipboard; the ends of a range live in cs-dom (`LiveRange`) and follow changes to the document |
@@ -64,6 +67,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/tests.rs`, `src/tests/components.rs`, `src/tests/selection.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
 | `src/tests/asking.rs` | questions to the user, and that pages can't answer, repeat or fake them |
+| `src/tests/forms.rs` | validation, the pickers, the keys of controls, form-associated elements |
 | `src/tests/messaging.rs`, `src/tests/sockets.rs`, `src/tests/workers.rs` | tests of message ports and structured clone; of `WebSocket` and `EventSource`; of workers |
 | `src/tests/frames.rs` | tests of frames: two loopback servers are two sites (`127.0.0.1` and `localhost`) |
 | `src/tests/media.rs` | tests of video and audio: the clips in `tests/fixtures/media`, with a mixer that the test moves in place of the speakers |
@@ -118,8 +122,21 @@ of several primitives. Differences from browsers:
 - there is no shadow DOM: `attachShadow` throws, and an element that fails
   to upgrade for that reason still counts as `:defined`, so that
   `:not(:defined)` rules don't hide its content;
-- `ElementInternals` keeps states and validity, but `setFormValue` does not
-  reach submissions and form callbacks don't run.
+**Forms.** What a form holds and what is wrong with it is in cs-dom
+`forms.rs`, one answer for scripts, `:invalid` and submitting, with and
+without scripts.
+- Submitting (a button, Enter, `requestSubmit()`) stops at the first field
+  that is wrong: it takes the focus, the status line says why, and `invalid`
+  and `:user-invalid` follow. `novalidate`, `formnovalidate` and `submit()`
+  skip this.
+- `<select>`, the date and time inputs and colours open a picker that the
+  shell draws (`DialogKind::Choose` and `Value`), once per click or key and
+  never for a script alone. On a focused field the arrows move a select (and
+  letters find an option), a slider (which also drags), a number and a date.
+- Elements of a page's own with `formAssociated` submit their
+  `setFormValue`, take part in validation and hear of reset and disabling.
+- Missing: the list of `<datalist>` suggestions, and
+  `formStateRestoreCallback`.
 
 **Observers.** `TabCore::render` runs them between layout and paint, when a
 layout, a scroll or the viewport changed (`Page::moves` and the scroll
@@ -191,14 +208,28 @@ itself.
 **Video and audio.** `<video>`, `<audio>` and `new Audio()` play WebM, MP4,
 Ogg, MP3, FLAC and WAV files with VP8, 8-bit VP9, Opus, Vorbis, FLAC and MP3
 (cs-media decodes, cs-player keeps time, cs-audio is the sound). Not H.264,
-H.265 and AAC, which are patented, nor AV1, HLS, Media Source Extensions,
-subtitles or DRM. Until the user has clicked or typed in the page it may
+H.265 and AAC, which are patented, nor AV1, HLS, subtitles
+or DRM. Until the user has clicked or typed in the page it may
 start only what is muted or has no sound; else `play()` rejects with
 `NotAllowedError`. `controls` are drawn by cs-paint, in text mode with
 characters; with the focus, Space or `k` plays and pauses, the arrows skip
 5 s and change the volume, `m` mutes. A file that can't be played says why
 in its place and in the console. Pictures nobody sees aren't decoded, and
 visible ones only as large as they are shown.
+
+**Media Source Extensions.** `MediaSource` and `SourceBuffer` take WebM and
+fragmented MP4 with those codecs in pieces, as sites that stream do: both
+append modes, offsets, windows, `remove`, live ranges. All source buffers
+have to be there before the first one's set-up data is complete, a source
+buffer keeps its codecs, and there are no tracks to choose from
+(`audioTracks`). A `Content-Security-Policy` that has `media-src` must name
+`blob:`, as in other browsers.
+
+`MediaRecorder` records what `captureStream()` of a canvas, a video or an
+audio element gives to WebM with VP8 and Opus: at most 30 pictures a second,
+unchanged ones once a second, and left out when the encoder can't keep up.
+A track is only a source for recordings (`srcObject` doesn't take streams),
+and there is no camera or microphone.
 
 **Canvas.** `getContext("2d")` on `<canvas>` and `OffscreenCanvas`: paths,
 text, images, patterns, gradients, transforms, clips, shadows, all 26
@@ -207,7 +238,7 @@ the first drawing, and the page repaints only when a canvas in the document
 was drawn on. An image makes a canvas unreadable (`SecurityError`) unless it
 is the page's own, a `data:` URL, or passed a CORS check; a redirect or a
 `file:` URL never counts as the page's own. Missing: WebGL, `filter`,
-`captureStream`, right-to-left text, and JPEG or WebP export (a PNG comes
+`captureStream`, `direction: inherit`, and JPEG or WebP export (a PNG comes
 instead, as the standard asks). A canvas element is kept as long as its page,
 like every node, so scripts that make many should reuse them or use
 `OffscreenCanvas`, which is collected.
@@ -250,6 +281,8 @@ like every node, so scripts that make many should reuse them or use
 | media files open at once | 16; the ones paused longest close, and open again when they play | `media/mod.rs` `MAX_PLAYERS` |
 | a media file | 48 MiB kept, 12 MiB read ahead | cs-player `source.rs` |
 | media elements of a page | 2,000 | `media/mod.rs` `MAX_ELEMENTS` |
+| `MediaSource`s of a page / source buffers of one / their media | 100 / 16 / 160 MiB | `media/source.rs`, cs-player `feed.rs` |
+| recordings at once / waiting for the page | 8 / 256 MiB each | `media/record.rs` |
 | undo in a text field | 200 changes, 1 MiB | `fields.rs` `MAX_UNDO` |
 | undo in a rich text box | 300 changes | `js/edit.js` `MAX` |
 | files a page is given at once | 64 MiB, 10,000 files | `tab/asking.rs` |

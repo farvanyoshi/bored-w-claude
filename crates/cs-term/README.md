@@ -15,7 +15,7 @@
 | `src/tmux.rs` | DCS passthrough wrapping |
 | `src/render.rs` | cell-aligned tiles, hashing them row by row, encoding only rows that changed in parallel, overlay restore, `teardown` |
 | `src/scroll.rs` | finds out that the page scrolled by whole rows and moves what the terminal shows, so that only new rows are sent |
-| `src/text.rs`, `src/width.rs` | terminal text for the chrome (`safe_text` turns control characters from pages into spaces and drops bidirectional controls); character cell widths |
+| `src/text.rs`, `src/width.rs` | terminal text for the chrome (`safe_text` turns control characters from pages into spaces and drops bidirectional controls); character cell widths. Text is sent in the order it shows in, and the terminal is told not to reorder it (`CSI 8 l`); one that ignores this and reorders turns Arabic round again |
 | `src/decode.rs` | Sixel/OSC 1337/Kitty decoders and `VirtualScreen`, the model terminal used by tests and the e2e harness |
 
 **Scrolling** (`Caps::moves`): text mode, Kitty placeholders in tmux, iTerm2

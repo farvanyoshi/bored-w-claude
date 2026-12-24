@@ -415,6 +415,7 @@ pub(super) fn n_bitmap(vm: &mut Vm, c: &Call) -> JsResult {
             height,
             rgba,
             svg: None,
+            id: Default::default(),
         })),
         width: width as f64,
         height: height as f64,

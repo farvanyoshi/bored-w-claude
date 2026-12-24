@@ -310,3 +310,13 @@ test("await in a computed field key", async () => {
   }
   eq(await f(), 1);
 });
+
+test("an inherited getter can run its own read again on another prototype", () => {
+  class A {
+    constructor(next) { this.next = next; }
+    get depth() { return this.next ? this.next.depth + 1 : 0; }
+  }
+  class B extends A { other() {} }
+  for (let i = 0; i < 4; i++) eq(new A(new A(null)).depth, 1);
+  eq(new A(new A(new B(null))).depth, 2);
+});

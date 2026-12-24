@@ -272,6 +272,16 @@ impl StyleMap {
 /// document.
 pub const MAX_SVG_HIDDEN: usize = 50_000;
 
+/// An SVG element that is not rendered, with the filter for what is in it.
+struct Hidden {
+    el: NodeId,
+    style: Arc<ComputedStyle>,
+    depth: usize,
+    filter: AncestorFilter,
+    /// Is its box a flex or grid item?
+    item: bool,
+}
+
 pub struct Cascade {
     sheets: Vec<Sheet>,
     compiled: Option<(MediaContext, Compiled)>,
@@ -542,7 +552,9 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
         })
     };
     let tag = e.name.as_str();
-    if e.ns == cs_dom::Namespace::Svg {
+    if e.ns != cs_dom::Namespace::Svg {
+        crate::direction::hints(doc, el, tag, &mut css);
+    } else {
         // SVG presentation attributes are declarations of zero specificity.
         // The value is page text going into a style rule: one that could
         // end the declaration or start another is dropped.
@@ -888,6 +900,12 @@ impl Cascade {
         changed
     }
 
+    /// Do the rules see what form controls hold (`:invalid`)?
+    pub fn sees_state(&self) -> bool {
+        let compiled = self.compiled.as_ref();
+        compiled.is_some_and(|(_, c)| c.features.state)
+    }
+
     /// The fonts that `ex` is measured with changed.
     pub fn fonts_changed(&mut self) {
         self.shared.clear();
@@ -1209,12 +1227,39 @@ impl Cascade {
             let spread = changed && !quiet;
             let inside = deep || spread || stale.above.contains(&el);
             if style.display == Display::None {
-                if inside && e.ns == cs_dom::Namespace::Svg {
-                    return Err("hidden SVG"); // see `StyleMap::svg_hidden`
-                }
+                let in_svg = inside && e.ns == cs_dom::Namespace::Svg;
+                let old: Vec<_> = match in_svg {
+                    true => doc
+                        .descendants(el)
+                        .filter_map(|n| map.svg_hidden.remove_entry(&n))
+                        .collect(),
+                    false => Vec::new(),
+                };
                 if changed {
                     for k in doc.element_children(el) {
                         map.clear(doc, k);
+                    }
+                }
+                if in_svg {
+                    let top = Hidden {
+                        el,
+                        style,
+                        depth: v.depth,
+                        filter: v.filter.with(e),
+                        item: v.item,
+                    };
+                    self.style_hidden_svg(doc, top, root_font, ctx, state, map);
+                    if map.svg_hidden.len() >= MAX_SVG_HIDDEN {
+                        return Err("much hidden SVG");
+                    }
+                    // what shows it is laid out again if it changed
+                    let differs =
+                        |(n, s): &(NodeId, Arc<ComputedStyle>)| map.svg_hidden.get(n) != Some(s);
+                    let now = doc
+                        .descendants(el)
+                        .filter(|n| map.svg_hidden.contains_key(n));
+                    if old.len() != now.count() || old.iter().any(differs) {
+                        boxes.insert(el);
                     }
                 }
                 continue;
@@ -1250,6 +1295,46 @@ impl Cascade {
             changed: boxes,
             moving,
         })
+    }
+
+    /// Style what is in the SVG element `top`, which has `display: none`,
+    /// into [`StyleMap::svg_hidden`].
+    fn style_hidden_svg(
+        &mut self,
+        doc: &Document,
+        top: Hidden,
+        root_font: f32,
+        ctx: &MediaContext,
+        state: &ElementState,
+        map: &mut StyleMap,
+    ) {
+        let mut stack = vec![top];
+        while let Some(h) = stack.pop() {
+            if h.depth >= MAX_RENDER_DEPTH {
+                continue;
+            }
+            let item = items_inside(&h.style, h.item);
+            for k in doc.element_children(h.el) {
+                let Some(e) = doc.element(k) else { continue };
+                if e.ns != cs_dom::Namespace::Svg || map.svg_hidden.len() >= MAX_SVG_HIDDEN {
+                    continue;
+                }
+                crate::stats::element_styled();
+                let style = self
+                    .compute_element(
+                        doc, k, &h.style, root_font, ctx, state, map, &h.filter, item,
+                    )
+                    .own;
+                map.svg_hidden.insert(k, style.clone());
+                stack.push(Hidden {
+                    el: k,
+                    style,
+                    depth: h.depth + 1,
+                    filter: h.filter.with(e),
+                    item,
+                });
+            }
+        }
     }
 
     fn inline_decls(&mut self, s: &str) -> Arc<Vec<Declaration>> {
@@ -2152,6 +2237,12 @@ impl Compiled {
                     style.font_size = scratch.font_size;
                     break;
                 }
+            }
+        }
+        // the direction too: it says which sides `start` and `end` are
+        for h in hits.iter().filter(|h| h.decl.name == "direction") {
+            if let Some(v) = value_of(h.decl) {
+                style.apply("direction", &v, parent, &u0);
             }
         }
         // 2b. the font (`ex` depends on it, whatever the declaration order)

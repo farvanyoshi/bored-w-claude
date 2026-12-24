@@ -74,6 +74,16 @@ impl Store {
     pub fn raster(&self, n: NodeId) -> Option<Arc<Raster>> {
         self.nodes.get(&n)?.borrow_mut().raster()
     }
+
+    /// The same, for the page: `None` too if it may not read the pixels.
+    pub fn clean_raster(&self, n: NodeId) -> Option<Arc<Raster>> {
+        let mut c = self.nodes.get(&n)?.borrow_mut();
+        (!c.tainted).then(|| c.raster())?
+    }
+
+    pub fn is_tainted(&self, n: NodeId) -> bool {
+        self.nodes.get(&n).is_some_and(|c| c.borrow().tainted)
+    }
 }
 
 /// A bitmap that counts towards the page's limit while it lives.
@@ -286,6 +296,7 @@ impl Canvas {
                 height,
                 rgba,
                 svg: None,
+                id: Default::default(),
             }));
             self.dirty = false;
         }
