@@ -508,29 +508,36 @@
     if (seen) path = seen.path;
     else for (let p = parentTarget(target, ev); p; p = parentTarget(p, ev)) path.push(p);
     s.path = path;
-    // a shadow host is "at the target" for events from inside its tree
-    const host = (i) => seen !== null && seen.targets[i] === path[i];
+    // what step `i` sees; a shadow host is "at the target" for events from
+    // inside its tree
     const step = (i, phase) => {
-      if (seen) {
-        s.target = seen.targets[i];
-        if (seen.relateds) s.related = seen.relateds[i];
-      }
-      s.phase = i === 0 || host(i) ? 2 : phase;
+      s.target = seen.targets[i];
+      if (seen.relateds) s.related = seen.relateds[i];
+      const host = seen.targets[i] === path[i];
+      s.phase = i === 0 || host ? 2 : phase;
+      return host;
     };
     try {
+      s.phase = 1;
       for (let i = path.length - 1; i > 0 && !s.stop; i--) {
-        step(i, 1);
+        if (seen) step(i, 1);
         invoke(path[i], ev, 1);
       }
       if (!s.stop && path.length) {
-        step(0, 2);
+        if (seen) step(0, 2);
+        else s.phase = 2;
         invoke(path[0], ev, 1);
         if (!s.stopNow) invoke(path[0], ev, 2);
       }
-      for (let i = 1; i < path.length && !s.stop; i++) {
-        if (!s.bubbles && !host(i)) continue;
-        step(i, 3);
-        invoke(path[i], ev, 3);
+      if (!seen) {
+        if (s.bubbles) {
+          s.phase = 3;
+          for (let i = 1; i < path.length && !s.stop; i++) invoke(path[i], ev, 3);
+        }
+      } else {
+        for (let i = 1; i < path.length && !s.stop; i++) {
+          if (step(i, 3) || s.bubbles) invoke(path[i], ev, 3);
+        }
       }
     } finally {
       s.phase = 0;
