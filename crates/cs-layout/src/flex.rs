@@ -269,7 +269,10 @@ fn layout_row<'a>(
                     })
                 }
                 LpAuto::Auto if replaced => spec_width(cs, Some(cw), pbh),
-                LpAuto::Auto => used_spec_width(ctx, c, cw, room, pbh),
+                LpAuto::Auto => used_spec_width(ctx, c, cw, room, pbh).or_else(|| {
+                    let pbv = vsum(&pad) + vsum(&cs.border_width);
+                    block::ratio_width(c, ch, pbh, pbv)
+                }),
             };
             let base_content = match own {
                 Some(v) => v,

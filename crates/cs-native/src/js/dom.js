@@ -2349,7 +2349,6 @@
   html("HTMLParamElement", ["param"]);
   html("HTMLEmbedElement", ["embed"]);
   html("HTMLObjectElement", ["object"], HTMLElement, (B) => class extends B { get contentDocument() { return null; } get contentWindow() { return null; } });
-  html("HTMLTrackElement", ["track"]);
   html("HTMLSlotElement", ["slot"], HTMLElement, (B) => class extends B { assignedNodes() { return []; } assignedElements() { return []; } });
   html("HTMLMenuElement", ["menu"]);
   html("HTMLFieldSetElement", ["fieldset"], HTMLElement, (B) => class extends B { get elements() { return htmlCollection(() => N.query(this, "button,fieldset,input,object,output,select,textarea", true)); } get type() { return "fieldset"; } });
@@ -2693,7 +2692,7 @@
   html("HTMLCanvasElement", ["canvas"]);
   // <video> and <audio>, in media.js
   let mediaSource, mediaSourceApi = null;
-  const media = installMedia(N, G, { I, hidden, domError, illegal, fire, Event, html, reflect, HTMLElement, source: () => mediaSource() });
+  const media = installMedia(N, G, { I, hidden, domError, illegal, fire, Event, EventTarget, defineHandlers, html, reflect, HTMLElement, source: () => mediaSource(), MutationObserver: () => MutationObserver });
   for (const [k, v] of Object.entries(media.classes)) Object.defineProperty(G, k, { value: v, writable: true, configurable: true });
   html("HTMLDetailsElement", ["details"]);
   reflect(G.HTMLDetailsElement.prototype, [["open", "open", "bool"], ["name"]]);
@@ -2835,6 +2834,10 @@
     get assignedSlot() { return null; }
   }
   class CDATASection extends Text {}
+  // (the parser makes comments of them, but scripts expect the interface)
+  class ProcessingInstruction extends CharacterData {
+    constructor() { super(); illegal(); }
+  }
   class Comment extends CharacterData {
     constructor(data) {
       return N.createComment(data === undefined ? "" : String(data));
@@ -4231,7 +4234,7 @@
     DOMException, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent,
     SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent,
     MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
-    HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
+    HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, ProcessingInstruction, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
     HTMLDocument, NodeList, RadioNodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
     DOMRect, DOMRectReadOnly, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
     History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, IntersectionObserverEntry,

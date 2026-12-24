@@ -1474,15 +1474,21 @@ fn item_constraints<'a>(
 /// The used (`justify-self`, `align-self`) of an item.
 fn item_align(s: &ComputedStyle, b: &LBox) -> (Align, Align) {
     let (cs, replaced) = (&b.style, b.is_replaced());
-    let used = |container: Align, own: Align| match self_align(container, own) {
-        Align::Normal | Align::Auto if replaced => Align::Start,
+    // with an `aspect-ratio`, `normal` doesn't stretch a box out of shape
+    let ratio = !replaced && cs.aspect_ratio.is_some();
+    let used = |container: Align, own: Align, keeps: bool| match self_align(container, own) {
+        Align::Normal | Align::Auto if replaced || keeps => Align::Start,
         Align::Normal | Align::Auto => Align::Stretch,
         Align::LastBaseline => Align::Baseline,
         a => a,
     };
     (
-        used(s.justify_items, cs.justify_self),
-        used(s.align_items, cs.align_self),
+        used(
+            s.justify_items,
+            cs.justify_self,
+            ratio && !cs.height.is_auto(),
+        ),
+        used(s.align_items, cs.align_self, ratio),
     )
 }
 
