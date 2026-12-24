@@ -1477,6 +1477,7 @@ fn item_align(s: &ComputedStyle, b: &LBox) -> (Align, Align) {
     let used = |container: Align, own: Align| match self_align(container, own) {
         Align::Normal | Align::Auto if replaced => Align::Start,
         Align::Normal | Align::Auto => Align::Stretch,
+        Align::LastBaseline => Align::Baseline,
         a => a,
     };
     (
@@ -1723,10 +1724,10 @@ fn place_down<'a>(
     };
     for c in &b.children {
         if c.is_abs() {
-            // (their alignment is only done for the end of lines from the
-            // right)
+            // Missing: aligning them, but for a last baseline that nothing
+            // shares, which is at the end.
             let own = self_align(b.style.justify_items, c.style.justify_self);
-            let right = b.style.rtl && own != Align::End;
+            let right = b.style.rtl && own != Align::LastBaseline;
             let x = if right { cw } else { 0.0 };
             let cb = ctx.nearest_positioned();
             out.children.push(ctx.defer_abs(c, cb, (x, 0.0), right));

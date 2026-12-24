@@ -152,6 +152,8 @@ repeat the work at every level.
 **Missing (M9; plan in HANDOFF.md §4.6):**
 - grid: baseline alignment (treated as start), grid areas as
   containing blocks of absolutely positioned children;
+- flex and grid: aligning absolutely positioned children without offsets
+  (they go where lines start);
 - Arabic letters don't join across inline boxes;
 - the rest of SVG (see above): filters, `textPath`, `foreignObject`.
 
