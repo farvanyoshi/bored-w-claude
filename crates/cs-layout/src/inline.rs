@@ -464,6 +464,12 @@ fn wraps(b: &LBox) -> bool {
     b.style.white_space.wraps()
 }
 
+/// May a word too long for its line be split? Never where lines don't wrap,
+/// whatever `overflow-wrap` and `word-break` say.
+fn may_split(s: &ComputedStyle) -> bool {
+    s.white_space.wraps() && s.breaking.breaks_words()
+}
+
 /// (min-content, max-content) width of an inline formatting context.
 pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let items = collect(ctx, b);
@@ -502,7 +508,7 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
                     line_trail = seg_trail.max(0.0);
                     seg += w;
                     line += w;
-                    if t.b.style.breaking.shrinks() {
+                    if may_split(&t.b.style) && t.b.style.breaking.shrinks() {
                         let hi = t.run.glyphs.partition_point(|g| g.cluster < bp);
                         let lo = t.run.glyphs.partition_point(|g| g.cluster < pos);
                         let widest = t.run.glyphs[lo..hi].iter().map(|g| g.advance);
@@ -687,7 +693,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
     }
 
     fn seg_breakable(&self) -> bool {
-        self.seg.iter().any(|p| matches!(p.kind, PieceKind::Text { item, .. } if self.text(item).b.style.breaking.breaks_words()))
+        self.seg.iter().any(|p| {
+            matches!(p.kind, PieceKind::Text { item, .. } if may_split(&self.text(item).b.style))
+        })
     }
 
     fn text(&self, item: usize) -> &TextItem<'a> {

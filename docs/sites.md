@@ -67,15 +67,16 @@ Seconds until the page stops changing and the screenshot is taken.
 | Site | Problem |
 |---|---|
 | amazon | the filter column is drawn on the right, over the product cards |
-| apnews | header labels break in the middle of words |
+| apnews | the logo covers the first label of the header's second row |
 | cnn | the header's section links and buttons are missing |
 | reddit, mdn | parts built on Shadow DOM are missing or unstyled |
 | bluesky | the avatar is cut off by the banner |
 | amazon, npr | load time |
 
 Fixed by this run: apnews crashed the script engine ("RefCell already
-borrowed"), and icons drawn with CSS image masks (crates, mdn, wikipedia) were
-blank.
+borrowed"), icons drawn with CSS image masks (crates, mdn, wikipedia) were
+blank, and words were split inside `white-space: nowrap` (apnews). The amazon
+sidebar is fixed by the right-to-left work (PR 98, not in this run).
 
 Chromium refuses to run as root; run `tools/sites.py --engine cef` as an
 ordinary user.
