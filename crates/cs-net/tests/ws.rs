@@ -162,7 +162,14 @@ fn handshake_messages_and_goodbye() {
     for m in &sent {
         assert_eq!(o.incoming.next().as_ref(), Ok(m));
     }
-    assert_eq!(o.socket.written(), 2 + 126 + 65_536 + 200_000);
+    // the last piece is counted when its write returns, which can be after
+    // the echo
+    let all = 2 + 126 + 65_536 + 200_000;
+    let start = Instant::now();
+    while o.socket.written() < all && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(o.socket.written(), all);
     o.socket.close(Some(3001), "bye é");
     assert!(!o.socket.send(text("too late")));
     let end = Closed {

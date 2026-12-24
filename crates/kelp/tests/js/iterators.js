@@ -281,3 +281,50 @@ test("generator parameters are bound at the call, the body runs at next()", () =
   }
   eq([...args(1, 2, 3)], [3, [2, 3]]);
 });
+
+test("built-in iterators stepped without next() behave the same", () => {
+  const m = new Map([[1, "a"], [2, "b"], [3, "c"]]);
+  const seen = [];
+  for (const [k, v] of m) {
+    seen.push(k + v);
+    if (k === 1) {
+      m.delete(2);
+      m.set(4, "d");
+    }
+  }
+  eq(seen, ["1a", "3c", "4d"]);
+  const s = new Set([undefined, 0, "x"]);
+  eq([...s], [undefined, 0, "x"]);
+  eq(Array.from(s.entries()), [[undefined, undefined], [0, 0], ["x", "x"]]);
+  const all = [];
+  s.forEach((v, k, o) => all.push(v === k && o === s));
+  eq(all, [true, true, true]);
+  const half = s.values();
+  half.next();
+  eq(Array.from(half), [0, "x"]);
+  eq(Array.from(half), []);
+  eq(Array.from("a😀"), ["a", "😀"]);
+  class A extends Array {}
+  ok(A.from(s) instanceof A);
+});
+
+test("a replaced next() is called, but not by Set and Map methods", () => {
+  const proto = Object.getPrototypeOf(new Set().values());
+  const next = proto.next;
+  let calls = 0;
+  proto.next = function () {
+    calls++;
+    return next.call(this);
+  };
+  try {
+    const s = new Set([1, 2]);
+    eq([...s], [1, 2]);
+    eq(Array.from(s), [1, 2]);
+    eq(calls, 6);
+    s.forEach(() => {});
+    eq([...s.union(new Set())].length, 2);
+    eq(calls, 6 + 1 + 3);
+  } finally {
+    proto.next = next;
+  }
+});
