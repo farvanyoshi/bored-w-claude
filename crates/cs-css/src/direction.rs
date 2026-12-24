@@ -70,6 +70,16 @@ pub(crate) fn hints(doc: &Document, el: NodeId, tag: &str, css: &mut String) {
     });
 }
 
+/// The element around (or at) `n` whose direction its text decides.
+pub(crate) fn depends_on_text(doc: &Document, n: NodeId) -> Option<NodeId> {
+    let mut around = std::iter::once(n).chain(doc.ancestors(n));
+    let el = around.find(|&a| doc.attr(a, "dir").is_some() || doc.is(a, "bdi"))?;
+    let dir = doc.attr(el, "dir").map_or("auto", str::trim);
+    let fixed = dir.eq_ignore_ascii_case("ltr") || dir.eq_ignore_ascii_case("rtl");
+    let auto = dir.eq_ignore_ascii_case("auto") || doc.is(el, "bdi");
+    (auto && !fixed).then_some(el)
+}
+
 /// Is the first letter in `el` one of a script that runs from the right?
 fn first_strong(doc: &Document, el: NodeId) -> Option<bool> {
     let mut left = MAX_SEARCH;

@@ -558,7 +558,7 @@ fn updates_match_a_full_pass() {
         "container-name:n",
         "margin:10cqw 0",
     ];
-    const TAGS: &[&str] = &["div", "p", "li", "input", "x-y", "span", "svg", "table"];
+    const TAGS: &[&str] = &["div", "p", "li", "input", "x-y", "bdi", "svg", "table"];
     let mut seed = 7u32;
     let mut rnd = move |n: usize| {
         seed ^= seed << 13;
@@ -606,7 +606,7 @@ fn updates_match_a_full_pass() {
                     .collect();
                 let n = elements[rnd(elements.len())];
                 let to = elements[rnd(elements.len())];
-                match rnd(12) {
+                match rnd(14) {
                     0 | 1 => doc.set_attr(n, "class", ["a", "b", "a b", "c", "", "A"][rnd(6)]),
                     2 => doc.set_attr(n, "id", ["x", "y"][rnd(2)]),
                     3 => doc.set_attr(
@@ -625,7 +625,9 @@ fn updates_match_a_full_pass() {
                         let e = doc.create_element(TAGS[rnd(8)], cs_dom::Namespace::Html, vec![]);
                         doc.insert_before(to, e, None);
                     }
-                    10 => doc.set_text_content(n, ["", "t"][rnd(2)]),
+                    10 => doc.set_text_content(n, ["", "t", "\u{5d0}"][rnd(3)]),
+                    11 => doc.set_attr(n, "dir", ["auto", "auto", "rtl", ""][rnd(4)]),
+                    12 => doc.remove_attr(n, "dir"),
                     _ => doc.set_defined(n),
                 }
             }
