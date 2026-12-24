@@ -185,6 +185,15 @@ pub fn redirect_stdio(log: &Path) -> Option<std::fs::File> {
     }
 }
 
+/// As [`redirect_stdio`], into a file that has no name: for private browsing,
+/// whose log would name addresses.
+pub fn redirect_nowhere() -> Option<std::fs::File> {
+    let dir = temp_dir().ok()?;
+    let orig = redirect_stdio(&dir.join("log"));
+    let _ = std::fs::remove_dir_all(dir);
+    orig
+}
+
 /// Print a message on the original stderr (see [`redirect_stdio`]).
 pub fn report(stderr: &Option<std::fs::File>, msg: &str) {
     use std::io::Write;

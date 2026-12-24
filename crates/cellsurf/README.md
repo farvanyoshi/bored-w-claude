@@ -19,11 +19,55 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/shell/hints.rs` | hint-label generation (Vimium style) |
 | `src/shell/lineedit.rs` | single-line editor (URL bar, find, prompts, console) with emacs keys |
 | `src/shell/store.rs` | bookmarks, history, the `key = value` config file |
+| `src/shell/restore.rs` | the open tabs, written as they change and reopened at the next start |
+| `src/shell/settings.rs` | `:settings` and `:set` |
+| `src/shell/import.rs` | `:import`: bookmarks from another browser |
 | `src/shell/view.rs` | images or text mode: which renderer draws the page (`:protocol blocks` is text mode). The config key `colors = full\|256\|16` overrides the detected number of colours |
 | `src/demo.rs` | `--demo`: terminal self-test without an engine |
 | `src/chromium.rs` | gets Chromium ready: downloads it before the first page, or in the background while browsing |
 | `tests/e2e/dialogs.rs` | the questions to the user, each in both engines |
+| `tests/e2e/sessions.rs` | restored tabs, private tabs, settings, search, import |
 | `tests/e2e.rs` | end-to-end tests: the real binary in a pseudo-terminal, answering probes as xterm or kitty, injecting SGR mouse/key bytes, decoding the output into a `VirtualScreen` |
+
+## Tabs that come back
+
+- The open tabs are written to `~/.cellsurf/session` as they change, so they
+  return after `q`, after the terminal closes and after a crash. A restored
+  tab loads when it is first shown. An address on the command line opens
+  after them.
+- Addresses and titles come back, with each tab's engine and zoom. The page's
+  scroll position and back/forward history do not.
+- `restore = no` starts clean. `:restore` reopens the tabs found at the last
+  start either way.
+- If cellsurf dies twice in a row within 10 s of reopening them, it leaves
+  them closed the third time.
+- One running cellsurf has the session; a second one neither restores nor
+  saves.
+
+## Private tabs
+
+`P` or `:private [address]` opens one; `ᵖ` marks it in the tab bar and the
+status line says `PRIVATE`. What it opens is private too (`:normal` is the way
+out). Private tabs have cookies and storage of their own, shared among them
+and gone when the last one closes. Their addresses are not in the history,
+suggestions from them, the session or `X`. A permission allowed for good is
+asked for again, and "always" lasts for that tab only. `cellsurf --private`
+makes every tab private and writes no history, session or log.
+
+Files you download or bookmark from a private tab stay, and in an ordinary run
+Chromium's and the engine's warnings in `~/.cellsurf/*.log` can name an
+address a private tab loaded.
+
+## Settings, search and bookmarks
+
+- `:settings` lists the common settings; Enter changes one. `:set search
+  brave` does the same from the command line. Both rewrite that line of
+  `~/.cellsurf/config` and leave the rest.
+- `search` is what typed words that are not an address go to: `duckduckgo`
+  (default), `google`, `bing`, `brave`, `startpage`, or your own address with
+  `%s` for the words.
+- `:import FILE` adds the bookmarks of an HTML export, which Chrome, Firefox,
+  Safari and Edge all make. Folders are not kept.
 
 ## Questions to the user
 

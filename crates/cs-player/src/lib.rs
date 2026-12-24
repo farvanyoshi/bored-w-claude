@@ -9,15 +9,18 @@
 //! without sound, or with the sound off, follows [`Options::clock`], and
 //! its sound isn't decoded.
 
+mod feed;
 mod pixels;
 mod source;
 mod worker;
 
+pub use feed::{Feed, Refused};
 pub use pixels::Picture;
 pub use source::{Loader, Opened, Stream};
 
-use cs_audio::{Mixer, Voice, RATE};
-use source::Download;
+use cs_audio::{Mixer, Tap, Voice, RATE};
+use cs_media::demux::{self, Demuxer};
+use source::{Download, Input};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -26,7 +29,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Run `f`; a panic, from a bug that some file reaches, becomes an error.
-fn contained<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+pub fn contained<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     CONTAINED.with(|c| c.set(true));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| {
         let why = p.downcast_ref::<String>().map(String::as_str);
@@ -39,7 +42,8 @@ thread_local! {
     static CONTAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Is this one of a player's threads? A panic on them ends only that player.
+/// Is `f` of [`contained`] running on this thread? Its panics end only one
+/// player or recording.
 pub fn in_player() -> bool {
     CONTAINED.with(|c| c.get())
 }
@@ -117,6 +121,8 @@ struct Inner {
     go: Option<Us>,
     playing: bool,
     audible: bool,
+    /// The sound is recorded, whatever the volume.
+    tapped: bool,
     pictures: bool,
     speed: f64,
     /// How large the picture is on the screen; `None`: keep its own size.
@@ -253,12 +259,31 @@ impl Shared {
 /// Plays one file.
 pub struct Player {
     shared: Arc<Shared>,
-    download: Arc<Download>,
+    input: Arc<dyn Input>,
 }
 
 impl Player {
     /// Start loading a file: paused at 0, audible, at normal speed.
     pub fn new(loader: Box<dyn Loader>, options: Options) -> Player {
+        let d = Download::start(loader);
+        Player::start(d.clone(), options, move || {
+            demux::open(Box::new(source::Reading(d.clone())))
+        })
+    }
+
+    /// Play what a page hands over.
+    pub fn of_feed(feed: Arc<Feed>, options: Options) -> Player {
+        let link = Arc::new(feed::Link::new(feed));
+        Player::start(link.clone(), options, move || {
+            Ok(Box::new(feed::Reading::open(link.clone())?))
+        })
+    }
+
+    fn start(
+        input: Arc<dyn Input>,
+        options: Options,
+        open: impl FnMut() -> cs_media::Result<Box<dyn Demuxer>> + Send + 'static,
+    ) -> Player {
         let shared = Arc::new(Shared {
             inner: Mutex::new(Inner {
                 go: Some(0),
@@ -271,13 +296,12 @@ impl Player {
             voice: options.mixer.voice(),
             options,
         });
-        let download = Download::start(loader);
-        let (s, d) = (shared.clone(), download.clone());
+        let (s, d) = (shared.clone(), input.clone());
         let thread = std::thread::Builder::new()
             .name("media-decode".into())
             .stack_size(4 << 20);
         let r = thread.spawn(move || {
-            let r = contained(|| worker::run(&s, &d));
+            let r = contained(|| worker::run(&s, &*d, open));
             let failure = match r {
                 Ok(Ok(())) => return,
                 Ok(Err(f)) => f,
@@ -293,7 +317,7 @@ impl Player {
         if let Err(e) = r {
             lock(&shared.inner).failure = Some(Failure::Decode(e.to_string()));
         }
-        Player { shared, download }
+        Player { shared, input }
     }
 
     fn change<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
@@ -302,7 +326,7 @@ impl Player {
         self.shared.update(&mut s);
         if s.go.is_some() && s.info.is_some() {
             // (with the lock: the worker takes it back when it sees `go`)
-            self.download.interrupt(true);
+            self.input.interrupt(true);
         }
         drop(s);
         self.shared.work.notify_all();
@@ -311,7 +335,7 @@ impl Player {
 
     pub fn set_playing(&self, on: bool) {
         self.change(|s| s.playing = on);
-        self.download.set_playing(on);
+        self.input.set_playing(on);
     }
 
     /// Go to a time, in seconds.
@@ -340,8 +364,20 @@ impl Player {
     /// 0 to 1. At 0 the sound of a video isn't decoded.
     pub fn set_volume(&self, volume: f64) {
         self.shared.voice.set_volume(volume as f32);
-        let audible = volume > 0.0;
+        self.set_audible(volume > 0.0, false);
+    }
+
+    /// Copy the sound to `tap`, for a recording. From now on it is decoded
+    /// at volume 0, too.
+    pub fn add_tap(&self, tap: &Tap) {
+        self.shared.voice.add_tap(tap);
+        self.set_audible(true, true);
+    }
+
+    fn set_audible(&self, audible: bool, tapped: bool) {
         self.change(|s| {
+            s.tapped |= tapped;
+            let audible = audible || s.tapped;
             if s.audible != audible {
                 let info = s.info.as_ref();
                 if info.is_none_or(|i| i.audio && i.video.is_some()) {
@@ -373,17 +409,14 @@ impl Player {
     /// The parts of the file that have arrived, in seconds.
     pub fn buffered(&self) -> Vec<(f64, f64)> {
         let s = lock(&self.shared.inner);
-        let Some(d) = s.info.as_ref().and_then(|i| i.duration) else {
-            return Vec::new();
-        };
+        let duration = s.info.as_ref().and_then(|i| i.duration);
         drop(s);
-        let parts = self.download.parts();
-        parts.iter().map(|(a, b)| (a * d, b * d)).collect()
+        self.input.buffered(duration)
     }
 
     /// Is the player waiting for the network?
     pub fn is_loading(&self) -> bool {
-        self.download.is_waiting()
+        self.input.is_waiting()
     }
 
     /// The time now, in seconds.
@@ -405,7 +438,11 @@ impl Player {
     /// Bring everything up to the present.
     pub fn tick(&self) -> State {
         let sh = &self.shared;
+        let length = self.input.duration();
         let mut s = lock(&sh.inner);
+        if let (Some(i), Some(d)) = (&mut s.info, length) {
+            i.duration = d;
+        }
         sh.update(&mut s);
         let t = sh.time(&s);
         let mut picture = None;
@@ -457,7 +494,7 @@ impl Drop for Player {
     fn drop(&mut self) {
         lock(&self.shared.inner).quit = true;
         self.shared.voice.set_playing(false);
-        self.download.quit();
+        self.input.quit();
         self.shared.work.notify_all();
     }
 }

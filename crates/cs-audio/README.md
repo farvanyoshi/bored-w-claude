@@ -6,7 +6,7 @@ sound still inside the device. Video follows that clock.
 
 | File | Contents |
 |---|---|
-| `src/lib.rs` | `Mixer`, `Voice`, the mixer's thread, the silent clock |
+| `src/lib.rs` | `Mixer`, `Voice`, `Tap` (a copy of what a voice plays, for recordings), the mixer's thread, the silent clock |
 | `src/convert.rs` | `Convert`: any rate (windowed sinc), 1 to 8 channels down to 2, any speed at the same pitch (WSOLA) |
 | `src/linux.rs` | ALSA's `default` device; `libasound.so.2` is loaded at run time, so the binary also starts where it is missing. PulseAudio and PipeWire are reached through it, or else through `pacat` or `pw-cat` |
 | `src/mac.rs` | AudioToolbox audio queues |

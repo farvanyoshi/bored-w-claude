@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::breaking::Breaking;
 use crate::columns::{self, ColumnStyle, COLUMNS_INITIAL};
+use crate::direction::UnicodeBidi;
 use crate::effects::{self, BlendMode, ClipShape, Filter, Motion};
 use crate::grid::{self, GridStyle, GRID_INITIAL};
 use crate::parser::{split_commas, Cv};
@@ -360,6 +361,8 @@ pub enum Align {
     End,
     Center,
     Baseline,
+    /// Only from `justify-self`.
+    LastBaseline,
 }
 
 /// `container-type`: which axes of the box can be queried.
@@ -643,7 +646,11 @@ pub struct ComputedStyle {
     /// Which OpenType features the text gets (inherited).
     pub font_features: Arc<crate::features::FontFeatures>,
     pub line_height: LineHeight,
+    /// `start` and `end` are the side that they mean here.
     pub text_align: TextAlign,
+    /// It is `start` (false) or `end`, for children that run the other way.
+    #[doc(hidden)]
+    pub align_logical: Option<bool>,
     pub text_align_last_end: bool,
     pub text_decoration: TextDecoration,
     pub text_transform: TextTransform,
@@ -719,6 +726,7 @@ pub struct ComputedStyle {
     pub image_rendering: ImageRendering,
     pub aspect_ratio: Option<f32>,
     pub rtl: bool,
+    pub unicode_bidi: UnicodeBidi,
     /// SVG painting properties (all inherited).
     pub fill: SvgPaint,
     pub fill_opacity: f32,
@@ -822,6 +830,7 @@ impl Default for ComputedStyle {
             font_features: Arc::default(),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
+            align_logical: Some(false),
             text_align_last_end: false,
             text_decoration: TextDecoration {
                 underline: false,
@@ -882,6 +891,7 @@ impl Default for ComputedStyle {
             image_rendering: ImageRendering::Auto,
             aspect_ratio: None,
             rtl: false,
+            unicode_bidi: UnicodeBidi::Normal,
             fill: SvgPaint::Color(Color::BLACK),
             fill_opacity: 1.0,
             fill_evenodd: false,
@@ -1688,6 +1698,14 @@ fn svg_opacity(first: &Cv) -> Option<f32> {
     }
 }
 
+fn align_side(end: bool, rtl: bool) -> TextAlign {
+    if end == rtl {
+        TextAlign::Left
+    } else {
+        TextAlign::Right
+    }
+}
+
 impl ComputedStyle {
     fn mask_geometry_mut(&mut self) -> &mut MaskGeometry {
         Arc::make_mut(self.mask_geometry.get_or_insert_with(Default::default))
@@ -1706,6 +1724,7 @@ impl ComputedStyle {
             font_features: parent.font_features.clone(),
             line_height: parent.line_height,
             text_align: parent.text_align,
+            align_logical: parent.align_logical,
             text_align_last_end: parent.text_align_last_end,
             text_transform: parent.text_transform,
             text_indent: parent.text_indent.clone(),
@@ -1825,6 +1844,27 @@ impl ComputedStyle {
         )
     }
 
+    fn set_direction(&mut self, rtl: bool) {
+        self.rtl = rtl;
+        if let Some(end) = self.align_logical {
+            self.text_align = align_side(end, rtl);
+        }
+    }
+
+    /// The side (an index of `margin` and the like) that lines start at.
+    pub fn start(&self) -> usize {
+        if self.rtl {
+            1
+        } else {
+            3
+        }
+    }
+
+    /// The side that lines end at.
+    pub fn end(&self) -> usize {
+        4 - self.start()
+    }
+
     /// Copy one property (or every longhand of a shorthand) from `src`.
     pub fn copy_property(&mut self, name: &str, src: &ComputedStyle) {
         let name = effects::unprefixed(name);
@@ -1832,8 +1872,11 @@ impl ComputedStyle {
         for (prefix, sides) in [
             ("-block-start", &["-top"][..]),
             ("-block-end", &["-bottom"]),
-            ("-inline-start", &["-left"]),
-            ("-inline-end", &["-right"]),
+            (
+                "-inline-start",
+                [&["-left"], &["-right"]][self.rtl as usize],
+            ),
+            ("-inline-end", [&["-right"], &["-left"]][self.rtl as usize]),
             ("-block", &["-top", "-bottom"]),
             ("-inline", &["-left", "-right"]),
         ] {
@@ -1915,7 +1958,7 @@ impl ComputedStyle {
             "border-collapse" => self.border_collapse = src.border_collapse,
             "border-spacing" => self.border_spacing = src.border_spacing,
             "caption-side" => self.caption_bottom = src.caption_bottom,
-            "direction" => self.rtl = src.rtl,
+            "direction" => self.set_direction(src.rtl),
             "flex-basis" => self.flex_basis = src.flex_basis.clone(),
             "flex-grow" => self.flex_grow = src.flex_grow,
             "flex-shrink" => self.flex_shrink = src.flex_shrink,
@@ -2048,7 +2091,12 @@ impl ComputedStyle {
             "font-weight" => self.font_weight = src.font_weight,
             "font-style" => self.italic = src.italic,
             "line-height" => self.line_height = src.line_height,
-            "text-align" => self.text_align = src.text_align,
+            "text-align" => {
+                self.text_align = src.text_align;
+                self.align_logical = src.align_logical;
+                self.set_direction(self.rtl);
+            }
+            "unicode-bidi" => self.unicode_bidi = src.unicode_bidi,
             "text-decoration" | "text-decoration-line" => {
                 self.text_decoration = src.text_decoration.clone()
             }
@@ -2335,14 +2383,28 @@ impl ComputedStyle {
             }),
             "float" => set!(match k0 {
                 Some("none") => Some(self.float = Float::None),
-                Some("left") | Some("inline-start") => Some(self.float = Float::Left),
-                Some("right") | Some("inline-end") => Some(self.float = Float::Right),
+                Some("left") => Some(self.float = Float::Left),
+                Some("right") => Some(self.float = Float::Right),
+                Some(k @ ("inline-start" | "inline-end")) => Some(
+                    self.float = if (k == "inline-end") != self.rtl {
+                        Float::Right
+                    } else {
+                        Float::Left
+                    }
+                ),
                 _ => None,
             }),
             "clear" => set!(match k0 {
                 Some("none") => Some(self.clear = Clear::None),
-                Some("left") | Some("inline-start") => Some(self.clear = Clear::Left),
-                Some("right") | Some("inline-end") => Some(self.clear = Clear::Right),
+                Some("left") => Some(self.clear = Clear::Left),
+                Some("right") => Some(self.clear = Clear::Right),
+                Some(k @ ("inline-start" | "inline-end")) => Some(
+                    self.clear = if (k == "inline-end") != self.rtl {
+                        Clear::Right
+                    } else {
+                        Clear::Left
+                    }
+                ),
                 Some("both") => Some(self.clear = Clear::Both),
                 _ => None,
             }),
@@ -2355,9 +2417,11 @@ impl ComputedStyle {
             | "inset-block-end" | "inset-inline-start" => {
                 let i = match name {
                     "top" | "inset-block-start" => 0,
-                    "right" | "inset-inline-end" => 1,
+                    "right" => 1,
                     "bottom" | "inset-block-end" => 2,
-                    _ => 3,
+                    "left" => 3,
+                    "inset-inline-start" => self.start(),
+                    _ => self.end(),
                 };
                 set!(parse_lp_auto(first, u).map(|v| self.inset[i] = v))
             }
@@ -2439,9 +2503,11 @@ impl ComputedStyle {
             | "margin-inline-end" => {
                 let i = match name {
                     "margin-top" | "margin-block-start" => 0,
-                    "margin-right" | "margin-inline-end" => 1,
+                    "margin-right" => 1,
                     "margin-bottom" | "margin-block-end" => 2,
-                    _ => 3,
+                    "margin-left" => 3,
+                    "margin-inline-start" => self.start(),
+                    _ => self.end(),
                 };
                 set!(parse_lp_auto(first, u).map(|v| self.margin[i] = v))
             }
@@ -2453,8 +2519,8 @@ impl ComputedStyle {
                     self.margin[0] = a;
                     self.margin[2] = b;
                 } else {
-                    self.margin[3] = a;
-                    self.margin[1] = b;
+                    let (start, end) = (self.start(), self.end());
+                    (self.margin[start], self.margin[end]) = (a, b);
                 }
                 true
             }
@@ -2468,7 +2534,8 @@ impl ComputedStyle {
                 if name == "inset-block" {
                     (self.inset[0], self.inset[2]) = (a, b);
                 } else {
-                    (self.inset[3], self.inset[1]) = (a, b);
+                    let (start, end) = (self.start(), self.end());
+                    (self.inset[start], self.inset[end]) = (a, b);
                 }
                 true
             }
@@ -2486,9 +2553,11 @@ impl ComputedStyle {
             | "padding-inline-end" => {
                 let i = match name {
                     "padding-top" | "padding-block-start" => 0,
-                    "padding-right" | "padding-inline-end" => 1,
+                    "padding-right" => 1,
                     "padding-bottom" | "padding-block-end" => 2,
-                    _ => 3,
+                    "padding-left" => 3,
+                    "padding-inline-start" => self.start(),
+                    _ => self.end(),
                 };
                 set!(parse_lp_nonneg(first, u).map(|v| self.padding[i] = v))
             }
@@ -2500,8 +2569,8 @@ impl ComputedStyle {
                     self.padding[0] = a;
                     self.padding[2] = b;
                 } else {
-                    self.padding[3] = a;
-                    self.padding[1] = b;
+                    let (start, end) = (self.start(), self.end());
+                    (self.padding[start], self.padding[end]) = (a, b);
                 }
                 true
             }
@@ -2531,9 +2600,11 @@ impl ComputedStyle {
                 let sides: &[usize] = match name {
                     "border" => &[0, 1, 2, 3],
                     "border-top" | "border-block-start" => &[0],
-                    "border-right" | "border-inline-end" => &[1],
+                    "border-right" => &[1],
                     "border-bottom" | "border-block-end" => &[2],
-                    "border-left" | "border-inline-start" => &[3],
+                    "border-left" => &[3],
+                    "border-inline-start" => &[self.start()],
+                    "border-inline-end" => &[self.end()],
                     "border-block" => &[0, 2],
                     _ => &[1, 3],
                 };
@@ -2567,9 +2638,11 @@ impl ComputedStyle {
                 let side = &name[7..name.len() - 6];
                 let i = match side {
                     "top" | "block-start" => 0,
-                    "right" | "inline-end" => 1,
+                    "right" => 1,
                     "bottom" | "block-end" => 2,
-                    "left" | "inline-start" => 3,
+                    "left" => 3,
+                    "inline-start" => self.start(),
+                    "inline-end" => self.end(),
                     _ => return false,
                 };
                 if name.ends_with("-width") {
@@ -2885,41 +2958,42 @@ impl ComputedStyle {
                     .and_then(|l| l.fixed())
                     .map(|px| self.line_height = LineHeight::Px(px)),
             }),
-            "text-align" => set!(match k0 {
-                Some("left") => Some(self.text_align = TextAlign::Left),
-                Some("-webkit-left") => Some(self.text_align = TextAlign::WebkitLeft),
-                Some("start") => Some(
-                    self.text_align = if self.rtl {
-                        TextAlign::Right
-                    } else {
-                        TextAlign::Left
+            "text-align" => {
+                let set = match k0 {
+                    Some("left") => Some(self.text_align = TextAlign::Left),
+                    Some("-webkit-left") => Some(self.text_align = TextAlign::WebkitLeft),
+                    Some(k @ ("start" | "end")) => {
+                        self.align_logical = Some(k == "end");
+                        self.text_align = align_side(k == "end", self.rtl);
+                        return true;
                     }
-                ),
-                Some("right") => Some(self.text_align = TextAlign::Right),
-                Some("-webkit-right") => Some(self.text_align = TextAlign::WebkitRight),
-                Some("end") => Some(
-                    self.text_align = if self.rtl {
-                        TextAlign::Left
-                    } else {
-                        TextAlign::Right
+                    Some("right") => Some(self.text_align = TextAlign::Right),
+                    Some("-webkit-right") => Some(self.text_align = TextAlign::WebkitRight),
+
+                    Some("center") => Some(self.text_align = TextAlign::Center),
+                    Some("-webkit-center") => Some(self.text_align = TextAlign::WebkitCenter),
+                    // a table header: centred, unless an ancestor says otherwise
+                    Some("-internal-center") => {
+                        let start = match self.rtl {
+                            true => TextAlign::Right,
+                            false => TextAlign::Left,
+                        };
+                        Some(if parent.text_align == start {
+                            self.text_align = TextAlign::Center;
+                        })
                     }
-                ),
-                Some("center") => Some(self.text_align = TextAlign::Center),
-                Some("-webkit-center") => Some(self.text_align = TextAlign::WebkitCenter),
-                // a table header: centred, unless an ancestor says otherwise
-                Some("-internal-center") => {
-                    let start = match self.rtl {
-                        true => TextAlign::Right,
-                        false => TextAlign::Left,
-                    };
-                    Some(if parent.text_align == start {
-                        self.text_align = TextAlign::Center;
-                    })
+                    Some("justify") | Some("justify-all") => {
+                        Some(self.text_align = TextAlign::Justify)
+                    }
+                    Some("match-parent") => Some(self.text_align = parent.text_align),
+                    _ => None,
+                };
+                let same = self.text_align == parent.text_align;
+                if set.is_some() && !(k0 == Some("-internal-center") && same) {
+                    self.align_logical = None;
                 }
-                Some("justify") | Some("justify-all") => Some(self.text_align = TextAlign::Justify),
-                Some("match-parent") => Some(self.text_align = parent.text_align),
-                _ => None,
-            }),
+                set!(set)
+            }
             "text-decoration-line" => {
                 let mut td = self.text_decoration.clone();
                 (td.underline, td.overline, td.line_through) = (false, false, false);
@@ -3208,11 +3282,13 @@ impl ComputedStyle {
                 set!(k.and_then(|k| align(&k)).map(|a| self.justify_items = a))
             }
             "justify-self" => {
+                let last = k0 == Some("last");
                 let k = items
                     .iter()
                     .filter_map(|c| kw(c))
                     .rfind(|k| k != "safe" && k != "unsafe");
-                set!(k.and_then(|k| align(&k)).map(|a| self.justify_self = a))
+                let a = k.and_then(|k| align(&k));
+                set!(a.map(|a| self.justify_self = if last { Align::LastBaseline } else { a }))
             }
             "place-items" | "place-self" => {
                 let ks: Vec<String> = items
@@ -3667,8 +3743,17 @@ impl ComputedStyle {
                 true
             }
             "direction" => {
-                self.rtl = k0 == Some("rtl");
+                match k0 {
+                    Some("ltr") => self.set_direction(false),
+                    Some("rtl") => self.set_direction(true),
+                    _ => return false,
+                }
                 true
+            }
+            "unicode-bidi" => {
+                set!(k0
+                    .and_then(UnicodeBidi::parse)
+                    .map(|v| self.unicode_bidi = v))
             }
             _ => false,
         }

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 cs-api.workspace = true
 cs-codec.workspace = true
+cs-font.workspace = true
 cs-net.workspace = true
 libc.workspace = true
 # `dox`: don't download and link Chromium at build time (see src/loader.rs)

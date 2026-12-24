@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use cs_dom::{Change, Changes, Document, ElementData, NodeId, ROOT};
 
 use crate::cascade::name_hash;
+use crate::direction;
 use crate::selector::{
     has_any, match_compound, Combinator, Compound, ElementState, PseudoClass, Selector,
 };
@@ -217,7 +218,20 @@ impl Features {
         let mut out = Stale::default();
         let mut parents = HashSet::new();
         self.forget_moved(doc, changes);
+        let mut from = None;
         for c in &changes.list {
+            // the text that says which way an element runs
+            let at = match c {
+                Change::Attr { node, name, .. } if name == "dir" => doc.parent(*node),
+                Change::Text { parent, .. } | Change::Child { parent, .. } => Some(*parent),
+                _ => None,
+            };
+            if let Some(at) = at.filter(|_| from != at) {
+                from = Some(at);
+                if let Some(n) = direction::depends_on_text(doc, at) {
+                    out.mark(doc, n, DESCENDANTS)?;
+                }
+            }
             match c {
                 Change::Attr { node, name, old } => {
                     let n = *node;

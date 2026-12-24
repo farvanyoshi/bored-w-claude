@@ -288,7 +288,13 @@ pub fn layout(
             if let Some(x) = first.x {
                 px = x;
             }
-            chunks.push((glyphs.len(), st[first.style].text_anchor, px, px));
+            let s = &st[first.style];
+            let anchor = match s.text_anchor {
+                TextAnchor::Start if s.rtl => TextAnchor::End,
+                TextAnchor::End if s.rtl => TextAnchor::Start,
+                a => a,
+            };
+            chunks.push((glyphs.len(), anchor, px, px));
         }
         if let Some(y) = first.y {
             py = y;
@@ -313,29 +319,20 @@ pub fn layout(
         let text: String = chars[i..j].iter().map(|c| c.c).collect();
         let size = s.font_size as f64;
         let spec = crate::font_spec(s);
-        let run = fonts.shape(&text, &spec);
-        let ls = s.letter_spacing as f64;
-        let ws = s.word_spacing as f64;
-        let mut extra = 0.0;
-        for (k, g) in run.glyphs.iter().enumerate() {
+        let mut run = fonts.shape_line(&text, &spec, s.rtl);
+        run.add_spacing(&text, s.letter_spacing, s.word_spacing);
+        for g in &run.glyphs {
             glyphs.push(G {
                 style: first.style,
                 face: g.face,
                 gid: g.gid,
-                x: px + (g.x + g.offset.0) as f64 + extra,
+                x: px + (g.x + g.offset.0) as f64,
                 y: py + g.offset.1 as f64,
                 size,
                 synth: g.synth,
             });
-            if !run.ends_cluster(k) {
-                continue;
-            }
-            extra += ls;
-            if text[g.cluster..].starts_with(' ') {
-                extra += ws;
-            }
         }
-        px += run.width as f64 + extra;
+        px += run.width as f64;
         i = j;
     }
     if let Some(c) = chunks.last_mut() {

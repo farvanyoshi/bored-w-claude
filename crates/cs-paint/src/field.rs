@@ -4,8 +4,8 @@
 
 use std::ops::Range;
 
-use cs_css::style::{ComputedStyle, LineHeight, WhiteSpace};
-use cs_font::{FontDb, ShapedRun};
+use cs_css::style::{ComputedStyle, LineHeight, TextAlign, WhiteSpace};
+use cs_font::{bidi, FontDb, ShapedRun};
 use cs_layout::Control;
 
 /// The selection of a text field, as byte offsets into its value, and how
@@ -26,6 +26,17 @@ impl FieldMark {
 struct Line {
     bytes: Range<usize>,
     run: ShapedRun,
+    /// Where it starts on the left.
+    left: f32,
+    /// Its bidirectional levels, unless it all runs from left to right.
+    levels: Vec<(usize, u8)>,
+}
+
+impl Line {
+    fn rtl_at(&self, at: usize) -> bool {
+        let i = self.levels.partition_point(|l| l.0 <= at);
+        i > 0 && self.levels[i - 1].1 % 2 == 1
+    }
 }
 
 /// The text of a field as it is laid out, in CSS px from the corner of the
@@ -40,6 +51,8 @@ pub struct FieldText {
     pub baseline: f32,
     /// The top of the first line.
     pub top: f32,
+    /// Its lines start on the right.
+    pub rtl: bool,
     size: (f32, f32),
 }
 
@@ -86,23 +99,36 @@ impl FieldText {
                 true => 0.0,
                 false => ((size.1 - line_height) / 2.0).max(0.0),
             },
+            rtl: style.rtl,
             size,
         };
         let wrap = multiline && !matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::Nowrap);
+        let make = |text: &str, at: usize| {
+            let run = fonts.shape_line(text, &spec, style.rtl);
+            let free = size.0 - run.width;
+            Line {
+                bytes: at..at + text.len(),
+                left: match style.text_align.of_lines() {
+                    _ if free < 0.0 => free * f32::from(u8::from(style.rtl)),
+                    TextAlign::Center => free / 2.0,
+                    TextAlign::Right => free,
+                    _ => 0.0,
+                },
+                levels: match style.rtl || bidi::is_needed(text) {
+                    true => bidi::levels(text, Some(style.rtl)).1,
+                    false => Vec::new(),
+                },
+                run,
+            }
+        };
         let mut at = 0;
         for line in t.shown.split('\n') {
-            let run = fonts.shape(line, &spec);
-            if !wrap || run.width <= size.0 {
-                t.lines.push(Line {
-                    bytes: at..at + line.len(),
-                    run,
-                });
+            let whole = make(line, at);
+            if !wrap || whole.run.width <= size.0 {
+                t.lines.push(whole);
             } else {
-                for part in wrapped(line, &run, size.0) {
-                    t.lines.push(Line {
-                        run: fonts.shape(&line[part.clone()], &spec),
-                        bytes: at + part.start..at + part.end,
-                    });
+                for part in wrapped(line, &whole.run, size.0) {
+                    t.lines.push(make(&line[part.clone()], at + part.start));
                 }
             }
             at += line.len() + 1;
@@ -113,9 +139,10 @@ impl FieldText {
         Some(t)
     }
 
-    /// The lines: their bytes in `shown` and the top of each.
-    pub fn lines(&self) -> impl Iterator<Item = (Range<usize>, f32)> + '_ {
-        let at = |(i, l): (usize, &Line)| (l.bytes.clone(), self.top + i as f32 * self.line_height);
+    /// The lines: their bytes in `shown` and the top left of each.
+    pub fn lines(&self) -> impl Iterator<Item = (Range<usize>, (f32, f32))> + '_ {
+        let top = |i: usize| self.top + i as f32 * self.line_height;
+        let at = move |(i, l): (usize, &Line)| (l.bytes.clone(), (l.left, top(i)));
         self.lines.iter().enumerate().map(at)
     }
 
@@ -143,8 +170,13 @@ impl FieldText {
 
     fn x_in(&self, line: &Line, at: usize) -> f32 {
         let i = at.saturating_sub(line.bytes.start);
-        let g = line.run.glyphs.iter().find(|g| g.cluster >= i);
-        g.map_or(line.run.width, |g| g.x)
+        let x = match line.run.glyphs.iter().find(|g| g.cluster >= i) {
+            Some(g) if line.rtl_at(g.cluster) => g.x + g.advance,
+            Some(g) => g.x,
+            None if self.rtl => 0.0,
+            None => line.run.width,
+        };
+        line.left + x
     }
 
     /// The top left of a caret at `at` in the value.
@@ -155,19 +187,37 @@ impl FieldText {
         (x, self.top + i as f32 * self.line_height)
     }
 
-    /// The selected part of the line with bytes `line`, from left to right;
+    /// The selected parts of the line with bytes `line`, from left to right;
     /// a selected line end is as wide as a space.
-    pub fn selected(&self, line: &Range<usize>, sel: &Range<usize>) -> Option<(f32, f32)> {
+    pub fn selected(&self, line: &Range<usize>, sel: &Range<usize>) -> Vec<(f32, f32)> {
         let (a, b) = (self.to_shown(sel.start), self.to_shown(sel.end));
-        let l = self.lines.iter().find(|l| l.bytes.start == line.start)?;
-        if a >= b || b <= line.start && !line.is_empty() || a > line.end || b < line.start {
-            return None;
+        let l = self.lines.iter().find(|l| l.bytes.start == line.start);
+        let Some(l) = l.filter(|_| a < b && a <= line.end && b >= line.start) else {
+            return Vec::new();
+        };
+        let glyphs = l.run.glyphs.iter();
+        let mut parts: Vec<(f32, f32)> = glyphs
+            .filter(|g| (a..b).contains(&(line.start + g.cluster)))
+            .map(|g| (l.left + g.x, l.left + g.x + g.advance))
+            .collect();
+        if b > line.end && self.shown.as_bytes().get(line.end) == Some(&b'\n') {
+            let (end, w) = (self.x_in(l, line.end), self.line_height / 4.0);
+            parts.push(if self.rtl {
+                (end - w, end)
+            } else {
+                (end, end + w)
+            });
         }
-        let x0 = self.x_in(l, a.max(line.start));
-        let x1 = self.x_in(l, b.min(line.end));
-        let over = b > line.end && self.shown.as_bytes().get(line.end) == Some(&b'\n');
-        let x1 = x1 + if over { self.line_height / 4.0 } else { 0.0 };
-        (x1 > x0).then_some((x0, x1))
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        parts.dedup_by(|next, last| {
+            let joined = next.0 <= last.1 + 0.01;
+            if joined {
+                last.1 = last.1.max(next.1);
+            }
+            joined
+        });
+        parts.retain(|p| p.1 > p.0);
+        parts
     }
 
     /// The place in the value under (`x`, `y`).
@@ -179,8 +229,21 @@ impl FieldText {
 
     fn near(&self, i: usize, x: f32) -> usize {
         let Some(l) = self.lines.get(i) else { return 0 };
-        let g = l.run.glyphs.iter().find(|g| x < g.x + g.advance / 2.0);
-        match g {
+        let (x, glyphs) = (x - l.left, &l.run.glyphs);
+        let at = if l.levels.is_empty() {
+            glyphs.iter().find(|g| x < g.x + g.advance / 2.0)
+        } else if x < 0.0 || x >= l.run.width {
+            // past the side it starts at, or the other
+            glyphs.first().filter(|_| (x < 0.0) != self.rtl)
+        } else {
+            let g = (glyphs.iter()).position(|g| g.x <= x && x < g.x + g.advance);
+            let i = g.unwrap_or(glyphs.len().saturating_sub(1));
+            let on = glyphs.get(i);
+            let left = on.is_some_and(|g| x < g.x + g.advance / 2.0);
+            on.filter(|g| left != l.rtl_at(g.cluster))
+                .or_else(|| glyphs[i..].iter().find(|g| g.cluster > glyphs[i].cluster))
+        };
+        match at {
             Some(g) => l.bytes.start + g.cluster,
             // a caret can't be after the space a wrapped line ends with
             None if self.lines.get(i + 1).map(|n| n.bytes.start) == Some(l.bytes.end) => {
@@ -203,7 +266,7 @@ impl FieldText {
     /// The start or the end of the line of a caret at `at`.
     pub fn line_edge(&self, at: usize, end: bool) -> usize {
         let i = self.line_of(self.to_shown(at));
-        let x = if end { f32::MAX } else { f32::MIN };
+        let x = if end != self.rtl { f32::MAX } else { f32::MIN };
         self.to_value(self.near(i, x))
     }
 
@@ -211,8 +274,7 @@ impl FieldText {
     pub fn reveal(&self, at: usize, from: (f32, f32)) -> (f32, f32) {
         let (x, y) = self.caret(at);
         let (w, h) = self.size;
-        let axis =
-            |v: f32, len: f32, size: f32, from: f32| from.clamp((v + len - size).clamp(0.0, v), v);
+        let axis = |v: f32, len: f32, size: f32, from: f32| from.clamp((v + len - size).min(v), v);
         // (the first line is centred in a field with one line)
         let y = axis(
             y - self.top,
@@ -225,11 +287,14 @@ impl FieldText {
 
     /// The nearest scroll position to `to` there is.
     pub fn limit(&self, to: (f32, f32)) -> (f32, f32) {
-        let widest = self.lines.iter().fold(0.0f32, |w, l| w.max(l.run.width));
+        let left = self.lines.iter().fold(0.0f32, |x, l| x.min(l.left));
+        let right = (self.lines.iter()).fold(0.0f32, |x, l| x.max(l.left + l.run.width));
         let tall = self.lines.len() as f32 * self.line_height;
         let (w, h) = self.size;
         let max = |need: f32, size: f32| (need - size).max(0.0);
-        let x = to.0.clamp(0.0, max(widest + 2.0, w));
+        // (a caret after text that just fits needs no scrolling)
+        let past = if right > w { 2.0 } else { 0.0 };
+        let x = to.0.clamp(left, max(right + past, w));
         let y = to.1.clamp(0.0, max(tall, h.max(self.line_height)));
         (x, y)
     }
@@ -300,15 +365,49 @@ mod tests {
         assert_eq!(f.line_step(2, false, 20.0), None);
         assert_eq!(f.line_step(10, true, 20.0), Some(14));
         assert_eq!((f.line_edge(10, false), f.line_edge(10, true)), (8, 13));
-        assert_eq!(f.selected(&(0..8), &(4..10)), Some((40.0, 80.0)));
-        assert_eq!(f.selected(&(8..13), &(4..10)), Some((0.0, 20.0)));
-        assert_eq!(f.selected(&(14..14), &(4..20)), Some((0.0, 5.0)));
-        assert_eq!(f.selected(&(15..23), &(4..10)), None);
+        assert_eq!(f.selected(&(0..8), &(4..10)), [(40.0, 80.0)]);
+        assert_eq!(f.selected(&(8..13), &(4..10)), [(0.0, 20.0)]);
+        assert_eq!(f.selected(&(14..14), &(4..20)), [(0.0, 5.0)]);
+        assert_eq!(f.selected(&(15..23), &(4..10)), []);
         // two of the five lines show
         assert_eq!(f.reveal(26, (0.0, 0.0)), (0.0, 60.0));
         assert_eq!(f.reveal(14, (0.0, 60.0)), (0.0, 40.0));
         assert_eq!(f.reveal(14, (0.0, 30.0)), (0.0, 30.0));
         assert_eq!(f.reveal(0, (0.0, 60.0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn text_of_both_directions() {
+        // shown as "ab 12 גבא", then in a field that starts on the right
+        let f = field("ab אבג 12", 200.0, 20.0, false);
+        assert_eq!(f.at(-5.0, 0.0), 0);
+        assert_eq!(
+            (f.caret(0).0, f.caret(3).0, f.caret(12).0),
+            (0.0, 90.0, 90.0)
+        );
+        assert_eq!(f.selected(&(0..12), &(1..5)), [(10.0, 30.0), (80.0, 90.0)]);
+        assert_eq!(
+            (f.at(88.0, 0.0), f.at(82.0, 0.0), f.at(12.0, 0.0)),
+            (3, 5, 1)
+        );
+        let mut style = ComputedStyle::default();
+        (style.rtl, style.text_align) = (true, TextAlign::Right);
+        let real = Arc::new(FontDb::from_dirs(&[]));
+        let fonts = FontDb::on_grid(10.0, 20.0, |_| 1, real);
+        let c = Control::TextArea("אבג".into());
+        let f = FieldText::new(&fonts, &style, &c, (100.0, 20.0)).unwrap();
+        assert_eq!(
+            (f.caret(0).0, f.caret(2).0, f.caret(6).0),
+            (100.0, 90.0, 70.0)
+        );
+        assert_eq!(
+            (f.at(500.0, 0.0), f.at(0.0, 0.0), f.at(84.0, 0.0)),
+            (0, 6, 4)
+        );
+        assert_eq!((f.line_edge(2, false), f.line_edge(2, true)), (0, 6));
+        let f = FieldText::new(&fonts, &style, &c, (20.0, 20.0)).unwrap();
+        assert_eq!(f.reveal(6, (0.0, 0.0)), (-10.0, 0.0));
+        assert_eq!(f.reveal(0, (-10.0, 0.0)), (0.0, 0.0));
     }
 
     #[test]
