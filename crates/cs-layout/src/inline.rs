@@ -1576,6 +1576,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
 
 /// Lay out the inline content of `b` in a content box `cw` wide whose
 /// origin is at (`bx`, `by`) in the BFC.
+#[inline(never)]
 pub(crate) fn layout<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,

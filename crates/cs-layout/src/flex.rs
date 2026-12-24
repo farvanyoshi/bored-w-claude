@@ -187,6 +187,7 @@ fn collect_lines(
     lines
 }
 
+#[inline(never)]
 pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> ContentOut {
     let s = &b.style;
     let mut out = ContentOut {
