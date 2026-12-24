@@ -1,6 +1,7 @@
 //! Borders with rounded corners that are not one solid colour, and rounded outlines: supersampled, one blend per pixel so no
 //! seam shows where sides or bands meet.
 
+use crate::trace::Key;
 use crate::{best_dash_gap, blend, rrect_cov, rrect_inside, BorderStyle, Canvas, Color, RectF};
 
 /// A rounded rectangle: the rectangle and its corner radii.
@@ -89,7 +90,21 @@ impl Canvas<'_> {
         colors: [Color; 4],
         styles: [BorderStyle; 4],
     ) {
-        if r.is_empty() {
+        let key = |k: &mut Key| {
+            k.n(21).rect(&r).f(&rx).f(&ry).f(&widths);
+            for (c, s) in colors.iter().zip(&styles) {
+                k.color(*c);
+                match s {
+                    BorderStyle::TwoTone(c) => k.n(1).color(*c),
+                    BorderStyle::None => k.n(2),
+                    BorderStyle::Solid => k.n(3),
+                    BorderStyle::Dashed => k.n(4),
+                    BorderStyle::Dotted => k.n(5),
+                    BorderStyle::Double => k.n(6),
+                };
+            }
+        };
+        if r.is_empty() || self.note(r.round_out(), key) {
             return;
         }
         let outer = (r, rx, ry);

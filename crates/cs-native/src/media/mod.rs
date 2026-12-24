@@ -316,6 +316,7 @@ impl Element {
                     Err(p) => p.rgba.clone(),
                 },
                 svg: None,
+                id: Default::default(),
             }));
             shown = true;
         }

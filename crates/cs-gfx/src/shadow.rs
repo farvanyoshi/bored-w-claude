@@ -3,7 +3,7 @@
 //! used to fill a colour.
 
 use crate::{blend, Canvas, Color};
-use cs_api::Frame;
+use cs_api::{Frame, Rect};
 
 /// Largest mask (in pixels) the shadow code asks for.
 pub const MAX_MASK_PIXELS: usize = 64 << 20;
@@ -94,7 +94,13 @@ impl Canvas<'_> {
     /// Fill `c` through a `w * h` coverage mask whose top left is at device
     /// pixel (`x`, `y`), clipped like everything else.
     pub fn fill_mask(&mut self, x: i32, y: i32, w: usize, h: usize, mask: &[u8], c: Color) {
-        if mask.len() != w * h || c.a == 0 {
+        let area = Rect::new(x, y, w as i32, h as i32);
+        if mask.len() != w * h
+            || c.a == 0
+            || self.note(area, |k| {
+                k.n(22).color(c).bytes(mask);
+            })
+        {
             return;
         }
         let clip = self.clip();

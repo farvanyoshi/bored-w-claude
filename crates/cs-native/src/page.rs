@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cs_api::{Frame, TextCells, TextRun};
+use cs_api::{Frame, Rect as IRect, TextCells, TextRun};
 use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::BgImage;
@@ -726,6 +726,14 @@ impl DocInit {
 /// A module file: URL, type, and its text and final address (redirects may
 /// lead elsewhere) or why there is none.
 pub(crate) type ModuleFile = (String, String, Result<(String, String), String>);
+
+/// What a frame shows.
+pub(crate) struct Painted {
+    /// Not in text mode, nor while the page scrolls.
+    trace: Option<cs_gfx::Trace>,
+    /// How far the page was scrolled.
+    scroll: (f32, f32),
+}
 
 pub(crate) struct Page {
     pub url: Url,
@@ -1774,6 +1782,7 @@ impl Page {
                             height: svg.height.round().max(1.0) as u32,
                             rgba: Vec::new(),
                             svg: Some(Arc::new(svg)),
+                            id: Default::default(),
                         })),
                         None => {
                             warn = Some(format!("Cannot decode image (not SVG): {url}"));
@@ -1859,6 +1868,7 @@ impl Page {
                         height: img.height,
                         rgba: img.data,
                         svg: None,
+                        id: Default::default(),
                     })),
                     None,
                 )
@@ -2282,24 +2292,38 @@ impl Page {
         self.layout.set_page_scroll(self.scroll_x, self.scroll_y);
     }
 
-    /// Paint what is in view into `frame`; in text mode (`text`) without
-    /// its text, which is returned.
+    /// Paint what is in view into `frame`, which shows `painted`; in text
+    /// mode (`text`) without its text, which is returned. Returns also where
+    /// the frame changed.
     pub fn paint(
         &mut self,
         frame: &mut Frame,
+        painted: &mut Option<Painted>,
         fonts: &Arc<FontDb>,
         scale: f32,
         look: &Look,
         text: Option<TextCells>,
-    ) -> Vec<TextRun> {
+    ) -> (Vec<TextRun>, Vec<IRect>) {
         self.fonts.db(fonts);
-        let mut runs = Vec::new();
+        let (mut runs, mut changed) = (Vec::new(), vec![frame.bounds()]);
+        let scroll = (self.scroll_x, self.scroll_y);
+        let (mut last, still) = match painted.take() {
+            Some(p) => (p.trace, p.scroll == scroll),
+            None => (None, true),
+        };
         self.show(fonts, scale, look, &mut |layout, o| match text {
             Some(cells) => runs = cs_paint::paint_text_mode(layout, frame, o, cells),
-            None => cs_paint::paint(layout, frame, o),
+            None if still => changed = cs_paint::repaint(layout, frame, o, &mut last),
+            // everything moved
+            None => {
+                last = None;
+                cs_paint::paint(layout, frame, o);
+            }
         });
+        let trace = last.filter(|_| text.is_none());
+        *painted = Some(Painted { trace, scroll });
         self.paint_dirty = false;
-        runs
+        (runs, changed)
     }
 
     /// The start and the end of what is selected in the document.

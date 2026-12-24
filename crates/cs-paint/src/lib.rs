@@ -26,7 +26,8 @@ use cs_css::transform::Mat;
 use cs_css::Color as CssColor;
 use cs_dom::NodeId;
 use cs_font::{FontDb, FontSpec, LineMetrics};
-use cs_gfx::{BorderStyle, Canvas, Color, Image, RectF, Sampling};
+use cs_gfx::trace::Key;
+use cs_gfx::{BorderStyle, Canvas, Color, Image, ImageId, RectF, Sampling, Trace};
 use cs_layout::{Control, FragKind, Fragment, LayoutResult, MeterZone, Rect, Xf};
 
 mod effects;
@@ -54,6 +55,8 @@ pub struct Raster {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub svg: Option<Arc<SvgImage>>,
+    /// Of this image as it is now.
+    pub id: ImageId,
 }
 
 impl Raster {
@@ -62,6 +65,7 @@ impl Raster {
             width: self.width,
             height: self.height,
             data: &self.rgba,
+            id: Some(self.id),
         }
     }
 }
@@ -431,7 +435,27 @@ const MAX_OFFSCREEN_SIDE: i64 = 8192;
 
 /// Paint `layout` into `frame`.
 pub fn paint(layout: &LayoutResult, frame: &mut Frame, o: &PaintOptions) {
-    paint_with(layout, frame, o, None);
+    paint_with(layout, Canvas::new(frame), o, None);
+}
+
+/// Paint what is new since `last`, the trace of what `frame` shows; that is
+/// all of it without one. `last` is then that of the frame. Returns where the
+/// frame changed.
+pub fn repaint(
+    layout: &LayoutResult,
+    frame: &mut Frame,
+    o: &PaintOptions,
+    last: &mut Option<Trace>,
+) -> Vec<IRect> {
+    let mut trace = Trace::new(frame.width, frame.height);
+    paint_with(layout, Canvas::tracing(frame, &mut trace), o, None);
+    let changes = last.as_ref().and_then(|old| trace.changes(old));
+    *last = Some(trace);
+    let changes = changes.unwrap_or_else(|| vec![frame.bounds()]);
+    for r in &changes {
+        paint_with(layout, Canvas::within(frame, *r), o, None);
+    }
+    changes
 }
 
 /// Paint `layout` (laid out with [`FontDb::on_grid`] fonts) into `frame`
@@ -442,19 +466,18 @@ pub fn paint_text_mode(
     o: &PaintOptions,
     cells: TextCells,
 ) -> Vec<TextRun> {
-    paint_with(layout, frame, o, Some(TextSink::new(cells)))
+    paint_with(layout, Canvas::new(frame), o, Some(TextSink::new(cells)))
         .map_or_else(Vec::new, |t| t.finish(frame))
 }
 
 fn paint_with(
     layout: &LayoutResult,
-    frame: &mut Frame,
+    mut canvas: Canvas,
     o: &PaintOptions,
     text: Option<TextSink>,
 ) -> Option<TextSink> {
     let canvas_bg = col(layout.canvas_background, 1.0);
-    let (fw, fh) = (frame.width as f32, frame.height as f32);
-    let mut canvas = Canvas::new(frame);
+    let (fw, fh) = (canvas.frame.width as f32, canvas.frame.height as f32);
     canvas.clear(Color::rgba(canvas_bg.r, canvas_bg.g, canvas_bg.b, 255));
     let mut budget = effects::group_budget(fw as usize * fh as usize);
     let work = (&mut budget, 0, true);
@@ -511,7 +534,9 @@ fn paint_at(
     *budget = p.budget;
     if own && p.text.is_none() {
         let filters = p.root_filters(root);
-        cs_gfx::filter::apply(p.canvas.frame, &filters, cs_gfx::filter::Edge::Mirror);
+        if !filters.is_empty() && !p.canvas.lose() {
+            cs_gfx::filter::apply(p.canvas.frame, &filters, cs_gfx::filter::Edge::Mirror);
+        }
     }
     for h in o.highlights {
         let r = p.dev(*h, false);
@@ -604,6 +629,16 @@ impl<'a, 'c> Painter<'a, 'c> {
         r.right() >= 0.0 && r.bottom() >= 0.0 && r.x <= self.fw && r.y <= self.fh
     }
 
+    /// Is `r` with `margin` (CSS px) around it in the part that is painted?
+    /// (An outline is not clipped with its box.)
+    fn shows(&self, r: &RectF, margin: f32) -> bool {
+        let (c, m) = (self.canvas.part(), margin * self.o.scale);
+        r.right() + m >= c.x as f32
+            && r.bottom() + m >= c.y as f32
+            && r.x - m <= c.right() as f32
+            && r.y - m <= c.bottom() as f32
+    }
+
     fn metrics(&mut self, spec: &Arc<FontSpec>) -> LineMetrics {
         let k = Arc::as_ptr(spec);
         if let Some(m) = self.metrics.get(&k) {
@@ -692,7 +727,7 @@ impl<'a, 'c> Painter<'a, 'c> {
     /// buffer into this canvas resampled through `m` (document space, the
     /// box's own transform with its origin applied).
     fn offscreen(&mut self, f: &Fragment, st: St, m: &Mat) {
-        let vis = self.canvas.clip();
+        let vis = self.canvas.whole_clip();
         if vis.is_empty() {
             return;
         }
@@ -736,10 +771,28 @@ impl<'a, 'c> Painter<'a, 'c> {
                 && (w * h) as usize <= MAX_OFFSCREEN_PIXELS
                 && !cs_mem::would_exceed((w * h) as usize * 12);
             if fits {
+                if self.canvas.lose_layer((w * h) as usize) {
+                    return;
+                }
                 break (se, (x0, y0), w as u32, h as u32);
             }
             k = if k > 1.0 { 1.0 } else { k / 2.0 };
         };
+        // buffer pixel -> device pixel
+        let dm = to_dev
+            .mul(&Mat::scale(1.0 / se, 1.0 / se))
+            .mul(&Mat::translate(at.0, at.1));
+        let Some(inv) = dm.inverse() else { return };
+        let vis = self.canvas.clip();
+        let (dx0, dy0, dx1, dy1) = dm.bounds(0.0, 0.0, w as f32, h as f32);
+        let x0 = (dx0.floor().max(vis.x as f32)) as i32;
+        let y0 = (dy0.floor().max(vis.y as f32)) as i32;
+        let x1 = (dx1.ceil().min(vis.right() as f32)) as i32;
+        let y1 = (dy1.ceil().min(vis.bottom() as f32)) as i32;
+        let landing = IRect::new(x0, y0, x1 - x0, y1 - y0);
+        if landing.is_empty() {
+            return;
+        }
         // paint it
         let o2 = PaintOptions {
             media: self.o.media,
@@ -782,16 +835,13 @@ impl<'a, 'c> Painter<'a, 'c> {
         self.budget = p.budget;
         drop(p);
         let tex = buffer.pixels;
-        // buffer pixel -> device pixel
-        let dm = to_dev
-            .mul(&Mat::scale(1.0 / se, 1.0 / se))
-            .mul(&Mat::translate(at.0, at.1));
-        let Some(inv) = dm.inverse() else { return };
-        let (dx0, dy0, dx1, dy1) = dm.bounds(0.0, 0.0, w as f32, h as f32);
-        let x0 = (dx0.floor().max(vis.x as f32)) as i32;
-        let y0 = (dy0.floor().max(vis.y as f32)) as i32;
-        let x1 = (dx1.ceil().min(vis.right() as f32)) as i32;
-        let y1 = (dy1.ceil().min(vis.bottom() as f32)) as i32;
+        let key = |k: &mut Key| {
+            k.bytes(&tex).n(w as u64);
+            k.f(&[inv.a, inv.b, inv.c, inv.d, inv.e, inv.f]);
+        };
+        if self.canvas.note(landing, key) {
+            return;
+        }
         let fw = self.canvas.frame.width as usize;
         let snap = |t: f32| {
             if t < 1.0e-3 {
@@ -867,6 +917,9 @@ impl<'a, 'c> Painter<'a, 'c> {
 
     /// [`Painter::context_body`] with `f`'s opacity already in `st`.
     fn stacked(&mut self, f: &Fragment, st: St, clip: Option<IRect>) {
+        if self.canvas.is_lost() {
+            return;
+        }
         let st = St {
             fixed: st.fixed || f.fixed,
             ..st
@@ -1170,7 +1223,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             return;
         }
         let mut r = self.dev(f.box_rect(), st.fixed);
-        if r.is_empty() || !self.on_screen(&r) {
+        if r.is_empty() || !self.on_screen(&r) || !self.shows(&r, effects::margin(f)) {
             return;
         }
         if f.broken_icon {
@@ -1495,7 +1548,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         for &y in &ys {
             for &x in &xs {
                 let d = self.dev(Rect::new(x, y, w, h), st.fixed);
-                if self.on_screen(&d) {
+                if self.on_screen(&d) && self.shows(&d, 1.0) {
                     self.canvas.draw_image_sampled(
                         &image,
                         d,
@@ -1525,7 +1578,8 @@ impl<'a, 'c> Painter<'a, 'c> {
             return;
         }
         let r = self.dev(f.rect, st.fixed);
-        if !self.on_screen(&RectF::new(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0)) {
+        let near = RectF::new(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0);
+        if !self.on_screen(&near) || !self.shows(&r, effects::margin(f)) {
             return;
         }
         let s = self.o.scale;
@@ -1608,7 +1662,7 @@ impl<'a, 'c> Painter<'a, 'c> {
             return;
         }
         let r = self.dev(f.rect, st.fixed);
-        if !self.on_screen(&r) {
+        if !self.on_screen(&r) || !self.shows(&r, effects::margin(f)) {
             return;
         }
         let c = col(f.style.color, st.alpha);
@@ -1672,7 +1726,9 @@ impl<'a, 'c> Painter<'a, 'c> {
             return;
         }
         let r = self.dev(f.rect, st.fixed);
-        if !self.on_screen(&r) {
+        // an SVG can draw outside of its box
+        let inside = !matches!(&f.kind, FragKind::Svg(s) if !s.clip);
+        if !self.on_screen(&r) || (inside && !self.shows(&r, effects::margin(f))) {
             return;
         }
         self.replaced_content(f, st);
@@ -1788,10 +1844,13 @@ impl<'a, 'c> Painter<'a, 'c> {
             let bg = bg.then(|| col(layout.canvas_background, st.alpha));
             let off = (cb.x / scale, cb.y / scale);
             // blending and filters on its root stop at the frame's edges
-            let area = canvas.clip().intersect(&clip);
+            let area = canvas.whole_clip().intersect(&clip);
             let layer = layout.root.as_ref().filter(|_| text.is_none());
             let layer = layer.and_then(|r| effects::frame_layer(r, area, budget, depth));
             if let Some(mut layer) = layer {
+                if canvas.lose_layer(area.w as usize * area.h as usize) {
+                    return;
+                }
                 let (x, y) = (area.x as f32, area.y as f32);
                 let mut c = layer.canvas();
                 if let Some(bg) = bg {
@@ -2086,6 +2145,8 @@ impl<'a, 'c> Painter<'a, 'c> {
 }
 
 #[cfg(test)]
+mod repaint_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use cs_css::{Cascade, ElementState, MediaContext};
@@ -2190,6 +2251,7 @@ mod tests {
                 0, 0, 255, 255, 255, 255, 0, 255,
             ],
             svg: None,
+            id: Default::default(),
         });
         let want = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
         let check = |html: &str| {
@@ -2220,7 +2282,7 @@ mod tests {
         );
     }
 
-    fn db() -> &'static FontDb {
+    pub(crate) fn db() -> &'static FontDb {
         static DB: std::sync::OnceLock<FontDb> = std::sync::OnceLock::new();
         DB.get_or_init(FontDb::system)
     }
@@ -2253,6 +2315,23 @@ mod tests {
         scroll_y: f32,
         scrolls: &[(&str, (f32, f32))],
     ) -> Frame {
+        let mut frame = Frame::new(w, h);
+        laid_out(html, (w, h), img, scale, scroll_y, scrolls, &mut |l, o| {
+            paint(l, &mut frame, o)
+        });
+        frame
+    }
+
+    /// Call `draw` with what [`render_scrolled`] paints.
+    pub(crate) fn laid_out(
+        html: &str,
+        (w, h): (u32, u32),
+        img: Option<Arc<Raster>>,
+        scale: f32,
+        scroll_y: f32,
+        scrolls: &[(&str, (f32, f32))],
+        draw: &mut dyn FnMut(&LayoutResult, &PaintOptions),
+    ) {
         let doc = cs_html::parse_document(html, false);
         let ctx = MediaContext {
             width: w as f32,
@@ -2278,7 +2357,6 @@ mod tests {
             .map(|(id, o)| (doc.get_element_by_id(id).unwrap(), *o))
             .collect();
         l.apply_scroll(&mut offs);
-        let mut frame = Frame::new(w, h);
         let images = |_: NodeId| img.clone();
         let nobg = |_: &str| None;
         let o = PaintOptions {
@@ -2295,8 +2373,7 @@ mod tests {
             frames: None,
             media: &|_| None,
         };
-        paint(&l, &mut frame, &o);
-        frame
+        draw(&l, &o);
     }
 
     fn rgb(f: &Frame, x: u32, y: u32) -> [u8; 3] {
@@ -2349,6 +2426,7 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255],
             svg: None,
+            id: Default::default(),
         });
         let f = render(
             "<html style='filter:invert(1)'><body style='margin:0'>\
@@ -2451,6 +2529,7 @@ mod tests {
             height: 20,
             rgba: [0, 160, 0, 255].repeat(400),
             svg: None,
+            id: Default::default(),
         });
         let f = render(
             "<body style='margin:0;background:#fff'>\
@@ -3339,6 +3418,7 @@ mod tests {
             height: 10,
             rgba: [0, 160, 0, 255].repeat(200),
             svg: None,
+            id: Default::default(),
         });
         // a 20x10 image at (40, 40) turned 90deg about its top left corner
         // covers x 30..40, y 40..60
@@ -3395,6 +3475,7 @@ mod tests {
             height: svg.height.round() as u32,
             rgba: Vec::new(),
             svg: Some(Arc::new(svg)),
+            id: Default::default(),
         })
     }
 
@@ -3800,6 +3881,7 @@ mod tests {
             height: 1,
             rgba: [0u8, 0, 255, 255].repeat(2),
             svg: None,
+            id: Default::default(),
         });
         let at = |pos: &str| {
             render(

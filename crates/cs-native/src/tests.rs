@@ -25,6 +25,7 @@ mod lists;
 mod media;
 mod messaging;
 mod policy;
+mod repaint;
 mod selection;
 mod sockets;
 mod streaming;

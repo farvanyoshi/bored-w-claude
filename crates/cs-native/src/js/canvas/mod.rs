@@ -286,6 +286,7 @@ impl Canvas {
                 height,
                 rgba,
                 svg: None,
+                id: Default::default(),
             }));
             self.dirty = false;
         }
