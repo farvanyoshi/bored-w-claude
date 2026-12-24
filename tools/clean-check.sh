@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Check a cellsurf program on a machine without Chromium: it opens a page in
-# the native engine, then downloads Chromium and opens the page in it.
+# the native engine and downloads nothing, then adds Chromium as asked and
+# opens the page in it.
 #
 #   tools/clean-check.sh path/to/cellsurf
 #
@@ -30,19 +31,26 @@ HTML
 # there is a picture
 open_page() {
   rm -f out.png out.txt
-  $as_user "$cellsurf" --engine "$1" --dump-png out.png --dump-console out.txt "file://$work/page.html" || return
+  local engine=(--engine "$1")
+  [ "$1" != default ] || engine=()
+  $as_user "$cellsurf" ${engine[@]+"${engine[@]}"} --dump-png out.png --dump-console out.txt "file://$work/page.html" || return
   grep -q "height true chromium $2" out.txt && [ "$(wc -c < out.png)" -gt 2000 ] || {
     echo "$1: wrong output"; cat out.txt; ls -l; return 1
   }
   echo "$1: ok"
 }
 
+open_page default false
 open_page native false
-[ ! -e .cellsurf/chromium ] || { echo "the native engine downloaded Chromium"; exit 1; }
+$as_user "$cellsurf" --engine cef --dump-png out.png page.html 2>&1 | tee error.txt || true
+grep -q -- "--install-chromium" error.txt || { echo "no word on how to add Chromium"; exit 1; }
+[ ! -e .cellsurf/chromium ] || { echo "Chromium was downloaded without being asked for"; exit 1; }
+# (it may not load yet, for want of libraries)
+$as_user "$cellsurf" --install-chromium || true
 if [ "$as_user" ]; then
-  # root is told why not, before the download
+  # root is told why not
   "$cellsurf" --engine cef --dump-png out.png page.html 2>&1 | tee error.txt || true
-  grep -q "runs as root. Start cellsurf as an ordinary user" error.txt && ! grep -q downloading error.txt || exit 1
+  grep -q "runs as root. Start cellsurf as an ordinary user" error.txt || exit 1
   if open_page cef true 2> error.txt; then
     echo "Chromium's libraries were already there"
   else

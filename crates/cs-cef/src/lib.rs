@@ -17,8 +17,8 @@
 //! loop calls [`cs_api::Engine::pump`], so every CEF callback runs on the
 //! main thread.
 //!
-//! Chromium itself is not part of the program: [`install`] downloads it the
-//! first time it is needed, and [`load`] opens it.
+//! Chromium itself is not part of the program: [`install`] downloads it when
+//! asked to, and [`load`] opens it.
 
 mod app;
 mod bridge;
