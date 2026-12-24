@@ -60,9 +60,8 @@ fn n_animate(vm: &mut Vm, c: &Call) -> JsResult {
         let easing = Easing::from_css(&vm.to_string(&easing)?.to_string());
         frames.push((offset, parse_inline_style(&css), easing));
     }
-    let frames = Arc::new(Frames::new(
-        frames.iter().map(|(o, d, e)| (*o, d.as_slice(), e.clone())),
-    ));
+    let borrowed = frames.iter().map(|(o, d, e)| (*o, d.as_slice(), e.clone()));
+    let frames = Arc::new(Frames::new(borrowed.collect()));
     let delay = arg_num(vm, c, 5)?;
     let duration = arg_num(vm, c, 6)?;
     let iterations = arg_num(vm, c, 7)?;

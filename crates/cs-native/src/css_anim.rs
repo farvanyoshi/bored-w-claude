@@ -316,6 +316,25 @@ pub(crate) struct Motion {
     moving: bool,
 }
 
+/// In node order, each element before its pseudo-elements. (One function:
+/// every other sort would be that much more code.)
+fn in_order(targets: &mut Vec<Target>) {
+    let key = |(n, p): Target| (n.0, p.map_or(0, |p| p as u8 + 1));
+    // a Shell sort: the standard ones are kilobytes of code each
+    let mut gap = targets.len() / 2;
+    while gap > 0 {
+        for i in gap..targets.len() {
+            let mut j = i;
+            while j >= gap && key(targets[j - gap]) > key(targets[j]) {
+                targets.swap(j - gap, j);
+                j -= gap;
+            }
+        }
+        gap /= 2;
+    }
+    targets.dedup();
+}
+
 pub(crate) fn style_of(map: &StyleMap, t: Target) -> Option<&Arc<ComputedStyle>> {
     match t.1 {
         None => map.get(t.0),
@@ -487,24 +506,24 @@ impl Motion {
     /// Every target to reconcile after all styles were computed again.
     pub fn candidates(&self, map: &StyleMap) -> Vec<Target> {
         let has = |s: &Arc<ComputedStyle>| s.motion.is_some();
-        let own = map.styles.iter().enumerate().filter_map(|(i, s)| {
-            s.as_ref()
-                .is_some_and(has)
-                .then_some((NodeId(i as u32), None))
-        });
-        let pseudo = |m: &HashMap<NodeId, Arc<ComputedStyle>>, which| {
-            let found = m.iter().filter(|(_, s)| has(s));
-            found.map(|(n, _)| (*n, Some(which))).collect::<Vec<_>>()
-        };
-        let mut all: Vec<Target> = own.collect();
-        all.extend(pseudo(&map.before, PseudoElement::Before));
-        all.extend(pseudo(&map.after, PseudoElement::After));
-        all.extend(
-            self.elements
-                .keys()
-                .filter(|t| !style_of(map, **t).is_some_and(has)),
-        );
-        all.sort_by_key(|t| (t.0, t.1.map_or(0, |p| p as u8 + 1)));
+        let mut all: Vec<Target> = self.elements.keys().copied().collect();
+        for (i, s) in map.styles.iter().enumerate() {
+            if s.as_ref().is_some_and(has) {
+                all.push((NodeId(i as u32), None));
+            }
+        }
+        let pseudos = [
+            (&map.before, PseudoElement::Before),
+            (&map.after, PseudoElement::After),
+        ];
+        for (styles, which) in pseudos {
+            for (n, s) in styles {
+                if has(s) {
+                    all.push((*n, Some(which)));
+                }
+            }
+        }
+        in_order(&mut all);
         all
     }
 
@@ -744,12 +763,8 @@ impl Motion {
         let due = clock >= self.last_frame + interval;
         let mut moving = false;
         let mut targets: Vec<Target> = self.elements.keys().copied().collect();
-        for s in &self.scripted {
-            if !self.elements.contains_key(&s.target) && !targets.contains(&s.target) {
-                targets.push(s.target);
-            }
-        }
-        targets.sort_by_key(|t| (t.0, t.1.map_or(0, |p| p as u8 + 1)));
+        targets.extend(self.scripted.iter().map(|s| s.target));
+        in_order(&mut targets);
         for t in targets {
             if style_of(map, t).is_none() {
                 // gone or not rendered: its CSS animations end, those of

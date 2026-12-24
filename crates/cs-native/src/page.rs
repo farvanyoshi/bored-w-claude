@@ -1620,7 +1620,8 @@ impl Page {
             }
             // nothing shows through an element that is fully transparent
             let clear = |n: NodeId| styles.get(n).is_some_and(|s| s.opacity <= 0.0);
-            if (!props.contains(&Prop::Opacity) && clear(t.0)) || doc.flat_ancestors(t.0).any(clear) {
+            if (!props.contains(&Prop::Opacity) && clear(t.0)) || doc.flat_ancestors(t.0).any(clear)
+            {
                 return false;
             }
             let Some(f) = geometry.first_box(layout, t.0) else {

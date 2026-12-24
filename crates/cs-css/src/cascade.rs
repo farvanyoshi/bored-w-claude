@@ -2447,11 +2447,7 @@ impl Compiled {
 
     /// The keyframe declarations the element's animations come to rest at
     /// (nothing plays yet). Between two keyframes, the earlier one counts.
-    fn resting_frames(
-        &self,
-        style: &ComputedStyle,
-        trees: Trees,
-    ) -> Vec<Arc<Vec<Declaration>>> {
+    fn resting_frames(&self, style: &ComputedStyle, trees: Trees) -> Vec<Arc<Vec<Declaration>>> {
         let mut out = Vec::new();
         let mut all = trees.iter().flatten().copied().chain([self]);
         let none = all.all(|c| c.keyframes.is_empty());
@@ -2459,7 +2455,10 @@ impl Compiled {
             return out;
         }
         for a in style.motion().animations() {
-            let k = a.name.as_deref().and_then(|n| self.find_keyframes(trees, n));
+            let k = a
+                .name
+                .as_deref()
+                .and_then(|n| self.find_keyframes(trees, n));
             let (Some(k), Some(p)) = (k, a.resting_progress()) else {
                 continue;
             };

@@ -289,6 +289,8 @@ pub fn props_of(name: &str) -> &'static [Prop] {
     }
 }
 
+// not inlined: it is used all over, and the program's size has a budget
+#[inline(never)]
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     let v = a + (b - a) * t;
     if v.is_finite() {

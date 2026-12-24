@@ -47,16 +47,10 @@ fn is_timing(name: &str) -> bool {
 impl Frames {
     /// From (offset, declarations, easing) in any order; keyframes with the
     /// same offset merge, the later declarations winning.
-    pub fn new<'a>(
-        frames: impl IntoIterator<Item = (f32, &'a [Declaration], Option<Easing>)>,
-    ) -> Frames {
-        let mut all: Vec<_> = frames
-            .into_iter()
-            .filter(|f| (0.0..=1.0).contains(&f.0))
-            .take(MAX_FRAMES)
-            .collect();
-        all.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut out: Vec<Keyframe> = Vec::with_capacity(all.len());
+    pub fn new(mut all: Vec<(f32, &[Declaration], Option<Easing>)>) -> Frames {
+        let mut out: Vec<Keyframe> = Vec::new();
+        all.retain(|f| (0.0..=1.0).contains(&f.0));
+        all.truncate(MAX_FRAMES);
         for (offset, decls, easing) in all {
             let mut easing = easing;
             for d in decls {
@@ -65,17 +59,22 @@ impl Frames {
                 }
             }
             let decls = decls.iter().filter(|d| !is_timing(&d.name)).cloned();
-            match out.last_mut() {
-                Some(last) if last.offset == offset => {
-                    last.decls.extend(decls);
-                    last.easing = easing.or(last.easing.take());
+            // put in place rather than sorted afterwards, which is more code
+            let at = out.partition_point(|k| k.offset < offset);
+            match out.get_mut(at) {
+                Some(k) if k.offset == offset => {
+                    k.decls.extend(decls);
+                    k.easing = easing.or(k.easing.take());
                 }
-                _ => out.push(Keyframe {
-                    offset,
-                    decls: decls.collect(),
-                    easing,
-                    props: Vec::new(),
-                }),
+                _ => {
+                    let frame = Keyframe {
+                        offset,
+                        decls: decls.collect(),
+                        easing,
+                        props: Vec::new(),
+                    };
+                    out.insert(at, frame);
+                }
             }
         }
         let mut props = Vec::new();
@@ -95,7 +94,8 @@ impl Frames {
     }
 
     fn from_rule(k: &Keyframes) -> Frames {
-        Frames::new(k.frames.iter().map(|(o, d)| (*o, d.as_slice(), None)))
+        let frames = k.frames.iter().map(|(o, d)| (*o, d.as_slice(), None));
+        Frames::new(frames.collect())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -169,9 +169,8 @@ pub(super) struct Playback {
     pub(super) targets: HashMap<Target, Arc<ComputedStyle>>,
     /// Elements whose effects changed since the last pass.
     pub(super) touched: HashSet<NodeId>,
-    /// Keyframes made from the rules when first asked for, by the rule's
-    /// address (which the `Arc` keeps its own).
-    pub(super) frames: HashMap<usize, (Arc<Keyframes>, Arc<Frames>)>,
+    /// Keyframes made from the rules when first asked for.
+    pub(super) frames: Vec<(Arc<Keyframes>, Arc<Frames>)>,
 }
 
 impl Playback {
@@ -234,16 +233,16 @@ impl Cascade {
         let (_, compiled) = self.compiled.as_ref()?;
         let trees = self.shadows.keyframe_trees(doc, el);
         let k = compiled.find_keyframes(trees, name)?;
-        let key = Arc::as_ptr(k) as usize;
-        if let Some((_, f)) = self.play.frames.get(&key) {
+        let made = self.play.frames.iter().find(|(r, _)| Arc::ptr_eq(r, k));
+        if let Some((_, f)) = made {
             return Some(f.clone());
         }
         // forget those of sheets that are gone
         if self.play.frames.len() >= 64 {
-            self.play.frames.retain(|_, (k, _)| Arc::strong_count(k) > 1);
+            self.play.frames.retain(|(k, _)| Arc::strong_count(k) > 1);
         }
         let f = Arc::new(Frames::from_rule(k));
-        self.play.frames.insert(key, (k.clone(), f.clone()));
+        self.play.frames.push((k.clone(), f.clone()));
         Some(f)
     }
 }
@@ -297,19 +296,17 @@ impl Compiled {
             decls: impl Iterator<Item = &'a Declaration>,
         ) -> Vec<Hit<'a>> {
             let at = hits.partition_point(|h| h.rank <= rank::ANIMATION);
-            let mut all = hits.to_vec();
-            all.splice(
-                at..at,
-                decls.map(|decl| Hit {
-                    rank: rank::ANIMATION,
-                    context: 0,
-                    layer: 0,
-                    specificity: (0, 0, 0),
-                    proximity: 0,
-                    order: 0,
-                    decl,
-                }),
-            );
+            let mut all = hits[..at].to_vec();
+            all.extend(decls.map(|decl| Hit {
+                rank: rank::ANIMATION,
+                context: 0,
+                layer: 0,
+                specificity: (0, 0, 0),
+                proximity: 0,
+                order: 0,
+                decl,
+            }));
+            all.extend_from_slice(&hits[at..]);
             all
         }
         // Discrete values come from the nearer of the two keyframes around
