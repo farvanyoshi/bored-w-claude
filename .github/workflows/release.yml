@@ -45,8 +45,14 @@ jobs:
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - name: Toolchain (pinned in rust-toolchain.toml)
         run: (rustup show active-toolchain || rustup toolchain install) && rustc --version
+      # Settings that make the program smaller but the build slow, so not in
+      # Cargo.toml: whole-program optimisation and, where Rust brings its own
+      # linker, one copy of equal functions.
       - name: Build
         run: cargo build --release --locked -p cellsurf --target ${{ matrix.target }}
+        env:
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -Clink-arg=-Wl,--icf=all
       - run: tools/package.sh ${{ matrix.target }} dist
       - run: tools/test-install.sh dist
       - uses: actions/upload-artifact@v4

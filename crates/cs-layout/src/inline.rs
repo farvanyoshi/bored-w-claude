@@ -16,7 +16,7 @@ use cs_css::style::{
 use cs_css::ComputedStyle;
 use cs_dom::NodeId;
 use cs_font::linebreak::{Breaker, Rules, Strictness, Words};
-use cs_font::{ShapedGlyph, ShapedRun};
+use cs_font::{OtherFont, ShapedGlyph, ShapedRun};
 
 use crate::block::{self, shift, Constraints, ContentOut, Floats, Laid, WidthMode};
 use crate::boxes::{BlockKind, BoxKind, LBox};
@@ -489,6 +489,12 @@ fn wraps(b: &LBox) -> bool {
     b.style.white_space.wraps()
 }
 
+/// May a word too long for its line be split? Never where lines don't wrap,
+/// whatever `overflow-wrap` and `word-break` say.
+fn may_split(s: &ComputedStyle) -> bool {
+    s.white_space.wraps() && s.breaking.breaks_words()
+}
+
 /// (min-content, max-content) width of an inline formatting context.
 pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
     let items = collect(ctx, b);
@@ -527,7 +533,7 @@ pub(crate) fn intrinsic<'a>(ctx: &Ctx<'a>, b: &'a LBox) -> (f32, f32) {
                     line_trail = seg_trail.max(0.0);
                     seg += w;
                     line += w;
-                    if t.b.style.breaking.shrinks() {
+                    if may_split(&t.b.style) && t.b.style.breaking.shrinks() {
                         let hi = t.run.glyphs.partition_point(|g| g.cluster < bp);
                         let lo = t.run.glyphs.partition_point(|g| g.cluster < pos);
                         let widest = t.run.glyphs[lo..hi].iter().map(|g| g.advance);
@@ -731,7 +737,9 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
     }
 
     fn seg_breakable(&self) -> bool {
-        self.seg.iter().any(|p| matches!(p.kind, PieceKind::Text { item, .. } if self.text(item).b.style.breaking.breaks_words()))
+        self.seg.iter().any(|p| {
+            matches!(p.kind, PieceKind::Text { item, .. } if may_split(&self.text(item).b.style))
+        })
     }
 
     fn text(&self, item: usize) -> &TextItem<'a> {
@@ -1255,6 +1263,13 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
                     shifts[k] = ps;
                     top = top.min(ps - fi.m.ascent - h);
                     bottom = bottom.max(ps + l - fi.m.ascent - h);
+                    if t.b.style.line_height == LineHeight::Normal {
+                        let used = |o: &&OtherFont| o.range.start < b && a < o.range.end;
+                        for o in t.run.others.iter().filter(used) {
+                            top = top.min(ps - o.above);
+                            bottom = bottom.max(ps + o.below);
+                        }
+                    }
                 }
                 PieceKind::Atomic { item } => {
                     let b = self.box_of(item);
@@ -1534,6 +1549,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
             glyphs,
             width: p.w,
             rtl: t.run.rtl,
+            others: Vec::new(),
         };
         run.mirror();
         let fi = &t.font;
@@ -1560,6 +1576,7 @@ impl<'c, 'a, 'f> Lines<'c, 'a, 'f> {
 
 /// Lay out the inline content of `b` in a content box `cw` wide whose
 /// origin is at (`bx`, `by`) in the BFC.
+#[inline(never)]
 pub(crate) fn layout<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,

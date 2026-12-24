@@ -31,7 +31,7 @@ use crate::block::{
 };
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::Rect;
-use crate::{intrinsic, Ctx};
+use crate::{intrinsic, AbsAmong, Ctx};
 
 /// Lines are clamped to `[LO, HI]` (0 is the first explicit line), which
 /// bounds the implicit grid and the occupancy map.
@@ -1626,6 +1626,7 @@ fn final_constraints(
 /// Lay out a grid container's content box, `cw` wide (and `ch` tall when
 /// definite). The steps are functions of their own to keep small what stays
 /// on the stack while the items are laid out.
+#[inline(never)]
 pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> ContentOut {
     let (mut g, xs) = size_columns(ctx, b, cw, ch);
     let (mut laid, mut placed) = measure_items(ctx, &b.style, &g, &xs);
@@ -1722,15 +1723,20 @@ fn place_down<'a>(
         empty: true,
         ..Default::default()
     };
+    let mut abs = AbsAmong::default();
     for c in &b.children {
-        if c.is_abs() {
+        if !c.is_abs() {
+            if !matches!(c.kind, BoxKind::Text(..) | BoxKind::LineBreak) {
+                abs.item(c.style.order);
+            }
+        } else {
             // Missing: aligning them, but for a last baseline that nothing
             // shares, which is at the end.
             let own = self_align(b.style.justify_items, c.style.justify_self);
             let right = b.style.rtl && own != Align::LastBaseline;
             let x = if right { cw } else { 0.0 };
             let cb = ctx.nearest_positioned();
-            out.children.push(ctx.defer_abs(c, cb, (x, 0.0), right));
+            abs.positioned(ctx.defer_abs(c, cb, (x, 0.0), right));
         }
     }
     let gap = b.style.row_gap.resolve(ch.unwrap_or(0.0)).max(0.0);
@@ -1770,6 +1776,7 @@ fn place_down<'a>(
         out.children.push(f);
         out.empty = false;
     }
+    abs.merge_into(&mut out.children);
     out.height = ch.unwrap_or(rows_total);
     out.first_baseline = first_baseline.map(|v| v.2);
     out.last_baseline = out.first_baseline;

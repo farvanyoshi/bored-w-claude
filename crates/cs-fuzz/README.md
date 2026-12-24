@@ -29,6 +29,7 @@ findings as a regression corpus.
 | `encode` | pictures and sound encoded, written to WebM and decoded again; every picture is the one the encoder expects |
 | `inflate` | zlib, raw deflate, gzip and Brotli streams |
 | `font` | TrueType/OpenType/CFF/WOFF parsing, instances, outlines, shaping and colour glyphs (system fonts and `tests/golden/fonts` as seeds) |
+| `shape` | text of any script and direction: line breaks, runs, shaping in `tests/golden/fonts`, text for terminals; every glyph has its place in the text, in order |
 | `url` | URL parser; serializing parses back to itself |
 | `cookie` | Set-Cookie into the jar; no control characters come out |
 | `http` | HTTP/1.1 responses from a local server: framing, encodings |
@@ -39,6 +40,7 @@ findings as a regression corpus.
 | `text` | Content-Disposition, Content-Type, caching, HSTS and sign-in headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files |
 | `zstd` | Zstandard streams, within the limit |
 | `screen` | page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through |
+| `form` | form fields: values, limits, steps and validity of every input type; cleaning a value twice is cleaning it once, and dates and numbers read back as written |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs
 (`layout` 2, `h2` 2, `ws` 2, `js-gc` 3, `svg` 3, `page` 1, `policy` 1, `http` 3, `font` and

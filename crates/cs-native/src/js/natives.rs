@@ -152,7 +152,7 @@ fn wrap_opt(vm: &mut Vm, id: Option<NodeId>) -> Value {
     }
 }
 
-fn wrap_all(vm: &mut Vm, ids: Vec<NodeId>) -> Value {
+pub(super) fn wrap_all(vm: &mut Vm, ids: Vec<NodeId>) -> Value {
     let v: Vec<Value> = ids.into_iter().map(|n| wrap(vm, n)).collect();
     Value::Obj(vm.new_array(v))
 }
@@ -637,6 +637,7 @@ fn n_attr(vm: &mut Vm, c: &Call) -> JsResult {
 /// What elements do when a script sets or removes an attribute.
 fn attr_changed(vm: &mut Vm, n: NodeId, name: &str) {
     super::canvas::attr_changed(vm, n, name);
+    custom::form_attribute(vm, n, name);
     page_mut(vm).media_attr_changed(n, name);
     if matches!(name, "src" | "srcset" | "crossorigin") {
         page_mut(vm).image_source_set(n);
@@ -1304,19 +1305,12 @@ fn n_controls(vm: &mut Vm, c: &Call) -> JsResult {
         _ => Some(arg_str(vm, c, 1)?),
     };
     let d = doc(vm);
-    let root = d.ancestors(form).last().unwrap_or(form);
-    let listed = |n: NodeId| match d.tag(n) {
-        Some("input") => !(d.attr(n, "type")).is_some_and(|t| t.eq_ignore_ascii_case("image")),
-        Some("button" | "fieldset" | "object" | "output" | "select" | "textarea") => true,
-        _ => false,
-    };
-    let named = |n: NodeId| match name.as_deref() {
-        Some(k) => !k.is_empty() && ["id", "name"].iter().any(|a| d.attr(n, a) == Some(k)),
+    let named = |n: &NodeId| match name.as_deref() {
+        Some(k) => !k.is_empty() && ["id", "name"].iter().any(|a| d.attr(*n, a) == Some(k)),
         None => true,
     };
-    let found = (d.descendants(root))
-        .filter(|&n| listed(n) && named(n) && page::form_owner(d, n) == Some(form))
-        .collect();
+    let mut found = d.form_controls(form, false);
+    found.retain(named);
     Ok(wrap_all(vm, found))
 }
 
@@ -1486,91 +1480,6 @@ fn n_data_keys(vm: &mut Vm, c: &Call) -> JsResult {
         None => Vec::new(),
     };
     Ok(Value::Obj(vm.new_array(keys)))
-}
-
-// ------------------------------------------------------------ forms
-
-fn n_value(vm: &mut Vm, c: &Call) -> JsResult {
-    let n = arg_node(vm, c, 0)?;
-    Ok(s(&page::value_of(doc(vm), n)))
-}
-
-fn n_set_value(vm: &mut Vm, c: &Call) -> JsResult {
-    let n = arg_node(vm, c, 0)?;
-    let v = if c.arg(1).is_nullish() {
-        String::new()
-    } else {
-        arg_str(vm, c, 1)?
-    };
-    let p = page_mut(vm);
-    if p.doc.is(n, "select") {
-        let opts: Vec<NodeId> = p
-            .doc
-            .descendants(n)
-            .filter(|&o| p.doc.is(o, "option"))
-            .collect();
-        let idx = opts.iter().position(|&o| page::value_of(&p.doc, o) == v);
-        p.doc
-            .values
-            .insert(n, idx.map(|i| i.to_string()).unwrap_or_else(|| "-1".into()));
-    } else {
-        let v = if p.doc.is(n, "input") {
-            page::sanitize_input(&p.doc, n, &v)
-        } else {
-            v
-        };
-        crate::fields::value_set(p, n, &v);
-        p.doc.values.insert(n, v);
-    }
-    p.lay_out_again(n);
-    p.paint_dirty = true;
-    Ok(Value::Undefined)
-}
-
-fn n_checked(vm: &mut Vm, c: &Call) -> JsResult {
-    let n = arg_node(vm, c, 0)?;
-    Ok(Value::Bool(page::checked_of(doc(vm), n)))
-}
-
-fn n_set_checked(vm: &mut Vm, c: &Call) -> JsResult {
-    let n = arg_node(vm, c, 0)?;
-    let on = truthy(&c.arg(1));
-    let p = page_mut(vm);
-    if on
-        && p.doc
-            .attr(n, "type")
-            .map(|t| t.eq_ignore_ascii_case("radio"))
-            .unwrap_or(false)
-    {
-        for r in page::radio_group(&p.doc, n) {
-            p.doc.checked.insert(r, false);
-        }
-    }
-    p.doc.checked.insert(n, on);
-    p.style_dirty = true;
-    p.layout_dirty = true;
-    Ok(Value::Undefined)
-}
-
-fn n_sel_index(vm: &mut Vm, c: &Call) -> JsResult {
-    let n = arg_node(vm, c, 0)?;
-    Ok(Value::Num(page::selected_index(doc(vm), n) as f64))
-}
-
-fn n_set_sel_index(vm: &mut Vm, c: &Call) -> JsResult {
-    let n = arg_node(vm, c, 0)?;
-    let i = arg_num(vm, c, 1)?;
-    let p = page_mut(vm);
-    p.doc.values.insert(
-        n,
-        if i >= 0.0 {
-            (i as i64).to_string()
-        } else {
-            "-1".into()
-        },
-    );
-    p.lay_out_again(n);
-    Ok(Value::Undefined)
 }
 
 // ------------------------------------------------------------ layout
@@ -2358,7 +2267,7 @@ fn n_submit(vm: &mut Vm, c: &Call) -> JsResult {
 fn n_reset(vm: &mut Vm, c: &Call) -> JsResult {
     let form = arg_node(vm, c, 0)?;
     let p = page_mut(vm);
-    page::reset_form(&mut p.doc, form);
+    p.doc.reset_form(form);
     p.style_dirty = true;
     p.layout_dirty = true;
     p.paint_dirty = true;
@@ -2567,12 +2476,33 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("byTag", 2, n_by_tag),
         ("byClass", 2, n_by_class),
         ("byName", 1, n_by_name),
-        ("value", 1, n_value),
-        ("setValue", 2, n_set_value),
-        ("checked", 1, n_checked),
-        ("setChecked", 2, n_set_checked),
-        ("selIndex", 1, n_sel_index),
-        ("setSelIndex", 2, n_set_sel_index),
+        ("value", 1, super::forms::n_value),
+        ("setValue", 2, super::forms::n_set_value),
+        ("checked", 1, super::forms::n_checked),
+        ("setChecked", 2, super::forms::n_set_checked),
+        ("disabled", 1, super::forms::n_disabled),
+        ("optionSelected", 1, super::forms::n_option_selected),
+        ("setOptionSelected", 2, super::forms::n_set_option_selected),
+        ("selectedOptions", 1, super::forms::n_selected_options),
+        ("validity", 1, super::forms::n_validity),
+        ("willValidate", 1, super::forms::n_will_validate),
+        ("validationMessage", 1, super::forms::n_validation_message),
+        ("setCustomValidity", 2, super::forms::n_set_custom_validity),
+        ("invalidControls", 1, super::forms::n_invalid_controls),
+        ("touchForm", 1, super::forms::n_touch_form),
+        ("reportInvalid", 1, super::forms::n_report_invalid),
+        ("formAssociate", 1, super::forms::n_form_associate),
+        ("setFormValue", 2, super::forms::n_set_form_value),
+        (
+            "setInternalValidity",
+            3,
+            super::forms::n_set_internal_validity,
+        ),
+        ("valueAsNumber", 1, super::forms::n_value_as_number),
+        ("fromNumber", 2, super::forms::n_from_number),
+        ("stepped", 2, super::forms::n_stepped),
+        ("selIndex", 1, super::forms::n_sel_index),
+        ("setSelIndex", 2, super::forms::n_set_sel_index),
         ("ceInit", 1, custom::n_init),
         ("ceDefine", 3, custom::n_define),
         ("ceUpgrade", 1, custom::n_upgrade),

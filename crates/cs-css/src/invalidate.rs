@@ -51,6 +51,9 @@ pub(crate) struct Features {
     has_any: Vec<usize>,
     /// Those that see a class, id, attribute or `:pseudo-class`.
     has_names: HashMap<u32, Vec<usize>>,
+    /// Selectors see what form controls hold (`:invalid`), so a change of
+    /// that is a change of styles.
+    pub state: bool,
     /// What a `:has()` sees can be outside of its element (and the
     /// siblings): `:has(:not(.a .b))`.
     has_far: bool,
@@ -117,6 +120,19 @@ impl Features {
             self.reaches('[', &a.name, reach);
         }
         for p in &c.pseudos {
+            if matches!(
+                p,
+                PseudoClass::Valid
+                    | PseudoClass::Invalid
+                    | PseudoClass::UserValid
+                    | PseudoClass::UserInvalid
+                    | PseudoClass::InRange
+                    | PseudoClass::OutOfRange
+                    | PseudoClass::PlaceholderShown
+            ) {
+                self.state = true;
+                self.reaches('[', cs_dom::forms::STATE, reach);
+            }
             let attrs: &[&str] = match p {
                 PseudoClass::Not(l) | PseudoClass::Is(l) | PseudoClass::Where(l) => {
                     self.has_far |= reach & HAS != 0 && l.iter().any(|s| s.parts.len() > 1);
@@ -169,7 +185,31 @@ impl Features {
                 }
                 PseudoClass::Link => &["href"],
                 PseudoClass::Checked => &["checked", "selected"],
-                PseudoClass::Disabled | PseudoClass::Enabled => &["disabled"],
+                // (a field set's reaches what is in it)
+                PseudoClass::Disabled | PseudoClass::Enabled => {
+                    self.reaches('[', "disabled", reach | DESCENDANTS);
+                    &[]
+                }
+                PseudoClass::Valid
+                | PseudoClass::Invalid
+                | PseudoClass::UserValid
+                | PseudoClass::UserInvalid
+                | PseudoClass::InRange
+                | PseudoClass::OutOfRange => &[
+                    "disabled",
+                    "max",
+                    "maxlength",
+                    "min",
+                    "minlength",
+                    "multiple",
+                    "pattern",
+                    "readonly",
+                    "required",
+                    "step",
+                    "type",
+                    "value",
+                ],
+                PseudoClass::Default => &["checked", "selected", "type"],
                 PseudoClass::Required | PseudoClass::Optional => &["required"],
                 PseudoClass::ReadOnly | PseudoClass::ReadWrite => &["readonly"],
                 PseudoClass::PlaceholderShown => &["placeholder", "value"],

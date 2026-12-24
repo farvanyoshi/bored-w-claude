@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::breaking::Breaking;
 use crate::columns::{self, ColumnStyle, COLUMNS_INITIAL};
 use crate::direction::UnicodeBidi;
-use crate::effects::{self, BlendMode, ClipShape, Filter, Motion};
+use crate::effects::{self, BlendMode, ClipShape, Filter, Motion, Shape};
 use crate::grid::{self, GridStyle, GRID_INITIAL};
 use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
@@ -462,6 +462,25 @@ pub enum BgSize {
     Explicit(LpAuto, LpAuto),
 }
 
+/// Where an image mask is drawn: `mask-repeat`, `mask-position` and
+/// `mask-size`, over the border box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskGeometry {
+    pub repeat: BgRepeat,
+    pub position: (Lp, Lp),
+    pub size: BgSize,
+}
+
+impl Default for MaskGeometry {
+    fn default() -> Self {
+        MaskGeometry {
+            repeat: BgRepeat::Repeat,
+            position: (Lp::ZERO, Lp::ZERO),
+            size: BgSize::Auto,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentItem {
     Text(String),
@@ -654,8 +673,11 @@ pub struct ComputedStyle {
     /// Has a CSS mask that is not rendered (images; the masked background
     /// is skipped, so icon sprites don't paint as solid boxes).
     pub has_mask: bool,
-    /// `mask-image` with one gradient layer, over the border box.
+    /// `mask-image` with one layer, a gradient or an image, over the
+    /// border box.
     pub mask_image: Option<Arc<BgImage>>,
+    /// `None` when the `mask-*` properties have their initial values.
+    pub mask_geometry: Option<Arc<MaskGeometry>>,
     /// `mix-blend-mode`, the first `background-blend-mode` and
     /// `isolation: isolate` (none inherited).
     pub mix_blend_mode: BlendMode,
@@ -731,6 +753,8 @@ pub struct ComputedStyle {
     pub clip_path: Option<Arc<str>>,
     /// `clip-path` with a basic shape or a reference box.
     pub clip_shape: Option<Arc<ClipShape>>,
+    /// `clip: rect()`; see [`ComputedStyle::shape`].
+    pub clip_rect: Option<Arc<ClipShape>>,
     /// `filter` and `backdrop-filter` (empty: `none`).
     pub filter: Arc<Vec<Filter>>,
     pub backdrop_filter: Arc<Vec<Filter>>,
@@ -834,6 +858,7 @@ impl Default for ComputedStyle {
             appearance: false,
             has_mask: false,
             mask_image: None,
+            mask_geometry: None,
             mix_blend_mode: BlendMode::default(),
             background_blend_mode: BlendMode::default(),
             isolate: false,
@@ -886,6 +911,7 @@ impl Default for ComputedStyle {
             stop_opacity: 1.0,
             clip_path: None,
             clip_shape: None,
+            clip_rect: None,
             filter: Arc::new(Vec::new()),
             backdrop_filter: Arc::new(Vec::new()),
             motion: None,
@@ -1460,6 +1486,71 @@ fn parse_conic_gradient(f: &str, args: &[Cv], u: &UnitCtx) -> Option<ConicGradie
     })
 }
 
+fn repeat_of(k: Option<&str>) -> Option<BgRepeat> {
+    match k {
+        Some("repeat" | "round" | "space") => Some(BgRepeat::Repeat),
+        Some("repeat-x") => Some(BgRepeat::RepeatX),
+        Some("repeat-y") => Some(BgRepeat::RepeatY),
+        Some("no-repeat") => Some(BgRepeat::NoRepeat),
+        _ => None,
+    }
+}
+
+/// A `background-size` or `mask-size` value.
+fn size_of(items: &[&Cv], u: &UnitCtx) -> Option<BgSize> {
+    let first = *items.first()?;
+    match kw(first).as_deref() {
+        Some("cover") => Some(BgSize::Cover),
+        Some("contain") => Some(BgSize::Contain),
+        _ => {
+            let a = parse_lp_auto_nonneg(first, u);
+            let b = match items.get(1) {
+                Some(c) => parse_lp_auto_nonneg(c, u),
+                None => Some(LpAuto::Auto),
+            };
+            match (a, b) {
+                (Some(LpAuto::Auto), Some(LpAuto::Auto)) => Some(BgSize::Auto),
+                (Some(a), Some(b)) => Some(BgSize::Explicit(a, b)),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Repeat, position and `/ size` of a one-layer `mask` shorthand.
+fn mask_shorthand(items: &[&Cv], u: &UnitCtx) -> MaskGeometry {
+    let mut g = MaskGeometry::default();
+    let slash = items
+        .iter()
+        .position(|c| matches!(c, Cv::Tok(Token::Delim('/'))));
+    let mut position: Vec<&Cv> = Vec::new();
+    for (i, &c) in items.iter().enumerate() {
+        if let Some(r) = repeat_of(kw(c).as_deref()) {
+            g.repeat = r;
+        } else if slash.is_some_and(|s| i > s) {
+            continue;
+        } else if matches!(
+            kw(c).as_deref(),
+            Some("left" | "right" | "top" | "bottom" | "center")
+        ) || parse_lp(c, u).is_some()
+        {
+            position.push(c);
+        }
+    }
+    if let Some(p) = bg_position(&position, u) {
+        g.position = p;
+    }
+    if let Some(s) = slash {
+        // one or two values follow the slash
+        let after = &items[s + 1..];
+        let size = size_of(&after[..after.len().min(2)], u).or_else(|| size_of(&after[..1], u));
+        if let Some(size) = size {
+            g.size = size;
+        }
+    }
+    g
+}
+
 fn bg_image(cv: &Cv, u: &UnitCtx) -> Option<BgImage> {
     match cv {
         Cv::Tok(Token::Url(u)) => Some(BgImage::Url(u.clone())),
@@ -1619,6 +1710,37 @@ fn align_side(end: bool, rtl: bool) -> TextAlign {
 }
 
 impl ComputedStyle {
+    fn mask_geometry_mut(&mut self) -> &mut MaskGeometry {
+        Arc::make_mut(self.mask_geometry.get_or_insert_with(Default::default))
+    }
+
+    /// What the box is clipped to: `clip-path`'s shape, else `clip`, which
+    /// only boxes out of flow have.
+    pub fn shape(&self) -> Option<&Arc<ClipShape>> {
+        self.clip_shape.as_ref().or_else(|| self.legacy_clip())
+    }
+
+    fn legacy_clip(&self) -> Option<&Arc<ClipShape>> {
+        let out = matches!(self.position, Position::Absolute | Position::Fixed);
+        self.clip_rect.as_ref().filter(|_| out)
+    }
+
+    /// Does `clip` cut off the point `(x, y)` of a border box `w`×`h`?
+    pub fn clipped_away(&self, (x, y): (f32, f32), (w, h): (f32, f32)) -> bool {
+        match self.legacy_clip().and_then(|c| c.shape.as_ref()) {
+            Some(Shape::Inset {
+                inset: [t, r, b, l],
+                ..
+            }) => {
+                x < l.resolve(w)
+                    || x >= w - r.resolve(w)
+                    || y < t.resolve(h)
+                    || y >= h - b.resolve(h)
+            }
+            _ => false,
+        }
+    }
+
     /// Initial values with the inherited properties copied from `parent`.
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
@@ -2039,6 +2161,7 @@ impl ComputedStyle {
                 self.clip_path = src.clip_path.clone();
                 self.clip_shape = src.clip_shape.clone();
             }
+            "clip" => self.clip_rect = src.clip_rect.clone(),
             "mask-type" => self.mask_type_alpha = src.mask_type_alpha,
             "marker-start" => self.marker_start = src.marker_start.clone(),
             "marker-mid" => self.marker_mid = src.marker_mid.clone(),
@@ -2066,9 +2189,24 @@ impl ComputedStyle {
             "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" => {
                 self.has_mask = src.has_mask;
                 self.mask_image = src.mask_image.clone();
+                if name == "mask" || name == "-webkit-mask" {
+                    self.mask_geometry = src.mask_geometry.clone();
+                }
                 if name == "mask" {
                     self.mask = src.mask.clone();
                 }
+            }
+            "mask-repeat" | "-webkit-mask-repeat" => {
+                let v = src.mask_geometry.as_deref().cloned().unwrap_or_default();
+                self.mask_geometry_mut().repeat = v.repeat;
+            }
+            "mask-position" | "-webkit-mask-position" => {
+                let v = src.mask_geometry.as_deref().cloned().unwrap_or_default();
+                self.mask_geometry_mut().position = v.position;
+            }
+            "mask-size" | "-webkit-mask-size" => {
+                let v = src.mask_geometry.as_deref().cloned().unwrap_or_default();
+                self.mask_geometry_mut().size = v.size;
             }
             "overflow" => {
                 self.overflow_x = src.overflow_x;
@@ -2697,14 +2835,7 @@ impl ComputedStyle {
             })),
             "background-color" => set!(parse_color(first).map(|c| self.background_color = c)),
             "background-image" => set!(bg_image(first, u).map(|b| self.background_image = b)),
-            "background-repeat" => set!(match k0 {
-                Some("repeat") | Some("round") | Some("space") =>
-                    Some(self.background_repeat = BgRepeat::Repeat),
-                Some("repeat-x") => Some(self.background_repeat = BgRepeat::RepeatX),
-                Some("repeat-y") => Some(self.background_repeat = BgRepeat::RepeatY),
-                Some("no-repeat") => Some(self.background_repeat = BgRepeat::NoRepeat),
-                _ => None,
-            }),
+            "background-repeat" => set!(repeat_of(k0).map(|r| self.background_repeat = r)),
             "background-clip" | "-webkit-background-clip" => set!(match k0 {
                 Some("border-box") => Some(self.background_clip = BgBox::Border),
                 Some("padding-box") => Some(self.background_clip = BgBox::Padding),
@@ -2720,25 +2851,7 @@ impl ComputedStyle {
             "background-position" => {
                 set!(bg_position(&items, u).map(|p| self.background_position = p))
             }
-            "background-size" => {
-                let v = match k0 {
-                    Some("cover") => Some(BgSize::Cover),
-                    Some("contain") => Some(BgSize::Contain),
-                    _ => {
-                        let a = parse_lp_auto_nonneg(first, u);
-                        let b = match items.get(1) {
-                            Some(c) => parse_lp_auto_nonneg(c, u),
-                            None => Some(LpAuto::Auto),
-                        };
-                        match (a, b) {
-                            (Some(LpAuto::Auto), Some(LpAuto::Auto)) => Some(BgSize::Auto),
-                            (Some(a), Some(b)) => Some(BgSize::Explicit(a, b)),
-                            _ => None,
-                        }
-                    }
-                };
-                set!(v.map(|v| self.background_size = v))
-            }
+            "background-size" => set!(size_of(&items, u).map(|v| self.background_size = v)),
             "background" => {
                 let layers = split_commas(value);
                 let mut color = CColor::Rgba(Color::TRANSPARENT);
@@ -3092,18 +3205,25 @@ impl ComputedStyle {
             | "-webkit-mask-box-image" => {
                 self.has_mask = k0 != Some("none");
                 self.mask_image = None;
-                // one gradient layer is drawn
+                // one layer is drawn: a gradient or an image
                 if name != "-webkit-mask-box-image" && split_commas(value).len() == 1 {
-                    let gradient = items.iter().find_map(|c| bg_image(c, u)).filter(|i| {
-                        matches!(
-                            i,
-                            BgImage::Linear(_) | BgImage::Radial(_) | BgImage::Conic(_)
-                        )
-                    });
-                    if let Some(g) = gradient {
+                    let image = items
+                        .iter()
+                        .find_map(|c| bg_image(c, u))
+                        .filter(|i| match i {
+                            BgImage::None => false,
+                            // `url(#id)` names an SVG `<mask>`, not an image
+                            BgImage::Url(url) => !url.starts_with('#'),
+                            _ => true,
+                        });
+                    if let Some(image) = image {
                         self.has_mask = false;
-                        self.mask_image = Some(Arc::new(g));
+                        self.mask_image = Some(Arc::new(image));
                     }
+                }
+                if name == "mask" || name == "-webkit-mask" {
+                    let g = mask_shorthand(&items, u);
+                    self.mask_geometry = (g != MaskGeometry::default()).then(|| Arc::new(g));
                 }
                 if name == "mask" {
                     // an SVG `<mask>` reference (other mask layers: none)
@@ -3113,6 +3233,15 @@ impl ComputedStyle {
                     };
                 }
                 true
+            }
+            "mask-repeat" | "-webkit-mask-repeat" => {
+                set!(repeat_of(k0).map(|r| self.mask_geometry_mut().repeat = r))
+            }
+            "mask-position" | "-webkit-mask-position" => {
+                set!(bg_position(&items, u).map(|p| self.mask_geometry_mut().position = p))
+            }
+            "mask-size" | "-webkit-mask-size" => {
+                set!(size_of(&items, u).map(|v| self.mask_geometry_mut().size = v))
             }
             "flex-direction" | "-webkit-flex-direction" => set!(match k0 {
                 Some("row") => Some(FlexDirection::Row),
@@ -3566,6 +3695,12 @@ impl ComputedStyle {
                 self.clip_path = id;
                 self.clip_shape = shape;
             })),
+            "clip" => set!(if k0 == Some("auto") {
+                Some(None)
+            } else {
+                effects::parse_legacy_clip(first, u).map(|s| Some(Arc::new(s)))
+            }
+            .map(|v| self.clip_rect = v)),
             "filter" => {
                 set!(effects::parse_filter(&items, u).map(|f| self.filter = Arc::new(f)))
             }

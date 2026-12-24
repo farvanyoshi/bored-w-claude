@@ -658,6 +658,8 @@ pub(crate) fn layout_box<'a>(
     laid
 }
 
+// Nested boxes recurse through here. What lays out one kind of content is
+// never inlined: the frames of all kinds would add up at every level.
 fn lay_out_box<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
@@ -1201,6 +1203,7 @@ fn marker(
 
 /// Normal flow of block-level children (content-box coordinates).
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 fn layout_blocks<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
@@ -1547,6 +1550,15 @@ fn control_size(ctx: &Ctx, b: &LBox, c: &Control) -> (f32, f32) {
                 }
             }
             (w.ceil() + 12.0, lh)
+        }
+        Control::List { size, .. } => {
+            let mut w = 0.0f32;
+            if let Some(n) = b.node {
+                for o in ctx.doc.options(n) {
+                    w = w.max(ctx.shape(&fi, &ctx.doc.option_text(o)).width);
+                }
+            }
+            (w.ceil() + 12.0, lh * *size as f32)
         }
         Control::TextArea(_) => {
             let cols = attr_count(ctx.doc, b.node, "cols", 20.0);

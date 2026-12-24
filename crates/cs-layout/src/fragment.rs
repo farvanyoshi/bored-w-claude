@@ -67,6 +67,12 @@ pub enum Control {
     Checkbox(bool),
     Radio(bool),
     Select(String),
+    /// A `<select>` shown as a list: the rows in view, with whether each is
+    /// selected, and how many rows tall it is.
+    List {
+        rows: Vec<(String, bool)>,
+        size: usize,
+    },
     TextArea(String),
     /// `<progress>`: the fraction done, or `None` when indeterminate.
     Progress(Option<f32>),
@@ -487,6 +493,11 @@ impl Fragment {
             Xf::M(m) => (px, py) = m.inverse()?.apply(px, py),
         }
         if self.clip && !self.padding_box().contains(px, py) && !self.rect.contains(px, py) {
+            return None;
+        }
+        let at = (px - self.rect.x, py - self.rect.y);
+        let placed = !matches!(self.kind, FragKind::Placeholder(_));
+        if placed && self.style.clipped_away(at, (self.rect.w, self.rect.h)) {
             return None;
         }
         // positioned children paint on top: test them first, then the rest, in reverse order

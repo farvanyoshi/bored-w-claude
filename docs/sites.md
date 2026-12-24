@@ -4,61 +4,90 @@ The list is `tools/sites.tsv`; `tools/sites.py` runs it (see its header for
 what "pass" means). Results depend on the live sites and on the network they
 are loaded from, so rerun before relying on them.
 
-## Run of 2026-12-22
+## Run of 2026-12-24 (main 78d19ce and the fixes below)
 
-Loaded from a cloud datacenter. Chromium on main 7baed74; native rerun after
-IndexedDB was added.
+The native column is a run at 78d19ce with the fixes below; the Chromium
+column is from a run earlier the same day, at ba0c636.
+
+Loaded from a cloud datacenter with 4 cores. "Looks wrong" means the page
+passes the check but a comparison of its screenshot with Chromium's shows a
+fault.
 
 | Site | Native | Chromium |
 |---|---|---|
-| google | bot check | pass |
-| bing | pass, slow (33 s) | pass |
-| duckduckgo | bot check | pass |
+| google | **bot check** | pass |
+| bing | pass; the logo and Rewards badge are missing | pass |
+| duckduckgo | **bot check** | pass |
 | bbc | pass | pass |
-| apnews | bot check | bot check (passed in earlier runs) |
-| npr | pass, slow (30 s) | bot check |
-| cnn | pass | pass |
-| youtube | bot check | bot check |
-| vimeo | bot check | bot check |
-| twitch | pass, thumbnails blank | pass |
-| amazon | pass, slow (47 s) | pass |
-| ebay | bot check | bot check |
-| etsy | bot check | bot check |
+| apnews | pass, looks wrong | **bot check** |
+| npr | pass | **bot check** |
+| cnn | pass; the header links can be missing on a busy machine | pass |
+| youtube | **bot check** | **bot check** |
+| vimeo | **bot check** | **bot check** |
+| twitch | pass | pass |
+| amazon | pass, looks wrong | pass |
+| ebay | **bot check** | **bot check** |
+| etsy | **bot check** | **bot check** |
 | wikipedia | pass | pass |
-| mdn | pass | pass |
+| mdn | pass; search, filter and theme controls are missing | pass |
 | python | pass | pass |
 | rust-book | pass | pass |
 | github | not run | not run |
-| stackoverflow | bot check | pass |
+| stackoverflow | **bot check** | pass |
 | crates | pass | pass |
-| hackernews | pass, titles centred | pass |
+| hackernews | pass | pass |
 | lobsters | pass | pass |
-| reddit | pass, header overlaps | pass |
-| bluesky | **fail** | pass |
+| reddit | pass, looks wrong | pass |
+| bluesky | pass (posts show); the small pictures beside posts are blank | pass |
 | mastodon | pass | pass |
-| **Total pass** | **15** | **18** |
+| **Total pass** | **17** | **18** |
 
 ## Exceptions
 
 - **Bot check:** the site answers with a challenge or an "access denied" page.
   cellsurf sends an honest User-Agent and does not work around these. Some may
   let a home connection through; that has not been tested. Which sites do this
-  varies between runs, the default search (duckduckgo) included.
-- **github** could not be reached from the test machine, so there is no result
-  either way.
+  varies between runs: apnews refused the native engine in earlier runs, and
+  refused Chromium in this one. On Google's and Cloudflare's challenge pages
+  some of the challenge scripts throw errors natively, so a person may not be
+  able to pass them there either; not looked into.
+- **github** could not be reached from the test machine (its network refuses
+  other repositories' pages), so there is no result either way.
 - Video sites are checked for their page only, **not for playback**.
 - Sign-in is not tested.
+
+## Load times, native
+
+Seconds until the page stops changing and the screenshot is taken.
+
+| Site | Time | Note |
+|---|---|---|
+| bing | 7 to 14 | |
+| cnn | 14 | |
+| bbc, apnews | 30 | some are quiet long before; the screenshot waits out its limit |
+| bluesky | 10 to 12 | about 1 run in 3 can lose the posts to the 3 s script limit |
+| amazon | 27 to 30 | style computation |
+| npr | 30 | the screenshot's time limit: the page changes twice a second for ever |
 
 ## What we can fix (native engine)
 
 | Site | Problem |
 |---|---|
-| bluesky | the profile header loads but the posts stay as placeholders: scripts exceed the 3 s budget |
-| hackernews | quirks mode: tables should not inherit `<center>`'s text alignment, and the table itself should be centred |
-| amazon, npr, bing | load time, mostly style computation |
-| twitch | category thumbnails stay blank |
-| reddit | header labels overlap |
-| bbc | the lead image covers part of the "NEWS" heading |
+| apnews | the logo covers the first label of the header's second row |
+| cnn | building the header takes close to the 3 s script limit (style computation) |
+| bing | `content: url()` pictures are not drawn, which is its logo |
+| reddit, mdn | parts built on Shadow DOM are missing or unstyled |
+| bluesky | the small pictures beside posts are blank |
+| amazon, npr, bbc, apnews | load time |
+
+Fixed on 2026-12-24: apnews crashed the script engine ("RefCell already
+borrowed"); icons drawn with CSS image masks (crates, mdn, wikipedia) were
+blank; words were split inside `white-space: nowrap` (apnews); CNN's script was
+stopped before its header links showed (repeated work in `classList` and in
+restyling, and `inert` could not be assigned); Bluesky's avatar was under its
+banner (positioned boxes in flex and grid were painted first); Bing showed
+links meant for screen readers (the old `clip` property). The amazon sidebar
+is on the left since the right-to-left work.
 
 Chromium refuses to run as root; run `tools/sites.py --engine cef` as an
 ordinary user.

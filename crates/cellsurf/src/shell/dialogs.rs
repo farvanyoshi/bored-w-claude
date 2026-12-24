@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use cs_api::{DialogKind, DialogRequest, DialogResponse, Key, KeyInput, Permission, Pick};
+use cs_api::{
+    DialogKind, DialogRequest, DialogResponse, Key, KeyInput, Permission, Pick, ValueKind,
+};
 use cs_term::color::ColorDepth;
 use cs_term::input::Event;
 use cs_term::mouse::{TermButton, TermMouseKind};
@@ -25,6 +27,7 @@ use cs_term::width::str_width;
 
 use super::lineedit::{EditResult, LineEdit};
 use super::overlay::{theme, CellRect, Hit, Line, Overlay};
+use super::pickers::Picking;
 use super::{caret_line, guard, site};
 use crate::session::{Session, SessionEvent};
 
@@ -46,6 +49,8 @@ pub enum Press {
     Field(bool),
     /// A file in the picker's list.
     Entry(usize),
+    /// A line of a form field's picker.
+    Pick(usize),
 }
 
 pub enum Outcome {
@@ -85,6 +90,11 @@ pub struct Dialog {
     password: LineEdit,
     in_password: bool,
     picker: Option<Picker>,
+    /// A form field's: a list, a calendar or a palette.
+    picking: Option<Picking>,
+    /// The column of the box that was clicked last, and where the box is.
+    column: usize,
+    left: u32,
     choice: usize,
     quiet_since: Option<Instant>,
     ready: bool,
@@ -116,6 +126,7 @@ impl Dialog {
             _ => {}
         }
         let inside = Some(site(page)).filter(|s| *s != site(&req.origin));
+        let picking = Picking::new(&req.kind);
         Dialog {
             inside: inside.filter(|_| matches!(req.kind, DialogKind::Permission(_))),
             req,
@@ -124,6 +135,9 @@ impl Dialog {
             password: LineEdit::default(),
             in_password: false,
             picker,
+            picking,
+            column: 0,
+            left: 0,
             choice: 0,
             quiet_since: None,
             ready: false,
@@ -149,7 +163,9 @@ impl Dialog {
 
     /// Is the user talking to this dialog, or still to the page?
     fn listens(&mut self) -> bool {
-        if !self.ready && !self.is_scripts() {
+        // (a form field's picker opens from a click or a key and holds only
+        // what the page can set itself, so it listens at once)
+        if !self.ready && !self.is_scripts() && self.picking.is_none() {
             let now = Instant::now();
             match self.quiet_since {
                 Some(t) if now - t >= QUIET => {}
@@ -173,6 +189,10 @@ impl Dialog {
                 password: self.password.value(),
             }),
             DialogKind::Files(_) => self.pick(),
+            DialogKind::Choose { .. } | DialogKind::Value { .. } => {
+                let answered = self.picking.as_mut().and_then(Picking::accept);
+                answered.map_or(Outcome::Stay, answer)
+            }
             _ => answer(DialogResponse::Accept(None)),
         }
     }
@@ -208,6 +228,9 @@ impl Dialog {
     pub fn key(&mut self, k: &KeyInput) -> Outcome {
         if !self.listens() {
             return Outcome::Stay;
+        }
+        if let Some(p) = self.picking.as_mut() {
+            return p.key(k).map_or(Outcome::Stay, answer);
         }
         let r = match &self.req.kind {
             DialogKind::Prompt { .. } => self.edit.key(k),
@@ -270,6 +293,11 @@ impl Dialog {
             Press::Cancel => return answer(DialogResponse::Cancel),
             Press::Mute => return Outcome::Mute,
             Press::Choice(i) => return self.choose(i),
+            Press::Pick(i) => {
+                let column = self.column;
+                let answered = self.picking.as_mut().and_then(|p| p.click(i, column));
+                return answered.map_or(Outcome::Stay, answer);
+            }
             Press::Field(password) => self.in_password = password,
             Press::Entry(i) => {
                 if let Some(p) = self.picker.as_mut() {
@@ -283,7 +311,15 @@ impl Dialog {
         Outcome::Stay
     }
 
+    /// A click at this column of the screen comes next.
+    pub fn at_column(&mut self, col: u32) {
+        self.column = col.saturating_sub(self.left) as usize;
+    }
+
     pub fn wheel(&mut self, dy: i32) {
+        if let Some(p) = self.picking.as_mut() {
+            p.wheel(dy);
+        }
         if let Some(p) = self.picker.as_mut() {
             p.step(dy.signum() * 3);
         }
@@ -292,6 +328,9 @@ impl Dialog {
     pub fn paste(&mut self, text: &str) {
         if !self.listens() {
             return;
+        }
+        if let Some(p) = self.picking.as_mut() {
+            return p.paste(text);
         }
         if self.in_password {
             self.password.insert_str(text);
@@ -318,6 +357,17 @@ impl Dialog {
             DialogKind::SignIn { .. } => "Sign in",
             DialogKind::Files(Pick::Save(_)) => "Save",
             DialogKind::Files(_) => "Hand over files",
+            DialogKind::Choose { multiple: true, .. } => "Choose any",
+            DialogKind::Choose { .. } => "Choose",
+            DialogKind::Value {
+                of: ValueKind::Color,
+                ..
+            } => "Pick a colour",
+            DialogKind::Value {
+                of: ValueKind::Time,
+                ..
+            } => "Pick a time",
+            DialogKind::Value { .. } => "Pick a date",
         };
         let head = format!(" {title} — ");
         let room = (w as usize).saturating_sub(str_width(&head) + 1);
@@ -389,6 +439,14 @@ impl Dialog {
                 end.push(button("[Cancel]  (Esc)", Press::Cancel));
                 end.push(Line::plain(format!("   {keys}"), theme::MENU_DIM));
             }
+            DialogKind::Choose { .. } | DialogKind::Value { .. } => {
+                let list = at.rows.saturating_sub(10).clamp(3, 16) as usize;
+                if let Some(p) = self.picking.as_mut() {
+                    end.extend(p.lines(inner, list));
+                }
+                end.push(button("[  OK  ]  (Enter)", Press::Ok));
+                end.push(button("[Cancel]  (Esc)", Press::Cancel));
+            }
             kind => {
                 let typed = matches!(kind, DialogKind::Prompt { .. });
                 if typed {
@@ -429,6 +487,7 @@ impl Dialog {
         lines.push(blank());
         lines.extend(end);
         let h = (lines.len() as u32).min(room);
+        self.left = (at.cols - w) / 2;
         let row = if script { top + (room - h) / 2 } else { top };
         Overlay {
             rect: CellRect {
@@ -486,6 +545,11 @@ impl Dialog {
                 if !said.is_empty() {
                     let said: String = said.chars().take(200).collect();
                     say(&format!("It asks for: {said}"), theme::MENU_DIM);
+                }
+            }
+            DialogKind::Choose { .. } | DialogKind::Value { .. } => {
+                if !said.is_empty() {
+                    say(&format!("For: {said}"), theme::MENU_DIM);
                 }
             }
             _ => said.lines().for_each(|l| say(l, theme::MENU)),
@@ -1059,6 +1123,61 @@ mod tests {
         }
     }
 
+    /// The answer of a click on the `n`th thing of the box that reads `what`,
+    /// as the shell passes it on.
+    fn click(d: &mut Dialog, what: &str) -> Outcome {
+        let overlay = d.view(AREA);
+        for line in &overlay.lines {
+            let text: String = line.spans.iter().map(|s| s.0.as_str()).collect();
+            if let (Some(at), &Hit::Dialog(p)) = (text.find(what), &line.hit) {
+                d.at_column(overlay.rect.col + text[..at].chars().count() as u32);
+                return d.press(p);
+            }
+        }
+        panic!("no {what} to click in {}", self::text(d));
+    }
+
+    fn response(o: Outcome) -> Option<DialogResponse> {
+        match o {
+            Outcome::Answer { response, .. } => Some(response),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_form_fields_picker_is_used_at_once() {
+        let item = |label: &str| cs_api::ChoiceItem {
+            label: label.into(),
+            ..Default::default()
+        };
+        let kind = DialogKind::Choose {
+            items: vec![item("Apple"), item("Lime")],
+            multiple: false,
+        };
+        let mut d = dialog(kind.clone(), Path::new("/"));
+        assert!(text(&mut d).contains("Choose"));
+        assert!(text(&mut d).contains("For: words"));
+        assert!(response(click(&mut d, "Lime")) == Some(DialogResponse::Chosen(vec![1])));
+        let mut d = dialog(kind, Path::new("/"));
+        press(&mut d, Key::Down);
+        assert!(response(press(&mut d, Key::Enter)) == Some(DialogResponse::Chosen(vec![1])));
+
+        let date = DialogKind::Value {
+            of: ValueKind::Date,
+            value: "2026-12-24".into(),
+            min: String::new(),
+            max: String::new(),
+        };
+        let mut d = dialog(date, Path::new("/"));
+        assert!(text(&mut d).contains("December 2026"));
+        click(&mut d, "17");
+        assert!(
+            response(click(&mut d, "OK"))
+                == Some(DialogResponse::Accept(Some("2026-12-17".into())))
+        );
+        assert!(response(press(&mut d, Key::Escape)) == Some(DialogResponse::Cancel));
+    }
+
     fn camera() -> Dialog {
         dialog(
             DialogKind::Permission(vec![Permission::Camera]),
@@ -1210,42 +1329,36 @@ mod tests {
         assert!(t.contains("sub/") && t.contains("a b.txt"), "{t}");
         assert!(!t.contains(".hidden"), "{t}");
         // nothing is chosen by Enter alone
-        assert_eq!(files(press(&mut d, Key::Enter)), None);
+        assert!(files(press(&mut d, Key::Enter)).is_none());
         // into the folder, and the file in it
         press(&mut d, Key::Down);
-        assert_eq!(files(press(&mut d, Key::Enter)), None);
+        assert!(files(press(&mut d, Key::Enter)).is_none());
         assert!(text(&mut d).contains("inner.txt"));
         press(&mut d, Key::Down);
         let inner = dir.join("sub/inner.txt");
-        assert_eq!(files(press(&mut d, Key::Enter)), Some(vec![inner]));
+        assert!(files(press(&mut d, Key::Enter)) == Some(vec![inner]));
         // by typing part of a name
         let mut d = open(Pick::File);
         d.paste("B.t");
         assert!(!text(&mut d).contains("c;d.txt"));
         press(&mut d, Key::Tab);
-        assert_eq!(
-            files(press(&mut d, Key::Enter)),
-            Some(vec![dir.join("a b.txt")])
-        );
+        assert!(files(press(&mut d, Key::Enter)) == Some(vec![dir.join("a b.txt")]));
         // several
         let mut d = open(Pick::Files);
         press(&mut d, Key::Down);
         press(&mut d, Key::Down);
         press(&mut d, Key::Tab);
         let both = vec![dir.join("a b.txt"), dir.join("c;d.txt")];
-        assert_eq!(files(press(&mut d, Key::Enter)), Some(both));
+        assert!(files(press(&mut d, Key::Enter)) == Some(both));
         // a folder
         let mut d = open(Pick::Folder);
         assert!(!text(&mut d).contains("a b.txt"));
-        assert_eq!(files(press(&mut d, Key::Enter)), Some(vec![dir.clone()]));
+        assert!(files(press(&mut d, Key::Enter)) == Some(vec![dir.clone()]));
         // replacing a file takes a second Enter
         let mut d = open(Pick::Save(dir.join("a b.txt")));
-        assert_eq!(files(press(&mut d, Key::Enter)), None);
+        assert!(files(press(&mut d, Key::Enter)).is_none());
         assert!(text(&mut d).contains("exists"));
-        assert_eq!(
-            files(press(&mut d, Key::Enter)),
-            Some(vec![dir.join("a b.txt")])
-        );
+        assert!(files(press(&mut d, Key::Enter)) == Some(vec![dir.join("a b.txt")]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1287,11 +1400,11 @@ mod tests {
         d.set(site, Permission::Location, true);
         d.set(site, Permission::Camera, false);
         let mut d = Decisions::load(Some(path.clone()));
-        assert_eq!(d.get(site, Permission::Camera), Some(false));
-        assert_eq!(d.get(site, Permission::Location), Some(true));
-        assert_eq!(d.get("http://a.example", Permission::Location), None);
+        assert!(d.get(site, Permission::Camera) == Some(false));
+        assert!(d.get(site, Permission::Location) == Some(true));
+        assert!(d.get("http://a.example", Permission::Location).is_none());
         d.remove(0);
-        assert_eq!(Decisions::load(Some(path.clone())).items, d.items);
+        assert!(Decisions::load(Some(path.clone())).items == d.items);
         assert_eq!(d.items.len(), 1);
         std::fs::remove_file(&path).unwrap();
     }

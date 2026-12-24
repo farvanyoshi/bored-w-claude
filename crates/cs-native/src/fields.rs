@@ -10,7 +10,7 @@ use cs_font::FontDb;
 use cs_layout::{FragKind, Fragment};
 use cs_paint::{FieldMark, FieldText};
 
-use crate::page::{value_of, Page};
+use crate::page::Page;
 use crate::selection::corner;
 
 /// How many changes to a field can be undone, and how much text they hold.
@@ -43,7 +43,7 @@ pub(crate) struct Fields {
 pub(crate) fn mark(page: &Page, n: NodeId) -> FieldMark {
     let mut m = page.fields.marks.get(&n).copied().unwrap_or_default();
     if m.anchor != 0 || m.caret != 0 {
-        let v = value_of(&page.doc, n);
+        let v = page.doc.raw_value(n);
         m.anchor = floor(&v, m.anchor);
         m.caret = floor(&v, m.caret);
     }
@@ -71,7 +71,7 @@ pub(crate) fn utf16(page: &Page, n: NodeId) -> (usize, usize, bool) {
     if m.anchor == 0 && m.caret == 0 {
         return (0, 0, false);
     }
-    let v = value_of(&page.doc, n);
+    let v = page.doc.raw_value(n);
     let r = m.range();
     let start = utf16_len(&v[..r.start]);
     (start, start + utf16_len(&v[r.clone()]), m.caret < m.anchor)
@@ -79,7 +79,7 @@ pub(crate) fn utf16(page: &Page, n: NodeId) -> (usize, usize, bool) {
 
 /// Select from `a` to `b` (UTF-16 units); did that change anything?
 pub(crate) fn set_utf16(page: &mut Page, n: NodeId, a: usize, b: usize, back: bool) -> bool {
-    let v = value_of(&page.doc, n);
+    let v = page.doc.raw_value(n);
     let b = byte_at(&v, b);
     let a = byte_at(&v, a).min(b);
     let (anchor, caret) = if back { (b, a) } else { (a, b) };
@@ -93,7 +93,7 @@ pub(crate) fn set_utf16(page: &mut Page, n: NodeId, a: usize, b: usize, back: bo
 
 /// A script is about to set the value: the caret goes to its end.
 pub(crate) fn value_set(page: &mut Page, n: NodeId, new: &str) {
-    if value_of(&page.doc, n) != new {
+    if page.doc.raw_value(n) != new {
         select(page, n, new.len(), new.len());
         page.fields.undo.remove(&n);
     }
@@ -103,7 +103,7 @@ pub(crate) fn value_set(page: &mut Page, n: NodeId, new: &str) {
 /// that go on where the last one stopped are undone together.
 pub(crate) fn remember(page: &mut Page, n: NodeId, typing: bool) {
     let state = State {
-        value: value_of(&page.doc, n),
+        value: page.doc.raw_value(n),
         mark: mark(page, n),
     };
     let h = page.fields.undo.entry(n).or_default();
@@ -130,7 +130,7 @@ pub(crate) fn typed(page: &mut Page, n: NodeId, caret: usize) {
 /// undone last).
 pub(crate) fn undo(page: &mut Page, n: NodeId, redo: bool) -> Option<(String, FieldMark)> {
     let now = State {
-        value: value_of(&page.doc, n),
+        value: page.doc.raw_value(n),
         mark: mark(page, n),
     };
     let h = page.fields.undo.get_mut(&n)?;
@@ -167,7 +167,7 @@ pub(crate) fn text(page: &Page, fonts: &FontDb, n: NodeId) -> Option<(FieldText,
 /// Scroll the text of `n` so that its caret shows, if the caret moved.
 pub(crate) fn reveal(page: &mut Page, fonts: &FontDb, n: NodeId) {
     let m = mark(page, n);
-    let now = (n, m.caret, value_of(&page.doc, n).len());
+    let now = (n, m.caret, page.doc.raw_value(n).len());
     if page.fields.shown == Some(now) {
         return;
     }
