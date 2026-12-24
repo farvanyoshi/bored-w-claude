@@ -107,7 +107,7 @@ impl Shaper for Khmer {
     fn before(&self, stage: usize, buf: &mut Vec<Glyph>, ask: &mut Ask) {
         if stage == FIRST_STAGE {
             syllable::find(Khmer::grammar(), buf);
-            syllable::complete(buf, ask.font, BROKEN, NOTHING);
+            syllable::complete(buf, ask.font, BROKEN, NOTHING, b'D');
             for (start, end) in bounds(buf) {
                 if rule(&buf[start]) <= BROKEN {
                     self.reorder(buf, start, end);
@@ -232,7 +232,7 @@ impl Shaper for Myanmar {
         match stage {
             FIRST_STAGE => syllable::find(Myanmar::grammar(), buf),
             REORDER => {
-                syllable::complete(buf, ask.font, BROKEN, NOTHING);
+                syllable::complete(buf, ask.font, BROKEN, NOTHING, b'D');
                 for (start, end) in bounds(buf) {
                     if rule(&buf[start]) <= BROKEN {
                         Myanmar::reorder(buf, start, end);

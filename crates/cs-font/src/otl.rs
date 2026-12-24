@@ -802,7 +802,7 @@ pub(crate) struct Applier<'a> {
 
 /// The work a buffer of `len` glyphs may take.
 pub(crate) fn budget(len: usize) -> usize {
-    (len * 1024).max(16384)
+    (len * 1024).max(1 << 16)
 }
 
 impl<'a> Applier<'a> {
@@ -924,7 +924,7 @@ impl<'a> Applier<'a> {
             && (positioning || g.kind & HIDDEN == 0)
             && g.props & SUBSTITUTED == 0
             && (positioning || g.kind & ZWNJ == 0 || (context && !self.step.manual_zwnj))
-            && (positioning || g.kind & ZWJ == 0 || context || !self.step.manual_zwj);
+            && (g.kind & ZWJ == 0 || context || !self.step.manual_zwj);
         let fits = (context || g.mask & self.step.mask != 0)
             && (self.syllable == 0 || g.syllable == self.syllable);
         match want {
@@ -1423,7 +1423,10 @@ impl<'a> Applier<'a> {
         for j in (0..i).rev() {
             *self.ops = self.ops.checked_sub(1)?;
             let g = &self.buf[j];
-            if g.is_mark() || g.kind & IGNORABLE != 0 && g.props & SUBSTITUTED == 0 {
+            let hidden = g.kind & IGNORABLE != 0
+                && g.props & SUBSTITUTED == 0
+                && (g.kind & ZWJ == 0 || !self.step.manual_zwj);
+            if g.is_mark() || hidden {
                 continue;
             }
             let first =

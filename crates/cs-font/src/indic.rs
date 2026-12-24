@@ -197,29 +197,13 @@ const LOOKALIKES: &[(char, &str)] = &[
 
 /// Put dotted circles where a sign would change a vowel into another one.
 fn part_lookalikes(font: &Font, text: &[Char]) -> Option<Vec<Char>> {
-    let bad = |i: usize| {
-        let (a, b) = (text[i].1, text.get(i + 1)?.1);
-        let short_i = || {
-            text.get(i.checked_sub(1)?)
-                .map(|t| t.1 == '\u{930}' && a == '\u{94D}')
+    syllable::part(font, text, |i| {
+        let Some(&(_, next, _)) = text.get(i + 1) else {
+            return false;
         };
-        let hidden = (LOOKALIKES.iter()).any(|(v, signs)| *v == a && signs.contains(b));
-        (hidden || b == '\u{907}' && short_i() == Some(true)).then_some(())
-    };
-    let any = (0..text.len()).any(|i| bad(i).is_some());
-    any.then(|| {
-        let mut out = Vec::with_capacity(text.len() + 4);
-        for (i, t) in text.iter().enumerate() {
-            out.push(*t);
-            if bad(i).is_some() {
-                out.push((
-                    text[i + 1].0,
-                    syllable::CIRCLE,
-                    font.glyph_index(syllable::CIRCLE),
-                ));
-            }
-        }
-        out
+        let short_i = || text[i].1 == '\u{94D}' && i > 0 && text[i - 1].1 == '\u{930}';
+        let hidden = (LOOKALIKES.iter()).any(|(v, signs)| *v == text[i].1 && signs.contains(next));
+        hidden || next == '\u{907}' && short_i()
     })
 }
 
@@ -322,7 +306,7 @@ impl Indic {
                 g.pos = self.consonant_place(g.gid, halant, ask);
             }
         }
-        syllable::complete(buf, ask.font, BROKEN, REPHA);
+        syllable::complete(buf, ask.font, BROKEN, REPHA, b'D');
         for (start, end) in bounds(buf) {
             let rule = syllable::rule(&buf[start]);
             if rule <= STANDS_ALONE || rule == BROKEN {
