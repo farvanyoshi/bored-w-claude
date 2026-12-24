@@ -488,6 +488,9 @@ pub enum ContentItem {
     OpenQuote,
     CloseQuote,
     Url(String),
+    /// A `Url` whose picture has loaded, with its size; the engine writes it
+    /// in for layout.
+    Picture(String, u32, u32),
     Counter(String, ListStyleType),
 }
 
@@ -3577,7 +3580,7 @@ impl ComputedStyle {
                 for it in &items {
                     match it {
                         Cv::Tok(Token::Str(s)) => v.push(ContentItem::Text(s.clone())),
-                        Cv::Tok(Token::Url(u)) => v.push(ContentItem::Url(u.clone())),
+                        _ if url_of(it).is_some() => v.extend(url_of(it).map(ContentItem::Url)),
                         Cv::Func(f, args) if f == "attr" => {
                             if let Some(n) = args.iter().find_map(|a| a.ident()) {
                                 v.push(ContentItem::Attr(n.to_ascii_lowercase()));
