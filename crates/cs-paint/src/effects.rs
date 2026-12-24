@@ -162,10 +162,12 @@ struct Survey {
     fixed: bool,
 }
 
-fn survey(f: &Fragment, out: &mut Survey) {
+/// How far past its box `f` itself may paint (CSS px), without its filters.
+pub(crate) fn margin(f: &Fragment) -> f32 {
     let s = &f.style;
     // glyphs can overhang their boxes
-    let mut m = 4.0 + s.font_size / 4.0;
+    let mut m = 4.0 + s.font_size;
+    m = m.max(f.paint_offset[0].abs().max(f.paint_offset[1].abs()));
     for b in s.box_shadow.iter().filter(|b| !b.inset) {
         m = m.max(b.x.abs().max(b.y.abs()) + b.blur + b.spread.max(0.0) + 2.0);
     }
@@ -175,6 +177,12 @@ fn survey(f: &Fragment, out: &mut Survey) {
     if s.outline_style.visible() {
         m = m.max(s.outline_width + s.outline_offset.max(0.0) + 2.0);
     }
+    m
+}
+
+fn survey(f: &Fragment, out: &mut Survey) {
+    let s = &f.style;
+    let mut m = margin(f);
     for x in s.filter.iter() {
         match x {
             CssFilter::Blur(b) => m = m.max(3.0 * b),
@@ -239,7 +247,7 @@ impl Painter<'_, '_> {
     /// Paint `f` into a layer and put the layer on the canvas. `m` is the
     /// box's own transform when the layer is around it (`Parts::OUTER`).
     pub(crate) fn group(&mut self, f: &Fragment, st: St, parts: Parts, m: Option<&Mat>) {
-        let vis = self.canvas.clip();
+        let vis = self.canvas.whole_clip();
         let unseen = m.is_none() && st.alpha * f.style.opacity <= 0.0;
         if vis.is_empty() || unseen {
             return;
@@ -310,7 +318,8 @@ impl Painter<'_, '_> {
             None => border,
         };
         // a box with no content can still filter what is behind it
-        if region.is_empty() && backdrop.is_empty() {
+        let seen = region.intersects(&self.canvas.clip());
+        if !seen && backdrop.is_empty() {
             return;
         }
 
@@ -323,6 +332,7 @@ impl Painter<'_, '_> {
             || cost > self.budget
             || self.depth >= MAX_GROUP_DEPTH
             || cs_mem::would_exceed(pixels * 16)
+            || self.canvas.lose_layer(pixels)
         {
             // too much: paint it plain
             match m {
@@ -583,9 +593,9 @@ impl Painter<'_, '_> {
         mode: BlendMode,
         draw: impl FnOnce(&mut Painter, (f32, f32)),
     ) {
-        let r = area.round_out().intersect(&self.canvas.clip());
+        let r = area.round_out().intersect(&self.canvas.whole_clip());
         let pixels = r.w.max(0) as usize * r.h.max(0) as usize;
-        if pixels > self.budget {
+        if pixels > self.budget || self.canvas.lose_layer(pixels) {
             return draw(self, (0.0, 0.0));
         }
         self.budget -= pixels;
