@@ -223,7 +223,7 @@ the first drawing, and the page repaints only when a canvas in the document
 was drawn on. An image makes a canvas unreadable (`SecurityError`) unless it
 is the page's own, a `data:` URL, or passed a CORS check; a redirect or a
 `file:` URL never counts as the page's own. Missing: WebGL, `filter`,
-`captureStream`, right-to-left text, and JPEG or WebP export (a PNG comes
+`captureStream`, `direction: inherit`, and JPEG or WebP export (a PNG comes
 instead, as the standard asks). A canvas element is kept as long as its page,
 like every node, so scripts that make many should reuse them or use
 `OffscreenCanvas`, which is collected.

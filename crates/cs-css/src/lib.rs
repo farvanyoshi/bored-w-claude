@@ -13,6 +13,7 @@ pub mod breaking;
 pub mod cascade;
 pub mod color;
 pub mod columns;
+pub mod direction;
 pub mod effects;
 pub mod features;
 pub mod grid;
