@@ -1,0 +1,12 @@
+[package]
+name = "cs-block"
+description = "Ad and tracker blocking: filter lists in Adblock Plus syntax, a per-site switch and list downloads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cs-net.workspace = true
+
+[lints]
+workspace = true

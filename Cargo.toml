@@ -11,6 +11,7 @@ repository = "https://github.com/farvanyoshi/bored-w-claude"
 
 [workspace.dependencies]
 cs-api = { path = "crates/cs-api" }
+cs-block = { path = "crates/cs-block" }
 cs-mem = { path = "crates/cs-mem" }
 cs-codec = { path = "crates/cs-codec" }
 cs-media = { path = "crates/cs-media" }
@@ -38,6 +39,8 @@ opt-level = 1
 
 # Encoders, codecs and (later) the JS VM are far too slow unoptimized.
 [profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.cs-block]
 opt-level = 3
 [profile.dev.package.cs-codec]
 opt-level = 3
@@ -84,6 +87,8 @@ opt-level = "s"
 [profile.release.package.cellsurf]
 opt-level = "s"
 [profile.release.package.cs-net]
+opt-level = "s"
+[profile.release.package.cs-block]
 opt-level = "s"
 [profile.release.package.rustls]
 opt-level = "s"
