@@ -49,7 +49,7 @@ const DNOM: u32 = 1 << 3;
 /// Characters whose mirror image the font has no character for.
 const RTLM: u32 = 1 << 4;
 /// The first of the bits for [`arabic::FEATURES`].
-const FORMS: u32 = 1 << 5;
+pub(crate) const FORMS: u32 = 1 << 5;
 
 /// A feature to apply.
 pub(crate) struct Request {
@@ -150,8 +150,8 @@ impl Plan {
                 ..global(tag, 1)
             });
         }
-        let joins = arabic::joins(iso);
-        if joins {
+        let joins = arabic::joins(iso) && (shaper.is_some() || matches!(iso, b"arab" | b"syrc"));
+        if joins && shaper.is_none() {
             // one after the other, as HarfBuzz does
             let mut add = |tag: &Tag, stage, mask| {
                 requests.push(Request {
@@ -185,7 +185,10 @@ impl Plan {
             b"abvm", b"blwm", b"ccmp", b"locl", b"mark", b"mkmk", b"rlig",
         ] {
             if !requests.iter().any(|r| r.tag == *t) {
-                requests.push(global(t, last));
+                requests.push(Request {
+                    manual_zwj: matches!(t, b"mark" | b"mkmk"),
+                    ..global(t, last)
+                });
             }
         }
         for t in [
@@ -583,7 +586,7 @@ mod tests {
             checked += 1;
             if got.trim_end() != f[5] {
                 wrong += 1;
-                if wrong <= 20 {
+                if wrong <= 60 {
                     eprintln!("{} {} {}\n  got  {got}\n  want {}", f[0], f[1], f[4], f[5]);
                 }
             }

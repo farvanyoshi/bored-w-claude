@@ -31,6 +31,7 @@ mod syllable;
 pub mod ttf;
 mod ucd;
 mod unicode;
+mod universal;
 mod variation;
 pub mod web;
 pub mod woff;
