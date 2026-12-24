@@ -367,7 +367,7 @@ impl TabCore {
             let mut c = Some(n);
             while let Some(x) = c {
                 set.insert(x);
-                c = p.doc.parent(x);
+                c = p.doc.event_parent(x);
             }
         };
         if let Some(h) = self.hover {
@@ -1294,7 +1294,7 @@ impl TabCore {
                     );
                 }
             }
-            c = p.doc.parent(x);
+            c = p.doc.event_parent(x);
         }
         None
     }
@@ -1306,7 +1306,7 @@ impl TabCore {
             if (p.doc.is(x, "a") || p.doc.is(x, "area")) && p.doc.attr(x, "href").is_some() {
                 return Some(x);
             }
-            c = p.doc.parent(x);
+            c = p.doc.event_parent(x);
         }
         None
     }
@@ -1355,7 +1355,7 @@ impl TabCore {
             if self.is_focusable(x) {
                 return Some(x);
             }
-            c = p.doc.parent(x);
+            c = p.doc.event_parent(x);
         }
         None
     }
@@ -1431,7 +1431,7 @@ impl TabCore {
         if self
             .page
             .as_ref()
-            .map(|p| p.has_hover_rules)
+            .map(|p| p.has_hover_rules())
             .unwrap_or(false)
         {
             self.restyle_at = Some(Instant::now() + HOVER_RESTYLE_DELAY);
@@ -1616,7 +1616,7 @@ impl TabCore {
                             }
                         }
                         if let Some(p) = self.page.as_mut() {
-                            if p.has_hover_rules {
+                            if p.has_hover_rules() {
                                 p.style_dirty = true;
                             }
                         }
@@ -1717,7 +1717,7 @@ impl TabCore {
                     }
                 }
                 if let Some(p) = self.page.as_mut() {
-                    if p.has_hover_rules {
+                    if p.has_hover_rules() {
                         p.style_dirty = true;
                     }
                 }
@@ -1792,7 +1792,7 @@ impl TabCore {
                         }
                     }
                 }
-                c = p.doc.parent(x);
+                c = p.doc.event_parent(x);
             }
         }
         if moved.is_some() {
@@ -1937,7 +1937,7 @@ impl TabCore {
             let mut c = Some(n);
             while let Some(x) = c {
                 v.push(x);
-                c = p.doc.parent(x);
+                c = p.doc.event_parent(x);
             }
             v
         };
@@ -1958,7 +1958,11 @@ impl TabCore {
                 "label" => {
                     let p = self.page.as_ref().unwrap();
                     let ctl = match p.doc.attr(x, "for") {
-                        Some(id) => p.doc.get_element_by_id(id),
+                        // an id in the label's own tree
+                        Some(id) => p
+                            .doc
+                            .descendants(p.doc.tree_root(x))
+                            .find(|&d| p.doc.element(d).and_then(|e| e.id()) == Some(id)),
                         None => p.doc.descendants(x).find(|&d| {
                             matches!(
                                 p.doc.tag(d),
@@ -2005,8 +2009,9 @@ impl TabCore {
             return Vec::new();
         };
         let boxes = p.layout.element_boxes();
+        // in the order things are shown, shadow trees and slots included
         p.doc
-            .descendants(cs_dom::ROOT)
+            .flat_descendants(cs_dom::ROOT)
             .filter(|&n| boxes.contains_key(&n) && self.is_focusable(n))
             .collect()
     }
