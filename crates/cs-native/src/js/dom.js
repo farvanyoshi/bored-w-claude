@@ -22,7 +22,7 @@
   const PARENT = Symbol("parent");
   const COMPILED = Symbol("compiled");
   const CACHE = Symbol("cache");
-  const hidden = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true });
+  const hidden = N.hide;
   const define = (proto, props) => {
     for (const k of Reflect.ownKeys(props)) {
       const d = Object.getOwnPropertyDescriptor(props, k);
@@ -1102,48 +1102,27 @@
   const camel = (p) => p.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith("--") ? p : p.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, "-$1-"));
 
-  const styleName = (p) => ((p = dashed(String(p))).startsWith("--") ? p : p.toLowerCase());
+  const styleName = (p) => (isCssProp(p) ? p : (p = dashed(String(p))).startsWith("--") ? p : p.toLowerCase());
 
   // the style attribute as an ordered map of declarations
   function parseStyle(text) {
     const m = new Map();
-    let depth = 0, quote = "", start = 0;
-    const decls = [];
-    for (let i = 0; i <= text.length; i++) {
-      const ch = text[i];
-      if (quote) {
-        if (ch === quote) quote = "";
-      } else if (ch === '"' || ch === "'") quote = ch;
-      else if (ch === "(") depth++;
-      else if (ch === ")") depth--;
-      else if ((ch === ";" && depth <= 0) || i === text.length) {
-        decls.push(text.slice(start, i));
-        start = i + 1;
-      }
-    }
-    for (const d of decls) {
-      const c = d.indexOf(":");
-      if (c < 0) continue;
-      let name = d.slice(0, c).trim();
-      if (!name.startsWith("--")) name = name.toLowerCase();
-      let value = d.slice(c + 1).trim();
-      let important = false;
-      const imp = value.match(/!\s*important\s*$/i);
-      if (imp) {
-        important = true;
-        value = value.slice(0, imp.index).trim();
-      }
-      if (name && value) {
-        m.delete(name);
-        m.set(name, { value, important });
-      }
+    const flat = N.parseStyle(text);
+    for (let i = 0; i < flat.length; i += 3) {
+      m.delete(flat[i]);
+      m.set(flat[i], { value: flat[i + 1], important: flat[i + 2] });
     }
     return m;
   }
-  const serializeStyle = (m) => [...m].map(([k, v]) => k + ": " + v.value + (v.important ? " !important" : "") + ";").join(" ");
+  const serializeOne = (k, d) => k + ": " + d.value + (d.important ? " !important;" : ";");
+  function serializeStyle(m) {
+    let text = "";
+    for (const [k, d] of m) text += (text && " ") + serializeOne(k, d);
+    return text;
+  }
 
   let KNOWN = null;
-  const knownProp = (p) => p.startsWith("--") || (KNOWN || (KNOWN = new Set(CSS_PROPS))).has(p);
+  const isCssProp = (p) => (KNOWN || (KNOWN = new Set(CSS_PROPS))).has(p);
 
   // Shorthands: `el.style` stores longhands (as Chromium does), so a
   // longhand reads back from a shorthand and a shorthand reads back (and
@@ -1169,11 +1148,16 @@
   // the groups each longhand is in, in that order
   const GROUPS_OF = new Map();
   for (const g of GROUPS) for (const l of SHORT[g].longs) GROUPS_OF.set(l, [...(GROUPS_OF.get(l) || []), g]);
+  // the shorthands that setting one replaces: itself and those within it
+  // (they stand in a declaration list when they can't be expanded)
+  const within = (g) => (SHORT[g].within ??= GROUPS.filter((h) => SHORT[h].longs.every((l) => SHORT[g].longs.includes(l))));
   const WIDE = /^(inherit|initial|unset|revert|revert-layer)$/i;
+  const isWide = (v) => v.length > 4 && WIDE.test(v);
   const BSTYLE = /^(none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset)$/i;
   const BWIDTH = /^(thin|medium|thick)$|^[-+.\d]/i;
 
   function splitValue(v) {
+    if (!/["'()]/.test(v)) return v.trim().split(/\s+/);
     const out = [];
     let depth = 0, quote = "", cur = "";
     for (const ch of v.trim()) {
@@ -1191,7 +1175,7 @@
   function expand(name, value) {
     const def = SHORT[name];
     if (!def) return null;
-    if (WIDE.test(value.trim())) return def.longs.map((l) => [l, value.trim()]);
+    if (isWide(value.trim())) return def.longs.map((l) => [l, value.trim()]);
     if (/var\(|\//.test(value)) return null;
     const t = splitValue(value);
     if (def.kind === "box") {
@@ -1230,7 +1214,9 @@
     const ds = def.longs.map((l) => L.get(l));
     if (ds.some((d) => !d) || ds.some((d) => d.important !== ds[0].important)) return null;
     const v = ds.map((d) => d.value);
-    if (v.some((x) => WIDE.test(x)) && !v.every((x) => x === v[0])) return null;
+    // a shorthand with var() could not be read back into its longhands
+    if (v.some((x) => x.includes("var("))) return null;
+    if (v.some(isWide)) return v.every((x) => x === v[0]) ? v[0] : null;
     if (def.kind === "box") {
       const [t, r, b, l] = v;
       return l === r ? (t === b ? (t === r ? t : t + " " + r) : t + " " + r + " " + b) : v.join(" ");
@@ -1242,8 +1228,13 @@
     for (let i = 3; i < 12; i++) if (v[i] !== v[i % 3]) return null;
     return trio(v.slice(0, 3)).join(" ") || v[1];
   }
-  // longhands back into declarations, shorthands where a group is complete
-  function compact(L) {
+  // longhands back into declarations, shorthands where a group is complete;
+  // `longs`, if given, gets the longhands in the order these declare them
+  function compact(L, longs) {
+    if (L.size < 2) return L;
+    let grouped = 0;
+    for (const k of L.keys()) if (GROUPS_OF.has(k)) grouped++;
+    if (grouped < 2) return L;
     const out = new Map();
     const used = new Set();
     for (const [k, d] of L) {
@@ -1255,11 +1246,17 @@
         const v = compose(g, L);
         if (v === null) continue;
         out.set(g, { value: v, important: d.important });
-        for (const l of def.longs) used.add(l);
+        for (const l of def.longs) {
+          used.add(l);
+          if (longs) longs.set(l, L.get(l));
+        }
         done = true;
         break;
       }
-      if (!done) out.set(k, d);
+      if (!done) {
+        out.set(k, d);
+        if (longs) longs.set(k, d);
+      }
     }
     return out;
   }
@@ -1277,11 +1274,12 @@
   };
   const writeStyle = (style, L, simple) => {
     const s = style[I];
-    const out = compact(L);
+    const longs = new Map();
+    const out = compact(L, longs);
     const text = serializeStyle(out);
     // what reading `text` would give, if nothing in it can be read otherwise
     s.text = simple && L.size ? text : null;
-    s.longs = out.size === L.size ? L : longhands(out);
+    s.longs = out.size === L.size ? L : longs;
     s.written = true;
     if (text) N.setAttr(s.el, "style", text);
     else N.removeAttr(s.el, "style");
@@ -1292,30 +1290,36 @@
   };
   function setDeclaration(style, p, v, prio) {
     const L = declared(style);
-    const simple = !p.startsWith("--") && !/["';!]/.test(v);
+    const s = style[I];
     v = v == null ? "" : String(v).trim();
+    const custom = p.startsWith("--");
+    const simple = !(custom ? /[^\w\s.,#%+-]/ : /["';!]/).test(v);
+    const important = !!prio && String(prio).toLowerCase() === "important";
+    const old = L.get(p);
+    // the same again: only observers can tell
+    if (old && old.value === v && old.important === important && s.written && s.text) return void N.setAttr(s.el, "style", s.text);
     if (v === "") {
-      if (SHORT[p]) for (const l of SHORT[p].longs) L.delete(l);
+      if (SHORT[p]) for (const l of [...SHORT[p].longs, ...within(p)]) L.delete(l);
       L.delete(p);
     }
     // an unknown property, or an invalid value, is ignored and the valid
     // one stays (F92); a value with var() is checked when it is used,
     // but only for a property that exists
-    else if (!knownProp(p) || !N.cssSupports(p, v)) return;
+    else if (!(custom || isCssProp(p)) || !N.cssSupports(p, v)) return;
     else {
-      const important = String(prio || "").toLowerCase() === "important";
       const e = expand(p, v);
-      if (e) for (const [l, x] of e) L.set(l, { value: x, important });
-      else {
+      if (e) {
+        for (const g of within(p)) L.delete(g);
+        for (const [l, x] of e) L.set(l, { value: x, important });
+      } else {
         // a shorthand that can't be expanded (var(), a slash) replaces
         // the longhands it covers
-        if (SHORT[p]) for (const l of SHORT[p].longs) L.delete(l);
-        const s = style[I];
+        if (SHORT[p]) for (const l of [...SHORT[p].longs, ...within(p)]) L.delete(l);
         const more = simple && s.written && !SHORT[p] && !L.has(p);
         L.set(p, { value: v, important });
         // one more at the end of what was written here before
         if (more && !canCompose(L, p)) {
-          s.text += (s.text && " ") + p + ": " + v + (important ? " !important;" : ";");
+          s.text += (s.text && " ") + serializeOne(p, L.get(p));
           return void N.setAttr(s.el, "style", s.text);
         }
       }
@@ -1372,8 +1376,7 @@
   class CSSComputedStyle {
     constructor() { illegal(); }
     getPropertyValue(p) {
-      p = String(p);
-      return N.computed(this[I].el, p.startsWith("--") ? p : dashed(p).toLowerCase(), this[I].pseudo);
+      return N.computed(this[I].el, styleName(p), this[I].pseudo);
     }
     getPropertyPriority() { return ""; }
     setProperty() { throw domError("NoModificationAllowedError", "These styles are computed, and therefore read-only."); }
@@ -1610,6 +1613,7 @@
       const rs = N.rects(this);
       if (!rs.length) return new DOMRect(0, 0, 0, 0);
       let [x0, y0, w, h] = rs[0];
+      if (rs.length === 1) return new DOMRect(x0, y0, w, h);
       let x1 = x0 + w, y1 = y0 + h;
       for (const [x, y, rw, rh] of rs) {
         x0 = Math.min(x0, x);
@@ -4232,13 +4236,14 @@
     return out;
   }
 
+  const known = (p) => p.startsWith("--") || isCssProp(p.toLowerCase());
   const CSS = {
     supports(p, v) {
       if (v === undefined) {
         const m = /^\s*\(\s*([\w-]+)\s*:([^]*)\)\s*$/.exec(String(p));
-        return !!m && knownProp(m[1].toLowerCase()) && N.cssSupports(m[1], m[2].trim());
+        return !!m && known(m[1]) && N.cssSupports(m[1], m[2].trim());
       }
-      return knownProp(String(p).toLowerCase()) && N.cssSupports(String(p), String(v));
+      return known(String(p)) && N.cssSupports(String(p), String(v));
     },
     escape(s) {
       s = String(s);

@@ -8,3 +8,4 @@
 #
 # page	kind	pattern	reason
 paint/images	console	Failed to load resource	A4-W19: the native engine reports a failed image in the console; CEF does not pass network errors to the console (not a bug)
+paint/content-picture	box	body/div[2]:	native getBoundingClientRect counts the element's ::after box, as it does for one with text or a set size; the picture itself is clipped as in Chromium (pixels match)
