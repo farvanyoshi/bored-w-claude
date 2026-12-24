@@ -30,6 +30,12 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `tests/e2e/sessions.rs` | restored tabs, private tabs, settings, search, import |
 | `tests/e2e.rs` | end-to-end tests: the real binary in a pseudo-terminal, answering probes as xterm or kitty, injecting SGR mouse/key bytes, decoding the output into a `VirtualScreen` |
 
+## Ads and trackers
+
+Requests named by EasyList and EasyPrivacy are blocked in both engines.
+`:block` counts them, `:block off` and `:block on` switch a site, `:set
+block no` turns blocking off. More in [`cs-block`](../cs-block/README.md).
+
 ## Tabs that come back
 
 - The open tabs are written to `~/.cellsurf/session` as they change, so they
