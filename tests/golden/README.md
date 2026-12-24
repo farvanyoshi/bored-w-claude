@@ -1,6 +1,6 @@
 # Golden screenshot tests
 
-54 small self-contained pages (`NAME.html`) and the PNG the native engine
+59 small self-contained pages (`NAME.html`) and the PNG the native engine
 must render for each (`NAME.png`). No network, no clock, no outside files:
 images are under `img/`, fonts under `fonts/`, the stylesheet is `base.css` (DejaVu Sans 14px/18px,
 no caret, no animation).
@@ -24,6 +24,8 @@ no caret, no animation).
 | `svg-*`, `img-png/jpeg/gif/webp` | SVG shapes, text, `use`, clipping, SVG as `<img>`; the four raster codecs, scaled and with alpha |
 | `forms`, `form-controls-rich`, `mathml`, `mathml-tables`, `mathml-align`, `js-dom` | form controls (colour, range, meter), MathML (tables, alignment and lines, under/over scripts, movable limits), a page built by script (DOM calls, `innerHTML`, JSON) |
 | `line-breaking` | where lines end in Japanese, Korean and Thai and in web addresses, soft hyphens, `<wbr>`, and `word-break`, `line-break`, `hyphens`, `overflow-wrap`. The fonts are subsets of Noto Sans KR and Noto Sans Thai (OFL), made by `tools/gen_shaping.py` |
+| `bidi`, `rtl-layout` | Arabic and Hebrew in lines of both directions, `dir`, `unicode-bidi`; lists, tables, flex and grid from right to left |
+| `syllables` | eleven scripts of India, Cambodia and Burma: signs that move or have several parts, joined letters, lines that grow for tall fonts. The fonts are subsets of Noto Sans (OFL), made by `tools/gen_shaping.py` |
 | `color-font` | colour glyphs: every kind of `COLR` paint, `CBDT` and `sbix` pictures, which characters are shown in colour, text shadows, SVG text and canvas text. The fonts are made by `tools/gen_color_fonts.py`; the pictures are from Noto Color Emoji (OFL) |
 | `canvas-chart`, `canvas-game` | the 2D canvas: a chart (gradients, clips, dashes, curves, turned and measured text, a shadow) and a game frame (sprites from `putImageData`, patterns, flips and turns, `lighter`, `destination-out` from an `OffscreenCanvas`, outlined text) |
 
