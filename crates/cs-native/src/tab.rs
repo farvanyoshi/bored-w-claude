@@ -1425,7 +1425,7 @@ impl TabCore {
         if self
             .page
             .as_ref()
-            .map(|p| p.has_hover_rules)
+            .map(|p| p.has_hover_rules())
             .unwrap_or(false)
         {
             self.restyle_at = Some(Instant::now() + HOVER_RESTYLE_DELAY);
@@ -1618,7 +1618,7 @@ impl TabCore {
                             }
                         }
                         if let Some(p) = self.page.as_mut() {
-                            if p.has_hover_rules {
+                            if p.has_hover_rules() {
                                 p.style_dirty = true;
                             }
                         }
@@ -1718,7 +1718,7 @@ impl TabCore {
                     }
                 }
                 if let Some(p) = self.page.as_mut() {
-                    if p.has_hover_rules {
+                    if p.has_hover_rules() {
                         p.style_dirty = true;
                     }
                 }

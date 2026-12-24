@@ -34,6 +34,8 @@ use crate::stale;
 use crate::webfont::{self, WebFonts};
 use crate::Decoder;
 
+mod shadow;
+
 /// Stylesheets may hold back the first render for this long.
 const BLOCKING_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_SHEETS: usize = 120;
@@ -70,6 +72,11 @@ pub(crate) struct Sheet {
     pub source: String,
     /// Replaced or removed from the document.
     pub disabled: bool,
+    /// The shadow root it styles; `None`: the document.
+    pub root: Option<NodeId>,
+    /// A shadow tree's `<link>` to a sheet that was fetched before: the
+    /// one with the text.
+    pub alias: Option<usize>,
 }
 
 /// `document.readyState`.
@@ -739,6 +746,7 @@ pub(crate) struct Page {
     pub cascade: Cascade,
     pub sheets: Vec<Sheet>,
     pub sheets_dirty: bool,
+    shadow_styles: shadow::ShadowStyles,
     pub styles: Option<StyleMap>,
     /// Text mode: the width of a character (CSS px).
     pub text_cell: Option<f32>,
@@ -797,7 +805,7 @@ pub(crate) struct Page {
     pub paint_dirty: bool,
     pub total: usize,
     pub done: usize,
-    pub has_hover_rules: bool,
+    has_hover_rules: bool,
     /// Scroll to restore (history navigation) or fragment to scroll to,
     /// applied after the first render.
     pub restore_scroll: Option<f32>,
@@ -1051,6 +1059,7 @@ impl Page {
             },
             sheets: Vec::new(),
             sheets_dirty: true,
+            shadow_styles: Default::default(),
             styles: None,
             text_cell: None,
             layout: LayoutResult::empty(),
@@ -1125,6 +1134,11 @@ impl Page {
         p
     }
 
+    /// Does a sheet of the document or of a shadow tree style `:hover`?
+    pub fn has_hover_rules(&self) -> bool {
+        self.has_hover_rules || self.shadow_styles.hover
+    }
+
     /// The document changed since styles were computed: bring them up to
     /// date.
     pub fn note_dom_changes(&mut self) {
@@ -1133,7 +1147,8 @@ impl Page {
 
     /// Are the styles out of date?
     pub fn needs_style(&self) -> bool {
-        self.style_dirty || self.dom_dirty || self.sheets_dirty || self.styles.is_none()
+        let sheets = self.sheets_dirty || self.shadow_styles.dirty;
+        self.style_dirty || self.dom_dirty || sheets || self.styles.is_none()
     }
 
     /// May this page load `u`, as far as its origin ([`cors::may_load`])
@@ -1347,9 +1362,15 @@ impl Page {
                 self.want_image(n, &src, density, fetcher);
             }
         }
-        let nodes: Vec<NodeId> = self.doc.descendants(ROOT).collect();
+        let nodes: Vec<NodeId> = self.doc.shadow_including_descendants(ROOT).collect();
         let mut seen: HashSet<NodeId> = HashSet::new();
         let mut changed = false;
+        let mut shadow_changed = false;
+        // the sheet in use of each `<style>` and `<link>`
+        let by_node: HashMap<NodeId, usize> = (0..self.sheets.len())
+            .filter(|&i| !self.sheets[i].disabled)
+            .filter_map(|i| Some((self.sheets[i].node?, i)))
+            .collect();
         self.frames.clear();
         for n in nodes {
             let Some(e) = self.doc.element(n) else {
@@ -1402,22 +1423,37 @@ impl Page {
                     if self.doc.ancestors(n).any(|a| self.doc.is(a, "svg")) {
                         continue;
                     }
+                    seen.insert(n);
+                    let root = self.doc.containing_shadow_root(n);
+                    let old = by_node.get(&n).copied();
+                    // nearly always one text node that did not change: no
+                    // need to copy it, a component has many
+                    let text = self.doc.node(n).first_child;
+                    let one = text.filter(|&t| self.doc.node(t).next_sibling.is_none());
+                    let unchanged = old.is_some_and(|i| {
+                        let s = &self.sheets[i];
+                        s.root == root
+                            && s.media.as_deref() == self.doc.attr(n, "media")
+                            && one.and_then(|t| self.doc.text(t)) == Some(&s.source)
+                    });
+                    if unchanged {
+                        continue;
+                    }
                     let mut css = self.doc.text_content(n);
                     if !self.may_inline(n, Inline::Style, &css) {
                         css.clear();
                     }
                     let media = self.doc.attr(n, "media").map(str::to_string);
-                    seen.insert(n);
-                    match self
-                        .sheets
-                        .iter()
-                        .position(|s| s.node == Some(n) && !s.disabled)
-                    {
+                    match old {
                         Some(i)
-                            if self.sheets[i].source == css && self.sheets[i].media == media => {}
+                            if self.sheets[i].source == css
+                                && self.sheets[i].media == media
+                                && self.sheets[i].root == root => {}
                         old => {
                             if let Some(i) = old {
                                 self.sheets[i].disabled = true;
+                                shadow_changed |= self.sheets[i].root.is_some();
+                                changed |= self.sheets[i].root.is_none();
                             }
                             self.sheets.push(Sheet {
                                 base: self.base.clone(),
@@ -1430,10 +1466,13 @@ impl Page {
                                 node: Some(n),
                                 source: css,
                                 disabled: false,
+                                root,
+                                alias: None,
                             });
                             let i = self.sheets.len() - 1;
                             self.scan_imports(i, fetcher);
-                            changed = true;
+                            shadow_changed |= root.is_some();
+                            changed |= root.is_none();
                         }
                     }
                 }
@@ -1466,18 +1505,28 @@ impl Page {
                     let media = self.doc.attr(n, "media").map(str::to_string);
                     let key = u.to_string();
                     seen.insert(n);
-                    match self
-                        .sheets
-                        .iter()
-                        .position(|s| s.node == Some(n) && !s.disabled)
-                    {
+                    let root = self.doc.containing_shadow_root(n);
+                    match by_node.get(&n).copied() {
                         Some(i)
-                            if self.sheets[i].source == key && self.sheets[i].media == media => {}
+                            if self.sheets[i].source == key
+                                && self.sheets[i].media == media
+                                && self.sheets[i].root == root => {}
                         old => {
                             if let Some(i) = old {
                                 self.sheets[i].disabled = true;
+                                shadow_changed |= self.sheets[i].root.is_some();
+                                changed |= self.sheets[i].root.is_none();
                             }
-                            if self.sheets.len() >= MAX_SHEETS {
+                            // every instance of a component links the same
+                            // sheet: one request and one limit for all
+                            let alias = root.and_then(|_| {
+                                self.sheets.iter().position(|s| {
+                                    s.alias.is_none() && !s.pending && s.source == key
+                                        && s.css.is_some()
+                                })
+                            });
+                            let own = self.sheets.iter().filter(|s| s.alias.is_none());
+                            if alias.is_none() && own.count() >= MAX_SHEETS {
                                 continue;
                             }
                             self.sheets.push(Sheet {
@@ -1491,11 +1540,19 @@ impl Page {
                                 node: Some(n),
                                 source: key,
                                 disabled: false,
+                                root,
+                                alias,
                             });
                             let i = self.sheets.len() - 1;
+                            shadow_changed |= root.is_some();
+                            changed |= root.is_none();
+                            if alias.is_some() {
+                                self.sheets[i].pending = false;
+                                self.link_events.push((n, true));
+                                continue;
+                            }
                             let r = self.element_request(n, css_request(u));
                             self.submit(fetcher, r, Res::Sheet(i));
-                            changed = true;
                         }
                     }
                 }
@@ -1530,10 +1587,13 @@ impl Page {
             if let Some(n) = sh.node {
                 if !sh.disabled && !seen.contains(&n) {
                     sh.disabled = true;
-                    changed = true;
+                    shadow_changed |= sh.root.is_some();
+                    changed |= sh.root.is_none();
                 }
             }
         }
+        // imports go with the sheet that has them
+        self.shadow_styles.dirty |= shadow_changed;
         if changed {
             self.sheets_dirty = true;
             self.style_dirty = true;
@@ -1658,6 +1718,8 @@ impl Page {
                 node: None,
                 source: String::new(),
                 disabled: false,
+                root: self.sheets[i].root,
+                alias: None,
             });
             let j = self.sheets.len() - 1;
             self.sheets[i].imports.push(j);
@@ -1741,16 +1803,22 @@ impl Page {
                     )),
                     _ => None,
                 };
+                let mut shadow = false;
                 if let Some(s) = self.sheets.get_mut(i) {
                     if let Some(n) = s.node.filter(|&n| !s.is_import && self.doc.is(n, "link")) {
                         self.link_events.push((n, css.is_some()));
                     }
                     s.css = css;
                     s.pending = false;
+                    shadow = s.root.is_some();
                 }
                 self.scan_imports(i, fetcher);
-                self.sheets_dirty = true;
-                self.style_dirty = true;
+                if shadow {
+                    self.shadow_styles.dirty = true;
+                } else {
+                    self.sheets_dirty = true;
+                    self.style_dirty = true;
+                }
             }
             Res::Preload(n) => {
                 let ok = result.is_ok_and(|r| r.ok());
@@ -1979,7 +2047,7 @@ impl Page {
         // top-level sheets in document order
         let pos: HashMap<NodeId, usize> = self
             .doc
-            .descendants(ROOT)
+            .shadow_including_descendants(ROOT)
             .enumerate()
             .map(|(i, n)| (n, i))
             .collect();
@@ -2004,14 +2072,14 @@ impl Page {
         out
     }
 
-    fn rebuild_cascade(&mut self, media: &MediaContext) {
+    fn rebuild_cascade(&mut self, order: &[(usize, bool)], media: &MediaContext) {
         self.cascade.clear_author_sheets();
         let mut hover = false;
         let mut font_rules = Vec::new();
-        for (i, leading_layers_only) in self.sheet_order() {
+        for &(i, leading_layers_only) in order {
             let s = &self.sheets[i];
             let Some(css) = &s.css else { continue };
-            if !media_matches(&s.media, media) {
+            if s.root.is_some() || !media_matches(&s.media, media) {
                 continue;
             }
             hover |= css.contains(":hover");
@@ -2035,6 +2103,17 @@ impl Page {
                 source,
             );
         }
+        // `document.adoptedStyleSheets` come after the document's own
+        for css in self.adopted(ROOT).to_vec() {
+            hover |= css.contains(":hover");
+            let base = self.base.clone();
+            webfont::collect(&css, &base, media, &mut font_rules);
+            let resolve = |u: &str| match base.join(u) {
+                Ok(x) => x.to_string(),
+                Err(_) => u.to_string(),
+            };
+            self.cascade.add_sheet(&css, &resolve, media, SheetSource::default());
+        }
         self.has_hover_rules = hover;
         self.fonts.set_rules(font_rules);
     }
@@ -2044,9 +2123,13 @@ impl Page {
         let start = Instant::now();
         let nodes = self.doc.nodes.len();
         let mut all = self.style_dirty || self.sheets_dirty;
-        if self.sheets_dirty {
-            self.rebuild_cascade(media);
-            self.sheets_dirty = false;
+        if self.sheets_dirty || self.shadow_styles.dirty {
+            let order = self.sheet_order();
+            if self.sheets_dirty {
+                self.rebuild_cascade(&order, media);
+                self.sheets_dirty = false;
+            }
+            self.sync_shadow_styles(&order, media);
         }
         self.styled_version = self.doc.version;
         if self.fonts.take_changed() {
