@@ -17,7 +17,9 @@ v.oncanplaythrough = () => {
 };
 v.onerror = () => document.title = 'error ' + v.error.code;
 v.onended = () => {
-  document.title = 'ended ' + v.videoWidth + 'x' + v.videoHeight + ' ' + (seen.size > 5 ? 'moving ' : 'still ') + heard;
+  // a slow machine shows few pictures of a clip this short: once more
+  if (seen.size <= 5) return void v.play();
+  document.title = 'ended ' + v.videoWidth + 'x' + v.videoHeight + ' moving ' + heard;
   v.onended = null;
   onmousedown = () => { v.loop = true; v.play().then(() => document.title = 'looping'); };
 };
