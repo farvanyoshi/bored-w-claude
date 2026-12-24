@@ -16,6 +16,7 @@ pub mod columns;
 pub mod effects;
 pub mod features;
 pub mod grid;
+pub mod interpolate;
 mod invalidate;
 pub mod math;
 pub mod media;

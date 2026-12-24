@@ -35,6 +35,47 @@ pub enum Easing {
 impl Easing {
     pub const EASE: Easing = Easing::CubicBezier(0.25, 0.1, 0.25, 1.0);
 
+    /// An easing function written as CSS.
+    pub fn from_css(css: &str) -> Option<Easing> {
+        let v = crate::parser::parse_component_values(css);
+        match significant(&v).as_slice() {
+            [c] => Easing::parse(c),
+            _ => None,
+        }
+    }
+
+    /// The output progress for the input progress `x` (0..1).
+    pub fn apply(&self, x: f32) -> f32 {
+        match self {
+            Easing::CubicBezier(x1, y1, x2, y2) => bezier(*x1, *y1, *x2, *y2, x),
+            Easing::Steps(n, pos) => {
+                let n = *n as f32;
+                let (first, jumps) = match pos {
+                    StepPosition::JumpStart => (1.0, n),
+                    StepPosition::JumpEnd => (0.0, n),
+                    StepPosition::JumpNone => (0.0, n - 1.0),
+                    StepPosition::JumpBoth => (1.0, n + 1.0),
+                };
+                let step = (x * n).floor() + first;
+                (step / jumps.max(1.0)).clamp(0.0, 1.0)
+            }
+            Easing::Linear(points) => {
+                let n = points.len();
+                if n < 2 {
+                    return x;
+                }
+                // the segment around `x`; the end ones carry on outwards
+                let i = points[1..n - 1].iter().take_while(|p| p.0 <= x).count();
+                let ((x0, y0), (x1, y1)) = (points[i], points[i + 1]);
+                if x1 > x0 {
+                    y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+                } else {
+                    y1
+                }
+            }
+        }
+    }
+
     fn parse(cv: &Cv) -> Option<Easing> {
         match cv {
             Cv::Tok(Token::Ident(k)) => Some(match k.to_ascii_lowercase().as_str() {
@@ -84,6 +125,28 @@ impl Easing {
             _ => None,
         }
     }
+}
+
+/// The y of the curve through (0,0), (x1,y1), (x2,y2), (1,1) at `x`.
+fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    if x <= 0.0 || x >= 1.0 {
+        return x.clamp(0.0, 1.0);
+    }
+    let at = |a: f32, b: f32, t: f32| {
+        let u = 1.0 - t;
+        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+    };
+    // x grows with t (x1 and x2 are within 0..1): bisect
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if at(x1, x2, mid) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(y1, y2, (lo + hi) / 2.0)
 }
 
 /// `linear(<number> && <percentage>{0,2}, ...)`.
