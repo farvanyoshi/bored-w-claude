@@ -430,6 +430,13 @@
     get matches() { return this[I].matches; }
   }
 
+  // What an event says is enumerable, as in every browser: libraries copy
+  // events with `for in` (video.js loses every media event otherwise).
+  // Events declared in other files do the same there.
+  for (const C of [Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent, MediaQueryListEvent]) {
+    for (const k of Object.getOwnPropertyNames(C.prototype)) if (k !== "constructor") Object.defineProperty(C.prototype, k, { enumerable: true });
+  }
+
   // ---------------------------------------------------------- EventTarget
 
   const isNode = (v) => v instanceof Node;

@@ -244,6 +244,7 @@ function installIdb(N, D) {
     get oldVersion() { return this.versions.old; }
     get newVersion() { return this.versions.new; }
   }
+  for (const k of ["oldVersion", "newVersion"]) Object.defineProperty(IDBVersionChangeEvent.prototype, k, { enumerable: true });
 
   // fire at `target`; false if it was cancelled or a handler threw
   const send = (target, type, init, versions) => {
