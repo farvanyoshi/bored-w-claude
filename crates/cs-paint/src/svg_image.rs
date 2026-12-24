@@ -423,6 +423,7 @@ impl SvgImage {
             height: h,
             rgba: unpremultiply(frame.pixels),
             svg: None,
+            id: Default::default(),
         });
         if cache.len() >= CACHE {
             cache.remove(0);

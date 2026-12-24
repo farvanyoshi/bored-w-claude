@@ -4,6 +4,12 @@
 `cs_layout::LayoutResult` into an RGBA `Frame` at a device scale and scroll
 offset.
 
+`repaint` paints only where the page looks different from the last frame:
+it paints the page into a `cs_gfx::Trace` first and then only in the
+rectangles that changed. A random test compares it with `paint`. What an
+intermediate buffer holds must not depend on the part that is painted, so
+such buffers cover `Canvas::whole_clip` and not `Canvas::clip`.
+
 It follows the CSS 2 painting order (Appendix E) in simplified form, per
 stacking context:
 1. backgrounds and borders;

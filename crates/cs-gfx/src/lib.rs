@@ -13,12 +13,17 @@ pub mod layer;
 pub mod raster;
 mod rounded;
 pub mod shadow;
+pub mod trace;
 
 pub use layer::Layer;
 pub use raster::FillRule;
+pub use trace::Trace;
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cs_api::{Frame, Rect};
 use cs_font::{FontDb, FontSpec, GlyphBitmap, ShapedRun};
+use trace::Key;
 
 /// Straight-alpha RGBA color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -128,6 +133,20 @@ pub struct Image<'a> {
     pub width: u32,
     pub height: u32,
     pub data: &'a [u8],
+    /// No other image has it.
+    pub id: Option<ImageId>,
+}
+
+/// Tells images apart without looking at their pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageId(u64);
+
+impl Default for ImageId {
+    /// A new one.
+    fn default() -> ImageId {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        ImageId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,6 +240,12 @@ pub enum Shader<'a> {
 pub struct Canvas<'a> {
     pub frame: &'a mut Frame,
     clips: Vec<Rect>,
+    /// `clips` for painting the whole frame, on a canvas [`Canvas::within`]
+    /// a part of it.
+    whole: Vec<Rect>,
+    part: Rect,
+    /// Where the drawing goes instead ([`Canvas::tracing`]).
+    trace: Option<&'a mut Trace>,
 }
 
 /// The pixels under a rounded clip's corners, from
@@ -307,16 +332,23 @@ impl<'a> Canvas<'a> {
         Canvas {
             frame,
             clips: vec![b],
+            whole: vec![b],
+            part: b,
+            trace: None,
         }
     }
 
     /// A canvas on the same pixels that draws only within `clip` (and this
     /// one's clip).
     pub fn nested(&mut self, clip: Rect) -> Canvas<'_> {
+        let whole = self.whole_clip().intersect(&clip);
         let clip = self.clip().intersect(&clip);
         Canvas {
             frame: self.frame,
             clips: vec![clip],
+            whole: vec![whole],
+            part: self.part,
+            trace: self.trace.as_deref_mut(),
         }
     }
 
@@ -324,20 +356,39 @@ impl<'a> Canvas<'a> {
         *self.clips.last().unwrap()
     }
 
+    /// The clip if everything were painted: what an intermediate result has
+    /// to cover for it not to depend on which part is.
+    pub fn whole_clip(&self) -> Rect {
+        *self.whole.last().unwrap()
+    }
+
+    /// The part of the frame that is painted.
+    pub fn part(&self) -> Rect {
+        self.part
+    }
+
     /// Restrict drawing to `r` (intersected with the current clip).
     pub fn push_clip(&mut self, r: Rect) {
         let c = self.clip().intersect(&r);
         self.clips.push(c);
+        let c = self.whole_clip().intersect(&r);
+        self.whole.push(c);
     }
 
     pub fn pop_clip(&mut self) {
         if self.clips.len() > 1 {
             self.clips.pop();
+            self.whole.pop();
         }
     }
 
     pub fn clear(&mut self, c: Color) {
         let r = self.clip();
+        if self.note(r, |k| {
+            k.n(1).color(c);
+        }) {
+            return;
+        }
         self.frame.fill_rect(r, [c.r, c.g, c.b, 255]);
     }
 
@@ -347,7 +398,11 @@ impl<'a> Canvas<'a> {
             return;
         }
         let ir = r.round_out().intersect(&self.clip());
-        if ir.is_empty() {
+        if ir.is_empty()
+            || self.note(ir, |k| {
+                k.n(2).rect(&r).color(c);
+            })
+        {
             return;
         }
         let stride = self.frame.width as usize * 4;
@@ -372,7 +427,10 @@ impl<'a> Canvas<'a> {
     /// Fill polygons (device pixels, closed implicitly) with anti-aliased
     /// edges by `rule`: the SVG path fill. Clipped like everything else.
     pub fn fill_polygons(&mut self, polys: &[raster::Poly], rule: FillRule, c: Color) {
-        if c.a == 0 {
+        let key = |k: &mut Key| {
+            k.n(3 + rule as u64).polys(polys).color(c);
+        };
+        if c.a == 0 || self.note(trace::reach(polys), key) {
             return;
         }
         let Some(m) = raster::coverage(polys, rule, self.clip()) else {
@@ -452,6 +510,15 @@ impl<'a> Canvas<'a> {
         for c in clips {
             area = area.intersect(&c.rect);
         }
+        if self.trace.is_some() {
+            return self.note_path(
+                trace::reach(polys).intersect(&area),
+                polys,
+                rule,
+                shader,
+                clips,
+            );
+        }
         let Some(m) = raster::coverage(polys, rule, area) else {
             return;
         };
@@ -486,6 +553,40 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// [`Self::fill_path`] in `area` on a canvas that traces.
+    fn note_path(
+        &mut self,
+        area: Rect,
+        polys: &[raster::Poly],
+        rule: FillRule,
+        shader: &Shader,
+        clips: &[&raster::Mask],
+    ) {
+        let pixels = area.w.max(0) as usize * area.h.max(0) as usize;
+        if matches!(shader, Shader::Function(_)) && self.lose_layer(pixels) {
+            return;
+        }
+        self.note(area, |k| {
+            k.n(5 + rule as u64).polys(polys);
+            for m in clips {
+                k.n((m.rect.x as u64) << 32 | m.rect.y as u32 as u64);
+                k.n(m.rect.w as u64).bytes(&m.cov);
+            }
+            match shader {
+                Shader::Solid(c) => {
+                    k.color(*c);
+                }
+                Shader::Function(f) => {
+                    for y in area.y..area.bottom() {
+                        for x in area.x..area.right() {
+                            k.color(f(x as f32 + 0.5, y as f32 + 0.5));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     /// Fill a rounded rectangle (radii: top-left, top-right, bottom-right,
     /// bottom-left; circular corners).
     pub fn fill_rounded_rect(&mut self, r: RectF, radii: [f32; 4], c: Color) {
@@ -518,6 +619,15 @@ impl<'a> Canvas<'a> {
             return;
         }
         let ir = outer.round_out().intersect(&self.clip());
+        let traced = self.note(ir, |k| {
+            k.n(7).rect(&outer).f(&rx).f(&ry).color(c);
+            if let Some((r, rx, ry)) = &inner {
+                k.rect(r).f(rx).f(ry);
+            }
+        });
+        if traced {
+            return;
+        }
         let stride = self.frame.width as usize * 4;
         for y in ir.y..ir.bottom() {
             let flat = even_run(outer, &rx, &ry, y);
@@ -564,7 +674,12 @@ impl<'a> Canvas<'a> {
 
     /// The first half of [`Self::with_rounded_clip`], for drawing that
     /// can't be a closure: remember the pixels under the corners.
-    pub fn begin_rounded_clip(&self, r: RectF, rx: [f32; 4], ry: [f32; 4]) -> Option<CornerSave> {
+    pub fn begin_rounded_clip(
+        &mut self,
+        r: RectF,
+        rx: [f32; 4],
+        ry: [f32; 4],
+    ) -> Option<CornerSave> {
         if rx.iter().chain(&ry).all(|&v| v <= 0.0) {
             return None;
         }
@@ -576,6 +691,18 @@ impl<'a> Canvas<'a> {
             RectF::new(r.x, r.bottom() - ry[3], rx[3], ry[3]),
         ]
         .map(|b| b.round_out().intersect(&clip));
+        if self.note(r.round_out(), |k| {
+            k.n(8).rect(&r).f(&rx).f(&ry);
+        }) {
+            let saved = Vec::new();
+            return Some(CornerSave {
+                r,
+                rx,
+                ry,
+                boxes,
+                saved,
+            });
+        }
         let stride = self.frame.width as usize * 4;
         let saved = boxes
             .iter()
@@ -609,6 +736,11 @@ impl<'a> Canvas<'a> {
         else {
             return;
         };
+        if self.note(r.round_out(), |k| {
+            k.n(9).rect(&r).f(&rx).f(&ry);
+        }) {
+            return;
+        }
         let stride = self.frame.width as usize * 4;
         for (n, b) in boxes.iter().enumerate() {
             for y in b.y..b.bottom() {
@@ -795,6 +927,11 @@ impl<'a> Canvas<'a> {
     /// colour `ch` and the vertical side's `cv`.
     fn mitre_corner(&mut self, k: usize, cr: RectF, ch: Color, cv: Color) {
         let ir = cr.round_out().intersect(&self.clip());
+        if self.note(ir, |key| {
+            key.n(10 + k as u64).rect(&cr).color(ch).color(cv);
+        }) {
+            return;
+        }
         let stride = self.frame.width as usize * 4;
         // distance from the outer vertical and horizontal edges, scaled
         // by the side widths: the horizontal side owns v < u
@@ -857,6 +994,11 @@ impl<'a> Canvas<'a> {
             return;
         }
         let ir = r.round_out().intersect(&self.clip());
+        if self.note(ir, |k| {
+            k.n(14).rect(&r).f(&[angle_deg]).stops(stops, repeating);
+        }) {
+            return;
+        }
         let a = angle_deg.to_radians();
         let (dx, dy) = (a.sin(), -a.cos());
         let half_len = (r.w * dx.abs() + r.h * dy.abs()) / 2.0;
@@ -894,6 +1036,14 @@ impl<'a> Canvas<'a> {
             return;
         }
         let ir = r.round_out().intersect(&self.clip());
+        if self.note(ir, |k| {
+            k.n(15)
+                .rect(&r)
+                .f(&[centre.0, centre.1, rx, ry])
+                .stops(stops, repeating);
+        }) {
+            return;
+        }
         let stride = self.frame.width as usize * 4;
         for y in ir.y..ir.bottom() {
             for x in ir.x..ir.right() {
@@ -926,6 +1076,14 @@ impl<'a> Canvas<'a> {
             return;
         }
         let ir = r.round_out().intersect(&self.clip());
+        if self.note(ir, |k| {
+            k.n(16)
+                .rect(&r)
+                .f(&[centre.0, centre.1, from_deg])
+                .stops(stops, repeating);
+        }) {
+            return;
+        }
         let stride = self.frame.width as usize * 4;
         for y in ir.y..ir.bottom() {
             for x in ir.x..ir.right() {
@@ -959,7 +1117,19 @@ impl<'a> Canvas<'a> {
             return;
         }
         let ir = dst.round_out().intersect(&self.clip());
-        if ir.is_empty() {
+        let traced = self.note(ir, |k| {
+            k.n(17 + sampling as u64).rect(&dst).f(&[opacity]);
+            k.n((img.width as u64) << 32 | img.height as u64);
+            match img.id {
+                Some(id) => {
+                    k.n(id.0);
+                }
+                None => {
+                    k.bytes(img.data);
+                }
+            }
+        });
+        if ir.is_empty() || traced {
             return;
         }
         let sx = img.width as f32 / dst.w;
@@ -1076,7 +1246,14 @@ impl<'a> Canvas<'a> {
         let gx = x + g.left;
         let gy = baseline - g.top;
         let r = Rect::new(gx, gy, g.width as i32, g.height as i32).intersect(&self.clip());
-        if r.is_empty() {
+        let traced = self.note(r, |k| {
+            k.n((gx as u64) << 32 | gy as u32 as u64);
+            k.n(19 + flat as u64).color(c).bytes(&g.coverage);
+            if let Some(colors) = &g.colors {
+                k.bytes(colors.rgb.as_flattened()).bytes(&colors.ink);
+            }
+        });
+        if r.is_empty() || traced {
             return;
         }
         let stride = self.frame.width as usize * 4;
@@ -1287,6 +1464,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 data: &img,
+                id: None,
             },
             RectF::new(0.0, 0.0, 4.0, 1.0),
             1.0,

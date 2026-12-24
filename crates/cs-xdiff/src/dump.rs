@@ -104,6 +104,8 @@ pub fn render(
                     ));
                 }
                 console.push(line);
+                // it may still be at work without showing anything new
+                *last_change = Instant::now();
             }
             TabEvent::Crashed(m) if m.contains("the page used too much memory") => {
                 say(&format!("page stopped: {m}"));
