@@ -906,7 +906,9 @@ impl Vm {
             Value::Str(_) => Some(self.realm.string_proto),
             _ => return self.get(o, &Self::const_key(code, c)),
         };
-        if let Some((r, i)) = self.follow(up, &code.paths[c as usize].borrow()) {
+        // the borrow ends here: a getter may run this read again
+        let found = self.follow(up, &code.paths[c as usize].borrow());
+        if let Some((r, i)) = found {
             return self.read_slot(r, i, o);
         }
         let k = Self::const_key(code, c);

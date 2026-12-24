@@ -2138,9 +2138,11 @@ impl Page {
             .chain(styles.before.values())
             .chain(styles.after.values())
         {
-            if let BgImage::Url(u) = &s.background_image {
-                if !self.bg_urls.contains_key(u.as_str()) {
-                    bgs.push(u.clone());
+            for image in [Some(&s.background_image), s.mask_image.as_deref()] {
+                if let Some(BgImage::Url(u)) = image {
+                    if !self.bg_urls.contains_key(u.as_str()) {
+                        bgs.push(u.clone());
+                    }
                 }
             }
         }

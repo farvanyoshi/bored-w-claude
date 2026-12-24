@@ -47,7 +47,8 @@ as a group, as SVG groups are.)
 **Effects (`src/effects.rs`).** `filter` (every function but `url()`),
 `backdrop-filter`, `mix-blend-mode`, `background-blend-mode`, `isolation`,
 `clip-path` shapes and reference boxes, and `mask-image`/`mask` with one
-gradient make their element a stacking context. Its subtree is painted into
+layer (a gradient or an image, with `mask-repeat`, `-position` and `-size`,
+which is how icon sets draw) make their element a stacking context. Its subtree is painted into
 a transparent `cs_gfx::Layer`, filtered, cut by a coverage mask and
 composited. A layer covers only the canvas's clip, widened by how far the
 filters reach. `backdrop-filter` filters a copy of what is behind the border
@@ -56,7 +57,7 @@ box, mirrored at its edges. Each paint has a budget of layer pixels
 past either, elements are painted without their effects. A filter on the
 root covers the whole frame. Text mode applies none of this but still hides
 what `clip-path` or `filter: opacity(0)` hides. Not done: `url()` filters,
-`clip-path: url()` on HTML elements, image and multi-layer masks (the masked
+`clip-path: url()` on HTML elements, multi-layer masks (the masked
 background is skipped), and clipped-away areas still take clicks.
 
 **Shadows and outlines (`src/shadow.rs`).** `box-shadow` (outer and inset,

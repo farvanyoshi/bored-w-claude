@@ -23,6 +23,7 @@ use cs_css::style::{
     ObjectFit, Overflow, RadialSize, StopPos, Stops,
 };
 use cs_css::transform::Mat;
+use cs_css::values::Lp;
 use cs_css::Color as CssColor;
 use cs_dom::NodeId;
 use cs_font::arabic::visual_line;
@@ -319,6 +320,15 @@ fn radial_radii(
             }
         }
     }
+}
+
+/// How an image covers a box: a background layer or an image mask.
+struct Tiling<'a> {
+    origin: BgBox,
+    clip: BgBox,
+    position: &'a (Lp, Lp),
+    size: &'a BgSize,
+    repeat: BgRepeat,
 }
 
 #[derive(Clone, Copy)]
@@ -1449,6 +1459,27 @@ impl<'a, 'c> Painter<'a, 'c> {
         outer: (RectF, [f32; 4], [f32; 4]),
     ) {
         let s = &f.style;
+        let tiling = Tiling {
+            origin: s.background_origin,
+            clip: s.background_clip,
+            position: &s.background_position,
+            size: &s.background_size,
+            repeat: s.background_repeat,
+        };
+        self.tile_image(f, img, st, outer, &tiling);
+    }
+
+    /// Draw `img` over one of `f`'s boxes, sized, placed and repeated as
+    /// `t` says.
+    fn tile_image(
+        &mut self,
+        f: &Fragment,
+        img: &Arc<Raster>,
+        st: St,
+        outer: (RectF, [f32; 4], [f32; 4]),
+        t: &Tiling,
+    ) {
+        let s = &f.style;
         let box_of = |b: BgBox| {
             let r = f.box_rect();
             let mut o = [0.0f32; 4];
@@ -1466,12 +1497,12 @@ impl<'a, 'c> Painter<'a, 'c> {
                 (r.h - o[0] - o[2]).max(0.0),
             )
         };
-        let pb = box_of(s.background_origin);
+        let pb = box_of(t.origin);
         let (iw, ih) = (img.width as f32, img.height as f32);
         if iw <= 0.0 || ih <= 0.0 || pb.w <= 0.0 || pb.h <= 0.0 {
             return;
         }
-        let (w, h) = match &s.background_size {
+        let (w, h) = match t.size {
             BgSize::Auto => (iw, ih),
             BgSize::Cover => {
                 let k = (pb.w / iw).max(pb.h / ih);
@@ -1491,15 +1522,15 @@ impl<'a, 'c> Painter<'a, 'c> {
         if w * self.o.scale < 1.0 || h * self.o.scale < 1.0 {
             return;
         }
-        let x0 = pb.x + s.background_position.0.resolve(pb.w - w);
-        let y0 = pb.y + s.background_position.1.resolve(pb.h - h);
-        let (rx, ry) = match s.background_repeat {
+        let x0 = pb.x + t.position.0.resolve(pb.w - w);
+        let y0 = pb.y + t.position.1.resolve(pb.h - h);
+        let (rx, ry) = match t.repeat {
             BgRepeat::Repeat => (true, true),
             BgRepeat::RepeatX => (true, false),
             BgRepeat::RepeatY => (false, true),
             BgRepeat::NoRepeat => (false, false),
         };
-        let area = box_of(s.background_clip);
+        let area = box_of(t.clip);
         let xs: Vec<f32> = if rx {
             let mut x = x0 - ((x0 - area.x) / w).ceil().max(0.0) * w;
             let mut v = Vec::new();
@@ -1528,7 +1559,7 @@ impl<'a, 'c> Painter<'a, 'c> {
         let clip = self.dev(area, st.fixed).round_out();
         // the painting area's own rounded edge
         let sc = self.o.scale;
-        let ci: [f32; 4] = std::array::from_fn(|i| match s.background_clip {
+        let ci: [f32; 4] = std::array::from_fn(|i| match t.clip {
             BgBox::Border => 0.0,
             BgBox::Padding => f.border[i] * sc,
             BgBox::Content => (f.border[i] + f.padding[i]) * sc,
