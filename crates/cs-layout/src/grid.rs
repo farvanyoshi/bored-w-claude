@@ -1626,6 +1626,7 @@ fn final_constraints(
 /// Lay out a grid container's content box, `cw` wide (and `ch` tall when
 /// definite). The steps are functions of their own to keep small what stays
 /// on the stack while the items are laid out.
+#[inline(never)]
 pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -> ContentOut {
     let (mut g, xs) = size_columns(ctx, b, cw, ch);
     let (mut laid, mut placed) = measure_items(ctx, &b.style, &g, &xs);

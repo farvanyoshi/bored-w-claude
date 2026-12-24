@@ -658,6 +658,8 @@ pub(crate) fn layout_box<'a>(
     laid
 }
 
+// Nested boxes recurse through here. What lays out one kind of content is
+// never inlined: the frames of all kinds would add up at every level.
 fn lay_out_box<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,
@@ -1201,6 +1203,7 @@ fn marker(
 
 /// Normal flow of block-level children (content-box coordinates).
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 fn layout_blocks<'a>(
     ctx: &Ctx<'a>,
     b: &'a LBox,

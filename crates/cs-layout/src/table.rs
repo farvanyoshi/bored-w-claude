@@ -356,6 +356,7 @@ fn distribute(cols: &[Col], width: f32) -> Vec<f32> {
 
 /// Lay out the table grid in a content box `cw` wide, and the captions
 /// above and below the table's border box (`bw` wide).
+#[inline(never)]
 pub(crate) fn layout<'a>(
     ctx: &Ctx<'a>,
     t: &'a LBox,

@@ -553,21 +553,115 @@ impl<'a> Builder<'a> {
         marker: Option<String>,
     ) -> Option<LBox> {
         cs_mem::check();
-        let tag = self.doc.tag(el).unwrap_or("").to_string();
+        let (mut b, done) = self.start_box(el, &style, marker)?;
+        if !done {
+            self.children_of(el, &style, &mut b.children);
+            self.finish_box(el, &mut b);
+        }
+        Some(b)
+    }
+
+    /// The box of `el` up to its first child, and if that is all of it.
+    // (its frame must not add to the recursion through `new_box`)
+    #[inline(never)]
+    fn start_box(
+        &self,
+        el: NodeId,
+        style: &Arc<ComputedStyle>,
+        marker: Option<String>,
+    ) -> Option<(LBox, bool)> {
+        let tag = self.doc.tag(el).unwrap_or("");
         let d = style.display;
         if d == Display::None {
             return None;
         }
+        if let Some(b) = self.replaced(el, tag, style) {
+            return b.map(|b| (b, true));
+        }
+        let kind = match d {
+            Display::Inline => BoxKind::Inline,
+            Display::Flex | Display::InlineFlex => BoxKind::Block(BlockKind::Flex),
+            Display::Grid | Display::InlineGrid => BoxKind::Block(BlockKind::Grid),
+            Display::Table | Display::InlineTable => BoxKind::Block(BlockKind::Table),
+            Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
+                BoxKind::Block(BlockKind::RowGroup)
+            }
+            Display::TableRow => BoxKind::Block(BlockKind::Row),
+            Display::TableCell => BoxKind::Block(BlockKind::Cell),
+            Display::TableCaption => BoxKind::Block(BlockKind::Caption),
+            Display::TableColumn | Display::TableColumnGroup => return None,
+            Display::ListItem => BoxKind::Block(BlockKind::ListItem),
+            _ => BoxKind::Block(BlockKind::Flow),
+        };
+        let mut b = LBox::new(kind, Some(el), style.clone());
+        b.atomic = matches!(
+            d,
+            Display::InlineBlock | Display::InlineFlex | Display::InlineTable | Display::InlineGrid
+        ) || (tag == "button" && d == Display::Inline);
+        if tag == "button" && d == Display::Inline {
+            b.kind = BoxKind::Block(BlockKind::Flow);
+        }
+        if let Some(text) = marker {
+            b.children.push(inside_marker(el, style, text));
+        }
+        // children, with generated content
+        if let Some(before) = self
+            .styles
+            .before
+            .get(&el)
+            .and_then(|s| self.generated(el, s))
+        {
+            b.children.push(before);
+        }
+        Some((b, false))
+    }
+
+    /// What follows the children of `el`, and what they need around them.
+    // (its frame must not add to the recursion through `new_box`)
+    #[inline(never)]
+    fn finish_box(&self, el: NodeId, b: &mut LBox) {
+        if self.doc.is(el, "fieldset") {
+            // the first legend child that is in flow is "rendered": it is
+            // laid out over the top border instead of inside the fieldset
+            let at = b.children.iter().position(|c| {
+                matches!(c.kind, BoxKind::Block(_))
+                    && !c.is_out_of_flow()
+                    && c.node.is_some_and(|n| {
+                        self.doc.is(n, "legend") && self.doc.flat_parent(n) == Some(el)
+                    })
+            });
+            if let Some(i) = at {
+                b.legend = Some(Box::new(b.children.remove(i)));
+            }
+        }
+        if let Some(after) = self
+            .styles
+            .after
+            .get(&el)
+            .and_then(|s| self.generated(el, s))
+        {
+            b.children.push(after);
+        }
+        fixup(b);
+        if matches!(b.kind, BoxKind::Block(BlockKind::Table)) && b.style.border_collapse {
+            crate::table::collapse_borders(self.doc, b);
+        }
+    }
+
+    /// The box of a replaced or special element, or `Some(None)` for one
+    /// without a box.
+    #[inline(never)]
+    fn replaced(&self, el: NodeId, tag: &str, style: &Arc<ComputedStyle>) -> Option<Option<LBox>> {
         let attr = |n: &str| self.doc.attr(el, n);
-        // replaced and special elements
-        match tag.as_str() {
-            "br" => return Some(LBox::new(BoxKind::LineBreak, Some(el), style)),
+        let style = style.clone();
+        let b = match tag {
+            "br" => Some(LBox::new(BoxKind::LineBreak, Some(el), style)),
             "wbr" => {
                 // a line may end here even in `nowrap` text
                 let mut st = (*style).clone();
                 st.white_space = cs_css::style::WhiteSpace::Normal;
                 let space = BoxKind::Text("\u{200B}".into(), None);
-                return Some(LBox::new(space, Some(el), Arc::new(st)));
+                Some(LBox::new(space, Some(el), Arc::new(st)))
             }
             "img" => {
                 let natural = match (self.images)(el) {
@@ -597,17 +691,17 @@ impl<'a> Builder<'a> {
                             b.children
                                 .push(LBox::new(BoxKind::Text(alt, None), Some(el), style));
                             fixup(&mut b);
-                            return Some(b);
+                            return Some(Some(b));
                         }
                         None
                     }
                     ImageState::Loading => None,
                 };
-                return Some(LBox::new(
+                Some(LBox::new(
                     BoxKind::Image { node: el, natural },
                     Some(el),
                     style,
-                ));
+                ))
             }
             "input" => {
                 let ty = attr("type").unwrap_or("text").to_ascii_lowercase();
@@ -624,7 +718,7 @@ impl<'a> Builder<'a> {
                     .copied()
                     .unwrap_or(attr("checked").is_some());
                 let control = match ty.as_str() {
-                    "hidden" => return None,
+                    "hidden" => return Some(None),
                     "checkbox" => Control::Checkbox(checked),
                     "radio" => Control::Radio(checked),
                     "submit" => Control::Button(if attr("value").is_some() {
@@ -643,11 +737,11 @@ impl<'a> Builder<'a> {
                             ImageState::Loaded(w, h) => Some((w, h)),
                             _ => None,
                         };
-                        return Some(LBox::new(
+                        return Some(Some(LBox::new(
                             BoxKind::Image { node: el, natural },
                             Some(el),
                             style,
-                        ));
+                        )));
                     }
                     "file" => Control::Button(match self.doc.files.get(&el).map(Vec::as_slice) {
                         None | Some([]) => "Choose file…".into(),
@@ -712,7 +806,7 @@ impl<'a> Builder<'a> {
                         }
                     }
                 };
-                return Some(LBox::new(BoxKind::Control(control), Some(el), style));
+                Some(LBox::new(BoxKind::Control(control), Some(el), style))
             }
             "textarea" => {
                 let v = self
@@ -721,15 +815,15 @@ impl<'a> Builder<'a> {
                     .get(&el)
                     .cloned()
                     .unwrap_or_else(|| self.doc.text_content(el));
-                return Some(LBox::new(
+                Some(LBox::new(
                     BoxKind::Control(Control::TextArea(v)),
                     Some(el),
                     style,
-                ));
+                ))
             }
             "select" => {
                 let control = select_control(self.doc, el);
-                return Some(LBox::new(BoxKind::Control(control), Some(el), style));
+                Some(LBox::new(BoxKind::Control(control), Some(el), style))
             }
             "progress" => {
                 let value = attr("value")
@@ -742,7 +836,7 @@ impl<'a> Builder<'a> {
                 let frac = value.map(|v| (v.min(max) / max).clamp(0.0, 1.0));
                 let mut b = LBox::new(BoxKind::Control(Control::Progress(frac)), Some(el), style);
                 b.atomic = true;
-                return Some(b);
+                Some(b)
             }
             "meter" => {
                 let num = |n: &str| {
@@ -790,17 +884,17 @@ impl<'a> Builder<'a> {
                     style,
                 );
                 b.atomic = true;
-                return Some(b);
+                Some(b)
             }
             "canvas" => {
                 // an image of the size its attributes say
                 let (w, h) = canvas_size(self.doc, el);
                 let natural = Some((w as f32, h as f32));
-                return Some(LBox::new(
+                Some(LBox::new(
                     BoxKind::Image { node: el, natural },
                     Some(el),
                     style,
-                ));
+                ))
             }
             "video" => {
                 // the size of its picture or poster, once that is known
@@ -808,89 +902,27 @@ impl<'a> Builder<'a> {
                     ImageState::Loaded(w, h) => Some((w, h)),
                     _ => Some((300.0, 150.0)),
                 };
-                return Some(LBox::new(
+                Some(LBox::new(
                     BoxKind::Image { node: el, natural },
                     Some(el),
                     style,
-                ));
+                ))
             }
             "iframe" | "embed" | "object" | "audio" => {
                 if tag == "audio" && attr("controls").is_none() {
-                    return None;
+                    return Some(None);
                 }
-                return Some(LBox::new(BoxKind::Embed, Some(el), style));
+                Some(LBox::new(BoxKind::Embed, Some(el), style))
             }
-            "math" if matches!(d, Display::Math | Display::BlockMath) => {
-                return Some(LBox::new(BoxKind::Math, Some(el), style));
+            "math" if matches!(style.display, Display::Math | Display::BlockMath) => {
+                Some(LBox::new(BoxKind::Math, Some(el), style))
             }
             "svg" => {
                 // a replaced box: block.rs builds its scene (crate::svg)
-                return Some(LBox::new(BoxKind::Embed, Some(el), style));
+                Some(LBox::new(BoxKind::Embed, Some(el), style))
             }
-            _ => {}
-        }
-        let kind = match d {
-            Display::Inline => BoxKind::Inline,
-            Display::Flex | Display::InlineFlex => BoxKind::Block(BlockKind::Flex),
-            Display::Grid | Display::InlineGrid => BoxKind::Block(BlockKind::Grid),
-            Display::Table | Display::InlineTable => BoxKind::Block(BlockKind::Table),
-            Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
-                BoxKind::Block(BlockKind::RowGroup)
-            }
-            Display::TableRow => BoxKind::Block(BlockKind::Row),
-            Display::TableCell => BoxKind::Block(BlockKind::Cell),
-            Display::TableCaption => BoxKind::Block(BlockKind::Caption),
-            Display::TableColumn | Display::TableColumnGroup => return None,
-            Display::ListItem => BoxKind::Block(BlockKind::ListItem),
-            _ => BoxKind::Block(BlockKind::Flow),
+            _ => return None,
         };
-        let mut b = LBox::new(kind, Some(el), style.clone());
-        b.atomic = matches!(
-            d,
-            Display::InlineBlock | Display::InlineFlex | Display::InlineTable | Display::InlineGrid
-        ) || (tag == "button" && d == Display::Inline);
-        if tag == "button" && d == Display::Inline {
-            b.kind = BoxKind::Block(BlockKind::Flow);
-        }
-        if let Some(text) = marker {
-            b.children.push(inside_marker(el, &style, text));
-        }
-        // children, with generated content
-        if let Some(before) = self
-            .styles
-            .before
-            .get(&el)
-            .and_then(|s| self.generated(el, s))
-        {
-            b.children.push(before);
-        }
-        self.children_of(el, &style, &mut b.children);
-        if tag == "fieldset" {
-            // the first legend child that is in flow is "rendered": it is
-            // laid out over the top border instead of inside the fieldset
-            let at = b.children.iter().position(|c| {
-                matches!(c.kind, BoxKind::Block(_))
-                    && !c.is_out_of_flow()
-                    && c.node.is_some_and(|n| {
-                        self.doc.is(n, "legend") && self.doc.flat_parent(n) == Some(el)
-                    })
-            });
-            if let Some(i) = at {
-                b.legend = Some(Box::new(b.children.remove(i)));
-            }
-        }
-        if let Some(after) = self
-            .styles
-            .after
-            .get(&el)
-            .and_then(|s| self.generated(el, s))
-        {
-            b.children.push(after);
-        }
-        fixup(&mut b);
-        if matches!(b.kind, BoxKind::Block(BlockKind::Table)) && b.style.border_collapse {
-            crate::table::collapse_borders(self.doc, &mut b);
-        }
         Some(b)
     }
 }
