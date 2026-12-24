@@ -2,8 +2,9 @@
 //! composed or taken apart into what the font has glyphs for. This is
 //! HarfBuzz's way, since fonts are tested with it.
 
+use crate::indic;
 use crate::ttf::Font;
-use crate::unicode::{compose, decompose, is_mark, mark_order};
+use crate::unicode::{decompose, is_mark, mark_order};
 
 /// Longer runs of marks stay as they are: sorting them takes too long.
 const MAX_MARKS: usize = 32;
@@ -18,7 +19,7 @@ pub(crate) fn normalize(
     font: &Font,
     text: &[Char],
     apart: bool,
-    may_compose: impl Fn(char, char) -> bool,
+    compose: impl Fn(char, char) -> Option<char>,
 ) -> Option<Vec<Char>> {
     let plain = |t: &Char| t.1 < '\u{300}' || !is_mark(t.1);
     if !apart && text.iter().all(|t| t.2 != 0 && plain(t)) {
@@ -29,9 +30,13 @@ pub(crate) fn normalize(
     for (i, t) in text.iter().enumerate() {
         // a letter that marks follow is taken apart, to be put together
         // with them
-        let alone = !apart && plain(t) && text.get(i + 1).is_none_or(plain);
-        any_marks |= !alone;
-        if alone && t.2 != 0 || !take_apart(font, t.0, t.1, alone, &mut out) {
+        let simple = (i == 0 || plain(t)) && text.get(i + 1).is_none_or(plain);
+        any_marks |= !simple;
+        let alone = simple && !apart;
+        if alone && t.2 != 0
+            || apart && indic::stays_whole(t.1)
+            || !take_apart(font, t.0, t.1, alone, &mut out)
+        {
             let gid = match t {
                 // a hyphen that does not break
                 (_, '\u{2011}', 0) => font.glyph_index('\u{2010}'),
@@ -57,10 +62,7 @@ pub(crate) fn normalize(
         let t = out[i];
         if len > 0 && is_mark(t.1) {
             let next = len - 1 == starter || mark_order(out[len - 1].1) < mark_order(t.1);
-            let whole = Some(starter)
-                .filter(|&s| next && may_compose(out[s].1, t.1))
-                .and_then(|s| compose(out[s].1, t.1));
-            if let Some(c) = whole {
+            if let Some(c) = compose(out[starter].1, t.1).filter(|_| next) {
                 let gid = font.glyph_index(c);
                 if gid != 0 {
                     (out[starter].1, out[starter].2) = (c, gid);

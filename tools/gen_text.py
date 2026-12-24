@@ -6,6 +6,7 @@ characters take, from the Unicode Character Database. Download its files first:
     V=17.0.0; D=.cache/ucd-$V; mkdir -p $D
     for f in Scripts.txt PropertyValueAliases.txt UnicodeData.txt \\
              CompositionExclusions.txt emoji/emoji-data.txt \\
+             IndicSyllabicCategory.txt IndicPositionalCategory.txt \\
              LineBreak.txt EastAsianWidth.txt BidiBrackets.txt \\
              BidiMirroring.txt ArabicShaping.txt extracted/DerivedBidiClass.txt \\
              extracted/DerivedGeneralCategory.txt; do
@@ -251,6 +252,73 @@ wrapped([
     for k, v in sorted(forms.items())
 ])
 text.extend(["];", ""])
+
+# what characters do in the syllables of the scripts of India: the letters of
+# the grammar in indic.rs. HarfBuzz's table, which departs from Unicode's.
+KINDS = {
+    "Avagraha": "Y", "Bindu": "S", "Cantillation_Mark": "A", "Consonant": "C",
+    "Consonant_Dead": "C", "Consonant_Final": "c", "Consonant_Medial": "c",
+    "Consonant_Placeholder": "P", "Consonant_Preceding_Repha": "r",
+    "Consonant_With_Stacker": "K", "Gemination_Mark": "S", "Joiner": "J", "Non_Joiner": "Z",
+    "Nukta": "N", "Number": "P", "Pure_Killer": "M", "Syllable_Modifier": "S", "Virama": "H",
+    "Visarga": "S", "Vowel_Dependent": "M", "Vowel_Independent": "V",
+}
+syllabic = values("IndicSyllabicCategory.txt")
+place = values("IndicPositionalCategory.txt")
+kinds = {}
+for c, v in syllabic.items():
+    if c < 0xD80 or 0x1CD0 <= c < 0x1D00 or 0x2000 <= c < 0x2600 or 0xA8E0 <= c < 0xA900:
+        kinds[c] = KINDS.get(v, "X")
+        if kinds[c] == "S" and c not in place:
+            kinds[c] = "s"
+for letter, chars in {
+    "R": [0x930, 0x9B0, 0x9F0, 0xA30, 0xAB0, 0xB30, 0xBB0, 0xC30, 0xCB0, 0xD30],
+    "S": [0x953, 0x954, 0x11301, 0x11302, 0x11303],
+    "m": [0xA40],  # may follow U+0A02
+    "C": [0xA72, 0xA73],
+    "A": [*range(0x1CE2, 0x1CE9), 0x1CED],
+    "Y": [*range(0xA8F2, 0xA8F8), *range(0x1CE9, 0x1CED), *range(0x1CEE, 0x1CF2)],
+    "M": [0xA51],
+    "N": [0xAFB, 0xB55, 0x1133B, 0x1133C],
+    "P": [0x9FC, 0xC80, 0xD04, 0x2015, 0x2022, 0x25FB, 0x25FC, 0x25FD, 0x25FE],
+    "D": [0x25CC],
+}.items():
+    kinds.update(dict.fromkeys(chars, letter))
+table(
+    "INDIC",
+    "What characters are in the syllables of Indian scripts (see `indic.rs`).",
+    merge([(c, c, f"b'{v}'") for c, v in kinds.items() if v != "X"]),
+)
+
+
+def vowel_place(c):
+    """Where a vowel sign goes, by its place in indic.rs's positions."""
+    # Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam
+    if c == 0xA51:
+        return BELOW
+    i = (c - 0x900) >> 7
+    side = place.get(c, "Bottom")
+    if side == "Left":
+        return PRE_M
+    if side == "Top" or side == "Top_And_Left":
+        return [SUB, SUB, POST, SUB, MAIN, SUB, BEFORE, BEFORE, SUB][i]
+    if side.startswith("Bottom") or side == "Top_And_Bottom":
+        return [SUB, SUB, POST, POST, SUB, POST, BEFORE, BEFORE, POST][i]
+    if i == 6:
+        return BEFORE if c <= 0xC42 else SUB
+    if i == 7:
+        return BEFORE if c < 0xCC3 or c > 0xCD6 else SUB
+    return [SUB, POST, POST, POST, POST, POST, 0, 0, POST][i]
+
+
+PRE_M, MAIN, BEFORE, BELOW, SUB, POST = 2, 5, 7, 8, 9, 12
+places = {c: vowel_place(c) for c, v in kinds.items() if v in "Mm" and c < 0xD80}
+places |= {c: SUB for c, v in kinds.items() if v in "Mm" and c >= 0xD80}
+table(
+    "VOWEL_PLACES",
+    "Where vowel signs go in a syllable, by the positions in `indic.rs`.",
+    merge([(c, c, v) for c, v in places.items()]),
+)
 
 with open(OUT, "w", encoding="utf-8") as f:
     f.write("\n".join(text).rstrip() + "\n")

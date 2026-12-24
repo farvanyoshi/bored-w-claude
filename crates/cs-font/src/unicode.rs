@@ -45,8 +45,9 @@ pub(crate) fn mark_order(c: char) -> u8 {
         // Arabic: shadda first
         (_, n @ 27..=32) => n + 1,
         (_, 33) => 27,
-        // Telugu length marks, Thai sara u
-        (_, 84 | 91) => 0,
+        // Telugu length marks (before the halant), Thai sara u
+        (_, 84) => 4,
+        (_, 91) => 5,
         (_, 103) => 3,
         (_, 130) => 132,
         (_, 132) => 131,
