@@ -20,12 +20,12 @@ const MAX_NEXT: usize = 1024;
 /// remember where in it a key is (see [`Site`]).
 #[derive(Debug)]
 struct Shape {
-    /// Never 0, never used again.
+    /// See [`PropMap::list_id`].
     id: u64,
     keys: Vec<PropKey>,
     index: OnceCell<Index>,
     /// Keeps the shorter lists, which lead here, from being made again.
-    _parent: Option<Rc<Shape>>,
+    parent: Option<Rc<Shape>>,
     next: RefCell<Next>,
 }
 
@@ -59,7 +59,14 @@ struct Next {
 thread_local! {
     /// What the first key of an object leads to.
     static FIRST: RefCell<Next> = RefCell::default();
-    static NEXT_ID: Cell<u64> = const { Cell::new(1) };
+    static NEXT_ID: Cell<u64> = const { Cell::new(NO_KEYS + 1) };
+}
+
+/// The id of the empty list.
+const NO_KEYS: u64 = 1;
+
+fn new_id() -> u64 {
+    NEXT_ID.with(|n| n.replace(n.get() + 1))
 }
 
 impl Next {
@@ -89,10 +96,10 @@ impl Next {
         keys.extend_from_slice(before);
         keys.push(k.clone());
         let s = Rc::new(Shape {
-            id: NEXT_ID.with(|n| n.replace(n.get() + 1)),
+            id: new_id(),
             keys,
             index: OnceCell::new(),
-            _parent: parent.cloned(),
+            parent: parent.cloned(),
             next: RefCell::default(),
         });
         self.last = Rc::downgrade(&s);
@@ -101,8 +108,10 @@ impl Next {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct OwnKeys {
+    /// Changes when the keys do.
+    id: u64,
     keys: Vec<PropKey>,
     /// From [`INDEX_AT`] keys on.
     index: Option<Index>,
@@ -110,16 +119,22 @@ struct OwnKeys {
 
 impl OwnKeys {
     fn new(keys: Vec<PropKey>) -> Box<OwnKeys> {
-        let mut o = Box::new(OwnKeys { keys, index: None });
+        let mut o = Box::new(OwnKeys {
+            id: new_id(),
+            keys,
+            index: None,
+        });
         o.set_index();
         o
     }
+    /// After a change of the keys.
     fn set_index(&mut self) {
+        self.id = new_id();
         self.index = (self.keys.len() >= INDEX_AT).then(|| index_of(&self.keys));
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 enum Keys {
     #[default]
     None,
@@ -128,13 +143,13 @@ enum Keys {
 }
 
 /// Insertion-ordered property storage.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct PropMap {
     keys: Keys,
     vals: Vec<Prop>,
 }
 
-/// What an access site saw last: a shared key list, and where its key is
+/// What an access site saw last: a key list, and where its key is
 /// in it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Site {
@@ -145,14 +160,61 @@ pub struct Site {
 /// [`Site::at`] of a list without the key.
 const ABSENT: u32 = u32::MAX;
 
-/// What a [`Site`] knows about an object.
-pub enum Seen {
-    At(usize),
-    Absent,
-    Unknown,
+/// The way from an object without a key to the one it inherits it from:
+/// the key lists of all on the way, and where in the last one the key is.
+#[derive(Debug, Default)]
+pub struct Path {
+    pub lists: Vec<u64>,
+    pub at: usize,
 }
 
+/// How a site last gave a plain object a new key: the key list before and
+/// after, and those of the objects it inherits from, none of which has the
+/// key. An object with the same lists can take the step at once.
+#[derive(Debug)]
+pub struct Step {
+    from: u64,
+    to: Weak<Shape>,
+    pub protos: Protos,
+}
+
+/// The lists of the objects on a prototype chain.
+pub type Protos = [u64; 3];
+
 impl PropMap {
+    /// Which key list this is. Never 0, and never used for other keys.
+    #[inline]
+    pub fn list_id(&self) -> u64 {
+        match &self.keys {
+            Keys::None => NO_KEYS,
+            Keys::Shared(s) => s.id,
+            Keys::Own(o) => o.id,
+        }
+    }
+    /// The step that led here, if it was one from list `from`.
+    pub fn step_from(&self, from: u64, protos: Protos) -> Option<Step> {
+        let Keys::Shared(s) = &self.keys else {
+            return None;
+        };
+        (s.parent.as_ref().map_or(NO_KEYS, |p| p.id) == from).then(|| Step {
+            from,
+            to: Rc::downgrade(s),
+            protos,
+        })
+    }
+    /// Take `step` with value `p`, if this has the list it starts from.
+    #[inline]
+    pub fn take_step(&mut self, step: &Step, p: Prop) -> bool {
+        if self.list_id() != step.from {
+            return false;
+        }
+        let Some(to) = step.to.upgrade() else {
+            return false;
+        };
+        self.keys = Keys::Shared(to);
+        self.vals.push(p);
+        true
+    }
     pub fn len(&self) -> usize {
         self.vals.len()
     }
@@ -169,25 +231,19 @@ impl PropMap {
             },
         }
     }
-    /// Where `k` is, from the site's memory if this object has the key
-    /// list the site saw last; otherwise look, and remember.
+    /// Where the key is, or None, if the site saw this key list last.
     #[inline]
-    pub fn seen(&self, site: &Cell<Site>, k: &PropKey) -> Seen {
-        let Keys::Shared(s) = &self.keys else {
-            return Seen::Unknown;
-        };
-        let mut known = site.get();
-        if known.shape != s.id {
-            let at = s.position(k);
-            known = Site {
-                shape: s.id,
-                at: at.map_or(ABSENT, |i| i as u32),
-            };
-            site.set(known);
-        }
-        match known.at {
-            ABSENT => Seen::Absent,
-            i => Seen::At(i as usize),
+    pub fn seen(&self, site: Site) -> Option<Option<usize>> {
+        (site.shape == self.list_id()).then_some(match site.at {
+            ABSENT => None,
+            i => Some(i as usize),
+        })
+    }
+    /// What a site should remember after it looked for `k` here.
+    pub fn site(&self, k: &PropKey) -> Site {
+        Site {
+            shape: self.list_id(),
+            at: self.position(k).map_or(ABSENT, |i| i as u32),
         }
     }
     pub fn get(&self, k: &PropKey) -> Option<&Prop> {
@@ -236,6 +292,7 @@ impl PropMap {
                     ix.insert(k.clone(), o.keys.len() as u32);
                 }
                 o.keys.push(k);
+                o.id = new_id();
                 if o.index.is_none() && o.keys.len() >= INDEX_AT {
                     o.set_index();
                 }
@@ -328,11 +385,11 @@ mod tests {
             }
             let at = l.iter().position(|e| e.0 == n);
             assert_eq!(m.position(&k), at);
-            match m.seen(&sites[n as usize], &k) {
-                Seen::At(i) => assert_eq!(Some(i), at),
-                Seen::Absent => assert_eq!(at, None),
-                Seen::Unknown => {}
+            let site = &sites[n as usize];
+            if m.seen(site.get()).is_none() {
+                site.set(m.site(&k));
             }
+            assert_eq!(m.seen(site.get()), Some(at));
             assert_eq!((m.len(), m.keys().len()), (l.len(), l.len()));
             for ((k, p), (n, v)) in m.iter().zip(l.iter()) {
                 assert_eq!(*k, PropKey::index(*n));

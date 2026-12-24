@@ -305,6 +305,28 @@ fn container_queries() {
     assert_eq!(m.containers, [t]);
 }
 
+/// A custom property that changes on a container matters below elements that
+/// set their own value, whose styles stay the same.
+#[test]
+fn style_queries_follow_changes() {
+    let css = "#d{container-name:n;--x:1} .on{--x:2!important} div div{--x:3}\
+               @container n style(--x: 2){p{color:lime}}";
+    let mut doc = cs_html::parse_document("<div id=d><div><p id=t>x</div></div>", false);
+    let (ctx, state) = (MediaContext::default(), ElementState::default());
+    let mut c = Cascade::new();
+    c.add_author_sheet(css, &|u| u.into(), &ctx);
+    let mut map = c.compute(&doc, &ctx, &state);
+    doc.take_changes();
+    let [d, t] = ["d", "t"].map(|i| doc.get_element_by_id(i).unwrap());
+    for (class, want) in [("on", true), ("", false), ("on", true)] {
+        doc.set_attr(d, "class", class);
+        let changes = doc.take_changes();
+        let r = c.update(&doc, &ctx, &state, &mut map, &changes);
+        assert_eq!(r.err(), None, "{class}");
+        assert_eq!(map.get(t).unwrap().color == LIME, want, "{class}");
+    }
+}
+
 #[test]
 fn style_queries_and_container_units() {
     const BODY: &str = "<div id=d><p id=t>x</p></div>";
@@ -514,6 +536,9 @@ fn updates_match_a_full_pass() {
         "@scope (.a > p:first-child) to (.b)",
         "@scope (div + .b) to (:scope > li)",
         "@scope (.a) { @container (min-width: 300px)",
+        "@container style(--v: 1)",
+        "@container n style(--v)",
+        "@container not style(--v: 2)",
     ];
     const DECLS: &[&str] = &[
         "color:red",
@@ -526,6 +551,9 @@ fn updates_match_a_full_pass() {
         "display:flex",
         "display:inline",
         "container-type:inline-size",
+        "--v:1",
+        "--v:2;color:green",
+        "--v:initial",
         "container:n / size",
         "container-name:n",
         "margin:10cqw 0",

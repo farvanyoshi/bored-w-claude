@@ -218,6 +218,7 @@ pub fn define_from_desc(vm: &mut Vm, o: ObjRef, key: PropKey, d: Desc) -> Result
     let exotic = match &vm.heap.get(o).kind {
         Kind::Array(_) => key.as_index().is_some() || key == vm.names.length,
         Kind::String(_) | Kind::Arguments(Some(_)) => true,
+        Kind::Host(_) => vm.is_list_index(o, &key),
         _ => false,
     };
     if exotic {

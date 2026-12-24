@@ -18,7 +18,7 @@ use crate::builtins::proxy::is_private;
 use crate::bytecode::{Code, Op};
 use crate::conv::f64_to_int32;
 use crate::object::*;
-use crate::props_map::Seen;
+use crate::props_map::{Path, Protos};
 use crate::value::*;
 
 pub type JsResult = Result<Value, Value>;
@@ -383,6 +383,8 @@ pub struct Vm {
     /// is set (`fn(obj, key)`, undefined = no such name). The host roots it
     /// with `persist`.
     pub named_get: Option<ObjRef>,
+    /// Brings the [`HostData::items`] of a host object up to date.
+    pub fresh_list: Option<fn(&mut Vm, ObjRef)>,
     pub templates: HashMap<(usize, u32), ObjRef>,
     pub symbol_registry: HashMap<JsStr, Sym>,
     pub host: Host,
@@ -519,6 +521,7 @@ impl Vm {
             persistent: HashMap::new(),
             next_persistent: 1,
             named_get: None,
+            fresh_list: None,
             templates: HashMap::new(),
             symbol_registry: HashMap::new(),
             host: Host::default(),
@@ -854,53 +857,206 @@ impl Vm {
         }
     }
 
-    /// `o.name` in bytecode, `name` being constant `c`: at once if `o` is
-    /// a plain object with the same keys as the one before it here.
+    /// Is key `k` of any object that `finds_by_list` in its key list, if it
+    /// has it? Numbers and the `length` of arrays, for example, are not.
+    fn is_listed_name(k: &PropKey) -> bool {
+        let PropKey::Str(s) = k else { return false };
+        let first = s.units().first().copied().unwrap_or(0);
+        let word = (first < 128 && (first as u8).is_ascii_alphabetic())
+            || [b'_' as u16, b'$' as u16].contains(&first);
+        word && !["length", "NaN", "Infinity"].iter().any(|n| s.eq_str(n))
+    }
+
+    fn finds_by_list(obj: &Object) -> bool {
+        match &obj.kind {
+            Kind::Proxy(_) | Kind::Namespace(_) => false,
+            Kind::Host(h) => !h.legacy_named(),
+            _ => !obj.lazy,
+        }
+    }
+
+    /// `o.name` in bytecode, `name` being constant `c`: at once if `o` and
+    /// what it inherits from have the same keys as the object before it here.
     #[inline]
     fn get_at(&mut self, o: &Value, code: &Code, c: u32) -> JsResult {
-        let k = Self::const_key(code, c);
-        if let Value::Obj(r) = o {
-            let obj = self.heap.get(*r);
-            if matches!(obj.kind, Kind::Ordinary) && !obj.lazy {
-                match obj.props.seen(&code.sites[c as usize], &k) {
-                    Seen::At(i) => {
-                        if let Slot::Data(v) = &obj.props.at(i).slot {
-                            return Ok(v.clone());
-                        }
-                    }
-                    Seen::Absent => {
-                        return match obj.proto {
-                            Some(p) => self.get_prop(p, &k, o),
-                            None => Ok(Value::Undefined),
-                        }
-                    }
-                    Seen::Unknown => {}
+        let up = match o {
+            Value::Obj(r) => {
+                let obj = self.heap.get(*r);
+                if !Self::finds_by_list(obj) {
+                    return self.get(o, &Self::const_key(code, c));
                 }
+                let site = &code.sites[c as usize];
+                let at = match obj.props.seen(site.get()) {
+                    Some(at) => at,
+                    None => {
+                        let k = Self::const_key(code, c);
+                        if !Self::is_listed_name(&k) {
+                            return self.get(o, &k);
+                        }
+                        let found = obj.props.site(&k);
+                        site.set(found);
+                        obj.props.seen(found).flatten()
+                    }
+                };
+                if let Some(i) = at {
+                    return self.read_slot(*r, i, o);
+                }
+                obj.proto
+            }
+            Value::Str(_) => Some(self.realm.string_proto),
+            _ => return self.get(o, &Self::const_key(code, c)),
+        };
+        if let Some((r, i)) = self.follow(up, &code.paths[c as usize].borrow()) {
+            return self.read_slot(r, i, o);
+        }
+        let k = Self::const_key(code, c);
+        if Self::is_listed_name(&k) {
+            if let Some(path) = self.path_to(up, &k) {
+                *code.paths[c as usize].borrow_mut() = path;
             }
         }
-        self.get(o, &k)
+        match (o, up) {
+            (Value::Obj(_), Some(p)) => self.get_prop(p, &k, o),
+            (Value::Obj(_), None) => Ok(Value::Undefined),
+            _ => self.get(o, &k),
+        }
+    }
+
+    #[inline]
+    fn read_slot(&mut self, holder: ObjRef, i: usize, receiver: &Value) -> JsResult {
+        match &self.heap.get(holder).props.at(i).slot {
+            Slot::Data(v) => Ok(v.clone()),
+            Slot::Accessor(Some(g), _) => self.call(&Value::Obj(*g), receiver.clone(), &[]),
+            Slot::Accessor(None, _) => Ok(Value::Undefined),
+        }
+    }
+
+    /// The object at the end of `path` and where in it the key is, if the
+    /// objects from `cur` on have the key lists of the path.
+    #[inline]
+    fn follow(&self, mut cur: Option<ObjRef>, path: &Path) -> Option<(ObjRef, usize)> {
+        let (last, before) = path.lists.split_last()?;
+        for id in before {
+            let obj = self.heap.get(cur?);
+            if obj.props.list_id() != *id || !Self::finds_by_list(obj) {
+                return None;
+            }
+            cur = obj.proto;
+        }
+        let obj = self.heap.get(cur?);
+        (obj.props.list_id() == *last && Self::finds_by_list(obj)).then_some((cur?, path.at))
+    }
+
+    fn path_to(&self, mut cur: Option<ObjRef>, k: &PropKey) -> Option<Path> {
+        let mut path = Path::default();
+        for _ in 0..8 {
+            let obj = self.heap.get(cur?);
+            if !Self::finds_by_list(obj) {
+                return None;
+            }
+            path.lists.push(obj.props.list_id());
+            if let Some(i) = obj.props.position(k) {
+                path.at = i;
+                return Some(path);
+            }
+            cur = obj.proto;
+        }
+        None
     }
 
     /// `o.name = v` likewise, if `o` has a writable `name` of its own;
     /// false when it is not done.
     #[inline]
     fn set_at(&mut self, o: &Value, code: &Code, c: u32, v: &Value) -> bool {
-        let (Value::Obj(r), k) = (o, Self::const_key(code, c)) else {
-            return false;
-        };
+        let Value::Obj(r) = o else { return false };
         let obj = self.heap.get_mut(*r);
         if !matches!(obj.kind, Kind::Ordinary) || obj.lazy {
             return false;
         }
-        let Seen::At(i) = obj.props.seen(&code.sites[c as usize], &k) else {
-            return false;
+        let site = &code.sites[c as usize];
+        let at = match obj.props.seen(site.get()) {
+            Some(at) => at,
+            None => {
+                let k = Self::const_key(code, c);
+                if !Self::is_listed_name(&k) {
+                    return false;
+                }
+                let found = obj.props.site(&k);
+                site.set(found);
+                obj.props.seen(found).flatten()
+            }
         };
+        let Some(i) = at else { return false };
         let p = obj.props.at_mut(i);
         let plain = p.writable() && matches!(p.slot, Slot::Data(_));
         if plain {
             p.slot = Slot::Data(v.clone());
         }
         plain
+    }
+
+    /// Is this an object whose keys are all in its key list?
+    pub(crate) fn is_plain(&self, o: ObjRef) -> bool {
+        let obj = self.heap.get(o);
+        matches!(obj.kind, Kind::Ordinary) && !obj.lazy
+    }
+
+    /// The key lists of what `o` inherits from, if all of them are plain
+    /// objects without `k`.
+    fn protos_without(&self, o: ObjRef, k: &PropKey) -> Option<Protos> {
+        let (mut ids, mut cur) = (Protos::default(), self.heap.get(o).proto);
+        for id in &mut ids {
+            let Some(p) = cur else { break };
+            let obj = self.heap.get(p);
+            if !self.is_plain(p) || obj.props.contains(k) {
+                return None;
+            }
+            *id = obj.props.list_id();
+            cur = obj.proto;
+        }
+        cur.is_none().then_some(ids)
+    }
+
+    fn has_protos(&self, o: ObjRef, ids: &Protos) -> bool {
+        let mut cur = self.heap.get(o).proto;
+        for id in ids {
+            let Some(p) = cur else { return *id == 0 };
+            let obj = self.heap.get(p);
+            if !self.is_plain(p) || obj.props.list_id() != *id {
+                return false;
+            }
+            cur = obj.proto;
+        }
+        cur.is_none()
+    }
+
+    /// `o.name = v` that adds `name`, or in a literal (`own`) defines it,
+    /// by the step an object with the same keys took here.
+    #[inline]
+    fn add_at(&mut self, o: ObjRef, code: &Code, c: u32, v: &Value, own: bool) -> bool {
+        let step = code.steps[c as usize].borrow();
+        let Some(step) = &*step else { return false };
+        if !self.is_plain(o) || !self.heap.get(o).extensible {
+            return false;
+        }
+        (own || self.has_protos(o, &step.protos))
+            && (self.heap.get_mut(o).props).take_step(step, Prop::data(v.clone(), WEC))
+    }
+
+    /// `o.name = v` the long way, remembering the step if it adds `name`.
+    fn put_at(&mut self, o: &Value, code: &Code, c: u32, v: &Value) -> Result<(), Value> {
+        let k = Self::const_key(code, c);
+        let before = o.as_obj().filter(|&r| self.is_plain(r)).and_then(|r| {
+            let from = self.heap.get(r).props.list_id();
+            Some((r, from, self.protos_without(r, &k)?))
+        });
+        self.put(o, k, v.clone(), code.strict)?;
+        if let Some((r, from, protos)) = before {
+            if let Some(step) = self.heap.get(r).props.step_from(from, protos) {
+                *code.steps[c as usize].borrow_mut() = Some(Box::new(step));
+            }
+        }
+        Ok(())
     }
 
     fn const_str(code: &Code, c: u32) -> JsStr {
@@ -2111,9 +2267,10 @@ impl Vm {
                     Op::SetProp(c) => {
                         let v = pop!();
                         let o = pop!();
-                        if !self.set_at(&o, &code, c, &v) {
-                            let k = Self::const_key(&code, c);
-                            tri!(self.put(&o, k, v.clone(), code.strict));
+                        let done = self.set_at(&o, &code, c, &v)
+                            || (o.as_obj()).is_some_and(|r| self.add_at(r, &code, c, &v, false));
+                        if !done {
+                            tri!(self.put_at(&o, &code, c, &v));
                         }
                         self.stack.push(v);
                     }
@@ -2152,8 +2309,14 @@ impl Vm {
                     Op::DefineProp(c) => {
                         let v = pop!();
                         let o = top!().as_obj().unwrap();
-                        let k = Self::const_key(&code, c);
-                        self.define_own(o, k, Prop::data(v, WEC));
+                        if !self.add_at(o, &code, c, &v, true) {
+                            let from = self.heap.get(o).props.list_id();
+                            self.define_own(o, Self::const_key(&code, c), Prop::data(v, WEC));
+                            let props = &self.heap.get(o).props;
+                            if let Some(step) = props.step_from(from, Protos::default()) {
+                                *code.steps[c as usize].borrow_mut() = Some(Box::new(step));
+                            }
+                        }
                     }
                     Op::DefineElem => {
                         let v = pop!();
@@ -2809,8 +2972,10 @@ impl Vm {
                             )));
                             unreachable!()
                         };
-                        let pk = tri!(self.to_property_key(&k));
-                        let r = tri!(self.has_property(oo, &pk));
+                        let r = self.has_element(oo, &k) || {
+                            let pk = tri!(self.to_property_key(&k));
+                            tri!(self.has_property(oo, &pk))
+                        };
                         self.stack.push(Value::Bool(r));
                     }
                     Op::InstanceOf => {

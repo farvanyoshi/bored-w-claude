@@ -288,6 +288,19 @@ fn rrect_cov(r: RectF, rx: &[f32; 4], ry: &[f32; 4], x: i32, y: i32) -> u32 {
     n * 255 / 16
 }
 
+/// Pixels of row `y` that [`rrect_cov`] covers alike: all but those near a
+/// corner or a side.
+fn even_run(r: RectF, rx: &[f32; 4], ry: &[f32; 4], y: i32) -> std::ops::Range<i32> {
+    let py = y as f32;
+    let corners =
+        py < r.y + ry[0].max(ry[1]) + 1.0 || py + 1.0 > r.bottom() - ry[2].max(ry[3]) - 1.0;
+    let (left, right) = match corners {
+        true => (rx[0].max(rx[3]) + 1.0, rx[1].max(rx[2]) + 1.0),
+        false => (0.0, 0.0),
+    };
+    (r.x + left).ceil() as i32..(r.right() - right).floor() as i32
+}
+
 impl<'a> Canvas<'a> {
     pub fn new(frame: &'a mut Frame) -> Canvas<'a> {
         let b = frame.bounds();
@@ -507,15 +520,29 @@ impl<'a> Canvas<'a> {
         let ir = outer.round_out().intersect(&self.clip());
         let stride = self.frame.width as usize * 4;
         for y in ir.y..ir.bottom() {
-            for x in ir.x..ir.right() {
+            let flat = even_run(outer, &rx, &ry, y);
+            let flat_in = match &inner {
+                Some((r, irx, iry)) => even_run(*r, irx, iry, y),
+                None => flat.clone(),
+            };
+            let mut x = ir.x;
+            while x < ir.right() {
                 let mut cov = rrect_cov(outer, &rx, &ry, x, y);
                 if let (Some((r, irx, iry)), true) = (&inner, cov > 0) {
                     cov = cov.saturating_sub(rrect_cov(*r, irx, iry, x, y));
                 }
+                let end = match flat.contains(&x) && flat_in.contains(&x) {
+                    true => flat.end.min(flat_in.end).min(ir.right()),
+                    false => x + 1,
+                };
                 if cov > 0 {
-                    let i = y as usize * stride + x as usize * 4;
-                    blend(&mut self.frame.pixels[i..i + 4], c, cov);
+                    let row = y as usize * stride;
+                    let run = row + x as usize * 4..row + end as usize * 4;
+                    for px in self.frame.pixels[run].chunks_exact_mut(4) {
+                        blend(px, c, cov);
+                    }
                 }
+                x = end;
             }
         }
     }
@@ -1205,6 +1232,43 @@ pub fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rounded shapes at odd places against the coverage of each pixel.
+    #[test]
+    fn rounded_rings_fill_runs_like_pixels() {
+        let mut seed = 5u32;
+        let mut rnd = |n: f32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            // whole and quarter pixels
+            ((seed >> 8) % (n as u32 * 4)) as f32 / if seed & 0x80 == 0 { 4.0 } else { 1.0 } % n
+        };
+        let c = Color::rgba(200, 40, 90, 170);
+        for _ in 0..400 {
+            let r = RectF::new(rnd(20.0) - 5.0, rnd(20.0) - 5.0, rnd(60.0), rnd(60.0));
+            let (rx, ry) = ([0; 4].map(|_| rnd(14.0)), [0; 4].map(|_| rnd(14.0)));
+            let (rx, ry) = (rx.map(|v| v.min(r.w / 2.0)), ry.map(|v| v.min(r.h / 2.0)));
+            let b = rnd(8.0);
+            let inner = RectF::new(r.x + b, r.y + 1.0, r.w - b - rnd(4.0), r.h - 1.0 - b);
+            let thin = |v: [f32; 4]| v.map(|v| (v - b).max(0.0));
+            let inner = (rnd(3.0) >= 1.0).then_some((inner, thin(rx), thin(ry)));
+            let mut runs = Frame::filled(64, 64, [10, 20, 30, 255]);
+            let mut pixels = runs.clone();
+            Canvas::new(&mut runs).fill_rounded_ring(r, rx, ry, inner, c);
+            for (i, px) in pixels.pixels.chunks_exact_mut(4).enumerate() {
+                let (x, y) = (i as i32 % 64, i as i32 / 64);
+                let hole = inner.map_or(0, |(r, rx, ry)| rrect_cov(r, &rx, &ry, x, y));
+                let cov = rrect_cov(r, &rx, &ry, x, y).saturating_sub(hole);
+                if cov > 0 && !r.is_empty() {
+                    blend(px, c, cov);
+                }
+            }
+            assert!(
+                runs.pixels == pixels.pixels,
+                "{r:?} {rx:?} {ry:?} {inner:?}"
+            );
+        }
+    }
+
     #[test]
     fn fills_and_clips() {
         let mut f = Frame::filled(20, 20, [255, 255, 255, 255]);

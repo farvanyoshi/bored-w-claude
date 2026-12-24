@@ -24,6 +24,7 @@ mod frames;
 pub(crate) mod geometry;
 mod idb;
 mod innertext;
+mod lists;
 mod media;
 mod messaging;
 pub(crate) mod modules;

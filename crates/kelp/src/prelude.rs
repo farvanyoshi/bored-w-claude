@@ -63,6 +63,9 @@ fn create_data_property(vm: &mut Vm, c: &Call) -> JsResult {
     let Value::Obj(o) = c.arg(0) else {
         return vm.type_error("CreateDataProperty called on non-object");
     };
+    if vm.define_element(o, &c.arg(1), &c.arg(2)) {
+        return Ok(Value::Bool(true));
+    }
     let k = vm.to_property_key(&c.arg(1))?;
     let ok = if !matches!(vm.heap.get(o).kind, Kind::Array(_)) {
         vm.create_data_property(o, k.clone(), c.arg(2))?
