@@ -229,6 +229,10 @@ pub struct NativeEngine {
     /// `NativeOptions::cookie_file`, unless it could not be read.
     cookie_file: Option<PathBuf>,
     cookies_saved: Instant,
+    /// The cookies and storage of private tabs, while there are any.
+    private: Weak<Shared>,
+    /// What sites may not use: holds for private tabs too.
+    refused: Vec<(String, Permission)>,
 }
 
 /// Where the hosts are kept that want https only: next to the cookies.
@@ -295,7 +299,46 @@ impl NativeEngine {
                 asked: Mutex::default(),
             }),
             tabs: Vec::new(),
+            private: Weak::new(),
+            refused: Vec::new(),
         }
+    }
+
+    /// What private tabs share: like the others', but of its own, and in
+    /// memory only.
+    fn private_shared(&self) -> Rc<Shared> {
+        let normal = &self.shared;
+        let mut client = Client::new();
+        client.user_agent = normal.client.user_agent.clone();
+        let mut opts = normal.opts.clone();
+        (opts.storage_dir, opts.cookie_file) = (None, None);
+        let asking = tab::Asking {
+            location: opts.location,
+            ..Default::default()
+        };
+        (*asking.ask.borrow_mut()).clone_from(&normal.asking.ask.borrow());
+        for (origin, what) in &self.refused {
+            asking.decide(origin.clone(), *what, Some(false));
+        }
+        Rc::new(Shared {
+            client: Arc::new(client),
+            fonts: normal.fonts.clone(),
+            waker: normal.waker.clone(),
+            storage: Arc::new(Mutex::new(storage::Store::new(None))),
+            asking: Rc::new(asking),
+            opts,
+            asked: Mutex::default(),
+        })
+    }
+
+    fn tab(&mut self, shared: Rc<Shared>, url: &str, viewport: Viewport) -> Box<dyn Tab> {
+        let core = Rc::new(RefCell::new(tab::TabCore::new(shared.clone(), viewport)));
+        self.tabs.push(Rc::downgrade(&core));
+        let t = NativeTab::new(core);
+        if !url.is_empty() {
+            t.open(url, shared.asked_for(url));
+        }
+        Box::new(t)
     }
 
     /// When the changed cookies are next to be saved.
@@ -341,16 +384,20 @@ impl Engine for NativeEngine {
     }
 
     fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String> {
-        let core = Rc::new(RefCell::new(tab::TabCore::new(
-            self.shared.clone(),
-            viewport,
-        )));
-        self.tabs.push(Rc::downgrade(&core));
-        let t = NativeTab::new(core);
-        if !url.is_empty() {
-            t.open(url, self.shared.asked_for(url));
-        }
-        Ok(Box::new(t))
+        Ok(self.tab(self.shared.clone(), url, viewport))
+    }
+
+    fn create_private_tab(
+        &mut self,
+        url: &str,
+        viewport: Viewport,
+    ) -> Result<Box<dyn Tab>, String> {
+        let shared = self.private.upgrade().unwrap_or_else(|| {
+            let new = self.private_shared();
+            self.private = Rc::downgrade(&new);
+            new
+        });
+        Ok(self.tab(shared, url, viewport))
     }
 
     fn pump(&mut self) {
@@ -365,11 +412,22 @@ impl Engine for NativeEngine {
     }
 
     fn set_ask(&mut self, ask: Ask) {
+        if let Some(private) = self.private.upgrade() {
+            *private.asking.ask.borrow_mut() = Some(ask.clone());
+        }
         *self.shared.asking.ask.borrow_mut() = Some(ask);
     }
 
     fn set_permission(&mut self, origin: &str, what: Permission, allowed: Option<bool>) {
         self.shared.asking.decide(origin.into(), what, allowed);
+        self.refused.retain(|(o, w)| o != origin || *w != what);
+        if allowed == Some(false) {
+            self.refused.push((origin.into(), what));
+        }
+        if let Some(private) = self.private.upgrade() {
+            let refused = allowed.filter(|a| !a);
+            private.asking.decide(origin.into(), what, refused);
+        }
         for t in self.live() {
             if let Ok(mut c) = t.try_borrow_mut() {
                 c.contained(|c| c.permissions_changed());

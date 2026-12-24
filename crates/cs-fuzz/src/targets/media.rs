@@ -8,6 +8,7 @@ use super::seeds;
 use crate::mutate::mutate;
 use crate::rng::Rng;
 use cs_media::{audio, demux, video, Codec, Kind, Memory, Pcm, Track};
+use cs_player::Feed;
 use std::sync::{Arc, OnceLock};
 
 /// Most packets of an input that are decoded.
@@ -241,6 +242,95 @@ pub fn run_media(d: &[u8]) -> Result<(), String> {
                 if pixels < PIXELS {
                     pixels += decode_video(&mut **v, &p.data)?;
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a page does with a source buffer: steps of a byte (what), two
+/// numbers of 16 bits, and data with its length in front.
+pub fn gen_feed(rng: &mut Rng) -> Vec<u8> {
+    let webm = |d: &&Vec<u8>| d.starts_with(b"\x1a\x45\xdf\xa3") || d.get(4..8) == Some(b"ftyp");
+    let all: Vec<&Vec<u8>> = seeds().media.iter().filter(webm).collect();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut step = |rng: &mut Rng, what: u8, data: &[u8]| {
+        out.push(what);
+        for _ in 0..4 {
+            out.push(rng.below(256) as u8);
+        }
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+    };
+    for _ in 0..rng.range(1, 4) {
+        let mut d = (*rng.pick(&all)).clone();
+        if rng.chance(1, 2) {
+            mutate(&mut d, rng, &[b"\x1f\x43\xb6\x75", b"moof", b"\xa3"], &[]);
+        }
+        let piece = rng.range(100, 20_000);
+        for c in d.chunks(piece.max(d.len() / 50 + 1)) {
+            step(rng, 0, c);
+            if rng.chance(1, 5) {
+                let what = rng.below(9) as u8;
+                step(rng, what, &[]);
+            }
+        }
+        let what = rng.range(1, 9) as u8;
+        step(rng, what, &[]);
+    }
+    out
+}
+
+pub fn run_feed(mut d: &[u8]) -> Result<(), String> {
+    let feed = Arc::new(Feed::default());
+    let mut ids: Vec<u32> = feed.add().into_iter().collect();
+    let mut to = 0;
+    while let Some((head, rest)) = d.split_first_chunk::<9>() {
+        let number = |i: usize| u16::from_le_bytes([head[i], head[i + 1]]) as f64 / 16384.0;
+        let (x, y) = (number(1), number(3));
+        let len = u32::from_le_bytes([head[5], head[6], head[7], head[8]]) as usize;
+        let (data, rest) = rest.split_at(len.min(rest.len()));
+        d = rest;
+        let id = ids[to % ids.len()];
+        match head[0] % 9 {
+            0 => drop(feed.append(id, data)),
+            1 => feed.set_offset(id, x * 2.0 - y),
+            2 => feed.set_window(id, x.min(y), x.max(y) + 0.1),
+            3 => feed.set_sequence(id, x > y),
+            4 => feed.remove(id, x, x + y),
+            5 => feed.abort(id),
+            6 => feed.set_ended(x > y),
+            7 => {
+                ids.extend(feed.add());
+                to += 1;
+            }
+            _ => feed.set_duration(Some(x)),
+        }
+        for &id in &ids {
+            let parts = feed.buffered(id);
+            let flat: Vec<f64> = parts.iter().flat_map(|p| [p.0, p.1]).collect();
+            if !flat.is_sorted() || flat.iter().any(|v| !v.is_finite()) {
+                return Err(format!("the parts are {parts:?}"));
+            }
+        }
+    }
+    feed.set_ended(true);
+    let Ok(mut file) = feed.reader() else {
+        return Ok(());
+    };
+    for seek in [0, 300_000, 5_000_000] {
+        if file.seek(seek).is_err() {
+            return Ok(());
+        }
+        let mut last = vec![i64::MIN; file.tracks().len()];
+        while let Ok(Some(p)) = file.next() {
+            let at = p.pts.unwrap_or(i64::MIN);
+            match last.get_mut(p.track) {
+                Some(l) if *l < at => *l = at,
+                _ => return Err(format!("track {} at {at} after {last:?}", p.track)),
             }
         }
     }

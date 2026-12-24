@@ -157,6 +157,8 @@ impl Mkv {
         for _ in 0..10_000 {
             let at = m.r.pos();
             let Some((id, size)) = header(&mut m.r)? else {
+                // (set-up data alone, as Media Source Extensions have it)
+                m.first_cluster = at;
                 break;
             };
             match (id, size) {

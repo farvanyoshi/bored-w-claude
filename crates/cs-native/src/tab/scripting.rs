@@ -788,7 +788,8 @@ impl TabCore {
         }
         for (n, ty) in events {
             // (the first ones settle promises, too)
-            let for_play = matches!(ty, "playing" | "pause" | "emptied" | "error" | "\0failed");
+            let for_play =
+                matches!(ty, "playing" | "pause" | "emptied" | "error") || ty.starts_with('\0');
             if for_play && self.js_on() || self.js_wants(ty) {
                 self.js_task(|js| js.media_event(n, ty));
             }

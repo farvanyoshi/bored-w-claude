@@ -232,3 +232,252 @@ impl Coder for Decoder<'_> {
         v
     }
 }
+
+/// Writes into a packet of a size that is known from the start: symbols
+/// from the front, raw bits from the back.
+pub(super) struct Encoder {
+    buf: Vec<u8>,
+    offs: usize,
+    end_offs: usize,
+    window: u32,
+    window_bits: u32,
+    total: i32,
+    pub rng: u32,
+    val: u32,
+    /// Bytes of ones that a carry could still change, and the one before.
+    ext: u32,
+    rem: Option<u8>,
+}
+
+impl Encoder {
+    pub fn new(bytes: usize) -> Encoder {
+        Encoder {
+            buf: vec![0; bytes],
+            offs: 0,
+            end_offs: 0,
+            window: 0,
+            window_bits: 0,
+            total: 33,
+            rng: TOP,
+            val: 0,
+            ext: 0,
+            rem: None,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    fn put(&mut self, b: u8) {
+        if self.offs + self.end_offs < self.buf.len() {
+            self.buf[self.offs] = b;
+            self.offs += 1;
+        }
+    }
+
+    fn put_end(&mut self) {
+        if self.offs + self.end_offs < self.buf.len() {
+            self.end_offs += 1;
+            let at = self.buf.len() - self.end_offs;
+            self.buf[at] = self.window as u8;
+        }
+        self.window >>= 8;
+        self.window_bits = self.window_bits.saturating_sub(8);
+    }
+
+    fn carry(&mut self, c: u32) {
+        if c == 255 {
+            self.ext += 1;
+            return;
+        }
+        let carry = (c >> 8) as u8;
+        if let Some(b) = self.rem {
+            self.put(b.wrapping_add(carry));
+        }
+        for _ in 0..std::mem::take(&mut self.ext) {
+            self.put(255u8.wrapping_add(carry));
+        }
+        self.rem = Some(c as u8);
+    }
+
+    fn normalize(&mut self) {
+        while self.rng <= BOTTOM {
+            self.carry(self.val >> 23);
+            self.val = (self.val << 8) & (TOP - 1);
+            self.rng <<= 8;
+            self.total += 8;
+        }
+    }
+
+    /// Symbol `s` of an inverse cumulative table that ends in 0.
+    pub fn icdf(&mut self, s: usize, table: &[u8], ftb: u32) {
+        let r = self.rng >> ftb;
+        if s > 0 {
+            self.val += self.rng - r * table[s - 1] as u32;
+            self.rng = r * (table[s - 1] - table[s]) as u32;
+        } else {
+            self.rng -= r * table[s] as u32;
+        }
+        self.normalize();
+    }
+
+    /// An energy change, Laplace distributed. Returns the one that was
+    /// written, which is smaller if there is no code for it.
+    pub fn laplace(&mut self, value: i32, fs: u32, decay: u32) -> i32 {
+        let (negative, size) = (value < 0, value.unsigned_abs());
+        let (mut fl, mut fs, mut value) = (0, fs, value);
+        if size > 0 {
+            fl = fs;
+            fs = laplace_first(fs, decay);
+            let mut i = 1;
+            while fs > 0 && i < size {
+                fs *= 2;
+                fl += fs + 2;
+                fs = (fs * decay) >> 15;
+                i += 1;
+            }
+            if fs == 0 {
+                let most = (32768 - fl + negative as u32) >> 1;
+                let more = (size - i).min(most - 1);
+                fl += 2 * more + !negative as u32;
+                fs = 1.min(32768 - fl);
+                let size = (i + more) as i32;
+                value = if negative { -size } else { size };
+            } else {
+                fs += 1;
+                fl += if negative { 0 } else { fs };
+            }
+        }
+        self.range(fl, fl + fs, 32768);
+        value
+    }
+
+    /// The packet.
+    pub fn finish(mut self) -> Vec<u8> {
+        // as few bits as tell the range
+        let mut l = 32 - ilog(self.rng) as i32;
+        let mut mask = (TOP - 1) >> l;
+        let mut end = (self.val + mask) & !mask;
+        if (end | mask) >= self.val + self.rng {
+            l += 1;
+            mask >>= 1;
+            end = (self.val + mask) & !mask;
+        }
+        while l > 0 {
+            self.carry(end >> 23);
+            end = (end << 8) & (TOP - 1);
+            l -= 8;
+        }
+        if self.rem.is_some() || self.ext > 0 {
+            self.carry(0);
+        }
+        while self.window_bits >= 8 {
+            self.put_end();
+        }
+        if self.window_bits > 0 && self.end_offs < self.buf.len() {
+            let at = self.buf.len() - self.end_offs - 1;
+            // the last byte may be shared with the range coder's
+            if self.offs > at {
+                self.window &= (1 << -l) - 1;
+            }
+            self.buf[at] |= self.window as u8;
+        }
+        self.buf
+    }
+}
+
+impl Coder for Encoder {
+    const ENCODES: bool = true;
+
+    fn tell(&self) -> i32 {
+        self.total - ilog(self.rng) as i32
+    }
+    fn tell_frac(&self) -> i32 {
+        tell_frac(self.total, self.rng)
+    }
+    fn find(&mut self, _: u32) -> u32 {
+        0
+    }
+    fn range(&mut self, fl: u32, fh: u32, ft: u32) {
+        let r = self.rng / ft;
+        if fl > 0 {
+            self.val += self.rng - r * (ft - fl);
+            self.rng = r * (fh - fl);
+        } else {
+            self.rng -= r * (ft - fh);
+        }
+        self.normalize();
+    }
+    fn bit_logp(&mut self, bit: bool, logp: u32) -> bool {
+        let s = self.rng >> logp;
+        if bit {
+            self.val += self.rng - s;
+            self.rng = s;
+        } else {
+            self.rng -= s;
+        }
+        self.normalize();
+        bit
+    }
+    fn bits(&mut self, value: u32, n: u32) -> u32 {
+        while self.window_bits + n > 32 {
+            self.put_end();
+        }
+        self.window |= value << self.window_bits;
+        self.window_bits += n;
+        self.total += n as i32;
+        while self.window_bits >= 8 {
+            self.put_end();
+        }
+        value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_written_is_read() {
+        let mut seed = 7u32;
+        let mut rand = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % n
+        };
+        for _ in 0..300 {
+            let ops: Vec<[u32; 3]> = (0..rand(60) + 1)
+                .map(|_| [rand(5), rand(1 << 24), rand(1 << 24)])
+                .collect();
+            let table = [200, 130, 9, 0];
+            let mut e = Encoder::new(300);
+            let mut want = Vec::new();
+            let mut tells = Vec::new();
+            for &[op, a, b] in &ops {
+                want.push(match op {
+                    0 => e.uint(a % (b + 2), b + 2) as i32,
+                    1 => e.bits(a & 0x3ff, 10) as i32,
+                    2 => e.bit_logp(a % 8 == 0, 3) as i32,
+                    3 => {
+                        e.icdf(a as usize % 4, &table, 8);
+                        a as i32 % 4
+                    }
+                    _ => e.laplace(a as i32 % 41 - 20, 72 << 7, 127 << 6),
+                });
+                tells.push(e.tell_frac());
+            }
+            let data = e.finish();
+            let mut d = Decoder::new(&data);
+            for ((&[op, _, b], want), tell) in ops.iter().zip(want).zip(tells) {
+                let got = match op {
+                    0 => d.uint(0, b + 2) as i32,
+                    1 => d.bits(0, 10) as i32,
+                    2 => d.bit_logp(false, 3) as i32,
+                    3 => d.icdf(&table, 8),
+                    _ => d.laplace(72 << 7, 127 << 6),
+                };
+                assert_eq!((got, d.tell_frac()), (want, tell));
+            }
+        }
+    }
+}

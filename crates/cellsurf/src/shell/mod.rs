@@ -5,10 +5,13 @@
 mod dialogs;
 mod guard;
 mod hints;
+mod import;
 mod lineedit;
 pub mod overlay;
 mod pickers;
+mod restore;
 mod select;
+mod settings;
 pub mod store;
 mod view;
 
@@ -30,7 +33,7 @@ use cs_term::render::RenderConfig;
 use cs_term::text::{self, Style};
 use cs_term::width::{str_width, truncate};
 
-use crate::args::fixup_url;
+use crate::args::fixup_url_with;
 use crate::session::{Session, SessionEvent};
 use dialogs::{Area, Asked, Asker, Decisions, Dialog, Outcome};
 use lineedit::{EditResult, LineEdit};
@@ -64,6 +67,11 @@ pub struct ShellOptions {
     pub remember: bool,
     /// A problem to show at the start.
     pub notice: Option<String>,
+    /// Where the open tabs are kept for the next start; none are with
+    /// `--temp-profile`.
+    pub session_dir: Option<PathBuf>,
+    /// Every tab is private (`--private`).
+    pub private: bool,
 }
 
 struct TabEntry {
@@ -82,6 +90,10 @@ struct TabEntry {
     gesture: guard::Gesture,
     /// A page opened it, so its page may close it.
     by_page: bool,
+    /// Its cookies, storage and addresses are forgotten.
+    private: bool,
+    /// Restored and not shown yet: it has no page (see restore.rs).
+    asleep: bool,
     asked: Rc<RefCell<Asked>>,
     /// What the user let sites use, or not, until the tab leaves the site.
     answers: Vec<(String, Permission, bool)>,
@@ -104,6 +116,8 @@ impl TabEntry {
             console: VecDeque::new(),
             gesture: guard::Gesture::default(),
             by_page: false,
+            private: false,
+            asleep: false,
             asked: Rc::default(),
             answers: Vec::new(),
         }
@@ -150,6 +164,9 @@ enum MenuAction {
     ViewSource,
     /// Of the list that the menu shows.
     Delete(usize),
+    OpenPrivate(String),
+    /// Change the setting in this row.
+    Setting(usize),
     Close,
 }
 
@@ -180,6 +197,8 @@ struct HintState {
 struct UrlEdit {
     edit: LineEdit,
     new_tab: bool,
+    /// The new tab is to be private.
+    private: bool,
     suggestions: Vec<store::Entry>,
     selected: Option<usize>,
 }
@@ -212,6 +231,9 @@ pub struct Shell {
     engines: Vec<Box<dyn Engine>>,
     make_engine: Box<dyn FnMut(&str) -> Result<Box<dyn Engine>, String>>,
     default_engine: String,
+    /// The file of open tabs, if this run has it.
+    session_file: Option<restore::Session>,
+    private_mode: bool,
     tabs: Vec<TabEntry>,
     active: usize,
     closed: Vec<(String, &'static str)>,
@@ -335,6 +357,7 @@ table td{{padding:2px 14px 2px 0}}a{{color:#1a55c4}}</style></head><body><main>\
 <tr><td><kbd>J</kbd>/<kbd>K</kbd> next/prev tab</td><td><kbd>x</kbd> close tab, <kbd>X</kbd> undo</td><td><kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd> zoom</td></tr>\
 <tr><td><kbd>i</kbd> insert mode, <kbd>Esc</kbd> leave</td><td><kbd>c</kbd> JS console</td><td><kbd>B</kbd>/<kbd>b</kbd> bookmark/list</td></tr>\
 <tr><td><kbd>v</kbd> select text, <kbd>y</kbd> copy it or the URL</td><td><kbd>E</kbd> switch engine</td><td><kbd>?</kbd> help, <kbd>q</kbd> quit</td></tr>\
+<tr><td><kbd>P</kbd> private tab</td><td><kbd>:settings</kbd> settings</td><td><kbd>:import</kbd> bookmarks</td></tr>\
 </table><p>Mouse: click, wheel, middle-click opens in a new tab, right-click for a menu.</p></section>\
 </main></body></html>"
     );
@@ -361,11 +384,7 @@ impl Shell {
         let colors = config
             .get("colors")
             .and_then(ColorDepth::parse)
-            .unwrap_or_else(|| {
-                let env = |k| std::env::var(k).unwrap_or_default();
-                let named = session.caps.version.is_some();
-                ColorDepth::detect(&env("TERM"), &env("COLORTERM"), named)
-            });
+            .unwrap_or_else(|| detect_colors(&session));
         let renderer = PageView::new(vp.clone(), colors);
         session.set_graphics_teardown(&renderer.teardown_bytes());
         let bookmarks = Bookmarks::load();
@@ -378,6 +397,8 @@ impl Shell {
             engines: Vec::new(),
             make_engine,
             default_engine,
+            session_file: None,
+            private_mode: opts.private,
             tabs: Vec::new(),
             active: 0,
             closed: Vec::new(),
@@ -432,8 +453,19 @@ impl Shell {
             last_stats: String::new(),
         };
         shell.add_engine(engine);
-        let url = opts.start_url.unwrap_or_else(|| shell.home_url());
-        shell.open_tab(&url, None, true);
+        let restored = opts.session_dir.is_some_and(|d| shell.open_session(&d));
+        match (restored, opts.start_url) {
+            (true, None) => shell.switch_tab(shell.active),
+            // the address asked for goes after the restored tabs
+            (true, Some(url)) => {
+                shell.active = shell.tabs.len() - 1;
+                shell.open_tab(&url, None, true);
+            }
+            (false, url) => {
+                let url = url.unwrap_or_else(|| shell.home_url());
+                shell.open_tab(&url, None, true);
+            }
+        }
         if let Some(n) = opts.notice {
             shell.flash_error(n);
         }
@@ -444,8 +476,17 @@ impl Shell {
         if self.homepage.is_empty() || self.homepage == "start" {
             start_page(&self.bookmarks)
         } else {
-            fixup_url(&self.homepage)
+            self.address(&self.homepage)
         }
+    }
+
+    /// The address for what the user typed.
+    fn address(&self, typed: &str) -> String {
+        fixup_url_with(typed, self.config.get("search").unwrap_or("duckduckgo"))
+    }
+
+    fn detected_colors(&self) -> ColorDepth {
+        detect_colors(&self.session.borrow())
     }
 
     // ---------------------------------------------------------------- tabs
@@ -488,7 +529,8 @@ impl Shell {
             self.flash_error(format!("a web page may not open {to}"));
             return;
         }
-        if let Some(at) = self.open_tab(url, engine, focus) {
+        let private = self.tabs[i].private;
+        if let Some(at) = self.open_tab_as(url, engine, focus, private) {
             self.tabs[at].by_page = true;
             if !focus {
                 self.flash(format!("opened in background: {to}"));
@@ -496,8 +538,24 @@ impl Shell {
         }
     }
 
-    /// Open `url` in a new tab; returns its index.
+    /// The tab in front is private: what is opened from it is too.
+    fn private_here(&self) -> bool {
+        self.private_mode || self.tabs.get(self.active).is_some_and(|t| t.private)
+    }
+
+    /// Open `url` in a new tab like the one in front; returns its index.
     fn open_tab(&mut self, url: &str, engine: Option<&str>, focus: bool) -> Option<usize> {
+        self.open_tab_as(url, engine, focus, self.private_here())
+    }
+
+    fn open_tab_as(
+        &mut self,
+        url: &str,
+        engine: Option<&str>,
+        focus: bool,
+        private: bool,
+    ) -> Option<usize> {
+        let private = private || self.private_mode;
         let engine = engine
             .map(str::to_string)
             .unwrap_or_else(|| self.default_engine.clone());
@@ -509,8 +567,13 @@ impl Shell {
             }
         };
         let vp = self.viewport();
-        match self.engines[idx].create_tab(url, vp) {
-            Ok(tab) => Some(self.add_tab(tab, url, focus)),
+        let tab = if private {
+            self.engines[idx].create_private_tab(url, vp)
+        } else {
+            self.engines[idx].create_tab(url, vp)
+        };
+        match tab {
+            Ok(tab) => Some(self.add_tab(tab, url, focus, private)),
             Err(e) => {
                 self.flash_error(format!("cannot open tab: {e}"));
                 None
@@ -519,10 +582,11 @@ impl Shell {
     }
 
     /// Put a new tab to the right of the active one.
-    fn add_tab(&mut self, mut tab: Box<dyn Tab>, url: &str, focus: bool) -> usize {
+    fn add_tab(&mut self, mut tab: Box<dyn Tab>, url: &str, focus: bool, private: bool) -> usize {
         tab.set_zoom(self.default_zoom);
         tab.set_text_cells(self.renderer.text_cells());
-        let entry = TabEntry::new(tab, url, self.default_zoom);
+        let mut entry = TabEntry::new(tab, url, self.default_zoom);
+        entry.private = private;
         let at = if self.tabs.is_empty() {
             0
         } else {
@@ -538,6 +602,7 @@ impl Shell {
             self.tabs[at].tab.set_active(false);
             self.chrome_dirty = true;
         }
+        self.session_changed();
         at
     }
 
@@ -570,6 +635,8 @@ impl Shell {
             d.hidden();
         }
         self.active = i;
+        self.wake(i);
+        self.session_changed();
         *self.asker.asked.borrow_mut() = self.tabs[i].asked.clone();
         self.tabs[i].tab.set_active(true);
         self.hints = None;
@@ -586,8 +653,11 @@ impl Shell {
             return;
         }
         let mut entry = self.tabs.remove(i);
-        self.closed
-            .push((entry.url.clone(), entry.tab.engine_name()));
+        if !entry.private {
+            self.closed
+                .push((entry.url.clone(), entry.tab.engine_name()));
+        }
+        self.session_changed();
         entry.tab.close();
         self.forget(std::mem::take(&mut entry.answers));
         drop(entry);
@@ -691,6 +761,7 @@ impl Shell {
                     self.chrome_dirty = true;
                 }
             }
+            self.save_session(false);
             if self.needs_draw() && self.last_frame.elapsed() >= self.frame_interval {
                 self.draw();
             }
@@ -701,6 +772,7 @@ impl Shell {
     fn shutdown(mut self) {
         // Give the user their terminal back first; Chromium shutdown can take a moment.
         self.session.borrow_mut().finish();
+        self.save_session(true);
         for t in self.tabs.iter_mut() {
             t.tab.close();
         }
@@ -797,8 +869,11 @@ impl Shell {
                 let t = &mut self.tabs[i];
                 t.url = u.clone();
                 t.find = None;
-                let title = t.title.clone();
-                self.history.record(&u, &title);
+                let (title, private) = (t.title.clone(), t.private);
+                if !private {
+                    self.history.record(&u, &title);
+                }
+                self.session_changed();
                 if active {
                     self.stop_selecting(false);
                     self.chrome_dirty = true;
@@ -809,7 +884,10 @@ impl Shell {
                 let t = &mut self.tabs[i];
                 t.title = title.clone();
                 let url = t.url.clone();
-                self.history.record(&url, &title);
+                if !t.private {
+                    self.history.record(&url, &title);
+                }
+                self.session_changed();
                 self.chrome_dirty = true;
             }
             TabEvent::StatusText(s) => {
@@ -908,7 +986,8 @@ impl Shell {
                 let engine = self.engines.iter_mut().find(|e| e.name() == name);
                 if let Some(tab) = engine.and_then(|e| e.take_popup(id)) {
                     let url = tab.url();
-                    let at = self.add_tab(tab, &url, !background);
+                    let private = self.tabs[i].private;
+                    let at = self.add_tab(tab, &url, !background, private);
                     self.tabs[at].by_page = true;
                     if background {
                         let to = guard::address_line(&url, 60);
@@ -1172,6 +1251,13 @@ impl Shell {
             Key::Char('R') => self.tab().tab.reload(true),
             Key::Char('o') if plain('o') => self.start_url_edit(false, true),
             Key::Char('O') | Key::Char('t') if !k.mods.ctrl => self.start_url_edit(true, false),
+            Key::Char('P') => {
+                self.start_url_edit(true, false);
+                if let Some(u) = self.url_edit.as_mut() {
+                    u.private = true;
+                }
+                self.flash("private tab: type an address, or Enter for the start page");
+            }
             Key::Char('f') if plain('f') => self.start_hints(false),
             Key::Char('F') => self.start_hints(true),
             Key::Char('J') => self.next_tab(1),
@@ -1179,7 +1265,7 @@ impl Shell {
             Key::Char('x') if plain('x') => self.close_tab(self.active),
             Key::Char('X') => {
                 if let Some((url, engine)) = self.closed.pop() {
-                    self.open_tab(&url, Some(engine), true);
+                    self.open_tab_as(&url, Some(engine), true, false);
                 }
             }
             Key::Char('/') => {
@@ -1263,6 +1349,7 @@ impl Shell {
         let t = self.tab();
         t.zoom = z;
         t.tab.set_zoom(z);
+        self.session_changed();
         self.flash(format!("zoom {}%", (z * 100.0).round()));
     }
 
@@ -1377,6 +1464,7 @@ impl Shell {
         self.url_edit = Some(UrlEdit {
             edit,
             new_tab,
+            private: false,
             suggestions: Vec::new(),
             selected: None,
         });
@@ -1422,9 +1510,12 @@ impl Shell {
                 let u = self.url_edit.take().unwrap();
                 let target = match u.selected {
                     Some(i) => u.suggestions[i].url.clone(),
-                    None => fixup_url(&u.edit.value()),
+                    None if u.private && u.edit.value().trim().is_empty() => self.home_url(),
+                    None => self.address(&u.edit.value()),
                 };
-                if u.new_tab {
+                if u.private {
+                    self.open_tab_as(&target, None, true, true);
+                } else if u.new_tab {
                     self.open_tab(&target, None, true);
                 } else {
                     self.tab().url = target.clone();
@@ -1507,17 +1598,25 @@ impl Shell {
         match name {
             "q" | "quit" | "qa" | "wq" => self.quit = true,
             "o" | "open" => {
-                let u = fixup_url(arg);
+                let u = self.address(arg);
                 self.tab().tab.navigate(&u)
             }
-            "t" | "tabopen" | "tabnew" => {
+            "t" | "tabopen" | "tabnew" | "private" | "normal" => {
                 let u = if arg.is_empty() {
                     self.home_url()
                 } else {
-                    fixup_url(arg)
+                    self.address(arg)
                 };
-                self.open_tab(&u, None, true);
+                match name {
+                    "private" => self.open_tab_as(&u, None, true, true),
+                    "normal" => self.open_tab_as(&u, None, true, false),
+                    _ => self.open_tab(&u, None, true),
+                };
             }
+            "settings" => self.show_settings(0),
+            "set" => self.set_command(arg),
+            "restore" => self.restore_previous(),
+            "import" => self.import_bookmarks(arg),
             "tabclose" | "close" => self.close_tab(self.active),
             "engine" => {
                 let url = self.tab().url.clone();
@@ -1530,6 +1629,7 @@ impl Shell {
                     let t = self.tab();
                     t.zoom = z;
                     t.tab.set_zoom(z);
+                    self.session_changed();
                 }
             }
             "protocol" => match cs_term::probe::Protocol::parse(arg) {
@@ -1631,7 +1731,9 @@ impl Shell {
                 let answers = |p: &Permission| {
                     let mut here = t.answers.iter();
                     let here = here.find(|(o, q, _)| *o == from && q == p).map(|a| a.2);
-                    self.decisions.get(&from, *p).or(here)
+                    // (a private tab asks again for what was allowed)
+                    let kept = self.decisions.get(&from, *p);
+                    kept.filter(|allowed| !(t.private && *allowed)).or(here)
                 };
                 let answers: Vec<_> = wants.iter().map(answers).collect();
                 let refused = answers.contains(&Some(false));
@@ -1701,7 +1803,7 @@ impl Shell {
                 let allowed = response != DialogResponse::Cancel;
                 let from = site(&d.req.origin);
                 for &p in wants {
-                    if always {
+                    if always && !self.tabs[tab].private {
                         self.decisions.set(&from, p, allowed);
                         self.tell_engines(&from, p);
                     } else {
@@ -1795,6 +1897,12 @@ impl Shell {
                 self.open_tab(&u, None, true);
             }
             MenuAction::OpenLink(u) => self.open_from_page(self.active, &u, None, true),
+            MenuAction::OpenPrivate(u) => {
+                if guard::may_open(&self.tabs[self.active].url, &u) {
+                    self.open_tab_as(&u, None, true, true);
+                }
+            }
+            MenuAction::Setting(i) => self.change_setting(i),
             MenuAction::Open(u) => self.tab().tab.navigate(&u),
             MenuAction::CopyText(t) => self.copy(&t),
             MenuAction::BookmarkPage => self.bookmark_page(),
@@ -1828,6 +1936,10 @@ impl Shell {
             items.push((
                 "Open link in new tab".to_string(),
                 MenuAction::OpenLink(link.clone()),
+            ));
+            items.push((
+                "Open link in private tab".to_string(),
+                MenuAction::OpenPrivate(link.clone()),
             ));
             items.push(("Copy link address".to_string(), MenuAction::CopyText(link)));
         }
@@ -2520,7 +2632,8 @@ impl Shell {
             } else {
                 ""
             };
-            let label = format!(" {}{}{}:{} ", busy, i + 1, engine, t.label());
+            let private = if t.private { "ᵖ" } else { "" };
+            let label = format!(" {}{}{}{}:{} ", busy, i + 1, engine, private, t.label());
             let label = truncate(&label, per as usize - 1);
             let pad = per as usize - str_width(&label);
             let st = if i == self.active {
@@ -2631,6 +2744,11 @@ impl Shell {
             (format!(" {mode} "), mode_style),
             (" ".into(), theme::STATUS),
         ];
+        if t.private {
+            st.push(("PRIVATE".into(), theme::MODE_OTHER));
+            st.push((" ".into(), theme::STATUS));
+        }
+        let private_w = if t.private { 8 } else { 0 };
         let mut right = String::new();
         if t.loading {
             let filled = (t.progress.clamp(0.0, 1.0) * 10.0).round() as usize;
@@ -2657,7 +2775,7 @@ impl Shell {
             self.tabs.len()
         ));
         let right_w = str_width(&right) as u32;
-        let left_w = cols.saturating_sub(right_w + str_width(mode) as u32 + 3) as usize;
+        let left_w = cols.saturating_sub(right_w + str_width(mode) as u32 + 3 + private_w) as usize;
         let (left, left_style): (String, Style) = match &mut self.prompt {
             Some(Prompt::Find(e)) | Some(Prompt::Command(e)) => {
                 let prefix = if mode == "FIND" { "/" } else { ":" };
@@ -2707,6 +2825,13 @@ impl Shell {
     }
 }
 
+/// The colours the terminal says it can show.
+fn detect_colors(session: &Session) -> ColorDepth {
+    let env = |k| std::env::var(k).unwrap_or_default();
+    let named = session.caps.version.is_some();
+    ColorDepth::detect(&env("TERM"), &env("COLORTERM"), named)
+}
+
 fn map_button(b: TermButton) -> MouseButton {
     match b {
         TermButton::Left => MouseButton::Left,
@@ -2754,8 +2879,10 @@ NORMAL mode
                    v or Space starts, y copies, Esc leaves
   c                JavaScript console              E  open in other engine
   i                insert mode (keys go to page)   Esc  leave insert mode
-  :                command (open, tabopen, engine, zoom, protocol, js,
-                   permissions, q)
+  P                private tab
+  :                command (open, tabopen, private, normal, engine, zoom,
+                   protocol, js, permissions, settings, set, restore,
+                   import, q)
   q / Ctrl-Q       quit
 Mouse
   click, double-click, drag, wheel go to the page; middle-click opens a

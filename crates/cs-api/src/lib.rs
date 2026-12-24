@@ -420,6 +420,16 @@ pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 pub trait Engine {
     fn name(&self) -> &'static str;
     fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String>;
+    /// A tab whose cookies and storage no other tab sees but private ones
+    /// of this engine, and are gone when the last of those closes. What it
+    /// opens ([`TabEvent::Popup`]) is private as well.
+    fn create_private_tab(
+        &mut self,
+        _url: &str,
+        _viewport: Viewport,
+    ) -> Result<Box<dyn Tab>, String> {
+        Err(format!("the {} engine has no private tabs", self.name()))
+    }
     /// The tab a page opened, once per [`TabEvent::Popup`].
     fn take_popup(&mut self, _id: u64) -> Option<Box<dyn Tab>> {
         None

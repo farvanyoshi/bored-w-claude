@@ -128,7 +128,7 @@ wrap_browser_process_handler! {
 /// Google what was downloaded.
 fn turn_off_background_traffic() {
     if let Some(profile) = request_context_get_global_context() {
-        set(&profile, "safebrowsing.enabled", &|v| v.set_bool(0));
+        keep_downloads_private(&profile);
     }
     let Some(prefs) = preference_manager_get_global() else {
         return;
@@ -144,6 +144,30 @@ fn turn_off_background_traffic() {
     set(&prefs, "dns_over_https.mode", &|v| {
         v.set_string(Some(&CefString::from("off")))
     });
+}
+
+/// The profile's part of it, which every context has its own of.
+fn keep_downloads_private(profile: &impl ImplPreferenceManager) {
+    set(profile, "safebrowsing.enabled", &|v| v.set_bool(0));
+}
+
+wrap_request_context_handler! {
+    struct PrivateContextHandler;
+
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, context: Option<&mut RequestContext>) {
+            if let Some(context) = context {
+                keep_downloads_private(context);
+            }
+        }
+    }
+}
+
+/// A context of its own that is kept in memory only: what private tabs share.
+pub(crate) fn private_context() -> Option<RequestContext> {
+    let mut handler = PrivateContextHandler::new();
+    // (no `cache_path`: nothing of it goes to disk)
+    request_context_create_context(Some(&RequestContextSettings::default()), Some(&mut handler))
 }
 
 fn set(prefs: &impl ImplPreferenceManager, name: &str, make: &dyn Fn(&Value) -> i32) {
