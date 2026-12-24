@@ -380,7 +380,8 @@ fn source(s: &str, own: &Origin, url: &Url, any_path: bool) -> bool {
         return matches!(url.scheme.as_str(), "http" | "https") || url.scheme == own.url.scheme;
     }
     if s.eq_ignore_ascii_case("'self'") {
-        if own.opaque {
+        // (what scripts made needs `blob:`, as in other browsers)
+        if own.opaque || url.scheme == "blob" {
             return false;
         }
         let o = &own.url;
@@ -467,6 +468,8 @@ mod tests {
         let ok = |list: &str, url: &str| matches(list, &own, &u(url), false);
         assert!(ok("'self'", "https://a.example/x"));
         assert!(!ok("'self'", "http://a.example/x"));
+        assert!(!ok("'self' https:", "blob:https://a.example/x"));
+        assert!(ok("blob:", "blob:https://a.example/x"));
         assert!(!ok("'self'", "https://a.example:444/x"));
         assert!(!ok("'none'", "https://a.example/x") && !ok("", "https://a.example/x"));
         assert!(ok("*", "http://b.example/") && !ok("*", "data:text/html,x"));

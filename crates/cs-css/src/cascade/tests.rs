@@ -327,6 +327,40 @@ fn style_queries_follow_changes() {
     }
 }
 
+/// A `:has()` on the root costs a full pass only when its answer changes.
+#[test]
+fn has_reaches_what_it_changes() {
+    let css = "html:has(.open) p{color:lime} li:has(> .hot){color:red}";
+    let html = "<div id=d></div><ul><li id=l><b id=b>x</b></ul>".to_string() + &"<p>y".repeat(50);
+    let mut doc = cs_html::parse_document(&html, false);
+    let (ctx, state) = (MediaContext::default(), ElementState::default());
+    let mut c = Cascade::new();
+    c.add_author_sheet(css, &|u| u.into(), &ctx);
+    let mut map = c.compute(&doc, &ctx, &state);
+    doc.take_changes();
+    let [d, l, b] = ["d", "l", "b"].map(|i| doc.get_element_by_id(i).unwrap());
+    let p = doc.children(doc.body().unwrap()).last().unwrap();
+    for (n, class, lime, red, most) in [
+        // the first time, the old answer is not known
+        (d, "open", true, false, 60),
+        (b, "open", true, false, 2),
+        (d, "", true, false, 1),
+        (b, "hot", false, true, 60),
+        (d, "hot", false, true, 1),
+        (b, "", false, false, 2),
+    ] {
+        doc.set_attr(n, "class", class);
+        crate::stats::reset();
+        let changes = doc.take_changes();
+        let r = c.update(&doc, &ctx, &state, &mut map, &changes);
+        assert_eq!(r.err(), None);
+        let color = |n| map.get(n).unwrap().color;
+        assert_eq!((color(p) == LIME, color(l) == RED), (lime, red), "{class}");
+        let styled = crate::stats::elements_styled();
+        assert!(styled <= most, "{class}: {styled}");
+    }
+}
+
 #[test]
 fn style_queries_and_container_units() {
     const BODY: &str = "<div id=d><p id=t>x</p></div>";
@@ -512,6 +546,17 @@ fn updates_match_a_full_pass() {
         "div:has(.a)",
         ".b:has(> .a:first-child) p",
         ":has(+ .b)",
+        ":has(+ .b) p",
+        ":has(~ .b .a) + *",
+        "html:has(.a) p",
+        ".a:has(p + .b)",
+        ".a:has(> p, .b li) .b",
+        ":not(:has(.b)) > .a",
+        ":is(li:has(p), .b) p",
+        "div:has(:disabled) ~ p",
+        ":has(:not(.a .b)) p",
+        ":has(:empty) > p",
+        "p:nth-child(2 of :has(.a))",
         "p:empty",
         ":empty + *",
         "[title] p",
@@ -578,7 +623,7 @@ fn updates_match_a_full_pass() {
         "container-name:n",
         "margin:10cqw 0",
     ];
-    const TAGS: &[&str] = &["div", "p", "li", "input", "x-y", "span", "svg", "table"];
+    const TAGS: &[&str] = &["div", "p", "li", "input", "x-y", "bdi", "svg", "table"];
     let mut seed = 7u32;
     let mut rnd = move |n: usize| {
         seed ^= seed << 13;
@@ -603,7 +648,8 @@ fn updates_match_a_full_pass() {
         // the last thousand rounds have shadow trees
         let shadows = round >= 600;
         let html = if shadows { shadowed } else { html };
-        let selectors = if shadows { SELECTORS.len() } else { 34 };
+        let ordinary = SELECTORS.iter().position(|s| *s == ":host").unwrap();
+        let selectors = if shadows { SELECTORS.len() } else { ordinary };
         let mut sheet = |most: usize| {
             let mut css = String::new();
             for _ in 0..1 + rnd(most) {
@@ -657,12 +703,12 @@ fn updates_match_a_full_pass() {
                 let n = elements[rnd(elements.len())];
                 let to = elements[rnd(elements.len())];
                 let inside: Vec<NodeId> = doc.shadow_including_descendants(cs_dom::ROOT).collect();
-                match rnd(if shadows { 17 } else { 12 }) {
-                    12 => doc.set_attr(n, "slot", ["", "s", "t"][rnd(3)]),
-                    13 => doc.set_attr(n, "name", ["", "s"][rnd(2)]),
-                    14 => doc.set_attr(n, "part", ["q", "r", "q r", ""][rnd(4)]),
-                    15 => doc.set_attr(n, "exportparts", ["q", "q: r", "r: q", ""][rnd(4)]),
-                    16 if inside.contains(&n) && doc.may_host_shadow(n) => {
+                match rnd(if shadows { 19 } else { 14 }) {
+                    14 => doc.set_attr(n, "slot", ["", "s", "t"][rnd(3)]),
+                    15 => doc.set_attr(n, "name", ["", "s"][rnd(2)]),
+                    16 => doc.set_attr(n, "part", ["q", "r", "q r", ""][rnd(4)]),
+                    17 => doc.set_attr(n, "exportparts", ["q", "q: r", "r: q", ""][rnd(4)]),
+                    18 if inside.contains(&n) && doc.may_host_shadow(n) => {
                         if let Some(root) = doc.attach_shadow(n, Default::default()) {
                             let slot = doc.create_element("slot", cs_dom::Namespace::Html, vec![]);
                             doc.append_child(root, slot);
@@ -692,7 +738,9 @@ fn updates_match_a_full_pass() {
                         let to = doc.shadow_root(to).filter(|_| rnd(2) == 0).unwrap_or(to);
                         doc.insert_before(to, e, None);
                     }
-                    10 => doc.set_text_content(n, ["", "t"][rnd(2)]),
+                    10 => doc.set_text_content(n, ["", "t", "\u{5d0}"][rnd(3)]),
+                    11 => doc.set_attr(n, "dir", ["auto", "auto", "rtl", ""][rnd(4)]),
+                    12 => doc.remove_attr(n, "dir"),
                     _ => doc.set_defined(n),
                 }
             }
@@ -797,4 +845,51 @@ fn shadow_trees_are_scoped() {
     let light = id("light");
     assert_eq!((light.color, light.italic), (RED, true));
     assert_eq!(light.font_weight, 700);
+}
+
+#[test]
+fn text_from_the_right() {
+    use crate::direction::UnicodeBidi;
+    use crate::style::{Float, TextAlign};
+    let s = style("p{direction:rtl;margin-inline:1px 2px;padding-inline-start:3px;border-inline-end:4px solid;inset-inline-start:5px;float:inline-start}");
+    assert_eq!(
+        (s.margin[1].resolve(0.0), s.margin[3].resolve(0.0)),
+        (Some(1.0), Some(2.0))
+    );
+    assert_eq!((s.padding[1].resolve(0.0), s.border_width[3]), (3.0, 4.0));
+    assert_eq!(s.inset[1].resolve(0.0), Some(5.0));
+    assert_eq!((s.float, s.text_align), (Float::Right, TextAlign::Right));
+    // what is declared first does not matter, and a child can turn it back
+    let of = |body: &str| style_of("div{text-align:end} b{text-align:left}", body, &[]);
+    let look = |s: &ComputedStyle| (s.rtl, s.text_align, s.unicode_bidi);
+    let (l, r) = (TextAlign::Left, TextAlign::Right);
+    for (body, want) in [
+        ("<p id=t dir=rtl>", (true, r, UnicodeBidi::Isolate)),
+        ("<p dir=rtl><i id=t>", (true, r, UnicodeBidi::Normal)),
+        (
+            "<p dir=rtl><i id=t dir=ltr>",
+            (false, l, UnicodeBidi::Isolate),
+        ),
+        (
+            "<div dir=rtl><i id=t dir=ltr>",
+            (false, r, UnicodeBidi::Isolate),
+        ),
+        ("<p dir=rtl><b id=t>", (true, l, UnicodeBidi::Normal)),
+        (
+            "<p id=t dir=auto>(1) <i dir=ltr>a</i> \u{5d0}",
+            (true, r, UnicodeBidi::Isolate),
+        ),
+        (
+            "<p id=t dir=auto>1 a\u{5d0}",
+            (false, l, UnicodeBidi::Isolate),
+        ),
+        ("<bdi id=t>\u{627}", (true, r, UnicodeBidi::Isolate)),
+        (
+            "<bdo id=t dir=rtl>a",
+            (true, r, UnicodeBidi::IsolateOverride),
+        ),
+        ("<p id=t dir=no>a", (false, l, UnicodeBidi::Normal)),
+    ] {
+        assert_eq!(look(&of(body)), want, "{body}");
+    }
 }

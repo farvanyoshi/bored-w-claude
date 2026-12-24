@@ -12,6 +12,8 @@
 
 pub mod audio;
 pub mod demux;
+pub mod mux;
+pub mod segments;
 mod util;
 pub mod video;
 

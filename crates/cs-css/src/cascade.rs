@@ -605,7 +605,9 @@ fn presentational_hints(doc: &Document, el: NodeId) -> String {
         })
     };
     let tag = e.name.as_str();
-    if e.ns == cs_dom::Namespace::Svg {
+    if e.ns != cs_dom::Namespace::Svg {
+        crate::direction::hints(doc, el, tag, &mut css);
+    } else {
         // SVG presentation attributes are declarations of zero specificity.
         // The value is page text going into a style rule: one that could
         // end the declaration or start another is dropped.
@@ -1072,7 +1074,17 @@ impl Cascade {
         if self.shadows.compiled.len() > 2 * roots.len() + 16 {
             let used: HashSet<u32> = roots.values().map(|s| s.id).collect();
             self.shadows.compiled.retain(|_, s| used.contains(&s.id));
+            // and what only their selectors looked for
+            if let Some((_, c)) = &self.compiled {
+                self.features = c.features.clone();
+                for scope in self.shadows.compiled.values() {
+                    self.features.merge(&scope.rules.features);
+                }
+            }
         }
+        crate::selector::reset_has_budget();
+        // the answers of `:has()` that `update` remembers
+        self.features.refresh(doc, state);
         crate::selector::reset_has_budget();
         let mut map = StyleMap {
             styles: vec![None; doc.nodes.len()],
@@ -2405,6 +2417,12 @@ impl Compiled {
                     style.font_size = scratch.font_size;
                     break;
                 }
+            }
+        }
+        // the direction too: it says which sides `start` and `end` are
+        for h in hits.iter().filter(|h| h.decl.name == "direction") {
+            if let Some(v) = value_of(h.decl) {
+                style.apply("direction", &v, parent, &u0);
             }
         }
         // 2b. the font (`ex` depends on it, whatever the declaration order)

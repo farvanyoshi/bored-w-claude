@@ -110,6 +110,16 @@ fn undo_key(k: &KeyInput) -> Option<bool> {
 impl TabCore {
     // -------------------------------------------------------- what is where
 
+    /// [`motion`] in `n`, where the left arrow goes on if text starts on the
+    /// right.
+    fn motion(&self, n: NodeId, k: &KeyInput) -> Option<(Step, bool)> {
+        let (by, forward) = motion(k)?;
+        let styles = self.page.as_ref().and_then(|p| p.styles.as_ref());
+        let rtl = styles.and_then(|s| s.get(n)).is_some_and(|s| s.rtl);
+        let turned = rtl && matches!(k.key, Key::Left | Key::Right);
+        Some((by, forward != turned))
+    }
+
     /// A field with text that can be selected (it may be read-only).
     pub(super) fn is_text_field(&self, n: NodeId) -> bool {
         let Some(p) = self.page.as_ref() else {
@@ -725,7 +735,7 @@ impl TabCore {
                 false => "insertParagraph",
             };
             self.edit_host(host, ty, None);
-        } else if let Some((by, forward)) = motion(k) {
+        } else if let Some((by, forward)) = self.motion(host, k) {
             self.move_point(by, forward, k.mods.shift, 1);
         } else if matches!(k.key, Key::PageUp | Key::PageDown) {
             self.move_point(Step::Line, k.key == Key::PageDown, k.mods.shift, 10);
@@ -774,7 +784,7 @@ impl TabCore {
             }
         } else if k.key == Key::Char('a') && k.mods.ctrl {
             self.select_field(f, 0, v.len());
-        } else if let Some((by, forward)) = motion(k) {
+        } else if let Some((by, forward)) = self.motion(f, k) {
             self.move_in_field(f, by, forward, k.mods.shift, 1);
         } else if textarea && matches!(k.key, Key::PageUp | Key::PageDown) {
             self.move_in_field(f, Step::Line, k.key == Key::PageDown, k.mods.shift, 10);

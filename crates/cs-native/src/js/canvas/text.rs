@@ -223,21 +223,9 @@ impl TextStyle {
                 c => c,
             })
             .collect();
-        let mut run = db.shape(&text, &self.font.spec);
-        if self.letter.1 != 0.0 || self.word.1 != 0.0 {
-            let mut add = 0.0;
-            for i in 0..run.glyphs.len() {
-                run.glyphs[i].x += add;
-                if !run.ends_cluster(i) {
-                    continue;
-                }
-                add += self.letter.1;
-                if text[run.glyphs[i].cluster..].starts_with([' ', '\u{a0}']) {
-                    add += self.word.1;
-                }
-            }
-            run.width += add;
-        }
+        let rtl = self.direction == Direction::Rtl;
+        let mut run = db.shape_line(&text, &self.font.spec, rtl);
+        run.add_spacing(&text, self.letter.1, self.word.1);
         let m = self.metrics(db);
         let dy = match self.baseline {
             Baseline::Alphabetic => 0.0,

@@ -266,6 +266,18 @@ pub fn ask_for_page(shared: &Shared, what: &str) {
 /// storage goes by pairs of sites, so for that it asks each time, and the
 /// shell answers.)
 pub fn set_permission(origin: &str, what: Permission, allowed: Option<bool>) {
+    if let Some(profile) = request_context_get_global_context() {
+        set_content_setting(&profile, origin, what, allowed);
+    }
+}
+
+/// [`set_permission`] in one context.
+pub(crate) fn set_content_setting(
+    profile: &RequestContext,
+    origin: &str,
+    what: Permission,
+    allowed: Option<bool>,
+) {
     let types: &[ContentSettingTypes] = match what {
         Permission::Camera => &[ContentSettingTypes::MEDIASTREAM_CAMERA],
         Permission::Microphone => &[ContentSettingTypes::MEDIASTREAM_MIC],
@@ -285,9 +297,6 @@ pub fn set_permission(origin: &str, what: Permission, allowed: Option<bool>) {
         Some(true) => ContentSettingValues::ALLOW,
         Some(false) => ContentSettingValues::BLOCK,
         None => ContentSettingValues::DEFAULT,
-    };
-    let Some(profile) = request_context_get_global_context() else {
-        return;
     };
     let origin = CefString::from(origin);
     for t in types {

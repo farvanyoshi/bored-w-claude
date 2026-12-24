@@ -691,15 +691,21 @@ fn intersect(a: Option<Rect>, b: Rect) -> Rect {
     Rect::new(x, y, (r - x).max(0.0), (m - y).max(0.0))
 }
 
+/// Does the text of `f` run from right to left?
+fn is_rtl(f: &Fragment) -> bool {
+    matches!(&f.kind, FragKind::Text { run, .. } if run.rtl)
+}
+
 /// The box of the character at byte `at` of a text fragment, as its left
-/// and right edges from the fragment's; past the end, its right edge.
+/// and right edges from the fragment's; past the end, where it ends.
 fn char_x(f: &Fragment, at: usize) -> (f32, f32) {
     let FragKind::Text { run, text, .. } = &f.kind else {
         return (0.0, f.rect.w);
     };
     let base = run.glyphs.iter().map(|g| g.cluster).min().unwrap_or(0);
     if at >= text.len() {
-        return (run.width, run.width);
+        let end = if run.rtl { 0.0 } else { run.width };
+        return (end, end);
     }
     // the glyphs of the cluster `at` is in, which can be several characters
     let start = run
@@ -727,7 +733,10 @@ fn char_x(f: &Fragment, at: usize) -> (f32, f32) {
     }
     let count = |r: std::ops::Range<usize>| text.get(r).map_or(1, |s| s.chars().count());
     let w = (x1 - x0) / count(start..end).max(1) as f32;
-    let i = count(start..at) as f32;
+    let mut i = count(start..at) as f32;
+    if run.rtl {
+        i = count(start..end) as f32 - 1.0 - i;
+    }
     (x0 + w * i, x0 + w * (i + 1.0))
 }
 
@@ -1019,7 +1028,7 @@ impl<'a> Places<'a> {
         let mut at = list.last()?.1;
         for w in list.windows(2) {
             let (x0, x1) = char_x(p.f, w[0].0);
-            if lx < (x0 + x1) / 2.0 {
+            if (lx < (x0 + x1) / 2.0) != is_rtl(p.f) {
                 at = w[0].1;
                 break;
             }

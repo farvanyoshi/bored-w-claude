@@ -22,10 +22,16 @@ import uharfbuzz as hb
 OUT = os.path.join(os.path.dirname(__file__), "..", "tests", "golden", "fonts")
 ICONS = "home menu search settings arrow_back arrow_back_ios favorite"
 
+ARABIC = " .:()[]«»،؛؟!-0123456789\u200c\u200d\u0670پچژکگی" + "".join(
+    map(chr, [*range(0x621, 0x63B), *range(0x640, 0x653), *range(0x660, 0x66A)])
+)
+
 # font: source, characters
 FONTS = {
     "latin-layout.woff2": ("Inter-Regular.otf", "AVTWYRaeiofltvy.,-=>1234/⁄ \u0301\u0308\u0323é"),
     "cjk.woff2": ("NotoSansKR[wght].ttf", "、。々「」すちっでとのょキシッャュー則改文日本禁章行語국꿈는단도바사서스어에이줄텍트한！（）"),
+    "arabic.woff2": ("NotoNaskhArabic-Regular.ttf", ARABIC),
+    "hebrew.woff2": ("NotoSansHebrew-Regular.ttf", " .,-:()!?" + "".join(map(chr, [*range(0x5B0, 0x5C8), *range(0x5D0, 0x5EB)]))),
     "thai.woff2": ("NotoSansThai-Regular.ttf", "".join(map(chr, range(0xE01, 0xE5C)))),
 }
 # font, script, direction, features, texts
@@ -35,6 +41,11 @@ SAMPLES = [
         "latin-layout.woff2", "latn", "ltr", ["", "kern=0,calt=0"],
         ["AVATAR To. Ye, fi ffl", "e\u0301a\u0308y\u0323\u0301\u0308", "-> => 1/2 3⁄4", "T\u200bo A\u200dV"],
     ),
+    (
+        "arabic.woff2", "arab", "rtl", ["", "liga=0,kern=0"],
+        ["السلام عليكم", "بِسْمِ اللَّهِ الرَّحْمٰنِ", "لا إله إلا الله", "(مرحبا)", "می\u200cخواهم گفتگو", "ه\u200d ه", "لُؤْلُؤَة ثَمَانِيَة"],
+    ),
+    ("hebrew.woff2", "hebr", "rtl", [""], ["שלום עולם", "בְּרֵאשִׁית בָּרָא", "(אבג)"]),
 ]
 
 

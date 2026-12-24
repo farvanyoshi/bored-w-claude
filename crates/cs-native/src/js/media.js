@@ -96,6 +96,7 @@ function installMedia(N, G, D) {
     get buffered() { return ranges(N.mediaBuffered(this)); }
     get seekable() {
       const d = this.duration;
+      if (d === Infinity && N.mediaGet(this, "feed") !== null) return ranges(D.source().seekable(this, N.mediaBuffered(this)));
       return ranges(isFinite(d) ? [0, d] : []);
     }
     get played() {
@@ -142,6 +143,7 @@ function installMedia(N, G, D) {
 
   return {
     classes: { MediaError, TimeRanges },
+    ranges,
     // the tab: `type` happened to `el`
     event(el, type) {
       const unsupported = () => domError("NotSupportedError", "Failed to load because no supported source was found.");
@@ -149,6 +151,8 @@ function installMedia(N, G, D) {
         case "playing": settle(el); break;
         case "pause": settle(el, domError("AbortError", "The play() request was interrupted by a call to pause()."), true); break;
         case "emptied": settle(el, domError("AbortError", "The play() request was interrupted by a new load request."), true); break;
+        case "\0open": D.source().opened(el, N.mediaGet(el, "feed")); return;
+        case "\0close": D.source().closed(el); return;
         case "\0failed": settle(el, unsupported()); return;
         case "error": settle(el, unsupported()); break;
       }
