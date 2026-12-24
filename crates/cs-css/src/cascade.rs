@@ -949,6 +949,10 @@ impl Cascade {
         }
         self.compile(ctx);
         crate::selector::reset_has_budget();
+        if let Some((_, c)) = &mut self.compiled {
+            c.features.refresh(doc, state);
+        }
+        crate::selector::reset_has_budget();
         let mut map = StyleMap {
             styles: vec![None; doc.nodes.len()],
             ..Default::default()
@@ -1045,7 +1049,7 @@ impl Cascade {
         map: &mut StyleMap,
         changes: &Changes,
     ) -> Result<Updated, &'static str> {
-        let compiled = match &self.compiled {
+        let compiled = match &mut self.compiled {
             Some((c, r)) if c == ctx && doc.quirks == self.quirks => r,
             _ => return Err("other rules"),
         };
