@@ -1023,6 +1023,12 @@ impl Cascade {
         changed
     }
 
+    /// Do the rules see what form controls hold (`:invalid`)?
+    pub fn sees_state(&self) -> bool {
+        let compiled = self.compiled.as_ref();
+        compiled.is_some_and(|(_, c)| c.features.state)
+    }
+
     /// The fonts that `ex` is measured with changed.
     pub fn fonts_changed(&mut self) {
         self.shared.clear();

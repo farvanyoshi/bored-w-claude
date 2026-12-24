@@ -348,6 +348,15 @@
     get submitter() { return this[I].submitter; }
   }
 
+  class FormDataEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      if (!init || !init.formData) throw new TypeError("Failed to construct 'FormDataEvent': required member formData is undefined.");
+      this[I].formData = init.formData;
+    }
+    get formData() { return this[I].formData; }
+  }
+
   class MessageEvent extends Event {
     constructor(type, init) {
       super(type, init);
@@ -1689,7 +1698,7 @@
 
   const inputType = (el) => (N.attr(el, "type") || "text").toLowerCase();
   const isCheckable = (el) => N.local(el) === "input" && N.ns(el) === "http://www.w3.org/1999/xhtml" && ["checkbox", "radio"].includes(inputType(el));
-  const disabled = (el) => ["button", "input", "select", "textarea", "option", "optgroup", "fieldset"].includes(N.local(el)) && N.attr(el, "disabled") !== null;
+  const disabled = (el) => N.disabled(el);
   const formOf = (el) => {
     const id = N.attr(el, "form");
     if (id) {
@@ -1739,7 +1748,7 @@
         return;
       }
       if (tag === "select" || tag === "input" || tag === "textarea") {
-        if (tag === "select" || (tag === "input" && inputType(n) === "file")) N.activate(n, 0);
+        if (tag === "select" || (tag === "input" && PICKED.includes(inputType(n)))) N.activate(n, 0);
         return;
       }
     }
@@ -1781,10 +1790,51 @@
     }
   }
 
+  // the inputs a click opens a picker for
+  const PICKED = ["file", "date", "month", "week", "time", "datetime-local", "color"];
+
+  // fire `invalid` at each control; show the user the first whose listeners
+  // didn't take care of it (when `show`)
+  function checkAll(controls, show) {
+    let first = null;
+    for (const c of controls) {
+      if (fire(c, new Event("invalid", { cancelable: true })) && !first) first = c;
+    }
+    if (show && first) N.reportInvalid(first);
+    return controls.length === 0;
+  }
+  const checkOne = (el, show) => checkAll(N.willValidate(el) && N.validity(el) ? [el] : [], show);
+
+  // forms whose submission events are running
+  const submitting = new Set();
+  // a submission the user (or `requestSubmit()`) asked for: validation, the
+  // `submit` event, then the submission
   function requestSubmit(form, submitter) {
-    const ok = fire(form, new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: submitter || null }));
-    if (ok) N.submit(form, submitter || null);
-    return ok;
+    if (!N.connected(form) || submitting.has(form)) return false;
+    submitting.add(form);
+    try {
+      N.touchForm(form);
+      const skip = N.attr(form, "novalidate") !== null || (submitter && N.attr(submitter, "formnovalidate") !== null);
+      if (!skip && !checkAll(N.invalidControls(form), true)) return false;
+      const by = submitter && submitter !== form ? submitter : null;
+      if (!fire(form, new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: by }))) return false;
+    } finally {
+      submitting.delete(form);
+    }
+    submitNow(form, submitter || null);
+    return true;
+  }
+  function submitNow(form, submitter) {
+    if (!N.connected(form)) return;
+    const method = (submitter && N.attr(submitter, "formmethod")) ?? N.attr(form, "method") ?? "";
+    if (method.toLowerCase() !== "dialog") return void N.submit(form, submitter);
+    for (let p = N.parent(form); p && N.type(p) === 1; p = N.parent(p)) {
+      if (N.local(p) === "dialog") {
+        const value = submitter && N.attr(submitter, "value");
+        p.close(value === null ? undefined : value);
+        return;
+      }
+    }
   }
 
   function labelControl(label) {
@@ -1892,6 +1942,10 @@
       if (new def.ctor() !== el) throw new TypeError("The custom element constructor did not produce the element being upgraded.");
       s.state = "custom";
       N.ceMark(el, def.name);
+      if (def.formAssociated) {
+        N.formAssociate(el);
+        queue.push([5, el]);
+      }
     } catch (e) {
       queue.length = 0;
       reportError(e);
@@ -1936,6 +1990,12 @@
         }
         const s = el[CE];
         if (!s || s.state !== "custom") continue;
+        if (s.def.formAssociated && (kind === 1 || kind === 2 || kind === 5)) {
+          // (after `connectedCallback`, which the standard runs first)
+          if (kind === 5) syncForm(el, s);
+          else queue.push([5, el]);
+        }
+        if (kind === 5) continue;
         const f = s.def.callbacks[CE_CALLBACKS_BY_KIND[kind]];
         if (!f) continue;
         if (kind === 3) args.push(null); // the namespace
@@ -1961,39 +2021,87 @@
   };
 
   class CustomStateSet extends Set {}
-  // what elements ask for in their constructor; form participation
-  // (`setFormValue` in submissions, form callbacks) is missing
+
+  // a live `ValidityState` of each element that was asked for one
+  const validities = new Map();
+  const VALIDITY = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError"];
+  class ValidityState {
+    constructor() { illegal(); }
+    get valid() { return N.validity(this[I]) === 0; }
+  }
+  VALIDITY.forEach((name, bit) => {
+    Object.defineProperty(ValidityState.prototype, name, {
+      get() { return (N.validity(this[I]) & (1 << bit)) !== 0; },
+      configurable: true, enumerable: true,
+    });
+  });
+  const validityFor = (el) => {
+    let v = validities.get(el);
+    if (!v) {
+      v = Object.create(ValidityState.prototype);
+      hidden(v, I, el);
+      validities.set(el, v);
+    }
+    return v;
+  };
+
+  // what elements ask for in their constructor
   class ElementInternals {
     constructor() { illegal(); }
     get shadowRoot() { return N.shadowRootOf(this[I].el); }
     get states() { return this[I].states; }
     get form() { return formOf(internalsTarget(this)); }
     get labels() { return Object.getOwnPropertyDescriptor(formProps, "labels").get.call(internalsTarget(this)); }
-    get willValidate() { return !!internalsTarget(this); }
-    get validity() { return internalsTarget(this) && this[I].validity; }
-    get validationMessage() { return internalsTarget(this) && this[I].message; }
-    setFormValue() { internalsTarget(this); }
-    setValidity(flags, message) {
-      internalsTarget(this);
-      const v = { valid: true };
-      for (const k of VALIDITY) v[k] = !!(flags && flags[k]);
-      v.valid = !VALIDITY.some((k) => v[k]);
-      if (!v.valid && !message) throw failOn("ElementInternals", "setValidity", "The second argument should not be empty if one or more flags in the first argument are true.");
-      this[I].validity = v;
-      this[I].message = v.valid ? "" : String(message);
-    }
-    checkValidity() {
+    get willValidate() { return N.willValidate(internalsTarget(this)); }
+    get validity() { return validityFor(internalsTarget(this)); }
+    get validationMessage() { return N.validationMessage(internalsTarget(this)); }
+    setFormValue(value) {
       const el = internalsTarget(this);
-      return this[I].validity.valid || (fire(el, new Event("invalid", { cancelable: true })), false);
+      if (value === null || value === undefined) return N.setFormValue(el, []);
+      const entries = value instanceof FormDataClass() ? [...value] : [[null, value]];
+      N.setFormValue(el, entries.map(([k, v]) => [k, handOver(v)]));
     }
-    reportValidity() { return this.checkValidity(); }
+    setValidity(flags, message) {
+      const el = internalsTarget(this);
+      let bits = 0;
+      VALIDITY.forEach((k, i) => { if (flags && flags[k]) bits |= 1 << i; });
+      if (bits && !message) throw failOn("ElementInternals", "setValidity", "The second argument should not be empty if one or more flags in the first argument are true.");
+      N.setInternalValidity(el, bits, bits ? String(message) : "");
+    }
+    checkValidity() { return checkOne(internalsTarget(this), false); }
+    reportValidity() { return checkOne(internalsTarget(this), true); }
   }
-  const VALIDITY = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError"];
+  const FormDataClass = () => G.FormData;
+  // a form value as natives take it: a string, or a file in pieces
+  const handOver = (v) => (v instanceof G.Blob ? [v.name ?? "blob", v.type, v[I].bin, v.lastModified ?? Date.now()] : String(v));
   const internalsTarget = (n) => {
     const el = n[I].el;
     if (!el[CE].def.formAssociated) throw domError("NotSupportedError", "The target element is not a form-associated custom element.");
     return el;
   };
+  // the callbacks of form-associated elements: a new form owner, and being
+  // disabled or not
+  function syncForm(el, s) {
+    const run = (name, arg) => {
+      const f = s.def.callbacks[name];
+      if (!f) return;
+      try {
+        f.call(el, arg);
+      } catch (e) {
+        reportError(e);
+      }
+    };
+    const form = formOf(el);
+    if ((s.form || null) !== form) {
+      s.form = form;
+      run("formAssociatedCallback", form);
+    }
+    const off = N.disabled(el);
+    if (!!s.disabled !== off) {
+      s.disabled = off;
+      run("formDisabledCallback", off);
+    }
+  }
   function attachInternals(el) {
     const fail = (why) => domError("NotSupportedError", "Failed to execute 'attachInternals' on 'HTMLElement': " + why);
     const s = el[CE];
@@ -2001,7 +2109,7 @@
     if (!s.def.internals) throw fail("ElementInternals is disabled by disabledFeature static field.");
     if (s.internals) throw fail("ElementInternals for the specified element was already attached.");
     s.internals = Object.create(ElementInternals.prototype);
-    hidden(s.internals, I, { el, states: new CustomStateSet(), validity: Object.assign({ valid: true }, ...VALIDITY.map((k) => ({ [k]: false }))), message: "" });
+    hidden(s.internals, I, { el, states: new CustomStateSet() });
     return s.internals;
   }
 
@@ -2284,12 +2392,12 @@
       for (const l of N.byTag(N.document(), "label")) if ((id && N.attr(l, "for") === id) || (N.attr(l, "for") === null && l.contains(this))) out.push(l);
       return nodeList(out);
     },
-    get validity() { return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false }; },
-    get validationMessage() { return ""; },
-    get willValidate() { return false; },
-    checkValidity() { return true; },
-    reportValidity() { return true; },
-    setCustomValidity() {},
+    get validity() { return validityFor(this); },
+    get validationMessage() { return N.validationMessage(this); },
+    get willValidate() { return N.willValidate(this); },
+    checkValidity() { return checkOne(this, false); },
+    reportValidity() { return checkOne(this, true); },
+    setCustomValidity(message) { N.setCustomValidity(this, str(message)); },
   };
   const textProps = {
     get value() { return N.value(this); },
@@ -2378,6 +2486,7 @@
   reflect(G.HTMLFieldSetElement.prototype, formReflect);
   html("HTMLLegendElement", ["legend"], HTMLElement, (B) => class extends B { get form() { const f = N.parent(this); return f ? formOf(f) : null; } });
   html("HTMLOutputElement", ["output"], HTMLElement, (B) => class extends B { get value() { return N.text(this); } set value(v) { N.setText(this, str(v)); } });
+  define(G.HTMLOutputElement.prototype, formProps);
   html("HTMLDataListElement", ["datalist"], HTMLElement, (B) => class extends B { get options() { return byTag(this, "option"); } });
   html("HTMLOptGroupElement", ["optgroup"]);
   reflect(G.HTMLOptGroupElement.prototype, [["label"], ["disabled", "disabled", "bool"]]);
@@ -2453,11 +2562,28 @@
       if (!this[CACHE]) hidden(this, CACHE, {});
       this[CACHE].indeterminate = !!v;
     }
-    get valueAsNumber() {
-      const v = parseFloat(N.value(this));
-      return isNaN(v) ? NaN : v;
+    get valueAsNumber() { return N.valueAsNumber(this); }
+    set valueAsNumber(v) {
+      v = Number(v);
+      const type = this.type;
+      if (!NUMERIC.includes(type)) throw domError("InvalidStateError", "Failed to set the 'valueAsNumber' property on 'HTMLInputElement': This input element does not support Number values.");
+      if (v === Infinity || v === -Infinity) throw new TypeError("Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite.");
+      N.setValue(this, N.fromNumber(type, v));
     }
-    set valueAsNumber(v) { N.setValue(this, String(v)); }
+    get valueAsDate() {
+      const type = this.type;
+      if (!["date", "month", "week", "time"].includes(type)) return null;
+      const v = N.valueAsNumber(this);
+      if (isNaN(v)) return null;
+      return new Date(type === "month" ? Date.UTC(1970, v, 1) : v);
+    }
+    set valueAsDate(d) {
+      const type = this.type;
+      if (!["date", "month", "week", "time"].includes(type)) throw domError("InvalidStateError", "Failed to set the 'valueAsDate' property on 'HTMLInputElement': This input element does not support Date values.");
+      if (d !== null && d !== undefined && !(d instanceof Date)) throw new TypeError("Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.");
+      const t = d ? d.getTime() : NaN;
+      N.setValue(this, N.fromNumber(type, type === "month" ? (d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth() : t));
+    }
     get files() { return inputType(this) === "file" ? asking().files(this) : null; }
     // (only the user picks files)
     set files(v) {}
@@ -2465,15 +2591,21 @@
       const id = N.attr(this, "list");
       return id ? N.byId(id, null) : null;
     }
-    stepUp(n = 1) { N.setValue(this, String((parseFloat(N.value(this)) || 0) + n * (parseFloat(N.attr(this, "step")) || 1))); }
+    stepUp(n = 1) {
+      const v = N.stepped(this, n | 0);
+      if (v === null) throw domError("InvalidStateError", "Failed to execute 'stepUp' on 'HTMLInputElement': This form element is not steppable.");
+      N.setValue(this, v);
+    }
     stepDown(n = 1) { this.stepUp(-n); }
     showPicker() {
       if (!N.activated()) throw domError("NotAllowedError", "HTMLInputElement::showPicker() requires a user gesture.");
-      if (inputType(this) === "file" && !disabled(this)) N.activate(this, 0);
+      if (PICKED.includes(inputType(this)) && !disabled(this)) N.activate(this, 0);
     }
   });
   define(G.HTMLInputElement.prototype, formProps);
   reflect(G.HTMLInputElement.prototype, [...formReflect, ["placeholder"], ["readOnly", "readonly", "bool"], ["required", "required", "bool"], ["multiple", "multiple", "bool"], ["min"], ["max"], ["step"], ["pattern"], ["size", "size", "int", 20], ["maxLength", "maxlength", "int", -1], ["minLength", "minlength", "int", -1], ["accept"], ["alt"], ["autocomplete"], ["src", "src", "url"], ["formAction", "formaction", "url"], ["formMethod", "formmethod"], ["formTarget", "formtarget"], ["formNoValidate", "formnovalidate", "bool"], ["dirName", "dirname"]]);
+
+  const NUMERIC = ["number", "range", "date", "month", "week", "time", "datetime-local"];
 
   html("HTMLTextAreaElement", ["textarea"], HTMLElement, (B) => class extends B {
     get type() { return "textarea"; }
@@ -2508,10 +2640,10 @@
       Object.defineProperty(c, "selectedIndex", { get: () => N.selIndex(sel), set: (i) => N.setSelIndex(sel, i | 0) });
       return c;
     }
-    get selectedOptions() {
-      const i = N.selIndex(this);
-      const o = optionsOf(this)[i];
-      return htmlCollection(o ? [o] : []);
+    get selectedOptions() { return htmlCollection(() => N.selectedOptions(this)); }
+    showPicker() {
+      if (!N.activated()) throw domError("NotAllowedError", "HTMLSelectElement::showPicker() requires a user gesture.");
+      if (!disabled(this)) N.activate(this, 0);
     }
     get length() { return optionsOf(this).length; }
     set length(n) {
@@ -2551,14 +2683,8 @@
       const s = selectOf(this);
       return s ? optionsOf(s).indexOf(this) : 0;
     }
-    get selected() {
-      const s = selectOf(this);
-      return s ? optionsOf(s)[N.selIndex(s)] === this : N.attr(this, "selected") !== null;
-    }
-    set selected(v) {
-      const s = selectOf(this);
-      if (s && v) N.setSelIndex(s, optionsOf(s).indexOf(this));
-    }
+    get selected() { return N.optionSelected(this); }
+    set selected(v) { N.setOptionSelected(this, !!v); }
     get defaultSelected() { return N.attr(this, "selected") !== null; }
     set defaultSelected(v) {
       if (v) N.setAttr(this, "selected", "");
@@ -2608,13 +2734,34 @@
     set enctype(v) { N.setAttr(this, "enctype", String(v)); }
     get encoding() { return this.enctype; }
     get relList() { return tokenList(this, "rel"); }
-    submit() { N.submit(this, null); }
-    requestSubmit(submitter) { requestSubmit(this, submitter); }
-    reset() {
-      if (fire(this, new Event("reset", { bubbles: true, cancelable: true }))) N.reset(this);
+    submit() { submitNow(this, null); }
+    requestSubmit(submitter) {
+      const what = "Failed to execute 'requestSubmit' on 'HTMLFormElement': ";
+      if (submitter !== undefined && submitter !== null) {
+        const tag = N.local(submitter);
+        const type = tag === "button" ? (N.attr(submitter, "type") || "submit").toLowerCase() : tag === "input" ? inputType(submitter) : "";
+        if (!(type === "submit" || type === "image" || (tag === "button" && type !== "reset" && type !== "button"))) throw new TypeError(what + "The specified element is not a submit button.");
+        if (formOf(submitter) !== this) throw domError("NotFoundError", what + "The specified element is not owned by this form element.");
+      }
+      requestSubmit(this, submitter || null);
     }
-    checkValidity() { return true; }
-    reportValidity() { return true; }
+    reset() {
+      if (!fire(this, new Event("reset", { bubbles: true, cancelable: true }))) return;
+      N.reset(this);
+      for (const el of N.controls(this)) {
+        const s = el[CE];
+        const f = s && s.state === "custom" && s.def.formAssociated && s.def.callbacks.formResetCallback;
+        if (f) {
+          try {
+            f.call(el);
+          } catch (e) {
+            reportError(e);
+          }
+        }
+      }
+    }
+    checkValidity() { return checkAll(N.invalidControls(this), false); }
+    reportValidity() { return checkAll(N.invalidControls(this), true); }
     item(i) { return controlsOf(this)[i >>> 0] || null; }
     namedItem(n) { return controlNamed(this, String(n)); }
   });
@@ -4092,6 +4239,7 @@
     }
   };
   const CE_CALLBACKS = ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"];
+  const FORM_CALLBACKS = ["formAssociatedCallback", "formResetCallback", "formDisabledCallback", "formStateRestoreCallback"];
   let defining = false;
   class CustomElementRegistry {
     constructor() { illegal(); }
@@ -4126,6 +4274,12 @@
         def.internals = !disabled.includes("internals");
         def.shadow = !disabled.includes("shadow");
         def.formAssociated = !!ctor.formAssociated;
+        for (const k of def.formAssociated ? FORM_CALLBACKS : []) {
+          const f = proto[k];
+          if (f === undefined) continue;
+          if (typeof f !== "function") throw failOn("CustomElementRegistry", "define", "\"" + k + "\" is not a callable object");
+          def.callbacks[k] = f;
+        }
       } finally {
         defining = false;
       }
@@ -4269,13 +4423,13 @@
 
   const classes = {
     DOMException, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent,
-    SubmitEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent,
+    SubmitEvent, FormDataEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent,
     MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
     HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
     HTMLDocument, NodeList, RadioNodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
     DOMRect, DOMRectReadOnly, TreeWalker, NodeIterator, NodeFilter, URL, URLSearchParams, Window, Location,
     History, Navigator, Screen, Storage, MediaQueryList, MutationObserver, IntersectionObserver, IntersectionObserverEntry,
-    ResizeObserver, ResizeObserverEntry, ResizeObserverSize, CustomElementRegistry, CustomStateSet, ElementInternals, AbortController,
+    ResizeObserver, ResizeObserverEntry, ResizeObserverSize, CustomElementRegistry, CustomStateSet, ElementInternals, ValidityState, AbortController,
     AbortSignal, CSS, DOMParser, XMLSerializer, PerformanceObserver, ...SVG_CLASSES,
   };
   for (const [k, v] of Object.entries(classes)) {
@@ -4291,7 +4445,7 @@
   streams.used = () => streamsApi !== null;
   // (pages may replace `Promise` and its methods before then)
   const then = Reflect.apply.bind(null, Promise.prototype.then);
-  const D = { I, hidden, Promise, then: (p, f, g) => then(p, [f, g]), define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams };
+  const D = { I, hidden, Promise, then: (p, f, g) => then(p, [f, g]), define, domError, illegal, fire, Event, FormDataEvent, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams };
   const net = installNet(N, G, D);
   const { Crypto, crypto } = installCrypto(N, D);
   const canvas = installCanvas(N, G, { I, hidden, define, domError, illegal, EventTarget, Blob: net.classes.Blob });
@@ -4422,6 +4576,10 @@
     clipboard: ranges.clipboardEvent,
     submit(form, submitter) {
       return requestSubmit(form, submitter);
+    },
+    // what the form sends, after the `formdata` listeners had their say
+    formData(form, submitter) {
+      return [...new G.FormData(form, submitter)].map(([k, v]) => [k, handOver(v)]);
     },
     jsUrl(code) {
       const r = (0, eval)(code);

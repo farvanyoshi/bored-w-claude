@@ -20,6 +20,7 @@ mod asking;
 pub(crate) mod canvas;
 pub(crate) mod clone;
 mod custom;
+mod forms;
 mod frames;
 pub(crate) mod geometry;
 mod idb;
@@ -160,8 +161,10 @@ pub(crate) enum Action {
         replace: bool,
     },
     Focus(Option<NodeId>),
+    /// Tell the user what is wrong with a control.
+    Invalid(NodeId),
     /// The default action of a click that wasn't prevented (follow a link,
-    /// cycle a select), with the click's modifier bits.
+    /// open a picker), with the click's modifier bits.
     Activate(NodeId, u8),
     Submit {
         form: NodeId,
@@ -320,6 +323,8 @@ struct Hooks {
     clipboard: ObjRef,
     /// `(form, submitter) -> notCanceled`
     submit: ObjRef,
+    /// `(form, submitter) -> [[name, value], …]`, after `formdata`
+    form_data: ObjRef,
     /// `(code) -> value` for `javascript:` URLs
     js_url: ObjRef,
     /// `(hashChanged)` popstate/hashchange after history moves
@@ -557,6 +562,7 @@ impl Js {
             edit: get("edit")?,
             clipboard: get("clipboard")?,
             submit: get("submit")?,
+            form_data: get("formData")?,
             js_url: get("jsUrl")?,
             popstate: get("popstate")?,
             fonts_ready: get("fontsReady")?,
@@ -1027,6 +1033,20 @@ impl Js {
             self.call_hook(f, &[t, s], "submit"),
             Some(Value::Bool(false))
         )
+    }
+
+    /// What `form` sends after its `formdata` listeners; None if a script
+    /// failed.
+    pub fn form_data(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> Option<Vec<(String, cs_dom::Entry)>> {
+        let t = self.node(Some(form));
+        let s = self.node(submitter);
+        let f = Value::Obj(self.hooks.form_data);
+        let list = self.call_hook(f, &[t, s], "formdata")?;
+        forms::entries_of(&mut self.vm, &list).ok()
     }
 
     pub fn popstate(&mut self, hash_changed: bool) {
