@@ -4,7 +4,10 @@ The list is `tools/sites.tsv`; `tools/sites.py` runs it (see its header for
 what "pass" means). Results depend on the live sites and on the network they
 are loaded from, so rerun before relying on them.
 
-## Run of 2026-12-24 (main ba0c636 and the fixes below)
+## Run of 2026-12-24 (main 78d19ce and the fixes below)
+
+The native column is a run at 78d19ce with the fixes below; the Chromium
+column is from a run earlier the same day, at ba0c636.
 
 Loaded from a cloud datacenter with 4 cores. "Looks wrong" means the page
 passes the check but a comparison of its screenshot with Chromium's shows a
@@ -18,7 +21,7 @@ fault.
 | bbc | pass | pass |
 | apnews | pass, looks wrong | **bot check** |
 | npr | pass | **bot check** |
-| cnn | pass, looks wrong | pass |
+| cnn | pass; the header links can be missing on a busy machine | pass |
 | youtube | **bot check** | **bot check** |
 | vimeo | **bot check** | **bot check** |
 | twitch | pass | pass |
@@ -35,7 +38,7 @@ fault.
 | hackernews | pass | pass |
 | lobsters | pass | pass |
 | reddit | pass, looks wrong | pass |
-| bluesky | pass (posts show) | pass |
+| bluesky | pass (posts show); the small pictures beside posts are blank | pass |
 | mastodon | pass | pass |
 | **Total pass** | **17** | **18** |
 
@@ -45,7 +48,9 @@ fault.
   cellsurf sends an honest User-Agent and does not work around these. Some may
   let a home connection through; that has not been tested. Which sites do this
   varies between runs: apnews refused the native engine in earlier runs, and
-  refused Chromium in this one.
+  refused Chromium in this one. On Google's and Cloudflare's challenge pages
+  some of the challenge scripts throw errors natively, so a person may not be
+  able to pass them there either; not looked into.
 - **github** could not be reached from the test machine (its network refuses
   other repositories' pages), so there is no result either way.
 - Video sites are checked for their page only, **not for playback**.
@@ -58,6 +63,8 @@ Seconds until the page stops changing and the screenshot is taken.
 | Site | Time | Note |
 |---|---|---|
 | bing | 7 to 14 | |
+| cnn | 14 | |
+| bbc, apnews | 30 | some are quiet long before; the screenshot waits out its limit |
 | bluesky | 10 to 12 | about 1 run in 3 can lose the posts to the 3 s script limit |
 | amazon | 27 to 30 | style computation |
 | npr | 30 | the screenshot's time limit: the page changes twice a second for ever |
@@ -66,17 +73,21 @@ Seconds until the page stops changing and the screenshot is taken.
 
 | Site | Problem |
 |---|---|
-| amazon | the filter column is drawn on the right, over the product cards |
 | apnews | the logo covers the first label of the header's second row |
-| cnn | the header's section links and buttons are missing |
+| cnn | building the header takes close to the 3 s script limit (style computation) |
+| bing | `content: url()` pictures are not drawn, which is its logo |
 | reddit, mdn | parts built on Shadow DOM are missing or unstyled |
-| bluesky | the avatar is cut off by the banner |
-| amazon, npr | load time |
+| bluesky | the small pictures beside posts are blank |
+| amazon, npr, bbc, apnews | load time |
 
-Fixed by this run: apnews crashed the script engine ("RefCell already
-borrowed"), icons drawn with CSS image masks (crates, mdn, wikipedia) were
-blank, and words were split inside `white-space: nowrap` (apnews). The amazon
-sidebar is fixed by the right-to-left work (PR 98, not in this run).
+Fixed on 2026-12-24: apnews crashed the script engine ("RefCell already
+borrowed"); icons drawn with CSS image masks (crates, mdn, wikipedia) were
+blank; words were split inside `white-space: nowrap` (apnews); CNN's script was
+stopped before its header links showed (repeated work in `classList` and in
+restyling, and `inert` could not be assigned); Bluesky's avatar was under its
+banner (positioned boxes in flex and grid were painted first); Bing showed
+links meant for screen readers (the old `clip` property). The amazon sidebar
+is on the left since the right-to-left work.
 
 Chromium refuses to run as root; run `tools/sites.py --engine cef` as an
 ordinary user.

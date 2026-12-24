@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::breaking::Breaking;
 use crate::columns::{self, ColumnStyle, COLUMNS_INITIAL};
 use crate::direction::UnicodeBidi;
-use crate::effects::{self, BlendMode, ClipShape, Filter, Motion};
+use crate::effects::{self, BlendMode, ClipShape, Filter, Motion, Shape};
 use crate::grid::{self, GridStyle, GRID_INITIAL};
 use crate::parser::{split_commas, Cv};
 use crate::tokenizer::Token;
@@ -753,6 +753,8 @@ pub struct ComputedStyle {
     pub clip_path: Option<Arc<str>>,
     /// `clip-path` with a basic shape or a reference box.
     pub clip_shape: Option<Arc<ClipShape>>,
+    /// `clip: rect()`; see [`ComputedStyle::shape`].
+    pub clip_rect: Option<Arc<ClipShape>>,
     /// `filter` and `backdrop-filter` (empty: `none`).
     pub filter: Arc<Vec<Filter>>,
     pub backdrop_filter: Arc<Vec<Filter>>,
@@ -909,6 +911,7 @@ impl Default for ComputedStyle {
             stop_opacity: 1.0,
             clip_path: None,
             clip_shape: None,
+            clip_rect: None,
             filter: Arc::new(Vec::new()),
             backdrop_filter: Arc::new(Vec::new()),
             motion: None,
@@ -1711,6 +1714,33 @@ impl ComputedStyle {
         Arc::make_mut(self.mask_geometry.get_or_insert_with(Default::default))
     }
 
+    /// What the box is clipped to: `clip-path`'s shape, else `clip`, which
+    /// only boxes out of flow have.
+    pub fn shape(&self) -> Option<&Arc<ClipShape>> {
+        self.clip_shape.as_ref().or_else(|| self.legacy_clip())
+    }
+
+    fn legacy_clip(&self) -> Option<&Arc<ClipShape>> {
+        let out = matches!(self.position, Position::Absolute | Position::Fixed);
+        self.clip_rect.as_ref().filter(|_| out)
+    }
+
+    /// Does `clip` cut off the point `(x, y)` of a border box `w`×`h`?
+    pub fn clipped_away(&self, (x, y): (f32, f32), (w, h): (f32, f32)) -> bool {
+        match self.legacy_clip().and_then(|c| c.shape.as_ref()) {
+            Some(Shape::Inset {
+                inset: [t, r, b, l],
+                ..
+            }) => {
+                x < l.resolve(w)
+                    || x >= w - r.resolve(w)
+                    || y < t.resolve(h)
+                    || y >= h - b.resolve(h)
+            }
+            _ => false,
+        }
+    }
+
     /// Initial values with the inherited properties copied from `parent`.
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
@@ -2131,6 +2161,7 @@ impl ComputedStyle {
                 self.clip_path = src.clip_path.clone();
                 self.clip_shape = src.clip_shape.clone();
             }
+            "clip" => self.clip_rect = src.clip_rect.clone(),
             "mask-type" => self.mask_type_alpha = src.mask_type_alpha,
             "marker-start" => self.marker_start = src.marker_start.clone(),
             "marker-mid" => self.marker_mid = src.marker_mid.clone(),
@@ -3664,6 +3695,12 @@ impl ComputedStyle {
                 self.clip_path = id;
                 self.clip_shape = shape;
             })),
+            "clip" => set!(if k0 == Some("auto") {
+                Some(None)
+            } else {
+                effects::parse_legacy_clip(first, u).map(|s| Some(Arc::new(s)))
+            }
+            .map(|v| self.clip_rect = v)),
             "filter" => {
                 set!(effects::parse_filter(&items, u).map(|f| self.filter = Arc::new(f)))
             }

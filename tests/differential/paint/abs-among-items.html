@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin: 8px; font: 14px/20px DejaVu Sans, sans-serif; }
+.c { position: relative; margin-bottom: 40px; width: 240px; }
+.f { display: flex; flex-direction: column; }
+.r { display: flex; }
+.g { display: grid; grid-template-columns: 120px 120px; }
+.i { position: relative; z-index: 0; height: 40px; width: 120px; background: #36c; }
+.j { position: relative; height: 40px; width: 120px; background: #6a3; }
+.a { position: absolute; top: 20px; left: 80px; width: 80px; height: 40px; background: #c33; }
+</style>
+<div class="c f"><div class="i"></div><div class="j"></div><div class="a"></div></div>
+<div class="c f"><div class="a"></div><div class="i"></div><div class="j"></div></div>
+<div class="c r"><div class="i"></div><div class="a"></div><div class="j" style="margin-left:-60px"></div></div>
+<div class="c g"><div class="i"></div><div class="j"></div><div class="a"></div></div>
+<div class="c r"><div class="i" style="order:1"></div><div class="a"></div><div class="j" style="order:-1"></div></div>
+<script>
+const at = (x, y) => document.elementFromPoint(x, y).className;
+console.log([...document.querySelectorAll('.c')].map(c => { const r = c.getBoundingClientRect(); return [at(r.x + 100, r.y + 30), at(r.x + 140, r.y + 30)].join('/'); }).join(' '));
+</script>
