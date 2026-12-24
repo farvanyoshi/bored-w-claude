@@ -161,7 +161,9 @@ impl CefEngine {
         let popups = self.env.popups.borrow();
         let waiting = popups.iter().any(|p| p.1.borrow().private);
         drop(popups);
-        waiting || self.live_tabs().iter().any(|t| t.borrow().private)
+        // (one on its way out no longer counts)
+        let open = |t: &TabShared| t.private && !t.closing;
+        waiting || self.live_tabs().iter().any(|t| open(&t.borrow()))
     }
 
     fn open(
