@@ -3240,19 +3240,26 @@ fn select_and_copy(engine: &str, mode: &str, profile: Profile, display: Option<&
 <button style="font:inherit" onclick="navigator.clipboard.writeText('from the button')">copy-it</button>
 <div id=rich contenteditable style="width:300px">rich <b>text</b></div>
 <div oncopy="event.clipboardData.setData('text/plain','from the listener');event.preventDefault()">listener</div>
-<button style="font:inherit" onclick="for (let i = 0; i < TIMES; i++) navigator.clipboard.writeText('flood ' + i)">flood-it</button>
+<button style="font:inherit" onclick="flood()">flood-it</button>
 <script>
 navigator.clipboard.writeText('stolen').catch(() => {});
 const done = t => document.title = t;
+// (for 2 of the 5 seconds that Chromium gives a page after a click: how many
+// copies fit depends on the system's clipboard)
+async function flood() {
+  const end = performance.now() + 2000;
+  let n = 0;
+  while (n < 10000 && performance.now() < end) {
+    const some = [];
+    for (let i = 0; i < 100; i++) some.push(navigator.clipboard.writeText('flood ' + n++));
+    await Promise.all(some);
+  }
+  done('last ' + (n - 1));
+}
 READ ? navigator.clipboard.readText().then(t => done('read ' + t), () => done('ready')) : done('ready');
 </script>"#;
     // (reading in Chromium is a permission, which it asks for in its own way)
     let page = page.replace("READ", if engine == "native" { "1" } else { "0" });
-    // (Chromium gives a page 5 seconds after a click, which 10,000 copies
-    // outlast where it has a system's clipboard, on X11 and on a Mac)
-    let slow = display.is_some() || (engine == "cef" && cfg!(target_os = "macos"));
-    let times = if slow { 1000 } else { 10_000 };
-    let page = page.replace("TIMES", &times.to_string());
     let port = serve(vec![("/", page)]);
     let home = temp_home(&format!("copy-{engine}-{mode}{}", display.is_some()));
     let headless = match display {
@@ -3370,7 +3377,16 @@ READ ? navigator.clipboard.readText().then(t => done('read ' + t), () => done('r
     let clicked = Instant::now();
     let (x, y) = place(&t, "flood-it", 5, 4.0);
     t.click(x, y);
-    copied(&mut t, &format!("flood {}", times - 1), "copying in a loop");
+    let last = |s: &VirtualScreen| -> Option<u32> {
+        let row = s.row_text(0);
+        let n = row.split("last ").nth(1)?;
+        n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    };
+    t.wait_for("the end of the loop", Duration::from_secs(10), |s| {
+        last(s).is_some()
+    });
+    let want = format!("flood {}", last(&t.screen).unwrap());
+    copied(&mut t, &want, "copying in a loop");
     let copies = clipboard(&t.raw).len() - before;
     let most = 2 + 2 * (clicked.elapsed().as_secs() as usize + 1);
     assert!(copies <= most, "{what}: {copies} copies, at most {most}");

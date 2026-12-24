@@ -70,11 +70,20 @@ postMessage([self === globalThis, no.length, name, location.pathname, location.h
     assert_eq!(h.js("out.moved"), "0");
     h.wait_js("out.port", "through");
     let log = h.js("log.join('|')");
-    assert!(
-        log.starts_with("true,0,bee,/w.js,true,true,[object DedicatedWorkerGlobalScope],true,function,function,function,true,36,false|{\"fib\":6765,\"added\":2}|bytes 8|"),
-        "{log}"
+    // Messages arrive in the order they were sent, and the timer is set after
+    // the replies of the network; how the two mix is up to the network.
+    let (net, sent): (Vec<&str>, Vec<&str>) = log
+        .split('|')
+        .partition(|l| l.starts_with("net ") || *l == "timer");
+    assert_eq!(
+        sent,
+        [
+            "true,0,bee,/w.js,true,true,[object DedicatedWorkerGlobalScope],true,function,function,function,true,36,false",
+            "{\"fib\":6765,\"added\":2}",
+            "bytes 8",
+        ]
     );
-    assert!(log.ends_with("net 77|timer"), "{log}");
+    assert_eq!(net, ["net 77", "timer"]);
     assert!(h.console().is_empty(), "{:?} {port}", h.console());
 }
 
