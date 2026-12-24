@@ -322,3 +322,51 @@ fn memory_budget_stops_scripts() {
     let v = vm.eval_script("6 * 7", "t.js", true).expect("works again");
     assert_eq!(vm.inspect(&v, 0), "42");
 }
+
+/// One write in a loop adds a key at once to objects like the one before.
+/// Everything that must stop it from doing so, in the middle of the loop;
+/// and copying objects whole or in part.
+#[test]
+fn remembered_writes_respect_what_changed() {
+    let mut vm = kelp::Vm::new();
+    let v = vm
+        .eval_script(
+            r#"
+const out = [], say = (...v) => out.push(v.map(String).join());
+const add = (o) => { 'use strict'; try { o.k = 1; return Object.keys(o).join('') + o.k; } catch (e) { return e.name; } };
+class P {} class C extends P { constructor() { super(); this.a = 0; } }
+say(add(new C), add(new C), add({}), add({}));
+say(add(Object.freeze(new C)), add(Object.preventExtensions({})), add(Object.create(null)), add([]).length);
+let set = 0;
+Object.defineProperty(P.prototype, 'k', { set() { set++; }, configurable: true });
+say(add(new C), set);
+delete P.prototype.k; say(add(new C), set);
+Object.defineProperty(P.prototype, 'k', { value: 7, configurable: true });
+say(add(new C)); delete P.prototype.k;
+Object.setPrototypeOf(P.prototype, { set k(v) { set += 10; } });
+say(add(new C), set); Object.setPrototypeOf(P.prototype, Object.prototype);
+say(add(new C), add(new Proxy({}, { set() { return true; } })));
+const lit = (v) => ({ a: v, b: v, a: 2, __proto__: null, get c() { return v; }, c: 3 });
+say(...[1, 2].map((v) => { const o = lit(v); return Object.entries(o).join() + Object.getPrototypeOf(o); }));
+const s = Symbol(), src = { b: 1, a: 2, 1: 3, [s]: 4 };
+say(JSON.stringify({ ...src }), { ...src }[s], Object.keys({ ...{ x: 1, y: 2 }, x: 3 }));
+const copy = { ...{ x: 1, y: 2 } }, from = { x: 1, y: 2, z: 3 }, { x, ...rest } = from;
+copy.w = 0; rest.y = 9; say(Object.keys(copy), JSON.stringify(rest), JSON.stringify(from));
+say(JSON.stringify({ ...Object.freeze({ f: 1 }) }), Object.isFrozen({ ...Object.freeze({ f: 1 }) }));
+say(JSON.stringify({ ...{ get g() { return 5; } } }), JSON.stringify({ ...Object.defineProperty({ v: 1 }, 'h', { value: 1 }) }));
+const forIn = (o) => { const k = []; for (const i in o) k.push(i); return k.join(''); };
+say(forIn({ b: 1, a: 2 }), forIn({ b: 1, 1: 2 }), forIn(Object.create({ p: 1, b: 2 }, { b: { enumerable: true } })), forIn(new C));
+const len = (o, n) => { if (n) o.length = n; return o.length; };
+say(len({}, 2), len([5]), len('abc'), len([1, 2]), len({}), len([], 3), (function () { return len(arguments); })(1, 2));
+out.join(' | ')
+"#,
+            "t.js",
+            true,
+        )
+        .unwrap_or_else(|e| panic!("{}", vm.error_text(&e)));
+    let want = "ak1,ak1,k1,k1 | TypeError,TypeError,k1,2 | aundefined,1 | ak1,1 | TypeError | \
+                aundefined,11 | ak1,undefined | a,2,b,1,c,3null,a,2,b,2,c,3null | \
+                {\"1\":3,\"b\":1,\"a\":2},4,x,y | x,y,w,{\"y\":9,\"z\":3},{\"x\":1,\"y\":2,\"z\":3} | \
+                {\"f\":1},false | {\"g\":5},{\"v\":1} | ba,1b,bp,a | 2,1,3,2,undefined,3,2";
+    assert_eq!(vm.inspect(&v, 0).trim_matches('\''), want);
+}

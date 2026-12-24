@@ -1295,6 +1295,31 @@ fn n_by_name(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(wrap_all(vm, found))
 }
 
+/// `controls(form, name)`: the controls `form` owns in tree order, as
+/// `form.elements` lists them; with `name`, those with that id or name.
+fn n_controls(vm: &mut Vm, c: &Call) -> JsResult {
+    let form = arg_node(vm, c, 0)?;
+    let name = match c.arg(1) {
+        Value::Undefined => None,
+        _ => Some(arg_str(vm, c, 1)?),
+    };
+    let d = doc(vm);
+    let root = d.ancestors(form).last().unwrap_or(form);
+    let listed = |n: NodeId| match d.tag(n) {
+        Some("input") => !(d.attr(n, "type")).is_some_and(|t| t.eq_ignore_ascii_case("image")),
+        Some("button" | "fieldset" | "object" | "output" | "select" | "textarea") => true,
+        _ => false,
+    };
+    let named = |n: NodeId| match name.as_deref() {
+        Some(k) => !k.is_empty() && ["id", "name"].iter().any(|a| d.attr(n, a) == Some(k)),
+        None => true,
+    };
+    let found = (d.descendants(root))
+        .filter(|&n| listed(n) && named(n) && page::form_owner(d, n) == Some(form))
+        .collect();
+    Ok(wrap_all(vm, found))
+}
+
 /// The named properties of the Window object: HTML elements with an `id`,
 /// and `embed`, `form`, `iframe`, `img` and `object` elements with a
 /// `name`, in tree order. One walk of the document fills it; it is kept
@@ -2564,6 +2589,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("offset", 1, n_offset),
         ("offsetParent", 1, n_offset_parent),
         ("kid", 2, n_kid),
+        ("controls", 2, n_controls),
         ("isRootScroller", 1, n_is_root_scroller),
         ("viewport", 0, n_viewport),
         ("scrollTo", 2, n_scroll_to),
@@ -2673,6 +2699,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     super::canvas::install(vm, o);
     super::media::install(vm, o);
     super::frames::install(vm, o);
+    super::lists::install(vm, o);
     super::ranges::install(vm, o);
     o
 }
