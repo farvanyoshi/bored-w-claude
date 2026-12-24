@@ -156,9 +156,11 @@ draws into the page's picture. What needs both sides goes through the
 `Tree`, which checks origins in Rust: a page never holds an object of
 another one.
 - Same-origin frames can read each other's `location`, `name` and
-  `document.URL`, and write a document (`document.open`, `write`). There is
-  no other access to another frame's DOM or globals, which browsers would
-  allow within one origin. Use `postMessage`.
+  `document.URL`, and write a document (`document.open`, `write`). Built-ins
+  (`JSON`, `Array`, `setTimeout`, …) read from such a frame are the page's own,
+  as they were before its scripts ran. There is no other access to another
+  frame's DOM or globals, which browsers would allow within one origin. Use
+  `postMessage`.
 - `srcdoc` and `about:blank` have the origin and policies of the page around
   them; `sandbox`, `data:` and refused pages get an origin like no other.
   `X-Frame-Options`, `frame-ancestors`, `frame-src` and mixed content are

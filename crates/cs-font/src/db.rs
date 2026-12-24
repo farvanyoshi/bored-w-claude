@@ -685,6 +685,8 @@ impl FontDb {
             let fam = f.family.to_lowercase();
             let pref = if fam.starts_with("dejavu sans") {
                 0
+            } else if fam.ends_with("supplement") {
+                4 // has a few letters that belong with those of another font
             } else if fam.starts_with("noto") {
                 1
             } else if fam.contains("liberation") {

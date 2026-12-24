@@ -537,6 +537,20 @@ fn dom_api_basics() {
         "{a}.classList.add('z'); {a}.classList.remove('x'); {a}.classList.toggle('w')"
     ));
     assert_eq!(h.js(&format!("{a}.className")), "y z w");
+    // a list that is held on to follows the attribute
+    h.js(&format!(
+        "window.l = {a}.classList; {a}.className = 'p q p'"
+    ));
+    assert_eq!(
+        h.js(&format!(
+            "[l.length, l.contains('y'), l.contains('q'), {a}.classList[1], {a}.classList[2], l.value].join()"
+        )),
+        "2,false,true,q,,p q p"
+    );
+    h.js(&format!("{a}.className = 'y z w'; {a}.inert = true"));
+    assert_eq!(h.js(&format!("{a}.hasAttribute('inert')")), "true");
+    h.js(&format!("'use strict'; {a}.inert = false"));
+    assert_eq!(h.js(&format!("{a}.hasAttribute('inert')")), "false");
     assert_eq!(h.js(&format!("{a}.dataset.userId")), "7");
     h.js(&format!("{a}.dataset.fresh = 'yes'"));
     assert_eq!(h.js(&format!("{a}.getAttribute('data-fresh')")), "yes");

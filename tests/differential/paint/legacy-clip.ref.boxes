@@ -1,0 +1,11 @@
+body	8	8	784	432	block
+body/div[0]	8	8	300	80	block
+body/div[0]/a[0]	18	18	200	60	block
+body/div[1]	8	96	300	80	block
+body/div[1]/div[0]	18	106	200	60	block
+body/div[2]	8	184	300	80	block
+body/div[2]/div[0]	18	194	200	60	block
+body/div[3]	8	272	300	80	block
+body/div[3]/div[0]	18	282	200	60	block
+body/div[4]	8	360	300	80	block
+body/div[4]/div[0]	8	360	200	60	block
