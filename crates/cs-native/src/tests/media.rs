@@ -697,3 +697,10 @@ fn text_tracks_as_players_use_them() {
     h.js("e.remove()");
     h.wait_js("seen.join()", "add subtitles,change,gone");
 }
+
+#[test]
+fn a_source_with_an_empty_type_is_tried() {
+    // (as Shaka Player makes them)
+    let mut h = open("<video muted><source src=a.webm type=''></video>");
+    h.wait_js("v.readyState", "4");
+}
