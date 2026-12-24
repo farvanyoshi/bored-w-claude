@@ -20,6 +20,20 @@ function installFrames(N, G, D) {
   const proxies = new WeakSet();
   const strange = (what) => domError("SecurityError", "Failed to " + what + " on 'Window': Blocked a frame with origin \"" + N.docOrigin() + "\" from accessing a cross-origin frame.");
 
+  // What a window of this origin has that is the same in every one of them.
+  // Scripts take these from a fresh frame to get ones nobody has replaced;
+  // with no realms they get this page's, as they were before it ran.
+  const builtins = { __proto__: null };
+  for (const k of ["Object", "Function", "Array", "String", "Number", "Boolean", "Symbol", "BigInt", "Math", "JSON", "Date", "RegExp",
+    "Error", "TypeError", "RangeError", "SyntaxError", "Promise", "Map", "Set", "WeakMap", "WeakSet", "Reflect", "Proxy",
+    "ArrayBuffer", "Uint8Array", "Uint16Array", "Uint32Array", "Int8Array", "Int16Array", "Int32Array", "Float32Array",
+    "Float64Array", "DataView", "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURI", "encodeURIComponent",
+    "decodeURI", "decodeURIComponent", "setTimeout", "clearTimeout", "setInterval", "clearInterval",
+    "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask", "atob", "btoa"]) {
+    const v = G[k];
+    if (v !== undefined) builtins[k] = v;
+  }
+
   // the window `id`, null if there is none
   const windowOf = (id) => {
     if (!id) return null;
@@ -136,7 +150,7 @@ function installFrames(N, G, D) {
       const kid = /^\d+$/.test(k) ? N.winKid(id, +k) : N.winNamed(id, k);
       if (kid) return windowOf(kid);
       if (!N.winSame(id)) throw strange("read a named property '" + k + "'");
-      return same[k] ? same[k]() : undefined;
+      return same[k] ? same[k]() : builtins[k];
     };
     const describe = (k) => {
       const value = find(k);

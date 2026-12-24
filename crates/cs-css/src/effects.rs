@@ -834,6 +834,37 @@ pub fn parse_clip_shape(items: &[&Cv], u: &UnitCtx) -> Option<ClipShape> {
     })
 }
 
+/// The old `clip: rect(top, right, bottom, left)`, as the shape `rect()` of
+/// `clip-path` gives. Commas are optional.
+pub fn parse_legacy_clip(cv: &Cv, u: &UnitCtx) -> Option<ClipShape> {
+    let Cv::Func(f, args) = cv else { return None };
+    let mut items = significant(args);
+    items.retain(|c| !matches!(c, Cv::Tok(Token::Comma)));
+    if f != "rect" || items.len() != 4 {
+        return None;
+    }
+    let edge = |i: usize, end: bool| -> Option<Lp> {
+        if kw(Some(items[i])).as_deref() == Some("auto") {
+            return Some(Lp::Pct(if end { 100.0 } else { 0.0 }));
+        }
+        parse_lp(items[i], u)
+    };
+    let inset = [
+        edge(0, false)?,
+        from_end(&edge(1, true)?, None),
+        from_end(&edge(2, true)?, None),
+        edge(3, false)?,
+    ];
+    Some(ClipShape {
+        shape: Some(Shape::Inset {
+            inset,
+            radius: Default::default(),
+            radius_y: Default::default(),
+        }),
+        reference: BgBox::Border,
+    })
+}
+
 /// `100% - a - b`.
 fn from_end(a: &Lp, b: Option<&Lp>) -> Lp {
     let calc = |l: &Lp| match l {

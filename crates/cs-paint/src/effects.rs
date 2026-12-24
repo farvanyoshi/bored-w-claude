@@ -57,7 +57,7 @@ pub(crate) fn has_effects(f: &Fragment) -> bool {
         || !s.backdrop_filter.is_empty()
         || !s.mix_blend_mode.is_normal()
         || s.isolate
-        || s.clip_shape.is_some()
+        || s.shape().is_some()
         || s.mask_image.is_some()
 }
 
@@ -103,7 +103,7 @@ impl Parts {
         let s = &f.style;
         (self.inner
             && (s.filter.iter().any(|x| !matches!(x, CssFilter::Url(_)))
-                || s.clip_shape.is_some()
+                || s.shape().is_some()
                 || s.mask_image.is_some()))
             || (self.outer
                 && (!s.backdrop_filter.is_empty() || !s.mix_blend_mode.is_normal() || s.isolate))
@@ -227,8 +227,7 @@ impl Painter<'_, '_> {
         let fixed = st.fixed || f.fixed;
         let shape = f
             .style
-            .clip_shape
-            .as_ref()
+            .shape()
             .and_then(|c| self.charged_geometry(f, c, fixed));
         let inner = match shape {
             Some(g) => {
@@ -262,8 +261,7 @@ impl Painter<'_, '_> {
         };
         let reach = filter::reach(&filters);
         let shape = style
-            .clip_shape
-            .as_ref()
+            .shape()
             .filter(|_| parts.inner)
             .and_then(|c| self.charged_geometry(f, c, fixed));
         let gradient = style.mask_image.as_ref().filter(|_| parts.inner);
