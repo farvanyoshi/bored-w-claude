@@ -327,6 +327,40 @@ fn style_queries_follow_changes() {
     }
 }
 
+/// A `:has()` on the root costs a full pass only when its answer changes.
+#[test]
+fn has_reaches_what_it_changes() {
+    let css = "html:has(.open) p{color:lime} li:has(> .hot){color:red}";
+    let html = "<div id=d></div><ul><li id=l><b id=b>x</b></ul>".to_string() + &"<p>y".repeat(50);
+    let mut doc = cs_html::parse_document(&html, false);
+    let (ctx, state) = (MediaContext::default(), ElementState::default());
+    let mut c = Cascade::new();
+    c.add_author_sheet(css, &|u| u.into(), &ctx);
+    let mut map = c.compute(&doc, &ctx, &state);
+    doc.take_changes();
+    let [d, l, b] = ["d", "l", "b"].map(|i| doc.get_element_by_id(i).unwrap());
+    let p = doc.children(doc.body().unwrap()).last().unwrap();
+    for (n, class, lime, red, most) in [
+        // the first time, the old answer is not known
+        (d, "open", true, false, 60),
+        (b, "open", true, false, 2),
+        (d, "", true, false, 1),
+        (b, "hot", false, true, 60),
+        (d, "hot", false, true, 1),
+        (b, "", false, false, 2),
+    ] {
+        doc.set_attr(n, "class", class);
+        crate::stats::reset();
+        let changes = doc.take_changes();
+        let r = c.update(&doc, &ctx, &state, &mut map, &changes);
+        assert_eq!(r.err(), None);
+        let color = |n| map.get(n).unwrap().color;
+        assert_eq!((color(p) == LIME, color(l) == RED), (lime, red), "{class}");
+        let styled = crate::stats::elements_styled();
+        assert!(styled <= most, "{class}: {styled}");
+    }
+}
+
 #[test]
 fn style_queries_and_container_units() {
     const BODY: &str = "<div id=d><p id=t>x</p></div>";
@@ -512,6 +546,17 @@ fn updates_match_a_full_pass() {
         "div:has(.a)",
         ".b:has(> .a:first-child) p",
         ":has(+ .b)",
+        ":has(+ .b) p",
+        ":has(~ .b .a) + *",
+        "html:has(.a) p",
+        ".a:has(p + .b)",
+        ".a:has(> p, .b li) .b",
+        ":not(:has(.b)) > .a",
+        ":is(li:has(p), .b) p",
+        "div:has(:disabled) ~ p",
+        ":has(:not(.a .b)) p",
+        ":has(:empty) > p",
+        "p:nth-child(2 of :has(.a))",
         "p:empty",
         ":empty + *",
         "[title] p",
