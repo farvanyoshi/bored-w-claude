@@ -6,10 +6,14 @@ characters take, from the Unicode Character Database. Download its files first:
     V=17.0.0; D=.cache/ucd-$V; mkdir -p $D
     for f in Scripts.txt PropertyValueAliases.txt UnicodeData.txt \\
              CompositionExclusions.txt emoji/emoji-data.txt \\
+             IndicSyllabicCategory.txt IndicPositionalCategory.txt \\
              LineBreak.txt EastAsianWidth.txt BidiBrackets.txt \\
              BidiMirroring.txt ArabicShaping.txt extracted/DerivedBidiClass.txt \\
-             extracted/DerivedGeneralCategory.txt; do
+             extracted/DerivedGeneralCategory.txt DerivedCoreProperties.txt; do
       curl -sS -o $D/$(basename $f) https://www.unicode.org/Public/$V/ucd/$f
+    done
+    for f in IndicSyllabicCategory-Additional.txt IndicPositionalCategory-Additional.txt; do
+      curl -sS -o $D/$f https://raw.githubusercontent.com/harfbuzz/harfbuzz/main/src/ms-use/$f
     done
     python3 -I tools/gen_text.py $D crates/cs-font/src/ucd.rs \\
         crates/cs-term/src/width_table.rs
@@ -56,18 +60,31 @@ text = HEAD[:]
 
 
 def table(name, doc, ranges):
-    """Ranges as (first, last, value)."""
+    """Where each run of characters starts and what it has: `start << 8 | value`."""
+    starts = []
+    end = 0
+    for a, b, v in ranges:
+        if a > end:
+            starts.append((end, 0))
+        starts.append((a, v))
+        end = b + 1
+    starts.append((end, 0))
+    starts = [s for i, s in enumerate(starts) if (starts[i - 1][1] if i else 0) != s[1]]
     text.append(f"/// {doc}")
     text.append("#[rustfmt::skip]")
-    text.append(f"pub(crate) static {name}: &[(u32, u32, u8)] = &[")
+    text.append(f"pub(crate) static {name}: &[u32; {len(starts)}] = &[")
+    wrapped([f"{a << 8 | v:#x}" for a, v in starts])
+    text.extend(["];", ""])
+
+
+def wrapped(items, sep=","):
     line = ""
-    for a, b, v in ranges:
-        item = f"({a:#x},{b:#x},{v}),"
+    for item in items:
         if len(line) + len(item) > 96:
             text.append(line)
             line = ""
-        line += item
-    text.extend([line, "];", ""])
+        line += item + sep
+    text.append(line)
 
 
 # scripts, by number in SCRIPTS: ISO 15924 codes in lowercase
@@ -167,16 +184,6 @@ def composes(c):
     return b and c not in excluded and c in starters and a in starters
 
 
-def wrapped(items, sep=","):
-    line = ""
-    for item in items:
-        if len(line) + len(item) > 96:
-            text.append(line)
-            line = ""
-        line += item + sep
-    text.append(line)
-
-
 text.append("/// Canonical decompositions: a character and what it is made of, in one")
 text.append("/// step (0: nothing more). Hangul syllables are left out.")
 text.append("#[rustfmt::skip]")
@@ -251,6 +258,190 @@ wrapped([
     for k, v in sorted(forms.items())
 ])
 text.extend(["];", ""])
+
+# what characters do in syllables: the letters of the grammars in indic.rs and
+# southeast.rs. HarfBuzz's table, which departs from Unicode's.
+KINDS = {
+    "Avagraha": "Y", "Bindu": "S", "Cantillation_Mark": "A", "Consonant": "C",
+    "Consonant_Dead": "C", "Consonant_Final": "c", "Consonant_Succeeding_Repha": "c", "Consonant_Medial": "c",
+    "Consonant_Placeholder": "P", "Consonant_Preceding_Repha": "r",
+    "Consonant_With_Stacker": "K", "Invisible_Stacker": "H",
+    "Gemination_Mark": "S", "Joiner": "J", "Non_Joiner": "Z",
+    "Nukta": "N", "Number": "P", "Pure_Killer": "M", "Syllable_Modifier": "S", "Tone_Mark": "N",
+    "Virama": "H",
+    "Visarga": "S", "Vowel_Dependent": "M", "Vowel_Independent": "V",
+}
+MYANMAR = (0x1000, 0x10A0), (0xA9E0, 0xAA00), (0xAA60, 0xAA80)
+KHMER = ((0x1780, 0x1800),)
+BLOCKS = ((0, 0xD80), (0x1CD0, 0x1D00), (0x2000, 0x2600), (0xA8E0, 0xA900), *MYANMAR, *KHMER)
+syllabic = values("IndicSyllabicCategory.txt")
+place = values("IndicPositionalCategory.txt")
+kinds = {}
+for c, v in syllabic.items():
+    if any(a <= c < b for a, b in BLOCKS):
+        kinds[c] = KINDS.get(v, "X")
+        if kinds[c] == "S" and c not in place:
+            kinds[c] = "s"
+for letter, chars in {
+    "R": [0x930, 0x9B0, 0x9F0, 0xA30, 0xAB0, 0xB30, 0xBB0, 0xC30, 0xCB0, 0xD30],
+    "S": [0x953, 0x954, 0x11301, 0x11302, 0x11303],
+    "m": [0xA40],  # may follow U+0A02
+    "C": [0xA72, 0xA73],
+    "A": [*range(0x1CE2, 0x1CE9), 0x1CED],
+    "Y": [*range(0xA8F2, 0xA8F8), *range(0x1CE9, 0x1CED), *range(0x1CEE, 0x1CF2)],
+    "M": [0xA51],
+    "N": [0xAFB, 0xB55, 0x1133B, 0x1133C],
+    "P": [0x9FC, 0xC80, 0xD04, 0x2015, 0x2022, 0x25FB, 0x25FC, 0x25FD, 0x25FE],
+    "D": [0x25CC],
+}.items():
+    kinds.update(dict.fromkeys(chars, letter))
+# Khmer and Burmese vowel signs, by where they go: above, below, left, right
+for c, side in place.items():
+    if kinds.get(c) == "M" and any(a <= c < b for a, b in (*MYANMAR, *KHMER)):
+        kinds[c] = {"Top": "a", "Bottom": "b", "Left": "l", "Top_And_Left": "a"}.get(side, "p")
+for letter, chars in {
+    # Khmer
+    "R": [0x179A],
+    "o": [0x17C9, 0x17CA, 0x17CC],
+    "x": [0x17C6, 0x17CB, *range(0x17CD, 0x17D2)],
+    "y": [0x17C7, 0x17C8, 0x17D3, 0x17DD],
+    "P": [0x17D9, 0x104A],
+    # Burmese: medials and tones
+    "C": [0x104E],
+    "A": [0x1032, 0x1036],
+    "t": [0x103A],
+    "h": [0x103E],
+    "n": [0x1060],
+    "e": [0x103C],
+    "w": [0x103D, 0x1082],
+    "i": [0x103B, 0x105E, 0x105F],
+    "T": [0x1063, 0x1064, *range(0x1069, 0x106E), 0xAA7B],
+    "S": [0x1038, *range(0x1087, 0x108E), 0x108F, 0x109A, 0x109B, 0x109C],
+    "v": [*range(0xFE00, 0xFE10)],
+}.items():
+    kinds.update(dict.fromkeys(chars, letter))
+kinds.update({0x1004: "R", 0x101B: "R", 0x105A: "R"})
+table(
+    "INDIC",
+    "What characters are in syllables: letters of the grammars in `indic.rs` and\n/// `southeast.rs`.",
+    merge([(c, c, ord(v)) for c, v in kinds.items() if v != "X"]),
+)
+
+
+def vowel_place(c):
+    """Where a vowel sign goes, by its place in indic.rs's positions."""
+    # Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam
+    if c == 0xA51:
+        return BELOW
+    i = (c - 0x900) >> 7
+    side = place.get(c, "Bottom")
+    if side == "Left":
+        return PRE_M
+    if side == "Top" or side == "Top_And_Left":
+        return [SUB, SUB, POST, SUB, MAIN, SUB, BEFORE, BEFORE, SUB][i]
+    if side.startswith("Bottom") or side == "Top_And_Bottom":
+        return [SUB, SUB, POST, POST, SUB, POST, BEFORE, BEFORE, POST][i]
+    if i == 6:
+        return BEFORE if c <= 0xC42 else SUB
+    if i == 7:
+        return BEFORE if c < 0xCC3 or c > 0xCD6 else SUB
+    return [SUB, POST, POST, POST, POST, POST, 0, 0, POST][i]
+
+
+PRE_M, MAIN, BEFORE, BELOW, SUB, POST = 2, 5, 7, 8, 9, 12
+places = {c: vowel_place(c) for c, v in kinds.items() if v in "Mm" and c < 0xD80}
+places[0xA8FF] = SUB
+table(
+    "VOWEL_PLACES",
+    "Where vowel signs go in a syllable, by the positions in `indic.rs`.",
+    merge([(c, c, v) for c, v in places.items()]),
+)
+
+# the same for all other scripts with syllables: the classes of Microsoft's
+# universal shaping engine, with its corrections to Unicode's properties, as
+# HarfBuzz reads them. Letters of the grammar in universal.rs.
+JOINED = {c for c, v in joining.items() if v not in "UT"}
+# shaped in other ways
+OTHER_BLOCKS = (0x100, 0x7C0), (0x800, 0x840), (0x860, 0xD80), (0xE00, 0xF00), *MYANMAR, *KHMER
+general = values("DerivedGeneralCategory.txt")
+ignorable = values("DerivedCoreProperties.txt", only="Default_Ignorable_Code_Point")
+syllabic |= values("IndicSyllabicCategory-Additional.txt")
+place |= values("IndicPositionalCategory-Additional.txt")
+UNIVERSAL = {
+    "Brahmi_Joining_Number": "N", "Number_Joiner": "n", "Consonant_Placeholder": "G",
+    "Consonant_With_Stacker": "C", "Consonant_Subjoined": "S", "Non_Joiner": "Z", "Joiner": "J",
+    "Invisible_Stacker": "I", "Virama": "H", "Reordering_Killer": "k",
+    "Consonant_Preceding_Repha": "R", "Consonant_Prefixed": "R",
+    "Hieroglyph": "E", "Hieroglyph_Joiner": "j", "Hieroglyph_Mirror": "W",
+    "Hieroglyph_Modifier": "D", "Hieroglyph_Mark_Begin": "[", "Hieroglyph_Segment_Begin": "[",
+    "Hieroglyph_Mark_End": "]", "Hieroglyph_Segment_End": "]",
+}
+# above, below, right, left
+PLACED = {
+    ("Consonant_Final", "Consonant_Succeeding_Repha"): "fgF",
+    ("Consonant_Medial", "Consonant_Initial_Postfixed"): "mwMq",
+    ("Nukta", "Gemination_Mark", "Consonant_Killer"): "cd",
+    ("Vowel", "Vowel_Dependent", "Pure_Killer"): "abpl",
+    ("Tone_Mark", "Cantillation_Mark", "Register_Shifter", "Visarga", "Bindu"): "tuTL",
+    ("Syllable_Modifier", "Consonant_Final_Modifier"): "xyz",
+    ("Symbol_Modifier",): "sr",
+}
+BASES = ("Number", "Consonant", "Consonant_Head_Letter", "Tone_Letter", "Vowel_Independent")
+LETTERS = ("Avagraha", "Bindu", "Consonant_Final", "Consonant_Medial", "Consonant_Subjoined",
+           "Vowel", "Vowel_Dependent")
+
+
+def side(letters, where):
+    if letters == "abpl":  # signs with several parts are where the first is
+        where = {"Top_And_Bottom": "Top", "Top_And_Bottom_And_Right": "Top", "Top_And_Right": "Top",
+                 "Bottom_And_Right": "Bottom"}.get(where, where)
+        where = "Left" if "Left" in where else where
+    elif letters == "mwMq":
+        where = {"Bottom_And_Left": "Bottom", "Bottom_And_Right": "Bottom",
+                 "Top_And_Bottom_And_Left": "Left"}.get(where, where)
+    elif letters == "xyz" and where == "Not_Applicable":
+        where = "Right"
+    return letters[["Top", "Bottom", "Right", "Left"].index(where.replace("Overstruck", "Bottom"))]
+
+
+def universal(c):
+    """The class of a character; None for those of no class."""
+    kind, category = syllabic.get(c, "Other"), general.get(c, "Cn")
+    if 0x1CE2 <= c <= 0x1CE8:
+        kind = "Cantillation_Mark"
+    elif c == 0x1CED:
+        kind = "Tone_Mark"
+    elif c in (0xF18, 0xF19, 0xF3E, 0xF3F):
+        kind = "Vowel_Dependent"
+    if c == 0xDCA:
+        return "h"
+    if c == 0x1A60:
+        return "K"
+    if kind in BASES or c in JOINED and kind != "Joiner" or category == "Lo" and kind in LETTERS:
+        return "B"
+    if c in ignorable and category in ("Mc", "Me", "Mn") and kind not in UNIVERSAL:
+        return "J"
+    if kind in UNIVERSAL:
+        return UNIVERSAL[kind]
+    for names, letters in PLACED.items():
+        if kind in names:
+            where = "Top" if c in (0x11302, 0x11303, 0x114C1) else place.get(c, "Not_Applicable")
+            return side(letters, where)
+    if c in ignorable and kind == "Other" and not (category == "Lo" or 0x1BCA0 <= c < 0x1BCA4):
+        return "."
+    return None
+
+
+classes = {
+    c: universal(c)
+    for c in {*syllabic, *place, *JOINED, *ignorable}
+    if not any(a <= c < b for a, b in OTHER_BLOCKS)
+}
+table(
+    "UNIVERSAL",
+    "What characters are in syllables of other scripts: letters of the grammar in\n/// `universal.rs`.",
+    merge([(c, c, ord(v)) for c, v in classes.items() if v]),
+)
 
 with open(OUT, "w", encoding="utf-8") as f:
     f.write("\n".join(text).rstrip() + "\n")

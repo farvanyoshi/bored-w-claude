@@ -13,7 +13,7 @@ Debian's fonts-inter), NotoSansKR[wght].ttf (github.com/google/fonts,
 ofl/notosanskr/) and the other Noto fonts named below (Debian's
 fonts-noto-core); those are under the SIL Open Font License 1.1.
 """
-import io, os, sys
+import io, os, sys, unicodedata
 from fontTools import subset
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
@@ -34,6 +34,39 @@ FONTS = {
     "hebrew.woff2": ("NotoSansHebrew-Regular.ttf", " .,-:()!?" + "".join(map(chr, [*range(0x5B0, 0x5C8), *range(0x5D0, 0x5EB)]))),
     "thai.woff2": ("NotoSansThai-Regular.ttf", "".join(map(chr, range(0xE01, 0xE5C)))),
 }
+# script, name in the file of its Noto font, texts: the font keeps what is in them
+SYLLABIC = [
+    ("deva", "Devanagari", ["हिन्दी क्षत्रिय", "र्कि विद्यार्थी श्री", "क्\u200dष क्\u200cष ट्रकि", "ि दिं़ अा र्"]),
+    ("beng", "Bengali", ["বাংলা স্বাধীন", "কো কৌ র্কি শ্রী র\u200d্য", "ে ়ক্"]),
+    ("guru", "Gurmukhi", ["ਪੰਜਾਬੀ ਸ੍ਰੀ", "ਪ੍ਰਿ ਹੱਕਾਂ ਖ਼"]),
+    ("gujr", "Gujarati", ["ગુજરાતી ર્કિ", "શ્રી સ્વતંત્ર"]),
+    ("orya", "Oriya", ["ଓଡ଼ିଆ ସ୍ୱାଧୀନ", "କୋ କୌ ର୍କ ନ୍ମେ"]),
+    ("taml", "Tamil", ["தமிழ் கொள்கை", "பௌ ஸ்ரீ ஔ கூ"]),
+    ("telu", "Telugu", ["తెలుగు స్వతంత్ర", "క్షై ర్కి ర్\u200dక"]),
+    ("knda", "Kannada", ["ಕನ್ನಡ ಸ್ವಾತಂತ್ರ್ಯ", "ಕೋ ರ್ಕಿ ರ್\u200dಕ"]),
+    ("mlym", "Malayalam", ["മലയാളം സ്വാതന്ത്ര്യം", "കോ പ്രി ൎക ക്ക"]),
+    ("khmr", "Khmer", ["ភាសាខ្មែរ ស្រី", "កោះ ញ៉ាំ ស្ត្រី កៀ", "ី ្ក"]),
+    ("mymr", "Myanmar", ["မြန်မာ တွေ့", "င်္ဂ က္က ကြို ကျွန်ုပ်", "ေ ှု"]),
+]
+parts = lambda text: text + unicodedata.normalize("NFD", text)
+FONTS |= {
+    f"{name.lower()}.woff2": (f"NotoSans{name}-Regular.ttf", " \u200c\u200d◌\u17c1" + parts("".join(texts)))
+    for _, name, texts in SYLLABIC
+}
+# scripts of the universal shaping engine
+UNIVERSAL = [
+    ("sinh", "ltr", "SansSinhala", ["සිංහල ශ්\u200dරී ලංකා", "ක්\u200dෂ කෝ කෞ ර්\u200dක", "අා ෙ"]),
+    ("tibt", "ltr", "SerifTibetan", ["བོད་སྐད། བསྒྲུབས", "རྒྱ་གར་ ཧཱུྃ", "ྲ"]),
+    ("java", "ltr", "SansJavanese", ["ꦧꦱꦗꦮ ꦏꦿꦺꦴ", "ꦱ꧀ꦠꦿꦶ ꦤ꧀ꦢꦺꦴ ꦂ"]),
+    ("bali", "ltr", "SansBalinese", ["ᬩᬲᬩᬮᬶ ᬓ᭄ᬱᭀ", "ᬲ᭄ᬯᬃ ᬓᭂᬳ᭄ᬬ"]),
+    ("lana", "ltr", "SansTaiTham", ["ᨣᩴᩤᨾᩮᩬᩥᨦ", "ᨠᩕᩣ ᩉ᩠ᨶᩮᩢ"]),
+    ("mong", "ltr", "SansMongolian", ["ᠮᠣᠩᠭᠣᠯ ᠬᠡᠯᠡ", "ᠨᠠ᠋ ᠭᠠ᠎ᠠ"]),
+    ("nkoo", "rtl", "SansNKo", ["ߒߞߏ ߓߊ߯ߙߊ", "ߞߊ߲߬ ߛߓߍ߫"]),
+]
+FONTS |= {
+    name.replace("Sans", "").replace("Serif", "").lower() + ".woff2": (f"Noto{name}-Regular.ttf", " \u200c\u200d◌" + parts("".join(texts)))
+    for _, _, name, texts in UNIVERSAL
+}
 # font, script, direction, features, texts
 SAMPLES = [
     ("icons.woff2", "latn", "ltr", ["", "liga=0"], ["home", "menu search", "arrow_back_ios arrow_bac", "h\u200come"]),
@@ -46,6 +79,11 @@ SAMPLES = [
         ["السلام عليكم", "بِسْمِ اللَّهِ الرَّحْمٰنِ", "لا إله إلا الله", "(مرحبا)", "می\u200cخواهم گفتگو", "ه\u200d ه", "لُؤْلُؤَة ثَمَانِيَة"],
     ),
     ("hebrew.woff2", "hebr", "rtl", [""], ["שלום עולם", "בְּרֵאשִׁית בָּרָא", "(אבג)"]),
+]
+SAMPLES += [(f"{name.lower()}.woff2", script, "ltr", [""], texts) for script, name, texts in SYLLABIC]
+SAMPLES += [
+    (name.replace("Sans", "").replace("Serif", "").lower() + ".woff2", script, direction, [""], texts)
+    for script, direction, name, texts in UNIVERSAL
 ]
 
 

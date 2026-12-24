@@ -65,6 +65,9 @@ pub(crate) struct Glyph {
     /// How many characters a ligature is made of (0: not one).
     pub lig_num: u8,
     pub syllable: u8,
+    /// What it is in its syllable, and where it goes there.
+    pub cat: u8,
+    pub pos: u8,
 }
 
 impl Glyph {
@@ -416,6 +419,30 @@ impl Layout {
         find().is_some()
     }
 
+    /// Would lookup `index` change exactly the glyphs `gids`? What script
+    /// shapers ask to learn how a font treats a consonant.
+    pub fn would_change(
+        &self,
+        d: &[u8],
+        index: u16,
+        gids: &[u16],
+        in_context: bool,
+        ops: &mut usize,
+    ) -> bool {
+        let (Some(t), Some(l)) = (d.get(self.range.clone()), self.lookups.get(index as usize))
+        else {
+            return false;
+        };
+        let Some(&first) = gids.first() else {
+            return false;
+        };
+        l.subtables.iter().any(|s| {
+            *ops = ops.saturating_sub(1);
+            s.digest.may_have(first)
+                && would_change(t, l.kind, s.at, gids, in_context, ops).unwrap_or(false)
+        })
+    }
+
     /// What replaces feature `index` at the place of `coords` in a
     /// variable font's design space.
     fn varied_feature(&self, t: &[u8], index: u16, coords: &[f32]) -> Option<usize> {
@@ -696,6 +723,59 @@ impl ContextRules {
     }
 }
 
+/// [`Layout::would_change`] for one subtable.
+fn would_change(
+    t: &[u8],
+    kind: u16,
+    o: usize,
+    gids: &[u16],
+    in_context: bool,
+    ops: &mut usize,
+) -> Option<bool> {
+    let n = gids.len();
+    let mut work = || {
+        *ops = ops.saturating_sub(1);
+        *ops > 0
+    };
+    let format = u16_at(t, o)?;
+    let same = |m: &Match, g: u16| m.accepts(t, g);
+    Some(match kind {
+        1..=3 | 8 => n == 1 && coverage(t, o + u16_at(t, o + 2)? as usize, gids[0]).is_some(),
+        4 => {
+            let i = coverage(t, o + u16_at(t, o + 2)? as usize, gids[0])? as usize;
+            let set = follow(t, o, o + 6 + 2 * i)?;
+            (0..u16_at(t, set)? as usize)
+                .take_while(|_| work())
+                .any(|j| {
+                    let fits = || {
+                        let lig = follow(t, set, set + 2 + 2 * j)?;
+                        let count = u16_at(t, lig + 2)? as usize;
+                        let rest = |k: usize| u16_at(t, lig + 2 + 2 * k) == Some(gids[k]);
+                        Some(count == n && (1..n).all(rest))
+                    };
+                    fits() == Some(true)
+                })
+        }
+        5 | 6 if n <= MAX_CONTEXT => {
+            let chained = kind == 6;
+            let mut hit = false;
+            let set = ContextRules::find(t, o, format, chained, gids[0])?;
+            for i in (0..set.count).take_while(|_| work()) {
+                let Some(r) = set.rule(t, i) else { continue };
+                let bare = r.back.1 == 0 && r.look.1 == 0;
+                hit |= r.input.1 == n
+                    && (in_context || bare)
+                    && (1..n).all(|k| {
+                        let m = set.input.at(t, r.input.0 + 2 * (k - 1));
+                        m.is_some_and(|m| same(&m, gids[k]))
+                    });
+            }
+            hit
+        }
+        _ => false,
+    })
+}
+
 /// Applies lookups to a buffer.
 pub(crate) struct Applier<'a> {
     /// The font file, and the layout table within it.
@@ -722,7 +802,7 @@ pub(crate) struct Applier<'a> {
 
 /// The work a buffer of `len` glyphs may take.
 pub(crate) fn budget(len: usize) -> usize {
-    (len * 1024).max(16384)
+    (len * 1024).max(1 << 16)
 }
 
 impl<'a> Applier<'a> {
@@ -745,10 +825,10 @@ impl<'a> Applier<'a> {
             coords,
             rtl,
             max_len: (buf.len() * 64).max(1024),
+            lig_id: buf.iter().map(|g| g.lig_id).max().unwrap_or(0),
             buf,
             pos,
             ops,
-            lig_id: 0,
             flags: 0,
             mark_set: 0,
             step: Step {
@@ -844,7 +924,7 @@ impl<'a> Applier<'a> {
             && (positioning || g.kind & HIDDEN == 0)
             && g.props & SUBSTITUTED == 0
             && (positioning || g.kind & ZWNJ == 0 || (context && !self.step.manual_zwnj))
-            && (positioning || g.kind & ZWJ == 0 || context || !self.step.manual_zwj);
+            && (g.kind & ZWJ == 0 || context || !self.step.manual_zwj);
         let fits = (context || g.mask & self.step.mask != 0)
             && (self.syllable == 0 || g.syllable == self.syllable);
         match want {
@@ -1295,12 +1375,13 @@ impl<'a> Applier<'a> {
             3 => self.cursive(o, i, g),
             4 => {
                 self.covered(o, g)?;
-                let base = self.mark_base(i)?;
+                let bases = o + self.u16(o + 4)? as usize;
+                let base = self.mark_base(i, Some(bases))?;
                 self.attach(o, i, base, None)
             }
             5 => {
                 self.covered(o, g)?;
-                let base = self.mark_base(i)?;
+                let base = self.mark_base(i, None)?;
                 let (lig, mark) = (&self.buf[base], &self.buf[i]);
                 let same = lig.lig_id != 0 && lig.lig_id == mark.lig_id;
                 let comp = if same && mark.lig_num == 0 {
@@ -1336,20 +1417,26 @@ impl<'a> Applier<'a> {
         }
     }
 
-    /// The glyph that mark `i` stands on.
-    fn mark_base(&mut self, i: usize) -> Option<usize> {
+    /// The glyph that mark `i` stands on. With `bases` (a coverage table) it
+    /// is one of those or the first of the glyphs that one was split into.
+    fn mark_base(&mut self, i: usize, bases: Option<usize>) -> Option<usize> {
         for j in (0..i).rev() {
             *self.ops = self.ops.checked_sub(1)?;
             let g = &self.buf[j];
-            if g.is_mark() || g.kind & IGNORABLE != 0 && g.props & SUBSTITUTED == 0 {
+            let hidden = g.kind & IGNORABLE != 0
+                && g.props & SUBSTITUTED == 0
+                && (g.kind & ZWJ == 0 || !self.step.manual_zwj);
+            if g.is_mark() || hidden {
                 continue;
             }
-            // of the glyphs one was split into, the first
-            let first = g.props & MULTIPLIED == 0 || g.lig_comp == 0 || j == 0 || {
-                let p = &self.buf[j - 1];
-                p.is_mark() || p.lig_id != g.lig_id || p.lig_comp as u16 + 1 != g.lig_comp as u16
-            };
-            if first {
+            let first =
+                bases.is_none() || g.props & MULTIPLIED == 0 || g.lig_comp == 0 || j == 0 || {
+                    let p = &self.buf[j - 1];
+                    p.is_mark()
+                        || p.lig_id != g.lig_id
+                        || p.lig_comp as u16 + 1 != g.lig_comp as u16
+                };
+            if first || bases.is_some_and(|o| coverage(self.t, o, g.gid).is_some()) {
                 return Some(j);
             }
         }

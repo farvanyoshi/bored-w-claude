@@ -296,6 +296,11 @@ fn frames_of_the_same_site() {
         "w.firstChild.data + x + location.href + origin",
         &format!("written5about:blankhttp://127.0.0.1:{port}"),
     );
+    // a fresh blank frame has the built-ins at once (reCAPTCHA takes JSON)
+    assert_eq!(
+        h.js("var f = document.createElement('iframe'); document.body.append(f); [f.contentWindow.JSON.parse('[1]')[0], typeof f.contentWindow.setTimeout, f.contentWindow.Array === Array].join()"),
+        "1,function,true"
+    );
 }
 
 #[test]
@@ -335,6 +340,11 @@ fn sandboxes() {
             "null:null,SecurityError,SecurityError".into(),
             "null:null,SecurityError,SecurityError".into(),
         ]
+    );
+    // a stranger's built-ins are not to be had
+    assert_eq!(
+        h.js("try { String(frames[0].JSON) } catch (e) { e.name }"),
+        "SecurityError"
     );
     // no scripts: what `<noscript>` has is shown
     assert_eq!(h.try_frame(&[0], "1"), Err("no scripts here".into()));

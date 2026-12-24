@@ -166,6 +166,13 @@ pub const TARGETS: &[Target] = &[
         run: run_font,
     },
     Target {
+        name: "shape",
+        about: "text of any script and direction: line breaks, runs, shaping in tests/golden/fonts, text for terminals; every glyph has its place in the text, in order",
+        weight: 10,
+        generate: gen_shape,
+        run: run_shape,
+    },
+    Target {
         name: "url",
         about: "URL parser; serializing parses back to itself",
         weight: 10,
@@ -1379,6 +1386,9 @@ fn shape_with(font: cs_font::ttf::Font) -> Result<(), String> {
         "office AVATAR To. 3⁄4 -> => home arrow_back",
         "ABCDEFGHIJKLMNOPQRST😀👍🏽",
         "e\u{301}a\u{308}\u{304} q\u{307}\u{323} f\u{200c}i f\u{200d}i",
+        "क्षत्रिय र्कि ि কো র্কি ਪ੍ਰਿ કો ସ୍ୱା கொ స్వ ಕೋ പ്രി ស្ត្រី កៀ မြန် င်္ဂ",
+        "ශ්\u{200d}රී කෝ བསྒྲུབས ꦏꦿꦺꦴ ꦱ꧀ꦠꦿꦶ ᬓ᭄ᬱᭀ ᨾᩮᩬᩥ ᠮᠣᠩ ߞߊ߲߬",
+        "السلام لا إله שלום",
     ] {
         for size in [16.0, 1e6] {
             let run = db.shape(text, &FontSpec::new("F", size));
@@ -1400,6 +1410,120 @@ fn shape_with(font: cs_font::ttf::Font) -> Result<(), String> {
                     return Err(format!("the image of {g:?} at {size} px"));
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Text of a few scripts, some of it long and dull.
+fn gen_shape(rng: &mut Rng) -> Vec<u8> {
+    const RANGES: &[(u32, u32)] = &[
+        (0x20, 0x7F),
+        (0xA0, 0x24F),
+        (0x300, 0x36F),
+        (0x590, 0x5FF),
+        (0x600, 0x6FF),
+        (0x700, 0x74F),
+        (0x7C0, 0x7FF),
+        (0x900, 0x97F),
+        (0x980, 0x9FF),
+        (0xA00, 0xA7F),
+        (0xA80, 0xAFF),
+        (0xB00, 0xB7F),
+        (0xB80, 0xBFF),
+        (0xC00, 0xC7F),
+        (0xC80, 0xCFF),
+        (0xD00, 0xD7F),
+        (0xD80, 0xDFF),
+        (0xE00, 0xE7F),
+        (0xF00, 0xFFF),
+        (0x1000, 0x109F),
+        (0x1100, 0x11FF),
+        (0x1780, 0x17FF),
+        (0x1800, 0x18AA),
+        (0x1A20, 0x1AAD),
+        (0x1B00, 0x1B7F),
+        (0x200B, 0x200F),
+        (0x2028, 0x202E),
+        (0x2060, 0x206F),
+        (0x3000, 0x30FF),
+        (0xA980, 0xA9DF),
+        (0xAC00, 0xD7A3),
+        (0xFE00, 0xFE0F),
+        (0x13000, 0x13455),
+        (0x1F1E6, 0x1F64F),
+    ];
+    /// Halants, nuktas, joiners and letters that syllables turn on.
+    const JOINTS: &str = "\u{94D}\u{930}\u{93F}\u{93C}\u{9CD}\u{9B0}\u{9C7}\u{A4D}\u{A30}\u{ACD}\u{AB0}\u{B4D}\u{B30}\u{B47}\u{BCD}\u{BC6}\u{C4D}\u{C30}\u{CCD}\u{CB0}\u{D4D}\u{D30}\u{D4E}\u{D46}\u{17D2}\u{179A}\u{17C1}\u{1039}\u{103A}\u{1004}\u{1031}\u{103C}\u{DCA}\u{DBB}\u{DD9}\u{F71}\u{FB2}\u{A9C0}\u{A9BA}\u{A9BF}\u{1B44}\u{1B3E}\u{1A60}\u{1A6E}\u{180B}\u{180E}\u{13430}\u{13437}\u{200C}\u{200D}\u{25CC}\u{644}\u{627} ";
+    let joints: Vec<char> = JOINTS.chars().collect();
+    let mut text = String::new();
+    for _ in 0..1 + rng.small() {
+        let range = *rng.pick(RANGES);
+        let near: Vec<char> = (joints.iter().copied())
+            .filter(|&c| (range.0..=range.1).contains(&(c as u32)) || c >= '\u{200C}')
+            .collect();
+        let times = if rng.chance(1, 40) { 3000 } else { 1 };
+        let mut part = String::new();
+        for _ in 0..1 + rng.small() {
+            let c = rng.range(range.0 as usize, range.1 as usize + 1) as u32;
+            part.extend(char::from_u32(c));
+            if !near.is_empty() && rng.chance(1, 2) {
+                part.push(*rng.pick(&near));
+            }
+        }
+        text.push_str(&part.repeat(times / part.len().max(1) + 1));
+    }
+    text.into_bytes()
+}
+
+fn run_shape(d: &[u8]) -> Result<(), String> {
+    use cs_font::{bidi, linebreak, FontDb, FontSpec, WebFace, WebState};
+    static DB: OnceLock<(FontDb, FontSpec)> = OnceLock::new();
+    let (db, spec) = DB.get_or_init(|| {
+        let mut data = Vec::new();
+        files(&repo().join("tests/golden/fonts"), &["woff2"], &mut data);
+        let fonts: Vec<_> = (data.into_iter())
+            .filter_map(|f| cs_font::ttf::Font::parse(cs_font::woff::unpack(f)?.into(), 0))
+            .collect();
+        let name = |i: usize| format!("F{i}");
+        let faces = (0..fonts.len()).map(|i| WebFace::new(&name(i))).collect();
+        let mut spec = FontSpec::new("F0", 16.0);
+        spec.families = (0..fonts.len()).map(name).collect();
+        let db = FontDb::with_web_faces(FontDb::from_dirs(&[]).into(), faces);
+        for (i, font) in fonts.into_iter().enumerate() {
+            db.set_web_state(i, WebState::Ready(font.into()));
+        }
+        (db, spec)
+    });
+    let text = &*String::from_utf8_lossy(d);
+    let breaks = linebreak::breaks(text, linebreak::Rules::default());
+    if !(breaks.is_sorted() && breaks.iter().all(|&b| text.is_char_boundary(b))) {
+        return Err(format!("breaks {breaks:?} in {text:?}"));
+    }
+    for rtl in [false, true] {
+        let _ = cs_font::arabic::visual_line(text, rtl);
+        let line = db.shape_line(text, spec, rtl);
+        let (_, runs) = bidi::levels(text, Some(rtl));
+        let ends = runs.iter().skip(1).map(|r| r.0).chain([text.len()]);
+        let (mut glyphs, mut width) = (0, 0.0);
+        for (&(from, level), to) in runs.iter().zip(ends) {
+            let run = db.shape_run(&text[from..to], spec, level % 2 == 1);
+            let good = |g: &cs_font::ShapedGlyph| {
+                text[from..to].is_char_boundary(g.cluster)
+                    && g.cluster < to - from
+                    && g.x.is_finite()
+                    && g.offset.0.is_finite()
+            };
+            let sorted = run.glyphs.is_sorted_by_key(|g| g.cluster);
+            if !sorted || !run.glyphs.iter().all(good) {
+                let at: Vec<_> = run.glyphs.iter().map(|g| g.cluster).collect();
+                return Err(format!("glyphs at {at:?} in {:?}", &text[from..to]));
+            }
+            glyphs += run.glyphs.len();
+            width += run.width;
+        }
+        if line.glyphs.len() != glyphs || (line.width - width).abs() > 1.0 + width.abs() / 1e3 {
+            return Err(format!("the line differs from its runs: {text:?}"));
         }
     }
     Ok(())
