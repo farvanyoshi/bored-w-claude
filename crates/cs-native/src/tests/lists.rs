@@ -149,3 +149,30 @@ out.styles = log.join('|');
         &[("styles", &want.join("|"))],
     );
 }
+
+#[test]
+fn a_style_kept_after_writing_is_the_one_its_attribute_gives() {
+    check(
+        r#"
+let seed = 7;
+const pick = (l) => l[(seed = (seed * 1103515245 + 12345) & 0x7fffffff) % 1009 % l.length];
+const names = ['margin', 'margin-top', 'margin-left', 'padding', 'color', 'border', 'border-top', 'border-left-color',
+  'border-width', 'width', '--x', 'overflow', 'overflow-y', 'gap', 'background-image', 'inset'];
+const values = ['1px', '2px 3px', 'red', 'inherit', '1px solid blue', 'none', 'hidden', '', 'var(--x)', 'url("a;b")', 'solid', '0'];
+const el = document.createElement('p'), other = document.createElement('p');
+out.bad = [];
+for (let i = 0; i < 1500; i++) {
+  const n = pick(names), v = pick(values), before = el.getAttribute('style');
+  // (a longhand takes more words than it should)
+  if (v.includes(' ') && !['margin', 'padding', 'border', 'border-top', 'border-width', 'inset'].includes(n)) continue;
+  el.style.setProperty(n, v, pick(['', '', 'important']));
+  other.setAttribute('style', el.getAttribute('style') || '');
+  const own = [...Array(el.style.length).keys()].map((i) => el.style.item(i) + '=' + el.style.getPropertyValue(el.style.item(i)));
+  const read = [...Array(other.style.length).keys()].map((i) => other.style.item(i) + '=' + other.style.getPropertyValue(other.style.item(i)));
+  if (own.join() !== read.join()) out.bad.push(before + ' | ' + n + ':' + v + ' | ' + own + ' | ' + read);
+}
+out.first = out.bad[0];
+"#,
+        &[("first", "undefined")],
+    );
+}

@@ -178,7 +178,7 @@ fn return_this(_vm: &mut Vm, c: &Call) -> JsResult {
 }
 
 /// `next` of array, string, Map and Set iterators.
-fn builtin_next(vm: &mut Vm, c: &Call) -> JsResult {
+pub(crate) fn builtin_next(vm: &mut Vm, c: &Call) -> JsResult {
     let Some(o) = c
         .this
         .as_obj()
