@@ -637,9 +637,9 @@ pub(crate) fn selected_index(doc: &Document, sel: NodeId) -> i64 {
         .unwrap_or(0) as i64
 }
 
-fn form_owner(doc: &Document, n: NodeId) -> Option<NodeId> {
+pub(crate) fn form_owner(doc: &Document, n: NodeId) -> Option<NodeId> {
     if let Some(id) = doc.attr(n, "form") {
-        if let Some(f) = doc.get_element_by_id(id) {
+        if let Some(f) = doc.get_element_by_id(id).filter(|&f| doc.is(f, "form")) {
             return Some(f);
         }
     }

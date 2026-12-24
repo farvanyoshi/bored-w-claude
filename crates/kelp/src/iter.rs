@@ -489,6 +489,14 @@ impl Vm {
             return Ok(self.alloc_iter(IterState::Done, None));
         }
         let o = self.to_object(v)?;
+        if let Some(keys) = self.plain_for_in(o) {
+            let state = IterState::ForIn {
+                obj: o,
+                keys,
+                idx: 0,
+            };
+            return Ok(self.alloc_iter(state, None));
+        }
         let mut seen: crate::fxhash::FxHashSet<PropKey> = crate::fxhash::set();
         let mut keys = Vec::new();
         let mut cur = Some(o);
@@ -519,6 +527,24 @@ impl Vm {
             },
             None,
         ))
+    }
+
+    /// What `for (k in o)` visits, if `o` and all it inherits from are plain
+    /// objects and only `o` has enumerable keys.
+    fn plain_for_in(&self, o: ObjRef) -> Option<Vec<JsStr>> {
+        let keys = (self.plain_props(o)?.iter())
+            .filter(|(_, p)| p.enumerable())
+            .filter_map(|(k, _)| k.as_str().cloned())
+            .collect();
+        let mut cur = self.heap.get(o).proto;
+        for _ in 0..8 {
+            let Some(p) = cur else { return Some(keys) };
+            if self.plain_props(p)?.iter().any(|(_, p)| p.enumerable()) {
+                return None;
+            }
+            cur = self.heap.get(p).proto;
+        }
+        None
     }
 
     pub fn for_in_next(&mut self, it: ObjRef) -> Result<Option<JsStr>, Value> {

@@ -424,6 +424,32 @@ impl From<&str> for Value {
     }
 }
 
+/// The string for a name in a script. The same name gives the same string
+/// while it is in use, which makes comparing keys fast.
+pub fn shared_name(n: &str) -> JsStr {
+    #[derive(Default)]
+    struct Names {
+        all: crate::fxhash::FxHashMap<Box<str>, std::rc::Weak<[u16]>>,
+        /// Look for unused names after this many more.
+        prune_in: usize,
+    }
+    thread_local!(static NAMES: RefCell<Names> = RefCell::default());
+    NAMES.with(|names| {
+        let mut names = names.borrow_mut();
+        if let Some(s) = names.all.get(n).and_then(|s| s.upgrade()) {
+            return JsStr(Repr::Flat(s));
+        }
+        if names.prune_in == 0 {
+            names.all.retain(|_, s| s.strong_count() > 0);
+            names.prune_in = names.all.len().max(1024);
+        }
+        names.prune_in -= 1;
+        let s: Rc<[u16]> = n.encode_utf16().collect();
+        names.all.insert(n.into(), Rc::downgrade(&s));
+        JsStr(Repr::Flat(s))
+    })
+}
+
 /// A property key: string or symbol.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum PropKey {
@@ -451,7 +477,15 @@ impl PropKey {
         }
     }
     pub fn index(i: u32) -> PropKey {
-        PropKey::Str(JsStr::new(&i.to_string()))
+        let (mut digits, mut at, mut n) = ([0u16; 10], 10, i);
+        loop {
+            at -= 1;
+            digits[at] = b'0' as u16 + (n % 10) as u16;
+            n /= 10;
+            if n == 0 {
+                return PropKey::Str(JsStr(Repr::Flat(digits[at..].into())));
+            }
+        }
     }
 }
 

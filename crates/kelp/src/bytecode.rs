@@ -455,6 +455,10 @@ pub struct Code {
     pub gcache: Vec<std::cell::Cell<u64>>,
     /// Where property accesses found their key, one entry per constant.
     pub sites: Vec<std::cell::Cell<crate::props_map::Site>>,
+    /// How property reads found an inherited key, one entry per constant.
+    pub paths: Vec<std::cell::RefCell<crate::props_map::Path>>,
+    /// How property writes added their key, one entry per constant.
+    pub steps: Vec<std::cell::RefCell<Option<Box<crate::props_map::Step>>>>,
     /// The module this code belongs to (`Vm::modules` index).
     pub module: Option<u32>,
     /// Direct `eval` call sites (`Op::CallEval`).
