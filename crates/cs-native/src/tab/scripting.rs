@@ -364,7 +364,7 @@ impl TabCore {
         }
         let Some(p) = self.page.as_ref() else { return };
         // not connected to the document (a template's contents): inert
-        if p.doc.ancestors(n).last() != Some(cs_dom::ROOT) {
+        if p.doc.composed_ancestors(n).last() != Some(cs_dom::ROOT) {
             return;
         }
         match script_kind(&p.doc, n) {
@@ -909,7 +909,10 @@ impl TabCore {
         if p.doc.is_element(n) {
             Some(n)
         } else {
-            p.doc.parent(n).filter(|&x| p.doc.is_element(x))
+            // (text directly in a shadow root: the host)
+            let parent = p.doc.parent(n)?;
+            let parent = p.doc.shadow_host(parent).unwrap_or(parent);
+            Some(parent).filter(|&x| p.doc.is_element(x))
         }
     }
 

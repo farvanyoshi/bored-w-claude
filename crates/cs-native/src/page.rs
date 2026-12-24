@@ -413,7 +413,7 @@ fn is_valid_time(s: &str) -> bool {
 /// attribute, `checked` attribute, `selected` option or text content applies.
 pub(crate) fn reset_form(doc: &mut Document, form: NodeId) {
     let controls: Vec<NodeId> = doc
-        .descendants(ROOT)
+        .descendants(doc.tree_root(form))
         .filter(|&n| {
             doc.tag(n)
                 .is_some_and(|t| matches!(t, "input" | "select" | "textarea"))
@@ -660,7 +660,7 @@ pub(crate) fn radio_group(doc: &Document, n: NodeId) -> Vec<NodeId> {
         return vec![n];
     }
     let form = form_owner(doc, n);
-    doc.descendants(ROOT)
+    doc.descendants(doc.tree_root(n))
         .filter(|&r| {
             doc.is(r, "input")
                 && doc
@@ -2479,7 +2479,7 @@ impl Page {
         });
         if r.is_none() {
             // an empty anchor: use the first descendant or following box
-            for d in self.doc.descendants(n).skip(1) {
+            for d in self.doc.flat_descendants(n).skip(1) {
                 if let Some(x) = self.element_rect_shallow(d) {
                     return Some(x);
                 }

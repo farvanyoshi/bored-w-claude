@@ -85,3 +85,27 @@ fn events_leave_shadow_trees_retargeted() {
     assert_eq!(h.js("log.join()"), "slotchange - 2");
     assert_eq!(h.console(), Vec::<String>::new());
 }
+
+/// A menu a component keeps to itself: keys, labels, links and selecting.
+#[test]
+fn the_keyboard_and_labels_work_inside_shadow_trees() {
+    let mut h = H::open(&[(
+        "index.html",
+        r#"<!doctype html><body style="margin:0"><x-menu id=menu></x-menu>
+<script>
+const root = menu.attachShadow({ mode: 'open', delegatesFocus: true });
+root.innerHTML = '<label for=c style="display:block;height:40px">Remember me</label><input type=checkbox id=c><button id=go>Go</button>';
+</script>"#,
+    )]);
+    h.key(Key::Tab);
+    assert_eq!(h.js("menu.shadowRoot.activeElement.id"), "c");
+    h.key(Key::Tab);
+    assert_eq!(h.js("menu.shadowRoot.activeElement.id"), "go");
+    h.mouse(MouseKind::Down(MouseButton::Left), 10.0, 20.0, 1);
+    h.mouse(MouseKind::Up(MouseButton::Left), 10.0, 20.0, 1);
+    assert_eq!(h.js("menu.shadowRoot.getElementById('c').checked"), "true");
+    // the host delegates the focus to the first thing that takes it
+    h.js("document.activeElement && document.body.focus(); menu.focus()");
+    assert_eq!(h.js("menu.shadowRoot.activeElement.id"), "c");
+    assert_eq!(h.console(), Vec::<String>::new());
+}

@@ -369,15 +369,13 @@ impl Builder<'_> {
 
     fn children(&mut self, n: NodeId, cs: &ComputedStyle) {
         let marked = self.want.iter().any(|w| w.node == n);
-        let mut kid = self.doc.node(n).first_child;
-        let mut i = 0;
-        while let Some(k) = kid {
+        // what is shown: a host's shadow tree, a slot's assigned nodes
+        let doc = self.doc;
+        for (i, k) in doc.flat_children(n).enumerate() {
             if marked {
                 self.mark(n, i);
             }
             self.node(k, cs, i);
-            kid = self.doc.node(k).next_sibling;
-            i += 1;
         }
         if marked {
             self.mark(n, usize::MAX);
@@ -1383,8 +1381,8 @@ pub(crate) fn text_between(page: &Page, a: Point, b: Point) -> String {
     };
     let doc = &page.doc;
     let common = std::iter::once(a.node)
-        .chain(doc.ancestors(a.node))
-        .find(|&x| x == b.node || doc.is_ancestor(x, b.node));
+        .chain(doc.composed_ancestors(a.node))
+        .find(|&x| x == b.node || doc.composed_ancestors(b.node).any(|y| y == x));
     let Some(root) = common else {
         return String::new();
     };

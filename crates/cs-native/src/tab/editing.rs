@@ -238,8 +238,7 @@ impl TabCore {
         let target = self.event_target(Some(h))?;
         let p = self.page.as_ref()?;
         // (controls keep the selection: a button may act on it)
-        let control = std::iter::once(target)
-            .chain(p.doc.ancestors(target))
+        let control = std::iter::successors(Some(target), |&n| p.doc.event_parent(n))
             .any(|n| {
                 matches!(
                     p.doc.tag(n),
