@@ -615,7 +615,8 @@ fn updates_match_a_full_pass() {
     let state = ElementState::default();
     let html = "<div class=a id=x><p>1<p class=b title=t>2<ul><li>3<li class=b><p>4</ul></div>\
                 <div><div class='a b'><p></p><p class=a>5</div><input disabled><p>6</div>\
-                <table><tr><td>7<td class=a>8</table><svg><g class=b><rect/></g></svg>";
+                <table><tr><td>7<td class=a>8</table><svg><g class=b><rect/></g></svg>\
+                <svg style=display:none><g id=y><path class=a /></g><b>9</b></svg>";
     let (mut updates, mut shortcuts) = (0, 0);
     for round in 0..600 {
         let mut css = String::new();

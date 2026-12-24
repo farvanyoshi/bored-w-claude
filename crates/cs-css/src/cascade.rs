@@ -268,6 +268,16 @@ impl StyleMap {
 /// document.
 pub const MAX_SVG_HIDDEN: usize = 50_000;
 
+/// An SVG element that is not rendered, with the filter for what is in it.
+struct Hidden {
+    el: NodeId,
+    style: Arc<ComputedStyle>,
+    depth: usize,
+    filter: AncestorFilter,
+    /// Is its box a flex or grid item?
+    item: bool,
+}
+
 pub struct Cascade {
     sheets: Vec<Sheet>,
     compiled: Option<(MediaContext, Compiled)>,
@@ -1157,12 +1167,39 @@ impl Cascade {
             }
             let inside = deep || changed || stale.above.contains(&el);
             if style.display == Display::None {
-                if inside && e.ns == cs_dom::Namespace::Svg {
-                    return Err("hidden SVG"); // see `StyleMap::svg_hidden`
-                }
+                let in_svg = inside && e.ns == cs_dom::Namespace::Svg;
+                let old: Vec<_> = match in_svg {
+                    true => doc
+                        .descendants(el)
+                        .filter_map(|n| map.svg_hidden.remove_entry(&n))
+                        .collect(),
+                    false => Vec::new(),
+                };
                 if changed {
                     for k in doc.element_children(el) {
                         map.clear(doc, k);
+                    }
+                }
+                if in_svg {
+                    let top = Hidden {
+                        el,
+                        style,
+                        depth: v.depth,
+                        filter: v.filter.with(e),
+                        item: v.item,
+                    };
+                    self.style_hidden_svg(doc, top, root_font, ctx, state, map);
+                    if map.svg_hidden.len() >= MAX_SVG_HIDDEN {
+                        return Err("much hidden SVG");
+                    }
+                    // what shows it is laid out again if it changed
+                    let differs =
+                        |(n, s): &(NodeId, Arc<ComputedStyle>)| map.svg_hidden.get(n) != Some(s);
+                    let now = doc
+                        .descendants(el)
+                        .filter(|n| map.svg_hidden.contains_key(n));
+                    if old.len() != now.count() || old.iter().any(differs) {
+                        boxes.insert(el);
                     }
                 }
                 continue;
@@ -1195,6 +1232,46 @@ impl Cascade {
         }
         map.forget_containers();
         Ok(Updated { changed: boxes })
+    }
+
+    /// Style what is in the SVG element `top`, which has `display: none`,
+    /// into [`StyleMap::svg_hidden`].
+    fn style_hidden_svg(
+        &mut self,
+        doc: &Document,
+        top: Hidden,
+        root_font: f32,
+        ctx: &MediaContext,
+        state: &ElementState,
+        map: &mut StyleMap,
+    ) {
+        let mut stack = vec![top];
+        while let Some(h) = stack.pop() {
+            if h.depth >= MAX_RENDER_DEPTH {
+                continue;
+            }
+            let item = items_inside(&h.style, h.item);
+            for k in doc.element_children(h.el) {
+                let Some(e) = doc.element(k) else { continue };
+                if e.ns != cs_dom::Namespace::Svg || map.svg_hidden.len() >= MAX_SVG_HIDDEN {
+                    continue;
+                }
+                crate::stats::element_styled();
+                let style = self
+                    .compute_element(
+                        doc, k, &h.style, root_font, ctx, state, map, &h.filter, item,
+                    )
+                    .own;
+                map.svg_hidden.insert(k, style.clone());
+                stack.push(Hidden {
+                    el: k,
+                    style,
+                    depth: h.depth + 1,
+                    filter: h.filter.with(e),
+                    item,
+                });
+            }
+        }
     }
 
     fn inline_decls(&mut self, s: &str) -> Arc<Vec<Declaration>> {
