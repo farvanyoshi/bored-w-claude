@@ -4518,3 +4518,10 @@ document.getElementById('d').scrollTo(0, 20); window.scrollTo(0, 30); 0");
         "20,30"
     );
 }
+
+#[test]
+fn dom_parser_reads_xml() {
+    let mut h = H::open(&[("index.html", "<p>")]);
+    let code = "var d = new DOMParser().parseFromString('<?xml version=\\'1.0\\'?><MPD xmlns=\\'urn:x\\'><Period id=\\'0\\'><S t=\\'0\\'/><S d=\\'5\\'/></Period></MPD>', 'text/xml'); var p = d.documentElement.firstElementChild; [d.documentElement.nodeName, d.documentElement.localName, p.getAttribute('id'), p.children.length, d.getElementsByTagName('S').length, p.lastElementChild.getAttribute('d'), d.getElementsByTagNameNS('*', 'parsererror').length].join()";
+    assert_eq!(h.js(code), "MPD,MPD,0,2,2,5,0");
+}

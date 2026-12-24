@@ -1,4 +1,5 @@
-//! A small XML parser for SVG documents (an SVG file used as an image).
+//! A small XML parser for SVG documents (an SVG file used as an image) and
+//! for `DOMParser`.
 //!
 //! It reads elements, attributes (quoted with `"` or `'`), text, CDATA
 //! sections and character and entity references (the HTML named

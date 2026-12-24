@@ -799,11 +799,14 @@ fn n_create_document(vm: &mut Vm, _c: &Call) -> JsResult {
     Ok(wrap(vm, n))
 }
 
-/// `DOMParser`: parse a whole HTML document into a detached document.
+/// `DOMParser`: parse a whole HTML or XML document into a detached document.
 fn n_parse_document(vm: &mut Vm, c: &Call) -> JsResult {
     let html = arg_str(vm, c, 0)?;
     markup_fits(vm, &html)?;
-    let parsed = cs_html::parse_document(&html, false);
+    let parsed = match c.arg(1) {
+        Value::Bool(true) => cs_html::xml::parse(&html),
+        _ => cs_html::parse_document(&html, false),
+    };
     let root = doc(vm).import(&parsed, ROOT);
     mark_scripts(vm, &[root]);
     Ok(wrap(vm, root))
@@ -2550,7 +2553,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("createComment", 1, n_create_comment),
         ("createFragment", 0, n_create_fragment),
         ("createDocument", 0, n_create_document),
-        ("parseDocument", 1, n_parse_document),
+        ("parseDocument", 2, n_parse_document),
         ("createDoctype", 1, n_create_doctype),
         ("insert", 4, n_insert),
         ("remove", 1, n_remove),

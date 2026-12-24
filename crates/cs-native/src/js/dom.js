@@ -3009,8 +3009,9 @@
       if (!["text/html", "text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml"].includes(type)) {
         throw new TypeError("Failed to execute 'parseFromString' on 'DOMParser': The provided value '" + type + "' is not a valid enum value of type DOMParserSupportedType.");
       }
-      // XML is parsed as HTML (no XML parser yet)
-      return N.parseDocument(String(text));
+      // (elements of XML are in the SVG namespace, unless it says XHTML:
+      // there is no namespace of their own for them yet)
+      return N.parseDocument(String(text), type !== "text/html");
     }
   }
   class XMLSerializer {
