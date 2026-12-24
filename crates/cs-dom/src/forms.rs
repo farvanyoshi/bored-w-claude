@@ -102,10 +102,7 @@ const INPUT_TYPES: [&str; 22] = [
 /// Input types with a text the `pattern`, `maxlength` and `minlength`
 /// attributes speak of.
 fn textual(ty: &str) -> bool {
-    matches!(
-        ty,
-        "text" | "search" | "url" | "tel" | "email" | "password"
-    )
+    matches!(ty, "text" | "search" | "url" | "tel" | "email" | "password")
 }
 
 /// Input types whose value is a number, a date or a time.
@@ -153,13 +150,7 @@ impl Document {
             && !(e.ns == Namespace::Html
                 && matches!(
                     e.name.as_str(),
-                    "button"
-                        | "input"
-                        | "select"
-                        | "textarea"
-                        | "fieldset"
-                        | "optgroup"
-                        | "option"
+                    "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup" | "option"
                 ))
         {
             return false;
@@ -495,8 +486,10 @@ impl Document {
     /// Is `n` something `willValidate` can be true for?
     fn validates(&self, n: NodeId) -> bool {
         self.form.associated.contains_key(&n)
-            || matches!(self.tag(n), Some("input" | "select" | "textarea" | "button"))
-                && self.element(n).is_some_and(|e| e.ns == Namespace::Html)
+            || matches!(
+                self.tag(n),
+                Some("input" | "select" | "textarea" | "button")
+            ) && self.element(n).is_some_and(|e| e.ns == Namespace::Html)
     }
 
     /// `willValidate`: is `n` checked before its form is submitted?
@@ -511,9 +504,11 @@ impl Document {
                 matches!(ty, "hidden" | "reset" | "button")
                     || readonly && (textual(ty) || ordered(ty) && ty != "range")
             }
-            Some("button") => self
-                .attr(n, "type")
-                .is_some_and(|t| ["reset", "button"].iter().any(|k| t.eq_ignore_ascii_case(k))),
+            Some("button") => self.attr(n, "type").is_some_and(|t| {
+                ["reset", "button"]
+                    .iter()
+                    .any(|k| t.eq_ignore_ascii_case(k))
+            }),
             Some("textarea") => readonly,
             Some("select") => false,
             _ => readonly,
@@ -627,7 +622,7 @@ impl Document {
             if ty == "email" && !parts.iter().all(|p| valid_email(p)) {
                 flags |= TYPE_MISMATCH;
             }
-            if ty == "url" && !self.form.valid_url.map_or(true, |f| f(&value)) {
+            if ty == "url" && !self.form.valid_url.is_none_or(|f| f(&value)) {
                 flags |= TYPE_MISMATCH;
             }
             if let (Some(pattern), Some(mismatch)) =
@@ -732,7 +727,11 @@ impl Document {
         }
         let time = ty == "time";
         if time && flags & RANGE_UNDERFLOW != 0 && flags & RANGE_OVERFLOW != 0 {
-            return format!("Value must be {} or later, or {} or earlier.", attr("min"), attr("max"));
+            return format!(
+                "Value must be {} or later, or {} or earlier.",
+                attr("min"),
+                attr("max")
+            );
         }
         if flags & RANGE_UNDERFLOW != 0 {
             return format!("Value must be {} or more.", attr("min"));
@@ -812,9 +811,6 @@ impl Document {
                     self.checked.remove(&o);
                 }
             }
-            if self.values.is_empty() && self.checked.is_empty() {
-                continue;
-            }
         }
         self.note_state(form);
     }
@@ -828,9 +824,11 @@ impl Document {
 
     pub fn is_submit_button(&self, n: NodeId) -> bool {
         match self.tag(n) {
-            Some("button") => !self
-                .attr(n, "type")
-                .is_some_and(|t| ["reset", "button"].iter().any(|k| t.eq_ignore_ascii_case(k))),
+            Some("button") => !self.attr(n, "type").is_some_and(|t| {
+                ["reset", "button"]
+                    .iter()
+                    .any(|k| t.eq_ignore_ascii_case(k))
+            }),
             Some("input") => matches!(self.input_type(n), "submit" | "image"),
             _ => false,
         }
@@ -840,7 +838,8 @@ impl Document {
     /// if it is the one field to type in.
     pub fn submits_on_enter(&self, form: NodeId) -> bool {
         let fields = self.form_controls(form, false).into_iter().filter(|&c| {
-            self.is(c, "input") && (textual(self.input_type(c)) || ordered(self.input_type(c)))
+            self.is(c, "input")
+                && (textual(self.input_type(c)) || ordered(self.input_type(c)))
                 && self.input_type(c) != "range"
         });
         fields.count() <= 1
@@ -923,8 +922,10 @@ fn tidy(x: f64) -> f64 {
 
 /// A number as script sees it: whole numbers without a fraction.
 pub fn format_number(x: f64) -> String {
-    if x.fract() == 0.0 && x.abs() < 1e21 {
-        format!("{}", x as i64)
+    if x == 0.0 {
+        "0".into() // (not "-0")
+    } else if x.abs() >= 1e21 {
+        format!("{x:e}")
     } else {
         format!("{x}")
     }
@@ -1029,11 +1030,8 @@ fn parse_date(s: &str) -> Option<i64> {
     let m = digits(parts.next()?, 2, false)?;
     let d = digits(parts.next()?, 2, false)?;
     let y = i64::from(y);
-    let ok = parts.next().is_none()
-        && y > 0
-        && (1..=12).contains(&m)
-        && d >= 1
-        && d <= month_days(y, m);
+    let ok =
+        parts.next().is_none() && y > 0 && (1..=12).contains(&m) && d >= 1 && d <= month_days(y, m);
     ok.then(|| days_from_civil(y, m, d))
 }
 
@@ -1113,7 +1111,9 @@ pub fn from_number(ty: &str, x: f64) -> Option<String> {
     }
     let date = |days: i64| {
         let (y, m, d) = civil_from_days(days);
-        (1..=275_760).contains(&y).then(|| format!("{y:04}-{m:02}-{d:02}"))
+        (1..=275_760)
+            .contains(&y)
+            .then(|| format!("{y:04}-{m:02}-{d:02}"))
     };
     // (far past the last date a script has)
     let in_time = x.abs() <= 8.64e15;
@@ -1172,7 +1172,10 @@ mod tests {
         ] {
             assert_eq!(as_number(ty, s), None, "{ty} {s}");
         }
-        assert_eq!(weekday(as_number("date", "2026-12-24").unwrap() as i64 / 86_400_000), 3);
+        assert_eq!(
+            weekday(as_number("date", "2026-12-24").unwrap() as i64 / 86_400_000),
+            3
+        );
     }
 
     #[test]

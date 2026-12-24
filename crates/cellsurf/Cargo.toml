@@ -12,6 +12,7 @@ cef = ["dep:cs-cef"]
 
 [dependencies]
 cs-api.workspace = true
+cs-dom.workspace = true
 cs-mem.workspace = true
 cs-codec.workspace = true
 cs-term.workspace = true

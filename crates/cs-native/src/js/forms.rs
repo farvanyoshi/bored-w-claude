@@ -56,7 +56,10 @@ pub(super) fn n_checked(vm: &mut Vm, c: &Call) -> JsResult {
 /// `setChecked(el, on)`
 pub(super) fn n_set_checked(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    let on = !matches!(c.arg(1), Value::Undefined | Value::Null | Value::Bool(false));
+    let on = !matches!(
+        c.arg(1),
+        Value::Undefined | Value::Null | Value::Bool(false)
+    );
     let p = page_mut(vm);
     p.doc.set_checked(n, on);
     p.style_dirty = true;
@@ -102,7 +105,10 @@ pub(super) fn n_option_selected(vm: &mut Vm, c: &Call) -> JsResult {
 /// `setOptionSelected(option, on)`
 pub(super) fn n_set_option_selected(vm: &mut Vm, c: &Call) -> JsResult {
     let n = arg_node(vm, c, 0)?;
-    let on = !matches!(c.arg(1), Value::Undefined | Value::Null | Value::Bool(false));
+    let on = !matches!(
+        c.arg(1),
+        Value::Undefined | Value::Null | Value::Bool(false)
+    );
     let d = doc(vm);
     let Some(sel) = select_of(d, n) else {
         d.checked.insert(n, on);
@@ -258,9 +264,7 @@ pub(super) fn n_value_as_number(vm: &mut Vm, c: &Call) -> JsResult {
 pub(super) fn n_from_number(vm: &mut Vm, c: &Call) -> JsResult {
     let ty = arg_str(vm, c, 0)?;
     let x = arg_num(vm, c, 1)?;
-    Ok(s(
-        &cs_dom::forms::from_number(&ty, x).unwrap_or_default()
-    ))
+    Ok(s(&cs_dom::forms::from_number(&ty, x).unwrap_or_default()))
 }
 
 /// `stepped(input, n)`: the value `n` steps on, or null.

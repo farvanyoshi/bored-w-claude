@@ -221,6 +221,13 @@ pub const TARGETS: &[Target] = &[
         generate: net::gen_screen,
         run: net::run_screen,
     },
+    Target {
+        name: "form",
+        about: "form fields: values, limits, steps and patterns; cleaning a value twice is cleaning it once",
+        weight: 10,
+        generate: gen_form,
+        run: run_form,
+    },
 ];
 
 pub fn by_name(name: &str) -> Option<&'static Target> {
@@ -1312,6 +1319,103 @@ fn run_url(d: &[u8]) -> Result<(), String> {
     }
     let _ = cs_net::url::percent_decode(&s);
     let _ = cs_net::url::form_decode(&s);
+    Ok(())
+}
+
+/// Lines: type, value, min, max, step.
+fn gen_form(rng: &mut Rng) -> Vec<u8> {
+    const TYPES: &[&str] = &[
+        "text",
+        "email",
+        "url",
+        "number",
+        "range",
+        "date",
+        "month",
+        "week",
+        "time",
+        "datetime-local",
+        "color",
+    ];
+    const VALUES: &[&str] = &[
+        "",
+        "0",
+        "-0",
+        "1",
+        "0.1",
+        "-3.5",
+        "1e20",
+        "1e308",
+        "5e-324",
+        "2026-12-24",
+        "0001-01-01",
+        "275760-09-13",
+        "2026-W53",
+        "2026-12",
+        "23:59:59.999",
+        "2026-12-24T12:00",
+        "#abcdef",
+        "a@b.example",
+        "http://a/",
+        "any",
+        "999999999999999999999",
+    ];
+    let mut d = rng.pick(TYPES).to_string();
+    for _ in 0..4 {
+        d.push('\n');
+        d.push_str(rng.pick(VALUES));
+    }
+    let mut d = d.into_bytes();
+    if rng.chance(1, 2) {
+        mutate(
+            &mut d,
+            rng,
+            &[b"-", b":", b"e", b".", b"W", b"T", b"9999999999", b"\n"],
+            &[],
+        );
+    }
+    d
+}
+
+fn run_form(d: &[u8]) -> Result<(), String> {
+    use cs_dom::forms::{as_number, from_number};
+    let s = text(d);
+    let mut lines = s.split('\n');
+    let ty = lines.next().unwrap_or("");
+    let value = lines.next().unwrap_or("");
+    let mut doc = cs_html::parse_document("<form><input></form>", true);
+    let input = doc.elements_by_tag(doc.root(), "input")[0];
+    doc.set_attr(input, "type", ty);
+    doc.set_attr(input, "value", value);
+    doc.set_attr(input, "required", "");
+    for name in ["min", "max", "step"] {
+        if let Some(v) = lines.next().filter(|v| !v.is_empty()) {
+            doc.set_attr(input, name, v);
+        }
+    }
+    let once = doc.sanitize_input(input, value);
+    let twice = doc.sanitize_input(input, &once);
+    if once != twice {
+        return Err(format!("cleaned again: {value:?} -> {once:?} -> {twice:?}"));
+    }
+    let ty = doc.input_type(input);
+    if let Some(x) = as_number(ty, value) {
+        if let Some(t) = from_number(ty, x) {
+            let again = as_number(ty, &t);
+            if again != Some(x) {
+                return Err(format!(
+                    "{ty} round trip: {value:?} -> {x} -> {t:?} -> {again:?}"
+                ));
+            }
+        }
+    }
+    let _ = doc.validity(input);
+    let _ = doc.validation_message(input);
+    for by in [1.0, -1.0, 1e12, -1e12] {
+        if let Some(v) = doc.stepped(input, by) {
+            let _ = doc.sanitize_input(input, &v);
+        }
+    }
     Ok(())
 }
 

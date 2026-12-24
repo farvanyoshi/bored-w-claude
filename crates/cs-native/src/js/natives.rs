@@ -2493,7 +2493,11 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("reportInvalid", 1, super::forms::n_report_invalid),
         ("formAssociate", 1, super::forms::n_form_associate),
         ("setFormValue", 2, super::forms::n_set_form_value),
-        ("setInternalValidity", 3, super::forms::n_set_internal_validity),
+        (
+            "setInternalValidity",
+            3,
+            super::forms::n_set_internal_validity,
+        ),
         ("valueAsNumber", 1, super::forms::n_value_as_number),
         ("fromNumber", 2, super::forms::n_from_number),
         ("stepped", 2, super::forms::n_stepped),

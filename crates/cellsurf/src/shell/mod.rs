@@ -7,6 +7,7 @@ mod guard;
 mod hints;
 mod lineedit;
 pub mod overlay;
+mod pickers;
 mod select;
 pub mod store;
 mod view;
@@ -2199,6 +2200,9 @@ impl Shell {
             let modal = asking || self.menu.is_some() || self.help;
             if let Some(hit) = hit {
                 if let TermMouseKind::Press(TermButton::Left) = m.kind {
+                    if let Some(d) = self.dialog() {
+                        d.at_column(col);
+                    }
                     self.overlay_click(hit, m.mods);
                 } else if let TermMouseKind::Wheel { dy, .. } = m.kind {
                     if let Some(d) = self.dialog() {

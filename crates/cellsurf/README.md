@@ -16,6 +16,7 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 | `src/shell/mod.rs` | the browser shell: tabs, URL bar, status line, vim-style modes, mouse routing, the frame loop |
 | `src/shell/overlay.rs` | text overlays over the page: hint labels, menus, dialogs, JS console, help, URL suggestions |
 | `src/shell/dialogs.rs` | questions to the user: scripts' dialogs, permissions, sign-in, the file picker; the list of decisions |
+| `src/shell/pickers.rs` | what form fields open in the native engine: the list of a `<select>`, the calendar of a date, the palette of a colour |
 | `src/shell/hints.rs` | hint-label generation (Vimium style) |
 | `src/shell/lineedit.rs` | single-line editor (URL bar, find, prompts, console) with emacs keys |
 | `src/shell/store.rs` | bookmarks, history, the `key = value` config file |
@@ -41,6 +42,9 @@ feature here works with both Chromium (`cs-cef`) and the native engine
 - In the file picker type a path or part of a name, Tab marks several files,
   Enter opens a folder or takes the file.
 - A site with a bad certificate is not opened, and there is no way around it.
+- Native engine only: a `<select>` opens a list (type to find, Space marks in
+  a multiple one), a date a calendar (arrows, PgUp/PgDn for months), a colour
+  a palette. Each also takes the value typed (`2026-12-24`, `#ff8800`).
 
 ## Build, run, test
 

@@ -230,4 +230,3 @@ pub(crate) fn form_body(entries: &[(String, Entry)], how: FormType) -> (Vec<u8>,
         }
     }
 }
-

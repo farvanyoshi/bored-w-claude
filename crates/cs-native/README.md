@@ -20,6 +20,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/tab/editing.rs` | selecting and editing by the user: presses and drags, keys, copy, cut and paste, the caret of keyboard selection, `selectionchange` |
 | `src/selection.rs` | the text model of a laid-out page (`Flow`): which place is under a point, where a caret goes from there, what a selection copies and where it is drawn |
 | `src/fields.rs` | selection, scrolling and undo in `<input>` and `<textarea>` |
+| `src/forms.rs`, `src/tab/forms.rs`, `src/js/forms.rs` | forms: what is submitted; validating, submitting, resetting, the pickers and the keys of controls; the natives behind the form interfaces and `ElementInternals` |
 | `src/tab/asking.rs`, `src/js/asking.rs`, `src/js/asking.js` | questions to the user: script dialogs, permissions, files, sign-in (see below); the script part is set up when a page first uses it |
 | `src/frame.rs` | `Tree`, what the windows of a tab know of each other: origins, policies, names, who may navigate whom, messages, clicks, and the limits on all of it |
 | `src/origin.rs`, `src/csp.rs` | the origin and sandbox of a document; its Content-Security-Policy (header and `<meta>`; not `style=` attributes, Trusted Types or reports), `integrity`, and `X-Frame-Options` |
@@ -64,6 +65,7 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/tests.rs`, `src/tests/components.rs`, `src/tests/selection.rs`, `src/tests/canvas.rs` | headless tests: fixture pages in a temp dir or on loopback HTTP servers (`serve`), a harness `H` (open, `open_url`, `js`, `wait_js`, `click`, `key`, `console`, `wait`) |
 | `src/tests/streaming.rs` | tests of streams, streamed bodies, blob URLs and `crypto`, with servers that decide when each byte is sent |
 | `src/tests/asking.rs` | questions to the user, and that pages can't answer, repeat or fake them |
+| `src/tests/forms.rs` | validation, the pickers, the keys of controls, form-associated elements |
 | `src/tests/messaging.rs`, `src/tests/sockets.rs`, `src/tests/workers.rs` | tests of message ports and structured clone; of `WebSocket` and `EventSource`; of workers |
 | `src/tests/frames.rs` | tests of frames: two loopback servers are two sites (`127.0.0.1` and `localhost`) |
 | `src/tests/media.rs` | tests of video and audio: the clips in `tests/fixtures/media`, with a mixer that the test moves in place of the speakers |
@@ -118,8 +120,21 @@ of several primitives. Differences from browsers:
 - there is no shadow DOM: `attachShadow` throws, and an element that fails
   to upgrade for that reason still counts as `:defined`, so that
   `:not(:defined)` rules don't hide its content;
-- `ElementInternals` keeps states and validity, but `setFormValue` does not
-  reach submissions and form callbacks don't run.
+**Forms.** What a form holds and what is wrong with it is in cs-dom
+`forms.rs`, one answer for scripts, `:invalid` and submitting, with and
+without scripts.
+- Submitting (a button, Enter, `requestSubmit()`) stops at the first field
+  that is wrong: it takes the focus, the status line says why, and `invalid`
+  and `:user-invalid` follow. `novalidate`, `formnovalidate` and `submit()`
+  skip this.
+- `<select>`, the date and time inputs and colours open a picker that the
+  shell draws (`DialogKind::Choose` and `Value`), once per click or key and
+  never for a script alone. On a focused field the arrows move a select (and
+  letters find an option), a slider (which also drags), a number and a date.
+- Elements of a page's own with `formAssociated` submit their
+  `setFormValue`, take part in validation and hear of reset and disabling.
+- Missing: the list of `<datalist>` suggestions, and
+  `formStateRestoreCallback`.
 
 **Observers.** `TabCore::render` runs them between layout and paint, when a
 layout, a scroll or the viewport changed (`Page::moves` and the scroll

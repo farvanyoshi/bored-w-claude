@@ -150,8 +150,8 @@ impl TabCore {
         if message.is_empty() {
             return;
         }
-        let theirs =
-            p.doc.form.associated.contains_key(&n) || p.doc.validity(n) & cs_dom::forms::CUSTOM_ERROR != 0;
+        let theirs = p.doc.form.associated.contains_key(&n)
+            || p.doc.validity(n) & cs_dom::forms::CUSTOM_ERROR != 0;
         message = plain(&message);
         if theirs {
             message = format!("the page says “{message}”");
@@ -502,6 +502,18 @@ impl TabCore {
             Key::Up | Key::Left => (0..now.unwrap_or(0)).rev().find(open),
             Key::Home => (0..all.len()).find(open),
             Key::End => (0..all.len()).rev().find(open),
+            // a letter goes to the next option that starts with it
+            Key::Char(c) if c != ' ' => {
+                let from = now.map_or(0, |i| i + 1);
+                let starts = |o: NodeId| {
+                    let text = d.option_text(o);
+                    let first = text.chars().next();
+                    first.is_some_and(|f| f.to_lowercase().eq(c.to_lowercase()))
+                };
+                (0..all.len())
+                    .map(|i| (from + i) % all.len())
+                    .find(|i| open(i) && starts(all[*i]))
+            }
             _ => return false,
         };
         if let Some(o) = next.map(|i| all[i]) {
@@ -527,9 +539,7 @@ impl TabCore {
                 let hit = self.hit(ev.x, ev.y);
                 let Some(p) = self.page.as_ref() else { return };
                 let slider = hit.filter(|&n| {
-                    p.doc.is(n, "input")
-                        && p.doc.input_type(n) == "range"
-                        && !p.doc.is_disabled(n)
+                    p.doc.is(n, "input") && p.doc.input_type(n) == "range" && !p.doc.is_disabled(n)
                 });
                 if let Some(n) = slider {
                     self.sliding = Some((n, p.doc.control_value(n)));

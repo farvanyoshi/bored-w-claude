@@ -443,8 +443,8 @@ pub fn parse_selector(cvs: &[Cv]) -> Option<Selector> {
                                 "target" => PseudoClass::Target,
                                 "defined" => PseudoClass::Defined,
                                 "scope" => PseudoClass::Scope,
-                                "indeterminate" | "autofill" | "playing" | "paused" | "fullscreen" | "modal"
-                                | "popover-open" => PseudoClass::Never,
+                                "indeterminate" | "autofill" | "playing" | "paused"
+                                | "fullscreen" | "modal" | "popover-open" => PseudoClass::Never,
                                 _ => return None,
                             };
                             spec.1 += 1;
