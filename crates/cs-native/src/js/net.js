@@ -13,7 +13,7 @@
 
 function installNet(N, G, D) {
   "use strict";
-  const { I, hidden, define, domError, illegal, fire, Event, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams } = D;
+  const { I, hidden, define, domError, illegal, fire, Event, FormDataEvent, ProgressEvent, EventTarget, defineHandlers, URL, URLSearchParams, DOMParser, streams } = D;
 
   // ---------------------------------------------------------- Headers
 
@@ -213,12 +213,21 @@ function installNet(N, G, D) {
     }
     return [name, value];
   };
+  // forms whose entry list is being built
+  const listing = new Set();
   class FormData {
     constructor(form, submitter) {
       hidden(this, I, []);
       if (form === undefined || form === null) return;
       if (!(form instanceof G.HTMLFormElement)) throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
+      if (listing.has(form)) throw domError("InvalidStateError", "Failed to construct 'FormData': The form is constructing entry list.");
       for (const [k, v] of N.formEntries(form, submitter === undefined ? null : submitter)) this[I].push([k, typeof v === "string" ? v : makeFile(v)]);
+      listing.add(form);
+      try {
+        fire(form, new FormDataEvent("formdata", { formData: this, bubbles: true }));
+      } finally {
+        listing.delete(form);
+      }
     }
     append(name, value, filename) { this[I].push(formEntry(name, value, filename)); }
     delete(name) {

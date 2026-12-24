@@ -23,7 +23,7 @@ use super::{host, natives, HostState, Js};
 use crate::csp::Use;
 use crate::fetch::{Credentials, FetchOutcome, FetchPlan, FetchSpec, Mode, Redirect, Step};
 use crate::origin::Origin;
-use crate::page::Entry;
+use cs_dom::Entry;
 
 /// How long a synchronous XMLHttpRequest may block the page.
 const SYNC_LIMIT: Duration = Duration::from_secs(10);
@@ -429,7 +429,7 @@ pub(crate) fn n_form_entries(vm: &mut Vm, c: &Call) -> JsResult {
     };
     let submitter = natives::node_of(vm, &c.arg(1));
     let pairs = match host(vm).page.as_ref() {
-        Some(p) => crate::page::form_entries(&p.doc, form, submitter),
+        Some(p) => crate::forms::form_entries(&p.doc, form, submitter),
         None => Vec::new(),
     };
     super::asking::list(vm, &pairs, |vm, (k, v)| {
