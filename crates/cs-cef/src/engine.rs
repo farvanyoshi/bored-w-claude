@@ -44,6 +44,8 @@ pub struct CefEngine {
     last_pump: Instant,
     tabs: Vec<Weak<RefCell<TabShared>>>,
     env: Rc<Env>,
+    /// The cookies and storage of private tabs, while there are any.
+    private: Option<RequestContext>,
     shut_down: bool,
 }
 
@@ -132,6 +134,7 @@ impl CefEngine {
             pump,
             last_pump: Instant::now() - MAX_PUMP_INTERVAL,
             tabs: Vec::new(),
+            private: None,
             env: Rc::new(Env {
                 token: token(),
                 copy_token: token(),
@@ -153,15 +156,22 @@ impl CefEngine {
             .retain(|w| w.upgrade().map(|s| !s.borrow().closed).unwrap_or(false));
         self.tabs.iter().filter_map(|w| w.upgrade()).collect()
     }
-}
 
-impl Engine for CefEngine {
-    fn name(&self) -> &'static str {
-        "cef"
+    fn has_private_tabs(&mut self) -> bool {
+        let popups = self.env.popups.borrow();
+        let waiting = popups.iter().any(|p| p.1.borrow().private);
+        drop(popups);
+        waiting || self.live_tabs().iter().any(|t| t.borrow().private)
     }
 
-    fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String> {
+    fn open(
+        &mut self,
+        url: &str,
+        viewport: Viewport,
+        private: bool,
+    ) -> Result<Box<dyn Tab>, String> {
         let shared = new_shared(viewport, url, self.env.clone());
+        shared.borrow_mut().private = private;
         let mut client = make_client(&shared);
         let window_info = WindowInfo {
             windowless_rendering_enabled: 1,
@@ -182,19 +192,44 @@ impl Engine for CefEngine {
         } else {
             url
         };
+        let context = if private { self.private.as_mut() } else { None };
         let ok = cef::browser_host_create_browser(
             Some(&window_info),
             Some(&mut client),
             Some(&CefString::from(now)),
             Some(&settings),
             None,
-            None,
+            context,
         );
         if ok != 1 {
             return Err("CEF refused to create a browser".into());
         }
         self.tabs.push(Rc::downgrade(&shared));
         Ok(Box::new(CefTab::new(shared)))
+    }
+}
+
+impl Engine for CefEngine {
+    fn name(&self) -> &'static str {
+        "cef"
+    }
+
+    fn create_tab(&mut self, url: &str, viewport: Viewport) -> Result<Box<dyn Tab>, String> {
+        self.open(url, viewport, false)
+    }
+
+    fn create_private_tab(
+        &mut self,
+        url: &str,
+        viewport: Viewport,
+    ) -> Result<Box<dyn Tab>, String> {
+        if !self.has_private_tabs() || self.private.is_none() {
+            self.private = crate::app::private_context();
+        }
+        if self.private.is_none() {
+            return Err("CEF refused to create a private context".into());
+        }
+        self.open(url, viewport, true)
     }
 
     fn take_popup(&mut self, id: u64) -> Option<Box<dyn Tab>> {
@@ -207,6 +242,10 @@ impl Engine for CefEngine {
 
     fn set_permission(&mut self, origin: &str, what: Permission, allowed: Option<bool>) {
         crate::dialogs::set_permission(origin, what, allowed);
+        // (what was allowed is asked for anew in private tabs)
+        if let Some(private) = &self.private {
+            crate::dialogs::set_content_setting(private, origin, what, allowed.filter(|a| !a));
+        }
     }
 
     fn pump(&mut self) {
@@ -226,6 +265,9 @@ impl Engine for CefEngine {
         if due {
             self.last_pump = now;
             cef::do_message_loop_work();
+            if self.private.is_some() && !self.has_private_tabs() {
+                self.private = None; // and its cookies with it
+            }
         }
     }
 
@@ -260,6 +302,7 @@ impl Engine for CefEngine {
         for _ in 0..10 {
             cef::do_message_loop_work();
         }
+        self.private = None;
         self.shut_down = true;
         cef::shutdown();
     }
