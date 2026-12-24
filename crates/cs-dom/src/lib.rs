@@ -9,8 +9,10 @@ use std::collections::{HashMap, HashSet};
 
 pub mod forms;
 mod range;
+mod shadow;
 pub use forms::{Entry, FormState};
 pub use range::{byte_at, utf16_len, LiveRange, Point, Selection};
+pub use shadow::{FlatChildren, ShadowIncluding, ShadowInit, ShadowRootInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
@@ -97,6 +99,8 @@ pub enum Change {
     Text { parent: NodeId, empties: bool },
     /// A custom element was upgraded.
     Defined(NodeId),
+    /// The element got a shadow root, or its slots were assigned by hand.
+    Shadow(NodeId),
 }
 
 /// The mutations since the last [`Document::take_changes`].
@@ -138,6 +142,7 @@ pub struct Document {
     /// not a child of the template, so the template renders nothing and
     /// selectors and queries of the document never see inside it).
     pub template_contents: HashMap<NodeId, NodeId>,
+    shadows: shadow::Shadows,
     /// Custom elements that have been upgraded (see [`Document::is_defined`]).
     defined: HashSet<NodeId>,
     ranges: range::Ranges,
@@ -196,6 +201,7 @@ impl Document {
             files: HashMap::new(),
             form: FormState::default(),
             template_contents: HashMap::new(),
+            shadows: Default::default(),
             defined: HashSet::new(),
             ranges: Default::default(),
             selection: None,
@@ -341,6 +347,7 @@ impl Document {
     }
 
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
+        self.attr_changing(id, name);
         if let Some(e) = self.element_mut(id) {
             let old = match e.attrs.iter_mut().find(|a| a.name == name) {
                 // (setting `src` again loads an image again)
@@ -362,6 +369,7 @@ impl Document {
     }
 
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
+        self.attr_changing(id, name);
         if let Some(e) = self.element_mut(id) {
             let old = e.attr(name).map(String::from);
             if old.is_none() {
@@ -475,6 +483,7 @@ impl Document {
             (n.parent, n.prev_sibling, n.next_sibling)
         };
         let Some(p) = parent else { return };
+        self.tree_changing(p, id);
         self.ranges_removing(p, id);
         match prev {
             Some(pv) => self.nodes[pv.index()].next_sibling = next,
@@ -502,9 +511,12 @@ impl Document {
             return;
         }
         // a cycle needs `child` to contain `parent`; a leaf can't (and the
-        // ancestor walk would make building deep trees quadratic)
+        // ancestor walk would make building deep trees quadratic). A host
+        // contains its shadow tree.
+        let holds = self.node(child).first_child.is_some() || self.shadow_root(child).is_some();
         if child == parent
-            || (self.node(child).first_child.is_some() && self.is_ancestor(child, parent))
+            || (holds && self.is_ancestor(child, parent))
+            || (holds && self.has_shadows() && self.composed_ancestors(parent).any(|a| a == child))
         {
             return;
         }
@@ -540,6 +552,7 @@ impl Document {
                 }
             }
         }
+        self.tree_changing(parent, child);
         self.child_changed(parent, child);
         self.ranges_inserted(parent, child);
     }
@@ -669,6 +682,7 @@ impl Document {
         let root = self.alloc(self.node(id).data.clone());
         let mut stack = vec![(id, root)];
         while let Some((src, dst)) = stack.pop() {
+            stack.extend(self.clone_shadow(src, dst));
             let kids: Vec<NodeId> = self.children(src).collect();
             for k in kids {
                 let c = self.alloc(self.node(k).data.clone());
@@ -695,6 +709,12 @@ impl Document {
         let root = self.alloc(src.node(id).data.clone());
         let mut stack = vec![(id, root)];
         while let Some((s, d)) = stack.pop() {
+            if let Some(from) = src.shadow_root(s) {
+                let init = src.shadow_info(from).map(|i| i.init).unwrap_or_default();
+                if let Some(to) = self.attach_shadow(d, init) {
+                    stack.push((from, to));
+                }
+            }
             for k in src.children(s) {
                 let c = self.alloc(src.node(k).data.clone());
                 self.append_child(d, c);

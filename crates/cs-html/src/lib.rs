@@ -28,11 +28,28 @@ pub fn parse_document(html: &str, scripting: bool) -> Document {
     doc
 }
 
+/// [`parse_document`] for markup that may not make shadow roots
+/// (`DOMParser`).
+pub fn parse_inert_document(html: &str) -> Document {
+    let mut doc = Document::new();
+    let mut p = Parser::new(html, false);
+    p.declarative_shadows = false;
+    while let Step::Script(_) = p.run(&mut doc) {}
+    doc
+}
+
 /// Parse `html` in the context of element `context` (for `innerHTML`).
 /// Returns the new (detached) top-level nodes.
 pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
     let scripting = doc.scripting;
-    Parser::parse_fragment(doc, context, html, scripting)
+    Parser::parse_fragment(doc, context, html, scripting, false)
+}
+
+/// [`parse_fragment`] for markup that may make shadow roots
+/// (`setHTMLUnsafe`).
+pub fn parse_fragment_unsafe(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
+    let scripting = doc.scripting;
+    Parser::parse_fragment(doc, context, html, scripting, true)
 }
 
 #[cfg(test)]
@@ -69,6 +86,33 @@ mod tests {
             // serialize -> parse is stable
             assert_eq!(body_dump(&got), got, "unstable {input}");
         }
+    }
+
+    #[test]
+    fn declarative_shadow_roots() {
+        let doc = parse_document(
+            "<body><x-a><template shadowrootmode=open><style>p{}</style><slot></slot>\
+             <div><template shadowrootmode=closed>in</template></div></template>light</x-a>\
+             <ul><template shadowrootmode=open>no</template></ul>\
+             <template><span><template shadowrootmode=open>inert</template></span></template>",
+            false,
+        );
+        let body = doc.body().unwrap();
+        let host = doc.element_children(body).next().unwrap();
+        let root = doc.shadow_root(host).expect("a shadow root");
+        let info = doc.shadow_info(root).unwrap().init;
+        assert!(info.open && info.declarative);
+        let tags: Vec<_> = doc.element_children(root).map(|n| doc.tag(n)).collect();
+        assert_eq!(tags, [Some("style"), Some("slot"), Some("div")]);
+        let inner = doc.element_children(root).last().unwrap();
+        let closed = doc.shadow_root(inner).expect("a nested one");
+        assert!(!doc.shadow_info(closed).unwrap().init.open);
+        assert_eq!(doc.text_content(closed), "in");
+        assert_eq!(doc.text_content(host), "light");
+        // `ul` can't have one: the template stays a template
+        let ul = doc.element_children(body).nth(1).unwrap();
+        assert!(doc.shadow_root(ul).is_none());
+        assert_eq!(doc.element_children(ul).count(), 1);
     }
 
     fn body_dump(html: &str) -> String {
