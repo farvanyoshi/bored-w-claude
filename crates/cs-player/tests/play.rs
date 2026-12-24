@@ -586,3 +586,21 @@ fn a_feed_refuses_nonsense() {
     assert_eq!(r, Err(Refused::Full));
     assert!(feed.buffered(id).is_empty());
 }
+
+#[test]
+fn a_silent_video_doesnt_stop_because_decoding_is_behind() {
+    let mut t = test(Server::new(file("clip-vp9.webm")));
+    t.player.set_volume(0.0);
+    t.until("ready", |s| s.ready);
+    t.player.set_playing(true);
+    let mut last = t.until("running", |s| s.running).time;
+    // the clock goes faster than the decoder is given time for
+    for _ in 0..4 {
+        t.clock.fetch_add(150_000, Ordering::SeqCst);
+        let s = t.tick();
+        assert!(s.running && s.ready, "{s:?}");
+        assert!(s.time >= last, "{s:?}");
+        last = s.time;
+    }
+    t.play_out();
+}
