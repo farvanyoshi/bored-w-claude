@@ -47,7 +47,9 @@ pub(crate) fn normalize(
     }
     let mut i = 0;
     while i < out.len() {
-        let n = out[i..].iter().take_while(|t| mark_order(t.1) != 0).count();
+        // (text that runs the wrong way can put a mark after another letter)
+        let sorts = |t: &&Char| t.0 == out[i].0 && mark_order(t.1) != 0;
+        let n = out[i..].iter().take_while(sorts).count();
         if (2..=MAX_MARKS).contains(&n) {
             out[i..i + n].sort_by_key(|t| mark_order(t.1));
         }
@@ -57,7 +59,7 @@ pub(crate) fn normalize(
     let mut starter = 0;
     for i in 0..out.len() {
         let t = out[i];
-        if len > 0 && is_mark(t.1) {
+        if len > 0 && is_mark(t.1) && t.0 == out[starter].0 {
             let next = len - 1 == starter || mark_order(out[len - 1].1) < mark_order(t.1);
             if let Some(c) = compose(out[starter].1, t.1).filter(|_| next) {
                 let gid = font.glyph_index(c);
