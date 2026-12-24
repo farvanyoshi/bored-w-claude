@@ -103,6 +103,8 @@ pub(crate) struct TabCore {
     zoom: f32,
     frame: Frame,
     damage: Vec<Rect>,
+    /// What `frame` shows.
+    pub(crate) painted: Option<crate::page::Painted>,
     events: Vec<TabEvent>,
     history: Vec<HistEntry>,
     index: usize,
@@ -268,6 +270,7 @@ impl TabCore {
             zoom: 1.0,
             frame: Frame::new(viewport.width.max(1), viewport.height.max(1)),
             damage: Vec::new(),
+            painted: None,
             events: Vec::new(),
             history: Vec::new(),
             index: 0,
@@ -1211,6 +1214,7 @@ impl TabCore {
         if frame.width != w || frame.height != h {
             frame = Frame::new(w, h);
         }
+        let mut painted = self.painted.take();
         let t = Instant::now();
         let frames =
             |n: NodeId,
@@ -1218,8 +1222,9 @@ impl TabCore {
              d: &mut dyn FnMut(&cs_layout::LayoutResult, &cs_paint::PaintOptions)| {
                 show_kid(&self.frames.kids, n, s, d)
             };
-        let runs = page.paint(
+        let (runs, changed) = page.paint(
             &mut frame,
+            &mut painted,
             &self.fonts(),
             self.scale(),
             &self.look(&frames),
@@ -1231,11 +1236,15 @@ impl TabCore {
         if let Some(t) = self.text.as_mut() {
             t.runs = Arc::new(runs);
         }
-        self.damage = vec![frame.bounds()];
+        self.painted = painted;
+        self.damage.extend(changed);
+        if self.damage.len() > 16 {
+            self.damage = vec![frame.bounds()];
+        }
         self.frame = frame;
     }
 
-    fn mark_paint(&mut self) {
+    pub(crate) fn mark_paint(&mut self) {
         if let Some(p) = self.page.as_mut() {
             p.paint_dirty = true;
         }

@@ -45,10 +45,13 @@ pub(crate) struct Features {
     /// The compounds that do so for a descendant: the `li` of
     /// `li:first-child a`.
     place_above: Vec<Compound>,
-    /// What an element has that a `:has()` looks for.
-    has: HashSet<u32>,
-    /// A `:has()` looks for something that `has` can't tell.
-    has_any: bool,
+    /// What an element has that a `:has()` looks for, and which of `has_at`
+    /// those are.
+    has: HashMap<u32, Vec<usize>>,
+    /// Those that look for something that `has` can't tell.
+    has_any: Vec<usize>,
+    /// Those that see a class, id, attribute or `:pseudo-class`.
+    has_names: HashMap<u32, Vec<usize>>,
     /// What a `:has()` sees can be outside of its element (and the
     /// siblings): `:has(:not(.a .b))`.
     has_far: bool,
@@ -70,10 +73,17 @@ impl Features {
                 self.place_above.push(c.clone());
             }
         }
-        self.has.extend(&other.has);
-        self.has_any |= other.has_any;
         self.has_far |= other.has_far;
-        // (`known` goes by place, so only append)
+        // the `:has()`s go by their place, so theirs follow ours
+        let first = self.has_at.len();
+        let moved = |v: &[usize]| v.iter().map(|i| i + first).collect::<Vec<_>>();
+        for (&k, v) in &other.has {
+            self.has.entry(k).or_default().extend(moved(v));
+        }
+        for (&k, v) in &other.has_names {
+            self.has_names.entry(k).or_default().extend(moved(v));
+        }
+        self.has_any.extend(moved(&other.has_any));
         self.has_at.extend(other.has_at.iter().cloned());
     }
 
@@ -98,7 +108,7 @@ impl Features {
             if !seen && (by_sibling || depends_on_place(c)) {
                 self.places = true;
                 if reach & HAS != 0 {
-                    self.has_any = true;
+                    self.has_any.push(self.has_at.len() - 1);
                 } else if nested || reach & DESCENDANTS != 0 {
                     let c = Compound {
                         pseudos: Vec::new(),
@@ -157,14 +167,12 @@ impl Features {
                         reach,
                         siblings: l.iter().any(|(lead, _)| is_sibling(*lead)),
                     });
+                    let i = self.has_at.len() - 1;
                     for (lead, s) in l {
                         self.selector(s, HAS, true);
-                        self.has_any |= is_sibling(*lead);
                         match main_name(s.key()) {
-                            Some(h) => {
-                                self.has.insert(h);
-                            }
-                            None => self.has_any = true,
+                            Some(h) if !is_sibling(*lead) => self.has.entry(h).or_default().push(i),
+                            _ => self.has_any.push(i),
                         }
                     }
                     &[]
@@ -210,28 +218,36 @@ impl Features {
     }
 
     fn reaches(&mut self, kind: char, name: &str, reach: u8) {
-        *self.reach.entry(name_hash(kind, name)).or_default() |= reach;
+        let name = name_hash(kind, name);
+        *self.reach.entry(name).or_default() |= reach;
+        if reach & HAS != 0 {
+            let has = self.has_names.entry(name).or_default();
+            has.push(self.has_at.len() - 1);
+        }
     }
 
-    fn reach(&self, kind: char, name: &str) -> u8 {
-        self.reach
-            .get(&name_hash(kind, name))
-            .copied()
-            .unwrap_or_default()
+    /// How far a change of `name` reaches; adds the `:has()`s that see it to
+    /// `ask`.
+    fn reach(&self, kind: char, name: &str, ask: &mut HashSet<usize>) -> u8 {
+        let name = name_hash(kind, name);
+        let reach = self.reach.get(&name).copied().unwrap_or_default();
+        if reach & HAS != 0 {
+            ask.extend(self.has_names.get(&name).into_iter().flatten());
+        }
+        reach
     }
 
     fn sees_empty(&self) -> bool {
         self.reach.contains_key(&name_hash(':', "empty"))
     }
 
-    /// Does a `:has()` look for `e`?
-    fn sought(&self, e: &ElementData) -> bool {
-        self.has.contains(&name_hash('<', &e.name))
-            || e.id()
-                .is_some_and(|i| self.has.contains(&name_hash('#', i)))
-            || e.classes
-                .iter()
-                .any(|c| self.has.contains(&name_hash('.', c)))
+    /// Add the `:has()`s that look for `e` to `ask`.
+    fn sought(&self, e: &ElementData, ask: &mut HashSet<usize>) {
+        let classes = e.classes.iter().map(|c| name_hash('.', c));
+        let id = e.id().map(|i| name_hash('#', i));
+        for name in classes.chain(id).chain([name_hash('<', &e.name)]) {
+            ask.extend(self.has.get(&name).into_iter().flatten());
+        }
     }
 
     /// The elements whose styles `changes` can change. `Err`: any, and why.
@@ -246,6 +262,7 @@ impl Features {
         }
         let mut out = Stale::default();
         let mut parents = HashSet::new();
+        let mut ask = HashSet::new();
         self.forget_moved(doc, changes);
         let mut from = None;
         for c in &changes.list {
@@ -285,28 +302,28 @@ impl Features {
                             let lost = was().filter(|c| !e.has_class(c));
                             let new = e.classes.iter().map(String::as_str);
                             for c in lost.chain(new.filter(|c| !was().any(|o| o == *c))) {
-                                reach |= self.reach('.', c);
+                                reach |= self.reach('.', c, &mut ask);
                             }
                         }
                         "id" => {
                             for id in old.as_deref().into_iter().chain(e.id()) {
-                                reach |= self.reach('#', id);
+                                reach |= self.reach('#', id, &mut ask);
                             }
                         }
                         // hints for the cells
                         "cellpadding" | "border" if e.name == "table" => reach = DESCENDANTS,
                         _ => {}
                     }
-                    reach |= self.reach('[', name);
+                    reach |= self.reach('[', name, &mut ask);
                     out.mark(doc, n, reach)?;
                 }
-                Change::Defined(n) => out.mark(doc, *n, self.reach(':', "defined"))?,
+                Change::Defined(n) => out.mark(doc, *n, self.reach(':', "defined", &mut ask))?,
                 Change::Text { parent, empties } => {
                     out.slots(doc, *parent);
                     let empties = *empties && self.sees_empty();
                     // a hint for `<mi>` looks at its text
                     if empties || doc.tag(*parent) == Some("mi") {
-                        out.mark(doc, *parent, self.reach(':', "empty"))?;
+                        out.mark(doc, *parent, self.reach(':', "empty", &mut ask))?;
                     }
                 }
                 Change::Shadow(host) => out.reslot(doc, Some(*host)),
@@ -319,18 +336,17 @@ impl Features {
                     if !doc.is_element(*child) {
                         continue;
                     }
-                    let sought = || {
-                        doc.descendants(*child)
-                            .filter_map(|n| doc.element(n))
-                            .any(|e| self.sought(e))
-                    };
-                    out.sought |= self.has_any || (!self.has.is_empty() && sought());
+                    ask.extend(&self.has_any);
+                    if !self.has.is_empty() {
+                        let inside = doc.descendants(*child).filter_map(|n| doc.element(n));
+                        inside.for_each(|e| self.sought(e, &mut ask));
+                    }
                     out.moved.push(*child);
                     if doc.is_connected(*child) {
                         out.deep.insert(*child);
                     }
                     if self.sees_empty() {
-                        out.mark(doc, *parent, self.reach(':', "empty"))?;
+                        out.mark(doc, *parent, self.reach(':', "empty", &mut ask))?;
                     }
                     if self.places && doc.is_connected(*parent) {
                         parents.insert(*parent);
@@ -348,8 +364,8 @@ impl Features {
                 }
             }
         }
-        if out.sought {
-            self.ask_again(doc, changes, state, &mut out)?;
+        if !ask.is_empty() {
+            self.ask_again(&ask, doc, changes, state, &mut out)?;
         }
         for n in out.own.iter().chain(&out.deep) {
             for a in doc.flat_ancestors(*n) {
@@ -381,10 +397,11 @@ impl Features {
         }
     }
 
-    /// Mark what the `:has()`s that may have another answer now reach. Those
-    /// are of an ancestor of a change, or of a sibling before one.
+    /// Mark what those of `which` `:has()`s reach that have another answer
+    /// now. They are of an ancestor of a change, or of a sibling before one.
     fn ask_again(
         &mut self,
+        which: &HashSet<usize>,
         doc: &Document,
         changes: &Changes,
         state: &ElementState,
@@ -414,7 +431,8 @@ impl Features {
             }
         }
         let Features { has_at, known, .. } = self;
-        for (i, h) in has_at.iter().enumerate() {
+        for &i in which {
+            let h = &has_at[i];
             let mut ask = |n: NodeId| -> Result<(), &'static str> {
                 if !match_compound(&h.compound, doc, n, state) {
                     return Ok(());
@@ -467,8 +485,6 @@ pub(crate) struct Stale {
     pub above: HashSet<NodeId>,
     /// Elements that came, went or are elsewhere now.
     pub moved: Vec<NodeId>,
-    /// A `:has()` looks for something that changed.
-    sought: bool,
 }
 
 impl Stale {
@@ -499,7 +515,6 @@ impl Stale {
 
     /// `n` changed, which reaches so far.
     fn mark(&mut self, doc: &Document, n: NodeId, reach: u8) -> Result<(), &'static str> {
-        self.sought |= reach & HAS != 0;
         if !doc.is_connected(n) {
             return Ok(());
         }

@@ -25,7 +25,9 @@ impl Frame {
             height,
             pixels: vec![0; (width as usize) * (height as usize) * 4],
         };
-        f.fill(rgba);
+        if rgba != [0; 4] {
+            f.fill(rgba);
+        }
         f
     }
 
