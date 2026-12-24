@@ -124,6 +124,13 @@ pub const TARGETS: &[Target] = &[
         run: run_media,
     },
     Target {
+        name: "feed",
+        about: "WebM and MP4 in pieces, damaged, moved, cut and removed as a page can (Media Source Extensions), then read and seeked; times go up",
+        weight: 10,
+        generate: gen_feed,
+        run: run_feed,
+    },
+    Target {
         name: "sound",
         about: "MP3, Vorbis, Opus, FLAC and PCM packets damaged after the container is read; every sample is finite",
         weight: 10,
@@ -1168,7 +1175,7 @@ fn run_webp(d: &[u8]) -> Result<(), String> {
 }
 
 mod media;
-use media::{gen_media, gen_sound, gen_video, run_media, run_packets};
+use media::{gen_feed, gen_media, gen_sound, gen_video, run_feed, run_media, run_packets};
 
 /// Two sizes, two rates and pixels, which are samples too.
 fn gen_encode(rng: &mut Rng) -> Vec<u8> {

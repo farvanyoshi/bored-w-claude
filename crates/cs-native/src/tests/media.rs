@@ -673,10 +673,6 @@ fn a_policy_covers_media_sources() {
     let policy = "Content-Security-Policy: media-src 'self'\r\n";
     let (port, _) = serve(vec![route("/", "text/html", policy, page)]);
     let mut h = open_port(port);
-    println!(
-        "{}",
-        h.js("[v.networkState, v.src, v.currentSrc, ms.readyState].join()")
-    );
     h.wait_js("v.error?.code", "4");
     assert_eq!(h.js("ms.readyState"), "closed");
 }

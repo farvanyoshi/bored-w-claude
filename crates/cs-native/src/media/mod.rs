@@ -955,8 +955,9 @@ impl Page {
         if self.media.elements.is_empty() {
             return;
         }
-        let nodes: Vec<NodeId> = self.media.elements.keys().copied().collect();
-        // removed from the document: it stops
+        let mut nodes: Vec<NodeId> = self.media.elements.keys().copied().collect();
+        nodes.sort_unstable(); // (the first one gets a `MediaSource`)
+                               // removed from the document: it stops
         for &n in &nodes {
             let inside = self.doc.is_ancestor(ROOT, n);
             if let Some(e) = self.media.elements.get_mut(&n) {

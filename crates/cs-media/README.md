@@ -12,6 +12,7 @@ the screen.
 | `src/demux/mkv.rs` | WebM and Matroska: cues (or hopping over clusters without them), lacing, header stripping, files that are still being written |
 | `src/demux/mp4.rs` | MP4 and QuickTime: sample tables, fragments, edit lists |
 | `src/demux/{ogg,flac,mp3,wav}.rs` | Ogg (Opus, Vorbis, FLAC), bare FLAC, bare MP3 (ID3, Xing/LAME, VBRI), WAV |
+| `src/segments.rs` | `Segments`: cuts a WebM or fragmented MP4 stream that arrives in pieces into set-up data and segments (Media Source Extensions) |
 | `src/mux.rs` | `WebmWriter`: packets to a WebM file, whole or in parts while it is recorded |
 | `src/audio/mod.rs` | `open(track)` gives a `Decoder` of interleaved `f32`; `Stream` adds the time and drops encoder padding |
 | `src/audio/{pcm,flac,mp3,vorbis}.rs`, `mdct.rs`, `mp3_tables.rs` | the sound codecs, and the transform Vorbis and Opus share |
@@ -66,6 +67,7 @@ anything is allocated for it, and work per packet is bounded.
 | packet | 32 MiB |
 | sound | 8 channels, 384 kHz |
 | Matroska header element | 16 MiB |
+| a segment of a stream in pieces | 64 MiB |
 
 After damage a video decoder waits for the next key frame, and an audio
 decoder goes on with the next packet.

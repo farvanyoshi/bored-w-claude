@@ -293,6 +293,14 @@ impl Feed {
         })
     }
 
+    /// What is there now, to read without a player and without waiting:
+    /// [`Error::Interrupted`] where a player would wait.
+    pub fn reader(self: &Arc<Self>) -> Result<Box<dyn Demuxer>> {
+        let mut link = Link::new(self.clone());
+        link.waits = false;
+        Ok(Box::new(Reading::open(Arc::new(link))?))
+    }
+
     /// Take a piece of a file: any number of bytes.
     pub fn append(&self, id: u32, data: &[u8]) -> std::result::Result<(), Refused> {
         self.room(data.len())?;
@@ -525,6 +533,7 @@ pub(crate) struct Link {
     quit: AtomicBool,
     interrupt: AtomicBool,
     waiting: AtomicBool,
+    waits: bool,
 }
 
 impl Link {
@@ -534,6 +543,7 @@ impl Link {
             quit: AtomicBool::new(false),
             interrupt: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
+            waits: true,
         }
     }
 
@@ -547,6 +557,9 @@ impl Link {
             }
             if let Some(v) = f(&mut s) {
                 return Ok(v);
+            }
+            if !self.waits {
+                return Err(Error::Interrupted);
             }
             self.waiting.store(true, Ordering::SeqCst);
             let r = self.feed.changed.wait(s);
@@ -581,8 +594,20 @@ impl Input for Link {
 #[derive(Clone, Copy)]
 struct Cursor {
     at: Us,
+    /// When the last packet began.
+    last: Us,
     /// The run of the last packet; `None` after a seek.
     run: Option<u32>,
+}
+
+impl Cursor {
+    fn at(at: Us) -> Cursor {
+        Cursor {
+            at,
+            last: Us::MIN,
+            run: None,
+        }
+    }
 }
 
 pub(crate) struct Reading {
@@ -619,7 +644,7 @@ impl Reading {
             s.read = true;
             Some((tracks, places, s.duration))
         })?;
-        let cursors = vec![Cursor { at: 0, run: None }; tracks.len()];
+        let cursors = vec![Cursor::at(0); tracks.len()];
         Ok(Reading {
             link,
             tracks,
@@ -662,7 +687,7 @@ fn find(t: &TrackBuffer, c: Cursor, ended: bool) -> Found {
         let key = t.packets.range(from..=start).rev().find(|p| p.1.key);
         return key.map_or_else(none, |p| Found::Packet(*p.0));
     };
-    let Some((&at, p)) = t.packets.range(c.at - 1000..).next() else {
+    let Some((&at, p)) = t.packets.range((c.at - 1000).max(c.last + 1)..).next() else {
         return none();
     };
     if at > c.at + HOLE {
@@ -704,6 +729,7 @@ impl Demuxer for Reading {
                 let p = t.packets.get(&at)?;
                 cursors[i] = Cursor {
                     at: at + p.len,
+                    last: at,
                     run: Some(p.run),
                 };
                 let packet = Packet {
@@ -721,7 +747,7 @@ impl Demuxer for Reading {
     }
 
     fn seek(&mut self, us: i64) -> Result<()> {
-        self.cursors.fill(Cursor { at: us, run: None });
+        self.cursors.fill(Cursor::at(us));
         lock(&self.link.feed.state).at = us;
         Ok(())
     }
