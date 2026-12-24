@@ -15,6 +15,10 @@ pub enum Cv {
     Block(char, Vec<Cv>),
 }
 
+/// Lets two `Arc`s of the same custom properties compare by address, not entry
+/// by entry. No CSS number is NaN.
+impl Eq for Cv {}
+
 impl Cv {
     pub fn is_ws(&self) -> bool {
         matches!(self, Cv::Tok(Token::Whitespace))
