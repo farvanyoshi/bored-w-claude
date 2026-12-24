@@ -386,6 +386,45 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// The placeholders of a flex or grid container's positioned children, to be
+/// put among its items: they are painted in order-modified document order,
+/// where their own `order` counts as 0.
+#[derive(Default)]
+pub(crate) struct AbsAmong {
+    /// Each with the items of `order` 0 before it.
+    found: Vec<(usize, Fragment)>,
+    zero: usize,
+    negative: usize,
+}
+
+impl AbsAmong {
+    /// Note the container's next child that is an item.
+    pub(crate) fn item(&mut self, order: i32) {
+        self.zero += usize::from(order == 0);
+        self.negative += usize::from(order < 0);
+    }
+
+    pub(crate) fn positioned(&mut self, placeholder: Fragment) {
+        self.found.push((self.zero, placeholder));
+    }
+
+    /// `items`: the items' fragments, in order-modified document order.
+    pub(crate) fn merge_into(self, items: &mut Vec<Fragment>) {
+        if self.found.is_empty() {
+            return;
+        }
+        let mut rest = std::mem::take(items).into_iter();
+        let mut taken = 0;
+        for (zero, placeholder) in self.found {
+            let at = self.negative + zero;
+            items.extend(rest.by_ref().take(at - taken));
+            taken = at;
+            items.push(placeholder);
+        }
+        items.extend(rest);
+    }
+}
+
 /// Lay out `doc` for a viewport of `vw`×`vh` CSS px. `images` reports the
 /// state of each `<img>`.
 pub fn layout(

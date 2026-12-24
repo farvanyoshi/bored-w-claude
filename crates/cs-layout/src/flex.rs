@@ -12,7 +12,7 @@ use crate::block::{
 };
 use crate::boxes::{BlockKind, BoxKind, LBox};
 use crate::fragment::Fragment;
-use crate::{intrinsic, Basis, Ctx};
+use crate::{intrinsic, AbsAmong, Basis, Ctx};
 
 const INF: f32 = 1.0e9;
 
@@ -194,15 +194,17 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -
         ..Default::default()
     };
     let mut kids: Vec<&'a LBox> = Vec::new();
+    let mut abs = AbsAmong::default();
     for c in &b.children {
         if c.is_abs() {
-            out.children.push(ctx.defer_abs(
+            abs.positioned(ctx.defer_abs(
                 c,
                 ctx.nearest_positioned(),
                 (if b.style.rtl { cw } else { 0.0 }, 0.0),
                 b.style.rtl,
             ));
         } else if !matches!(c.kind, BoxKind::Text(..) | BoxKind::LineBreak) {
+            abs.item(c.style.order);
             kids.push(c);
         }
     }
@@ -229,6 +231,7 @@ pub(crate) fn layout<'a>(ctx: &Ctx<'a>, b: &'a LBox, cw: f32, ch: Option<f32>) -
             ctx, b, kids, cw, ch, row_gap, col_gap, reverse, wrap, &mut out,
         );
     }
+    abs.merge_into(&mut out.children);
     out
 }
 
