@@ -7,7 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+pub mod forms;
 mod range;
+pub use forms::{Entry, FormState};
 pub use range::{byte_at, utf16_len, LiveRange, Point, Selection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -130,6 +132,8 @@ pub struct Document {
     pub checked: HashMap<NodeId, bool>,
     /// What the user gave `<input type=file>`.
     pub files: HashMap<NodeId, Vec<File>>,
+    /// More state of form controls (see [`forms`]).
+    pub form: FormState,
     /// `<template>` element -> its contents (a detached fragment: it is
     /// not a child of the template, so the template renders nothing and
     /// selectors and queries of the document never see inside it).
@@ -190,6 +194,7 @@ impl Document {
             values: HashMap::new(),
             checked: HashMap::new(),
             files: HashMap::new(),
+            form: FormState::default(),
             template_contents: HashMap::new(),
             defined: HashSet::new(),
             ranges: Default::default(),

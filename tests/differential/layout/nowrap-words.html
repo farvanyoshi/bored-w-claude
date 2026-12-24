@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<title>long words are not split where lines do not wrap</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  .g { display: grid; grid-auto-flow: column; width: 200px; column-gap: 8px; white-space: nowrap; overflow: hidden; margin-bottom: 8px; }
+  .f { display: flex; width: 200px; column-gap: 8px; white-space: nowrap; overflow: hidden; margin-bottom: 8px; }
+  .n { width: 30px; white-space: nowrap; margin-bottom: 8px; }
+  .b div { word-break: break-word; }
+  .a div { overflow-wrap: anywhere; }
+  .w div { overflow-wrap: break-word; }
+</style>
+<div class="g b"><div>Newsom interview</div><div>Farm bill</div><div>Christmas weather</div></div>
+<div class="g a"><div>Newsom interview</div><div>Farm bill</div></div>
+<div class="f b"><div>Newsom interview</div><div>Farm bill</div></div>
+<div class="b"><div class="n">Christmas weather</div></div>
+<div class="a"><div class="n">Christmas weather</div></div>
+<div class="w"><div class="n">Christmas weather</div></div>
+<div class="w"><div style="width:30px">Christmas</div></div>

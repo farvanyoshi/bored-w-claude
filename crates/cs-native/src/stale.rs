@@ -48,7 +48,9 @@ pub(crate) fn add_changes(
             Change::Attr { node, name, .. } => {
                 let inert = matches!(name.as_str(), "class" | "style" | "id" | "role" | "title")
                     || name.starts_with("data-")
-                    || name.starts_with("aria-");
+                    || name.starts_with("aria-")
+                    // (the control itself is laid out again by who changed it)
+                    || name == cs_dom::forms::STATE;
                 (*node, special(*node) || (!inert && shown(*node)))
             }
         };

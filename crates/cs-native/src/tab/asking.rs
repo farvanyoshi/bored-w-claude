@@ -69,6 +69,10 @@ pub(super) enum Question {
     /// Asked by the page in the frame of this element, under its own number.
     Kid(NodeId, u64),
     Files(NodeId),
+    /// The options offered for a `<select>`.
+    Choose(NodeId, Vec<NodeId>),
+    /// A date, time or colour field.
+    Value(NodeId),
     Permission(Permission),
     SignIn(Box<SignIn>),
 }
@@ -86,7 +90,13 @@ const MAX_FILES: usize = 10_000;
 const MAX_FILE_BYTES: u64 = 64 << 20;
 
 impl TabCore {
-    fn ask_user(&mut self, kind: DialogKind, message: String, origin: String, q: Question) {
+    pub(super) fn ask_user(
+        &mut self,
+        kind: DialogKind,
+        message: String,
+        origin: String,
+        q: Question,
+    ) {
         self.next_dialog += 1;
         self.questions.push((self.next_dialog, q));
         self.events.push(TabEvent::Dialog(DialogRequest {
@@ -140,6 +150,13 @@ impl TabCore {
             (Question::Files(n), _) => {
                 self.js_task(|js| js.simple(Some(n), "cancel", true, false));
             }
+            (Question::Choose(n, offered), DialogResponse::Chosen(picked)) => {
+                self.chosen(n, &offered, &picked);
+            }
+            (Question::Value(n), DialogResponse::Accept(Some(value))) => {
+                self.picked_value(n, &value);
+            }
+            (Question::Choose(..) | Question::Value(_), _) => {}
             (Question::Permission(what), r) => {
                 let allowed = r != DialogResponse::Cancel;
                 let origin = self.own_origin();
