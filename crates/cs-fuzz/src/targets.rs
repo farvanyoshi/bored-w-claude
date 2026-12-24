@@ -739,7 +739,7 @@ fn run_css(d: &[u8]) -> Result<(), String> {
             match r {
                 cs_css::parser::Rule::Style { prelude, decls, .. } => {
                     let _ = cs_css::selector::parse_selector_list(prelude);
-                    for dcl in decls {
+                    for dcl in decls.iter() {
                         let v: String = cs_css::parser::to_css(&dcl.value);
                         let _ = cs_css::cascade::supports_declaration(&dcl.name, &v);
                     }

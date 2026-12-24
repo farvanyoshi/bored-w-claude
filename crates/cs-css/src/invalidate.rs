@@ -8,7 +8,8 @@ use cs_dom::{Change, Changes, Document, ElementData, NodeId, ROOT};
 use crate::cascade::name_hash;
 use crate::direction;
 use crate::selector::{
-    has_any, match_compound, Combinator, Compound, ElementState, PseudoClass, Selector,
+    has_any, match_compound, matches, AttrSel, Combinator, Compound, ElementState, PseudoClass,
+    Selector,
 };
 
 /// How far a change of an element reaches beyond the element itself.
@@ -20,17 +21,63 @@ const HAS: u8 = 4;
 
 /// Most answers of `:has()` that are remembered.
 const MAX_KNOWN: usize = 256;
+/// Most selectors of one attribute that are asked what a change means to
+/// them.
+const MAX_ATTRS: usize = 64;
 
 /// A compound with a `:has()`.
 #[derive(Clone)]
 struct HasAt {
-    /// Without its pseudo-classes.
-    compound: Compound,
+    /// What an element with it matches (see [`without_pseudos`]).
+    place: Vec<Selector>,
     list: Vec<(Combinator, Selector)>,
     /// How far a change of the answer reaches.
     reach: u8,
     /// It looks at the following siblings: `:has(+ p)`.
     siblings: bool,
+}
+
+/// The first compound of `parts` without its pseudo-classes, and those to
+/// its left up to one that has any: matches at least what `parts` does.
+fn without_pseudos(parts: &[(Compound, Combinator)]) -> Selector {
+    let mut n = 1;
+    while n < parts.len()
+        && parts[n].0.pseudos.is_empty()
+        && !matches!(parts[n - 1].1, Combinator::Slot | Combinator::Part)
+    {
+        n += 1;
+    }
+    let bare = |(c, left): &(Compound, Combinator)| {
+        let pseudos = Vec::new();
+        (
+            Compound {
+                pseudos,
+                ..c.clone()
+            },
+            *left,
+        )
+    };
+    Selector {
+        parts: parts.iter().take(n).map(bare).collect(),
+        specificity: (0, 0, 0),
+        pseudo_element: None,
+    }
+}
+
+/// A compound and those to its left.
+struct Parts<'a> {
+    list: &'a [(Compound, Combinator)],
+    /// For the argument of a pseudo-class: what else is asked of the
+    /// element.
+    outer: Option<&'a Parts<'a>>,
+}
+
+/// An attribute selector.
+#[derive(Clone, PartialEq)]
+struct AttrAt {
+    sel: AttrSel,
+    /// The place in `has_at` of the `:has()` it is in.
+    has: Option<usize>,
 }
 
 /// The parts of the rules' selectors that matter to elements other than the
@@ -39,6 +86,9 @@ struct HasAt {
 pub(crate) struct Features {
     /// By class, id, attribute or `:pseudo-class`: how far it reaches.
     reach: HashMap<u32, u8>,
+    /// By attribute, the selectors that look at its value, and how far a
+    /// change of their answer reaches. `reach` has it when they are many.
+    attrs: HashMap<u32, Vec<(AttrAt, u8)>>,
     /// Selectors depend on an element's place among its siblings:
     /// `li:first-child`, `h1 + p`.
     places: bool,
@@ -70,6 +120,14 @@ impl Features {
         for (&k, &v) in &other.reach {
             *self.reach.entry(k).or_default() |= v;
         }
+        let first = self.has_at.len();
+        for (&k, v) in &other.attrs {
+            for (at, r) in v {
+                let mut at = at.clone();
+                at.has = at.has.map(|i| i + first);
+                self.attr(k, at, *r);
+            }
+        }
         self.places |= other.places;
         for c in &other.place_above {
             if !self.place_above.contains(c) {
@@ -78,7 +136,6 @@ impl Features {
         }
         self.has_far |= other.has_far;
         // the `:has()`s go by their place, so theirs follow ours
-        let first = self.has_at.len();
         let moved = |v: &[usize]| v.iter().map(|i| i + first).collect::<Vec<_>>();
         for (&k, v) in &other.has {
             self.has.entry(k).or_default().extend(moved(v));
@@ -91,20 +148,24 @@ impl Features {
     }
 
     pub fn add(&mut self, s: &Selector) {
-        self.selector(s, 0, false);
+        self.selector(s, 0, false, None);
     }
 
     /// `s` says where an `@scope` starts or ends.
     pub fn add_scope(&mut self, s: &Selector) {
-        self.selector(s, DESCENDANTS, false);
+        self.selector(s, DESCENDANTS, false, None);
     }
 
     /// `reach`: how far a change of what `s` matches reaches. `nested`: `s`
-    /// is the argument of a pseudo-class.
-    fn selector(&mut self, s: &Selector, mut reach: u8, nested: bool) {
+    /// is the argument of a pseudo-class, of an element that matches `outer`.
+    fn selector(&mut self, s: &Selector, mut reach: u8, nested: bool, outer: Option<&Parts>) {
         for (i, (c, left)) in s.parts.iter().enumerate() {
             let by_sibling = i + 1 < s.parts.len() && is_sibling(*left);
-            self.compound(c, reach);
+            let parts = Parts {
+                list: &s.parts[i..],
+                outer: outer.filter(|_| i == 0),
+            };
+            self.compound(&parts, reach);
             // the element that a nested selector is about is up to the
             // compound around it
             let seen = nested && i == 0 && reach & HAS == 0;
@@ -135,7 +196,9 @@ impl Features {
         }
     }
 
-    fn compound(&mut self, c: &Compound, reach: u8) {
+    /// The first of `parts`.
+    fn compound(&mut self, parts: &Parts, reach: u8) {
+        let c = &parts.list[0].0;
         for cl in &c.classes {
             self.reaches('.', cl, reach);
         }
@@ -143,7 +206,11 @@ impl Features {
             self.reaches('#', id, reach);
         }
         for a in &c.attrs {
-            self.reaches('[', &a.name, reach);
+            let at = AttrAt {
+                sel: a.clone(),
+                has: (reach & HAS != 0).then(|| self.has_at.len() - 1),
+            };
+            self.attr(name_hash('[', &a.name), at, reach);
         }
         for p in &c.pseudos {
             if matches!(
@@ -162,30 +229,31 @@ impl Features {
             let attrs: &[&str] = match p {
                 PseudoClass::Not(l) | PseudoClass::Is(l) | PseudoClass::Where(l) => {
                     self.has_far |= reach & HAS != 0 && l.iter().any(|s| s.parts.len() > 1);
-                    l.iter().for_each(|s| self.selector(s, reach, true));
+                    l.iter()
+                        .for_each(|s| self.selector(s, reach, true, Some(parts)));
                     &[]
                 }
                 PseudoClass::NthChild(_, _, Some(l)) | PseudoClass::NthLastChild(_, _, Some(l)) => {
                     // counts siblings on either side
                     self.has_far |= reach & HAS != 0;
                     l.iter()
-                        .for_each(|s| self.selector(s, reach | SIBLINGS, true));
+                        .for_each(|s| self.selector(s, reach | SIBLINGS, true, None));
                     &[]
                 }
                 PseudoClass::Has(l) => {
                     self.has_far |= reach & HAS != 0;
                     self.has_at.push(HasAt {
-                        compound: Compound {
-                            pseudos: Vec::new(),
-                            ..c.clone()
-                        },
+                        place: std::iter::successors(Some(parts), |p| p.outer)
+                            .map(|p| without_pseudos(p.list))
+                            .filter(|s| s.parts.len() > 1 || *s.key() != Compound::default())
+                            .collect(),
                         list: l.clone(),
                         reach,
                         siblings: l.iter().any(|(lead, _)| is_sibling(*lead)),
                     });
                     let i = self.has_at.len() - 1;
                     for (lead, s) in l {
-                        self.selector(s, HAS, true);
+                        self.selector(s, HAS, true, None);
                         match main_name(s.key()) {
                             Some(h) if !is_sibling(*lead) => self.has.entry(h).or_default().push(i),
                             _ => self.has_any.push(i),
@@ -194,13 +262,13 @@ impl Features {
                     &[]
                 }
                 PseudoClass::Host(Some(l)) => {
-                    l.iter().for_each(|s| self.selector(s, reach, true));
+                    l.iter().for_each(|s| self.selector(s, reach, true, None));
                     &[]
                 }
                 PseudoClass::HostContext(l) => {
                     // about elements around the host, so around all in it
                     l.iter()
-                        .for_each(|s| self.selector(s, reach | DESCENDANTS, true));
+                        .for_each(|s| self.selector(s, reach | DESCENDANTS, true, None));
                     &[]
                 }
                 PseudoClass::Scope | PseudoClass::Lang(_) if reach & HAS != 0 => {
@@ -257,6 +325,18 @@ impl Features {
         }
     }
 
+    fn attr(&mut self, name: u32, at: AttrAt, reach: u8) {
+        let list = self.attrs.entry(name).or_default();
+        if let Some((_, r)) = list.iter_mut().find(|(a, _)| *a == at) {
+            *r |= reach;
+        } else if list.len() < MAX_ATTRS {
+            list.push((at, reach));
+        } else {
+            *self.reach.entry(name).or_default() |= reach;
+            self.has_names.entry(name).or_default().extend(at.has);
+        }
+    }
+
     fn reaches(&mut self, kind: char, name: &str, reach: u8) {
         let name = name_hash(kind, name);
         *self.reach.entry(name).or_default() |= reach;
@@ -273,6 +353,23 @@ impl Features {
         let reach = self.reach.get(&name).copied().unwrap_or_default();
         if reach & HAS != 0 {
             ask.extend(self.has_names.get(&name).into_iter().flatten());
+        }
+        reach
+    }
+
+    /// [`Self::reach`] of the attribute `name`, whose value changed.
+    fn reach_of_attr(
+        &self,
+        name: &str,
+        (old, new): (Option<&str>, Option<&str>),
+        ask: &mut HashSet<usize>,
+    ) -> u8 {
+        let mut reach = self.reach('[', name, ask);
+        for (at, r) in self.attrs.get(&name_hash('[', name)).into_iter().flatten() {
+            if at.sel.matches(old) != at.sel.matches(new) {
+                reach |= r;
+                ask.extend(at.has);
+            }
         }
         reach
     }
@@ -302,6 +399,18 @@ impl Features {
         }
         let mut out = Stale::default();
         let mut parents = HashSet::new();
+        // is it, or was it, `:empty`? No if an element in it stayed
+        let moved: HashSet<NodeId> = match self.sees_empty() {
+            true => changes.list.iter().filter_map(child_of).collect(),
+            false => HashSet::new(),
+        };
+        let mut asked = HashMap::new();
+        let mut empties = |n: NodeId| -> bool {
+            let stays = |k: NodeId| doc.is_element(k) && !moved.contains(&k);
+            *asked
+                .entry(n)
+                .or_insert_with(|| !doc.children(n).any(stays))
+        };
         let mut ask = HashSet::new();
         self.forget_moved(doc, changes);
         let mut from = None;
@@ -354,7 +463,8 @@ impl Features {
                         "cellpadding" | "border" if e.name == "table" => reach = DESCENDANTS,
                         _ => {}
                     }
-                    reach |= self.reach('[', name, &mut ask);
+                    let values = (old.as_deref(), e.attr(name));
+                    reach |= self.reach_of_attr(name, values, &mut ask);
                     out.mark(doc, n, reach)?;
                 }
                 Change::Defined(n) => out.mark(doc, *n, self.reach(':', "defined", &mut ask))?,
@@ -385,7 +495,7 @@ impl Features {
                     if doc.is_connected(*child) {
                         out.deep.insert(*child);
                     }
-                    if self.sees_empty() {
+                    if self.sees_empty() && empties(*parent) {
                         out.mark(doc, *parent, self.reach(':', "empty", &mut ask))?;
                     }
                     if self.places && doc.is_connected(*parent) {
@@ -422,14 +532,7 @@ impl Features {
         if self.known.is_empty() {
             return;
         }
-        let moved: HashSet<NodeId> = changes
-            .list
-            .iter()
-            .filter_map(|c| match c {
-                Change::Child { child, .. } => Some(*child),
-                _ => None,
-            })
-            .collect();
+        let moved: HashSet<NodeId> = changes.list.iter().filter_map(child_of).collect();
         if !moved.is_empty() {
             let gone =
                 |n: NodeId| moved.contains(&n) || doc.ancestors(n).any(|a| moved.contains(&a));
@@ -474,7 +577,9 @@ impl Features {
         for &i in which {
             let h = &has_at[i];
             let mut ask = |n: NodeId| -> Result<(), &'static str> {
-                if !match_compound(&h.compound, doc, n, state) {
+                // (what is to its left marks what it reaches when it changes)
+                if !h.place.iter().all(|s| matches(s, doc, n, state)) {
+                    known.remove(&(n, i));
                     return Ok(());
                 }
                 if h.reach != 0 {
@@ -566,6 +671,13 @@ impl Stale {
             _ => self.own.insert(n),
         };
         Ok(())
+    }
+}
+
+fn child_of(c: &Change) -> Option<NodeId> {
+    match c {
+        Change::Child { child, .. } => Some(*child),
+        _ => None,
     }
 }
 
