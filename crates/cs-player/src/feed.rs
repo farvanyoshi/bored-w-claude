@@ -616,7 +616,6 @@ pub(crate) struct Reading {
     /// Which source buffer has the track, and its number there.
     places: Vec<(u32, usize)>,
     cursors: Vec<Cursor>,
-    duration: Option<Us>,
 }
 
 enum Found {
@@ -630,7 +629,7 @@ enum Found {
 impl Reading {
     /// Wait until every source buffer has set-up data.
     pub fn open(link: Arc<Link>) -> Result<Reading> {
-        let (tracks, places, duration) = link.wait(|s| {
+        let (tracks, places) = link.wait(|s| {
             if s.buffers.is_empty() || s.buffers.iter().any(|b| b.tracks.is_empty()) {
                 return None;
             }
@@ -642,7 +641,7 @@ impl Reading {
                 }
             }
             s.read = true;
-            Some((tracks, places, s.duration))
+            Some((tracks, places))
         })?;
         let cursors = vec![Cursor::at(0); tracks.len()];
         Ok(Reading {
@@ -650,7 +649,6 @@ impl Reading {
             tracks,
             places,
             cursors,
-            duration,
         })
     }
 }
@@ -706,7 +704,7 @@ impl Demuxer for Reading {
         &self.tracks
     }
     fn duration_us(&self) -> Option<i64> {
-        self.duration
+        lock(&self.link.feed.state).duration
     }
 
     fn next(&mut self) -> Result<Option<Packet>> {

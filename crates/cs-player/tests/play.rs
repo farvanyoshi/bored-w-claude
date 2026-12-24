@@ -516,7 +516,8 @@ fn a_feed_waits_for_more() {
     feed.set_ended(true);
     let b = feed.buffered(id);
     assert!(b.len() == 1 && (b[0].1 - 2.0).abs() < 0.05, "{b:?}");
-    t.play_out();
+    let pcm = t.play_out();
+    assert!(loudness(&pcm[pcm.len() / 2..]) > 0.01, "silent");
     let s = t.tick();
     assert!(s.ended && (s.time - 2.0).abs() < 0.1, "{s:?}");
     assert_eq!(t.shown.len(), 20, "{:?}", t.shown);
@@ -527,6 +528,8 @@ fn a_feed_has_holes_and_replacements() {
     let (mut t, feed, id) = fed();
     let all = file("clip-vp8.webm");
     feed.append(id, &all).unwrap();
+    // (it has begun with a length of one second)
+    t.until("ready", |s| s.ready);
     feed.set_offset(id, 5.0);
     feed.append(id, &all).unwrap();
     let b = feed.buffered(id);

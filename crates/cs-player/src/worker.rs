@@ -121,26 +121,29 @@ pub(crate) fn run(
             Err(e) => return Err(Failure::Unsupported(e.to_string())),
         }
     };
+    // Sound that goes on after the end is padding. (A feed's end can move.)
+    let end = match input.duration() {
+        Some(_) => None,
+        None => file.duration_us(),
+    };
     let mut unsupported = None;
     let (mut sound, mut video, mut size) = (None, None, None);
     for (i, t) in file.tracks().iter().enumerate() {
         match t.kind {
-            Kind::Audio { rate, channels } if sound.is_none() => {
-                match Stream::new(t, file.duration_us()) {
-                    Ok(stream) => {
-                        sound = Some(Sound {
-                            track: i,
-                            stream,
-                            convert: Convert::new(rate, channels as usize),
-                            waiting: Waiting::default(),
-                            next: 0,
-                            left: Vec::new(),
-                            damaged: 0,
-                        })
-                    }
-                    Err(e) => unsupported = unsupported.or(Some(e)),
+            Kind::Audio { rate, channels } if sound.is_none() => match Stream::new(t, end) {
+                Ok(stream) => {
+                    sound = Some(Sound {
+                        track: i,
+                        stream,
+                        convert: Convert::new(rate, channels as usize),
+                        waiting: Waiting::default(),
+                        next: 0,
+                        left: Vec::new(),
+                        damaged: 0,
+                    })
                 }
-            }
+                Err(e) => unsupported = unsupported.or(Some(e)),
+            },
             Kind::Video { width, height } if video.is_none() => match video::open(t) {
                 Ok(decoder) => {
                     size = Some((width, height));
