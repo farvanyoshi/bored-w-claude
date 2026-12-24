@@ -193,7 +193,8 @@ fn main() {
         args.no_js = true;
     }
     args.location = config.location();
-    start_blocking(&config, true);
+    // (a private window writes nothing, lists included)
+    start_blocking(&config, !args.private);
     #[allow(unused_mut)]
     let mut notice = None;
     #[cfg(feature = "cef")]

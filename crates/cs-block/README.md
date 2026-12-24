@@ -21,7 +21,8 @@ Ad and tracker blocking for both engines.
   again when they are four days old. `block_lists = URL URL` in the config
   (or `CELLSURF_BLOCK_LISTS`) names others; empty downloads nothing.
 - Your own rules go in `~/.cellsurf/block/my-rules.txt`.
-- Headless dumps use the lists on disk and download none.
+- Headless dumps and `--private` windows use the lists on disk and download
+  none: a private window writes nothing.
 
 ## Left out
 

@@ -144,12 +144,12 @@ impl Blocker {
             if !fetch {
                 return;
             }
-            let _ = std::fs::create_dir_all(&dir);
             let mut failed = None;
             let mut new = false;
             for url in &sources {
                 let file = file_for(&dir, url);
                 if all || old(&file) {
+                    let _ = std::fs::create_dir_all(&dir);
                     match download(url, &file) {
                         Ok(()) => new = true,
                         Err(e) => failed = Some(e),
