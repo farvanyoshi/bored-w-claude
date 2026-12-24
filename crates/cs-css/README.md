@@ -8,6 +8,7 @@
 | `src/math.rs` | the CSS Values 4 math functions (`round`, `mod`, `sin`, `pow`, `hypot`, `progress`, …) with type checking |
 | `src/color.rs` | colours: `rgb`/`hsl`/`hwb`/`lab`/`lch`/`oklab`/`oklch`, `color()` in every predefined space, `color-mix()`, relative colours, `light-dark()`, system colours. All become sRGB |
 | `src/effects.rs` | animations and transitions (`Motion`), `filter`/`backdrop-filter` lists (`Filter`), `clip-path` shapes (`ClipShape`) |
+| `src/interpolate.rs` | which properties animate (`Prop`), and the value between two computed styles |
 | `src/stats.rs` | thread-local work counters for the benchmarks: elements styled, candidate selectors tried (`cs-bench`) |
 | `src/media.rs` | media queries (`MediaContext`), container query conditions and `@supports`, with unknown features making a query false |
 | `src/style.rs` | `ComputedStyle`: every supported property, parsing and computing values; negative values are invalid where CSS forbids them (`padding`, `line-height`, sizes, border widths, …). SVG: `fill`/`stroke` (`SvgPaint`: none, colour, `currentColor`, `url(#id)` with its fallback), their opacities, `fill-rule`, `stroke-width`, `-linejoin`, `-linecap`, `-miterlimit`, `-dasharray`, `-dashoffset`, `clip-rule`, `text-anchor` (all inherited), `stop-color`, `stop-opacity`, `clip-path` (an id) |
@@ -16,6 +17,7 @@
 | `src/direction.rs` | `unicode-bidi` and the `dir` attribute; `direction` is applied before the other properties, because it says which side `start` is |
 | `src/features.rs` | `font-feature-settings`, `font-kerning`, `font-variant-ligatures`, `font-variant-numeric` |
 | `src/cascade.rs` | the cascade: UA sheet (`src/ua.css`), presentational hints (SVG presentation attributes too, a bare number being px for `font-size` and the spacings), author sheets, inline styles, `@layer`, `@scope`, `@container`, `@property`, `revert`/`revert-layer`, `var()`, `env()`, inheritance → `StyleMap`; `MAX_RENDER_DEPTH` (512). SVG elements inside a `display: none` SVG element (sprite sheets) are styled too, into `StyleMap::svg_hidden` (at most `MAX_SVG_HIDDEN`), which only `StyleMap::get_svg` sees |
+| `src/cascade/playback.rs` | keyframes (`Frames`) and what plays on an element (`Effects`), applied while styling |
 
 **Styling again** (`Cascade::update`, `src/invalidate.rs`): from the
 document's list of changes and the names the sheets' selectors use, only the
@@ -48,10 +50,15 @@ After layout the embedder passes their content box sizes to
 `Cascade::set_container_sizes` and, if it returns true, computes the styles
 again. `@container` matches nothing until then.
 
-**Animations** don't play: an element gets the keyframes its animations
-rest at (`Animation::resting_progress`: the end for `forwards`/`both` and
-for endless ones, where they are for paused ones). Transitions jump to
-their end.
+**Animations and transitions** play when the embedder asks
+(`Cascade::set_playing`). The embedder keeps time and hands each element's
+keyframes and running transitions to the cascade (`set_effects`); the next
+`update` restyles those elements, and their children only when an inherited
+value moved. `Updated::moving` says which elements changed what they animate
+or transition. Without playback, an element gets the keyframes its animations
+rest at (`Animation::resting_progress`) and transitions jump to their end.
+`grid-template`, `clip-path`, gradients and other values with nothing between
+them switch halfway.
 
 **Parsed but not painted:** `filter`, `backdrop-filter` and `clip-path`
 shapes. **Accepted, whatever the value:** `will-change` and `contain`.

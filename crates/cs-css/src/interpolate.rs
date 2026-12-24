@@ -604,16 +604,16 @@ pub fn interpolate(
                 (x, y) => step(x, y, t),
             }
         }
-        P::OutlineColor => {
-            out.outline_color = ccolor(a.outline_color, ca, b.outline_color, cb, t)
-        }
+        P::OutlineColor => out.outline_color = ccolor(a.outline_color, ca, b.outline_color, cb, t),
         P::OutlineWidth => out.outline_width = positive(a.outline_width, b.outline_width),
         P::OutlineOffset => out.outline_offset = num(a.outline_offset, b.outline_offset),
         P::TextDecorationColor => {
             let (x, y) = (a.text_decoration.color, b.text_decoration.color);
             out.text_decoration.color = ccolor(x, ca, y, cb, t)
         }
-        P::Transform => set!(transform.list, |x: &Vec<TfOp>, y: &Vec<TfOp>| transforms(x, y, t)),
+        P::Transform => set!(transform.list, |x: &Vec<TfOp>, y: &Vec<TfOp>| transforms(
+            x, y, t
+        )),
         P::TransformOrigin => set!(transform.origin, |x, y| pair(x, y, t)),
         P::Translate => {
             let zero = (Lp::ZERO, Lp::ZERO);
@@ -623,8 +623,8 @@ pub fn interpolate(
         }
         P::Rotate => {
             let (x, y) = (a.transform.rotate, b.transform.rotate);
-            out.transform.rotate = (x.is_some() || y.is_some())
-                .then(|| num(x.unwrap_or(0.0), y.unwrap_or(0.0)));
+            out.transform.rotate =
+                (x.is_some() || y.is_some()).then(|| num(x.unwrap_or(0.0), y.unwrap_or(0.0)));
         }
         P::Scale => {
             let (x, y) = (a.transform.scale, b.transform.scale);
@@ -799,8 +799,7 @@ pub fn differs(a: &ComputedStyle, b: &ComputedStyle, prop: Prop) -> bool {
         P::BorderColor(i) => a.border_color[i as usize] != b.border_color[i as usize],
         P::BorderRadius(i) => {
             let i = i as usize;
-            a.border_radius[i] != b.border_radius[i]
-                || a.border_radius_y[i] != b.border_radius_y[i]
+            a.border_radius[i] != b.border_radius[i] || a.border_radius_y[i] != b.border_radius_y[i]
         }
         P::FontSize => a.font_size != b.font_size,
         P::FontWeight => a.font_weight != b.font_weight,

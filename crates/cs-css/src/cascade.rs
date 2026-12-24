@@ -1173,8 +1173,11 @@ impl Cascade {
                     let changed = !same(old.as_ref(), Some(&new.own));
                     let around = !same(map.before.get(&el), new.before.as_ref())
                         || !same(map.after.get(&el), new.after.as_ref());
-                    let moves = |target: Target, old: Option<&Arc<ComputedStyle>>, new: Option<&Arc<ComputedStyle>>| {
-                        let has = |s: Option<&Arc<ComputedStyle>>| s.is_some_and(|s| s.motion.is_some());
+                    let moves = |target: Target,
+                                 old: Option<&Arc<ComputedStyle>>,
+                                 new: Option<&Arc<ComputedStyle>>| {
+                        let has =
+                            |s: Option<&Arc<ComputedStyle>>| s.is_some_and(|s| s.motion.is_some());
                         (!same(old, new) && (has(old) || has(new)))
                             || self.play.targets.contains_key(&target)
                     };
@@ -1182,7 +1185,11 @@ impl Cascade {
                         moving.push(((el, None), old.clone()));
                     }
                     for (which, was, now) in [
-                        (PseudoElement::Before, map.before.get(&el), new.before.as_ref()),
+                        (
+                            PseudoElement::Before,
+                            map.before.get(&el),
+                            new.before.as_ref(),
+                        ),
                         (PseudoElement::After, map.after.get(&el), new.after.as_ref()),
                     ] {
                         if moves((el, Some(which)), was, now) {
@@ -1522,9 +1529,7 @@ impl Cascade {
             hits
         };
         let play = &self.play;
-        let effects = |which| {
-            play.on.then(|| play.effects.get(&(el, which)))
-        };
+        let effects = |which| play.on.then(|| play.effects.get(&(el, which)));
         let mut targets = Vec::new();
         let (mut style, target) =
             compiled.style_from(hits_of(None, None), parent, &units, effects(None));

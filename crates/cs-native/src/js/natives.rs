@@ -2628,6 +2628,7 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
     }
     super::canvas::install(vm, o);
     super::media::install(vm, o);
+    super::motion::install(vm, o);
     super::frames::install(vm, o);
     super::lists::install(vm, o);
     super::ranges::install(vm, o);

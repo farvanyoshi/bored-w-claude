@@ -176,9 +176,13 @@ pub(super) struct Playback {
 impl Playback {
     pub(super) fn has(&self, n: NodeId) -> bool {
         !self.effects.is_empty()
-            && [None, Some(PseudoElement::Before), Some(PseudoElement::After)]
-                .iter()
-                .any(|p| self.effects.contains_key(&(n, *p)))
+            && [
+                None,
+                Some(PseudoElement::Before),
+                Some(PseudoElement::After),
+            ]
+            .iter()
+            .any(|p| self.effects.contains_key(&(n, *p)))
     }
 }
 
@@ -279,7 +283,10 @@ impl Compiled {
             return;
         }
         let p = s.progress;
-        fn with<'a>(hits: &[Hit<'a>], decls: impl Iterator<Item = &'a Declaration>) -> Vec<Hit<'a>> {
+        fn with<'a>(
+            hits: &[Hit<'a>],
+            decls: impl Iterator<Item = &'a Declaration>,
+        ) -> Vec<Hit<'a>> {
             let at = hits.partition_point(|h| h.rank <= rank::ANIMATION);
             let mut all = hits.to_vec();
             all.splice(
@@ -310,14 +317,15 @@ impl Compiled {
             }
             for name in names {
                 let sets = |f: &&Keyframe| f.decls.iter().any(|d| d.name == name);
-                let lo = frames.iter().filter(sets).filter(|f| f.offset <= p).last();
+                let lo = frames.iter().filter(sets).rfind(|f| f.offset <= p);
                 let hi = frames.iter().filter(sets).find(|f| f.offset > p);
-                let (off0, off1) = (
-                    lo.map_or(0.0, |f| f.offset),
-                    hi.map_or(1.0, |f| f.offset),
-                );
+                let (off0, off1) = (lo.map_or(0.0, |f| f.offset), hi.map_or(1.0, |f| f.offset));
                 let near_end = off1 <= off0 || (p - off0) / (off1 - off0) >= 0.5;
-                let from = if near_end { hi.or(lo.filter(|_| off1 <= off0)) } else { lo };
+                let from = if near_end {
+                    hi.or(lo.filter(|_| off1 <= off0))
+                } else {
+                    lo
+                };
                 if let Some(f) = from {
                     chosen.extend(f.decls.iter().filter(|d| d.name == name));
                 }
@@ -338,13 +346,16 @@ impl Compiled {
             let has = |i: &usize| frames[*i].props.contains(&prop);
             let lo = (0..frames.len())
                 .filter(has)
-                .filter(|&i| frames[i].offset <= p && frames[i].offset < 1.0)
-                .last()
-                .or_else(|| (0..frames.len()).filter(has).find(|&i| frames[i].offset == 0.0));
+                .rfind(|&i| frames[i].offset <= p && frames[i].offset < 1.0)
+                .or_else(|| {
+                    (0..frames.len())
+                        .filter(has)
+                        .find(|&i| frames[i].offset == 0.0)
+                });
             let off0 = lo.map_or(0.0, |i| frames[i].offset);
-            let hi = (0..frames.len())
-                .filter(has)
-                .find(|&i| frames[i].offset > off0 && (frames[i].offset > p || frames[i].offset == 1.0));
+            let hi = (0..frames.len()).filter(has).find(|&i| {
+                frames[i].offset > off0 && (frames[i].offset > p || frames[i].offset == 1.0)
+            });
             let off1 = hi.map_or(1.0, |i| frames[i].offset);
             for i in [lo, hi].into_iter().flatten() {
                 if values[i].is_none() {

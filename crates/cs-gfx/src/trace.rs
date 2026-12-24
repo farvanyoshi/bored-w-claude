@@ -20,7 +20,7 @@ pub struct Key(u64);
 impl Key {
     #[inline]
     pub fn n(&mut self, v: u64) -> &mut Key {
-        let m = (self.0 ^ v) as u128 * 0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835;
+        let m = ((self.0 ^ v) as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835);
         self.0 = (m as u64 ^ (m >> 64) as u64)
             .rotate_left(23)
             .wrapping_add(v);
