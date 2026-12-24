@@ -1093,7 +1093,7 @@
   for (const g of GROUPS) for (const l of SHORT[g].longs) GROUPS_OF.set(l, [...(GROUPS_OF.get(l) || []), g]);
   // the shorthands that setting one replaces: itself and those within it
   // (they stand in a declaration list when they can't be expanded)
-  const WITHIN = new Map(GROUPS.map((g) => [g, GROUPS.filter((h) => SHORT[h].longs.every((l) => SHORT[g].longs.includes(l)))]));
+  const within = (g) => (SHORT[g].within ??= GROUPS.filter((h) => SHORT[h].longs.every((l) => SHORT[g].longs.includes(l))));
   const WIDE = /^(inherit|initial|unset|revert|revert-layer)$/i;
   const isWide = (v) => v.length > 4 && WIDE.test(v);
   const BSTYLE = /^(none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset)$/i;
@@ -1242,7 +1242,7 @@
     // the same again: only observers can tell
     if (old && old.value === v && old.important === important && s.written && s.text) return void N.setAttr(s.el, "style", s.text);
     if (v === "") {
-      if (SHORT[p]) for (const l of [...SHORT[p].longs, ...WITHIN.get(p)]) L.delete(l);
+      if (SHORT[p]) for (const l of [...SHORT[p].longs, ...within(p)]) L.delete(l);
       L.delete(p);
     }
     // an unknown property, or an invalid value, is ignored and the valid
@@ -1252,12 +1252,12 @@
     else {
       const e = expand(p, v);
       if (e) {
-        for (const g of WITHIN.get(p)) L.delete(g);
+        for (const g of within(p)) L.delete(g);
         for (const [l, x] of e) L.set(l, { value: x, important });
       } else {
         // a shorthand that can't be expanded (var(), a slash) replaces
         // the longhands it covers
-        if (SHORT[p]) for (const l of [...SHORT[p].longs, ...WITHIN.get(p)]) L.delete(l);
+        if (SHORT[p]) for (const l of [...SHORT[p].longs, ...within(p)]) L.delete(l);
         const more = simple && s.written && !SHORT[p] && !L.has(p);
         L.set(p, { value: v, important });
         // one more at the end of what was written here before
