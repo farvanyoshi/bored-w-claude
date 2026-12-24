@@ -370,7 +370,10 @@ impl Painter<'_, '_> {
         filter::apply(&mut layer.frame, &filters, Edge::Transparent);
         let mut mask = shape.map(|g| g.mask(layer.rect));
         if let Some(image) = gradient {
-            let alpha = self.gradient_mask(image, border, box_radii, layer.rect);
+            let alpha = match &**image {
+                BgImage::Url(url) => self.image_mask(f, url, st, border, box_radii, layer.rect),
+                _ => self.gradient_mask(image, border, box_radii, layer.rect),
+            };
             mask = Some(match mask {
                 Some(m) => m.intersect(&alpha),
                 None => alpha,
@@ -417,6 +420,74 @@ impl Painter<'_, '_> {
             cover = cover.intersect(&g.mask(snap.rect));
         }
         self.canvas.replace_with(&snap, opacity, &cover);
+    }
+
+    /// The alpha of an image `mask-image`, tiled over the border box. An
+    /// image that has not arrived (or never does) hides the element.
+    fn image_mask(
+        &mut self,
+        f: &Fragment,
+        url: &str,
+        st: St,
+        border: RectF,
+        (rx, ry): ([f32; 4], [f32; 4]),
+        area: IRect,
+    ) -> Mask {
+        let area = area.intersect(&border.round_out());
+        let empty = Mask {
+            rect: IRect::new(area.x, area.y, 0, 0),
+            cov: Vec::new(),
+        };
+        let Some(img) = (self.o.backgrounds)(url) else {
+            return empty;
+        };
+        let Some(mut l) = Layer::new(area) else {
+            return empty;
+        };
+        let geometry = f.style.mask_geometry.as_deref().cloned();
+        let geometry = geometry.unwrap_or_default();
+        let tiling = Tiling {
+            origin: BgBox::Border,
+            clip: BgBox::Border,
+            position: &geometry.position,
+            size: &geometry.size,
+            repeat: geometry.repeat,
+        };
+        let s = self.o.scale;
+        let off = (
+            self.off.0 - area.x as f32 / s,
+            self.off.1 - area.y as f32 / s,
+        );
+        let mut p = Painter {
+            canvas: l.canvas(),
+            o: self.o,
+            bg_node: self.bg_node,
+            canvas_bg: self.canvas_bg,
+            metrics: std::mem::take(&mut self.metrics),
+            fw: area.w as f32,
+            fh: area.h as f32,
+            off,
+            outlines: Vec::new(),
+            text: None,
+            root: self.root,
+            blends: self.blends,
+            budget: self.budget,
+            depth: self.depth + 1,
+        };
+        let r = RectF::new(
+            border.x - area.x as f32,
+            border.y - area.y as f32,
+            border.w,
+            border.h,
+        );
+        let st = St {
+            fixed: st.fixed,
+            alpha: 1.0,
+        };
+        p.tile_image(f, &img, st, (r, rx, ry), &tiling);
+        self.metrics = std::mem::take(&mut p.metrics);
+        drop(p);
+        l.to_mask(|p| p[3])
     }
 
     /// The alpha of a gradient `mask-image` laid over the border box.
