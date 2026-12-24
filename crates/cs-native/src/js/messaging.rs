@@ -299,12 +299,18 @@ pub(crate) fn n_port_close(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Undefined)
 }
 
-/// The key of channel `name` for this page's origin.
+/// The key of channel `name` for this page's origin. (Private tabs have
+/// storage of their own, and channels of their own with it.)
 fn broadcast_key(vm: &mut Vm, name: &Value) -> Result<String, Value> {
     let name = vm.to_string(name)?.to_rust();
-    let page = host(vm).page.as_ref().map(|p| &p.origin);
+    let st = host(vm);
+    let apart = st
+        .env
+        .as_ref()
+        .map_or(0, |e| Arc::as_ptr(&e.storage) as usize);
+    let page = st.page.as_ref().map(|p| &p.origin);
     match page.and_then(Origin::storage_key) {
-        Some(o) if !o.starts_with("file:") => Ok(format!("{o} {name}")),
+        Some(o) if !o.starts_with("file:") => Ok(format!("{apart:x} {o} {name}")),
         // an opaque origin is alone with itself
         _ => Ok(format!(
             "null {:p} {name}",

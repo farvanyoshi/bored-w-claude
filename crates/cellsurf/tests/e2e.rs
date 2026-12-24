@@ -40,6 +40,8 @@ enum Profile {
 mod dialogs;
 #[path = "e2e/media.rs"]
 mod media;
+#[path = "e2e/sessions.rs"]
+mod sessions;
 
 struct Term {
     master: std::fs::File,

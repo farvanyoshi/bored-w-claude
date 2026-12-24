@@ -158,8 +158,11 @@ fn main() {
     // Interactive browsing. Chromium and its subprocesses write diagnostics
     // to stdout/stderr; send those to a log file so they can never draw over
     // the screen (our UI talks to /dev/tty directly).
-    let log = paths::data_dir().join("cellsurf.log");
-    let real_stderr = paths::redirect_stdio(&log);
+    let real_stderr = if args.private {
+        paths::redirect_nowhere()
+    } else {
+        paths::redirect_stdio(&paths::data_dir().join("cellsurf.log"))
+    };
     let config = shell::store::Config::load();
     let mut args = args;
     if args.engine.is_none() {
@@ -212,8 +215,11 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let search = config.get("search").unwrap_or("duckduckgo");
     let opts = shell::ShellOptions {
-        start_url: args.url.as_deref().map(args::fixup_url),
+        start_url: args.url.as_deref().map(|u| args::fixup_url_with(u, search)),
+        session_dir: (!args.temp_profile).then(paths::data_dir),
+        private: args.private,
         fps: args.fps,
         zoom: args
             .zoom
@@ -286,10 +292,16 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
                     && std::env::var_os("WAYLAND_DISPLAY").is_none()
             });
             let profile = paths::cef_profile(args.profile.as_deref(), args.temp_profile)?;
+            // (it names addresses)
+            let log_file = if args.private {
+                profile.join("cef.log")
+            } else {
+                paths::data_dir().join("cef.log")
+            };
             let opts = cs_cef::CefOptions {
                 chromium_dir: chromium::ready(!args.no_sandbox)?,
                 profile_dir: profile,
-                log_file: paths::data_dir().join("cef.log"),
+                log_file,
                 fps: args.fps,
                 headless,
                 sandbox: !args.no_sandbox,

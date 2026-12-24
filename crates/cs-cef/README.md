@@ -7,7 +7,7 @@ buffer with dirty rectangles, and we copy those into the tab's RGBA
 
 | File | Contents |
 |---|---|
-| `src/engine.rs` | `CefEngine`: initialization, the external message pump (scheduled by CEF, driven from the shell's poll loop), tab creation, shutdown |
+| `src/engine.rs` | `CefEngine`: initialization, the external message pump (scheduled by CEF, driven from the shell's poll loop), tab creation, the in-memory request context that private tabs share, shutdown |
 | `src/install.rs` | the first-use download: byte ranges, SHA-256, unpacking, removal of old versions; the pinned CEF build and how to update it |
 | `src/loader.rs` | opens the library at run time and fills in the C functions the `cef` crate calls |
 | `src/system.rs` | the Linux packages Chromium needs, per distribution |
