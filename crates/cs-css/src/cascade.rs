@@ -1052,7 +1052,6 @@ impl Cascade {
         changes: &Changes,
     ) -> Result<Updated, &'static str> {
         let compiled = match &self.compiled {
-            Some((_, r)) if r.style_queries => return Err("@container style() rules"),
             Some((c, r)) if c == ctx && doc.quirks == self.quirks => r,
             _ => return Err("other rules"),
         };
@@ -1061,6 +1060,7 @@ impl Cascade {
             return Err("time to forget old styles");
         }
         crate::selector::reset_has_budget();
+        let style_queries = compiled.style_queries;
         let stale = compiled.features.stale(doc, changes, state)?;
         let root = doc.document_element().ok_or("no root")?;
         map.get(root).ok_or("no styles")?;
@@ -1097,7 +1097,7 @@ impl Cascade {
         while let Some(v) = stack.pop() {
             let el = v.el;
             let Some(e) = doc.element(el) else { continue };
-            let deep = v.deep || stale.deep.contains(&el);
+            let mut deep = v.deep || stale.deep.contains(&el);
             let old = map.get(el).cloned();
             let (style, changed) = match old {
                 Some(s) if !(deep || v.own || stale.own.contains(&el)) => (s, false),
@@ -1134,6 +1134,10 @@ impl Cascade {
                         put(&mut map.before, el, new.before);
                         put(&mut map.after, el, new.after);
                     }
+                    // `@container style()` rules for what is inside look at
+                    // these
+                    let custom = |s: &Arc<ComputedStyle>| s.custom != new.own.custom;
+                    deep |= style_queries && old.as_ref().is_some_and(custom);
                     if changed {
                         let shown = |s: &ComputedStyle| s.display != Display::None;
                         if old.as_deref().is_some_and(shown) || shown(&new.own) {

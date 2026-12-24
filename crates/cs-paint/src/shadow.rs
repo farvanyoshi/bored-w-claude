@@ -1,5 +1,9 @@
 //! `box-shadow`, `text-shadow` and `outline`.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
 use super::{col, Painter, St};
 use cs_api::Rect as IRect;
 use cs_css::style::{BorderStyle as CssBorder, BoxShadow};
@@ -50,6 +54,60 @@ fn shifted(r: RectF, dx: i32, dy: i32) -> RectF {
     RectF::new(r.x - dx as f32, r.y - dy as f32, r.w, r.h)
 }
 
+/// An outer shadow, in the coordinates of its mask.
+#[derive(Clone, PartialEq)]
+struct Shape {
+    w: usize,
+    h: usize,
+    shadow: RectF,
+    shadow_radii: Radii,
+    hole: RectF,
+    hole_radii: Radii,
+    sigma: f32,
+}
+
+/// How much [`Shape::mask`] keeps.
+const KEPT_MASKS: usize = 64;
+const KEPT_BYTES: usize = 4 << 20;
+
+impl Shape {
+    /// The coverage of the shadow. The boxes of a page often look alike, and
+    /// it is painted again and again, so the last few masks are kept.
+    fn mask(&self) -> Rc<[u8]> {
+        thread_local!(static KEPT: RefCell<VecDeque<(Shape, Rc<[u8]>)>> = RefCell::default());
+        KEPT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            if let Some((_, m)) = kept.iter().find(|(s, _)| s == self) {
+                return m.clone();
+            }
+            let m: Rc<[u8]> = self.draw().into();
+            kept.push_back((self.clone(), m.clone()));
+            while kept.len() > KEPT_MASKS
+                || kept.iter().map(|(_, m)| m.len()).sum::<usize>() > KEPT_BYTES
+            {
+                kept.pop_front();
+            }
+            m
+        })
+    }
+
+    fn draw(&self) -> Vec<u8> {
+        let (w, h) = (self.w, self.h);
+        let mut m = shape_mask(w, h, |cv| {
+            cv.fill_rounded_rect_xy(self.shadow, self.shadow_radii.0, self.shadow_radii.1, WHITE)
+        });
+        blur_mask(&mut m, w, h, self.sigma);
+        // the box itself is cut out
+        let hole = shape_mask(w, h, |cv| {
+            cv.fill_rounded_rect_xy(self.hole, self.hole_radii.0, self.hole_radii.1, WHITE)
+        });
+        for (v, k) in m.iter_mut().zip(&hole) {
+            *v = (*v as u32 * (255 - *k as u32) / 255) as u8;
+        }
+        m
+    }
+}
+
 impl Painter<'_, '_> {
     /// The mask area for painting `area` (device px) under a blur of
     /// deviation `sigma`: the part on screen, grown by the blur's reach.
@@ -81,21 +139,16 @@ impl Painter<'_, '_> {
                 continue;
             };
             let (w, h) = (a.w as usize, a.h as usize);
-            let mut m = shape_mask(w, h, |cv| {
-                cv.fill_rounded_rect_xy(shifted(sr, a.x, a.y), srx, sry, WHITE)
-            });
-            if m.is_empty() {
-                continue;
-            }
-            blur_mask(&mut m, w, h, sigma);
-            // the box itself is cut out
-            let hole = shape_mask(w, h, |cv| {
-                cv.fill_rounded_rect_xy(shifted(r, a.x, a.y), radii.0, radii.1, WHITE)
-            });
-            for (v, k) in m.iter_mut().zip(&hole) {
-                *v = (*v as u32 * (255 - *k as u32) / 255) as u8;
-            }
-            self.canvas.fill_mask(a.x, a.y, w, h, &m, c);
+            let shape = Shape {
+                w,
+                h,
+                shadow: shifted(sr, a.x, a.y),
+                shadow_radii: (srx, sry),
+                hole: shifted(r, a.x, a.y),
+                hole_radii: radii,
+                sigma,
+            };
+            self.canvas.fill_mask(a.x, a.y, w, h, &shape.mask(), c);
         }
     }
 
