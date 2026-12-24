@@ -933,9 +933,9 @@
     constructor() { illegal(); }
     get value() { return N.attr(this[I].el, this[I].attr) || ""; }
     set value(v) { N.setAttr(this[I].el, this[I].attr, String(v)); }
-    get length() { return toks(this).length; }
-    item(i) { return toks(this)[i >>> 0] || null; }
-    contains(t) { return toks(this).includes(String(t)); }
+    get length() { return parsed(this).length; }
+    item(i) { return parsed(this)[i >>> 0] || null; }
+    contains(t) { return parsed(this).includes(String(t)); }
     add(...ts) {
       const l = toks(this);
       for (const t of ts) if (!l.includes(check(t))) l.push(String(t));
@@ -972,19 +972,27 @@
       return true;
     }
     supports() { return true; }
-    forEach(cb, thisArg) { toks(this).forEach((t, i) => cb.call(thisArg, t, i, this)); }
+    forEach(cb, thisArg) { parsed(this).forEach((t, i) => cb.call(thisArg, t, i, this)); }
     entries() { return toks(this).entries(); }
     keys() { return toks(this).keys(); }
     values() { return toks(this).values(); }
     [Symbol.iterator]() { return toks(this).values(); }
     toString() { return this.value; }
   }
-  const toks = (l) => {
-    const v = N.attr(l[I].el, l[I].attr) || "";
-    const out = [];
-    for (const t of v.split(/[ \t\n\f\r]+/)) if (t && !out.includes(t)) out.push(t);
-    return out;
+  // the tokens, split again only when the attribute has changed; not to be
+  // changed by the caller
+  const parsed = (l) => {
+    const st = l[I];
+    const v = N.attr(st.el, st.attr) || "";
+    if (v !== st.v) {
+      const out = [];
+      for (const t of v.split(/[ \t\n\f\r]+/)) if (t && !out.includes(t)) out.push(t);
+      st.v = v;
+      st.list = out;
+    }
+    return st.list;
   };
+  const toks = (l) => parsed(l).slice();
   const check = (t) => {
     t = String(t);
     if (t === "") throw domError("SyntaxError", "The token provided must not be empty.");
@@ -998,14 +1006,17 @@
     let l = cache[attr];
     if (!l) {
       l = Object.create(DOMTokenList.prototype);
-      hidden(l, I, { el, attr, n: 0 });
+      hidden(l, I, { el, attr, n: 0, v: null, list: null, indexed: null });
       cache[attr] = l;
     }
     // indexed snapshot (no Proxy for live indexes)
-    const t = toks(l);
-    for (let i = t.length; i < l[I].n; i++) delete l[i];
-    for (let i = 0; i < t.length; i++) Object.defineProperty(l, i, { value: t[i], configurable: true, enumerable: true });
-    l[I].n = t.length;
+    const t = parsed(l);
+    if (t !== l[I].indexed) {
+      for (let i = t.length; i < l[I].n; i++) delete l[i];
+      for (let i = 0; i < t.length; i++) Object.defineProperty(l, i, { value: t[i], configurable: true, enumerable: true });
+      l[I].n = t.length;
+      l[I].indexed = t;
+    }
     return l;
   }
 
@@ -2144,11 +2155,10 @@
     blur() {
       if (N.active() === this) focusElement(null);
     }
-    get inert() { return N.attr(this, "inert") !== null; }
     showPopover() {}
     hidePopover() {}
   }
-  reflect(HTMLElement.prototype, [["title"], ["lang"], ["dir"], ["accessKey", "accesskey"], ["hidden", "hidden", "bool"], ["draggable", "draggable", "bool"], ["spellcheck", "spellcheck", "bool"], ["translate", "translate", "bool"], ["autofocus", "autofocus", "bool"], ["nonce"], ["popover"], ["enterKeyHint", "enterkeyhint"], ["inputMode", "inputmode"]]);
+  reflect(HTMLElement.prototype, [["inert", "inert", "bool"], ["title"], ["lang"], ["dir"], ["accessKey", "accesskey"], ["hidden", "hidden", "bool"], ["draggable", "draggable", "bool"], ["spellcheck", "spellcheck", "bool"], ["translate", "translate", "bool"], ["autofocus", "autofocus", "bool"], ["nonce"], ["popover"], ["enterKeyHint", "enterkeyhint"], ["inputMode", "inputmode"]]);
   defineHandlers(HTMLElement.prototype, EVENT_NAMES);
 
   // ---- SVG DOM: matrices, points, rects, lengths (work package 4)
