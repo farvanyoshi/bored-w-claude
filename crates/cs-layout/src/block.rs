@@ -126,6 +126,26 @@ fn ratio_height(b: &LBox, cw: f32, pbh: f32, pbv: f32) -> Option<f32> {
     })
 }
 
+/// Whether a height that came from `aspect-ratio` gives way to content that
+/// doesn't fit: not when it is clipped or `min-height` says otherwise.
+pub(crate) fn ratio_grows(s: &ComputedStyle) -> bool {
+    s.aspect_ratio.is_some()
+        && s.height.is_auto()
+        && s.min_height.is_auto()
+        && s.overflow_y == Overflow::Visible
+}
+
+/// The height a flex or grid container of `content` height takes when it
+/// was given `ch`: content that outgrows an `aspect-ratio` makes it taller,
+/// rather than being aligned within the ratio's height.
+pub(crate) fn height_for(s: &ComputedStyle, ch: Option<f32>, content: f32) -> f32 {
+    match ch {
+        Some(h) if ratio_grows(s) => h.max(content),
+        Some(h) => h,
+        None => content,
+    }
+}
+
 /// `spec_width`, also for the sizing keywords.
 pub(crate) fn used_spec_width<'a>(
     ctx: &Ctx<'a>,
@@ -921,7 +941,7 @@ fn lay_out_box<'a>(
     let mb = m[2].unwrap_or(0.0);
     // (content that doesn't fit makes the box taller than its ratio, unless
     // it is clipped or `min-height` says otherwise)
-    let grows = ratio_h.is_some() && s.min_height.is_auto() && s.overflow_y == Overflow::Visible;
+    let grows = ratio_h.is_some() && ratio_grows(s);
     let mut ch = match definite_h.filter(|_| !grows) {
         Some(h) => h,
         None => {

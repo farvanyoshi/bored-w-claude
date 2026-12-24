@@ -1711,6 +1711,14 @@ fn size_rows(
         Mode::Layout,
         stretchy(s.align_content),
     );
+    let total = g.rows.iter().map(|t| t.base).sum::<f32>()
+        + gap
+            * g.rows
+                .iter()
+                .filter(|t| !t.collapsed)
+                .count()
+                .saturating_sub(1) as f32;
+    let ch = ch.map(|_| crate::block::height_for(s, ch, total));
     Some(positions(&g.rows, gap, ch, s.align_content))
 }
 
@@ -1777,7 +1785,7 @@ fn place_down<'a>(
         out.children.push(f);
         out.empty = false;
     }
-    out.height = ch.unwrap_or(rows_total);
+    out.height = crate::block::height_for(&b.style, ch, rows_total);
     out.first_baseline = first_baseline.map(|v| v.2);
     out.last_baseline = out.first_baseline;
     out

@@ -1674,3 +1674,18 @@ fn aspect_ratio_sizes_boxes_that_are_not_replaced() {
         assert!(near(b.w, w) && near(b.h, h), "{id}: {}x{}", b.w, b.h);
     }
 }
+
+#[test]
+fn content_taller_than_an_aspect_ratio_is_not_aligned_within_it() {
+    let (d, r) = lay(
+        "<!doctype html><body style='margin:0'>\
+         <div style='display:grid;width:100px;max-width:50px;aspect-ratio:2;align-content:center'><div id=grid style='height:100px'></div></div>\
+         <div style='display:flex;width:40px;aspect-ratio:2;align-items:center'><div id=row style='height:100px;width:10px'></div></div>\
+         <div style='display:flex;flex-direction:column;width:40px;aspect-ratio:2;justify-content:center'><div id=column style='height:100px'></div></div>",
+        800.0,
+    );
+    for (id, y) in [("grid", 0.0), ("row", 100.0), ("column", 200.0)] {
+        let b = frag(&d, &r, id).rect;
+        assert!(near(b.y, y), "{id}: {}", b.y);
+    }
+}
