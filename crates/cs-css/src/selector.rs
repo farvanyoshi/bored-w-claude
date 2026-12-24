@@ -728,6 +728,20 @@ fn has_match(
     }
 }
 
+/// Does one of the arguments of a `:has()` of `el` match? `None`: finding out
+/// takes too long.
+pub(crate) fn has_any(
+    list: &[(Combinator, Selector)],
+    doc: &Document,
+    el: NodeId,
+    st: &ElementState,
+) -> Option<bool> {
+    let found = list
+        .iter()
+        .any(|(lead, s)| has_match(*lead, s, doc, el, st));
+    (HAS_LEFT.with(|b| b.get()) > 0).then_some(found)
+}
+
 pub fn matches_any(list: &[Selector], doc: &Document, el: NodeId, st: &ElementState) -> bool {
     list.iter().any(|s| matches(s, doc, el, st))
 }
