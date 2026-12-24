@@ -118,6 +118,36 @@ struct State {
     /// The largest answer `heard` gave: a device may revise its delay, but
     /// time must not go back.
     heard: u64,
+    taps: Vec<Weak<Mutex<VecDeque<f32>>>>,
+}
+
+/// Seconds of sound a [`Tap`] keeps for who doesn't come to take it.
+const TAP_SECONDS: usize = 4;
+
+/// Gets a copy of the sound of a voice while it is played, before the
+/// volume, for a recording.
+#[derive(Clone, Default)]
+pub struct Tap(Arc<Mutex<VecDeque<f32>>>);
+
+impl Tap {
+    /// The stereo samples since the last time.
+    pub fn take(&self) -> Vec<f32> {
+        lock(&self.0).drain(..).collect()
+    }
+
+    /// Is there another clone?
+    pub fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
+    fn put(&self, pcm: impl Iterator<Item = f32>) {
+        let mut q = lock(&self.0);
+        q.extend(pcm);
+        let over = q
+            .len()
+            .saturating_sub(TAP_SECONDS * RATE as usize * CHANNELS);
+        q.drain(..over);
+    }
 }
 
 /// One source of sound.
@@ -168,6 +198,12 @@ impl Voice {
         };
     }
 
+    /// Copy what is played from now on to `tap`, as long as somebody
+    /// has that.
+    pub fn add_tap(&self, tap: &Tap) {
+        lock(&self.state).taps.push(Arc::downgrade(&tap.0));
+    }
+
     /// Forget what is queued and start counting again.
     pub fn clear(&self) {
         let mut s = lock(&self.state);
@@ -207,6 +243,12 @@ impl Shared {
                 any = true;
                 let n = s.queue.len().min(out.len());
                 let volume = s.volume;
+                let s = &mut *s;
+                s.taps.retain(|t| {
+                    let tap = t.upgrade().map(Tap);
+                    tap.map(|t| t.put(s.queue.iter().take(n).copied()))
+                        .is_some()
+                });
                 for (o, v) in out.iter_mut().zip(s.queue.drain(..n)) {
                     *o += v * volume;
                 }
@@ -304,6 +346,7 @@ impl Mixer {
             taken: 0,
             mark: None,
             heard: 0,
+            taps: Vec::new(),
         }));
         lock(&self.shared.voices).push(Arc::downgrade(&state));
         Voice {

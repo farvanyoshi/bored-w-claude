@@ -19,7 +19,9 @@
 
 **Styling again** (`Cascade::update`, `src/invalidate.rs`): from the
 document's list of changes and the names the sheets' selectors use, only the
-elements a change can reach are styled. A random test compares it with a
+elements a change can reach are styled. A change that a `:has()` looks for
+asks it again of the elements around, and the answers of those that reach
+further than their element are remembered. A random test compares it with a
 full pass. It returns `None` where a full pass is needed (container queries,
 `rem` after a root font change, conditional sheets).
 

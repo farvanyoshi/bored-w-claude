@@ -7,14 +7,30 @@ use cs_dom::{Change, Changes, Document, ElementData, NodeId, ROOT};
 
 use crate::cascade::name_hash;
 use crate::direction;
-use crate::selector::{match_compound, Combinator, Compound, ElementState, PseudoClass, Selector};
+use crate::selector::{
+    has_any, match_compound, Combinator, Compound, ElementState, PseudoClass, Selector,
+};
 
 /// How far a change of an element reaches beyond the element itself.
 const DESCENDANTS: u8 = 1;
 /// The following siblings and what is in them.
 const SIBLINGS: u8 = 2;
-/// Anything: the element is in the argument of a `:has()`.
-const ALL: u8 = 4;
+/// To the elements with a `:has()` that looks for the element.
+const HAS: u8 = 4;
+
+/// Most answers of `:has()` that are remembered.
+const MAX_KNOWN: usize = 256;
+
+/// A compound with a `:has()`.
+struct HasAt {
+    /// Without its pseudo-classes.
+    compound: Compound,
+    list: Vec<(Combinator, Selector)>,
+    /// How far a change of the answer reaches.
+    reach: u8,
+    /// It looks at the following siblings: `:has(+ p)`.
+    siblings: bool,
+}
 
 /// The parts of the rules' selectors that matter to elements other than the
 /// one that has them.
@@ -32,6 +48,13 @@ pub(crate) struct Features {
     has: HashSet<u32>,
     /// A `:has()` looks for something that `has` can't tell.
     has_any: bool,
+    /// What a `:has()` sees can be outside of its element (and the
+    /// siblings): `:has(:not(.a .b))`.
+    has_far: bool,
+    has_at: Vec<HasAt>,
+    /// The answers that the styles are made with, by element and place in
+    /// `has_at`, of some whose change reaches beyond the element.
+    known: HashMap<(NodeId, usize), bool>,
 }
 
 impl Features {
@@ -52,10 +75,10 @@ impl Features {
             self.compound(c, reach);
             // the element that a nested selector is about is up to the
             // compound around it
-            let seen = nested && i == 0 && reach & ALL == 0;
+            let seen = nested && i == 0 && reach & HAS == 0;
             if !seen && (by_sibling || depends_on_place(c)) {
                 self.places = true;
-                if reach & ALL != 0 {
+                if reach & HAS != 0 {
                     self.has_any = true;
                 } else if nested || reach & DESCENDANTS != 0 {
                     let c = Compound {
@@ -71,7 +94,7 @@ impl Features {
                     }
                 }
             }
-            reach = reach & ALL
+            reach = reach & HAS
                 | if is_sibling(*left) {
                     SIBLINGS
                 } else {
@@ -93,18 +116,30 @@ impl Features {
         for p in &c.pseudos {
             let attrs: &[&str] = match p {
                 PseudoClass::Not(l) | PseudoClass::Is(l) | PseudoClass::Where(l) => {
+                    self.has_far |= reach & HAS != 0 && l.iter().any(|s| s.parts.len() > 1);
                     l.iter().for_each(|s| self.selector(s, reach, true));
                     &[]
                 }
                 PseudoClass::NthChild(_, _, Some(l)) | PseudoClass::NthLastChild(_, _, Some(l)) => {
                     // counts siblings on either side
+                    self.has_far |= reach & HAS != 0;
                     l.iter()
                         .for_each(|s| self.selector(s, reach | SIBLINGS, true));
                     &[]
                 }
                 PseudoClass::Has(l) => {
+                    self.has_far |= reach & HAS != 0;
+                    self.has_at.push(HasAt {
+                        compound: Compound {
+                            pseudos: Vec::new(),
+                            ..c.clone()
+                        },
+                        list: l.clone(),
+                        reach,
+                        siblings: l.iter().any(|(lead, _)| is_sibling(*lead)),
+                    });
                     for (lead, s) in l {
-                        self.selector(s, ALL, true);
+                        self.selector(s, HAS, true);
                         self.has_any |= is_sibling(*lead);
                         match main_name(s.key()) {
                             Some(h) => {
@@ -113,6 +148,10 @@ impl Features {
                             None => self.has_any = true,
                         }
                     }
+                    &[]
+                }
+                PseudoClass::Scope | PseudoClass::Lang(_) if reach & HAS != 0 => {
+                    self.has_far = true;
                     &[]
                 }
                 PseudoClass::Empty => {
@@ -168,7 +207,7 @@ impl Features {
 
     /// The elements whose styles `changes` can change. `Err`: any, and why.
     pub fn stale(
-        &self,
+        &mut self,
         doc: &Document,
         changes: &Changes,
         state: &ElementState,
@@ -178,6 +217,7 @@ impl Features {
         }
         let mut out = Stale::default();
         let mut parents = HashSet::new();
+        self.forget_moved(doc, changes);
         let mut from = None;
         for c in &changes.list {
             // the text that says which way an element runs
@@ -239,9 +279,7 @@ impl Features {
                             .filter_map(|n| doc.element(n))
                             .any(|e| self.sought(e))
                     };
-                    if self.has_any || (!self.has.is_empty() && sought()) {
-                        return Err(":has() and new elements");
-                    }
+                    out.sought |= self.has_any || (!self.has.is_empty() && sought());
                     out.moved.push(*child);
                     if connected(doc, *child) {
                         out.deep.insert(*child);
@@ -265,6 +303,9 @@ impl Features {
                 }
             }
         }
+        if out.sought {
+            self.ask_again(doc, changes, state, &mut out)?;
+        }
         for n in out.own.iter().chain(&out.deep) {
             for a in doc.ancestors(*n) {
                 if !out.above.insert(a) {
@@ -273,6 +314,96 @@ impl Features {
             }
         }
         Ok(out)
+    }
+
+    /// Forget what is known of elements that came, went or moved.
+    fn forget_moved(&mut self, doc: &Document, changes: &Changes) {
+        if self.known.is_empty() {
+            return;
+        }
+        let moved: HashSet<NodeId> = changes
+            .list
+            .iter()
+            .filter_map(|c| match c {
+                Change::Child { child, .. } => Some(*child),
+                _ => None,
+            })
+            .collect();
+        if !moved.is_empty() {
+            let gone =
+                |n: NodeId| moved.contains(&n) || doc.ancestors(n).any(|a| moved.contains(&a));
+            self.known.retain(|(n, _), _| !gone(*n));
+        }
+    }
+
+    /// Mark what the `:has()`s that may have another answer now reach. Those
+    /// are of an ancestor of a change, or of a sibling before one.
+    fn ask_again(
+        &mut self,
+        doc: &Document,
+        changes: &Changes,
+        state: &ElementState,
+        out: &mut Stale,
+    ) -> Result<(), &'static str> {
+        if self.has_far {
+            return Err("a :has() that sees far");
+        }
+        // Where an element was is known only to the changes that moved it or
+        // what it was in, so each of them counts.
+        let mut around = HashSet::new();
+        for c in &changes.list {
+            let from = match c {
+                Change::Attr { node: n, .. } | Change::Defined(n) => doc.parent(*n),
+                Change::Text { parent, .. } => doc.parent(*parent),
+                Change::Child { parent, .. } => Some(*parent),
+            };
+            let Some(from) = from.filter(|n| connected(doc, *n)) else {
+                continue;
+            };
+            for a in std::iter::once(from).chain(doc.ancestors(from)) {
+                if !around.insert(a) {
+                    break;
+                }
+            }
+        }
+        let Features { has_at, known, .. } = self;
+        for (i, h) in has_at.iter().enumerate() {
+            let mut ask = |n: NodeId| -> Result<(), &'static str> {
+                if !match_compound(&h.compound, doc, n, state) {
+                    return Ok(());
+                }
+                if h.reach != 0 {
+                    let now =
+                        has_any(&h.list, doc, n, state).ok_or("much to look at for :has()")?;
+                    let room = known.len() < MAX_KNOWN;
+                    let before = match known.get_mut(&(n, i)) {
+                        Some(k) => Some(std::mem::replace(k, now)),
+                        None if room => known.insert((n, i), now),
+                        None => None,
+                    };
+                    if before == Some(now) {
+                        return Ok(());
+                    }
+                }
+                out.mark(doc, n, h.reach)
+            };
+            for a in &around {
+                ask(*a)?;
+                if h.siblings {
+                    doc.element_children(*a).try_for_each(&mut ask)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every style was computed anew: with these answers.
+    pub fn refresh(&mut self, doc: &Document, state: &ElementState) {
+        let Features { has_at, known, .. } = self;
+        known.retain(|(n, i), k| {
+            let now = connected(doc, *n).then(|| has_any(&has_at[*i].list, doc, *n, state));
+            now.flatten().map(|now| *k = now).is_some()
+        });
     }
 }
 
@@ -287,14 +418,14 @@ pub(crate) struct Stale {
     pub above: HashSet<NodeId>,
     /// Elements that came, went or are elsewhere now.
     pub moved: Vec<NodeId>,
+    /// A `:has()` looks for something that changed.
+    sought: bool,
 }
 
 impl Stale {
     /// `n` changed, which reaches so far.
     fn mark(&mut self, doc: &Document, n: NodeId, reach: u8) -> Result<(), &'static str> {
-        if reach & ALL != 0 {
-            return Err(":has() and a changed attribute");
-        }
+        self.sought |= reach & HAS != 0;
         if !connected(doc, n) {
             return Ok(());
         }

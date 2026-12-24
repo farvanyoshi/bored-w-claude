@@ -154,6 +154,7 @@ dependencies = [
  "cs-api",
  "cs-cef",
  "cs-codec",
+ "cs-html",
  "cs-mem",
  "cs-native",
  "cs-term",
@@ -351,6 +352,7 @@ dependencies = [
  "cs-native",
  "cs-net",
  "cs-paint",
+ "cs-player",
  "cs-term",
  "kelp",
 ]
