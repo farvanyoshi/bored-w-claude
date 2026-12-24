@@ -416,7 +416,7 @@ impl Lay<'_, '_> {
         let kids: Vec<NodeId> = self
             .ctx
             .doc
-            .element_children(el)
+            .flat_element_children(el)
             .filter(|&c| {
                 self.ctx
                     .styles
@@ -498,7 +498,7 @@ impl Lay<'_, '_> {
     fn nonempty_children(&self, el: NodeId) -> usize {
         self.ctx
             .doc
-            .element_children(el)
+            .flat_element_children(el)
             .filter(|&c| {
                 self.ctx
                     .styles
@@ -609,7 +609,7 @@ impl Lay<'_, '_> {
         let kids: Vec<NodeId> = self
             .ctx
             .doc
-            .element_children(el)
+            .flat_element_children(el)
             .filter(|&c| {
                 self.ctx
                     .styles
@@ -675,7 +675,7 @@ impl Lay<'_, '_> {
         let rows_el: Vec<NodeId> = self
             .ctx
             .doc
-            .element_children(el)
+            .flat_element_children(el)
             .filter(|&c| {
                 self.ctx
                     .styles
@@ -848,7 +848,7 @@ impl Lay<'_, '_> {
         let kids: Vec<NodeId> = self
             .ctx
             .doc
-            .element_children(el)
+            .flat_element_children(el)
             .filter(|&c| {
                 self.ctx
                     .styles
@@ -925,7 +925,7 @@ impl Lay<'_, '_> {
         let kids: Vec<NodeId> = self
             .ctx
             .doc
-            .element_children(el)
+            .flat_element_children(el)
             .filter(|&c| {
                 self.ctx
                     .styles
@@ -1011,7 +1011,7 @@ impl Lay<'_, '_> {
         let kids: Vec<NodeId> = self
             .ctx
             .doc
-            .element_children(el)
+            .flat_element_children(el)
             .filter(|&c| {
                 self.ctx
                     .styles
@@ -1278,7 +1278,7 @@ fn gather_text(
     if depth > 32 {
         return;
     }
-    for c in doc.children(el) {
+    for c in doc.flat_children(el) {
         match &doc.node(c).data {
             NodeData::Text(t) => {
                 if first.is_none() {

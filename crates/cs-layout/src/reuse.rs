@@ -334,7 +334,7 @@ pub(crate) fn take_apart(
     for &n in changed {
         let mut at = Some(n);
         while let Some(n) = at.filter(|&n| stale.insert(n)) {
-            at = doc.parent(n);
+            at = doc.flat_parent(n);
         }
     }
     let mut parts = Store::default();

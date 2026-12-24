@@ -628,9 +628,7 @@ fn updates_match_a_full_pass() {
                     .collect();
                 let n = elements[rnd(elements.len())];
                 let to = elements[rnd(elements.len())];
-                let inside: Vec<NodeId> = doc
-                    .shadow_including_descendants(cs_dom::ROOT)
-                    .collect();
+                let inside: Vec<NodeId> = doc.shadow_including_descendants(cs_dom::ROOT).collect();
                 match rnd(if shadows { 17 } else { 12 }) {
                     12 => doc.set_attr(n, "slot", ["", "s", "t"][rnd(3)]),
                     13 => doc.set_attr(n, "name", ["", "s"][rnd(2)]),
@@ -638,11 +636,7 @@ fn updates_match_a_full_pass() {
                     15 => doc.set_attr(n, "exportparts", ["q", "q: r", "r: q", ""][rnd(4)]),
                     16 if inside.contains(&n) && doc.may_host_shadow(n) => {
                         if let Some(root) = doc.attach_shadow(n, Default::default()) {
-                            let slot = doc.create_element(
-                                "slot",
-                                cs_dom::Namespace::Html,
-                                vec![],
-                            );
+                            let slot = doc.create_element("slot", cs_dom::Namespace::Html, vec![]);
                             doc.append_child(root, slot);
                         }
                     }
@@ -750,7 +744,10 @@ fn shadow_trees_are_scoped() {
         :host(.on) { margin-top: 4px } :host(.off) { margin-top: 5px } \
         div { color: lime } ::slotted(p) { font-style: italic; color: blue } \
         #part { color: red }";
-    c.set_shadow_sheets(root, vec![Arc::new(ShadowSheet::new(shadow, &|u| u.into()))]);
+    c.set_shadow_sheets(
+        root,
+        vec![Arc::new(ShadowSheet::new(shadow, &|u| u.into()))],
+    );
     let m = c.compute(&doc, &ctx, &ElementState::default());
     let id = |id: &str| {
         let n = doc
