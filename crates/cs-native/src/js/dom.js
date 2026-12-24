@@ -600,7 +600,11 @@
     if (c && c.src === src) return c.fn;
     let fn = null;
     try {
-      fn = N.handler(src);
+      const scoped = N.handler(src);
+      // Names in the attribute are looked up on the element, its form and
+      // its document before the window.
+      const none = Object.create(null);
+      if (scoped) fn = scoped(node.ownerDocument || none, node.form || none, node);
     } catch (e) {
       reportError(e);
     }
@@ -1656,6 +1660,9 @@
   }
   define(Element.prototype, parentNodeMixin);
   define(Element.prototype, childNodeMixin);
+  // What `with` and event handler attributes don't take from an element.
+  const unscopable = (names) => ({ value: Object.fromEntries(names.map((n) => [n, true])), configurable: true });
+  Object.defineProperty(Element.prototype, Symbol.unscopables, unscopable(["after", "append", "before", "prepend", "remove", "replaceChildren", "replaceWith", "slot"]));
 
   // ---------------------------------------------------------- focus and activation
 
@@ -3129,6 +3136,7 @@
     }
   }
   define(Document.prototype, parentNodeMixin);
+  Object.defineProperty(Document.prototype, Symbol.unscopables, unscopable(["append", "prepend", "replaceChildren"]));
   defineHandlers(Document.prototype, [...EVENT_NAMES, "readystatechange", "visibilitychange", "fullscreenchange", "pointerlockchange"]);
   class HTMLDocument extends Document {}
 

@@ -2347,13 +2347,23 @@ fn n_handler(vm: &mut Vm, c: &Call) -> JsResult {
     }
     let no_eval = vm.no_eval.take();
     let proto = vm.realm.function_proto;
-    let call = Call {
-        this: Value::Undefined,
-        args: &[s("event"), s(&src)],
-        new_target: None,
-        callee: c.callee,
+    let mut compile = |args: &[Value]| {
+        let call = Call {
+            this: Value::Undefined,
+            args,
+            new_target: None,
+            callee: c.callee,
+        };
+        dynamic_function(vm, &call, "function", proto)
     };
-    let f = dynamic_function(vm, &call, "function", proto);
+    // The attribute must be a function body by itself before it goes into
+    // the one that puts its scope around it.
+    let f = compile(&[s("event"), s(&src)]).and_then(|_| {
+        compile(&[s(&format!(
+            "with (arguments[0]) with (arguments[1]) with (arguments[2])\n\
+             return function (event) {{\n{src}\n}};"
+        ))])
+    });
     vm.no_eval = no_eval;
     f
 }

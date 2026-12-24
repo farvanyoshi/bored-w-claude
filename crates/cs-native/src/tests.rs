@@ -4534,3 +4534,14 @@ fn events_can_be_copied_with_for_in() {
     let code = "var e = new MouseEvent('click', {clientX: 3, bubbles: true}), c = {}; for (var k in e) c[k] = e[k]; [c.type, c.clientX, c.bubbles, typeof c.preventDefault, typeof c.isPropagationStopped, Object.keys(c).includes('constructor')].join()";
     assert_eq!(h.js(code), "click,3,true,function,undefined,false");
 }
+
+#[test]
+fn handler_attributes_see_their_element_form_and_document() {
+    let page = "<form name=f action=none><input name=q value=a><select id=s onchange=\"out = [elements.q.value, value, form === document.forms.f, title, remove()].join()\"></select></form><div onclick=\"}, window.broke = 1, function () {\">";
+    let mut h = H::open(&[("index.html", page)]);
+    let code = "var out, title = 'window', remove = () => 'mine'; document.title = 'doc'; document.querySelector('select').id = 's'; var sel = document.querySelector('select'); sel.title = ''; sel.dispatchEvent(new Event('change')); out";
+    let got = h.js(code);
+    assert_eq!(got, "a,,true,,mine", "{:?}", h.console());
+    let code = "document.querySelector('div').click(); typeof window.broke";
+    assert_eq!(h.js(code), "undefined");
+}
