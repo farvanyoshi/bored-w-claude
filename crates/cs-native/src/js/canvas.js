@@ -287,7 +287,6 @@ function installCanvas(N, G, D) {
       const blob = pngBlob(this, "'toBlob'" + TAINTED);
       G.setTimeout(() => callback(blob), 0);
     },
-    captureStream() { throw domError("NotSupportedError", "Capturing a canvas is not supported by the native engine."); },
   });
   // a negative size means the default one
   function size(v, fallback) {

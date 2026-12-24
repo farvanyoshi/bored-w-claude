@@ -350,6 +350,7 @@ dependencies = [
  "cs-native",
  "cs-net",
  "cs-paint",
+ "cs-player",
  "cs-term",
  "kelp",
 ]

@@ -42,8 +42,10 @@ Implements `cs_api::Engine`/`Tab` with the from-scratch stack.
 | `src/js/canvas/` | the 2D canvas: `mod.rs` (the bitmap, state, shadows, limits, tainting), `ctx.rs` (the context's methods and properties, `Path2D`), `image.rs` (`drawImage`, patterns, `ImageBitmap`, `ImageData`, PNG export), `path.rs`, `text.rs`; the pixels are cs-gfx's `canvas2d` |
 | `src/js/canvas.js` | the canvas interfaces around those natives, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, `DOMPoint`; compiled together with `dom.js` |
 | `src/images.rs` | `<img>` beyond showing it: `crossorigin` requests, images outside the document (`new Image()`), `load`/`error` events, which images a canvas may read |
-| `src/media/` | `<video>` and `<audio>`: `mod.rs` (the elements' state, events, limits), `load.rs` (requests with byte ranges, local files), `controls.rs` (mouse and keys on the controls cs-paint draws); cs-player plays |
+| `src/media/` | `<video>` and `<audio>`: `mod.rs` (the elements' state, events, limits), `load.rs` (requests with byte ranges, local files), `controls.rs` (mouse and keys on the controls cs-paint draws), `record.rs` (recordings, encoded on a thread each), `source.rs` (Media Source Extensions: which element plays which `MediaSource`); cs-player plays |
 | `src/js/media.rs`, `src/js/media.js` | the interfaces of the two and the promises of `play()`; compiled together with `dom.js` |
+| `src/js/media-source.js` | `MediaSource`, `SourceBuffer`; set up when a page first uses one |
+| `src/js/record.js` | `MediaRecorder`, `MediaStream` and its tracks, `captureStream()`; set up when a page first uses one |
 | `src/js/streams.js` | the Streams Standard and the text codec streams, set up when a page first uses them |
 | `src/js/crypto.js` | `crypto.getRandomValues` and `crypto.randomUUID` |
 | `src/js/ranges.rs`, `src/js/range.js` | `Range`, `Selection`, the clipboard; the ends of a range live in cs-dom (`LiveRange`) and follow changes to the document |
@@ -191,14 +193,28 @@ itself.
 **Video and audio.** `<video>`, `<audio>` and `new Audio()` play WebM, MP4,
 Ogg, MP3, FLAC and WAV files with VP8, 8-bit VP9, Opus, Vorbis, FLAC and MP3
 (cs-media decodes, cs-player keeps time, cs-audio is the sound). Not H.264,
-H.265 and AAC, which are patented, nor AV1, HLS, Media Source Extensions,
-subtitles or DRM. Until the user has clicked or typed in the page it may
+H.265 and AAC, which are patented, nor AV1, HLS, subtitles
+or DRM. Until the user has clicked or typed in the page it may
 start only what is muted or has no sound; else `play()` rejects with
 `NotAllowedError`. `controls` are drawn by cs-paint, in text mode with
 characters; with the focus, Space or `k` plays and pauses, the arrows skip
 5 s and change the volume, `m` mutes. A file that can't be played says why
 in its place and in the console. Pictures nobody sees aren't decoded, and
 visible ones only as large as they are shown.
+
+**Media Source Extensions.** `MediaSource` and `SourceBuffer` take WebM and
+fragmented MP4 with those codecs in pieces, as sites that stream do: both
+append modes, offsets, windows, `remove`, live ranges. All source buffers
+have to be there before the first one's set-up data is complete, a source
+buffer keeps its codecs, and there are no tracks to choose from
+(`audioTracks`). A `Content-Security-Policy` that has `media-src` must name
+`blob:`, as in other browsers.
+
+`MediaRecorder` records what `captureStream()` of a canvas, a video or an
+audio element gives to WebM with VP8 and Opus: at most 30 pictures a second,
+unchanged ones once a second, and left out when the encoder can't keep up.
+A track is only a source for recordings (`srcObject` doesn't take streams),
+and there is no camera or microphone.
 
 **Canvas.** `getContext("2d")` on `<canvas>` and `OffscreenCanvas`: paths,
 text, images, patterns, gradients, transforms, clips, shadows, all 26
@@ -250,6 +266,8 @@ like every node, so scripts that make many should reuse them or use
 | media files open at once | 16; the ones paused longest close, and open again when they play | `media/mod.rs` `MAX_PLAYERS` |
 | a media file | 48 MiB kept, 12 MiB read ahead | cs-player `source.rs` |
 | media elements of a page | 2,000 | `media/mod.rs` `MAX_ELEMENTS` |
+| `MediaSource`s of a page / source buffers of one / their media | 100 / 16 / 160 MiB | `media/source.rs`, cs-player `feed.rs` |
+| recordings at once / waiting for the page | 8 / 256 MiB each | `media/record.rs` |
 | undo in a text field | 200 changes, 1 MiB | `fields.rs` `MAX_UNDO` |
 | undo in a rich text box | 300 changes | `js/edit.js` `MAX` |
 | files a page is given at once | 64 MiB, 10,000 files | `tab/asking.rs` |

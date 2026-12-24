@@ -9,8 +9,19 @@ use crate::{Error, Result};
 
 const HISTORY: usize = 2048;
 pub(super) const OVERLAP: usize = 120;
-const SHORT: usize = 120;
-const SILENT: f32 = -28.0;
+pub(super) const SHORT: usize = 120;
+pub(super) const SILENT: f32 = -28.0;
+
+/// How much of a band's energy comes from the frame before, and from the
+/// band below, by the length of the frame.
+pub(super) const PREDICTION: [f32; 4] = [0.898_437_5, 0.796_875, 0.648_437_5, 0.5];
+pub(super) const BETA: [f32; 4] = [
+    30147.0 / 32768.0,
+    22282.0 / 32768.0,
+    12124.0 / 32768.0,
+    6554.0 / 32768.0,
+];
+pub(super) const BETA_INTRA: f32 = 4915.0 / 32768.0;
 
 type PerBand = [f32; BANDS];
 
@@ -290,16 +301,9 @@ impl Celt {
     }
 
     fn coarse_energy(&mut self, dec: &mut Decoder, shape: Shape, intra: bool, lm: usize) {
-        const PREDICTION: [f32; 4] = [0.898_437_5, 0.796_875, 0.648_437_5, 0.5];
-        const BETA: [f32; 4] = [
-            30147.0 / 32768.0,
-            22282.0 / 32768.0,
-            12124.0 / 32768.0,
-            6554.0 / 32768.0,
-        ];
         let model = &E_PROB_MODEL[lm][intra as usize];
         let (coef, beta) = if intra {
-            (0.0, 4915.0 / 32768.0)
+            (0.0, BETA_INTRA)
         } else {
             (PREDICTION[lm], BETA[lm])
         };
