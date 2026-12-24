@@ -22,7 +22,7 @@ Liberation fonts. `tools/gate.sh` and CI run the baseline check.
 | reftests (`rel=match` / `mismatch`, with `fuzzy`) | 800×600 pictures compared; one subtest |
 | crash tests | the engine must not fail on the page; one subtest |
 
-The areas are `dom`, `css/css-flexbox`, `css/css-grid` and `fetch`
+The areas are `dom`, `shadow-dom`, `css/css-flexbox`, `css/css-grid` and `fetch`
 ([`RESULTS.md`](RESULTS.md) has the numbers). A standard's **score** is the
 share of each test's subtests that pass, averaged over its tests, so one
 file with thousands of subtests does not decide it.
