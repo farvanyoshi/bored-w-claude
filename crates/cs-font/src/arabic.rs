@@ -12,13 +12,13 @@ use crate::{bidi, ucd};
 pub(crate) const FEATURES: [&[u8; 4]; 7] = [
     b"isol", b"fina", b"fin2", b"fin3", b"medi", b"med2", b"init",
 ];
-const ISOL: u8 = 0;
-const FINA: u8 = 1;
+pub(crate) const ISOL: u8 = 0;
+pub(crate) const FINA: u8 = 1;
 const FIN2: u8 = 2;
 const FIN3: u8 = 3;
-const MEDI: u8 = 4;
+pub(crate) const MEDI: u8 = 4;
 const MED2: u8 = 5;
-const INIT: u8 = 6;
+pub(crate) const INIT: u8 = 6;
 /// Letters of other scripts have no form.
 pub(crate) const NONE: u8 = 7;
 
@@ -42,7 +42,7 @@ const TABLE: [[(u8, u8, u8); 6]; 7] = [
 pub(crate) fn joins(script: &[u8; 4]) -> bool {
     [
         b"arab", b"syrc", b"mong", b"nkoo", b"phag", b"mand", b"mani", b"phlp", b"adlm", b"rohg",
-        b"sogd", b"sogo", b"chrs", b"ougr", b"gara",
+        b"sogd", b"chrs", b"ougr",
     ]
     .contains(&script)
 }
@@ -59,10 +59,10 @@ pub(crate) fn is_rtl(script: &[u8; 4]) -> bool {
 }
 
 /// The form of each character: an index in [`FEATURES`], or [`NONE`].
-pub(crate) fn forms(text: impl Iterator<Item = char>) -> Vec<u8> {
+pub(crate) fn forms(text: impl Iterator<Item = char> + Clone) -> Vec<u8> {
     let mut out = Vec::new();
     let (mut state, mut last) = (0, None);
-    for (i, c) in text.enumerate() {
+    for (i, c) in text.clone().enumerate() {
         out.push(NONE);
         let column = match unicode::look_up(ucd::JOINING, c) {
             5 => continue, // marks: letters join over them
@@ -79,6 +79,12 @@ pub(crate) fn forms(text: impl Iterator<Item = char>) -> Vec<u8> {
         }
         out[i] = own;
         (state, last) = (next as usize, Some(i));
+    }
+    // Mongolian variation selectors have the form of their letter
+    for (i, c) in text.enumerate().skip(1) {
+        if matches!(c, '\u{180B}'..='\u{180D}' | '\u{180F}') {
+            out[i] = out[i - 1];
+        }
     }
     out
 }

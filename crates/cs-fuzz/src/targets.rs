@@ -1380,6 +1380,7 @@ fn shape_with(font: cs_font::ttf::Font) -> Result<(), String> {
         "ABCDEFGHIJKLMNOPQRST😀👍🏽",
         "e\u{301}a\u{308}\u{304} q\u{307}\u{323} f\u{200c}i f\u{200d}i",
         "क्षत्रिय र्कि ि কো র্কি ਪ੍ਰਿ કો ସ୍ୱା கொ స్వ ಕೋ പ്രി ស្ត្រី កៀ မြန် င်္ဂ",
+        "ශ්\u{200d}රී කෝ བསྒྲུབས ꦏꦿꦺꦴ ꦱ꧀ꦠꦿꦶ ᬓ᭄ᬱᭀ ᨾᩮᩬᩥ ᠮᠣᠩ ߞߊ߲߬",
         "السلام لا إله שלום",
     ] {
         for size in [16.0, 1e6] {
@@ -1416,6 +1417,7 @@ fn gen_shape(rng: &mut Rng) -> Vec<u8> {
         (0x590, 0x5FF),
         (0x600, 0x6FF),
         (0x700, 0x74F),
+        (0x7C0, 0x7FF),
         (0x900, 0x97F),
         (0x980, 0x9FF),
         (0xA00, 0xA7F),
@@ -1425,20 +1427,27 @@ fn gen_shape(rng: &mut Rng) -> Vec<u8> {
         (0xC00, 0xC7F),
         (0xC80, 0xCFF),
         (0xD00, 0xD7F),
+        (0xD80, 0xDFF),
         (0xE00, 0xE7F),
+        (0xF00, 0xFFF),
         (0x1000, 0x109F),
         (0x1100, 0x11FF),
         (0x1780, 0x17FF),
+        (0x1800, 0x18AA),
+        (0x1A20, 0x1AAD),
+        (0x1B00, 0x1B7F),
         (0x200B, 0x200F),
         (0x2028, 0x202E),
         (0x2060, 0x206F),
         (0x3000, 0x30FF),
+        (0xA980, 0xA9DF),
         (0xAC00, 0xD7A3),
         (0xFE00, 0xFE0F),
+        (0x13000, 0x13455),
         (0x1F1E6, 0x1F64F),
     ];
     /// Halants, nuktas, joiners and letters that syllables turn on.
-    const JOINTS: &str = "\u{94D}\u{930}\u{93F}\u{93C}\u{9CD}\u{9B0}\u{9C7}\u{A4D}\u{A30}\u{ACD}\u{AB0}\u{B4D}\u{B30}\u{B47}\u{BCD}\u{BC6}\u{C4D}\u{C30}\u{CCD}\u{CB0}\u{D4D}\u{D30}\u{D4E}\u{D46}\u{17D2}\u{179A}\u{17C1}\u{1039}\u{103A}\u{1004}\u{1031}\u{103C}\u{200C}\u{200D}\u{25CC}\u{644}\u{627} ";
+    const JOINTS: &str = "\u{94D}\u{930}\u{93F}\u{93C}\u{9CD}\u{9B0}\u{9C7}\u{A4D}\u{A30}\u{ACD}\u{AB0}\u{B4D}\u{B30}\u{B47}\u{BCD}\u{BC6}\u{C4D}\u{C30}\u{CCD}\u{CB0}\u{D4D}\u{D30}\u{D4E}\u{D46}\u{17D2}\u{179A}\u{17C1}\u{1039}\u{103A}\u{1004}\u{1031}\u{103C}\u{DCA}\u{DBB}\u{DD9}\u{F71}\u{FB2}\u{A9C0}\u{A9BA}\u{A9BF}\u{1B44}\u{1B3E}\u{1A60}\u{1A6E}\u{180B}\u{180E}\u{13430}\u{13437}\u{200C}\u{200D}\u{25CC}\u{644}\u{627} ";
     let joints: Vec<char> = JOINTS.chars().collect();
     let mut text = String::new();
     for _ in 0..1 + rng.small() {

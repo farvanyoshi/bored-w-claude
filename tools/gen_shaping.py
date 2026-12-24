@@ -53,6 +53,20 @@ FONTS |= {
     f"{name.lower()}.woff2": (f"NotoSans{name}-Regular.ttf", " \u200c\u200d◌\u17c1" + parts("".join(texts)))
     for _, name, texts in SYLLABIC
 }
+# scripts of the universal shaping engine
+UNIVERSAL = [
+    ("sinh", "ltr", "SansSinhala", ["සිංහල ශ්\u200dරී ලංකා", "ක්\u200dෂ කෝ කෞ ර්\u200dක", "අා ෙ"]),
+    ("tibt", "ltr", "SerifTibetan", ["བོད་སྐད། བསྒྲུབས", "རྒྱ་གར་ ཧཱུྃ", "ྲ"]),
+    ("java", "ltr", "SansJavanese", ["ꦧꦱꦗꦮ ꦏꦿꦺꦴ", "ꦱ꧀ꦠꦿꦶ ꦤ꧀ꦢꦺꦴ ꦂ"]),
+    ("bali", "ltr", "SansBalinese", ["ᬩᬲᬩᬮᬶ ᬓ᭄ᬱᭀ", "ᬲ᭄ᬯᬃ ᬓᭂᬳ᭄ᬬ"]),
+    ("lana", "ltr", "SansTaiTham", ["ᨣᩴᩤᨾᩮᩬᩥᨦ", "ᨠᩕᩣ ᩉ᩠ᨶᩮᩢ"]),
+    ("mong", "ltr", "SansMongolian", ["ᠮᠣᠩᠭᠣᠯ ᠬᠡᠯᠡ", "ᠨᠠ᠋ ᠭᠠ᠎ᠠ"]),
+    ("nkoo", "rtl", "SansNKo", ["ߒߞߏ ߓߊ߯ߙߊ", "ߞߊ߲߬ ߛߓߍ߫"]),
+]
+FONTS |= {
+    name.replace("Sans", "").replace("Serif", "").lower() + ".woff2": (f"Noto{name}-Regular.ttf", " \u200c\u200d◌" + parts("".join(texts)))
+    for _, _, name, texts in UNIVERSAL
+}
 # font, script, direction, features, texts
 SAMPLES = [
     ("icons.woff2", "latn", "ltr", ["", "liga=0"], ["home", "menu search", "arrow_back_ios arrow_bac", "h\u200come"]),
@@ -67,6 +81,10 @@ SAMPLES = [
     ("hebrew.woff2", "hebr", "rtl", [""], ["שלום עולם", "בְּרֵאשִׁית בָּרָא", "(אבג)"]),
 ]
 SAMPLES += [(f"{name.lower()}.woff2", script, "ltr", [""], texts) for script, name, texts in SYLLABIC]
+SAMPLES += [
+    (name.replace("Sans", "").replace("Serif", "").lower() + ".woff2", script, direction, [""], texts)
+    for script, direction, name, texts in UNIVERSAL
+]
 
 
 def cut(font, glyphs=(), **populate):
