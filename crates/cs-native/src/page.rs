@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use cs_api::{Frame, Rect as IRect, TextCells, TextRun};
 use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
-use cs_css::style::BgImage;
+use cs_css::style::{BgImage, Content, ContentItem};
 use cs_css::{Cascade, ElementState, MediaContext, StyleMap};
 use cs_dom::{Changes, Document, Namespace, NodeId, Point, ROOT};
 use cs_font::ttf::Font;
@@ -500,6 +500,39 @@ fn picture_source(doc: &Document, img: NodeId, dpr: f32) -> Option<(String, f32)
         }
     }
     None
+}
+/// The pictures that generated content shows.
+fn content_urls(styles: &StyleMap) -> impl Iterator<Item = &String> {
+    let all = styles.before.values().chain(styles.after.values());
+    all.filter_map(|s| match &s.content {
+        Content::Items(items) => Some(items),
+        _ => None,
+    })
+    .flatten()
+    .filter_map(|i| match i {
+        ContentItem::Url(u) => Some(u),
+        _ => None,
+    })
+}
+
+/// Write the size of each loaded picture into the content that shows it.
+fn size_content(styles: &mut StyleMap, size: impl Fn(&str) -> Option<(u32, u32)>) {
+    let all = styles.before.values_mut().chain(styles.after.values_mut());
+    for style in all {
+        let loaded = |i: &ContentItem| matches!(i, ContentItem::Url(u) if size(u).is_some());
+        if !matches!(&style.content, Content::Items(items) if items.iter().any(loaded)) {
+            continue;
+        }
+        if let Content::Items(items) = &mut Arc::make_mut(style).content {
+            for i in items {
+                if let ContentItem::Url(u) = i {
+                    if let Some((w, h)) = size(u) {
+                        *i = ContentItem::Picture(std::mem::take(u), w, h);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Pick an `<img>` source: a `<picture>` source (see [`picture_source`]),
@@ -1644,6 +1677,11 @@ impl Page {
         let with = |(n, (u, _)): (&NodeId, &(String, f32))| (u == url).then_some(*n);
         self.changed.extend(self.img_nodes.iter().filter_map(with));
         self.stale = true;
+        // a picture in generated content gives its box its size
+        let key = |u: &String| self.bg_urls.get(u).is_some_and(|k| k == url);
+        if self.styles.iter().any(|s| content_urls(s).any(key)) {
+            self.layout_dirty = true;
+        }
     }
 
     /// Is the layout out of date?
@@ -1670,6 +1708,8 @@ impl Page {
                 }
             }
         }
+        let shown = content_urls(styles).filter(|u| !self.bg_urls.contains_key(u.as_str()));
+        bgs.extend(shown.cloned());
         for u in bgs {
             self.want_background(&u, fetcher);
         }
@@ -1682,6 +1722,13 @@ impl Page {
         let mut spaced = None;
         if let Some(w) = self.text_cell {
             crate::textruns::space_table_cells(spaced.insert(styles.clone()), w);
+        }
+        if content_urls(styles).next().is_some() {
+            let size = |u: &str| match self.images.get(self.bg_urls.get(u)?)? {
+                Img::Loaded(r) => Some((r.width, r.height)),
+                _ => None,
+            };
+            size_content(spaced.get_or_insert_with(|| styles.clone()), size);
         }
         let styles = spaced.as_ref().unwrap_or(styles);
         let images = &self.images;
