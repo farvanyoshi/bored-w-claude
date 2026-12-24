@@ -6,6 +6,7 @@ use std::sync::Arc;
 use cs_css::style::Display;
 use cs_css::ComputedStyle;
 use cs_dom::NodeId;
+use cs_font::ShapedGlyph;
 
 use crate::block::{shift, ContentOut, Margin};
 use crate::boxes::LBox;
@@ -14,42 +15,45 @@ use crate::Ctx;
 
 /// End the line made of `frags` with an ellipsis in the font of `b`, the
 /// block container: whatever does not fit before the ellipsis, with it
-/// inside `right`, is hidden. `frags` uses the coordinates of the line.
+/// between `left` and `right`, is hidden. `frags` uses the coordinates of the line.
 pub(crate) fn end_line(
     ctx: &Ctx,
     node: Option<NodeId>,
     style: &Arc<ComputedStyle>,
     frags: &mut Vec<Fragment>,
     line: std::ops::Range<usize>,
-    right: f32,
+    (left, right): (f32, f32),
     baseline: f32,
 ) {
     let fi = ctx.font(style);
     let run = (*ctx.shape(&fi, "…")).clone();
-    let start = frags[line.clone()]
+    let edges = frags[line.clone()]
         .iter()
-        .map(|f| f.rect.x)
-        .fold(f32::INFINITY, f32::min);
-    let end = frags[line.clone()]
-        .iter()
-        .map(|f| f.rect.right())
-        .fold(f32::NEG_INFINITY, f32::max);
-    if !start.is_finite() {
+        .map(|f| (f.rect.x, f.rect.right()));
+    let Some((mut start, mut end)) = edges.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else {
         return;
+    };
+    let mut room = right;
+    if style.rtl {
+        (start, end, room) = (-end, -start, -left);
     }
     let mut cut = Cut {
-        limit: if end + run.width <= right + 0.01 {
+        limit: if end + run.width <= room + 0.01 {
             f32::INFINITY
         } else {
-            right - run.width
+            room - run.width
         },
         end: start,
         any: false,
         full: false,
+        rtl: style.rtl,
     };
     cut.walk(&mut frags[line], 0.0);
     let rect = Rect::new(
-        cut.end,
+        match style.rtl {
+            true => -cut.end - run.width,
+            false => cut.end,
+        },
         baseline - fi.m.ascent,
         run.width,
         fi.m.ascent + fi.m.descent,
@@ -70,6 +74,7 @@ pub(crate) fn end_line(
     ));
 }
 
+/// Places count along the line: from the left, or negative from the right.
 struct Cut {
     limit: f32,
     /// Where the kept content ends.
@@ -78,11 +83,28 @@ struct Cut {
     any: bool,
     /// The limit has been reached: hide the rest.
     full: bool,
+    /// The line starts on the right.
+    rtl: bool,
 }
 
 impl Cut {
+    /// Where something between two edges ends.
+    fn far(&self, left: f32, right: f32) -> f32 {
+        if self.rtl {
+            -left
+        } else {
+            right
+        }
+    }
+
+    fn fits(&self, left: f32, right: f32) -> bool {
+        self.far(left, right) <= self.limit + 0.01
+    }
+
     fn walk(&mut self, frags: &mut [Fragment], ox: f32) {
-        for f in frags {
+        let n = frags.len();
+        for i in 0..n {
+            let f = &mut frags[if self.rtl { n - 1 - i } else { i }];
             if matches!(f.kind, FragKind::Placeholder(_)) {
                 continue;
             }
@@ -91,40 +113,67 @@ impl Cut {
                 continue;
             }
             let (x, right) = (ox + f.rect.x, ox + f.rect.right());
-            if right <= self.limit + 0.01 {
-                (self.end, self.any) = (right, true);
+            if self.fits(x, right) {
+                (self.end, self.any) = (self.far(x, right), true);
                 continue;
             }
             match &mut f.kind {
                 FragKind::Text { run, text, .. } => {
-                    let mut k = run
-                        .glyphs
-                        .partition_point(|g| x + g.x + g.advance <= self.limit + 0.01);
-                    // whole clusters only, and at least one
-                    let cluster = |i: usize| run.glyphs.get(i).map(|g| g.cluster);
-                    while k > 0 && k < run.glyphs.len() && cluster(k) == cluster(k - 1) {
-                        k -= 1;
+                    let fits = |g: &ShapedGlyph| self.fits(x + g.x, x + g.x + g.advance);
+                    let g = &run.glyphs;
+                    let cluster = |i: usize| g.get(i).map(|g| g.cluster);
+                    let split = |i: usize| i > 0 && i < g.len() && cluster(i) == cluster(i - 1);
+                    // whole clusters only, and at least one; text that runs
+                    // against the line loses its start
+                    let (mut from, mut to) = (0, g.len());
+                    if run.rtl == self.rtl {
+                        to = g.partition_point(fits);
+                        while split(to) {
+                            to -= 1;
+                        }
+                        if to == 0 && !self.any {
+                            to = g.partition_point(|g| Some(g.cluster) <= cluster(0));
+                        }
+                    } else {
+                        from = g.partition_point(|g| !fits(g));
+                        while split(from) {
+                            from += 1;
+                        }
+                        if from == to && !self.any {
+                            let last = g.last().map(|g| g.cluster);
+                            from = g.partition_point(|g| Some(g.cluster) < last);
+                        }
                     }
-                    if k == 0 && !self.any {
-                        k = run
-                            .glyphs
-                            .partition_point(|g| Some(g.cluster) <= cluster(0));
+                    let base = cluster(0).unwrap_or(0);
+                    let at = |i: usize| cluster(i).map_or(text.len(), |c| c - base);
+                    let kept = text.get(at(from)..at(to)).unwrap_or("").to_string();
+                    *text = kept;
+                    run.glyphs.truncate(to);
+                    run.glyphs.drain(..from);
+                    let edges = run.glyphs.iter().map(|g| (g.x, g.x + g.advance));
+                    let (l, r) =
+                        edges
+                            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+                            .unwrap_or(if self.rtl {
+                                (run.width, run.width)
+                            } else {
+                                (0.0, 0.0)
+                            });
+                    for g in &mut run.glyphs {
+                        g.x -= l;
                     }
-                    if let Some(g) = run.glyphs.get(k) {
-                        run.width = g.x;
-                        text.truncate(g.cluster - run.glyphs[0].cluster);
-                        run.glyphs.truncate(k);
-                    }
+                    run.width = r - l;
+                    f.rect.x += l;
                     f.rect.w = run.width;
-                    self.end = x + run.width;
+                    self.end = self.far(x + l, x + r);
                 }
                 FragKind::InlineBox => {
                     self.walk(&mut f.children, x);
                     if !self.full {
-                        self.end = right;
+                        self.end = self.far(x, right);
                     }
                 }
-                _ if !self.any => self.end = right,
+                _ if !self.any => self.end = self.far(x, right),
                 _ => hide(f),
             }
             (self.any, self.full) = (true, true);
@@ -230,8 +279,10 @@ pub(crate) fn clamp(ctx: &Ctx, b: &LBox, out: &mut ContentOut, n: u32) {
     shorten(&mut out.children, &path, line.bottom);
     let (mut node, mut style) = (b.node, b.style.clone());
     let mut kids = &mut out.children;
+    let mut left = 0.0;
     for i in path {
         let k = &mut kids[i];
+        left = k.border[3] + k.padding[3];
         (node, style) = (k.node, k.style.clone());
         kids = &mut k.children;
     }
@@ -241,7 +292,7 @@ pub(crate) fn clamp(ctx: &Ctx, b: &LBox, out: &mut ContentOut, n: u32) {
         &style,
         kids,
         line.kids.clone(),
-        line.right,
+        (left, line.right),
         line.baseline,
     );
     out.height = bottom;

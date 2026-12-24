@@ -81,6 +81,56 @@ pub fn for_codec(codec: Codec) -> Result<Box<dyn Decoder>> {
 }
 
 impl Frame {
+    /// A 4:2:0 picture for an encoder, out of RGBA pixels without regard to
+    /// their alpha. The planes are filled up to whole blocks of 16 pixels.
+    pub fn from_rgba(width: usize, height: usize, rgba: &[u8]) -> Frame {
+        let (w, h) = (width.next_multiple_of(16), height.next_multiple_of(16));
+        let mut planes = [
+            Plane::new(w, h),
+            Plane::new(w / 2, h / 2),
+            Plane::new(w / 2, h / 2),
+        ];
+        if rgba.len() >= width * height * 4 && width * height > 0 {
+            let row = |y: usize| &rgba[y.min(height - 1) * width * 4..][..width * 4];
+            let at = |r: &[u8], x: usize| {
+                let p = x.min(width - 1) * 4;
+                [r[p] as i32, r[p + 1] as i32, r[p + 2] as i32]
+            };
+            for (y, out) in planes[0].data.chunks_exact_mut(w).enumerate() {
+                let r = row(y);
+                for (o, p) in out.iter_mut().zip(r.chunks_exact(4)) {
+                    let y = 16829 * p[0] as i32 + 33039 * p[1] as i32 + 6416 * p[2] as i32;
+                    *o = ((y + (16 << 16) + (1 << 15)) >> 16) as u8;
+                }
+                let last = out[width - 1];
+                out[width..].fill(last);
+            }
+            let [_, u, v] = &mut planes;
+            for y in 0..h / 2 {
+                let (a, b) = (row(2 * y), row(2 * y + 1));
+                for x in 0..w / 2 {
+                    let four = [
+                        at(a, 2 * x),
+                        at(a, 2 * x + 1),
+                        at(b, 2 * x),
+                        at(b, 2 * x + 1),
+                    ];
+                    let [r, g, b] = [0, 1, 2].map(|c| four.iter().map(|p| p[c]).sum::<i32>());
+                    let put = |v: i32| ((v + (128 << 18) + (1 << 17)) >> 18) as u8;
+                    u.data[y * w / 2 + x] = put(-9714 * r - 19070 * g + 28784 * b);
+                    v.data[y * w / 2 + x] = put(28784 * r - 24103 * g - 4681 * b);
+                }
+            }
+        }
+        Frame {
+            width,
+            height,
+            planes,
+            subsample: (true, true),
+            ..Default::default()
+        }
+    }
+
     /// The picture alone, as tightly packed planes one after the other.
     pub fn packed(&self) -> Vec<u8> {
         let mut out = Vec::new();

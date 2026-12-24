@@ -154,6 +154,7 @@ dependencies = [
  "cs-api",
  "cs-cef",
  "cs-codec",
+ "cs-html",
  "cs-mem",
  "cs-native",
  "cs-term",
@@ -304,6 +305,7 @@ dependencies = [
  "cef",
  "cs-api",
  "cs-codec",
+ "cs-font",
  "cs-net",
  "libc",
 ]
@@ -350,6 +352,7 @@ dependencies = [
  "cs-native",
  "cs-net",
  "cs-paint",
+ "cs-player",
  "cs-term",
  "kelp",
 ]
@@ -452,6 +455,7 @@ version = "0.1.0"
 dependencies = [
  "cs-api",
  "cs-codec",
+ "cs-font",
  "libc",
 ]
 

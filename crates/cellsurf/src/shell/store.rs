@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::paths::data_dir;
 
@@ -84,6 +84,20 @@ impl Bookmarks {
         );
         self.save();
         !existed
+    }
+
+    /// Add those not there yet, after the ones there are; how many.
+    pub fn import(&mut self, found: Vec<Entry>) -> usize {
+        let mut have: std::collections::HashSet<String> =
+            self.items.iter().map(|e| e.url.clone()).collect();
+        let before = self.items.len();
+        self.items
+            .extend(found.into_iter().filter(|e| have.insert(e.url.clone())));
+        let added = self.items.len() - before;
+        if added > 0 {
+            self.save();
+        }
+        added
     }
 
     pub fn remove(&mut self, index: usize) {
@@ -215,12 +229,44 @@ impl Config {
             .unwrap_or_default()
             .lines()
         {
-            let line = line.split('#').next().unwrap_or("").trim();
-            if let Some((k, v)) = line.split_once('=') {
-                values.insert(k.trim().to_string(), v.trim().to_string());
+            if let Some((k, v)) = key_and_value(line) {
+                values.insert(k.to_string(), v.to_string());
             }
         }
         Config { values }
+    }
+
+    /// Change one setting, here and in the file (whose other lines stay);
+    /// None removes it.
+    pub fn set(&mut self, key: &str, value: Option<&str>) -> std::io::Result<()> {
+        self.set_in(&data_dir().join("config"), key, value)
+    }
+
+    fn set_in(&mut self, path: &Path, key: &str, value: Option<&str>) -> std::io::Result<()> {
+        let old = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            // (one that can't be read is not to be written over)
+            Err(e) => return Err(e),
+        };
+        let mut new = String::new();
+        let mut value_line = value.map(|v| format!("{key} = {v}\n"));
+        for line in old.lines() {
+            if key_and_value(line).is_some_and(|(k, _)| k == key) {
+                new.extend(value_line.take());
+            } else {
+                new.push_str(line);
+                new.push('\n');
+            }
+        }
+        new.extend(value_line);
+        // (not by renaming: the file may be a link into a dotfiles folder)
+        fs::write(path, new)?;
+        match value {
+            Some(v) => self.values.insert(key.to_string(), v.to_string()),
+            None => self.values.remove(key),
+        };
+        Ok(())
     }
 
     pub fn get(&self, k: &str) -> Option<&str> {
@@ -248,6 +294,20 @@ impl Config {
     }
 }
 
+/// `key = value` of a config line. A `#` starts a comment at the start of a
+/// line or after a space, so that an address may have one.
+fn key_and_value(line: &str) -> Option<(&str, &str)> {
+    let comment = line.match_indices('#').map(|(i, _)| i).find(|&i| {
+        line[..i]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace)
+    });
+    let line = &line[..comment.unwrap_or(line.len())];
+    let (k, v) = line.split_once('=')?;
+    Some((k.trim(), v.trim()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +322,28 @@ mod tests {
         for bad in ["", "52.5", "91,0", "0,181", "a,b", "NaN,0"] {
             assert_eq!(get(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_setting_changes_one_line() {
+        let path = std::env::temp_dir().join(format!("cellsurf-config-{}", std::process::id()));
+        fs::write(&path, "# mine\nzoom = 2 # big\nfps = 30\n").unwrap();
+        let mut c = Config::default();
+        c.set_in(&path, "zoom", Some("1.5")).unwrap();
+        c.set_in(&path, "homepage", Some("https://a.example/#top"))
+            .unwrap();
+        c.set_in(&path, "fps", None).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            "# mine\nzoom = 1.5\nhomepage = https://a.example/#top\n"
+        );
+        assert_eq!(
+            key_and_value("homepage = https://a.example/#top # mine"),
+            Some(("homepage", "https://a.example/#top"))
+        );
+        assert_eq!(key_and_value("# zoom = 3"), None);
+        fs::remove_file(&path).unwrap();
     }
 
     /// `history.pushState` in a loop fills neither memory nor disk.

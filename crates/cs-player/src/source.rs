@@ -34,6 +34,22 @@ pub trait Stream: Send {
     fn read(&mut self) -> std::result::Result<Option<Vec<u8>>, String>;
 }
 
+/// Where a player gets its media from, as its owner sees it.
+pub(crate) trait Input: Send + Sync {
+    fn quit(&self);
+    /// Make a waiting read return at once with [`Error::Interrupted`], and
+    /// those after it until this is taken back.
+    fn interrupt(&self, on: bool);
+    fn set_playing(&self, on: bool);
+    /// The parts that are there, in seconds, for media of this length.
+    fn buffered(&self, duration: Option<f64>) -> Vec<(f64, f64)>;
+    /// The length, if it can change.
+    fn duration(&self) -> Option<Option<f64>> {
+        None
+    }
+    fn is_waiting(&self) -> bool;
+}
+
 const BLOCK: u64 = 64 << 10;
 /// Most of a file that is kept.
 const KEEP: usize = 48 << 20;
@@ -147,48 +163,6 @@ impl Download {
         d
     }
 
-    pub fn quit(&self) {
-        lock(&self.state).quit = true;
-        self.changed.notify_all();
-    }
-
-    /// Make a waiting read return at once with [`Error::Interrupted`], and
-    /// those after it until this is taken back.
-    pub fn interrupt(&self, on: bool) {
-        self.interrupt.store(on, Ordering::SeqCst);
-        // with the lock, so that a reader about to wait does not miss it
-        drop(lock(&self.state));
-        self.changed.notify_all();
-    }
-
-    pub fn set_playing(&self, on: bool) {
-        lock(&self.state).playing = on;
-        self.changed.notify_all();
-    }
-
-    /// The parts of the file that are there, as fractions of it.
-    pub fn parts(&self) -> Vec<(f64, f64)> {
-        let s = lock(&self.state);
-        let Some(size) = s.size.filter(|&s| s > 0) else {
-            return Vec::new();
-        };
-        let mut out: Vec<(u64, u64)> = Vec::new();
-        for (n, b) in &s.blocks {
-            let (from, to) = (n * BLOCK, n * BLOCK + b.len() as u64);
-            match out.last_mut() {
-                Some(l) if l.1 == from => l.1 = to,
-                _ => out.push((from, to)),
-            }
-        }
-        out.iter()
-            .map(|&(a, b)| (a as f64 / size as f64, b.min(size) as f64 / size as f64))
-            .collect()
-    }
-
-    pub fn is_waiting(&self) -> bool {
-        lock(&self.state).waiting
-    }
-
     /// The download thread.
     fn run(&self, mut loader: Box<dyn Loader>) -> std::result::Result<(), String> {
         let mut open: Option<(u64, Box<dyn Stream>)> = None;
@@ -277,6 +251,47 @@ impl Download {
                 }
             }
         }
+    }
+}
+
+impl Input for Download {
+    fn quit(&self) {
+        lock(&self.state).quit = true;
+        self.changed.notify_all();
+    }
+
+    fn interrupt(&self, on: bool) {
+        self.interrupt.store(on, Ordering::SeqCst);
+        // with the lock, so that a reader about to wait does not miss it
+        drop(lock(&self.state));
+        self.changed.notify_all();
+    }
+
+    fn set_playing(&self, on: bool) {
+        lock(&self.state).playing = on;
+        self.changed.notify_all();
+    }
+
+    /// (About: as if every second had as many bytes.)
+    fn buffered(&self, duration: Option<f64>) -> Vec<(f64, f64)> {
+        let s = lock(&self.state);
+        let (Some(size), Some(d)) = (s.size.filter(|&s| s > 0), duration) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(u64, u64)> = Vec::new();
+        for (n, b) in &s.blocks {
+            let (from, to) = (n * BLOCK, n * BLOCK + b.len() as u64);
+            match out.last_mut() {
+                Some(l) if l.1 == from => l.1 = to,
+                _ => out.push((from, to)),
+            }
+        }
+        let time = |at: u64| at.min(size) as f64 / size as f64 * d;
+        out.iter().map(|&(a, b)| (time(a), time(b))).collect()
+    }
+
+    fn is_waiting(&self) -> bool {
+        lock(&self.state).waiting
     }
 }
 

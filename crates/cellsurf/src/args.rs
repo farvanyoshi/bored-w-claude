@@ -25,6 +25,9 @@ pub struct Args {
     pub scale: f32,
     pub wait_ms: u64,
     pub temp_profile: bool,
+    /// `--private`: nothing is read from or left on the disk about what was
+    /// browsed.
+    pub private: bool,
     pub profile: Option<String>,
     pub headless: Option<bool>,
     pub verbose: bool,
@@ -55,6 +58,8 @@ usage: cellsurf [OPTIONS] [URL]
                              (default 1.0)
   --profile DIR              Chromium profile directory
   --temp-profile             throw-away profile (deleted on exit)
+  --private                  private browsing: a throw-away profile, no
+                             history, no saved tabs, no log
   --no-js                    don't run page JavaScript (native engine)
   --install-chromium         download the Chromium engine now and exit (it is
                              otherwise downloaded when it is first used)
@@ -103,6 +108,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         scale: 1.0,
         wait_ms: 500,
         temp_profile: false,
+        private: false,
         profile: None,
         headless: None,
         verbose: false,
@@ -163,6 +169,7 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                     .map_err(|_| "--wait expects milliseconds")?
             }
             "--temp-profile" => a.temp_profile = true,
+            "--private" => (a.private, a.temp_profile) = (true, true),
             #[cfg(feature = "cef")]
             "--install-chromium" => a.install_chromium = true,
             "--no-js" => a.no_js = true,
@@ -184,9 +191,31 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(a)
 }
 
-/// Turn what the user typed into a URL: keep explicit schemes, add
-/// https:// to things that look like hosts, search everything else.
+/// The address a search for `%s` goes to: of the engine `search` names, or
+/// `search` itself if it is such an address.
+pub fn search_template(search: &str) -> Option<&str> {
+    Some(match search {
+        "duckduckgo" => "https://duckduckgo.com/html/?q=%s",
+        "google" => "https://www.google.com/search?q=%s",
+        "bing" => "https://www.bing.com/search?q=%s",
+        "brave" => "https://search.brave.com/search?q=%s",
+        "startpage" => "https://www.startpage.com/do/dsearch?query=%s",
+        own => {
+            let web = own.starts_with("https://") || own.starts_with("http://");
+            return (web && own.contains("%s")).then_some(own);
+        }
+    })
+}
+
+/// [`fixup_url_with`] and the default search engine.
 pub fn fixup_url(input: &str) -> String {
+    fixup_url_with(input, "duckduckgo")
+}
+
+/// Turn what the user typed into a URL: keep explicit schemes, add
+/// https:// to things that look like hosts, search everything else with
+/// `search` (see [`search_template`]).
+pub fn fixup_url_with(input: &str, search: &str) -> String {
     let s = input.trim();
     if s.is_empty() {
         return "about:blank".into();
@@ -235,7 +264,8 @@ pub fn fixup_url(input: &str) -> String {
             _ => q.push_str(&format!("%{b:02X}")),
         }
     }
-    format!("https://duckduckgo.com/html/?q={q}")
+    let template = search_template(search).or_else(|| search_template("duckduckgo"));
+    template.unwrap_or_default().replace("%s", &q)
 }
 
 #[cfg(test)]
@@ -251,5 +281,15 @@ mod tests {
             "https://duckduckgo.com/html/?q=rust+lang"
         );
         assert_eq!(fixup_url("/tmp/a.html"), "file:///tmp/a.html");
+        assert_eq!(
+            fixup_url_with("a b&c", "brave"),
+            "https://search.brave.com/search?q=a+b%26c"
+        );
+        assert_eq!(
+            fixup_url_with("cats", "https://s.example/?find=%s&x=1"),
+            "https://s.example/?find=cats&x=1"
+        );
+        // a setting nothing can be made of
+        assert_eq!(fixup_url_with("cats", "file:///%s"), fixup_url("cats"));
     }
 }

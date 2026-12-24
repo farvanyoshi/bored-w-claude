@@ -14,6 +14,8 @@
 //! [`FontDb::shape`] turns a string into positioned glyphs, with fallback
 //! fonts for the characters that the first one lacks.
 
+pub mod arabic;
+pub mod bidi;
 mod bytes;
 mod cff;
 pub mod color;
@@ -80,11 +82,46 @@ pub struct ShapedGlyph {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapedRun {
+    /// In the order of the text, whatever way it runs.
     pub glyphs: Vec<ShapedGlyph>,
     pub width: f32,
+    /// It all runs from right to left.
+    pub rtl: bool,
 }
 
 impl ShapedRun {
+    /// `letter-spacing` and `word-spacing` for a line of text.
+    pub fn add_spacing(&mut self, text: &str, letter: f32, word: f32) {
+        if letter == 0.0 && word == 0.0 {
+            return;
+        }
+        let g = &mut self.glyphs;
+        let mut order: Vec<usize> = (0..g.len()).collect();
+        order.sort_by(|&a, &b| g[a].x.total_cmp(&g[b].x));
+        let mut add = 0.0;
+        for (k, &i) in order.iter().enumerate() {
+            g[i].x += add;
+            let c = g[i].cluster;
+            if order.get(k + 1).is_none_or(|&j| g[j].cluster != c) {
+                add += letter;
+                if text[c..].starts_with([' ', '\u{a0}']) {
+                    add += word;
+                }
+            }
+        }
+        self.width += add;
+    }
+
+    /// Count `x` from the other side, if the text runs from the right: the
+    /// parts of such a run are measured and cut from its start.
+    pub fn mirror(&mut self) {
+        if self.rtl {
+            for g in &mut self.glyphs {
+                g.x = self.width - g.x - g.advance;
+            }
+        }
+    }
+
     /// Is glyph `i` the last of its character (or ligature)? That is where
     /// letter spacing goes.
     pub fn ends_cluster(&self, i: usize) -> bool {
@@ -107,6 +144,7 @@ pub struct LineMetrics {
 struct Item {
     pick: db::Pick,
     script: unicode::Script,
+    rtl: bool,
     text: Vec<(u32, char, u16)>,
 }
 
@@ -132,7 +170,7 @@ impl Item {
                     None => (1..n).rev().find(whole).unwrap_or(n),
                 };
             }
-            let (glyphs, places) = font.shape(&rest[..n], self.script, false, &spec.features);
+            let (glyphs, places) = font.shape(&rest[..n], self.script, self.rtl, &spec.features);
             rest = &rest[n..];
             for (g, p) in glyphs.iter().zip(&places) {
                 let advance = p.advance as f32 * scale + if p.advance != 0 { bolder } else { 0.0 };
@@ -245,13 +283,56 @@ impl FontDb {
         })
     }
 
-    /// Lay out `text` on one line. Characters missing from the primary
-    /// face come from a fallback face.
+    /// Lay out `text` on one line, its parts in the order that they are
+    /// read: glyphs are in the order of the text, and their `x` says where
+    /// they are. Characters missing from the primary face come from a
+    /// fallback face.
     pub fn shape(&self, text: &str, spec: &FontSpec) -> ShapedRun {
-        let mut run = ShapedRun::default();
+        self.shape_line(text, spec, false)
+    }
+
+    /// The same for a line that starts on the right, with `rtl`.
+    pub fn shape_line(&self, text: &str, spec: &FontSpec, rtl: bool) -> ShapedRun {
+        if !rtl && !bidi::is_needed(text) {
+            return self.shape_run(text, spec, false);
+        }
+        let (_, starts) = bidi::levels(text, Some(rtl));
+        let mut runs: Vec<ShapedRun> = Vec::with_capacity(starts.len());
+        for (i, &(from, level)) in starts.iter().enumerate() {
+            let to = starts.get(i + 1).map_or(text.len(), |n| n.0);
+            let mut run = self.shape_run(&text[from..to], spec, level % 2 == 1);
+            run.mirror();
+            for g in &mut run.glyphs {
+                g.cluster += from;
+            }
+            runs.push(run);
+        }
+        let levels: Vec<u8> = starts.iter().map(|s| s.1).collect();
+        let mut line = ShapedRun::default();
+        for i in bidi::order(&levels) {
+            for g in &mut runs[i].glyphs {
+                g.x += line.width;
+            }
+            line.width += runs[i].width;
+        }
+        line.glyphs = runs.into_iter().flat_map(|r| r.glyphs).collect();
+        line
+    }
+
+    /// Lay out text that all runs one way. With `rtl`, `x` counts from the
+    /// right (see [`ShapedRun::mirror`]).
+    pub fn shape_run(&self, text: &str, spec: &FontSpec, rtl: bool) -> ShapedRun {
+        let mut run = ShapedRun {
+            rtl,
+            ..ShapedRun::default()
+        };
         if let Some(g) = &self.grid {
+            let mut before = None;
             for (cluster, c) in text.char_indices() {
-                let advance = (g.char_width)(c) as f32 * g.width;
+                let mut advance = (g.char_width)(c) as f32 * g.width;
+                if rtl && arabic::joins_lam(before.replace(c), c) {
+                    advance = 0.0; // one character on the screen
+                }
                 run.glyphs.push(ShapedGlyph {
                     face: 0,
                     gid: 0,
@@ -271,7 +352,7 @@ impl FontDb {
             system = &w.base;
             chain = self.web_chain(spec);
             if chain.is_none() {
-                return system.shape(text, spec);
+                return system.shape_run(text, spec, rtl);
             }
         }
         let primary = match &chain {
@@ -288,6 +369,7 @@ impl FontDb {
         let mut item = Item {
             pick: primary.clone(),
             script: unicode::COMMON,
+            rtl,
             text: Vec::with_capacity(text.len().min(shape::MAX_PART)),
         };
         let mut prev = None;

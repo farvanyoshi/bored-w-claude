@@ -4,7 +4,7 @@
 
 use cs_media::audio::{self, Stream};
 use cs_media::demux::{self, Demuxer};
-use cs_media::{video, Codec, Kind, Memory};
+use cs_media::{mux, video, Codec, Kind, Memory};
 use std::path::PathBuf;
 
 fn read(name: &str) -> Vec<u8> {
@@ -355,4 +355,52 @@ fn play(data: Vec<u8>) {
             }
         }
     }
+}
+
+/// Packets of other files in a new WebM file, whole or in parts.
+#[test]
+fn webm_files_are_written() {
+    let mut sources = [open("clip-vp8.webm"), open("celt.webm")];
+    let mut tracks = Vec::new();
+    let mut packets = Vec::new();
+    for (i, d) in sources.iter_mut().enumerate() {
+        let n = track(&**d, i == 1);
+        tracks.push(d.tracks()[n].clone());
+        while let Some(p) = d.next().unwrap() {
+            if p.track == n {
+                packets.push((i, p.pts.unwrap(), p.key, p.data));
+            }
+        }
+    }
+    packets.sort_by_key(|p| p.1);
+    let write = |parts: bool| {
+        let mut w = mux::WebmWriter::new(&tracks).unwrap();
+        let mut file = Vec::new();
+        for (track, at, key, data) in &packets {
+            w.push(*track, (*at, 20_000), *key, data).unwrap();
+            if parts && w.len() > 3000 {
+                file.extend(w.take());
+            }
+        }
+        file.extend(w.finish());
+        demux::open(Box::new(Memory(file.into()))).unwrap()
+    };
+    let end = packets.last().unwrap().1 + 20_000;
+    for parts in [false, true] {
+        let mut d = write(parts);
+        let long = d.duration_us();
+        assert!(parts || (long.unwrap() - end).abs() <= 1000, "{long:?}");
+        for (a, b) in d.tracks().iter().zip(&tracks) {
+            assert_eq!((a.kind, &a.codec, &a.extra), (b.kind, &b.codec, &b.extra));
+        }
+        for (track, at, key, data) in &packets {
+            let p = d.next().unwrap().unwrap();
+            assert_eq!((p.track, p.key, &p.data), (*track, *key, data));
+            assert!((p.pts.unwrap() - at).abs() <= 1000);
+        }
+        assert!(d.next().unwrap().is_none());
+    }
+    let mut other = tracks[0].clone();
+    other.codec = Codec::Mp3;
+    assert!(mux::WebmWriter::new(&[other]).is_err());
 }

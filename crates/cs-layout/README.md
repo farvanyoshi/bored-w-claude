@@ -11,6 +11,7 @@ of positioned `Fragment`s in CSS px.
 | `src/flex.rs` | flexbox |
 | `src/sticky.rs` | `position: sticky`: layout leaves the box in place, `update` moves it (and what is in it) for the current scroll offsets |
 | `src/multicol.rs` | multi-column layout: the content is laid out as one tall column, then cut where breaks are allowed (`break-*`, `column-fill`, `column-span: all`, `column-rule`, orphans and widows of 2); at most 1,000 columns per row |
+| `src/inline/bidi.rs` | text of both directions: a level for each part of a paragraph, and the order the pieces of a line show in (boxes come apart where they must) |
 | `src/ellipsis.rs` | `text-overflow: ellipsis` and `-webkit-line-clamp`: hides the end of a laid-out line and adds the "…" |
 | `src/grid.rs` | CSS grid: explicit grid (auto-fill/auto-fit, named lines, areas), placement and auto-placement (row/column, dense), the track sizing algorithm (fixed, %, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()`, spanning items), subgrid, item and content alignment |
 | `src/stats.rs` | thread-local work counters for the benchmarks: boxes built, fragments produced (`cs-bench`) |
@@ -151,6 +152,9 @@ repeat the work at every level.
 **Missing (M9; plan in HANDOFF.md §4.6):**
 - grid: baseline alignment (treated as start), grid areas as
   containing blocks of absolutely positioned children;
+- flex and grid: aligning absolutely positioned children without offsets
+  (they go where lines start);
+- Arabic letters don't join across inline boxes;
 - the rest of SVG (see above): filters, `textPath`, `foreignObject`.
 
 `cargo test -p cs-layout`

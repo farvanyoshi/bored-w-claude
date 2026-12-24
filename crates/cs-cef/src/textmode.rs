@@ -4,6 +4,7 @@
 //! random, and the page never sees it.
 
 use cs_api::{Rect, TextCells, TextRun};
+use cs_font::arabic::visual_line;
 
 use crate::bridge::{js_string, percent_decode};
 
@@ -36,7 +37,8 @@ fn run(item: &str) -> Option<TextRun> {
         x,
         y,
         width,
-        text: percent_decode(f.next()?),
+        // one word, or words that go from left to right
+        text: visual_line(&percent_decode(f.next()?), false).into_owned(),
         clip: Rect::new(
             l,
             t,
@@ -66,6 +68,8 @@ mod tests {
         assert_eq!(r[0].clip, Rect::new(0, 0, 800, 600));
         assert_eq!(r[0].color, [1, 2, 3, 255]);
         assert!(r[0].bold && r[0].underline && !r[0].italic && !r[0].reverse);
+        let r = parse("|text|0|1|0,0,80,0,0,800,600,1,2,3,255,0,(%D7%90%D7%91)").unwrap();
+        assert_eq!(r[0].text, "(בא)", "in the order it shows in");
         assert_eq!(parse("|text|0|1|"), Some(vec![]));
         assert_eq!(parse("|eval|7|1|42"), None);
     }

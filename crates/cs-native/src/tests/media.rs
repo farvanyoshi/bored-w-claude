@@ -394,3 +394,285 @@ fn the_page_policy_holds() {
     h.js("v.src = 'a.webm'");
     h.wait_js("v.readyState", "4");
 }
+
+/// Records `stream` until `until` has passed, then says what the file holds.
+const RECORD: &str = "const parts = [], log = [];
+function record(stream, options, slice) {
+  window.r = new MediaRecorder(stream, options);
+  for (const t of ['start', 'stop', 'pause', 'resume', 'error']) r['on' + t] = () => log.push(t);
+  r.ondataavailable = (e) => { parts.push(e.data); log.push('data'); };
+  r.start(slice);
+}
+async function play() {
+  const b = new Blob(parts, { type: r.mimeType });
+  window.w = document.createElement('video');
+  w.muted = true;
+  w.src = URL.createObjectURL(b);
+  await new Promise((ok, no) => { w.onloadeddata = ok; w.onerror = () => no(w.error); });
+  return [w.videoWidth, w.videoHeight, Math.round(w.duration * 10) / 10];
+}";
+
+#[test]
+fn a_canvas_is_recorded() {
+    let (port, _) = site(&format!(
+        "<video></video><canvas width=64 height=48></canvas><script>{RECORD}
+        const c = document.querySelector('canvas'), x = c.getContext('2d');
+        let n = 0;
+        const draw = () => {{ x.fillStyle = n++ < 8 ? '#f00' : '#00f'; x.fillRect(0, 0, 64, 48); }};
+        draw();
+        record(c.captureStream(30));
+        const timer = setInterval(draw, 50);
+        setTimeout(() => {{ r.stop(); clearInterval(timer); }}, 800);
+        r.addEventListener('stop', () => play().then((v) => document.title = v, (e) => document.title = e.message));
+        </script>"
+    ));
+    let mut h = open_port(port);
+    h.wait_js("log.join()", "start,data,stop");
+    assert_eq!(
+        h.js("r.state + r.mimeType"),
+        "inactivevideo/webm;codecs=vp8"
+    );
+    h.wait_js("document.title", "64,48,0.8");
+    // red at the start, blue at the end
+    h.js(
+        "const look = () => { const d = document.createElement('canvas').getContext('2d');
+           d.drawImage(w, 0, 0); return [...d.getImageData(30, 20, 1, 1).data].map((v) => v > 128).join(); };",
+    );
+    h.wait_js("look()", "true,false,false,true");
+    h.js("w.currentTime = 0.75");
+    h.wait_js("look()", "false,false,true,true");
+}
+
+#[test]
+fn a_video_is_recorded_with_its_sound() {
+    let (port, _) = site(&format!(
+        "<video src=a.webm></video><script>{RECORD}
+        const e = document.querySelector('video');
+        onclick = () => {{ record(e.captureStream(), {{ mimeType: 'video/webm; codecs=\"vp8,opus\"' }}, 200); e.play(); }};
+        </script>"
+    ));
+    let mut h = open_port(port);
+    h.wait_js("e.readyState", "4");
+    h.click("video");
+    // the end of the clip ends the recording
+    let start = Instant::now();
+    while h.js("log.includes('stop')") != "true" {
+        TEST_MIXER.with(|m| m.advance(RATE as usize / 100));
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{}",
+            h.js("log.join()")
+        );
+    }
+    assert_eq!(
+        h.js("log.includes('error') + '' + (parts.length > 2)"),
+        "falsetrue"
+    );
+    h.js("play().then((v) => document.title = v.slice(0, 2), (e) => document.title = e.message)");
+    h.wait_js("document.title", "96,64");
+    // a file with sound: a tone of the clip is in it
+    h.js("new Blob(parts).arrayBuffer().then((b) => window.file = [...new Uint8Array(b)].join())");
+    h.wait_js("typeof file", "string");
+    let bytes: Vec<u8> = h
+        .js("file")
+        .split(',')
+        .map(|b| b.parse().unwrap())
+        .collect();
+    let mut d = cs_media::demux::open(Box::new(cs_media::Memory(bytes.into()))).unwrap();
+    let track = d.tracks()[1].clone();
+    let mut dec = cs_media::audio::Stream::new(&track, None).unwrap();
+    let mut pcm = Vec::new();
+    while let Some(p) = d.next().unwrap() {
+        if p.track == 1 {
+            dec.decode(&p, &mut pcm).unwrap();
+        }
+    }
+    let loud = pcm.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(loud > 0.1 && loud < 1.1, "{loud}");
+}
+
+#[test]
+fn recordings_have_rules() {
+    let (port, _) = site(&format!(
+        "<video></video><canvas></canvas><script>{RECORD}
+        const c = document.querySelector('canvas'), x = c.getContext('2d');</script>"
+    ));
+    let mut h = open_port(port);
+    let types = "['', 'video/webm', 'video/webm;codecs=vp8', 'video/webm; codecs=\"vp8, opus\"', 'audio/webm;codecs=opus',
+        'video/webm;codecs=vp9', 'video/mp4', 'audio/webm;codecs=vp8'].map((t) => +MediaRecorder.isTypeSupported(t)).join('')";
+    assert_eq!(h.js(types), "11111000");
+    let name = |code: &str| {
+        format!("(() => {{ try {{ {code}; return 'fine'; }} catch (e) {{ return e.name; }} }})()")
+    };
+    assert_eq!(h.js(&name("new MediaRecorder({})")), "TypeError");
+    assert_eq!(
+        h.js(&name(
+            "new MediaRecorder(new MediaStream(), { mimeType: 'video/mp4' })"
+        )),
+        "NotSupportedError"
+    );
+    assert_eq!(
+        h.js(&name("new MediaRecorder(new MediaStream()).start()")),
+        "NotSupportedError"
+    );
+    assert_eq!(h.js(&name("new MediaStreamTrack()")), "TypeError");
+    h.js("record(c.captureStream())");
+    assert_eq!(h.js(&name("r.start()")), "InvalidStateError");
+    h.js("r.pause()");
+    assert_eq!(h.js("r.state"), "paused");
+    h.js("r.resume(); r.requestData()");
+    h.wait_js("log.join()", "start,pause,resume,data");
+    // a track that ends, ends the recording
+    h.js("r.stream.getTracks()[0].stop()");
+    h.wait_js("log.at(-1) + r.state", "stopinactive");
+    assert_eq!(h.js(&name("r.requestData()")), "InvalidStateError");
+    // not more than a few at once
+    let many = "for (let i = 0; i < 9; i++) new MediaRecorder(c.captureStream()).start()";
+    assert_eq!(h.js(&name(many)), "UnknownError");
+    // what the page may not read
+    let png = cs_codec::png::encode_rgba(1, 1, &[255; 4], Default::default());
+    let (other, _) = serve(vec![route("/i.png", "image/png", "", "").bytes(&png)]);
+    h.js(&format!("const i = new Image(); i.onload = () => {{ x.drawImage(i, 0, 0); document.title = 'drawn'; }}; i.src = 'http://127.0.0.1:{other}/i.png'"));
+    h.wait_js("document.title", "drawn");
+    assert_eq!(h.js(&name("c.captureStream()")), "SecurityError");
+}
+
+/// A page that fetches `/a.webm` and hands it to `v` in pieces.
+const SOURCE: &str = "const v = document.querySelector('video'), log = [], ms = new MediaSource();
+for (const t of ['sourceopen', 'sourceended', 'sourceclose']) ms['on' + t] = () => log.push(t + ':' + ms.readyState);
+const type = 'video/webm; codecs=\"vp9,opus\"';
+let b, all;
+const next = (t) => new Promise((ok) => b.addEventListener(t, ok, { once: true }));
+const attempt = (f) => { try { f(); return 'fine'; } catch (e) { return e.name; } };
+async function start(offsets) {
+  all = await (await fetch('a.webm')).arrayBuffer();
+  const url = URL.createObjectURL(ms);
+  v.src = url;
+  URL.revokeObjectURL(url);
+  await new Promise((ok) => ms.addEventListener('sourceopen', ok, { once: true }));
+  b = ms.addSourceBuffer(type);
+  for (const o of offsets) {
+    if (o) b.timestampOffset = o;
+    for (let i = 0; i < all.byteLength; i += 5000) {
+      b.appendBuffer(new Uint8Array(all, i, Math.min(5000, all.byteLength - i)));
+      await next('updateend');
+    }
+  }
+}";
+
+fn source_page(code: &str) -> H {
+    let (port, _) = site(&format!(
+        "<video muted></video><script>(() => {{ {SOURCE}
+        Object.assign(window, {{ ms, start, next, attempt, media: log, type, buffer: () => b, bytes: () => all }});
+        {code} }})()</script>"
+    ));
+    open_port(port)
+}
+
+#[test]
+fn a_page_hands_media_over() {
+    let mut h =
+        source_page("start([0, 1]).then(() => { ms.endOfStream(); document.title = 'all'; });");
+    h.wait_js("document.title", "all");
+    assert_eq!(
+        h.js("media.join() + ms.sourceBuffers.length + (ms.sourceBuffers[0] === buffer())"),
+        "sourceopen:open,sourceended:ended1true"
+    );
+    h.wait_js("v.readyState", "4");
+    let b = h.js("[v.buffered.length, Math.round(v.buffered.end(0) * 10), Math.round(v.duration * 10), v.videoWidth].join()");
+    assert_eq!(b, "1,20,20,96");
+    h.js("v.play()");
+    h.play_until("v.ended");
+    assert_eq!(h.js("v.currentTime > 1.9 && !v.error"), "true");
+    // something else to play closes it
+    h.js("v.src = 'b.webm'");
+    h.wait_js("media[media.length - 1]", "sourceclose:closed");
+    h.wait_js("v.readyState", "4");
+    assert_eq!(
+        h.js("[ms.sourceBuffers.length, ms.duration, attempt(() => buffer().appendBuffer(bytes()))].join()"),
+        "0,NaN,InvalidStateError"
+    );
+}
+
+#[test]
+fn playing_waits_for_the_page() {
+    let mut h = source_page("start([0]).then(() => { document.title = 'some'; v.play(); });");
+    h.wait_js("document.title", "some");
+    h.play_until("log.includes('waiting') && v.currentTime > 0.7 && v.readyState < 3");
+    assert_eq!(h.js("v.ended + '' + v.paused"), "falsefalse");
+    h.js("buffer().timestampOffset = 1; buffer().appendBuffer(bytes()); next('updateend').then(() => ms.endOfStream())");
+    h.play_until("v.ended");
+    assert_eq!(h.js("v.currentTime > 1.9"), "true");
+    // more, after the end
+    h.js("buffer().timestampOffset = 2; buffer().appendBuffer(bytes())");
+    h.wait_js("Math.round(v.duration)", "3");
+    assert_eq!(h.js("ms.readyState"), "open");
+    h.js("v.currentTime = 2.5");
+    h.wait_js("v.seeking", "false");
+    // take the start away
+    h.js("buffer().remove(0, 1)");
+    h.wait_js("Math.round(v.buffered.start(0))", "1");
+}
+
+#[test]
+fn media_sources_have_rules() {
+    let mut h = source_page("start([0]).then(() => document.title = 'some');");
+    h.wait_js("document.title", "some");
+    let types = "['video/webm; codecs=\"vp9, opus\"', 'video/mp4; codecs=\"vp09.00.10.08\"', 'audio/webm; codecs=opus',
+        'video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/webm', 'audio/mpeg', 'video/webm; codecs=vp8, x'].map((t) => +MediaSource.isTypeSupported(t)).join('')";
+    assert_eq!(h.js(types), "1110000");
+    for (code, want) in [
+        ("ms.addSourceBuffer('')", "TypeError"),
+        ("ms.addSourceBuffer('video/mp2t')", "NotSupportedError"),
+        // it plays already
+        ("ms.addSourceBuffer(type)", "QuotaExceededError"),
+        (
+            "new MediaSource().addSourceBuffer(type)",
+            "InvalidStateError",
+        ),
+        ("new SourceBuffer()", "TypeError"),
+        ("ms.duration = 0.1", "InvalidStateError"),
+        ("ms.duration = NaN", "TypeError"),
+        ("buffer().appendBuffer('text')", "TypeError"),
+        ("buffer().appendWindowEnd = 0", "TypeError"),
+        ("buffer().remove(2, 1)", "TypeError"),
+        (
+            "buffer().appendBuffer(bytes()); ms.endOfStream()",
+            "InvalidStateError",
+        ),
+        (
+            "buffer().appendBuffer(bytes()); buffer().appendBuffer(bytes())",
+            "InvalidStateError",
+        ),
+        ("buffer().abort()", "fine"),
+        ("ms.duration = 7", "fine"),
+    ] {
+        assert_eq!(
+            h.js(&format!("attempt(() => {{ {code} }})")),
+            want,
+            "{code}"
+        );
+    }
+    h.wait_js("v.duration", "7");
+    // nonsense ends it
+    h.js("buffer().addEventListener('error', () => log.push('bad')); buffer().appendBuffer(new Uint8Array(50).fill(99))");
+    h.wait_js("v.error?.code", "3");
+    assert_eq!(h.js("log.includes('bad') + ms.readyState"), "trueended");
+    // one element at a time
+    h.js("const w = document.createElement('video'), u = URL.createObjectURL(ms); v.src = u; w.src = u; document.body.append(w); window.w = w");
+    h.wait_js("ms.readyState", "open");
+    h.wait_js("w.error?.code", "4");
+}
+
+#[test]
+fn a_policy_covers_media_sources() {
+    let page = "<!doctype html><video muted></video><script>
+        const v = document.querySelector('video'), ms = new MediaSource();
+        v.src = URL.createObjectURL(ms);</script>";
+    let policy = "Content-Security-Policy: media-src 'self'\r\n";
+    let (port, _) = serve(vec![route("/", "text/html", policy, page)]);
+    let mut h = open_port(port);
+    h.wait_js("v.error?.code", "4");
+    assert_eq!(h.js("ms.readyState"), "closed");
+}
