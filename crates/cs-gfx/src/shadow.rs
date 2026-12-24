@@ -35,22 +35,39 @@ pub(crate) fn box_sizes(sigma: f32) -> [usize; 3] {
     [0, 1, 2].map(|i| if i < m { wl } else { wu })
 }
 
-/// One box blur pass along a line of `n` samples at stride `step`
-/// (zero outside the line).
-fn box_line(src: &[f32], dst: &mut [f32], n: usize, step: usize, size: usize) {
+/// One box blur pass along a line of samples (zero outside the line).
+fn box_line(src: &[f32], dst: &mut [f32], size: usize) {
     let r = (size / 2) as isize;
     let inv = 1.0 / size as f32;
-    let at = |i: isize| -> f32 {
-        if i < 0 || i >= n as isize {
-            0.0
-        } else {
-            src[i as usize * step]
-        }
-    };
+    let at = |i: isize| -> f32 { usize::try_from(i).map_or(0.0, |i| *src.get(i).unwrap_or(&0.0)) };
     let mut sum: f32 = (-r..=r).map(at).sum();
-    for i in 0..n as isize {
-        dst[i as usize * step] = sum * inv;
-        sum += at(i + r + 1) - at(i - r);
+    for (i, d) in dst.iter_mut().enumerate() {
+        *d = sum * inv;
+        sum += at(i as isize + r + 1) - at(i as isize - r);
+    }
+}
+
+/// The same pass down all columns of rows of `w` samples, a row at a time.
+fn box_columns(src: &[f32], dst: &mut [f32], w: usize, size: usize) {
+    let r = (size / 2) as isize;
+    let inv = 1.0 / size as f32;
+    let zeros = vec![0.0; w];
+    let row = |i: isize| match usize::try_from(i) {
+        Ok(i) if i * w < src.len() => &src[i * w..][..w],
+        _ => &zeros[..],
+    };
+    let mut sums = vec![0.0f32; w];
+    for i in -r..=r {
+        for (s, v) in sums.iter_mut().zip(row(i)) {
+            *s += v;
+        }
+    }
+    for (i, d) in dst.chunks_exact_mut(w).enumerate() {
+        let (next, last) = (row(i as isize + r + 1), row(i as isize - r));
+        for (((d, s), n), l) in d.iter_mut().zip(&mut sums).zip(next).zip(last) {
+            *d = *s * inv;
+            *s += n - l;
+        }
     }
 }
 
@@ -63,12 +80,10 @@ pub fn blur_mask(m: &mut [u8], w: usize, h: usize, sigma: f32) {
     let mut a: Vec<f32> = m.iter().map(|&v| v as f32).collect();
     let mut b = vec![0.0f32; a.len()];
     for size in box_sizes(sigma.min(1000.0)) {
-        for y in 0..h {
-            box_line(&a[y * w..], &mut b[y * w..], w, 1, size);
+        for (a, b) in a.chunks_exact(w).zip(b.chunks_exact_mut(w)) {
+            box_line(a, b, size);
         }
-        for x in 0..w {
-            box_line(&b[x..], &mut a[x..], h, w, size);
-        }
+        box_columns(&b, &mut a, w, size);
     }
     for (o, v) in m.iter_mut().zip(&a) {
         *o = (v + 0.5).clamp(0.0, 255.0) as u8;
