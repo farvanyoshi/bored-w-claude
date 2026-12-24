@@ -9,7 +9,9 @@ use std::sync::OnceLock;
 use crate::normalize::Char;
 use crate::otl::{Glyph, Tag, GLOBAL, LIGATED, MULTIPLIED, SUBSTITUTED};
 use crate::shape::{global, Request};
-use crate::syllable::{self, bounds, merge_clusters, Ask, Grammar, Shaper, FIRST_STAGE};
+use crate::syllable::{
+    self, bounds, merge_clusters, sort_by_place, Ask, Grammar, Shaper, FIRST_STAGE,
+};
 use crate::ttf::Font;
 use crate::ucd;
 use crate::unicode::{compose, decompose, is_ignorable, is_mark, look_up};
@@ -505,10 +507,7 @@ impl Indic {
 
     /// Sort a syllable by place; gives its base.
     fn sort(&self, buf: &mut [Glyph], start: usize, end: usize) -> usize {
-        let mut order: Vec<usize> = (start..end).collect();
-        order.sort_by_key(|&i| buf[i].pos);
-        let sorted: Vec<Glyph> = order.iter().map(|&i| buf[i]).collect();
-        buf[start..end].copy_from_slice(&sorted);
+        let order = sort_by_place(&mut buf[start..end], |g| g.pos);
         let base = (start..end)
             .find(|&i| buf[i].pos == place::BASE)
             .unwrap_or(end);
@@ -527,7 +526,7 @@ impl Indic {
                 let (mut j, mut low, mut high) = (i, i, i);
                 while !std::mem::replace(&mut seen[j - start], true) {
                     (low, high) = (low.min(j), high.max(j));
-                    j = order[j - start];
+                    j = start + order[j - start];
                 }
                 merge_clusters(buf, low.max(base), high + 1);
             }

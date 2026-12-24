@@ -351,8 +351,10 @@ impl Font {
         let parted = shaper.and_then(|s| s.prepare(self, text));
         let text = parted.as_deref().unwrap_or(text);
         let mut normal = match shaper {
-            Some(s) => normalize(self, text, true, |c| s.decompose(c), |a, b| s.compose(a, b)),
-            None => normalize(self, text, false, unicode::decompose, unicode::compose),
+            Some(s) => normalize(self, text, true, &|c| s.decompose(c), &|a, b| {
+                s.compose(a, b)
+            }),
+            None => normalize(self, text, false, &unicode::decompose, &unicode::compose),
         };
         let mut unmirrored = Vec::new();
         if mirrored {

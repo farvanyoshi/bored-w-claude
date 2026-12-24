@@ -2,8 +2,6 @@
 //! says what syllables look like, as regular expressions over letters that
 //! stand for kinds of characters ([`ucd::INDIC`]).
 
-use std::collections::{BTreeSet, HashMap};
-
 use crate::indic::Indic;
 use crate::normalize::Char;
 use crate::otl::{self, Glyph, Layout, Step, Tag};
@@ -174,6 +172,21 @@ pub(crate) fn complete(buf: &mut Vec<Glyph>, font: &Font, broken: usize, after: 
     *buf = out;
 }
 
+/// Sort by a small key, keeping the order of equals. (This way there is one
+/// copy of the sorting code.)
+pub(crate) fn sort_by_place<T: Copy>(items: &mut [T], key: impl Fn(&T) -> u8) -> Vec<usize> {
+    let mut order: Vec<usize> = (items.iter().enumerate())
+        .map(|(i, t)| (key(t) as usize) << 24 | i)
+        .collect();
+    order.sort();
+    let old = items.to_vec();
+    for (to, from) in items.iter_mut().zip(&mut order) {
+        *from &= 0xFF_FFFF;
+        *to = old[*from];
+    }
+    order
+}
+
 /// Stands for any kind the grammar does not know.
 const OTHER: u8 = b'.';
 
@@ -192,8 +205,8 @@ pub(crate) struct Grammar {
 #[derive(Default)]
 struct Part {
     empty: bool,
-    first: BTreeSet<usize>,
-    last: BTreeSet<usize>,
+    first: Vec<usize>,
+    last: Vec<usize>,
 }
 
 /// Turns expressions into places, one for each letter in them, and which
@@ -201,7 +214,7 @@ struct Part {
 struct Parser<'a> {
     text: &'a [u8],
     letters: Vec<u8>,
-    follow: Vec<BTreeSet<usize>>,
+    follow: Vec<Vec<usize>>,
 }
 
 impl Parser<'_> {
@@ -224,7 +237,7 @@ impl Parser<'_> {
         p
     }
 
-    fn link(&mut self, from: &BTreeSet<usize>, to: &BTreeSet<usize>) {
+    fn link(&mut self, from: &[usize], to: &[usize]) {
         for &f in from {
             self.follow[f].extend(to);
         }
@@ -258,9 +271,9 @@ impl Parser<'_> {
             assert!(self.eat(b')'));
             p
         } else {
-            let at = BTreeSet::from([self.letters.len()]);
+            let at = vec![self.letters.len()];
             self.letters.push(c);
-            self.follow.push(BTreeSet::new());
+            self.follow.push(Vec::new());
             Part {
                 empty: false,
                 first: at.clone(),
@@ -285,9 +298,9 @@ impl Grammar {
         let mut p = Parser {
             text: &[],
             letters: vec![0],
-            follow: vec![BTreeSet::new()],
+            follow: vec![Vec::new()],
         };
-        let mut ends = HashMap::new();
+        let mut ends = Vec::new();
         for (i, rule) in rules.iter().enumerate() {
             p.text = rule.as_bytes();
             let part = p.either();
@@ -295,7 +308,10 @@ impl Grammar {
             p.follow[0].extend(part.first);
             ends.extend(part.last.into_iter().map(|at| (at, i as u8 + 1)));
         }
-        let kinds: BTreeSet<u8> = (p.letters[1..].iter().copied()).chain([OTHER]).collect();
+        p.letters[0] = OTHER;
+        let mut kinds = p.letters.clone();
+        kinds.sort_unstable();
+        kinds.dedup();
         let mut columns = [0; 128];
         columns.fill(kinds.iter().position(|&k| k == OTHER).unwrap_or(0) as u8);
         for (i, &k) in kinds.iter().enumerate() {
@@ -303,22 +319,17 @@ impl Grammar {
         }
         // a state is a set of places, those that the text read so far may
         // end at: none in the first state
-        let mut states = vec![BTreeSet::new(), BTreeSet::from([0])];
+        let mut states = vec![vec![], vec![0]];
         let (mut next, mut accepts) = (Vec::new(), Vec::new());
         let mut i = 0;
         while let Some(state) = states.get(i).cloned() {
-            accepts.push(
-                state
-                    .iter()
-                    .filter_map(|at| ends.get(at).copied())
-                    .min()
-                    .unwrap_or(0),
-            );
+            let done = |e: &&(usize, u8)| state.contains(&e.0);
+            accepts.push(ends.iter().find(done).map_or(0, |e| e.1));
             let may_follow = |to: &usize| state.iter().any(|&at| p.follow[at].contains(to));
             let open: Vec<usize> = (0..p.letters.len()).filter(may_follow).collect();
             for &k in &kinds {
                 let fits = |at: &usize| [k, OTHER].contains(&p.letters[*at]);
-                let read: BTreeSet<usize> = open.iter().copied().filter(fits).collect();
+                let read: Vec<usize> = open.iter().copied().filter(fits).collect();
                 let known = states.iter().position(|s| *s == read);
                 next.push(known.unwrap_or(states.len()) as u16);
                 if known.is_none() {

@@ -57,18 +57,31 @@ text = HEAD[:]
 
 
 def table(name, doc, ranges):
-    """Ranges as (first, last, value)."""
+    """Where each run of characters starts and what it has: `start << 8 | value`."""
+    starts = []
+    end = 0
+    for a, b, v in ranges:
+        if a > end:
+            starts.append((end, 0))
+        starts.append((a, v))
+        end = b + 1
+    starts.append((end, 0))
+    starts = [s for i, s in enumerate(starts) if (starts[i - 1][1] if i else 0) != s[1]]
     text.append(f"/// {doc}")
     text.append("#[rustfmt::skip]")
-    text.append(f"pub(crate) static {name}: &[(u32, u32, u8)] = &[")
+    text.append(f"pub(crate) static {name}: &[u32; {len(starts)}] = &[")
+    wrapped([f"{a << 8 | v:#x}" for a, v in starts])
+    text.extend(["];", ""])
+
+
+def wrapped(items, sep=","):
     line = ""
-    for a, b, v in ranges:
-        item = f"({a:#x},{b:#x},{v}),"
+    for item in items:
         if len(line) + len(item) > 96:
             text.append(line)
             line = ""
-        line += item
-    text.extend([line, "];", ""])
+        line += item + sep
+    text.append(line)
 
 
 # scripts, by number in SCRIPTS: ISO 15924 codes in lowercase
@@ -166,16 +179,6 @@ keys = sorted(decomposed)
 def composes(c):
     a, b = decomposed[c]
     return b and c not in excluded and c in starters and a in starters
-
-
-def wrapped(items, sep=","):
-    line = ""
-    for item in items:
-        if len(line) + len(item) > 96:
-            text.append(line)
-            line = ""
-        line += item + sep
-    text.append(line)
 
 
 text.append("/// Canonical decompositions: a character and what it is made of, in one")
@@ -318,7 +321,7 @@ kinds.update({0x1004: "R", 0x101B: "R", 0x105A: "R"})
 table(
     "INDIC",
     "What characters are in syllables: letters of the grammars in `indic.rs` and\n/// `southeast.rs`.",
-    merge([(c, c, f"b'{v}'") for c, v in kinds.items() if v != "X"]),
+    merge([(c, c, ord(v)) for c, v in kinds.items() if v != "X"]),
 )
 
 

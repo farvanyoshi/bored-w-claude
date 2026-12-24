@@ -2,6 +2,7 @@
 //! composed or taken apart into what the font has glyphs for. This is
 //! HarfBuzz's way, since fonts are tested with it.
 
+use crate::syllable::sort_by_place;
 use crate::ttf::Font;
 use crate::unicode::{self, is_mark, mark_order};
 
@@ -18,8 +19,8 @@ pub(crate) fn normalize(
     font: &Font,
     text: &[Char],
     apart: bool,
-    decompose: impl Fn(char) -> Option<(char, Option<char>)> + Copy,
-    compose: impl Fn(char, char) -> Option<char>,
+    decompose: &dyn Fn(char) -> Option<(char, Option<char>)>,
+    compose: &dyn Fn(char, char) -> Option<char>,
 ) -> Option<Vec<Char>> {
     let plain = |t: &Char| t.1 < '\u{300}' || !is_mark(t.1);
     if !apart && text.iter().all(|t| t.2 != 0 && plain(t)) {
@@ -51,7 +52,7 @@ pub(crate) fn normalize(
         let sorts = |t: &&Char| t.0 == out[i].0 && mark_order(t.1) != 0;
         let n = out[i..].iter().take_while(sorts).count();
         if (2..=MAX_MARKS).contains(&n) {
-            out[i..i + n].sort_by_key(|t| mark_order(t.1));
+            sort_by_place(&mut out[i..i + n], |t| mark_order(t.1));
         }
         i += n.max(1);
     }
@@ -86,7 +87,7 @@ fn take_apart(
     at: u32,
     c: char,
     shortest: bool,
-    decompose: impl Fn(char) -> Option<(char, Option<char>)> + Copy,
+    decompose: &dyn Fn(char) -> Option<(char, Option<char>)>,
     out: &mut Vec<Char>,
 ) -> bool {
     let Some((a, b)) = decompose(c) else {
@@ -110,5 +111,5 @@ fn take_apart(
 
 /// Does the font have what `c` is made of?
 pub(crate) fn has_parts(font: &Font, c: char) -> bool {
-    c >= '\u{C0}' && take_apart(font, 0, c, true, unicode::decompose, &mut Vec::new())
+    c >= '\u{C0}' && take_apart(font, 0, c, true, &unicode::decompose, &mut Vec::new())
 }
