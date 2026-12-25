@@ -211,8 +211,13 @@ test("error objects", () => {
     f();
   } catch (e) {
     eq(e.stack.split("\n")[0], "Error: x");
-    ok(e.stack.includes("at f"));
+    ok(e.stack.includes("at f (control.js:208)"));
+    ok(e.stack.includes("(control.js:211)"));
   }
+  const obj = { get s() { return new Error("g").stack; } };
+  const dummy = 1 + 2;
+  const gs = obj.s;
+  ok(dummy === 3 && gs.includes("(control.js:219)"), gs);
   eq(String(new RangeError("bad")), "RangeError: bad");
   eq(new Error("a", { cause: 5 }).cause, 5);
   ok(new TypeError() instanceof Error);

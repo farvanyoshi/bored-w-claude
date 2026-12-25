@@ -1228,10 +1228,16 @@ impl Vm {
         };
         let fo = *fo;
         match &self.heap.get(fo).kind {
-            Kind::Closure(_) => {
+            Kind::Closure(c) => {
+                let trim = if !c.code.needs_args && args.len() > c.code.nparams as usize {
+                    c.code.nparams as usize
+                } else {
+                    args.len()
+                };
                 if self.native_depth > MAX_NATIVE_DEPTH || !crate::stack::ok() {
                     return self.throw(ErrKind::Range, "Maximum call stack size exceeded");
                 }
+                let args = &args[..trim];
                 let fpos = self.stack.len();
                 self.stack.push(f.clone());
                 self.stack.push(this);
@@ -1907,7 +1913,6 @@ impl Vm {
             loop {
                 let op = code.ops[pc];
                 pc += 1;
-                self.frames[fi].pc = pc;
                 match op {
                     Op::Undef => put!(Value::Undefined),
                     Op::Null => put!(Value::Null),
@@ -2026,6 +2031,7 @@ impl Vm {
                         let v = match self.global_ic_get(&code, c) {
                             Some(v) => v,
                             None => {
+                                self.frames[fi].pc = pc;
                                 let name = Self::const_str(&code, c);
                                 let v =
                                     tri!(self.get_global(&name, matches!(op, Op::GetGlobal(_))));
@@ -2038,6 +2044,7 @@ impl Vm {
                     Op::SetGlobal(c) => {
                         let v = pop!();
                         if let Some(v) = self.global_ic_set(&code, c, v) {
+                            self.frames[fi].pc = pc;
                             let name = Self::const_str(&code, c);
                             tri!(self.set_global(&name, v, code.strict));
                             self.global_ic_fill(&code, c, &name);
@@ -2312,6 +2319,7 @@ impl Vm {
                                     _ => None,
                                 });
                         if let Some(ff) = fields {
+                            self.frames[fi].pc = pc;
                             let this = self.frames[fi].this.clone();
                             tri!(self.init_instance(ff, this));
                         }
@@ -2354,6 +2362,7 @@ impl Vm {
                             drop_top!();
                             put!(Value::Num(n));
                         } else {
+                            self.frames[fi].pc = pc;
                             let o = pop!();
                             let v = tri!(self.get_at(&o, &code, c));
                             self.stack.push(v);
@@ -2371,6 +2380,7 @@ impl Vm {
                         } else if let Some(n) = Self::length_at(&self.heap, o, &code, c) {
                             put!(Value::Num(n));
                         } else {
+                            self.frames[fi].pc = pc;
                             let o = o.clone();
                             let v = tri!(self.get_at(&o, &code, c));
                             self.stack.push(v);
@@ -2391,6 +2401,7 @@ impl Vm {
                         let done = !unused && Self::set_at(&mut self.heap, &o, &code, c, &v)
                             || (o.as_obj()).is_some_and(|r| self.add_at(r, &code, c, &v, false));
                         if !done {
+                            self.frames[fi].pc = pc;
                             tri!(self.put_at(&o, &code, c, &v));
                         }
                         if unused {
@@ -2409,18 +2420,21 @@ impl Vm {
                                 continue;
                             }
                         }
+                        self.frames[fi].pc = pc;
                         let k = pop!();
                         let o = pop!();
                         let v = tri!(self.get_elem(&o, &k));
                         self.stack.push(v);
                     }
                     Op::GetElemKeep => {
+                        self.frames[fi].pc = pc;
                         let k = pop!();
                         let o = top!().clone();
                         let v = tri!(self.get_elem(&o, &k));
                         self.stack.push(v);
                     }
                     Op::SetElem => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let k = pop!();
                         let o = pop!();
@@ -2625,6 +2639,7 @@ impl Vm {
                         self.stack.push(v);
                     }
                     Op::CallEval(argc, i) => {
+                        self.frames[fi].pc = pc;
                         let argc = argc as usize;
                         let fpos = self.stack.len() - argc - 2;
                         if matches!(self.stack[fpos], Value::Obj(o) if o == self.realm.eval_fn) {
@@ -2647,6 +2662,7 @@ impl Vm {
                         }
                     }
                     Op::CallEvalSpread(i) => {
+                        self.frames[fi].pc = pc;
                         let arr = pop!();
                         let args = self.array_items(&arr);
                         let n = args.len();
@@ -2744,6 +2760,7 @@ impl Vm {
                         }
                     }
                     Op::Call(argc) => {
+                        self.frames[fi].pc = pc;
                         let argc = argc as usize;
                         let fpos = self.stack.len() - argc - 2;
                         match tri!(self.call_at(fpos, argc)) {
@@ -2752,6 +2769,7 @@ impl Vm {
                         }
                     }
                     Op::CallSpread => {
+                        self.frames[fi].pc = pc;
                         let arr = pop!();
                         let args = self.array_items(&arr);
                         let n = args.len();
@@ -2763,6 +2781,7 @@ impl Vm {
                         }
                     }
                     Op::New(argc) => {
+                        self.frames[fi].pc = pc;
                         let argc = argc as usize;
                         let fpos = self.stack.len() - argc - 2;
                         match tri!(self.construct_at(fpos, argc, None)) {
@@ -2771,6 +2790,7 @@ impl Vm {
                         }
                     }
                     Op::NewSpread => {
+                        self.frames[fi].pc = pc;
                         let arr = pop!();
                         let args = self.array_items(&arr);
                         let n = args.len();
@@ -2782,6 +2802,7 @@ impl Vm {
                         }
                     }
                     Op::SuperCall(_) | Op::SuperCallSpread => {
+                        self.frames[fi].pc = pc;
                         let args: Vec<Value> = match op {
                             Op::SuperCall(n) => {
                                 self.stack.drain(self.stack.len() - n as usize..).collect()
@@ -2822,6 +2843,7 @@ impl Vm {
                         self.stack.push(r);
                     }
                     Op::SuperGet(_) | Op::SuperGetElem => {
+                        self.frames[fi].pc = pc;
                         if let Value::Empty = self.frames[fi].this {
                             tri!(self.this_uninitialised::<()>());
                         }
@@ -2843,6 +2865,7 @@ impl Vm {
                         self.stack.push(kv);
                     }
                     Op::SuperRefGet => {
+                        self.frames[fi].pc = pc;
                         let kv = pop!();
                         let home = top!().clone();
                         let (_, k, v) = tri!(self.super_get(fi, home, &kv));
@@ -2850,6 +2873,7 @@ impl Vm {
                         self.stack.push(v);
                     }
                     Op::SuperPut => {
+                        self.frames[fi].pc = pc;
                         let v = pop!();
                         let kv = pop!();
                         let home = pop!();
@@ -3264,16 +3288,20 @@ impl Vm {
                         tri!(Err::<(), Value>(v));
                     }
                     Op::ThrowRef(c) => {
+                        self.frames[fi].pc = pc;
                         let n = Self::const_str(&code, c);
                         tri!(self.throw::<()>(ErrKind::Reference, format!("{n} is not defined")));
                     }
                     Op::ThrowAssignCall => {
+                        self.frames[fi].pc = pc;
                         tri!(self.throw::<()>(ErrKind::Reference, "Invalid assignment target"));
                     }
                     Op::ThrowConst(_) => {
+                        self.frames[fi].pc = pc;
                         tri!(self.type_error::<()>("Assignment to constant variable."));
                     }
                     Op::ThrowTypeError(c) => {
+                        self.frames[fi].pc = pc;
                         let n = Self::const_str(&code, c);
                         tri!(self.type_error::<()>(n.to_rust()));
                     }
