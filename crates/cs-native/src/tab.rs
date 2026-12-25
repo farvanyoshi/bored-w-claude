@@ -877,6 +877,7 @@ impl TabCore {
         test_panic(&final_url.to_string(), "parse");
         self.fetcher.bypass_cache(how.fresh);
         let mut page = Page::new(final_url.clone(), init, html, &self.fetcher, dpr, scripting);
+        page.motion.clock = self.clock.clone();
         self.doc_seq += 1;
         let entry = HistEntry {
             url: final_url.to_string(),
@@ -1028,6 +1029,7 @@ impl TabCore {
         self.withdraw_lost();
         self.pump_media(idle);
         self.tick_anims();
+        self.tick_motion(idle);
         self.notice_selection();
         self.render();
         self.record_steps();
@@ -1054,7 +1056,8 @@ impl TabCore {
             // not laid out, but its scripts run
             let j = self.js_wakeup();
             let m = p.media.next_due();
-            return t.into_iter().chain(j).chain(m).min();
+            let a = self.motion_wakeup();
+            return t.into_iter().chain(j).chain(m).chain(a).min();
         }
         if p.rendered && (p.needs_layout() || p.needs_style()) {
             let at = self.last_render + RELAYOUT_THROTTLE;
@@ -1085,6 +1088,10 @@ impl TabCore {
             let at = Instant::now() + wait;
             t = Some(t.map_or(at, |x| x.min(at)));
         }
+        // the next frame or event of a CSS animation or transition
+        if let Some(at) = self.motion_wakeup() {
+            t = Some(t.map_or(at, |x| x.min(at)));
+        }
         // localStorage waiting to be saved
         let flush = self
             .shared
@@ -1098,6 +1105,16 @@ impl TabCore {
         t
     }
 
+    /// When a CSS animation or transition needs its next frame or has
+    /// news for scripts.
+    fn motion_wakeup(&self) -> Option<Instant> {
+        // nothing moves before there are styles
+        let p = self.page.as_ref().filter(|p| p.styles.is_some())?;
+        let due = p.motion.next_due()?;
+        let wait = Duration::from_millis(due.saturating_sub(self.clock.now_ms()));
+        Some(Instant::now() + wait)
+    }
+
     /// Advance animated images to the clock's time (see [`crate::anim`]).
     fn tick_anims(&mut self) {
         let (vw, vh) = self.css_size();
@@ -1105,6 +1122,53 @@ impl TabCore {
         let active = self.active;
         if let Some(p) = self.page.as_mut() {
             p.anim_tick(now, active, vw, vh);
+        }
+    }
+
+    /// Advance CSS animations and transitions (see [`crate::css_anim`])
+    /// and tell scripts what started or ended.
+    fn tick_motion(&mut self, idle: bool) {
+        let (vw, vh) = self.css_size();
+        let active = self.active;
+        let Some(p) = self.page.as_mut() else { return };
+        if p.motion.is_idle() {
+            return;
+        }
+        p.motion_tick(active, vw, vh);
+        if idle && p.motion.has_events() {
+            let events = p.motion.take_events();
+            self.fire_motion(events);
+        }
+    }
+
+    fn fire_motion(&mut self, events: Vec<crate::css_anim::Event>) {
+        use crate::css_anim::Event;
+        if !self.js_on() {
+            return;
+        }
+        for e in events {
+            match e {
+                Event::Css {
+                    node,
+                    pseudo,
+                    kind,
+                    name,
+                    elapsed,
+                } => {
+                    if !self.js_wants(kind) {
+                        continue;
+                    }
+                    let pseudo = match pseudo {
+                        Some(cs_css::selector::PseudoElement::Before) => "::before",
+                        Some(cs_css::selector::PseudoElement::After) => "::after",
+                        _ => "",
+                    };
+                    self.js_task(|js| js.motion_event(node, kind, &name, elapsed, pseudo));
+                }
+                Event::Finished(id) => {
+                    self.js_task(|js| js.animation_finished(id));
+                }
+            }
         }
     }
 
@@ -1134,6 +1198,11 @@ impl TabCore {
     }
 
     fn render(&mut self) {
+        let ticking = self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.cascade.effects_changed());
+        let started = Instant::now();
         let ready = !self.is_hidden() && self.lay_out();
         if ready && self.pump_observers() {
             self.lay_out();
@@ -1146,6 +1215,10 @@ impl TabCore {
         // (the page around a frame paints it)
         if ready && !self.is_framed() {
             self.paint();
+        }
+        // what a frame of animation costs sets how often one is made
+        if let Some(p) = self.page.as_mut().filter(|_| ticking && ready) {
+            p.motion.cost = started.elapsed().as_millis() as u64;
         }
     }
 
@@ -2507,6 +2580,7 @@ impl TabCore {
                         && !p.loading()
                         && !p.needs_layout()
                         && !p.needs_style()
+                        && !p.motion.ending()
                         && p.parse == crate::page::ParseState::Done
                         && p.dcl_fired
                 })

@@ -401,6 +401,27 @@
     get newURL() { return this[I].newURL; }
   }
 
+  // CSS animations and transitions starting and ending
+  class AnimationEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      Object.assign(this[I], { name: str(init && init.animationName), elapsed: +(init && init.elapsedTime) || 0, pseudo: str(init && init.pseudoElement) });
+    }
+    get animationName() { return this[I].name; }
+    get elapsedTime() { return this[I].elapsed; }
+    get pseudoElement() { return this[I].pseudo; }
+  }
+
+  class TransitionEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      Object.assign(this[I], { name: str(init && init.propertyName), elapsed: +(init && init.elapsedTime) || 0, pseudo: str(init && init.pseudoElement) });
+    }
+    get propertyName() { return this[I].name; }
+    get elapsedTime() { return this[I].elapsed; }
+    get pseudoElement() { return this[I].pseudo; }
+  }
+
   class ProgressEvent extends Event {
     constructor(type, init) {
       super(type, init);
@@ -621,7 +642,8 @@
     "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste",
     "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover",
     "pointerup", "progress", "reset", "resize", "scroll", "select", "selectionchange", "selectstart", "submit", "toggle",
-    "touchcancel", "touchend", "touchmove", "touchstart", "transitionend", "animationend", "animationstart", "wheel",
+    "touchcancel", "touchend", "touchmove", "touchstart", "wheel",
+    "animationcancel", "animationend", "animationiteration", "animationstart", "transitioncancel", "transitionend", "transitionrun", "transitionstart",
     "canplay", "canplaythrough", "durationchange", "emptied", "ended", "loadeddata", "loadedmetadata", "pause", "play",
     "playing", "ratechange", "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange", "waiting",
   ];
@@ -1690,11 +1712,8 @@
       const b = N.box(this);
       return b ? Math.round(b[9]) : 0;
     }
-    animate() {
-      const a = new EventTarget();
-      return Object.assign(a, { finished: Promise.resolve(a), ready: Promise.resolve(a), playState: "finished", onfinish: null, cancel() {}, play() {}, pause() {}, finish() {}, reverse() {} });
-    }
-    getAnimations() { return []; }
+    animate(keyframes, options) { return animations().animate(this, keyframes, options); }
+    getAnimations(options) { return animationApi ? animationApi.animationsOf(this, !!(options && options.subtree)) : []; }
     requestFullscreen() { return Promise.reject(domError("NotSupportedError", "Fullscreen is not supported.")); }
     requestPointerLock() {}
     setPointerCapture() {}
@@ -3120,6 +3139,7 @@
     get styleSheets() { return []; }
     get fonts() { return fontSet; }
     get timeline() { return { currentTime: N.now() }; }
+    getAnimations() { return animationApi ? animationApi.animationsOf(this.documentElement, true) : []; }
     get lastModified() { return new Date().toLocaleString(); }
     get implementation() { return implementation; }
     hasFocus() { return N.hasFocus(); }
@@ -4457,7 +4477,7 @@
 
   const classes = {
     DOMException, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent,
-    SubmitEvent, FormDataEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, StorageEvent, PromiseRejectionEvent,
+    SubmitEvent, FormDataEvent, MessageEvent, ErrorEvent, PopStateEvent, HashChangeEvent, ProgressEvent, AnimationEvent, TransitionEvent, StorageEvent, PromiseRejectionEvent,
     MediaQueryListEvent, MutationRecord, EventTarget, Node, Element,
     HTMLElement, SVGElement, SVGMatrix, SVGPoint, SVGRect, CharacterData, Text, CDATASection, ProcessingInstruction, Comment, DocumentFragment, ShadowRoot, DocumentType, Document,
     HTMLDocument, NodeList, RadioNodeList, HTMLCollection, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, DOMStringMap, Attr, NamedNodeMap,
@@ -4504,6 +4524,10 @@
   let askingApi = null;
   const asking = () => askingApi || (askingApi = installAsking(N, G, { I, hidden, Promise: D.Promise, domError, illegal, fire, Event, EventTarget, defineHandlers, makeFile: net.makeFile, reportError }));
   lazily(["PermissionStatus", "Permissions", "Geolocation", "GeolocationCoordinates", "GeolocationPosition", "GeolocationPositionError", "Notification", "FileList", "MediaDevices"], () => asking().classes);
+  // element.animate() (set up on first use), in animate.js
+  let animationApi = null;
+  const animations = () => animationApi || (animationApi = N.animations()(N, G, Object.assign({ Element }, D)));
+
   // selecting, in range.js, and editing (set up on first use), in edit.js
   let editor = null;
   const edit = () => editor || (editor = N.editor()(N, G, { I, fire, InputEvent, StaticRange: ranges.classes.StaticRange, DataTransfer: ranges.DataTransfer, selection: ranges.selection, ranges, domError }));
@@ -4597,6 +4621,13 @@
       return fire(target || G, new Event(type, { bubbles, cancelable }));
     },
     media(el, type) { media.event(el, type); },
+    motion(target, type, name, elapsedTime, pseudoElement) {
+      const css = type.startsWith("animation");
+      const init = { bubbles: true, cancelable: false, elapsedTime, pseudoElement };
+      init[css ? "animationName" : "propertyName"] = name;
+      fire(target, css ? new AnimationEvent(type, init) : new TransitionEvent(type, init));
+    },
+    animationDone: (id) => void (animationApi && animationApi.hooks.done(id)),
     wheel(target, dx, dy, x, y, mods) {
       return fire(target, new WheelEvent("wheel", Object.assign({ bubbles: true, cancelable: true, composed: true, view: G, deltaX: dx, deltaY: dy, deltaMode: 0, clientX: x, clientY: y }, modsInitFrom(mods))));
     },

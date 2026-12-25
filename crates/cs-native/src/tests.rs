@@ -25,6 +25,7 @@ mod idb;
 mod lists;
 mod media;
 mod messaging;
+mod motion;
 mod policy;
 mod repaint;
 mod selection;
