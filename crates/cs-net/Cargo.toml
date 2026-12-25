@@ -9,5 +9,8 @@ license.workspace = true
 cs-codec.workspace = true
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 
+[build-dependencies]
+cs-codec.workspace = true
+
 [lints]
 workspace = true
