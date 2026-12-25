@@ -581,6 +581,12 @@ fn updates_match_a_full_pass() {
         "[id=y] > .a",
         "p:not(:empty) + li",
         ".a:empty ~ p",
+        ":nth-last-child(3) + * .b",
+        "p:only-of-type b",
+        ":not(:last-child) p",
+        ":nth-child(2 of :not(:last-child)) .a",
+        ":not(:nth-last-child(2) + p) .b",
+        ".a:last-child ~ p",
         // of use only in the sheets of shadow trees
         ":host",
         ":host(.a)",
