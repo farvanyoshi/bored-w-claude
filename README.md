@@ -131,6 +131,10 @@ Ozone platform automatically (`--headless` / `--no-headless` to force).
 Unbound keys (Enter, Tab, …) go to the page. Clicking a text field switches
 to INSERT mode automatically.
 
+**Your own keys:** `:bind gn next-tab` changes a key at once and for good, and
+`:keys` lists them all. In the config file it is a line `key gn = next-tab`.
+[More on keys](crates/cellsurf/README.md#keys-of-your-own).
+
 **Mouse:** everything in the viewport goes to the page; middle-click opens
 links in a new tab; right-click opens cellsurf's menu (Shift+right-click
 sends it to the page); click tabs to switch (middle-click closes), the `+`
@@ -385,6 +389,7 @@ homepage = https://news.ycombinator.com
 dither = true
 low_data = auto       # send less over a slow link: auto (on over SSH), on or off
 memory_limit = 1024   # native engine: MiB of heap before a page is stopped (0 = none)
+key gn = next-tab     # a key of your own (:keys lists them)
 ```
 
 ## Command line
