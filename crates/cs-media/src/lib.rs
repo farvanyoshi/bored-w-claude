@@ -16,6 +16,7 @@ pub mod mux;
 pub mod segments;
 mod util;
 pub mod video;
+pub mod webvtt;
 
 /// Why something could not be read or decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]

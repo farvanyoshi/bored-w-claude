@@ -32,6 +32,7 @@ use cs_gfx::trace::Key;
 use cs_gfx::{BorderStyle, Canvas, Color, Image, ImageId, RectF, Sampling, Trace};
 use cs_layout::{Control, FragKind, Fragment, LayoutResult, MeterZone, Rect, Xf};
 
+mod captions;
 mod effects;
 mod field;
 mod media;
@@ -41,6 +42,7 @@ pub mod svg_layer;
 pub mod svg_paint;
 mod text_mode;
 
+pub use captions::{Caption, CaptionLine, CaptionRun};
 pub use field::{FieldMark, FieldText};
 pub use media::{parts as media_parts, MediaControls};
 pub use svg_image::SvgImage;

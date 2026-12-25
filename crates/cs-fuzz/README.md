@@ -25,6 +25,7 @@ findings as a regression corpus.
 | `media` | WebM, MP4, Ogg, FLAC, MP3 and WAV files, damaged whole, then played and seeked; samples and pictures have the sizes they should |
 | `sound` | MP3, Vorbis, Opus, FLAC and PCM packets, damaged after the container is read so that the damage reaches the decoder; every sample is finite |
 | `video` | VP8, VP9 and AV1 packets, damaged, dropped and mixed the same way; every picture has the size it says |
+| `vtt` | files of subtitles (WebVTT); times and places are in range, and removing tags adds no text |
 | `feed` | WebM and MP4 in pieces, damaged, moved, cut and removed as a page can (Media Source Extensions), then read and seeked; times go up |
 | `encode` | pictures and sound encoded, written to WebM and decoded again; every picture is the one the encoder expects |
 | `inflate` | zlib, raw deflate, gzip and Brotli streams |

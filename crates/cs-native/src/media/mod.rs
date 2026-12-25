@@ -13,11 +13,13 @@
 //!   paused longest are closed, and opened again where they were when they
 //!   are to play. Pictures nobody can see are not decoded.
 
+mod captions;
 mod controls;
 mod load;
 mod record;
 mod source;
 
+pub(crate) use captions::caption;
 pub(crate) use record::Plan;
 
 use std::collections::{HashMap, VecDeque};
@@ -140,6 +142,7 @@ pub(crate) struct Element {
     pub epoch: u32,
     /// The controls are shown.
     bar: bool,
+    captions: captions::Captions,
     events: VecDeque<&'static str>,
 }
 
@@ -195,6 +198,7 @@ impl Element {
             pointed: None,
             epoch: 0,
             bar: true,
+            captions: Default::default(),
             events: VecDeque::new(),
         }
     }
@@ -262,6 +266,7 @@ impl Element {
             }
         }
         self.at = 0.0;
+        self.cues_changed();
         self.ended = false;
         self.duration = None;
         self.audio = None;
@@ -333,6 +338,7 @@ impl Element {
                 sized = true;
             }
             self.event("loadedmetadata");
+            self.cues_changed();
             if self.at > 0.0 {
                 let to = self.at;
                 self.seek(to);
@@ -374,6 +380,7 @@ impl Element {
             self.seeking = false;
             self.event("timeupdate");
             self.event("seeked");
+            self.cues_changed();
         }
         let ready = if st.seeking && !self.seeking {
             // the player starts over for a new speed, say: nobody's business
@@ -408,12 +415,14 @@ impl Element {
             self.event("timeupdate");
             shown |= !self.video; // the controls show the time
         }
+        if !self.seeking {
+            self.captions_at(st.time);
+        }
         self.due = st.running.then(|| {
-            let picture = st
-                .next
-                .map(|s| now + Duration::from_secs_f64(s.min(3600.0)));
+            let picture = st.next.map(|s| Duration::from_secs_f64(s.min(3600.0)));
+            let soon = picture.into_iter().chain(self.captions_due()).min();
             let update = self.updated + UPDATE;
-            picture.map_or(update, |p| p.min(update))
+            soon.map_or(update, |s| update.min(now + s))
         });
         (shown, sized)
     }
