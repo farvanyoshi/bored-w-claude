@@ -1,0 +1,19 @@
+[package]
+name = "cs-remote"
+description = "Runs the native engine in a confined process of its own and speaks for it to the shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cs-api.workspace = true
+cs-audio.workspace = true
+cs-block.workspace = true
+cs-font.workspace = true
+cs-mem.workspace = true
+cs-native.workspace = true
+cs-net.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

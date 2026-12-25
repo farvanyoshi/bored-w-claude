@@ -141,6 +141,8 @@ impl TabEntry {
 
     fn log(&mut self, level: LogLevel, msg: String) {
         for line in msg.lines() {
+            // (a line is a row of the console)
+            let line = &line[..line.floor_char_boundary(8 << 10)];
             self.console.push_back((level, line.to_string()));
         }
         while self.console.len() > 1000 {
@@ -462,10 +464,12 @@ impl Shell {
             // the address asked for goes after the restored tabs
             (true, Some(url)) => {
                 shell.active = shell.tabs.len() - 1;
+                shell.chosen(&url);
                 shell.open_tab(&url, None, true);
             }
             (false, url) => {
                 let url = url.unwrap_or_else(|| shell.home_url());
+                shell.chosen(&url);
                 shell.open_tab(&url, None, true);
             }
         }
@@ -481,6 +485,11 @@ impl Shell {
         } else {
             self.address(&self.homepage)
         }
+    }
+
+    /// The user typed or picked `url`, which is opened next.
+    fn chosen(&mut self, url: &str) {
+        self.engines.iter_mut().for_each(|e| e.chosen(url));
     }
 
     /// The address for what the user typed.
@@ -1045,7 +1054,7 @@ impl Shell {
                     self.flash(format!(
                         "downloading {} — {}%",
                         crate::paths::tidy(&d.path),
-                        d.received * 100 / d.total.max(1)
+                        d.received.saturating_mul(100) / d.total.max(1)
                     ));
                 }
             }
@@ -1210,6 +1219,7 @@ impl Shell {
                 ("g", 'e') => self.start_url_edit(false, true),
                 ("g", 'h') => {
                     let h = self.home_url();
+                    self.chosen(&h);
                     self.tab().tab.navigate(&h);
                 }
                 ("g", 'u') => self.go_up(),
@@ -1339,6 +1349,7 @@ impl Shell {
         if let Some(pos) = trimmed.rfind('/') {
             if pos > trimmed.find("//").map(|p| p + 1).unwrap_or(0) {
                 let up = format!("{}/", &trimmed[..pos]);
+                self.chosen(&up);
                 self.tab().tab.navigate(&up);
             }
         }
@@ -1555,6 +1566,7 @@ impl Shell {
                     None if u.private && u.edit.value().trim().is_empty() => self.home_url(),
                     None => self.address(&u.edit.value()),
                 };
+                self.chosen(&target);
                 if u.private {
                     self.open_tab_as(&target, None, true, true);
                 } else if u.new_tab {
@@ -1641,6 +1653,7 @@ impl Shell {
             "q" | "quit" | "qa" | "wq" => self.quit = true,
             "o" | "open" => {
                 let u = self.address(arg);
+                self.chosen(&u);
                 self.tab().tab.navigate(&u)
             }
             "t" | "tabopen" | "tabnew" | "private" | "normal" => {
@@ -1649,6 +1662,7 @@ impl Shell {
                 } else {
                     self.address(arg)
                 };
+                self.chosen(&u);
                 match name {
                     "private" => self.open_tab_as(&u, None, true, true),
                     "normal" => self.open_tab_as(&u, None, true, false),
@@ -1937,6 +1951,7 @@ impl Shell {
             MenuAction::Forward => self.tab().tab.go_forward(),
             MenuAction::Reload => self.tab().tab.reload(false),
             MenuAction::OpenNewTab(u) => {
+                self.chosen(&u);
                 self.open_tab(&u, None, true);
             }
             MenuAction::OpenLink(u) => self.open_from_page(self.active, &u, None, true),
@@ -1946,7 +1961,10 @@ impl Shell {
                 }
             }
             MenuAction::Setting(i) => self.change_setting(i),
-            MenuAction::Open(u) => self.tab().tab.navigate(&u),
+            MenuAction::Open(u) => {
+                self.chosen(&u);
+                self.tab().tab.navigate(&u)
+            }
             MenuAction::CopyText(t) => self.copy(&t),
             MenuAction::BookmarkPage => self.bookmark_page(),
             MenuAction::OtherEngine => self.reopen_in_other_engine(),
@@ -2551,6 +2569,7 @@ impl Shell {
                     }
                     "home" => {
                         let h = self.home_url();
+                        self.chosen(&h);
                         self.tab().tab.navigate(&h)
                     }
                     "engine" => self.reopen_in_other_engine(),

@@ -97,7 +97,27 @@ In words:
 | `cs-paint` | Paints fragment trees in CSS painting order (stacking contexts, floats, positioned layers) with `cs-gfx`; SVG files used as images (`SvgImage`: parsed with `cs-html`'s XML parser, rendered at the size they are drawn at). |
 | `cs-font` | TrueType parser and anti-aliased glyph rasterizer. |
 | `cs-gfx` | 2D drawing primitives (blending, clipping, scaling, anti-aliased polygon fill with shaders and clip masks). |
+| `cs-remote` | Linux: `Engine`/`Tab` over messages to a second cellsurf, in which `cs-native` runs with no rights of its own; see below. |
 | `cs-native` | The `Engine`/`Tab` implementation: page loading (render-blocking stylesheets, images decoded on worker threads (SVG images parsed and styled on the main thread), incremental parsing around scripts), history, input as DOM events, forms, find, hints, and the Web APIs exposed to kelp (`js/`: a VM per document, the DOM self-hosted in `dom.js`). |
+
+## The page process (Linux)
+
+With the native engine, cellsurf starts itself a second time
+(`cellsurf --page-process`). That process locks itself up and then runs
+`cs-native`; the first one keeps the terminal, the shell and the rights.
+
+- **Messages** go over a socket: input and commands one way, events, the text
+  of the page and pictures the other. A picture is sent only once the shell
+  has taken the last one, so a slow terminal doesn't fill memory.
+- **Requests** go over a second socket, each with a socket of its own for the
+  answer: a connection, a file, a download, sound, whether an address is on a
+  block list. The first process does DNS, connects, and passes the file
+  descriptor back. TLS, HTTP and cookies stay in the page process.
+- **If it dies,** every native tab says so, and loading a page starts a new
+  one.
+
+macOS runs the engine in the first process, over the same traits.
+[`crates/cs-remote/README.md`](crates/cs-remote/README.md) has the details.
 
 ## ES modules in kelp
 

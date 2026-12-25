@@ -221,6 +221,14 @@ pub const TARGETS: &[Target] = &[
         generate: net::gen_ws,
         run: net::run_ws,
     },
+    #[cfg(target_os = "linux")]
+    Target {
+        name: "remote",
+        about: "what a taken-over page process may tell the shell; no file is named",
+        weight: 10,
+        generate: crate::remote::generate,
+        run: crate::remote::run,
+    },
     Target {
         name: "hpack",
         about: "HTTP/2 header blocks; what is decoded survives a round trip, within the limit",

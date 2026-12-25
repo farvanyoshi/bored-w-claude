@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -921,40 +921,14 @@ impl Client {
         port: u16,
         from: Option<Space>,
     ) -> Result<(TcpStream, Space), NetError> {
-        let addrs: Vec<_> = match self.names.get(host) {
-            Some(ip) => vec![(*ip, port).into()],
-            None => (host, port)
-                .to_socket_addrs()
-                .map_err(|e| NetError::new(ErrorKind::Dns, format!("{host}: {e}")))?
-                .collect(),
+        let (s, space) = match self.names.get(host) {
+            Some(ip) => crate::host::reach(host, std::iter::once((*ip, port).into()), from)?,
+            None => crate::host::host().connect(host, port, from)?,
         };
-        if addrs.is_empty() {
-            return Err(NetError::new(
-                ErrorKind::Dns,
-                format!("{host}: no addresses"),
-            ));
-        }
-        let mut last = None;
-        for a in addrs {
-            let space = Space::of(a.ip());
-            if let Err(e) = may_reach(from, space, host) {
-                last = Some(e);
-                continue;
-            }
-            match TcpStream::connect_timeout(&a, Duration::from_secs(15)) {
-                Ok(s) => {
-                    let _ = s.set_read_timeout(Some(self.timeout));
-                    let _ = s.set_write_timeout(Some(self.timeout));
-                    let _ = s.set_nodelay(true);
-                    return Ok((s, space));
-                }
-                Err(e) => {
-                    let e = format!("{host}:{port}: {e}");
-                    last = Some(NetError::new(ErrorKind::Connect, e));
-                }
-            }
-        }
-        Err(last.unwrap_or_else(|| NetError::new(ErrorKind::Connect, host)))
+        let _ = s.set_read_timeout(Some(self.timeout));
+        let _ = s.set_write_timeout(Some(self.timeout));
+        let _ = s.set_nodelay(true);
+        Ok((s, space))
     }
 
     /// Open a CONNECT tunnel through an HTTP proxy.
@@ -1405,7 +1379,7 @@ impl Drop for Client {
 
 /// May a page `from` somewhere load something of `host`, which is in
 /// `space`? (`None`: it is the user who goes there.)
-fn may_reach(from: Option<Space>, space: Space, host: &str) -> Result<(), NetError> {
+pub(crate) fn may_reach(from: Option<Space>, space: Space, host: &str) -> Result<(), NetError> {
     match from {
         Some(from) if space > from => Err(NetError::new(
             ErrorKind::Blocked,
@@ -1574,34 +1548,20 @@ fn load_file(url: &Url, max_body: usize) -> Result<Response, NetError> {
     let path = url
         .to_file_path()
         .ok_or_else(|| NetError::new(ErrorKind::NotFound, url.to_string()))?;
-    let meta = std::fs::metadata(&path)
-        .map_err(|e| NetError::new(ErrorKind::NotFound, format!("{}: {e}", path.display())))?;
-    // a device or a pipe never ends (or never answers): regular files and
-    // directories only
-    if !meta.is_file() && !meta.is_dir() {
-        return Err(NetError::new(
-            ErrorKind::Unsupported,
-            format!("{}: not a regular file", path.display()),
-        ));
-    }
-    if meta.is_file() && meta.len() > max_body as u64 {
-        return Err(NetError::new(
-            ErrorKind::TooLarge,
-            format!("{}: too large", path.display()),
-        ));
-    }
-    if meta.is_dir() {
+    let host = crate::host::host();
+    let failed = |e: std::io::Error| {
+        let kind = match e.kind() {
+            std::io::ErrorKind::Unsupported => ErrorKind::Unsupported,
+            _ => ErrorKind::NotFound,
+        };
+        NetError::new(kind, format!("{}: {e}", path.display()))
+    };
+    let opened = host.open(&path);
+    if matches!(&opened, Err(e) if e.kind() == std::io::ErrorKind::IsADirectory) {
         // a simple directory listing
-        let mut entries: Vec<String> = std::fs::read_dir(&path)
-            .map_err(io_err)?
-            .flatten()
-            .map(|e| {
-                let mut n = e.file_name().to_string_lossy().into_owned();
-                if e.path().is_dir() {
-                    n.push('/');
-                }
-                n
-            })
+        let entries = host.list(&path).map_err(io_err)?.into_iter();
+        let mut entries: Vec<String> = entries
+            .map(|e| if e.is_dir { e.name + "/" } else { e.name })
             .collect();
         entries.sort();
         let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
@@ -1632,11 +1592,16 @@ fn load_file(url: &Url, max_body: usize) -> Result<Response, NetError> {
         });
     }
     // read at most the limit, even if the file grows meanwhile
+    let file = opened.map_err(failed)?;
+    let size = file.metadata().map_or(0, |m| m.len());
+    let limit = max_body as u64;
     let mut body = Vec::new();
-    std::fs::File::open(&path)
-        .and_then(|f| f.take(max_body as u64 + 1).read_to_end(&mut body))
-        .map_err(|e| NetError::new(ErrorKind::NotFound, format!("{}: {e}", path.display())))?;
-    if body.len() > max_body {
+    if size <= limit {
+        file.take(limit + 1)
+            .read_to_end(&mut body)
+            .map_err(failed)?;
+    }
+    if size.max(body.len() as u64) > limit {
         return Err(NetError::new(
             ErrorKind::TooLarge,
             format!("{}: too large", path.display()),

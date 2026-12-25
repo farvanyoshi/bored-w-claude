@@ -41,6 +41,8 @@ findings as a regression corpus.
 | `text` | Content-Disposition, Content-Type, caching, HSTS and sign-in headers, dates, charsets, data: URLs, download names, damaged cookie and HTTPS-only files |
 | `zstd` | Zstandard streams, within the limit |
 | `screen` | page text on its way to the terminal: bars, title, clipboard, log, text mode; no control character gets through |
+| `filters` | block lists (ad blocking) and requests; more rules never block less |
+| `remote` | what a page process says to the browser (Linux): whole and damaged messages, cut anywhere; no `file:` address that the user didn't open reaches the shell |
 | `form` | form fields: values, limits, steps and validity of every input type; cleaning a value twice is cleaning it once, and dates and numbers read back as written |
 
 Slow targets get fewer inputs: a target runs `iters * weight / 10` inputs

@@ -13,5 +13,7 @@ pub mod minimize;
 pub mod mutate;
 pub mod net;
 pub mod pool;
+#[cfg(target_os = "linux")]
+mod remote;
 pub mod rng;
 pub mod targets;

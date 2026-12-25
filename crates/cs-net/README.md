@@ -8,6 +8,7 @@ our own parser.
 |---|---|
 | `src/url.rs` | WHATWG-style URL parsing and joining (IPv4 and IPv6 hosts parsed and written as the URL Standard says), percent-encoding, IDNA (punycode only, without the UTS #46 mapping), `origin()`, `is_loopback_host`, `is_potentially_trustworthy` |
 | `src/http.rs` | `Request`/`Response`/`Headers`; `Client::fetch` (HTTP/2 where TLS negotiates it, else an HTTP/1.1 keep-alive pool; chunked, gzip/deflate, and Brotli/Zstandard over https; redirects to http(s) only, cookies, CONNECT proxies, `data:`/`file:`/`about:`); `referrer_for` (the default Referer policy); `DEFAULT_USER_AGENT`; `mime_from_path` |
+| `src/host.rs` | `Host`: where connections, `file:` pages and downloads come from. By itself this process opens them (`Direct`); in a page process `cs-remote` asks for them. Code that opens one goes through `host()` |
 | `src/stream.rs` | `Client::open`: a response whose `Body` is read piece by piece, and which a `Cancel` ends from another thread |
 | `src/blob.rs` | the bytes behind `blob:` URLs (`Client::blobs`) |
 | `src/h2.rs` | HTTP/2 (RFC 9113): a connection shared by all requests to a server, with a reading thread of its own; flow control both ways |

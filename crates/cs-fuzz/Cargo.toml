@@ -23,5 +23,8 @@ cs-layout.workspace = true
 cs-paint.workspace = true
 kelp.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+cs-remote.workspace = true
+
 [lints]
 workspace = true

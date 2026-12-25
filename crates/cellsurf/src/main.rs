@@ -3,8 +3,6 @@
 mod args;
 #[cfg(feature = "cef")]
 mod chromium;
-#[cfg(target_os = "linux")]
-mod confine;
 mod demo;
 mod paths;
 mod session;
@@ -25,6 +23,15 @@ fn set_memory_limit(mib: usize) {
 }
 
 fn main() {
+    // the process that runs the native engine's pages
+    #[cfg(target_os = "linux")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == cs_remote::PAGE_PROCESS)
+    {
+        std::process::exit(cs_remote::page_process(cs_term::width::char_width));
+    }
+
     // Chromium re-executes this binary for its renderer/GPU/utility
     // processes; those must not run any of our code.
     #[cfg(feature = "cef")]
@@ -75,7 +82,12 @@ fn main() {
             height: args.size.1,
             scale: args.scale,
         };
-        match cs_native::dump_layout(&url, vp, Duration::from_secs(30)) {
+        let timeout = Duration::from_secs(30);
+        #[cfg(target_os = "linux")]
+        let dumped = cs_remote::dump_layout(remote_options(&args), &url, vp, timeout);
+        #[cfg(not(target_os = "linux"))]
+        let dumped = cs_native::dump_layout(&url, vp, timeout);
+        match dumped {
             Ok(s) => {
                 if let Err(e) = std::fs::write(out, s) {
                     eprintln!("cellsurf: {out}: {e}");
@@ -263,7 +275,7 @@ fn start_blocking(config: &shell::store::Config, fetch: bool) {
 }
 
 /// Write only where cellsurf keeps files, whatever happens to it (see
-/// confine.rs). To be called before there are other threads. Not where
+/// cs-remote's jail.rs). To be called before there are other threads. Not where
 /// Chromium's sandbox takes a setuid helper, which would lose its rights.
 fn confine(args: &args::Args) {
     #[cfg(target_os = "linux")]
@@ -272,7 +284,7 @@ fn confine(args: &args::Args) {
         if cs_cef::needs_helper() {
             return;
         }
-        confine::write_only_below(&paths::writable(args));
+        cs_remote::write_only_below(&paths::writable(args));
     }
     #[cfg(not(target_os = "linux"))]
     let _ = args;
@@ -336,21 +348,39 @@ fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine
             Ok(Box::new(cs_cef::CefEngine::new(opts, waker)?))
         }
         "native" => {
-            let opts = cs_native::NativeOptions {
-                download_dir: paths::download_dir(),
-                user_agent: None,
-                disable_javascript: args.no_js,
-                // sites' localStorage; kept in memory only with --temp-profile
-                storage_dir: (!args.temp_profile).then(|| paths::data_dir().join("native-storage")),
-                // and cookies that have an expiry date (logins), likewise
-                cookie_file: (!args.temp_profile).then(|| paths::data_dir().join("native-cookies")),
-                location: args.location,
-                file_access: args.file_access,
-            };
-            Ok(Box::new(cs_native::NativeEngine::new(opts, waker)))
+            #[cfg(target_os = "linux")]
+            let engine = cs_remote::RemoteEngine::new(remote_options(args), waker)?;
+            #[cfg(not(target_os = "linux"))]
+            let engine = cs_native::NativeEngine::new(native_options(args), waker);
+            Ok(Box::new(engine))
         }
         other => Err(format!(
             "engine '{other}' is not available in this build (try 'native')"
         )),
+    }
+}
+
+fn native_options(args: &args::Args) -> cs_native::NativeOptions {
+    // sites' localStorage, and cookies that have an expiry date (logins);
+    // kept in memory only with --temp-profile
+    let dir = (!args.temp_profile).then(paths::native_dir);
+    cs_native::NativeOptions {
+        download_dir: paths::download_dir(),
+        user_agent: None,
+        disable_javascript: args.no_js,
+        storage_dir: dir.as_ref().map(|d| d.join("storage")),
+        cookie_file: dir.map(|d| d.join("cookies")),
+        location: args.location,
+        file_access: args.file_access,
+    }
+}
+
+/// The engine's process, confined unless the user said `--no-sandbox`.
+#[cfg(target_os = "linux")]
+fn remote_options(args: &args::Args) -> cs_remote::Options {
+    cs_remote::Options {
+        native: native_options(args),
+        memory: cs_mem::limit(),
+        confined: !args.no_sandbox,
     }
 }

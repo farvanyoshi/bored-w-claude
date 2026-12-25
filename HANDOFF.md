@@ -688,7 +688,7 @@ tests use `ManualClock`). Not done: CSS background images stay on frame 1.
 **What works:**
 - `localStorage`: per origin, shared by the engine's tabs, saved under
   `NativeOptions::storage_dir` (cellsurf passes
-  `~/.cellsurf/native-storage`, or `None` with `--temp-profile`), 5 MiB
+  `~/.cellsurf/native/storage`, or `None` with `--temp-profile`), 5 MiB
   per origin with `QuotaExceededError`, `storage` events in the other tabs
   of the origin. All `file:` pages share one area. Documents without an
   origin get `SecurityError`.
