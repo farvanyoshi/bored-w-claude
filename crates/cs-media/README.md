@@ -18,6 +18,7 @@ the screen.
 | `src/audio/mod.rs` | `open(track)` gives a `Decoder` of interleaved `f32`; `Stream` adds the time and drops encoder padding |
 | `src/audio/{pcm,flac,mp3,vorbis}.rs`, `mdct.rs`, `mp3_tables.rs` | the sound codecs, and the transform Vorbis and Opus share |
 | `src/audio/opus/` | Opus: `range.rs` (entropy coder), `silk.rs` (speech), `celt.rs` and `bands.rs` (music), `mod.rs` (packets, hybrid, switching, surround), `encode.rs` (an encoder that uses CELT alone) |
+| `src/webvtt.rs` | reads files of subtitles: `parse` gives the cues, `spans` the text of one without its tags |
 | `src/video.rs` | `open(track)` gives a `Decoder` of `Frame`s; the decoders themselves are [`cs-video`](../cs-video/) |
 | `examples/encode.rs` | raw pictures or samples to a WebM file |
 | `examples/decode.rs` | a file to raw samples or pictures, for comparing with other decoders |
@@ -50,6 +51,7 @@ anything is allocated for it, and work per packet is bounded.
 | | |
 |---|---|
 | packet | 32 MiB |
+| a file of subtitles | 4 MiB, 20,000 cues; the rest is left out |
 | sound | 8 channels, 384 kHz |
 | Matroska header element | 16 MiB |
 | a segment of a stream in pieces | 64 MiB |

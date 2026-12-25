@@ -720,6 +720,193 @@ fn text_tracks_as_players_use_them() {
     h.wait_js("seen.join()", "add subtitles,change,gone");
 }
 
+const VTT: &str = "WEBVTT
+
+a
+00:00.000 --> 00:00.400 line:0 align:left
+One <b>two</b> &amp; three
+
+00:00.400 --> 00:00.700
+Second
+
+00:00.900 --> 00:20.000
+Last";
+
+/// A page with `body` and `VTT` at `/en.vtt`.
+fn subtitled(head: &str, body: &str) -> H {
+    let page = format!(
+        "<!doctype html><style>body {{ margin: 0 }} video {{ width: 480px; height: 320px }}</style>{body}<script>{LOG}
+        const seen = [];
+        for (const t of document.querySelectorAll('track'))
+          for (const k of ['load', 'error', 'cuechange'])
+            t.addEventListener(k, () => seen.push(k + (k === 'cuechange' ? ' ' + [...(t.track.activeCues || [])].map((c) => c.text) : '')));
+        </script>"
+    );
+    let (port, _) = serve(vec![
+        route("/", "text/html", head, &page),
+        route("/a.webm", "video/webm", "", "").bytes(&clip("clip-vp9.webm")),
+        route("/en.vtt", "text/vtt", "", VTT),
+        route("/bad.vtt", "text/vtt", "", "1\n00:00.000 --> 00:01.000\nx"),
+    ]);
+    open_port(port)
+}
+
+impl H {
+    /// Light pixels in the rows of the window from `from` to `to`.
+    fn light(&mut self, from: usize, to: usize) -> usize {
+        let mut n = 0;
+        for (x, y) in (from..to).flat_map(|y| (0..480).map(move |x| (x, y))) {
+            n += usize::from(self.pixel(x, y).iter().all(|&c| c > 200));
+        }
+        n
+    }
+}
+
+#[test]
+fn subtitles_are_shown_in_time() {
+    let mut h = subtitled(
+        "",
+        "<video src=a.webm muted><track default label=English src=en.vtt></video>",
+    );
+    h.wait_js("document.querySelector('track').readyState", "2");
+    h.wait_js("v.readyState", "4");
+    let track = "v.textTracks[0]";
+    for (code, want) in [
+        ("[t.cues.length, t.cues[0].id, t.cues[0].line, t.cues[0].align, t.cues[1].line, t.cues[1].text]", "3,a,0,left,auto,Second"),
+        ("[t.cues[0].text, t.cues[0].getCueAsHTML().textContent]", "One <b>two</b> &amp; three,One two & three"),
+    ] {
+        assert_eq!(h.js(&format!("var t = {track}; {code}.join()")), want);
+    }
+    // not over the first picture, before it plays
+    assert_eq!(h.light(0, 40), 0);
+    h.js("v.currentTime = 0.1");
+    h.wait_js("seen.at(-1)", "cuechange One <b>two</b> &amp; three");
+    h.run_for(Duration::from_millis(20));
+    assert!(h.light(0, 40) > 50, "{}", h.light(0, 40));
+    assert_eq!(h.light(200, 320), 0);
+    h.js("v.currentTime = 0; v.play()");
+    h.play_until("v.ended");
+    assert_eq!(
+        h.js("seen.slice(-4).join('|')"),
+        "cuechange One <b>two</b> &amp; three|cuechange Second|cuechange |cuechange Last"
+    );
+    h.run_for(Duration::from_millis(20));
+    assert!(h.light(290, 320) > 30, "{}", h.light(290, 320));
+    assert_eq!(h.light(0, 40), 0);
+    h.js(&format!("{track}.mode = 'disabled'"));
+    h.wait_js("seen.at(-1)", "cuechange ");
+    h.run_for(Duration::from_millis(20));
+    assert_eq!(h.light(290, 320), 0);
+}
+
+#[test]
+fn subtitles_in_text_mode() {
+    let mut h = subtitled(
+        "",
+        "<video src=a.webm muted controls><track default label=English src=en.vtt></video>",
+    );
+    h.tab.set_text_cells(Some(cs_api::TextCells {
+        width: 10,
+        height: 20,
+        char_width: |_| 1,
+    }));
+    h.wait_js("document.querySelector('track').readyState", "2");
+    h.wait_js("v.readyState", "4");
+    h.js("v.currentTime = 0.1");
+    let run = |h: &H, t: &str| {
+        h.tab
+            .text_runs()
+            .iter()
+            .find(|r| r.text.trim() == t)
+            .cloned()
+    };
+    h.wait("a line", |h| run(h, "two").is_some());
+    let (one, two) = (run(&h, "One").unwrap(), run(&h, "two").unwrap());
+    assert_eq!((one.y, one.bold, two.y, two.bold), (0.0, false, 0.0, true));
+    assert_eq!(two.x, one.x + 40.0);
+    // the next one is above the controls, in the middle
+    h.js("v.currentTime = 0.5");
+    h.wait("another", |h| run(h, "Second").is_some());
+    let (line, button) = (run(&h, "Second").unwrap(), run(&h, "CC").unwrap());
+    assert!(
+        line.y >= 240.0 && line.y + 20.0 <= button.y,
+        "{} {}",
+        line.y,
+        button.y
+    );
+    assert!((line.x + 30.0 - 240.0).abs() <= 10.0, "{}", line.x);
+    assert!(button.bold);
+}
+
+#[test]
+fn a_button_and_a_key_turn_subtitles_on() {
+    let mut h = subtitled(
+        "",
+        "<video src=a.webm controls muted><track srclang=de label=Deutsch src=bad.vtt>
+         <track srclang=en label=English src=en.vtt><track kind=chapters src=en.vtt></video>",
+    );
+    h.wait_js("v.readyState", "4");
+    let modes = "[...v.textTracks].map((t) => t.mode).join()";
+    assert_eq!(h.js(modes), "disabled,disabled,disabled");
+    let c = cs_paint::MediaControls {
+        sound: true,
+        tracks: Some(false),
+        duration: Some(1.0),
+        ..Default::default()
+    };
+    let p = cs_paint::media_parts(&c, 480.0, 320.0, None);
+    let r = p.captions.unwrap();
+    // the language of the browser first
+    h.press(r.x + 10.0, r.y + 10.0);
+    h.wait_js(modes, "disabled,showing,disabled");
+    h.run_for(Duration::from_millis(20));
+    assert!(h.light(0, 40) > 50, "it says which");
+    h.wait_js("seen[0]", "load");
+    for want in ["showing,disabled,disabled", "disabled,disabled,disabled"] {
+        h.tab.key(&KeyInput {
+            key: Key::Char('c'),
+            mods: Modifiers::default(),
+        });
+        h.wait_js(modes, want);
+    }
+    h.wait_js("seen.filter((k) => k[0] !== 'c').join()", "load,error");
+    assert_eq!(h.js("v.paused"), "true");
+}
+
+#[test]
+fn subtitles_from_scripts_and_their_rules() {
+    let mut h = subtitled(
+        "Content-Security-Policy: media-src 'self'; connect-src 'none'\r\n",
+        "<video><track default src=en.vtt></video>",
+    );
+    // (`connect-src` is not asked)
+    h.wait_js("seen.join()", "load");
+    h.js("const e = document.querySelector('track'); e.src = 'data:text/vtt,WEBVTT'");
+    h.wait_js("seen.join()", "load,error");
+    assert_eq!(h.js("e.track.cues.length"), "0");
+    h.js("e.src = '/en.vtt'");
+    h.wait_js("seen.join()", "load,error,load");
+    h.js("const t = v.addTextTrack('metadata'), c = new VTTCue(0, 0.3, 'x'); for (const k of ['enter', 'exit']) c['on' + k] = () => seen.push(k); c.pauseOnExit = true; t.addCue(c); e.remove(); seen.length = 0; v.muted = true; v.src = 'a.webm'; v.play()");
+    h.play_until("v.paused && seen.length === 2");
+    assert_eq!(h.js("seen.join()"), "enter,exit");
+    assert_eq!(h.js("v.currentTime >= 0.3 && v.currentTime < 0.4"), "true");
+    for (code, want) in [
+        ("c.size = 101", "IndexSizeError"),
+        ("c.position = -1", "IndexSizeError"),
+        ("c.line = 'x'", "TypeError"),
+        ("c.align = 'up'; c.line = -2; c.position = 'auto'", ""),
+    ] {
+        let got = h.js(&format!(
+            "{{ let n = ''; try {{ {code} }} catch (e) {{ n = e.name }} n }}"
+        ));
+        assert_eq!(got, want, "{code}");
+    }
+    assert_eq!(
+        h.js("[c.align, c.line, c.position, c.size].join()"),
+        "center,-2,auto,100"
+    );
+}
+
 #[test]
 fn a_source_with_an_empty_type_is_tried() {
     // (as Shaka Player makes them)

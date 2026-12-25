@@ -244,7 +244,7 @@ impl Painter<'_, '_> {
         self.put_text(&under.to_string(), x, y, c, look);
     }
 
-    fn columns(&self, s: &str) -> usize {
+    pub(crate) fn columns(&self, s: &str) -> usize {
         let Some(t) = &self.text else { return 0 };
         s.chars().map(t.cells.char_width).sum()
     }

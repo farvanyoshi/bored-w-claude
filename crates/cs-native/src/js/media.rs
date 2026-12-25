@@ -3,11 +3,16 @@
 
 use kelp::{Call, JsResult, ObjRef, Value, Vm};
 
+use cs_media::webvtt;
 use cs_player::{Feed, Refused};
 use std::sync::Arc;
 
 use super::natives::{arg_node, arg_num, arg_str, dom_err, page_mut, s};
-use crate::media::{can_play, Element, Plan};
+use super::net::{bytes_of, elem};
+use crate::media::{can_play, caption, Element, Plan};
+
+/// Cues shown at once.
+const MAX_CAPTIONS: usize = 10;
 
 /// The element's state `name`.
 fn n_get(vm: &mut Vm, c: &Call) -> JsResult {
@@ -115,6 +120,71 @@ fn n_load(vm: &mut Vm, c: &Call) -> JsResult {
 fn n_can(vm: &mut Vm, c: &Call) -> JsResult {
     let ty = arg_str(vm, c, 0)?;
     Ok(s(can_play(&ty)))
+}
+
+/// `mediaCues(file)`: null if it isn't WebVTT, or twelve values for each
+/// cue.
+fn n_cues(vm: &mut Vm, c: &Call) -> JsResult {
+    let file = bytes_of(vm, &c.arg(0))?;
+    let Some(cues) = webvtt::parse(&file) else {
+        return Ok(Value::Null);
+    };
+    let auto = |v: Option<f64>| v.map_or(s("auto"), Value::Num);
+    let flat = cues.into_iter().flat_map(|c| {
+        [
+            Value::Num(c.start),
+            Value::Num(c.end),
+            s(&c.text),
+            s(&c.id),
+            s(c.vertical),
+            auto(c.line),
+            Value::Bool(c.snap),
+            s(c.line_align.name()),
+            auto(c.position),
+            s(c.position_align),
+            Value::Num(c.size),
+            s(c.align.name()),
+        ]
+    });
+    let flat = flat.collect();
+    Ok(Value::Obj(vm.new_array(flat)))
+}
+
+/// The text of a cue without its tags.
+fn n_cue_text(vm: &mut Vm, c: &Call) -> JsResult {
+    let lines = webvtt::spans(&arg_str(vm, c, 0)?);
+    let lines = lines.iter().map(|l| l.iter().map(|x| &*x.text).collect());
+    Ok(s(&lines.collect::<Vec<String>>().join("\n")))
+}
+
+/// `mediaCaptions(element, state, next, cues, notice)`: whether it has
+/// tracks to read (1) and shows one (2), when a cue begins or ends next,
+/// those to show now, seven values each (see `place` in media.js), and
+/// something to tell the user, or null.
+fn n_captions(vm: &mut Vm, c: &Call) -> JsResult {
+    let n = arg_node(vm, c, 0)?;
+    let state = arg_num(vm, c, 1)?;
+    let next = arg_num(vm, c, 2)?;
+    let flat = c.arg(3);
+    let len = vm.get_str(&flat, "length")?;
+    let len = (vm.to_number(&len)? as usize).min(7 * MAX_CAPTIONS);
+    let mut shown = Vec::new();
+    for i in (0..len).step_by(7) {
+        let text = elem(vm, &flat, i)?;
+        let text = vm.to_string(&text)?.to_rust();
+        let mut v = [0.0; 6];
+        for (k, v) in v.iter_mut().enumerate() {
+            let x = elem(vm, &flat, i + 1 + k)?;
+            *v = vm.to_number(&x)?;
+        }
+        shown.push(caption(&text, v));
+    }
+    let notice = match c.arg(4) {
+        Value::Null => None,
+        _ => Some(arg_str(vm, c, 4)?),
+    };
+    page_mut(vm).media_captions(n, (state > 0.0).then_some(state > 1.0), next, shown, notice);
+    Ok(Value::Undefined)
 }
 
 /// `recordable(element, what)` throws if the page may not read what the
@@ -303,6 +373,9 @@ pub(super) fn install(vm: &mut Vm, o: ObjRef) {
     vm.method(o, "mediaPause", 1, n_pause);
     vm.method(o, "mediaLoad", 1, n_load);
     vm.method(o, "mediaCan", 1, n_can);
+    vm.method(o, "mediaCues", 1, n_cues);
+    vm.method(o, "mediaCueText", 1, n_cue_text);
+    vm.method(o, "mediaCaptions", 5, n_captions);
     vm.method(o, "sourceNew", 0, n_source_new);
     vm.method(o, "sourceUrl", 1, n_source_url);
     vm.method(o, "sourceAdd", 1, n_source_add);

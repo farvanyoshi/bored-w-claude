@@ -6,7 +6,7 @@ use cs_gfx::{Color, RectF};
 use cs_layout::Fragment;
 
 use crate::text_mode::Look;
-use crate::{Painter, St};
+use crate::{Caption, Painter, St};
 
 /// What the controls of one element show.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,6 +28,10 @@ pub struct MediaControls {
     /// Is there sound to turn down?
     pub sound: bool,
     pub focused: bool,
+    /// Subtitles, also without the bar.
+    pub captions: Vec<Caption>,
+    /// Is there a choice of them, and are they on?
+    pub tracks: Option<bool>,
     /// Why it can't be played.
     pub problem: Option<String>,
 }
@@ -43,6 +47,8 @@ pub struct Parts {
     pub play: RectF,
     pub time: Option<RectF>,
     pub progress: Option<RectF>,
+    /// The button for subtitles.
+    pub captions: Option<RectF>,
     pub mute: Option<RectF>,
     pub volume: Option<RectF>,
 }
@@ -65,12 +71,16 @@ pub fn parts(c: &MediaControls, w: f32, h: f32, cell: Option<f32>) -> Parts {
     right = mute.map_or(right, |m| m.x);
     let volume = (mute.is_some() && right - left > 60.0 + 120.0).then(|| part(right - 60.0, 60.0));
     right = volume.map_or(right, |v| v.x - 12.0);
+    let captions =
+        (c.tracks.is_some() && right - left > 32.0 + 60.0).then(|| part(right - 32.0, 32.0));
+    right = captions.map_or(right, |r| r.x - 4.0);
     let progress = (right - left > 24.0).then(|| part(left + 4.0, right - left - 4.0));
     Parts {
         bar,
         play,
         time,
         progress,
+        captions,
         mute,
         volume,
     }
@@ -119,6 +129,16 @@ impl Painter<'_, '_> {
             self.canvas.pop_clip();
             return;
         }
+        let bar = if c.shown {
+            BAR.min(cb.h / sc) * sc
+        } else {
+            0.0
+        };
+        let picture = RectF {
+            h: cb.h - bar,
+            ..cb
+        };
+        self.captions(&c.captions, picture, st.alpha);
         if !c.shown {
             self.canvas.pop_clip();
             return;
@@ -186,6 +206,20 @@ impl Painter<'_, '_> {
                     p.canvas.fill_rect(part, ink(110.0));
                 }
             });
+        }
+        if let Some(r) = p.captions {
+            let on = c.tracks == Some(true);
+            let r = dev(r);
+            self.media_text("CC", r, on, ink(if on { 255.0 } else { 130.0 }));
+            if on && cell.is_none() {
+                let line = RectF::new(
+                    r.x + r.w / 2.0 - 9.0 * sc,
+                    r.y + r.h / 2.0 + 9.0 * sc,
+                    18.0 * sc,
+                    2.0 * sc,
+                );
+                self.canvas.fill_rect(line, ink(255.0));
+            }
         }
         if let Some(m) = p.mute {
             let r = dev(m);

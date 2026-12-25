@@ -1183,6 +1183,7 @@ impl Page {
                     }
                     self.media_seen(n);
                 }
+                "track" => self.track_changed(n),
                 "img" => {
                     if let Some((src, density)) = pick_src(&self.doc, n, dpr) {
                         self.want_image(n, &src, density, fetcher);

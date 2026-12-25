@@ -684,6 +684,10 @@ function installNet(N, G, D) {
     pending.set(id, done);
     return id;
   };
+  // (a request by its descriptor, for what other files load)
+  const fetchFor = (descriptor, done) => {
+    pending.set(N.fetchStart(descriptor, true), done);
+  };
   const cancelRequest = (id) => {
     pending.delete(id);
     N.fetchCancel(id);
@@ -1122,6 +1126,7 @@ function installNet(N, G, D) {
     createObjectURL,
     blobOf,
     streaming,
+    fetchFor,
     classes,
     makeFile,
     methods: { fetch },

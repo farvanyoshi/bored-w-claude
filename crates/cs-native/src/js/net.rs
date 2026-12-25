@@ -60,7 +60,7 @@ fn elem_str(vm: &mut Vm, v: &Value, i: usize) -> Result<String, Value> {
 }
 
 /// `[method, url, [name, value, …], body | null, mode, credentials, redirect,
-/// cache, keepalive, own headers]`
+/// cache, keepalive, own headers, a file for media]`
 fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
     let method = elem_str(vm, desc, 0)?;
     let url = elem_str(vm, desc, 1)?;
@@ -106,8 +106,10 @@ fn spec_from(vm: &mut Vm, desc: &Value) -> Result<FetchSpec, Value> {
     let page = host(vm).page.as_ref();
     let csp = page.map(|p| p.csp.clone()).unwrap_or_default();
     let own_headers = matches!(elem(vm, desc, 9)?, Value::Bool(true));
+    // a file for `<video>`
+    let media = matches!(elem(vm, desc, 10)?, Value::Bool(true));
     Ok(FetchSpec {
-        what: Use::Connect,
+        what: if media { Use::Media } else { Use::Connect },
         csp,
         method,
         url,
