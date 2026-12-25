@@ -2917,6 +2917,19 @@ impl<'a> Gen<'a> {
 
     fn call(&mut self, callee: &'a Expr, args: &'a [ArrElem], optional: bool) -> R<()> {
         let callee = match callee {
+            // the prelude's `call(f, this, …)` is a call of `f`
+            Expr::Ident(n, _)
+                if &*self.file == crate::prelude::FILE
+                    && &**n == "call"
+                    && args.len() > 1
+                    && !args.iter().any(|a| a.spread) =>
+            {
+                for a in args {
+                    self.expr(&a.expr)?;
+                }
+                self.emit(Op::Call(args.len() as u16 - 2));
+                return Ok(());
+            }
             Expr::Paren(inner) if matches!(**inner, Expr::Member { .. } | Expr::Ident(..)) => {
                 &**inner
             }
