@@ -722,7 +722,7 @@ fn updates_match_a_full_pass() {
         let mut c = Cascade::new();
         style(&mut c, &on);
         let size = |i: u32| ((i * 97 % 500) as f32, (i * 61 % 400) as f32);
-        let sizes: HashMap<_, _> = (0..500).map(|i| (NodeId(i), size(i))).collect();
+        let mut sizes: HashMap<_, _> = (0..500).map(|i| (NodeId(i), size(i))).collect();
         c.set_container_sizes(sizes.clone());
         style_shadows(&mut c, &doc);
         let mut map = c.compute(&doc, &ctx, &state);
@@ -781,6 +781,14 @@ fn updates_match_a_full_pass() {
                 }
             }
             let changes = doc.take_changes();
+            for _ in 0..rnd(3) {
+                let n = NodeId(rnd(doc.nodes.len()) as u32);
+                match rnd(3) {
+                    0 => sizes.remove(&n),
+                    _ => sizes.insert(n, size(rnd(500) as u32)),
+                };
+            }
+            c.set_container_sizes(sizes.clone());
             let sheets = usize::from(rnd(3) == 0);
             if sheets == 1 {
                 match rnd(3) {

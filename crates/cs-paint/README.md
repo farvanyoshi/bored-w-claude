@@ -8,7 +8,8 @@ offset.
 it paints the page into a `cs_gfx::Trace` first and then only in the
 rectangles that changed. A random test compares it with `paint`. What an
 intermediate buffer holds must not depend on the part that is painted, so
-such buffers cover `Canvas::whole_clip` and not `Canvas::clip`.
+such buffers cover `Canvas::whole_clip` and not `Canvas::clip`, and what a
+`backdrop-filter` covers is painted wholly or not at all.
 
 It follows the CSS 2 painting order (Appendix E) in simplified form, per
 stacking context:
