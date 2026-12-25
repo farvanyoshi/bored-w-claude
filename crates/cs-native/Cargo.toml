@@ -23,5 +23,8 @@ cs-paint.workspace = true
 cs-player.workspace = true
 kelp.workspace = true
 
+[build-dependencies]
+cs-codec.workspace = true
+
 [lints]
 workspace = true

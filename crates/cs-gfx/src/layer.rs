@@ -10,7 +10,7 @@ use cs_api::{Frame, Rect};
 
 use crate::canvas2d::{mul, BlendOp};
 use crate::raster::Mask;
-use crate::{rrect_cov, Canvas, RectF};
+use crate::{rrect_cov, Canvas, RectF, Trace};
 
 /// Pixels one layer may have.
 pub const MAX_LAYER_PIXELS: u64 = 16 << 20;
@@ -42,6 +42,11 @@ impl Layer {
     /// subtract `rect.x`/`rect.y` from device coordinates.
     pub fn canvas(&mut self) -> Canvas<'_> {
         Canvas::new(&mut self.frame)
+    }
+
+    /// An empty trace of the layer's size.
+    pub fn trace(&self) -> Trace {
+        Trace::new(self.frame.width, self.frame.height)
     }
 
     /// A mask over `rect` (device pixels) with one value per pixel computed
@@ -106,7 +111,7 @@ impl Canvas<'_> {
         if op == BlendOp::SourceOver {
             return self.composite(layer, opacity, mask);
         }
-        if self.note_layer(layer, opacity, mask, op as u64 + 1) {
+        if self.note_pixels(layer, opacity, mask, op as u64 + 1) {
             return;
         }
         self.weigh(layer, opacity, mask, |s, d, w| {
@@ -115,7 +120,7 @@ impl Canvas<'_> {
     }
 
     /// Compositing `layer` some way on a canvas that traces.
-    fn note_layer(&mut self, layer: &Layer, opacity: f32, mask: Option<&Mask>, way: u64) -> bool {
+    fn note_pixels(&mut self, layer: &Layer, opacity: f32, mask: Option<&Mask>, way: u64) -> bool {
         self.note(layer.rect, |k| {
             k.n(23).n(way).f(&[opacity]).bytes(&layer.frame.pixels);
             if let Some(m) = mask {
@@ -166,7 +171,7 @@ impl Canvas<'_> {
     /// alpha as [`Canvas::fill_path`] does.
     pub fn composite(&mut self, layer: &Layer, opacity: f32, mask: Option<&Mask>) {
         let k = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
-        if k == 0 || self.note_layer(layer, opacity, mask, 0) {
+        if k == 0 || self.note_pixels(layer, opacity, mask, 0) {
             return;
         }
         let mut area = layer.rect.intersect(&self.clip());

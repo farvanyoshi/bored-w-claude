@@ -55,7 +55,7 @@ use cs_dom::NodeId;
 use cs_font::FontDb;
 use cs_net::fetch::Fetcher;
 use cs_net::http::Client;
-use kelp::{lean_js, ObjRef, Value, Vm};
+use kelp::{ObjRef, Value, Vm};
 
 use crate::page::Page;
 
@@ -73,25 +73,12 @@ const JOBS_PER_TURN: Duration = Duration::from_millis(100);
 /// Promise jobs that lead to each other may take this many task budgets.
 const JOBS_BUDGETS: u32 = 5;
 
-const DOM_JS: &str = lean_js!("dom.js");
-const NET_JS: &str = lean_js!("net.js");
-const CANVAS_JS: &str = lean_js!("canvas.js");
-const MEDIA_JS: &str = lean_js!("media.js");
-const MEDIA_SOURCE_JS: &str = lean_js!("media-source.js");
-const RECORD_JS: &str = lean_js!("record.js");
-const STREAMS_JS: &str = lean_js!("streams.js");
-const FRAMES_JS: &str = lean_js!("frames.js");
-const ASKING_JS: &str = lean_js!("asking.js");
-const CRYPTO_JS: &str = lean_js!("crypto.js");
-const RANGE_JS: &str = lean_js!("range.js");
-const EDIT_JS: &str = lean_js!("edit.js");
-const ANIMATE_JS: &str = lean_js!("animate.js");
-const IDB_JS: &str = lean_js!("idb.js");
-const MESSAGING_JS: &str = lean_js!("messaging.js");
-const WEBSOCKET_JS: &str = lean_js!("websocket.js");
-const EVENTSOURCE_JS: &str = lean_js!("eventsource.js");
-const WORKER_JS: &str = lean_js!("worker.js");
-const SHADOW_JS: &str = lean_js!("shadow.js");
+/// The JavaScript of this directory, packed by `build.rs`.
+macro_rules! packed {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".js.z"))
+    };
+}
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };
@@ -422,8 +409,10 @@ thread_local! {
     static ANIMATE_CODE: CodeCell = const { RefCell::new(None) };
 }
 
-fn compiled(source: &str, name: &str) -> Result<Rc<kelp::bytecode::Code>, String> {
-    let prog = kelp::parser::parse(source)
+fn compiled(packed: &[u8], name: &str) -> Result<Rc<kelp::bytecode::Code>, String> {
+    let source = cs_codec::zlib::decompress(packed).map_err(|e| format!("{name}: {e}"))?;
+    let source = String::from_utf8(source).map_err(|e| format!("{name}: {e}"))?;
+    let prog = kelp::parser::parse(&source)
         .map_err(|e| format!("{name}:{}:{}: {}", e.line, e.col, e.msg))?;
     kelp::compiler::compile_program(&prog, name, true)
         .map_err(|e| format!("{name}:{}: {}", e.line, e.msg))
@@ -436,8 +425,7 @@ fn edit_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         if let Some(code) = c.borrow().as_ref() {
             return Ok(code.clone());
         }
-        let source = format!("(function () {{ {EDIT_JS}\nreturn installEdit; }})()");
-        let code = compiled(&source, "edit.js")?;
+        let code = compiled(packed!("edit"), "edit.js")?;
         *c.borrow_mut() = Some(code.clone());
         Ok(code)
     })
@@ -449,8 +437,7 @@ fn animate_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         if let Some(code) = c.borrow().as_ref() {
             return Ok(code.clone());
         }
-        let source = format!("(function () {{ {ANIMATE_JS}\nreturn installAnimations; }})()");
-        let code = compiled(&source, "animate.js")?;
+        let code = compiled(packed!("animate"), "animate.js")?;
         *c.borrow_mut() = Some(code.clone());
         Ok(code)
     })
@@ -461,15 +448,7 @@ fn dom_code() -> Result<Rc<kelp::bytecode::Code>, String> {
         if let Some(code) = c.borrow().as_ref() {
             return Ok(code.clone());
         }
-        // dom.js is one function expression and the other files are one
-        // function declaration each; wrapped together, dom.js can call them
-        // and nothing becomes a global of the page. The prefix shares
-        // dom.js's first line (a comment), so its line numbers stay exact;
-        // the lines of the others follow after dom.js's.
-        let source = format!(
-            "(function () {{ const dom = {DOM_JS}\n{NET_JS}\n{CANVAS_JS}\n{MEDIA_JS}\n{MEDIA_SOURCE_JS}\n{RECORD_JS}\n{STREAMS_JS}\n{CRYPTO_JS}\n{IDB_JS}\n{FRAMES_JS}\n{ASKING_JS}\n{RANGE_JS}\n{MESSAGING_JS}\n{WEBSOCKET_JS}\n{EVENTSOURCE_JS}\n{WORKER_JS}\n{SHADOW_JS}\nreturn dom; }})()"
-        );
-        let code = compiled(&source, "dom.js")?;
+        let code = compiled(packed!("dom"), "dom.js")?;
         *c.borrow_mut() = Some(code.clone());
         Ok(code)
     })
