@@ -33,6 +33,7 @@ assert_eq!(vm.display(&v), "2,4,6");
 | `src/builtins/base64.rs` | `Uint8Array` base64 and hex: `fromBase64`/`fromHex`, `toBase64`/`toHex`, `setFromBase64`/`setFromHex` |
 | `src/binary.rs` | binary data: ArrayBuffer storage (`Vec<u8>`, detach, resizable), typed array and DataView records, element encoding (clamping, Float32, Float16), canonical numeric index strings, the integer-indexed exotic behaviour `props.rs` calls |
 | `src/builtins/*.rs` | Object, Function, Array, String, Number, BigInt, Boolean, Symbol, errors, Math, JSON, Date, Map/Set/Weak*, Reflect, ArrayBuffer, DataView, typed arrays, iterators, globals |
+| `src/lean.rs` | drops the comments and indentation of the JavaScript files in the program while it is compiled |
 | `src/prelude.rs`, `src/prelude.js` | the self-hosted standard library, including the `using` helpers, `DisposableStack` and `AsyncDisposableStack` |
 | `src/stack.rs` | native stack guard: deep nesting becomes "Maximum call stack size exceeded", never an abort |
 | `src/fxhash.rs` | fast hasher for internal maps |

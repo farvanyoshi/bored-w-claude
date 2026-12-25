@@ -55,7 +55,7 @@ use cs_dom::NodeId;
 use cs_font::FontDb;
 use cs_net::fetch::Fetcher;
 use cs_net::http::Client;
-use kelp::{ObjRef, Value, Vm};
+use kelp::{lean_js, ObjRef, Value, Vm};
 
 use crate::page::Page;
 
@@ -73,25 +73,25 @@ const JOBS_PER_TURN: Duration = Duration::from_millis(100);
 /// Promise jobs that lead to each other may take this many task budgets.
 const JOBS_BUDGETS: u32 = 5;
 
-const DOM_JS: &str = include_str!("dom.js");
-const NET_JS: &str = include_str!("net.js");
-const CANVAS_JS: &str = include_str!("canvas.js");
-const MEDIA_JS: &str = include_str!("media.js");
-const MEDIA_SOURCE_JS: &str = include_str!("media-source.js");
-const RECORD_JS: &str = include_str!("record.js");
-const STREAMS_JS: &str = include_str!("streams.js");
-const FRAMES_JS: &str = include_str!("frames.js");
-const ASKING_JS: &str = include_str!("asking.js");
-const CRYPTO_JS: &str = include_str!("crypto.js");
-const RANGE_JS: &str = include_str!("range.js");
-const EDIT_JS: &str = include_str!("edit.js");
-const ANIMATE_JS: &str = include_str!("animate.js");
-const IDB_JS: &str = include_str!("idb.js");
-const MESSAGING_JS: &str = include_str!("messaging.js");
-const WEBSOCKET_JS: &str = include_str!("websocket.js");
-const EVENTSOURCE_JS: &str = include_str!("eventsource.js");
-const WORKER_JS: &str = include_str!("worker.js");
-const SHADOW_JS: &str = include_str!("shadow.js");
+const DOM_JS: &str = lean_js!("dom.js");
+const NET_JS: &str = lean_js!("net.js");
+const CANVAS_JS: &str = lean_js!("canvas.js");
+const MEDIA_JS: &str = lean_js!("media.js");
+const MEDIA_SOURCE_JS: &str = lean_js!("media-source.js");
+const RECORD_JS: &str = lean_js!("record.js");
+const STREAMS_JS: &str = lean_js!("streams.js");
+const FRAMES_JS: &str = lean_js!("frames.js");
+const ASKING_JS: &str = lean_js!("asking.js");
+const CRYPTO_JS: &str = lean_js!("crypto.js");
+const RANGE_JS: &str = lean_js!("range.js");
+const EDIT_JS: &str = lean_js!("edit.js");
+const ANIMATE_JS: &str = lean_js!("animate.js");
+const IDB_JS: &str = lean_js!("idb.js");
+const MESSAGING_JS: &str = lean_js!("messaging.js");
+const WEBSOCKET_JS: &str = lean_js!("websocket.js");
+const EVENTSOURCE_JS: &str = lean_js!("eventsource.js");
+const WORKER_JS: &str = lean_js!("worker.js");
+const SHADOW_JS: &str = lean_js!("shadow.js");
 
 thread_local! {
     static BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(TASK_BUDGET) };

@@ -23,6 +23,7 @@ pub mod conv;
 pub mod early;
 pub mod fxhash;
 pub mod iter;
+pub mod lean;
 pub mod lexer;
 pub mod module;
 pub mod normalize;
