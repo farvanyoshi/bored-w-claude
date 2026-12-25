@@ -15,10 +15,12 @@ use cs_net::Url;
 use crate::files::Files;
 use crate::proto::{Failed, Refused, Request};
 use crate::sys;
-use crate::wire::{receive, send};
+use crate::wire::{send, weigh};
 
 /// Requests under way at once; more are refused.
 const MAX_REQUESTS: usize = 256;
+/// Bytes of a request: room for three long addresses.
+const MAX_REQUEST: usize = 128 << 10;
 /// Bytes of samples taken at a time.
 pub(crate) const MAX_SAMPLES: usize = 64 << 10;
 
@@ -72,7 +74,7 @@ fn answer(mut s: UnixStream, files: &Files) -> io::Result<()> {
             Err(e) => send(s, &Err::<T, Failed>(e)),
         }
     }
-    match receive(&mut s)? {
+    match weigh(&mut s, MAX_REQUEST)?.0 {
         Request::Connect { name, port, from } => match Direct.connect(&name, port, from) {
             Ok((socket, space)) => {
                 send(&mut s, &Ok::<_, Refused>(space))?;

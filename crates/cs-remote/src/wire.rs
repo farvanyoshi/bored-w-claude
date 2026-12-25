@@ -11,15 +11,21 @@ use std::path::PathBuf;
 use cs_api::*;
 
 /// Longer messages are nobody's (pixels are not part of one).
-const MAX_MESSAGE: usize = 256 << 20;
+const MAX_MESSAGE: usize = 24 << 20;
+/// Bytes that the lists of a message may take in memory. (An item can take
+/// a hundred times what it does in the message.)
+const MAX_LISTS: usize = 16 << 20;
+/// Longer texts are cut. The five longest that go together, those of a
+/// dialog, fit in a message.
+pub(crate) const MAX_TEXT: usize = 4 << 20;
 
 pub(crate) trait Wire: Sized {
     fn put(&self, out: &mut Vec<u8>);
     fn get(r: &mut Bytes) -> Option<Self>;
 }
 
-/// What is left to read of a message.
-pub(crate) struct Bytes<'a>(pub &'a [u8]);
+/// What is left to read of a message, and the memory left for its lists.
+pub(crate) struct Bytes<'a>(&'a [u8], usize);
 
 impl<'a> Bytes<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
@@ -44,27 +50,37 @@ pub(crate) fn push(out: &mut Vec<u8>, v: &impl Wire) {
     out[at..at + 4].copy_from_slice(&n.to_le_bytes());
 }
 
-pub(crate) fn send(to: &mut impl Write, v: &impl Wire) -> io::Result<()> {
+pub(crate) fn message(v: &impl Wire) -> Vec<u8> {
     let mut out = Vec::new();
     push(&mut out, v);
-    to.write_all(&out)
+    out
+}
+
+pub(crate) fn send(to: &mut impl Write, v: &impl Wire) -> io::Result<()> {
+    to.write_all(&message(v))
 }
 
 pub(crate) fn receive<T: Wire>(from: &mut impl Read) -> io::Result<T> {
+    weigh(from, MAX_MESSAGE).map(|(v, _)| v)
+}
+
+/// The next message, if it has no more than `max` bytes, and about how much
+/// memory it takes.
+pub(crate) fn weigh<T: Wire>(from: &mut impl Read, max: usize) -> io::Result<(T, usize)> {
     let bad = || io::Error::from(io::ErrorKind::InvalidData);
     let mut n = [0; 4];
     from.read_exact(&mut n)?;
     let n = u32::from_le_bytes(n) as usize;
-    if n > MAX_MESSAGE {
+    if n > max.min(MAX_MESSAGE) {
         return Err(bad());
     }
     // (grows with what really comes)
     let mut bytes = Vec::new();
     from.take(n as u64).read_to_end(&mut bytes)?;
-    let mut r = Bytes(&bytes);
+    let mut r = Bytes(&bytes, MAX_LISTS);
     let v = T::get(&mut r).ok_or_else(bad)?;
     match bytes.len() == n && r.0.is_empty() {
-        true => Ok(v),
+        true => Ok((v, n + MAX_LISTS - r.1)),
         false => Err(bad()),
     }
 }
@@ -137,7 +153,7 @@ fn put_bytes(b: &[u8], out: &mut Vec<u8>) {
 
 impl Wire for String {
     fn put(&self, out: &mut Vec<u8>) {
-        put_bytes(self.as_bytes(), out);
+        put_bytes(&self.as_bytes()[..self.floor_char_boundary(MAX_TEXT)], out);
     }
     fn get(r: &mut Bytes) -> Option<Self> {
         let n = r.count()?;
@@ -161,8 +177,10 @@ impl<T: Wire> Wire for Vec<T> {
         self.iter().for_each(|v| v.put(out));
     }
     fn get(r: &mut Bytes) -> Option<Self> {
-        let mut v = Vec::new();
-        for _ in 0..r.count()? {
+        let n = r.count()?;
+        r.1 = r.1.checked_sub(n * size_of::<T>())?;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
             v.push(T::get(r)?);
         }
         Some(v)
@@ -426,5 +444,24 @@ mod tests {
         // something after the value
         assert!(!read(&[5, 0, 0, 0, 0, 0, 0, 0, 0]));
         assert!(receive::<Key>(&mut &[1, 0, 0, 0, 77][..]).is_err());
+    }
+
+    /// Small items make a large list, which is refused before it is made.
+    #[test]
+    fn messages_take_no_more_memory_than_they_may() {
+        let list = |n: usize| {
+            let mut b = ((n + 4) as u32).to_le_bytes().to_vec();
+            b.extend((n as u32).to_le_bytes());
+            b.resize(8 + n, 20); // `CloseRequested`
+            weigh::<Vec<TabEvent>>(&mut &b[..], MAX_MESSAGE)
+        };
+        let (events, weight) = list(1000).unwrap();
+        assert!(events.len() == 1000 && weight >= 1000 * size_of::<TabEvent>());
+        assert!(list(8 << 20).is_err());
+        let text = "é".repeat(MAX_TEXT);
+        assert_eq!(there_and_back(&text).len(), MAX_TEXT);
+        assert!(weigh::<String>(&mut &message(&text)[..], 1 << 20).is_err());
+        let too_long = (MAX_MESSAGE as u32 + 1).to_le_bytes();
+        assert!(receive::<String>(&mut &too_long[..]).is_err());
     }
 }

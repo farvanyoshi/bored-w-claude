@@ -70,6 +70,7 @@ pub fn render(
     opts: &Options,
     say: &dyn Fn(&str),
 ) -> Result<Dump, String> {
+    engine.chosen(url);
     let mut tab = engine.create_tab(url, opts.viewport)?;
     let start = Instant::now();
     let mut loaded = false;

@@ -48,14 +48,15 @@ pub(crate) fn recv_fd(from: &UnixStream) -> io::Result<OwnedFd> {
     };
     let mut control: Control = [0; 3];
     loop {
-        // SAFETY: as in `send_fd`. The kernel closes descriptors that there
-        // is no room for, and the one that arrived belongs to nobody else.
+        // SAFETY: as in `send_fd`. Without the padding that `CMSG_SPACE`
+        // counts there is room for one descriptor only. The kernel closes
+        // the others, and the one that arrived belongs to nobody else.
         unsafe {
             let mut msg: libc::msghdr = std::mem::zeroed();
             msg.msg_iov = &mut iov;
             msg.msg_iovlen = 1;
             msg.msg_control = control.as_mut_ptr().cast();
-            msg.msg_controllen = libc::CMSG_SPACE(4) as _;
+            msg.msg_controllen = libc::CMSG_LEN(4) as _;
             let n = libc::recvmsg(from.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
             if n < 0 {
                 let e = io::Error::last_os_error();
@@ -129,5 +130,37 @@ mod tests {
         assert!(recv_fd(&b).is_err(), "a byte without one");
         drop(a);
         assert!(recv_fd(&b).is_err(), "the end");
+    }
+
+    #[test]
+    fn one_descriptor_is_taken_and_the_rest_closed() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let (kept, theirs) = UnixStream::pair().unwrap();
+        let two = [theirs.as_raw_fd(); 2];
+        let mut byte = [1u8];
+        let mut iov = libc::iovec {
+            iov_base: byte.as_mut_ptr().cast(),
+            iov_len: 1,
+        };
+        let mut control: Control = [0; 3];
+        // SAFETY: as in `send_fd`; both descriptors fit in `control`.
+        unsafe {
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(8) as _;
+            let c = libc::CMSG_FIRSTHDR(&msg);
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_RIGHTS;
+            (*c).cmsg_len = libc::CMSG_LEN(8) as _;
+            libc::CMSG_DATA(c).cast::<[i32; 2]>().write_unaligned(two);
+            assert_eq!(libc::sendmsg(a.as_raw_fd(), &msg, 0), 1);
+        }
+        drop(theirs);
+        drop(recv_fd(&b).unwrap());
+        // nobody has the other end any more
+        kept.set_nonblocking(true).unwrap();
+        assert_eq!((&kept).read(&mut byte).unwrap(), 0);
     }
 }

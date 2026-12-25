@@ -54,6 +54,8 @@ terminal emulator, and a hostile certificate authority.
   (`cs-remote/src/files.rs`): files with an extension of the web, and none
   that are hidden or lie in a hidden directory. Any other file is shown only
   if the user types its address, opens its directory, or picks it for a page.
+  `/proc`, `/sys` and `/dev`, where the memory of programs can be read, are
+  never shown.
 - **On Linux cellsurf can only write its own directories**
   (`cs-remote/src/jail.rs`, Landlock, kernel 5.13 or later): the profile,
   `~/Downloads`, the temporary directory, and those named on the command

@@ -111,7 +111,14 @@ pub(crate) enum FromPage {
     /// A script waits for the user's answer.
     Ask(DialogRequest),
     Text(u64, Result<String, String>),
+    /// Part of the text dump that [`FromPage::Text`] ends.
+    Part(String),
 }
+
+/// Parts of a picture in one [`FromPage::Frame`].
+pub(crate) const MAX_RECTS: usize = 64;
+/// Events in one [`FromPage::Events`].
+pub(crate) const MAX_EVENTS: usize = 256;
 
 /// What the page process may ask the broker for. Each request comes on a
 /// socket of its own, on which the answer goes back.
@@ -243,7 +250,7 @@ wire_enum!(Do {
 });
 wire_enum!(FromPage {
     0 State { tab, url, title, failed, zoom }, 1 Events(tab, e),
-    2 Frame { tab, width, height, rects, runs }, 3 Ask(d), 4 Text(id, t)
+    2 Frame { tab, width, height, rects, runs }, 3 Ask(d), 4 Text(id, t), 5 Part(t)
 });
 wire_enum!(Request {
     0 Connect { name, port, from }, 1 Open(p), 2 List(p), 3 Create(n), 4 Discard(p),

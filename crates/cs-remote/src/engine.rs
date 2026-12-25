@@ -1,13 +1,15 @@
 //! The shell's side: an [`Engine`] and its [`Tab`]s that pass everything on
 //! to the page process and keep what it last said about each tab.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -16,17 +18,30 @@ use cs_net::lock;
 
 use crate::broker;
 use crate::files::Files;
-use crate::proto::{Do, FromPage, Setup, ToPage};
-use crate::wire::{receive, send};
+use crate::proto::{Do, FromPage, Setup, ToPage, MAX_EVENTS, MAX_RECTS};
+use crate::wire::{message, weigh, Wire};
 use crate::Options;
 
 /// Messages the shell has not looked at yet; the page process waits when
 /// there are more.
 const MAX_WAITING: usize = 4096;
+/// Bytes of memory that they may take, but for the last one.
+const MAX_WEIGHT: usize = 16 << 20;
+/// How long the shell takes messages in before it looks at the keyboard
+/// again. (It takes no more than [`MAX_WEIGHT`] either.)
+const ROUND: Duration = Duration::from_millis(15);
 /// How long the shell waits for an answer that it can't go on without.
 const PATIENCE: Duration = Duration::from_secs(3);
 /// A page process that takes nothing for so long is stuck, or hostile.
 const STUCK: Duration = Duration::from_secs(5);
+/// So is one that leaves so many bytes untaken.
+const MAX_ORDERS: usize = 32 << 20;
+/// Bytes of a text dump.
+const MAX_DUMP: usize = 256 << 20;
+/// Addresses of files looked up for one message.
+const MAX_LOOKS: usize = 4096;
+/// Bytes of a title, or of the text of a question or a notice.
+const MAX_WORDS: usize = 16 << 10;
 
 type Picture = Arc<Mutex<Frame>>;
 
@@ -41,7 +56,9 @@ struct Inbox {
 
 #[derive(Default)]
 struct Queue {
-    messages: VecDeque<FromPage>,
+    /// With the memory that each takes, about.
+    messages: VecDeque<(FromPage, usize)>,
+    weight: usize,
     /// Nothing more will come, and why.
     over: Option<String>,
     /// The shell is done with this process.
@@ -51,15 +68,63 @@ struct Queue {
 /// A running page process.
 struct Process {
     child: Child,
-    to: UnixStream,
+    to: Outbox,
     inbox: Arc<Inbox>,
+}
+
+/// The way to a page process. A thread writes, so that the shell doesn't
+/// wait for a process that doesn't read.
+struct Outbox {
+    orders: Sender<Vec<u8>>,
+    /// Bytes on their way to the thread.
+    waiting: Arc<AtomicUsize>,
+    socket: UnixStream,
+}
+
+impl Outbox {
+    fn new(socket: UnixStream) -> io::Result<Outbox> {
+        let (orders, todo) = mpsc::channel::<Vec<u8>>();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let (mut to, left) = (socket.try_clone()?, waiting.clone());
+        to.set_write_timeout(Some(STUCK))?;
+        broker::spawn("page-orders", move || {
+            for b in todo {
+                if to.write_all(&b).is_err() {
+                    // (part of it may have been sent: there is no going on)
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+                left.fetch_sub(b.len(), SeqCst);
+            }
+            let _ = to.shutdown(std::net::Shutdown::Write);
+        })?;
+        Ok(Outbox {
+            orders,
+            waiting,
+            socket,
+        })
+    }
+
+    fn send(&self, m: &impl Wire) {
+        let b = message(m);
+        if self.waiting.fetch_add(b.len(), SeqCst) > MAX_ORDERS {
+            self.cut();
+        } else {
+            let _ = self.orders.send(b);
+        }
+    }
+
+    /// End the connection, and so the process.
+    fn cut(&self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
         lock(&self.inbox.queue).dropped = true;
         self.inbox.changed.notify_all();
-        let _ = self.to.shutdown(std::net::Shutdown::Both);
+        self.to.cut();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -82,7 +147,7 @@ fn setup_of(o: &Options) -> Setup {
 
 impl Process {
     fn start(opts: &Options, files: &Arc<Files>, waker: Waker) -> io::Result<Process> {
-        let (mut to, theirs) = UnixStream::pair()?;
+        let (to, theirs) = UnixStream::pair()?;
         let (requests, their_requests) = UnixStream::pair()?;
         // (this program, even if there is a newer one at its place)
         let mut command = Command::new("/proc/self/exe");
@@ -98,7 +163,13 @@ impl Process {
         let mut child = command.spawn()?;
         if let Some(errors) = child.stderr.take() {
             broker::spawn("page-errors", move || {
-                for line in BufReader::new(errors).split(b'\n').map_while(Result::ok) {
+                let mut errors = BufReader::new(errors);
+                let mut line = Vec::new();
+                let mut next = |line: &mut Vec<u8>| {
+                    line.clear();
+                    errors.by_ref().take(4096).read_until(b'\n', line)
+                };
+                while next(&mut line).is_ok_and(|n| n > 0) {
                     let line = String::from_utf8_lossy(&line);
                     let clean: String = line.chars().filter(|c| !c.is_control()).collect();
                     eprintln!("{clean}");
@@ -114,8 +185,8 @@ impl Process {
             its.changed.notify_all();
             waker();
         })?;
-        to.set_write_timeout(Some(STUCK))?;
-        send(&mut to, &setup_of(opts))?;
+        let to = Outbox::new(to)?;
+        to.send(&setup_of(opts));
         Ok(Process { child, to, inbox })
     }
 }
@@ -124,7 +195,7 @@ impl Inbox {
     /// Read messages until something is wrong with them or they end.
     fn fill(&self, mut from: impl Read, waker: &Waker) -> io::Error {
         loop {
-            let mut message = match receive(&mut from) {
+            let (mut message, weight) = match weigh(&mut from, usize::MAX) {
                 Ok(m) => m,
                 Err(e) => return e,
             };
@@ -142,28 +213,36 @@ impl Inbox {
                 }
             }
             let mut q = lock(&self.queue);
-            while q.messages.len() >= MAX_WAITING && !q.dropped {
+            let full = |q: &Queue| q.messages.len() >= MAX_WAITING || q.weight >= MAX_WEIGHT;
+            while full(&q) && !q.dropped {
                 q = self.changed.wait(q).unwrap_or_else(PoisonError::into_inner);
             }
             if q.dropped {
                 return io::ErrorKind::ConnectionAborted.into();
             }
-            q.messages.push_back(message);
+            q.weight += weight;
+            q.messages.push_back((message, weight));
             drop(q);
             self.changed.notify_all();
             waker();
         }
     }
 
-    /// The next message, waiting for it until `end`.
-    fn next(&self, end: Option<Instant>) -> Option<FromPage> {
+    /// The next message, waiting for it until `end`, and its weight. After
+    /// `end` there is none, even if more have come.
+    fn next(&self, end: Option<Instant>) -> Option<(FromPage, usize)> {
         let mut q = lock(&self.queue);
         loop {
+            let left = end.map(|e| e.checked_duration_since(Instant::now()));
+            if left == Some(None) {
+                return None;
+            }
             if let Some(m) = q.messages.pop_front() {
+                q.weight -= m.1;
                 self.changed.notify_all();
                 return Some(m);
             }
-            let left = end?.checked_duration_since(Instant::now())?;
+            let left = left??;
             if q.over.is_some() {
                 return None;
             }
@@ -177,8 +256,8 @@ impl Inbox {
 }
 
 /// Read the pixels of `rects` of a picture of that size into `picture`. If
-/// that has another size by now, they are read and forgotten, and `rects`
-/// left empty.
+/// that has another size by now, they are forgotten, and `rects` left empty.
+/// The shell can use the picture while this waits for more of them.
 fn take_pixels(
     from: &mut impl Read,
     picture: Option<Picture>,
@@ -187,29 +266,31 @@ fn take_pixels(
 ) -> io::Result<()> {
     let whole = Rect::new(0, 0, width as i32, height as i32);
     let wrong = |r: &Rect| r.is_empty() || r.intersect(&whole) != *r;
-    if width.max(height) > 1 << 16 || rects.iter().any(wrong) {
+    if width.max(height) > 1 << 16 || rects.len() > MAX_RECTS || rects.iter().any(wrong) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut picture = picture.as_ref().map(|p| lock(p));
-    let mut fits = picture
-        .as_mut()
-        .filter(|p| (p.width, p.height) == (width, height));
-    let mut lost = Vec::new();
+    let mut fits = true;
+    let mut rows = Vec::new();
     for r in rects.iter() {
         let n = r.w as usize * 4;
-        for y in r.y as usize..r.bottom() as usize {
-            let at = (y * width as usize + r.x as usize) * 4;
-            let row = match &mut fits {
-                Some(p) => &mut p.pixels[at..at + n],
-                None => {
-                    lost.resize(n, 0);
-                    &mut lost[..]
-                }
+        let at_once = (64 << 10) / n + 1;
+        for top in (r.y..r.bottom()).step_by(at_once) {
+            let bottom = r.bottom().min(top + at_once as i32);
+            rows.resize(n * (bottom - top) as usize, 0);
+            from.read_exact(&mut rows)?;
+            let mut p = picture.as_ref().map(|p| lock(p));
+            let p = p.as_mut();
+            let Some(p) = p.filter(|p| (p.width, p.height) == (width, height)) else {
+                fits = false;
+                continue;
             };
-            from.read_exact(row)?;
+            for (y, row) in (top as usize..).zip(rows.chunks_exact(n)) {
+                let at = (y * width as usize + r.x as usize) * 4;
+                p.pixels[at..at + n].copy_from_slice(row);
+            }
         }
     }
-    if fits.is_none() {
+    if !fits {
         rects.clear();
     }
     Ok(())
@@ -282,18 +363,16 @@ impl Core {
         Ok(())
     }
 
-    fn tell(&mut self, m: &ToPage) {
-        let Some(p) = &mut self.process else { return };
-        if send(&mut p.to, m).is_err() {
-            // (part of the message may have been sent: there is no going on)
-            let _ = p.to.shutdown(std::net::Shutdown::Both);
+    fn tell(&self, m: &ToPage) {
+        if let Some(p) = &self.process {
+            p.to.send(m);
         }
     }
 
     fn open(&mut self, v: &RefCell<View>, url: &str) -> Result<(), String> {
         self.ensure()?;
         let mut v = v.borrow_mut();
-        v.lost = false;
+        (v.lost, v.unseen) = (false, false);
         let p = self.process.as_ref().expect("started above");
         lock(&p.inbox.pictures).insert(v.id, v.picture.clone());
         self.tell(&ToPage::Open {
@@ -330,11 +409,13 @@ impl Core {
                 if self.files.may_name(&url) {
                     v.url = url;
                 }
-                (v.title, v.failed, v.zoom) = (title, failed, zoom);
+                (v.title, v.failed, v.zoom) = (short(title), failed, zoom);
             }
             FromPage::Events(tab, events) => {
                 let Some(v) = self.view(tab) else { return };
-                let checked = events.into_iter().filter_map(|e| self.check(e));
+                let looks = Cell::new(0);
+                let checked = events.into_iter().take(MAX_EVENTS);
+                let checked = checked.filter_map(|e| self.check(e, &looks));
                 v.borrow_mut().events.extend(checked);
             }
             FromPage::Frame {
@@ -342,26 +423,46 @@ impl Core {
             } => {
                 let Some(v) = self.view(tab) else { return };
                 let mut v = v.borrow_mut();
+                if v.unseen {
+                    return; // (it should have waited)
+                }
                 v.unseen = true;
                 v.damage.extend(rects);
                 if let Some(r) = runs {
                     v.runs = Arc::new(r);
                 }
             }
-            FromPage::Ask(_) | FromPage::Text(..) => {}
+            FromPage::Ask(_) | FromPage::Text(..) | FromPage::Part(_) => {}
         }
     }
 
     /// The addresses that a page process gives must not lead the user, or
-    /// the shell, to a file that it may not have.
-    fn check(&self, mut e: TabEvent) -> Option<TabEvent> {
-        let fine = |u: &str| self.files.may_name(u);
+    /// the shell, to a file that it may not have. `looks` counts the files
+    /// looked up, which takes time.
+    fn check(&self, mut e: TabEvent, looks: &Cell<usize>) -> Option<TabEvent> {
+        let fine = |u: &str| {
+            let start = u.trim_start_matches(|c| c <= ' ');
+            if start.starts_with(['f', 'F']) {
+                looks.set(looks.get() + 1);
+                if looks.get() > MAX_LOOKS {
+                    return false;
+                }
+            }
+            self.files.may_name(u)
+        };
         match &mut e {
             TabEvent::UrlChanged(u) | TabEvent::OpenTab { url: u, .. } if !fine(u) => return None,
             TabEvent::StatusText(t) if t.as_ref().is_some_and(|u| !fine(u)) => *t = None,
             TabEvent::HintTargets(all) => all.retain(|t| t.url.as_deref().is_none_or(fine)),
             // the native engine has none
             TabEvent::Popup { .. } => return None,
+            TabEvent::TitleChanged(t) | TabEvent::Notice(t) => cut(t),
+            TabEvent::Dialog(d) => asked(d),
+            TabEvent::Notification {
+                origin,
+                title,
+                body,
+            } => [origin, title, body].into_iter().for_each(cut),
             _ => {}
         }
         Some(e)
@@ -391,38 +492,70 @@ impl Core {
     }
 }
 
+/// The shell lays such texts out each time it draws them.
+fn cut(text: &mut String) {
+    text.truncate(text.floor_char_boundary(MAX_WORDS));
+}
+
+fn short(mut text: String) -> String {
+    cut(&mut text);
+    text
+}
+
+fn asked(d: &mut DialogRequest) {
+    cut(&mut d.message);
+    cut(&mut d.origin);
+}
+
 type Shared = Rc<RefCell<Core>>;
 
-/// Take in what has arrived; with `until`, also what comes up to the answer
-/// with that id.
+/// Take in what has arrived, but not more than fits in a [`ROUND`]; with
+/// `until`, also what comes up to the answer with that id.
 fn pump(core: &Shared, until: Option<u64>) -> Option<Result<String, String>> {
-    let end = until.map(|_| Instant::now() + PATIENCE);
+    let start = Instant::now();
+    let end = until.map(|_| start + PATIENCE);
+    let mut taken = 0;
     loop {
         let inbox = core.borrow().process.as_ref().map(|p| p.inbox.clone())?;
-        let Some(m) = inbox.next(end) else {
-            let mut q = lock(&inbox.queue);
-            if q.messages.is_empty() {
-                if let Some(why) = q.over.take() {
-                    drop(q);
-                    core.borrow_mut().lost(why);
-                }
-                return None;
-            }
-            continue;
+        let enough = match until {
+            None => taken >= MAX_WEIGHT || start.elapsed() > ROUND,
+            Some(_) => taken >= 4 * MAX_WEIGHT,
         };
+        if enough {
+            // the rest after the shell has looked around
+            (core.borrow().waker)();
+            return None;
+        }
+        let Some((m, weight)) = inbox.next(end) else {
+            let mut q = lock(&inbox.queue);
+            let over = match q.messages.is_empty() {
+                true => q.over.take(),
+                false => None,
+            };
+            drop(q);
+            if let Some(why) = over {
+                core.borrow_mut().lost(why);
+            }
+            return None;
+        };
+        taken += weight;
         match m {
             FromPage::Text(id, text) if until == Some(id) => return Some(text),
             // the user may take any time, so nothing else is waited for
             FromPage::Ask(_) if until.is_some() => {
-                lock(&inbox.queue).messages.push_front(m);
+                let mut q = lock(&inbox.queue);
+                q.weight += weight;
+                q.messages.push_front((m, weight));
+                drop(q);
                 (core.borrow().waker)();
                 return None;
             }
-            FromPage::Ask(d) => {
+            FromPage::Ask(mut d) => {
+                asked(&mut d);
                 // (the shell goes on drawing while it asks)
                 let ask = core.borrow().ask.clone();
                 let answer = ask.map_or(DialogResponse::Cancel, |ask| ask(d));
-                core.borrow_mut().tell(&ToPage::Answer(answer));
+                core.borrow().tell(&ToPage::Answer(answer));
             }
             m => core.borrow_mut().take(m),
         }
@@ -448,7 +581,7 @@ impl RemoteEngine {
     ) -> Result<Box<dyn Tab>, String> {
         let tab = self.new_tab(url, viewport, private);
         let mut core = self.0.borrow_mut();
-        core.files.visit(url);
+        core.files.visit(url, false);
         core.open(&tab.view, url)?;
         Ok(Box::new(tab))
     }
@@ -502,6 +635,10 @@ impl Engine for RemoteEngine {
         self.tab(url, viewport, true)
     }
 
+    fn chosen(&mut self, url: &str) {
+        self.0.borrow().files.visit(url, true);
+    }
+
     fn set_ask(&mut self, ask: Ask) {
         self.0.borrow_mut().ask = Some(ask);
     }
@@ -536,10 +673,9 @@ impl Engine for RemoteEngine {
             return;
         };
         // it saves cookies and storage
-        let _ = p.to.shutdown(std::net::Shutdown::Write);
         let end = Instant::now() + PATIENCE;
         while matches!(p.child.try_wait(), Ok(None)) && Instant::now() < end {
-            while p.inbox.next(None).is_some() {}
+            while Instant::now() < end && p.inbox.next(None).is_some() {}
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -561,7 +697,7 @@ impl RemoteTab {
     fn tell(&self, what: Do) {
         let v = self.view.borrow();
         if !v.lost {
-            self.core.borrow_mut().tell(&ToPage::Tab(v.id, what));
+            self.core.borrow().tell(&ToPage::Tab(v.id, what));
         }
     }
 
@@ -611,7 +747,7 @@ impl Tab for RemoteTab {
     }
 
     fn navigate(&mut self, url: &str) {
-        self.core.borrow().files.visit(url);
+        self.core.borrow().files.visit(url, false);
         if !self.reopen(url) {
             self.tell(Do::Navigate(url.into()));
         }
@@ -793,7 +929,7 @@ pub fn hear(bytes: &[u8], width: u32, height: u32) -> (Vec<TabEvent>, Vec<Rect>,
         &bytes[..bytes.len().min(MAX_WAITING)],
         &(Arc::new(|| {}) as Waker),
     );
-    while let Some(m) = inbox.next(None) {
+    while let Some((m, _)) = inbox.next(None) {
         engine.0.borrow_mut().take(m);
     }
     (tab.poll_events(), tab.take_damage(), tab.url())
@@ -809,7 +945,7 @@ pub fn dump_layout(
 ) -> Result<String, String> {
     let mut core = Core::new(opts, Arc::new(|| {}));
     core.ensure()?;
-    core.files.visit(url);
+    core.files.visit(url, true);
     core.tell(&ToPage::Layout {
         url: url.into(),
         viewport,
@@ -817,9 +953,12 @@ pub fn dump_layout(
     });
     let inbox = core.process.as_ref().expect("started above").inbox.clone();
     let end = Instant::now() + timeout + PATIENCE;
-    while let Some(m) = inbox.next(Some(end)) {
-        if let FromPage::Text(_, text) = m {
-            return text;
+    let mut start = String::new();
+    while let Some((m, _)) = inbox.next(Some(end)) {
+        match m {
+            FromPage::Part(t) if start.len() + t.len() <= MAX_DUMP => start += &t,
+            FromPage::Text(_, text) => return text.map(|t| start + &t),
+            _ => {}
         }
     }
     Err("the page process didn't answer".into())
@@ -910,6 +1049,151 @@ mod tests {
                 (goes_on, damage),
                 "{rect:?}"
             );
+        }
+    }
+
+    /// A tab whose page process is the other end of the socket.
+    fn taken_over() -> (RemoteEngine, RemoteTab, UnixStream) {
+        let core = Core::new(Options::default(), Arc::new(|| {}));
+        let mut engine = RemoteEngine(Rc::new(RefCell::new(core)));
+        let viewport = Viewport {
+            width: 8,
+            height: 8,
+            scale: 1.0,
+        };
+        let tab = engine.new_tab("about:blank", viewport, false);
+        let (to, hostile) = UnixStream::pair().unwrap();
+        let inbox = Arc::new(Inbox::default());
+        lock(&inbox.pictures).insert(1, tab.picture.clone());
+        let (from, its) = (to.try_clone().unwrap(), inbox.clone());
+        std::thread::spawn(move || {
+            let why = its.fill(BufReader::new(from), &(Arc::new(|| {}) as Waker));
+            lock(&its.queue).over = Some(why.to_string());
+        });
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        engine.0.borrow_mut().process = Some(Process {
+            child,
+            to: Outbox::new(to).unwrap(),
+            inbox,
+        });
+        (engine, tab, hostile)
+    }
+
+    /// `f` takes less than a second, which is a lot.
+    fn soon<T>(what: &str, f: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let v = f();
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(1), "{what} took {took:?}");
+        v
+    }
+
+    #[test]
+    fn half_a_picture_does_not_stop_the_shell() {
+        let (_engine, mut tab, mut hostile) = taken_over();
+        let b = message(&frame((8, 8), vec![Rect::new(0, 0, 8, 8)]));
+        hostile.write_all(&b).unwrap();
+        hostile.write_all(&[1; 100]).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        soon("a look at the picture", || drop(tab.frame()));
+        soon("another size", || {
+            tab.resize(Viewport {
+                width: 9,
+                height: 9,
+                scale: 1.0,
+            });
+        });
+    }
+
+    #[test]
+    fn a_flood_of_messages_does_not_stop_the_shell() {
+        let (mut engine, mut tab, mut hostile) = taken_over();
+        let flood = std::thread::spawn(move || {
+            let mut b = Vec::new();
+            while b.len() < 1 << 20 {
+                push(&mut b, &state("https://a.example/"));
+                let close = vec![TabEvent::CloseRequested; MAX_EVENTS + 9];
+                push(&mut b, &FromPage::Events(1, close));
+            }
+            while hostile.write_all(&b).is_ok() {}
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let mut most = 0;
+        for _ in 0..20 {
+            soon("a round", || engine.pump());
+            most = most.max(tab.poll_events().len());
+        }
+        let events = MAX_WEIGHT / size_of::<TabEvent>() + MAX_EVENTS;
+        assert!(most > 0 && most <= events, "{most} events");
+        let start = Instant::now();
+        assert_eq!(tab.selected_text(), "");
+        assert!(start.elapsed() < PATIENCE + Duration::from_secs(1));
+        // (it waits for a process that ends in its own time)
+        let start = Instant::now();
+        engine.shutdown();
+        assert!(start.elapsed() < PATIENCE + Duration::from_secs(1));
+        flood.join().unwrap();
+    }
+
+    /// What waits has a limit, and so has what the shell has taken.
+    #[test]
+    fn messages_wait_when_there_are_too_many() {
+        let (engine, tab, mut hostile) = taken_over();
+        let text = "x".repeat(1 << 20);
+        let b = message(&FromPage::Events(1, vec![TabEvent::Copy(text)]));
+        hostile
+            .set_write_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let sent = (0..1000).take_while(|_| hostile.write_all(&b).is_ok());
+        assert!(sent.count() < 20);
+        // pictures that the shell hasn't seen don't add up either
+        let (mut engine2, mut tab2, mut hostile) = taken_over();
+        let mut b = message(&frame((8, 8), vec![Rect::new(0, 0, 1, 1)]));
+        b.extend([1; 4]);
+        for _ in 0..100 {
+            hostile.write_all(&b).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        engine2.pump();
+        assert_eq!(tab2.take_damage().len(), 1);
+        drop((engine, tab));
+    }
+
+    #[test]
+    fn a_process_that_does_not_read_does_not_stop_the_shell() {
+        let (mut engine, mut tab, mut hostile) = taken_over();
+        soon("typing", || {
+            (0..40).for_each(|_| tab.insert_text(&"x".repeat(1 << 20)));
+        });
+        // and is ended
+        while hostile.read(&mut [0; 1 << 16]).is_ok_and(|n| n > 0) {}
+        std::thread::sleep(Duration::from_millis(100));
+        engine.pump();
+        let events = tab.poll_events();
+        assert!(matches!(events.last(), Some(TabEvent::Crashed(_))));
+    }
+
+    #[test]
+    fn what_the_shell_lays_out_is_short() {
+        let long = || "é".repeat(1 << 20);
+        let events = vec![
+            TabEvent::TitleChanged(long()),
+            TabEvent::Dialog(DialogRequest {
+                id: 1,
+                kind: DialogKind::Alert,
+                message: long(),
+                origin: long(),
+            }),
+        ];
+        let core = Core::new(Options::default(), Arc::new(|| {}));
+        for e in events {
+            match core.check(e, &Cell::new(0)) {
+                Some(TabEvent::TitleChanged(t)) => assert_eq!(t.len(), MAX_WORDS),
+                Some(TabEvent::Dialog(d)) => {
+                    assert_eq!((d.message.len(), d.origin.len()), (MAX_WORDS, MAX_WORDS));
+                }
+                other => panic!("{other:?}"),
+            }
         }
     }
 }

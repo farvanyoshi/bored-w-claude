@@ -15,12 +15,13 @@ use cs_native::{NativeEngine, NativeOptions};
 use cs_net::lock;
 
 use crate::jail::{self, KEEP, READ};
-use crate::proto::{Do, FromPage, Setup, ToPage};
-use crate::wire::{push, receive};
+use crate::proto::{Do, FromPage, Setup, ToPage, MAX_EVENTS, MAX_RECTS};
+use crate::wire::{message, push, receive, MAX_TEXT};
 use crate::{ask, broker, sys};
 
-/// More changed parts than this are drawn as one.
-const MAX_RECTS: usize = 64;
+/// Events with more bytes go alone, and are looked at first: what a page
+/// makes too large for the shell must not end the process.
+const LARGE: usize = 64 << 10;
 
 /// What the shell said, and wake-ups by the engine's threads.
 #[derive(Default)]
@@ -84,9 +85,13 @@ impl Shell {
     }
 
     fn say(&self, m: &FromPage) {
-        let mut out = Vec::new();
-        push(&mut out, m);
-        self.write(&out);
+        self.write(&message(m));
+    }
+
+    /// Will the shell take it?
+    fn takes(m: &FromPage) -> bool {
+        let b = message(m);
+        b.len() <= LARGE || receive::<FromPage>(&mut &b[..]).is_ok()
     }
 }
 
@@ -261,6 +266,13 @@ fn run(
                 } => engine.set_permission(&origin, what, allowed),
                 ToPage::Layout { url, viewport, ms } => {
                     let text = cs_native::dump_layout(&url, viewport, Duration::from_millis(ms));
+                    let text = text.map(|mut t| {
+                        while t.len() > MAX_TEXT {
+                            let rest = t.split_off(t.floor_char_boundary(MAX_TEXT));
+                            shell.say(&FromPage::Part(std::mem::replace(&mut t, rest)));
+                        }
+                        t
+                    });
                     shell.say(&FromPage::Text(0, text));
                 }
                 ToPage::Answer(_) => {} // (nobody asks any more)
@@ -352,8 +364,32 @@ impl Page {
             );
             self.said = Some(now);
         }
-        if !events.is_empty() {
-            push(&mut out, &FromPage::Events(tab, events));
+        let mut some = Vec::new();
+        let mut bytes = 0;
+        for e in events {
+            let own = message(&e).len();
+            if !some.is_empty() && (bytes + own > LARGE || some.len() == MAX_EVENTS) {
+                push(&mut out, &FromPage::Events(tab, std::mem::take(&mut some)));
+                bytes = 0;
+            }
+            bytes += own;
+            let question = match &e {
+                TabEvent::Dialog(d) => Some(d.id),
+                _ => None,
+            };
+            some.push(e);
+            if own > LARGE {
+                let m = FromPage::Events(tab, std::mem::take(&mut some));
+                bytes = 0;
+                if Shell::takes(&m) {
+                    push(&mut out, &m);
+                } else if let Some(id) = question {
+                    t.respond_dialog(id, DialogResponse::Cancel);
+                }
+            }
+        }
+        if !some.is_empty() {
+            push(&mut out, &FromPage::Events(tab, some));
         }
         if self.active && self.ready && !self.damage.is_empty() {
             self.ready = false;
@@ -363,14 +399,18 @@ impl Page {
             self.runs = runs;
             let frame = t.frame();
             let rects = apart(std::mem::take(&mut self.damage), frame.bounds());
-            let head = FromPage::Frame {
+            let head = |runs| FromPage::Frame {
                 tab,
                 width: frame.width,
                 height: frame.height,
                 rects: rects.clone(),
-                runs: new,
+                runs,
             };
-            push(&mut out, &head);
+            let with_text = head(new);
+            match Shell::takes(&with_text) {
+                true => push(&mut out, &with_text),
+                false => push(&mut out, &head(None)),
+            }
             // a whole picture is megabytes: only parts of a row are copied
             for r in &rects {
                 let row = |y: i32| y as usize * frame.stride() + r.x as usize * 4;

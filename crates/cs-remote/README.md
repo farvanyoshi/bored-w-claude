@@ -42,6 +42,22 @@ TLS is spoken in the page process: the first one only opens the connection.
 - A URL that the shell takes from a page process passes
   `Files::may_name`, so that it can't lead the user to open a file for it.
 
+## Limits
+
+A page process that a page has taken over must not hold up the shell or fill
+its memory:
+
+- A message has at most 24 MiB, its lists take at most 16 MiB, and what waits
+  for the shell about as much again. The page process looks at large events
+  before it sends them, so that a page can't make one that ends it. Texts are
+  cut at 4 MiB, titles and questions at 16 KiB.
+- The shell takes messages in for 15 ms, then looks at the keyboard. It waits
+  for an answer for 3 s at most.
+- Pixels are read without the lock on the picture, and orders to the page
+  process are written by a thread. A process that takes nothing for 5 s, or
+  leaves 32 MiB, is ended.
+- 256 requests at once, of 128 KiB each.
+
 ## Files
 
 A page process gets a file if the user went to it, picked it for a page, or
@@ -49,7 +65,9 @@ if a page from the disk is made of it. The last means an extension of the
 web (`.html`, `.css`, `.js`, pictures, fonts, sound, video), and no name
 that starts with a dot on the way there. A directory the user looks at, and
 with `--file-access` the directory of the page, allows all files but the
-hidden ones.
+hidden ones. What the user typed or picked counts (`Engine::chosen`), not a
+tab that a page opened or that comes back from the last run. Nothing in
+`/proc`, `/sys` and `/dev` is given out, whoever asks.
 
 ## What it doesn't do
 

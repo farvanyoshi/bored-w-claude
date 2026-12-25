@@ -175,6 +175,8 @@ enum Test {
     Has(u32),
     /// One of these.
     OneOf(&'static [u32]),
+    /// No pointer: all 64 bits are zero.
+    Null,
 }
 
 /// Calls that are allowed whatever their arguments: memory, threads, time,
@@ -302,8 +304,9 @@ fn judged() -> Vec<(libc::c_long, u32, Test)> {
             0,
             Test::OneOf(&[libc::PR_SET_NAME as u32, libc::PR_SET_VMA as u32]),
         ),
-        // read limits, don't set them
-        (libc::SYS_prlimit64, 2, Test::OneOf(&[0])),
+        // read its own limits, don't set any
+        (libc::SYS_prlimit64, 0, Test::OneOf(&[0])),
+        (libc::SYS_prlimit64, 2, Test::Null),
     ]
 }
 
@@ -317,7 +320,7 @@ fn program() -> Vec<libc::sock_filter> {
         k,
     };
     // offsets in `struct seccomp_data`; of the 64-bit arguments the lower
-    // half, which is all the kernel looks at in these
+    // half, which is all the kernel looks at in these (but for pointers)
     let load = |at: u32| op(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, at);
     let answer = |v: u32| op(libc::BPF_RET | libc::BPF_K, 0, 0, v);
     let jump =
@@ -339,6 +342,9 @@ fn program() -> Vec<libc::sock_filter> {
             match test {
                 Test::Only(bits) => body.push(jump(libc::BPF_JSET, !bits, 0, 1)),
                 Test::Has(bits) => body.push(jump(libc::BPF_JSET, *bits, 1, 0)),
+                Test::Null => {
+                    body.extend([jump(EQ, 0, 0, 2), load(16 + 8 * arg + 4), jump(EQ, 0, 1, 0)])
+                }
                 Test::OneOf(all) => {
                     let all = if all.is_empty() { &own[..] } else { all };
                     for (n, &v) in all.iter().enumerate() {
@@ -507,5 +513,57 @@ mod tests {
         }
         drop(named);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Nor does it reach the limits of the user's other programs, which could
+    /// end them.
+    #[test]
+    fn limits_can_be_read_but_not_set() {
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = other.id() as i32;
+        let done = std::thread::spawn(move || {
+            assert!(lock_up(&[]).1);
+            let map = |at: usize| {
+                let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+                // SAFETY: new memory at a place of the kernel's choice, or at
+                // an address that nothing here uses.
+                unsafe {
+                    let prot = libc::PROT_READ | libc::PROT_WRITE;
+                    let fixed = if at == 0 {
+                        0
+                    } else {
+                        libc::MAP_FIXED_NOREPLACE
+                    };
+                    let p = libc::mmap(at as _, 4096, prot, flags | fixed, -1, 0);
+                    assert_ne!(p, libc::MAP_FAILED);
+                    p.cast::<[u64; 2]>().write([7, 7]);
+                    p as usize
+                }
+            };
+            // (the second has a lower half of zeros)
+            for new in [map(0), map(1 << 33)] {
+                for whose in [0, pid] {
+                    // SAFETY: `new` is a `struct rlimit64`.
+                    let r = unsafe {
+                        libc::syscall(libc::SYS_prlimit64, whose, libc::RLIMIT_NOFILE, new, 0)
+                    };
+                    assert_eq!(r, -1, "{whose} {new:x}");
+                }
+            }
+            let mut own = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: the pointer is to a local that outlives the call.
+            let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut own) };
+            assert!(read == 0 && own.rlim_cur > 7);
+        })
+        .join();
+        let _ = other.kill();
+        let _ = other.wait();
+        done.unwrap();
     }
 }

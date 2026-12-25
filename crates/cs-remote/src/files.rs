@@ -35,7 +35,7 @@ enum Why {
 struct Known {
     files: HashSet<PathBuf>,
     dirs: Vec<(PathBuf, Why)>,
-    /// Addresses the user went to, whether there is a file or not.
+    /// Addresses the shell went to, whether there is a file or not.
     addresses: HashSet<String>,
     /// Downloads of this run.
     made: HashSet<PathBuf>,
@@ -49,11 +49,37 @@ pub(crate) struct Files {
 }
 
 fn refused(path: &Path) -> io::Error {
-    let why = format!(
-        "{}: a page may not open this file. To see it, type its address",
-        path.display()
-    );
+    let path = path.display();
+    let why = match of_the_system(Path::new(&path.to_string())) {
+        true => format!("{path}: cellsurf doesn't open files of the system itself"),
+        false => format!("{path}: a page may not open this file. To see it, type its address"),
+    };
     io::Error::new(io::ErrorKind::Unsupported, why)
+}
+
+/// Where the kernel shows its own data and that of other programs, this one's
+/// memory among it (`/proc/self/mem`).
+fn of_the_system(path: &Path) -> bool {
+    ["/proc", "/sys", "/dev"]
+        .iter()
+        .any(|d| path.starts_with(d))
+}
+
+/// Is `file` of such a file system, mounted elsewhere?
+fn on_the_system(file: &File) -> bool {
+    const KINDS: [i64; 6] = [
+        0x9fa0,      // proc
+        0x6265_6572, // sysfs
+        0x6462_6720, // debugfs
+        0x7472_6163, // tracefs
+        0x7363_6673, // securityfs
+        0x6367_7270, // cgroup2
+    ];
+    // SAFETY: a zeroed `statfs` is valid, and the kernel fills it in.
+    unsafe {
+        let mut s: libc::statfs = std::mem::zeroed();
+        libc::fstatfs(file.as_raw_fd(), &mut s) != 0 || KINDS.contains(&(s.f_type as i64))
+    }
 }
 
 /// Is there a name that starts with a dot in `rest`?
@@ -78,8 +104,13 @@ impl Files {
         }
     }
 
-    /// The user goes to `url`.
-    pub fn visit(&self, url: &str) {
+    /// The shell goes to `url`. `chosen`: the user typed or picked it. A page
+    /// process may have named any other: where it could already open the
+    /// file, it gets no more by that.
+    pub fn visit(&self, url: &str, chosen: bool) {
+        if !chosen && self.may_name(url) {
+            return;
+        }
         let Some(path) = Url::parse(url).ok().and_then(|u| u.to_file_path()) else {
             return;
         };
@@ -94,7 +125,8 @@ impl Files {
             return;
         }
         if let Some(dir) = path.parent() {
-            let why = if self.access { Why::Shown } else { Why::Page };
+            let all = self.access && chosen;
+            let why = if all { Why::Shown } else { Why::Page };
             known.dirs.push((dir.into(), why));
         }
         known.files.insert(path);
@@ -130,12 +162,17 @@ impl Files {
 
     /// `path` has no links in it.
     fn allows(&self, path: &Path) -> bool {
+        if of_the_system(path) {
+            return false;
+        }
         let known = lock(&self.known);
         if known.files.contains(path) {
             return true;
         }
         let ext = path.extension().and_then(|e| e.to_str());
         let part = ext.is_some_and(|e| PARTS.contains(&&*e.to_ascii_lowercase()));
+        // (a directory can have such a name, too)
+        let part = part && !path.is_dir();
         known.dirs.iter().any(|(dir, why)| {
             let inside = path.starts_with(dir);
             match why {
@@ -159,6 +196,9 @@ impl Files {
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(&real)?;
         cs_net::host::regular(&file.metadata()?)?;
+        if on_the_system(&file) {
+            return Err(refused(path));
+        }
         // still the one that was judged?
         let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
         match opened.is_ok_and(|p| p == real) {
@@ -170,10 +210,8 @@ impl Files {
     pub fn list(&self, path: &Path) -> io::Result<Vec<Entry>> {
         let real = path.canonicalize()?;
         let known = lock(&self.known);
-        let may = known
-            .dirs
-            .iter()
-            .any(|(dir, why)| real.starts_with(dir) && *why != Why::Page);
+        let listed = |(dir, why): &(PathBuf, Why)| real.starts_with(dir) && *why != Why::Page;
+        let may = !of_the_system(&real) && known.dirs.iter().any(listed);
         drop(known);
         if !may {
             return Err(refused(path));
@@ -244,10 +282,10 @@ mod tests {
         let h = Home::new("page");
         let f = Files::new(h.0.join("dl"), false);
         assert!(!h.open(&f, "site/a/index.html"), "nothing before");
-        f.visit("https://a.example/");
-        f.visit("about:blank");
+        f.visit("https://a.example/", true);
+        f.visit("about:blank", true);
         assert!(!h.open(&f, "site/a/index.html"));
-        f.visit(&h.url("site/a/index.html"));
+        f.visit(&h.url("site/a/index.html"), true);
         assert!(h.open(&f, "site/a/index.html") && h.open(&f, "site/style.css"));
         for no in [
             ".ssh/id",
@@ -262,7 +300,7 @@ mod tests {
         assert!(f.list(&h.0.join("site/a")).is_err());
         assert!(f.open(Path::new("/dev/zero")).is_err());
         assert!(!f.may_name("file:///etc/passwd"));
-        f.visit("file:///no/such.html");
+        f.visit("file:///no/such.html", true);
         assert!(f.may_name("file:///no/such.html"));
         let kind = |p: &str| f.open(Path::new(p)).unwrap_err().kind();
         assert_eq!(kind("/no/such.html"), io::ErrorKind::NotFound);
@@ -273,10 +311,10 @@ mod tests {
     fn file_access_and_a_directory_on_show() {
         let h = Home::new("shown");
         let f = Files::new(h.0.join("dl"), true);
-        f.visit(&h.url("site/a/index.html"));
+        f.visit(&h.url("site/a/index.html"), true);
         assert!(h.open(&f, "site/a/data.json") && !h.open(&f, "site/a/.git/x.js"));
         let f = Files::new(h.0.join("dl"), false);
-        f.visit(&h.url(""));
+        f.visit(&h.url(""), true);
         assert!(h.open(&f, "taxes.pdf") && !h.open(&f, ".ssh/id"));
         assert_eq!(f.list(&h.0.join("site")).unwrap().len(), 2);
         let e = f.open(&h.0.join("site")).unwrap_err();
@@ -297,5 +335,52 @@ mod tests {
         f.discard(&h.0.join("taxes.pdf"));
         f.discard(&new);
         assert!(h.0.join("taxes.pdf").exists() && !new.exists());
+    }
+
+    /// Whatever the user looks at, the memory of this process is not a page.
+    #[test]
+    fn nothing_of_the_kernel() {
+        let f = Files::new("/tmp/dl".into(), true);
+        f.visit("file:///", true);
+        f.visit("file:///proc/self/mem", true);
+        f.pick(Path::new("/proc/self"));
+        for no in [
+            "/proc/self/mem",
+            "/proc/self/environ",
+            "/proc/1/../self/maps",
+            "/sys/kernel/profiling",
+            "/dev/null",
+        ] {
+            assert!(f.open(Path::new(no)).is_err(), "{no}");
+        }
+        assert!(f.list(Path::new("/proc/self")).is_err());
+        assert!(f.list(Path::new("/")).is_ok());
+        assert!(on_the_system(&File::open("/proc/self/environ").unwrap()));
+        assert!(!on_the_system(&File::open("/etc/passwd").unwrap()));
+    }
+
+    /// A tab that the page process has opened gives it nothing new.
+    #[test]
+    fn rights_do_not_grow_with_a_tab_of_a_page() {
+        let h = Home::new("climb");
+        for f in ["lib/chart.js/secret", "lib/secret", "lib/logo.png"] {
+            let f = h.0.join(f);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, "x").unwrap();
+        }
+        let f = Files::new(h.0.join("dl"), true);
+        f.visit(&h.url("site/a/index.html"), true);
+        assert!(!h.open(&f, "lib/chart.js"), "a directory");
+        assert!(h.open(&f, "lib/logo.png") && h.open(&f, "site/a/data.json"));
+        f.visit(&h.url("lib/logo.png"), false);
+        for no in ["lib/secret", "lib/chart.js", "lib/chart.js/secret"] {
+            assert!(!h.open(&f, no), "{no}");
+        }
+        f.visit(&h.url("lib/logo.png"), true);
+        assert!(h.open(&f, "lib/secret"));
+        // a tab of the last run comes back
+        let f = Files::new(h.0.join("dl"), true);
+        f.visit(&h.url("taxes.pdf"), false);
+        assert!(h.open(&f, "taxes.pdf") && !h.open(&f, "lib/secret"));
     }
 }
