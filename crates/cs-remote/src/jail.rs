@@ -424,4 +424,88 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// Nothing that a page process could do on the orders of a page gets it
+    /// further.
+    #[test]
+    fn a_locked_up_thread_can_do_little() {
+        use std::net::{TcpListener, TcpStream};
+        use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
+        let dir = std::env::temp_dir().join(format!("cs-remote-lock-{}", std::process::id()));
+        for d in ["own", "fonts", "home"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+            fs::write(dir.join(d).join("x"), d).unwrap();
+        }
+        let named = UnixListener::bind(dir.join("home/bus")).unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let given = TcpStream::connect(addr).unwrap();
+        let d = dir.clone();
+        let locked = std::thread::spawn(move || {
+            let at = |f: &str| d.join(f);
+            let (files, calls) = lock_up(&[(at("own"), KEEP), (at("fonts"), READ)]);
+            if calls {
+                // connections and other programs
+                assert!(TcpStream::connect(addr).is_err());
+                assert!(TcpListener::bind("127.0.0.1:0").is_err());
+                assert!(UnixStream::connect(at("home/bus")).is_err());
+                assert!(UnixDatagram::pair().is_err() && UnixDatagram::unbound().is_err());
+                assert!(std::process::Command::new("/bin/true").status().is_err());
+                // SAFETY: calls that are refused; what the pointers are to
+                // is not looked at.
+                unsafe {
+                    let null = std::ptr::null_mut::<libc::c_void>();
+                    assert_eq!(libc::kill(libc::getppid(), 0), -1);
+                    assert_eq!(libc::syscall(libc::SYS_tgkill, 1, 1, 0), -1);
+                    assert_eq!(libc::ptrace(libc::PTRACE_ATTACH, 1, null, null), -1);
+                    assert_eq!(
+                        libc::syscall(libc::SYS_process_vm_readv, 1, 0, 0, 0, 0, 0),
+                        -1
+                    );
+                    assert_eq!(libc::syscall(libc::SYS_execve, 0, 0, 0), -1);
+                    assert_eq!(libc::fork(), -1);
+                    assert_eq!(libc::prctl(libc::PR_SET_DUMPABLE, 1), -1);
+                    // no new code
+                    let prot = libc::PROT_READ | libc::PROT_EXEC;
+                    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+                    assert_eq!(libc::mmap(null, 4096, prot, flags, -1, 0), libc::MAP_FAILED);
+                    let page = libc::mmap(null, 4096, libc::PROT_READ, flags, -1, 0);
+                    assert_ne!(page, libc::MAP_FAILED);
+                    assert_eq!(libc::mprotect(page, 4096, prot), -1);
+                    assert_eq!(libc::ioctl(0, libc::TIOCSTI, c"x".as_ptr()), -1);
+                }
+                // what it needs works
+                std::io::Write::write_all(&mut &given, b"hi").unwrap();
+                given.set_nonblocking(true).unwrap();
+                assert!(UnixStream::pair().is_ok());
+                assert_eq!(std::thread::spawn(|| 5).join().unwrap(), 5);
+            }
+            if files {
+                for f in ["home/x", "home", ".", "/etc/passwd", "/proc/self/environ"] {
+                    let e = File::open(at(f)).unwrap_err();
+                    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{f}");
+                }
+                assert!(fs::write(at("home/y"), "").is_err());
+                assert!(fs::remove_file(at("home/x")).is_err());
+                assert!(fs::rename(at("own/x"), at("home/x")).is_err());
+                assert!(fs::write(at("fonts/x"), "").is_err());
+                // a link to elsewhere gives nothing
+                assert!(std::os::unix::fs::symlink(at("home/x"), at("own/l")).is_err());
+                assert!(fs::hard_link(at("home/x"), at("own/l")).is_err());
+                assert_eq!(fs::read(at("fonts/x")).unwrap(), b"fonts");
+                fs::create_dir(at("own/d")).unwrap();
+                fs::write(at("own/d/y"), "y").unwrap();
+                fs::rename(at("own/d/y"), at("own/x")).unwrap();
+            }
+            (files, calls)
+        });
+        let (files, calls) = locked.join().unwrap();
+        // (every system that this is tested on has seccomp)
+        assert!(calls);
+        if files {
+            assert_eq!(fs::read(dir.join("own/x")).unwrap(), b"y");
+        }
+        drop(named);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

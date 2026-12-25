@@ -631,7 +631,7 @@ fn chromium_pages_run_in_a_sandbox() {
 }
 
 /// cellsurf gives up writing outside its directories as it starts
-/// (src/confine.rs has the test of what that means).
+/// (cs-remote's src/jail.rs has the test of what that means).
 #[test]
 #[cfg(target_os = "linux")]
 fn it_confines_itself() {
@@ -646,6 +646,64 @@ fn it_confines_itself() {
         let got = status.lines().find_map(|l| l.strip_prefix("NoNewPrivs:"));
         assert_eq!(got.map(str::trim), Some(want), "{args:?}");
     }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The process that runs the native engine for the cellsurf in `t`.
+#[cfg(target_os = "linux")]
+fn page_process(t: &Term) -> u32 {
+    let of = format!("/proc/{0}/task/{0}/children", t.child.id());
+    let children = std::fs::read_to_string(of).unwrap();
+    children
+        .split_whitespace()
+        .map(|p| p.parse().unwrap())
+        .find(|p: &u32| {
+            let line = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+            contains(&line, b"--page-process")
+        })
+        .expect("a page process")
+}
+
+/// The native engine's pages run in a process of their own, which is locked
+/// up (cs-remote's src/jail.rs has the test of what that means). If it dies,
+/// the browser stays, and the pages come back when asked for.
+#[test]
+#[cfg(target_os = "linux")]
+fn native_pages_run_in_a_locked_process() {
+    let page = "<!doctype html><title>alive</title><h1>Hello</h1>";
+    let port = serve(vec![("/", page.into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let home = temp_home("page-process");
+    let mut t = Term::spawn(&["--engine", "native", &url], &home);
+    let limit = Duration::from_secs(20);
+    t.wait_for("the page", limit, |s| s.row_text(0).contains("alive"));
+    let pid = page_process(&t);
+    let read = |f: &str| std::fs::read_to_string(format!("/proc/{pid}/{f}")).unwrap();
+    let status = read("status");
+    for want in ["NoNewPrivs:\t1", "Seccomp:\t2"] {
+        assert!(status.contains(want), "{want}: {status}");
+    }
+    // it is not of the terminal's session, and holds no file of the user's
+    let stat = read("stat");
+    let after = stat.rsplit(')').next().unwrap();
+    let session = after.split_whitespace().nth(3).unwrap();
+    assert_eq!(session, pid.to_string());
+    for fd in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten() {
+        let to = std::fs::read_link(fd.path()).unwrap_or_default();
+        let to = to.display().to_string();
+        let fine = to.starts_with("socket:") || to.ends_with("/cellsurf.log");
+        assert!(fine, "{to}");
+    }
+
+    // SAFETY: no pointers.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    t.wait_for("word of the crash", limit, |s| status_shows(s, "page crashed"));
+    t.send(b"r");
+    t.wait_for("the page again", limit, |s| !status_shows(s, "page crashed"));
+    assert_ne!(page_process(&t), pid);
+    t.wait_for("its title", limit, |s| s.row_text(0).contains("alive"));
+    t.send(b"q");
+    assert!(t.wait_exit(limit));
     let _ = std::fs::remove_dir_all(&home);
 }
 
