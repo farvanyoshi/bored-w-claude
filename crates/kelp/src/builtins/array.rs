@@ -853,16 +853,24 @@ pub(crate) fn merge_sort_slice(vm: &mut Vm, vals: &mut [Value], cmp: &Value) -> 
     if n <= 1 {
         return Ok(());
     }
-    const RUN: usize = 16;
+    const RUN: usize = 32;
     let mut lo = 0;
     while lo < n {
         let hi = (lo + RUN).min(n);
         for i in (lo + 1)..hi {
             let x = vals[i].clone();
-            let mut j = i;
-            while j > lo && cmp_gt(vm, cmp, &vals[j - 1], &x)? {
-                vals.swap(j - 1, j);
-                j -= 1;
+            let mut l = lo;
+            let mut r = i;
+            while l < r {
+                let m = l + (r - l) / 2;
+                if cmp_gt(vm, cmp, &vals[m], &x)? {
+                    r = m;
+                } else {
+                    l = m + 1;
+                }
+            }
+            if l < i {
+                vals[l..=i].rotate_right(1);
             }
         }
         lo += RUN;
@@ -883,9 +891,10 @@ pub(crate) fn merge_sort_slice(vm: &mut Vm, vals: &mut [Value], cmp: &Value) -> 
         while lo < n {
             let mid = (lo + w).min(n);
             let hi = (lo + 2 * w).min(n);
-            if mid >= hi {
+            if mid >= hi || !cmp_gt(vm, cmp, &src[mid - 1], &src[mid])? {
                 out[lo..hi].clone_from_slice(&src[lo..hi]);
-                break;
+                lo += 2 * w;
+                continue;
             }
             let (mut i, mut j, mut k) = (lo, mid, lo);
             while i < mid && j < hi {
@@ -898,15 +907,10 @@ pub(crate) fn merge_sort_slice(vm: &mut Vm, vals: &mut [Value], cmp: &Value) -> 
                 }
                 k += 1;
             }
-            while i < mid {
-                out[k] = src[i].clone();
-                i += 1;
-                k += 1;
-            }
-            while j < hi {
-                out[k] = src[j].clone();
-                j += 1;
-                k += 1;
+            if i < mid {
+                out[k..k + (mid - i)].clone_from_slice(&src[i..mid]);
+            } else if j < hi {
+                out[k..k + (hi - j)].clone_from_slice(&src[j..hi]);
             }
             lo += 2 * w;
         }
@@ -1130,6 +1134,70 @@ fn filter(vm: &mut Vm, c: &Call) -> JsResult {
         }
     }
     Ok(target)
+}
+
+pub(crate) fn from_like(vm: &mut Vm, c: &Call) -> JsResult {
+    let ctor = c.arg(0);
+    let array_like = Value::Obj(vm.to_object(&c.arg(1))?);
+    let ao = array_like.as_obj().unwrap();
+    let len = vm.length_of(&array_like)?;
+    let mapfn = c.arg(2);
+    let mapping = !matches!(mapfn, Value::Undefined);
+    let this_arg = c.arg(3);
+    let a = if ctor.as_obj() == Some(vm.realm.array_ctor) || !vm.is_constructor(&ctor) {
+        check_array_len(vm, len)?;
+        Value::Obj(vm.new_array(vec![Value::Empty; len]))
+    } else {
+        vm.construct(&ctor, &[idx(len)], None)?
+    };
+    let ato = a.as_obj();
+    for k in 0..len {
+        vm.tick()?;
+        let v = {
+            let ob = vm.heap.get(ao);
+            match &ob.kind {
+                Kind::Array(el) if k < el.len() && !matches!(el[k], Value::Empty) => {
+                    Some(el[k].clone())
+                }
+                Kind::Ordinary
+                    if !vm.proto_indexed
+                        && ob.proto == Some(vm.realm.object_proto)
+                        && ob.props.len() <= 8
+                        && ob.props.keys().iter().all(|pk| pk.as_index().is_none()) =>
+                {
+                    Some(Value::Undefined)
+                }
+                _ => None,
+            }
+        };
+        let mut v = match v {
+            Some(v) => v,
+            None => vm.get_elem(&array_like, &idx(k))?,
+        };
+        if mapping {
+            let args = [v, idx(k)];
+            v = vm.call(&mapfn, this_arg.clone(), &args)?;
+        }
+        if let Some(to) = ato {
+            if fast(vm, &a).is_some() {
+                if let Kind::Array(el) = &mut vm.heap.get_mut(to).kind {
+                    if k < el.len() {
+                        el[k] = v;
+                        continue;
+                    }
+                }
+            }
+        }
+        cdp(vm, &a, k, v)?;
+    }
+    let len_ok = ato.is_some_and(|to| {
+        fast(vm, &a).is_some()
+            && matches!(&vm.heap.get(to).kind, Kind::Array(el) if el.len() == len)
+    });
+    if !len_ok {
+        set_len(vm, &a, len)?;
+    }
+    Ok(a)
 }
 
 pub fn install(vm: &mut Vm) {

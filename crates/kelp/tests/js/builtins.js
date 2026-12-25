@@ -198,6 +198,13 @@ test("Array.from", () => {
   eq(Array.from({ length: 3 }, (_, i) => i * i), [0, 1, 4]);
   eq(Array.from([1, 2], (x) => x + 1), [2, 3]);
   eq(Array.from({ length: 2, 0: "a", 1: "b" }), ["a", "b"]);
+  const alMut = { length: 3 };
+  eq(Array.from(alMut, (v, i) => { if (i === 0) alMut[1] = 42; return v; }), [undefined, 42, undefined]);
+  try {
+    eq(Array.from({ length: 2 }, (v, i) => { if (i === 0) Object.prototype[1] = 7; return v; }), [undefined, 7]);
+  } finally {
+    delete Object.prototype[1];
+  }
   throws(TypeError, () => Array.from(null));
 });
 
