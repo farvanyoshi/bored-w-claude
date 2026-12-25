@@ -11,6 +11,7 @@ use cs_dom::{Document, Namespace, NodeData, NodeId, ROOT};
 use cs_net::cookies::Access;
 use cs_net::url::Url;
 use kelp::builtins::function::dynamic_function;
+use kelp::builtins::object::{define_from_desc, Desc};
 use kelp::{Call, HostData, JsResult, Kind, ObjRef, Object, Value, Vm};
 
 use super::{asking, custom, geometry, host, Action, RawMutation, MAX_MUTATIONS};
@@ -630,6 +631,69 @@ fn n_css_supports(vm: &mut Vm, c: &Call) -> JsResult {
     Ok(Value::Bool(cs_css::cascade::supports_declaration(
         &name, &value,
     )))
+}
+
+/// hide(object, key, value): a property that doesn't enumerate. For what the
+/// DOM keeps on its objects, so there is one for every node a script sees.
+fn n_hide(vm: &mut Vm, c: &Call) -> JsResult {
+    let Value::Obj(o) = c.arg(0) else {
+        return vm.type_error("not an object");
+    };
+    let key = vm.to_property_key(&c.arg(1))?;
+    let d = Desc {
+        value: Some(c.arg(2)),
+        writable: Some(true),
+        configurable: Some(true),
+        ..Desc::default()
+    };
+    if !define_from_desc(vm, o, key, d)? {
+        return vm.type_error("Cannot define property, object is not extensible");
+    }
+    Ok(Value::Undefined)
+}
+
+/// The declarations of a `style` attribute, as [name, value, important,
+/// name, …].
+fn n_parse_style(vm: &mut Vm, c: &Call) -> JsResult {
+    let text = arg_str(vm, c, 0)?;
+    let mut flat = Vec::new();
+    let mut declare = |d: &str| {
+        let Some((name, value)) = d.split_once(':') else {
+            return;
+        };
+        let (name, mut value) = (name.trim(), value.trim());
+        let bang = value.rfind('!');
+        let important = bang.filter(|&i| value[i + 1..].trim().eq_ignore_ascii_case("important"));
+        if let Some(i) = important {
+            value = value[..i].trim_end();
+        }
+        if !name.is_empty() && !value.is_empty() {
+            flat.push(match name.starts_with("--") {
+                true => s(name),
+                false => s(&name.to_lowercase()),
+            });
+            flat.push(s(value));
+            flat.push(Value::Bool(important.is_some()));
+        }
+    };
+    let (mut depth, mut quote, mut start) = (0, None, 0);
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            _ if quote.is_some() => quote = quote.filter(|&q| q != b),
+            b'"' | b'\'' => quote = Some(b),
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b';' if depth <= 0 => {
+                declare(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if quote.is_none() {
+        declare(&text[start..]);
+    }
+    Ok(Value::Obj(vm.new_array(flat)))
 }
 
 fn n_attr(vm: &mut Vm, c: &Call) -> JsResult {
@@ -2466,6 +2530,8 @@ pub(crate) fn install(vm: &mut Vm) -> ObjRef {
         ("attr", 2, n_attr),
         ("handler", 1, n_handler),
         ("cssSupports", 2, n_css_supports),
+        ("parseStyle", 1, n_parse_style),
+        ("hide", 3, n_hide),
         ("setAttr", 3, n_set_attr),
         ("removeAttr", 2, n_remove_attr),
         ("attrs", 1, n_attrs),
