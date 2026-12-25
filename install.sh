@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install cellsurf from its GitHub releases (docs/install.md).
 #
-#   CELLSURF_VERSION      release tag to install, e.g. v0.1.0 (default: latest)
+#   CELLSURF_VERSION      release tag to install, e.g. v0.2.0 (default: latest)
 #   CELLSURF_INSTALL_DIR  where the program goes (default: ~/.local/bin)
 #   CELLSURF_BASE_URL     take the files from here instead (tests, mirrors)
 #
