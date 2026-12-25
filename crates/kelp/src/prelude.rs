@@ -18,7 +18,7 @@ use crate::value::*;
 use crate::vm::{Call, JsResult, Vm};
 
 pub const FILE: &str = "<prelude>";
-const SOURCE: &str = include_str!("prelude.js");
+const SOURCE: &str = crate::lean_js!("prelude.js");
 
 thread_local! {
     /// Compiled once per thread and shared by every Vm on it.
