@@ -48,6 +48,7 @@ const SETTINGS: &[Setting] = &[
     setting("protocol", "graphics", &["auto", "kitty", "sixel", "iterm2", "blocks"], true),
     setting("colors", "colours", &["auto", "full", "256", "16"], true),
     setting("low_data", "low data (auto: over SSH)", &["auto", "on", "off"], true),
+    setting("block", "block ads and trackers", &["yes", "no"], true),
     setting("location", "location told to sites", &[], false),
 ];
 
@@ -70,6 +71,7 @@ impl Shell {
             "zoom" => "1",
             "engine" => &self.default_engine,
             "javascript" => "true",
+            "block" => "yes",
             "protocol" | "colors" | "low_data" => "auto",
             _ => "",
         }
@@ -161,10 +163,11 @@ impl Shell {
                 self.session.borrow_mut().low_data = on;
                 self.on_resize();
             }
-            "restore" | "javascript" if !yes_no.contains(&value) => {
+            "restore" | "javascript" | "block" if !yes_no.contains(&value) => {
                 return Err(format!("{key}: yes or no"));
             }
             "homepage" => self.homepage = value.to_string(),
+            "block" => cs_block::shared().set_on(matches!(value, "yes" | "true" | "on" | "1")),
             "zoom" => {
                 let z = value.trim_end_matches('%').parse::<f32>();
                 self.default_zoom = zoom_factor(z.map_err(|_| "zoom: a number")?);

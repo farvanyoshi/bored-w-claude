@@ -80,6 +80,9 @@ terminal emulator, and a hostile certificate authority.
   also after a restart. There is no built-in list of such hosts: the first
   visit counts. An https page loads nothing over http, redirects included.
 - **TLS is always verified**, against the system's certificates.
+- **Ads and trackers** named by the block lists are not asked for
+  (`cs-block`). The lists are downloaded over https, can only block, and are
+  read with limits on lines and rules.
 - **Memory safety:** `kelp` forbids `unsafe`. The rest of the native engine
   has none, apart from the counting allocator (`cs-mem`).
 - **Limits:** memory, time and sizes are bounded; the README's "Hostile

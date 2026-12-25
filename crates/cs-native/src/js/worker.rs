@@ -391,6 +391,7 @@ fn load_script(
     let mut r = Request::get(url);
     r.headers.set("Accept", "*/*");
     origin.sign(&mut r);
+    r.vet = cs_block::shared().vet(cs_block::Kind::Script, &origin.url, &origin.page_url());
     r.with_cookies = credentials != Credentials::Omit;
     r.cookie_origin = Some(origin.serialized());
     let until = Instant::now() + LOAD_LIMIT;

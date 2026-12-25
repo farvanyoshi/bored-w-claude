@@ -253,6 +253,8 @@ pub struct Shell {
     hints: Option<HintState>,
     menu: Option<Menu>,
     dialogs: VecDeque<(usize, Dialog)>,
+    /// Keep choices between runs (not with `--temp-profile`).
+    remember: bool,
     decisions: Decisions,
     /// Where the file picker starts.
     folder: PathBuf,
@@ -418,6 +420,7 @@ impl Shell {
             menu: None,
             dialogs: VecDeque::new(),
             decisions: Decisions::load(opts.remember.then_some(decided)),
+            remember: opts.remember,
             folder: std::env::current_dir().unwrap_or_else(|_| "/".into()),
             last_notification: None,
             console: Console {
@@ -1433,6 +1436,42 @@ impl Shell {
         self.chrome_dirty = true;
     }
 
+    /// `:block`: what was blocked here; `off` and `on` for this site.
+    fn block_command(&mut self, arg: &str) {
+        let blocker = cs_block::shared();
+        let tab = &self.tabs[self.active];
+        let url = cs_block::Url::parse(&tab.url);
+        match arg {
+            "on" | "off" => {
+                let on = arg == "on";
+                let remember = self.remember && !tab.private;
+                let done = url
+                    .map_err(|e| e.to_string())
+                    .and_then(|u| blocker.set_site(&u, on, remember));
+                match done {
+                    Ok(site) => {
+                        // (from the server: what Chromium has cached it
+                        // gives out without asking the lists)
+                        self.tab().tab.reload(true);
+                        self.flash(format!("blocking {arg} for {site}"));
+                    }
+                    Err(why) => self.flash_error(why),
+                }
+            }
+            "update" => {
+                blocker.update();
+                self.flash("downloading the block lists");
+            }
+            "" => {
+                let url = url.or_else(|_| cs_block::Url::parse("about:blank"));
+                if let Ok(url) = url {
+                    self.flash(block_status(&blocker.status(&url)));
+                }
+            }
+            _ => self.flash_error("usage: :block [off|on|update]"),
+        }
+    }
+
     fn delete_permission(&mut self, i: usize) {
         let always = self.decisions.items.len();
         if let Some((origin, what, _)) = self.decisions.remove(i) {
@@ -1645,6 +1684,7 @@ impl Shell {
             },
             "bookmarks" | "bm" => self.show_bookmarks(),
             "permissions" => self.show_permissions(),
+            "block" => self.block_command(arg),
             "stats" => {
                 self.show_stats = !self.show_stats;
                 self.chrome_dirty = true;
@@ -2872,6 +2912,34 @@ fn caret_line(prefix: &str, txt: &str, cur: usize, style: Style) -> Line {
     }
 }
 
+/// The line that `:block` answers with.
+fn block_status(s: &cs_block::Status) -> String {
+    if !s.on {
+        return "not blocking (:set block yes turns it on)".into();
+    }
+    if s.rules == 0 {
+        return match (&s.failed, s.updating) {
+            (_, true) => "the block lists are still downloading".into(),
+            (Some(why), _) => format!("no block lists: {why}"),
+            (None, false) => "no block lists (:block update downloads them)".into(),
+        };
+    }
+    let here = match &s.site {
+        Some(site) if s.site_off => format!("off for {site} (:block on)"),
+        Some(site) => format!("{} blocked on {site} (:block off)", s.blocked),
+        None => "on".into(),
+    };
+    let failed = s
+        .failed
+        .as_ref()
+        .map(|why| format!(" · update failed: {why}"));
+    format!(
+        "{here} · {} rules, EasyList and EasyPrivacy{}",
+        s.rules,
+        failed.unwrap_or_default()
+    )
+}
+
 const HELP_TEXT: &str = "\
 NORMAL mode
   o / O / t        open URL (here / new tab)       ge  edit current URL
@@ -2888,8 +2956,8 @@ NORMAL mode
   i                insert mode (keys go to page)   Esc  leave insert mode
   P                private tab
   :                command (open, tabopen, private, normal, engine, zoom,
-                   protocol, js, permissions, settings, set, restore,
-                   import, q)
+                   protocol, js, permissions, block, settings, set,
+                   restore, import, q)
   q / Ctrl-Q       quit
 Mouse
   click, double-click, drag, wheel go to the page; middle-click opens a

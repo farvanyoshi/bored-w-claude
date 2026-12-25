@@ -399,3 +399,83 @@ fn links_from_other_sites_carry_no_strict_cookies() {
     go(&mut h, &a, false);
     assert!(last(&seen), "typed");
 }
+
+/// What the ad and tracker lists name is never asked for, however a page
+/// goes about it, redirects included; the switch for the site lets it
+/// through.
+#[test]
+fn listed_requests_are_not_sent() {
+    // (the blocker is one for the whole test run: these rules name nothing
+    // that another test asks for)
+    let lists = cs_block::shared();
+    lists.install(cs_block::Filter::new([
+        "/listed-by-test/*\n@@/listed-by-test/allowed^",
+    ]));
+    let any = "Access-Control-Allow-Origin: *\r\n";
+    let names = [
+        "/listed-by-test/img",
+        "/listed-by-test/css",
+        "/listed-by-test/js",
+        "/listed-by-test/mod",
+        "/listed-by-test/fetch",
+        "/listed-by-test/frame",
+        "/listed-by-test/work",
+        "/listed-by-test/bg",
+        "/listed-by-test/target",
+    ];
+    let mut routes: Vec<Route> = names.iter().map(|n| route(n, JS, any, "")).collect();
+    routes.push(route(
+        "/listed-by-test/allowed",
+        JS,
+        "",
+        "log.push('allowed')",
+    ));
+    routes.push(route("/ok.js", JS, "", "log.push('ok')"));
+    routes.push(route("/hop.js", JS, "Location: /listed-by-test/target\r\n", "").status(302));
+    routes.push(route(
+        "/",
+        HTML,
+        "",
+        r#"<script>var log = [], fail = (n) => () => log.push('no ' + n);</script>
+<img src="/listed-by-test/img" onerror="log.push('no img')">
+<link rel=stylesheet href="/listed-by-test/css">
+<script src="/listed-by-test/js" onerror="log.push('no js')"></script>
+<script type=module src="/listed-by-test/mod"></script>
+<script src="/listed-by-test/allowed"></script><script src="/ok.js"></script>
+<script src="/hop.js" onerror="log.push('no hop')"></script>
+<div style="background:url(/listed-by-test/bg)">x</div><iframe src="/listed-by-test/frame"></iframe>
+<script>
+fetch("/listed-by-test/fetch").then(fail('?'), fail('fetch'));
+new Worker(URL.createObjectURL(new Blob([`importScripts("${location.origin}/listed-by-test/work")`])))
+  .onerror = fail('import');
+try { new Worker("/listed-by-test/work").onerror = fail('worker'); } catch { fail('worker')(); }
+</script>"#,
+    ));
+    let (port, seen) = serve(routes);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut h = open(&url);
+    h.wait_js(
+        "['allowed', 'ok', 'no img', 'no js', 'no hop', 'no fetch', 'no worker', 'no import'].filter(x => !log.includes(x)).join()",
+        "",
+    );
+    assert_eq!(
+        lines(&seen),
+        [
+            "GET /",
+            "GET /hop.js",
+            "GET /listed-by-test/allowed",
+            "GET /ok.js"
+        ]
+    );
+    let said = h.console().join("\n");
+    assert!(said.contains("ad and tracker lists"), "{said}");
+
+    let page = cs_net::url::Url::parse(&url).unwrap();
+    lists.set_site(&page, false, false).unwrap();
+    let mut again = open(&url);
+    again.wait_js("log.includes('allowed')", "true");
+    again.wait("the listed script", |_| {
+        lines(&seen).contains(&"GET /listed-by-test/js".to_string())
+    });
+    lists.set_site(&page, true, false).unwrap();
+}

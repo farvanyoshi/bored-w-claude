@@ -95,6 +95,8 @@ impl Term {
         // (SSH_TTY below would turn it on; a later --low-data wins)
         cmd.arg("--no-low-data")
             .args(args)
+            // no downloads of block lists in tests
+            .env("CELLSURF_BLOCK_LISTS", "")
             .env("CELLSURF_HOME", home)
             .env(
                 "TERM",
@@ -445,6 +447,7 @@ fn serve_on(listener: TcpListener, pages: Vec<(&'static str, String)>) {
                 // "/secret" wants the user "u" with the password "p"
                 let denied = path == "/secret" && !req.contains("Basic dTpw\r\n");
                 let resp = match body {
+                    Some(to) if to.starts_with("Location: ") => format!("HTTP/1.1 302 Found\r\n{to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                     _ if denied => "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"vault\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
                     Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()),
                     None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
@@ -1239,6 +1242,8 @@ fn chromium_is_quiet_and_keeps_to_itself() {
         .arg(&png)
         .args(is_root().then_some("--no-sandbox"))
         .arg(format!("file://{}", page.display()))
+        // no downloads of block lists in tests
+        .env("CELLSURF_BLOCK_LISTS", "")
         .env("CELLSURF_HOME", home.join(".cellsurf"))
         .env("HOME", &home)
         .env_remove("DISPLAY")
@@ -2975,6 +2980,8 @@ fn temp_profile_keeps_native_storage_off_the_disk() {
         }
         let out = cmd
             .arg(&url)
+            // no downloads of block lists in tests
+            .env("CELLSURF_BLOCK_LISTS", "")
             .env("CELLSURF_HOME", home.join(".cellsurf"))
             .env("HOME", &home)
             .output()
@@ -3247,6 +3254,7 @@ fn the_profile_is_private() {
             .arg("about:blank")
             .env("HOME", &home)
             .env_remove("CELLSURF_HOME")
+            .env("CELLSURF_BLOCK_LISTS", "")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -3491,4 +3499,92 @@ fn chromium_selects_and_copies_in_every_graphics_mode() {
     for (mode, profile) in MODES {
         select_and_copy("cef", mode, profile, None);
     }
+}
+
+/// The block lists are downloaded and used, `:block` counts, and the switch
+/// for a site lasts into the next run.
+#[test]
+fn ads_are_blocked_and_the_site_switch_is_kept() {
+    block_ads("native");
+}
+
+#[test]
+fn chromium_blocks_ads() {
+    if std::env::var("CELLSURF_E2E_CEF").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CELLSURF_E2E_CEF=1 to run the Chromium end-to-end test");
+        return;
+    }
+    block_ads("cef");
+}
+
+fn block_ads(engine: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // a script by its path, one behind a redirect, and one of another site
+    let page = format!(
+        "<!doctype html><title>loading</title><script src=/ads/a.js></script>\
+         <script src=/hop.js></script><script src=http://localhost:{port}/other.js></script>\
+         <script>document.title = 'got ' + (window.got || 'none') + ' of 3'</script>"
+    );
+    let script = |letter: &str| format!("window.got = (window.got || '') + '{letter}'");
+    serve_on(
+        listener,
+        vec![
+            ("/", page),
+            ("/ads/a.js", script("a")),
+            ("/hop.js", "Location: /ads/b.js".to_string()),
+            ("/ads/b.js", script("b")),
+            ("/other.js", script("c")),
+            (
+                "/list.txt",
+                "[Adblock Plus 2.0]\n/ads/*\n||localhost^$script,third-party\n".to_string(),
+            ),
+        ],
+    );
+    let url = format!("http://127.0.0.1:{port}/");
+    let list = format!("http://127.0.0.1:{port}/list.txt");
+    let env = [("CELLSURF_BLOCK_LISTS", list.as_str())];
+    let home = temp_home(&format!("block-{engine}"));
+    // (one tab, so that the title waited for is the page's)
+    std::fs::write(home.join("config"), "restore = no\n").unwrap();
+    let args: &[&str] = match engine {
+        "cef" => &["--headless", "--scale", "1", &url],
+        _ => &["--engine", "native", &url],
+    };
+    let start = || Term::spawn_as(Profile::Xterm, args, &home, &env);
+    let title = |want: &'static str| move |s: &VirtualScreen| s.row_text(0).contains(want);
+    let second = Duration::from_secs(1);
+    let long = Duration::from_secs(30);
+
+    let mut t = start();
+    t.wait_for("the page", long, |s| s.row_text(0).contains(" of 3"));
+    // (the first run may show the page before the list is in)
+    let end = Instant::now() + long;
+    loop {
+        t.send(b"r");
+        t.pump(second);
+        if title("got none")(&t.screen) {
+            break;
+        }
+        assert!(Instant::now() < end, "the list was never used");
+    }
+    let says = |what: &'static str| {
+        move |s: &VirtualScreen| (0..s.rows).any(|r| s.row_text(r).contains(what))
+    };
+    t.send(b":block\r");
+    t.wait_for("the count", long, says("blocked on 127.0.0.1"));
+    t.send(b":block off\r");
+    t.wait_for("the page with ads", long, title("got abc"));
+    t.send(b":q\r");
+    assert!(t.wait_exit(long), "did not quit");
+
+    // the list and the choice are on disk now
+    let mut t = start();
+    t.wait_for("ads still let through", long, title("got abc"));
+    t.send(b":block on\r");
+    t.wait_for("ads blocked again", long, title("got none"));
+    t.send(b":set block no\r");
+    t.pump(second);
+    t.send(b"r");
+    t.wait_for("blocking turned off", long, title("got abc"));
 }
