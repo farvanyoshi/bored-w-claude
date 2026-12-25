@@ -80,6 +80,9 @@ jobs:
           cargo build --release -p cellsurf
           if target/release/cellsurf --engine cef --dump-png x.png about:blank 2> why.txt; then exit 1; fi
           cat why.txt; grep -q "can't confine" why.txt
+        env:
+          # where `cargo run` above installed it (.cargo/config.toml)
+          CELLSURF_CHROMIUM: ${{ github.workspace }}/.cache/chromium
       - name: The advice it gives works
         run: grep "^ *echo 'abi" why.txt | bash
       - name: End-to-end tests, the Chromium ones included
