@@ -28,6 +28,16 @@ pub enum Slot {
     Accessor(Option<ObjRef>, Option<ObjRef>),
 }
 
+impl Slot {
+    #[inline]
+    pub fn data(&self) -> Option<&Value> {
+        match self {
+            Slot::Data(v) => Some(v),
+            Slot::Accessor(..) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Prop {
     pub slot: Slot,

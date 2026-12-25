@@ -1,5 +1,5 @@
 //! Shorter bytecode: a statement such as `x = y;` or `i++;` leaves a value
-//! that the next instruction drops.
+//! that the next instruction drops, and `a.b` needs no copy of `a`.
 
 use crate::bytecode::Op;
 
@@ -27,6 +27,7 @@ pub fn shorten(ops: Vec<Op>, lines: &mut [(u32, u32)]) -> Vec<Op> {
                 (4, &[step, set])
             }
             [Op::Dup, set, Op::Pop, ..] if stores(set) => (3, &[set]),
+            [Op::GetLocal(a), Op::GetProp(c), ..] => (2, &[Op::LocalProp(a, c)]),
             _ => (1, &ops[i..=i]),
         };
         // nothing may jump into the middle
@@ -97,5 +98,25 @@ mod tests {
             ]
         );
         assert_eq!(lines, [(0, 1), (2, 2), (4, 3)]);
+    }
+
+    #[test]
+    fn a_property_of_a_local_is_one_step() {
+        let ops = vec![
+            Op::GetLocal(1),
+            Op::GetProp(3),
+            Op::GetLocal(2),
+            Op::GetProp(4), // jumped to
+            Op::Jump(3),
+        ];
+        assert_eq!(
+            shorten(ops, &mut []),
+            [
+                Op::LocalProp(1, 3),
+                Op::GetLocal(2),
+                Op::GetProp(4),
+                Op::Jump(2),
+            ]
+        );
     }
 }

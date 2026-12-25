@@ -143,6 +143,8 @@ pub enum Op {
     ArrayHole,
     /// obj → value
     GetProp(u32),
+    /// `a.c` of local `a`: → value
+    LocalProp(u32, u32),
     /// obj → obj value
     GetPropKeep(u32),
     /// obj val → val
@@ -501,6 +503,7 @@ impl Code {
             let extra = match op {
                 Op::Const(c)
                 | Op::GetProp(c)
+                | Op::LocalProp(_, c)
                 | Op::SetProp(c)
                 | Op::GetPropKeep(c)
                 | Op::GetGlobal(c)
