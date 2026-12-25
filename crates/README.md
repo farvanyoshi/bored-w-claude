@@ -9,7 +9,7 @@ its status and how to test it.
 
 ```
 terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chromium)
-                                                      ⇄ cs-native  (from scratch:
+                                                      ⇄ cs-remote ⇄ cs-native  (from scratch:
                                                            cs-net → cs-html → cs-dom ⇄ kelp
                                                            cs-css → cs-layout → cs-paint
                                                            cs-font, cs-gfx, cs-codec, cs-media, cs-video,
@@ -30,7 +30,7 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 | [`cs-audio`](cs-audio/) | sound output: a mixer over ALSA or AudioToolbox, resampling, speed without a change of pitch |
 | [`cs-player`](cs-player/) | plays one media file: downloading, decoding ahead, sound and picture in time |
 | [`cs-bench`](cs-bench/) | benchmarks: deterministic work counters (gated in `cargo test`) next to wall-time statistics; `bench/baseline.json` |
-| [`cs-fuzz`](cs-fuzz/) | the deterministic fuzzer: 20 targets (kelp, HTML, CSS, layout, SVG, whole pages, codecs, media, fonts, URL, cookies, HTTP, terminal input), worker isolation, a minimiser and a regression corpus replayed by `cargo test` |
+| [`cs-fuzz`](cs-fuzz/) | the deterministic fuzzer: 35 targets (kelp, HTML, CSS, layout, SVG, whole pages, codecs, media, fonts, URL, cookies, HTTP, terminal input), worker isolation, a minimiser and a regression corpus replayed by `cargo test` |
 | [`cs-xdiff`](cs-xdiff/) | headless dumps (pixels, console, element boxes) for both engines, and the differential suite comparing the native engine with Chromium's recorded references |
 
 ## Engines
@@ -38,6 +38,7 @@ terminal ⇄ cs-term ⇄ cellsurf (shell) ⇄ cs-api traits ⇄ cs-cef     (Chro
 | Crate | What it is |
 |---|---|
 | [`cs-cef`](cs-cef/) | the Chromium engine (CEF 156, off-screen rendering); cargo feature `cef` |
+| [`cs-remote`](cs-remote/) | runs the native engine in a locked-up process of its own (Linux) |
 | [`cs-native`](cs-native/) | our own engine: page loading, scripts, input → DOM events, the Web APIs for kelp |
 
 ## Native engine stack

@@ -47,7 +47,7 @@ the frame's own commands.
   refuses to start and says what to do (on Ubuntu: one command that adds an
   AppArmor profile for cellsurf). `--no-sandbox` runs it unconfined.
   Around both engines, cellsurf itself limits what can be written
-  (`cellsurf/src/confine.rs`): a new directory has to be named in
+  (`cs-remote/src/jail.rs`): a new directory has to be named in
   `paths::writable`.
 - Without `$DISPLAY`/`$WAYLAND_DISPLAY` it uses
   `ozone-platform=headless`.

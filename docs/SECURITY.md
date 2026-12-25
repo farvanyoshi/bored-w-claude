@@ -43,15 +43,26 @@ terminal emulator, and a hostile certificate authority.
 - **Chromium's processes are confined** by its own sandbox, or it doesn't
   start (`cs-cef/src/sandbox.rs`, on macOS `macos.rs`). `--no-sandbox` is the
   user's call.
+- **On Linux the native engine runs in a page process that may do next to
+  nothing** (`cs-remote`): Landlock lets it open the fonts, the certificates
+  and its own cookies and storage, and a filter of system calls (seccomp)
+  keeps it from connecting, starting programs, making code and signalling
+  others. It asks cellsurf for connections, files, downloads and sound. What
+  it sends is taken for hostile: its form, its meaning, and the addresses the
+  shell would show or follow.
+- **A page from the disk gets what pages are made of**
+  (`cs-remote/src/files.rs`): files with an extension of the web, and none
+  that are hidden or lie in a hidden directory. Any other file is shown only
+  if the user types its address, opens its directory, or picks it for a page.
 - **On Linux cellsurf can only write its own directories**
-  (`cellsurf/src/confine.rs`, Landlock, kernel 5.13 or later): the profile,
+  (`cs-remote/src/jail.rs`, Landlock, kernel 5.13 or later): the profile,
   `~/Downloads`, the temporary directory, and those named on the command
   line. That holds for both engines and all they start, so taking one over
-  doesn't change the user's other programs. It can still read the user's
-  files and talk to local services such as D-Bus.
+  doesn't change the user's other programs. Chromium's main process can
+  still read the user's files and talk to local services such as D-Bus.
 - **No program is started for a page**, not even for links such as `mailto:`.
-  The only child process of the native engine is `tmux`, asked for its
-  settings at start.
+  With the native engine cellsurf starts only `tmux`, asked for its settings,
+  its own page process, and `pacat` or `pw-cat` where ALSA has no device.
 - **A page can't take over the window** (`cellsurf/src/shell/guard.rs`): one
   new tab per click or key, `http(s):` and `about:blank` only; it closes only
   tabs that a page opened; dialogs wait until their tab is in front, and the
@@ -91,16 +102,21 @@ terminal emulator, and a hostile certificate authority.
 Each rule has a regression test: `crates/cs-native/tests/security.rs` and
 `src/tests/policy.rs`, `crates/cs-net/tests/policy.rs`, the unit tests next
 to the code, and the terminal tests in `crates/cellsurf/tests/e2e.rs`.
-`cs-fuzz` covers the parsers, and frames and policies.
+`cs-fuzz` covers the parsers, frames and policies, and what a page process
+may send. `cs-remote`'s tests attack its lock-up from inside.
 
 ## Open
 
 Found in the audit of 2026-12-22 and not fixed yet, worst first:
 
-1. The native engine runs pages in cellsurf's own process: on Linux it can't
-   write elsewhere, but could still read the user's files.
-2. On macOS cellsurf doesn't confine itself. (It would then be unable to
-   confine Chromium's processes, which may be started later.)
+1. On macOS cellsurf doesn't confine itself (it would then be unable to
+   confine Chromium's processes, which may be started later), and the native
+   engine runs in its process. A page that takes the engine over there can do
+   what the user can.
+2. On Linux all native tabs share one page process, which holds the cookies
+   and storage of all sites. A page that takes it over gets those, and can
+   ask for connections to the local network; the rule against that is kept
+   in the page process, which alone knows who asks.
 3. Following a link may lead to a device of the local network, as in other
    browsers; such a page's requests are its own.
 4. Of a Content Security Policy these parts have no effect: `style=`
@@ -109,5 +125,6 @@ Found in the audit of 2026-12-22 and not fixed yet, worst first:
    of sites that are https-only before the first visit (HSTS preload).
 6. Chromium's own network process isn't confined on Linux. Its security fixes
    come only with a new release of cellsurf.
-7. On Linux before 5.13 cellsurf doesn't confine itself (no Landlock);
-   Chromium's processes are confined there too.
+7. On Linux before 5.13 there is no Landlock: cellsurf doesn't confine itself,
+   and the page process, though it can't connect or start programs, can read
+   the user's files. Chromium's processes are confined there too.
