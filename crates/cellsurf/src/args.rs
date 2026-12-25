@@ -45,7 +45,7 @@ cellsurf — a mouse-aware terminal web browser
 
 usage: cellsurf [OPTIONS] [URL]
 
-  --engine cef|native        page engine (default: cef if built in)
+  --engine cef|native        page engine (default: cef if installed, else native)
   --protocol kitty|sixel|iterm2|blocks
                              force the graphics protocol (default: detect;
                              Kitty is preferred when the terminal supports it)
@@ -61,8 +61,8 @@ usage: cellsurf [OPTIONS] [URL]
   --private                  private browsing: a throw-away profile, no
                              history, no saved tabs, no log
   --no-js                    don't run page JavaScript (native engine)
-  --install-chromium         download the Chromium engine now and exit (it is
-                             otherwise downloaded when it is first used)
+  --install-chromium         download the Chromium engine and exit (nothing else
+                             downloads it)
   --no-sandbox               run unconfined (only for pages you trust)
   --file-access              let pages opened from disk read the files next to them
                              (native engine; for developing one)

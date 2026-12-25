@@ -52,7 +52,7 @@ fn main() {
 
     #[cfg(feature = "cef")]
     if args.install_chromium {
-        if let Err(e) = chromium::prepare(false, &|m| eprintln!("{m}")) {
+        if let Err(e) = chromium::install(&|m| eprintln!("{m}")) {
             eprintln!("cellsurf: {e}");
             std::process::exit(1);
         }
@@ -108,7 +108,7 @@ fn main() {
         let say = |m: &str| paths::report(&real_stderr, m);
         #[cfg(feature = "cef")]
         if engine_name(&args) == "cef" {
-            if let Err(e) = chromium::prepare(!args.no_sandbox, &say) {
+            if let Err(e) = chromium::ready(!args.no_sandbox) {
                 say(&format!("cellsurf: {e}"));
                 std::process::exit(1);
             }
@@ -199,7 +199,7 @@ fn main() {
     let mut notice = None;
     #[cfg(feature = "cef")]
     if engine_name(&args) == "cef" {
-        if let Err(e) = chromium::prepare(!args.no_sandbox, &|m| paths::report(&real_stderr, m)) {
+        if let Err(e) = chromium::ready(!args.no_sandbox) {
             paths::report(&real_stderr, &format!("cellsurf: {e}"));
             // asked for by name: no substitute
             if args.engine.is_some() {
@@ -289,18 +289,18 @@ fn start_session(args: &args::Args) -> Session {
     }
 }
 
-/// Create the engine selected on the command line.
-/// The engine `--engine` (or the build's default) names.
+/// The engine `--engine` names; without it, Chromium if it was installed.
 fn engine_name(args: &args::Args) -> String {
     args.engine.clone().unwrap_or_else(|| {
-        if cfg!(feature = "cef") {
-            "cef".into()
-        } else {
-            "native".into()
+        #[cfg(feature = "cef")]
+        if chromium::installed() {
+            return "cef".into();
         }
+        "native".into()
     })
 }
 
+/// Create the engine selected on the command line.
 fn make_engine(args: &args::Args, waker: cs_api::Waker) -> Result<Box<dyn Engine>, String> {
     let which = engine_name(args);
     match which.as_str() {

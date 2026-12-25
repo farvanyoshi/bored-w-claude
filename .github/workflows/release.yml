@@ -12,6 +12,7 @@ on:
       - install.sh
       - tools/package.sh
       - tools/test-install.sh
+      - tools/on-tty.py
   workflow_dispatch:
 
 env:
@@ -96,7 +97,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: |
-            **Chromium** is downloaded the first time it is used (135 to 431 MB), or with `cellsurf --install-chromium`.
+            **Chromium** is optional (135 to 431 MB). The installer asks, or takes `--with-chromium` (`curl ... | sh -s -- --with-chromium`); add it later with `cellsurf --install-chromium`.
 
-            **Ubuntu 23.10 and later need one setup command for it:** run `cellsurf --engine cef` once and it prints the command. Until then, plain `cellsurf` uses the native engine.
+            **Ubuntu 23.10 and later need one setup command for it:** after installing it, run `cellsurf --engine cef` once and it prints the command. Until then, plain `cellsurf` uses the native engine.
 

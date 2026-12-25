@@ -21,17 +21,31 @@ Set them on `sh`: `... | CELLSURF_VERSION=v0.1.0 sh`.
 Run the same command again to upgrade. To uninstall, delete
 `~/.local/bin/cellsurf` and `~/.cellsurf` (settings, cookies, Chromium).
 
-Chromium is not in the download: cellsurf fetches it (135 to 431 MB) the first
-time it needs it, or when you run `cellsurf --install-chromium`, checks its
+## Chromium (optional)
+
+cellsurf has its own engine, and Chromium as a second one. Chromium is not in
+the download (135 to 431 MB more) and nothing fetches it unless you ask. The
+installer asks, and the answer is no unless you say yes. Where there is no
+terminal to ask on, it is left out. To answer in advance:
+
+```sh
+curl -fsSL https://github.com/farvanyoshi/bored-w-claude/releases/latest/download/install.sh | sh -s -- --with-chromium
+# or --without-chromium
+```
+
+To add it later, run `cellsurf --install-chromium`. It checks the download's
 SHA-256 and puts it in `~/.cellsurf/chromium`. If Linux libraries it needs are
-missing, cellsurf prints the command that installs them.
+missing, cellsurf prints the command that installs them. Running the installer
+again keeps an installed Chromium up to date.
+
+With Chromium installed, plain `cellsurf` uses it; without, the native engine.
 
 Chromium confines web pages in a sandbox. Ubuntu 23.10 and later let only
 programs they know make one, so there `cellsurf --engine cef` first prints a
 command to run once. Until then, and as root, plain `cellsurf` uses the native
 engine.
 
-`cellsurf --engine native` works without it. It draws text with the system's
+The native engine draws text with the system's
 fonts; if a minimal Linux system has none, install some (Debian and Ubuntu:
 `apt install fonts-dejavu-core fonts-liberation`).
 

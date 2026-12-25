@@ -52,15 +52,15 @@ cargo build --release
 ./target/release/cellsurf https://example.com
 ```
 
-**The Chromium engine is downloaded the first time it is used** (Linux x86-64
+**The Chromium engine is optional and downloaded only when you ask**, with
+`cellsurf --install-chromium` or when the installer asks (Linux x86-64
 333 MB, Linux arm64 431 MB, macOS about 140 MB; 362 MB on disk on Linux
-x86-64), from the CEF project's server, and
-used only if its SHA-256 is the one built into cellsurf. It goes to
-`~/.cellsurf/chromium`, or the directory `CELLSURF_CHROMIUM` names. An
-interrupted download continues the next time. `cellsurf --install-chromium`
-does it ahead of time; `cellsurf --engine native` never needs it. When
-Chromium can't be downloaded or loaded and you didn't ask for it with
-`--engine cef`, cellsurf starts with the native engine. On Linux, Chromium
+x86-64). It comes from the CEF project's server and is used only if its SHA-256
+is the one built into cellsurf. It goes to `~/.cellsurf/chromium`, or the
+directory `CELLSURF_CHROMIUM` names. An interrupted download continues the next
+time. With it, plain `cellsurf` uses Chromium; without it, the native engine.
+When Chromium can't be loaded and you didn't ask for it with `--engine cef`,
+cellsurf starts with the native engine. On Linux, Chromium
 needs some system libraries (NSS, ATK, libgbm, ALSA, CUPS…): if any is
 missing, cellsurf prints the command that installs them.
 
