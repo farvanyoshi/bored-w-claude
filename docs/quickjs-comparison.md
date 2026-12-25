@@ -6,10 +6,10 @@ Comparison of **kelp** (`crates/kelp`), **QuickJS** (`bellard.org/quickjs`, `202
 
 **Do not add QuickJS (or `rquickjs`) as an optional JavaScript engine in cellsurf.**
 
-While QuickJS `2026-06-04` is genuinely smaller (`1.02 MiB` stripped vs. `kelp`'s `3.02 MiB`), faster to start (`2.95 ms` vs. `19.95 ms`), lighter on peak RSS (`1.71 MiB` vs. `6.86 MiB` empty), and **2.71×** faster on `bench/js/` (geometric mean, `1.33×–5.12×` wall-clock), the tradeoffs weigh against integrating it:
+While QuickJS `2026-06-04` is genuinely smaller (`1.02 MiB` stripped vs. `kelp`'s `3.02 MiB`), faster to start (`2.95 ms` vs. `19.95 ms`), lighter on peak RSS (`1.71 MiB` vs. `6.86 MiB` empty), and **2.71×** faster on `bench/js/` at `6797ff0` (geometric mean, `1.33×–5.12×` wall-clock; later PR #128 / `73cccc6` narrowed the gap to `2.54×` vs. `3.03×` on Claude's rerun), the tradeoffs weigh against integrating it:
 
-1. **Virtually no conformance gain — and worse coverage on newer syntax.** Across all `48,882` `test262` files (zero skips), QuickJS passes **87.66%** (`42,850`) vs. kelp's **87.10%** (`42,576`) — a gap of only **+274 files (+0.56 pp)**. Without `Temporal` (`0/4,613` on both), it is **96.79%** vs. **96.18%**. Excluding `Atomics` and `SharedArrayBuffer` (which kelp omits by design), **kelp passes 530 tests that QuickJS `2026-06-04` fails** (including `Array.fromAsync` 95/95, `DisposableStack` 92/93, `AsyncDisposableStack` 103/104, and `using`/`await using`) vs. 421 the other way.
-2. **Material security regression for untrusted web content.** `crates/kelp/src/` is 45,696 lines of pure safe Rust (`0` `unsafe` blocks). Embedding QuickJS (or `quickjs-ng` via `rquickjs`) introduces a C engine that runs untrusted page scripts in-process, where memory-corruption bugs become full host code execution. Both Bellard's QuickJS and `rquickjs-sys` / `quickjs-ng` have serious recent advisories — including **CVE-2026-88378** and **RUSTSEC-2026-0709** (issued 2026-12-22; active exploitation in the wild in December 2026 for host native code execution via UAFs in `rquickjs-sys < 0.15.0`).
+1. **Small conformance gain — and worse coverage on newer syntax.** On kelp's official `test262` runner (`48,882` files), QuickJS `2026-06-04` passes **87.66%** (`42,850`; `42,835` on Claude's machine) vs. kelp's **86.52%** (`42,295`) — a gap of **555 files (+1.14 pp)**, or **96.79%** vs. **95.54%** without `Temporal` (`0/4,613` on both). Running the `6,537` skipped files via the standalone CLI raises kelp's zero-skip count to `87.10%` (`42,576`, `"+274 files"`), but **241** of those `281` extra passes are `negative: phase: parse` tests that pass only because the syntax is unimplemented (`+1` other negative test and `+39` non-negative tests), so the official runner's **555-file** gap (`86.52%` vs. `87.66%`) is the authoritative comparison. Excluding `Atomics` and `SharedArrayBuffer` (which kelp omits by design), **kelp passes 527 tests on the official runner (530 zero-skip) that QuickJS `2026-06-04` fails** (including `Array.fromAsync` 95/95, `DisposableStack` 92/93, `AsyncDisposableStack` 103/104, and `using`/`await using`) vs. 421 the other way.
+2. **Material security regression for untrusted web content.** `crates/kelp/src/` is 45,696 lines of pure safe Rust (`0` `unsafe` blocks). Embedding QuickJS (or `quickjs-ng` via `rquickjs`) introduces a C engine that runs untrusted page scripts in-process, where memory-corruption bugs become full host code execution. Both Bellard's QuickJS and `rquickjs-sys` / `quickjs-ng` have serious recent advisories — including **RUSTSEC-2026-0709** (issued 2026-12-22 for `rquickjs-sys < 0.15.0`, covering multiple UAF/OOB bugs in its vendored `quickjs-ng` snapshot; the advisory states *bugs of this class* were actively exploited in the wild in December 2026 for host native code execution, while the specific bug used is unknown) and **CVE-2026-88378** (heap OOB write in Bellard's QuickJS bytecode reader, which requires attacker-supplied serialized bytecode so ordinary page scripts alone do not reach it).
 3. **Conflicts with repository policy.** `CONTRIBUTING.md` restricts external dependencies to `libc`, `rustls`, and `cef`, and requires zero `unsafe` in kelp. Adding `rquickjs` violates both rules.
 4. **High integration and dual-maintenance cost.** `crates/cs-native/src/js/` spans **27,269 lines**: the `12,504` lines of self-hosted JS bindings are largely reusable, but **14,765 lines of Rust** (`11,352` in `src/js/*.rs` + `3,413` in `src/js/canvas/*.rs`) are tightly coupled to kelp's `Vm`, `ObjRef`, `Kind::Host`, GC rooting, `HostState` lending, deadline metering, and `catch_unwind` containment. Supporting two engines doubles binding, fuzzing, and security-review effort.
 
@@ -21,7 +21,7 @@ While QuickJS `2026-06-04` is genuinely smaller (`1.02 MiB` stripped vs. `kelp`'
 
 | Item | Value |
 |---|---|
-| Repository commit | `6797ff031681c16141127be2b5ec0e2bff04636e` (`main`) |
+| Repository commit | `6797ff031681c16141127be2b5ec0e2bff04636e` (`main` at baseline measurement; speed also re-checked on another machine at `42372bc` after PR #128 / `73cccc6` and `opt-level = 2`) |
 | `tc39/test262` commit | `91c70759363c46557b694792bf34a2551a7af5ba` |
 | OS / Kernel | Linux `6.18.65` `x86_64` GNU/Linux (Ubuntu 24.04) |
 | CPU | 4 × `Intel(R) Xeon(R) CPU @ 2.30GHz` (4 cores, 1 thread/core) |
@@ -29,7 +29,7 @@ While QuickJS `2026-06-04` is genuinely smaller (`1.02 MiB` stripped vs. `kelp`'
 | Rust / Cargo | `rustc 1.97.0 (2d8144b78 2026-07-07)` / `cargo 1.97.0 (c980f4866 2026-06-30)` |
 | C compiler | `gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0` |
 | Python | `Python 3.12.16` |
-| kelp build | `cargo build --release -p kelp --bins` (`opt-level = 3`, `codegen-units = 1`, `debug = 1`) |
+| kelp build | `cargo build --release -p kelp --bins` (`opt-level = 3`, `codegen-units = 1`, `debug = 1` at `6797ff0`; `main` subsequently switched `[profile.release]` to `opt-level = 2`) |
 | QuickJS version | `2026-06-04` (`https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz`, SHA-256 `b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a`), built with default `Makefile` flags (`gcc -O2 -fwrapv`) |
 | V8 (`d8`) version | `15.6.75` (`https://storage.googleapis.com/chromium-v8/official/canary/v8-linux64-rel-15.6.75.zip`, SHA-256 `9c544527df8a5cf8ead040dcf0b3a3f16e10f3833f4005e41847f63febc36b80`) |
 | Date measured | 2026-12-25 |
@@ -40,18 +40,18 @@ While QuickJS `2026-06-04` is genuinely smaller (`1.02 MiB` stripped vs. `kelp`'
 
 Suite scope matches `crates/kelp/src/bin/test262.rs`: `test/harness`, `test/built-ins`, `test/language`, and `test/annexB`, excluding `*_FIXTURE.js` helper modules (**48,882 files total**, of which **4,613** have `Temporal` in their path and **389** are under `test/built-ins/Atomics/`). `intl402` and `staging` are outside those four directories and were not run.
 
-### Overall Results (All 48,882 Files, Zero Skips)
+### Overall Results (All 48,882 Files)
 
 | Engine | Pass | Fail | Skip | Timeout | Crash | Pass Rate (48,882) | Without `Temporal` (44,269) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **kelp** (official runner, skips counted as fail) | 42,295 | 50 | 6,537 | 0 | 0 | 86.52% | 95.54% (42,295) |
-| **kelp** (zero-skip; skipped files executed via CLI) | **42,576** | 6,306 | 0 | 0 | 0 | **87.10%** | **96.18%** (42,576) |
+| **kelp** (official runner, skips counted as fail) | **42,295** | 50 | 6,537 | 0 | 0 | **86.52%** | **95.54%** (42,295) |
+| **kelp** (zero-skip; skipped files executed via CLI) | 42,576 | 6,306 | 0 | 0 | 0 | 87.10% | 96.18% (42,576) |
 | **QuickJS `2026-06-04`** (zero-skip, `mode=both`) | **42,850** | 6,032 | 0 | 0 | 0 | **87.66%** | **96.79%** (42,850) |
 | **V8 `d8` `15.6.75`** (excl. `Atomics`, 48,493 files) | **47,504** | 989 | 0 | 0 | 0 | 97.96%* | 97.75% (42,891 / 43,880)* |
 | **V8 `d8` `15.6.75`** (`Atomics` only, 389 files, 2 s limit) | 269 | 11 | 0 | 109 | 0 | 69.15% | — |
 | **V8 `d8` `15.6.75`** (combined, all 48,882 files) | **47,773** | 1,000 | 0 | 109 | 0 | **97.73%** | **97.49%** (43,160) |
 
-\* Out of 48,493 non-`Atomics` files (43,880 non-`Atomics`, non-`Temporal` files).
+\* Out of 48,493 non-`Atomics` files (43,880 non-`Atomics`, non-`Temporal` files). On the authoritative official runner, kelp trails QuickJS by **555 files** (`42,295` vs. `42,850`, `86.52%` vs. `87.66%`); see Methodology Caveats below for why the zero-skip CLI pass adds 281 passes.
 
 ### Per-Directory Breakdown (Zero Skips)
 
@@ -70,9 +70,9 @@ Suite scope matches `crates/kelp/src/bin/test262.rs`: `test/harness`, `test/buil
 
 | Metric | Early estimate | Measured here | Match / Explanation |
 |---|---:|---:|---|
-| kelp (all 48,882) | 87.1% | **87.10%** (42,576) | Exact match (official runner skips 6,537 → 86.52%; running them adds 281 passes) |
-| kelp (no `Temporal`) | 96.2% | **96.18%** (42,576 / 44,269) | Exact match |
-| QuickJS (all 48,882) | 87.5% | **87.66%** (42,850) | +0.16 pp |
+| kelp (all 48,882) | 87.1% | **86.52%** official (42,295) / 87.10% zero-skip (42,576) | Official runner skips 6,537 → 86.52%; CLI zero-skip adds 281 passes (241 parse-negative) |
+| kelp (no `Temporal`) | 96.2% | **95.54%** official / 96.18% zero-skip | `42,295` or `42,576 / 44,269` |
+| QuickJS (all 48,882) | 87.5% | **87.66%** (42,850) | +0.16 pp (`42,835` on Claude's machine) |
 | QuickJS (no `Temporal`) | 96.6% | **96.79%** (42,850 / 44,269) | +0.19 pp |
 | V8 `built-ins` | not run | **98.57%** excl. `Atomics` (23,128 / 23,463) | Run in full, including `Temporal` 4,613/4,613 (100%) |
 | V8 `Atomics` | can hang | 269 pass, 11 fail, **109 timeout** (2 s limit) | Confirmed; reported separately |
@@ -81,8 +81,8 @@ Suite scope matches `crates/kelp/src/bin/test262.rs`: `test/harness`, `test/buil
 
 Out of all 48,882 files (zero-skip runs):
 - **Both pass:** 42,046
-- **Only kelp passes:** **530**
-- **Only QuickJS passes:** **804**
+- **Only kelp passes:** **530** (zero-skip) / **527** (official runner, per Claude's verification)
+- **Only QuickJS passes:** **804** (`42,835` total QuickJS passes on Claude's machine vs. `42,850` here)
 
 Notable differences:
 
@@ -101,20 +101,20 @@ Notable differences:
 | `built-ins/Function` (e.g. `caller`) | — | **+35 qjs-only** |
 | `built-ins/JSON` (`json-parse-with-source`) | — | **+23 qjs-only** |
 
-Outside `Atomics` and `SharedArrayBuffer` (383 qjs-only passes), **kelp passes more tests than QuickJS `2026-06-04` (530 vs. 421)**.
+Outside `Atomics` and `SharedArrayBuffer` (383 qjs-only passes), **kelp passes more tests than QuickJS `2026-06-04` (527 on the official runner / 530 zero-skip vs. 421)**.
 
 QuickJS's top failure directories (6,032 total failures): `built-ins/Temporal` (4,605), `built-ins/Iterator` (232), `language/expressions` (192), `language/statements` (155), `built-ins/Atomics` (110), `built-ins/AsyncDisposableStack` (104), `language/import` (104), `built-ins/Array` (95), `built-ins/DisposableStack` (93), `built-ins/Promise` (89), `built-ins/ShadowRealm` (64).
 
 ### Key Takeaways on `Temporal`, `Atomics`, and `SharedArrayBuffer`
 
-- **`Temporal` (4,613 files, ~9.4% of suite):** Both kelp and QuickJS `2026-06-04` are `0/4,613`; V8 `d8` `15.6.75` passes `4,613/4,613` (`100.00%`). `Temporal` alone accounts for nearly the entire headline gap between kelp/QuickJS and V8. Without `Temporal`, kelp (`96.18%`) is within **1.31 pp** of V8 (`97.49%`).
+- **`Temporal` (4,613 files, ~9.4% of suite):** Both kelp and QuickJS `2026-06-04` are `0/4,613`; V8 `d8` `15.6.75` passes `4,613/4,613` (`100.00%`). `Temporal` alone accounts for nearly the entire headline gap between kelp/QuickJS and V8. Without `Temporal`, kelp (`95.54%` official / `96.18%` zero-skip) is within **1.31–1.95 pp** of V8 (`97.49%`).
 - **`Atomics` (389 files):** kelp skips/omits it (`0/389`); QuickJS passes `279/389` (`71.72%`); V8 passes `269/389` (`11` fail, `109` timeout at 2 s). Future V8 `d8` runs testing `Atomics` should wire up `$262.agent.receiveBroadcast` / `getReport` worker queues to avoid those 109 timeout-induced non-passes.
 - **`SharedArrayBuffer`:** Omitted by kelp by design (no shared JS heap between tabs/workers); accounts for `104` of QuickJS's qjs-only passes.
-- **Core takeaway:** Outside `Temporal`, `Atomics`, and `SharedArrayBuffer`, kelp is competitive with both V8 on core spec coverage and ahead of QuickJS `2026-06-04` on newer ES2024/2025 additions (`Array.fromAsync`, `DisposableStack`, `AsyncDisposableStack`, `using`/`await using`).
+- **Core takeaway:** Outside `Temporal`, `Atomics`, and `SharedArrayBuffer`, kelp is competitive with V8 on core spec coverage and ahead of QuickJS `2026-06-04` on newer ES2024/2025 additions (`Array.fromAsync`, `DisposableStack`, `AsyncDisposableStack`, `using`/`await using`).
 
 ### Methodology Caveats (What Was Run and Limitations)
 
-- **kelp zero-skip run:** Of the 281 skipped files that passed when executed via the standalone `kelp` CLI, **241** are `negative: phase: parse` tests (mainly `source-phase-imports` and `import-defer`) that pass simply because kelp rejects the unimplemented syntax with `SyntaxError`, **1** is another negative test, and **39** are non-negative tests (several using `IsHTMLDDA`, where the minimal `$262` shim leaves `$262.IsHTMLDDA` as `undefined`, allowing trivial equality/falsy checks to pass). Official runner counts remain the authoritative measure of implemented features.
+- **kelp zero-skip run:** Of the 281 skipped files that passed when executed via the standalone `kelp` CLI, **241** are `negative: phase: parse` tests (mainly `source-phase-imports` and `import-defer`) that pass simply because kelp rejects the unimplemented syntax with `SyntaxError`, **1** is another negative test, and **39** are non-negative tests (several using `IsHTMLDDA`, where the minimal `$262` shim leaves `$262.IsHTMLDDA` as `undefined`, allowing trivial equality/falsy checks to pass). Official runner counts (`42,295` / `86.52%`) remain the authoritative measure of implemented features.
 - **QuickJS `run-test262`:** Run with `mode=both` (sloppy + strict), `async=yes`, `module=yes`, all 199 feature tags enabled, and an empty `[exclude]` section across 4 single-threaded shards (so `reportfile` is emitted for every file; 93,709 total individual runs, 0 crashes, 0 timeouts). Note that QuickJS's `run-test262.c` checks `negative: type:` without verifying `negative: phase:` (marked `/* XXX: should extract the phase */` in upstream source), which can slightly overcount negative tests that throw the right error type in the wrong phase.
 - **V8 `d8` harness:** Run with default V8 shipping flags (no `--harmony-*` flags; `Temporal`, `Iterator`, and `DisposableStack` are enabled by default in V8 `15.6.75`), using persistent `Realm.createAllowCrossRealmAccess()` workers (recycled every 800 tests) and fresh subprocesses for `module`, `raw`, `async`, `import(`, `$262.agent`, `IsHTMLDDA`, `cross-realm`, and `Atomics` tests.
   - Strict-mode subprocess tests initially placed a `"use strict";\n` temp copy in `/tmp/`, causing 242 relative dynamic-import fixture lookup errors; those 242 files were re-run with relative `.js` specifiers resolved against the original test directory, recovering **239 passes**.
@@ -125,7 +125,7 @@ QuickJS's top failure directories (6,032 total failures): `built-ins/Temporal` (
 
 ## 2. Speed (`bench/js/`)
 
-All 7 self-checking scripts in `bench/js/` (plus an empty script `__empty__` for process startup baseline) were run via a tiny C `posix_spawn` + `wait4` wrapper (`measure_rss`): **1 warm-up + 10 timed runs** per engine per script. Every run exited `0` (all scripts passed their built-in Node-derived correctness assertions).
+All 7 self-checking scripts in `bench/js/` (plus an empty script `__empty__` for process startup baseline) were run at commit `6797ff0` (`opt-level = 3`) via `tools/js-bench/measure_rss.c`: **1 warm-up + 10 timed runs** per engine per script. Every run exited `0` (all scripts passed their built-in Node-derived correctness assertions).
 
 | Script | kelp med (ms) | kelp min / MAD | QuickJS med (ms) | QuickJS min / MAD | V8 `d8` med (ms) | V8 `d8` min / MAD | QuickJS vs. kelp | V8 vs. kelp |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -138,14 +138,15 @@ All 7 self-checking scripts in `bench/js/` (plus an empty script `__empty__` for
 | `strings.js` | 290.19 | 285.40 / 4.37 | 110.69 | 106.71 / 2.21 | **64.11** | 55.59 / 3.03 | 2.62× faster | 4.53× faster |
 | `tree.js` | 170.59 | 165.13 / 3.06 | 80.66 | 78.69 / 1.05 | **32.20** | 30.11 / 0.92 | 2.11× faster | 5.30× faster |
 
-- **Geometric mean speedup across the 7 benchmark scripts (wall-clock median):**
+- **Geometric mean speedup across the 7 benchmark scripts at `6797ff0` (wall-clock median):**
   - QuickJS `2026-06-04` is **2.71× faster** than kelp.
   - V8 `d8` `15.6.75` is **4.78× faster** than kelp (**1.76× faster** than QuickJS).
-- **Net compute time (median minus `__empty__` startup):**
+- **Post-measurement interpreter speedup (PR #128 / `73cccc6` and `opt-level = 2`):** The table above was measured at `6797ff0` before PR #128 (`73cccc6`) added `LocalProp`, `IncLocal`, in-place stack writes, and zero-alloc `≤4`-arg built-in calls, and before `main` switched `[profile.release]` to `opt-level = 2`. On Claude's rerun on another machine, median-time geometric mean vs. QuickJS moved from **3.03×** at `6797ff0` to **2.54×** at `42372bc` (note that machine differences also affect absolute timings).
+- **Net compute time at `6797ff0` (median minus `__empty__` startup):**
   - QuickJS vs. kelp: `1.24×` (`json.js`), `1.70×` (`regex.js`), `1.94×` (`tree.js`), `2.51×` (`strings.js`), `3.10×` (`scheduler.js`), `4.67×` (`closures.js`), `5.08×` (`arrays.js`).
   - V8 vs. kelp: `2.41×` (`json.js`), `5.31×` (`regex.js`), `6.28×` (`strings.js`), `9.69×` (`closures.js`), `10.36×` (`scheduler.js`), `12.69×` (`arrays.js`), `13.58×` (`tree.js`).
 
-QuickJS `2026-06-04` gained a substantial interpreter speedup over its 2025 release (upstream notes +42% on `bench-v8`). kelp is closest on built-in-heavy workloads (`json.js` 1.33×, `regex.js` 1.84×) and furthest on bytecode-loop/comparator-heavy code (`arrays.js` 5.12×, `closures.js` 4.83×).
+QuickJS `2026-06-04` gained a substantial interpreter speedup over its 2025 release (upstream notes +42% on `bench-v8`). kelp is closest on built-in-heavy workloads (`json.js` 1.33×, `regex.js` 1.84×) and furthest on bytecode-loop/comparator-heavy code (`arrays.js` 5.12×, `closures.js` 4.83× at `6797ff0`).
 
 ---
 
@@ -208,10 +209,10 @@ Additional coupling outside `crates/cs-native/src/js/`:
 
 | Target | ID | Published | Summary |
 |---|---|---|---|
-| **`rquickjs-sys`** (`< 0.15.0`) | **RUSTSEC-2026-0709** | 2026-12-22 | Vendors an untagged `quickjs-ng` snapshot (whose `QJS_VERSION` header misleadingly reports `0.16.2`) missing 6 memory-safety fixes from 2026-11-15 — including UAFs in `Map/Set.prototype.clear` (`b15a5f1`), `FinalizationRegistry.prototype.unregister` (`b3f3934`), and generator prologue capture (`9520aeb`), plus OOB/heap-buffer-overflow bugs (`691775b`, `4589fdb`, `16ae782`). First two trigger from `< 300` bytes of ordinary JS. **Exploited in the wild in December 2026** for native code execution in the host process. Advisory notes no tagged `quickjs-ng` release through `v0.18.0` contains all six fixes. |
+| **`rquickjs-sys`** (`< 0.15.0`) | **RUSTSEC-2026-0709** | 2026-12-22 | Vendors an untagged `quickjs-ng` snapshot (whose `QJS_VERSION` header misleadingly reports `0.16.2`) missing 6 memory-safety fixes from 2026-11-15 — including UAFs in `Map/Set.prototype.clear` (`b15a5f1`), `FinalizationRegistry.prototype.unregister` (`b3f3934`), and generator prologue capture (`9520aeb`), plus OOB/heap-buffer-overflow bugs (`691775b`, `4589fdb`, `16ae782`). First two trigger from `< 300` bytes of ordinary JS. The advisory states that **bugs of this class were exploited in the wild in December 2026** for native code execution in the host process (the specific bug used is unknown). Advisory notes no tagged `quickjs-ng` release through `v0.18.0` contains all six fixes. |
 | **`rquickjs`** (`< 0.4.2`) | **CVE-2024-58366** | 2024 (NVD updated 2026-07) | Format-string vulnerability in `Exception::throw_type` allowing arbitrary memory read / code execution via crafted error inputs (discovered via SurrealDB). |
 | **`rquickjs-core`** (`0.14.0`) | `DelSkayn/rquickjs#792` | 2026-11-03 | Open (unconfirmed) report of potential safe-Rust soundness issue: repeated `Value::clone` + `mem::forget` advances unchecked 32-bit signed refcount in `JS_DupValue`. (Also see `#409` on `ParallelSend` / `Send` soundness when `parallel` feature is enabled.) |
-| **Bellard `quickjs`** | **CVE-2026-88378** | 2026-09-24 | Heap out-of-bounds write (`CWE-787`) in `JS_ReadFunctionTag()` at commit `04be24600` (fixed in `4252603`); reachable via crafted serialized bytecode. |
+| **Bellard `quickjs`** | **CVE-2026-88378** | 2026-09-24 | Heap out-of-bounds write (`CWE-787`) in `JS_ReadFunctionTag()` at commit `04be24600` (fixed in `4252603`); requires attacker-supplied serialized bytecode, so ordinary page scripts alone do not reach it. |
 | **Bellard `quickjs`** (`2025-09-13`) | **CVE-2025-69654** | 2026-03-06 | Crafted JS under `-m` low memory limit triggers `JS_FreeRuntime` assertion (`list_empty(&rt->gc_obj_list)`) → `SIGABRT` DoS (fixed in `fcd33c1afa7b`). |
 | **Bellard `quickjs`** | **CVE-2025-12745** | 2025-11-05 | Buffer over-read (`CWE-126`) in `js_array_buffer_slice` (fixed in `c6fe5a98fd3e`). |
 | **Bellard `quickjs`** | **CVE-2025-62491** | 2025-10-16 | Use-after-free in `js_std_promise_rejection_check` when a custom getter on a rejected Error calls `.catch()` and frees the current list node. |
@@ -226,14 +227,15 @@ Additional coupling outside `crates/cs-native/src/js/`:
 
 ## 6. Optimization Roadmap for kelp
 
-Without building a JIT, kelp has substantial single-threaded CPU headroom. Reaching QuickJS-tier interpreter speed (~**1.8×–2.5×** behind V8 on raw wall-clock compute, with cold startup matching or beating V8's `21.1 ms`) is realistic in safe Rust. On most normal web pages (network-, parse-, and layout-bound), that gap is barely noticeable; `cs-cef` remains available for heavy SPAs.
+Without building a JIT, kelp has substantial single-threaded CPU headroom. Reaching QuickJS-tier interpreter speed (~**1.8×–2.5×** behind V8 on raw wall-clock compute, and closing cold startup toward QuickJS's `2.95 ms` — kelp's `19.95 ms` already beats V8's `21.11 ms`) is realistic in safe Rust. On most normal web pages (network-, parse-, and layout-bound), that gap is barely noticeable; `cs-cef` remains available for heavy SPAs.
 
 ### Prioritized Targets
 
 1. **Cold startup (`19.95 ms` → `<5 ms`)**
    - Each `Vm::new()` builds ~6,900 standard-library objects and evaluates `src/prelude.js` from scratch (~9,300 objects on a small page with `dom.js`).
    - Precompiling `prelude.js` / `dom.js` to bytecode, lazily initializing heavy built-ins (as already done for `intl.js`), or cloning a base heap snapshot cuts startup directly on every navigation.
-2. **Call frames & bytecode dispatch (`arrays.js` 5.1×, `closures.js` 4.8×, `scheduler.js` 3.2× behind QuickJS)**
+2. **Call frames & bytecode dispatch (`arrays.js` 5.1×, `closures.js` 4.8×, `scheduler.js` 3.2× behind QuickJS at `6797ff0`)**
+   - **Done in PR #128 (`73cccc6`):** `LocalProp`, `IncLocal`, in-place stack writes, and zero-alloc `≤4`-arg built-in calls (moving Claude's rerun median-time geomean vs. QuickJS from `3.03×` at `6797ff0` to `2.54×` at `42372bc`).
    - Replace heap-allocated call frames with a flat/pooled frame stack to cut per-call overhead on comparator- and closure-heavy code.
    - Add inline caches (ICs) for monomorphic property lookups instead of repeated table hashing.
    - Add specialized numeric opcodes / quickening (or register-style / fused superinstructions) for integer/float loops.
@@ -286,20 +288,21 @@ cargo run --release -p kelp --bin test262 -- --root ~/tc39/test262 --jobs 4 \
   --json "$SCRATCH/kelp_t262.json" --summary "$SCRATCH/kelp_t262_summary.md"
 
 # 2. kelp zero-skip check on the 6,537 skipped files (external Python harness using target/release/kelp)
-python3 "$SCRATCH/run_kelp_skipped.py" --kelp target/release/kelp --root ~/tc39/test262 \
+python3 tools/js-bench/run_kelp_skipped.py --kelp target/release/kelp --root ~/tc39/test262 \
   --kelp-json "$SCRATCH/kelp_t262.json" --jobs 4 --timeout 5 --out "$SCRATCH/kelp_skipped_results.json"
 
 # 3. QuickJS 2026-06-04 (mode=both, async=yes, module=yes, all 199 features enabled, empty [exclude], 4 shards)
+python3 tools/js-bench/gen_qjs_shards.py --root ~/tc39/test262 --out-dir "$SCRATCH"
 for k in 0 1 2 3; do
   ~/tools/quickjs-2026-06-04/run-test262 -c "$SCRATCH/qjs_shard_${k}.conf" -T 1 > "$SCRATCH/qjs_shard_${k}.log" 2>&1 &
 done; wait
 
 # 4. V8 d8 15.6.75 (Realm.createAllowCrossRealmAccess workers + subprocesses for module/raw/async/etc.)
-python3 "$SCRATCH/run_t262_d8_fast.py" --d8 ~/tools/v8/d8 --root ~/tc39/test262 \
+python3 tools/js-bench/run_t262_d8_fast.py --d8 ~/tools/v8/d8 --root ~/tc39/test262 \
   --jobs 4 --timeout 5 --exclude "test/built-ins/Atomics/" --out "$SCRATCH/d8_t262_no_atomics.json"
 
 # 5. V8 d8 15.6.75 Atomics separately (2 s per-test timeout)
-python3 "$SCRATCH/run_t262_d8_fast.py" --d8 ~/tools/v8/d8 --root ~/tc39/test262 \
+python3 tools/js-bench/run_t262_d8_fast.py --d8 ~/tools/v8/d8 --root ~/tc39/test262 \
   --jobs 4 --timeout 2 --include "test/built-ins/Atomics/" --out "$SCRATCH/d8_t262_atomics.json"
 ```
 
@@ -315,7 +318,7 @@ stat -c '%s %n' target/release/kelp ~/tools/quickjs-2026-06-04/qjs ~/tools/v8/d8
   ~/tools/v8/icudtl.dat ~/tools/v8/snapshot_blob.bin
 
 # True wall-clock time & peak RSS (1 warm-up + 10 runs per engine per script via C posix_spawn + wait4)
-gcc -O2 -o "$SCRATCH/measure_rss" "$SCRATCH/measure_rss.c"
+gcc -O2 -o "$SCRATCH/measure_rss" tools/js-bench/measure_rss.c
 # invoked as: $SCRATCH/measure_rss <engine_bin> <bench/js/*.js | empty.js>
 ```
 
