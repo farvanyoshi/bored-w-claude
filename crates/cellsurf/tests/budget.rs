@@ -104,6 +104,8 @@ impl Term {
             protocol,
         ])
         .args((!url.is_empty()).then_some(url))
+        // no downloads of block lists in tests
+        .env("CELLSURF_BLOCK_LISTS", "")
         .env("CELLSURF_HOME", home)
         .env("TERM", "xterm-256color")
         .env_remove("TERM_PROGRAM")

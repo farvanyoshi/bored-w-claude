@@ -249,6 +249,13 @@ pub const TARGETS: &[Target] = &[
         generate: gen_form,
         run: run_form,
     },
+    Target {
+        name: "filters",
+        about: "ad-blocking filter lists and requests; more rules never block less",
+        weight: 10,
+        generate: gen_filters,
+        run: run_filters,
+    },
 ];
 
 pub fn by_name(name: &str) -> Option<&'static Target> {
@@ -1771,6 +1778,81 @@ fn run_http(d: &[u8]) -> Result<(), String> {
 }
 
 // -------------------------------------------------------------- terminal
+
+/// Lines: an address, then the rules of a list.
+fn gen_filters(rng: &mut Rng) -> Vec<u8> {
+    const PIECES: &[&str] = &[
+        "||", "|", "^", "*", "/", ".", "-", "?", "=", "&", "ads", "example", "com", "banner", "x",
+        "ab", "%20", "é", "\u{130}", ":8080", "https://",
+    ];
+    const OPTIONS: &[&str] = &[
+        "third-party",
+        "~third-party",
+        "script",
+        "~image",
+        "domain=ads.com|~x.ads.com",
+        "domain=",
+        "match-case",
+        "important",
+        "document",
+        "all",
+        "popup",
+        "redirect=x",
+    ];
+    let word =
+        |rng: &mut Rng| -> String { (0..rng.range(1, 7)).map(|_| *rng.pick(PIECES)).collect() };
+    let mut d = format!("https://{}\n", word(rng));
+    for _ in 0..rng.range(1, 30) {
+        match rng.below(8) {
+            0 => d.push_str("@@"),
+            1 => d.push_str("0.0.0.0 "),
+            _ => {}
+        }
+        d.push_str(&word(rng));
+        if rng.chance(1, 4) {
+            d.push('$');
+            d.push_str(rng.pick(OPTIONS));
+        }
+        d.push('\n');
+    }
+    let mut d = d.into_bytes();
+    if rng.chance(1, 3) {
+        mutate(
+            &mut d,
+            rng,
+            &[b"$", b",", b"@@", b"##", b"\n", b"*", b"^"],
+            &[],
+        );
+    }
+    d
+}
+
+fn run_filters(d: &[u8]) -> Result<(), String> {
+    use cs_block::{Filter, Kind, Query};
+    let s = text(d);
+    let (address, list) = s.split_once('\n').unwrap_or((&s, ""));
+    let Ok(url) = cs_net::url::Url::parse(address) else {
+        let _ = Filter::new([list]);
+        return Ok(());
+    };
+    let address = url.to_string();
+    let blocks = |list: &str, third| {
+        let q = Query::new(&address, url.host_str(), Kind::Script, third, "ads.com");
+        Filter::new([list]).blocks(&q, || Query::page("https://ads.com/", "ads.com"))
+    };
+    // without exceptions, a part of a list blocks nothing that all of it lets by
+    let plain: Vec<&str> = list.lines().filter(|l| !l.starts_with("@@")).collect();
+    for third in [false, true] {
+        let _ = blocks(list, third);
+        let all = blocks(&plain.join("\n"), third);
+        for half in [&plain[..plain.len() / 2], &plain[plain.len() / 2..]] {
+            if blocks(&half.join("\n"), third) && !all {
+                return Err(format!("{address}: blocked by part of {plain:?} only"));
+            }
+        }
+    }
+    Ok(())
+}
 
 fn gen_term(rng: &mut Rng) -> Vec<u8> {
     let mut d = data::term(rng);

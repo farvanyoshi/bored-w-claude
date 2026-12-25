@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cs_api::{Frame, Rect as IRect, TextCells, TextRun};
+use cs_block::Kind;
 use cs_css::cascade::{supports_condition, SheetSource};
 use cs_css::parser::{parse_stylesheet, Rule};
 use cs_css::style::{BgImage, Content, ContentItem};
@@ -901,6 +902,13 @@ impl Page {
 
     fn submit(&mut self, fetcher: &Fetcher, mut req: Request, res: Res) {
         self.origin.sign(&mut req);
+        let kind = match res {
+            Res::Script(_) | Res::Module(..) => Kind::Script,
+            Res::Sheet(_) | Res::Preload(_) => Kind::Style,
+            Res::Image(_) => Kind::Image,
+            Res::Font(_) => Kind::Font,
+        };
+        req.vet = cs_block::shared().vet(kind, &self.origin.url, &self.origin.page_url());
         let id = fetcher.submit(req);
         self.reqs.insert(id, res);
         self.total += 1;

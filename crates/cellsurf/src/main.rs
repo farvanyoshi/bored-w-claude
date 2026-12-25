@@ -113,6 +113,8 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        // (a dump goes by the lists there are; it downloads none)
+        start_blocking(&shell::store::Config::load(), false);
         let mut engine = match make_engine(&args, Arc::new(|| {})) {
             Ok(e) => e,
             Err(e) => {
@@ -191,6 +193,8 @@ fn main() {
         args.no_js = true;
     }
     args.location = config.location();
+    // (a private window writes nothing, lists included)
+    start_blocking(&config, !args.private);
     #[allow(unused_mut)]
     let mut notice = None;
     #[cfg(feature = "cef")]
@@ -238,6 +242,21 @@ fn main() {
     });
     shell::Shell::new(session, engine, make, opts).run();
     paths::cleanup_temp_profile();
+}
+
+/// Read the ad and tracker lists, and with `fetch` download those that are
+/// missing or old (see cs-block).
+fn start_blocking(config: &shell::store::Config, fetch: bool) {
+    let named = std::env::var("CELLSURF_BLOCK_LISTS")
+        .ok()
+        .or_else(|| config.get("block_lists").map(String::from));
+    let lists = match &named {
+        Some(l) => l.split_whitespace().map(String::from).collect(),
+        None => cs_block::DEFAULT_LISTS.map(String::from).to_vec(),
+    };
+    let blocker = cs_block::shared();
+    blocker.set_on(config.flag("block") != Some(false));
+    blocker.start(paths::data_dir().join("block"), lists, fetch);
 }
 
 /// Write only where cellsurf keeps files, whatever happens to it (see

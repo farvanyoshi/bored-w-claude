@@ -14,6 +14,8 @@ use cs_api::{
     CursorShape, DialogKind, DownloadInfo, Frame as CsFrame, LogLevel, Rect as CsRect, TabEvent,
     TextCells, TextRun, Viewport,
 };
+use cs_block::Kind;
+use cs_net::url::Url;
 
 use crate::cdp::{self, Cdp};
 use crate::dialogs::{
@@ -848,6 +850,40 @@ wrap_request_handler! {
             1
         }
 
+        // On Chromium's IO thread too.
+        fn resource_request_handler(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>
+        ) -> Option<ResourceRequestHandler> {
+            // where the user goes, and what they save, is never blocked
+            if !cs_block::shared().is_active()
+                || is_download != 0
+                || request?.resource_type() == ResourceType::MAIN_FRAME
+            {
+                return None;
+            }
+            let asker = Url::parse(&s(request_initiator)).ok();
+            // The main frame's address is behind while its page loads, so
+            // it is asked for only on behalf of the frames inside.
+            let main = || {
+                let url = CefString::from(&browser?.main_frame()?.url()).to_string();
+                Url::parse(&url).ok()
+            };
+            let page = match frame {
+                Some(f) if f.is_main() != 0 => asker.clone(),
+                _ => main(),
+            };
+            let page = page.or_else(|| asker.clone())?;
+            let document = asker.unwrap_or_else(|| page.clone());
+            Some(BlockingHandler::new(document, page))
+        }
+
         // On Chromium's IO thread: `shared` must not be touched here.
         fn auth_credentials(
             &self,
@@ -880,6 +916,47 @@ wrap_request_handler! {
         ) {
             let msg = format!("renderer exited ({error_code}): {}", s(error_string));
             self.shared.borrow_mut().events.push(TabEvent::Crashed(msg));
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct BlockingHandler {
+        document: Url,
+        page: Url,
+    }
+
+    impl ResourceRequestHandler {
+        // (asked again for each redirect)
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>
+        ) -> ReturnValue {
+            let Some(request) = request else { return ReturnValue::CONTINUE };
+            let kind = match request.resource_type() {
+                ResourceType::SCRIPT | ResourceType::WORKER | ResourceType::SHARED_WORKER
+                | ResourceType::SERVICE_WORKER => Kind::Script,
+                ResourceType::STYLESHEET => Kind::Style,
+                ResourceType::IMAGE | ResourceType::FAVICON => Kind::Image,
+                ResourceType::FONT_RESOURCE => Kind::Font,
+                ResourceType::MEDIA => Kind::Media,
+                ResourceType::XHR => Kind::Fetch,
+                ResourceType::SUB_FRAME => Kind::Frame,
+                ResourceType::PING => Kind::Ping,
+                ResourceType::MAIN_FRAME => return ReturnValue::CONTINUE,
+                _ => Kind::Other,
+            };
+            let url = CefString::from(&request.url()).to_string();
+            let blocked = Url::parse(&url).is_ok_and(|url| {
+                cs_block::shared().blocks(&url, kind, &self.document, &self.page)
+            });
+            match blocked {
+                true => ReturnValue::CANCEL,
+                false => ReturnValue::CONTINUE,
+            }
         }
     }
 }

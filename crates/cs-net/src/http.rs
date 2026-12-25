@@ -163,6 +163,26 @@ pub struct Request {
     /// more private address (see [`crate::space`]). `None` for an address
     /// the user goes to.
     pub from: Option<Space>,
+    /// Asked about each address a redirect leads to, before going there.
+    pub vet: Option<Vet>,
+}
+
+/// A say over where a request may be redirected (an ad blocker's).
+#[derive(Clone)]
+pub struct Vet(Arc<VetFn>);
+
+type VetFn = dyn Fn(&Url) -> Result<(), String> + Send + Sync;
+
+impl Vet {
+    pub fn new(f: impl Fn(&Url) -> Result<(), String> + Send + Sync + 'static) -> Vet {
+        Vet(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for Vet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Vet")
+    }
 }
 
 impl Request {
@@ -181,6 +201,7 @@ impl Request {
             navigation: false,
             secure: false,
             from: None,
+            vet: None,
         }
     }
 
@@ -676,6 +697,9 @@ impl Client {
                             ErrorKind::Blocked,
                             format!("mixed content: {} was redirected to {next}", req.url),
                         ));
+                    }
+                    if let Some(Err(why)) = req.vet.as_ref().map(|v| (v.0)(&next)) {
+                        return Err(NetError::new(ErrorKind::Blocked, format!("{next}: {why}")));
                     }
                     let keep_method = matches!(resp.status, 307 | 308) || (req.method == "HEAD");
                     if !keep_method {
